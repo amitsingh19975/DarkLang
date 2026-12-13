@@ -1174,8 +1174,12 @@ impl<'a> Checker<'a> {
                     crate::types::header::Mode::Default
                         | crate::types::header::Mode::In
                         | crate::types::header::Mode::Inout
+                        | crate::types::header::Mode::Out
                 ) {
-                    let mutable = p.mode == crate::types::header::Mode::Inout;
+                    let mutable = matches!(
+                        p.mode,
+                        crate::types::header::Mode::Inout | crate::types::header::Mode::Out
+                    );
                     self.prewarm_view_headers(t, mutable)?;
                     if mutable && self.is_open(p.ty) {
                         self.prewarm_view_headers(t, false)?;
@@ -1265,8 +1269,53 @@ impl<'a> Checker<'a> {
             if !matches!(self.s.types.get(p_ty), Type::Param { .. }) && self.holds_param_of(p_ty, f) {
                 match v {
                     Val::Typed(t) => {
-                        if !self.bind_structural(p_ty, t, f, &mut binders) {
-                            return Ok(None);
+                        // When passing `Slice(Uninit(E))` to `out Slice($T)` (where the param's
+                        // element is not explicitly `Uninit(...)`), unwrap `Uninit(E)` -> `E`
+                        // before structural binding so `$T` binds to `E` rather than `Uninit(E)`.
+                        let t_eff = if p.mode == crate::types::header::Mode::Out
+                            && Self::is_slice_ty(self.s, p_ty)
+                            && let Some(slice_ent) = self.s.well_known.slice
+                            && let Some(uninit_ent) = self.s.well_known.uninit
+                            && let Type::Nominal { args: pa, .. } = self.s.types.get(p_ty)
+                            && !matches!(
+                                pa.first(),
+                                Some(CtValue::Type(pelem))
+                                    if matches!(self.s.types.get(*pelem), Type::Nominal { entity: ue, .. } if *ue == uninit_ent)
+                            )
+                            && let Type::Nominal { entity: fe, args: fa } = self.s.types.get(t)
+                            && *fe == slice_ent
+                            && let Some(CtValue::Type(elem_ty)) = fa.first()
+                            && let Type::Nominal { entity: ue, args: ua } = self.s.types.get(*elem_ty)
+                            && *ue == uninit_ent
+                            && let Some(CtValue::Type(inner_elem)) = ua.first()
+                        {
+                            let inner_elem = *inner_elem;
+                            self.s.types.intern(Type::Nominal {
+                                entity: slice_ent,
+                                args: Box::new([CtValue::Type(inner_elem)]),
+                            })
+                        } else {
+                            t
+                        };
+                        if !self.bind_structural(p_ty, t_eff, f, &mut binders) {
+                            let mut bound = false;
+                            let mutable = matches!(
+                                p.mode,
+                                crate::types::header::Mode::Inout | crate::types::header::Mode::Out
+                            );
+                            if !bound
+                                && let Some(views) = self.caches.view_coercions.get(&(self.walk.file, t, mutable)).cloned()
+                            {
+                                for (vt, _, _) in views {
+                                    if self.bind_structural(p_ty, vt, f, &mut binders) {
+                                        bound = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !bound {
+                                return Ok(None);
+                            }
                         }
                     }
                     Val::Variant(call) => {

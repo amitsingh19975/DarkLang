@@ -16,7 +16,7 @@
 
 use std.core.base
 use std.core.fmt.{ Display, Debug }
-use std.core.mem.{ UninitBuffer }
+use std.core.mem.{ copyNonOverlapping }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.reflection
@@ -103,13 +103,10 @@ extend Env {
         if n > 255 {
             return .none
         }
-        storage := UninitBuffer(u8, 256).new()
-        buf := unsafe { storage.assumeInitSlice() }
-        p := buf.asPtr()
-        i: usize = 0
-        while i < n {
-            unsafe { p.add(i).write(unsafe { bytes.getUnchecked(i) }) }
-            i = i +% 1
+        storage: [256]u8 = _
+        p := unsafe { Ptr.of(storage).cast(u8) }
+        if n > 0 {
+            unsafe { copyNonOverlapping(p, bytes.asPtr(), n) }
         }
         unsafe { p.add(n).write(0u8) }
         found := unsafe { getenv(p) }

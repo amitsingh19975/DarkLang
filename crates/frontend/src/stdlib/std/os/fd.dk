@@ -8,7 +8,6 @@
 
 use std.core.base
 use std.core.build.{ target, info }
-use std.core.mem.{ UninitBuffer, UninitSlice }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
@@ -126,36 +125,16 @@ using #if target().isUnix() && info().linkLibc {
         @inline
         stderr :: fn() -> Self = BorrowedFd.{ rawVal = raw.STDERR_FILENO }
 
-        /// Reads up to `buf.len()` bytes into [`buf`], retrying automatically on `EINTR`.
-        ///
-        /// Returns the number of bytes read (`0` indicates end-of-file, or that `buf` is empty).
-        read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, OsError) {
-            if buf.len() == 0 {
-                return .ok(0usize)
-            }
-            while true {
-                n := unsafe { raw.read(self.rawVal, buf.asPtr(), buf.len()) }
-                if n >= 0 {
-                    return .ok(n.to(usize, .wrap))
-                }
-                err := raw.errno()
-                if err != raw.EINTR {
-                    return .err(OsError.fromRaw(err))
-                }
-            }
-            return .err(OsError.ofKind(.other))
-        }
-
-        /// Reads up to `dst.len()` bytes into uninitialized [`dst`], retrying automatically on `EINTR`,
+        /// Reads up to `dst.len()` bytes into [`dst`], retrying automatically on `EINTR`,
         /// and returns the initialized prefix slice (length `0` on EOF).
-        readUninit :: fn(in self, dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) {
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from(dst) {
             if dst.len() == 0 {
                 return .ok(Slice(u8).empty())
             }
             while true {
                 n := unsafe { raw.read(self.rawVal, dst.asPtr(), dst.len()) }
                 if n >= 0 {
-                    return .ok(unsafe { dst.slice(0usize, n.to(usize, .wrap)).assumeInit() })
+                    return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
                 }
                 err := raw.errno()
                 if err != raw.EINTR {
@@ -208,16 +187,15 @@ using #if target().isUnix() && info().linkLibc {
                 return .ok(0usize)
             }
             count := if total > 16usize { 16usize } else { total }
-            iovs := UninitBuffer(raw.IoVec, 16).new()
-            iovView := iovs.asUninit()
+            iovs: [16]raw.IoVec = _
             i := 0usize
             while i < count {
                 sl := bufs[i]
-                iovView.writeAt(i, raw.IoVec.{ base = sl.asPtr(), len = sl.len() })
+                iovs[i] = raw.IoVec.{ base = sl.asPtr(), len = sl.len() }
                 i = i +% 1usize
             }
             while true {
-                n := unsafe { raw.writev(self.rawVal, iovs.asPtr(), count.to(i32, .wrap)) }
+                n := unsafe { raw.writev(self.rawVal, Ptr.of(iovs).cast(raw.IoVec), count.to(i32, .wrap)) }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
                 }
@@ -397,13 +375,9 @@ using #if target().isUnix() && info().linkLibc {
             _ = unsafe { raw.close(self.rawVal) }
         }
 
-        /// Reads up to `buf.len()` bytes into [`buf`], retrying automatically on `EINTR`.
+        /// Reads up to `dst.len()` bytes into [`dst`], returning the initialized prefix slice (length `0` on EOF).
         @inline
-        read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, OsError) = self.asFd().read(inout buf)
-
-        /// Reads up to `dst.len()` bytes into uninitialized [`dst`], returning the initialized prefix slice.
-        @inline
-        readUninit :: fn(in self, dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) = self.asFd().readUninit(dst)
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from(dst) = self.asFd().read(out dst)
 
         /// Writes up to `bytes.len()` bytes from [`bytes`], retrying automatically on `EINTR`.
         @inline
@@ -499,18 +473,18 @@ using #if target().isUnix() && info().linkLibc {
         @inline
         stderr :: fn() -> Self = BorrowedFd.{ rawVal = unsafe { raw.GetStdHandle(raw.STD_ERROR_HANDLE) } }
 
-        /// Reads up to `buf.len()` bytes from this Win32 handle into [`buf`].
-        read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, OsError) {
-            if buf.len() == 0 {
-                return .ok(0usize)
+        /// Reads up to `dst.len()` bytes from this Win32 handle into [`dst`] and returns the initialized prefix slice.
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from(dst) {
+            if dst.len() == 0 {
+                return .ok(Slice(u8).empty())
             }
-            req: u32 = if buf.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { buf.len().to(u32, .wrap) }
+            req: u32 = if dst.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { dst.len().to(u32, .wrap) }
             got := [0u32]
-            ok := unsafe { raw.ReadFile(self.rawVal, buf.asPtr(), req, got.asPtr(), nullPtr()) }
+            ok := unsafe { raw.ReadFile(self.rawVal, dst.asPtr(), req, got.asPtr(), nullPtr()) }
             if ok == 0 {
                 return .err(OsError.last())
             }
-            return .ok(got[0].to(usize))
+            return .ok(unsafe { dst.sliceUnchecked(0usize, got[0].to(usize)) })
         }
 
         /// Writes up to `bytes.len()` bytes from [`bytes`] to this Win32 handle.
@@ -573,9 +547,9 @@ using #if target().isUnix() && info().linkLibc {
             _ = unsafe { raw.CloseHandle(self.rawVal) }
         }
 
-        /// Reads up to `buf.len()` bytes into [`buf`].
+        /// Reads up to `dst.len()` bytes into [`dst`] and returns the initialized prefix slice.
         @inline
-        read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, OsError) = self.asFd().read(inout buf)
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from(dst) = self.asFd().read(out dst)
 
         /// Writes up to `bytes.len()` bytes from [`bytes`].
         @inline

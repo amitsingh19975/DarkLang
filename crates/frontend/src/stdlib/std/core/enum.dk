@@ -20,7 +20,7 @@ use .result.{ Result }
 use .str.{ str }
 use .keypath.{ CasePath }
 use .mem
-use .mem.{ UninitBuffer }
+use .mem.{ Uninit }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .reflection
@@ -142,8 +142,8 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
     /// for c in Color.all() { print(c.name()) }    // red, green, blue
     /// ```
     all :: fn() -> FixedArray(E, variantCount(E)) {
-        slots := UninitBuffer(E, variantCount(E)).new()
-        first := slots.asPtr()
+        slots: FixedArray(Uninit(E), variantCount(E)) = _
+        first := unsafe { Ptr.of(slots).cast(E) }
         #match E.Info.detail {
             .some(d) => {
                 #match d.* {

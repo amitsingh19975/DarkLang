@@ -55,42 +55,41 @@ fn run_main(src: &str) -> Result<Value, String> {
 fn fmt_integers_floats_strings_and_runtime_interpolation() {
     let src = r#"
 use std.core.fmt.{ FixedWriter, Format, bufPrint, CountingWriter }
-use std.core.mem.{ UninitBuffer }
 
 main :: fn() -> i64 {
-    buf := UninitBuffer(u8, 128).new()
+    buf: [128]u8 = _
     n := 255
-    s := bufPrint(buf.asUninit(), f"[{n}][{n:x}][{n:#X}][{n:b}][{n:>6}][{n:<6}][{n:06}]")
+    s := bufPrint(out buf, f"[{n}][{n:x}][{n:#X}][{n:b}][{n:>6}][{n:<6}][{n:06}]")
     match s {
         .some(t) => if t != "[255][ff][0XFF][11111111][   255][255   ][000255]" { return 1 },
         .none => return 2,
     }
     neg := -42
-    s2 := bufPrint(buf.asUninit(), f"{neg}|{neg:+}|{7:+}|{1000000:,}")
+    s2 := bufPrint(out buf, f"{neg}|{neg:+}|{7:+}|{1000000:,}")
     match s2 {
         .some(t) => if t != "-42|-42|+7|1,000,000" { return 3 },
         .none => return 4,
     }
     name := "dark"
-    s3 := bufPrint(buf.asUninit(), f"{name}|{name:>6}|{name:*^8}|{name:?}|{true}")
+    s3 := bufPrint(out buf, f"{name}|{name:>6}|{name:*^8}|{name:?}|{true}")
     match s3 {
         .some(t) => if t != "dark|  dark|**dark**|\"dark\"|true" { return 5 },
         .none => return 6,
     }
     x := 3.5
-    s4 := bufPrint(buf.asUninit(), f"{x}|{x:.2}|{2.0:?}|{0.1}")
+    s4 := bufPrint(out buf, f"{x}|{x:.2}|{2.0:?}|{0.1}")
     match s4 {
         .some(t) => if t != "3.5|3.50|2.0|0.1" { return 7 },
         .none => return 8,
     }
     w: usize = 5
-    s5 := bufPrint(buf.asUninit(), f"{n:>{w}}|{n=}")
+    s5 := bufPrint(out buf, f"{n:>{w}}|{n=}")
     match s5 {
         .some(t) => if t != "  255|n = 255" { return 9 },
         .none => return 10,
     }
-    tiny := UninitBuffer(u8, 3).new()
-    if bufPrint(tiny.asUninit(), f"{n}{n}") is .some(_) { return 11 }
+    tiny: [3]u8 = _
+    if bufPrint(out tiny, f"{n}{n}") is .some(_) { return 11 }
     return 0
 }
 "#;
@@ -101,42 +100,41 @@ main :: fn() -> i64 {
 fn fmt_debug_reflection_collections_and_fixed_writer() {
     let src = r#"
 use std.core.fmt.{ Format, bufPrint, CountingWriter, Text }
-use std.core.mem.{ UninitBuffer }
 
 Point :: struct { x: i32, y: i32 }
 Color :: enum { red, green, blue }
 
 main :: fn() -> i64 {
-    buf := UninitBuffer(u8, 160).new()
+    buf: [160]u8 = _
     p := Point.{ x = 3, y = -4 }
-    s := bufPrint(buf.asUninit(), f"{p:?}")
+    s := bufPrint(out buf, f"{p:?}")
     match s {
         .some(t) => if t != "Point { x: 3, y: -4 }" { return 1 },
         .none => return 2,
     }
     c := Color.green
-    s2 := bufPrint(buf.asUninit(), f"{c:?}")
+    s2 := bufPrint(out buf, f"{c:?}")
     match s2 {
         .some(t) => if t != "green" { return 3 },
         .none => return 4,
     }
     o: Option(i32) = .some(7)
     e: Option(i32) = .none
-    s3 := bufPrint(buf.asUninit(), f"{o:?}|{e:?}")
+    s3 := bufPrint(out buf, f"{o:?}|{e:?}")
     match s3 {
         .some(t) => if t != ".some(7)|.none" { return 5 },
         .none => return 6,
     }
     arr: [3]i32 = [1, 2, 3]
     sl: []i32 = arr
-    s4 := bufPrint(buf.asUninit(), f"{sl:?}")
+    s4 := bufPrint(out buf, f"{sl:?}")
     match s4 {
         .some(t) => if t != "[1, 2, 3]" { return 7 },
         .none => return 8,
     }
     ch := 'a'
     q := "a\nb"
-    s5 := bufPrint(buf.asUninit(), f"{ch}|{ch:?}|{q:?}")
+    s5 := bufPrint(out buf, f"{ch}|{ch:?}|{q:?}")
     match s5 {
         .some(t) => if t != "a|'a'|\"a\\nb\"" { return 9 },
         .none => return 10,

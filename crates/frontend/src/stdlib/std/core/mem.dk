@@ -12,9 +12,9 @@
 //! - **Alignment & Layout** ([`Align`], [`Layout`], [`alignUp`], [`alignDown`], [`isAligned`],
 //!   [`paddingFor`]) encode power-of-two alignments in a 1-byte `u8 within 0..=63` niche type so
 //!   invalid alignments are unrepresentable.
-//! - **Uninitialized buffers & views** ([`UninitBuffer`], [`UninitSlice`]) pair with Dark's `out`
-//!   parameter mode to reserve stack buffers without zero-initialization and initialize variable-length
-//!   spare capacity safely, handing back a valid [`Slice`].
+//! - **Uninitialized buffer initialization** ([`fill`], [`copyInto`]) pair with Dark's `buf: [N]T = _`
+//!   uninitialized local syntax and `dst: out []T` slice parameter mode to initialize stack buffers
+//!   without pre-zeroing and return the validly initialized [`Slice`] prefix.
 //! - **Value & safe casting primitives** ([`swap`], [`replace`], [`drop`], [`zeroInit`],
 //!   [`bitCast`], [`toBytes`], [`fromBytes`], [`fromBytesExact`], [`sliceAsBytes`],
 //!   [`sliceFromBytes`], [`zeroed`], [`transmute`]) use compile-time `TypeInfo` layout flags so
@@ -479,230 +479,90 @@ extend Layout: PartialEq, Eq {
 }
 
 // =================================================================================================
-// Uninitialized Buffer View (`UninitSlice`)
+// Uninitialized Storage Backing (`Uninit`) & `out` Slice Primitives
 // =================================================================================================
 
-/// A mutable view of contiguous uninitialized storage for `len` elements of type `T`.
+/// Low-level uninitialized storage wrapper for a single value of type `T`.
 ///
-/// Use Dark's `out` parameter mode for single-value in-place initialization; use [`UninitSlice`]
-/// for variable-length spare capacity (such as `Vec` spare capacity, ring buffers, arena slabs,
-/// or I/O read buffers). Safe initialization methods populate the buffer and hand back an
-/// initialized [`Slice`] with zero caller `unsafe`.
-UninitSlice :: struct($T: type) {
-    @private(file) ptr: Ptr(T),
-    @private(file) len: usize,
+/// Most user code should never name `Uninit` directly — declare an uninitialized stack buffer
+/// with `buf: [N]T = _` and pass `out buf` to functions taking `dst: out []T`. `Uninit(T)` exists
+/// for container implementers (such as `Vec` spare capacity and custom arenas) that store
+/// conditionally initialized slots with guaranteed `sizeOf(Uninit(T)) == sizeOf(T)`,
+/// `alignOf(Uninit(T)) == alignOf(T)`, no drop glue, no niche, and all bit patterns valid.
+@doc(hidden)
+@compiler(Uninit)
+Uninit :: union($T: type) {
+    /// Uninitialized state (zero-sized inactive variant).
+    none: (),
+    /// Initialized payload of type `T`.
+    value: T,
 }
 
-extend UninitSlice($T) {
-    /// Returns an empty uninitialized buffer view (`len == 0`).
-    @inline
-    empty :: fn() -> Self = .{ ptr = Ptr(T).dangling(), len = 0 }
+extend Uninit($T) {
+    /// Creates an uninitialized [`Uninit`] slot without zeroing its bytes.
+    @inline(.always)
+    uninit :: fn() -> Self {
+        return Self.{ none = () }
+    }
 
-    /// Constructs an [`UninitSlice`] from a raw base pointer [`ptr`] and element capacity [`len`].
+    /// Creates an [`Uninit`] slot already initialized with [`val`].
+    @inline(.always)
+    new :: fn(val: move T) -> Self {
+        return Self.{ value = val }
+    }
+
+    /// Overwrites this slot with [`val`] without reading or dropping any previous contents.
+    @inline(.always)
+    write :: fn(inout self, val: move T) {
+        unsafe { Ptr.of(self).cast(T).write(move val) }
+    }
+
+    /// Returns a raw pointer to the underlying `T` storage.
+    @inline(.always)
+    asPtr :: fn(in self) -> Ptr(T) = Ptr.of(self).cast(T)
+
+    /// Extracts the initialized `T` value from this slot.
     ///
     /// > [!SAFETY]
-    /// > [`ptr`] must be properly aligned for `T` and valid for writes of [`len`] contiguous
-    /// > elements for the lifetime of the returned view.
-    @inline
+    /// > This slot must currently hold a validly initialized value of type `T`.
+    @inline(.always)
     @unsafe
-    fromRaw :: fn(ptr: Ptr(T), len: usize) -> Self = .{ ptr = ptr, len = len }
+    assumeInit :: fn(move self) -> T = Ptr.of(self).cast(T).read()
+}
 
-    /// Returns the number of element slots in this uninitialized view.
-    @inline(.always)
-    len :: fn(in self) -> usize = self.len
+/// Internal zero-cost coercion from `Slice(Uninit(T))` to an `out Slice(T)` parameter.
+@doc(hidden)
+@compiler(Uninit.asOutSlice)
+@inline(.always)
+uninitSliceAsOut :: fn(s: Slice(Uninit($T))) -> Slice(T) {
+    return unsafe { Slice(T).fromRaw(s.asPtr().cast(T), s.len()) }
+}
 
-    /// Returns `true` if this view has zero capacity.
-    @inline(.always)
-    isEmpty :: fn(in self) -> bool = self.len == 0
-
-    /// Returns the raw base pointer to the first slot.
-    @inline(.always)
-    asPtr :: fn(in self) -> Ptr(T) = self.ptr
-
-    /// Splits this view at [`mid`] into `(left[0..mid], right[mid..len])`.
-    ///
-    /// Traps if `mid > self.len()`.
-    @inline
-    splitAt :: fn(self, mid: usize) -> (Self, Self) {
-        assert(mid <= self.len, "UninitSlice.splitAt index out of bounds")
-        return (
-            .{ ptr = self.ptr, len = mid },
-            .{ ptr = unsafe { self.ptr.add(mid) }, len = self.len -% mid },
-        )
-    }
-
-    /// Returns a sub-view spanning `start..end`, trapping if out of bounds.
-    @inline
-    slice :: fn(self, start: usize, end: usize) -> Self {
-        assert(start <= end && end <= self.len, "UninitSlice.slice range out of bounds")
-        return .{ ptr = unsafe { self.ptr.add(start) }, len = end -% start }
-    }
-
-    /// Writes [`val`] into slot [`idx`], trapping if `idx >= self.len()`.
-    @inline
-    writeAt :: fn(inout self, idx: usize, val: move T) {
-        assert(idx < self.len, "UninitSlice.writeAt index out of bounds")
-        unsafe { self.ptr.add(idx).write(move val) }
-    }
-
-    /// Assumes all `self.len()` slots have been initialized and returns them as a [`Slice`].
-    ///
-    /// > [!SAFETY]
-    /// > Caller must guarantee every element in `0..self.len()` has been validly initialized.
-    @inline
-    @unsafe
-    assumeInit :: fn(self) -> Slice(T) = Slice(T).fromRaw(self.ptr, self.len)
-
-    /// Initializes every slot with [`val`] and returns the initialized [`Slice`].
-    @inline
-    initFill :: fn(self, val: T) -> Slice(T) {
-        #if T == u8 {
-            unsafe { writeBytes(self.ptr, val, self.len) }
-        } else {
-            i := 0usize
-            while i < self.len {
-                unsafe { self.ptr.add(i).write(val) }
-                i = i +% 1
-            }
-        }
-        return unsafe { Slice(T).fromRaw(self.ptr, self.len) }
-    }
-
-    /// Copies all elements from [`src`] into `self` and returns the initialized [`Slice`].
-    ///
-    /// Traps if `self.len() != src.len()`.
-    @inline
-    initCopyFrom :: fn(self, src: Slice(T)) -> Slice(T) {
-        assert(self.len == src.len(), "UninitSlice.initCopyFrom length mismatch")
-        unsafe { copyNonOverlapping(self.ptr, src.asPtr(), self.len) }
-        return unsafe { Slice(T).fromRaw(self.ptr, self.len) }
-    }
-
-    /// Copies [`src`] into the prefix of `self`, returning `(initializedPrefix, remainingUninit)`.
-    ///
-    /// Traps if `src.len() > self.len()`.
-    @inline
-    initPrefixCopy :: fn(self, src: Slice(T)) -> (Slice(T), Self) {
-        m := src.len()
-        assert(m <= self.len, "UninitSlice.initPrefixCopy source exceeds capacity")
-        unsafe { copyNonOverlapping(self.ptr, src.asPtr(), m) }
-        return (
-            unsafe { Slice(T).fromRaw(self.ptr, m) },
-            .{ ptr = unsafe { self.ptr.add(m) }, len = self.len -% m },
-        )
-    }
-
-    /// Initializes every slot `i` by calling `f(i)` and returns the initialized [`Slice`].
-    @inline
-    initWith :: fn(self, f: fn(usize) -> T) -> Slice(T) {
+/// Initializes every element of `out` slice [`dst`] with [`val`] and returns the initialized slice.
+@inline
+fill :: fn(dst: out Slice($T), val: T) -> Slice(T) from(dst) where isCopy(T) {
+    #if T == u8 {
+        unsafe { writeBytes(dst.asPtr(), val, dst.len()) }
+    } else {
         i := 0usize
-        while i < self.len {
-            unsafe { self.ptr.add(i).write(f(i)) }
+        n := dst.len()
+        while i < n {
+            dst[i] = val
             i = i +% 1
         }
-        return unsafe { Slice(T).fromRaw(self.ptr, self.len) }
     }
-
-    /// Zero-initializes every slot (`0u8` across `self.len() * sizeOf(T)` bytes) and returns
-    /// the initialized [`Slice`].
-    ///
-    /// > [!SAFETY]
-    /// > An all-zero bit pattern must be a valid value of `T` (see [`zeroed`]).
-    @inline
-    @unsafe
-    initZeroed :: fn(self) -> Slice(T) {
-        zeroBytes(self.ptr, self.len)
-        return Slice(T).fromRaw(self.ptr, self.len)
-    }
-
-    /// Initializes the first [`count`] slots with [`val`], returning `(initializedPrefix, remainingUninit)`.
-    ///
-    /// Traps if `count > self.len()`.
-    @inline
-    initPrefixFill :: fn(self, count: usize, val: T) -> (Slice(T), Self) {
-        assert(count <= self.len, "UninitSlice.initPrefixFill count exceeds capacity")
-        parts := self.splitAt(count)
-        return (parts.0.initFill(val), parts.1)
-    }
+    return unsafe { dst.sliceUnchecked(0, dst.len()) }
 }
 
-// =================================================================================================
-// Inline Uninitialized Stack Buffer (`UninitBuffer`)
-// =================================================================================================
-
-/// Inline uninitialized stack storage for `N` elements of type `T`.
+/// Copies all elements from [`src`] into the prefix of `out` slice [`dst`] and returns the initialized prefix.
 ///
-/// Reserves `N * sizeOf(T)` bytes in the caller's stack frame without writing or zero-initializing
-/// them, and lends mutable [`UninitSlice`] views via [`UninitBuffer.asUninit`]. Safe initialization
-/// methods populate the storage and return an initialized [`Slice`] without caller `#ir` or `unsafe`.
-///
-/// # Examples
-///
-/// ```dark check
-/// use std.core.mem.{ UninitBuffer }
-///
-/// buf := UninitBuffer(u8, 64).new()
-/// filled := buf.initFill(0u8)
-/// assert(filled.len() == 64)
-/// ```
-@repr(transparent)
-UninitBuffer :: struct($T: type, $N: usize) {
-    @private(file)
-    raw: FixedArray(T, N),
-}
-
-extend UninitBuffer($T, $N) {
-    /// Reserves uninitialized inline storage for `N` elements of type `T` without writing memory.
-    @inline(.always)
-    new :: fn() -> Self {
-        return #ir(!S = Self) {
-            %u = "llvm.mlir.undef"() : () -> S
-            scf.yield %u : S
-        }
-    }
-
-    /// Returns the compile-time element capacity `N`.
-    @inline(.always)
-    len :: fn(in self) -> usize = N
-
-    /// Returns the raw base pointer to the first uninitialized slot.
-    @inline(.always)
-    asPtr :: fn(in self) -> Ptr(T) = self.raw.asPtr()
-
-    /// Borrows this buffer as a mutable [`UninitSlice`] of capacity `N`.
-    @inline(.always)
-    asUninit :: fn(inout self) -> UninitSlice(T) = unsafe { UninitSlice(T).fromRaw(self.raw.asPtr(), N) }
-
-    /// Initializes every slot with [`val`] and returns the initialized [`Slice`].
-    @inline
-    initFill :: fn(inout self, val: T) -> Slice(T) = self.asUninit().initFill(val)
-
-    /// Copies all elements from [`src`] into `self` and returns the initialized [`Slice`].
-    ///
-    /// Traps if `src.len() != N`.
-    @inline
-    initCopyFrom :: fn(inout self, src: Slice(T)) -> Slice(T) = self.asUninit().initCopyFrom(src)
-
-    /// Copies [`src`] into the prefix of `self`, returning `(initializedPrefix, remainingUninit)`.
-    ///
-    /// Traps if `src.len() > N`.
-    @inline
-    initPrefixCopy :: fn(inout self, src: Slice(T)) -> (Slice(T), UninitSlice(T)) = self.asUninit().initPrefixCopy(src)
-
-    /// Initializes the first [`count`] slots with [`val`], returning `(initializedPrefix, remainingUninit)`.
-    ///
-    /// Traps if `count > N`.
-    @inline
-    initPrefixFill :: fn(inout self, count: usize, val: T) -> (Slice(T), UninitSlice(T)) = self.asUninit().initPrefixFill(count, val)
-
-    /// Assumes all `N` slots have been initialized and returns them as a [`Slice`].
-    ///
-    /// > [!SAFETY]
-    /// > Caller must guarantee every element in `0..N` has been validly initialized (or that any
-    /// > uninitialized element is never read before being written).
-    @inline(.always)
-    @unsafe
-    assumeInitSlice :: fn(inout self) -> Slice(T) = Slice(T).fromRaw(self.raw.asPtr(), N)
+/// Traps if `src.len() > dst.len()`.
+@inline
+copyInto :: fn(dst: out Slice($T), src: Slice(T)) -> Slice(T) from(dst) where isCopy(T) {
+    m := src.len()
+    assert(m <= dst.len(), "mem.copyInto source exceeds destination capacity")
+    unsafe { copyNonOverlapping(dst.asPtr(), src.asPtr(), m) }
+    return unsafe { dst.sliceUnchecked(0, m) }
 }
 
 // =================================================================================================

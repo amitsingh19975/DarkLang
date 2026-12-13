@@ -1211,12 +1211,43 @@ impl<'a> Checker<'a> {
         Ok(false)
     }
 
-    /// Mode-aware version of `fits`: allows `ViewMut(ty)` for `Mode::Inout` and `View(ty)` for `Mode::Default | Mode::In`.
+    /// Returns `true` when `ty` is `Slice(E)` (or raw `MemRef`).
+    pub(crate) fn is_slice_ty(s: &crate::session::Session, ty: TypeId) -> bool {
+        matches!(s.types.get(ty), Type::MemRef { .. })
+            || matches!(s.types.get(ty), Type::Nominal { entity, .. } if Some(*entity) == s.well_known.slice)
+    }
+
+    /// Returns `true` when `found` is `Slice(Uninit(E))` and `expected` is `Slice(E)`.
+    pub(crate) fn is_uninit_slice_of(s: &crate::session::Session, found: TypeId, expected: TypeId) -> bool {
+        let Some(slice_ent) = s.well_known.slice else { return false };
+        let Some(uninit_ent) = s.well_known.uninit else { return false };
+        let Type::Nominal { entity: ee, args: ea } = s.types.get(expected) else { return false };
+        if *ee != slice_ent {
+            return false;
+        }
+        let Some(CtValue::Type(exp_elem)) = ea.first() else { return false };
+        let Type::Nominal { entity: fe, args: fa } = s.types.get(found) else { return false };
+        if *fe != slice_ent {
+            return false;
+        }
+        let Some(CtValue::Type(found_elem)) = fa.first() else { return false };
+        matches!(
+            s.types.get(*found_elem),
+            Type::Nominal { entity: ue, args: ua }
+                if *ue == uninit_ent && matches!(ua.first(), Some(CtValue::Type(inner)) if *inner == *exp_elem)
+        )
+    }
+
+    /// Mode-aware version of `fits`: allows `ViewMut(ty)` for `Mode::Inout` (and `Mode::Out` slices),
+    /// `Slice(Uninit(T)) -> out []T`, and `View(ty)` for `Mode::Default | Mode::In`.
     pub(super) fn fits_for_mode(&self, v: Val, ty: TypeId, mode: crate::types::header::Mode) -> bool {
         if self.fits(v, ty) {
             return true;
         }
         if let Val::Typed(t) = v {
+            if mode == crate::types::header::Mode::Out && Self::is_slice_ty(self.s, ty) {
+                return Self::is_uninit_slice_of(self.s, t, ty) || self.view_coerces_candidate(t, ty, true);
+            }
             let mutable = mode == crate::types::header::Mode::Inout;
             if matches!(mode, crate::types::header::Mode::Default | crate::types::header::Mode::In | crate::types::header::Mode::Inout) {
                 return self.view_coerces_candidate(t, ty, mutable);
@@ -1231,6 +1262,9 @@ impl<'a> Checker<'a> {
             return true;
         }
         if let Val::Typed(t) = v {
+            if mode == crate::types::header::Mode::Out && Self::is_slice_ty(self.s, ty) {
+                return Self::is_uninit_slice_of(self.s, t, ty) || self.view_coerces_candidate(t, ty, true);
+            }
             let mutable = mode == crate::types::header::Mode::Inout;
             if matches!(mode, crate::types::header::Mode::Default | crate::types::header::Mode::In | crate::types::header::Mode::Inout) {
                 return self.view_coerces_candidate(t, ty, mutable);
@@ -1679,7 +1713,8 @@ impl<'a> Checker<'a> {
             };
             return self.problem(expr, Problem::Mismatch { expected: self.ty_name(expected), found });
         }
-        if mode == crate::types::header::Mode::Inout
+        let is_out_slice = mode == crate::types::header::Mode::Out && Self::is_slice_ty(self.s, expected);
+        if (mode == crate::types::header::Mode::Inout || is_out_slice)
             && let Val::Typed(t) = v
             && t != expected
         {
@@ -1695,13 +1730,22 @@ impl<'a> Checker<'a> {
             {
                 return Ok(());
             }
-            if self.fit_view(expr, t, expected, true)? {
-                if let Some((CallArgMarker::Amp | CallArgMarker::Inout, _)) = self.arg_mode_marker(expr) {
+            if is_out_slice && Self::is_uninit_slice_of(self.s, t, expected) {
+                if let Some(helper) = self.s.well_known.uninit_as_out_slice {
+                    self.header(helper)?;
+                }
+                if let Some((CallArgMarker::Amp | CallArgMarker::Out, _)) = self.arg_mode_marker(expr) {
                     self.side.set(expr, NodeState::Done, Some(t));
                 }
                 return Ok(());
             }
-            if self.fit_dyn(expr, t, expected)? {
+            if self.fit_view(expr, t, expected, true)? {
+                if let Some((CallArgMarker::Amp | CallArgMarker::Inout | CallArgMarker::Out, _)) = self.arg_mode_marker(expr) {
+                    self.side.set(expr, NodeState::Done, Some(t));
+                }
+                return Ok(());
+            }
+            if mode == crate::types::header::Mode::Inout && self.fit_dyn(expr, t, expected)? {
                 return Ok(());
             }
             let (exp_name, found_name) = (self.ty_name(expected), self.ty_name(t));
@@ -2326,14 +2370,33 @@ impl<'a> Checker<'a> {
                 Err(v) => return v,
             }
         };
-        if t.kind(value) == K::None {
-            if let Some(ty) = ty
-                && self.has_placeholder(ty)
+        let is_uninit_val = t.kind(value) == K::None
+            || t.kind(value) == K::Hole
+            || (t.kind(value) == K::Name
+                && t.token(value).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard));
+        if is_uninit_val {
+            if ty.is_none() && t.kind(value) != K::None {
+                return self.report(
+                    value,
+                    Problem::NeedsType("`_`".into())
+                        .help("write an explicit type for an uninitialized variable, e.g. `buf: [64]u8 = _`"),
+                );
+            }
+            let is_type_hole = t.kind(ty_node) == K::Hole
+                || (t.kind(ty_node) == K::Name
+                    && t.token(ty_node)
+                        .is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard));
+            if is_type_hole
+                && let Some(ty) = ty
             {
                 let name = self.ty_name(ty);
                 return self.report(ty_node, Problem::NeedsType(name));
             }
-            return Visit::Done(ty.unwrap_or_else(|| self.s.types.error()));
+            let resolved = ty.unwrap_or_else(|| self.s.types.error());
+            if t.kind(value) != K::None {
+                self.side.set(value, NodeState::Done, Some(resolved));
+            }
+            return Visit::Done(resolved);
         }
         let v = match self.value(value) {
             Ok(v) => v,

@@ -7,7 +7,7 @@ use std.core.assert.{ panic }
 use std.core.base
 use std.core.char.{ char }
 use std.core.cmp
-use std.core.mem.{ UninitBuffer, copyNonOverlapping }
+use std.core.mem.{ copyNonOverlapping }
 use std.core.str.{ str }
 use std.core.slice.{ Slice }
 use std.core.dyn.{ Dyn }
@@ -138,8 +138,8 @@ extend String {
     /// Appends a single Unicode scalar [`c`] encoded as UTF-8 to the end of this string.
     @inline
     pushChar :: fn(inout self, c: char) {
-        tmp := UninitBuffer(u8, 4).new()
-        sl := unsafe { tmp.assumeInitSlice() }
+        tmp: [4]u8 = [0u8, 0u8, 0u8, 0u8]
+        sl: []u8 = tmp
         n := c.encodeUtf8(inout sl)
         self.write(unsafe { sl.sliceUnchecked(0, n) })
     }

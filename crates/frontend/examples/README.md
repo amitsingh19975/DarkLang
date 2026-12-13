@@ -28,7 +28,7 @@ Pass `--release --dump-ir` to inspect the optimized DIL after `OPT` (including S
 | `mode_polymorphic_index_and_box.dk` | Per-mode `Index` overloads (`in self` vs `inout self`), `std.box.Box(T)`, `TypeInfo` / `needsDrop(T)`, and compound `#if` specialization |
 | `caller_return_and_try.dk` | Caller-scope non-local return (`@caller ret: Return(R)` + `return@ret`), pure-Dark postfix `?` (`Result`, `From` conversion, `Option`, chaining), `if-else` / `for` / `while` / `match` / closures, and auto-disarming linear `defer` across `?` |
 | `fallbacks_and_loc.dk` | `a ?? b` defaults, `?? return` / `?? continue`, `?? { ... }` and `?? { |e| ... }` blocks, `$err`, postfix `?`, and run-time `#loc` |
-| `os_and_buffered_io.dk` | `UninitBuffer(u8, N)` stack storage, freestanding `std.core.io` (`Writer.fixedUninit`, `splatByte`, `Reader.fromStr`, `readLine`, `CountingWriter`, `copy`), safe `std.os` (linear `@drop(.explicit) OwnedFd`, `FD_CLOEXEC` `pipe`, `writev`, `readUninit`), and OS-backed `std.io` (`File`, vectored `writev` drains, `readFile`/`writeFile`, `stdoutWriter`, `OsError` -> `IoError` via `?`) |
+| `os_and_buffered_io.dk` | `buf: [N]u8 = _` stack storage, freestanding `std.core.io` (`Writer.fixed`, `splatByte`, `Reader.fromStr`, `readLine`, `CountingWriter`, `copy`), safe `std.os` (linear `@drop(.explicit) OwnedFd`, `FD_CLOEXEC` `pipe`, `writev`, `read`), and OS-backed `std.io` (`File`, vectored `writev` drains, `readFile`/`writeFile`, `stdoutWriter`, `OsError` -> `IoError` via `?`) |
 
 ## Quick Commands
 

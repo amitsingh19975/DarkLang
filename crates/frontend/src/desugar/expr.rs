@@ -392,6 +392,60 @@ impl<'a> Desugarer<'a> {
         Ok(self.node(Kind::Call { f: view_m, args }, vc.target_ty, at))
     }
 
+    /// Materializes a place for an `out []T` argument (supporting `Slice(Uninit(T)) -> Slice(T)` coercion
+    /// and rvalue slices like `out dst.slice(0, k)` or `out vec.spareCapacity()`).
+    fn desugar_out_slice_place(
+        &mut self,
+        at: NodeId,
+        inner: NodeId,
+        param_ty: TypeId,
+        arg_ty: Option<TypeId>,
+        prelude: &mut SmallVec<[CoreId; 2]>,
+    ) -> Result<Place, String> {
+        // Coerce `Slice(Uninit(E))` -> `Slice(E)` when the callee expects `out Slice(P)` where `P` is not `Uninit(_)`.
+        // Use caller's concrete `E` (never callee's possibly-generic `param_ty`) so `Type::Param` cannot leak.
+        if let Some(at_ty) = arg_ty
+            && let (Some(slice_ent), Some(uninit_ent), Some(helper)) = (
+                self.s.well_known.slice,
+                self.s.well_known.uninit,
+                self.s.well_known.uninit_as_out_slice,
+            )
+            && let Type::Nominal { entity: pe, args: pa } = self.s.types.get(param_ty)
+            && *pe == slice_ent
+            && !matches!(
+                pa.first(),
+                Some(CtValue::Type(pelem))
+                    if matches!(self.s.types.get(*pelem), Type::Nominal { entity: ue, .. } if *ue == uninit_ent)
+            )
+            && let Type::Nominal { entity: fe, args: fa } = self.s.types.get(at_ty)
+            && *fe == slice_ent
+            && let Some(CtValue::Type(felem)) = fa.first()
+            && let Type::Nominal { entity: ue, args: ua } = self.s.types.get(*felem)
+            && *ue == uninit_ent
+            && let Some(CtValue::Type(inner_elem)) = ua.first()
+        {
+            let inner_elem = *inner_elem;
+            let out_slice_ty = self.s.types.intern(Type::Nominal {
+                entity: slice_ent,
+                args: Box::new([CtValue::Type(inner_elem)]),
+            });
+            let val = self.expr(inner)?;
+            let args = self.push_args(&[Arg::Value(val)]);
+            let converted = self.node(Kind::Call { f: helper, args }, out_slice_ty, at);
+            let tmp = self.hidden(at, out_slice_ty, true);
+            prelude.push(self.node(Kind::Let { local: tmp, value: converted }, self.unit(), at));
+            return Ok(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: out_slice_ty });
+        }
+        if let Ok(place) = self.place(inner) {
+            return Ok(place);
+        }
+        let val = self.expr(inner)?;
+        let vty = self.ty_of(val);
+        let tmp = self.hidden(at, vty, true);
+        prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), at));
+        Ok(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vty })
+    }
+
     fn desugar_view_coerce_inout_place(
         &mut self,
         at: NodeId,
@@ -1507,10 +1561,11 @@ impl<'a> Desugarer<'a> {
                         out.push(Arg::Value(this.expr(inner)?));
                     }
                 } else if matches!(p_mode, Mode::Inout | Mode::Out) {
-                    if p_mode == Mode::Inout
-                        && let Some(vc) = this.side.view_coerce(a).or_else(|| this.side.view_coerce(inner)).cloned()
-                    {
+                    if let Some(vc) = this.side.view_coerce(a).or_else(|| this.side.view_coerce(inner)).cloned() {
                         let place = this.desugar_view_coerce_inout_place(a, inner, &vc, prelude)?;
+                        out.push(Arg::Place(place));
+                    } else if p_mode == Mode::Out && crate::check::Checker::is_slice_ty(this.s, p.ty) {
+                        let place = this.desugar_out_slice_place(a, inner, p.ty, arg_ty, prelude)?;
                         out.push(Arg::Place(place));
                     } else {
                         out.push(Arg::Place(this.place(inner)?));
@@ -2143,11 +2198,12 @@ impl<'a> Desugarer<'a> {
                         out.push(Arg::Value(self.expr(inner)?));
                     }
                 } else if matches!(p_mode, Mode::Inout | Mode::Out) {
-                    // If an `inout Target` parameter received a `&x` implementing `View(Target, .inout)` or safe `Deref(.inout)`:
-                    if p_mode == Mode::Inout
-                        && let Some(vc) = self.side.view_coerce(a).or_else(|| self.side.view_coerce(inner)).cloned()
-                    {
+                    // If an `inout Target` or `out []T` parameter received a `&x`/`out x` implementing `View(Target, .inout)`:
+                    if let Some(vc) = self.side.view_coerce(a).or_else(|| self.side.view_coerce(inner)).cloned() {
                         let place = self.desugar_view_coerce_inout_place(a, inner, &vc, &mut prelude)?;
+                        out.push(Arg::Place(place));
+                    } else if p_mode == Mode::Out && crate::check::Checker::is_slice_ty(self.s, p.ty) {
+                        let place = self.desugar_out_slice_place(a, inner, p.ty, arg_ty, &mut prelude)?;
                         out.push(Arg::Place(place));
                     } else if p_mode == Mode::Inout
                         && let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
@@ -4165,7 +4221,10 @@ impl<'a> Desugarer<'a> {
                             Err(_) => {
                                 let val_core = self.expr(expr_node)?;
                                 let tmp = self.hidden(expr_node, expr_ty, false);
-                                self.owned_targets.push((super::core::DropTarget::Local(tmp), expr_ty));
+                                // a copy of what has an owner (a borrowed parameter, a field of one) is not freed
+                                if !self.reads_a_place(expr_node) {
+                                    self.owned_targets.push((super::core::DropTarget::Local(tmp), expr_ty));
+                                }
                                 outer_stmts.push(self.node(Kind::Let { local: tmp, value: val_core }, unit, expr_node));
                                 Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: expr_ty }
                             }

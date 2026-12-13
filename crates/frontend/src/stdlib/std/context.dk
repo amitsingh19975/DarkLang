@@ -47,7 +47,6 @@ use std.core.ptr.{ Ptr }
 use std.core.option.{ Option }
 use std.core.fmt.{ Text }
 use std.core.loc.{ Loc }
-use std.core.mem.{ UninitBuffer }
 use std.io.{ stderrWriter }
 use std.any.{ AnyView }
 use .allocator.{ Allocator }
@@ -171,8 +170,8 @@ extend Logger {
 @private
 writeLog :: fn(level: LogLevel, message: Text, at: Loc) {
     _ = at
-    storage := UninitBuffer(u8, 512).new()
-    w := stderrWriter(storage.asUninit())
+    storage: [512]u8 = _
+    w := stderrWriter(out storage)
     _ = w.writeText(f"{level.label()}: ")
     _ = w.writeText(message)
     _ = w.writeByte(10u8)

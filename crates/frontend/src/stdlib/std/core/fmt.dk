@@ -9,7 +9,7 @@ use .array.{ FixedArray }
 use .base
 use .char.{ char }
 use .dyn.{ Dyn }
-use .mem.{ UninitBuffer, UninitSlice, copyNonOverlapping }
+use .mem.{ copyNonOverlapping, fill }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
@@ -46,8 +46,8 @@ extend Dyn(Writer) {
     /// Writes a single byte [`b`] to this writer.
     @inline
     writeByte :: fn(inout self, b: u8) {
-        buf := UninitBuffer(u8, 1).new()
-        self.write(buf.initFill(b))
+        buf: [1]u8 = [b]
+        self.write(buf)
     }
 }
 
@@ -56,8 +56,8 @@ writeRepeated :: fn(w: inout Dyn(Writer), byte: u8, count: usize) {
     if count == 0 {
         return
     }
-    chunkBuf := UninitBuffer(u8, 64).new()
-    chunk := chunkBuf.initFill(byte)
+    chunkBuf: [64]u8 = _
+    chunk := fill(out chunkBuf, byte)
     rem := count
     while rem >= 64 {
         w.write(chunk)
@@ -86,21 +86,11 @@ FixedWriter :: struct {
 }
 
 extend FixedWriter {
-    /// Creates a [`FixedWriter`] backed by uninitialized storage [`dst`].
+    /// Creates a [`FixedWriter`] backed by caller-supplied buffer [`dst`].
     @inline
-    fromUninit :: fn(dst: UninitSlice(u8)) -> Self from(dst) {
+    fromBuf :: fn(dst: out Slice(u8)) -> Self from(dst) {
         return .{
-            buf = unsafe { dst.assumeInit() },
-            len = 0,
-            truncated = false,
-        }
-    }
-
-    /// Creates a [`FixedWriter`] backed by an existing mutable byte slice [`dst`].
-    @inline
-    fromSlice :: fn(dst: Slice(u8)) -> Self from(dst) {
-        return .{
-            buf = dst,
+            buf = unsafe { dst.sliceUnchecked(0usize, dst.len()) },
             len = 0,
             truncated = false,
         }
@@ -188,11 +178,11 @@ extend CountingWriter: Writer {
     }
 }
 
-/// Formats interpolated [`Text`] [`t`] directly into uninitialized buffer [`dst`] without allocating.
+/// Formats interpolated [`Text`] [`t`] directly into buffer [`dst`] without allocating.
 ///
 /// Returns `.some(s)` referencing the formatted UTF-8 prefix if it fit completely, or `.none` on overflow.
-bufPrint :: fn(dst: UninitSlice(u8), t: Text) -> Option(str) from(dst) {
-    fw := FixedWriter.fromUninit(dst)
+bufPrint :: fn(dst: out Slice(u8), t: Text) -> Option(str) from(dst) {
+    fw := FixedWriter.fromBuf(out dst)
     t.writeTo(&fw)
     if fw.isTruncated() {
         return .none
@@ -662,13 +652,8 @@ w.write("\\t".asBytes())
 } else if b == 0u8 {
 w.write("\\0".asBytes())
 } else {
-esc := UninitBuffer(u8, 4).new()
-u := esc.asUninit()
-u.writeAt(0, '\\')
-u.writeAt(1, 'x')
-u.writeAt(2, hexDigitLower((b >>% 4u8) & 0xFu8))
-u.writeAt(3, hexDigitLower(b & 0xFu8))
-w.write(unsafe { u.assumeInit() })
+esc: [4]u8 = ['\\', 'x', hexDigitLower((b >>% 4u8) & 0xFu8), hexDigitLower(b & 0xFu8)]
+w.write(esc)
 }
 }
 
@@ -715,8 +700,8 @@ formatUint64 :: fn(val: u64, w: inout Dyn(Writer), f: Format) {
 @private(file)
 formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: Format) {
     // Max length for u64: 64 binary digits + 15 separators = 79 bytes -> 96-byte stack buffer
-    buf := UninitBuffer(u8, 96).new()
-    u := buf.asUninit()
+    buf: [96]u8 = _
+    u := unsafe { Slice(u8).fromRaw(Ptr.of(buf).cast(u8), 96usize) }
     pos: usize = 96
     v := mag
 
@@ -724,17 +709,17 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
         .hex => {
             if v == 0u64 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u64 {
                     if f.thousands && group == 4 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     pos = pos -% 1
-                    u.writeAt(pos, hexDigitLower((v & 0xFu64).to(u8, .wrap)))
+                    u[pos] = hexDigitLower((v & 0xFu64).to(u8, .wrap))
                     v = v >>% 4u64
                     group = group +% 1
                 }
@@ -743,17 +728,17 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
         .upperHex => {
             if v == 0u64 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u64 {
                     if f.thousands && group == 4 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     pos = pos -% 1
-                    u.writeAt(pos, hexDigitUpper((v & 0xFu64).to(u8, .wrap)))
+                    u[pos] = hexDigitUpper((v & 0xFu64).to(u8, .wrap))
                     v = v >>% 4u64
                     group = group +% 1
                 }
@@ -762,17 +747,17 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
         .binary => {
             if v == 0u64 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u64 {
                     if f.thousands && group == 4 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     pos = pos -% 1
-                    u.writeAt(pos, 48u8 +% (v & 1u64).to(u8, .wrap))
+                    u[pos] = 48u8 +% (v & 1u64).to(u8, .wrap)
                     v = v >>% 1u64
                     group = group +% 1
                 }
@@ -781,17 +766,17 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
         .octal => {
             if v == 0u64 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u64 {
                     if f.thousands && group == 3 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     pos = pos -% 1
-                    u.writeAt(pos, 48u8 +% (v & 7u64).to(u8, .wrap))
+                    u[pos] = 48u8 +% (v & 7u64).to(u8, .wrap)
                     v = v >>% 3u64
                     group = group +% 1
                 }
@@ -800,7 +785,7 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
         _ => {
             if v == 0u64 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else if !f.thousands {
                 table := DEC_PAIR_TABLE.asBytes()
                 while v >= 100u64 {
@@ -808,31 +793,31 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
                     rem := (v -% (q *% 100u64)).to(usize)
                     idx := rem *% 2
                     pos = pos -% 2
-                    u.writeAt(pos, table[idx])
-                    u.writeAt(pos +% 1, table[idx +% 1])
+                    u[pos] = table[idx]
+                    u[pos +% 1] = table[idx +% 1]
                     v = q
                 }
                 if v >= 10u64 {
                     idx := v.to(usize) *% 2
                     pos = pos -% 2
-                    u.writeAt(pos, table[idx])
-                    u.writeAt(pos +% 1, table[idx +% 1])
+                    u[pos] = table[idx]
+                    u[pos +% 1] = table[idx +% 1]
                 } else {
                     pos = pos -% 1
-                    u.writeAt(pos, 48u8 +% v.to(u8, .wrap))
+                    u[pos] = 48u8 +% v.to(u8, .wrap)
                 }
             } else {
                 group: usize = 0
                 while v > 0u64 {
                     if group == 3 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     q := v / 10u64
                     rem := (v -% (q *% 10u64)).to(u8, .wrap)
                     pos = pos -% 1
-                    u.writeAt(pos, 48u8 +% rem)
+                    u[pos] = 48u8 +% rem
                     v = q
                     group = group +% 1
                 }
@@ -840,7 +825,7 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
         }
     }
 
-    full := unsafe { u.assumeInit() }
+    full := u
     digits := unsafe { full.sliceUnchecked(pos, 96) }
     isNonDecimal := f.style == .hex || f.style == .upperHex || f.style == .binary || f.style == .octal
     sign := if isNonDecimal { Slice(u8).empty() } else { signSlice(isNeg, f.sign) }
@@ -851,8 +836,8 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
 @private(file)
 formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f: Format) {
     // Max length for u128: 128 binary digits + 31 separators = 159 bytes -> 192-byte stack buffer
-    buf := UninitBuffer(u8, 192).new()
-    u := buf.asUninit()
+    buf: [192]u8 = _
+    u := unsafe { Slice(u8).fromRaw(Ptr.of(buf).cast(u8), 192usize) }
     pos: usize = 192
     v := mag
 
@@ -860,17 +845,17 @@ formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f:
         .hex => {
             if v == 0u128 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u128 {
                     if f.thousands && group == 4 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     pos = pos -% 1
-                    u.writeAt(pos, hexDigitLower((v & 0xFu128).to(u8, .wrap)))
+                    u[pos] = hexDigitLower((v & 0xFu128).to(u8, .wrap))
                     v = v >>% 4u128
                     group = group +% 1
                 }
@@ -879,17 +864,17 @@ formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f:
         .upperHex => {
             if v == 0u128 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u128 {
                     if f.thousands && group == 4 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     pos = pos -% 1
-                    u.writeAt(pos, hexDigitUpper((v & 0xFu128).to(u8, .wrap)))
+                    u[pos] = hexDigitUpper((v & 0xFu128).to(u8, .wrap))
                     v = v >>% 4u128
                     group = group +% 1
                 }
@@ -898,17 +883,17 @@ formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f:
         .binary => {
             if v == 0u128 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u128 {
                     if f.thousands && group == 4 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     pos = pos -% 1
-                    u.writeAt(pos, 48u8 +% (v & 1u128).to(u8, .wrap))
+                    u[pos] = 48u8 +% (v & 1u128).to(u8, .wrap)
                     v = v >>% 1u128
                     group = group +% 1
                 }
@@ -917,17 +902,17 @@ formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f:
         .octal => {
             if v == 0u128 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u128 {
                     if f.thousands && group == 3 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     pos = pos -% 1
-                    u.writeAt(pos, 48u8 +% (v & 7u128).to(u8, .wrap))
+                    u[pos] = 48u8 +% (v & 7u128).to(u8, .wrap)
                     v = v >>% 3u128
                     group = group +% 1
                 }
@@ -936,19 +921,19 @@ formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f:
         _ => {
             if v == 0u128 {
                 pos = pos -% 1
-                u.writeAt(pos, '0')
+                u[pos] = '0'
             } else {
                 group: usize = 0
                 while v > 0u128 {
                     if f.thousands && group == 3 {
                         pos = pos -% 1
-                        u.writeAt(pos, ',')
+                        u[pos] = ','
                         group = 0
                     }
                     q := v / 10u128
                     rem := (v -% (q *% 10u128)).to(u8, .wrap)
                     pos = pos -% 1
-                    u.writeAt(pos, 48u8 +% rem)
+                    u[pos] = 48u8 +% rem
                     v = q
                     group = group +% 1
                 }
@@ -956,7 +941,7 @@ formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f:
         }
     }
 
-    full := unsafe { u.assumeInit() }
+    full := u
     digits := unsafe { full.sliceUnchecked(pos, 192) }
     isNonDecimal := f.style == .hex || f.style == .upperHex || f.style == .binary || f.style == .octal
     sign := if isNonDecimal { Slice(u8).empty() } else { signSlice(isNeg, f.sign) }
@@ -1086,14 +1071,14 @@ normalizeDec10 :: fn(v: f64) -> (f64, i32) {
 
 /// Writes `u64` integer `val` as exactly `count` decimal ASCII digits into `dst[0..count]`.
 @private(file)
-writeFixedDigitsU64 :: fn(dst: inout UninitSlice(u8), val: u64, count: usize) {
+writeFixedDigitsU64 :: fn(dst: out Slice(u8), val: u64, count: usize) {
     v := val
     i := count
     while i > 0 {
         i = i -% 1
         q := v / 10u64
         rem := (v -% (q *% 10u64)).to(u8, .wrap)
-        dst.writeAt(i, 48u8 +% rem)
+        dst[i] = 48u8 +% rem
         v = q
     }
 }
@@ -1122,8 +1107,8 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
     isExpStyle := f.style == .exp || f.style == .upperExp
 
     // Stack output buffer for formatted mantissa + exponent (up to 400 chars for extreme exponents).
-    outBuf := UninitBuffer(u8, 400).new()
-    obuf := outBuf.asUninit()
+    outBuf: [400]u8 = _
+    obuf := unsafe { Slice(u8).fromRaw(Ptr.of(outBuf).cast(u8), 400usize) }
     outLen: usize = 0
 
     if isExpStyle {
@@ -1134,8 +1119,8 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
             mant = pair.0
             exp10 = pair.1
         }
-        sigBuf := UninitBuffer(u8, 24).new()
-        sigU := sigBuf.asUninit()
+        sigBuf: [24]u8 = _
+        sigU := unsafe { Slice(u8).fromRaw(Ptr.of(sigBuf).cast(u8), 24usize) }
         sigLen: usize = 1
         extraZeros: usize = 0
 
@@ -1147,7 +1132,7 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                 if isZero {
                     i: usize = 0
                     while i < capSig {
-                        sigU.writeAt(i, '0')
+                        sigU[i] = '0'
                         i = i +% 1
                     }
                     sigLen = capSig
@@ -1159,13 +1144,13 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                         rounded = rounded / 10u64
                         exp10 = exp10 +% 1i32
                     }
-                    writeFixedDigitsU64(inout sigU, rounded, capSig)
+                    writeFixedDigitsU64(out sigU, rounded, capSig)
                     sigLen = capSig
                 }
             }
             .none => {
                 if isZero {
-                    sigU.writeAt(0, '0')
+                    sigU[0] = '0'
                     sigLen = 1
                 } else {
                     scale := pow10Small(defaultSig -% 1)
@@ -1175,9 +1160,9 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                         rounded = rounded / 10u64
                         exp10 = exp10 +% 1i32
                     }
-                    writeFixedDigitsU64(inout sigU, rounded, defaultSig)
+                    writeFixedDigitsU64(out sigU, rounded, defaultSig)
                     sigLen = defaultSig
-                    sigInit := unsafe { sigU.assumeInit() }
+                    sigInit := sigU
                     while sigLen > 1 && sigInit[sigLen -% 1] == '0' {
                         sigLen = sigLen -% 1
                     }
@@ -1185,29 +1170,29 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
             }
         }
 
-        sigSl := unsafe { sigU.assumeInit() }
-        obuf.writeAt(outLen, sigSl[0])
+        sigSl := sigU
+        obuf[outLen] = sigSl[0]
         outLen = outLen +% 1
         if sigLen > 1 || extraZeros > 0 {
-            obuf.writeAt(outLen, '.')
+            obuf[outLen] = '.'
             outLen = outLen +% 1
             i: usize = 1
             while i < sigLen && outLen < 380 {
-                obuf.writeAt(outLen, sigSl[i])
+                obuf[outLen] = sigSl[i]
                 outLen = outLen +% 1
                 i = i +% 1
             }
             z: usize = 0
             while z < extraZeros && outLen < 380 {
-                obuf.writeAt(outLen, '0')
+                obuf[outLen] = '0'
                 outLen = outLen +% 1
                 z = z +% 1
             }
         }
-        obuf.writeAt(outLen, if f.style == .upperExp { 'E' } else { 'e' })
+        obuf[outLen] = if f.style == .upperExp { 'E' } else { 'e' }
         outLen = outLen +% 1
         eAbs: u32 = if exp10 < 0i32 {
-            obuf.writeAt(outLen, '-')
+            obuf[outLen] = '-'
             outLen = outLen +% 1
             (0i32 -% exp10).to(u32, .wrap)
         } else {
@@ -1215,23 +1200,23 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
         }
         // Write exponent digits without leading zeros (e.g. `e0`, `e-3`, `e12`).
         if eAbs >= 100u32 {
-            obuf.writeAt(outLen, 48u8 +% (eAbs / 100u32).to(u8, .wrap))
+            obuf[outLen] = 48u8 +% (eAbs / 100u32).to(u8, .wrap)
             outLen = outLen +% 1
             eAbs = eAbs % 100u32
-            obuf.writeAt(outLen, 48u8 +% (eAbs / 10u32).to(u8, .wrap))
+            obuf[outLen] = 48u8 +% (eAbs / 10u32).to(u8, .wrap)
             outLen = outLen +% 1
-            obuf.writeAt(outLen, 48u8 +% (eAbs % 10u32).to(u8, .wrap))
+            obuf[outLen] = 48u8 +% (eAbs % 10u32).to(u8, .wrap)
             outLen = outLen +% 1
         } else if eAbs >= 10u32 {
-            obuf.writeAt(outLen, 48u8 +% (eAbs / 10u32).to(u8, .wrap))
+            obuf[outLen] = 48u8 +% (eAbs / 10u32).to(u8, .wrap)
             outLen = outLen +% 1
-            obuf.writeAt(outLen, 48u8 +% (eAbs % 10u32).to(u8, .wrap))
+            obuf[outLen] = 48u8 +% (eAbs % 10u32).to(u8, .wrap)
             outLen = outLen +% 1
         } else {
-            obuf.writeAt(outLen, 48u8 +% eAbs.to(u8, .wrap))
+            obuf[outLen] = 48u8 +% eAbs.to(u8, .wrap)
             outLen = outLen +% 1
         }
-        outFull := unsafe { obuf.assumeInit() }
+        outFull := obuf
         writeNumericPadded(inout w, sign, Slice(u8).empty(), unsafe { outFull.sliceUnchecked(0, outLen) }, f)
         return
     }
@@ -1240,14 +1225,14 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
     match f.precision {
         .some(prec) => {
             if isZero {
-                obuf.writeAt(outLen, '0')
+                obuf[outLen] = '0'
                 outLen = outLen +% 1
                 if prec > 0 {
-                    obuf.writeAt(outLen, '.')
+                    obuf[outLen] = '.'
                     outLen = outLen +% 1
                     p: usize = 0
                     while p < prec && outLen < 395 {
-                        obuf.writeAt(outLen, '0')
+                        obuf[outLen] = '0'
                         outLen = outLen +% 1
                         p = p +% 1
                     }
@@ -1260,14 +1245,14 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                 totalSigI32 := exp10 +% 1i32 +% precI32
                 if totalSigI32 < 0i32 {
                     // Rounds strictly to 0.00...0
-                    obuf.writeAt(outLen, '0')
+                    obuf[outLen] = '0'
                     outLen = outLen +% 1
                     if prec > 0 {
-                        obuf.writeAt(outLen, '.')
+                        obuf[outLen] = '.'
                         outLen = outLen +% 1
                         p: usize = 0
                         while p < prec && outLen < 395 {
-                            obuf.writeAt(outLen, '0')
+                            obuf[outLen] = '0'
                             outLen = outLen +% 1
                             p = p +% 1
                         }
@@ -1276,27 +1261,27 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                     // Value is in [0.1, 1.0) * 10^(-prec): rounds to 1 ULP if >= 5.0
                     roundUp := mant >= 5.0
                     if prec == 0 {
-                        obuf.writeAt(outLen, if roundUp { '1' } else { '0' })
+                        obuf[outLen] = if roundUp { '1' } else { '0' }
                         outLen = outLen +% 1
                     } else {
-                        obuf.writeAt(outLen, '0')
+                        obuf[outLen] = '0'
                         outLen = outLen +% 1
-                        obuf.writeAt(outLen, '.')
+                        obuf[outLen] = '.'
                         outLen = outLen +% 1
                         p: usize = 0
                         while p +% 1 < prec && outLen < 394 {
-                            obuf.writeAt(outLen, '0')
+                            obuf[outLen] = '0'
                             outLen = outLen +% 1
                             p = p +% 1
                         }
-                        obuf.writeAt(outLen, if roundUp { '1' } else { '0' })
+                        obuf[outLen] = if roundUp { '1' } else { '0' }
                         outLen = outLen +% 1
                     }
                 } else {
                     totalSig := totalSigI32.to(usize)
                     capSig := if totalSig <= 16 { totalSig } else { 16 }
-                    sigBuf := UninitBuffer(u8, 24).new()
-                    sigU := sigBuf.asUninit()
+                    sigBuf: [24]u8 = _
+                    sigU := unsafe { Slice(u8).fromRaw(Ptr.of(sigBuf).cast(u8), 24usize) }
                     scale := pow10Small(capSig -% 1)
                     rounded := roundToU64(mant * scale)
                     limit := roundToU64(scale * 10.0)
@@ -1305,23 +1290,23 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                         exp10 = exp10 +% 1i32
                         totalSig = totalSig +% 1
                     }
-                    writeFixedDigitsU64(inout sigU, rounded, capSig)
-                    sigSl := unsafe { sigU.assumeInit() }
+                    writeFixedDigitsU64(out sigU, rounded, capSig)
+                    sigSl := sigU
 
                     // Emit integer part
                     if exp10 < 0i32 {
-                        obuf.writeAt(outLen, '0')
+                        obuf[outLen] = '0'
                         outLen = outLen +% 1
                     } else {
                         intDigits := (exp10 +% 1i32).to(usize)
                         i: usize = 0
                         while i < intDigits && outLen < 395 {
                             if f.thousands && i > 0 && ((intDigits -% i) % 3) == 0 {
-                                obuf.writeAt(outLen, ',')
+                                obuf[outLen] = ','
                                 outLen = outLen +% 1
                             }
                             ch := if i < capSig { sigSl[i] } else { '0' }
-                            obuf.writeAt(outLen, ch)
+                            obuf[outLen] = ch
                             outLen = outLen +% 1
                             i = i +% 1
                         }
@@ -1329,13 +1314,13 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
 
                     // Emit fractional part
                     if prec > 0 {
-                        obuf.writeAt(outLen, '.')
+                        obuf[outLen] = '.'
                         outLen = outLen +% 1
                         if exp10 < 0i32 {
                             leadZeros := (0i32 -% exp10 -% 1i32).to(usize)
                             z: usize = 0
                             while z < leadZeros && outLen < 395 {
-                                obuf.writeAt(outLen, '0')
+                                obuf[outLen] = '0'
                                 outLen = outLen +% 1
                                 z = z +% 1
                             }
@@ -1343,7 +1328,7 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                             i: usize = 0
                             while i < rem && outLen < 395 {
                                 ch := if i < capSig { sigSl[i] } else { '0' }
-                                obuf.writeAt(outLen, ch)
+                                obuf[outLen] = ch
                                 outLen = outLen +% 1
                                 i = i +% 1
                             }
@@ -1353,7 +1338,7 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                             while p < prec && outLen < 395 {
                                 idx := start +% p
                                 ch := if idx < capSig { sigSl[idx] } else { '0' }
-                                obuf.writeAt(outLen, ch)
+                                obuf[outLen] = ch
                                 outLen = outLen +% 1
                                 p = p +% 1
                             }
@@ -1364,20 +1349,20 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
         }
         .none => {
             if isZero {
-                obuf.writeAt(outLen, '0')
+                obuf[outLen] = '0'
                 outLen = outLen +% 1
                 if isDebug {
-                    obuf.writeAt(outLen, '.')
+                    obuf[outLen] = '.'
                     outLen = outLen +% 1
-                    obuf.writeAt(outLen, '0')
+                    obuf[outLen] = '0'
                     outLen = outLen +% 1
                 }
             } else {
                 pair := normalizeDec10(absVal)
                 mant := pair.0
                 exp10 := pair.1
-                sigBuf := UninitBuffer(u8, 24).new()
-                sigU := sigBuf.asUninit()
+                sigBuf: [24]u8 = _
+                sigU := unsafe { Slice(u8).fromRaw(Ptr.of(sigBuf).cast(u8), 24usize) }
                 scale := pow10Small(defaultSig -% 1)
                 rounded := roundToU64(mant * scale)
                 limit := roundToU64(scale * 10.0)
@@ -1385,8 +1370,8 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                     rounded = rounded / 10u64
                     exp10 = exp10 +% 1i32
                 }
-                writeFixedDigitsU64(inout sigU, rounded, defaultSig)
-                sigSl := unsafe { sigU.assumeInit() }
+                writeFixedDigitsU64(out sigU, rounded, defaultSig)
+                sigSl := sigU
                 sigLen := defaultSig
                 while sigLen > 1 && sigSl[sigLen -% 1] == '0' {
                     sigLen = sigLen -% 1
@@ -1398,20 +1383,20 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                     return
                 }
                 if exp10 < 0i32 {
-                    obuf.writeAt(outLen, '0')
+                    obuf[outLen] = '0'
                     outLen = outLen +% 1
-                    obuf.writeAt(outLen, '.')
+                    obuf[outLen] = '.'
                     outLen = outLen +% 1
                     leadZeros := (0i32 -% exp10 -% 1i32).to(usize)
                     z: usize = 0
                     while z < leadZeros {
-                        obuf.writeAt(outLen, '0')
+                        obuf[outLen] = '0'
                         outLen = outLen +% 1
                         z = z +% 1
                     }
                     i: usize = 0
                     while i < sigLen {
-                        obuf.writeAt(outLen, sigSl[i])
+                        obuf[outLen] = sigSl[i]
                         outLen = outLen +% 1
                         i = i +% 1
                     }
@@ -1420,27 +1405,27 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
                     i: usize = 0
                     while i < intDigits {
                         if f.thousands && i > 0 && ((intDigits -% i) % 3) == 0 {
-                            obuf.writeAt(outLen, ',')
+                            obuf[outLen] = ','
                             outLen = outLen +% 1
                         }
                         ch := if i < sigLen { sigSl[i] } else { '0' }
-                        obuf.writeAt(outLen, ch)
+                        obuf[outLen] = ch
                         outLen = outLen +% 1
                         i = i +% 1
                     }
                     if sigLen > intDigits {
-                        obuf.writeAt(outLen, '.')
+                        obuf[outLen] = '.'
                         outLen = outLen +% 1
                         j := intDigits
                         while j < sigLen {
-                            obuf.writeAt(outLen, sigSl[j])
+                            obuf[outLen] = sigSl[j]
                             outLen = outLen +% 1
                             j = j +% 1
                         }
                     } else if isDebug {
-                        obuf.writeAt(outLen, '.')
+                        obuf[outLen] = '.'
                         outLen = outLen +% 1
-                        obuf.writeAt(outLen, '0')
+                        obuf[outLen] = '0'
                         outLen = outLen +% 1
                     }
                 }
@@ -1448,7 +1433,7 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
         }
     }
 
-    outFull := unsafe { obuf.assumeInit() }
+    outFull := obuf
     writeNumericPadded(inout w, sign, Slice(u8).empty(), unsafe { outFull.sliceUnchecked(0, outLen) }, f)
 }
 
@@ -1505,8 +1490,8 @@ extend char: Display, Debug {
     /// Formats this Unicode scalar character as UTF-8, padded according to [`f`].
     @inline
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
-        buf := UninitBuffer(u8, 4).new()
-        sl := unsafe { buf.assumeInitSlice() }
+        buf: [4]u8 = [0u8, 0u8, 0u8, 0u8]
+        sl: []u8 = buf
         n := self.encodeUtf8(inout sl)
         encoded := unsafe { sl.sliceUnchecked(0, n) }
         if f.width.isNone() && f.precision.isNone() {
@@ -1528,8 +1513,8 @@ extend char: Display, Debug {
                 w.writeByte(b)
             }
         } else {
-            buf := UninitBuffer(u8, 4).new()
-            sl := unsafe { buf.assumeInitSlice() }
+            buf: [4]u8 = [0u8, 0u8, 0u8, 0u8]
+            sl: []u8 = buf
             n := self.encodeUtf8(inout sl)
             w.write(unsafe { sl.sliceUnchecked(0, n) })
         }

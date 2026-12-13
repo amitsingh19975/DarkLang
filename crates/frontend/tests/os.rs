@@ -283,7 +283,6 @@ fn safe_os_pipe_file_dir_dup_seek_writev_and_linear_cleanup_end_to_end() {
     let src = format!(
         r#"
 os :: use std.os
-use std.core.mem.{{ UninitBuffer }}
 use std.core.slice.{{ Slice }}
 use std.core.result.{{ Result }}
 
@@ -321,13 +320,13 @@ runAll :: fn() -> Result(usize, os.OsError) {{
     w.close()?
 
     // Read directly into uninitialized stack buffer (zero pre-zeroing, returns exact initialized Slice(u8)!)
-    buf := UninitBuffer(u8, 16).new()
-    data := r.readUninit(buf.asUninit())?
+    buf: [16]u8 = _
+    data := r.read(out buf)?
     nRead := data.len()
     assert(nRead == 10)
     assert(data[0] == 104u8 && data[4] == 100u8 && data[9] == 63u8)
     // EOF once all writers are closed
-    eof := r.readUninit(buf.asUninit())?
+    eof := r.read(out buf)?
     assert(eof.len() == 0)
     r.close()?
 
@@ -386,9 +385,9 @@ runAll :: fn() -> Result(usize, os.OsError) {{
         .err(e) => assert(e.kind() == .notFound),
     }}
 
-    // 4. currentDir into UninitBuffer (zero #ir, zero pre-zeroing!)
-    cwdBuf := UninitBuffer(u8, 1024).new()
-    cwd := os.currentDir(cwdBuf.asUninit())?
+    // 4. currentDir into uninitialized stack buffer (zero #ir, zero pre-zeroing!)
+    cwdBuf: [1024]u8 = _
+    cwd := os.currentDir(out cwdBuf)?
     assert(cwd.len() > 0)
 
     return .ok(nRead + pr + pw)

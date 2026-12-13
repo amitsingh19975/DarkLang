@@ -1468,7 +1468,10 @@ impl<'a> Desugarer<'a> {
                         Ok(self.bind_discarded_temp(v, n))
                     };
                 }
-                if t.kind(value) == K::None {
+                let is_uninit_val = t.kind(value) == K::None
+                    || t.kind(value) == K::Hole
+                    || (t.kind(value) == K::Name && self.ident(value) == Some(self.s.common.wildcard));
+                if is_uninit_val {
                     let ty = self.side.ty(n).ok_or_else(|| self.not_yet(n, "a local of no type"))?;
                     let local = self.local(n, ty);
                     // Uninitialized locals (`x: T`) live in a stack slot so `out` calls and later assignments write in place.
@@ -1489,7 +1492,10 @@ impl<'a> Desugarer<'a> {
                     return Ok(self.node(Kind::Unit, unit, n));
                 }
                 let value = t.child(n, 3);
-                if t.kind(value) == K::None {
+                let is_uninit_val = t.kind(value) == K::None
+                    || t.kind(value) == K::Hole
+                    || (t.kind(value) == K::Name && self.ident(value) == Some(self.s.common.wildcard));
+                if is_uninit_val {
                     return Ok(self.node(Kind::Unit, unit, n));
                 }
                 let ty = self.side.ty(n).ok_or_else(|| self.not_yet(n, "a local constant of no type"))?;

@@ -713,6 +713,7 @@ impl Walk {
         }
         let mut scope_stack: SmallVec<[(usize, NodeId, ScopeKind); 8]> = SmallVec::new();
         let mut raw_holes: SmallVec<[NodeId; 4]> = SmallVec::new();
+        let mut uninit_var_holes: dark_lang_adt::map::FastSet<NodeId> = Default::default();
 
         // Single backwards pass over post-order nodes: a parent precedes its descendants, so `#run` jumps straight over
         // its child subtree and `Quote` skips its descendants in one pass.
@@ -737,6 +738,16 @@ impl Walk {
                     let ty = tree.child(n, 2);
                     if tree.kind(ty) != K::None {
                         skip_subtree(tree, side, ty);
+                    }
+                    if tree.kind(n) == K::Var {
+                        // `x: T = _` declares an uninitialized local — never treat a bare `_` RHS as a lambda hole.
+                        let val = tree.child(n, 3);
+                        if tree.kind(val) == K::Hole
+                            || (tree.kind(val) == K::Name
+                                && tree.token(val).is_some_and(|tok| tokens.get_token_text(tok) == "_"))
+                        {
+                            uninit_var_holes.insert(val);
+                        }
                     }
                 }
                 // `e.(T)`: the type is folded by its node
@@ -832,10 +843,13 @@ impl Walk {
                     scope_stack.push((first(tree, n).index(), n, ScopeKind::ValueBlock));
                 }
                 K::Hole | K::Rest => {
-                    raw_holes.push(n);
+                    if !uninit_var_holes.contains(&n) {
+                        raw_holes.push(n);
+                    }
                 }
                 K::Name => {
-                    if let Some(tok) = tree.token(n)
+                    if !uninit_var_holes.contains(&n)
+                        && let Some(tok) = tree.token(n)
                         && tokens.get_token_text(tok) == "_"
                     {
                         raw_holes.push(n);

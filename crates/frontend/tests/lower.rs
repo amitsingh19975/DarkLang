@@ -5907,7 +5907,7 @@ main :: fn() -> i64 {
 fn core_mem_part4_align_layout_uninit_slice_and_find_not_byte() {
     let src = r#"
 mem :: use std.core.mem
-use std.core.mem.{ Align, Layout, UninitSlice, sizeOf, alignOf, offsetOf }
+use std.core.mem.{ Align, Layout, sizeOf, alignOf, offsetOf }
 use std.core.option.{ Option }
 use std.core.slice.{ Slice }
 
@@ -5953,32 +5953,16 @@ evalMemPart4 :: fn() -> i64 {
     rep := match unpadded.repeat(4) { .some(pair) => pair, .none => return -21 }
     if rep.1 != 16 || rep.0.size != 64 || rep.0.align != a8 { return -22 }
 
-    // 4. `UninitSlice(T)`: safe initialization returning `Slice(T)` without caller `unsafe`
-    rawInts: [16]i64 = unsafe { mem.zeroed([16]i64) }
-    rawIntSl: Slice(i64) = rawInts
-    uInts := unsafe { UninitSlice(i64).fromRaw(rawIntSl.asPtr(), 16) }
-    if uInts.len() != 16 || uInts.isEmpty() { return -23 }
+    // 4. Uninitialized stack buffers (`buf: [N]T = _`) + `out []T` primitives (`mem.fill`, `mem.copyInto`)
+    rawInts: [16]i64 = _
+    filled := mem.fill(out rawInts, 7i64)
+    if filled.len() != 16 || filled[0] != 7 || filled[15] != 7 { return -24 }
 
-    // Split + `initFill` + `initWith` closure
-    halves := uInts.splitAt(6)
-    filled := halves.0.initFill(7i64)
-    if filled.len() != 6 || filled[0] != 7 || filled[5] != 7 { return -24 }
-
-    gen := halves.1.initWith({ |idx| idx.to(i64) * 10 + 1 })
-    if gen.len() != 10 || gen[0] != 1 || gen[9] != 91 { return -25 }
-
-    // `initPrefixCopy` + `initPrefixFill` + `initZeroed`
-    rawBytes: [16]u8 = unsafe { mem.zeroed([16]u8) }
-    rawByteSl: Slice(u8) = rawBytes
-    uBytes := unsafe { UninitSlice(u8).fromRaw(rawByteSl.asPtr(), 16) }
+    rawBytes: [16]u8 = _
     srcBytes: [4]u8 = [10u8, 20u8, 30u8, 40u8]
     srcSl: Slice(u8) = srcBytes
-    p1 := uBytes.initPrefixCopy(srcSl)
-    if p1.0.len() != 4 || p1.0[0] != 10u8 || p1.0[3] != 40u8 || p1.1.len() != 12 { return -26 }
-    p2 := p1.1.initPrefixFill(4, 0xFFu8)
-    if p2.0.len() != 4 || p2.0[0] != 0xFFu8 || p2.0[3] != 0xFFu8 || p2.1.len() != 8 { return -27 }
-    zRest := unsafe { p2.1.initZeroed() }
-    if zRest.len() != 8 || zRest[0] != 0u8 || zRest[7] != 0u8 { return -28 }
+    p1 := mem.copyInto(out rawBytes, srcSl)
+    if p1.len() != 4 || p1[0] != 10u8 || p1[3] != 40u8 { return -26 }
 
     // 5. `fillBytes`, `copyBytes`, and `findNotByte` across short (<8), 8..15, 16..63, and 64+ buffers
     buf80: [80]u8 = unsafe { mem.zeroed([80]u8) }

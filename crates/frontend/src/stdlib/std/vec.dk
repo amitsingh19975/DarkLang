@@ -12,7 +12,7 @@ use std.core.iter.{ Shaped }
 use std.core.marker.{ Copy, Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
-use std.core.mem.{ UninitSlice, copyNonOverlapping, sizeOf, isZst, forget, dropFn }
+use std.core.mem.{ Uninit, copyNonOverlapping, sizeOf, isZst, forget, dropFn }
 use std.core.slice.{ Slice }
 use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
@@ -21,6 +21,7 @@ use .allocator.{ Align, Allocator }
 ///
 /// Type shorthand: `[..]T`.
 @compiler(Vec)
+@invariant(self.len <= self.buf.len())
 Vec :: struct($T: type) {
     /// Backing capacity buffer (`self.buf.len()` is the allocated capacity in elements).
     @private(file)
@@ -64,7 +65,7 @@ extend Vec($T) {
     /// Returns the allocated capacity in elements.
     @inline
     cap :: fn(in self) -> usize {
-        if isZst(T) {
+        #if isZst(T) {
             return ~0
         }
         return self.buf.len()
@@ -102,19 +103,22 @@ extend Vec($T) {
     /// Borrows all initialized elements as a contiguous [`Slice`].
     @inline
     asSlice :: fn(in self) -> []T {
-        if isZst(T) {
+        #if isZst(T) {
             return unsafe { Slice(T).fromRaw(Ptr(T).dangling(), self.len) }
         }
         return unsafe { self.buf.sliceUnchecked(0, self.len) }
     }
 
-    /// Returns the remaining uninitialized spare capacity as an [`UninitSlice`].
+    /// Returns the remaining uninitialized spare capacity as a slice of uninitialized slots
+    /// suitable for passing directly to an `out []T` parameter (e.g. `r.read(out spare)`).
     @inline
-    spareCapacity :: fn(inout self) -> UninitSlice(T) {
+    spareCapacity :: fn(inout self) -> Slice(Uninit(T)) {
         if isZst(T) || self.len >= self.buf.len() {
-            return UninitSlice(T).empty()
+            return Slice(Uninit(T)).empty()
         }
-        return unsafe { UninitSlice(T).fromRaw(self.buf.asPtr().add(self.len), self.buf.len() -% self.len) }
+        return unsafe {
+            Slice(Uninit(T)).fromRaw(self.buf.asPtr().add(self.len).cast(Uninit(T)), self.buf.len() -% self.len)
+        }
     }
 
     /// Forces the length of this vector to [`newLen`] without initializing or dropping elements.
@@ -153,7 +157,7 @@ extend Vec($T) {
     /// Ensures capacity for at least [`additional`] more elements beyond `self.len`.
     @inline
     reserve :: fn(inout self, additional: usize) {
-        if isZst(T) {
+        #if isZst(T) {
             return
         }
         needed := self.len + additional
@@ -167,11 +171,11 @@ extend Vec($T) {
     @cold
     @inline(.never)
     growTo :: fn(inout self, minCap: usize) {
-        elemSize := sizeOf(T)
-        if elemSize == 0 {
+        #if isZst(T) {
             return
         }
-        align := Align.of(T)
+        elemSize :: sizeOf(T)
+        align :: Align.of(T)
         oldCap := self.buf.len()
         doubled := if oldCap == 0 { 4 } else { oldCap * 2 }
         newCap := if minCap > doubled { minCap } else { doubled }
@@ -202,7 +206,7 @@ extend Vec($T) {
     /// Appends [`value`] to the end of this vector, growing capacity if needed.
     @inline
     push :: fn(inout self, value: move T) {
-        if sizeOf(T) == 0 {
+        #if isZst(T) {
             forget(move value)
             self.len += 1
             return
@@ -240,7 +244,7 @@ extend Vec($T) {
         if n == 0 {
             return Self.new()
         }
-        if sizeOf(T) == 0 {
+        #if isZst(T) {
             v := Self.new()
             v.len = n
             return v
@@ -269,7 +273,7 @@ extend Vec($T) {
                     i: usize = 0
                     while i < self.len {
                         unsafe {
-                            p := if isZst(T) { Ptr(T).dangling() } else { self.buf.asPtr().add(i) }
+                            p := #if isZst(T) { Ptr(T).dangling() } else { self.buf.asPtr().add(i) }
                             glue(p.cast(u8))
                         }
                         i = i +% 1

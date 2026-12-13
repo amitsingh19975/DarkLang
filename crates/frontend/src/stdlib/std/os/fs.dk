@@ -2,13 +2,13 @@
 //!
 //! `std.os.fs` eliminates classic C filesystem footguns:
 //! - Paths are ordinary `str` slices — validated against interior NUL bytes (`OsErrorKind.invalidInput`)
-//!   and NUL-terminated on the stack via `UninitBuffer` with zero heap allocation.
+//!   and NUL-terminated on the stack via uninitialized `buf: [4096]u8 = _` buffers with zero heap allocation.
 //! - [`OpenFlags`] enables `O_CLOEXEC` by default so descriptors do not silently leak across `exec`.
 //! - Every operation returns `Result(T, OsError)` and retries `EINTR` automatically.
 
 use std.core.base
 use std.core.build.{ target, info }
-use std.core.mem.{ UninitBuffer, UninitSlice, findByte }
+use std.core.mem.{ copyNonOverlapping, findByte }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
@@ -119,7 +119,7 @@ extend OpenFlags {
 /// Validates [`path`] (rejecting empty paths, interior NUL bytes, and paths `>= dst.len()`) and
 /// writes a NUL-terminated copy into [`dst`], returning the initialized slice including the NUL byte.
 @private(file)
-writeCStr :: fn(path: str, dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) from(dst) {
+writeCStr :: fn(path: str, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from(dst) {
     bytes := path.asBytes()
     n := bytes.len()
     if n == 0 {
@@ -131,10 +131,9 @@ writeCStr :: fn(path: str, dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) f
     if findByte(bytes, 0u8) is .some(_) {
         return .err(OsError.invalidPath())
     }
-    parts := dst.initPrefixCopy(bytes)
-    tail := parts.1
-    tail.writeAt(0usize, 0u8)
-    return .ok(unsafe { dst.slice(0usize, n +% 1usize).assumeInit() })
+    unsafe { copyNonOverlapping(dst.asPtr(), bytes.asPtr(), n) }
+    dst[n] = 0u8
+    return .ok(unsafe { dst.sliceUnchecked(0usize, n +% 1usize) })
 }
 
 using #if target().isUnix() && info().linkLibc {
@@ -163,8 +162,8 @@ using #if target().isUnix() && info().linkLibc {
     ///
     /// Retries automatically on `EINTR` and rejects paths containing interior NUL bytes.
     open :: fn(path: str, flags: OpenFlags = OpenFlags.readOnly(), mode: u32 = 438u32) -> Result(OwnedFd, OsError) {
-        buf := UninitBuffer(u8, 4096).new()
-        cpath := writeCStr(path, buf.asUninit())?
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
         rawFlags := flags.toRawFlags()
         while true {
             fd := unsafe { raw.open(cpath.asPtr(), rawFlags, mode) }
@@ -183,8 +182,8 @@ using #if target().isUnix() && info().linkLibc {
     ///
     /// Retries automatically on `EINTR` and rejects paths containing interior NUL bytes.
     openAt :: fn(dir: BorrowedFd, path: str, flags: OpenFlags = OpenFlags.readOnly(), mode: u32 = 438u32) -> Result(OwnedFd, OsError) {
-        buf := UninitBuffer(u8, 4096).new()
-        cpath := writeCStr(path, buf.asUninit())?
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
         rawFlags := flags.toRawFlags()
         while true {
             fd := unsafe { raw.openat(dir.raw(), cpath.asPtr(), rawFlags, mode) }
@@ -201,8 +200,8 @@ using #if target().isUnix() && info().linkLibc {
 
     /// Removes the file (or symbolic link) at [`path`] (`unlink`).
     removeFile :: fn(path: str) -> Result((), OsError) {
-        buf := UninitBuffer(u8, 4096).new()
-        cpath := writeCStr(path, buf.asUninit())?
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
         rc := unsafe { raw.unlink(cpath.asPtr()) }
         if rc < 0 {
             return .err(OsError.last())
@@ -212,10 +211,10 @@ using #if target().isUnix() && info().linkLibc {
 
     /// Renames or moves a filesystem entry from [`from`] to [`to`] (`rename`).
     rename :: fn(from: str, to: str) -> Result((), OsError) {
-        bufA := UninitBuffer(u8, 4096).new()
-        bufB := UninitBuffer(u8, 4096).new()
-        cFrom := writeCStr(from, bufA.asUninit())?
-        cTo := writeCStr(to, bufB.asUninit())?
+        bufA: [4096]u8 = _
+        bufB: [4096]u8 = _
+        cFrom := writeCStr(from, out bufA)?
+        cTo := writeCStr(to, out bufB)?
         rc := unsafe { raw.rename(cFrom.asPtr(), cTo.asPtr()) }
         if rc < 0 {
             return .err(OsError.last())
@@ -225,8 +224,8 @@ using #if target().isUnix() && info().linkLibc {
 
     /// Creates a new directory at [`path`] with permission [`mode`] (default `0o777` = `511`, masked by umask).
     createDir :: fn(path: str, mode: u32 = 511u32) -> Result((), OsError) {
-        buf := UninitBuffer(u8, 4096).new()
-        cpath := writeCStr(path, buf.asUninit())?
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
         rc := unsafe { raw.mkdir(cpath.asPtr(), mode) }
         if rc < 0 {
             return .err(OsError.last())
@@ -236,8 +235,8 @@ using #if target().isUnix() && info().linkLibc {
 
     /// Removes the empty directory at [`path`] (`rmdir`).
     removeDir :: fn(path: str) -> Result((), OsError) {
-        buf := UninitBuffer(u8, 4096).new()
-        cpath := writeCStr(path, buf.asUninit())?
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
         rc := unsafe { raw.rmdir(cpath.asPtr()) }
         if rc < 0 {
             return .err(OsError.last())
@@ -247,8 +246,8 @@ using #if target().isUnix() && info().linkLibc {
 
     /// Changes the calling process's current working directory to [`path`] (`chdir`).
     setCurrentDir :: fn(path: str) -> Result((), OsError) {
-        buf := UninitBuffer(u8, 4096).new()
-        cpath := writeCStr(path, buf.asUninit())?
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
         rc := unsafe { raw.chdir(cpath.asPtr()) }
         if rc < 0 {
             return .err(OsError.last())
@@ -256,10 +255,10 @@ using #if target().isUnix() && info().linkLibc {
         return .ok(())
     }
 
-    /// Writes the current working directory path into uninitialized [`dst`] and returns the initialized path slice (excluding NUL).
+    /// Writes the current working directory path into [`dst`] and returns the initialized path slice (excluding NUL).
     ///
     /// Fails with `OsErrorKind.invalidInput` if `dst` is empty, or the OS `ERANGE` error if `dst` is too small.
-    currentDir :: fn(dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) {
+    currentDir :: fn(dst: out Slice(u8)) -> Result(Slice(u8), OsError) from(dst) {
         if dst.len() == 0 {
             return .err(OsError.ofKind(.invalidInput))
         }
@@ -267,7 +266,7 @@ using #if target().isUnix() && info().linkLibc {
         if p.addr() == 0u64 {
             return .err(OsError.last())
         }
-        full := unsafe { dst.assumeInit() }
+        full := unsafe { dst.sliceUnchecked(0usize, dst.len()) }
         match findByte(full, 0u8) {
             .some(len) => return .ok(unsafe { full.sliceUnchecked(0usize, len) }),
             .none => return .ok(full),

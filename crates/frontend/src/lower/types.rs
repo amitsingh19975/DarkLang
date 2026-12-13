@@ -459,7 +459,16 @@ impl<'a> FnCx<'a> {
                 .unwrap_or_default();
             if self.param_by_ptr(i as u16) {
                 any = true;
-                let mut attrs: Vec<(&str, Attr)> = vec![(mode_attr(self.inst_param_mode(p)), Attr::Unit)];
+                let eff_mode = self.inst_param_mode(p);
+                let attr_name = if eff_mode == Mode::Out
+                    && self.solve(p.ty, i).is_ok_and(|pty| crate::check::Checker::is_slice_ty(self.s, pty))
+                {
+                    // `dst: out []T` passes an initialized slice header `(ptr, len)` whose *elements* are uninitialized.
+                    "mut"
+                } else {
+                    mode_attr(eff_mode)
+                };
+                let mut attrs: Vec<(&str, Attr)> = vec![(attr_name, Attr::Unit)];
                 if let Some(reg) = region_str {
                     attrs.push(("region", Attr::Str(reg)));
                 }
@@ -486,7 +495,16 @@ impl<'a> FnCx<'a> {
                 // `Slice(T)` (`memref<?xT>`) passes by SSA descriptor value; `strip-ownership` and
                 // `func/mlir.rs` forward its verified hints onto the unpacked aligned-pointer argument.
                 any = true;
-                let mut attrs: Vec<(&str, Attr)> = vec![(mode_attr(self.inst_param_mode(p)), Attr::Unit)];
+                let eff_mode = self.inst_param_mode(p);
+                let attr_name = if eff_mode == Mode::Out
+                    && self.solve(p.ty, i).is_ok_and(|pty| crate::check::Checker::is_slice_ty(self.s, pty))
+                {
+                    // `dst: out []T` passes an initialized slice header `(ptr, len)` whose *elements* are uninitialized.
+                    "mut"
+                } else {
+                    mode_attr(eff_mode)
+                };
+                let mut attrs: Vec<(&str, Attr)> = vec![(attr_name, Attr::Unit)];
                 if let Some(reg) = region_str {
                     attrs.push(("region", Attr::Str(reg)));
                 }

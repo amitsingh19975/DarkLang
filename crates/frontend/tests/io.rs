@@ -85,14 +85,13 @@ fn run_main(src: &str) -> Result<Value, String> {
 fn core_io_buffered_writer_reader_lines_splat_counting_and_copy() {
     let src = r#"
 cio :: use std.core.io
-use std.core.mem.{ UninitBuffer }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
 
 runCore :: fn() -> Result(u64, cio.IoError) {
     // 1. Fixed uninitialized Writer + writeStr + writeByte + splatByte + noSpace overflow
-    outBuf := UninitBuffer(u8, 12).new()
-    w := cio.Writer.fixedUninit(outBuf.asUninit())
+    outBuf: [12]u8 = _
+    w := cio.Writer.fixed(out outBuf)
     w.writeStr("hi")?
     w.writeByte(58u8)?
     w.splatByte(45u8, 4usize)?
@@ -113,39 +112,39 @@ runCore :: fn() -> Result(u64, cio.IoError) {
         .some(b) => assert(b == 97u8),
         .none => assert(false),
     }
-    lineBuf := UninitBuffer(u8, 32).new()
-    match r.readLine(lineBuf.asUninit())? {
+    lineBuf: [32]u8 = _
+    match r.readLine(out lineBuf)? {
         .some(l1) => assert(l1.len() == 5 && l1[0] == 97u8 && l1[4] == 97u8),
         .none => assert(false),
     }
-    match r.readLine(lineBuf.asUninit())? {
+    match r.readLine(out lineBuf)? {
         .some(l2) => assert(l2.len() == 4 && l2[0] == 98u8 && l2[3] == 97u8),
         .none => assert(false),
     }
-    match r.readLine(lineBuf.asUninit())? {
+    match r.readLine(out lineBuf)? {
         .some(l3) => assert(l3.len() == 5 && l3[0] == 103u8 && l3[4] == 97u8),
         .none => assert(false),
     }
-    match r.readLine(lineBuf.asUninit())? {
+    match r.readLine(out lineBuf)? {
         .none => {},
         .some(_) => assert(false),
     }
 
-    // 3. readExactUninit + unexpectedEof + skip (zero pre-zeroing!)
+    // 3. readExact + unexpectedEof + skip (zero pre-zeroing!)
     r2 := cio.Reader.fromStr("abcdef")
     assert(r2.skip(2usize)? == 2usize)
-    exactBuf := UninitBuffer(u8, 3).new()
-    exactSl := r2.readExactUninit(exactBuf.asUninit())?
+    exactBuf: [3]u8 = _
+    exactSl := r2.readExact(out exactBuf)?
     assert(exactSl.len() == 3 && exactSl[0] == 99u8 && exactSl[2] == 101u8)
-    match r2.readExactUninit(exactBuf.asUninit()) {
+    match r2.readExact(out exactBuf) {
         .ok(_) => assert(false),
         .err(e) => assert(e.isEof()),
     }
 
     // 4. CountingWriter + io.copy (with a buffered CountingWriter!)
     counter := cio.CountingWriter.new()
-    cBuf := UninitBuffer(u8, 4).new()
-    cw := counter.writer(unsafe { cBuf.assumeInitSlice() })
+    cBuf: [4]u8 = _
+    cw := counter.writer(out cBuf)
     srcR := cio.Reader.fromStr("streaming copy test!")
     copied := cio.copy(inout srcR, inout cw)?
     cw.flush()?
@@ -176,7 +175,6 @@ fn std_io_file_buffered_writev_read_lines_copy_and_read_write_file_end_to_end() 
         r#"
 io :: use std.io
 os :: use std.os
-use std.core.mem.{{ UninitBuffer }}
 use std.core.result.{{ Result }}
 use std.vec.{{ Vec }}
 
@@ -186,8 +184,8 @@ runIo :: fn() -> Result(u64, io.IoError) {{
     // 1. Buffered File.create + tiny 4-byte buffer forcing vectored writev drains + flush + close
     fOut := io.File.create("{dir}/lines.txt")?
     defer fOut.closeIgnore()
-    wBuf := UninitBuffer(u8, 4).new()
-    w := fOut.writer(wBuf.asUninit())
+    wBuf: [4]u8 = _
+    w := fOut.writer(out wBuf)
     w.writeStr("one\n")?
     w.writeStr("two\r\n")?
     w.splatByte(122u8, 5usize)?
@@ -199,23 +197,23 @@ runIo :: fn() -> Result(u64, io.IoError) {{
     // 2. Buffered File.open + tiny 5-byte read buffer + readLine across refills
     fIn := io.File.open("{dir}/lines.txt")?
     defer fIn.closeIgnore()
-    rBuf := UninitBuffer(u8, 5).new()
-    r := fIn.reader(rBuf.asUninit())
-    lineBuf := UninitBuffer(u8, 32).new()
+    rBuf: [5]u8 = _
+    r := fIn.reader(out rBuf)
+    lineBuf: [32]u8 = _
 
-    match r.readLine(lineBuf.asUninit())? {{
+    match r.readLine(out lineBuf)? {{
         .some(l) => assert(l.len() == 3 && l[0] == 111u8),
         .none => assert(false),
     }}
-    match r.readLine(lineBuf.asUninit())? {{
+    match r.readLine(out lineBuf)? {{
         .some(l) => assert(l.len() == 3 && l[0] == 116u8),
         .none => assert(false),
     }}
-    match r.readLine(lineBuf.asUninit())? {{
+    match r.readLine(out lineBuf)? {{
         .some(l) => assert(l.len() == 5 && l[0] == 122u8 && l[4] == 122u8),
         .none => assert(false),
     }}
-    match r.readLine(lineBuf.asUninit())? {{
+    match r.readLine(out lineBuf)? {{
         .none => {{}},
         .some(_) => assert(false),
     }}
@@ -226,10 +224,10 @@ runIo :: fn() -> Result(u64, io.IoError) {{
     defer srcFile.closeIgnore()
     dstFile := io.File.create("{dir}/copied.txt")?
     defer dstFile.closeIgnore()
-    copyRBuf := UninitBuffer(u8, 8).new()
-    copyWBuf := UninitBuffer(u8, 8).new()
-    cr := srcFile.reader(copyRBuf.asUninit())
-    cw := dstFile.writer(copyWBuf.asUninit())
+    copyRBuf: [8]u8 = _
+    copyWBuf: [8]u8 = _
+    cr := srcFile.reader(out copyRBuf)
+    cw := dstFile.writer(out copyWBuf)
     copied := io.copy(inout cr, inout cw)?
     cw.flush()?
     dstFile.close()?
@@ -249,14 +247,14 @@ runIo :: fn() -> Result(u64, io.IoError) {{
     pw := pair.1
     defer pr.closeIgnore()
     defer pw.closeIgnore()
-    pwBuf := UninitBuffer(u8, 4).new()
-    pipeW := io.fdWriter(pw, pwBuf.asUninit())
+    pwBuf: [4]u8 = _
+    pipeW := io.fdWriter(pw, out pwBuf)
     pipeW.writeStr("pipe-buffered-stream")?
     pipeW.flush()?
     pw.close()?
 
-    prBuf := UninitBuffer(u8, 6).new()
-    pipeR := io.fdReader(pr, prBuf.asUninit())
+    prBuf: [6]u8 = _
+    pipeR := io.fdReader(pr, out prBuf)
     pipeData := Vec(u8).new()
     nPipe := io.readToEnd(inout pipeR, inout pipeData)?
     assert(nPipe == 20usize && pipeData[0] == 112u8 && pipeData[19] == 109u8)
@@ -341,12 +339,11 @@ fn std_io_cross_target_typecheck() {
             Some(triple),
             r#"
 io :: use std.io
-use std.core.mem.{ UninitBuffer }
 use std.core.result.{ Result }
 
 check :: fn() -> Result(usize, io.IoError) {
-    buf := UninitBuffer(u8, 64).new()
-    w := io.stdoutWriter(buf.asUninit())
+    buf: [64]u8 = _
+    w := io.stdoutWriter(out buf)
     w.writeStr("ok")?
     w.flush()?
     return .ok(w.bufferedLen())

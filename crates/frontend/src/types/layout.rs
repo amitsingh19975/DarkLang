@@ -2065,7 +2065,9 @@ impl<'a> Sizer<'a> {
                         }
                     }
                     (EntityKind::Union, Header::Record(h)) => {
-                        if (!h.params.is_empty() && args.is_empty())
+                        if Some(entity) == self.s.well_known.uninit {
+                            true
+                        } else if (!h.params.is_empty() && args.is_empty())
                             || h.variant == Some(c.comptime)
                             || h.variant == Some(c.opaque)
                         {
@@ -2194,6 +2196,9 @@ impl<'a> Sizer<'a> {
                         Ok(true)
                     }
                     (EntityKind::Union, Header::Record(h)) => {
+                        if Some(entity) == self.s.well_known.uninit {
+                            return Ok(true);
+                        }
                         if (!h.params.is_empty() && args.is_empty())
                             || h.variant == Some(c.comptime)
                             || h.variant == Some(c.opaque)
@@ -2489,6 +2494,7 @@ fn needs_drop_inner_free(
                 || Some(entity) == s.well_known.key_path
                 || Some(entity) == s.well_known.field_path
                 || Some(entity) == s.well_known.case_path
+                || Some(entity) == s.well_known.uninit
             {
                 false
             } else if Some(entity) == s.well_known.fixed_array {
@@ -2706,6 +2712,7 @@ fn explicit_drop_info_inner_free(
                 || Some(entity) == s.well_known.key_path
                 || Some(entity) == s.well_known.field_path
                 || Some(entity) == s.well_known.case_path
+                || Some(entity) == s.well_known.uninit
             {
                 None
             } else if Some(entity) == s.well_known.fixed_array {

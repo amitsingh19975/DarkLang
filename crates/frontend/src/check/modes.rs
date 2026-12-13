@@ -95,6 +95,8 @@ struct ClosureTracker {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum VarState {
     Uninit,
+    /// An `out []T` slice parameter whose header `(ptr, len)` is initialized while its elements are uninitialized.
+    OutSlice,
     Moved(TokenIndex),
     /// Moved on *some* paths and still live on others (e.g. after `if cond { tx.commit() }` with `defer tx.rollback()`).
     /// Reading/moving again is still an error, while a move-aware deferred drop runs conditionally via a drop flag.
@@ -274,6 +276,7 @@ impl ModeState {
         match (a, b) {
             (None, None) => None,
             (Some(VarState::Uninit), _) | (_, Some(VarState::Uninit)) => Some(VarState::Uninit),
+            (Some(VarState::OutSlice), _) | (_, Some(VarState::OutSlice)) => Some(VarState::OutSlice),
             (Some(VarState::Moved(t)), Some(VarState::Moved(_))) => Some(VarState::Moved(t)),
             (Some(VarState::Moved(t) | VarState::MaybeMoved(t)), None)
             | (None, Some(VarState::Moved(t) | VarState::MaybeMoved(t)))
@@ -411,7 +414,12 @@ impl<'a> Checker<'a> {
             if p.mode == Mode::Out
                 && let Some(&pnode) = self.param_nodes.get(i)
             {
-                state.vars.insert(pnode, VarState::Uninit);
+                let init_state = if Self::is_slice_ty(self.s, p.ty) {
+                    VarState::OutSlice
+                } else {
+                    VarState::Uninit
+                };
+                state.vars.insert(pnode, init_state);
             } else if p.mode == Mode::Move
                 && !is_mem_forget
                 && let Some(&pnode) = self.param_nodes.get(i)
@@ -862,7 +870,7 @@ impl<'a> Checker<'a> {
             };
             match cur_state {
                 // Definitely moved (e.g. returned in `.ok(...)` or already `.commit()`ed) or uninit -> auto-disarm!
-                Some(VarState::Moved(_) | VarState::Uninit) => return,
+                Some(VarState::Moved(_) | VarState::Uninit | VarState::OutSlice) => return,
                 // Conditionally moved -> clear `MaybeMoved` temporarily so the deferred call's other args
                 // (`inout alloc`, etc.) are checked cleanly, then mark definitely moved below.
                 Some(VarState::MaybeMoved(_)) => match field_opt {
@@ -1371,9 +1379,20 @@ impl<'a> Checker<'a> {
             let name = self.decl_name(decl);
             match vs {
                 VarState::Uninit => {
-                    let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
-                        .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
-                    self.mode_error(n, p);
+                    if !self.in_unsafe(n) {
+                        let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
+                            .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
+                        self.mode_error(n, p);
+                    }
+                }
+                VarState::OutSlice => {
+                    if !self.in_unsafe(n) {
+                        let p = Problem::BadArgMode(format!("cannot read uninitialized `out` slice `{name}`"))
+                            .help(format!(
+                                "write elements via `{name}[i] = ...`, pass `out {name}` to another `out` slice parameter, or convert the initialized prefix inside `unsafe`"
+                            ));
+                        self.mode_error(n, p);
+                    }
                 }
                 VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
                     let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
@@ -1428,9 +1447,20 @@ impl<'a> Checker<'a> {
             let name = self.decl_name(decl);
             match vs {
                 VarState::Uninit => {
-                    let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
-                        .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
-                    self.mode_error(n, p);
+                    if !self.in_unsafe(n) {
+                        let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
+                            .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
+                        self.mode_error(n, p);
+                    }
+                }
+                VarState::OutSlice => {
+                    if !self.in_unsafe(n) {
+                        let p = Problem::BadArgMode(format!("cannot read uninitialized `out` slice `{name}`"))
+                            .help(format!(
+                                "write elements via `{name}[i] = ...`, pass `out {name}` to another `out` slice parameter, or convert the initialized prefix inside `unsafe`"
+                            ));
+                        self.mode_error(n, p);
+                    }
                 }
                 VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
                     let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
@@ -2095,7 +2125,11 @@ impl<'a> Checker<'a> {
             }
             K::Var => {
                 let value = t.child(n, 3);
-                if t.kind(value) == K::None {
+                let is_uninit_val = t.kind(value) == K::None
+                    || t.kind(value) == K::Hole
+                    || (t.kind(value) == K::Name
+                        && t.token(value).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard));
+                if is_uninit_val {
                     state.vars.insert(n, VarState::Uninit);
                 } else {
                     self.mode_node(value, state, closures, linear);
@@ -2218,7 +2252,7 @@ impl<'a> Checker<'a> {
                     if let Some(&vs) = state.vars.get(&decl) {
                         let name = self.decl_name(decl);
                         match vs {
-                            VarState::Uninit => {
+                            VarState::Uninit | VarState::OutSlice => {
                                 let p = Problem::BadArgMode(format!("cannot assign field of uninitialized `{name}`"))
                                     .help(format!("initialize `{name}` before assigning to its fields"));
                                 self.mode_error(lhs, p);
@@ -2243,7 +2277,30 @@ impl<'a> Checker<'a> {
                     if escapes {
                         self.check_closure_escape(rhs, false, closures);
                     }
-                    self.mode_place_expr(lhs, state, closures, linear);
+                    // Allow element writes `buf[i] = v` / `dst[i] = v` on uninitialized arrays and `out` slices
+                    // without requiring the container to be readable first.
+                    let mut lhs_inner = lhs;
+                    while t.kind(lhs_inner) == K::Paren {
+                        lhs_inner = t.child(lhs_inner, 0);
+                    }
+                    if t.kind(lhs_inner) == K::Index
+                        && let Some((decl, true, _)) = self.root_decl(t.child(lhs_inner, 0))
+                        && match state.vars.get(&decl) {
+                            Some(VarState::OutSlice) => true,
+                            Some(VarState::Uninit) => self.expr_type(t.child(lhs_inner, 0)).is_some_and(|ty| {
+                                matches!(self.s.types.get(ty), Type::Array { .. })
+                                    || matches!(self.s.types.get(ty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.fixed_array)
+                            }),
+                            _ => false,
+                        }
+                    {
+                        let idx_nodes: SmallVec<[NodeId; 4]> = t.nodes(lhs_inner).skip(1).collect();
+                        for idx in idx_nodes {
+                            self.mode_node(idx, state, closures, linear);
+                        }
+                    } else {
+                        self.mode_place_expr(lhs, state, closures, linear);
+                    }
                 }
             }
             K::Return => {
@@ -2390,7 +2447,7 @@ impl<'a> Checker<'a> {
                     self.mark_expr_moved(c, c, state, linear);
                 }
             }
-            K::Interp => {
+            K::Interp | K::Placeholder | K::FormatSpec => {
                 let children: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                 for c in children {
                     self.mode_node(c, state, closures, linear);
@@ -2617,14 +2674,51 @@ impl<'a> Checker<'a> {
             });
             match mode {
                 Mode::Out => {
+                    let is_out_slice = param_opt.is_some_and(|p| Self::is_slice_ty(self.s, p.ty));
                     if let Some((decl, true, _)) = self.root_decl(inner) {
-                        if let Some(ty) = self.expr_type(inner)
-                            && let Some(binding) = self.make_linear_binding(decl, ty)
-                        {
-                            self.check_binding_consumed(a, &binding, state, "is overwritten by `out` parameter");
+                        if !is_out_slice {
+                            if let Some(ty) = self.expr_type(inner)
+                                && let Some(binding) = self.make_linear_binding(decl, ty)
+                            {
+                                self.check_binding_consumed(a, &binding, state, "is overwritten by `out` parameter");
+                            }
+                            // Whole variable passed to `out`: do NOT require initialized; mark initialized after call.
+                            out_inits.push(decl);
+                        } else {
+                            // `out []T` reads the slice header `(ptr, len)` unless forwarding an `OutSlice`
+                            // or coercing an uninitialized fixed-size array (`buf: [N]T = _`).
+                            let allow_uninit_buf = match state.vars.get(&decl) {
+                                Some(VarState::OutSlice) => true,
+                                Some(VarState::Uninit) => self.expr_type(inner).is_some_and(|ty| {
+                                    matches!(self.s.types.get(ty), Type::Array { .. })
+                                        || matches!(self.s.types.get(ty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.fixed_array)
+                                }),
+                                _ => false,
+                            };
+                            if !allow_uninit_buf {
+                                self.check_readable(inner, decl, state);
+                            }
                         }
-                        // Whole variable passed to `out`: do NOT require initialized; mark initialized after call.
-                        out_inits.push(decl);
+                    } else if is_out_slice {
+                        // Allow `out dst.slice(a, b)` on an `OutSlice` without triggering read-before-init on `dst`.
+                        let mut sub = inner;
+                        while t.kind(sub) == K::Paren {
+                            sub = t.child(sub, 0);
+                        }
+                        if t.kind(sub) == K::Call
+                            && t.kind(t.child(sub, 0)) == K::Member
+                            && let Some((decl, true, _)) = self.root_decl(t.child(t.child(sub, 0), 0))
+                            && state.vars.get(&decl) == Some(&VarState::OutSlice)
+                            && let Some(mname) = t.token(t.child(t.child(sub, 0), 1)).map(|tok| self.tokens.get_identifier(tok))
+                            && matches!(self.s.stores.identifiers().get(mname), "slice" | "sliceUnchecked")
+                        {
+                            let sub_args: SmallVec<[NodeId; 4]> = t.nodes(sub).skip(1).collect();
+                            for sa in sub_args {
+                                self.mode_node(sa, state, closures, linear);
+                            }
+                        } else {
+                            self.mode_node(inner, state, closures, linear);
+                        }
                     } else {
                         self.mode_place_expr(inner, state, closures, linear);
                     }
@@ -2666,7 +2760,18 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Mode::Default | Mode::In | Mode::Inout => {
-                    self.mode_node(inner, state, closures, linear);
+                    // Metadata-only slice queries (`len`, `isEmpty`, `asPtr`) never read uninitialized elements
+                    // of an `out []T` slice parameter.
+                    let is_safe_out_slice_meta = param_opt.is_some_and(|p| p.name == self.s.common.self_)
+                        && self.root_decl(inner).is_some_and(|(decl, is_whole, _)| {
+                            is_whole && state.vars.get(&decl) == Some(&VarState::OutSlice)
+                        })
+                        && self.s.entities.get(f).name.is_some_and(|nm| {
+                            matches!(self.s.stores.identifiers().get(nm), "len" | "isEmpty" | "asPtr")
+                        });
+                    if !is_safe_out_slice_meta {
+                        self.mode_node(inner, state, closures, linear);
+                    }
                 }
             }
             // Enforce closure capture mutability (`in` / `inout` / `move`) against the callee parameter's mode.
@@ -4519,7 +4624,12 @@ impl<'a> LinearInstChecker<'a> {
             if p.mode == Mode::Out
                 && let Some(&pnode) = self.param_nodes.get(i)
             {
-                state.vars.insert(pnode, VarState::Uninit);
+                let init_state = if super::Checker::is_slice_ty(self.s, self.sub(p.ty)) {
+                    VarState::OutSlice
+                } else {
+                    VarState::Uninit
+                };
+                state.vars.insert(pnode, init_state);
             } else if p.mode == Mode::Move
                 && let Some(&pnode) = self.param_nodes.get(i)
             {
@@ -4811,7 +4921,7 @@ impl<'a> LinearInstChecker<'a> {
     fn run_defer(&mut self, entry: DeferEntry, state: &mut ModeState, linear: &mut LinearTracker) {
         if let Some((decl, None)) = entry.drop_target {
             match state.vars.get(&decl).copied() {
-                Some(VarState::Moved(_) | VarState::Uninit) => return,
+                Some(VarState::Moved(_) | VarState::Uninit | VarState::OutSlice) => return,
                 Some(VarState::MaybeMoved(_)) => {
                     state.vars.remove(&decl);
                 }
@@ -4950,7 +5060,11 @@ impl<'a> LinearInstChecker<'a> {
             }
             K::Var => {
                 let val = t.child(n, 3);
-                if t.kind(val) == K::None {
+                let is_uninit_val = t.kind(val) == K::None
+                    || t.kind(val) == K::Hole
+                    || (t.kind(val) == K::Name
+                        && t.token(val).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard));
+                if is_uninit_val {
                     state.vars.insert(n, VarState::Uninit);
                 } else {
                     self.walk(val, state, linear);
@@ -5087,7 +5201,7 @@ impl<'a> LinearInstChecker<'a> {
                     self.walk(inner, state, linear);
                 }
             }
-            K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread | K::Binary | K::Prefix | K::WithMode | K::Postfix | K::Index | K::Interp => {
+            K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread | K::Binary | K::Prefix | K::WithMode | K::Postfix | K::Index | K::Interp | K::Placeholder | K::FormatSpec => {
                 let cs: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                 for c in cs {
                     self.walk(c, state, linear);
@@ -5229,7 +5343,8 @@ impl<'a> LinearInstChecker<'a> {
             let mode = p_opt.map_or(Mode::Default, |p| p.mode);
             match mode {
                 Mode::Out => {
-                    if let Some((decl, true)) = self.root_decl(inner) {
+                    let is_out_slice = p_opt.is_some_and(|p| super::Checker::is_slice_ty(self.s, self.sub(p.ty)));
+                    if !is_out_slice && let Some((decl, true)) = self.root_decl(inner) {
                         out_inits.push(decl);
                     }
                 }

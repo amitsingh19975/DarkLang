@@ -10,7 +10,7 @@ use std.core.build.{ target, info }
 use std.core.fmt.{ Text }
 fmt :: use std.core.fmt
 use.export std.core.io.{ IoError, IoErrorKind, Writer, Reader, CountingWriter, copy }
-use std.core.mem.{ UninitBuffer, UninitSlice, copyNonOverlapping }
+use std.core.mem.{ copyNonOverlapping }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
@@ -112,8 +112,8 @@ stderr :: fn() -> Stderr = Stderr.{}
 /// print(f"loaded {count} modules\n")
 /// ```
 print :: fn(t: Text) {
-    storage := UninitBuffer(u8, 512).new()
-    buf := StackStdout.{ buf = unsafe { storage.assumeInitSlice() }, len = 0 }
+    storage: [512]u8 = _
+    buf := StackStdout.{ buf = unsafe { Slice(u8).fromRaw(Ptr.of(storage).cast(u8), 512usize) }, len = 0 }
     t.writeTo(&buf)
     buf.flush()
 }
@@ -125,8 +125,8 @@ print :: fn(s: str) {
 
 /// Streams interpolated [`Text`] [`t`] followed by a newline (`'\n'`) to [`stdout`] without heap allocation.
 println :: fn(t: Text) {
-    storage := UninitBuffer(u8, 512).new()
-    buf := StackStdout.{ buf = unsafe { storage.assumeInitSlice() }, len = 0 }
+    storage: [512]u8 = _
+    buf := StackStdout.{ buf = unsafe { Slice(u8).fromRaw(Ptr.of(storage).cast(u8), 512usize) }, len = 0 }
     t.writeTo(&buf)
     buf.write("\n".asBytes())
     buf.flush()
@@ -139,8 +139,8 @@ println :: fn(s: str) {
 
 /// Streams interpolated [`Text`] [`t`] through a 512-byte stack buffer to [`stderr`] without heap allocation.
 eprint :: fn(t: Text) {
-    storage := UninitBuffer(u8, 512).new()
-    w := stderrWriter(storage.asUninit())
+    storage: [512]u8 = _
+    w := stderrWriter(out storage)
     _ = w.writeText(t)
     _ = w.flush()
 }
@@ -152,8 +152,8 @@ eprint :: fn(s: str) {
 
 /// Streams interpolated [`Text`] [`t`] followed by a newline (`'\n'`) to [`stderr`] without heap allocation.
 eprintln :: fn(t: Text) {
-    storage := UninitBuffer(u8, 512).new()
-    w := stderrWriter(storage.asUninit())
+    storage: [512]u8 = _
+    w := stderrWriter(out storage)
     _ = w.writeText(t)
     _ = w.writeByte(10u8)
     _ = w.flush()
@@ -208,9 +208,10 @@ using #if target().isUnix() && info().linkLibc {
     }
 
     @private(file)
-    fdFill :: fn(ctx: Ptr(u8), dst: UninitSlice(u8)) -> Result(usize, IoError) {
+    fdFill :: fn(ctx: Ptr(u8), dst: Slice(u8)) -> Result(usize, IoError) {
         fd := decodeFd(ctx)
-        got := fd.readUninit(dst)?
+        sl := dst
+        got := fd.read(out sl)?
         return .ok(got.len())
     }
 } else #if target().isWindows() {
@@ -237,42 +238,42 @@ using #if target().isUnix() && info().linkLibc {
     }
 
     @private(file)
-    fdFill :: fn(ctx: Ptr(u8), dst: UninitSlice(u8)) -> Result(usize, IoError) {
+    fdFill :: fn(ctx: Ptr(u8), dst: Slice(u8)) -> Result(usize, IoError) {
         fd := decodeFd(ctx)
-        sl := unsafe { dst.assumeInit() }
-        n := fd.read(inout sl)?
-        return .ok(n)
+        sl := dst
+        got := fd.read(out sl)?
+        return .ok(got.len())
     }
 }
 
-/// Creates a buffered [`Writer`] targeting [`fd`] using caller-supplied uninitialized buffer [`dst`].
+/// Creates a buffered [`Writer`] targeting [`fd`] using caller-supplied buffer [`dst`].
 ///
 /// On Unix, flushing the buffer alongside a new write uses a single vectored `writev` syscall.
 /// Remember to call `w.flush()?` before discarding the writer or closing [`fd`].
 @inline
-fdWriter :: fn(fd: BorrowedFd, dst: UninitSlice(u8)) -> Writer from(dst) {
+fdWriter :: fn(fd: BorrowedFd, dst: out Slice(u8)) -> Writer from(dst) {
     drain: fn.thin(Ptr(u8), Slice(u8), Slice(u8)) -> Result(usize, IoError) = fdDrain
-    return unsafe { Writer.fromRaw(dst.assumeInit(), encodeFd(fd), drain) }
+    return unsafe { Writer.fromRaw(dst.sliceUnchecked(0usize, dst.len()), encodeFd(fd), drain) }
 }
 
-/// Creates a buffered [`Reader`] reading from [`fd`] using caller-supplied uninitialized buffer [`dst`].
+/// Creates a buffered [`Reader`] reading from [`fd`] using caller-supplied buffer [`dst`].
 @inline
-fdReader :: fn(fd: BorrowedFd, dst: UninitSlice(u8)) -> Reader from(dst) {
-    fill: fn.thin(Ptr(u8), UninitSlice(u8)) -> Result(usize, IoError) = fdFill
-    return unsafe { Reader.fromRaw(dst.assumeInit(), encodeFd(fd), fill) }
+fdReader :: fn(fd: BorrowedFd, dst: out Slice(u8)) -> Reader from(dst) {
+    fill: fn.thin(Ptr(u8), Slice(u8)) -> Result(usize, IoError) = fdFill
+    return unsafe { Reader.fromRaw(dst.sliceUnchecked(0usize, dst.len()), encodeFd(fd), fill) }
 }
 
 /// Creates a buffered [`Reader`] over standard input using caller-supplied buffer [`dst`].
 @inline
-stdinReader :: fn(dst: UninitSlice(u8)) -> Reader from(dst) = fdReader(BorrowedFd.stdin(), dst)
+stdinReader :: fn(dst: out Slice(u8)) -> Reader from(dst) = fdReader(BorrowedFd.stdin(), out dst)
 
 /// Creates a buffered [`Writer`] over standard output using caller-supplied buffer [`dst`].
 @inline
-stdoutWriter :: fn(dst: UninitSlice(u8)) -> Writer from(dst) = fdWriter(BorrowedFd.stdout(), dst)
+stdoutWriter :: fn(dst: out Slice(u8)) -> Writer from(dst) = fdWriter(BorrowedFd.stdout(), out dst)
 
 /// Creates a buffered [`Writer`] over standard error using caller-supplied buffer [`dst`].
 @inline
-stderrWriter :: fn(dst: UninitSlice(u8)) -> Writer from(dst) = fdWriter(BorrowedFd.stderr(), dst)
+stderrWriter :: fn(dst: out Slice(u8)) -> Writer from(dst) = fdWriter(BorrowedFd.stderr(), out dst)
 
 // =================================================================================================
 // MARK: Linear Owned File Handle
@@ -326,19 +327,19 @@ extend File {
         self.fd.closeIgnore()
     }
 
-    /// Creates a buffered [`Reader`] over this file using caller-supplied uninitialized buffer [`dst`].
+    /// Creates a buffered [`Reader`] over this file using caller-supplied buffer [`dst`].
     @inline
-    reader :: fn(in self, dst: UninitSlice(u8)) -> Reader from(dst) = fdReader(self.asFd(), dst)
+    reader :: fn(in self, dst: out Slice(u8)) -> Reader from(dst) = fdReader(self.asFd(), out dst)
 
-    /// Creates a buffered [`Writer`] over this file using caller-supplied uninitialized buffer [`dst`].
+    /// Creates a buffered [`Writer`] over this file using caller-supplied buffer [`dst`].
     @inline
-    writer :: fn(in self, dst: UninitSlice(u8)) -> Writer from(dst) = fdWriter(self.asFd(), dst)
+    writer :: fn(in self, dst: out Slice(u8)) -> Writer from(dst) = fdWriter(self.asFd(), out dst)
 
-    /// Reads up to `buf.len()` bytes directly from this file into [`buf`].
+    /// Reads up to `dst.len()` bytes directly from this file into [`dst`], returning the initialized prefix slice.
     @inline
-    read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, IoError) {
-        n := self.fd.read(inout buf)?
-        return .ok(n)
+    read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from(dst) {
+        sl := self.fd.read(out dst)?
+        return .ok(sl)
     }
 
     /// Writes up to `bytes.len()` bytes directly to this file.
@@ -386,13 +387,6 @@ using #if target().isUnix() && info().linkLibc {
             return .ok(File.{ fd = fd })
         }
 
-        /// Reads up to `dst.len()` bytes directly into uninitialized [`dst`], returning the initialized slice.
-        @inline
-        readUninit :: fn(in self, dst: UninitSlice(u8)) -> Result(Slice(u8), IoError) from(dst) {
-            sl := self.fd.readUninit(dst)?
-            return .ok(sl)
-        }
-
         /// Repositions the file offset according to [`pos`] and returns the new absolute offset.
         @inline
         seek :: fn(in self, pos: SeekFrom) -> Result(u64, IoError) {
@@ -421,7 +415,8 @@ readToEnd :: fn(r: inout Reader, dst: inout Vec(u8)) -> Result(usize, IoError) {
         if dst.spareCapacity().len() < 4096usize {
             dst.reserve(4096usize)
         }
-        got := r.readUninit(dst.spareCapacity())?
+        spare := dst.spareCapacity()
+        got := r.read(out spare)?
         n := got.len()
         if n == 0 {
             return .ok(total)
@@ -438,7 +433,8 @@ using #if target().isUnix() && info().linkLibc {
     readFile :: fn(path: str, dst: inout Vec(u8)) -> Result(usize, IoError) {
         f := File.open(path)?
         defer f.closeIgnore()
-        r := f.reader(UninitSlice(u8).empty())
+        empty := Slice(u8).empty()
+        r := f.reader(out empty)
         n := readToEnd(inout r, inout dst)?
         f.close()?
         return .ok(n)
