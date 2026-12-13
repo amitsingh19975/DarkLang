@@ -748,21 +748,33 @@ impl Session {
             .or_else(|| self.std_extension_method("collections.dict", "insert"))
     }
 
-    /// True when `f` is `FixedArray.asPtr`, or an `asView`
-    /// witness on an extension conforming to `core.view.View`.
+    /// True when `f` is `FixedArray.asPtr`, a view-returning method on `FixedArray` (such as `asSlice`),
+    /// or an `asView` witness on an extension conforming to `core.view.View`.
     /// Its `self` parameter is always passed by pointer so views over inline values never dangle.
     pub fn is_view_receiver_by_ptr(&self, f: EntityId) -> bool {
         if Some(f) == self.well_known.fixed_array_as_ptr {
             return true;
         }
         let ent = self.entities.get(f);
+        let Some(ext) = ent.owner else { return false };
+        let Some(crate::types::header::Header::Extension { target, traits, .. }) =
+            self.entities.header(ext)
+        else {
+            return false;
+        };
+        if matches!(
+            self.types.get(*target),
+            crate::types::ty::Type::Nominal { entity, .. }
+                if Some(*entity) == self.well_known.fixed_array
+        ) && let Some(crate::types::header::Header::Function(h)) = self.entities.header(f)
+            && h.result
+                .is_some_and(|r| crate::types::header::is_view_type(self, r))
+        {
+            return true;
+        }
         if ent.name != Some(self.common.as_view) {
             return false;
         }
-        let Some(ext) = ent.owner else { return false };
-        let Some(crate::types::header::Header::Extension { traits, .. }) = self.entities.header(ext) else {
-            return false;
-        };
         traits.iter().any(|&tr| {
             matches!(
                 self.types.get(tr),

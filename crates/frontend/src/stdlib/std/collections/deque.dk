@@ -1,0 +1,314 @@
+//! Growable double-ended queue ([`Deque`]) implemented as a power-of-2 ring buffer.
+//!
+//! Provides O(1) amortized [`Deque.pushFront`], [`Deque.pushBack`], [`Deque.popFront`],
+//! [`Deque.popBack`], and O(1) bitmask-indexed random access (`dq[i]`), allocating through
+//! the ambient `context.allocator`.
+
+use std.allocator.{ Align, Allocator }
+use std.context.{ context }
+use std.core.assert.{ assert, debugAssert, panic }
+use std.core.base
+use std.core.cmp.{ PartialEq }
+use std.core.dyn.{ Dyn }
+use std.core.index.{ Index }
+use std.core.marker.{ Copy }
+use std.core.mem.{ copyNonOverlapping, dropFn, forget, isZst, sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+
+/// Double-ended queue backed by a power-of-2 ring buffer allocated through `context.allocator`.
+@invariant(self.len <= self.buf.len())
+Deque :: struct($T: type) {
+    /// Backing ring buffer whose length is either `0` or a power of two.
+    @private(file)
+    buf: []T,
+    /// Physical index of the front element in `self.buf`.
+    @private(file)
+    head: usize,
+    /// Number of initialized elements currently stored.
+    @private(file)
+    len: usize,
+    /// Provenance allocator captured on construction.
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+/// Ring-buffer operations on [`Deque`].
+extend Deque($T) {
+    /// Creates an empty [`Deque`] bound to `context.allocator` without allocating memory.
+    @inline
+    new :: fn() -> Self = .{
+        buf = Slice(T).empty(),
+        head = 0,
+        len = 0,
+        alloc = context.allocator,
+    }
+
+    /// Creates an empty [`Deque`] with capacity for at least [`cap`] elements (rounded up to a power of two).
+    @inline
+    withCapacity :: fn(cap: usize) -> Self {
+        d := Self.new()
+        if cap > 0 && !isZst(T) {
+            minCap := if cap <= 4 { 4usize } else { cap.nextPowerOfTwo() }
+            d.growTo(minCap)
+        }
+        return d
+    }
+
+    /// Returns the number of elements currently stored.
+    @inline(.always)
+    len :: fn(in self) -> usize = self.len
+
+    /// Returns the allocated ring-buffer capacity in elements.
+    @inline(.always)
+    cap :: fn(in self) -> usize = self.buf.len()
+
+    /// Returns `true` if this deque contains zero elements.
+    @inline(.always)
+    isEmpty :: fn(in self) -> bool = self.len == 0
+
+    /// Maps logical index [`i`] to its physical ring-buffer slot using bitmask wrapping.
+    @private(file)
+    @inline(.always)
+    physIdx :: fn(in self, i: usize) -> usize = (self.head +% i) & (self.buf.len() -% 1)
+
+    /// Returns a copy of the front element, or `.none` if empty.
+    @inline
+    front :: fn(in self) -> Option(T) where Copy(T) {
+        if self.len == 0 {
+            return .none
+        }
+        return .some(unsafe { self.buf.getUnchecked(self.head) })
+    }
+
+    /// Returns a copy of the back element, or `.none` if empty.
+    @inline
+    back :: fn(in self) -> Option(T) where Copy(T) {
+        if self.len == 0 {
+            return .none
+        }
+        return .some(unsafe { self.buf.getUnchecked(self.physIdx(self.len -% 1)) })
+    }
+
+    /// Returns a copy of the element at logical index [`i`], or `.none` if out of bounds.
+    @inline
+    get :: fn(in self, i: usize) -> Option(T) where Copy(T) {
+        if i >= self.len {
+            return .none
+        }
+        return .some(unsafe { self.buf.getUnchecked(self.physIdx(i)) })
+    }
+
+    /// Returns the pair of contiguous slices `(head, tail)` covering all elements in logical order.
+    ///
+    /// When the ring buffer does not wrap around, `tail` is empty. Useful for bulk SIMD/copy operations.
+    @inline
+    asSlices :: fn(in self) -> ([]T, []T) from (self) {
+        empty: []T = Slice(T).empty()
+        if self.len == 0 || isZst(T) {
+            return (empty, empty)
+        }
+        cap := self.buf.len()
+        firstLen := cap -% self.head
+        if firstLen >= self.len {
+            return (unsafe { self.buf.sliceUnchecked(self.head, self.head +% self.len) }, empty)
+        }
+        secondLen := self.len -% firstLen
+        return (
+            unsafe { self.buf.sliceUnchecked(self.head, cap) },
+            unsafe { self.buf.sliceUnchecked(0, secondLen) },
+        )
+    }
+
+    /// Returns `true` if any element in `self` equals [`needle`] (scanning contiguous ring slices).
+    @inline
+    contains :: fn(in self, needle: in T) -> bool where PartialEq(T) {
+        pair := self.asSlices()
+        return pair.0.contains(needle) || pair.1.contains(needle)
+    }
+
+    /// Ensures capacity for at least [`additional`] more elements beyond `self.len()`.
+    @inline
+    reserve :: fn(inout self, additional: usize) {
+        #if isZst(T) {
+            return
+        }
+        needed := self.len +% additional
+        if needed > self.buf.len() {
+            minCap := if needed <= 4 { 4usize } else { needed.nextPowerOfTwo() }
+            self.growTo(minCap)
+        }
+    }
+
+    /// Reallocates the ring buffer to [`newCap`] (must be a power of two) and linearizes elements at index 0.
+    @private(file)
+    @cold
+    @inline(.never)
+    growTo :: fn(inout self, newCap: usize) {
+        #if isZst(T) {
+            return
+        }
+        elemSize :: sizeOf(T)
+        align :: Align.of(T)
+        newBytes := newCap * elemSize
+        newBuf: []T = match self.alloc.alloc(newBytes, align, #loc) {
+            .some(bytes) => unsafe { bytes.castLen(T, newCap) },
+            .none => panic("Deque allocation failed (out of memory)"),
+        }
+        oldCap := self.buf.len()
+        if self.len > 0 && oldCap > 0 {
+            firstLen := oldCap -% self.head
+            if firstLen >= self.len {
+                unsafe {
+                    copyNonOverlapping(newBuf.asPtr(), self.buf.asPtr().add(self.head), self.len)
+                }
+            } else {
+                secondLen := self.len -% firstLen
+                unsafe {
+                    copyNonOverlapping(newBuf.asPtr(), self.buf.asPtr().add(self.head), firstLen)
+                    copyNonOverlapping(newBuf.asPtr().add(firstLen), self.buf.asPtr(), secondLen)
+                }
+            }
+        }
+        if oldCap > 0 {
+            alloc := self.alloc
+            alloc.free(unsafe { self.buf.asBytes() }, align)
+        }
+        self.buf = newBuf
+        self.head = 0
+    }
+
+    /// Prepends [`value`] to the front of this deque in O(1) amortized time.
+    @inline
+    pushFront :: fn(inout self, value: move T) {
+        #if isZst(T) {
+            forget(move value)
+            self.len = self.len +% 1
+            return
+        }
+        if self.len == self.buf.len() {
+            newCap := if self.buf.len() == 0 { 4usize } else { self.buf.len() <<% 1 }
+            self.growTo(newCap)
+        }
+        mask := self.buf.len() -% 1
+        self.head = (self.head -% 1) & mask
+        #if T.Info.flags.needsDrop {
+            unsafe { self.buf.asPtr().add(self.head).write(move value) }
+        } else {
+            unsafe { self.buf.writeUninitUnchecked(self.head, value) }
+        }
+        self.len = self.len +% 1
+    }
+
+    /// Appends [`value`] to the back of this deque in O(1) amortized time.
+    @inline
+    pushBack :: fn(inout self, value: move T) {
+        #if isZst(T) {
+            forget(move value)
+            self.len = self.len +% 1
+            return
+        }
+        if self.len == self.buf.len() {
+            newCap := if self.buf.len() == 0 { 4usize } else { self.buf.len() <<% 1 }
+            self.growTo(newCap)
+        }
+        slot := self.physIdx(self.len)
+        #if T.Info.flags.needsDrop {
+            unsafe { self.buf.asPtr().add(slot).write(move value) }
+        } else {
+            unsafe { self.buf.writeUninitUnchecked(slot, value) }
+        }
+        self.len = self.len +% 1
+    }
+
+    /// Removes and returns the front element in O(1), or `.none` if empty.
+    @inline
+    popFront :: fn(inout self) -> Option(T) {
+        if self.len == 0 {
+            return .none
+        }
+        val := unsafe { self.buf.asPtr().add(self.head).read() }
+        if !isZst(T) {
+            mask := self.buf.len() -% 1
+            self.head = (self.head +% 1) & mask
+        }
+        self.len = self.len -% 1
+        return .some(val)
+    }
+
+    /// Removes and returns the back element in O(1), or `.none` if empty.
+    @inline
+    popBack :: fn(inout self) -> Option(T) {
+        if self.len == 0 {
+            return .none
+        }
+        self.len = self.len -% 1
+        slot := if isZst(T) { 0usize } else { self.physIdx(self.len) }
+        return .some(unsafe { self.buf.asPtr().add(slot).read() })
+    }
+
+    /// Removes all elements (running destructors if `T` needs drop) while keeping allocated capacity.
+    clear :: fn(inout self) {
+        #if T.Info.flags.needsDrop {
+            match dropFn(T) {
+                .some(glue) => {
+                    i: usize = 0
+                    while i < self.len {
+                        unsafe {
+                            p := #if isZst(T) {
+                                Ptr(T).dangling()
+                            } else {
+                                self.buf.asPtr().add(self.physIdx(i))
+                            }
+                            glue(p.cast(u8))
+                        }
+                        i = i +% 1
+                    }
+                }
+                .none => {}
+            }
+        }
+        self.head = 0
+        self.len = 0
+    }
+
+    /// Drops all initialized elements (when `T` needs drop) and frees the backing ring buffer.
+    @inline
+    @drop
+    drop :: fn(move self) {
+        #if T.Info.flags.needsDrop {
+            match dropFn(T) {
+                .some(glue) => {
+                    i: usize = 0
+                    while i < self.len {
+                        unsafe {
+                            p := #if isZst(T) {
+                                Ptr(T).dangling()
+                            } else {
+                                self.buf.asPtr().add(self.physIdx(i))
+                            }
+                            glue(p.cast(u8))
+                        }
+                        i = i +% 1
+                    }
+                }
+                .none => {}
+            }
+        }
+        if sizeOf(T) > 0 && self.buf.len() > 0 {
+            alloc := self.alloc
+            alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
+        }
+    }
+}
+
+/// O(1) bitmask-indexed random access into [`Deque`].
+extend Deque($T): Index {
+    /// Returns a shared (`in`) or mutable (`inout`) reference to the element at logical index [`i`].
+    @inline
+    index :: fn($m self, i: usize) -> m T where m != .move {
+        debugAssert(i < self.len, "Deque index out of bounds")
+        return unsafe { self.buf.getUnchecked(self.physIdx(i)) }
+    }
+}

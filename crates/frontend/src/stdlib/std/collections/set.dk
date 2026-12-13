@@ -1,0 +1,116 @@
+//! Hash set ([`Set`]) backed by SwissTable [`Dict`] with zero value-array overhead.
+//!
+//! Elements must conform to [`std.hash.Hash`]. Allocates through `context.allocator`.
+
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.marker.{ Clone, Copy }
+use std.hash.{ Hash }
+use .dict.{ Dict, DictKeys }
+
+/// Unordered collection of unique elements of type `T`, backed by `Dict(T, ())`.
+///
+/// Because `()` is zero-sized, [`Set`] stores only control bytes and keys with zero value overhead.
+Set :: struct($T: type) {
+    @private(file)
+    inner: Dict(T, ()),
+}
+
+/// Hash set operations on [`Set`].
+extend Set($T) where Hash(T) {
+    /// Creates an empty [`Set`] bound to `context.allocator` without allocating memory.
+    @inline
+    new :: fn() -> Self = .{ inner = Dict(T, ()).new() }
+
+    /// Creates an empty [`Set`] with capacity for at least [`cap`] elements.
+    @inline
+    withCapacity :: fn(cap: usize) -> Self = .{ inner = Dict(T, ()).withCapacity(cap) }
+
+    /// Returns the number of elements in this set.
+    @inline
+    len :: fn(in self) -> usize = self.inner.len()
+
+    /// Returns the allocated bucket capacity.
+    @inline
+    cap :: fn(in self) -> usize = self.inner.cap()
+
+    /// Returns `true` if this set contains zero elements.
+    @inline
+    isEmpty :: fn(in self) -> bool = self.inner.isEmpty()
+
+    /// Removes all elements (running destructors if `T` needs drop) while keeping allocated capacity.
+    @inline
+    clear :: fn(inout self) {
+        self.inner.clear()
+    }
+
+    /// Ensures space for at least [`additional`] more elements without rehashing.
+    @inline
+    reserve :: fn(inout self, additional: usize) {
+        self.inner.reserve(additional)
+    }
+
+    /// Returns `true` if [`value`] is in this set.
+    @inline
+    contains :: fn(in self, value: T) -> bool = self.inner.contains(value)
+
+    /// Inserts [`value`] into this set. Returns `true` if the value was newly inserted, or `false` if already present.
+    @inline
+    insert :: fn(inout self, value: T) -> bool = self.inner.insert(value, ()) is .none
+
+    /// Removes [`value`] from this set. Returns `true` if the value was present.
+    @inline
+    remove :: fn(inout self, value: T) -> bool = self.inner.remove(value) is .some(_)
+
+    /// Returns a borrowed iterator over the elements of this set.
+    @inline
+    iter :: fn(in self) -> DictKeys(T, ()) from (self) = self.inner.keys()
+
+    /// Returns `true` if every element of `self` is also in [`other`].
+    isSubset :: fn(in self, other: in Self) -> bool where Copy(T) {
+        if self.len() > other.len() {
+            return false
+        }
+        it := self.iter()
+        while it.next() is .some(v) {
+            if !other.contains(v) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Returns `true` if `self` and [`other`] share no elements in common.
+    isDisjoint :: fn(in self, other: in Self) -> bool where Copy(T) {
+        if self.len() <= other.len() {
+            it := self.iter()
+            while it.next() is .some(v) {
+                if other.contains(v) {
+                    return false
+                }
+            }
+        } else {
+            it := other.iter()
+            while it.next() is .some(v) {
+                if self.contains(v) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+}
+
+/// Structural equality for [`Set`] (order-independent membership equality).
+extend Set($T): PartialEq, Eq where Hash(T) && Copy(T) {
+    /// Returns `true` when `self` and [`other`] contain the exact same elements.
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.len() == other.len() && self.isSubset(other)
+}
+
+/// Deep copy of [`Set`] into a newly allocated table.
+extend Set($T): Clone where Hash(T) && Clone(T) {
+    /// Returns a freshly allocated set containing cloned elements from `self`.
+    @inline
+    clone :: fn(in self) -> Self = .{ inner = self.inner.clone() }
+}

@@ -6,13 +6,14 @@ use std.context.{ context }
 use std.core.base
 use std.core.assert.{ assert, debugAssert, panic }
 use std.core.array.{ FixedArray }
+use std.core.cmp.{ PartialEq, Eq, PartialOrd }
 use std.core.dyn.{ Dyn }
 use std.core.index.{ Index }
 use std.core.iter.{ Shaped }
-use std.core.marker.{ Copy, Move }
+use std.core.marker.{ Clone, Copy, Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
-use std.core.mem.{ Uninit, copyNonOverlapping, sizeOf, isZst, forget, dropFn }
+use std.core.mem.{ Uninit, copy, copyNonOverlapping, sizeOf, isZst, forget, dropFn }
 use std.core.slice.{ Slice }
 use std.core.view.{ View }
 use std.allocator.{ Align, Allocator }
@@ -151,10 +152,200 @@ extend Vec($T) {
         self.len = self.len +% n
     }
 
-    /// Removes all elements while keeping allocated capacity.
+    /// Removes all elements (running destructors if `T` needs drop) while keeping allocated capacity.
     @inline
     clear :: fn(inout self) {
-        self.len = 0
+        self.truncate(0)
+    }
+
+    /// Shortens the vector, keeping the first [`newLen`] elements and dropping the rest.
+    ///
+    /// If `newLen >= self.len()`, this has no effect.
+    truncate :: fn(inout self, newLen: usize) {
+        if newLen >= self.len {
+            return
+        }
+        #if T.Info.flags.needsDrop {
+            match dropFn(T) {
+                .some(glue) => {
+                    i := newLen
+                    while i < self.len {
+                        unsafe {
+                            p := #if isZst(T) { Ptr(T).dangling() } else { self.buf.asPtr().add(i) }
+                            glue(p.cast(u8))
+                        }
+                        i = i +% 1
+                    }
+                }
+                .none => {}
+            }
+        }
+        self.len = newLen
+    }
+
+    /// Returns a copy of the element at index [`i`], or `.none` if out of bounds.
+    @inline
+    get :: fn(in self, i: usize) -> Option(T) where Copy(T) {
+        if i >= self.len {
+            return .none
+        }
+        return .some(unsafe { self.buf.getUnchecked(i) })
+    }
+
+    /// Inserts [`value`] at position [`idx`], shifting all elements at and after [`idx`] right by one.
+    ///
+    /// Traps if `idx > self.len()`.
+    insert :: fn(inout self, idx: usize, value: move T) {
+        assert(idx <= self.len, "Vec.insert index out of bounds")
+        #if isZst(T) {
+            forget(move value)
+            self.len = self.len +% 1
+            return
+        }
+        if self.len == self.buf.len() {
+            self.grow()
+        }
+        tail := self.len -% idx
+        if tail > 0 {
+            unsafe {
+                copy(self.buf.asPtr().add(idx +% 1), self.buf.asPtr().add(idx), tail)
+            }
+        }
+        #if T.Info.flags.needsDrop {
+            unsafe { self.buf.asPtr().add(idx).write(move value) }
+        } else {
+            unsafe { self.buf.writeUninitUnchecked(idx, value) }
+        }
+        self.len = self.len +% 1
+    }
+
+    /// Removes and returns the element at position [`idx`], shifting subsequent elements left (O(n)).
+    ///
+    /// Traps if `idx >= self.len()`.
+    remove :: fn(inout self, idx: usize) -> T {
+        assert(idx < self.len, "Vec.remove index out of bounds")
+        val := unsafe { self.buf.asPtr().add(idx).read() }
+        tail := self.len -% idx -% 1
+        if !isZst(T) && tail > 0 {
+            unsafe {
+                copy(self.buf.asPtr().add(idx), self.buf.asPtr().add(idx +% 1), tail)
+            }
+        }
+        self.len = self.len -% 1
+        return val
+    }
+
+    /// Removes and returns the element at position [`idx`] in O(1) by swapping it with the last element.
+    ///
+    /// Traps if `idx >= self.len()`.
+    @inline
+    swapRemove :: fn(inout self, idx: usize) -> T {
+        assert(idx < self.len, "Vec.swapRemove index out of bounds")
+        lastIdx := self.len -% 1
+        val := unsafe { self.buf.asPtr().add(idx).read() }
+        if !isZst(T) && idx != lastIdx {
+            unsafe {
+                copyNonOverlapping(self.buf.asPtr().add(idx), self.buf.asPtr().add(lastIdx), 1)
+            }
+        }
+        self.len = lastIdx
+        return val
+    }
+
+    /// Resizes the vector in place so that `self.len() == newLen`.
+    ///
+    /// If `newLen > self.len()`, appends copies of [`value`] (using `memset` for 1-byte scalars).
+    /// If smaller, truncates and drops excess elements.
+    resize :: fn(inout self, newLen: usize, value: T) where Copy(T) {
+        if newLen <= self.len {
+            self.truncate(newLen)
+            return
+        }
+        extra := newLen -% self.len
+        self.reserve(extra)
+        if !isZst(T) {
+            tail := unsafe { self.buf.sliceUnchecked(self.len, newLen) }
+            tail.fill(value)
+        }
+        self.len = newLen
+    }
+
+    /// Moves all elements of [`other`] onto the end of `self`, leaving [`other`] empty.
+    append :: fn(inout self, other: inout Self) {
+        n := other.len
+        if n == 0 {
+            return
+        }
+        self.reserve(n)
+        if !isZst(T) {
+            unsafe { copyNonOverlapping(self.buf.asPtr().add(self.len), other.buf.asPtr(), n) }
+        }
+        self.len = self.len +% n
+        other.len = 0
+    }
+
+    /// Splits the vector at index [`at`], keeping `[0..at]` in `self` and returning `[at..len]`
+    /// as a newly allocated [`Vec`].
+    ///
+    /// Traps if `at > self.len()`.
+    splitOff :: fn(inout self, at: usize) -> Self {
+        assert(at <= self.len, "Vec.splitOff index out of bounds")
+        n := self.len -% at
+        res := Self.withCapacity(n)
+        if !isZst(T) && n > 0 {
+            unsafe { copyNonOverlapping(res.buf.asPtr(), self.buf.asPtr().add(at), n) }
+        }
+        res.len = n
+        self.len = at
+        return res
+    }
+
+    /// Shrinks the allocated backing capacity to match `self.len()`, freeing memory if empty.
+    shrinkToFit :: fn(inout self) {
+        #if isZst(T) {
+            return
+        }
+        if self.len == self.buf.len() {
+            return
+        }
+        if self.len == 0 {
+            if self.buf.len() > 0 {
+                alloc := self.alloc
+                alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
+                self.buf = Slice(T).empty()
+            }
+            return
+        }
+        newBytes := self.len * sizeOf(T)
+        res := self.alloc.resize(unsafe { self.buf.asBytes() }, newBytes, Align.of(T), #loc)
+        if res.1 {
+            self.buf = unsafe { res.0.castLen(T, self.len) }
+        }
+    }
+
+    /// Swaps elements at indices [`a`] and [`b`] in place.
+    @inline
+    swap :: fn(inout self, a: usize, b: usize) {
+        s := self.asSlice()
+        s.swap(a, b)
+    }
+
+    /// Reverses the order of elements in `self` in place.
+    @inline
+    reverse :: fn(inout self) {
+        s := self.asSlice()
+        s.reverse()
+    }
+
+    /// Returns `true` if any element in `self` equals [`needle`].
+    @inline
+    contains :: fn(in self, needle: in T) -> bool where PartialEq(T) = self.asSlice().contains(needle)
+
+    /// Sorts `self` in ascending order in place with zero heap allocation.
+    @inline
+    sort :: fn(inout self) where PartialOrd(T) {
+        s := self.asSlice()
+        s.sort()
     }
 
     /// Ensures capacity for at least [`additional`] more elements beyond `self.len`.
@@ -311,4 +502,25 @@ extend Vec($T): View(Slice(T)) {
     /// Borrows this vector as a read-only (`in`) or mutable (`inout`) [`Slice`].
     @inline(.always)
     asView :: fn($m self) -> []T where m != .move = self.asSlice()
+}
+
+/// Element-wise structural equality for [`Vec`].
+extend Vec($T): PartialEq, Eq where PartialEq(T) {
+    /// Returns `true` when `self` and [`other`] have the same length and equal elements.
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.asSlice() == other.asSlice()
+}
+
+/// Deep copy of [`Vec`] into a newly allocated buffer.
+extend Vec($T): Clone where Clone(T) {
+    /// Returns a freshly allocated vector containing clones of all elements in `self`.
+    clone :: fn(in self) -> Self {
+        res := Self.withCapacity(self.len)
+        i: usize = 0
+        while i < self.len {
+            res.push(self[i].clone())
+            i = i +% 1
+        }
+        return res
+    }
 }

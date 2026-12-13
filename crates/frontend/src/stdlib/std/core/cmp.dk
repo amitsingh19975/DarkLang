@@ -199,13 +199,68 @@ PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
     }
 }
 
+/// Scalar primitive ordering conformances (`Integer`, `Floating`, `bool`).
+@private(file)
+primitiveOrd :: fn(T: type) -> bool =
+    (Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable)
+        || (Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable)
+        || T == bool
+
+/// Total ordering conformance for all scalar integer types.
+extend $T: PartialOrd where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    /// Compares two scalar integers.
+    @inline(.always)
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) {
+        if self < other {
+            return .some(.less)
+        }
+        if self > other {
+            return .some(.greater)
+        }
+        return .some(.equal)
+    }
+}
+
+/// IEEE-754 partial ordering conformance for all scalar floating-point types (returns `.none` on NaN).
+extend $T: PartialOrd where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    /// Compares two scalar floats, returning `.none` if either operand is NaN.
+    @inline(.always)
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) {
+        if self < other {
+            return .some(.less)
+        }
+        if self > other {
+            return .some(.greater)
+        }
+        if self == other {
+            return .some(.equal)
+        }
+        return .none
+    }
+}
+
+/// Ordering conformance for `bool` (`false < true`).
+extend bool: PartialOrd {
+    /// Compares two booleans (`false < true`).
+    @inline(.always)
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) {
+        if self == other {
+            return .some(.equal)
+        }
+        if other {
+            return .some(.less)
+        }
+        return .some(.greater)
+    }
+}
+
 /// Less-than operator (`a < b`) dispatching to [`PartialOrd`].
 @inline(.always)
-< :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.partialCmp(b) is .some(.less)
+< :: fn.op(a: in $T where PartialOrd(T) && !primitiveOrd(T), b: in T) -> bool = a.partialCmp(b) is .some(.less)
 
 /// Less-than-or-equal operator (`a <= b`) dispatching to [`PartialOrd`].
 @inline(.always)
-<= :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool {
+<= :: fn.op(a: in $T where PartialOrd(T) && !primitiveOrd(T), b: in T) -> bool {
     return match a.partialCmp(b) {
         .some(.less) => true,
         .some(.equal) => true,
@@ -215,11 +270,11 @@ PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
 
 /// Greater-than operator (`a > b`) dispatching to [`PartialOrd`].
 @inline(.always)
-> :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.partialCmp(b) is .some(.greater)
+> :: fn.op(a: in $T where PartialOrd(T) && !primitiveOrd(T), b: in T) -> bool = a.partialCmp(b) is .some(.greater)
 
 /// Greater-than-or-equal operator (`a >= b`) dispatching to [`PartialOrd`].
 @inline(.always)
->= :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool {
+>= :: fn.op(a: in $T where PartialOrd(T) && !primitiveOrd(T), b: in T) -> bool {
     return match a.partialCmp(b) {
         .some(.greater) => true,
         .some(.equal) => true,

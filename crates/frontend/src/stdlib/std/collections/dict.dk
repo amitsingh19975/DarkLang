@@ -7,10 +7,11 @@
 use std.context.{ context }
 use std.core.base
 use std.core.compiler.{ target }
-use std.core.cmp
+use std.core.cmp.{ PartialEq, Eq }
 use std.core.assert.{ panic }
 use std.core.dyn.{ Dyn }
-use std.core.marker.{ Move }
+use std.core.iter.{ Iterator }
+use std.core.marker.{ Clone, Copy, Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.mem.{ Layout, sizeOf, isZst, dropFn, swarEqMask64 }
@@ -123,14 +124,8 @@ tableAlign :: fn($K: type, $V: type) -> Align = Align.of(K).max(Align.of(V)).max
 /// Rounds [`minBuckets`] up to a power of two, at least `MIN_BUCKETS`.
 @private(file)
 @inline
-nextBucketCap :: fn(minBuckets: usize) -> usize {
-    if minBuckets <= MIN_BUCKETS {
-        return MIN_BUCKETS
-    }
-    bits := usize.Info.bits
-    shift := bits - (minBuckets - 1).leadingZeros()
-    return 1usize << shift
-}
+nextBucketCap :: fn(minBuckets: usize) -> usize =
+    if minBuckets <= MIN_BUCKETS { MIN_BUCKETS } else { minBuckets.nextPowerOfTwo() }
 
 /// Maximum number of live+tombstone slots allowed before rehash (`7/8` load factor).
 @private(file)
@@ -208,14 +203,52 @@ extend Dict($K, $V) {
     @inline
     isEmpty :: fn(in self) -> bool = self.len == 0
 
-    /// Removes all entries while keeping allocated capacity.
+    /// Removes all entries (running destructors when `K` or `V` needs drop) while keeping allocated capacity.
     @inline
     clear :: fn(inout self) {
-        if self.keys.len() > 0 {
-            self.ctrl.fill(CTRL_EMPTY)
-            self.len = 0
-            self.growthLeft = maxLoad(self.keys.len())
+        cap := self.keys.len()
+        if cap == 0 || (self.len == 0 && self.growthLeft == maxLoad(cap)) {
+            return
         }
+        #if K.Info.flags.needsDrop || V.Info.flags.needsDrop {
+            if self.len > 0 {
+                i: usize = 0
+                while i < cap {
+                    if unsafe { self.ctrl.getUnchecked(i) } < CTRL_EMPTY {
+                        #if K.Info.flags.needsDrop {
+                            match dropFn(K) {
+                                .some(glue) => {
+                                    unsafe {
+                                        p := if isZst(K) {
+                                            Ptr(K).dangling()
+                                        } else { self.keys.asPtr().add(i) }
+                                        glue(p.cast(u8))
+                                    }
+                                }
+                                .none => {}
+                            }
+                        }
+                        #if V.Info.flags.needsDrop {
+                            match dropFn(V) {
+                                .some(glue) => {
+                                    unsafe {
+                                        p := if isZst(V) {
+                                            Ptr(V).dangling()
+                                        } else { self.vals.asPtr().add(i) }
+                                        glue(p.cast(u8))
+                                    }
+                                }
+                                .none => {}
+                            }
+                        }
+                    }
+                    i = i +% 1
+                }
+            }
+        }
+        self.ctrl.fill(CTRL_EMPTY)
+        self.len = 0
+        self.growthLeft = maxLoad(cap)
     }
 
     /// Ensures space for at least [`additional`] more entries without rehashing.
@@ -465,17 +498,83 @@ extend Dict($K, $V) {
         return .none
     }
 
-    /// Removes [`key`] if present and returns its stored value.
+    /// Removes [`key`] if present and returns its stored value (dropping the stored key if needed).
     @inline
     remove :: fn(inout self, key: K) -> Option(V) {
         idx := self.findSlot(key)
         if idx == NOT_FOUND {
             return .none
         }
+        #if K.Info.flags.needsDrop {
+            match dropFn(K) {
+                .some(glue) => {
+                    unsafe {
+                        p := if isZst(K) {
+                            Ptr(K).dangling()
+                        } else { self.keys.asPtr().add(idx) }
+                        glue(p.cast(u8))
+                    }
+                }
+                .none => {}
+            }
+        }
         prev := unsafe { self.vals.getUnchecked(idx) }
         self.setCtrl(idx, CTRL_DELETED)
         self.len = self.len -% 1
         return .some(prev)
+    }
+
+    /// Removes [`key`] if present and returns both the stored key and value `(K, V)`.
+    @inline
+    removeEntry :: fn(inout self, key: K) -> Option((K, V)) {
+        idx := self.findSlot(key)
+        if idx == NOT_FOUND {
+            return .none
+        }
+        k := unsafe { self.keys.getUnchecked(idx) }
+        v := unsafe { self.vals.getUnchecked(idx) }
+        self.setCtrl(idx, CTRL_DELETED)
+        self.len = self.len -% 1
+        return .some((k, v))
+    }
+
+    /// Returns the stored value for [`key`], or inserts [`default`] and returns it if absent.
+    @inline
+    getOrInsert :: fn(inout self, key: K, default: V) -> V where Copy(V) {
+        idx := self.findSlot(key)
+        if idx != NOT_FOUND {
+            return unsafe { self.vals.getUnchecked(idx) }
+        }
+        self.insert(key, default)
+        return default
+    }
+
+    /// Returns a borrowed iterator over `(K, V)` entries in this dictionary.
+    @inline
+    iter :: fn(in self) -> DictIter(K, V) from (self) = .{
+        ctrl = self.ctrl,
+        keys = self.keys,
+        vals = self.vals,
+        idx = 0,
+        cap = self.keys.len(),
+    }
+
+    /// Returns a borrowed iterator over the keys of this dictionary.
+    @inline
+    keys :: fn(in self) -> DictKeys(K, V) from (self) = .{
+        ctrl = self.ctrl,
+        keys = self.keys,
+        idx = 0,
+        cap = self.keys.len(),
+    }
+
+    /// Returns a borrowed iterator over the values of this dictionary.
+    @inline
+    values :: fn(in self) -> DictValues(K, V) from (self) = .{
+        ctrl = self.ctrl,
+        vals = self.vals,
+        idx = 0,
+        cap = self.keys.len(),
     }
 
     /// Drops all live keys/values (when needed) and frees the contiguous backing buffer.
@@ -523,5 +622,154 @@ extend Dict($K, $V) {
             alloc := self.alloc
             alloc.free(self.raw, tableAlign(K, V))
         }
+    }
+}
+
+/// Advances `idx` across `ctrl[0..cap]` using 8-byte SWAR bitmasks, returning the next occupied slot
+/// (control byte high bit clear: `< CTRL_EMPTY`), or `cap` when exhausted.
+@private(file)
+@inline
+nextOccupiedSlot :: fn(ctrl: []u8, idx: inout usize, cap: usize) -> usize {
+    // Fast 8-slot word scan: `~word & 0x8080...` sets the high bit of every occupied lane (`< 0x80`).
+    while idx +% 8 <= cap {
+        word := loadWord(ctrl, idx)
+        occ := (~word) & 0x8080_8080_8080_8080u64
+        if occ != 0u64 {
+            lane := occ.trailingZeros() >>% 3
+            hit := idx +% lane
+            idx = hit +% 1
+            return hit
+        }
+        idx = idx +% 8
+    }
+    while idx < cap {
+        i := idx
+        idx = i +% 1
+        if unsafe { ctrl.getUnchecked(i) } < CTRL_EMPTY {
+            return i
+        }
+    }
+    return cap
+}
+
+/// Borrowed iterator over `(K, V)` pairs in a [`Dict`].
+DictIter :: struct($K: type, $V: type) {
+    @private(file)
+    ctrl: []u8,
+    @private(file)
+    keys: []K,
+    @private(file)
+    vals: []V,
+    @private(file)
+    idx: usize,
+    @private(file)
+    cap: usize,
+}
+
+/// Yields `(K, V)` entries for every occupied bucket in a [`Dict`].
+extend DictIter($K, $V): Iterator where Copy(K) && Copy(V) {
+    Item :: (K, V)
+
+    /// Advances to the next occupied bucket using 8-slot SWAR scanning and returns its `(key, value)` pair.
+    @inline
+    next :: fn(inout self) -> Option((K, V)) {
+        slot := nextOccupiedSlot(self.ctrl, &self.idx, self.cap)
+        if slot >= self.cap {
+            return .none
+        }
+        return .some((unsafe { self.keys.getUnchecked(slot) }, unsafe { self.vals.getUnchecked(slot) }))
+    }
+}
+
+/// Borrowed iterator over the keys of a [`Dict`].
+DictKeys :: struct($K: type, $V: type) {
+    @private(file)
+    ctrl: []u8,
+    @private(file)
+    keys: []K,
+    @private(file)
+    idx: usize,
+    @private(file)
+    cap: usize,
+}
+
+/// Yields keys for every occupied bucket in a [`Dict`].
+extend DictKeys($K, $V): Iterator where Copy(K) {
+    Item :: K
+
+    /// Advances to the next occupied bucket using 8-slot SWAR scanning and returns its key.
+    @inline
+    next :: fn(inout self) -> Option(K) {
+        slot := nextOccupiedSlot(self.ctrl, &self.idx, self.cap)
+        if slot >= self.cap {
+            return .none
+        }
+        return .some(unsafe { self.keys.getUnchecked(slot) })
+    }
+}
+
+/// Borrowed iterator over the values of a [`Dict`].
+DictValues :: struct($K: type, $V: type) {
+    @private(file)
+    ctrl: []u8,
+    @private(file)
+    vals: []V,
+    @private(file)
+    idx: usize,
+    @private(file)
+    cap: usize,
+}
+
+/// Yields values for every occupied bucket in a [`Dict`].
+extend DictValues($K, $V): Iterator where Copy(V) {
+    Item :: V
+
+    /// Advances to the next occupied bucket using 8-slot SWAR scanning and returns its value.
+    @inline
+    next :: fn(inout self) -> Option(V) {
+        slot := nextOccupiedSlot(self.ctrl, &self.idx, self.cap)
+        if slot >= self.cap {
+            return .none
+        }
+        return .some(unsafe { self.vals.getUnchecked(slot) })
+    }
+}
+
+/// Structural equality for [`Dict`] (order-independent key-value comparison).
+extend Dict($K, $V): PartialEq, Eq where Hash(K) && PartialEq(V) && Copy(K) && Copy(V) {
+    /// Returns `true` when `self` and [`other`] contain the exact same key-value entries.
+    eq :: fn(in self, other: in Self) -> bool {
+        if self.len != other.len {
+            return false
+        }
+        it := self.iter()
+        while it.next() is .some(entry) {
+            match other.get(entry.0) {
+                .some(v) => {
+                    if v != entry.1 {
+                        return false
+                    }
+                }
+                .none => return false,
+            }
+        }
+        return true
+    }
+}
+
+/// Deep copy of [`Dict`] into a newly allocated table.
+extend Dict($K, $V): Clone where Hash(K) && Clone(K) && Clone(V) {
+    /// Returns a freshly allocated dictionary containing cloned keys and values from `self`.
+    clone :: fn(in self) -> Self {
+        res := Self.withCapacity(self.len)
+        cap := self.keys.len()
+        i: usize = 0
+        while i < cap {
+            if unsafe { self.ctrl.getUnchecked(i) } < CTRL_EMPTY {
+                res.insert(unsafe { self.keys.getUnchecked(i) }.clone(), unsafe { self.vals.getUnchecked(i) }.clone())
+            }
+            i = i +% 1
+        }
+        return res
     }
 }

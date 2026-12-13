@@ -13,6 +13,8 @@ use .mem.{ sizeOf, alignOf, eqBytes }
 use.syntax .syntax
 use .index
 use .iter.{ Shaped }
+use .marker.{ Copy }
+use .option.{ Option }
 use .ptr.{ Ptr }
 use .slice.{ Slice }
 use .view.{ View }
@@ -51,6 +53,43 @@ extend FixedArray($T, $N) {
     /// Returns a raw pointer to the first element of this inline array.
     @compiler(FixedArray.asPtr)
     asPtr :: fn(in self) -> Ptr(T)
+
+    /// Returns `true` if this fixed array has compile-time length `0`.
+    @inline(.always)
+    isEmpty :: fn(self) -> bool = N == 0
+
+    /// Borrows this fixed array as a [`Slice`] of length `N`.
+    @inline(.always)
+    asSlice :: fn($m self) -> Slice(T) where m != .move = unsafe {
+        Slice(T).fromRaw(self.asPtr(), N)
+    }
+
+    /// Returns a copy of the first element, or `.none` if `N == 0`.
+    @inline(.always)
+    first :: fn(in self) -> Option(T) where Copy(T) {
+        #if N == 0 {
+            return .none
+        } else {
+            return .some(self.raw[0])
+        }
+    }
+
+    /// Returns a copy of the last element, or `.none` if `N == 0`.
+    @inline(.always)
+    last :: fn(in self) -> Option(T) where Copy(T) {
+        #if N == 0 {
+            return .none
+        } else {
+            return .some(self.raw[N -% 1])
+        }
+    }
+
+    /// Fills every element of this fixed array with [`value`].
+    @inline
+    fill :: fn(inout self, value: T) where Copy(T) {
+        s := self.asSlice()
+        s.fill(value)
+    }
 }
 
 extend FixedArray($T, $N): Index {
@@ -78,7 +117,9 @@ extend FixedArray($T, $N): Shaped {
 extend FixedArray($T, $N): View(Slice(T)) {
     /// Borrows this fixed array as a read-only (`in`) or mutable (`inout`) [`Slice`].
     @inline(.always)
-    asView :: fn($m self) -> Slice(T) where m != .move = unsafe { Slice(T).fromRaw(self.asPtr(), N) }
+    asView :: fn($m self) -> Slice(T) where m != .move = unsafe {
+        Slice(T).fromRaw(self.asPtr(), N)
+    }
 }
 
 // MARK: Equality
