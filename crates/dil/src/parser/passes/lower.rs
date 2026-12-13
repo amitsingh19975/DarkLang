@@ -229,34 +229,60 @@ impl Pass for VerifyLoweredPass {
         let mut left = 0;
         for f in functions {
             for op in ops_under(module, f) {
-                let name = module.get_string(module.op(op).name);
+                use crate::parser::ir::dialect::op_id::{DialectKind, LlvmOp, ScfOp};
+                let od = module.op(op);
+                let id = od.op_id;
+                if id.is_known() {
+                    let ok = match id.dialect() {
+                        d if d == DialectKind::Arith as u16
+                            || d == DialectKind::Cf as u16
+                            || d == DialectKind::Func as u16
+                            || d == DialectKind::Ub as u16
+                            || d == DialectKind::Math as u16
+                            || d == DialectKind::Vector as u16
+                            || d == DialectKind::Builtin as u16
+                            || d == DialectKind::Gpu as u16
+                            || d == DialectKind::Aggregate as u16 =>
+                        {
+                            true
+                        }
+                        d if d == DialectKind::Llvm as u16 => matches!(
+                            id,
+                            LlvmOp::INLINE_ASM
+                                | LlvmOp::UNREACHABLE
+                                | LlvmOp::INTR_ASSUME
+                                | LlvmOp::INTR_PREFETCH
+                                | LlvmOp::LOAD
+                                | LlvmOp::STORE
+                                | LlvmOp::GEP
+                                | LlvmOp::ALLOCA
+                                | LlvmOp::PTRTOINT
+                                | LlvmOp::INTTOPTR
+                                | LlvmOp::ATOMICRMW
+                                | LlvmOp::CMPXCHG
+                                | LlvmOp::MLIR_GLOBAL
+                                | LlvmOp::MLIR_ADDRESSOF
+                        ),
+                        d if d == DialectKind::Scf as u16 => matches!(
+                            id,
+                            ScfOp::PARALLEL
+                                | ScfOp::FORALL
+                                | ScfOp::REDUCE
+                                | ScfOp::REDUCE_RETURN
+                                | ScfOp::FORALL_IN_PARALLEL
+                                | ScfOp::YIELD
+                        ),
+                        _ => false,
+                    };
+                    if ok {
+                        continue;
+                    }
+                }
+                let name = module.op_name(op);
                 let dialect = name.split('.').next().unwrap_or(name);
                 if FINAL.contains(&dialect)
-                    || matches!(
-                        name,
-                        "llvm.inline_asm"
-                            | "llvm.unreachable"
-                            | "llvm.intr.assume"
-                            | "llvm.intr.prefetch"
-                            | "llvm.load"
-                            | "llvm.store"
-                            | "llvm.getelementptr"
-                            | "llvm.alloca"
-                            | "llvm.ptrtoint"
-                            | "llvm.inttoptr"
-                            | "llvm.atomicrmw"
-                            | "llvm.cmpxchg"
-                            | "llvm.mlir.global"
-                            | "llvm.mlir.addressof"
-                    )
-                    || name.starts_with("struct.")
-                    || name.starts_with("array.")
-                    || name.starts_with("layout.")
-                    // inline assembly: the VM compiles each block to a function when it runs it (`vm::asm`), the JIT makes it `llvm.inline_asm`
                     || name.starts_with("asm.")
-                    // the parallel loops the VM interprets
                     || PARALLEL.contains(&name)
-                    // the arms of a kernel are chosen when it is launched
                     || (name.starts_with("target.")
                         && super::target_eval::inside_launch(module, op))
                 {

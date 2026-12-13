@@ -22,18 +22,40 @@ impl Pass for StripOwnershipPass {
         let (module, ctx) = (cx.module(), cx.ctx());
         let arg_attrs_k = module.attr_key("arg_attrs");
         let res_attrs_k = module.attr_key("res_attrs");
+        let ownership_keys: smallvec::SmallVec<[dark_lang_common::value_store::StringLiteralId; 12]> =
+            Mode::KEYS
+                .iter()
+                .map(|(name, _)| module.attr_key(name))
+                .chain(OWNERSHIP_META_KEYS.iter().map(|k| module.attr_key(k)))
+                .collect();
         let mark_keys: smallvec::SmallVec<[dark_lang_common::value_store::StringLiteralId; 4]> =
             MARKS.iter().map(|k| module.attr_key(k)).collect();
-        let used = module.ops.iter().any(|(_, op)| {
-            if !op.attrs.is_valid() {
+        let list_has_ownership = |aid: crate::parser::ir::ids::AttrId| -> bool {
+            let Some(AttrValue::List(items, _)) = ctx.get_attr(aid) else {
                 return false;
+            };
+            items.iter().any(|item| {
+                matches!(
+                    item,
+                    AttrValue::Dict(entries, _)
+                        if entries.iter().any(|(k, _)| ownership_keys.contains(k))
+                )
+            })
+        };
+        let mut func_ops: Vec<OpId> = Vec::new();
+        let mut agg_ops: Vec<OpId> = Vec::new();
+        for (id, op) in module.ops.iter() {
+            if !op.attrs.is_valid() {
+                continue;
             }
             if op.op_id == FuncOp::FUNC {
-                matches!(
-                    ctx.get_attr(op.attrs),
-                    Some(AttrValue::Dict(items, _))
-                        if items.iter().any(|(k, _)| *k == arg_attrs_k || *k == res_attrs_k)
-                )
+                if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs)
+                    && items
+                        .iter()
+                        .any(|(k, v)| (*k == arg_attrs_k || *k == res_attrs_k) && list_has_ownership(*v))
+                {
+                    func_ops.push(id);
+                }
             } else if matches!(
                 op.op_id,
                 AggregateOp::STRUCT_MAKE
@@ -41,41 +63,79 @@ impl Pass for StripOwnershipPass {
                     | AggregateOp::STRUCT_EXTRACT
                     | AggregateOp::STRUCT_UNPACK
                     | MemrefOp::LOAD
-            ) {
-                matches!(
-                    ctx.get_attr(op.attrs),
-                    Some(AttrValue::Dict(items, _))
-                        if items.iter().any(|(k, _)| mark_keys.contains(k))
-                )
-            } else {
-                false
+            ) && let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs)
+                && items.iter().any(|(k, _)| mark_keys.contains(k))
+            {
+                agg_ops.push(id);
             }
-        });
-        if !used {
+        }
+        if func_ops.is_empty() && agg_ops.is_empty() {
             return Ok(());
         }
-        let mut patterns = crate::parser::rewrite::PatternSet::new();
-        // built once: the patterns change attributes, not which functions there are
-        let by_symbol = callees(module);
-        patterns
-            .on("func.func")
-            .named("strip-function-modes")
-            .run(move |rw, op| strip_function(rw, &by_symbol, op));
-        for name in [
-            "struct.make",
-            "struct.insert",
-            "struct.extract",
-            "struct.unpack",
-            "memref.load",
-        ] {
-            patterns
-                .on(name)
-                .named("strip-aggregate-modes")
-                .run(strip_marks);
+        // Compute attribute edits directly without building a full-module UseDef / PatternRewriter.
+        let mut attr_edits: Vec<(OpId, &'static str, Option<crate::parser::ir::ids::AttrId>)> = Vec::new();
+        if !func_ops.is_empty() {
+            let by_symbol = callees(module);
+            let m = Matchers::new(module, ctx);
+            for op in func_ops {
+                if target != module.root && !is_under(module, target, op) {
+                    continue;
+                }
+                let hints = function_hints(module, ctx, &by_symbol, op);
+                for (key, per_item) in [("arg_attrs", &hints.params), ("res_attrs", &hints.results)] {
+                    let Some(list) = m.attr(op, key) else {
+                        continue;
+                    };
+                    if let Some((new, left)) = replace_modes_with_hints(module, ctx, list, per_item) {
+                        attr_edits.push((op, key, left.then(|| ctx.intern_attr(new))));
+                    }
+                }
+            }
         }
-        crate::parser::rewrite::apply_patterns_once(cx, target, patterns)?;
+        if !agg_ops.is_empty() {
+            let m = Matchers::new(module, ctx);
+            for op in agg_ops {
+                if target != module.root && !is_under(module, target, op) {
+                    continue;
+                }
+                for &key in &MARKS {
+                    if m.attr(op, key).is_some() {
+                        attr_edits.push((op, key, None));
+                    }
+                }
+            }
+        }
+        if attr_edits.is_empty() {
+            return Ok(());
+        }
+        let ctx_shared = cx.ctx_shared();
+        let mut ed = cx.edit()?;
+        for (op, key, value) in attr_edits {
+            match value {
+                Some(v) => ed.set_attr(ctx_shared, op, key, v),
+                None => ed.remove_attr(ctx_shared, op, key),
+            }
+        }
         Ok(())
     }
+}
+
+fn is_under(module: &Module, target: OpId, mut op: OpId) -> bool {
+    while op.is_valid() {
+        if op == target {
+            return true;
+        }
+        let blk = module.op(op).parent;
+        if !blk.is_valid() {
+            return false;
+        }
+        let reg = module.block(blk).parent;
+        if !reg.is_valid() {
+            return false;
+        }
+        op = module.region(reg).parent;
+    }
+    false
 }
 
 /// Sound backend pointer hints computed for a single `func.func` (matching the Lean 4
@@ -665,67 +725,3 @@ fn replace_modes_with_hints(
 
 /// The attributes that say how an aggregate op holds what it is given or reads.
 pub(super) const MARKS: [&str; 3] = ["own", "borrow", "mut"];
-
-#[allow(dead_code)]
-pub(super) fn is_aggregate_op(name: &str) -> bool {
-    matches!(
-        name,
-        "struct.make"
-            | "struct.insert"
-            | "struct.extract"
-            | "struct.unpack"
-            | "memref.load"
-    )
-}
-
-/// The ownership markers of an aggregate op were checked by `verify-ownership`: nothing after it reads them.
-pub(super) fn strip_marks(
-    rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
-    op: OpId,
-) -> crate::parser::rewrite::Outcome {
-    let present: Vec<&'static str> = MARKS
-        .iter()
-        .copied()
-        .filter(|k| rw.m().attr(op, k).is_some())
-        .collect();
-    if present.is_empty() {
-        return None;
-    }
-    rw.modify(op, |m| {
-        for key in present {
-            m.remove_attr(key);
-        }
-    })
-}
-
-fn strip_function(
-    rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
-    by_symbol: &Callees,
-    op: OpId,
-) -> crate::parser::rewrite::Outcome {
-    let hints = function_hints(rw.module(), rw.ctx(), by_symbol, op);
-    let mut edits: Vec<(&'static str, Option<AttrValue>)> = Vec::new();
-    for (key, per_item) in [("arg_attrs", &hints.params), ("res_attrs", &hints.results)] {
-        let Some(list) = rw.m().attr(op, key) else {
-            continue;
-        };
-        if let Some((new, left)) = replace_modes_with_hints(rw.module(), rw.ctx(), list, per_item) {
-            edits.push((key, left.then_some(new)));
-        }
-    }
-    if edits.is_empty() {
-        return None;
-    }
-    let edits: Vec<(&'static str, Option<crate::parser::ir::ids::AttrId>)> = edits
-        .into_iter()
-        .map(|(k, v)| (k, v.map(|v| rw.ctx().intern_attr(v))))
-        .collect();
-    rw.modify(op, |m| {
-        for (key, value) in edits {
-            match value {
-                Some(v) => m.set_attr(key, v),
-                None => m.remove_attr(key),
-            }
-        }
-    })
-}
