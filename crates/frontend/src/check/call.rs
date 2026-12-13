@@ -861,16 +861,37 @@ impl<'a> Checker<'a> {
                     Err(v) => return v,
                 };
                 if is_dyn {
-                    match self.any_method_fits(n, &methods, &args) {
-                        Ok(false) => {
-                            match self.dyn_method_call(n, base, recv, field, name, &args[1..]) {
-                                Ok(Some(ret_ty)) => return Visit::Done(ret_ty),
-                                Ok(None) => {}
-                                Err(v) => return v,
-                            }
+                    // Explicit container extensions (`extend Dyn(Tr)`) take precedence over vtable dispatch,
+                    // whereas blanket extensions (`extend $T where Tr(T)`) provide defaults for concrete types
+                    // and must NOT shadow virtual dispatch on `Dyn(Tr)`!
+                    let container_methods: SmallVec<[Method; 4]> = methods
+                        .iter()
+                        .filter(|m| {
+                            let is_blanket = s.entities.get(m.f).owner.is_some_and(|ext| {
+                                matches!(
+                                    s.entities.header(ext),
+                                    Some(crate::types::header::Header::Extension { target, .. })
+                                        if matches!(s.types.get(*target), Type::Param { .. })
+                                )
+                            });
+                            !is_blanket
+                        })
+                        .cloned()
+                        .collect();
+                    let container_fits = if container_methods.is_empty() {
+                        false
+                    } else {
+                        match self.any_method_fits(n, &container_methods, &args) {
+                            Ok(b) => b,
+                            Err(v) => return v,
                         }
-                        Ok(true) => {}
-                        Err(v) => return v,
+                    };
+                    if !container_fits {
+                        match self.dyn_method_call(n, base, recv, field, name, &args[1..]) {
+                            Ok(Some(ret_ty)) => return Visit::Done(ret_ty),
+                            Ok(None) => {}
+                            Err(v) => return v,
+                        }
                     }
                 }
             }

@@ -1169,18 +1169,44 @@ impl<'a> Desugarer<'a> {
             return self.desugar_partial_call(n, callee, &plan);
         }
         // Virtual dispatch call through `DynDispatch(Tr)` (`d.area()`, `d.add(5)`)
-        if let Some(&DynInfo::Call { trait_entity, slot, result, .. }) = self.side.dyn_op(n) {
+        if let Some(DynInfo::Call { trait_entity, slot, param_modes, result, .. }) = self.side.dyn_op(n).cloned() {
             let base = t.child(callee, 0);
             let receiver = self.expr(base)?;
             let amp = self.s.common.amp;
             let mut out = SmallVec::<[Arg; 4]>::new();
-            for a in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
+            let mut prelude = SmallVec::<[CoreId; 2]>::new();
+            for (idx, a) in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 4]>>().into_iter().enumerate() {
                 let a = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
                 let inner = strip_ref(t, self.tokens, amp, a);
-                out.push(Arg::Value(self.expr(inner)?));
+                let p_mode = param_modes.get(idx).copied().unwrap_or(Mode::Default);
+                let arg_ty = self.ty(inner).ok();
+                let is_pinned = arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at));
+                if matches!(p_mode, Mode::Inout | Mode::Out) || inner != a {
+                    out.push(Arg::Place(self.place(inner)?));
+                } else if is_pinned {
+                    if let Some(place) = self.place_for_pinned(inner) {
+                        out.push(Arg::Place(place));
+                    } else {
+                        let aty = arg_ty.unwrap_or_else(|| self.unit());
+                        let val = self.expr(inner)?;
+                        let tmp = self.hidden(a, aty, true);
+                        prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
+                    }
+                } else if p_mode == Mode::Move {
+                    let val = self.expr(inner)?;
+                    out.push(Arg::Value(self.consume_moved(val, a)));
+                } else {
+                    out.push(Arg::Value(self.expr(inner)?));
+                }
             }
             let args = self.push_args(&out);
-            return Ok(self.node(Kind::DynCall { receiver, trait_entity, slot, args }, result, n));
+            let call = self.node(Kind::DynCall { receiver, trait_entity, slot, args }, result, n);
+            if prelude.is_empty() {
+                return Ok(call);
+            }
+            let stmts = self.push_items(&prelude);
+            return Ok(self.node(Kind::Block { stmts, value: Some(call) }, result, n));
         }
         // a variant: `.some(x)`, `Shape.circle(r)`
         let variant_name = match t.kind(callee) {
@@ -1452,7 +1478,9 @@ impl<'a> Desugarer<'a> {
                 let arg_ty = self.ty(inner).ok();
                 let is_pinned = pty.is_some_and(|pt| crate::types::header::is_pinned(self.s, pt))
                     || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at));
-                if is_pinned {
+                if inner != a {
+                    out.push(Arg::Place(self.place(inner)?));
+                } else if is_pinned {
                     if let Some(place) = self.place_for_pinned(inner) {
                         out.push(Arg::Place(place));
                     } else {
@@ -1653,7 +1681,9 @@ impl<'a> Desugarer<'a> {
                 PartialSlot::Expr(arg_node) => {
                     let inner = strip_ref(t, self.tokens, amp, arg_node);
                     let arg_ty = self.ty(inner).ok();
-                    if arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at)) {
+                    if inner != arg_node {
+                        out.push(Arg::Place(self.place(inner)?));
+                    } else if arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at)) {
                         if let Some(place) = self.place_for_pinned(inner) {
                             out.push(Arg::Place(place));
                         } else {

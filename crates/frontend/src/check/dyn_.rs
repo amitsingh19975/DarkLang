@@ -439,6 +439,7 @@ impl<'a> Checker<'a> {
                 trait_entity: info.trait_entity,
                 slot: method.slot,
                 receiver_mode: method.receiver_mode,
+                param_modes: method.param_modes.clone(),
                 result: method.result,
             },
         );

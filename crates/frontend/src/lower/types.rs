@@ -278,6 +278,26 @@ impl<'a> FnCx<'a> {
             .is_some_and(|p| self.inst_param_mode(p) == crate::types::header::Mode::Move)
     }
 
+    pub(super) fn param_is_inout(&self, i: u16) -> bool {
+        if self.is_closure {
+            return false;
+        }
+        self.h
+            .params
+            .get(i as usize)
+            .is_some_and(|p| self.inst_param_mode(p) == crate::types::header::Mode::Inout)
+    }
+
+    pub(super) fn param_is_out(&self, i: u16) -> bool {
+        if self.is_closure {
+            return false;
+        }
+        self.h
+            .params
+            .get(i as usize)
+            .is_some_and(|p| self.inst_param_mode(p) == crate::types::header::Mode::Out)
+    }
+
     /// Whether this function returns a borrowed `!llvm.ptr` projection (`-> inout T`, or `-> in T` when `T` passes by pointer).
     pub(super) fn returns_ptr(&self) -> bool {
         if self.is_closure {

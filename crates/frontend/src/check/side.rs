@@ -135,6 +135,7 @@ pub enum DynInfo {
         trait_entity: EntityId,
         slot: u32,
         receiver_mode: crate::types::header::Mode,
+        param_modes: Box<[crate::types::header::Mode]>,
         result: TypeId,
     },
     /// Virtual field read `d.name` on a `DynDispatch(Tr)` container (from `r.field`).

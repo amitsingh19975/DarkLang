@@ -288,3 +288,105 @@ fn checked_native_code_sees_what_memset_writes() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// Regression tests for DynCall, IndirectCall, inout/indexed overwrite drops, and out-struct init.
+const DYN_AND_OVERWRITE: &str = r#"use std.box.{ Box }
+use std.core.dyn.{ Dyn }
+use std.io.{ println }
+
+Worker :: trait {
+    tag :: fn(self) -> i64
+    pushAndCount :: fn(self, dst: inout Vec(i64), count: inout i64)
+    consume :: fn(self, b: move Box(i64)) -> i64
+}
+
+extend $W where Worker(W) {
+    tag :: fn(self) -> i64 = -1
+}
+
+Adder :: struct { delta: i64 }
+
+extend Adder: Worker {
+    tag :: fn(self) -> i64 = self.delta
+    pushAndCount :: fn(self, dst: inout Vec(i64), count: inout i64) {
+        dst.push(self.delta)
+        count += self.delta
+    }
+    consume :: fn(self, b: move Box(i64)) -> i64 = self.delta + b.*
+}
+
+mutateViaFn :: fn(dst: inout Vec(i64), count: inout i64) {
+    dst.push(10)
+    count += 10
+}
+
+replaceInout :: fn(b: inout Box(i64), v: i64) {
+    b = Box.new(v)
+}
+
+Pair :: struct { first: Box(i64), second: Box(i64) }
+
+initOutPair :: fn(p: out Pair) {
+    p = Pair.{ first = Box.new(3i64), second = Box.new(4i64) }
+}
+
+main :: fn() -> i64 {
+    // 1. Dyn(Worker): blanket default must not shadow concrete override; inout struct & scalar + move arg
+    a := Adder.{ delta = 5 }
+    d: Dyn(Worker) = a
+    dst := Vec(i64).new()
+    count: i64 = 0
+    d.pushAndCount(&dst, &count)
+    consumed := d.consume(Box.new(7i64))
+    tagVal := d.tag()
+
+    // 2. IndirectCall with inout struct & scalar
+    cb: fn(inout Vec(i64), inout i64) = mutateViaFn
+    cb(&dst, &count)
+
+    // 3. Whole inout parameter reassignment drops old Box
+    bx := Box.new(1i64)
+    replaceInout(&bx, 20)
+
+    // 4. Indexed Vec & fixed array element reassignment drops old Box
+    boxes := Vec(Box(i64)).new()
+    boxes.push(Box.new(100i64))
+    boxes.push(Box.new(200i64))
+    boxes[0] = Box.new(30i64)
+
+    arr: [2]Box(i64) = [Box.new(11i64), Box.new(22i64)]
+    arr[1] = Box.new(40i64)
+
+    // 5. Out-param initialization does not drop uninitialized memory
+    pair: Pair = _
+    initOutPair(out pair)
+
+    println(f"{tagVal} {dst.len()} {count} {consumed} {bx.*} {boxes[0].*} {arr[1].*} {pair.first.* + pair.second.*}")
+    return 0
+}
+"#;
+
+#[test]
+fn dyn_indirect_and_overwrite_drops_have_no_leaks_or_double_frees() {
+    let dir = std::env::temp_dir().join(format!("dark-dyn-overwrite-leaks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("dyn_overwrite.dk");
+    std::fs::write(&file, DYN_AND_OVERWRITE).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for mode in ["--no-jit", "--jit-eager", "--release"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--run", "main", mode, "--check-memory", "--fail-on-leaks"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && said.starts_with("5 2 15 12 20 30 40 7\n"),
+            "{mode}: {} {said} {errors}",
+            out.status
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

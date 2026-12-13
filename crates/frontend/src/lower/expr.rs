@@ -91,6 +91,20 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// True if a `Root::Expr` place refers to an already-initialized element or `-> inout` projection
+    /// (as opposed to a raw `unsafe` pointer dereference `ptr.*` which may target uninitialized memory).
+    fn expr_is_initialized_place(&self, id: CoreId) -> bool {
+        let mut cur = id;
+        loop {
+            match &self.core.node(cur).kind {
+                Kind::Block { value: Some(v), .. } => cur = *v,
+                Kind::ArrayIndex { .. } | Kind::ArrayElem { .. } | Kind::Call { .. } => return true,
+                Kind::Field { base, .. } | Kind::Element { base, .. } => cur = *base,
+                _ => return false,
+            }
+        }
+    }
+
     /// The slots of the locals assigned after they are declared (and the counters of loops that are `cf` blocks), and
     /// enum payload scratch slots, made at the function's start so a loop allocates nothing.
     pub(super) fn slots(&mut self, lw: &mut Lowerer, b: &mut Builder) -> Result<(), String> {
@@ -149,7 +163,9 @@ impl<'a> FnCx<'a> {
                         self.ensure_enum_scratch(lw, b, node.at, ety)?;
                     }
                 }
-                Kind::IndirectCall { args, .. } | Kind::MakeClosure { captures: args, .. } => {
+                Kind::IndirectCall { args, .. }
+                | Kind::DynCall { args, .. }
+                | Kind::MakeClosure { captures: args, .. } => {
                     for a in core.args(*args) {
                         if let Arg::Place(p) = a
                             && let Root::Local(l) = p.root
@@ -1163,10 +1179,23 @@ impl<'a> FnCx<'a> {
                 let val_ty = self.concrete(core.node(*value).ty);
                 let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
                     && matches!(self.s.types.get(place_ty), Type::Fn { .. });
-                let is_field_drop_place = !place.fields.is_empty()
-                    && matches!(place.root, Root::Local(_) | Root::Param(_))
-                    && !crate::types::header::is_copy(self.s, val_ty)
-                    && self.place_is_ptr(place);
+                // Drop the previous live value before overwriting:
+                // - field projections on locals or non-`out` parameters (`s.name = ...`)
+                // - whole `inout` parameters (`x = ...`, not tracked in `owned_targets` by `drops.rs`)
+                // - initialized indexed/projected places (`arr[i] = ...`, `vec[i] = ...`, excluding raw `Ptr.*` deref)
+                let is_overwrite_drop_place = !crate::types::header::is_copy(self.s, val_ty)
+                    && self.place_is_ptr(place)
+                    && match place.root {
+                        Root::Local(_) => !place.fields.is_empty(),
+                        Root::Param(p) => {
+                            if place.fields.is_empty() {
+                                self.param_is_inout(p)
+                            } else {
+                                !self.param_is_out(p)
+                            }
+                        }
+                        Root::Expr(e) => self.expr_is_initialized_place(e),
+                    };
                 // Result Location Semantics (RLS): write aggregates directly into non-aliasing
                 // `out`/`inout`/`Slot::Ptr` places (including field-projected places like `s.big = ...`).
                 if !is_some_fn_coerce
@@ -1177,7 +1206,7 @@ impl<'a> FnCx<'a> {
                     && !self.assign_may_alias(place, *value)
                 {
                     let target_ptr = self.place_ptr(lw, b, source, at, place)?;
-                    if is_field_drop_place
+                    if is_overwrite_drop_place
                         && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
                     {
                         b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(target_ptr).build();
@@ -1197,7 +1226,7 @@ impl<'a> FnCx<'a> {
                 } else {
                     self.lower(lw, b, source, *value)?
                 };
-                if is_field_drop_place
+                if is_overwrite_drop_place
                     && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
                 {
                     let target_ptr = self.place_ptr(lw, b, source, at, place)?;

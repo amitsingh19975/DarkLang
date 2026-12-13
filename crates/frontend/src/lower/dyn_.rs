@@ -419,9 +419,11 @@ impl<'a> FnCx<'a> {
         let ctx = self.s.vm.context();
         let mut arg_tys = Vec::with_capacity(method.params.len());
         let extra_hdr_params = target_h.params.iter().skip(1).filter(|p| matches!(p.kind, ParamKind::Run | ParamKind::Pack));
-        for (&pty, hp) in method.params.iter().zip(extra_hdr_params) {
+        for (idx, (&pty, hp)) in method.params.iter().zip(extra_hdr_params).enumerate() {
             if let Some(ir) = self.ir(lw, at, pty)? {
-                let thunk_by_ptr = !is_thunk_scalar(ctx, ir);
+                let m_mode = method.param_modes.get(idx).copied().unwrap_or(hp.mode);
+                let thunk_by_ptr = matches!(m_mode, crate::types::header::Mode::Inout | crate::types::header::Mode::Out)
+                    || !is_thunk_scalar(ctx, ir);
                 let target_by_ptr = super::types::param_mode_by_ptr(self.s, self.stages, target_h, hp.mode, pty, self.comptime_vm);
                 arg_tys.push((ir, thunk_by_ptr, target_by_ptr));
             }

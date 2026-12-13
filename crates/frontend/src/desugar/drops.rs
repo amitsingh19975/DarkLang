@@ -457,7 +457,54 @@ impl<'a> DropPass<'a> {
                     }
                 }
             }
-            _ => {}
+            Kind::Unit
+            | Kind::Int(_)
+            | Kind::BigInt(_)
+            | Kind::Real(_)
+            | Kind::Bool(_)
+            | Kind::Const(_)
+            | Kind::Fold { .. }
+            | Kind::TraitHolds { .. }
+            | Kind::TypeCmp { .. }
+            | Kind::CtBuiltin { .. }
+            | Kind::CtQuote(_)
+            | Kind::CtTokens(_)
+            | Kind::CtInterp(_)
+            | Kind::Bytes(_)
+            | Kind::SliceFromArray { array: None, .. }
+            | Kind::Is { .. }
+            | Kind::Compare { .. }
+            | Kind::Not(_)
+            | Kind::KeyPathOffset(_)
+            | Kind::KeyPathSet { .. }
+            | Kind::WitnessVTable { .. }
+            | Kind::WitnessMethod { .. }
+            | Kind::WitnessFieldOffset { .. }
+            | Kind::WitnessLayout { .. }
+            | Kind::VTableMeta { .. }
+            | Kind::MemberDropThunk { .. }
+            | Kind::DropFn { .. }
+            | Kind::Ir { .. }
+            | Kind::Block { value: None, .. }
+            | Kind::Let { .. }
+            | Kind::Assign { .. }
+            | Kind::While { .. }
+            | Kind::Counted { .. }
+            | Kind::Parallel(_)
+            | Kind::Break { .. }
+            | Kind::Continue(_)
+            | Kind::Assert { .. }
+            | Kind::Panic { .. }
+            | Kind::IntAssume(_)
+            | Kind::IntBase(_)
+            | Kind::IntHolds { .. }
+            | Kind::TypeInfoField { .. }
+            | Kind::TypeInfo { .. }
+            | Kind::Drop { .. }
+            | Kind::IfAlive { .. }
+            | Kind::MarkMoved(_)
+            | Kind::Return(_)
+            | Kind::Unreachable => {}
         }
     }
 
@@ -483,7 +530,9 @@ impl<'a> DropPass<'a> {
             let relevant = match &node.kind {
                 Kind::Let { local, .. } => self.is_borrow_carrying_ty(self.body.local(*local).ty),
                 Kind::Assign { .. } | Kind::KeyPathSet { .. } | Kind::Ir { .. } => true,
-                Kind::Call { args, .. } | Kind::IndirectCall { args, .. } => self
+                Kind::Call { args, .. }
+                | Kind::IndirectCall { args, .. }
+                | Kind::DynCall { args, .. } => self
                     .body
                     .args(*args)
                     .iter()
@@ -562,9 +611,18 @@ impl<'a> DropPass<'a> {
                             changed = true;
                         }
                     }
-                    Kind::Call { args, .. } | Kind::IndirectCall { args, .. } => {
+                    Kind::Call { args, .. }
+                    | Kind::IndirectCall { args, .. }
+                    | Kind::DynCall { args, .. } => {
                         let args_range = *args;
+                        let dyn_recv = match self.body.nodes[i].kind {
+                            Kind::DynCall { receiver, .. } => Some(receiver),
+                            _ => None,
+                        };
                         let mut all_srcs = TargetSet::empty(self.n);
+                        if let Some(recv) = dyn_recv {
+                            self.expr_borrow_sources(recv, &mut all_srcs);
+                        }
                         for a in self.body.args(args_range) {
                             match *a {
                                 Arg::Place(p) => self.place_target_refs(p, &mut all_srcs),
@@ -856,7 +914,26 @@ impl<'a> DropPass<'a> {
                     self.collect_uses_and_moves(c, uses, moves, has_cf);
                 }
             }
-            _ => {}
+            Kind::Unit
+            | Kind::Int(_)
+            | Kind::BigInt(_)
+            | Kind::Real(_)
+            | Kind::Bool(_)
+            | Kind::Const(_)
+            | Kind::Fold { .. }
+            | Kind::TraitHolds { .. }
+            | Kind::Bytes(_)
+            | Kind::SliceFromArray { array: None, .. }
+            | Kind::KeyPathOffset(_)
+            | Kind::WitnessVTable { .. }
+            | Kind::WitnessMethod { .. }
+            | Kind::WitnessFieldOffset { .. }
+            | Kind::WitnessLayout { .. }
+            | Kind::MemberDropThunk { .. }
+            | Kind::DropFn { .. }
+            | Kind::Panic { msg: None }
+            | Kind::TypeInfoField { ty_expr: None, .. }
+            | Kind::TypeInfo { .. } => {}
         }
     }
 
@@ -1020,6 +1097,14 @@ impl<'a> DropPass<'a> {
                             *v = v2;
                             changed = true;
                         }
+                    } else if let Arg::Place(p) = a
+                        && let Root::Expr(e) = p.root
+                    {
+                        let e2 = self.process_subexpr(e, keep_live);
+                        if e2 != e {
+                            p.root = Root::Expr(e2);
+                            changed = true;
+                        }
                     }
                 }
                 if changed {
@@ -1028,6 +1113,33 @@ impl<'a> DropPass<'a> {
                     let range = CoreRange { start, len: new_args.len() as u32 };
                     self.body.nodes[id.0 as usize].kind =
                         Kind::DynCall { receiver: r2, trait_entity, slot, args: range };
+                }
+            }
+            Kind::MakeClosure { closure, captures } => {
+                let mut new_caps: SmallVec<[Arg; 6]> = self.body.args(captures).iter().copied().collect();
+                let mut changed = false;
+                for a in &mut new_caps {
+                    if let Arg::Value(v) = a {
+                        let v2 = self.process_subexpr(*v, keep_live);
+                        if v2 != *v {
+                            *v = v2;
+                            changed = true;
+                        }
+                    } else if let Arg::Place(p) = a
+                        && let Root::Expr(e) = p.root
+                    {
+                        let e2 = self.process_subexpr(e, keep_live);
+                        if e2 != e {
+                            p.root = Root::Expr(e2);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let start = self.body.args.len() as u32;
+                    self.body.args.extend_from_slice(&new_caps);
+                    let range = CoreRange { start, len: new_caps.len() as u32 };
+                    self.body.nodes[id.0 as usize].kind = Kind::MakeClosure { closure, captures: range };
                 }
             }
             Kind::Struct(items) => {
@@ -1179,8 +1291,8 @@ impl<'a> DropPass<'a> {
                     self.body.nodes[id.0 as usize].kind = Kind::Assert { cond: c2, msg: m2, loc, labels };
                 }
             }
-            Kind::MakeDyn { source, concrete, trait_entity, owned } => {
-                if let DynSource::Value(v) = source {
+            Kind::MakeDyn { source, concrete, trait_entity, owned } => match source {
+                DynSource::Value(v) => {
                     let v2 = self.process_subexpr(v, keep_live);
                     if v2 != v {
                         self.body.nodes[id.0 as usize].kind = Kind::MakeDyn {
@@ -1191,7 +1303,21 @@ impl<'a> DropPass<'a> {
                         };
                     }
                 }
-            }
+                DynSource::Place(mut p) => {
+                    if let Root::Expr(e) = p.root {
+                        let e2 = self.process_subexpr(e, keep_live);
+                        if e2 != e {
+                            p.root = Root::Expr(e2);
+                            self.body.nodes[id.0 as usize].kind = Kind::MakeDyn {
+                                source: DynSource::Place(p),
+                                concrete,
+                                trait_entity,
+                                owned,
+                            };
+                        }
+                    }
+                }
+            },
             Kind::SliceFromArray { array: Some(a), elem_ty, len } => {
                 let a2 = self.process_subexpr(a, keep_live);
                 if a2 != a {
@@ -1199,7 +1325,146 @@ impl<'a> DropPass<'a> {
                         Kind::SliceFromArray { array: Some(a2), elem_ty, len };
                 }
             }
-            _ => {}
+            Kind::KeyPathGet { base, kp } => {
+                let b2 = self.process_subexpr(base, keep_live);
+                let k2 = self.process_subexpr(kp, keep_live);
+                if b2 != base || k2 != kp {
+                    self.body.nodes[id.0 as usize].kind = Kind::KeyPathGet { base: b2, kp: k2 };
+                }
+            }
+            Kind::KeyPathSet { mut place, kp, value } => {
+                let k2 = self.process_subexpr(kp, keep_live);
+                let v2 = self.process_subexpr(value, keep_live);
+                let mut changed = k2 != kp || v2 != value;
+                if let Root::Expr(e) = place.root {
+                    let e2 = self.process_subexpr(e, keep_live);
+                    if e2 != e {
+                        place.root = Root::Expr(e2);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.body.nodes[id.0 as usize].kind = Kind::KeyPathSet { place, kp: k2, value: v2 };
+                }
+            }
+            Kind::DynField { receiver, trait_entity, slot } => {
+                let r2 = self.process_subexpr(receiver, keep_live);
+                if r2 != receiver {
+                    self.body.nodes[id.0 as usize].kind = Kind::DynField { receiver: r2, trait_entity, slot };
+                }
+            }
+            Kind::VTableMeta { vtable, slot } => {
+                let v2 = self.process_subexpr(vtable, keep_live);
+                if v2 != vtable {
+                    self.body.nodes[id.0 as usize].kind = Kind::VTableMeta { vtable: v2, slot };
+                }
+            }
+            Kind::Panic { msg: Some(m) } => {
+                let m2 = self.process_subexpr(m, keep_live);
+                if m2 != m {
+                    self.body.nodes[id.0 as usize].kind = Kind::Panic { msg: Some(m2) };
+                }
+            }
+            Kind::IntAssume(e) => {
+                let e2 = self.process_subexpr(e, keep_live);
+                if e2 != e {
+                    self.body.nodes[id.0 as usize].kind = Kind::IntAssume(e2);
+                }
+            }
+            Kind::IntBase(e) => {
+                let e2 = self.process_subexpr(e, keep_live);
+                if e2 != e {
+                    self.body.nodes[id.0 as usize].kind = Kind::IntBase(e2);
+                }
+            }
+            Kind::IntHolds { ty_node, val } => {
+                let v2 = self.process_subexpr(val, keep_live);
+                if v2 != val {
+                    self.body.nodes[id.0 as usize].kind = Kind::IntHolds { ty_node, val: v2 };
+                }
+            }
+            Kind::TypeCmp { lhs, rhs, eq } => {
+                let l2 = self.process_subexpr(lhs, keep_live);
+                let r2 = self.process_subexpr(rhs, keep_live);
+                if l2 != lhs || r2 != rhs {
+                    self.body.nodes[id.0 as usize].kind = Kind::TypeCmp { lhs: l2, rhs: r2, eq };
+                }
+            }
+            Kind::CtBuiltin { op, args } => {
+                let mut list: SmallVec<[CoreId; 6]> = self.body.items(args).iter().copied().collect();
+                let mut changed = false;
+                for it in &mut list {
+                    let it2 = self.process_subexpr(*it, keep_live);
+                    if it2 != *it {
+                        *it = it2;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let range = self.push_items(&list);
+                    self.body.nodes[id.0 as usize].kind = Kind::CtBuiltin { op, args: range };
+                }
+            }
+            Kind::TypeInfoField { ty_node, ty_expr: Some(e), field } => {
+                let e2 = self.process_subexpr(e, keep_live);
+                if e2 != e {
+                    self.body.nodes[id.0 as usize].kind =
+                        Kind::TypeInfoField { ty_node, ty_expr: Some(e2), field };
+                }
+            }
+            Kind::Ir { file, form, mut values, types, attrs, spreads, strict } => {
+                let mut changed = false;
+                for (_, v) in values.iter_mut() {
+                    let v2 = self.process_subexpr(*v, keep_live);
+                    if v2 != *v {
+                        *v = v2;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.body.nodes[id.0 as usize].kind =
+                        Kind::Ir { file, form, values, types, attrs, spreads, strict };
+                }
+            }
+            Kind::Unit
+            | Kind::Int(_)
+            | Kind::BigInt(_)
+            | Kind::Real(_)
+            | Kind::Bool(_)
+            | Kind::Const(_)
+            | Kind::Fold { .. }
+            | Kind::TraitHolds { .. }
+            | Kind::CtQuote(_)
+            | Kind::CtTokens(_)
+            | Kind::CtInterp(_)
+            | Kind::Bytes(_)
+            | Kind::Local(_)
+            | Kind::Param(_)
+            | Kind::SliceFromArray { array: None, .. }
+            | Kind::KeyPathOffset(_)
+            | Kind::WitnessVTable { .. }
+            | Kind::WitnessMethod { .. }
+            | Kind::WitnessFieldOffset { .. }
+            | Kind::WitnessLayout { .. }
+            | Kind::MemberDropThunk { .. }
+            | Kind::DropFn { .. }
+            | Kind::Panic { msg: None }
+            | Kind::TypeInfoField { ty_expr: None, .. }
+            | Kind::TypeInfo { .. }
+            | Kind::Drop { .. }
+            | Kind::MarkMoved(_)
+            | Kind::Let { .. }
+            | Kind::Block { .. }
+            | Kind::Scope { .. }
+            | Kind::If { .. }
+            | Kind::IfAlive { .. }
+            | Kind::While { .. }
+            | Kind::Counted { .. }
+            | Kind::Parallel(_)
+            | Kind::Break { .. }
+            | Kind::Continue(_)
+            | Kind::Return(_)
+            | Kind::Unreachable => {}
         }
     }
 
