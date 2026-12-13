@@ -915,7 +915,10 @@ impl CheckTask {
             local
         } else {
             match instance {
-                Some(_) => s.instance_sides.remove(&e).unwrap_or_else(|| Side::new(tree.len())),
+                Some(_) => s.instance_sides.remove(&e).unwrap_or_else(|| {
+                    let start = crate::check::first(tree, body).index();
+                    Side::slice(start, body.index() - start + 1)
+                }),
                 None => s.sides.remove(&file).unwrap_or_else(|| Side::new(tree.len())),
             }
         };
