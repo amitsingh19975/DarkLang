@@ -12,7 +12,7 @@
 
 cli :: use std.cli
 use std.io.{ println }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 App :: struct {
     /// Say more, and more still when given again

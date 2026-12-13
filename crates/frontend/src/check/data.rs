@@ -148,7 +148,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A vector's element type: `std.vec.Vec(T)`.
+    /// A vector's element type: `std.collections.vec.Vec(T)`.
     pub(super) fn vec_elem(&self, ty: TypeId) -> Option<TypeId> {
         let vec_e = self.s.vec_entity()?;
         match self.s.types.get(ty) {
@@ -160,7 +160,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A dictionary's key and value types: `std.dict.Dict(K, V)`.
+    /// A dictionary's key and value types: `std.collections.dict.Dict(K, V)`.
     pub(super) fn dict_parts(&self, ty: TypeId) -> Option<(TypeId, TypeId)> {
         let dict_e = self.s.dict_entity()?;
         match self.s.types.get(ty) {
@@ -327,7 +327,7 @@ impl<'a> Checker<'a> {
             }
         }
         let Some(dict_e) = self.s.dict_entity() else {
-            return self.unchecked(n, "a dictionary literal without `std.dict.Dict`");
+            return self.unchecked(n, "a dictionary literal without `std.collections.dict.Dict`");
         };
         if let Some(f) = self.s.dict_new_entity()
             && let Err(v) = self.header(f)
@@ -443,7 +443,7 @@ impl<'a> Checker<'a> {
             }
         };
         let Some(dict_e) = self.s.dict_entity() else {
-            return Err(self.unchecked(at, "a dictionary literal without `std.dict.Dict`"));
+            return Err(self.unchecked(at, "a dictionary literal without `std.collections.dict.Dict`"));
         };
         let ty = self.s.types.intern(Type::Nominal {
             entity: dict_e,

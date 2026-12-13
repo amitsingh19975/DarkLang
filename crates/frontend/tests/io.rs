@@ -176,7 +176,7 @@ fn std_io_file_buffered_writev_read_lines_copy_and_read_write_file_end_to_end() 
 io :: use std.io
 os :: use std.os
 use std.core.result.{{ Result }}
-use std.vec.{{ Vec }}
+use std.collections.{{ Vec }}
 
 runIo :: fn() -> Result(u64, io.IoError) {{
     os.createDir("{dir}")?

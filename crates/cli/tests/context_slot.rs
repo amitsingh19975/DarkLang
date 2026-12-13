@@ -264,9 +264,9 @@ const CONTAINERS: &str = r#"use std.allocator.{ Allocator, HeapAllocator }
 use std.core.dyn.{ Dyn }
 use std.core.loc.{ Loc }
 use std.core.ptr.{ Ptr }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 use std.string.{ String }
-use std.dict.{ Dict }
+use std.collections.{ Dict }
 use std.box.{ Box }
 
 Counting :: struct { allocs: Ptr(i64), frees: Ptr(i64) }
@@ -331,7 +331,7 @@ fn an_override_reaches_what_containers_are_made_from() {
 fn a_contextless_function_needs_a_context_assigned_before_what_needs_one() {
     let dir = std::env::temp_dir().join(format!("dark-contextless-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let head = "use std.context.{ Context }\nuse std.vec.{ Vec }\n\nwork :: fn() -> i64 {\n    v := Vec(i64).new()\n    v.push(1)\n    return v.len().to(i64, .wrap)\n}\nplain :: fn() -> i64 = 10\n";
+    let head = "use std.context.{ Context }\nuse std.collections.{ Vec }\n\nwork :: fn() -> i64 {\n    v := Vec(i64).new()\n    v.push(1)\n    return v.len().to(i64, .wrap)\n}\nplain :: fn() -> i64 = 10\n";
     let run = |body: &str| {
         let source = format!("{head}{body}\nmain :: fn() -> i64 = f()\n");
         dark(&dir, "none.dk", &source, &["--run", "main", "--no-jit"])
@@ -364,7 +364,7 @@ fn a_contextless_function_needs_a_context_assigned_before_what_needs_one() {
 
 // values of a `@contextless fn` type are called without a context, and a named one goes into a plain `fn` wrapped
 const TYPED: &str = r#"use std.context.{ Context }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 Handler :: struct { run: @contextless fn(i64) -> i64, raw: @contextless fn.thin(i64) -> i64 }
 
@@ -424,7 +424,7 @@ fn a_contextless_function_type_is_called_without_a_context() {
 
 // a closure wanted as a `@contextless fn` is one, its types written or not, and is checked as a contextless function
 const CLOSURES: &str = r#"use std.context.{ Context }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 work :: fn(n: i64) -> i64 {
     v := Vec(i64).new()
@@ -459,7 +459,7 @@ fn a_closure_of_a_contextless_type_is_given_no_context() {
         assert!(said.trim() == "220" || said.contains("Int(220)"), "{mode}: {said}");
     }
     let wrong = "make :: fn(n: i64) -> i64 {\n    v := Vec(i64).new()\n    v.push(n)\n    return n\n}\n@contextless\nstart :: fn() -> i64 {\n    f: @contextless fn(i64) -> i64 = fn(x: i64) -> i64 = make(x)\n    return f(1)\n}\nmain :: fn() -> i64 = start()\n";
-    let said = dark(&dir, "wrong.dk", &format!("use std.vec.{{ Vec }}\n{wrong}"), &["--check"]);
+    let said = dark(&dir, "wrong.dk", &format!("use std.collections.{{ Vec }}\n{wrong}"), &["--check"]);
     assert!(said.contains("E357"), "{said}");
     std::fs::remove_dir_all(&dir).ok();
 }

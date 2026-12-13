@@ -1,0 +1,128 @@
+//! Zero-allocation NUL-terminated C string helpers (`cstrLen`, `cstrToBytes`, `cstrToStr`, `writeCStr`).
+//!
+//! Designed for OS/FFI boundaries without heap allocation: scans for NUL bytes, validates
+//! interior NULs using SIMD [`std.core.mem.findByte`], and borrows caller-provided buffers.
+//!
+//! # Examples
+//!
+//! ```dark
+//! use std.core.cstr.{ writeCStr, cstrLen, cstrToStr }
+//!
+//! buf: [16]u8 = _
+//! if writeCStr("hello", out buf) is .ok(cbytes) {
+//!     assert(cbytes.len() == 6)
+//!     p := cbytes.asPtr()
+//!     assert(unsafe { cstrLen(p) } == 5)
+//!     assert(unsafe { cstrToStr(p) } is .ok(s) && s == "hello")
+//! } else {
+//!     assert(false)
+//! }
+//! ```
+
+use .base
+use .cmp.{ PartialEq, Eq }
+use .dyn.{ Dyn }
+use .error.{ Error }
+use .fmt.{ Writer }
+mem :: use .mem
+use .ptr.{ Ptr }
+use .result.{ Result }
+use .slice.{ Slice }
+use .str.{ str, Utf8Error }
+use.syntax .syntax
+
+/// Error returned by [`writeCStr`] when a string cannot be encoded as a NUL-terminated C string.
+CStrError :: enum {
+    /// Input string contained an interior NUL (`0x00`) byte.
+    interiorNul,
+    /// Destination buffer did not have enough space for `s.len() + 1` bytes.
+    bufferTooSmall,
+}
+
+/// Structural equality for [`CStrError`].
+extend CStrError: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] represent the same C-string error.
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .interiorNul => other is .interiorNul,
+        .bufferTooSmall => other is .bufferTooSmall,
+    }
+}
+
+/// Conforms [`CStrError`] to the standard [`Error`] contract.
+extend CStrError: Error {
+    /// Writes a human-readable description of this C-string error into [`w`].
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .interiorNul => "string contains an interior NUL byte",
+            .bufferTooSmall => "buffer too small for NUL-terminated C string",
+        }
+        w.write(msg.asBytes())
+    }
+}
+
+/// Returns the byte length of the NUL-terminated C string starting at [`p`] (excluding the trailing `0u8`).
+///
+/// > [!SAFETY]
+/// > [`p`] must point to a valid, readable NUL-terminated byte sequence.
+@inline
+@unsafe
+cstrLen :: fn(p: Ptr(u8)) -> usize {
+    n: usize = 0
+    while p.add(n).read() != 0u8 {
+        n = n +% 1
+    }
+    return n
+}
+
+/// Returns a byte slice covering the NUL-terminated C string at [`p`] (excluding the trailing `0u8`).
+///
+/// > [!SAFETY]
+/// > [`p`] must point to a valid, readable NUL-terminated byte sequence that outlives the returned slice.
+@inline
+@unsafe
+cstrToBytes :: fn(p: Ptr(u8)) -> Slice(u8) {
+    n := cstrLen(p)
+    return Slice(u8).fromRaw(p, n)
+}
+
+/// Decodes the NUL-terminated C string at [`p`] as a validated UTF-8 [`str`].
+///
+/// > [!SAFETY]
+/// > [`p`] must point to a valid, readable NUL-terminated byte sequence that outlives the returned [`str`].
+@inline
+@unsafe
+cstrToStr :: fn(p: Ptr(u8)) -> Result(str, Utf8Error) = str.fromUtf8(cstrToBytes(p))
+
+/// Copies [`s`] into [`dst`] and appends a trailing NUL (`0u8`), returning the written slice
+/// (including the trailing NUL) borrowing [`dst`].
+///
+/// Fails with [`CStrError.bufferTooSmall`] if `dst.len() < s.len() + 1`, or
+/// [`CStrError.interiorNul`] if [`s`] contains an embedded `0u8` byte.
+///
+/// # Examples
+///
+/// ```dark
+/// use std.core.cstr.{ writeCStr, CStrError }
+///
+/// buf: [8]u8 = _
+/// assert(writeCStr("hi", out buf) is .ok(outBytes) && outBytes.len() == 3 && outBytes[2] == 0u8)
+/// tiny: [2]u8 = _
+/// assert(writeCStr("hi", out tiny) is .err(e) && e == .bufferTooSmall)
+/// ```
+writeCStr :: fn(s: str, dst: out Slice(u8)) -> Result(Slice(u8), CStrError) from (dst) {
+    bytes := s.asBytes()
+    n := bytes.len()
+    if n +% 1 > dst.len() {
+        return .err(.bufferTooSmall)
+    }
+    if mem.findByte(bytes, 0u8) is .some(_) {
+        return .err(.interiorNul)
+    }
+    if n > 0 {
+        unsafe { mem.copyNonOverlapping(dst.asPtr(), bytes.asPtr(), n) }
+    }
+    written := unsafe { Slice(u8).fromRaw(dst.asPtr(), n +% 1) }
+    written[n] = 0u8
+    return .ok(written)
+}

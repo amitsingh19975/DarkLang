@@ -27,7 +27,7 @@ use std.build.workspace.{
     Workspace, Plugin, CommandContext, BuildFlags, Artifact, FmtOptions, DocFormat, DocOptions, TestOptions,
     Job, runTestSuite, runBinary, fail, findArtifact, resolveOutPath, unknownArtifactMessage,
 }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // `build` Plugin
@@ -368,7 +368,11 @@ runDocCommand :: fn(w: inout Workspace, ctx: CommandContext, defaultFormat: DocF
 extend DocPlugin: Plugin {
     command :: fn(in self) -> Option(str) = .some("doc")
     about :: fn(in self) -> str = "Generate, check, or test Dark documentation"
-    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runDocCommand(&w, ctx, self.defaultFormat)
+    run :: fn(
+        in self,
+        w: inout Workspace,
+        ctx: CommandContext,
+    ) -> i32 = runDocCommand(&w, ctx, self.defaultFormat)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -430,5 +434,9 @@ runFmtCommand :: fn(w: inout Workspace, ctx: CommandContext, defaults: FmtPlugin
 extend FmtPlugin: Plugin {
     command :: fn(in self) -> Option(str) = .some("fmt")
     about :: fn(in self) -> str = "Format Dark source files"
-    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runFmtCommand(&w, ctx, self)
+    run :: fn(
+        in self,
+        w: inout Workspace,
+        ctx: CommandContext,
+    ) -> i32 = runFmtCommand(&w, ctx, self)
 }

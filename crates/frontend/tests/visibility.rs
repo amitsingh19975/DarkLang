@@ -248,7 +248,7 @@ use std.core.array.{ FixedArray }
 use std.core.iter.{ StepBy }
 use std.allocator.{ Align }
 use std.string.{ String }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 use std.any.{ Any }
 
 T :: trait { f :: fn(self) -> i64 }

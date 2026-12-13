@@ -52,7 +52,11 @@ extend char {
     /// Truncates this character's scalar value to its low bits as scalar integer type `U` (`'€'.to(u8, .wrap)` is
     /// `0xAC`). Use `.to(U, .try)` to refuse a value that does not fit.
     @inline
-    to :: fn(self, $U: type, .wrap) -> U where Integer(U) && U.Info.lanes == 1 && !U.Info.flags.scalable {
+    to :: fn(
+        self,
+        $U: type,
+        .wrap,
+    ) -> U where Integer(U) && U.Info.lanes == 1 && !U.Info.flags.scalable {
         return self.raw.get().to(U, .wrap)
     }
 
@@ -80,10 +84,25 @@ extend char {
 
     /// Returns `true` if this character is an ASCII decimal digit (`'0'..='9'`).
     @inline(.always)
-    isAsciiDigit :: fn(self) -> bool {
+    isAsciiDigit :: fn(self) -> bool = (self.raw.get() -% b'0'.to(u32)) < 10u32
+
+    /// Returns `true` if this character is an ASCII hexadecimal digit (`'0'..='9'`, `'a'..='f'`, `'A'..='F'`).
+    @inline(.always)
+    isAsciiHexDigit :: fn(self) -> bool {
         c := self.raw.get()
-        return c >= 48 && c <= 57
+        return (c -% b'0'.to(u32)) < 10u32 || ((c | 32u32) -% b'a'.to(u32)) < 6u32
     }
+
+    /// Returns `true` if this character is an ASCII control character (`U+0000..=U+001F` or `U+007F`).
+    @inline(.always)
+    isAsciiControl :: fn(self) -> bool {
+        c := self.raw.get()
+        return c < 0x20u32 || c == 0x7Fu32
+    }
+
+    /// Returns `true` if this character is a printable, non-space ASCII graphic character (`'!'..='~'`).
+    @inline(.always)
+    isAsciiGraphic :: fn(self) -> bool = (self.raw.get() -% b'!'.to(u32)) < 94u32
 
     /// Returns `true` if this character is an ASCII uppercase letter (`'A'..='Z'`).
     @inline(.always)

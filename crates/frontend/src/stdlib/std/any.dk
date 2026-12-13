@@ -8,7 +8,7 @@
 
 use .context.{ context }
 use std.core.base
-use std.core.mem.{ sizeOf, alignOf, isZst, forget, dropFn }
+use std.core.mem.{ sizeOf, alignOf, alignUp, isZst, forget, dropFn }
 use std.core.marker.{ Copy, Move }
 use std.core.reflection
 use std.core.dyn.{ Dyn }
@@ -46,14 +46,6 @@ isInlineInfo :: fn(info: Ptr(TypeInfo)) -> bool = unsafe {
 @private(file)
 isHeapInfo :: fn(info: Ptr(TypeInfo)) -> bool = unsafe {
     info.size > INLINE_SIZE || (info.size > 0 && info.align.bytes() > INLINE_ALIGN)
-}
-
-/// Rounds [`n`] up to a multiple of power-of-two [`align`].
-@inline(.always)
-@private(file)
-alignUp :: fn(n: usize, align: usize) -> usize {
-    mask := align -% 1
-    return (n +% mask) & ~mask
 }
 
 /// Byte offset of the erased payload inside a heap block (`[Dyn(Allocator) | pad | T]`).

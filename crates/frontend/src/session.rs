@@ -682,25 +682,25 @@ impl Session {
         self.bindings.get(path).copied()
     }
 
-    /// Resolves `std.vec.Vec` (from `well_known.vec`, or from `std.vec`'s declared scope when `std` isn't trusted).
+    /// Resolves `std.collections.vec.Vec` (from `well_known.vec`, or from `std.collections.vec`'s declared scope when `std` isn't trusted).
     pub fn vec_entity(&self) -> Option<EntityId> {
         if let Some(e) = self.well_known.vec {
             return Some(e);
         }
         let std_pkg = self.sources.package_named("std")?;
-        let vec_file = self.sources.module(std_pkg, "vec")?;
+        let vec_file = self.sources.module(std_pkg, "collections.vec")?;
         let scope = self.sources.get(vec_file).scope.get()?;
         let ids = scope.get(self.common.vec_type);
         (ids.len() == 1).then(|| ids[0])
     }
 
-    /// Resolves `std.dict.Dict` (from `well_known.dict`, or from `std.dict`'s declared scope when `std` isn't trusted).
+    /// Resolves `std.collections.dict.Dict` (from `well_known.dict`, or from `std.collections.dict`'s declared scope when `std` isn't trusted).
     pub fn dict_entity(&self) -> Option<EntityId> {
         if let Some(e) = self.well_known.dict {
             return Some(e);
         }
         let std_pkg = self.sources.package_named("std")?;
-        let dict_file = self.sources.module(std_pkg, "dict")?;
+        let dict_file = self.sources.module(std_pkg, "collections.dict")?;
         let scope = self.sources.get(dict_file).scope.get()?;
         let ids = scope.get(self.common.dict_type);
         (ids.len() == 1).then(|| ids[0])
@@ -722,30 +722,30 @@ impl Session {
         None
     }
 
-    /// Resolves `std.vec.Vec.fromSlice`.
+    /// Resolves `std.collections.vec.Vec.fromSlice`.
     pub fn vec_from_slice_entity(&self) -> Option<EntityId> {
         self.well_known
             .vec_from_slice
-            .or_else(|| self.std_extension_method("vec", "fromSlice"))
+            .or_else(|| self.std_extension_method("collections.vec", "fromSlice"))
     }
 
-    /// Resolves `std.dict.Dict.new`.
+    /// Resolves `std.collections.dict.Dict.new`.
     pub fn dict_new_entity(&self) -> Option<EntityId> {
         self.well_known
             .dict_new
-            .or_else(|| self.std_extension_method("dict", "new"))
+            .or_else(|| self.std_extension_method("collections.dict", "new"))
     }
 
-    /// Resolves `std.dict.Dict.withCapacity`.
+    /// Resolves `std.collections.dict.Dict.withCapacity`.
     pub fn dict_with_capacity_entity(&self) -> Option<EntityId> {
-        self.std_extension_method("dict", "withCapacity")
+        self.std_extension_method("collections.dict", "withCapacity")
     }
 
-    /// Resolves `std.dict.Dict.insert`.
+    /// Resolves `std.collections.dict.Dict.insert`.
     pub fn dict_insert_entity(&self) -> Option<EntityId> {
         self.well_known
             .dict_insert
-            .or_else(|| self.std_extension_method("dict", "insert"))
+            .or_else(|| self.std_extension_method("collections.dict", "insert"))
     }
 
     /// True when `f` is `FixedArray.asPtr`, or an `asView`

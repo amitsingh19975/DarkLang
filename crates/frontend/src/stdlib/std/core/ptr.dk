@@ -40,15 +40,23 @@ extend Ptr($T) {
     @compiler(Ptr.of)
     of :: fn(x: in T) -> Self
 
-    /// Returns a well-aligned, non-null dangling pointer suitable for zero-capacity containers.
-    @inline
-    dangling :: fn() -> Self {
-        align := alignOf(T).to(u64)
-        return #ir(%a = align) {
+    /// Creates a raw [`Ptr`] from numeric address [`addr`].
+    ///
+    /// > [!SAFETY]
+    /// > The caller must ensure [`addr`] is a valid address (or never dereferenced) and properly
+    /// > aligned for `T` before reading or writing through the returned pointer.
+    @inline(.always)
+    @unsafe
+    fromAddr :: fn(addr: u64) -> Self {
+        return #ir(%a = addr) {
             %p = llvm.inttoptr %a : i64 to !llvm.ptr
             scf.yield %p : !llvm.ptr
         }
     }
+
+    /// Returns a well-aligned, non-null dangling pointer suitable for zero-capacity containers.
+    @inline
+    dangling :: fn() -> Self = unsafe { Self.fromAddr(alignOf(T).to(u64)) }
 
     /// Reinterprets this pointer as a pointer to `U`.
     @inline

@@ -4077,8 +4077,8 @@ use std.core.mem.{ sizeOf, alignOf }
 use std.core.syntax.{ Code, TokenStream }
 use std.core.loc.{ Loc }
 use std.core.schema.{ Schema, FieldSpec, fieldsOf, paramsOf }
-use std.vec.{ Vec }
-use std.dict.{ Dict }
+use std.collections.{ Vec }
+use std.collections.{ Dict }
 
 // 1. Control flow: while, for .., for ..=, labeled break with value, continue, match w/ guards & or-patterns, is, defer
 Shape :: enum {
@@ -6326,7 +6326,7 @@ use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Writer, Format, Debug, debugFields }
 use std.any.{ Any }
 use std.context.{ Context }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 @repr(c)
 Point :: struct {

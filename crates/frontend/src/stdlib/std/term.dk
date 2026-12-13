@@ -7,6 +7,7 @@
 
 use std.core.base
 use std.core.compiler.{ target, info }
+use std.core.cstr.{ cstrLen, writeCStr }
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
 use std.core.option.{ Option }
@@ -707,31 +708,18 @@ detectUnicode :: fn() -> bool {
 }
 
 @private
-cstrLen :: fn(p: Ptr(u8)) -> usize {
-    n: usize = 0
-    while unsafe { p.add(n).read() } != 0u8 {
-        n += 1
-    }
-    return n
-}
-
-@private
 readEnv :: fn(name: str, outBuf: out []u8) -> Option(str) from (outBuf) {
     nameBuf: [64]u8 = _
-    nb := name.asBytes()
-    if nb.len() + 1 > 64 {
-        return .none
+    cbytes := match writeCStr(name, out nameBuf) {
+        .ok(b) => b,
+        .err(_) => return .none,
     }
-    for i in 0..nb.len() {
-        nameBuf[i] = nb[i]
-    }
-    nameBuf[nb.len()] = 0u8
     #if target().isUnix() && info().linkLibc {
-        p := unsafe { raw.getenv(Ptr.of(nameBuf).cast(u8)) }
+        p := unsafe { raw.getenv(cbytes.asPtr()) }
         if p.addr() == 0u64 {
             return .none
         }
-        len := cstrLen(p)
+        len := unsafe { cstrLen(p) }
         n := if len < outBuf.len() { len } else { outBuf.len() }
         for i in 0..n {
             outBuf[i] = unsafe { p.add(i).read() }
@@ -740,7 +728,7 @@ readEnv :: fn(name: str, outBuf: out []u8) -> Option(str) from (outBuf) {
     } else #if target().isWindows() {
         got := unsafe {
             raw.GetEnvironmentVariableA(
-                Ptr.of(nameBuf).cast(u8),
+                cbytes.asPtr(),
                 outBuf.asPtr(),
                 outBuf.len().to(u32, .wrap),
             )

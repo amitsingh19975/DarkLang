@@ -293,7 +293,10 @@ extend Align {
 
     /// Returns the stricter (larger) of `self` and [`other`].
     @inline(.always)
-    max :: fn(self, other: Self) -> Self = if self.log2.get() >= other.log2.get() { self } else { other }
+    max :: fn(
+        self,
+        other: Self,
+    ) -> Self = if self.log2.get() >= other.log2.get() { self } else { other }
 
     /// Rounds [`x`] upward to the nearest multiple of this alignment.
     @inline(.always)
@@ -571,7 +574,7 @@ copyInto :: fn(dst: out Slice($T), src: Slice(T)) -> Slice(T) from (dst) where i
 
 /// Mycroft SWAR byte-match mask for 8 bytes in little-endian lane order.
 /// The lowest set bit (`trailingZeros() >> 3`) is always the exact first matching byte.
-@private(file)
+@private
 @inline(.always)
 swarEqMask64 :: fn(word: u64, needle: u8) -> u64 {
     x := word ^ (0x0101_0101_0101_0101u64 *% needle.to(u64))
@@ -621,9 +624,15 @@ eqBytes :: fn(a: Slice(u8), b: Slice(u8)) -> bool {
         i := 0usize
         while i +% w4 <= n {
             d0 := unsafe { ByteVec.loadPtr(pa.add(i)) } ^ unsafe { ByteVec.loadPtr(pb.add(i)) }
-            d1 := unsafe { ByteVec.loadPtr(pa.add(i +% w)) } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w)) }
-            d2 := unsafe { ByteVec.loadPtr(pa.add(i +% w2)) } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w2)) }
-            d3 := unsafe { ByteVec.loadPtr(pa.add(i +% w3)) } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w3)) }
+            d1 := unsafe {
+                ByteVec.loadPtr(pa.add(i +% w))
+            } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w)) }
+            d2 := unsafe {
+                ByteVec.loadPtr(pa.add(i +% w2))
+            } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w2)) }
+            d3 := unsafe {
+                ByteVec.loadPtr(pa.add(i +% w3))
+            } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w3)) }
             if ((d0 | d1) | (d2 | d3)).reduceMax() != 0u8 {
                 return false
             }
@@ -638,7 +647,9 @@ eqBytes :: fn(a: Slice(u8), b: Slice(u8)) -> bool {
         }
         if i < n {
             tail := n -% w
-            dt := unsafe { ByteVec.loadPtr(pa.add(tail)) } ^ unsafe { ByteVec.loadPtr(pb.add(tail)) }
+            dt := unsafe {
+                ByteVec.loadPtr(pa.add(tail))
+            } ^ unsafe { ByteVec.loadPtr(pb.add(tail)) }
             return dt.reduceMax() == 0u8
         }
         return true
@@ -712,31 +723,45 @@ cmpBytes :: fn(a: Slice(u8), b: Slice(u8)) -> Ordering {
             i := 0usize
             while i +% w4 <= minLen {
                 d0 := unsafe { ByteVec.loadPtr(pa.add(i)) } ^ unsafe { ByteVec.loadPtr(pb.add(i)) }
-                d1 := unsafe { ByteVec.loadPtr(pa.add(i +% w)) } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w)) }
-                d2 := unsafe { ByteVec.loadPtr(pa.add(i +% w2)) } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w2)) }
-                d3 := unsafe { ByteVec.loadPtr(pa.add(i +% w3)) } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w3)) }
+                d1 := unsafe {
+                    ByteVec.loadPtr(pa.add(i +% w))
+                } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w)) }
+                d2 := unsafe {
+                    ByteVec.loadPtr(pa.add(i +% w2))
+                } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w2)) }
+                d3 := unsafe {
+                    ByteVec.loadPtr(pa.add(i +% w3))
+                } ^ unsafe { ByteVec.loadPtr(pb.add(i +% w3)) }
                 if ((d0 | d1) | (d2 | d3)).reduceMax() != 0u8 {
                     if d0.reduceMax() != 0u8 {
                         if (d0 .!= zero).firstSet() is .some(off) {
                             idx := i +% off
-                            return if unsafe { pa.add(idx).read() < pb.add(idx).read() } { .less } else { .greater }
+                            return if unsafe {
+                                pa.add(idx).read() < pb.add(idx).read()
+                            } { .less } else { .greater }
                         }
                     }
                     if d1.reduceMax() != 0u8 {
                         if (d1 .!= zero).firstSet() is .some(off) {
                             idx := i +% w +% off
-                            return if unsafe { pa.add(idx).read() < pb.add(idx).read() } { .less } else { .greater }
+                            return if unsafe {
+                                pa.add(idx).read() < pb.add(idx).read()
+                            } { .less } else { .greater }
                         }
                     }
                     if d2.reduceMax() != 0u8 {
                         if (d2 .!= zero).firstSet() is .some(off) {
                             idx := i +% w2 +% off
-                            return if unsafe { pa.add(idx).read() < pb.add(idx).read() } { .less } else { .greater }
+                            return if unsafe {
+                                pa.add(idx).read() < pb.add(idx).read()
+                            } { .less } else { .greater }
                         }
                     }
                     if (d3 .!= zero).firstSet() is .some(off) {
                         idx := i +% w3 +% off
-                        return if unsafe { pa.add(idx).read() < pb.add(idx).read() } { .less } else { .greater }
+                        return if unsafe {
+                            pa.add(idx).read() < pb.add(idx).read()
+                        } { .less } else { .greater }
                     }
                 }
                 i = i +% w4
@@ -746,18 +771,24 @@ cmpBytes :: fn(a: Slice(u8), b: Slice(u8)) -> Ordering {
                 if d.reduceMax() != 0u8 {
                     if (d .!= zero).firstSet() is .some(off) {
                         idx := i +% off
-                        return if unsafe { pa.add(idx).read() < pb.add(idx).read() } { .less } else { .greater }
+                        return if unsafe {
+                            pa.add(idx).read() < pb.add(idx).read()
+                        } { .less } else { .greater }
                     }
                 }
                 i = i +% w
             }
             if i < minLen {
                 tail := minLen -% w
-                dt := unsafe { ByteVec.loadPtr(pa.add(tail)) } ^ unsafe { ByteVec.loadPtr(pb.add(tail)) }
+                dt := unsafe {
+                    ByteVec.loadPtr(pa.add(tail))
+                } ^ unsafe { ByteVec.loadPtr(pb.add(tail)) }
                 if dt.reduceMax() != 0u8 {
                     if (dt .!= zero).firstSet() is .some(off) {
                         idx := tail +% off
-                        return if unsafe { pa.add(idx).read() < pb.add(idx).read() } { .less } else { .greater }
+                        return if unsafe {
+                            pa.add(idx).read() < pb.add(idx).read()
+                        } { .less } else { .greater }
                     }
                 }
             }
@@ -769,18 +800,24 @@ cmpBytes :: fn(a: Slice(u8), b: Slice(u8)) -> Ordering {
                 if d.reduceMax() != 0u8 {
                     if (d .!= zero16).firstSet() is .some(off) {
                         idx := i +% off
-                        return if unsafe { pa.add(idx).read() < pb.add(idx).read() } { .less } else { .greater }
+                        return if unsafe {
+                            pa.add(idx).read() < pb.add(idx).read()
+                        } { .less } else { .greater }
                     }
                 }
                 i = i +% 16
             }
             if i < minLen {
                 tail := minLen -% 16
-                dt := unsafe { u8x16.loadPtr(pa.add(tail)) } ^ unsafe { u8x16.loadPtr(pb.add(tail)) }
+                dt := unsafe {
+                    u8x16.loadPtr(pa.add(tail))
+                } ^ unsafe { u8x16.loadPtr(pb.add(tail)) }
                 if dt.reduceMax() != 0u8 {
                     if (dt .!= zero16).firstSet() is .some(off) {
                         idx := tail +% off
-                        return if unsafe { pa.add(idx).read() < pb.add(idx).read() } { .less } else { .greater }
+                        return if unsafe {
+                            pa.add(idx).read() < pb.add(idx).read()
+                        } { .less } else { .greater }
                     }
                 }
             }
@@ -1319,7 +1356,10 @@ zeroed :: fn($T: type) -> T {
 @inline
 @unsafe
 transmute :: fn(val: move $T, $U: type) -> U {
-    #run assert(sizeOf(T) == sizeOf(U) && sizeOf(T) > 0, "mem.transmute requires non-zero-sized types of equal size")
+    #run assert(
+        sizeOf(T) == sizeOf(U) && sizeOf(T) > 0,
+        "mem.transmute requires non-zero-sized types of equal size",
+    )
     slot: Ptr(T) = #ir(!T = T) {
         %one = arith.constant 1 : i64
         %p = llvm.alloca %one x T : (i64) -> !llvm.ptr
@@ -1384,7 +1424,12 @@ zeroInit :: fn($T: type) -> T where ZeroValid(T) && sizeOf(T) > 0 = unsafe { zer
 /// assert(mem.bitCast(0x3F80_0000u32, f32) == 1.0f32)
 /// ```
 @inline
-bitCast :: fn(val: move $T, $U: type) -> U where sizeOf(T) == sizeOf(U) && sizeOf(T) > 0 && AllBitPatternsValid(U) = unsafe { transmute(move val, U) }
+bitCast :: fn(
+    val: move $T,
+    $U: type,
+) -> U where sizeOf(T) == sizeOf(U) && sizeOf(T) > 0 && AllBitPatternsValid(U) = unsafe {
+    transmute(move val, U)
+}
 
 /// Safely copies [`val`] into an owned fixed byte array (`[sizeOf(T)]u8`) when [`NoPadding`]`(T)` holds.
 ///
@@ -1411,7 +1456,10 @@ toBytes :: fn(val: in $T) -> FixedArray(u8, sizeOf(T)) where NoPadding(T) && siz
 /// assert(mem.fromBytes(raw, u16) is .some(v) && u16.fromLe(v) == 0x0102u16)
 /// ```
 @inline
-fromBytes :: fn(bytes: Slice(u8), $T: type) -> Option(T) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
+fromBytes :: fn(
+    bytes: Slice(u8),
+    $T: type,
+) -> Option(T) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
     if bytes.len() < sizeOf(T) {
         return .none
     }
@@ -1421,7 +1469,10 @@ fromBytes :: fn(bytes: Slice(u8), $T: type) -> Option(T) where AllBitPatternsVal
 /// Safely decodes a value of [`T`] from [`bytes`] when `bytes.len() == sizeOf(T)` and
 /// [`AllBitPatternsValid`]`(T)` holds, returning `.none` if the length differs.
 @inline
-fromBytesExact :: fn(bytes: Slice(u8), $T: type) -> Option(T) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
+fromBytesExact :: fn(
+    bytes: Slice(u8),
+    $T: type,
+) -> Option(T) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
     if bytes.len() != sizeOf(T) {
         return .none
     }
@@ -1436,7 +1487,10 @@ sliceAsBytes :: fn(s: Slice($T)) -> Slice(u8) where NoPadding(T) = unsafe { s.as
 /// returning `.none` if [`bytes`] is not aligned to `Align.of(T)` or its length is not a multiple
 /// of `sizeOf(T)`.
 @inline
-sliceFromBytes :: fn(bytes: Slice(u8), $T: type) -> Option(Slice(T)) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
+sliceFromBytes :: fn(
+    bytes: Slice(u8),
+    $T: type,
+) -> Option(Slice(T)) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
     n := bytes.len()
     if n == 0 {
         return .some(Slice(T).empty())
@@ -1917,7 +1971,10 @@ findBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
                 cand := d0 .== zero
                 while cand.firstSet() is .some(off) {
                     pos := i +% off
-                    if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) }, midNeedle) {
+                    if m == 2 || eqBytes(
+                        unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) },
+                        midNeedle,
+                    ) {
                         return .some(pos)
                     }
                     cand = unsafe { cand.withUnchecked(off, false) }
@@ -1927,7 +1984,10 @@ findBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
                 cand := d1 .== zero
                 while cand.firstSet() is .some(off) {
                     pos := i +% w +% off
-                    if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) }, midNeedle) {
+                    if m == 2 || eqBytes(
+                        unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) },
+                        midNeedle,
+                    ) {
                         return .some(pos)
                     }
                     cand = unsafe { cand.withUnchecked(off, false) }
@@ -1943,7 +2003,10 @@ findBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
             cand := d .== zero
             while cand.firstSet() is .some(off) {
                 pos := i +% off
-                if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) }, midNeedle) {
+                if m == 2 || eqBytes(
+                    unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) },
+                    midNeedle,
+                ) {
                     return .some(pos)
                 }
                 cand = unsafe { cand.withUnchecked(off, false) }
@@ -2012,7 +2075,10 @@ rfindBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
                 cand := d1 .== zero
                 while cand.lastSet() is .some(off) {
                     start := base +% w +% off
-                    if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) }, midNeedle) {
+                    if m == 2 || eqBytes(
+                        unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) },
+                        midNeedle,
+                    ) {
                         return .some(start)
                     }
                     cand = unsafe { cand.withUnchecked(off, false) }
@@ -2022,7 +2088,10 @@ rfindBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
                 cand := d0 .== zero
                 while cand.lastSet() is .some(off) {
                     start := base +% off
-                    if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) }, midNeedle) {
+                    if m == 2 || eqBytes(
+                        unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) },
+                        midNeedle,
+                    ) {
                         return .some(start)
                     }
                     cand = unsafe { cand.withUnchecked(off, false) }
@@ -2039,7 +2108,10 @@ rfindBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
             cand := d .== zero
             while cand.lastSet() is .some(off) {
                 start := base +% off
-                if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) }, midNeedle) {
+                if m == 2 || eqBytes(
+                    unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) },
+                    midNeedle,
+                ) {
                     return .some(start)
                 }
                 cand = unsafe { cand.withUnchecked(off, false) }

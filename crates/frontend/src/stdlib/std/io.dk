@@ -19,7 +19,7 @@ use std.core.view.{ View }
 use std.os.fd.{ AsFd, BorrowedFd, OwnedFd, SeekFrom }
 use std.os.fs.{ OpenFlags }
 os :: use std.os
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 // =================================================================================================
 // MARK: Standard Stream Sinks (fmt.Writer + print / println / eprint / eprintln)
@@ -113,7 +113,10 @@ stderr :: fn() -> Stderr = Stderr.{}
 /// ```
 print :: fn(t: Text) {
     storage: [512]u8 = _
-    buf := StackStdout.{ buf = unsafe { Slice(u8).fromRaw(Ptr.of(storage).cast(u8), 512usize) }, len = 0 }
+    buf := StackStdout.{
+        buf = unsafe { Slice(u8).fromRaw(Ptr.of(storage).cast(u8), 512usize) },
+        len = 0,
+    }
     t.writeTo(&buf)
     buf.flush()
 }
@@ -126,7 +129,10 @@ print :: fn(s: str) {
 /// Streams interpolated [`Text`] [`t`] followed by a newline (`'\n'`) to [`stdout`] without heap allocation.
 println :: fn(t: Text) {
     storage: [512]u8 = _
-    buf := StackStdout.{ buf = unsafe { Slice(u8).fromRaw(Ptr.of(storage).cast(u8), 512usize) }, len = 0 }
+    buf := StackStdout.{
+        buf = unsafe { Slice(u8).fromRaw(Ptr.of(storage).cast(u8), 512usize) },
+        len = 0,
+    }
     t.writeTo(&buf)
     buf.write("\n".asBytes())
     buf.flush()
@@ -174,10 +180,7 @@ using #if target().isUnix() && info().linkLibc {
     @inline
     encodeFd :: fn(fd: BorrowedFd) -> Ptr(u8) {
         encoded: u64 = (fd.raw().to(i64) + 1i64).to(u64, .wrap)
-        return #ir(%a = encoded) {
-            %p = llvm.inttoptr %a : i64 to !llvm.ptr
-            scf.yield %p : !llvm.ptr
-        }
+        return unsafe { Ptr(u8).fromAddr(encoded) }
     }
 
     @private(file)

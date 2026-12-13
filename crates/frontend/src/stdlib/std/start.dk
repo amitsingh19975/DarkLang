@@ -15,6 +15,7 @@
 //! reaches for them.
 
 use std.core.base
+use std.core.cstr.{ cstrToStr, writeCStr }
 use std.core.fmt.{ Display, Debug }
 use std.core.mem.{ copyNonOverlapping }
 use std.core.option.{ Option }
@@ -25,7 +26,7 @@ use std.core.slice.{ Slice }
 use std.core.str.{ str }
 use std.core.assert.{ panic }
 use .io.{ eprintln }
-use .vec.{ Vec }
+use .collections.{ Vec }
 
 @private(file)
 libc :: @library("c")
@@ -39,22 +40,12 @@ getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
 /// A pointer from the number the C side passed.
 @private(file)
 @inline(.always)
-pointerAt :: fn($T: type, address: u64) -> Ptr(T) {
-    return #ir(%a = address) {
-        %p = llvm.inttoptr %a : i64 to !llvm.ptr
-        scf.yield %p : !llvm.ptr
-    }
-}
+pointerAt :: fn($T: type, address: u64) -> Ptr(T) = unsafe { Ptr(T).fromAddr(address) }
 
 /// The text of the NUL-terminated string at `p`, if it is valid UTF-8.
 @private(file)
 text :: fn(p: Ptr(u8)) -> Option(str) {
-    n: usize = 0
-    while unsafe { p.add(n).read() } != 0u8 {
-        n = n +% 1
-    }
-    bytes := unsafe { Slice(u8).fromRaw(p, n) }
-    return match str.fromUtf8(bytes) {
+    return match unsafe { cstrToStr(p) } {
         .ok(s) => .some(s),
         .err(_) => .none,
     }
@@ -98,18 +89,12 @@ Env :: struct {}
 extend Env {
     /// The value of the variable `name`, or `.none` when it is not set (or not valid UTF-8, or its name is over 255 bytes).
     get :: fn(in self, name: str) -> Option(str) {
-        bytes := name.asBytes()
-        n := bytes.len()
-        if n > 255 {
-            return .none
-        }
         storage: [256]u8 = _
-        p := unsafe { Ptr.of(storage).cast(u8) }
-        if n > 0 {
-            unsafe { copyNonOverlapping(p, bytes.asPtr(), n) }
+        cbytes := match writeCStr(name, out storage) {
+            .ok(b) => b,
+            .err(_) => return .none,
         }
-        unsafe { p.add(n).write(0u8) }
-        found := unsafe { getenv(p) }
+        found := unsafe { getenv(cbytes.asPtr()) }
         if found.addr() == 0 {
             return .none
         }
@@ -218,7 +203,11 @@ call :: fn(main: $F, init: Init) -> i32 where shapeOf(F) == 2 {
 /// arguments are read from them only when `main` asks for them.
 startProgram :: fn(main: $F, argc: i32, argv: u64) -> i32 where shapeOf(F) != 3 {
     init := Init.{
-        args = Args.{ count = argc.to(usize, .wrap), vector = pointerAt(Ptr(u8), argv), items = Slice(str).empty() },
+        args = Args.{
+            count = argc.to(usize, .wrap),
+            vector = pointerAt(Ptr(u8), argv),
+            items = Slice(str).empty(),
+        },
         env = Env.{},
     }
     return call(main, init)

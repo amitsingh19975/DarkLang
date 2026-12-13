@@ -14,7 +14,7 @@ fn run(name: &str, source: &str, args: &[&str]) -> String {
 }
 
 const GUARDS: &str = r#"use std.io.{ println }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 Shape :: enum { circle(i64), rect(i64, i64), empty }
 
@@ -55,7 +55,7 @@ main :: fn() {
 "#;
 
 const VARIANT_ARGUMENTS: &str = r#"use std.io.{ println }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 Box2 :: struct { name: String }
 peek :: fn(o: Option(String)) -> usize = match o { .some(s) => s.len(), .none => 0 }
 mk :: fn(n: str) -> String { s: String = .new()

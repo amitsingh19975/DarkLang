@@ -45,7 +45,7 @@ use std.core.dyn.{ Dyn }
 use std.io.{ print, println, eprintln, stdout }
 term :: use .term
 use .term.{ Style, ColorLevel }
-use .vec.{ Vec }
+use .collections.{ Vec }
 use .allocator.{ Allocator }
 use .context.{ Context, context }
 

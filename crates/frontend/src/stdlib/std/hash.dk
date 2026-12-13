@@ -101,7 +101,10 @@ extend FixedArray($T, $N): Hash where Hash(T) {
 }
 
 /// Structural hash, for what has the structural `==`: each part in order. A type that writes its own `eq` is left out.
-extend $T: Hash where hasParts(T) && partsSatisfy(T, Hash) && memberSource(T, \PartialEq.eq) != MemberSource.own {
+extend $T: Hash where hasParts(T) && partsSatisfy(T, Hash) && memberSource(
+    T,
+    \PartialEq.eq,
+) != MemberSource.own {
     hash :: fn(in self, state: inout some Hasher) { hashParts(self, state) }
 }
 
@@ -246,17 +249,11 @@ foldLong :: fn(bytes: []u8, seed: u64) -> u64 {
 
 @private(file)
 @inline(.always)
-load64 :: fn(at: Ptr(u8)) -> u64 = #ir(%ptr = at) -> u64 {
-    %v = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
-    scf.yield %v : i64
-}
+load64 :: fn(at: Ptr(u8)) -> u64 = unsafe { at.cast(u64).readUnaligned() }
 
 @private(file)
 @inline(.always)
-load32 :: fn(at: Ptr(u8)) -> u32 = #ir(%ptr = at) -> u32 {
-    %v = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
-    scf.yield %v : i32
-}
+load32 :: fn(at: Ptr(u8)) -> u32 = unsafe { at.cast(u32).readUnaligned() }
 
 /// The [`DefaultHasher`] hash of one value.
 ///

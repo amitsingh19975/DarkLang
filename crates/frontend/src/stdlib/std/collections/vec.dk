@@ -2,7 +2,7 @@
 //!
 //! Type shorthand: `[..]T` desugars to `Vec(T)`.
 
-use .context.{ context }
+use std.context.{ context }
 use std.core.base
 use std.core.assert.{ assert, debugAssert, panic }
 use std.core.array.{ FixedArray }
@@ -15,7 +15,7 @@ use std.core.ptr.{ Ptr }
 use std.core.mem.{ Uninit, copyNonOverlapping, sizeOf, isZst, forget, dropFn }
 use std.core.slice.{ Slice }
 use std.core.view.{ View }
-use .allocator.{ Align, Allocator }
+use std.allocator.{ Align, Allocator }
 
 /// Owned, growable contiguous array of `T` backed by a slice allocated through the allocator `context` had when it was made.
 ///
@@ -117,7 +117,10 @@ extend Vec($T) {
             return Slice(Uninit(T)).empty()
         }
         return unsafe {
-            Slice(Uninit(T)).fromRaw(self.buf.asPtr().add(self.len).cast(Uninit(T)), self.buf.len() -% self.len)
+            Slice(Uninit(T)).fromRaw(
+                self.buf.asPtr().add(self.len).cast(Uninit(T)),
+                self.buf.len() -% self.len,
+            )
         }
     }
 

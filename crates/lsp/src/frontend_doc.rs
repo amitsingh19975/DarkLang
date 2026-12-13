@@ -2268,7 +2268,7 @@ main :: fn() -> i64 {
 
     #[test]
     fn a_context_used_where_there_is_none_is_shown_on_its_line() {
-        let head = "use std.context.{ Context }\nuse std.vec.{ Vec }\n\nwork :: fn() {\n    v := Vec(i64).new()\n    v.push(1)\n}\n\n@contextless\nf :: fn() {\n";
+        let head = "use std.context.{ Context }\nuse std.collections.{ Vec }\n\nwork :: fn() {\n    v := Vec(i64).new()\n    v.push(1)\n}\n\n@contextless\nf :: fn() {\n";
         let wrong = analyze(&format!("{head}    work()\n}}\n"));
         let [d] = wrong.diagnostics.as_slice() else { panic!("{:?}", wrong.diagnostics) };
         assert_eq!(d.code, Some(lsp_types::NumberOrString::String("E357".into())), "{d:?}");

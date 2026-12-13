@@ -15,7 +15,7 @@ fn dark(name: &str, source: &str, args: &[&str]) -> String {
 }
 
 const STATICS: &str = r#"use std.io.{ println }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 P :: struct { n: i64 }
 extend P {

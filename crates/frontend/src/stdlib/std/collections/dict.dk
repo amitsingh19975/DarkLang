@@ -4,7 +4,7 @@
 //! 64-bit word on ARM, 16 as a SIMD vector elsewhere.
 //! Type shorthand: `[K: V]` desugars to `Dict(K, V)`. A key is [`Hash`] (see [`std.hash`]).
 
-use .context.{ context }
+use std.context.{ context }
 use std.core.base
 use std.core.compiler.{ target }
 use std.core.cmp
@@ -13,12 +13,12 @@ use std.core.dyn.{ Dyn }
 use std.core.marker.{ Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
-use std.core.mem.{ Layout, sizeOf, isZst, dropFn }
+use std.core.mem.{ Layout, sizeOf, isZst, dropFn, swarEqMask64 }
 use std.core.simd
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
-use .allocator.{ Align, Allocator }
-use .hash.{ Hash, hashOf }
+use std.allocator.{ Align, Allocator }
+use std.hash.{ Hash, hashOf }
 
 /// SwissTable control byte for an empty, never-occupied slot (high bit set).
 @private(file)
@@ -58,13 +58,7 @@ h2Tag :: fn(hash: u64) -> u8 = (hash >>% 57).to(u8, .wrap) & 127u8
 /// The 8 control bytes from [`pos`] as a word, the first of them lowest.
 @private(file)
 @inline(.always)
-loadWord :: fn(ctrl: []u8, pos: usize) -> u64 {
-    at := unsafe { ctrl.asPtr().add(pos) }
-    return #ir(%ptr = at) -> u64 {
-        %v = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
-        scf.yield %v : i64
-    }
-}
+loadWord :: fn(ctrl: []u8, pos: usize) -> u64 = unsafe { ctrl.asPtr().add(pos).cast(u64).readUnaligned() }
 
 /// The slots of the group at [`pos`] whose control byte is [`tag`], as a mask. A word group may also report a slot whose
 /// tag differs in the lowest bit, next to one that matches: the key comparison that follows settles it, and only a full
@@ -74,8 +68,7 @@ loadWord :: fn(ctrl: []u8, pos: usize) -> u64 {
 @inline(.always)
 matchTag :: fn(ctrl: []u8, pos: usize, tag: u8) -> u64 {
     #if WORD_GROUPS {
-        x := loadWord(ctrl, pos) ^ (0x0101010101010101u64 *% tag.to(u64))
-        return (x -% 0x0101010101010101u64) & ~x & 0x8080808080808080u64
+        return swarEqMask64(loadWord(ctrl, pos), tag)
     } else {
         grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }
         return (grp .== u8x16.splat(tag)).toBitmask().to(u64, .wrap)
@@ -499,7 +492,9 @@ extend Dict($K, $V) {
                             match dropFn(K) {
                                 .some(glue) => {
                                     unsafe {
-                                        p := if isZst(K) { Ptr(K).dangling() } else { self.keys.asPtr().add(i) }
+                                        p := if isZst(K) {
+                                            Ptr(K).dangling()
+                                        } else { self.keys.asPtr().add(i) }
                                         glue(p.cast(u8))
                                     }
                                 }
@@ -510,7 +505,9 @@ extend Dict($K, $V) {
                             match dropFn(V) {
                                 .some(glue) => {
                                     unsafe {
-                                        p := if isZst(V) { Ptr(V).dangling() } else { self.vals.asPtr().add(i) }
+                                        p := if isZst(V) {
+                                            Ptr(V).dangling()
+                                        } else { self.vals.asPtr().add(i) }
                                         glue(p.cast(u8))
                                     }
                                 }

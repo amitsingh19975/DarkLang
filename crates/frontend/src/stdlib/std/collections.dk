@@ -1,0 +1,10 @@
+//! Heap-allocated standard collection types ([`Vec`], [`Dict`]).
+//!
+//! All collections allocate through the ambient `context.allocator` active when they are constructed:
+//! - [`Vec`] (`std.collections.vec`): growable contiguous array (`[..]T`).
+//! - [`Dict`] (`std.collections.dict`): SwissTable hash map (`[K: V]`).
+//!
+//! Both [`Vec`] and [`Dict`] are re-exported in `std.prelude`.
+
+use.export std.collections.vec.{ Vec }
+use.export std.collections.dict.{ Dict }

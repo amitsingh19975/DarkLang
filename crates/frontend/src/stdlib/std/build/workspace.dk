@@ -21,7 +21,7 @@ use std.path.{ Path }
 use std.string.{ String }
 term :: use std.term
 testing :: use std.testing
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 use.export std.core.compiler.{
     Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildInfo,

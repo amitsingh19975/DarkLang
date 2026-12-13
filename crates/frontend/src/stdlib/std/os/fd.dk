@@ -195,7 +195,9 @@ using #if target().isUnix() && info().linkLibc {
                 i = i +% 1usize
             }
             while true {
-                n := unsafe { raw.writev(self.rawVal, Ptr.of(iovs).cast(raw.IoVec), count.to(i32, .wrap)) }
+                n := unsafe {
+                    raw.writev(self.rawVal, Ptr.of(iovs).cast(raw.IoVec), count.to(i32, .wrap))
+                }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
                 }
@@ -216,7 +218,9 @@ using #if target().isUnix() && info().linkLibc {
                 return .err(OsError.ofKind(.invalidInput))
             }
             while true {
-                n := unsafe { raw.pread(self.rawVal, buf.asPtr(), buf.len(), offset.to(i64, .wrap)) }
+                n := unsafe {
+                    raw.pread(self.rawVal, buf.asPtr(), buf.len(), offset.to(i64, .wrap))
+                }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
                 }
@@ -237,7 +241,9 @@ using #if target().isUnix() && info().linkLibc {
                 return .err(OsError.ofKind(.invalidInput))
             }
             while true {
-                n := unsafe { raw.pwrite(self.rawVal, bytes.asPtr(), bytes.len(), offset.to(i64, .wrap)) }
+                n := unsafe {
+                    raw.pwrite(self.rawVal, bytes.asPtr(), bytes.len(), offset.to(i64, .wrap))
+                }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
                 }
@@ -377,7 +383,10 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Reads up to `dst.len()` bytes into [`dst`], returning the initialized prefix slice (length `0` on EOF).
         @inline
-        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) = self.asFd().read(out dst)
+        read :: fn(
+            in self,
+            dst: out Slice(u8),
+        ) -> Result(Slice(u8), OsError) from (dst) = self.asFd().read(out dst)
 
         /// Writes up to `bytes.len()` bytes from [`bytes`], retrying automatically on `EINTR`.
         @inline
@@ -385,19 +394,33 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Writes every byte in [`bytes`], looping over partial writes and retrying `EINTR`.
         @inline
-        writeAll :: fn(in self, bytes: Slice(u8)) -> Result((), OsError) = self.asFd().writeAll(bytes)
+        writeAll :: fn(
+            in self,
+            bytes: Slice(u8),
+        ) -> Result((), OsError) = self.asFd().writeAll(bytes)
 
         /// Gather-writes byte slices from [`bufs`] in a single `writev` syscall.
         @inline
-        writev :: fn(in self, bufs: Slice(Slice(u8))) -> Result(usize, OsError) = self.asFd().writev(bufs)
+        writev :: fn(
+            in self,
+            bufs: Slice(Slice(u8)),
+        ) -> Result(usize, OsError) = self.asFd().writev(bufs)
 
         /// Reads up to `buf.len()` bytes starting at byte [`offset`] without changing the file offset.
         @inline
-        pread :: fn(in self, buf: inout Slice(u8), offset: u64) -> Result(usize, OsError) = self.asFd().pread(inout buf, offset)
+        pread :: fn(
+            in self,
+            buf: inout Slice(u8),
+            offset: u64,
+        ) -> Result(usize, OsError) = self.asFd().pread(inout buf, offset)
 
         /// Writes up to `bytes.len()` bytes starting at byte [`offset`] without changing the file offset.
         @inline
-        pwrite :: fn(in self, bytes: Slice(u8), offset: u64) -> Result(usize, OsError) = self.asFd().pwrite(bytes, offset)
+        pwrite :: fn(
+            in self,
+            bytes: Slice(u8),
+            offset: u64,
+        ) -> Result(usize, OsError) = self.asFd().pwrite(bytes, offset)
 
         /// Repositions the file offset according to [`pos`] and returns the new absolute offset.
         @inline
@@ -425,7 +448,10 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Sets or clears `FD_CLOEXEC` on this descriptor.
         @inline
-        setCloseOnExec :: fn(in self, enabled: bool) -> Result((), OsError) = self.asFd().setCloseOnExec(enabled)
+        setCloseOnExec :: fn(
+            in self,
+            enabled: bool,
+        ) -> Result((), OsError) = self.asFd().setCloseOnExec(enabled)
     }
 
     /// Creates a unidirectional OS pipe, returning `(reader, writer)` with `FD_CLOEXEC` enabled on both ends.
@@ -452,33 +478,35 @@ using #if target().isUnix() && info().linkLibc {
 } else #if target().isWindows() {
     @private(file)
     @inline
-    nullPtr :: fn() -> Ptr(u8) {
-        return #ir() {
-            %c0 = arith.constant 0 : i64
-            %z = llvm.inttoptr %c0 : i64 to !llvm.ptr
-            scf.yield %z : !llvm.ptr
-        }
-    }
+    nullPtr :: fn() -> Ptr(u8) = unsafe { Ptr(u8).fromAddr(0u64) }
 
     extend BorrowedFd {
         /// Returns a borrowed handle to standard input (`STD_INPUT_HANDLE`).
         @inline
-        stdin :: fn() -> Self = BorrowedFd.{ rawVal = unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) } }
+        stdin :: fn() -> Self = BorrowedFd.{
+            rawVal = unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) }
+        }
 
         /// Returns a borrowed handle to standard output (`STD_OUTPUT_HANDLE`).
         @inline
-        stdout :: fn() -> Self = BorrowedFd.{ rawVal = unsafe { raw.GetStdHandle(raw.STD_OUTPUT_HANDLE) } }
+        stdout :: fn() -> Self = BorrowedFd.{
+            rawVal = unsafe { raw.GetStdHandle(raw.STD_OUTPUT_HANDLE) }
+        }
 
         /// Returns a borrowed handle to standard error (`STD_ERROR_HANDLE`).
         @inline
-        stderr :: fn() -> Self = BorrowedFd.{ rawVal = unsafe { raw.GetStdHandle(raw.STD_ERROR_HANDLE) } }
+        stderr :: fn() -> Self = BorrowedFd.{
+            rawVal = unsafe { raw.GetStdHandle(raw.STD_ERROR_HANDLE) }
+        }
 
         /// Reads up to `dst.len()` bytes from this Win32 handle into [`dst`] and returns the initialized prefix slice.
         read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
             if dst.len() == 0 {
                 return .ok(Slice(u8).empty())
             }
-            req: u32 = if dst.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { dst.len().to(u32, .wrap) }
+            req: u32 = if dst.len() > 0x7FFF_FFFFusize {
+                0x7FFF_FFFFu32
+            } else { dst.len().to(u32, .wrap) }
             got := [0u32]
             ok := unsafe { raw.ReadFile(self.rawVal, dst.asPtr(), req, got.asPtr(), nullPtr()) }
             if ok == 0 {
@@ -492,9 +520,13 @@ using #if target().isUnix() && info().linkLibc {
             if bytes.len() == 0 {
                 return .ok(0usize)
             }
-            req: u32 = if bytes.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { bytes.len().to(u32, .wrap) }
+            req: u32 = if bytes.len() > 0x7FFF_FFFFusize {
+                0x7FFF_FFFFu32
+            } else { bytes.len().to(u32, .wrap) }
             written := [0u32]
-            ok := unsafe { raw.WriteFile(self.rawVal, bytes.asPtr(), req, written.asPtr(), nullPtr()) }
+            ok := unsafe {
+                raw.WriteFile(self.rawVal, bytes.asPtr(), req, written.asPtr(), nullPtr())
+            }
             if ok == 0 {
                 return .err(OsError.last())
             }
@@ -527,7 +559,9 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Returns `true` if this handle refers to a character device / console (`FILE_TYPE_CHAR`).
         @inline
-        isTerminal :: fn(in self) -> bool = unsafe { raw.GetFileType(self.rawVal) } == raw.FILE_TYPE_CHAR
+        isTerminal :: fn(in self) -> bool = unsafe {
+            raw.GetFileType(self.rawVal)
+        } == raw.FILE_TYPE_CHAR
     }
 
     extend OwnedFd {
@@ -549,7 +583,10 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Reads up to `dst.len()` bytes into [`dst`] and returns the initialized prefix slice.
         @inline
-        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) = self.asFd().read(out dst)
+        read :: fn(
+            in self,
+            dst: out Slice(u8),
+        ) -> Result(Slice(u8), OsError) from (dst) = self.asFd().read(out dst)
 
         /// Writes up to `bytes.len()` bytes from [`bytes`].
         @inline
@@ -557,7 +594,10 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Writes every byte in [`bytes`].
         @inline
-        writeAll :: fn(in self, bytes: Slice(u8)) -> Result((), OsError) = self.asFd().writeAll(bytes)
+        writeAll :: fn(
+            in self,
+            bytes: Slice(u8),
+        ) -> Result((), OsError) = self.asFd().writeAll(bytes)
 
         /// Flushes cached buffers of this handle.
         @inline

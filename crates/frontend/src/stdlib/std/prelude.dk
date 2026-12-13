@@ -4,8 +4,8 @@
 //! Local declarations and explicit `use` imports in a file always shadow prelude names.
 
 use .string.{ String }
-use .vec.{ Vec }
-use .dict.{ Dict }
+use .collections.vec.{ Vec }
+use .collections.dict.{ Dict }
 use .box.{ Box }
 use .any.{ Any, AnyView }
 use .allocator.{ Allocator, Align, HeapAllocator }

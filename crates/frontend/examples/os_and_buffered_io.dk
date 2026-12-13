@@ -21,7 +21,7 @@ use std.core.result.{ Result }
 use std.core.slice.{ Slice }
 io :: use std.io
 os :: use std.os
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 /// 1. Freestanding `std.core.io`: stack-buffered fixed Writer, CRLF/LF line Reader, CountingWriter, copy.
 demoFreestandingCoreIo :: fn() -> Result(u64, cio.IoError) {

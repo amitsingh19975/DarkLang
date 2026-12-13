@@ -20,7 +20,7 @@ fn dark(name: &str, source: &str, mode: &str, args: &[&str]) -> String {
 
 const FORGE: &str = r#"cli :: use std.cli
 use std.io.{ println }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 App :: struct {
     /// Say more

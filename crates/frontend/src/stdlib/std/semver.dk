@@ -17,7 +17,7 @@ use std.core.option.{ Option }
 use std.core.result.{ Result }
 use std.core.str.{ str }
 use std.string.{ String }
-use std.vec.{ Vec }
+use std.collections.{ Vec }
 
 /// A parsed SemVer 2.0 version (`MAJOR.MINOR.PATCH[-prerelease]`).
 Version :: struct {

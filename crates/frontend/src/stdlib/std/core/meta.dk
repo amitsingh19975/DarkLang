@@ -193,7 +193,11 @@ Sized :: struct.opaque($K: DeclKind, $tagged: Option(AnyTag) = .none)
 /// Passing `$nodes` restricts execution via a zero-cost bitset check to bodies containing
 /// at least one of the listed [`NodeKind`]s.
 @compiler(Meta.Checked)
-Checked :: struct.opaque($K: DeclKind, $tagged: Option(AnyTag) = .none, $nodes: Slice(NodeKind) = [])
+Checked :: struct.opaque(
+    $K: DeclKind,
+    $tagged: Option(AnyTag) = .none,
+    $nodes: Slice(NodeKind) = [],
+)
 
 /// Meta event fired after a function is lowered to DIL IR and before publication.
 @compiler(Meta.Lowered)
@@ -373,23 +377,6 @@ DiagKind :: enum {
 // What the payloads hold
 // =====================================================================================================================
 
-@private
-strEq :: fn(a: str, b: str) -> bool {
-    ab := a.asBytes()
-    bb := b.asBytes()
-    if ab.len() != bb.len() {
-        return false
-    }
-    i: usize = 0
-    while i < ab.len() {
-        if ab[i] != bb[i] {
-            return false
-        }
-        i += 1
-    }
-    return true
-}
-
 /// Compile-time descriptor of a function's parameter list and return type.
 @compiler(Meta.Signature)
 Signature :: struct {
@@ -407,7 +394,7 @@ extend Signature {
     /// Looks up a parameter descriptor by [`name`].
     param :: fn(self, name: str) -> Option(ParamDecl) {
         for p in self.params {
-            if strEq(p.name, name) {
+            if p.name == name {
                 return .some(p)
             }
         }
@@ -911,8 +898,16 @@ SymbolOut :: struct {
 report :: fn(level: Level, msg: str, at: Option(Span) = .none, because: Option(Chain) = .none)
 
 /// Emits a compile-time error diagnostic via [`report`].
-error :: fn(msg: str, at: Option(Span) = .none, because: Option(Chain) = .none) = report(.error, msg, at = at, because = because)
+error :: fn(
+    msg: str,
+    at: Option(Span) = .none,
+    because: Option(Chain) = .none,
+) = report(.error, msg, at = at, because = because)
 /// Emits a compile-time warning diagnostic via [`report`].
-warn :: fn(msg: str, at: Option(Span) = .none, because: Option(Chain) = .none) = report(.warning, msg, at = at, because = because)
+warn :: fn(
+    msg: str,
+    at: Option(Span) = .none,
+    because: Option(Chain) = .none,
+) = report(.warning, msg, at = at, because = because)
 /// Emits a compile-time note diagnostic via [`report`].
 note :: fn(msg: str, at: Option(Span) = .none) = report(.note, msg, at = at)
