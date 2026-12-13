@@ -260,6 +260,16 @@ extend u64: Field {
     required :: fn() -> bool = true
 }
 
+extend usize: Field {
+    empty :: fn() -> Self = 0
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self = digits(text, 18446744073709551615u64)?.to(usize, .wrap)
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
 extend i32: Field {
     empty :: fn() -> Self = 0
     accept :: fn(inout self, text: str) -> () ! str from(text) {

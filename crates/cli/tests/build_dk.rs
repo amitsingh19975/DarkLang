@@ -2128,3 +2128,76 @@ main :: fn() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn fmt_plugin_formats_checks_diffs_and_custom_indent() {
+    let base = std::env::temp_dir().join(format!("dark_fmt_plugin_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("src")).unwrap();
+
+    let ugly = "use std.io.{println}\n\n\n\nadd::fn(a:i64,b:i64)->i64{\nres:=a+b\nreturn res\n}\n\nmain::fn(){\nprintln(f\"{add(2,3)}\")\n}\n";
+    let main_path = base.join("src/main.dk");
+    std::fs::write(&main_path, ugly).unwrap();
+
+    // 1. `dark fmt --check --diff` exits non-zero and shows diff without modifying the file.
+    let check_out = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .current_dir(&base)
+        .args(["fmt", "--check", "--diff"])
+        .output()
+        .expect("run dark fmt --check");
+    let check_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check_out.stdout),
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    assert!(
+        !check_out.status.success()
+            && check_text.contains("would reformat src/main.dk")
+            && check_text.contains("+add :: fn(a: i64, b: i64) -> i64 {"),
+        "expected dark fmt --check --diff to fail with diff, got:\n{check_text}"
+    );
+    assert_eq!(std::fs::read_to_string(&main_path).unwrap(), ugly);
+
+    // 2. `dark fmt` formats in place and then `dark fmt --check` passes!
+    let fmt_out = dark(&base, &["fmt"]);
+    assert!(fmt_out.contains("formatted src/main.dk"), "unexpected dark fmt output:\n{fmt_out}");
+    let after = std::fs::read_to_string(&main_path).unwrap();
+    assert!(
+        after.contains("use std.io.{ println }\n\nadd :: fn(a: i64, b: i64) -> i64 {\n    res := a + b\n"),
+        "unexpected formatted file:\n{after}"
+    );
+
+    let check_ok = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .current_dir(&base)
+        .args(["fmt", "--check"])
+        .output()
+        .expect("run dark fmt --check after formatting");
+    assert!(
+        check_ok.status.success(),
+        "expected dark fmt --check to succeed after formatting:\n{}{}",
+        String::from_utf8_lossy(&check_ok.stdout),
+        String::from_utf8_lossy(&check_ok.stderr)
+    );
+
+    // 3. Custom `FmtPlugin.{ indent = 2 }` configured directly in `build.dk`
+    std::fs::write(
+        base.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = "src", entry = "main.dk")
+    w.plugin(b.FmtPlugin.{ indent = 2 })
+}
+"#,
+    )
+    .unwrap();
+    let _ = dark(&base, &["fmt", "src/main.dk"]);
+    let after_2 = std::fs::read_to_string(&main_path).unwrap();
+    assert!(
+        after_2.contains("add :: fn(a: i64, b: i64) -> i64 {\n  res := a + b\n"),
+        "expected 2-space indent from build.dk FmtPlugin.{{ indent = 2 }}, got:\n{after_2}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

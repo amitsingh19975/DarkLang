@@ -2538,90 +2538,14 @@ fn scan_raw_ident_end(text: &str, start: usize) -> usize {
     (i + 1).min(b.len())
 }
 
-/// Indentation-only formatter for `.dk`: re-indents by bracket depth, trims trailing whitespace,
-/// leaves multi-line string continuations untouched, and ends the file with one newline.
+/// Formats a `.dk` file using the shared `dark-lang-frontend` token-aware formatter.
 pub fn format_dk(source: &str, options: &FormattingOptions) -> String {
-    if source.is_empty() {
-        return String::new();
-    }
-    let unit = if options.insert_spaces {
-        " ".repeat(options.tab_size.max(1) as usize)
-    } else {
-        "\t".to_owned()
+    let opts = dark_lang_frontend::fmt::FormatOptions {
+        indent: options.tab_size.max(1) as usize,
+        max_width: 100,
+        use_tabs: !options.insert_spaces,
     };
-    let mut out = String::with_capacity(source.len());
-    let mut depth: isize = 0;
-    let mut in_string = false;
-    for raw in source.lines() {
-        if in_string {
-            // Continuation of a multi-line string: keep verbatim.
-            out.push_str(raw);
-            out.push('\n');
-            in_string = scan_line(raw, true, &mut 0, &mut 0);
-            continue;
-        }
-        let t = raw.trim();
-        if t.is_empty() {
-            out.push('\n');
-            continue;
-        }
-        let mut leading = 0isize;
-        let mut net = 0isize;
-        let ends_in_string = scan_line(t, false, &mut leading, &mut net);
-        let level = (depth - leading).max(0);
-        for _ in 0..level {
-            out.push_str(&unit);
-        }
-        out.push_str(t);
-        out.push('\n');
-        depth = (depth + net).max(0);
-        in_string = ends_in_string;
-    }
-    out
-}
-
-/// Scans a line for bracket balance; returns whether a string is still open at the line end.
-fn scan_line(line: &str, mut in_string: bool, leading_closes: &mut isize, net: &mut isize) -> bool {
-    let b = line.as_bytes();
-    let mut i = 0;
-    let mut seen = false;
-    while i < b.len() {
-        let c = b[i];
-        if in_string {
-            if c == b'\\' {
-                i += 2;
-                continue;
-            }
-            if c == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        if c == b'/' && b.get(i + 1) == Some(&b'/') {
-            break;
-        }
-        match c {
-            b'"' => {
-                in_string = true;
-                seen = true;
-            }
-            b'{' | b'(' | b'[' => {
-                *net += 1;
-                seen = true;
-            }
-            b'}' | b')' | b']' => {
-                *net -= 1;
-                if !seen {
-                    *leading_closes += 1;
-                }
-            }
-            b' ' | b'\t' => {}
-            _ => seen = true,
-        }
-        i += 1;
-    }
-    in_string
+    dark_lang_frontend::fmt::format_source(source, &opts)
 }
 
 /// Whether what follows `before` (the text up to the name being typed) is where a type is written: after `x:`, `->` or

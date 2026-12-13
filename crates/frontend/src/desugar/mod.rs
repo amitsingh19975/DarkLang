@@ -1029,6 +1029,13 @@ impl<'a> Desugarer<'a> {
         if self.is_primitive_no_drop(ty) {
             return val;
         }
+        // Discarding a non-owned (borrowed `in`/`inout`) parameter (e.g. `_ = w`) is a no-op:
+        // copying it into an owned temp would double-free the caller's value.
+        if let Kind::Param(p) = self.nodes[val.0 as usize].kind
+            && !self.owned_targets.iter().any(|&(t, _)| t == DropTarget::Param(p))
+        {
+            return self.node(Kind::Unit, self.unit(), at);
+        }
         let val = self.consume_moved(val, at);
         let unit = self.unit();
         let tmp = self.hidden(at, ty, false);

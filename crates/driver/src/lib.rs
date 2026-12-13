@@ -1040,6 +1040,100 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         Ok(Value::Int(0))
     })?;
 
+    let base_fmt = root.clone();
+    vm.add_host_function("__dark_build_job_format", move |args| {
+        let paths = vm_str_slice(args.get(1).ok_or("missing paths")?)?;
+        let f = vm_fields(args.get(2).ok_or("missing FmtOptions")?)?;
+        if f.len() < 6 {
+            return Err("expected 6 fields in FmtOptions".to_owned());
+        }
+        let opts = dark_lang_frontend::fmt::FormatOptions {
+            indent: f[0].int()?.max(1) as usize,
+            max_width: f[1].int()?.max(20) as usize,
+            use_tabs: f[2].int()? != 0,
+        };
+        let check = f[3].int()? != 0;
+        let show_diff = f[4].int()? != 0;
+        let to_stdout = f[5].int()? != 0;
+
+        let mut targets: Vec<PathBuf> = Vec::new();
+        fn collect_dk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for p in entries {
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+                if name.starts_with('.') {
+                    continue;
+                }
+                if p.is_dir() {
+                    if !matches!(name, "build" | "target" | "deps") {
+                        collect_dk(&p, out);
+                    }
+                } else if name.ends_with(".dk") {
+                    out.push(p);
+                }
+            }
+        }
+
+        if paths.is_empty() {
+            collect_dk(&base_fmt, &mut targets);
+        } else {
+            for rel in &paths {
+                let p = if Path::new(rel).is_absolute() {
+                    PathBuf::from(rel)
+                } else {
+                    base_fmt.join(rel)
+                };
+                if p.is_dir() {
+                    collect_dk(&p, &mut targets);
+                } else if p.is_file() {
+                    targets.push(p);
+                } else {
+                    eprintln!("error: `{rel}` not found");
+                    return Ok(Value::Int(1));
+                }
+            }
+        }
+
+        let mut needs_fmt = false;
+        let mut changed_count = 0usize;
+        for path in &targets {
+            let src = std::fs::read_to_string(path)
+                .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+            let formatted = dark_lang_frontend::fmt::format_source(&src, &opts);
+            let display = path
+                .strip_prefix(&base_fmt)
+                .unwrap_or(path)
+                .to_string_lossy();
+            if to_stdout {
+                print!("{formatted}");
+                continue;
+            }
+            if formatted != src {
+                needs_fmt = true;
+                changed_count += 1;
+                if show_diff {
+                    print!("{}", dark_lang_frontend::fmt::unified_diff(&display, &src, &formatted));
+                }
+                if check {
+                    println!("would reformat {display}");
+                } else {
+                    std::fs::write(path, &formatted)
+                        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+                    println!("formatted {display}");
+                }
+            }
+        }
+        if check && needs_fmt {
+            return Ok(Value::Int(1));
+        }
+        if !to_stdout && !check && changed_count == 0 {
+            println!("all {} file(s) already formatted", targets.len());
+        }
+        Ok(Value::Int(0))
+    })?;
+
     let (state, base) = (asked.clone(), root.clone());
     vm.add_host_function("__dark_build_job_add_c_lib", move |args| {
         let id = vm_handle_id(args.first().ok_or("missing job")?)?;

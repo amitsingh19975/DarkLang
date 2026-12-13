@@ -33,23 +33,24 @@ use.export std.core.compiler.{
     Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildPermissions, BuildInfo,
     target, host, info, inComptime, define,
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
-    TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
+    TestOptions, FmtOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
     LinkKind, LinkSpec, LinkOptions, CLibConfig, SwiftLibConfig, GitSource, DepSource, DepSpec, PackageOption, Permission, Package,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
 }
 
 use.export std.build.workspace
-use std.build.plugin.{ BuildPlugin, RunPlugin, CheckPlugin, TestPlugin, DocPlugin }
+use.export std.build.plugin.{ BuildPlugin, RunPlugin, CheckPlugin, TestPlugin, DocPlugin, FmtPlugin }
 
 /// Namespace holding the built-in composable build plugins (`b.plugin.build`, `b.plugin.run`,
-/// `b.plugin.check`, `b.plugin.test`, `b.plugin.doc`).
+/// `b.plugin.check`, `b.plugin.test`, `b.plugin.doc`, `b.plugin.fmt`).
 Plugins :: struct {
     build: BuildPlugin = .{},
     run:   RunPlugin   = .{},
     check: CheckPlugin = .{},
     test:  TestPlugin  = .{},
     doc:   DocPlugin   = .{},
+    fmt:   FmtPlugin   = .{},
 }
 
 /// Ready-to-use built-in plugins (`w.plugin(b.plugin.build)`, `w.plugin(b.plugin.doc)`, …).
@@ -76,6 +77,7 @@ default :: fn(w: inout Workspace) {
     w.plugin(plugin.check)
     w.plugin(plugin.test)
     w.plugin(plugin.doc)
+    w.plugin(plugin.fmt)
 }
 
 /// Passively pre-scans universal profile flags (`--release`, `--mode`, `--target`) and any positional

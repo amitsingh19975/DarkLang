@@ -573,6 +573,7 @@ fn main() {
              \x20 run [TARGET]      Build and run an executable (`-- <args>` to forward)\n\
              \x20 check [TARGET]    Typecheck without emitting binaries or running project code\n\
              \x20 doc [OPTIONS]     Generate, check, or run documentation tests\n\
+             \x20 fmt [OPTIONS]     Format Dark source files (`--check`, `--diff`, `--stdout`)\n\
              \x20 test [OPTIONS]    Run project tests\n\
              \x20 <custom>          Any custom command defined in build.dk\n\
              \n\
@@ -613,7 +614,7 @@ fn main() {
     } else if let Some(first) = words.first().map(String::as_str) {
         let is_flag = first.starts_with('-');
         let is_source_file = first.ends_with(".dk") || first.ends_with(".dil") || Path::new(first).is_file();
-        let is_reserved_builtin = matches!(first, "fmt" | "audit");
+        let is_reserved_builtin = matches!(first, "audit");
         if !is_flag && !is_source_file && !is_reserved_builtin {
             let lib_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
             match dark_lang_driver::project(first, &words[1..], lib_dir) {

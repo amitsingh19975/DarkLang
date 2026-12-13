@@ -588,6 +588,22 @@ TestOptions :: struct {
     skipSlow: bool        = false,
 }
 
+/// Formatting configuration passed to [`Job.format`] (`dark fmt`).
+FmtOptions :: struct {
+    /// Spaces per indentation level when `useTabs` is `false` (default `4`).
+    indent:   usize = 4,
+    /// Target maximum line width (default `100`).
+    maxWidth: usize = 100,
+    /// Use tabs instead of spaces for indentation.
+    useTabs:  bool  = false,
+    /// Check formatting without modifying files (exits non-zero if any file would change).
+    check:    bool  = false,
+    /// Print unified diffs for files that would change.
+    diff:     bool  = false,
+    /// Print formatted source to stdout instead of writing in place.
+    stdout:   bool  = false,
+}
+
 /// Documentation output format for `dark doc`.
 DocFormat :: enum: u8 {
     html,
@@ -1216,6 +1232,10 @@ extend Job {
             .all          => self.grantDepPermissionRaw(name, 255u8, "*"),
         }
     }
+
+    /// Formats `.dk` files using the toolchain formatter, returning `0` on success (or `1` if `--check` finds unformatted files).
+    @compiler(Build.Job.format)
+    format :: fn(self, paths: []str, opts: FmtOptions) -> i32
 
     /// Compiles [`source`] synchronously in-process, returning `true` on success.
     @compiler(Build.Job.compile)

@@ -18,4 +18,5 @@ build :: fn(w: inout b.Workspace) {
     w.plugin(b.plugin.check)
     w.plugin(b.plugin.test)
     w.plugin(b.plugin.doc)
+    w.plugin(b.plugin.fmt)
 }

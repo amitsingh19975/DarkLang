@@ -27,7 +27,7 @@ use.export std.core.compiler.{
     Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildInfo,
     target, host, info, inComptime, define,
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
-    TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
+    TestOptions, FmtOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
     LinkKind, LinkSpec, LinkOptions, CLibConfig, SwiftLibConfig, GitSource, DepSource, DepSpec, PackageOption, Permission,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
