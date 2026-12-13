@@ -299,7 +299,87 @@ struct BuilderDefaultsData {
     registry: Arc<DialectRegistry>,
     num_idents: Vec<IdentifierId>,
     bb_idents: Vec<IdentifierId>,
+    op_meta: FastMap<String, (StringLiteralId, DialectId, OpFlags)>,
+    attr_keys: FastMap<String, StringLiteralId>,
 }
+
+const HOT_DIL_OPS: &[&str] = &[
+    "func.func",
+    "func.call",
+    "func.return",
+    "func.constant",
+    "arith.constant",
+    "arith.addi",
+    "arith.subi",
+    "arith.muli",
+    "arith.divsi",
+    "arith.divui",
+    "arith.remsi",
+    "arith.remui",
+    "arith.andi",
+    "arith.ori",
+    "arith.xori",
+    "arith.shli",
+    "arith.shrsi",
+    "arith.shrui",
+    "arith.cmpi",
+    "arith.cmpf",
+    "arith.extsi",
+    "arith.extui",
+    "arith.trunci",
+    "arith.select",
+    "llvm.alloca",
+    "llvm.load",
+    "llvm.store",
+    "llvm.getelementptr",
+    "llvm.mlir.constant",
+    "llvm.mlir.undef",
+    "llvm.mlir.addressof",
+    "llvm.mlir.zero",
+    "llvm.insertvalue",
+    "llvm.extractvalue",
+    "llvm.bitcast",
+    "llvm.ptrtoint",
+    "llvm.inttoptr",
+    "llvm.call",
+    "llvm.unreachable",
+    "scf.if",
+    "scf.while",
+    "scf.condition",
+    "scf.yield",
+    "scf.execute_region",
+    "cf.br",
+    "cf.cond_br",
+    "memref.load",
+    "memref.store",
+];
+
+const HOT_ATTR_KEYS: &[&str] = &[
+    "sym_name",
+    "function_type",
+    "sym_visibility",
+    "value",
+    "callee",
+    "predicate",
+    "linkage",
+    "global_type",
+    "constant",
+    "inline",
+    "pure",
+    "noexit",
+    "contextless",
+    "arg_attrs",
+    "res_attrs",
+    "elem_type",
+    "position",
+    "alignment",
+    "inbounds",
+    "rawConstantIndices",
+    "relocs",
+    "cc",
+    "symbol",
+    "lib",
+];
 
 impl BuilderDefaults {
     fn get(&self, ctx: &Arc<Context>) -> &BuilderDefaultsData {
@@ -315,6 +395,7 @@ impl BuilderDefaults {
             ));
             let mut registry = DialectRegistry::default();
             register_builtins(&mut registry, ctx);
+            let registry = Arc::new(registry);
             let ids = store.identifiers();
             let num_idents: Vec<IdentifierId> = (0..256u32)
                 .map(|n| ids.intern(&n.to_string()))
@@ -322,11 +403,28 @@ impl BuilderDefaults {
             let bb_idents: Vec<IdentifierId> = (0..64u32)
                 .map(|n| ids.intern(&format!("bb{n}")))
                 .collect();
+            let strings = store.string_literals();
+            let tmp_mod = Module::new(buf.clone(), registry.clone(), TargetTriple::default());
+            let mut op_meta = FastMap::with_capacity_and_hasher(HOT_DIL_OPS.len(), Default::default());
+            for &name in HOT_DIL_OPS {
+                let name_id = strings.intern(name);
+                let dialect_id = registry.lookup(name, ParseContext::OpBody);
+                let flags = tmp_mod
+                    .resolve_dialect(ctx, dialect_id)
+                    .map_or(OpFlags::empty(), |d| d.op_flags(name));
+                op_meta.insert(name.to_owned(), (name_id, dialect_id, flags));
+            }
+            let mut attr_keys = FastMap::with_capacity_and_hasher(HOT_ATTR_KEYS.len(), Default::default());
+            for &key in HOT_ATTR_KEYS {
+                attr_keys.insert(key.to_owned(), strings.intern(key));
+            }
             BuilderDefaultsData {
                 buf,
-                registry: Arc::new(registry),
+                registry,
                 num_idents,
                 bb_idents,
+                op_meta,
+                attr_keys,
             }
         })
     }
@@ -410,6 +508,8 @@ impl Builder {
         let registry = defaults.registry.clone();
         let num_idents = defaults.num_idents.clone();
         let bb_idents = defaults.bb_idents.clone();
+        let op_meta = defaults.op_meta.clone();
+        let attr_keys = defaults.attr_keys.clone();
         let module = Module::new(buf, registry.clone(), TargetTriple::default());
         let block = module.module_block();
         Builder {
@@ -422,8 +522,8 @@ impl Builder {
             registry,
             num_idents,
             bb_idents,
-            op_meta: FastMap::default(),
-            attr_keys: FastMap::default(),
+            op_meta,
+            attr_keys,
             block,
             before: None,
             scopes: vec![NameScope::default()],

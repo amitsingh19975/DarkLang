@@ -261,7 +261,7 @@ fn global_runner_cache_dir() -> Option<PathBuf> {
 pub(crate) fn runner_fingerprint(program_file: &Path, entry: &str, lib_dir: &str) -> String {
     let mut fp = Fingerprint::new();
     fp.update_compiler_identity();
-    fp.update_str("runner-dil-v2");
+    fp.update_str("runner-dil-v3-prelowered");
     fp.update_str(entry);
     if let Ok(bytes) = std::fs::read(program_file) {
         fp.update_u64(bytes.len() as u64);

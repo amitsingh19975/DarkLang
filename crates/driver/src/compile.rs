@@ -69,18 +69,32 @@ pub(crate) fn make_c_argv(prog: &str, run_args: &[String]) -> (Vec<CString>, Vec
 }
 
 pub(crate) fn exec_build_vm(
-    built: &dark_lang_dil::builder::Built,
+    built: dark_lang_dil::builder::Built,
     entry_sym: &str,
     name: &str,
     program: &Program,
     root: &Path,
     lib_dir: &str,
     run_args: &[String],
+    needs_vm_lower: bool,
+    save_cache_fp: Option<&str>,
 ) -> Result<i32, String> {
     let vm = Vm::new();
     let build = host(&vm, root.to_path_buf(), lib_dir.to_owned())?;
+    let mut built = built;
+    if needs_vm_lower {
+        dark_lang_frontend::profile::span("driver.runner_vm_lower", || {
+            vm.prepare_comptime_built(&mut built)
+        })
+        .map_err(|e| format!("the build program failed to lower for the VM:\n{e}"))?;
+    }
+    if let Some(fp) = save_cache_fp
+        && !crate::cache::is_disabled()
+    {
+        crate::cache::save_runner_dil(root, fp, entry_sym, &built.text());
+    }
     dark_lang_frontend::profile::span("driver.runner_vm_load", || {
-        vm.add_comptime_built(built, name)
+        vm.add_prelowered_comptime_built(built, name)
     })
     .map_err(|e| format!("the build program failed to load into the VM:\n{e}"))?;
 
@@ -135,7 +149,7 @@ pub(crate) fn run_build_program_in_process(
         });
         if let Ok(module) = parsed {
             let built = dark_lang_dil::builder::Built { ctx, module };
-            return exec_build_vm(&built, &entry_sym, name, program, root, lib_dir, run_args);
+            return exec_build_vm(built, &entry_sym, name, program, root, lib_dir, run_args, false, None);
         }
     }
 
@@ -226,11 +240,18 @@ pub(crate) fn run_build_program_in_process(
         return Ok(1);
     }
 
-    let entry_sym = &lowered.roots[0].1;
-    if !crate::cache::is_disabled() {
-        crate::cache::save_runner_dil(root, &runner_fp, entry_sym, &lowered.built.text());
-    }
-    exec_build_vm(&lowered.built, entry_sym, name, program, root, lib_dir, run_args)
+    let entry_sym = lowered.roots[0].1.clone();
+    exec_build_vm(
+        lowered.built,
+        &entry_sym,
+        name,
+        program,
+        root,
+        lib_dir,
+        run_args,
+        true,
+        Some(&runner_fp),
+    )
 }
 
 /// A typed key-value option passed from `build.dk` to a package's `pkg.dk` `Options` struct.

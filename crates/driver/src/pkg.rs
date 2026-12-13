@@ -1174,13 +1174,15 @@ pub(crate) fn run_pkg_plugin(
             if let Ok(module) = dark_lang_dil::vm::parse_module(&ctx, &dil_text, &plugin.cmd_name) {
                 let built = dark_lang_dil::builder::Built { ctx, module };
                 return crate::compile::exec_build_vm(
-                    &built,
+                    built,
                     entry_sym,
                     &plugin.cmd_name,
                     &prog,
                     root,
                     lib_dir,
                     &run_args,
+                    true,
+                    None,
                 );
             }
         }
@@ -1212,12 +1214,14 @@ pub(crate) fn run_pkg_plugin(
     }
 
     crate::compile::exec_build_vm(
-        &built,
+        built,
         &start_sym,
         &plugin.cmd_name,
         &prog,
         root,
         lib_dir,
         &run_args,
+        true,
+        None,
     )
 }

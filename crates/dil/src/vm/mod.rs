@@ -1432,14 +1432,14 @@ impl Vm {
     /// Fast path for loading frontend-lowered comptime functions into the session VM: skips `O(M^2)` symbol
     /// export, redundant frontend-verified `VM_CHECKS`, and libffi C trampoline stub allocation (closures and
     /// vtables still resolve lazily via [`Self::fn_pointer`]).
-    pub fn add_comptime_built(
+    /// Lowers a freshly built `Built` module in-place for VM execution (`check-indices` + `VM_LOWER`),
+    /// without cloning `built.module`. Pair with [`add_prelowered_comptime_built`] (or serialize
+    /// `built.text()` to disk so subsequent runs skip `VM_LOWER` completely).
+    pub fn prepare_comptime_built(
         &self,
-        built: &crate::builder::Built,
-        name: &str,
-    ) -> Result<Vec<String>, String> {
-        let ctx = built.ctx.clone();
-        let mut module = built.module.clone();
-        module.target = host_target().clone();
+        built: &mut crate::builder::Built,
+    ) -> Result<(), String> {
+        built.module.target = host_target().clone();
         // Export built-in VM runtime symbols (malloc, realloc, free, memcpy, etc.) in O(1) so
         // `memref-to-llvm` and heap-allocating stdlib containers (`Vec`, `Dict`, `String`) lower cleanly
         // without the O(M^2) cost of exporting every previously loaded IR function.
@@ -1457,17 +1457,47 @@ impl Vm {
                 )
             })
             .collect();
-        module.export_symbols(runtime_exports.iter().map(|(n, s)| (*n, s.clone())));
-        let externs = self.externs(&ctx, &module)?;
+        built
+            .module
+            .export_symbols(runtime_exports.iter().map(|(n, s)| (*n, s.clone())));
         if self.inner.heap.checking() {
-            run_passes(&ctx, &mut module, "check-indices")?;
+            run_passes(&built.ctx, &mut built.module, "check-indices")?;
         }
-        lower(&ctx, &mut module)?;
+        lower(&built.ctx, &mut built.module)?;
+        Ok(())
+    }
+
+    /// Loads an already-lowered `Built` module into the VM by value (zero `Module::clone`, zero
+    /// `VM_LOWER` passes).
+    pub fn add_prelowered_comptime_built(
+        &self,
+        mut built: crate::builder::Built,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
+        built.module.target = host_target().clone();
         let unit = Arc::new(Unit {
-            ctx,
-            module,
+            ctx: built.ctx,
+            module: built.module,
             name: name.to_owned(),
         });
+        self.register_comptime_unit(unit)
+    }
+
+    pub fn add_comptime_built(
+        &self,
+        built: &crate::builder::Built,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
+        let mut owned = crate::builder::Built {
+            ctx: built.ctx.clone(),
+            module: built.module.clone(),
+        };
+        self.prepare_comptime_built(&mut owned)?;
+        self.add_prelowered_comptime_built(owned, name)
+    }
+
+    fn register_comptime_unit(&self, unit: Arc<Unit>) -> Result<Vec<String>, String> {
+        let externs = self.externs(&unit.ctx, &unit.module)?;
         for op in unit.module.block_ops(unit.module.module_block()) {
             if let Some(dialect) = unit
                 .module

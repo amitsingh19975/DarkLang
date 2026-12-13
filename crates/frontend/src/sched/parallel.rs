@@ -63,6 +63,7 @@ pub struct WorkerScratch {
     seeded_lookups: usize,
     seeded_type_names: usize,
     seeded_ops: usize,
+    seeded_module_methods: usize,
     walk_pool: Vec<Walk>,
     /// Reusable working `Side` buffer for a `CheckTask` inside this worker (avoiding per-function heap allocs).
     side_buf: Side,
@@ -81,6 +82,7 @@ impl Default for WorkerScratch {
             seeded_lookups: 0,
             seeded_type_names: 0,
             seeded_ops: 0,
+            seeded_module_methods: 0,
             walk_pool: Vec::new(),
             side_buf: Side::slice(0, 0),
             headers: Vec::new(),
@@ -407,6 +409,25 @@ impl ParallelDriver for Session {
     }
 
     fn put_scratches(&mut self, scratches: Vec<WorkerScratch>) {
+        // Merge hot read-only resolution caches discovered by workers back into `self.check_caches`
+        // so sibling workers in subsequent waves reuse them instead of re-resolving stdlib methods/ops.
+        for s in &scratches {
+            for (&k, v) in &s.caches.resolved_ops {
+                self.check_caches
+                    .resolved_ops
+                    .entry(k)
+                    .or_insert_with(|| v.clone());
+            }
+            for (&k, v) in &s.caches.module_methods {
+                self.check_caches
+                    .module_methods
+                    .entry(k)
+                    .or_insert_with(|| v.clone());
+            }
+            for (&k, &v) in &s.caches.type_names {
+                self.check_caches.type_names.entry(k).or_insert(v);
+            }
+        }
         self.parallel_scratches = scratches;
     }
 
@@ -441,6 +462,19 @@ impl ParallelDriver for Session {
                 scratch.caches.resolved_ops.entry(k).or_insert_with(|| v.clone());
             }
             scratch.seeded_ops = ops_len;
+        }
+        let mm_len = self.check_caches.module_methods.len();
+        if mm_len > scratch.seeded_module_methods {
+            let extra = mm_len.saturating_sub(scratch.caches.module_methods.len());
+            scratch.caches.module_methods.reserve(extra);
+            for (&k, v) in &self.check_caches.module_methods {
+                scratch
+                    .caches
+                    .module_methods
+                    .entry(k)
+                    .or_insert_with(|| v.clone());
+            }
+            scratch.seeded_module_methods = mm_len;
         }
     }
 

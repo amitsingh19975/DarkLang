@@ -169,7 +169,7 @@ pub struct LowerSession {
     named_roots: Vec<(EntityId, String)>,
     builder: Option<Builder>,
     lw: Option<Lowerer>,
-    deferred: VecDeque<Instance>,
+    deferred: VecDeque<usize>,
     fns_lowered: usize,
     resets: usize,
     fn_time: std::time::Duration,
@@ -227,6 +227,7 @@ impl LowerSession {
             let mut lw = Lowerer {
                 reuse: self.reuse,
                 module,
+                instances: Vec::new(),
                 names: FastMap::default(),
                 fn_sigs: FastMap::default(),
                 exported: FastMap::default(),
@@ -279,8 +280,7 @@ impl LowerSession {
                 };
                 let name = if s.entities.is_computed(r) {
                     let name = format!("comptime${}", r.index());
-                    lw.names.insert(inst.clone(), name.clone());
-                    lw.queue.push_back(inst);
+                    lw.push_instance(inst, name.clone());
                     name
                 } else {
                     lw.name(s, inst)?
@@ -297,22 +297,44 @@ impl LowerSession {
         let b = self.builder.as_mut().expect("started builder");
         let lw = self.lw.as_mut().expect("started lowerer");
         // Re-enqueue instances deferred from an earlier wave.
-        while let Some(inst) = self.deferred.pop_front() {
-            lw.queue.push_back(inst);
+        while let Some(id) = self.deferred.pop_front() {
+            lw.queue.push_back(id);
         }
         let mut missing = Vec::new();
         loop {
-            while let Some(inst) = lw.queue.pop_front() {
+            while let Some(id) = lw.queue.pop_front() {
+                let (inst, name) = lw.instances[id].clone();
                 // its body checked (an instance's with its arguments) and desugared: every node typed and resolved
                 let body = body_of(s, stages, &inst);
                 match reached(s, stages, body, EntityStage::Desugared, "its body didn't check") {
                     Ok(()) => {}
                     Err(LowerStop::Need(k)) => {
                         push_unique(&mut missing, k);
-                        self.deferred.push_back(inst);
+                        self.deferred.push_back(id);
                         continue;
                     }
                     Err(e) => return Err(e),
+                }
+                // Pre-discover non-generic direct callees from the desugared body so missing callees
+                // batch into the same `fe.run` wave even if `lw.function` defers on a type size wait.
+                if let Some(Ok(core)) = s.cores.get(&body) {
+                    for node in &core.nodes {
+                        if let crate::desugar::core::Kind::Call { f, .. } = node.kind {
+                            let is_plain_fn = match s.entities.get(f).kind {
+                                EntityKind::Instance => true,
+                                EntityKind::Function(_) => matches!(
+                                    s.entities.header(f),
+                                    Some(Header::Function(h)) if !h.has_generic_params && h.extern_.is_none()
+                                ),
+                                _ => false,
+                            };
+                            if is_plain_fn {
+                                if let Err(Some(k)) = stages.check_stage(UnitId::Entity(f), EntityStage::Desugared) {
+                                    push_unique(&mut missing, [k]);
+                                }
+                            }
+                        }
+                    }
                 }
                 // a function of another library: its library's name too
                 if let Some(Header::Function(FnHeader { extern_: Some(crate::types::header::Extern { library: Some(library), .. }), .. })) = s.entities.header(inst.f) {
@@ -320,13 +342,12 @@ impl LowerSession {
                         Ok(()) => {}
                         Err(LowerStop::Need(k)) => {
                             push_unique(&mut missing, k);
-                            self.deferred.push_back(inst);
+                            self.deferred.push_back(id);
                             continue;
                         }
                         Err(e) => return Err(e),
                     }
                 }
-                let name = lw.names[&inst].clone();
                 if s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed)
                     && (!inst.binders.is_empty() || !inst.ext.is_empty())
                     && s.well_known.mem_forget != Some(inst.f)
@@ -372,7 +393,7 @@ impl LowerSession {
                             Ok(_) => {}
                             Err(ks) => {
                                 push_unique(&mut missing, ks);
-                                self.deferred.push_back(inst);
+                                self.deferred.push_back(id);
                                 continue;
                             }
                         }
@@ -387,7 +408,7 @@ impl LowerSession {
                     }
                     Err(FnFail::NeedBeforeEmit) => {
                         push_unique(&mut missing, lw.need.drain(..));
-                        self.deferred.push_back(inst);
+                        self.deferred.push_back(id);
                     }
                     Err(FnFail::NeedDuringEmit) => {
                         // Rare fallback (e.g. an `#ir` type binding waiting on a header): discard partial IR cleanly.
@@ -845,6 +866,8 @@ pub(super) struct Lowerer {
     pub(super) reuse: bool,
     /// This module's number (its string globals' prefix: names unique in the session's VM).
     pub(super) module: u32,
+    /// Dense arena of lowered instances and their symbols, indexed by `usize` (`InstanceId`).
+    pub(super) instances: Vec<(Instance, String)>,
     /// Each instance and its symbol.
     pub(super) names: FastMap<Instance, String>,
     /// Concrete Dark + DIL signatures of lowered instances (for type-directed generic `@rewrite` lowering).
@@ -900,7 +923,7 @@ pub(super) struct Lowerer {
     /// Root function entities requested by the caller (must remain public).
     pub(super) root_entities: FastSet<EntityId>,
     /// The instances named and not lowered yet.
-    pub(super) queue: VecDeque<Instance>,
+    pub(super) queue: VecDeque<usize>,
     /// Each file's buffer in the IR context's `SourceRegistry`.
     pub(super) sources: FastMap<FileId, u32>,
     /// Cached concrete frontend `TypeId` -> DIL `Option<Ty>` (`None` for `()` / `never`), avoiding repeated eager sizing.
@@ -1180,6 +1203,13 @@ impl Lowerer {
         wrap_sym
     }
 
+    fn push_instance(&mut self, inst: Instance, name: String) {
+        let id = self.instances.len();
+        self.names.insert(inst.clone(), name.clone());
+        self.instances.push((inst, name));
+        self.queue.push_back(id);
+    }
+
     /// The symbol of `inst`, queued for lowering the first time it is asked for: its `@export` name, or one made from its
     /// name and entity (an instance's numbered too).
     pub(super) fn name(&mut self, s: &Session, inst: Instance) -> Result<String, String> {
@@ -1200,8 +1230,7 @@ impl Lowerer {
                 return Ok(name);
             }
             self.externs.insert(ext.symbol.clone(), inst.f);
-            self.names.insert(inst.clone(), ext.symbol.clone());
-            self.queue.push_back(inst);
+            self.push_instance(inst, ext.symbol.clone());
             return Ok(ext.symbol.clone());
         }
         if let Some(Header::Function(FnHeader { export: Some(exp), .. })) = s.entities.header(inst.f) {
@@ -1216,8 +1245,7 @@ impl Lowerer {
                 return Err(format!("two functions are exported as `@{symbol}` ({} and {})", at(other), at(inst.f)));
             }
             self.exported.insert(symbol.clone(), inst.f);
-            self.names.insert(inst.clone(), symbol.clone());
-            self.queue.push_back(inst);
+            self.push_instance(inst, symbol.clone());
             return Ok(symbol.clone());
         }
         let entity = s.entities.get(inst.f);
@@ -1241,8 +1269,7 @@ impl Lowerer {
         } else {
             format!("{base}${}", inst.f.index())
         };
-        self.names.insert(inst.clone(), name.clone());
-        self.queue.push_back(inst);
+        self.push_instance(inst, name.clone());
         Ok(name)
     }
 
