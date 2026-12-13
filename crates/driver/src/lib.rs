@@ -16,8 +16,11 @@ mod cache;
 mod clib;
 mod compile;
 mod git;
+mod inspect;
 mod pkg;
 mod semver;
+
+pub use inspect::{ResolvedDepSnapshot, WorkspaceSnapshot, inspect_workspace_for_file};
 
 /// Runs `dark build` or `dark run` with `words` after it, in the current folder; the exit status. `lib_dir` is the
 /// standard library's folder unless `--lib-dir` or `DARK_LIB_DIR` names another. Every other word is the build

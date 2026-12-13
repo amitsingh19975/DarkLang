@@ -180,8 +180,8 @@ impl DkAnalysis {
         // 2. Mount the open file and the project around it in `app`, the way the compiler mounts a package folder:
         //    every `.dk` file under the project root, named by its relative path (`util/strings.dk` is module
         //    `util.strings`), so `use .util.strings` and `use .sibling` resolve without eager parsing.
-        let file = if let Some(fid) = self_file {
-            fid
+        let (file, app_pkg) = if let Some(fid) = self_file {
+            (fid, None)
         } else {
             let app = frontend.add_package("app");
             let basename = file_path
@@ -238,17 +238,38 @@ impl DkAnalysis {
                     }
                 }
             }
-            fid
+            (fid, Some(app))
         };
+
+        // 2b. If this file lives inside a project with `build.dk` or `pkg.dk`, mount its resolved
+        //     dependencies, `addSyntax` files, preludes, defines, and C include dirs (cached by manifest mtime).
+        if let (Some(app), Some(fp), Some(lib_dir)) = (app_pkg, file_path.as_deref(), resolved_lib_dir.as_deref()) {
+            let is_manifest = fp
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| matches!(n, "build.dk" | "pkg.dk"));
+            if !is_manifest
+                && let Ok(Some(snap)) =
+                    dark_lang_driver::inspect_workspace_for_file(fp, &lib_dir.to_string_lossy())
+            {
+                apply_workspace_snapshot(&mut frontend, app, &snap, open_buffers, &mut file_uris);
+            }
+        }
 
         // Foreign imports (`use @c("local.h")`) search the open file's folder for headers.
         if let Some(parent) = file_path.as_deref().and_then(Path::parent) {
             dark_lang_clang_import::add_default_search_dir(parent);
         }
 
-        // 3. Run frontend stages: Imported -> type decls -> headers -> bodies for this file.
+        // 3. Compile any registered `addSyntax(...)` files to Grammar first (blocking), then run
+        //    Imported -> type decls -> headers -> bodies for this file.
         let t0 = std::time::Instant::now();
         let trace = std::env::var_os("DARK_LSP_TRACE").is_some();
+        let syntax_files = frontend.session.workspace.syntax_files.clone();
+        for (sf, _) in syntax_files {
+            let gkey = frontend.key(UnitId::File(sf), FileStage::Grammar);
+            let _ = frontend.run(&[gkey]);
+        }
         let import_key = frontend.key(UnitId::File(file), FileStage::Imported);
         let _ = frontend.run(&[import_key]);
         if trace {
@@ -2690,6 +2711,355 @@ useTypes :: fn(t: in Tx, f: in File) {}
             file_md.value
         );
     }
+
+    #[test]
+    fn lsp_reads_build_dk_dependencies_and_add_syntax_preludes() {
+        let base = std::env::temp_dir().join(format!("dark_lsp_pkg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dsl = base.join("dsl");
+        let app = base.join("app");
+        std::fs::create_dir_all(&dsl).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+
+        std::fs::write(
+            dsl.join("pkg.dk"),
+            r#"
+b :: use std.build
+setup :: fn(p: inout b.Package) {
+    p.addSyntax("syntax.dk", prelude = true)
+    p.addDir(".")
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dsl.join("syntax.dk"),
+            r#"
+unless :: fn.syntax(unless, c: .expr, body: .block) -> stmt {
+    return #code {
+        if !(#insert(c)) {
+            #insert(body)
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dsl.join("lib.dk"),
+            r#"
+/// Computes the answer.
+compute :: fn(x: i64) -> i64 = x + 1
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("build.dk"),
+            r#"
+b :: use std.build
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("dsl", .path("../dsl"))
+    w.plugin(b.plugin.check)
+}
+"#,
+        )
+        .unwrap();
+        let main_src = r#"use dsl.{ compute }
+
+main :: fn() {
+    v := compute(41)
+    unless v != 42 {
+        _ = v
+    }
+}
+"#;
+        let main_path = app.join("main.dk");
+        std::fs::write(&main_path, main_src).unwrap();
+
+        let uri = path_to_uri(&main_path).unwrap();
+        let lib_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/stdlib");
+        let snap = dark_lang_driver::inspect_workspace_for_file(&main_path, &lib_dir.to_string_lossy())
+            .expect("inspect_workspace_for_file failed")
+            .expect("expected workspace snapshot");
+        assert_eq!(snap.deps.len(), 1, "expected 1 dep in snapshot, got: {snap:?}");
+        let analysis = DkAnalysis::analyze_with_options(
+            uri,
+            main_src,
+            Some(&lib_dir),
+            &FastMap::default(),
+        );
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "expected zero LSP diagnostics with build.dk dep + addSyntax prelude, got: {:?}",
+            analysis.diagnostics
+        );
+
+        // Hover on `compute` inside `v := compute(41)` resolves across package boundary
+        let call_off = main_src.find("compute(41)").unwrap() + 2;
+        let hover = analysis
+            .hover(analysis.line_index.position(main_src, call_off))
+            .expect("expected hover on imported dep function `compute`");
+        let HoverContents::Markup(md) = hover.contents else {
+            panic!("expected markdown hover");
+        };
+        assert!(
+            md.value.contains("compute") && md.value.contains("i64"),
+            "unexpected hover on dep function:\n{}",
+            md.value
+        );
+
+        // Go-to-definition jumps into `dsl/lib.dk`
+        let def = analysis
+            .goto_definition(analysis.line_index.position(main_src, call_off))
+            .expect("expected goto-definition on `compute`");
+        let def_uri = match def {
+            GotoDefinitionResponse::Scalar(loc) => loc.uri,
+            GotoDefinitionResponse::Array(locs) => locs[0].uri.clone(),
+            GotoDefinitionResponse::Link(links) => links[0].target_uri.clone(),
+        };
+        assert!(
+            def_uri.as_str().ends_with("dsl/lib.dk"),
+            "expected goto-definition to jump to dsl/lib.dk, got: {}",
+            def_uri.as_str()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// Mounts a project's `build.dk` / `pkg.dk` snapshot (dependencies, `addSyntax` files, preludes,
+/// defines, and C include dirs) into `frontend` for LSP semantic analysis.
+fn apply_workspace_snapshot(
+    frontend: &mut Frontend,
+    app_pkg: dark_lang_frontend::ids::PackageId,
+    snap: &dark_lang_driver::WorkspaceSnapshot,
+    open_buffers: &FastMap<Uri, String>,
+    file_uris: &mut FastMap<FileId, Uri>,
+) {
+    use dark_lang_frontend::comptime::value::CtValue;
+
+    for (k, v) in &snap.defines {
+        frontend.define(k, CtValue::Bytes(v.as_bytes().into()));
+    }
+    for inc in &snap.c_include_dirs {
+        if inc.is_dir() {
+            dark_lang_clang_import::add_default_search_dir(inc);
+        }
+    }
+
+    let read_live_or_disk = |path: &Path| -> Option<(String, Option<Uri>)> {
+        let u = path_to_uri(path);
+        let content = u
+            .as_ref()
+            .and_then(|uri| open_buffers.get(uri).cloned())
+            .or_else(|| std::fs::read_to_string(path).ok())?;
+        Some((content, u))
+    };
+
+    // Register root `addSyntax` files.
+    for (file_rel, mod_name, prelude) in &snap.syntax_files {
+        let full = snap.root.join(file_rel);
+        let virtual_rel = if mod_name.is_empty() {
+            file_rel.replace('\\', "/")
+        } else {
+            let mut p = mod_name.replace('.', "/");
+            if !p.ends_with(".dk") {
+                p.push_str(".dk");
+            }
+            p
+        };
+        let existing = frontend
+            .session
+            .sources
+            .files_of(app_pkg)
+            .find(|&f| frontend.session.sources.get(f).text.id() == virtual_rel);
+        if let Some(fid) = existing {
+            frontend.add_syntax_file(fid, *prelude);
+        } else if let Some((content, u)) = read_live_or_disk(&full) {
+            let fid = frontend.add_file(app_pkg, &virtual_rel, content);
+            frontend.add_syntax_file(fid, *prelude);
+            if let Some(u) = u {
+                file_uris.insert(fid, u);
+            }
+        }
+    }
+
+    // Mount root `addFile` and `addModule` entries if not already present.
+    for (file_rel, mod_name) in &snap.extra_files {
+        let full = snap.root.join(file_rel);
+        let virtual_rel = if mod_name.is_empty() {
+            file_rel.replace('\\', "/")
+        } else {
+            let mut p = mod_name.replace('.', "/");
+            if !p.ends_with(".dk") {
+                p.push_str(".dk");
+            }
+            p
+        };
+        let already = frontend
+            .session
+            .sources
+            .files_of(app_pkg)
+            .any(|f| frontend.session.sources.get(f).text.id() == virtual_rel);
+        if !already && let Some((content, u)) = read_live_or_disk(&full) {
+            let fid = frontend.add_file(app_pkg, &virtual_rel, content);
+            if let Some(u) = u {
+                file_uris.insert(fid, u);
+            }
+        }
+    }
+
+    let mut dep_preludes: Vec<String> = Vec::new();
+    for dep in &snap.deps {
+        let dep_pkg = frontend.add_package(&dep.name);
+        for p in &dep.preludes {
+            if !dep_preludes.contains(p) {
+                dep_preludes.push(p.clone());
+            }
+        }
+        for (k, v) in &dep.defines {
+            frontend.define(k, CtValue::Bytes(v.as_bytes().into()));
+        }
+        for inc in &dep.c_include_dirs {
+            if inc.is_dir() {
+                dark_lang_clang_import::add_default_search_dir(inc);
+            }
+        }
+
+        let mut mounted_syntax = std::collections::HashSet::new();
+        for (file_rel, mod_name, prelude) in &dep.syntax_files {
+            let full = dep.dir.join(file_rel);
+            let virtual_rel = if mod_name.is_empty() {
+                file_rel.replace('\\', "/")
+            } else {
+                let mut p = mod_name.replace('.', "/");
+                if !p.ends_with(".dk") {
+                    p.push_str(".dk");
+                }
+                p
+            };
+            if let Some((content, u)) = read_live_or_disk(&full) {
+                let fid = frontend.add_file(dep_pkg, &virtual_rel, content);
+                frontend.add_syntax_file(fid, *prelude && dep.trusted);
+                if let Some(u) = u {
+                    file_uris.insert(fid, u);
+                }
+                mounted_syntax.insert(virtual_rel);
+            }
+        }
+
+        let has_explicit = !dep.dirs.is_empty() || !dep.files.is_empty() || !dep.sources.is_empty();
+        if has_explicit {
+            for (dir_rel, mount_name) in &dep.dirs {
+                let dir_path = if dir_rel == "." || dir_rel.is_empty() {
+                    dep.dir.clone()
+                } else {
+                    dep.dir.join(dir_rel)
+                };
+                let mut found = Vec::new();
+                collect_dk_files_recursive(&dir_path, "", &mut found);
+                for (rel, abs) in found {
+                    if matches!(rel.as_str(), "build.dk" | "pkg.dk") {
+                        continue;
+                    }
+                    let virtual_rel = if mount_name.is_empty() {
+                        rel
+                    } else {
+                        format!("{}/{rel}", mount_name.replace('.', "/"))
+                    };
+                    if mounted_syntax.contains(&virtual_rel) {
+                        continue;
+                    }
+                    if let Some((content, u)) = read_live_or_disk(&abs) {
+                        let fid = frontend.add_file(dep_pkg, &virtual_rel, content);
+                        if let Some(u) = u {
+                            file_uris.insert(fid, u);
+                        }
+                    }
+                }
+            }
+            for (file_rel, mod_name) in &dep.files {
+                let full = dep.dir.join(file_rel);
+                let virtual_rel = if mod_name.is_empty() {
+                    file_rel.replace('\\', "/")
+                } else {
+                    let mut p = mod_name.replace('.', "/");
+                    if !p.ends_with(".dk") {
+                        p.push_str(".dk");
+                    }
+                    p
+                };
+                if mounted_syntax.contains(&virtual_rel) {
+                    continue;
+                }
+                if let Some((content, u)) = read_live_or_disk(&full) {
+                    let fid = frontend.add_file(dep_pkg, &virtual_rel, content);
+                    if let Some(u) = u {
+                        file_uris.insert(fid, u);
+                    }
+                }
+            }
+            for (mod_name, src_text) in &dep.sources {
+                let mut virtual_rel = mod_name.replace('.', "/");
+                if !virtual_rel.ends_with(".dk") {
+                    virtual_rel.push_str(".dk");
+                }
+                let _ = frontend.add_file(dep_pkg, &virtual_rel, src_text.clone());
+            }
+        } else {
+            let has_root_dk = std::fs::read_dir(&dep.dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|ent| {
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    ent.path().is_file()
+                        && name.ends_with(".dk")
+                        && !matches!(name.as_str(), "build.dk" | "pkg.dk")
+                });
+            let src_root = if !has_root_dk && dep.dir.join("src").is_dir() {
+                dep.dir.join("src")
+            } else {
+                dep.dir.clone()
+            };
+            let mut found = Vec::new();
+            collect_dk_files_recursive(&src_root, "", &mut found);
+            for (rel, abs) in found {
+                if matches!(rel.as_str(), "build.dk" | "pkg.dk") || mounted_syntax.contains(&rel) {
+                    continue;
+                }
+                if let Some((content, u)) = read_live_or_disk(&abs) {
+                    let fid = frontend.add_file(dep_pkg, &rel, content);
+                    if let Some(u) = u {
+                        file_uris.insert(fid, u);
+                    }
+                }
+            }
+        }
+    }
+
+    // Apply effective preludes (`std` + deps + root overrides).
+    let mut effective: Vec<String> = Vec::new();
+    let mut push_unique = |p: &str| {
+        if !effective.iter().any(|e| e == p) {
+            effective.push(p.to_owned());
+        }
+    };
+    if !snap.preludes_cleared {
+        for p in &snap.std_preludes {
+            push_unique(p);
+        }
+        for p in &dep_preludes {
+            push_unique(p);
+        }
+    }
+    for p in &snap.added_preludes {
+        push_unique(p);
+    }
+    effective.retain(|p| !snap.removed_preludes.contains(p));
+    frontend.session.workspace.preludes = Some(effective);
 }
 
 

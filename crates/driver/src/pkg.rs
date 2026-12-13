@@ -182,7 +182,7 @@ fn parse_std_pkg_cache(text: &str) -> Option<PkgSetupOutput> {
 }
 
 /// Returns `true` if `pkg_dir/pkg.dk` exists and declares a `setup` function.
-fn has_pkg_setup(pkg_dir: &Path) -> Result<bool, String> {
+pub(crate) fn has_pkg_setup(pkg_dir: &Path) -> Result<bool, String> {
     let pkg_file = pkg_dir.join("pkg.dk");
     if !pkg_file.is_file() {
         return Ok(false);
@@ -475,7 +475,7 @@ fn setup_takes_options(text: &str) -> bool {
 /// Runs a library's `pkg.dk` `setup(p: inout Package)` (or `setup(p: inout Package, opts: Options)`)
 /// in an isolated DIL VM exposing ONLY the restricted `Build.Package.*` host functions and enforcing
 /// root-granted capabilities.
-fn run_pkg_setup(
+pub(crate) fn run_pkg_setup(
     pkg_name: &str,
     pkg_dir: &Path,
     granted: &[(u8, String)],
@@ -874,7 +874,7 @@ fn run_pkg_setup(
     Ok(result)
 }
 
-fn compile_plugin_script(
+pub(crate) fn compile_plugin_script(
     label: &str,
     text: String,
     lib_dir: &str,

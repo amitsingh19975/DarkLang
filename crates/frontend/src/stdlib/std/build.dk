@@ -22,7 +22,10 @@
 use std.core.base
 use std.core.option.{ Option }
 use std.core.str.{ str }
+use std.core.assert.{ panic }
 use std.core.ptr.{ Ptr }
+use std.allocator
+use std.context.{ context }
 use std.io.{ println }
 use std.string.{ String }
 
@@ -465,8 +468,11 @@ applyPackageOption :: fn($O: type, target: inout O, p: Package, idx: usize) -> i
 runPackageWithOptions :: fn(args: []str, $O: type, setupFn: fn(inout Package, O)) -> i32 {
     _ = args
     p := Package.{ id = 0 }
-    opts: O = _
-    initPackageOptions(O, unsafe { Ptr.of(opts) })
+    alloc := context.allocator
+    place := alloc.alloc(O) ?? panic("out of memory")
+    initPackageOptions(O, place)
+    opts := unsafe { place.read() }
+    unsafe { alloc.free(place) }
     n := p.optionCount()
     for i in 0usize..n {
         if applyPackageOption(O, &opts, p, i) != 0 {

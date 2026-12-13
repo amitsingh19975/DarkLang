@@ -58,7 +58,7 @@ fn declares_entry(text: &str, name: &str) -> bool {
     })
 }
 
-fn make_c_argv(prog: &str, run_args: &[String]) -> (Vec<CString>, Vec<*const c_char>) {
+pub(crate) fn make_c_argv(prog: &str, run_args: &[String]) -> (Vec<CString>, Vec<*const c_char>) {
     let mut cstrings = Vec::with_capacity(1 + run_args.len());
     cstrings.push(CString::new(prog.replace('\0', "")).unwrap_or_default());
     for a in run_args {
@@ -266,6 +266,10 @@ pub(crate) struct JobConfig {
 }
 
 impl JobConfig {
+    pub(crate) fn default_for_inspect() -> Self {
+        Self::from_job(&CompileJob::default())
+    }
+
     pub fn from_job(job: &CompileJob) -> Self {
         Self {
             mode: job.mode,
