@@ -552,6 +552,7 @@ impl Module {
                     let local = module.loc_reg.lookup(name_text, ParseContext::OpBody);
                     if local.is_valid() { local } else { ctx.registry.read().lookup(name_text, ParseContext::OpBody) }
                 };
+                op.op_id = module.loc_reg.lookup_op_id(op.dialect, name_text);
                 op.flags = OpFlags::from_bits_truncate(flags);
                 if let Some(sym) = sym {
                     op.sym_name = module.intern_ident(sym);

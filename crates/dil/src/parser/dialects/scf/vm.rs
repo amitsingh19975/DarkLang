@@ -8,24 +8,26 @@ use crate::{
     vm::{Flow, Value, VmFrame, parallel::Reduction},
 };
 
+use super::ScfOp;
+
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    Ok(Some(match frame.op_name() {
-        "scf.parallel" => {
+    Ok(Some(match frame.op_id() {
+        ScfOp::PARALLEL => {
             run_loop(frame, op, true)?;
             Flow::Next
         }
-        "scf.forall" => {
+        ScfOp::FORALL => {
             run_loop(frame, op, false)?;
             Flow::Next
         }
         // the end of the body of a loop that runs as a region: what it gives to be combined, as a struct
-        "scf.reduce" => {
+        ScfOp::REDUCE => {
             let values = frame.operands(op)?;
             Flow::Return(Some(Value::Struct(Arc::new(values))))
         }
         // the end of a combiner: the combined value
-        "scf.reduce.return" => Flow::Return(Some(frame.operand(op, 0)?)),
-        "scf.yield" | "scf.forall.in_parallel" => Flow::Return(None),
+        ScfOp::REDUCE_RETURN => Flow::Return(Some(frame.operand(op, 0)?)),
+        ScfOp::YIELD | ScfOp::FORALL_IN_PARALLEL => Flow::Return(None),
         _ => return Ok(None),
     }))
 }

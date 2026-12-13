@@ -496,9 +496,9 @@ impl IrDialect for LlvmDialect {
         if memory::handles(frame.op_name()) {
             return vm::exec(frame, op);
         }
-        match frame.op_name() {
-            "llvm.intr.assume" | "llvm.intr.prefetch" => Ok(Some(crate::vm::Flow::Next)),
-            "llvm.unreachable" => Err("reached an unreachable".into()),
+        match frame.op_id() {
+            LlvmOp::INTR_ASSUME | LlvmOp::INTR_PREFETCH => Ok(Some(crate::vm::Flow::Next)),
+            LlvmOp::UNREACHABLE => Err("reached an unreachable".into()),
             _ => Ok(None),
         }
     }

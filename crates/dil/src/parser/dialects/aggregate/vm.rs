@@ -35,13 +35,15 @@ fn position(frame: &VmFrame<'_>, op: OpId, at: usize) -> Result<usize, String> {
         .ok_or_else(|| "an unknown field".to_owned())
 }
 
+use super::AggregateOp;
+
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    match frame.op_name() {
-        "struct.make" | "array.make" => {
+    match frame.op_id() {
+        AggregateOp::STRUCT_MAKE | AggregateOp::ARRAY_MAKE => {
             let fields = frame.operands(op)?;
             frame.set(op, 0, Value::Struct(Arc::new(fields)))?;
         }
-        "struct.extract" | "array.extract" => {
+        AggregateOp::STRUCT_EXTRACT | AggregateOp::ARRAY_EXTRACT => {
             let Value::Struct(fields) = frame.operand(op, 0)? else {
                 return Err("not a struct value".into());
             };
@@ -52,7 +54,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                 fields.get(at).cloned().ok_or("a field out of range")?,
             )?;
         }
-        "struct.insert" | "array.insert" => {
+        AggregateOp::STRUCT_INSERT | AggregateOp::ARRAY_INSERT => {
             let value = frame.operand(op, 0)?;
             let Value::Struct(fields) = frame.operand(op, 1)? else {
                 return Err("not a struct value".into());
@@ -62,7 +64,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             *fields.get_mut(at).ok_or("a field out of range")? = value;
             frame.set(op, 0, Value::Struct(Arc::new(fields)))?;
         }
-        "struct.unpack" => {
+        AggregateOp::STRUCT_UNPACK => {
             let Value::Struct(fields) = frame.operand(op, 0)? else {
                 return Err("not a struct value".into());
             };

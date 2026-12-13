@@ -5,9 +5,11 @@ use crate::{
     vm::{Flow, Value, VmFrame},
 };
 
+use super::FuncOp;
+
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    match frame.op_name() {
-        "func.call" => {
+    match frame.op_id() {
+        FuncOp::CALL => {
             let callee = frame
                 .attr_name(op, "callee")
                 .ok_or("a call with no callee")?;
@@ -18,7 +20,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             }))
         }
         // a function as a value is a C function pointer (when C-compatible) or a VM function handle
-        "func.constant" => {
+        FuncOp::CONSTANT => {
             let callee = frame
                 .attr_name(op, "value")
                 .ok_or("a function constant names no function")?;
@@ -28,7 +30,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         }
         // a call through a function value: VM-owned functions dispatch directly (supporting aggregate
         // signatures like structs/tuples/enums); foreign addresses call via C FFI.
-        "func.call_indirect" => {
+        FuncOp::CALL_INDIRECT => {
             let address = frame.operand(op, 0)?.int()? as usize;
             let args = (1..frame.module.op(op).operands.len())
                 .map(|i| frame.operand(op, i))
@@ -48,7 +50,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             }
             Ok(Some(Flow::Next))
         }
-        "func.return" => Ok(Some(Flow::Return(match frame.module.op(op).operands.len() {
+        FuncOp::RETURN => Ok(Some(Flow::Return(match frame.module.op(op).operands.len() {
             0 => None,
             1 => Some(frame.operand(op, 0)?),
             // several results go back together, as the fields of one value that the call takes apart

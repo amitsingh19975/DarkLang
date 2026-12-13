@@ -76,22 +76,23 @@ pub(super) fn gep_offset(
     Ok(at)
 }
 
+use super::LlvmOp;
+
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let name = frame.op_name();
-    let value = match name {
-        "llvm.load" => {
+    let value = match frame.op_id() {
+        LlvmOp::LOAD => {
             let ty = frame.result_type(op, 0)?;
             // SAFETY: the program's pointer; a bad one is the program's bug, as in any language with pointers
             unsafe { memory::load(frame.module, frame.ctx, address(frame, op, 0)?, ty)? }
         }
-        "llvm.store" => {
+        LlvmOp::STORE => {
             let ty = frame.operand_type(op, 0)?;
             let (value, at) = (frame.operand(op, 0)?, address(frame, op, 1)?);
             // SAFETY: as above
             unsafe { memory::store(frame.module, frame.ctx, at, ty, &value)? };
             return Ok(Some(Flow::Next));
         }
-        "llvm.getelementptr" => {
+        LlvmOp::GEP => {
             let Some(AttrValue::Type(elem, _)) = frame.attr(op, "elem_type") else {
                 return Err("llvm.getelementptr has no element type".into());
             };
@@ -114,11 +115,11 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             let by = gep_offset(frame.ctx, frame.module, elem, &indices)?;
             Value::Int((address(frame, op, 0)? as i64).wrapping_add(by))
         }
-        "llvm.ptrtoint" | "llvm.inttoptr" => {
+        LlvmOp::PTRTOINT | LlvmOp::INTTOPTR => {
             let bits = frame.int_bits(frame.result_type(op, 0)?).unwrap_or(64);
             Value::Int((frame.operand(op, 0)?.int()? as u64 & mask(bits)) as i64)
         }
-        "llvm.alloca" => {
+        LlvmOp::ALLOCA => {
             let Some(AttrValue::Type(elem, _)) = frame.attr(op, "elem_type") else {
                 return Err("llvm.alloca has no element type".into());
             };
@@ -126,7 +127,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             let bytes = frame.operand(op, 0)?.int()?.wrapping_mul(each);
             Value::Int(frame.alloca(usize::try_from(bytes).map_err(|_| "a negative size")?) as i64)
         }
-        "llvm.mlir.addressof" => {
+        LlvmOp::MLIR_ADDRESSOF => {
             let name = frame
                 .attr_name(op, "global_name")
                 .ok_or("llvm.mlir.addressof names no global")?;
@@ -137,10 +138,10 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                 _ => return Err(format!("no global `{name}`")),
             }
         }
-        "llvm.atomicrmw" => return atomic_rmw(frame, op).map(|()| Some(Flow::Next)),
-        "llvm.cmpxchg" => return atomic_cas(frame, op).map(|()| Some(Flow::Next)),
+        LlvmOp::ATOMICRMW => return atomic_rmw(frame, op).map(|()| Some(Flow::Next)),
+        LlvmOp::CMPXCHG => return atomic_cas(frame, op).map(|()| Some(Flow::Next)),
         // a definition: its data went into the runtime when the source was added
-        "llvm.mlir.global" | "llvm.intr.prefetch" => return Ok(Some(Flow::Next)),
+        LlvmOp::MLIR_GLOBAL | LlvmOp::INTR_PREFETCH => return Ok(Some(Flow::Next)),
         _ => return Ok(None),
     };
     frame.set(op, 0, value)?;
@@ -154,7 +155,7 @@ pub(super) fn define(
     op: OpId,
     runtime: &Runtime,
 ) -> Result<(), String> {
-    if module.get_string(module.op(op).name) != "llvm.mlir.global" {
+    if module.op(op).op_id != LlvmOp::MLIR_GLOBAL {
         return Ok(());
     }
     let data = super::memory::global_data(ctx, module, op)?;

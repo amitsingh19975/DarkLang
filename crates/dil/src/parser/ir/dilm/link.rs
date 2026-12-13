@@ -214,6 +214,7 @@ impl Module {
     fn new_nested_module(&mut self, ctx: &Context, alias: &str, ident: dark_lang_common::value_store::IdentifierId) -> OpId {
         let name = self.intern_string("builtin.module");
         let mut op = Op::new(name);
+        op.op_id = crate::parser::ir::dialect::op_id::BuiltinOp::MODULE;
         op.flags |= OpFlags::ISOLATED_FROM_ABOVE | OpFlags::SYMBOL_TABLE | OpFlags::SYMBOL;
         let id = self.ops.insert(op);
         let region = self.regions.insert(Region {

@@ -7,7 +7,7 @@
 use rug::{Float, Integer, ops::Pow};
 
 use crate::{
-    parser::ir::ids::OpId,
+    parser::ir::{dialect::op_id::DialectOpId, ids::OpId},
     vm::{
         Flow, Value, VmFrame,
         lane::{Lane, elementwise},
@@ -15,9 +15,11 @@ use crate::{
     },
 };
 
+use super::MathOp;
+
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let name = frame.op_name();
-    let value = elementwise(frame, op, &|lane| scalar(frame, name, lane))?;
+    let op_id = frame.op_id();
+    let value = elementwise(frame, op, &|lane| scalar(frame, op_id, lane))?;
     match value {
         Some(value) => {
             frame.set(op, 0, value)?;
@@ -35,11 +37,12 @@ fn kind_of(
     float_kind(frame.ctx, lane.ty(i)).ok_or_else(|| "expected a float".to_owned())
 }
 
-fn scalar(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Option<Value>, String> {
+fn scalar(frame: &VmFrame<'_>, op_id: DialectOpId, a: &Lane) -> Result<Option<Value>, String> {
     // integers
-    match name {
-        "math.absi" | "math.ctlz" | "math.cttz" | "math.ctpop" | "math.bswap" | "math.ipowi" => {
-            return integer(frame, name, a).map(Some);
+    match op_id {
+        MathOp::ABSI | MathOp::CTLZ | MathOp::CTTZ | MathOp::CTPOP | MathOp::BSWAP
+        | MathOp::IPOWI => {
+            return integer(frame, op_id, a).map(Some);
         }
         _ => {}
     }
@@ -49,43 +52,43 @@ fn scalar(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Option<Value>, St
     let done = |f: Float| float_value(kind, Float::with_val(p, f));
     let second = |i: usize| -> Result<Float, String> { to_big(&a.v(i)?, kind) };
     let bool_of = |b: bool| Value::Int(b as i64);
-    Ok(Some(match name {
-        "math.absf" => done(x.abs())?,
-        "math.acos" => done(x.acos())?,
-        "math.acosh" => done(x.acosh())?,
-        "math.asin" => done(x.asin())?,
-        "math.asinh" => done(x.asinh())?,
-        "math.atan" => done(x.atan())?,
-        "math.atanh" => done(x.atanh())?,
-        "math.cbrt" => done(x.cbrt())?,
-        "math.ceil" => done(x.ceil())?,
-        "math.cos" => done(x.cos())?,
-        "math.cosh" => done(x.cosh())?,
-        "math.erf" => done(x.erf())?,
-        "math.erfc" => done(x.erfc())?,
-        "math.exp" => done(x.exp())?,
-        "math.exp2" => done(x.exp2())?,
-        "math.expm1" => done(x.exp_m1())?,
-        "math.floor" => done(x.floor())?,
-        "math.log" => done(x.ln())?,
-        "math.log10" => done(x.log10())?,
-        "math.log1p" => done(x.ln_1p())?,
-        "math.log2" => done(x.log2())?,
+    Ok(Some(match op_id {
+        MathOp::ABSF => done(x.abs())?,
+        MathOp::ACOS => done(x.acos())?,
+        MathOp::ACOSH => done(x.acosh())?,
+        MathOp::ASIN => done(x.asin())?,
+        MathOp::ASINH => done(x.asinh())?,
+        MathOp::ATAN => done(x.atan())?,
+        MathOp::ATANH => done(x.atanh())?,
+        MathOp::CBRT => done(x.cbrt())?,
+        MathOp::CEIL => done(x.ceil())?,
+        MathOp::COS => done(x.cos())?,
+        MathOp::COSH => done(x.cosh())?,
+        MathOp::ERF => done(x.erf())?,
+        MathOp::ERFC => done(x.erfc())?,
+        MathOp::EXP => done(x.exp())?,
+        MathOp::EXP2 => done(x.exp2())?,
+        MathOp::EXPM1 => done(x.exp_m1())?,
+        MathOp::FLOOR => done(x.floor())?,
+        MathOp::LOG => done(x.ln())?,
+        MathOp::LOG10 => done(x.log10())?,
+        MathOp::LOG1P => done(x.ln_1p())?,
+        MathOp::LOG2 => done(x.log2())?,
         // halfway cases away from zero, as C's `round`
-        "math.round" => done(x.round())?,
-        "math.roundeven" => done(x.round_even())?,
-        "math.rsqrt" => done(x.recip_sqrt())?,
-        "math.sin" => done(x.sin())?,
-        "math.sinh" => done(x.sinh())?,
-        "math.sqrt" => done(x.sqrt())?,
-        "math.tan" => done(x.tan())?,
-        "math.tanh" => done(x.tanh())?,
-        "math.trunc" => done(x.trunc())?,
-        "math.atan2" => done(x.atan2(&second(1)?))?,
-        "math.copysign" => done(x.copysign(&second(1)?))?,
-        "math.powf" => done(x.pow(&second(1)?))?,
-        "math.fma" => done(x.mul_add(&second(1)?, &second(2)?))?,
-        "math.fpowi" => {
+        MathOp::ROUND => done(x.round())?,
+        MathOp::ROUNDEVEN => done(x.round_even())?,
+        MathOp::RSQRT => done(x.recip_sqrt())?,
+        MathOp::SIN => done(x.sin())?,
+        MathOp::SINH => done(x.sinh())?,
+        MathOp::SQRT => done(x.sqrt())?,
+        MathOp::TAN => done(x.tan())?,
+        MathOp::TANH => done(x.tanh())?,
+        MathOp::TRUNC => done(x.trunc())?,
+        MathOp::ATAN2 => done(x.atan2(&second(1)?))?,
+        MathOp::COPYSIGN => done(x.copysign(&second(1)?))?,
+        MathOp::POWF => done(x.pow(&second(1)?))?,
+        MathOp::FMA => done(x.mul_add(&second(1)?, &second(2)?))?,
+        MathOp::FPOWI => {
             // the exponent is an integer of any width
             let bits = match frame.ctx.get_type(a.ty(1).base()) {
                 Some(crate::parser::ir::types::Type::Integer(b)) => *b,
@@ -94,11 +97,11 @@ fn scalar(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Option<Value>, St
             let n = signed(&a.v(1)?, bits)?;
             done(x.pow(&Float::with_val(p.max(64), n)))?
         }
-        "math.isnan" => bool_of(x.is_nan()),
-        "math.isinf" => bool_of(x.is_infinite()),
-        "math.isfinite" => bool_of(x.is_finite()),
+        MathOp::ISNAN => bool_of(x.is_nan()),
+        MathOp::ISINF => bool_of(x.is_infinite()),
+        MathOp::ISFINITE => bool_of(x.is_finite()),
         // normal: finite, not zero, and not subnormal in the type
-        "math.isnormal" => bool_of(x.is_normal() && is_normal_in(kind, &x)),
+        MathOp::ISNORMAL => bool_of(x.is_normal() && is_normal_in(kind, &x)),
         _ => return Ok(None),
     }))
 }
@@ -117,20 +120,20 @@ fn is_normal_in(kind: crate::parser::ir::types::FloatKind, x: &Float) -> bool {
     x.get_exp().is_some_and(|e| e - 1 >= minimum_exponent)
 }
 
-fn integer(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Value, String> {
+fn integer(frame: &VmFrame<'_>, op_id: DialectOpId, a: &Lane) -> Result<Value, String> {
     let bits = match frame.ctx.get_type(a.ty(0).base()) {
         Some(crate::parser::ir::types::Type::Integer(b)) => *b,
         Some(crate::parser::ir::types::Type::Index) => frame.module.target.pointer_width(),
         _ => return Err("expected an integer".into()),
     };
     let pattern = unsigned(&a.v(0)?, bits)?;
-    Ok(match name {
-        "math.absi" => from_integer(signed(&a.v(0)?, bits)?.abs(), bits),
-        "math.ctlz" => from_integer(
+    Ok(match op_id {
+        MathOp::ABSI => from_integer(signed(&a.v(0)?, bits)?.abs(), bits),
+        MathOp::CTLZ => from_integer(
             Integer::from(bits - pattern.significant_bits().min(bits)),
             bits,
         ),
-        "math.cttz" => from_integer(
+        MathOp::CTTZ => from_integer(
             Integer::from(if pattern == 0 {
                 bits
             } else {
@@ -138,8 +141,8 @@ fn integer(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Value, String> {
             }),
             bits,
         ),
-        "math.ctpop" => from_integer(Integer::from(pattern.count_ones().unwrap_or(0)), bits),
-        "math.bswap" => {
+        MathOp::CTPOP => from_integer(Integer::from(pattern.count_ones().unwrap_or(0)), bits),
+        MathOp::BSWAP => {
             if bits % 8 != 0 {
                 return Err(
                     "bswap of an integer whose width is not a whole number of bytes".into(),
@@ -152,7 +155,7 @@ fn integer(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Value, String> {
             }
             from_integer(swapped, bits)
         }
-        "math.ipowi" => {
+        MathOp::IPOWI => {
             let exponent_bits = match frame.ctx.get_type(a.ty(1).base()) {
                 Some(crate::parser::ir::types::Type::Integer(b)) => *b,
                 _ => bits,

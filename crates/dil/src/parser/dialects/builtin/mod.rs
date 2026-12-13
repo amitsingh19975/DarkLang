@@ -94,7 +94,7 @@ impl IrDialect for BuiltinDialect {
         frame: &mut crate::vm::VmFrame<'_>,
         op: crate::parser::ir::ids::OpId,
     ) -> Result<Option<crate::vm::Flow>, String> {
-        if frame.op_name() != "builtin.unrealized_conversion_cast" {
+        if frame.op_id() != BuiltinOp::UNREALIZED_CONVERSION_CAST {
             return Ok(None);
         }
         for (i, v) in frame.operands(op)?.into_iter().enumerate() {

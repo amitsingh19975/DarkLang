@@ -5,10 +5,12 @@ use crate::{
     vm::{Flow, Value, VmFrame, gpu},
 };
 
+use super::GpuOp;
+
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let name = frame.op_name();
-    match name {
-        "gpu.launch" => {
+    let op_id = frame.op_id();
+    match op_id {
+        GpuOp::LAUNCH => {
             frame.launch(op)?;
             // (an asynchronous launch is allowed to be finished when it returns: its token is 0, and `gpu.wait` has nothing to wait for)
             if !frame.module.op(op).results.is_empty() {
@@ -16,16 +18,16 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             }
             return Ok(Some(Flow::Next));
         }
-        "gpu.barrier" => {
+        GpuOp::BARRIER => {
             gpu::barrier()?;
             return Ok(Some(Flow::Next));
         }
-        "gpu.shared" => {
+        GpuOp::SHARED => {
             let bytes = usize::try_from(frame.operand(op, 0)?.int()?).map_err(|_| "a negative size")?;
             frame.set(op, 0, Value::Int(gpu::shared(op, bytes)? as i64))?;
             return Ok(Some(Flow::Next));
         }
-        "gpu.all_reduce" => {
+        GpuOp::ALL_REDUCE => {
             let kind = frame.attr_name(op, "op").ok_or("gpu.all_reduce has no op")?;
             let ty = frame.result_type(op, 0)?;
             let all = gpu::exchange(op, frame.operand(op, 0)?)?;
@@ -33,7 +35,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             frame.set(op, 0, value)?;
             return Ok(Some(Flow::Next));
         }
-        "gpu.mma" => {
+        GpuOp::MMA => {
             let dim = |k: &str| frame.attr_int(op, k).filter(|n| *n > 0).map(|n| n as usize).ok_or_else(|| format!("gpu.mma needs a positive {k}"));
             let (m, n, k) = (dim("m")?, dim("n")?, dim("k")?);
             let (a, b, c) = (frame.operand(op, 0)?.int()? as usize, frame.operand(op, 1)?.int()? as usize, frame.operand(op, 2)?.int()? as usize);
@@ -55,7 +57,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             gpu::barrier()?;
             return Ok(Some(Flow::Next));
         }
-        "gpu.subgroup_reduce" => {
+        GpuOp::SUBGROUP_REDUCE => {
             let kind = frame.attr_name(op, "op").ok_or("gpu.subgroup_reduce has no op")?;
             let ty = frame.result_type(op, 0)?;
             let width = usize::try_from(frame.operand(op, 1)?.int()?).ok().filter(|w| w.is_power_of_two()).ok_or("a gpu.subgroup_reduce whose width is not a power of two")?;
@@ -80,7 +82,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             frame.set(op, 0, level[me - start].clone())?;
             return Ok(Some(Flow::Next));
         }
-        "gpu.shuffle" => {
+        GpuOp::SHUFFLE => {
             let mode = frame.attr_name(op, "mode").ok_or("gpu.shuffle has no mode")?;
             let offset = frame.operand(op, 1)?.int()?;
             let width = frame.operand(op, 2)?.int()?.max(1);
@@ -97,7 +99,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             frame.set(op, 0, all[source as usize].clone())?;
             return Ok(Some(Flow::Next));
         }
-        "gpu.alloc" => {
+        GpuOp::ALLOC => {
             let bytes = usize::try_from(frame.operand(op, 0)?.int()?).map_err(|_| "a negative size")?;
             let p = frame.vm.heap().calloc(1, bytes.max(1));
             if p.is_null() {
@@ -106,41 +108,41 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             frame.set(op, 0, Value::Int(p as i64))?;
             return Ok(Some(Flow::Next));
         }
-        "gpu.dealloc" => {
+        GpuOp::DEALLOC => {
             let block = frame.operand(op, 0)?.int()? as usize as *mut std::ffi::c_void;
             // SAFETY: the program's word, as `free` says: the block came from `gpu.alloc`
             unsafe { frame.vm.heap().free(block) };
             return Ok(Some(Flow::Next));
         }
-        "gpu.memcpy" => {
+        GpuOp::MEMCPY => {
             let (dst, src) = (frame.operand(op, 0)?.int()? as usize, frame.operand(op, 1)?.int()? as usize);
             let bytes = usize::try_from(frame.operand(op, 2)?.int()?).map_err(|_| "a negative size")?;
             // SAFETY: the program says these ranges are its own and do not overlap
             unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, bytes) };
             return Ok(Some(Flow::Next));
         }
-        "gpu.create_stream" => {
+        GpuOp::CREATE_STREAM => {
             static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
             frame.set(op, 0, Value::Int(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))?;
             return Ok(Some(Flow::Next));
         }
-        "gpu.destroy_stream" | "gpu.wait" | "gpu.wait_on" => return Ok(Some(Flow::Next)),
-        "gpu.terminator" => return Ok(Some(Flow::Return(None))),
-        "gpu.thread_id" | "gpu.block_id" | "gpu.block_dim" | "gpu.grid_dim" | "gpu.global_id" => {}
+        GpuOp::DESTROY_STREAM | GpuOp::WAIT | GpuOp::WAIT_ON => return Ok(Some(Flow::Next)),
+        GpuOp::TERMINATOR => return Ok(Some(Flow::Return(None))),
+        GpuOp::THREAD_ID | GpuOp::BLOCK_ID | GpuOp::BLOCK_DIM | GpuOp::GRID_DIM | GpuOp::GLOBAL_ID => {}
         _ => return Ok(None),
     }
     let dim = match frame.attr_name(op, "dim").as_deref() {
         Some("x") => 0,
         Some("y") => 1,
         Some("z") => 2,
-        _ => return Err(format!("{name} needs {{dim = \"x\"}}, \"y\" or \"z\"")),
+        _ => return Err(format!("{} needs {{dim = \"x\"}}, \"y\" or \"z\"", frame.op_name())),
     };
     let here = gpu::current()?;
-    let n = match name {
-        "gpu.thread_id" => here.thread[dim],
-        "gpu.block_id" => here.block[dim],
-        "gpu.block_dim" => here.block_dim[dim],
-        "gpu.grid_dim" => here.grid_dim[dim],
+    let n = match op_id {
+        GpuOp::THREAD_ID => here.thread[dim],
+        GpuOp::BLOCK_ID => here.block[dim],
+        GpuOp::BLOCK_DIM => here.block_dim[dim],
+        GpuOp::GRID_DIM => here.grid_dim[dim],
         _ => here.block[dim] * here.block_dim[dim] + here.thread[dim],
     };
     frame.set(op, 0, Value::Int(n))?;

@@ -5,15 +5,17 @@ use crate::{
     vm::{Flow, VmFrame},
 };
 
+use super::CfOp;
+
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    Ok(Some(match frame.op_name() {
-        "cf.br" => frame.jump(op, 0)?,
-        "cf.cond_br" => {
+    Ok(Some(match frame.op_id() {
+        CfOp::BR => frame.jump(op, 0)?,
+        CfOp::COND_BR => {
             let taken = frame.operand(op, 0)?.int()? != 0;
             frame.jump(op, if taken { 0 } else { 1 })?
         }
         // the default successor is first, then one for each of `case_values`; a value is compared at the width of the flag
-        "cf.switch" => {
+        CfOp::SWITCH => {
             let ty = frame.operand_type(op, 0)?;
             let bits = frame.int_bits(ty)?;
             let mask = |n: i64| if bits >= 64 { n } else { n & ((1i64 << bits) - 1) };
@@ -27,13 +29,13 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                 .position(|c| frame.int_of(c).is_some_and(|n| mask(n) == flag));
             frame.jump(op, taken.map_or(0, |i| i + 1))?
         }
-        "cf.assert" => {
+        CfOp::ASSERT => {
             if frame.operand(op, 0)?.int()? != 0 {
                 return Ok(Some(Flow::Next));
             }
             return Err(panic(frame, op, 1));
         }
-        "cf.panic" => return Err(panic(frame, op, 0)),
+        CfOp::PANIC => return Err(panic(frame, op, 0)),
         _ => return Ok(None),
     }))
 }

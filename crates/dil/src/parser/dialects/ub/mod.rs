@@ -98,7 +98,7 @@ impl IrDialect for UbDialect {
         frame: &mut crate::vm::VmFrame<'_>,
         op: crate::parser::ir::ids::OpId,
     ) -> Result<Option<crate::vm::Flow>, String> {
-        if frame.op_name() != "ub.poison" {
+        if frame.op_id() != UbOp::POISON {
             return Ok(None);
         }
         let ty = frame.result_type(op, 0)?;

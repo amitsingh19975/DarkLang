@@ -182,6 +182,7 @@ pub struct VmFrame<'a> {
     /// The register file of the running function (see [`code::FuncCode`]).
     regs: &'a mut [Value],
     name: &'a str,
+    op_id: crate::parser::ir::dialect::op_id::DialectOpId,
     /// The function that runs, for a region of it that runs on its own (`parallel`).
     unit: &'a Arc<Unit>,
     func: OpId,
@@ -191,8 +192,15 @@ pub struct VmFrame<'a> {
 
 impl<'a> VmFrame<'a> {
     /// The name of the op that runs (cached: no lookup).
+    #[inline]
     pub fn op_name(&self) -> &'a str {
         self.name
+    }
+
+    /// Packed `(dialect_id, op_id)` of the op that runs (cached: single u32 comparison).
+    #[inline]
+    pub fn op_id(&self) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        self.op_id
     }
 
     fn reg(&self, value: ValueId) -> Result<&Value, String> {
@@ -2495,7 +2503,8 @@ impl Vm {
                     ctx,
                     module,
                     regs: &mut regs[base..base + code.slots],
-                    name: &instr.name,
+                    name: instr.name,
+                    op_id: instr.op_id,
                     unit: &unit,
                     func: func_op,
                     code: &code,

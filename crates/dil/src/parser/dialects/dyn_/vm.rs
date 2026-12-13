@@ -8,11 +8,12 @@ use crate::{
     vm::{Flow, Value, VmFrame, ffi, memory},
 };
 
-use super::slot_of;
+use super::{DynOp, slot_of};
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let slot = match frame.op_name() {
-        "dyn.slot_word" | "dyn.call" => {
+    let op_id = frame.op_id();
+    let slot = match op_id {
+        DynOp::SLOT_WORD | DynOp::CALL => {
             slot_of(frame.ctx, frame.module, op).ok_or("dyn op missing valid `slot`")?
         }
         _ => return Ok(None),
@@ -21,8 +22,8 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
     let offset = (slot as usize)
         .checked_mul(pw)
         .ok_or("vtable slot offset overflow")?;
-    match frame.op_name() {
-        "dyn.slot_word" => {
+    match op_id {
+        DynOp::SLOT_WORD => {
             let vt_addr = frame.operand(op, 0)?.int()? as u64 as usize;
             let word_ty = frame
                 .ctx
@@ -32,7 +33,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             frame.set(op, 0, val)?;
             Ok(Some(Flow::Next))
         }
-        "dyn.call" => {
+        DynOp::CALL => {
             let data = frame.operand(op, 0)?;
             let vt_addr = frame.operand(op, 1)?.int()? as u64 as usize;
             let ptr_ty = frame.ctx.intern_type(Type::Ptr);

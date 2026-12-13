@@ -371,8 +371,10 @@ impl<'m> Editor<'m> {
     /// flags are those the new name has. Logs `STRUCTURE | SSA | EFFECTS`.
     pub fn rename_op(&mut self, ctx: &crate::parser::ir::context::Context, op: OpId, name: &str) {
         let (spelling, dialect_id, flags) = self.op_kind(ctx, name);
+        let op_id = self.module.loc_reg.lookup_op_id(dialect_id, name);
         let data = self.module.op_mut(op);
         data.name = spelling;
+        data.op_id = op_id;
         data.dialect = dialect_id;
         data.flags = flags;
         let scope = self.enclosing_op(op);

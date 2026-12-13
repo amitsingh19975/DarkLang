@@ -12,7 +12,7 @@ use super::{
 use crate::parser::ir::{
     attr::AttrValue,
     context::Context,
-    dialect::reg::ArcDialect,
+    dialect::{op_id::DialectOpId, reg::ArcDialect},
     ids::{BlockId, OpId, ValueId},
     module::Module,
     types::{FloatKind, Type},
@@ -21,9 +21,10 @@ use crate::parser::ir::{
 /// One op of a block.
 pub struct Instr {
     pub op: OpId,
+    pub op_id: DialectOpId,
     /// `None` when the op belongs to no dialect (an error only when the op runs).
     pub dialect: Option<ArcDialect>,
-    pub name: Box<str>,
+    pub name: &'static str,
     /// The op as a few machine instructions when it is a plain scalar integer op (`None`: the dialect runs it).
     pub fast: Option<Fast>,
 }
@@ -829,11 +830,15 @@ impl FuncCode {
                 .collect();
             let instrs = module
                 .block_ops(block)
-                .map(|op| Instr {
-                    op,
-                    dialect: module.resolve_dialect(ctx, module.op(op).dialect),
-                    name: module.get_string(module.op(op).name).into(),
-                    fast: None,
+                .map(|op| {
+                    let data = module.op(op);
+                    Instr {
+                        op,
+                        op_id: data.op_id,
+                        dialect: module.resolve_dialect(ctx, data.dialect),
+                        name: module.op_name(op),
+                        fast: None,
+                    }
                 })
                 .collect();
             out.push(BlockCode {
@@ -878,7 +883,7 @@ impl FuncCode {
                     ctx,
                     module,
                     code.blocks[b].instrs[i].op,
-                    &code.blocks[b].instrs[i].name,
+                    code.blocks[b].instrs[i].op_id,
                 );
                 code.blocks[b].instrs[i].fast = fast;
             }
@@ -886,7 +891,8 @@ impl FuncCode {
         Ok(code)
     }
 
-    fn fast_of(&self, ctx: &Context, module: &Module, op: OpId, name: &str) -> Option<Fast> {
+    fn fast_of(&self, ctx: &Context, module: &Module, op: OpId, op_id: DialectOpId) -> Option<Fast> {
+        use crate::parser::ir::dialect::op_id::{AggregateOp, ArithOp, CfOp, FuncOp, LlvmOp};
         let data = module.op(op);
         let slot = |v: ValueId| self.slot(v);
         let bits_of = |v: ValueId| {
@@ -908,8 +914,8 @@ impl FuncCode {
                 .collect::<Option<Moves>>()?;
             Some((to, moves))
         };
-        match name {
-            "arith.constant" if num::float_kind(ctx, module.value(data.results.first()?.0).ty).is_some() => {
+        match op_id {
+            ArithOp::CONSTANT if num::float_kind(ctx, module.value(data.results.first()?.0).ty).is_some() => {
                 let &(result, _) = data.results.first()?;
                 let kind = num::float_kind(ctx, module.value(result).ty)?;
                 let value = match attr_of(ctx, module, op, "value")? {
@@ -936,7 +942,7 @@ impl FuncCode {
                     value,
                 })
             }
-            "arith.constant" => {
+            ArithOp::CONSTANT => {
                 let &(result, _) = data.results.first()?;
                 let bits = bits_of(result)?;
                 let n = attr_integer(ctx, module, op, "value")?;
@@ -946,17 +952,17 @@ impl FuncCode {
                     value: num::from_integer(n, bits),
                 })
             }
-            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori"
-            | "arith.xori" => {
+            ArithOp::ADDI | ArithOp::SUBI | ArithOp::MULI | ArithOp::ANDI | ArithOp::ORI
+            | ArithOp::XORI => {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
-                let op = match name {
-                    "arith.addi" => Bin::Add,
-                    "arith.subi" => Bin::Sub,
-                    "arith.muli" => Bin::Mul,
-                    "arith.andi" => Bin::And,
-                    "arith.ori" => Bin::Or,
+                let op = match op_id {
+                    ArithOp::ADDI => Bin::Add,
+                    ArithOp::SUBI => Bin::Sub,
+                    ArithOp::MULI => Bin::Mul,
+                    ArithOp::ANDI => Bin::And,
+                    ArithOp::ORI => Bin::Or,
                     _ => Bin::Xor,
                 };
                 Some(Fast::Bin {
@@ -967,19 +973,19 @@ impl FuncCode {
                     bits: bits_of(result)?,
                 })
             }
-            "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" => {
+            ArithOp::INDEX_CAST | ArithOp::EXTSI | ArithOp::EXTUI | ArithOp::TRUNCI => {
                 let (&(result, _), [a]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
                 Some(Fast::Cast {
-                    signed: name != "arith.extui" && name != "arith.trunci",
+                    signed: op_id != ArithOp::EXTUI && op_id != ArithOp::TRUNCI,
                     src: slot(a.value)?,
                     dst: slot(result)?,
                     from: bits_of(a.value)?,
                     to: bits_of(result)?,
                 })
             }
-            "arith.select" => {
+            ArithOp::SELECT => {
                 let (&(result, _), [c, a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
@@ -991,13 +997,13 @@ impl FuncCode {
                     dst: slot(result)?,
                 })
             }
-            "arith.shli" | "arith.shrui" | "arith.shrsi" => {
+            ArithOp::SHLI | ArithOp::SHRUI | ArithOp::SHRSI => {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
-                let op = match name {
-                    "arith.shli" => Sh::Left,
-                    "arith.shrui" => Sh::RightLogical,
+                let op = match op_id {
+                    ArithOp::SHLI => Sh::Left,
+                    ArithOp::SHRUI => Sh::RightLogical,
                     _ => Sh::RightArith,
                 };
                 Some(Fast::Shift {
@@ -1008,14 +1014,14 @@ impl FuncCode {
                     bits: bits_of(result)?,
                 })
             }
-            "arith.divsi" | "arith.divui" | "arith.remsi" | "arith.remui" => {
+            ArithOp::DIVSI | ArithOp::DIVUI | ArithOp::REMSI | ArithOp::REMUI => {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
-                let op = match name {
-                    "arith.divsi" => Dv::SDiv,
-                    "arith.divui" => Dv::UDiv,
-                    "arith.remsi" => Dv::SRem,
+                let op = match op_id {
+                    ArithOp::DIVSI => Dv::SDiv,
+                    ArithOp::DIVUI => Dv::UDiv,
+                    ArithOp::REMSI => Dv::SRem,
                     _ => Dv::URem,
                 };
                 Some(Fast::Div {
@@ -1026,7 +1032,7 @@ impl FuncCode {
                     bits: bits_of(result)?,
                 })
             }
-            "arith.cmpi" => {
+            ArithOp::CMPI => {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
@@ -1039,7 +1045,7 @@ impl FuncCode {
                     bits: bits_of(a.value)?,
                 })
             }
-            "arith.cmpf" => {
+            ArithOp::CMPF => {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
@@ -1057,8 +1063,8 @@ impl FuncCode {
                     dst: slot(result)?,
                 })
             }
-            "llvm.load" | "llvm.store" => {
-                let (ty, addr, value) = if name == "llvm.load" {
+            LlvmOp::LOAD | LlvmOp::STORE => {
+                let (ty, addr, value) = if op_id == LlvmOp::LOAD {
                     (
                         module.value(data.results.first()?.0).ty,
                         slot(data.operands.first()?.value)?,
@@ -1092,14 +1098,14 @@ impl FuncCode {
                         .zip(offsets)
                         .map(|(f, at)| Some((at as usize, mem_of(f.ty)?)))
                         .collect::<Option<_>>()?;
-                    return Some(if name == "llvm.load" {
+                    return Some(if op_id == LlvmOp::LOAD {
                         Fast::LoadStruct { addr, dst: value, fields }
                     } else {
                         Fast::StoreStruct { value, addr, fields }
                     });
                 }
                 let mem = mem_of(ty)?;
-                Some(if name == "llvm.load" {
+                Some(if op_id == LlvmOp::LOAD {
                     Fast::Load {
                         addr,
                         dst: value,
@@ -1109,7 +1115,7 @@ impl FuncCode {
                     Fast::Store { value, addr, mem }
                 })
             }
-            "llvm.getelementptr" => {
+            LlvmOp::GEP => {
                 let AttrValue::Type(elem, _) = attr_of(ctx, module, op, "elem_type")? else {
                     return None;
                 };
@@ -1131,7 +1137,7 @@ impl FuncCode {
                     dst: slot(data.results.first()?.0)?,
                 })
             }
-            "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" => {
+            ArithOp::ADDF | ArithOp::SUBF | ArithOp::MULF | ArithOp::DIVF => {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
@@ -1140,10 +1146,10 @@ impl FuncCode {
                     FloatKind::F64 => false,
                     _ => return None,
                 };
-                let op = match name {
-                    "arith.addf" => FBin::Add,
-                    "arith.subf" => FBin::Sub,
-                    "arith.mulf" => FBin::Mul,
+                let op = match op_id {
+                    ArithOp::ADDF => FBin::Add,
+                    ArithOp::SUBF => FBin::Sub,
+                    ArithOp::MULF => FBin::Mul,
                     _ => FBin::Div,
                 };
                 Some(Fast::Float {
@@ -1155,7 +1161,7 @@ impl FuncCode {
                 })
             }
             // (a call with several results is taken apart by the interpreter's own `finish_call`)
-            "func.call" if data.results.len() <= 1 => {
+            FuncOp::CALL if data.results.len() <= 1 => {
                 let callee = match attr_of(ctx, module, op, "callee")? {
                     AttrValue::Id(id, _) => module.get_ident(*id).to_owned(),
                     AttrValue::Str(id, _) => module.get_string(*id).to_owned(),
@@ -1177,7 +1183,7 @@ impl FuncCode {
                     cache: Default::default(),
                 })
             }
-            "struct.extract" | "array.extract" => {
+            AggregateOp::STRUCT_EXTRACT | AggregateOp::ARRAY_EXTRACT => {
                 let (&(result, _), [a]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
@@ -1199,7 +1205,7 @@ impl FuncCode {
                     dst: slot(result)?,
                 })
             }
-            "struct.make" | "array.make" => {
+            AggregateOp::STRUCT_MAKE | AggregateOp::ARRAY_MAKE => {
                 let &(result, _) = data.results.first()?;
                 let fields = data
                     .operands
@@ -1211,16 +1217,16 @@ impl FuncCode {
                     dst: slot(result)?,
                 })
             }
-            "cf.br" => {
+            CfOp::BR => {
                 let (to, moves) = moves(0)?;
                 Some(Fast::Br { to, moves })
             }
-            "cf.cond_br" => Some(Fast::CondBr {
+            CfOp::COND_BR => Some(Fast::CondBr {
                 cond: slot(data.operands.first()?.value)?,
                 then: moves(0)?,
                 otherwise: moves(1)?,
             }),
-            "func.return" => match &data.operands[..] {
+            FuncOp::RETURN => match &data.operands[..] {
                 [] => Some(Fast::Ret { src: None }),
                 [v] => Some(Fast::Ret {
                     src: Some(slot(v.value)?),

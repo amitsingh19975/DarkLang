@@ -40,29 +40,31 @@ fn predicate(frame: &VmFrame<'_>, op: OpId, names: &[&str]) -> Result<String, St
     .ok_or_else(|| "a comparison with no predicate".to_owned())
 }
 
+use super::ArithOp;
+
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let name = frame.op_name();
-    if name == "arith.constant" {
+    let op_id = frame.op_id();
+    if op_id == ArithOp::CONSTANT {
         let value = constant(frame, op)?;
         return finish(frame, op, value);
     }
     // the ops with two results: `(low, high)` of a product, `(sum, overflow)` of a sum
     if matches!(
-        name,
-        "arith.addui_extended" | "arith.mulsi_extended" | "arith.mului_extended"
+        op_id,
+        ArithOp::ADDUI_EXTENDED | ArithOp::MULSI_EXTENDED | ArithOp::MULUI_EXTENDED
     ) {
         for which in 0..2 {
             let kernel = |a: &Lane| -> Result<Option<Value>, String> {
                 let bits = frame.int_bits(a.ty(0))?;
                 let (x, y) = (a.v(0)?, a.v(1)?);
-                let exact = match name {
-                    "arith.addui_extended" => unsigned(&x, bits)? + unsigned(&y, bits)?,
-                    "arith.mulsi_extended" => signed(&x, bits)? * signed(&y, bits)?,
+                let exact = match op_id {
+                    ArithOp::ADDUI_EXTENDED => unsigned(&x, bits)? + unsigned(&y, bits)?,
+                    ArithOp::MULSI_EXTENDED => signed(&x, bits)? * signed(&y, bits)?,
                     _ => unsigned(&x, bits)? * unsigned(&y, bits)?,
                 };
-                Ok(Some(match (name, which) {
+                Ok(Some(match (op_id, which) {
                     (_, 0) => from_integer(exact, bits),
-                    ("arith.addui_extended", _) => {
+                    (ArithOp::ADDUI_EXTENDED, _) => {
                         Value::Int((exact.significant_bits() > bits) as i64)
                     }
                     _ => from_integer(exact >> bits, bits),
@@ -75,7 +77,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                     types: lane.types.clone(),
                     result: lane.result,
                 };
-                if which == 1 && name == "arith.addui_extended" {
+                if which == 1 && op_id == ArithOp::ADDUI_EXTENDED {
                     lane.result = lane.types[0];
                 }
                 kernel(&lane)
@@ -87,6 +89,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         }
         return Ok(Some(Flow::Next));
     }
+    let name = frame.op_name();
     let operands = frame.operands(op)?;
     let types: Vec<TypeId> = (0..operands.len())
         .map(|i| frame.operand_type(op, i))

@@ -128,9 +128,12 @@ impl Module {
     /// Returns the operation's full name (`"arith.addi"`, etc.), using the O(1) static `DialectOpId`
     /// table for known builtin ops and falling back to `get_string(op.name)` for custom ops.
     #[inline]
-    pub fn op_name(&self, op: OpId) -> &str {
+    pub fn op_name(&self, op: OpId) -> &'static str {
         let o = &self.ops[op];
         if let Some(s) = o.op_id.as_str() {
+            return s;
+        }
+        if let Some(s) = self.loc_reg.op_name(o.op_id) {
             return s;
         }
         self.get_string(o.name)

@@ -912,9 +912,11 @@ impl<'a> OpConv<'_, 'a> {
     /// Replaces the op's name (the builtin `module` is `builtin.module`).
     pub fn rename(&mut self, name: &str) {
         let dialect = self.conv.lookup_dialect(name, crate::parser::ir::dialect::dialect::ParseContext::OpBody);
+        let op_id = self.conv.module.loc_reg.lookup_op_id(dialect, name);
         let name = self.conv.module.intern_string(name);
         let op = self.conv.module.op_mut(self.id);
         op.name = name;
+        op.op_id = op_id;
         // the dialect the new name belongs to runs it
         if dialect.is_valid() {
             op.dialect = dialect;
