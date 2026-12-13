@@ -18,6 +18,7 @@ pub mod dialect;
 pub mod ids;
 pub mod lsp;
 pub mod match_rule;
+pub mod op_id;
 pub mod reg;
 
 pub fn builtins() -> Vec<ArcDialect> {

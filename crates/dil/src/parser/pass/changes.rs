@@ -234,6 +234,7 @@ impl<'m> Editor<'m> {
         };
         let (spelling, dialect_id, flags) = self.op_kind(ctx, name);
         let mut op = Op::new(spelling);
+        op.op_id = crate::parser::ir::dialect::op_id::DialectOpId::from_name(name);
         op.loc = self.loc;
         op.dialect = dialect_id;
         op.flags |= flags;

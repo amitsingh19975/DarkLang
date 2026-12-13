@@ -246,6 +246,34 @@ fn find(name: &str) -> Option<&'static OpSpec> {
         .find(|s| s.name == name)
 }
 
+crate::define_dialect_ops!(
+    GpuOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Gpu,
+    "gpu",
+    {
+        LAUNCH => "launch",
+        THREAD_ID => "thread_id",
+        BLOCK_ID => "block_id",
+        BLOCK_DIM => "block_dim",
+        GRID_DIM => "grid_dim",
+        GLOBAL_ID => "global_id",
+        SHARED => "shared",
+        ALL_REDUCE => "all_reduce",
+        SUBGROUP_REDUCE => "subgroup_reduce",
+        MMA => "mma",
+        SHUFFLE => "shuffle",
+        ALLOC => "alloc",
+        DEALLOC => "dealloc",
+        MEMCPY => "memcpy",
+        CREATE_STREAM => "create_stream",
+        DESTROY_STREAM => "destroy_stream",
+        WAIT => "wait",
+        WAIT_ON => "wait_on",
+        BARRIER => "barrier",
+        TERMINATOR => "terminator",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct GpuDialect;
 
@@ -285,6 +313,18 @@ impl IrConverter for GpuDialect {
 }
 
 impl IrDialect for GpuDialect {
+    fn op_dialect_id(&self) -> u16 {
+        GpuOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        GpuOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        GpuOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn vm_exec(
         &self,
         frame: &mut crate::vm::VmFrame<'_>,

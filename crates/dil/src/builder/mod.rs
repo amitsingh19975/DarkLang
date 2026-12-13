@@ -299,7 +299,7 @@ struct BuilderDefaultsData {
     registry: Arc<DialectRegistry>,
     num_idents: Vec<IdentifierId>,
     bb_idents: Vec<IdentifierId>,
-    op_meta: FastMap<String, (StringLiteralId, DialectId, OpFlags)>,
+    op_meta: FastMap<String, (StringLiteralId, DialectId, OpFlags, crate::parser::ir::dialect::op_id::DialectOpId)>,
     attr_keys: FastMap<String, StringLiteralId>,
 }
 
@@ -412,7 +412,8 @@ impl BuilderDefaults {
                 let flags = tmp_mod
                     .resolve_dialect(ctx, dialect_id)
                     .map_or(OpFlags::empty(), |d| d.op_flags(name));
-                op_meta.insert(name.to_owned(), (name_id, dialect_id, flags));
+                let op_id = registry.lookup_op_id(dialect_id, name);
+                op_meta.insert(name.to_owned(), (name_id, dialect_id, flags, op_id));
             }
             let mut attr_keys = FastMap::with_capacity_and_hasher(HOT_ATTR_KEYS.len(), Default::default());
             for &key in HOT_ATTR_KEYS {
@@ -460,8 +461,8 @@ pub struct Builder {
     num_idents: Vec<IdentifierId>,
     /// Pre-interned `"bb0"`, `"bb1"`, … identifiers (seeded from `BuilderDefaults`, grown lazily if a region exceeds 64 blocks).
     bb_idents: Vec<IdentifierId>,
-    /// Cached `(StringLiteralId, DialectId, OpFlags)` per op name so `create_op` skips string interning and dialect registry lookup.
-    op_meta: FastMap<String, (StringLiteralId, DialectId, OpFlags)>,
+    /// Cached `(StringLiteralId, DialectId, OpFlags, DialectOpId)` per op name so `create_op` skips string interning and dialect registry lookup.
+    op_meta: FastMap<String, (StringLiteralId, DialectId, OpFlags, crate::parser::ir::dialect::op_id::DialectOpId)>,
     /// Cached attribute key `StringLiteralId`s so repeated keys (`"value"`, `"predicate"`, `"callee"`, …) skip `SharedValueStores`.
     attr_keys: FastMap<String, StringLiteralId>,
     /// Where the next op goes: the end of this block, or before `before`.
@@ -1094,7 +1095,7 @@ impl Builder {
 
     /// Makes the (empty) op node in the current block and returns it.
     pub(crate) fn create_op(&mut self, name: &str, at: &'static Location<'static>) -> OpId {
-        let (name_id, dialect_id, flags) = if let Some(&cached) = self.op_meta.get(name) {
+        let (name_id, dialect_id, flags, op_id) = if let Some(&cached) = self.op_meta.get(name) {
             cached
         } else {
             let name_id = self.module.intern_string(name);
@@ -1103,11 +1104,13 @@ impl Builder {
                 .module
                 .resolve_dialect(&self.ctx, dialect_id)
                 .map_or(OpFlags::empty(), |d| d.op_flags(name));
-            let entry = (name_id, dialect_id, flags);
+            let op_id = self.registry.lookup_op_id(dialect_id, name);
+            let entry = (name_id, dialect_id, flags, op_id);
             self.op_meta.insert(name.to_owned(), entry);
             entry
         };
         let mut op = IrOp::new(name_id);
+        op.op_id = op_id;
         op.dialect = dialect_id;
         op.flags |= flags;
         op.loc = self.cur_loc;

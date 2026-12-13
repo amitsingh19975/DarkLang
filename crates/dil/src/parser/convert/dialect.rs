@@ -500,6 +500,7 @@ impl Converter<'_> {
         };
 
         let mut op = Op::new(name_id);
+        op.op_id = crate::parser::ir::dialect::op_id::DialectOpId::from_name(name);
         op.dialect = dialect_id;
         op.parent = block;
         if let Some(d) = &dialect {
@@ -1045,6 +1046,7 @@ impl<'a> OpConv<'_, 'a> {
                 continue;
             }
             let mut op = Op::new(module.intern_string(terminator));
+            op.op_id = crate::parser::ir::dialect::op_id::DialectOpId::from_name(terminator);
             op.dialect = dialect_id;
             op.flags = flags;
             op.parent = block;
@@ -1213,6 +1215,7 @@ impl<'a> OpConv<'_, 'a> {
             .map(|d| d.op_flags(name))
             .unwrap_or_default();
         let mut op = Op::new(module.intern_string(name));
+        op.op_id = crate::parser::ir::dialect::op_id::DialectOpId::from_name(name);
         op.dialect = dialect_id;
         op.flags = flags;
         op.parent = block;

@@ -374,7 +374,14 @@ fn wanted(frame: &VmFrame<'_>, op: OpId) -> Result<Option<(String, TargetSpec)>,
 fn has_barrier(module: &Module, region: RegionId) -> bool {
     module.region(region).blocks.iter().any(|&b| {
         module.block_ops(b).any(|op| {
-            matches!(module.get_string(module.op(op).name), "gpu.barrier" | "gpu.all_reduce" | "gpu.subgroup_reduce" | "gpu.shuffle" | "gpu.mma")
+            matches!(
+                module.op(op).op_id,
+                crate::parser::ir::dialect::op_id::GpuOp::BARRIER
+                    | crate::parser::ir::dialect::op_id::GpuOp::ALL_REDUCE
+                    | crate::parser::ir::dialect::op_id::GpuOp::SUBGROUP_REDUCE
+                    | crate::parser::ir::dialect::op_id::GpuOp::SHUFFLE
+                    | crate::parser::ir::dialect::op_id::GpuOp::MMA
+            )
                 || module.op(op).regions.iter().any(|&r| has_barrier(module, r))
         })
     })

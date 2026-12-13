@@ -40,6 +40,65 @@ pub(crate) use ops::{OpClass, classify};
 
 mod mlir;
 
+crate::define_dialect_ops!(
+    ArithOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Arith,
+    "arith",
+    {
+        CONSTANT => "constant",
+        ADDI => "addi",
+        SUBI => "subi",
+        MULI => "muli",
+        DIVSI => "divsi",
+        DIVUI => "divui",
+        REMSI => "remsi",
+        REMUI => "remui",
+        CEILDIVSI => "ceildivsi",
+        CEILDIVUI => "ceildivui",
+        FLOORDIVSI => "floordivsi",
+        ANDI => "andi",
+        ORI => "ori",
+        XORI => "xori",
+        SHLI => "shli",
+        SHRSI => "shrsi",
+        SHRUI => "shrui",
+        MAXSI => "maxsi",
+        MAXUI => "maxui",
+        MINSI => "minsi",
+        MINUI => "minui",
+        ADDF => "addf",
+        SUBF => "subf",
+        MULF => "mulf",
+        DIVF => "divf",
+        REMF => "remf",
+        MAXIMUMF => "maximumf",
+        MINIMUMF => "minimumf",
+        MAXNUMF => "maxnumf",
+        MINNUMF => "minnumf",
+        NEGF => "negf",
+        SCALEB => "scaleb",
+        ADDUI_EXTENDED => "addui_extended",
+        MULSI_EXTENDED => "mulsi_extended",
+        MULUI_EXTENDED => "mului_extended",
+        CMPI => "cmpi",
+        CMPF => "cmpf",
+        SELECT => "select",
+        EXTSI => "extsi",
+        EXTUI => "extui",
+        TRUNCI => "trunci",
+        EXTF => "extf",
+        TRUNCF => "truncf",
+        SITOFP => "sitofp",
+        UITOFP => "uitofp",
+        FPTOSI => "fptosi",
+        FPTOUI => "fptoui",
+        INDEX_CAST => "index_cast",
+        INDEX_CASTUI => "index_castui",
+        BITCAST => "bitcast",
+        ASSUME_RANGE => "assume_range",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct ArithDialect;
 
@@ -52,6 +111,18 @@ impl crate::parser::declarative::Declarative for ArithDialect {
 pub(crate) mod vm;
 
 impl IrDialect for ArithDialect {
+    fn op_dialect_id(&self) -> u16 {
+        ArithOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        ArithOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        ArithOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn vm_exec(
         &self,
         frame: &mut crate::vm::VmFrame<'_>,

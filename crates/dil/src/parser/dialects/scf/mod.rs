@@ -46,11 +46,42 @@ mod mlir;
 mod verify;
 mod vm;
 
+crate::define_dialect_ops!(
+    ScfOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Scf,
+    "scf",
+    {
+        FOR => "for",
+        WHILE => "while",
+        CONDITION => "condition",
+        YIELD => "yield",
+        EXECUTE_REGION => "execute_region",
+        INDEX_SWITCH => "index_switch",
+        PARALLEL => "parallel",
+        FORALL => "forall",
+        REDUCE => "reduce",
+        REDUCE_RETURN => "reduce.return",
+        FORALL_IN_PARALLEL => "forall.in_parallel",
+    }
+);
+
 /// Parallel loops: the VM runs `scf.parallel` and `scf.forall` on several threads; the JIT makes them `omp` loops (`scf.forall` through MLIR's own pass).
 #[derive(Debug, Default)]
 pub struct ScfDialect;
 
 impl IrDialect for ScfDialect {
+    fn op_dialect_id(&self) -> u16 {
+        ScfOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        ScfOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        ScfOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn vm_exec(
         &self,
         frame: &mut crate::vm::VmFrame<'_>,

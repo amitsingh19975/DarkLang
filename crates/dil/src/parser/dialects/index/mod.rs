@@ -74,6 +74,41 @@ fn binary(name: &str) -> Option<&'static str> {
     BINARY.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)
 }
 
+crate::define_dialect_ops!(
+    IndexOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Index,
+    "index",
+    {
+        ADD => "add",
+        SUB => "sub",
+        MUL => "mul",
+        DIVS => "divs",
+        DIVU => "divu",
+        CEILDIVS => "ceildivs",
+        CEILDIVU => "ceildivu",
+        FLOORDIVS => "floordivs",
+        FLOORDIVU => "floordivu",
+        REMS => "rems",
+        REMU => "remu",
+        MAXS => "maxs",
+        MAXU => "maxu",
+        MINS => "mins",
+        MINU => "minu",
+        SHL => "shl",
+        SHRS => "shrs",
+        SHRU => "shru",
+        AND => "and",
+        OR => "or",
+        XOR => "xor",
+        CMP => "cmp",
+        CONSTANT => "constant",
+        BOOL_CONSTANT => "bool.constant",
+        CASTS => "casts",
+        CASTU => "castu",
+        SIZEOF => "sizeof",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct IndexDialect;
 
@@ -222,6 +257,18 @@ impl IrConverter for IndexDialect {
 }
 
 impl IrDialect for IndexDialect {
+    fn op_dialect_id(&self) -> u16 {
+        IndexOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        IndexOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        IndexOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn name(&self) -> &'static str {
         "index"
     }

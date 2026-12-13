@@ -1509,7 +1509,7 @@ impl Vm {
         let mut found = Vec::new();
         for op in unit.module.block_ops(unit.module.module_block()) {
             let data = unit.module.op(op);
-            let defined = unit.module.get_string(data.name) == "func.func"
+            let defined = data.op_id == crate::parser::ir::dialect::op_id::FuncOp::FUNC
                 && data
                     .regions
                     .iter()
@@ -1617,7 +1617,7 @@ impl Vm {
         let mut names = Vec::new();
         for op in unit.module.block_ops(unit.module.module_block()) {
             let data = unit.module.op(op);
-            let defined = unit.module.get_string(data.name) == "func.func"
+            let defined = data.op_id == crate::parser::ir::dialect::op_id::FuncOp::FUNC
                 && data
                     .regions
                     .iter()
@@ -1704,7 +1704,7 @@ impl Vm {
         let mut found = Vec::new();
         for op in unit.module.block_ops(unit.module.module_block()) {
             let data = unit.module.op(op);
-            let defined = unit.module.get_string(data.name) == "func.func"
+            let defined = data.op_id == crate::parser::ir::dialect::op_id::FuncOp::FUNC
                 && data
                     .regions
                     .iter()
@@ -2755,7 +2755,7 @@ impl Vm {
             for &region in &module.op(at).regions {
                 for &block in &module.region(region).blocks {
                     for o in module.block_ops(block) {
-                        if module.get_string(module.op(o).name) == "func.call" {
+                        if module.op(o).op_id == crate::parser::ir::dialect::op_id::FuncOp::CALL {
                             if let Some(AttrValue::SymbolRef(path, _)) =
                                 unit_attr(unit, o, "callee")
                             {

@@ -119,9 +119,9 @@ impl Converter<'_> {
                     if self.type_defs.contains_key(&key) {
                         continue; // the symbol pass reports the duplicate
                     }
-                    let op = self
-                        .module
-                        .add_op(Op::new(self.module.intern_string("type.def")));
+                    let mut td_op = Op::new(self.module.intern_string("type.def"));
+                    td_op.op_id = crate::parser::ir::dialect::op_id::TypeOp::DEF;
+                    let op = self.module.add_op(td_op);
                     self.predeclared.insert(item, op);
                     self.type_defs.insert(
                         key.clone(),

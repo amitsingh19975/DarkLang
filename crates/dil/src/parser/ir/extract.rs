@@ -168,6 +168,7 @@ impl Module {
     fn shell(&self, dst: &mut Module, op: OpId) -> OpId {
         let old = self.op(op);
         let mut new = Op::new(old.name);
+        new.op_id = old.op_id;
         new.name_span = span(self, dst, old.name_span);
         new.dialect = old.dialect;
         new.attrs = old.attrs;

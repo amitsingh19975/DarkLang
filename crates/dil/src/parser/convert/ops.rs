@@ -310,6 +310,7 @@ impl Converter<'_> {
             };
 
         let mut op = Op::new(self.module.intern_string(&name));
+        op.op_id = crate::parser::ir::dialect::op_id::DialectOpId::from_name(&name);
         op.dialect = self.lookup_dialect(&name, ParseContext::OpBody);
         op.payload = DialectPayload::INVALID;
         if let Some(dialect) = self.module.resolve_dialect(self.ctx, op.dialect) {

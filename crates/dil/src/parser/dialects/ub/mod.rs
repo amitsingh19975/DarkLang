@@ -40,6 +40,15 @@ fn find(name: &str) -> Option<&'static OpSpec> {
     (name == POISON.name).then_some(&POISON)
 }
 
+crate::define_dialect_ops!(
+    UbOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Ub,
+    "ub",
+    {
+        POISON => "poison",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct UbDialect;
 
@@ -71,6 +80,18 @@ impl IrConverter for UbDialect {
 }
 
 impl IrDialect for UbDialect {
+    fn op_dialect_id(&self) -> u16 {
+        UbOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        UbOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        UbOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     /// A poison value is any value of its type, so the VM gives it the zero of the type.
     fn vm_exec(
         &self,

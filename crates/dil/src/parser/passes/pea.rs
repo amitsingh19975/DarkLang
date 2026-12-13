@@ -108,7 +108,7 @@ fn const_int(ctx: &Context, module: &Module, v: ValueId) -> Option<i128> {
     let ValueDef::OpResult { op } = module.value(v).def else {
         return None;
     };
-    if module.get_string(module.op(op).name) != "arith.constant" {
+    if module.op(op).op_id != crate::parser::ir::dialect::op_id::ArithOp::CONSTANT {
         return None;
     }
     let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
@@ -148,7 +148,7 @@ fn ptr_offset_from(ctx: &Context, module: &Module, ptr: ValueId, root: ValueId) 
     let ValueDef::OpResult { op } = module.value(ptr).def else {
         return None;
     };
-    if module.get_string(module.op(op).name) != "llvm.getelementptr" {
+    if module.op(op).op_id != crate::parser::ir::dialect::op_id::LlvmOp::GEP {
         return None;
     }
     let d = module.op(op);

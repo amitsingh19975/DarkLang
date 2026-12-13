@@ -88,6 +88,21 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         &[]
     }
 
+    /// Unique fixed dialect ID for packed [`DialectOpId`](super::op_id::DialectOpId) encoding (`0` = dynamic/custom).
+    fn op_dialect_id(&self) -> u16 {
+        0
+    }
+
+    /// Static op name table indexed by 1-based `op_id` (`1..=len`).
+    fn op_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Resolves a full op name (e.g. `"arith.addi"`) owned by this dialect to its packed `DialectOpId`.
+    fn lookup_op(&self, _name: &str) -> super::op_id::DialectOpId {
+        super::op_id::DialectOpId::CUSTOM
+    }
+
     fn init_store(&self, _ctx: &Context) {}
 
     fn dump(

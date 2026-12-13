@@ -34,6 +34,60 @@ use crate::parser::ir::{
     types::Type,
 };
 
+crate::define_dialect_ops!(
+    LlvmOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Llvm,
+    "llvm",
+    {
+        LOAD => "load",
+        STORE => "store",
+        ALLOCA => "alloca",
+        GEP => "getelementptr",
+        PTRTOINT => "ptrtoint",
+        INTTOPTR => "inttoptr",
+        BITCAST => "bitcast",
+        MLIR_UNDEF => "mlir.undef",
+        MLIR_ZERO => "mlir.zero",
+        MLIR_POISON => "mlir.poison",
+        MLIR_GLOBAL => "mlir.global",
+        MLIR_ADDRESSOF => "mlir.addressof",
+        MLIR_CONSTANT => "mlir.constant",
+        INSERTVALUE => "insertvalue",
+        EXTRACTVALUE => "extractvalue",
+        INLINE_ASM => "inline_asm",
+        FUNC => "func",
+        CALL => "call",
+        RETURN => "return",
+        UNREACHABLE => "unreachable",
+        ATOMICRMW => "atomicrmw",
+        CMPXCHG => "cmpxchg",
+        FENCE => "fence",
+        INTR_MEMCPY => "intr.memcpy",
+        INTR_MEMMOVE => "intr.memmove",
+        INTR_MEMSET => "intr.memset",
+        INTR_ASSUME => "intr.assume",
+        INTR_PREFETCH => "intr.prefetch",
+        INTR_CTPOP => "intr.ctpop",
+        INTR_CTLZ => "intr.ctlz",
+        INTR_CTTZ => "intr.cttz",
+        INTR_BSWAP => "intr.bswap",
+        INTR_BITREVERSE => "intr.bitreverse",
+        INTR_ABS => "intr.abs",
+        INTR_FSHL => "intr.fshl",
+        INTR_FSHR => "intr.fshr",
+        INTR_UADD_SAT => "intr.uadd.sat",
+        INTR_SADD_SAT => "intr.sadd.sat",
+        INTR_USUB_SAT => "intr.usub.sat",
+        INTR_SSUB_SAT => "intr.ssub.sat",
+        INTR_UADD_WITH_OVERFLOW => "intr.uadd.with.overflow",
+        INTR_SADD_WITH_OVERFLOW => "intr.sadd.with.overflow",
+        INTR_USUB_WITH_OVERFLOW => "intr.usub.with.overflow",
+        INTR_SSUB_WITH_OVERFLOW => "intr.ssub.with.overflow",
+        INTR_UMUL_WITH_OVERFLOW => "intr.umul.with.overflow",
+        INTR_SMUL_WITH_OVERFLOW => "intr.smul.with.overflow",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct LlvmDialect;
 
@@ -357,6 +411,18 @@ impl IrDialect for LlvmDialect {
 
     fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
         Some(self)
+    }
+
+    fn op_dialect_id(&self) -> u16 {
+        LlvmOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        LlvmOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        LlvmOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
     }
 
     fn name(&self) -> &'static str {

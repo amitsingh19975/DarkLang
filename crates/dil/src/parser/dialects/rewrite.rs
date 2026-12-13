@@ -21,10 +21,32 @@ use crate::parser::ir::{
     module::Module,
 };
 
+crate::define_dialect_ops!(
+    RewriteOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Rewrite,
+    "rewrite",
+    {
+        RULE => "rule",
+        FACT => "fact",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct RewriteDialect;
 
 impl IrDialect for RewriteDialect {
+    fn op_dialect_id(&self) -> u16 {
+        RewriteOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        RewriteOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        RewriteOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn name(&self) -> &'static str {
         "rewrite"
     }

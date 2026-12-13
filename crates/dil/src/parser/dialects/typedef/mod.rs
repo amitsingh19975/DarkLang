@@ -22,10 +22,32 @@ mod convert;
 mod cst_parser;
 mod dump;
 
+crate::define_dialect_ops!(
+    TypeOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Type,
+    "type",
+    {
+        DEF => "def",
+        TRAIT => "trait",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct TypeDialect;
 
 impl IrDialect for TypeDialect {
+    fn op_dialect_id(&self) -> u16 {
+        TypeOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        TypeOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        TypeOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn name(&self) -> &'static str {
         "type"
     }

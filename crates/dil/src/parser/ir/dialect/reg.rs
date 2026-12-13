@@ -73,6 +73,36 @@ impl DialectRegistry {
     /// `dialects` instead: separate objects, so threads that each use their own copy do not share
     /// the dialects' reference counts. `None` unless `dialects` are the same dialects in the same
     /// order.
+    /// Resolves `name` to its packed `DialectOpId` using the registered dialect for `dialect_id`
+    /// (falls back to `DialectOpId::from_name` for builtin ops).
+    #[inline]
+    pub fn lookup_op_id(&self, dialect_id: DialectId, name: &str) -> super::op_id::DialectOpId {
+        if let Some(d) = self.get_dialect(dialect_id) {
+            let id = d.lookup_op(name);
+            if id.is_known() {
+                return id;
+            }
+        }
+        super::op_id::DialectOpId::from_name(name)
+    }
+
+    /// Looks up the static op name for a `DialectOpId` across all registered dialects (including custom ones).
+    #[inline]
+    pub fn op_name(&self, id: super::op_id::DialectOpId) -> Option<&'static str> {
+        if let Some(s) = id.as_str() {
+            return Some(s);
+        }
+        let d_id = id.dialect();
+        let o_idx = id.op() as usize;
+        if d_id == 0 || o_idx == 0 {
+            return None;
+        }
+        self.dialects
+            .iter()
+            .find(|d| d.op_dialect_id() == d_id)
+            .and_then(|d| d.op_names().get(o_idx - 1).copied())
+    }
+
     pub fn fork_with(&self, dialects: Vec<ArcDialect>) -> Option<DialectRegistry> {
         let same = dialects.len() == self.dialects.len()
             && dialects

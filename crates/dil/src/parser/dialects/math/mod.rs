@@ -188,6 +188,59 @@ fn find(name: &str) -> Option<&'static OpSpec> {
     ALL.iter().copied().find(|s| s.name == name)
 }
 
+crate::define_dialect_ops!(
+    MathOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Math,
+    "math",
+    {
+        ABSF => "absf",
+        ACOS => "acos",
+        ACOSH => "acosh",
+        ASIN => "asin",
+        ASINH => "asinh",
+        ATAN => "atan",
+        ATANH => "atanh",
+        CBRT => "cbrt",
+        CEIL => "ceil",
+        COS => "cos",
+        COSH => "cosh",
+        ERF => "erf",
+        ERFC => "erfc",
+        EXP => "exp",
+        EXP2 => "exp2",
+        EXPM1 => "expm1",
+        FLOOR => "floor",
+        LOG => "log",
+        LOG10 => "log10",
+        LOG1P => "log1p",
+        LOG2 => "log2",
+        ROUND => "round",
+        ROUNDEVEN => "roundeven",
+        RSQRT => "rsqrt",
+        SIN => "sin",
+        SINH => "sinh",
+        SQRT => "sqrt",
+        TAN => "tan",
+        TANH => "tanh",
+        TRUNC => "trunc",
+        ATAN2 => "atan2",
+        COPYSIGN => "copysign",
+        POWF => "powf",
+        FMA => "fma",
+        ABSI => "absi",
+        CTLZ => "ctlz",
+        CTTZ => "cttz",
+        CTPOP => "ctpop",
+        IPOWI => "ipowi",
+        BSWAP => "bswap",
+        ISFINITE => "isfinite",
+        ISINF => "isinf",
+        ISNAN => "isnan",
+        ISNORMAL => "isnormal",
+        FPOWI => "fpowi",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct MathDialect;
 
@@ -200,6 +253,18 @@ impl crate::parser::declarative::Declarative for MathDialect {
 mod vm;
 
 impl IrDialect for MathDialect {
+    fn op_dialect_id(&self) -> u16 {
+        MathOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        MathOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        MathOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn mlir_convert(
         &self,
         ctx: &crate::parser::ir::context::Context,

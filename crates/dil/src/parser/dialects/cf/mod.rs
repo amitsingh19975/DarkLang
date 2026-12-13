@@ -29,6 +29,19 @@ mod dump;
 
 mod mlir;
 
+crate::define_dialect_ops!(
+    CfOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Cf,
+    "cf",
+    {
+        BR => "br",
+        COND_BR => "cond_br",
+        SWITCH => "switch",
+        ASSERT => "assert",
+        PANIC => "panic",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct CfDialect;
 
@@ -36,6 +49,18 @@ mod verify;
 mod vm;
 
 impl IrDialect for CfDialect {
+    fn op_dialect_id(&self) -> u16 {
+        CfOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        CfOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        CfOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn vm_exec(
         &self,
         frame: &mut crate::vm::VmFrame<'_>,

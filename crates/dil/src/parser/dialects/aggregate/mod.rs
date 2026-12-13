@@ -31,6 +31,60 @@ pub(crate) mod mlir;
 
 pub(crate) use extra::add_layout_patterns;
 
+pub struct AggregateOp;
+
+impl AggregateOp {
+    pub const DIALECT: u16 = crate::parser::ir::dialect::op_id::DialectKind::Aggregate as u16;
+    pub const STRUCT_MAKE: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 1);
+    pub const STRUCT_EXTRACT: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 2);
+    pub const STRUCT_INSERT: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 3);
+    pub const STRUCT_UNPACK: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 4);
+    pub const ARRAY_MAKE: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 5);
+    pub const ARRAY_EXTRACT: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 6);
+    pub const ARRAY_INSERT: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 7);
+    pub const LAYOUT_SIZE_OF: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 8);
+    pub const LAYOUT_ALIGN_OF: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 9);
+    pub const LAYOUT_OFFSET_OF: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 10);
+    pub const LAYOUT_CACHE_LINE: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 11);
+    pub const LAYOUT_CACHE_PAD: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 12);
+    pub const LAYOUT_CACHE_SIZE: crate::parser::ir::dialect::op_id::DialectOpId =
+        crate::parser::ir::dialect::op_id::DialectOpId::new(Self::DIALECT, 13);
+
+    pub const NAMES: &'static [&'static str] = OPS;
+
+    #[inline]
+    pub fn from_name(name: &str) -> Option<crate::parser::ir::dialect::op_id::DialectOpId> {
+        match name {
+            "struct.make" => Some(Self::STRUCT_MAKE),
+            "struct.extract" => Some(Self::STRUCT_EXTRACT),
+            "struct.insert" => Some(Self::STRUCT_INSERT),
+            "struct.unpack" => Some(Self::STRUCT_UNPACK),
+            "array.make" => Some(Self::ARRAY_MAKE),
+            "array.extract" => Some(Self::ARRAY_EXTRACT),
+            "array.insert" => Some(Self::ARRAY_INSERT),
+            "layout.size_of" => Some(Self::LAYOUT_SIZE_OF),
+            "layout.align_of" => Some(Self::LAYOUT_ALIGN_OF),
+            "layout.offset_of" => Some(Self::LAYOUT_OFFSET_OF),
+            "layout.cache_line" => Some(Self::LAYOUT_CACHE_LINE),
+            "layout.cache_pad" => Some(Self::LAYOUT_CACHE_PAD),
+            "layout.cache_size" => Some(Self::LAYOUT_CACHE_SIZE),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct AggregateDialect;
 
@@ -53,6 +107,19 @@ pub(crate) const OPS: &[&str] = &[
 mod vm;
 
 impl IrDialect for AggregateDialect {
+    fn op_dialect_id(&self) -> u16 {
+        AggregateOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        AggregateOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        AggregateOp::from_name(name)
+            .unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn vm_exec(
         &self,
         frame: &mut crate::vm::VmFrame<'_>,

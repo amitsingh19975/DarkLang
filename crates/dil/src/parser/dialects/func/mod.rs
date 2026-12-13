@@ -30,12 +30,37 @@ pub(crate) mod bindings;
 
 mod mlir;
 
+crate::define_dialect_ops!(
+    FuncOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Func,
+    "func",
+    {
+        FUNC => "func",
+        CALL => "call",
+        RETURN => "return",
+        CONSTANT => "constant",
+        CALL_INDIRECT => "call_indirect",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct FuncDialect;
 
 mod vm;
 
 impl IrDialect for FuncDialect {
+    fn op_dialect_id(&self) -> u16 {
+        FuncOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        FuncOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        FuncOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn vm_exec(
         &self,
         frame: &mut crate::vm::VmFrame<'_>,

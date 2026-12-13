@@ -58,6 +58,46 @@ pub(crate) mod mlir;
 #[cfg(test)]
 mod atomic_tests;
 
+crate::define_dialect_ops!(
+    MemrefOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Memref,
+    "memref",
+    {
+        ALLOC => "alloc",
+        ALLOCA => "alloca",
+        DEALLOC => "dealloc",
+        LOAD => "load",
+        STORE => "store",
+        DIM => "dim",
+        CAST => "cast",
+        COPY => "copy",
+        SUBVIEW => "subview",
+        FIELD => "field",
+        LEAK => "leak",
+        RANK => "rank",
+        ATOMIC_RMW => "atomic_rmw",
+        REALLOC => "realloc",
+        GLOBAL => "global",
+        GET_GLOBAL => "get_global",
+        COLLAPSE_SHAPE => "collapse_shape",
+        EXPAND_SHAPE => "expand_shape",
+        TRANSPOSE => "transpose",
+        RESHAPE => "reshape",
+        REINTERPRET_CAST => "reinterpret_cast",
+        VIEW => "view",
+        ASSUME_ALIGNMENT => "assume_alignment",
+        PREFETCH => "prefetch",
+        DMA_START => "dma_start",
+        DMA_WAIT => "dma_wait",
+        GENERIC_ATOMIC_RMW => "generic_atomic_rmw",
+        ATOMIC_YIELD => "atomic_yield",
+        EXTRACT_STRIDED_METADATA => "extract_strided_metadata",
+        EXTRACT_ALIGNED_POINTER_AS_INDEX => "extract_aligned_pointer_as_index",
+        FROM_PTR => "from_ptr",
+        AS_PTR => "as_ptr",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct MemrefDialect;
 
@@ -129,6 +169,18 @@ const MLIR_OPS: &[&str] = &[
 ];
 
 impl IrDialect for MemrefDialect {
+    fn op_dialect_id(&self) -> u16 {
+        MemrefOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        MemrefOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        MemrefOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn mlir_op_attrs(
         &self,
         ctx: &crate::parser::ir::context::Context,

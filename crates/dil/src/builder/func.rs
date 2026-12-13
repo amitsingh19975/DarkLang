@@ -364,7 +364,7 @@ impl Builder {
             let region = self.module.block(block).parent;
             let owner = self.module.region(region).parent;
             let op = self.module.op(owner);
-            if self.module.get_string(op.name) == "func.func" {
+            if op.op_id == crate::parser::ir::dialect::op_id::FuncOp::FUNC {
                 let key = self.module.keys.function_type;
                 let AttrValue::Dict(items, _) = self.ctx.get_attr(op.attrs)? else {
                     return None;

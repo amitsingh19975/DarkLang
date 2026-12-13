@@ -24,10 +24,11 @@ use crate::{
         attr::{AttrValue, DenseData, ElemKind},
         context::Context,
         dialect::{
+            builtin_registry,
             dialect::ParseContext,
             ids::DialectPayload,
-            reg::{DialectId, DialectRegistry},
-            register_builtins,
+            op_id::DialectOpId,
+            reg::DialectId,
         },
         flags::OpFlags,
         ids::{AttrId, BlobId, BlockId, OpId, RegionId, TypeId, ValueId},
@@ -41,7 +42,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"DILB";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 // -------------------------------------------------------------------------------------------------
 // Low-level varint reader / writer
@@ -550,7 +551,9 @@ impl<'a> Encoder<'a> {
         self.op_map.insert(op_id, idx);
         self.ops.push(op_id);
 
-        self.intern_str(op.name);
+        if !op.op_id.is_known() {
+            self.intern_str(op.name);
+        }
         if op.sym_name.is_valid() {
             self.intern_ident(op.sym_name);
         }
@@ -1029,7 +1032,10 @@ pub fn encode_module(ctx: &Context, module: &Module) -> Result<Vec<u8>, String> 
     w.var_u32(enc.ops.len() as u32);
     for &oid in &enc.ops {
         let op = &module.ops[oid];
-        w.var_u32(enc.str_map[&op.name]);
+        w.var_u32(op.op_id.raw());
+        if !op.op_id.is_known() {
+            w.var_u32(enc.str_map[&op.name]);
+        }
         w.opt_u32(op.sym_name.is_valid().then(|| enc.id_map[&op.sym_name]));
         w.opt_u32(op.attrs.is_valid().then(|| enc.attr_map[&op.attrs]));
         w.opt_u32(op.parent.is_valid().then(|| enc.block_map[&op.parent]));
@@ -1339,9 +1345,7 @@ pub fn decode_module(ctx: &Arc<Context>, bytes: &[u8]) -> Result<Module, String>
         consumer,
         dark_lang_diagnostics::code_registry(),
     ));
-    let mut reg = DialectRegistry::default();
-    register_builtins(&mut reg, ctx);
-    let reg = Arc::new(reg);
+    let reg = Arc::new(builtin_registry(ctx));
 
     // 1. Strings
     let str_len = r.var_u32()? as usize;
@@ -1537,19 +1541,35 @@ pub fn decode_module(ctx: &Arc<Context>, bytes: &[u8]) -> Result<Module, String>
         });
     }
 
-    // 11. Ops (cache `str_idx -> DialectId` for O(1) dialect resolution)
+    // 11. Ops (cache `DialectOpId -> (StringLiteralId, DialectId)` and `str_idx -> DialectId`)
+    let mut known_op_cache: AHashMap<DialectOpId, (StringLiteralId, DialectId)> = AHashMap::new();
     let mut dialect_cache: Vec<Option<DialectId>> = vec![None; str_texts.len()];
     let op_len = r.var_u32()? as usize;
     let mut sym_defs: Vec<SymbolDef> = Vec::new();
     for _ in 0..op_len {
-        let name_idx = r.var_u32()? as usize;
-        let name = tables.strings[name_idx];
-        let dialect = if let Some(d) = dialect_cache[name_idx] {
-            d
+        let op_id = DialectOpId::from_raw(r.var_u32()?);
+        let (name, dialect) = if op_id.is_known() {
+            if let Some(&pair) = known_op_cache.get(&op_id) {
+                pair
+            } else {
+                let s = op_id
+                    .as_str()
+                    .ok_or_else(|| format!("unknown DialectOpId {op_id:?} in DILB"))?;
+                let pair = (str_store.intern(s), reg.lookup(s, ParseContext::OpBody));
+                known_op_cache.insert(op_id, pair);
+                pair
+            }
         } else {
-            let d = reg.lookup(str_texts[name_idx], ParseContext::OpBody);
-            dialect_cache[name_idx] = Some(d);
-            d
+            let name_idx = r.var_u32()? as usize;
+            let name = tables.strings[name_idx];
+            let dialect = if let Some(d) = dialect_cache[name_idx] {
+                d
+            } else {
+                let d = reg.lookup(str_texts[name_idx], ParseContext::OpBody);
+                dialect_cache[name_idx] = Some(d);
+                d
+            };
+            (name, dialect)
         };
         let sym_name = r
             .opt_u32()?
@@ -1601,6 +1621,7 @@ pub fn decode_module(ctx: &Arc<Context>, bytes: &[u8]) -> Result<Module, String>
 
         let op_id = module.ops.insert(Op {
             name,
+            op_id,
             name_span: TokenSpanIndex::INVALID,
             dialect,
             operands,

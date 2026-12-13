@@ -36,6 +36,16 @@ pub(crate) mod lower;
 mod mlir;
 mod vm;
 
+crate::define_dialect_ops!(
+    DynOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Dyn,
+    "dyn",
+    {
+        CALL => "call",
+        SLOT_WORD => "slot_word",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct DynDialect;
 
@@ -73,6 +83,18 @@ pub fn slot_of(ctx: &Context, module: &Module, op: OpId) -> Option<u32> {
 }
 
 impl IrDialect for DynDialect {
+    fn op_dialect_id(&self) -> u16 {
+        DynOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        DynOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        DynOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn name(&self) -> &'static str {
         "dyn"
     }

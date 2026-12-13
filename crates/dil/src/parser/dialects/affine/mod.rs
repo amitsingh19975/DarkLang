@@ -31,10 +31,48 @@ pub const MAP_KIND: u32 = convert::MAP;
 /// The kind of payload of a `#affine.set` attribute.
 pub const SET_KIND: u32 = convert::SET;
 
+crate::define_dialect_ops!(
+    AffineOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Affine,
+    "affine",
+    {
+        MAP => "map",
+        SET => "set",
+        APPLY => "apply",
+        FOR => "for",
+        YIELD => "yield",
+        LOAD => "load",
+        STORE => "store",
+        MIN => "min",
+        MAX => "max",
+        IF => "if",
+        PREFETCH => "prefetch",
+        LINEARIZE_INDEX => "linearize_index",
+        DELINEARIZE_INDEX => "delinearize_index",
+        VECTOR_LOAD => "vector_load",
+        VECTOR_STORE => "vector_store",
+        PARALLEL => "parallel",
+        DMA_START => "dma_start",
+        DMA_WAIT => "dma_wait",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct AffineDialect;
 
 impl IrDialect for AffineDialect {
+    fn op_dialect_id(&self) -> u16 {
+        AffineOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        AffineOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        AffineOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn mlir_op_attrs(
         &self,
         ctx: &crate::parser::ir::context::Context,

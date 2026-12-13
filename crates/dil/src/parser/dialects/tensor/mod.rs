@@ -41,6 +41,37 @@ mod regions;
 #[cfg(test)]
 mod tests;
 
+crate::define_dialect_ops!(
+    TensorOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Tensor,
+    "tensor",
+    {
+        EMPTY => "empty",
+        EXTRACT => "extract",
+        INSERT => "insert",
+        SPLAT => "splat",
+        FROM_ELEMENTS => "from_elements",
+        DIM => "dim",
+        CAST => "cast",
+        RANK => "rank",
+        EXTRACT_SLICE => "extract_slice",
+        INSERT_SLICE => "insert_slice",
+        CONCAT => "concat",
+        COLLAPSE_SHAPE => "collapse_shape",
+        EXPAND_SHAPE => "expand_shape",
+        RESHAPE => "reshape",
+        GENERATE => "generate",
+        PAD => "pad",
+        YIELD => "yield",
+        PARALLEL_INSERT_SLICE => "parallel_insert_slice",
+        GATHER => "gather",
+        SCATTER => "scatter",
+        BITCAST => "bitcast",
+        PACK => "pack",
+        UNPACK => "unpack",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct TensorDialect;
 
@@ -71,6 +102,18 @@ pub(crate) const OPS: &[&str] = &[
 ];
 
 impl IrDialect for TensorDialect {
+    fn op_dialect_id(&self) -> u16 {
+        TensorOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        TensorOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        TensorOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn mlir_ops(&self) -> &'static [&'static str] {
         self.valid_ops()
     }

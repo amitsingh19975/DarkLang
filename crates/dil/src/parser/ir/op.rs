@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 use thin_vec::ThinVec;
 
 use super::{
-    dialect::{ids::DialectPayload, reg::DialectId},
+    dialect::{ids::DialectPayload, op_id::DialectOpId, reg::DialectId},
     flags::OpFlags,
     ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId},
     loc::{LocId, TokenSpanIndex},
@@ -17,6 +17,8 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Op {
     pub name: StringLiteralId,
+    /// Packed `(dialect_id: u16, op_id: u16)` for O(1) builtin op dispatch (`DialectOpId::CUSTOM` for unknown/custom ops).
+    pub op_id: DialectOpId,
     pub name_span: TokenSpanIndex,
 
     /// The owning dialect; invalid when builtin or unresolved.
@@ -70,6 +72,7 @@ impl Op {
     pub fn new(name: StringLiteralId) -> Self {
         Self {
             name,
+            op_id: DialectOpId::CUSTOM,
             name_span: TokenSpanIndex::INVALID,
             dialect: DialectId::INVALID,
             operands: Default::default(),

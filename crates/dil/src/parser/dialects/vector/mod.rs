@@ -196,6 +196,35 @@ pub fn fold_patterns(set: &mut crate::parser::rewrite::PatternSet) {
 
 mod mlir;
 
+crate::define_dialect_ops!(
+    VectorOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Vector,
+    "vector",
+    {
+        SPLAT => "splat",
+        BROADCAST => "broadcast",
+        FMA => "fma",
+        EXTRACTELEMENT => "extractelement",
+        INSERTELEMENT => "insertelement",
+        REDUCTION => "reduction",
+        LOAD => "load",
+        STORE => "store",
+        TRANSFER_READ => "transfer_read",
+        TRANSFER_WRITE => "transfer_write",
+        SHUFFLE => "shuffle",
+        SWIZZLE => "swizzle",
+        SHAPE_CAST => "shape_cast",
+        BITCAST => "bitcast",
+        TRANSPOSE => "transpose",
+        OUTERPRODUCT => "outerproduct",
+        EXTRACT => "extract",
+        INSERT => "insert",
+        CREATE_MASK => "create_mask",
+        PRINT => "print",
+        CONTRACT => "contract",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct VectorDialect;
 
@@ -209,6 +238,18 @@ mod vm;
 pub(crate) use vm::contract_plan;
 
 impl IrDialect for VectorDialect {
+    fn op_dialect_id(&self) -> u16 {
+        VectorOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        VectorOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        VectorOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn mlir_convert(
         &self,
         ctx: &crate::parser::ir::context::Context,

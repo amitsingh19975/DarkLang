@@ -89,6 +89,7 @@ impl Module {
     pub(super) fn init_root(&mut self) {
         let name = self.intern_string("builtin.module");
         let mut op = Op::new(name);
+        op.op_id = super::dialect::op_id::BuiltinOp::MODULE;
         op.flags |= OpFlags::ISOLATED_FROM_ABOVE | OpFlags::SYMBOL_TABLE;
 
         let root = self.ops.insert(op);
@@ -122,6 +123,17 @@ impl Module {
     pub fn module_block(&self) -> BlockId {
         let region = self.ops[self.root].regions[0];
         self.regions[region].blocks[0]
+    }
+
+    /// Returns the operation's full name (`"arith.addi"`, etc.), using the O(1) static `DialectOpId`
+    /// table for known builtin ops and falling back to `get_string(op.name)` for custom ops.
+    #[inline]
+    pub fn op_name(&self, op: OpId) -> &str {
+        let o = &self.ops[op];
+        if let Some(s) = o.op_id.as_str() {
+            return s;
+        }
+        self.get_string(o.name)
     }
 
     pub fn resolve_dialect(

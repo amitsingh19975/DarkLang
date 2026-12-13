@@ -14,10 +14,32 @@ mod convert;
 mod cst_parser;
 mod specs;
 
+crate::define_dialect_ops!(
+    BuiltinOp,
+    crate::parser::ir::dialect::op_id::DialectKind::Builtin,
+    "builtin",
+    {
+        MODULE => "module",
+        UNREALIZED_CONVERSION_CAST => "unrealized_conversion_cast",
+    }
+);
+
 #[derive(Debug, Default)]
 pub struct BuiltinDialect;
 
 impl IrDialect for BuiltinDialect {
+    fn op_dialect_id(&self) -> u16 {
+        BuiltinOp::DIALECT
+    }
+
+    fn op_names(&self) -> &'static [&'static str] {
+        BuiltinOp::NAMES
+    }
+
+    fn lookup_op(&self, name: &str) -> crate::parser::ir::dialect::op_id::DialectOpId {
+        BuiltinOp::from_name(name).unwrap_or(crate::parser::ir::dialect::op_id::DialectOpId::CUSTOM)
+    }
+
     fn mlir_ops(&self) -> &'static [&'static str] {
         &["builtin.module", "builtin.unrealized_conversion_cast"]
     }
