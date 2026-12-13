@@ -546,7 +546,25 @@ fn main() {
         return;
     }
     let words: Vec<String> = std::env::args().skip(1).collect();
-    if words.is_empty() || matches!(words.first().map(String::as_str), Some("-h" | "--help")) {
+    if words.is_empty() || matches!(words.first().map(String::as_str), Some("-h" | "--help" | "help")) {
+        // When inside (or pointed at) a project with a `build.dk`, delegate to `build.dk` so
+        // `dark --help` lists the actual registered plugins and custom commands.
+        let help_args = if words.is_empty() { &[][..] } else { &words[1..] };
+        let target_dir = help_args
+            .first()
+            .filter(|a| !a.starts_with('-') && Path::new(a).is_dir())
+            .map(Path::new)
+            .unwrap_or_else(|| Path::new("."));
+        if target_dir.join("build.dk").is_file() {
+            let lib_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+            match dark_lang_driver::project("help", help_args, lib_dir) {
+                Ok(status) => std::process::exit(status),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         println!(
             "Usage: dark <COMMAND> [OPTIONS]\n\
              \n\

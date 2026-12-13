@@ -400,6 +400,13 @@ main :: fn() {
         "expected custom greet plugin output, got:\n{greeted}"
     );
 
+    // 1b. `dark --help` inside a project with `build.dk` lists registered plugins (including `greet`) and omits unregistered ones (`doc`).
+    let help = dark(&root, &["--help"]);
+    assert!(
+        help.contains("greet") && help.contains("Custom plugin greeting") && !help.contains("  doc "),
+        "expected dynamic workspace help listing `greet` without `doc`, got:\n{help}"
+    );
+
     // 2. Unregistered built-in plugin (`doc`) is rejected cleanly.
     let no_doc = dark(&root, &["doc"]);
     assert!(

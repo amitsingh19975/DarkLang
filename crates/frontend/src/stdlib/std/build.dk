@@ -159,20 +159,51 @@ start :: fn(args: []str) -> Runner {
 }
 
 @private
+printCommandLine :: fn(name: str, about: str, width: usize) {
+    line := f"  {name}"
+    pad := if name.len() < width { width - name.len() } else { 0 }
+    for _ in 0..pad {
+        line.push(' ')
+    }
+    line.push("  ")
+    line.push(about)
+    println(line.view())
+}
+
+@private
 printWorkspaceHelp :: fn(w: Workspace) {
-    println("USAGE: dark <COMMAND> [OPTIONS]")
-    println("")
-    println("COMMANDS:")
+    // Compute alignment width across all registered plugin & imperative commands.
+    width: usize = 16
     for i in 0..w.plugins.len() {
         p := w.plugins[i]
         if p.command() is .some(name) {
-            println(f"  {name}  {p.about()}")
+            if name.len() > width { width = name.len() }
         }
     }
     for i in 0..w.commands.len() {
         c := w.commands[i]
-        println(f"  {c.name}  {c.about}")
+        if c.name.len() > width { width = c.name.len() }
     }
+
+    println("Usage: dark <COMMAND> [OPTIONS]")
+    println("")
+    println("Project commands (from build.dk):")
+    for i in 0..w.plugins.len() {
+        p := w.plugins[i]
+        if p.command() is .some(name) {
+            printCommandLine(name, p.about(), width)
+        }
+    }
+    for i in 0..w.commands.len() {
+        c := w.commands[i]
+        printCommandLine(c.name, c.about, width)
+    }
+    println("")
+    println("Direct toolchain commands:")
+    printCommandLine("<file.dk>", "Compile, check, or run a single Dark source file", width)
+    printCommandLine("dil <file.dil>", "Low-level DIL IR compiler, pass runner, and VM", width)
+    println("")
+    println("Run `dark <command> --help` for command-specific options.")
 }
 
 /// Dispatches the requested subcommand to the matching plugin or command registered on `r.w`.
