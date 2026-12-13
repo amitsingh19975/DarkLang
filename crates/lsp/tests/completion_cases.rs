@@ -54,6 +54,35 @@ const CASES: &[(&str, &str, &[&str], &[&str])] = &[
     ("enum_method", "extend Color {\n    warm :: fn(self) -> bool = true\n}\nmain :: fn(c: Color) -> bool {\n    return c.|\n}\n", &["warm"], &[]),
     ("self_in_ext", "extend P {\n    sum :: fn(self) -> i64 = self.|\n}\n", &["x", "y", "len2"], &[]),
     ("str_method", "main :: fn() -> i64 {\n    s := \"abc\"\n    return s.|\n}\n", &["len"], &[]),
+    // Compiler attributes `@...` and attribute argument completions `@attr(|)`.
+    ("attr_all", "@|\nmain :: fn() -> i64 = 1\n", &["private", "pure", "inline", "repr", "drop", "copy", "explicit", "export", "extern", "contextless", "unsafe", "test", "cold", "hot", "c"], &[]),
+    ("attr_prefix", "@pr|\nmain :: fn() -> i64 = 1\n", &["private"], &["pure"]),
+    ("attr_arg_inline", "@inline(|)\nmain :: fn() -> i64 = 1\n", &["always", "never", "hint"], &[]),
+    ("attr_arg_repr", "@repr(|)\nS :: struct { a: i64 }\n", &["c", "packed", "transparent"], &[]),
+    ("attr_arg_private", "@private(|)\nmain :: fn() -> i64 = 1\n", &["file"], &[]),
+    ("attr_arg_drop", "@drop(|)\nmain :: fn() -> i64 = 1\n", &[".explicit"], &[]),
+    ("attr_arg_copy", "@copy(|)\nS :: struct { a: i64 }\n", &[".explicit"], &[]),
+    ("attr_arg_export", "@export(|)\nmain :: fn() -> i64 = 1\n", &["cc = .c", "cc = .naked"], &[]),
+    // Compile-time directives `#...`.
+    ("hash_all", "main :: fn() -> i64 {\n    #|\n    return 0\n}\n", &["run", "if", "for", "match", "code", "tokens", "insert", "ir", "loc", "known", "assert"], &[]),
+    ("hash_prefix", "main :: fn() -> i64 {\n    #as|\n    return 0\n}\n", &["assert"], &["run"]),
+    ("hash_ir_strict", "main :: fn() -> i64 {\n    #ir.|\n    return 0\n}\n", &["strict"], &[]),
+    // Keyword flavours (`fn.`, `struct.`, `enum.`, `use.`).
+    ("flavour_fn", "op :: fn.|\n", &["op", "trait", "ident", "suffix", "prefix"], &[]),
+    ("flavour_struct", "S :: struct.|\n", &["comptime", "opaque"], &[]),
+    ("flavour_enum", "E :: enum.|\n", &["comptime"], &[]),
+    ("flavour_use", "use.|\n", &["export", "syntax"], &[]),
+    // Primitive types in type position (including f16/bf16/f128/never).
+    ("type_pos_primitives", "main :: fn(x: f|) -> i64 = 1\n", &["f16", "f32", "f64", "f128"], &["for", "false"]),
+    // Inside `trait { ... }`: `Self`, trait generic params, associated types, `self.` methods, `Self.` static/assoc.
+    ("trait_self_type", "Add :: trait($Rhs: type) {\n    Output: type\n    add :: fn(self, rhs: Rhs) -> Se|\n}\n", &["Self"], &[]),
+    ("trait_generic_param", "Add :: trait($Rhs: type) {\n    Output: type\n    add :: fn(self, rhs: Rh|) -> Self\n}\n", &["Rhs"], &[]),
+    ("trait_assoc_type", "Add :: trait($Rhs: type) {\n    Output: type\n    add :: fn(self, rhs: Rhs) -> Out|\n}\n", &["Output"], &[]),
+    ("trait_default_self_method", "Base :: trait {\n    baseVal :: fn(self) -> i64\n}\nSub :: trait: Base {\n    val :: fn(self) -> i64\n    doubled :: fn(self) -> i64 {\n        return self.|\n    }\n}\n", &["val", "baseVal", "doubled"], &[]),
+    ("trait_self_static_and_assoc", "Zero :: trait {\n    Output: type\n    zero :: fn() -> Self\n    make :: fn(self) -> Self {\n        return Self.|\n    }\n}\n", &["zero", "Output"], &["make"]),
+    // Inside `extend T: Tr { ... }`: `Self`, trait params, associated types.
+    ("extend_trait_param", "Add :: trait($Rhs: type) {\n    Output: type\n    add :: fn(self, rhs: Rhs) -> Output\n}\nextend P: Add(P) {\n    Output :: P\n    add :: fn(self, rhs: Rh|) -> Output\n}\n", &["Rhs"], &[]),
+    ("extend_trait_self", "Add :: trait($Rhs: type) {\n    Output: type\n    add :: fn(self, rhs: Rhs) -> Output\n}\nextend P: Add(P) {\n    Output :: P\n    add :: fn(self, rhs: Se|) -> Output\n}\n", &["Self"], &[]),
 ];
 
 #[test]

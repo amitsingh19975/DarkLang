@@ -894,17 +894,180 @@ impl DkAnalysis {
         None
     }
 
-    /// The `Self` type name, offered inside `extend T { .. }` bodies and signatures.
+    /// The enclosing `Trait` entity at `offset` (either directly inside `trait { ... }` or inside one of its members).
+    pub(crate) fn enclosing_trait_entity(&self, offset: usize) -> Option<EntityId> {
+        let session = &self.frontend.session;
+        let mut cur = self.enclosing_entity_at_offset(offset)?;
+        for _ in 0..4 {
+            let ent = *session.entities.get(cur);
+            if ent.kind == EntityKind::Trait {
+                return Some(cur);
+            }
+            cur = ent.owner?;
+        }
+        None
+    }
+
+    /// The `Self` type name, offered inside `extend T { .. }` and `trait { .. }` bodies and signatures.
     pub(crate) fn self_type_item(&self, offset: usize) -> Option<CompletionItem> {
         let session = &self.frontend.session;
-        let e = self.self_type_entity(offset)?;
-        let name = session.stores.identifiers().get(session.entities.get(e).name?);
+        if let Some(e) = self.self_type_entity(offset) {
+            let name = session.stores.identifiers().get(session.entities.get(e).name?);
+            return Some(CompletionItem {
+                label: "Self".to_owned(),
+                kind: Some(CompletionItemKind::CLASS),
+                detail: Some(format!("the extended type, {name}")),
+                ..Default::default()
+            });
+        }
+        let tr = self.enclosing_trait_entity(offset)?;
+        let name = session.stores.identifiers().get(session.entities.get(tr).name?);
         Some(CompletionItem {
             label: "Self".to_owned(),
             kind: Some(CompletionItemKind::CLASS),
-            detail: Some(format!("the extended type, {name}")),
+            detail: Some(format!("implementing type of trait {name}")),
             ..Default::default()
         })
+    }
+
+    /// Generic parameters and associated types in scope from an enclosing `trait` or conforming `extend T: Tr`.
+    pub(crate) fn trait_scope_items(&self, offset: usize) -> Vec<CompletionItem> {
+        use dark_lang_frontend::types::traits::ReqKind;
+        let session = &self.frontend.session;
+        let Some(mut cur) = self.enclosing_entity_at_offset(offset) else {
+            return Vec::new();
+        };
+        if !matches!(session.entities.get(cur).kind, EntityKind::Trait | EntityKind::Extension) {
+            let Some(owner) = session.entities.get(cur).owner else {
+                return Vec::new();
+            };
+            cur = owner;
+        }
+        let traits: Vec<EntityId> = match session.entities.header(cur) {
+            Some(Header::Trait(_)) => vec![cur],
+            Some(Header::Extension { traits, .. }) => traits
+                .iter()
+                .filter_map(|&written| match session.types.get(written) {
+                    Type::Nominal { entity, .. } => Some(*entity),
+                    _ => None,
+                })
+                .collect(),
+            _ => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for tr in traits {
+            let Some(Header::Trait(h)) = session.entities.header(tr) else { continue };
+            let trait_name = session
+                .entities
+                .get(tr)
+                .name
+                .map(|n| session.stores.identifiers().get(n).to_owned())
+                .unwrap_or_default();
+            for p in &h.params {
+                let pname = session.stores.identifiers().get(p.name).to_owned();
+                out.push(CompletionItem {
+                    label: pname,
+                    kind: Some(CompletionItemKind::TYPE_PARAMETER),
+                    detail: Some(format!("parameter of trait {trait_name}")),
+                    ..Default::default()
+                });
+            }
+            for req in &h.required {
+                if req.kind == ReqKind::AssocType {
+                    let aname = session.stores.identifiers().get(req.name).to_owned();
+                    out.push(CompletionItem {
+                        label: aname,
+                        kind: Some(CompletionItemKind::TYPE_PARAMETER),
+                        detail: Some(format!("associated type of trait {trait_name}")),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Methods available on `self.` inside a defaulted method body of a `trait { ... }` (including supertraits).
+    pub(crate) fn trait_self_member_items(&self, offset: usize) -> Vec<CompletionItem> {
+        use dark_lang_frontend::types::traits::ReqKind;
+        let session = &self.frontend.session;
+        let Some(tr) = self.enclosing_trait_entity(offset) else {
+            return Vec::new();
+        };
+        let Some(Header::Trait(h)) = session.entities.header(tr) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for req in h.required.iter().chain(h.provided_methods.iter()) {
+            if req.kind != ReqKind::Method {
+                continue;
+            }
+            let name = session.stores.identifiers().get(req.name).to_owned();
+            if out.iter().any(|i: &CompletionItem| i.label == name) {
+                continue;
+            }
+            let stub = dark_lang_frontend::types::traits::stub(session, req);
+            let trait_name = session
+                .entities
+                .get(req.of)
+                .name
+                .map(|n| session.stores.identifiers().get(n).to_owned())
+                .unwrap_or_default();
+            out.push(CompletionItem {
+                label: name,
+                kind: Some(CompletionItemKind::METHOD),
+                detail: Some(stub.trim().to_owned()),
+                documentation: Some(lsp_types::Documentation::String(format!(
+                    "Method of trait `{trait_name}`."
+                ))),
+                ..Default::default()
+            });
+        }
+        out
+    }
+
+    /// Associated types and static functions available on `Self.` inside a `trait { ... }`.
+    pub(crate) fn trait_self_type_member_items(&self, offset: usize) -> Vec<CompletionItem> {
+        use dark_lang_frontend::types::traits::ReqKind;
+        let session = &self.frontend.session;
+        let Some(tr) = self.enclosing_trait_entity(offset) else {
+            return Vec::new();
+        };
+        let Some(Header::Trait(h)) = session.entities.header(tr) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for req in h.required.iter().chain(h.provided_methods.iter()) {
+            let kind = match req.kind {
+                ReqKind::AssocType => CompletionItemKind::TYPE_PARAMETER,
+                ReqKind::Function => CompletionItemKind::FUNCTION,
+                ReqKind::Method => continue,
+            };
+            let name = session.stores.identifiers().get(req.name).to_owned();
+            if out.iter().any(|i: &CompletionItem| i.label == name) {
+                continue;
+            }
+            let stub = dark_lang_frontend::types::traits::stub(session, req);
+            let trait_name = session
+                .entities
+                .get(req.of)
+                .name
+                .map(|n| session.stores.identifiers().get(n).to_owned())
+                .unwrap_or_default();
+            let doc = match req.kind {
+                ReqKind::AssocType => format!("Associated type of trait `{trait_name}`."),
+                ReqKind::Function => format!("Associated function of trait `{trait_name}`."),
+                ReqKind::Method => unreachable!(),
+            };
+            out.push(CompletionItem {
+                label: name,
+                kind: Some(kind),
+                detail: Some(stub.trim().to_owned()),
+                documentation: Some(lsp_types::Documentation::String(doc)),
+                ..Default::default()
+            });
+        }
+        out
     }
 
     /// A method named after `recv.` under `offset`, found on the receiver's type: for calls the checker could not

@@ -2109,7 +2109,7 @@ fn open_dk(client: &TestClient, uri: &Uri, version: i32, text: &str) {
 
 #[test]
 fn a_request_cancelled_while_queued_is_answered_without_running() {
-    let mut client = TestClient::start();
+    let client = TestClient::start();
     let uri = test_uri("cancel.dk");
     // The server is busy analysing this while the next three messages arrive and queue up behind it.
     open_dk(&client, &uri, 1, "add :: fn(a: i32, b: i32) -> i32 = a + b\n");
@@ -2156,7 +2156,7 @@ fn saving_a_file_refreshes_the_diagnostics_of_other_open_files() {
     let lib = Uri::from_str(&format!("file://{}", dir.join("lib.dk").display())).unwrap();
     let main = Uri::from_str(&format!("file://{}", dir.join("main.dk").display())).unwrap();
 
-    let mut client = TestClient::start();
+    let client = TestClient::start();
     open_dk(&client, &lib, 1, lib_src);
     let _ = client.recv_diagnostics();
     open_dk(&client, &main, 1, main_src);

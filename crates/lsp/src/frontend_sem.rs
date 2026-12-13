@@ -25,8 +25,8 @@ use lsp_types::{
 };
 
 use crate::frontend_doc::{
-    BUILTIN_DK_COMPLETIONS, DkAnalysis, entity_name_span, fn_signature_line, is_dk_keyword,
-    node_span, node_text, param_node_of_fn, word_at_offset,
+    BUILTIN_DK_ATTRS, BUILTIN_DK_COMPLETIONS, BUILTIN_DK_DIRECTIVES, DkAnalysis, entity_name_span,
+    fn_signature_line, is_dk_keyword, node_span, node_text, param_node_of_fn, word_at_offset,
 };
 
 const TT_COMMENT: u32 = 0;
@@ -1282,13 +1282,27 @@ impl DkAnalysis {
     fn names_a_type(&self, item: &CompletionItem) -> bool {
         let detail = item.detail.as_deref().unwrap_or("");
         match item.kind {
-            Some(CompletionItemKind::STRUCT | CompletionItemKind::ENUM | CompletionItemKind::INTERFACE | CompletionItemKind::MODULE) => true,
+            Some(
+                CompletionItemKind::STRUCT
+                | CompletionItemKind::ENUM
+                | CompletionItemKind::INTERFACE
+                | CompletionItemKind::MODULE
+                | CompletionItemKind::TYPE_PARAMETER,
+            ) => true,
             Some(CompletionItemKind::KEYWORD) => {
                 detail == "primitive type" || matches!(item.label.as_str(), "fn" | "some" | "dyn")
             }
             Some(CompletionItemKind::FUNCTION) => detail.ends_with("-> type") || detail.contains("-> type "),
             Some(CompletionItemKind::VARIABLE) => detail == "type",
-            Some(CompletionItemKind::CONSTANT) => item.label.starts_with(|c: char| c.is_uppercase()) && !item.label.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()) || detail == "type",
+            Some(CompletionItemKind::CONSTANT) => {
+                is_primitive(&item.label)
+                    || (item.label.starts_with(|c: char| c.is_uppercase())
+                        && !item
+                            .label
+                            .chars()
+                            .all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()))
+                    || detail == "type"
+            }
             _ => item.label == "Self",
         }
     }
@@ -1331,6 +1345,11 @@ impl DkAnalysis {
             return items;
         }
 
+        // Attribute argument completion (`@inline(|)`, `@repr(|)`, `@private(|)`, `@drop(|)`, etc.).
+        if let Some(items) = attr_arg_items(before) {
+            return items;
+        }
+
         // Inside a foreign import `@c(...)`: header names / option keys.
         if let Some(items) = self.interop_completion(offset) {
             return items;
@@ -1338,37 +1357,24 @@ impl DkAnalysis {
 
         // Attribute completion `@...`.
         if prev == Some(b'@') {
-            for &(label, kind, detail, doc) in BUILTIN_DK_COMPLETIONS {
-                if let Some(rest) = label.strip_prefix('@') {
-                    items.push(builtin_item(rest, kind, detail, doc));
-                }
-            }
-            for a in [
-                "private", "export", "extern", "unsafe", "noexit", "cold", "hot", "drop", "doc",
-                "compiler", "library", "operator", "caller", "invariant", "test",
-            ] {
-                if !items.iter().any(|i| i.label == a) {
-                    items.push(CompletionItem {
-                        label: a.to_owned(),
-                        kind: Some(CompletionItemKind::PROPERTY),
-                        ..Default::default()
-                    });
-                }
+            for &(name, detail, doc) in BUILTIN_DK_ATTRS {
+                items.push(builtin_item(name, CompletionItemKind::PROPERTY, detail, doc));
             }
             return items;
         }
         // Comptime directives `#...`.
         if prev == Some(b'#') {
-            for d in ["run", "insert", "code", "tokens", "if", "match", "for", "ir", "loc", "known", "assert"] {
-                items.push(CompletionItem {
-                    label: d.to_owned(),
-                    kind: Some(CompletionItemKind::KEYWORD),
-                    ..Default::default()
-                });
+            for &(name, detail, snippet, doc) in BUILTIN_DK_DIRECTIVES {
+                let mut item = builtin_item(name, CompletionItemKind::KEYWORD, detail, doc);
+                if snippets && let Some(snip) = snippet {
+                    item.insert_text = Some(snip.to_owned());
+                    item.insert_text_format = Some(InsertTextFormat::SNIPPET);
+                }
+                items.push(item);
             }
             return items;
         }
-        // Member / tag completion `expr.|`.
+        // Member / tag / flavour completion `expr.|`.
         if prev == Some(b'.') && !before[..ws - 1].ends_with('.') {
             let dot = ws - 1;
             let recv_end = before[..dot].trim_end().len();
@@ -1377,6 +1383,10 @@ impl DkAnalysis {
                 && before.as_bytes()[recv_end - 1] != b','
                 && before.as_bytes()[recv_end - 1] != b'='
                 && dot == recv_end;
+            // Keyword flavour completion: `fn.|`, `struct.|`, `enum.|`, `use.|`.
+            if has_receiver && let Some(items) = keyword_flavour_items(&before[..recv_end]) {
+                return items;
+            }
             // `T.Info.|`, `T.Info.flags.|`: the members of the reflection record.
             if has_receiver && let Some(items) = self.type_info_member_items(recv_end) {
                 return items;
@@ -1391,6 +1401,25 @@ impl DkAnalysis {
             // `T.|`, `i32.|`: `Info` beside whatever else the type has.
             if has_receiver && self.receiver_is_type(recv_end, offset) {
                 items.extend(self.info_item());
+            }
+            // `self.` inside a defaulted method of a `trait { ... }`: offer the trait's own & supertrait methods.
+            // `Self.` inside a `trait { ... }`: offer associated types and static trait functions.
+            if has_receiver {
+                match self.dotted_path_ending_at(recv_end).as_deref() {
+                    Some("self") => {
+                        let trait_methods = self.trait_self_member_items(offset);
+                        if !trait_methods.is_empty() {
+                            items.extend(trait_methods);
+                        }
+                    }
+                    Some("Self") => {
+                        let trait_static = self.trait_self_type_member_items(offset);
+                        if !trait_static.is_empty() {
+                            items.extend(trait_static);
+                        }
+                    }
+                    _ => {}
+                }
             }
             if has_receiver {
                 let mut found = !items.is_empty();
@@ -1657,7 +1686,7 @@ impl DkAnalysis {
         // 4. Primitive types.
         for p in [
             "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "usize",
-            "isize", "f32", "f64", "bool", "str", "char", "type",
+            "isize", "f16", "bf16", "f32", "f64", "f128", "bool", "str", "char", "type", "never",
         ] {
             items.push(CompletionItem {
                 label: p.to_owned(),
@@ -1698,7 +1727,20 @@ impl DkAnalysis {
         for &(label, kind, detail, doc) in BUILTIN_DK_COMPLETIONS {
             items.push(builtin_item(label, kind, detail, doc));
         }
+        if !types_only {
+            for &(name, detail, doc) in BUILTIN_DK_ATTRS {
+                let mut item = builtin_item(
+                    &format!("@{name}"),
+                    CompletionItemKind::PROPERTY,
+                    detail,
+                    doc,
+                );
+                item.sort_text = Some(format!("~@{name}"));
+                items.push(item);
+            }
+        }
         items.extend(self.self_type_item(offset));
+        items.extend(self.trait_scope_items(offset));
         items.extend(self.trait_member_items(offset, prefix_start, snippets));
         items.extend(self.auto_import_items(&self.text[prefix_start..offset.min(self.text.len())]));
         dedup_items(&mut items);
@@ -2385,6 +2427,133 @@ fn builtin_item(label: &str, kind: CompletionItemKind, detail: &str, doc: &str) 
     }
 }
 
+/// Argument completions inside `@attr(...)` such as `@inline(|)`, `@repr(|)`, `@private(|)`, `@drop(|)`.
+fn attr_arg_items(before: &str) -> Option<Vec<CompletionItem>> {
+    let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+    let open = line.rfind('(')?;
+    // Must not have closed the paren before the cursor.
+    if line[open + 1..].contains(')') {
+        return None;
+    }
+    let head = line[..open].trim_end();
+    let at = head.rfind('@')?;
+    let attr = &head[at + 1..];
+    if attr.is_empty() || !attr.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    let inside = line[open + 1..].trim_start();
+    let after_dot = inside.ends_with('.')
+        || inside
+            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            .ends_with('.');
+    let entries: &[(&str, CompletionItemKind, &str, &str)] = match attr {
+        "inline" => &[
+            ("always", CompletionItemKind::ENUM_MEMBER, "Force inlining (`alwaysinline`)", "Force the inliner to inline this function regardless of cost."),
+            ("never", CompletionItemKind::ENUM_MEMBER, "Forbid inlining (`noinline`)", "Prevent this function from ever being inlined."),
+            ("hint", CompletionItemKind::ENUM_MEMBER, "Hint inlining (`inlinehint`)", "Prefer inlining this function when profitable."),
+        ],
+        "repr" => &[
+            ("c", CompletionItemKind::ENUM_MEMBER, "C ABI layout", "Fixed C field order, no field reordering, and no enum niche optimization."),
+            ("packed", CompletionItemKind::ENUM_MEMBER, "Bit-packed layout", "Pack fields tightly into a bit-packed integer."),
+            ("transparent", CompletionItemKind::ENUM_MEMBER, "Transparent wrapper layout", "Use the exact ABI representation of the single non-zero-sized field."),
+        ],
+        "private" => &[
+            ("file", CompletionItemKind::ENUM_MEMBER, "File-private visibility", "Restrict visibility to the declaring file only (instead of the whole package)."),
+        ],
+        "drop" => {
+            if after_dot {
+                &[("explicit", CompletionItemKind::ENUM_MEMBER, "Explicit linear consumer", "Require callers to consume values explicitly via a `@drop(.explicit)` method.")]
+            } else {
+                &[(".explicit", CompletionItemKind::ENUM_MEMBER, "Explicit linear consumer", "Require callers to consume values explicitly via a `@drop(.explicit)` method.")]
+            }
+        }
+        "copy" => {
+            if after_dot {
+                &[("explicit", CompletionItemKind::ENUM_MEMBER, "Explicit copy only", "Disable implicit bitwise copying; copying must be explicit.")]
+            } else {
+                &[(".explicit", CompletionItemKind::ENUM_MEMBER, "Explicit copy only", "Disable implicit bitwise copying; copying must be explicit.")]
+            }
+        }
+        "doc" => &[
+            ("hidden", CompletionItemKind::PROPERTY, "Hide from generated docs", "Omit this declaration from `dark doc` output."),
+            ("include", CompletionItemKind::PROPERTY, "Include external doc file", "Include documentation from an external Markdown file (`@doc(include = \"...\")`)."),
+        ],
+        "fact" => &[
+            ("join = .or", CompletionItemKind::PROPERTY, "Disjunctive lattice join", "E-class fact holds if any node in the class establishes it."),
+            ("join = .and", CompletionItemKind::PROPERTY, "Conjunctive lattice join", "E-class fact holds only if all nodes agree."),
+            ("join = .agree", CompletionItemKind::PROPERTY, "Agreement lattice join", "E-class fact joins by agreement."),
+            ("join = .intersect", CompletionItemKind::PROPERTY, "Intersection lattice join", "E-class fact joins by interval/set intersection."),
+        ],
+        "cost" => &[
+            ("alloc", CompletionItemKind::PROPERTY, "Allocation cost tier", "Allocation count/cost in the lexicographic `(alloc, work, cycles)` cost model."),
+            ("work", CompletionItemKind::PROPERTY, "Asymptotic work tier", "Asymptotic complexity: `.const`, `.logN`, `.linear`, `.nLogN`, or `.quad`."),
+            ("cycles", CompletionItemKind::PROPERTY, "Estimated cycle count", "Fine-grained cycle estimate for tie-breaking."),
+        ],
+        "export" => &[
+            ("cc = .c", CompletionItemKind::PROPERTY, "C calling convention", "Export with the platform C ABI calling convention."),
+            ("cc = .dark", CompletionItemKind::PROPERTY, "Dark calling convention", "Export with Dark's default calling convention."),
+            ("cc = .naked", CompletionItemKind::PROPERTY, "Naked function (no prologue/epilogue)", "Emit no prologue or epilogue (for assembly entry points)."),
+        ],
+        "extern" => &[
+            ("cc = .c", CompletionItemKind::PROPERTY, "C calling convention", "Call using the platform C ABI calling convention."),
+            ("cc = .dark", CompletionItemKind::PROPERTY, "Dark calling convention", "Call using Dark's default calling convention."),
+        ],
+        "operator" => &[
+            ("precedence", CompletionItemKind::PROPERTY, "Operator precedence level", "Numeric precedence (higher binds tighter)."),
+            ("assoc", CompletionItemKind::PROPERTY, "Operator associativity", "Associativity: `.left`, `.right`, or `.none`."),
+        ],
+        _ => return None,
+    };
+    Some(
+        entries
+            .iter()
+            .map(|&(label, kind, detail, doc)| builtin_item(label, kind, detail, doc))
+            .collect(),
+    )
+}
+
+/// Flavour completions after `fn.`, `struct.`, `enum.`, `use.`.
+fn keyword_flavour_items(recv: &str) -> Option<Vec<CompletionItem>> {
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = recv.as_bytes();
+    let mut start = bytes.len();
+    while start > 0 && is_id(bytes[start - 1]) {
+        start -= 1;
+    }
+    // Must not be part of a dotted chain like `foo.fn.`
+    if start > 0 && bytes[start - 1] == b'.' {
+        return None;
+    }
+    let kw = &recv[start..];
+    let entries: &[(&str, &str, &str)] = match kw {
+        "fn" => &[
+            ("op", "Operator function (`+ :: fn.op(...)`)", "Declares an infix or prefix operator overload."),
+            ("trait", "Compile-time trait function (`Name :: fn.trait(...)`)", "Declares a procedural trait registering requirements via `Requires($T)`."),
+            ("ident", "Identifier resolver (`fn.ident`)", "Declares a compile-time custom identifier resolver."),
+            ("suffix", "Literal suffix function (`fn.suffix`)", "Declares a custom numeric/string literal suffix."),
+            ("prefix", "Literal prefix function (`fn.prefix`)", "Declares a custom literal prefix."),
+        ],
+        "struct" => &[
+            ("comptime", "Compile-time-only struct (`struct.comptime`)", "Declares a struct that exists only at compile time (erased at runtime)."),
+            ("opaque", "Opaque handle struct (`struct.opaque`)", "Declares an opaque struct whose fields are not exposed."),
+        ],
+        "enum" => &[
+            ("comptime", "Compile-time-only enum (`enum.comptime`)", "Declares an enum that exists only at compile time."),
+        ],
+        "use" => &[
+            ("export", "Re-export imported items (`use.export ...`)", "Imports and re-exports items as part of this module's public API."),
+            ("syntax", "Import custom syntax forms (`use.syntax ...`)", "Imports custom syntax forms into this file's parser."),
+        ],
+        _ => return None,
+    };
+    Some(
+        entries
+            .iter()
+            .map(|&(label, detail, doc)| builtin_item(label, CompletionItemKind::KEYWORD, detail, doc))
+            .collect(),
+    )
+}
+
 fn item_for_entity(a: &DkAnalysis, name: &str, e: EntityId) -> CompletionItem {
     let session = &a.frontend.session;
     let kind = match session.entities.get(e).kind {
@@ -2396,12 +2565,22 @@ fn item_for_entity(a: &DkAnalysis, name: &str, e: EntityId) -> CompletionItem {
         EntityKind::Variable => CompletionItemKind::VARIABLE,
         _ => CompletionItemKind::TEXT,
     };
+    let detail = match session.entities.get(e).kind {
+        EntityKind::Function(_) => a.entity_prototype(e).map(|(_, s)| s),
+        EntityKind::Constant
+            if matches!(
+                session.entities.header(e),
+                Some(Header::Constant(dark_lang_frontend::comptime::value::CtValue::Type(_)))
+            ) =>
+        {
+            Some("type".to_owned())
+        }
+        _ => None,
+    };
     CompletionItem {
         label: name.to_owned(),
         kind: Some(kind),
-        detail: matches!(session.entities.get(e).kind, EntityKind::Function(_))
-            .then(|| a.entity_prototype(e).map(|(_, s)| s))
-            .flatten(),
+        detail,
         data: Some(a.entity_data(e)),
         ..Default::default()
     }
@@ -2481,7 +2660,7 @@ fn entity_token(
 }
 
 fn is_primitive(w: &str) -> bool {
-    if matches!(w, "bool" | "str" | "char" | "usize" | "isize" | "type") {
+    if matches!(w, "bool" | "str" | "char" | "usize" | "isize" | "type" | "bf16" | "never") {
         return true;
     }
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());

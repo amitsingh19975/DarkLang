@@ -432,17 +432,50 @@ impl DkAnalysis {
             return Some(h);
         }
 
-        // 2. Built-in Dark keyword / attribute / rewrite fact hover.
-        if let Some((word, span)) = word_at_offset(&self.text, offset)
-            && let Some(md) = builtin_dk_keyword_hover(&word)
-        {
-            return Some(Hover {
-                contents: HoverContents::Markup(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: md.to_owned(),
-                }),
-                range: Some(self.line_index.range(&self.text, span)),
-            });
+        // 2. Built-in Dark `@attribute`, `#directive`, and keyword / rewrite fact hover.
+        let word_hit = word_at_offset(&self.text, offset).or_else(|| {
+            matches!(self.text.as_bytes().get(offset), Some(b'@' | b'#'))
+                .then(|| word_at_offset(&self.text, offset + 1))
+                .flatten()
+        });
+        if let Some((word, span)) = word_hit {
+            let prev = span
+                .start()
+                .checked_sub(1)
+                .and_then(|i| self.text.as_bytes().get(i).copied());
+            let (md, range_span) = match prev {
+                Some(b'@') => (
+                    builtin_dk_attr_hover(&word),
+                    Span::new(span.start().saturating_sub(1), span.end()),
+                ),
+                Some(b'#') => (
+                    builtin_dk_hash_hover(&word),
+                    Span::new(span.start().saturating_sub(1), span.end()),
+                ),
+                _ => (builtin_dk_keyword_hover(&word), span),
+            };
+            if let Some(md) = md {
+                return Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: md.to_owned(),
+                    }),
+                    range: Some(self.line_index.range(&self.text, range_span)),
+                });
+            }
+            if word == "Self"
+                && let Some(tr) = self.enclosing_trait_entity(offset)
+                && let Some(name) = self.frontend.session.entities.get(tr).name
+            {
+                let tname = self.frontend.session.stores.identifiers().get(name);
+                return Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: format!("```dark\nSelf\n```\nImplementing type of trait `{tname}`."),
+                    }),
+                    range: Some(self.line_index.range(&self.text, span)),
+                });
+            }
         }
 
         // 2b. A trait's parameter (`Rhs`), in the trait or in an `extend` of it.
@@ -1644,48 +1677,241 @@ pub(crate) fn is_dk_keyword(word: &str) -> bool {
     )
 }
 
+/// Built-in `@...` compiler attributes: `(name_without_at, detail, markdown_doc)`.
+pub(crate) const BUILTIN_DK_ATTRS: &[(&str, &str, &str)] = &[
+    (
+        "private",
+        "Restrict visibility to package or file (`@private` / `@private(file)`)",
+        "```dark\n@private       helper :: fn() { ... }   // visible within the declaring package\n@private(file) secret :: fn() { ... }   // visible only within this file\n```\n\nRestricts declaration or field visibility. Without an argument, visible across the declaring package; `@private(file)` restricts visibility to the current file.",
+    ),
+    (
+        "pure",
+        "Mark function or operator as pure (`pure` in IR)",
+        "```dark\n@pure f :: fn(x: i64) -> i64 = x * 2\n@pure + :: fn.op(a: Vec2, b: Vec2) -> Vec2 = ...\n@pure @extern(libm, cc = .c) sqrt :: fn(x: f64) -> f64\n```\n\nPromises the function, operator, or `@extern` declaration has no observable external side effects. Verified on bodies, enables CSE/LICM/comptime caching, and implies `@noexit`.",
+    ),
+    (
+        "inline",
+        "Function inlining hint (`@inline` / `@inline(always)` / `@inline(never)` / `@inline(hint)`)",
+        "```dark\n@inline         f :: fn(...) -> R   // inline hint (inlinehint)\n@inline(always) g :: fn(...) -> R   // force inlining (alwaysinline)\n@inline(never)  h :: fn(...) -> R   // forbid inlining (noinline)\n@inline(hint)   k :: fn(...) -> R   // explicit inline hint\n```\n\nControls DIL `inline`, MLIR tiering, and LLVM inlining (`inlinehint`, `alwaysinline`, `noinline`).",
+    ),
+    (
+        "inline(always)",
+        "Force function inlining (`alwaysinline`)",
+        "```dark\n@inline(always) f :: fn(...) -> R\n```\n\nForces inlining of this function in DIL, MLIR tiering, and LLVM regardless of cost heuristics (`alwaysinline`).",
+    ),
+    (
+        "inline(never)",
+        "Forbid function inlining (`noinline`)",
+        "```dark\n@inline(never) f :: fn(...) -> R\n```\n\nPrevents this function from being inlined in DIL, MLIR tiering, and LLVM (`noinline`).",
+    ),
+    (
+        "inline(hint)",
+        "Hint function inlining (`inlinehint`)",
+        "```dark\n@inline(hint) f :: fn(...) -> R\n```\n\nHints to the inliner that this function is a good candidate for inlining (`inlinehint`).",
+    ),
+    (
+        "repr",
+        "Control memory layout (`@repr(c)` / `@repr(packed)` / `@repr(transparent)`)",
+        "```dark\n@repr(c)           CVertex :: struct { x: f32, y: f32 }\n@repr(packed)      Flags   :: struct { a: u3, b: u5 }\n@repr(transparent) Handle  :: struct { raw: usize }\n```\n\nControls physical struct/enum representation:\n- `c`: C ABI field order, no field reordering, no enum niche optimization\n- `packed`: bit-packed integer layout\n- `transparent`: identical ABI representation to its single non-zero-sized field",
+    ),
+    (
+        "drop",
+        "Destructor or explicit linear consumer (`@drop` / `@drop(.explicit, msg?)`)",
+        "```dark\n@drop\ndrop :: fn(inout self) { ... }\n\n@drop(.explicit, \"call .commit() or .rollback()\")\ncommit :: fn(move self) { ... }\n```\n\nMarks a type's automatic destructor (`@drop`) or an explicit linear-type consumer (`@drop(.explicit)`). Linear types must be consumed before leaving scope.",
+    ),
+    (
+        "copy",
+        "Explicit-copy policy (`@copy(.explicit)`)",
+        "```dark\n@copy(.explicit)\nBuffer :: struct { ... }\n```\n\nMarks a struct/enum as non-implicitly-copyable: copying requires an explicit copy/clone call rather than silent bitwise duplication.",
+    ),
+    (
+        "explicit",
+        "Require explicit `extend T: Trait` conformance",
+        "```dark\n@explicit\nSend :: trait { }\n```\n\nMarks a trait so types only satisfy it via an explicit `extend T: Trait` declaration rather than structural member matching.",
+    ),
+    (
+        "export",
+        "Export function symbol (`@export`, `@export(\"name\", cc = .c | .naked)`)",
+        "```dark\n@export\n@export(\"my_entry\", cc = .c)\n@export(\"__start\", cc = .naked)\n```\n\nExports a function with an unmangled symbol name and optional calling convention (`cc = .c`, `.dark`, `.naked`).",
+    ),
+    (
+        "extern",
+        "External FFI declaration (`@extern` / `@extern(lib, cc = .c)`)",
+        "```dark\n@extern(\"puts\", cc = .c)\nputs :: fn(s: Ptr(u8)) -> i32\n```\n\nDeclares an external symbol resolved from a linked C/system library or runtime.",
+    ),
+    (
+        "library",
+        "Declare an external native library for `@extern`",
+        "```dark\n@library(\"m\")\nlibm :: struct {}\n```\n\nAssociates a library handle with a native library name passed to the linker.",
+    ),
+    (
+        "contextless",
+        "Function does not receive or read ambient `context`",
+        "```dark\n@contextless\nfast :: fn(x: i64) -> i64 = x + 1\n\ntake :: fn(cb: @contextless fn(i64) -> i64) -> i64 = cb(1)\n```\n\nMarks a function or function type as not taking the implicit thread `context` parameter. Reading `context` inside one without establishing a local `context = ...` is reported as `E357`.",
+    ),
+    (
+        "unsafe",
+        "Mark function as requiring an `unsafe { ... }` block to call",
+        "```dark\n@unsafe\nfromRaw :: fn(p: Ptr(u8), len: usize) -> Slice(u8) { ... }\n```\n\nCallers must invoke this function inside an `unsafe { ... }` block.",
+    ),
+    (
+        "noexit",
+        "Promise function does not terminate the process",
+        "```dark\n@noexit\ncompute :: fn(x: i64) -> i64 = x * 2\n```\n\nPromises the function will not call `exit`/`abort` or trap unconditionally. Implied by `@pure`.",
+    ),
+    (
+        "cold",
+        "Mark function as unlikely to execute (`cold`)",
+        "```dark\n@cold\nonError :: fn(msg: str) { ... }\n```\n\nHints to the optimizer and code layout passes that this function is rarely executed (enables cold outlining and branch probability hints).",
+    ),
+    (
+        "hot",
+        "Mark function as frequently executed (`hot`)",
+        "```dark\n@hot\ninnerLoop :: fn(...) { ... }\n```\n\nHints to the optimizer that this function is on a hot execution path.",
+    ),
+    (
+        "test",
+        "Mark function as a runnable test case (`dark test`)",
+        "```dark\n@test\nadditionWorks :: fn() {\n    assert(1 + 1 == 2)\n}\n```\n\nRegisters a zero-argument function for discovery and execution by `dark test`.",
+    ),
+    (
+        "operator",
+        "Declare operator precedence and associativity",
+        "```dark\n@operator(precedence = 10, assoc = .left)\n+ :: fn.op(a: i64, b: i64) -> i64\n```\n\nConfigures custom or standard operator precedence and associativity in the parser.",
+    ),
+    (
+        "fact",
+        "E-class lattice fact attribute (`hl-egraph`)",
+        "```dark\n@fact Sorted :: fn(xs: i64) -> bool\n@fact(join = .intersect) Bound :: fn(x: i64) -> bool\n```\n\nDeclares an e-class lattice fact (`join = .or | .and | .agree | .intersect`) propagated during `hl-egraph` saturation.",
+    ),
+    (
+        "cost",
+        "Lexicographic cost model attribute (`hl-egraph`)",
+        "```dark\n@cost(alloc = 0, work = .logN, cycles = 18)\n```\n\nSets a function's lexicographic `(alloc, work, cycles)` cost for Stage 1 `hl-egraph` DAG extraction (`work`: `.const`, `.logN`, `.linear`, `.nLogN`, `.quad`).",
+    ),
+    (
+        "compiler",
+        "Bind declaration to a well-known compiler hook (`@compiler(...)`)",
+        "```dark\n@compiler(Literal.default.int)\n```\n\nBinds a trusted stdlib declaration to a compiler hook (such as default literal types, `Context`, `Option`, `Result`, or `TypeInfo`).",
+    ),
+    (
+        "doc",
+        "Documentation metadata (`@doc(hidden)` / `@doc(include = \"...\")`)",
+        "```dark\n@doc(hidden)\ninternalHelper :: fn() {}\n```\n\nControls generated documentation visibility or includes external markdown.",
+    ),
+    (
+        "caller",
+        "Capture call-site source location (`Loc`)",
+        "```dark\ncheck :: fn(cond: bool, @caller loc: Loc = Loc.here()) { ... }\n```\n\nInjects the caller's source location into a defaulted `Loc` parameter.",
+    ),
+    (
+        "invariant",
+        "Attach a type or loop invariant predicate",
+        "```dark\n@invariant(self.len <= self.cap)\n```\n\nDeclares a checked or assumed invariant for verification and range propagation.",
+    ),
+    (
+        "c",
+        "Import C header (`use @c(\"header.h\", ...)`)",
+        "```dark\nuse @c(\"math.h\") as cmath\n```\n\nImports C declarations via Clang directly as a Dark module.",
+    ),
+    (
+        "cpp",
+        "Import C++ header (`use @cpp(\"header.hpp\", ...)`)",
+        "```dark\nuse @cpp(\"vec.hpp\") as cpp_vec\n```\n\nImports C++ declarations via Clang.",
+    ),
+    (
+        "objc",
+        "Import Objective-C framework/header (`use @objc(...)`)",
+        "```dark\nuse @objc(\"Foundation/Foundation.h\") as foundation\n```\n\nImports Objective-C declarations.",
+    ),
+    (
+        "swift",
+        "Import Swift module (`use @swift(...)`)",
+        "```dark\nuse @swift(\"MyKit\") as kit\n```\n\nImports a Swift module via the Swift interop bridge.",
+    ),
+    (
+        "python",
+        "Import Python module (`use @python(\"module\")`)",
+        "```dark\nuse @python(\"math\") as pymath\n```\n\nImports a Python module through the Python interop bridge.",
+    ),
+];
+
+/// Built-in `#...` compile-time directives: `(name_without_hash, detail, optional_snippet, markdown_doc)`.
+pub(crate) const BUILTIN_DK_DIRECTIVES: &[(&str, &str, Option<&str>, &str)] = &[
+    (
+        "run",
+        "Evaluate expression or block at compile time",
+        Some("run ${1:expr}"),
+        "```dark\nTABLE :: #run buildTable()\nx := #run { compute() }\n```\n\nExecutes the expression or block at compile time on the DIL VM and splices its resulting constant value into the program.",
+    ),
+    (
+        "if",
+        "Compile-time conditional branch",
+        Some("if ${1:cond} {\n\t$0\n}"),
+        "```dark\n#if Target.os == .macos {\n    ...\n} else {\n    ...\n}\n```\n\nEvaluates the condition at compile time and only typechecks and lowers the selected branch.",
+    ),
+    (
+        "for",
+        "Compile-time unrolled loop",
+        Some("for ${1:item} in ${2:items} {\n\t$0\n}"),
+        "```dark\n#for field in fieldsOf(T) {\n    ...\n}\n```\n\nUnrolls a loop at compile time over a compile-time sequence (such as struct fields or variants).",
+    ),
+    (
+        "match",
+        "Compile-time pattern match",
+        Some("match ${1:val} {\n\t$0\n}"),
+        "```dark\n#match T.Info.kind {\n    .int => ...,\n    _ => ...,\n}\n```\n\nSelects and typechecks only the matching arm at compile time.",
+    ),
+    (
+        "code",
+        "Quote Dark syntax as a compile-time `Code` value",
+        Some("code {\n\t$0\n}"),
+        "```dark\n#code {\n    #insert(expr) + 1\n}\n```\n\nConstructs a hygienic compile-time `Code` quote that can be returned from compile-time functions and spliced with `#insert(...)`.",
+    ),
+    (
+        "tokens",
+        "Quote raw balanced tokens as a `TokenStream`",
+        Some("tokens {\n\t$0\n}"),
+        "```dark\n#tokens {\n    #insert(toks)\n}\n```\n\nCaptures raw balanced tokens into a compile-time `TokenStream` (used by custom syntax/macro forms).",
+    ),
+    (
+        "insert",
+        "Splice a compile-time `Code` / `TokenStream` / identifier",
+        Some("insert(${1:expr})"),
+        "```dark\n#insert(codeExpr)\nval.#insert(fieldName)\n```\n\nSplices a compile-time `Code` quote, `TokenStream`, or computed member name into the surrounding code or quote.",
+    ),
+    (
+        "ir",
+        "Inline DIL IR snippet (`#ir { ... }` / `#ir.strict { ... }`)",
+        Some("ir {\n\t$0\n}"),
+        "```dark\n#ir {\n    %r = arith.addi %a, %b : i64\n    scf.yield %r : i64\n}\n```\n\nEmbeds raw DIL IR directly inside a Dark function body. Use `#ir.strict` to forbid implicit captures from surrounding build state.",
+    ),
+    (
+        "loc",
+        "Current source location (`Loc`)",
+        None,
+        "```dark\nhere := #loc\n```\n\nEvaluates to the current file/line/column `Loc` record at compile time.",
+    ),
+    (
+        "known",
+        "Test whether a value is known at compile time",
+        Some("known(${1:x})"),
+        "```dark\n#if #known(n) { fastPath(n) } else { generalPath(n) }\n```\n\nReturns `true` if the expression or `$$` parameter has a compile-time-known value in the current instantiation.",
+    ),
+    (
+        "assert",
+        "Compile-time assertion",
+        Some("assert(${1:cond}, \"${2:message}\")"),
+        "```dark\n#assert(T.Info.size <= 64, \"type too large\")\n```\n\nFails compilation with a diagnostic if the compile-time boolean condition evaluates to `false`.",
+    ),
+];
+
 pub(crate) const BUILTIN_DK_COMPLETIONS: &[(&str, lsp_types::CompletionItemKind, &str, &str)] = &[
     (
         "rewrite",
         lsp_types::CompletionItemKind::KEYWORD,
         "Algebraic rewrite block (`hl-egraph`)",
         "Declares directed (`=>`), bidirectional (`<=>`), `@fact` propagation, or multi-pattern join rewrite rules optimized by Stage 1 `hl-egraph` with DAG-aware `@cost` extraction.",
-    ),
-    (
-        "@pure",
-        lsp_types::CompletionItemKind::KEYWORD,
-        "Mark function or operator as pure (`pure` in IR)",
-        "Promises the function or operator (`fn`, `fn.op.*`, `@extern`) has no observable external side effects. Verified on bodies by `verify-purity` and implies `@noexit`.",
-    ),
-    (
-        "@inline",
-        lsp_types::CompletionItemKind::PROPERTY,
-        "Function inlining hint (`inlinehint`)",
-        "Hints the DIL/MLIR/LLVM inliner to prefer inlining this function (`@inline` / `@inline(hint)` → `inlinehint`). Use `@inline(always)` to force inlining (`alwaysinline`) or `@inline(never)` to forbid it (`noinline`).",
-    ),
-    (
-        "@inline(always)",
-        lsp_types::CompletionItemKind::PROPERTY,
-        "Force function inlining (`alwaysinline`)",
-        "Forces inlining of this function in DIL, MLIR tiering, and LLVM regardless of cost heuristics (`alwaysinline`).",
-    ),
-    (
-        "@inline(never)",
-        lsp_types::CompletionItemKind::PROPERTY,
-        "Forbid function inlining (`noinline`)",
-        "Prevents this function from being inlined in DIL, MLIR tiering, and LLVM (`noinline`).",
-    ),
-    (
-        "@fact",
-        lsp_types::CompletionItemKind::PROPERTY,
-        "E-class lattice fact attribute",
-        "Marks a compile-time predicate function as a lattice fact (`@fact` or `@fact(join = .or | .and | .agree | .intersect)`) propagated across e-classes by `hl-egraph`.",
-    ),
-    (
-        "@cost",
-        lsp_types::CompletionItemKind::PROPERTY,
-        "Lexicographic cost model attribute",
-        "Annotates a function's `(alloc, work, cycles)` cost (`@cost(alloc = 0, work = .logN, cycles = 18)`) used by Stage 1 `hl-egraph` DAG extraction.",
     ),
     (
         "Unique",
@@ -1713,22 +1939,24 @@ pub(crate) const BUILTIN_DK_COMPLETIONS: &[(&str, lsp_types::CompletionItemKind,
     ),
 ];
 
+fn builtin_dk_attr_hover(word: &str) -> Option<&'static str> {
+    BUILTIN_DK_ATTRS
+        .iter()
+        .find(|&&(name, _, _)| name == word)
+        .map(|&(_, _, doc)| doc)
+}
+
+fn builtin_dk_hash_hover(word: &str) -> Option<&'static str> {
+    BUILTIN_DK_DIRECTIVES
+        .iter()
+        .find(|&&(name, _, _, _)| name == word)
+        .map(|&(_, _, _, doc)| doc)
+}
+
 fn builtin_dk_keyword_hover(word: &str) -> Option<&'static str> {
     match word {
         "rewrite" => Some(
             "```dark\nrewrite(params) [where ...] {\n    lhs => rhs [if guard]\n    lhs <=> rhs\n    a := f(x), b := g(x) => { p := fg(x); a => p.0; b => p.1 }\n}\n```\n\nDeclares high-level algebraic rewrites, `@fact` propagation rules, and multi-pattern joins lowered to DIL `rewrite.rule` / `rewrite.fact` for the Stage 1 `hl-egraph` pass.",
-        ),
-        "pure" => Some(
-            "```dark\n@pure f :: fn(x: i64) -> i64 = x * 2\n@pure + :: fn.op(a: Vec2, b: Vec2) -> Vec2 = ...\n@pure @extern(libm, cc = .c) sqrt :: fn(x: f64) -> f64\n```\n\nMarks a function, operator, or `@extern` declaration as pure (`pure` in DIL). Verified on bodies (forbids mutating external state, trapping, or calling impure functions), enables CSE/LICM/comptime caching, and implies `@noexit`.",
-        ),
-        "inline" => Some(
-            "```dark\n@inline         f :: fn(...) -> R   // inline hint (inlinehint)\n@inline(always) g :: fn(...) -> R   // force inlining (alwaysinline)\n@inline(never)  h :: fn(...) -> R   // forbid inlining (noinline)\n```\n\nControls DIL `inline`, MLIR tiering, and LLVM inlining (`inlinehint`, `alwaysinline`, `noinline`).",
-        ),
-        "fact" => Some(
-            "```dark\n@fact Sorted :: fn(xs: i64) -> bool\n@fact(join = .intersect) Bound :: fn(x: i64) -> bool\n```\n\nDeclares an e-class lattice fact (`join = .or | .and | .agree | .intersect`) propagated during `hl-egraph` saturation.",
-        ),
-        "cost" => Some(
-            "```dark\n@cost(alloc = 0, work = .logN, cycles = 18)\n```\n\nSets a function's lexicographic `(alloc, work, cycles)` cost for Stage 1 `hl-egraph` DAG extraction (`work`: `.const`, `.logN`, `.linear`, `.nLogN`, `.quad`).",
         ),
         "Unique" => Some(
             "`Unique(x)` — built-in `rewrite` linearity guard. Holds only when `x` is consumed once in the extracted DAG and has zero external uses (enabling safe buffer donation such as `mapInPlace`).",
@@ -1764,6 +1992,134 @@ mod tests {
     fn analyze(src: &str) -> DkAnalysis {
         let uri = Uri::from_str("file:///test.dk").unwrap();
         DkAnalysis::analyze(uri, src)
+    }
+
+    #[test]
+    fn attr_and_directive_hover_docs_and_non_collision_with_locals() {
+        let src = "\
+@private
+@pure
+@inline(always)
+@contextless
+@cold
+helper :: fn(x: i64) -> i64 = x + 1
+
+@repr(c)
+CBox :: struct {
+    pure: i64,
+    inline: i64,
+}
+
+main :: fn() -> i64 {
+    cost := 42i64
+    fact := 7i64
+    #assert(true, \"ok\")
+    #if true {
+        return cost + fact
+    }
+    return 0
+}
+";
+        let a = analyze(src);
+        let hover_text = |needle: &str, delta: usize| -> String {
+            let off = src.find(needle).unwrap_or_else(|| panic!("missing `{needle}`")) + delta;
+            let h = a
+                .hover(a.line_index.position(src, off))
+                .unwrap_or_else(|| panic!("expected hover at `{needle}`+{delta}"));
+            let HoverContents::Markup(m) = h.contents else {
+                panic!("expected markup hover");
+            };
+            m.value
+        };
+
+        // `@attribute` hover works on both `@` and the attribute name.
+        assert!(hover_text("@private", 0).contains("visibility"), "got: {}", hover_text("@private", 0));
+        assert!(hover_text("@private", 2).contains("visibility"));
+        assert!(hover_text("@pure", 1).contains("side effects"));
+        assert!(hover_text("@inline(always)", 2).contains("alwaysinline"));
+        assert!(hover_text("@contextless", 2).contains("context"));
+        assert!(hover_text("@cold", 1).contains("rarely"));
+        assert!(hover_text("@repr(c)", 2).contains("C ABI"));
+
+        // `#directive` hover works on both `#` and the directive name.
+        assert!(hover_text("#assert(", 0).contains("compile-time"));
+        assert!(hover_text("#assert(", 2).contains("compile-time"));
+        assert!(hover_text("#if true", 0).contains("compile time"));
+        assert!(hover_text("#if true", 1).contains("compile time"));
+
+        // Ordinary locals/fields named `cost`, `fact`, `pure`, `inline` must NOT be hijacked by `@attr` docs!
+        let cost_hover = hover_text("return cost", 8);
+        assert!(
+            cost_hover.contains("i64") && !cost_hover.contains("lexicographic"),
+            "variable `cost` hover was hijacked: {cost_hover}"
+        );
+        let fact_hover = hover_text("+ fact", 3);
+        assert!(
+            fact_hover.contains("i64") && !fact_hover.contains("e-class"),
+            "variable `fact` hover was hijacked: {fact_hover}"
+        );
+        let pure_field_hover = hover_text("pure: i64", 1);
+        assert!(
+            !pure_field_hover.contains("@pure"),
+            "field `pure` hover was hijacked: {pure_field_hover}"
+        );
+    }
+
+    #[test]
+    fn trait_self_hover_and_attr_directive_completions_have_docs() {
+        let src = "\
+Greeter :: trait {
+    Output: type
+    greet :: fn(self) -> Self
+}
+";
+        let a = analyze(src);
+        let self_off = src.find("-> Self").unwrap() + 4;
+        let h = a
+            .hover(a.line_index.position(src, self_off))
+            .expect("hover on Self inside trait");
+        let HoverContents::Markup(m) = h.contents else {
+            panic!("expected markup");
+        };
+        assert!(m.value.contains("Greeter"), "got: {}", m.value);
+
+        // Every `@` attribute completion has non-empty detail and documentation.
+        let attr_src = "@\nf :: fn() -> i64 = 1\n";
+        let attr_a = analyze(attr_src);
+        let attr_items = attr_a.completion_with_options(Position::new(0, 1), true);
+        assert!(attr_items.len() >= 25, "expected full attribute list, got {}", attr_items.len());
+        for item in &attr_items {
+            assert!(
+                item.detail.as_deref().is_some_and(|d| !d.is_empty()),
+                "missing detail for @{}",
+                item.label
+            );
+            assert!(
+                item.documentation.is_some(),
+                "missing documentation for @{}",
+                item.label
+            );
+        }
+
+        // Every `#` directive completion has non-empty detail & docs, and `#if` offers a snippet.
+        let hash_src = "main :: fn() -> i64 {\n    #\n    return 0\n}\n";
+        let hash_a = analyze(hash_src);
+        let hash_items = hash_a.completion_with_options(Position::new(1, 5), true);
+        assert!(hash_items.len() >= 10, "expected full directive list, got {}", hash_items.len());
+        for item in &hash_items {
+            assert!(
+                item.detail.as_deref().is_some_and(|d| !d.is_empty()),
+                "missing detail for #{}",
+                item.label
+            );
+            assert!(
+                item.documentation.is_some(),
+                "missing documentation for #{}",
+                item.label
+            );
+        }
+        let hash_if = hash_items.iter().find(|i| i.label == "if").expect("#if item");
+        assert_eq!(hash_if.insert_text_format, Some(lsp_types::InsertTextFormat::SNIPPET));
     }
 
     #[test]
