@@ -95,8 +95,9 @@ enum Wrong {
 
 /// Whether `op` reads the context: the marker, or the library's function for it, which is what a front end calls.
 fn reads(module: &Module, ctx: &Context, op: OpId) -> bool {
+    use crate::parser::ir::dialect::op_id::FuncOp;
     calls(module, ctx, op, CURRENT)
-        || (module.get_string(module.op(op).name) == "func.call"
+        || (module.op(op).op_id == FuncOp::CALL
             && callee_name(module, ctx, op).is_some_and(|c| written(module.get_ident(c)) == CURRENT_FN))
 }
 
@@ -120,12 +121,13 @@ fn needing(module: &Module, ctx: &Context, functions: &[(OpId, Has)], by_name: &
         }
         let mut callees = Vec::new();
         for op in ops_under(module, func) {
-            match module.get_string(module.op(op).name) {
-                "func.call" if calls(module, ctx, op, CURRENT) => {
+            use crate::parser::ir::dialect::op_id::{DynOp, FuncOp};
+            match module.op(op).op_id {
+                FuncOp::CALL if calls(module, ctx, op, CURRENT) => {
                     needs.insert(name);
                 }
-                "func.call" => callees.extend(callee_name(module, ctx, op).filter(|c| by_name.get(c) == Some(&Has::Hidden))),
-                "func.call_indirect" | "dyn.call" if !has_attr(module, ctx, op, "cc") && !has_attr(module, ctx, op, "contextless") => {
+                FuncOp::CALL => callees.extend(callee_name(module, ctx, op).filter(|c| by_name.get(c) == Some(&Has::Hidden))),
+                FuncOp::CALL_INDIRECT | DynOp::CALL if !has_attr(module, ctx, op, "cc") && !has_attr(module, ctx, op, "contextless") => {
                     needs.insert(name);
                 }
                 _ => {}
@@ -216,7 +218,7 @@ fn check(module: &Module, ctx: &Context, functions: &[(OpId, Has)], by_name: &ah
                         errors.push((op, Wrong::Needs("reading `context`".to_owned())));
                     }
                 } else if !set
-                    && module.get_string(module.op(op).name) == "func.call"
+                    && module.op(op).op_id == crate::parser::ir::dialect::op_id::FuncOp::CALL
                     && let Some(callee) = callee_name(module, ctx, op)
                     && needs.contains(&callee)
                 {
@@ -237,7 +239,8 @@ fn attr<'a>(module: &Module, ctx: &'a Context, op: OpId, key: &str) -> Option<&'
 
 /// Whether `op` is a direct call of `callee`.
 fn calls(module: &Module, ctx: &Context, op: OpId, callee: &str) -> bool {
-    module.get_string(module.op(op).name) == "func.call" && callee_name(module, ctx, op).is_some_and(|c| module.get_ident(c) == callee)
+    module.op(op).op_id == crate::parser::ir::dialect::op_id::FuncOp::CALL
+        && callee_name(module, ctx, op).is_some_and(|c| module.get_ident(c) == callee)
 }
 
 /// Ambient mode: reads and changes go through the host's cell, and no signature changes.
@@ -266,7 +269,10 @@ fn ambient(ed: &mut Editor<'_>, ctx: &Context, functions: &[(OpId, Has)], defaul
         let module = ed.module();
         let Some(entry) = module.op(func).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) else { continue };
         let start = module.block(entry).head;
-        let returns: Vec<OpId> = ops_under(module, func).into_iter().filter(|&op| module.get_string(module.op(op).name) == "func.return").collect();
+        let returns: Vec<OpId> = ops_under(module, func)
+            .into_iter()
+            .filter(|&op| module.op(op).op_id == crate::parser::ir::dialect::op_id::FuncOp::RETURN)
+            .collect();
         let before = ed.create_op_before(ctx, start, "func.call", &[], &[ptr], &[("callee", get)]);
         let before = ed.module().op(before).results[0].0;
         let own = root_context(ed, ctx, start, name, ty, ptr);

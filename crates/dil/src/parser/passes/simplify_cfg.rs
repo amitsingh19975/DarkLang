@@ -93,8 +93,9 @@ impl Pass for SimplifyCfgPass {
 
 /// Whether `op` is a single-block `scf.execute_region` with 0 block args ending in `scf.yield`.
 fn is_trivially_flattenable_exec_region(module: &Module, op: OpId) -> bool {
+    use crate::parser::ir::dialect::op_id::ScfOp;
     let d = module.op(op);
-    if module.get_string(d.name) != "scf.execute_region" || d.regions.len() != 1 {
+    if d.op_id != ScfOp::EXECUTE_REGION || d.regions.len() != 1 {
         return false;
     }
     let reg = module.region(d.regions[0]);
@@ -107,7 +108,7 @@ fn is_trivially_flattenable_exec_region(module: &Module, op: OpId) -> bool {
     }
     let tail = module.block_tail(blk);
     tail.is_valid()
-        && module.get_string(module.op(tail).name) == "scf.yield"
+        && module.op(tail).op_id == ScfOp::YIELD
         && module.op(tail).operands.len() == d.results.len()
 }
 
@@ -159,15 +160,16 @@ fn worth_a_look(module: &Module, region: RegionId) -> bool {
     blocks.len() > 1
         || blocks.first().is_some_and(|&b| {
             let tail = module.block_tail(b);
-            (tail.is_valid() && module.get_string(module.op(tail).name) == "cf.cond_br")
+            (tail.is_valid()
+                && module.op(tail).op_id == crate::parser::ir::dialect::op_id::CfOp::COND_BR)
                 || module
                     .block_ops(b)
                     .any(|op| is_trivially_flattenable_exec_region(module, op))
         })
 }
 
-fn name(module: &Module, op: OpId) -> &str {
-    module.get_string(module.op(op).name)
+fn name(module: &Module, op: OpId) -> &'static str {
+    module.op_name(op)
 }
 
 fn args_of(module: &Module, op: OpId, succ: usize) -> Vec<ValueId> {

@@ -114,12 +114,13 @@ fn underlying_object(module: &Module, mut v: ValueId) -> ValueId {
 }
 
 fn is_fresh_alloc(module: &Module, v: ValueId) -> bool {
+    use crate::parser::ir::dialect::op_id::{LlvmOp, MemrefOp};
     let ValueDef::OpResult { op } = module.value(v).def else {
         return false;
     };
     matches!(
-        module.get_string(module.op(op).name),
-        "memref.alloc" | "memref.alloca" | "llvm.alloca"
+        module.op(op).op_id,
+        MemrefOp::ALLOC | MemrefOp::ALLOCA | LlvmOp::ALLOCA
     )
 }
 
@@ -132,7 +133,7 @@ fn param_has_noalias_attr(ctx: &Context, module: &Module, v: ValueId) -> bool {
         return false;
     }
     let func = module.region(reg).parent;
-    if !func.is_valid() || module.get_string(module.op(func).name) != "func.func" {
+    if !func.is_valid() || module.op(func).op_id != crate::parser::ir::dialect::op_id::FuncOp::FUNC {
         return false;
     }
     let key = module.attr_key("arg_attrs");
@@ -697,13 +698,13 @@ fn extract_cond_branches(
         let mut ops: Vec<OpId> = module.block_ops(blk).collect();
         let term = ops.pop()?;
         let td = module.op(term);
-        let tname = module.get_string(td.name);
-        if tname == "scf.yield" {
+        use crate::parser::ir::dialect::op_id::{CfOp, ScfOp};
+        if td.op_id == ScfOp::YIELD {
             Some((ops, td.operands.iter().map(|u| u.value).collect()))
-        } else if tname == "cf.br" && td.successors.len() == 1 {
+        } else if td.op_id == CfOp::BR && td.successors.len() == 1 {
             let merge = td.successors[0].block;
             let mops: Vec<OpId> = module.block_ops(merge).collect();
-            if mops.len() == 1 && module.get_string(module.op(mops[0]).name) == "scf.yield" {
+            if mops.len() == 1 && module.op(mops[0]).op_id == ScfOp::YIELD {
                 let vals = td.successors[0].args.iter().map(|u| u.value).collect();
                 Some((ops, vals))
             } else {
@@ -724,7 +725,10 @@ fn extract_cond_branches(
 /// - `scf.for` whose own body region branches via `cf.cond_br %is_some, ^some, ^none`.
 fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<NicheLoopPlan> {
     let d = module.op(for_op);
-    if module.get_string(d.name) != "scf.for" || d.regions.len() != 1 || d.operands.len() < 3 {
+    if d.op_id != crate::parser::ir::dialect::op_id::ScfOp::FOR
+        || d.regions.len() != 1
+        || d.operands.len() < 3
+    {
         return None;
     }
     let lb = d.operands[0].value;

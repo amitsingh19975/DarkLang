@@ -516,10 +516,11 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
             let mut has_field_access = false;
             let mut safe = true;
             for site in editor.uses().uses_of(ptr_val) {
+                use crate::parser::ir::dialect::op_id::LlvmOp;
                 let u_op = site.op;
-                let u_name = module.get_string(module.op(u_op).name);
-                match (u_name, site.slot) {
-                    ("llvm.load", UseSlot::Operand(0))
+                let u_id = module.op(u_op).op_id;
+                match (u_id, site.slot) {
+                    (LlvmOp::LOAD, UseSlot::Operand(0))
                         if module.op(u_op).results.len() == 1
                             && m.attr(u_op, "volatile").is_none() =>
                     {
@@ -536,7 +537,7 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
                             break;
                         }
                     }
-                    ("llvm.store", UseSlot::Operand(1))
+                    (LlvmOp::STORE, UseSlot::Operand(1))
                         if module.op(u_op).operands.len() == 2
                             && m.attr(u_op, "volatile").is_none() =>
                     {
@@ -553,7 +554,7 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
                             break;
                         }
                     }
-                    ("llvm.getelementptr", UseSlot::Operand(0)) => {
+                    (LlvmOp::GEP, UseSlot::Operand(0)) => {
                         let Some(fidx) = gep_field_index(module, ctx, u_op, elem_ty, &field_offsets, &field_tys) else {
                             safe = false;
                             break;
@@ -561,14 +562,14 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
                         let fty = field_tys[fidx];
                         let gep_res = module.op(u_op).results[0].0;
                         let gep_ok = editor.uses().uses_of(gep_res).iter().all(|gs| {
-                            let gn = module.get_string(module.op(gs.op).name);
-                            match (gn, gs.slot) {
-                                ("llvm.load", UseSlot::Operand(0)) => {
+                            let gid = module.op(gs.op).op_id;
+                            match (gid, gs.slot) {
+                                (LlvmOp::LOAD, UseSlot::Operand(0)) => {
                                     module.op(gs.op).results.len() == 1
                                         && m.attr(gs.op, "volatile").is_none()
                                         && module.value(module.op(gs.op).results[0].0).ty == fty
                                 }
-                                ("llvm.store", UseSlot::Operand(1)) => {
+                                (LlvmOp::STORE, UseSlot::Operand(1)) => {
                                     module.op(gs.op).operands.len() == 2
                                         && m.attr(gs.op, "volatile").is_none()
                                         && module.value(module.op(gs.op).operands[0].value).ty == fty
@@ -730,7 +731,9 @@ fn split_scf_for_iter_args(editor: &mut crate::parser::pass::Editor<'_>, ctx: &C
             let region = data.regions[0];
             let block = *module.region(region).blocks.first()?;
             let yield_op = module.block_tail(block);
-            if !yield_op.is_valid() || module.get_string(module.op(yield_op).name) != "scf.yield" {
+            if !yield_op.is_valid()
+                || module.op(yield_op).op_id != crate::parser::ir::dialect::op_id::ScfOp::YIELD
+            {
                 return None;
             }
             let iter_count = data.operands.len() - 3;
@@ -750,7 +753,8 @@ fn split_scf_for_iter_args(editor: &mut crate::parser::pass::Editor<'_>, ctx: &C
                 for site in editor.uses().uses_of(barg) {
                     match site.slot {
                         UseSlot::Operand(0)
-                            if module.get_string(module.op(site.op).name) == "struct.extract" =>
+                            if module.op(site.op).op_id
+                                == crate::parser::ir::dialect::op_id::AggregateOp::STRUCT_EXTRACT =>
                         {
                             extracts.push(site.op);
                         }
