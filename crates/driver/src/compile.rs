@@ -68,13 +68,66 @@ fn make_c_argv(prog: &str, run_args: &[String]) -> (Vec<CString>, Vec<*const c_c
     (cstrings, ptrs)
 }
 
-/// Compiles and executes the project's build program (`build.dk`) in-process on the DIL VM.
+fn exec_build_vm(
+    built: &dark_lang_dil::builder::Built,
+    entry_sym: &str,
+    name: &str,
+    program: &Program,
+    root: &Path,
+    lib_dir: &str,
+    run_args: &[String],
+) -> Result<i32, String> {
+    let vm = Vm::new();
+    let build = host(&vm, root.to_path_buf(), lib_dir.to_owned())?;
+    vm.add_comptime_built(built, name)
+        .map_err(|e| format!("the build program failed to load into the VM:\n{e}"))?;
+
+    let prog_display = program.file.to_string_lossy();
+    let (_cstrings, ptrs) = make_c_argv(&prog_display, run_args);
+    let values = [
+        Value::Int(ptrs.len() as i64),
+        Value::Int(ptrs.as_ptr() as usize as i64),
+    ];
+    match vm.call_traced(entry_sym, &values) {
+        Ok(value) => {
+            let asked = build.status();
+            let own = match value {
+                Value::Int(i) => i32::try_from(i).unwrap_or(1),
+                _ => 0,
+            };
+            Ok(if asked != 0 { asked } else { own })
+        }
+        Err(e) => {
+            eprintln!("{}", e.render());
+            Ok(101)
+        }
+    }
+}
+
+/// Compiles and executes the project's build program (`build.dk`) in-process on the DIL VM,
+/// using the Level 2 DIL runner cache (`build/.runner/build.dil`) when inputs are unchanged.
 pub(crate) fn run_build_program_in_process(
     program: &Program,
     root: &Path,
     lib_dir: &str,
     run_args: &[String],
 ) -> Result<i32, String> {
+    let name = program
+        .file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("build.dk");
+
+    // Level 2 cache: reuse lowered DIL of `build.dk` when `dark` exe, `build.dk`, and `std` are unchanged.
+    let runner_fp = crate::cache::runner_fingerprint(&program.file, program.entry, lib_dir);
+    if let Some((entry_sym, dil_text)) = crate::cache::load_runner_dil(root, &runner_fp) {
+        let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
+        if let Ok(module) = dark_lang_dil::vm::parse_module(&ctx, &dil_text, name) {
+            let built = dark_lang_dil::builder::Built { ctx, module };
+            return exec_build_vm(&built, &entry_sym, name, program, root, lib_dir, run_args);
+        }
+    }
+
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
     let mut fe = Frontend::new(consumer.clone());
     fe.set_build_config(BuildConfig::host());
@@ -100,11 +153,6 @@ pub(crate) fn run_build_program_in_process(
     {
         dark_lang_clang_import::add_default_search_dir(parent);
     }
-    let name = program
-        .file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("build.dk");
     let prog_file = fe.add_file(app, name, text);
     files.push(prog_file);
 
@@ -155,31 +203,11 @@ pub(crate) fn run_build_program_in_process(
         return Ok(1);
     }
 
-    let vm = Vm::new();
-    let build = host(&vm, root.to_path_buf(), lib_dir.to_owned())?;
-    vm.add_comptime_built(&lowered.built, name)
-        .map_err(|e| format!("the build program failed to load into the VM:\n{e}"))?;
-
-    let prog_display = program.file.to_string_lossy();
-    let (_cstrings, ptrs) = make_c_argv(&prog_display, run_args);
-    let values = [
-        Value::Int(ptrs.len() as i64),
-        Value::Int(ptrs.as_ptr() as usize as i64),
-    ];
-    match vm.call_traced(&lowered.roots[0].1, &values) {
-        Ok(value) => {
-            let asked = build.status();
-            let own = match value {
-                Value::Int(i) => i32::try_from(i).unwrap_or(1),
-                _ => 0,
-            };
-            Ok(if asked != 0 { asked } else { own })
-        }
-        Err(e) => {
-            eprintln!("{}", e.render());
-            Ok(101)
-        }
+    let entry_sym = &lowered.roots[0].1;
+    if !crate::cache::is_disabled() {
+        crate::cache::save_runner_dil(root, &runner_fp, entry_sym, &lowered.built.text());
     }
+    exec_build_vm(&lowered.built, entry_sym, name, program, root, lib_dir, run_args)
 }
 
 /// Snapshot of a `CompileJob`'s configuration passed to the in-process compiler thread.
@@ -516,25 +544,156 @@ fn prepare_native_libs(
     Ok((link_libs, link_args))
 }
 
-/// Resolves the transitive local-path dependency graph (via `pkg.dk` static `dependencies`),
-/// runs any library `pkg.dk` `setup(p: inout Package)` in a restricted VM, loads each dependency
-/// into its own frontend package (`fe.add_package(name)`), applies package defines, and returns
-/// any native links, preludes, C libraries, and pkg-config entries requested by dependencies.
-fn add_package_deps(
-    fe: &mut Frontend,
+fn resolve_deps_if_any(
     root: &Path,
     cfg: &JobConfig,
     lib_dir: &str,
+) -> Result<Vec<crate::pkg::ResolvedDep>, String> {
+    if cfg.deps.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::pkg::resolve_and_setup_deps(root, cfg, lib_dir, false)
+}
+
+fn collect_dep_native_specs(
+    resolved: &[crate::pkg::ResolvedDep],
+) -> (Vec<crate::clib::CLibSpec>, Vec<String>) {
+    let mut c_libs = Vec::new();
+    let mut pkg_configs = Vec::new();
+    for dep in resolved {
+        c_libs.extend(dep.setup.c_libs.iter().cloned());
+        pkg_configs.extend(dep.setup.pkg_configs.iter().cloned());
+    }
+    (c_libs, pkg_configs)
+}
+
+/// Computes a deterministic Level 1 build fingerprint covering compiler binary, `JobConfig`,
+/// `std` sources, entry & package `.dk` files, extra files/modules, resolved dependencies,
+/// compiled C archives, and `pkg-config` flags.
+#[allow(clippy::too_many_arguments)]
+fn compute_build_fingerprint(
+    cfg: &JobConfig,
+    root: &Path,
+    lib_dir: &str,
+    kind: i64,
+    is_test: bool,
+    src_path: &Path,
+    sources_rel: &str,
+    output_rel: &str,
+    resolved_deps: &[crate::pkg::ResolvedDep],
+    native_link_libs: &[String],
+    native_link_args: &[String],
+) -> Result<String, String> {
+    let mut fp = crate::cache::Fingerprint::new();
+    fp.update_compiler_identity();
+    fp.update_i64(kind);
+    fp.update_bool(is_test);
+    fp.update_str(sources_rel);
+    fp.update_str(output_rel);
+    fp.update_job_config(cfg);
+    fp.update_dir_dk_stat(&Path::new(lib_dir).join("std"));
+    fp.update_file_content(src_path);
+
+    // Local C/C++ headers sitting next to the entry file (used by relative `use @c(...)`).
+    if let Some(parent) = src_path.parent()
+        && let Ok(entries) = std::fs::read_dir(parent)
+    {
+        let mut hdrs: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && matches!(
+                        p.extension().and_then(|e| e.to_str()),
+                        Some("h" | "hpp" | "hh" | "hxx")
+                    )
+            })
+            .collect();
+        hdrs.sort();
+        fp.update_u64(hdrs.len() as u64);
+        for h in hdrs {
+            fp.update_file_stat(&h);
+        }
+    }
+
+    if !sources_rel.is_empty() {
+        let sdir = root.join(sources_rel);
+        let pkg = package_files(&sdir, Some(src_path))
+            .map_err(|e| format!("can't read package in {}: {e}", sdir.display()))?;
+        fp.update_u64(pkg.len() as u64);
+        for (rel, content) in pkg {
+            fp.update_str(&rel);
+            fp.update_str(&content);
+        }
+    }
+
+    fp.update_u64(cfg.extra_files.len() as u64);
+    for (file_rel, mod_name) in &cfg.extra_files {
+        fp.update_str(mod_name);
+        fp.update_file_content(&root.join(file_rel));
+    }
+    fp.update_u64(cfg.extra_modules.len() as u64);
+    for (dir_rel, mount_name) in &cfg.extra_modules {
+        fp.update_str(mount_name);
+        fp.update_dir_dk_stat(&root.join(dir_rel));
+    }
+
+    fp.update_u64(resolved_deps.len() as u64);
+    for dep in resolved_deps {
+        fp.update_str(&dep.name);
+        fp.update_dir_dk_stat(&dep.dir);
+        let pkg_dk = dep.dir.join("pkg.dk");
+        if pkg_dk.is_file() {
+            fp.update_file_content(&pkg_dk);
+        }
+        fp.update_u64(dep.setup.defines.len() as u64);
+        for (k, v) in &dep.setup.defines {
+            fp.update_str(k);
+            fp.update_str(v);
+        }
+        fp.update_u64(dep.setup.links.len() as u64);
+        for (k, v) in &dep.setup.links {
+            fp.update_i64(*k);
+            fp.update_str(v);
+        }
+        fp.update_u64(dep.setup.sources.len() as u64);
+        for (m, t) in &dep.setup.sources {
+            fp.update_str(m);
+            fp.update_str(t);
+        }
+        fp.update_u64(dep.setup.preludes.len() as u64);
+        for p in &dep.setup.preludes {
+            fp.update_str(p);
+        }
+    }
+
+    fp.update_u64(native_link_libs.len() as u64);
+    for l in native_link_libs {
+        fp.update_str(l);
+    }
+    fp.update_u64(native_link_args.len() as u64);
+    for a in native_link_args {
+        fp.update_str(a);
+        let p = Path::new(a);
+        if p.is_file() {
+            fp.update_file_stat(p);
+        }
+    }
+
+    Ok(fp.finish_hex())
+}
+
+/// Loads already-resolved dependencies into `fe`, applying package defines and returning
+/// any native links and preludes requested by dependencies.
+fn load_resolved_deps(
+    fe: &mut Frontend,
+    resolved: &[crate::pkg::ResolvedDep],
     files: &mut Vec<FileId>,
 ) -> Result<DepArtifacts, String> {
-    if cfg.deps.is_empty() {
-        return Ok(DepArtifacts::default());
-    }
-    let resolved = crate::pkg::resolve_and_setup_deps(root, cfg, lib_dir, false)?;
     let mut artifacts = DepArtifacts::default();
     for dep in resolved {
         let dep_pkg = fe.add_package(&dep.name);
-        let setup_out = dep.setup;
+        let setup_out = &dep.setup;
         for p in &setup_out.preludes {
             if !artifacts.preludes.contains(p) {
                 artifacts.preludes.push(p.clone());
@@ -544,17 +703,17 @@ fn add_package_deps(
         for (k, v) in &setup_out.defines {
             fe.define(k, CtValue::Bytes(v.as_bytes().into()));
         }
-        for (kind, name) in setup_out.links {
-            if kind == 3 {
+        for (kind, name) in &setup_out.links {
+            if *kind == 3 {
                 // Search path relative to this dependency's directory.
-                let full = dep.dir.join(&name);
-                artifacts.links.push((kind, full.to_string_lossy().into_owned()));
+                let full = dep.dir.join(name);
+                artifacts.links.push((*kind, full.to_string_lossy().into_owned()));
             } else {
-                artifacts.links.push((kind, name));
+                artifacts.links.push((*kind, name.clone()));
             }
         }
-        artifacts.c_libs.extend(setup_out.c_libs);
-        artifacts.pkg_configs.extend(setup_out.pkg_configs);
+        artifacts.c_libs.extend(setup_out.c_libs.iter().cloned());
+        artifacts.pkg_configs.extend(setup_out.pkg_configs.iter().cloned());
 
         let has_explicit_sources = !setup_out.dirs.is_empty()
             || !setup_out.files.is_empty()
@@ -781,6 +940,46 @@ pub(crate) fn compile_artifact_in_process(
         }
     }
 
+    // Resolve dependencies and build C/C++ libraries before checking the Level 1 artifact cache.
+    let resolved_deps = resolve_deps_if_any(root, cfg, lib_dir)?;
+    let (dep_c_libs, dep_pkg_configs) = collect_dep_native_specs(&resolved_deps);
+    let (native_link_libs, native_link_args) = prepare_native_libs(
+        root,
+        cfg.mode == 1,
+        &cfg.c_libs,
+        &dep_c_libs,
+        &cfg.pkg_configs,
+        &dep_pkg_configs,
+    )?;
+
+    let can_cache_artifact = wants_aot
+        && !output_rel.is_empty()
+        && cfg.subscribe_mask == 0
+        && cfg.emit_llvm_ir.is_none()
+        && cfg.emit_asm.is_none()
+        && cfg.emit_obj.is_none();
+    let artifact_fp = if can_cache_artifact && !crate::cache::is_disabled() {
+        let fp = compute_build_fingerprint(
+            cfg,
+            root,
+            lib_dir,
+            kind,
+            false,
+            &src_path,
+            sources_rel,
+            output_rel,
+            &resolved_deps,
+            &native_link_libs,
+            &native_link_args,
+        )?;
+        if crate::cache::is_artifact_fresh(root, output_rel, &fp) {
+            return Ok(true);
+        }
+        Some(fp)
+    } else {
+        None
+    };
+
     let mut text = source_text;
     if starts {
         text.push_str(
@@ -808,15 +1007,7 @@ pub(crate) fn compile_artifact_in_process(
         }
     }
     add_extra_sources(&mut fe, app, root, cfg, &mut files)?;
-    let dep_artifacts = add_package_deps(&mut fe, root, cfg, lib_dir, &mut files)?;
-    let (native_link_libs, native_link_args) = prepare_native_libs(
-        root,
-        cfg.mode == 1,
-        &cfg.c_libs,
-        &dep_artifacts.c_libs,
-        &cfg.pkg_configs,
-        &dep_artifacts.pkg_configs,
-    )?;
+    let dep_artifacts = load_resolved_deps(&mut fe, &resolved_deps, &mut files)?;
     apply_effective_preludes(&mut fe, cfg, &dep_artifacts.preludes);
 
     emit_phase(event_tx, 0, file_name);
@@ -1031,6 +1222,9 @@ pub(crate) fn compile_artifact_in_process(
             eprintln!("error: AOT compilation failed:\n{e}");
             return Ok(false);
         }
+        if let Some(fp) = artifact_fp {
+            crate::cache::save_artifact_hash(root, output_rel, &fp);
+        }
         Ok(true)
     }
 }
@@ -1051,6 +1245,42 @@ pub(crate) fn compile_test_binary_in_process(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(source_rel);
+
+    // Resolve dependencies and build C/C++ libraries before checking the Level 1 test cache.
+    let resolved_deps = resolve_deps_if_any(root, cfg, lib_dir)?;
+    let (dep_c_libs, dep_pkg_configs) = collect_dep_native_specs(&resolved_deps);
+    let (native_link_libs, native_link_args) = prepare_native_libs(
+        root,
+        cfg.mode == 1,
+        &cfg.c_libs,
+        &dep_c_libs,
+        &cfg.pkg_configs,
+        &dep_pkg_configs,
+    )?;
+
+    let bin_rel = bin_path.to_string_lossy();
+    let test_fp = if !crate::cache::is_disabled() {
+        let fp = compute_build_fingerprint(
+            cfg,
+            root,
+            lib_dir,
+            0,
+            true,
+            &src_path,
+            sources_rel,
+            &bin_rel,
+            &resolved_deps,
+            &native_link_libs,
+            &native_link_args,
+        )?;
+        if let Some(cached) = crate::cache::load_test_cache(root, bin_path, &fp) {
+            return Ok(cached);
+        }
+        Some(fp)
+    } else {
+        None
+    };
+
     let source_text = std::fs::read_to_string(&src_path)
         .map_err(|e| format!("can't read {}: {e}", src_path.display()))?;
 
@@ -1075,15 +1305,7 @@ pub(crate) fn compile_test_binary_in_process(
         }
     }
     add_extra_sources(&mut scan_fe, app, root, cfg, &mut files)?;
-    let scan_deps = add_package_deps(&mut scan_fe, root, cfg, lib_dir, &mut files)?;
-    let (native_link_libs, native_link_args) = prepare_native_libs(
-        root,
-        cfg.mode == 1,
-        &cfg.c_libs,
-        &scan_deps.c_libs,
-        &cfg.pkg_configs,
-        &scan_deps.pkg_configs,
-    )?;
+    let scan_deps = load_resolved_deps(&mut scan_fe, &resolved_deps, &mut files)?;
     apply_effective_preludes(&mut scan_fe, cfg, &scan_deps.preludes);
 
     let keys: Vec<_> = files
@@ -1292,7 +1514,7 @@ pub(crate) fn compile_test_binary_in_process(
             }
         }
         add_extra_sources(&mut fe, app2, root, cfg, &mut extra2)?;
-        let dep_artifacts2 = add_package_deps(&mut fe, root, cfg, lib_dir, &mut extra2)?;
+        let dep_artifacts2 = load_resolved_deps(&mut fe, &resolved_deps, &mut extra2)?;
         apply_effective_preludes(&mut fe, cfg, &dep_artifacts2.preludes);
         let key2 = fe.key(UnitId::File(prog2), FileStage::Imported);
         if let Outcome::Stuck(report) = fe.run(&[key2]) {
@@ -1354,6 +1576,10 @@ pub(crate) fn compile_test_binary_in_process(
             ..AotOptions::default()
         };
         compile_aot(&MlirProgram::Built(lowered.built), &aot_opts)?;
-        Ok(discovered.into_iter().map(|(t, _)| t).collect())
+        let entries: Vec<TestEntry> = discovered.into_iter().map(|(t, _)| t).collect();
+        if let Some(fp) = test_fp {
+            crate::cache::save_test_cache(root, bin_path, &fp, &entries);
+        }
+        Ok(entries)
     }
 }

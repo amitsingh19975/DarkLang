@@ -1,0 +1,410 @@
+//! Two-level build caching for `dark-lang-driver`:
+//!
+//! - **Level 1 (Artifact & Test Binary Cache)** (`build/.cache/`): fingerprints compiler binary,
+//!   `JobConfig`, project `.dk` files, resolved dependencies, compiled C archives, `pkg-config`
+//!   flags, and `std` sources so unchanged `dark build`, `dark run`, and `dark test` skip
+//!   frontend + lowering + AOT codegen completely.
+//! - **Level 2 (`build.dk` Runner DIL Cache)** (`build/.runner/`): caches the lowered DIL text of
+//!   `build.dk` so unchanged invocations load directly into the DIL VM without re-compiling
+//!   `build.dk` + `std`.
+//!
+//! Bypass both caches with `--no-cache` or `DARK_NO_CACHE=1`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
+
+use crate::TestEntry;
+use crate::compile::JobConfig;
+
+static NO_CACHE: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables build caching for the current process (set by `--no-cache`).
+pub(crate) fn set_disabled(disabled: bool) {
+    NO_CACHE.store(disabled, Ordering::Relaxed);
+}
+
+/// Returns `true` when caching is disabled via `--no-cache` or `DARK_NO_CACHE=1`.
+pub(crate) fn is_disabled() -> bool {
+    if NO_CACHE.load(Ordering::Relaxed) {
+        return true;
+    }
+    std::env::var("DARK_NO_CACHE")
+        .ok()
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+}
+
+/// 128-bit streaming content/metadata fingerprint (two independent FNV-1a 64-bit lanes).
+#[derive(Clone, Debug)]
+pub(crate) struct Fingerprint {
+    h1: u64,
+    h2: u64,
+}
+
+impl Default for Fingerprint {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Fingerprint {
+    pub fn new() -> Self {
+        Self {
+            h1: 0xcbf29ce484222325,
+            h2: 0x84222325cbf29ce4,
+        }
+    }
+
+    pub fn update_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.h1 ^= u64::from(b);
+            self.h1 = self.h1.wrapping_mul(0x100000001b3);
+            self.h2 ^= u64::from(b).wrapping_add(0x9e);
+            self.h2 = self.h2.wrapping_mul(0x100000001b3);
+            self.h2 = self.h2.rotate_left(7);
+        }
+    }
+
+    pub fn update_u64(&mut self, v: u64) {
+        self.update_bytes(&v.to_le_bytes());
+    }
+
+    pub fn update_i64(&mut self, v: i64) {
+        self.update_bytes(&v.to_le_bytes());
+    }
+
+    pub fn update_bool(&mut self, v: bool) {
+        self.update_bytes(&[u8::from(v)]);
+    }
+
+    pub fn update_str(&mut self, s: &str) {
+        self.update_u64(s.len() as u64);
+        self.update_bytes(s.as_bytes());
+    }
+
+    pub fn update_opt_str(&mut self, s: Option<&str>) {
+        match s {
+            Some(v) => {
+                self.update_bool(true);
+                self.update_str(v);
+            }
+            None => self.update_bool(false),
+        }
+    }
+
+    /// Hashes the current compiler executable's size and modification timestamp so any rebuild
+    /// of `dark` automatically invalidates all caches.
+    pub fn update_compiler_identity(&mut self) {
+        self.update_str("dark-cache-v1");
+        if let Ok(exe) = std::env::current_exe() {
+            self.update_file_stat(&exe);
+        }
+    }
+
+    /// Hashes a file's path, size, and mtime nanos (fast stat-only check).
+    pub fn update_file_stat(&mut self, path: &Path) {
+        self.update_str(&path.to_string_lossy());
+        if let Ok(meta) = std::fs::metadata(path) {
+            self.update_u64(meta.len());
+            let nanos = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            self.update_bytes(&nanos.to_le_bytes());
+        } else {
+            self.update_u64(u64::MAX);
+        }
+    }
+
+    /// Hashes a file's path and full byte contents.
+    pub fn update_file_content(&mut self, path: &Path) {
+        self.update_str(&path.to_string_lossy());
+        if let Ok(bytes) = std::fs::read(path) {
+            self.update_u64(bytes.len() as u64);
+            self.update_bytes(&bytes);
+        } else {
+            self.update_u64(u64::MAX);
+        }
+    }
+
+    /// Hashes all `.dk` files under `dir` by sorted relative path + stat (len + mtime nanos).
+    pub fn update_dir_dk_stat(&mut self, dir: &Path) {
+        let mut paths = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(cur) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if p.is_dir() {
+                    if !name_str.starts_with('.') && name_str != "build" {
+                        stack.push(p);
+                    }
+                } else if name_str.ends_with(".dk") {
+                    paths.push(p);
+                }
+            }
+        }
+        paths.sort();
+        self.update_u64(paths.len() as u64);
+        for p in paths {
+            self.update_file_stat(&p);
+        }
+    }
+
+    /// Hashes all compilation-relevant fields of [`JobConfig`].
+    pub fn update_job_config(&mut self, cfg: &JobConfig) {
+        self.update_i64(cfg.mode);
+        self.update_i64(cfg.opt);
+        self.update_i64(cfg.safety);
+        self.update_bytes(&[cfg.fast_math_mask]);
+        self.update_i64(cfg.libs);
+        self.update_bool(cfg.check_only);
+        self.update_opt_str(cfg.target_triple.as_deref());
+        self.update_opt_str(cfg.emit_llvm_ir.as_deref());
+        self.update_opt_str(cfg.emit_asm.as_deref());
+        self.update_opt_str(cfg.emit_obj.as_deref());
+        self.update_bool(cfg.strip);
+        self.update_bool(cfg.static_link);
+        self.update_bool(cfg.gc_sections);
+        self.update_i64(match cfg.link_libc {
+            None => -1,
+            Some(false) => 0,
+            Some(true) => 1,
+        });
+        self.update_u64(cfg.links.len() as u64);
+        for (k, n) in &cfg.links {
+            self.update_i64(*k);
+            self.update_str(n);
+        }
+        self.update_u64(cfg.link_args.len() as u64);
+        for a in &cfg.link_args {
+            self.update_str(a);
+        }
+        self.update_u64(cfg.defines.len() as u64);
+        for (k, v) in &cfg.defines {
+            self.update_str(k);
+            self.update_str(v);
+        }
+        self.update_opt_str(cfg.test_filter.as_deref());
+        self.update_bool(cfg.preludes_cleared);
+        self.update_u64(cfg.added_preludes.len() as u64);
+        for p in &cfg.added_preludes {
+            self.update_str(p);
+        }
+        self.update_u64(cfg.removed_preludes.len() as u64);
+        for p in &cfg.removed_preludes {
+            self.update_str(p);
+        }
+    }
+
+    pub fn finish_hex(&self) -> String {
+        format!("{:016x}{:016x}", self.h1, self.h2)
+    }
+}
+
+fn safe_cache_name(key: &str) -> String {
+    key.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect()
+}
+
+// -------------------------------------------------------------------------------------------------
+// Level 2: `build.dk` Runner DIL Cache (`build/.runner/build.dil` + `build/.runner/build.meta`)
+// -------------------------------------------------------------------------------------------------
+
+/// Computes the fingerprint for a prepared `build.dk` runner program.
+pub(crate) fn runner_fingerprint(program_file: &Path, entry: &str, lib_dir: &str) -> String {
+    let mut fp = Fingerprint::new();
+    fp.update_compiler_identity();
+    fp.update_str("runner-dil-v1");
+    fp.update_str(entry);
+    fp.update_file_content(program_file);
+    fp.update_dir_dk_stat(&Path::new(lib_dir).join("std"));
+    fp.finish_hex()
+}
+
+/// Loads `(entry_symbol, dil_text)` from `build/.runner/` when the cached fingerprint matches.
+pub(crate) fn load_runner_dil(root: &Path, expected_fp: &str) -> Option<(String, String)> {
+    if is_disabled() {
+        return None;
+    }
+    let dir = root.join("build").join(".runner");
+    let meta = std::fs::read_to_string(dir.join("build.meta")).ok()?;
+    let mut lines = meta.lines();
+    let stored_fp = lines.next()?;
+    let entry_sym = lines.next()?;
+    if stored_fp != expected_fp || entry_sym.is_empty() {
+        return None;
+    }
+    let dil = std::fs::read_to_string(dir.join("build.dil")).ok()?;
+    Some((entry_sym.to_owned(), dil))
+}
+
+/// Saves `(entry_symbol, dil_text)` to `build/.runner/` for future invocations.
+pub(crate) fn save_runner_dil(root: &Path, fp: &str, entry_sym: &str, dil_text: &str) {
+    if is_disabled() {
+        return;
+    }
+    let dir = root.join("build").join(".runner");
+    let _ = std::fs::create_dir_all(&dir);
+    if std::fs::write(dir.join("build.dil"), dil_text).is_ok() {
+        let _ = std::fs::write(dir.join("build.meta"), format!("{fp}\n{entry_sym}\n"));
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Level 1: Artifact & Test Binary Fingerprint Cache (`build/.cache/`)
+// -------------------------------------------------------------------------------------------------
+
+fn artifact_hash_path(root: &Path, output_rel: &str) -> PathBuf {
+    root.join("build")
+        .join(".cache")
+        .join(format!("{}.hash", safe_cache_name(output_rel)))
+}
+
+/// Returns `true` if `output_rel` exists on disk and its stored fingerprint matches `expected_fp`.
+pub(crate) fn is_artifact_fresh(root: &Path, output_rel: &str, expected_fp: &str) -> bool {
+    if is_disabled() || output_rel.is_empty() {
+        return false;
+    }
+    let out_path = root.join(output_rel);
+    if !out_path.is_file() {
+        return false;
+    }
+    std::fs::read_to_string(artifact_hash_path(root, output_rel))
+        .ok()
+        .is_some_and(|s| s.trim() == expected_fp)
+}
+
+/// Records `fp` for `output_rel` after a successful build.
+pub(crate) fn save_artifact_hash(root: &Path, output_rel: &str, fp: &str) {
+    if is_disabled() || output_rel.is_empty() {
+        return;
+    }
+    let path = artifact_hash_path(root, output_rel);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, fp);
+}
+
+fn escape_field(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+fn unescape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn test_cache_base(root: &Path, bin_path: &Path) -> PathBuf {
+    let key = bin_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("test_bin");
+    root.join("build")
+        .join(".cache")
+        .join(format!("test_{}", safe_cache_name(key)))
+}
+
+/// Loads cached [`TestEntry`] metadata if `bin_path` exists and its fingerprint matches `expected_fp`.
+pub(crate) fn load_test_cache(
+    root: &Path,
+    bin_path: &Path,
+    expected_fp: &str,
+) -> Option<Vec<TestEntry>> {
+    if is_disabled() || !bin_path.is_file() {
+        return None;
+    }
+    let base = test_cache_base(root, bin_path);
+    let stored = std::fs::read_to_string(base.with_extension("hash")).ok()?;
+    if stored.trim() != expected_fp {
+        return None;
+    }
+    let meta = std::fs::read_to_string(base.with_extension("tests")).ok()?;
+    let mut tests = Vec::new();
+    for line in meta.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 4 {
+            return None;
+        }
+        let name = unescape_field(parts[0]);
+        let slow = parts[1] == "1";
+        let ignore = parts[2].strip_prefix('S').map(unescape_field);
+        let panics = parts[3].strip_prefix('S').map(unescape_field);
+        tests.push(TestEntry {
+            name,
+            slow,
+            ignore,
+            panics,
+            detail: None,
+        });
+    }
+    Some(tests)
+}
+
+/// Saves `fp` and discovered [`TestEntry`] metadata for `bin_path`.
+pub(crate) fn save_test_cache(
+    root: &Path,
+    bin_path: &Path,
+    fp: &str,
+    tests: &[TestEntry],
+) {
+    if is_disabled() {
+        return;
+    }
+    let base = test_cache_base(root, bin_path);
+    if let Some(parent) = base.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut meta = String::new();
+    for t in tests {
+        let ign = match &t.ignore {
+            Some(s) => format!("S{}", escape_field(s)),
+            None => "N".to_owned(),
+        };
+        let pan = match &t.panics {
+            Some(s) => format!("S{}", escape_field(s)),
+            None => "N".to_owned(),
+        };
+        meta.push_str(&format!(
+            "{}\t{}\t{}\t{}\n",
+            escape_field(&t.name),
+            u8::from(t.slow),
+            ign,
+            pan
+        ));
+    }
+    if std::fs::write(base.with_extension("tests"), meta).is_ok() {
+        let _ = std::fs::write(base.with_extension("hash"), fp);
+    }
+}

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use dark_lang_dil::vm::{Value, Vm};
 
+mod cache;
 mod clib;
 mod compile;
 mod git;
@@ -22,12 +23,14 @@ mod pkg;
 /// program's to read.
 pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, String> {
     let mut lib_dir = std::env::var("DARK_LIB_DIR").unwrap_or_else(|_| lib_dir.to_owned());
+    let mut no_cache = false;
     let mut rest = Vec::new();
     let mut words = words.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            // the one option read here: the build program itself is compiled with it
+            // driver-level options consumed before forwarding to build.dk
             "--lib-dir" => lib_dir = words.next().ok_or("`--lib-dir` takes a folder")?.clone(),
+            "--no-cache" => no_cache = true,
             "--" => {
                 rest.push(word.clone());
                 rest.extend(words.cloned());
@@ -36,6 +39,7 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
             _ => rest.push(word.clone()),
         }
     }
+    cache::set_disabled(no_cache);
     let mut root = std::env::current_dir().map_err(|e| format!("can't read the current folder: {e}"))?;
     // If the first positional argument before `--` is an existing directory, run the command in that project folder.
     if let Some(pos) = rest.iter().take_while(|w| w.as_str() != "--").position(|w| !w.starts_with('-')) {
@@ -102,7 +106,7 @@ fn prepare(root: &Path) -> Result<Program, String> {
 }
 
 /// One discovered test case held by the host for a test job (all timing and UI live in Dark).
-struct TestEntry {
+pub(crate) struct TestEntry {
     name: String,
     slow: bool,
     ignore: Option<String>,
@@ -1153,6 +1157,7 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let mut guard = state.lock().expect("not poisoned");
         if let Some(job) = guard.jobs.get_mut(id)
             && let Some(bin) = job.test_bin.take()
+            && cache::is_disabled()
         {
             let _ = std::fs::remove_file(&bin);
         }

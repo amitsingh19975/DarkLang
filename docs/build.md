@@ -211,6 +211,24 @@ extend InjectPlugin {
 
 ---
 
+## Build Caching
+
+Dark caches builds automatically inside `build/` across two layers:
+
+1. **Level 1 — Artifact & Test Binary Cache (`build/.cache/`)**: fingerprints the compiler binary, `JobConfig`, `std`, project `.dk` sources, resolved dependencies, compiled C archives, and `pkg-config` flags. Unchanged `dark build`, `dark run`, and `dark test` invocations skip compilation and linking completely.
+2. **Level 2 — `build.dk` Runner DIL Cache (`build/.runner/build.dil`)**: caches the lowered DIL of `build.dk` so unchanged invocations load directly into the DIL VM without re-compiling `build.dk` + `std`.
+
+To bypass both caches (for benchmarking or debugging):
+
+```sh
+dark run --no-cache
+DARK_NO_CACHE=1 dark test
+```
+
+All cache files live under `build/`, so `rm -rf build` performs a complete clean.
+
+---
+
 ## Examples
 
 - [examples/build](file:///Users/amitsingh/Desktop/code/rust/dark-lang/examples/build/README.md) — Custom LLVM, linker, Dark flags, preludes, multiple executables, and custom `Dyn(Plugin)` subcommands.

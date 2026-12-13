@@ -1041,3 +1041,103 @@ build :: fn(w: inout b.Workspace) {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn build_cache_reuses_unchanged_artifacts_and_invalidates_on_edit() {
+    let dir = std::env::temp_dir().join(format!("dark_cache_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(
+        dir.join("main.dk"),
+        r#"
+use std.io.{ println }
+use std.testing.{ test, assert }
+
+main :: fn() {
+    println("CACHE=v1")
+}
+
+#[test]
+cacheSmoke :: fn() {
+    assert(1 + 1 == 2)
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Cold `dark run` populates Level 2 (`build/.runner/build.dil`) and Level 1 (`build/.cache/*.hash`).
+    let r1 = dark(&dir, &["run"]);
+    assert!(r1.contains("CACHE=v1"), "expected v1 output, got:\n{r1}");
+    assert!(
+        dir.join("build/.runner/build.dil").is_file(),
+        "expected Level 2 runner DIL cache to be written"
+    );
+    let bin_name = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    let find_file = |root: &std::path::Path, target_name: &str| -> std::path::PathBuf {
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(cur) = stack.pop() {
+            if let Ok(rd) = std::fs::read_dir(&cur) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.file_name().and_then(|n| n.to_str()) == Some(target_name) {
+                        return p;
+                    }
+                }
+            }
+        }
+        panic!("could not find `{target_name}` under {}", root.display());
+    };
+    let bin_path = find_file(&dir.join("build"), &bin_name);
+    let mt1 = std::fs::metadata(&bin_path).unwrap().modified().unwrap();
+
+    // 2. Warm `dark run` hits both caches: binary mtime MUST stay identical.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let r2 = dark(&dir, &["run"]);
+    assert!(r2.contains("CACHE=v1"), "expected cached v1 output, got:\n{r2}");
+    let mt2 = std::fs::metadata(&bin_path).unwrap().modified().unwrap();
+    assert_eq!(mt1, mt2, "expected warm `dark run` to reuse cached binary without relinking");
+
+    // 3. `--no-cache` bypasses cache and rebuilds the binary.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let r3 = dark(&dir, &["run", "--no-cache"]);
+    assert!(r3.contains("CACHE=v1"), "expected --no-cache v1 output, got:\n{r3}");
+    let mt3 = std::fs::metadata(&bin_path).unwrap().modified().unwrap();
+    assert_ne!(mt2, mt3, "expected `--no-cache` to force a rebuild");
+
+    // 4. Editing `main.dk` invalidates the Level 1 artifact cache and produces v2.
+    std::fs::write(
+        dir.join("main.dk"),
+        r#"
+use std.io.{ println }
+use std.testing.{ test, assert }
+
+main :: fn() {
+    println("CACHE=v2")
+}
+
+#[test]
+cacheSmoke :: fn() {
+    assert(1 + 1 == 2)
+}
+"#,
+    )
+    .unwrap();
+    let r4 = dark(&dir, &["run"]);
+    assert!(r4.contains("CACHE=v2"), "expected rebuilt v2 output after edit, got:\n{r4}");
+
+    // 5. `dark test` caches test binary + metadata and reuses it on repeat run.
+    let t1 = dark(&dir, &["test"]);
+    assert!(t1.contains("1 passed"), "expected first `dark test` to pass, got:\n{t1}");
+    let test_bin = find_file(&dir.join("build"), &format!("{bin_name}_tests"));
+    let tmt1 = std::fs::metadata(&test_bin).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let t2 = dark(&dir, &["test"]);
+    assert!(t2.contains("1 passed"), "expected cached `dark test` to pass, got:\n{t2}");
+    let tmt2 = std::fs::metadata(&test_bin).unwrap().modified().unwrap();
+    assert_eq!(tmt1, tmt2, "expected warm `dark test` to reuse cached test binary");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
