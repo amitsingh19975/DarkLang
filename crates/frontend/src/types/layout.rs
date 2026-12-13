@@ -728,8 +728,17 @@ impl<'a> Sizer<'a> {
         })
     }
 
+    #[inline]
+    fn cache_mode(&self) -> u8 {
+        (self.comptime_vm as u8) | ((self.eager as u8) << 1)
+    }
+
     /// The IR type `ty` lowers to; a declared type's comes from its own `Sized` stage.
     pub fn ir(&self, ty: TypeId) -> Result<IrType, SizeStop> {
+        let mode = self.cache_mode();
+        if let Some(cached) = self.s.layout_caches.get_ir(ty, mode) {
+            return Ok(cached);
+        }
         let ctx = self.ctx;
         let ir = match self.s.types.get(ty) {
             Type::Int { bits, lanes, scalable, .. } => {
@@ -831,6 +840,7 @@ impl<'a> Sizer<'a> {
             Type::Type => return Err(SizeStop::Unsized(Unsized::CompileTime, None)),
             Type::Error => return Err(SizeStop::Unsized(Unsized::Error, None)),
         };
+        self.s.layout_caches.insert_ir(ty, mode, ir);
         Ok(ir)
     }
 
@@ -933,11 +943,17 @@ impl<'a> Sizer<'a> {
 
     /// Computes the full physical [`EnumLayout`] for an enum `TypeId` (`Type::Nominal`).
     pub fn enum_layout_of(&self, ty: TypeId) -> Result<EnumLayout, SizeStop> {
+        let mode = self.cache_mode();
+        if let Some(cached) = self.s.layout_caches.get_enum(ty, mode) {
+            return Ok(cached);
+        }
         let Type::Nominal { entity, args } = self.s.types.get(ty) else {
             return Err(SizeStop::Unsized(Unsized::Error, None));
         };
         let (entity, args) = (*entity, args.clone());
-        self.enum_layout(entity, &args)
+        let layout = self.enum_layout(entity, &args)?;
+        self.s.layout_caches.insert_enum(ty, mode, layout.clone());
+        Ok(layout)
     }
 
     /// Computes the physical [`EnumLayout`] of enum declaration `e` instantiated with `args`:
@@ -3075,6 +3091,45 @@ impl TypeSummaryCache {
     #[inline]
     pub fn insert(&self, ty: TypeId, summary: TypeSummary) {
         self.map.insert(ty, summary);
+    }
+
+    pub fn clear(&self) {
+        self.map.clear();
+    }
+}
+
+/// Cross-thread session cache for [`Sizer::ir`] and [`Sizer::enum_layout_of`], keyed by
+/// `(TypeId, mode)` where `mode` encodes `(comptime_vm, eager)`.
+#[derive(Default)]
+pub struct LayoutCaches {
+    ir_types: dark_lang_adt::map::ConcurrentMap<(TypeId, u8), IrType>,
+    enum_layouts: dark_lang_adt::map::ConcurrentMap<(TypeId, u8), EnumLayout>,
+}
+
+impl LayoutCaches {
+    #[inline]
+    pub fn get_ir(&self, ty: TypeId, mode: u8) -> Option<IrType> {
+        self.ir_types.get(&(ty, mode)).map(|r| *r)
+    }
+
+    #[inline]
+    pub fn insert_ir(&self, ty: TypeId, mode: u8, ir: IrType) {
+        self.ir_types.insert((ty, mode), ir);
+    }
+
+    #[inline]
+    pub fn get_enum(&self, ty: TypeId, mode: u8) -> Option<EnumLayout> {
+        self.enum_layouts.get(&(ty, mode)).map(|r| r.clone())
+    }
+
+    #[inline]
+    pub fn insert_enum(&self, ty: TypeId, mode: u8, layout: EnumLayout) {
+        self.enum_layouts.insert((ty, mode), layout);
+    }
+
+    pub fn clear(&self) {
+        self.ir_types.clear();
+        self.enum_layouts.clear();
     }
 }
 
