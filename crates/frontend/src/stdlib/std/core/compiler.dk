@@ -998,6 +998,22 @@ extend Job {
     @compiler(Build.Job.subscribe)
     subscribe :: fn(self, events: []EventKind)
 
+    /// Clears all automatic preludes for user packages in this job (follow with [`Job.addPrelude`] to add specific ones).
+    @compiler(Build.Job.clearPreludes)
+    clearPreludes :: fn(self)
+
+    /// Appends a module path (e.g. `"std.core.prelude"`, `"std.prelude"`, or `"my_prelude"`) to this job's automatic preludes.
+    @compiler(Build.Job.addPrelude)
+    addPrelude :: fn(self, modulePath: str)
+
+    /// Adds a single `.dk` source file to this job's package (mounted at [`module`], or derived from [`path`] if empty).
+    @compiler(Build.Job.addFile)
+    addFile :: fn(self, path: str, module: str = "")
+
+    /// Globs all `.dk` files inside directory [`dir`] and mounts them as a module (under [`name`], or derived from [`dir`] if empty).
+    @compiler(Build.Job.addModule)
+    addModule :: fn(self, dir: str, name: str = "")
+
     /// Compiles [`source`] synchronously in-process, returning `true` on success.
     @compiler(Build.Job.compile)
     compile :: fn(self, kind: OutputKind, source: str, sourcesDir: str, output: str) -> bool

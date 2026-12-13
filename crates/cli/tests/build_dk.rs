@@ -139,19 +139,24 @@ main :: fn() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// `-i`/`--input` and `-o`/`--output` select an explicit input file and output binary path.
+/// Positional `.dk` entry files (including nested paths) and `-o`/`--output` select the entry and output binary path.
 #[test]
 fn input_and_output_file_options_work_in_build_and_run() {
     let root = project(
         "io_opts",
-        &[("custom.dk", "use std.io.{ println }\nmain :: fn() { println(\"custom io ok\") }\n")],
+        &[
+            ("custom.dk", "use std.io.{ println }\nmain :: fn() { println(\"custom io ok\") }\n"),
+            ("src/sub.dk", "use std.io.{ println }\nmain :: fn() { println(\"nested entry ok\") }\n"),
+        ],
     );
-    let built = dark(&root, &["build", "-i", "custom.dk", "-o", "dist/my_bin"]);
+    let built = dark(&root, &["build", "custom.dk", "-o", "dist/my_bin"]);
     assert!(!built.contains("error"), "{built}");
     assert!(root.join("dist/my_bin").is_file(), "expected output binary at dist/my_bin");
-    let ran = dark(&root, &["run", "--input", "custom.dk", "--output", "dist/my_run_bin"]);
+    let ran = dark(&root, &["run", "custom.dk", "--output", "dist/my_run_bin"]);
     assert!(ran.contains("custom io ok"), "{ran}");
     assert!(root.join("dist/my_run_bin").is_file(), "expected output binary at dist/my_run_bin");
+    let nested = dark(&root, &["run", "src/sub.dk"]);
+    assert!(nested.contains("nested entry ok"), "{nested}");
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -410,4 +415,106 @@ main :: fn() {
     );
 
     std::fs::remove_dir_all(&root).ok();
+}
+
+/// `w.addPrelude`, `w.removePrelude`, `w.addModule`, and `w.addFile` configure preludes and manual sources.
+#[test]
+fn workspace_preludes_add_file_and_add_module() {
+    let build_dk = r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    w.addModule("shared")
+    w.addFile("extra/util.dk", module = "util")
+    w.addPrelude("shared.prelude")
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+}
+"#;
+    let shared_prelude = r#"
+MAGIC_PRELUDE :: 42
+"#;
+    let shared_math = r#"
+triple :: fn(x: i64) -> i64 = x * 3
+"#;
+    let extra_util = r#"
+bump :: fn(x: i64) -> i64 = x + 1
+"#;
+    let main_dk = r#"
+use std.io.{ println }
+use .shared.math.{ triple }
+use .util.{ bump }
+
+main :: fn() {
+    println(f"res={bump(triple(MAGIC_PRELUDE))}")
+}
+"#;
+    let root = project(
+        "preludes_and_sources",
+        &[
+            ("build.dk", build_dk),
+            ("shared/prelude.dk", shared_prelude),
+            ("shared/math.dk", shared_math),
+            ("extra/util.dk", extra_util),
+            ("main.dk", main_dk),
+        ],
+    );
+    let ran = dark(&root, &["run"]);
+    assert!(ran.contains("res=127"), "expected custom prelude + addModule + addFile output, got:\n{ran}");
+
+    // Removing `std.prelude` makes `Vec` unavailable without an explicit `use`.
+    let no_std_prelude_build = r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    w.removePrelude("std.prelude")
+    w.plugin(b.plugin.check)
+}
+"#;
+    let uses_vec = r#"
+main :: fn() {
+    v := Vec(i64).new()
+    _ = v
+}
+"#;
+    let root2 = project(
+        "remove_std_prelude",
+        &[("build.dk", no_std_prelude_build), ("main.dk", uses_vec)],
+    );
+    let checked = dark(&root2, &["check"]);
+    assert!(
+        checked.contains("no Vec here") || checked.contains("Vec is not declared"),
+        "expected Vec to be unavailable after removePrelude(\"std.prelude\"), got:\n{checked}"
+    );
+
+    // Removing the auto-added `std` library makes `std.io` unavailable while `std.core` stays available.
+    let no_std_build = r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    w.removeStd()
+    w.plugin(b.plugin.check)
+}
+"#;
+    let uses_std_io = r#"
+use std.io.{ println }
+main :: fn() { println("nope") }
+"#;
+    let root3 = project(
+        "remove_std_lib",
+        &[("build.dk", no_std_build), ("main.dk", uses_std_io)],
+    );
+    let checked_no_std = dark(&root3, &["check"]);
+    assert!(
+        checked_no_std.contains("error") && (checked_no_std.contains("io") || checked_no_std.contains("println")),
+        "expected std.io to be unavailable after w.removeStd(), got:\n{checked_no_std}"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&root2).ok();
+    std::fs::remove_dir_all(&root3).ok();
 }

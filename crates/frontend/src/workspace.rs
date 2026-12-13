@@ -159,6 +159,10 @@ pub struct Workspace {
     /// `core`'s), so its own files import its own forms explicitly (`use.syntax .syntax`). Any other package's forms
     /// need `use.syntax`.
     pub trusted: Vec<PackageId>,
+    /// Optional explicit list of automatic prelude module paths (e.g. `["std.core.prelude", "std.prelude"]`,
+    /// `["my_prelude"]`, or `[]` to disable all automatic preludes for user packages). When `None`, defaults to
+    /// `std.core.prelude` and `std.prelude` when present.
+    pub preludes: Option<Vec<String>>,
 }
 
 impl Workspace {

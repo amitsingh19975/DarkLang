@@ -601,7 +601,7 @@ fn main() {
                 .clone()
                 .or_else(|| std::env::var("DARK_LIB_DIR").ok())
                 .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib").to_owned());
-            let mut words = vec!["-i".to_owned(), args.input.clone()];
+            let mut words = vec![args.input.clone()];
             if args.release {
                 words.push("--release".to_owned());
             }

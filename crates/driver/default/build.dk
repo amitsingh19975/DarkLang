@@ -1,13 +1,21 @@
-//! The default build program behind `dark build` and `dark run`.
-//!
-//! All reusable defaults (`start`, `default`, `defaultPackages`, `finish`, `runDefault`) live in
-//! `std.build` so any project's `build.dk` can compose or override them without re-implementing
-//! CLI parsing or artifact compilation.
+//! The default build program behind `dark build`, `dark run`, `dark check`, `dark test`, and `dark doc`.
 
-use std.core.str.{ str }
+use std.path.{ Path }
 b :: use std.build
 
-start  :: fn(args: []str) -> b.Runner = b.start(args)
-build  :: fn(w: inout b.Workspace)    = b.default(&w)
-finish :: fn(r: inout b.Runner)       = b.finish(&r)
-main   :: fn(args: []str) -> i32      = b.runDefault(args)
+build :: fn(w: inout b.Workspace) {
+    root := Path.new(b.projectRoot())
+    if w.cliEntry is .some(file) {
+        w.package(path = ".", entry = file)
+    } else if root.join(Path.new("main.dk")).exists() {
+        w.package(path = ".", entry = "main.dk")
+    } else if root.join(Path.new("src/main.dk")).exists() {
+        w.package(path = "src", entry = "main.dk")
+    }
+
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+    w.plugin(b.plugin.test)
+    w.plugin(b.plugin.doc)
+}

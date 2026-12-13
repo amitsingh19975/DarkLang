@@ -811,6 +811,7 @@ fn declare_parallel(s: &Session, stages: &Stages, t: &DeclareTask) -> TaskOut {
             &s.sources,
             &s.common,
             t.file,
+            s.workspace.preludes.as_deref(),
             buf.clone(),
             s.codes.clone(),
             |entity| {

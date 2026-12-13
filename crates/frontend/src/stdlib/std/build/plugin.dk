@@ -26,7 +26,6 @@ cli :: use std.cli
 use std.build.workspace.{
     Workspace, Plugin, CommandContext, BuildFlags, Artifact, DocFormat, DocOptions, TestOptions,
     runTestSuite, runBinary, fail, findArtifact, resolveOutPath, unknownArtifactMessage,
-    directInputArtifact,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -56,20 +55,6 @@ runBuildCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
 
     w.applyBuildFlags(flags.base)
 
-    directInput: Option(str) = match flags.input {
-        .some(f) => .some(f),
-        .none => match flags.name {
-            .some(named) if named.endsWith(".dk") => .some(named),
-            _ => .none,
-        },
-    }
-    if directInput is .some(named) {
-        if directInputArtifact(w, named, flags.output) is .some((art, outPath)) {
-            return if w.compile(art, outPath.view()) { 0 } else { 1 }
-        }
-        return 1
-    }
-
     if !w.ensureDefaultArtifact() {
         return 1
     }
@@ -80,14 +65,16 @@ runBuildCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
     }
 
     if flags.name is .some(want) {
-        idx := findArtifact(w.artifacts.asSlice(), want) ?? {
-            msg := unknownArtifactMessage(want, w.artifacts.asSlice())
-            fail(msg.view())
-            return 1
+        if !want.endsWith(".dk") {
+            idx := findArtifact(w.artifacts.asSlice(), want) ?? {
+                msg := unknownArtifactMessage(want, w.artifacts.asSlice())
+                fail(msg.view())
+                return 1
+            }
+            art := w.artifacts[idx]
+            outPath := resolveOutPath(art, outDir.view(), outOverride)
+            return if w.compile(art, outPath.view()) { 0 } else { 1 }
         }
-        art := w.artifacts[idx]
-        outPath := resolveOutPath(art, outDir.view(), outOverride)
-        return if w.compile(art, outPath.view()) { 0 } else { 1 }
     }
 
     for i in 0..w.artifacts.len() {
@@ -134,26 +121,6 @@ runRunCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
 
     w.applyBuildFlags(flags.base)
 
-    directInput: Option(str) = match flags.input {
-        .some(f) => .some(f),
-        .none => match flags.name {
-            .some(named) if named.endsWith(".dk") => .some(named),
-            _ => .none,
-        },
-    }
-    if directInput is .some(named) {
-        if directInputArtifact(w, named, flags.output) is .some((art, outPath)) {
-            if !w.compile(art, outPath.view()) {
-                return 1
-            }
-            if !w.options.checkOnly {
-                return runBinary(outPath.view(), ctx.runArgs)
-            }
-            return 0
-        }
-        return 1
-    }
-
     if !w.ensureDefaultArtifact() {
         return 1
     }
@@ -164,8 +131,8 @@ runRunCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
     }
 
     targetName := match flags.name {
-        .some(n) => n,
-        .none => if !w.chosen.isEmpty() {
+        .some(n) if !n.endsWith(".dk") => n,
+        _ => if !w.chosen.isEmpty() {
             w.chosen
         } else if w.artifacts.len() == 1 {
             w.artifacts[0].name
@@ -225,37 +192,23 @@ runCheckCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
     w.applyBuildFlags(flags.base)
     w.options.checkOnly = true
 
-    directInput: Option(str) = match flags.input {
-        .some(f) => .some(f),
-        .none => match flags.name {
-            .some(named) if named.endsWith(".dk") => .some(named),
-            _ => .none,
-        },
-    }
-    if directInput is .some(named) {
-        if directInputArtifact(w, named, flags.output) is .some((art, outPath)) {
-            a := art
-            a.options.checkOnly = true
-            return if w.compile(a, outPath.view()) { 0 } else { 1 }
-        }
-        return 1
-    }
-
     if !w.ensureDefaultArtifact() {
         return 1
     }
     outDir := w.outDir()
 
     if flags.name is .some(want) {
-        idx := findArtifact(w.artifacts.asSlice(), want) ?? {
-            msg := unknownArtifactMessage(want, w.artifacts.asSlice())
-            fail(msg.view())
-            return 1
+        if !want.endsWith(".dk") {
+            idx := findArtifact(w.artifacts.asSlice(), want) ?? {
+                msg := unknownArtifactMessage(want, w.artifacts.asSlice())
+                fail(msg.view())
+                return 1
+            }
+            art := w.artifacts[idx]
+            art.options.checkOnly = true
+            outPath := resolveOutPath(art, outDir.view(), .none)
+            return if w.compile(art, outPath.view()) { 0 } else { 1 }
         }
-        art := w.artifacts[idx]
-        art.options.checkOnly = true
-        outPath := resolveOutPath(art, outDir.view(), .none)
-        return if w.compile(art, outPath.view()) { 0 } else { 1 }
     }
 
     for i in 0..w.artifacts.len() {
@@ -312,30 +265,6 @@ runTestCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
     }
     testOpts := TestOptions.{ filter = flt, skipSlow = flags.skipSlow }
 
-    directInput: Option(str) = match flags.input {
-        .some(f) => .some(f),
-        .none => match flags.filter {
-            .some(named) if named.endsWith(".dk") => .some(named),
-            _ => .none,
-        },
-    }
-    if directInput is .some(named) {
-        if directInputArtifact(w, named, flags.output) is .some((art, _)) {
-            outDir := w.outDir()
-            ok := runTestSuite(
-                art,
-                outDir.view(),
-                hostTarget = w.hostTarget,
-                extraDefines = w.constants.asSlice(),
-                extraLinks = w.links.asSlice(),
-                extraLinkArgs = w.linkArgs.asSlice(),
-                testOpts = testOpts,
-            )
-            return if ok { 0 } else { 1 }
-        }
-        return 1
-    }
-
     if !w.ensureDefaultArtifact() {
         return 1
     }
@@ -350,6 +279,10 @@ runTestCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
             extraLinks = w.links.asSlice(),
             extraLinkArgs = w.linkArgs.asSlice(),
             testOpts = testOpts,
+            customPreludes = w.customPreludes,
+            preludes = w.preludes.asSlice(),
+            extraFiles = w.extraFiles.asSlice(),
+            extraModules = w.extraModules.asSlice(),
         ) {
             return 1
         }
@@ -369,9 +302,6 @@ extend TestPlugin: Plugin {
 
 /// CLI options for `dark doc` (clean doc-only flags, no unrelated compiler/linker flags).
 DocCmdFlags :: struct {
-    /// Input entry source file (overrides package default `main.dk`).
-    #[cli.opt(short = 'i', valueName = "FILE")]
-    input:         Option(str)       = .none,
     /// Output directory for generated documentation (defaults to `build/doc`).
     docOut:        Option(str)       = .none,
     /// Documentation output format: `html`, `markdown`, or `json`.
@@ -411,34 +341,22 @@ runDocCommand :: fn(w: inout Workspace, ctx: CommandContext, defaultFormat: DocF
         filter = flags.doctestFilter,
     }
 
-    directInput: Option(str) = match flags.input {
-        .some(f) => .some(f),
-        .none => match flags.name {
-            .some(named) if named.endsWith(".dk") => .some(named),
-            _ => .none,
-        },
-    }
-    if directInput is .some(named) {
-        if directInputArtifact(w, named, .none) is .some((art, outPath)) {
-            return if w.compile(art, outPath.view(), doc = .some(docOpts)) { 0 } else { 1 }
-        }
-        return 1
-    }
-
     if !w.ensureDefaultArtifact() {
         return 1
     }
     outDir := w.outDir()
 
     if flags.name is .some(want) {
-        idx := findArtifact(w.artifacts.asSlice(), want) ?? {
-            msg := unknownArtifactMessage(want, w.artifacts.asSlice())
-            fail(msg.view())
-            return 1
+        if !want.endsWith(".dk") {
+            idx := findArtifact(w.artifacts.asSlice(), want) ?? {
+                msg := unknownArtifactMessage(want, w.artifacts.asSlice())
+                fail(msg.view())
+                return 1
+            }
+            art := w.artifacts[idx]
+            outPath := resolveOutPath(art, outDir.view(), .none)
+            return if w.compile(art, outPath.view(), doc = .some(docOpts)) { 0 } else { 1 }
         }
-        art := w.artifacts[idx]
-        outPath := resolveOutPath(art, outDir.view(), .none)
-        return if w.compile(art, outPath.view(), doc = .some(docOpts)) { 0 } else { 1 }
     }
 
     for i in 0..w.artifacts.len() {

@@ -440,6 +440,7 @@ impl DeclareTask {
                 &s.sources,
                 &s.common,
                 self.file,
+                s.workspace.preludes.as_deref(),
                 s.consumer.clone(),
                 s.codes.clone(),
                 |entity| {

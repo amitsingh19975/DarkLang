@@ -107,13 +107,6 @@ pub(crate) fn run_build_program_in_process(
         .unwrap_or("build.dk");
     let prog_file = fe.add_file(app, name, text);
     files.push(prog_file);
-    if program.imports {
-        for (rel, content) in package_files(&program.folder, &program.file)
-            .map_err(|e| format!("can't read build sources in {}: {e}", program.folder.display()))?
-        {
-            files.push(fe.add_file(app, &rel, content));
-        }
-    }
 
     let keys: Vec<_> = files
         .iter()
@@ -216,6 +209,9 @@ pub(crate) struct JobConfig {
     pub doc_filter: Option<String>,
     pub test_filter: Option<String>,
     pub subscribe_mask: i64,
+    pub preludes: Option<Vec<String>>,
+    pub extra_files: Vec<(String, String)>,
+    pub extra_modules: Vec<(String, String)>,
 }
 
 impl JobConfig {
@@ -245,6 +241,9 @@ impl JobConfig {
             doc_filter: job.doc_filter.clone(),
             test_filter: job.test_filter.clone(),
             subscribe_mask: job.subscribe_mask,
+            preludes: job.preludes.clone(),
+            extra_files: job.extra_files.clone(),
+            extra_modules: job.extra_modules.clone(),
         }
     }
 
@@ -342,7 +341,7 @@ fn setup_frontend(
         fe.allow_project_code();
     }
     let mut files = Vec::new();
-    let workspace = match cfg.libs {
+    let mut workspace = match cfg.libs {
         1 => {
             let std = fe.add_package("std");
             files.extend(
@@ -361,8 +360,55 @@ fn setup_frontend(
             Workspace::std(std)
         }
     };
+    workspace.preludes = cfg.preludes.clone();
     fe.set_workspace(workspace);
     Ok((fe, files, target_spec))
+}
+
+/// Adds any manually registered `.dk` files (`addFile`) and globbed module directories (`addModule`)
+/// to `app`, skipping files already loaded into the package.
+fn add_extra_sources(
+    fe: &mut Frontend,
+    app: dark_lang_frontend::ids::PackageId,
+    root: &Path,
+    cfg: &JobConfig,
+    files: &mut Vec<FileId>,
+) -> Result<(), String> {
+    for (dir_rel, mount_name) in &cfg.extra_modules {
+        let dir_path = root.join(dir_rel);
+        let prefix = if mount_name.is_empty() {
+            dir_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_owned()
+        } else {
+            mount_name.replace('.', "/")
+        };
+        let added = if prefix.is_empty() {
+            fe.add_dir(app, &dir_path)
+        } else {
+            fe.add_dir_under(app, &prefix, &dir_path)
+        }
+        .map_err(|e| format!("can't read module directory `{}`: {e}", dir_path.display()))?;
+        files.extend(added);
+    }
+    for (file_rel, mod_name) in &cfg.extra_files {
+        let file_path = root.join(file_rel);
+        let content = std::fs::read_to_string(&file_path)
+            .map_err(|e| format!("can't read source file `{}`: {e}", file_path.display()))?;
+        let virtual_rel = if mod_name.is_empty() {
+            file_rel.clone()
+        } else {
+            let mut p = mod_name.replace('.', "/");
+            if !p.ends_with(".dk") {
+                p.push_str(".dk");
+            }
+            p
+        };
+        files.push(fe.add_file(app, &virtual_rel, content));
+    }
+    Ok(())
 }
 
 fn emit_phase(tx: Option<&Sender<HostEvent>>, phase: i64, label: &str) {
@@ -544,6 +590,7 @@ pub(crate) fn compile_artifact_in_process(
             files.push(fe.add_file(app, &rel, content));
         }
     }
+    add_extra_sources(&mut fe, app, root, cfg, &mut files)?;
 
     emit_phase(event_tx, 0, file_name);
     let keys: Vec<_> = files
@@ -788,6 +835,7 @@ pub(crate) fn compile_test_binary_in_process(
             files.push(scan_fe.add_file(app, &rel, content));
         }
     }
+    add_extra_sources(&mut scan_fe, app, root, cfg, &mut files)?;
 
     let keys: Vec<_> = files
         .iter()
@@ -985,14 +1033,16 @@ pub(crate) fn compile_test_binary_in_process(
         let (mut fe, _, _) = setup_frontend(cfg, lib_dir, true, true, consumer2.clone())?;
         let app2 = fe.add_package("app");
         let prog2 = fe.add_file(app2, file_name, harness);
+        let mut extra2 = Vec::new();
         if !sources_rel.is_empty() {
             let sdir = root.join(sources_rel);
             for (rel, content) in package_files(&sdir, &src_path)
                 .map_err(|e| format!("can't read package in {}: {e}", sdir.display()))?
             {
-                let _ = fe.add_file(app2, &rel, content);
+                extra2.push(fe.add_file(app2, &rel, content));
             }
         }
+        add_extra_sources(&mut fe, app2, root, cfg, &mut extra2)?;
         let key2 = fe.key(UnitId::File(prog2), FileStage::Imported);
         if let Outcome::Stuck(report) = fe.run(&[key2]) {
             return Err(format!("test build stuck: {report:?}"));

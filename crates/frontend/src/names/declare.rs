@@ -56,6 +56,7 @@ pub fn declare(
     sources: &Sources,
     common: &CommonIds,
     file: FileId,
+    preludes: Option<&[String]>,
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
     mut make: impl FnMut(Entity) -> EntityId,
@@ -85,21 +86,39 @@ pub fn declare(
         d.item(item, &mut make);
     }
     d.runs(&mut make);
-    // Attach automatic preludes (`std.core.prelude` for files outside `std.core.*`,
-    // `std.prelude` for packages outside `std`).
+    // Attach automatic preludes (`std` internal modules always get `std.core.prelude` outside `std.core.*`;
+    // user packages use `workspace.preludes` when configured, otherwise `std.core.prelude` + `std.prelude`).
     let pkg_name = sources.package_name(source.package);
     let is_std_pkg = pkg_name == "std";
     let is_core_mod = is_std_pkg && source.is_core_module();
-    if !is_core_mod {
-        if let Some(std_pkg) = sources.package_named("std") {
-            if let Some(core_prelude) = sources.module(std_pkg, "core.prelude") {
-                d.scope.add_prelude(core_prelude);
-            }
-            if !is_std_pkg
-                && let Some(std_prelude) = sources.module(std_pkg, "prelude")
+    if is_std_pkg {
+        if !is_core_mod
+            && let Some(std_pkg) = sources.package_named("std")
+            && let Some(core_prelude) = sources.module(std_pkg, "core.prelude")
+        {
+            d.scope.add_prelude(core_prelude);
+        }
+    } else if let Some(custom) = preludes {
+        for spec in custom {
+            let resolved = if let Some((pkg, rest)) = spec.split_once('.')
+                && let Some(pkg_id) = sources.package_named(pkg)
             {
-                d.scope.add_prelude(std_prelude);
+                sources.module(pkg_id, rest)
+            } else {
+                sources.module(source.package, spec)
+            };
+            if let Some(target) = resolved
+                && target != file
+            {
+                d.scope.add_prelude(target);
             }
+        }
+    } else if let Some(std_pkg) = sources.package_named("std") {
+        if let Some(core_prelude) = sources.module(std_pkg, "core.prelude") {
+            d.scope.add_prelude(core_prelude);
+        }
+        if let Some(std_prelude) = sources.module(std_pkg, "prelude") {
+            d.scope.add_prelude(std_prelude);
         }
     }
     let pending = if d.pending_ct_ifs.is_empty() {

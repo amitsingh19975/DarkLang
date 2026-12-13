@@ -61,54 +61,41 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
     Ok(code)
 }
 
-/// What `dark` adds after a project's `build.dk`, which declares only `build`.
+/// What `dark` adds after a `build.dk` that declares only `build`.
 const MAIN: &str = r#"
-__dark_toolchain :: use .toolchain.build
-__dark_main :: fn(args: []str) -> i32 {
-    r := __dark_toolchain.start(args)
-    if !r.done {
-        build(&r.w)
-        __dark_toolchain.finish(&r)
-    }
-    return r.status
-}
+__dark_build :: use std.build
+__dark_main :: fn(args: []str) -> i32 = __dark_build.run(args, build)
 "#;
 
 /// The build program as it is run.
 struct Program {
-    folder: PathBuf,
     file: PathBuf,
     /// The function to run.
     entry: &'static str,
-    /// It imports the toolchain's file, beside it.
-    imports: bool,
 }
 
-/// Lays the build program out under `build/.runner`: the toolchain's `build.dk` as it is for a folder with none, else
-/// the project's, with `main` added after it (its own lines keep their numbers) and the toolchain's beside it.
+/// Lays the build program out under `build/.runner`: the project's `build.dk` (or the toolchain's
+/// default `build.dk`), appending `__dark_main` when it declares `build` without its own `main`.
 fn prepare(root: &Path) -> Result<Program, String> {
     let toolchain = std::env::var("DARK_BUILD_DIR").map_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/default")), PathBuf::from);
     let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("can't read {}: {e}", file.display()));
     let write = |file: &Path, text: &str| std::fs::write(file, text).map_err(|e| format!("can't write {}: {e}", file.display()));
     let folder = root.join("build").join(".runner");
     let file = folder.join("build.dk");
-    let beside = folder.join("toolchain");
-    std::fs::create_dir_all(&beside).map_err(|e| format!("can't make {}: {e}", beside.display()))?;
+    std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {}: {e}", folder.display()))?;
     let own = root.join("build.dk");
-    let default = read(&toolchain.join("build.dk"))?;
-    if !own.exists() {
-        write(&file, &default)?;
-        return Ok(Program { folder, file, entry: "main", imports: false });
-    }
-    let mut text = read(&own)?;
+    let mut text = if own.exists() {
+        read(&own)?
+    } else {
+        read(&toolchain.join("build.dk"))?
+    };
     if text.lines().any(|l| l.strip_prefix("main").is_some_and(|r| r.trim_start().starts_with("::"))) {
         write(&file, &text)?;
-        return Ok(Program { folder, file, entry: "main", imports: false });
+        return Ok(Program { file, entry: "main" });
     }
     text.push_str(MAIN);
     write(&file, &text)?;
-    write(&beside.join("build.dk"), &default)?;
-    Ok(Program { folder, file, entry: "__dark_main", imports: true })
+    Ok(Program { file, entry: "__dark_main" })
 }
 
 /// One discovered test case held by the host for a test job (all timing and UI live in Dark).
@@ -189,6 +176,10 @@ struct CompileJob {
     doc_test: bool,
     doc_out_dir: Option<String>,
     doc_filter: Option<String>,
+    // Preludes and manually added source files / module directories
+    preludes: Option<Vec<String>>,
+    extra_files: Vec<(String, String)>,
+    extra_modules: Vec<(String, String)>,
     // Test runner & unified bidirectional event channel
     test_enabled: bool,
     test_skip_slow: bool,
@@ -742,6 +733,47 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.subscribe_mask |= mask;
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_clear_preludes", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.preludes = Some(Vec::new());
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_add_prelude", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let module_path = vm_str(args.get(1).ok_or("missing modulePath")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.preludes.get_or_insert_with(Vec::new).push(module_path);
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_add_file", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let path = vm_str(args.get(1).ok_or("missing path")?)?;
+        let module = vm_str(args.get(2).ok_or("missing module")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.extra_files.push((path, module));
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_add_module", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let dir = vm_str(args.get(1).ok_or("missing dir")?)?;
+        let name = vm_str(args.get(2).ok_or("missing name")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.extra_modules.push((dir, name));
         Ok(Value::Int(0))
     })?;
 

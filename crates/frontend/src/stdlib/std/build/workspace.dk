@@ -348,9 +348,6 @@ BuildFlags :: struct {
     lib:             Option(Libs)             = .none,
     /// Typecheck only without emitting binaries.
     check:           bool                     = false,
-    /// Input entry source file (overrides package default `main.dk`).
-    #[cli.opt(short = 'i', valueName = "FILE")]
-    input:           Option(str)              = .none,
     /// Output binary/library file path (overrides `build/<target>/<mode>/<name>`).
     #[cli.opt(short = 'o', valueName = "FILE")]
     output:          Option(str)              = .none,
@@ -394,6 +391,14 @@ PluginAlloc :: struct {
     align: Align,
 }
 
+/// A manually added `.dk` file or module directory mounted into a workspace's package.
+SourceMount :: struct {
+    /// File or directory path relative to the project root.
+    path: str,
+    /// Optional explicit module name / prefix (empty to derive from `path`).
+    name: str = "",
+}
+
 /// The project workspace passed to `build :: fn(w: inout Workspace)` in `build.dk`.
 Workspace :: struct {
     /// The name of the project folder being built.
@@ -420,8 +425,18 @@ Workspace :: struct {
     llvmArgs:          Vec(RawFlag),
     /// The executable `dark run` runs when none is named; empty when unset.
     chosen:            str,
+    /// Optional positional `.dk` entry file passed on the command line (`dark build foo.dk`).
+    cliEntry:          Option(str),
     /// Optional explicit output path override (set via `-o`/`--output` or `w.setOutput(...)`).
     output:            Option(str),
+    /// Automatic prelude module paths (defaults to `["std.core.prelude", "std.prelude"]`).
+    preludes:          Vec(str),
+    /// `true` once [`Workspace.addPrelude`], [`Workspace.removePrelude`], or [`Workspace.clearPreludes`] is called.
+    customPreludes:    bool,
+    /// Individual `.dk` source files explicitly added via [`Workspace.addFile`].
+    extraFiles:        Vec(SourceMount),
+    /// Module directories explicitly globbed and mounted via [`Workspace.addModule`].
+    extraModules:      Vec(SourceMount),
     /// Raw CLI words before `--` (used by [`Workspace.option`]).
     words:             []str,
     /// Installed build plugins stored polymorphically as `Dyn(Plugin)`.
@@ -439,27 +454,37 @@ Workspace :: struct {
 
 extend Workspace {
     /// Creates an empty workspace for the folder named [`folder`].
-    new :: fn(folder: str, hostTarget: str = "") -> Self from(folder, hostTarget) = .{
-        folder,
-        hostTarget,
-        packages = 0,
-        name = "",
-        path = ".",
-        entry = "main.dk",
-        options = CompileOptions.default(),
-        artifacts = .new(),
-        constants = .new(),
-        links = .new(),
-        linkArgs = .new(),
-        llvmArgs = .new(),
-        chosen = "",
-        output = .none,
-        words = [],
-        plugins = .new(),
-        pluginAllocs = .new(),
-        commands = .new(),
-        eventHooks = .new(),
-        hasMutatingPlugin = false,
+    new :: fn(folder: str, hostTarget: str = "") -> Self from(folder, hostTarget) {
+        defaultPreludes := Vec(str).new()
+        defaultPreludes.push("std.core.prelude")
+        defaultPreludes.push("std.prelude")
+        return .{
+            folder,
+            hostTarget,
+            packages = 0,
+            name = "",
+            path = ".",
+            entry = "main.dk",
+            options = CompileOptions.default(),
+            artifacts = .new(),
+            constants = .new(),
+            links = .new(),
+            linkArgs = .new(),
+            llvmArgs = .new(),
+            chosen = "",
+            cliEntry = .none,
+            output = .none,
+            preludes = defaultPreludes,
+            customPreludes = false,
+            extraFiles = .new(),
+            extraModules = .new(),
+            words = [],
+            plugins = .new(),
+            pluginAllocs = .new(),
+            commands = .new(),
+            eventHooks = .new(),
+            hasMutatingPlugin = false,
+        }
     }
 
     /// Installs a build [`Plugin`] on this workspace, storing it in [`Workspace.plugins`] as `Dyn(Plugin)`.
@@ -602,9 +627,75 @@ extend Workspace {
         self.options.fastMath = fm
     }
 
-    /// Sets the implicit standard library prelude ([`Libs`]).
+    /// Sets the implicit standard library mode ([`Libs`]: `.std`, `.core`, or `.none`) and syncs default `std` preludes.
     setLibs :: fn(inout self, libs: Libs) {
         self.options.libs = libs
+        match libs {
+            .std => {},
+            .core => {
+                self.removePrelude("std.prelude")
+            },
+            .none => {
+                self.removePrelude("std.prelude")
+                self.removePrelude("std.core.prelude")
+            },
+        }
+    }
+
+    /// Removes the auto-added `std` library (and `std.prelude`), keeping only `std.core` (`--lib core`).
+    removeStd :: fn(inout self) {
+        if self.options.libs == .std {
+            self.setLibs(.core)
+        }
+    }
+
+    /// Removes both `std` and `std.core` (and their preludes) for a completely bare build (`--lib none`).
+    removeCore :: fn(inout self) {
+        self.setLibs(.none)
+    }
+
+    /// Appends a prelude module path (e.g. `"my_prelude"`, `"common.prelude"`, or `"std.prelude"`)
+    /// automatically imported into every user source file in this workspace.
+    addPrelude :: fn(inout self, modulePath: str) {
+        self.customPreludes = true
+        for i in 0..self.preludes.len() {
+            if self.preludes[i] == modulePath {
+                return
+            }
+        }
+        self.preludes.push(modulePath)
+    }
+
+    /// Removes [`modulePath`] from this workspace's automatic preludes (e.g. `w.removePrelude("std.prelude")`).
+    removePrelude :: fn(inout self, modulePath: str) {
+        self.customPreludes = true
+        kept := Vec(str).new()
+        for i in 0..self.preludes.len() {
+            if self.preludes[i] != modulePath {
+                kept.push(self.preludes[i])
+            }
+        }
+        self.preludes = kept
+    }
+
+    /// Removes all automatic preludes for user source files (explicit `use std.*` still works).
+    clearPreludes :: fn(inout self) {
+        self.customPreludes = true
+        self.preludes = Vec(str).new()
+    }
+
+    /// Manually adds a single `.dk` source file to the workspace's package.
+    ///
+    /// When [`module`] is empty, the module path is derived from [`path`].
+    addFile :: fn(inout self, path: str, module: str = "") {
+        self.extraFiles.push(.{ path, name = module })
+    }
+
+    /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module.
+    ///
+    /// When [`name`] is empty, the directory's basename is used as the module prefix.
+    addModule :: fn(inout self, dir: str, name: str = "") {
+        self.extraModules.push(.{ path = dir, name })
     }
 
     /// Defines a string compile-time constant inherited by all artifacts (`define(str, name)`).
@@ -762,10 +853,28 @@ extend Workspace {
             return true
         }
         if self.packages == 0 {
-            fail("there is no `main.dk`")
+            if self.cliEntry is .some(file) {
+                msg := f"there is no `{file}`"
+                fail(msg.view())
+            } else {
+                fail("there is no `main.dk`")
+            }
             return false
         }
-        execName := if self.name.isEmpty() { self.folder } else { self.name }
+        if self.cliEntry is .some(file) {
+            if !Path.new(projectRoot()).join(Path.new(file)).exists() {
+                msg := f"there is no `{file}`"
+                fail(msg.view())
+                return false
+            }
+        }
+        execName := if self.cliEntry is .some(file) {
+            fileStem(file)
+        } else if self.name.isEmpty() {
+            self.folder
+        } else {
+            self.name
+        }
         _ = self.addExecutable(.{ name = execName, entry = self.entry })
         return true
     }
@@ -789,6 +898,10 @@ extend Workspace {
         testOpts = testOpts,
         plugins = self.plugins.asSlice(),
         eventHooks = self.eventHooks.asSlice(),
+        customPreludes = self.customPreludes,
+        preludes = self.preludes.asSlice(),
+        extraFiles = self.extraFiles.asSlice(),
+        extraModules = self.extraModules.asSlice(),
     )
 }
 
@@ -812,6 +925,10 @@ compileArtifact :: fn(
     testOpts: Option(TestOptions) = .none,
     plugins: []Dyn(Plugin) = [],
     eventHooks: []EventHook = [],
+    customPreludes: bool = false,
+    preludes: []str = [],
+    extraFiles: []SourceMount = [],
+    extraModules: []SourceMount = [],
 ) -> bool {
     job := Job.new()
     opts := artifact.options
@@ -823,6 +940,20 @@ compileArtifact :: fn(
         libs = opts.libs,
         checkOnly = opts.checkOnly,
     )
+    if customPreludes {
+        job.clearPreludes()
+        for i in 0..preludes.len() {
+            job.addPrelude(preludes[i])
+        }
+    }
+    for i in 0..extraFiles.len() {
+        f := extraFiles[i]
+        job.addFile(f.path, module = f.name)
+    }
+    for i in 0..extraModules.len() {
+        m := extraModules[i]
+        job.addModule(m.path, name = m.name)
+    }
 
     match opts.backend {
         .llvm(cfg) => {
@@ -951,6 +1082,10 @@ runTestSuite :: fn(
     extraLinks: []LinkSpec = [],
     extraLinkArgs: []RawFlag = [],
     testOpts: TestOptions = .{},
+    customPreludes: bool = false,
+    preludes: []str = [],
+    extraFiles: []SourceMount = [],
+    extraModules: []SourceMount = [],
 ) -> bool {
     caps := term.stdoutCaps()
     srcPath := joinPath(artifact.rootDir, artifact.entry)
@@ -959,8 +1094,22 @@ runTestSuite :: fn(
 
     job := Job.new()
     opts := artifact.options
-    job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath)
+    job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath, libs = opts.libs)
     job.setTest(testOpts)
+    if customPreludes {
+        job.clearPreludes()
+        for i in 0..preludes.len() {
+            job.addPrelude(preludes[i])
+        }
+    }
+    for i in 0..extraFiles.len() {
+        f := extraFiles[i]
+        job.addFile(f.path, module = f.name)
+    }
+    for i in 0..extraModules.len() {
+        m := extraModules[i]
+        job.addModule(m.path, name = m.name)
+    }
     for i in 0..extraDefines.len() {
         c := extraDefines[i]
         valStr := c.value.toString()
@@ -1106,28 +1255,17 @@ runBinary :: fn(path: str, args: []str = []) -> i32 {
     return cmd.exec(path)
 }
 
-/// Default package discovery: registers `main.dk` or `src/main.dk` if present in [`projectRoot`].
+/// Default package discovery: registers `w.cliEntry` if passed on the command line,
+/// otherwise `main.dk` or `src/main.dk` if present in [`projectRoot`].
 defaultPackages :: fn(w: inout Workspace) {
     root := Path.new(projectRoot())
-    if root.join(Path.new("main.dk")).exists() {
+    if w.cliEntry is .some(file) {
+        w.package(path = ".", entry = file)
+    } else if root.join(Path.new("main.dk")).exists() {
         w.package(path = ".", entry = "main.dk")
     } else if root.join(Path.new("src/main.dk")).exists() {
         w.package(path = "src", entry = "main.dk")
     }
-}
-
-/// Parts of the default build that a project's `build.dk` may opt out of via `default(&w, except = [...])`.
-DefaultPart :: enum: u8 {
-    /// Discover the default package (`main.dk` or `src/main.dk`) and synthesize its default executable.
-    packages,
-    /// Grant declared permissions to dependencies (placeholder until `package.dk` permissions land).
-    grants,
-    /// Standard `main` entry-point wrappers.
-    entry,
-    /// Built-in `dark test` plugin.
-    test,
-    /// Built-in `dark doc` plugin.
-    doc,
 }
 
 /// Finds an artifact by [`name`] in [`artifacts`], returning its index if present.
@@ -1166,29 +1304,17 @@ unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from(na
     return msg
 }
 
-/// Resolves a direct `.dk` input file (`-i <file>` or positional `file.dk`) into an executable [`Artifact`] and output path.
-directInputArtifact :: fn(
-    w: Workspace,
-    named: str,
-    outOverride: Option(str),
-) -> Option((Artifact, String)) from(w, named, outOverride) {
-    if !Path.new(projectRoot()).join(Path.new(named)).exists() {
-        msg := f"there is no `{named}`"
-        fail(msg.view())
-        return .none
+/// Extracts the basename stem of a `.dk` file path (e.g. `"src/foo.dk"` -> `"foo"`).
+fileStem :: fn(path: str) -> str from(path) {
+    bytes := path.asBytes()
+    start: usize = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == 47u8 || bytes[i] == 92u8 { // '/' or '\\'
+            start = i + 1
+        }
     }
-    stem := if named.endsWith(".dk") { named.slice(0, named.len() - 3) } else { named }
-    outDir := w.outDir()
-    outPath: String = match outOverride {
-        .some(p) => f"{p}",
-        .none => match w.output {
-            .some(p) => f"{p}",
-            .none => f"{outDir}/{stem}",
-        },
-    }
-    art := Artifact.executable(stem, entry = named)
-    art.options = w.options
-    return .some((art, outPath))
+    base := path.slice(start, bytes.len())
+    return if base.endsWith(".dk") { base.slice(0, base.len() - 3) } else { base }
 }
 
 @private
