@@ -78,6 +78,10 @@ pub struct AotOptions {
     pub link_args: Vec<String>,
     /// Extra LLVM bitcode (`.bc`) files to merge before LLVM optimization for cross-language inlining.
     pub bitcode_files: Vec<String>,
+    /// Optional content-addressed object file cache path (`.o`). When present and readable (and
+    /// neither `.ll` nor `.s` is requested), MLIR/LLVM lowering is skipped and the cached object
+    /// bytes are linked directly; on a miss, the freshly compiled object bytes are saved here.
+    pub cached_object: Option<PathBuf>,
 }
 
 impl Default for AotOptions {
@@ -98,6 +102,7 @@ impl Default for AotOptions {
             link_libs: Vec::new(),
             link_args: Vec::new(),
             bitcode_files: Vec::new(),
+            cached_object: None,
         }
     }
 }
@@ -176,12 +181,31 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
         }
     }
 
-    let mlir_ctx = crate::jit::context();
-    let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
-    let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
-    crate::jit::lower(&mlir_ctx, &mut mlir_mod)?;
+    let artifacts = if opts.emit_llvm.is_none()
+        && opts.emit_asm.is_none()
+        && let Some(cache_path) = &opts.cached_object
+        && let Ok(object_bytes) = std::fs::read(cache_path)
+    {
+        AotArtifacts {
+            object_bytes,
+            llvm_ir: None,
+            asm: None,
+        }
+    } else {
+        let mlir_ctx = crate::jit::context();
+        let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
+        let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
+        crate::jit::lower(&mlir_ctx, &mut mlir_mod)?;
 
-    let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, &effective_opts)?;
+        let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, &effective_opts)?;
+        if let Some(cache_path) = &opts.cached_object {
+            if let Some(parent) = cache_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(cache_path, &artifacts.object_bytes);
+        }
+        artifacts
+    };
 
     if let Some(ll_path) = &opts.emit_llvm
         && let Some(ir) = &artifacts.llvm_ir

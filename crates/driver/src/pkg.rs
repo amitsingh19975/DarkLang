@@ -55,8 +55,8 @@ pub(crate) struct LoadedPkgPlugin {
     pub about: String,
 }
 
-/// Loads `std`'s package setup by running `<lib_dir>/std/pkg.dk` (cached in-process and under
-/// `~/.dark/cache/` keyed by `std/pkg.dk` content + target triple).
+/// Loads `std`'s package setup by running `<lib_dir>/std/pkg.dk` (backed by the unified
+/// `run_pkg_setup` in-process and `~/.dark/cache/pkg/` cache).
 pub(crate) fn load_std_pkg_setup(cfg: &JobConfig, lib_dir: &str) -> Result<PkgSetupOutput, String> {
     let std_dir = Path::new(lib_dir).join("std");
     let pkg_file = std_dir.join("pkg.dk");
@@ -67,100 +67,104 @@ pub(crate) fn load_std_pkg_setup(cfg: &JobConfig, lib_dir: &str) -> Result<PkgSe
             ..Default::default()
         });
     }
-
-    let canon = std_dir.canonicalize().unwrap_or_else(|_| std_dir.clone());
-    let use_cache = !crate::cache::is_disabled();
     let std_opts: Vec<crate::compile::PkgOptionValue> = cfg.dep_options.get("std").cloned().unwrap_or_default();
-
-    static STD_PKG_CACHE: OnceLock<Mutex<HashMap<(PathBuf, String, Vec<crate::compile::PkgOptionValue>), PkgSetupOutput>>> = OnceLock::new();
-    let target_key = cfg.target_triple.clone().unwrap_or_default();
-    let mem_key = (canon.clone(), target_key.clone(), std_opts.clone());
-    if use_cache
-        && let Some(cached) = STD_PKG_CACHE
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("not poisoned")
-            .get(&mem_key)
-            .cloned()
-    {
-        return Ok(cached);
-    }
-
-    let pkg_bytes = std::fs::read(&pkg_file)
-        .map_err(|e| format!("can't read {}: {e}", pkg_file.display()))?;
-    let mut fp = crate::cache::Fingerprint::new();
-    fp.update_str("std-pkg-setup-v1");
-    fp.update_bytes(&pkg_bytes);
-    fp.update_str(&target_key);
-    fp.update_u64(std_opts.len() as u64);
-    for o in &std_opts {
-        fp.update_str(&o.key);
-        fp.update_u64(u64::from(o.kind));
-        fp.update_str(&o.text_val);
-        fp.update_i64(o.int_val);
-        fp.update_bool(o.bool_val);
-    }
-    let cache_path = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|h| h.join(".dark").join("cache").join(format!("std_pkg_{}.txt", fp.finish_hex())));
-
-    if use_cache
-        && let Some(cp) = &cache_path
-        && let Ok(text) = std::fs::read_to_string(cp)
-        && let Some(parsed) = parse_std_pkg_cache(&text)
-    {
-        STD_PKG_CACHE
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("not poisoned")
-            .insert(mem_key, parsed.clone());
-        return Ok(parsed);
-    }
-
-    let out = run_pkg_setup("std", &std_dir, &[(255, String::new())], &std_opts, cfg, lib_dir)?;
-    if use_cache {
-        if let Some(cp) = &cache_path {
-            if let Some(parent) = cp.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(cp, serialize_std_pkg_cache(&out));
-        }
-        STD_PKG_CACHE
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("not poisoned")
-            .insert(mem_key, out.clone());
-    }
-    Ok(out)
+    run_pkg_setup("std", &std_dir, &[(255, String::new())], &std_opts, cfg, lib_dir)
 }
 
-fn serialize_std_pkg_cache(out: &PkgSetupOutput) -> String {
+fn pkg_cache_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".dark").join("cache").join("pkg"))
+}
+
+fn join_escaped_list(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|s| crate::cache::escape_field(s).replace('\x1f', "\\x1f"))
+        .collect::<Vec<_>>()
+        .join("\x1f")
+}
+
+fn split_escaped_list(s: &str) -> Vec<String> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split('\x1f')
+        .map(|p| crate::cache::unescape_field(&p.replace("\\x1f", "\x1f")))
+        .collect()
+}
+
+fn serialize_pkg_setup_cache(out: &PkgSetupOutput) -> String {
+    use crate::cache::escape_field as esc;
     let mut s = String::new();
     for (p, m, pre) in &out.syntax_files {
-        s.push_str(&format!("syntax\t{p}\t{m}\t{}\n", if *pre { 1 } else { 0 }));
+        s.push_str(&format!("syntax\t{}\t{}\t{}\n", esc(p), esc(m), if *pre { 1 } else { 0 }));
+    }
+    for pl in &out.plugins {
+        s.push_str(&format!("plugin\t{}\n", esc(pl)));
     }
     for (d, m) in &out.dirs {
-        s.push_str(&format!("dir\t{d}\t{m}\n"));
+        s.push_str(&format!("dir\t{}\t{}\n", esc(d), esc(m)));
     }
     for (f, m) in &out.files {
-        s.push_str(&format!("file\t{f}\t{m}\n"));
+        s.push_str(&format!("file\t{}\t{}\n", esc(f), esc(m)));
+    }
+    for (m, src) in &out.sources {
+        s.push_str(&format!("source\t{}\t{}\n", esc(m), esc(src)));
     }
     for p in &out.preludes {
-        s.push_str(&format!("prelude\t{p}\n"));
+        s.push_str(&format!("prelude\t{}\n", esc(p)));
     }
     for (k, v) in &out.defines {
-        s.push_str(&format!("define\t{k}\t{v}\n"));
+        s.push_str(&format!("define\t{}\t{}\n", esc(k), esc(v)));
     }
     for (k, v) in &out.links {
-        s.push_str(&format!("link\t{k}\t{v}\n"));
+        s.push_str(&format!("link\t{k}\t{}\n", esc(v)));
+    }
+    for (name, origin) in &out.deps {
+        match origin {
+            DepOrigin::Path(dir) => s.push_str(&format!("dep_path\t{}\t{}\n", esc(name), esc(dir))),
+            DepOrigin::Git(g) => s.push_str(&format!(
+                "dep_git\t{}\t{}\t{}\t{}\t{}\n",
+                esc(name),
+                esc(&g.url),
+                esc(g.tag.as_deref().unwrap_or("")),
+                esc(g.branch.as_deref().unwrap_or("")),
+                esc(g.commit.as_deref().unwrap_or("")),
+            )),
+            DepOrigin::Registry(req) => s.push_str(&format!("dep_reg\t{}\t{}\n", esc(name), esc(req))),
+        }
     }
     for p in &out.pkg_configs {
-        s.push_str(&format!("pkgconfig\t{p}\n"));
+        s.push_str(&format!("pkgconfig\t{}\n", esc(p)));
+    }
+    for c in &out.c_libs {
+        s.push_str(&format!(
+            "clib\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            esc(&c.base_dir.to_string_lossy()),
+            esc(&c.name),
+            join_escaped_list(&c.sources),
+            join_escaped_list(&c.include),
+            join_escaped_list(&c.defines),
+            join_escaped_list(&c.flags),
+            if c.cpp { 1 } else { 0 },
+            esc(c.std.as_deref().unwrap_or("")),
+            join_escaped_list(&c.frameworks),
+        ));
+    }
+    for sw in &out.swift_libs {
+        s.push_str(&format!(
+            "swiftlib\t{}\t{}\t{}\t{}\t{}\n",
+            esc(&sw.base_dir.to_string_lossy()),
+            esc(&sw.name),
+            join_escaped_list(&sw.sources),
+            join_escaped_list(&sw.frameworks),
+            join_escaped_list(&sw.flags),
+        ));
     }
     s
 }
 
-fn parse_std_pkg_cache(text: &str) -> Option<PkgSetupOutput> {
+fn parse_pkg_setup_cache(text: &str) -> Option<PkgSetupOutput> {
+    use crate::cache::unescape_field as unesc;
     let mut out = PkgSetupOutput::default();
     for line in text.lines() {
         if line.is_empty() {
@@ -168,13 +172,44 @@ fn parse_std_pkg_cache(text: &str) -> Option<PkgSetupOutput> {
         }
         let parts: Vec<&str> = line.split('\t').collect();
         match parts.as_slice() {
-            ["syntax", p, m, pre] => out.syntax_files.push(((*p).to_owned(), (*m).to_owned(), *pre == "1")),
-            ["dir", d, m] => out.dirs.push(((*d).to_owned(), (*m).to_owned())),
-            ["file", f, m] => out.files.push(((*f).to_owned(), (*m).to_owned())),
-            ["prelude", p] => out.preludes.push((*p).to_owned()),
-            ["define", k, v] => out.defines.push(((*k).to_owned(), (*v).to_owned())),
-            ["link", k, v] => out.links.push((k.parse().ok()?, (*v).to_owned())),
-            ["pkgconfig", p] => out.pkg_configs.push((*p).to_owned()),
+            ["syntax", p, m, pre] => out.syntax_files.push((unesc(p), unesc(m), *pre == "1")),
+            ["plugin", pl] => out.plugins.push(unesc(pl)),
+            ["dir", d, m] => out.dirs.push((unesc(d), unesc(m))),
+            ["file", f, m] => out.files.push((unesc(f), unesc(m))),
+            ["source", m, src] => out.sources.push((unesc(m), unesc(src))),
+            ["prelude", p] => out.preludes.push(unesc(p)),
+            ["define", k, v] => out.defines.push((unesc(k), unesc(v))),
+            ["link", k, v] => out.links.push((k.parse().ok()?, unesc(v))),
+            ["dep_path", name, dir] => out.deps.push((unesc(name), DepOrigin::Path(unesc(dir)))),
+            ["dep_git", name, url, tag, branch, commit] => out.deps.push((
+                unesc(name),
+                DepOrigin::Git(GitDep {
+                    url: unesc(url),
+                    tag: (!tag.is_empty()).then(|| unesc(tag)),
+                    branch: (!branch.is_empty()).then(|| unesc(branch)),
+                    commit: (!commit.is_empty()).then(|| unesc(commit)),
+                }),
+            )),
+            ["dep_reg", name, req] => out.deps.push((unesc(name), DepOrigin::Registry(unesc(req)))),
+            ["pkgconfig", p] => out.pkg_configs.push(unesc(p)),
+            ["clib", base, name, srcs, incs, defs, flags, cpp, std, fws] => out.c_libs.push(CLibSpec {
+                base_dir: PathBuf::from(unesc(base)),
+                name: unesc(name),
+                sources: split_escaped_list(srcs),
+                include: split_escaped_list(incs),
+                defines: split_escaped_list(defs),
+                flags: split_escaped_list(flags),
+                cpp: *cpp == "1",
+                std: (!std.is_empty()).then(|| unesc(std)),
+                frameworks: split_escaped_list(fws),
+            }),
+            ["swiftlib", base, name, srcs, fws, flags] => out.swift_libs.push(SwiftLibSpec {
+                base_dir: PathBuf::from(unesc(base)),
+                name: unesc(name),
+                sources: split_escaped_list(srcs),
+                frameworks: split_escaped_list(fws),
+                flags: split_escaped_list(flags),
+            }),
             _ => return None,
         }
     }
@@ -480,12 +515,63 @@ pub(crate) fn run_pkg_setup(
     pkg_dir: &Path,
     granted: &[(u8, String)],
     options: &[crate::compile::PkgOptionValue],
-    _cfg: &JobConfig,
+    cfg: &JobConfig,
     lib_dir: &str,
 ) -> Result<PkgSetupOutput, String> {
     let pkg_file = pkg_dir.join("pkg.dk");
-    let mut text = std::fs::read_to_string(&pkg_file)
+    let raw_text = std::fs::read_to_string(&pkg_file)
         .map_err(|e| format!("can't read {}: {e}", pkg_file.display()))?;
+
+    let use_cache = !crate::cache::is_disabled();
+    let canon_dir = pkg_dir.canonicalize().unwrap_or_else(|_| pkg_dir.to_path_buf());
+    let mut fp = crate::cache::Fingerprint::new();
+    fp.update_compiler_identity();
+    fp.update_str("pkg-setup-v2");
+    fp.update_str(pkg_name);
+    fp.update_str(&canon_dir.to_string_lossy());
+    fp.update_str(&raw_text);
+    fp.update_opt_str(cfg.target_triple.as_deref());
+    fp.update_u64(granted.len() as u64);
+    for (k, pat) in granted {
+        fp.update_u64(u64::from(*k));
+        fp.update_str(pat);
+    }
+    fp.update_u64(options.len() as u64);
+    for o in options {
+        fp.update_str(&o.key);
+        fp.update_u64(u64::from(o.kind));
+        fp.update_str(&o.text_val);
+        fp.update_i64(o.int_val);
+        fp.update_bool(o.bool_val);
+    }
+    let fp_hex = fp.finish_hex();
+
+    static PKG_SETUP_MEM: OnceLock<Mutex<HashMap<String, PkgSetupOutput>>> = OnceLock::new();
+    if use_cache
+        && let Some(hit) = PKG_SETUP_MEM
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("not poisoned")
+            .get(&fp_hex)
+            .cloned()
+    {
+        return Ok(hit);
+    }
+    let cache_path = pkg_cache_dir().map(|d| d.join(format!("setup_{fp_hex}.txt")));
+    if use_cache
+        && let Some(cp) = &cache_path
+        && let Ok(cached_text) = std::fs::read_to_string(cp)
+        && let Some(parsed) = parse_pkg_setup_cache(&cached_text)
+    {
+        PKG_SETUP_MEM
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("not poisoned")
+            .insert(fp_hex, parsed.clone());
+        return Ok(parsed);
+    }
+
+    let mut text = raw_text;
     if setup_takes_options(&text) {
         text.push_str(
             "\n__dark_build :: use std.build\n\
@@ -871,6 +957,19 @@ pub(crate) fn run_pkg_setup(
     }
 
     let result = out.lock().expect("not poisoned").clone();
+    if use_cache {
+        if let Some(cp) = &cache_path {
+            if let Some(parent) = cp.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(cp, serialize_pkg_setup_cache(&result));
+        }
+        PKG_SETUP_MEM
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("not poisoned")
+            .insert(fp_hex, result.clone());
+    }
     Ok(result)
 }
 
@@ -946,8 +1045,35 @@ pub(crate) fn load_pkg_plugins(
         }
         for rel in &dep.setup.plugins {
             let plugin_path = dep.dir.join(rel);
-            let mut text = std::fs::read_to_string(&plugin_path)
+            let raw_text = std::fs::read_to_string(&plugin_path)
                 .map_err(|e| format!("can't read package `{}` plugin `{}`: {e}", dep.name, plugin_path.display()))?;
+
+            let use_cache = !crate::cache::is_disabled();
+            let mut mfp = crate::cache::Fingerprint::new();
+            mfp.update_compiler_identity();
+            mfp.update_str("pkg-plugin-meta-v1");
+            mfp.update_str(&dep.name);
+            mfp.update_str(&raw_text);
+            mfp.update_dir_dk_stat(&Path::new(lib_dir).join("std"));
+            let meta_cache = pkg_cache_dir().map(|d| d.join(format!("plugin_meta_{}.txt", mfp.finish_hex())));
+            if use_cache
+                && let Some(cp) = &meta_cache
+                && let Ok(cached) = std::fs::read_to_string(cp)
+            {
+                for line in cached.lines() {
+                    if let Some((n, a)) = line.split_once('\t') {
+                        loaded.push(LoadedPkgPlugin {
+                            pkg_name: dep.name.clone(),
+                            plugin_path: plugin_path.clone(),
+                            cmd_name: crate::cache::unescape_field(n),
+                            about: crate::cache::unescape_field(a),
+                        });
+                    }
+                }
+                continue;
+            }
+
+            let mut text = raw_text;
             text.push_str(
                 "\n__dark_build :: use std.build\n\
                  __dark_plugin_meta_main :: fn(args: []str) -> i32 {\n\
@@ -982,13 +1108,27 @@ pub(crate) fn load_pkg_plugins(
             vm.call(&start_sym, &[Value::Int(0), Value::Int(0)])
                 .map_err(|e| format!("{label} discovery failed:\n{e}"))?;
 
+            let mut meta_out = String::new();
             for (cmd_name, about) in discovered.lock().expect("not poisoned").drain(..) {
+                meta_out.push_str(&format!(
+                    "{}\t{}\n",
+                    crate::cache::escape_field(&cmd_name),
+                    crate::cache::escape_field(&about)
+                ));
                 loaded.push(LoadedPkgPlugin {
                     pkg_name: dep.name.clone(),
                     plugin_path: plugin_path.clone(),
                     cmd_name,
                     about,
                 });
+            }
+            if use_cache
+                && let Some(cp) = &meta_cache
+            {
+                if let Some(parent) = cp.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(cp, meta_out);
             }
         }
     }
@@ -1002,8 +1142,51 @@ pub(crate) fn run_pkg_plugin(
     root: &Path,
     lib_dir: &str,
 ) -> Result<i32, String> {
-    let mut text = std::fs::read_to_string(&plugin.plugin_path)
+    let raw_text = std::fs::read_to_string(&plugin.plugin_path)
         .map_err(|e| format!("can't read package `{}` plugin `{}`: {e}", plugin.pkg_name, plugin.plugin_path.display()))?;
+
+    let mut run_args = Vec::with_capacity(args.len() + 1);
+    run_args.push(plugin.cmd_name.clone());
+    run_args.extend(args.iter().cloned());
+    let prog = crate::Program {
+        file: plugin.plugin_path.clone(),
+        entry: "__start",
+    };
+
+    let use_cache = !crate::cache::is_disabled();
+    let mut rfp = crate::cache::Fingerprint::new();
+    rfp.update_compiler_identity();
+    rfp.update_str("pkg-plugin-run-v1");
+    rfp.update_str(&plugin.pkg_name);
+    rfp.update_str(&raw_text);
+    rfp.update_dir_dk_stat(&Path::new(lib_dir).join("std"));
+    let fp_hex = rfp.finish_hex();
+    let dil_path = pkg_cache_dir().map(|d| d.join(format!("plugin_run_{fp_hex}.dil")));
+    let meta_path = pkg_cache_dir().map(|d| d.join(format!("plugin_run_{fp_hex}.meta")));
+
+    if use_cache
+        && let (Some(dp), Some(mp)) = (&dil_path, &meta_path)
+        && let (Ok(entry_sym), Ok(dil_text)) = (std::fs::read_to_string(mp), std::fs::read_to_string(dp))
+    {
+        let entry_sym = entry_sym.trim();
+        if !entry_sym.is_empty() {
+            let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
+            if let Ok(module) = dark_lang_dil::vm::parse_module(&ctx, &dil_text, &plugin.cmd_name) {
+                let built = dark_lang_dil::builder::Built { ctx, module };
+                return crate::compile::exec_build_vm(
+                    &built,
+                    entry_sym,
+                    &plugin.cmd_name,
+                    &prog,
+                    root,
+                    lib_dir,
+                    &run_args,
+                );
+            }
+        }
+    }
+
+    let mut text = raw_text;
     text.push_str(
         "\n__dark_build :: use std.build\n\
          __dark_plugin_run_main :: fn(args: []str) -> i32 {\n\
@@ -1017,13 +1200,17 @@ pub(crate) fn run_pkg_plugin(
     let label = format!("`{}` plugin `{}`", plugin.pkg_name, plugin.cmd_name);
     let (built, start_sym) = compile_plugin_script(&label, text, lib_dir)?;
 
-    let mut run_args = Vec::with_capacity(args.len() + 1);
-    run_args.push(plugin.cmd_name.clone());
-    run_args.extend(args.iter().cloned());
-    let prog = crate::Program {
-        file: plugin.plugin_path.clone(),
-        entry: "__start",
-    };
+    if use_cache
+        && let (Some(dp), Some(mp)) = (&dil_path, &meta_path)
+    {
+        if let Some(parent) = dp.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::write(dp, built.text()).is_ok() {
+            let _ = std::fs::write(mp, &start_sym);
+        }
+    }
+
     crate::compile::exec_build_vm(
         &built,
         &start_sym,

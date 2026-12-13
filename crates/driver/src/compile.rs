@@ -1370,6 +1370,10 @@ pub(crate) fn compile_artifact_in_process(
         };
 
         emit_phase(event_tx, 5, file_name);
+        let cached_object = (!crate::cache::is_disabled()).then(|| {
+            let obj_fp = crate::cache::object_fingerprint(&lowered.built.text(), cfg);
+            root.join("build").join(".cache").join("obj").join(format!("{obj_fp}.o"))
+        });
         let aot_opts = AotOptions {
             opt_level: cfg.opt_level(),
             target: target_spec,
@@ -1382,6 +1386,7 @@ pub(crate) fn compile_artifact_in_process(
             entry_return,
             link_libs,
             link_args,
+            cached_object,
             ..AotOptions::default()
         };
         if let Err(e) = compile_aot(&MlirProgram::Built(lowered.built), &aot_opts) {
@@ -1739,6 +1744,10 @@ pub(crate) fn compile_test_binary_in_process(
         link_libs.extend(native_link_libs);
         link_args.extend(native_link_args);
         emit_phase(Some(event_tx), 5, file_name);
+        let cached_object = (!crate::cache::is_disabled()).then(|| {
+            let obj_fp = crate::cache::object_fingerprint(&lowered.built.text(), cfg);
+            root.join("build").join(".cache").join("obj").join(format!("{obj_fp}.o"))
+        });
         let aot_opts = AotOptions {
             opt_level: cfg.opt_level(),
             output: Some(bin_path.to_path_buf()),
@@ -1746,6 +1755,7 @@ pub(crate) fn compile_test_binary_in_process(
             entry_return: EntryReturn::Start,
             link_libs,
             link_args,
+            cached_object,
             ..AotOptions::default()
         };
         compile_aot(&MlirProgram::Built(lowered.built), &aot_opts)?;

@@ -1956,3 +1956,101 @@ main :: fn() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn level3_pkg_setup_plugin_and_aot_object_caches() {
+    let base = std::env::temp_dir().join(format!("dark_l3_cache_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dep = base.join("dep");
+    let app = base.join("app");
+    std::fs::create_dir_all(&dep).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+
+    std::fs::write(
+        dep.join("pkg.dk"),
+        r#"
+b :: use std.build
+setup :: fn(p: inout b.Package) {
+    p.define("DEP_VER", "1")
+    p.addDir(".")
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("lib.dk"),
+        r#"
+val :: fn() -> i64 = 123
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("dep", .path("../dep"))
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+use std.io.{ println }
+use dep.{ val }
+main :: fn() {
+    println(f"OBJ_CACHE={val()}")
+}
+"#,
+    )
+    .unwrap();
+
+    let out1 = dark(&app, &["run"]);
+    assert!(out1.contains("OBJ_CACHE=123"), "unexpected first run output:\n{out1}");
+
+    // Verify Level 3 AOT object cache populated `build/.cache/obj/<fp>.o`
+    let obj_dir = app.join("build").join(".cache").join("obj");
+    let objs1: Vec<_> = std::fs::read_dir(&obj_dir)
+        .expect("expected build/.cache/obj dir")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("o"))
+        .collect();
+    assert_eq!(objs1.len(), 1, "expected 1 cached .o file, got: {objs1:?}");
+    let first_mtime = std::fs::metadata(&objs1[0]).unwrap().modified().unwrap();
+
+    // Comment-only edit invalidates Level 1 source hash, but lowered DIL is identical ->
+    // Level 3 AOT object cache reuses the exact same `.o` file without re-running MLIR/LLVM!
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+// comment-only change should hit Level 3 AOT object cache
+use std.io.{ println }
+use dep.{ val }
+main :: fn() {
+    println(f"OBJ_CACHE={val()}")
+}
+"#,
+    )
+    .unwrap();
+
+    let out2 = dark(&app, &["run"]);
+    assert!(out2.contains("OBJ_CACHE=123"), "unexpected second run output:\n{out2}");
+
+    let objs2: Vec<_> = std::fs::read_dir(&obj_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("o"))
+        .collect();
+    assert_eq!(objs2.len(), 1, "expected Level 3 .o cache hit (still 1 .o), got: {objs2:?}");
+    let second_mtime = std::fs::metadata(&objs2[0]).unwrap().modified().unwrap();
+    assert_eq!(first_mtime, second_mtime, "expected cached .o file not to be rewritten on identical DIL");
+
+    let _ = std::fs::remove_dir_all(&base);
+}

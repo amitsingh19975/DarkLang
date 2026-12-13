@@ -291,6 +291,30 @@ fn artifact_hash_path(root: &Path, output_rel: &str) -> PathBuf {
         .join(format!("{}.hash", safe_cache_name(output_rel)))
 }
 
+/// Computes a content-addressed fingerprint for a lowered DIL module + AOT codegen settings,
+/// used for the Level 3 object cache (`build/.cache/obj/<fp>.o`).
+pub(crate) fn object_fingerprint(dil_text: &str, cfg: &JobConfig) -> String {
+    let mut fp = Fingerprint::new();
+    fp.update_compiler_identity();
+    fp.update_str("aot-obj-v1");
+    fp.update_str(dil_text);
+    fp.update_i64(cfg.mode);
+    fp.update_i64(cfg.opt);
+    fp.update_i64(cfg.safety);
+    fp.update_u64(u64::from(cfg.fast_math_mask));
+    fp.update_opt_str(cfg.target_triple.as_deref());
+    fp.update_bool(cfg.strip);
+    fp.update_bool(cfg.static_link);
+    fp.update_bool(cfg.gc_sections);
+    fp.update_u64(match cfg.link_libc {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    });
+    fp.update_opt_str(cfg.sysroot.as_deref());
+    fp.finish_hex()
+}
+
 /// Returns `true` if `output_rel` exists on disk and its stored fingerprint matches `expected_fp`.
 pub(crate) fn is_artifact_fresh(root: &Path, output_rel: &str, expected_fp: &str) -> bool {
     if is_disabled() || output_rel.is_empty() {
@@ -317,14 +341,14 @@ pub(crate) fn save_artifact_hash(root: &Path, output_rel: &str, fp: &str) {
     let _ = std::fs::write(path, fp);
 }
 
-fn escape_field(s: &str) -> String {
+pub(crate) fn escape_field(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('\t', "\\t")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
 }
 
-fn unescape_field(s: &str) -> String {
+pub(crate) fn unescape_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
