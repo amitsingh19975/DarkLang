@@ -1,0 +1,21 @@
+//! Main executable for the `examples/build` showcase.
+
+use std.io.{ println }
+use std.testing.{ test, assert }
+compiler :: use std.core.compiler
+use .shared.math.{ square, cube }
+use .version.{ VERSION }
+
+main :: fn() {
+    appName := compiler.define(str, "APP_NAME") ?? "unknown"
+    feature := compiler.define(str, "BUILD_FEATURE") ?? "none"
+    println(f"{appName} v{VERSION} (feature={feature})")
+    println(f"prelude: {DEFAULT_GREETING}")
+    println(f"math   : square(4)={square(4)}, cube(3)={cube(3)}")
+}
+
+#[test]
+mathHelpersWork :: fn() {
+    assert(square(5) == 25)
+    assert(cube(3) == 27)
+}

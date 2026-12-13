@@ -164,6 +164,7 @@ struct CompileJob {
     strip: bool,
     static_link: bool,
     gc_sections: bool,
+    link_libc: Option<bool>,
     links: Vec<(i64, String)>,
     link_args: Vec<String>,
     // Defines & headers
@@ -601,8 +602,8 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
     vm.add_host_function("__dark_build_job_set_linker", move |args| {
         let id = vm_handle_id(args.first().ok_or("missing job")?)?;
         let f = vm_fields(args.get(1).ok_or("missing LinkOptions")?)?;
-        if f.len() < 6 {
-            return Err(format!("expected 6 fields in LinkOptions, got {}", f.len()));
+        if f.len() < 7 {
+            return Err(format!("expected 7 fields in LinkOptions, got {}", f.len()));
         }
         let linker = f[0].int()?;
         let strip = f[1].int()? != 0;
@@ -610,12 +611,14 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let gc_sections = f[3].int()? != 0;
         let deps = vm_link_spec_slice(&f[4])?;
         let raw_args = vm_str_slice(&f[5])?;
+        let link_libc = f[6].int()? != 0;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.linker = linker;
         job.strip = strip;
         job.static_link = static_link;
         job.gc_sections = gc_sections;
+        job.link_libc = Some(link_libc);
         job.links.extend(deps);
         job.link_args.extend(raw_args);
         Ok(Value::Int(0))

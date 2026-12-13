@@ -1,0 +1,153 @@
+//! Extensive `build.dk` example demonstrating:
+//! - Package setup, manual modules (`w.addModule`), individual files (`w.addFile`), and custom preludes (`w.addPrelude`)
+//! - Dark compiler flags (`BuildMode`, `OptLevel`, `SafetyMode`, `FastMathSpec`, compile-time `define`s & `-D` options)
+//! - Typed LLVM backend configuration (`LlvmConfig`: LTO, CPU, code/reloc models, vectorization, unrolling, frame pointers, debug info, raw args)
+//! - Typed linker configuration (`LinkOptions`: linker selection, strip, gcSections, staticLink, raw link args)
+//! - Multiple executables (`app` and `tool`) with per-artifact overrides
+//! - Composable `Dyn(Plugin)` built-ins (`build`, `run`, `check`, `test`, `doc`) + a custom `dark info` plugin
+
+use std.core.option.{ Option }
+use std.core.str.{ str }
+use std.io.{ println }
+cli :: use std.cli
+b   :: use std.build
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Custom `dark info` Command Plugin
+// ---------------------------------------------------------------------------------------------------------------------
+
+InfoFlags :: struct {
+    /// Print detailed LLVM and linker settings.
+    #[cli.opt(short = 'v')]
+    verbose: bool = false,
+}
+
+InfoPlugin :: struct {
+    feature: str,
+}
+
+extend InfoPlugin: b.Plugin {
+    command :: fn(in self) -> Option(str) = .some("info")
+    about   :: fn(in self) -> str = "Print active workspace build configuration"
+
+    run :: fn(in self, w: inout b.Workspace, ctx: b.CommandContext) -> i32 {
+        flags := cli.parse(InfoFlags, ctx.args, .{
+            name = "dark info",
+            about = "Print active workspace build configuration",
+        }) ?? { |err| return cli.report(err) }
+
+        modeStr := if w.isRelease() { "release" } else { "debug" }
+        outDir := w.outDir()
+        println(f"project : {w.folder}")
+        println(f"mode    : {modeStr}")
+        println(f"feature : {self.feature}")
+        println(f"out dir : {outDir}")
+        println(f"targets : {w.artifacts.len()} executable(s)")
+
+        if flags.verbose {
+            println(f"preludes: {w.preludes.len()} active")
+            println(f"defines : {w.constants.len()} workspace define(s)")
+            println(f"strip   : {w.options.link.strip}")
+            println(f"gc-sect : {w.options.link.gcSections}")
+        }
+        return 0
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Workspace Build Configuration
+// ---------------------------------------------------------------------------------------------------------------------
+
+build :: fn(w: inout b.Workspace) {
+    // 1. Package layout, manual module directory globbing, single file mounting, and custom prelude.
+    w.package(path = "src", entry = "main.dk")
+    w.addModule("shared")
+    w.addFile("extra/version.dk", module = "version")
+    w.addPrelude("shared.prelude")
+    // Optional prelude / stdlib opt-outs:
+    //   w.removePrelude("std.prelude")   // drop std.prelude, keep std.core.prelude
+    //   w.clearPreludes()                // no automatic preludes (explicit `use std.*` still works)
+    //   w.removeStd()                    // core-only (`--lib core`)
+    //   w.removeCore()                   // bare (`--lib none`)
+
+    // 2. Read user `-D feature=...` flag from the CLI and export compile-time defines to target code.
+    feature := w.option("feature") ?? "standard"
+    w.define("APP_NAME", "dark-build-showcase")
+    w.define("BUILD_FEATURE", feature)
+
+    // 3. Dark compiler flags (profile-aware safety checks, optimization goal, and fast-math).
+    if w.isRelease() {
+        w.setOpt(.speed)
+        w.setSafety(.auto)
+        w.setFastMath(b.FastMathSpec.none())
+    } else {
+        w.setOpt(.none)
+        w.setSafety(.on)
+    }
+
+    // 4. Typed LLVM backend configuration (no fragile raw flag strings unless needed).
+    llvm := if w.isRelease() {
+        b.LlvmConfig.{
+            cpu              = .some("native"),
+            lto              = .thin,
+            codeModel        = .default,
+            relocModel       = .pic,
+            framePointer     = .nonLeaf,
+            debugInfo        = .lineTables,
+            vectorizeLoops   = .some(true),
+            vectorizeSlp     = .some(true),
+            unrollLoops      = .some(true),
+            functionSections = true,
+            dataSections     = true,
+            inlineThreshold  = .some(275u32),
+        }
+    } else {
+        b.LlvmConfig.{
+            framePointer = .all,
+            debugInfo    = .full,
+        }
+    }
+    w.setLlvm(llvm)
+    // Escape hatch for experimental LLVM flags not modeled as typed fields:
+    //   w.addLlvmArg("-mllvm=-stats")
+
+    // 5. Typed linker configuration (libc is auto-linked by default; opt out via `w.removeLibc()`).
+    w.setLinkOptions(.{
+        linker     = .system,
+        strip      = w.isRelease(),
+        gcSections = w.isRelease(),
+        staticLink = false,
+        linkLibc   = true,
+    })
+    // Escape hatch for custom linker flags or native libraries:
+    //   w.removeLibc()
+    //   w.link("m")
+    //   w.addLibraryPath("/usr/local/lib")
+    //   w.addLinkArg("-Wl,-dead_strip")
+
+    // 6. Multiple executables with per-artifact overrides.
+    _ = w.addExecutable(.{
+        name = "app",
+        entry = "main.dk",
+        rootDir = .some("src"),
+    })
+
+    // Secondary utility binary with size optimization override.
+    toolOpts := w.options
+    toolOpts.opt = .some(.size)
+    _ = w.addExecutable(.{
+        name = "tool",
+        entry = "tool.dk",
+        rootDir = .some("src"),
+        options = .some(toolOpts),
+    })
+    w.defaultRun("app")
+
+    // 7. Register composable built-in plugins + our custom `dark info` plugin.
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+    w.plugin(b.plugin.test)
+    w.plugin(b.plugin.doc)
+    w.plugin(InfoPlugin.{ feature })
+}

@@ -1,0 +1,9 @@
+//! Secondary executable (`dark run tool`) demonstrating multi-artifact workspaces.
+
+use std.io.{ println }
+use .shared.math.{ cube }
+use .version.{ VERSION }
+
+main :: fn() {
+    println(f"tool v{VERSION}: cube(4) = {cube(4)}")
+}

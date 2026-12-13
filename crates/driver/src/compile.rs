@@ -198,6 +198,7 @@ pub(crate) struct JobConfig {
     pub strip: bool,
     pub static_link: bool,
     pub gc_sections: bool,
+    pub link_libc: Option<bool>,
     pub links: Vec<(i64, String)>,
     pub link_args: Vec<String>,
     pub defines: Vec<(String, String)>,
@@ -230,6 +231,7 @@ impl JobConfig {
             strip: job.strip,
             static_link: job.static_link,
             gc_sections: job.gc_sections,
+            link_libc: job.link_libc,
             links: job.links.clone(),
             link_args: job.link_args.clone(),
             defines: job.defines.clone(),
@@ -277,6 +279,9 @@ impl JobConfig {
                 _ => {}
             }
         }
+        if let Some(link_libc) = self.link_libc {
+            build.link_libc = link_libc;
+        }
         if let Some(fm) = fast_math_string(self.fast_math_mask) {
             build.fast_math = dark_lang_dil::parser::dialects::arith::fastmath::parse(&fm)
                 .map_err(|e| format!("invalid fast-math `{fm}`: {e}"))?;
@@ -287,6 +292,9 @@ impl JobConfig {
     fn collect_link_args(&self) -> (Vec<String>, Vec<String>) {
         let mut link_libs = Vec::new();
         let mut link_args = Vec::new();
+        if self.link_libc == Some(false) {
+            link_args.push("-nodefaultlibs".to_owned());
+        }
         if self.strip {
             link_args.push("-Wl,-S".to_owned());
         }

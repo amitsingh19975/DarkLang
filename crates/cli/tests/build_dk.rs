@@ -514,7 +514,35 @@ main :: fn() { println("nope") }
         "expected std.io to be unavailable after w.removeStd(), got:\n{checked_no_std}"
     );
 
+    // `w.removeLibc()` sets `compiler.info().linkLibc == false`.
+    let no_libc_build = r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    w.removeLibc()
+    w.plugin(b.plugin.check)
+}
+"#;
+    let checks_libc = r#"
+compiler :: use std.core.compiler
+#if compiler.info().linkLibc {
+    BAD :: unknown_ident_when_libc_on
+}
+main :: fn() {}
+"#;
+    let root4 = project(
+        "remove_libc",
+        &[("build.dk", no_libc_build), ("main.dk", checks_libc)],
+    );
+    let checked_no_libc = dark(&root4, &["check"]);
+    assert!(
+        !checked_no_libc.contains("error"),
+        "expected compiler.info().linkLibc == false after w.removeLibc(), got:\n{checked_no_libc}"
+    );
+
     std::fs::remove_dir_all(&root).ok();
     std::fs::remove_dir_all(&root2).ok();
     std::fs::remove_dir_all(&root3).ok();
+    std::fs::remove_dir_all(&root4).ok();
 }

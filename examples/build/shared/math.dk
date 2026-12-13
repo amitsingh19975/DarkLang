@@ -1,0 +1,4 @@
+//! Helper module globbed via `w.addModule("shared")` in `build.dk`.
+
+square :: fn(x: i64) -> i64 = x * x
+cube   :: fn(x: i64) -> i64 = x * x * x

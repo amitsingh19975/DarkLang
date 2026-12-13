@@ -1,0 +1,4 @@
+//! Custom workspace prelude mounted via `w.addPrelude("shared.prelude")` in `build.dk`.
+//! Every file in this workspace sees `DEFAULT_GREETING` without an explicit `use`.
+
+DEFAULT_GREETING :: "hello from custom workspace prelude"

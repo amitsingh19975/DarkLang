@@ -807,6 +807,8 @@ LinkOptions :: struct {
     deps:       []LinkSpec = [],
     /// Raw linker arguments (forwarded via `--link-arg`) when no typed field covers a flag.
     args:       []str      = [],
+    /// Link against the target platform's C standard library (`true` by default; opt out via `w.removeLibc()`).
+    linkLibc:   bool       = true,
 }
 
 extend LinkOptions {

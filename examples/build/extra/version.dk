@@ -1,0 +1,3 @@
+//! Standalone file mounted as `.version` via `w.addFile("extra/version.dk", module = "version")`.
+
+VERSION :: "0.1.0"

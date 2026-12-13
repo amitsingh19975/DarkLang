@@ -654,6 +654,16 @@ extend Workspace {
         self.setLibs(.none)
     }
 
+    /// Controls whether the target C standard library (`libc`) is automatically linked (`true` by default).
+    setLinkLibc :: fn(inout self, enabled: bool) {
+        self.options.link.linkLibc = enabled
+    }
+
+    /// Opts out of auto-linking the target C standard library (`libc`), e.g. for freestanding/bare-metal builds.
+    removeLibc :: fn(inout self) {
+        self.options.link.linkLibc = false
+    }
+
     /// Appends a prelude module path (e.g. `"my_prelude"`, `"common.prelude"`, or `"std.prelude"`)
     /// automatically imported into every user source file in this workspace.
     addPrelude :: fn(inout self, modulePath: str) {
