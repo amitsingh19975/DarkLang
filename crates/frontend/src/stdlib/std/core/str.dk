@@ -1412,6 +1412,254 @@ extend str {
         )
     }
 
+    /// Splits this string into `(before, after)` at byte index [`mid`], returning `.none` if
+    /// `mid > self.len()` or [`mid`] is not a UTF-8 char boundary.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("hello".splitAtChecked(2) is .some(p) && p.0 == "he" && p.1 == "llo")
+    /// assert("hello".splitAtChecked(99) is .none)
+    /// ```
+    @inline
+    @pure
+    splitAtChecked :: fn(in self, mid: usize) -> Option((str, str)) from (self) {
+        n := self.bytes.len()
+        if mid > n || !self.isCharBoundary(mid) {
+            return .none
+        }
+        return .some((
+            unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, mid)) },
+            unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(mid, n)) },
+        ))
+    }
+
+    /// Splits this string on the first occurrence of [`pat`], returning `(before, after)` without [`pat`].
+    ///
+    /// Uses SIMD subslice probing via [`str.find`]. Returns `.none` if [`pat`] is not found.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("key=val=2".splitOnce("=") is .some(p) && p.0 == "key" && p.1 == "val=2")
+    /// assert("plain".splitOnce("=") is .none)
+    /// ```
+    @inline
+    @pure
+    splitOnce :: fn(in self, pat: in str) -> Option((str, str)) from (self) {
+        if self.find(pat) is .some(idx) {
+            after := idx +% pat.bytes.len()
+            return .some((
+                unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, idx)) },
+                unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(after, self.bytes.len())) },
+            ))
+        }
+        return .none
+    }
+
+    /// Splits this string on the last occurrence of [`pat`], returning `(before, after)` without [`pat`].
+    ///
+    /// Uses reverse SIMD subslice probing via [`str.rfind`]. Returns `.none` if [`pat`] is not found.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("a/b/c".rsplitOnce("/") is .some(p) && p.0 == "a/b" && p.1 == "c")
+    /// ```
+    @inline
+    @pure
+    rsplitOnce :: fn(in self, pat: in str) -> Option((str, str)) from (self) {
+        if self.rfind(pat) is .some(idx) {
+            after := idx +% pat.bytes.len()
+            return .some((
+                unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, idx)) },
+                unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(after, self.bytes.len())) },
+            ))
+        }
+        return .none
+    }
+
+    /// Splits this string on the first occurrence of ASCII delimiter [`byte`], returning `(before, after)`.
+    ///
+    /// Traps if [`byte`] is not a 7-bit ASCII byte (`byte >= 0x80`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("host:8080".splitOnceByte(b':') is .some(p) && p.0 == "host" && p.1 == "8080")
+    /// ```
+    @inline
+    splitOnceByte :: fn(in self, byte: u8) -> Option((str, str)) from (self) {
+        assert(byte < 0x80u8, "splitOnceByte delimiter must be an ASCII byte (< 0x80)")
+        if mem.findByte(self.bytes, byte) is .some(idx) {
+            return .some((
+                unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, idx)) },
+                unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(idx +% 1, self.bytes.len())) },
+            ))
+        }
+        return .none
+    }
+
+    /// Returns `true` if `self` and [`other`] are equal ignoring ASCII case differences.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("Hello".eqIgnoreAsciiCase("hELLo"))
+    /// assert(!"Hello".eqIgnoreAsciiCase("world"))
+    /// ```
+    @inline
+    @pure
+    eqIgnoreAsciiCase :: fn(in self, other: in str) -> bool {
+        n := self.bytes.len()
+        if n != other.bytes.len() {
+            return false
+        }
+        i: usize = 0
+        while i < n {
+            a := unsafe { self.bytes.getUnchecked(i) }
+            b := unsafe { other.bytes.getUnchecked(i) }
+            if !a.eqIgnoreAsciiCase(b) {
+                return false
+            }
+            i = i +% 1
+        }
+        return true
+    }
+
+    /// Finds the largest UTF-8 char boundary `<= index` (clamped to `self.len()`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("abc".floorCharBoundary(2) == 2)
+    /// assert("abc".floorCharBoundary(99) == 3)
+    /// ```
+    @inline
+    @pure
+    floorCharBoundary :: fn(in self, index: usize) -> usize {
+        n := self.bytes.len()
+        if index >= n {
+            return n
+        }
+        i := index
+        while i > 0 && isContByte(unsafe { self.bytes.getUnchecked(i) }) {
+            i = i -% 1
+        }
+        return i
+    }
+
+    /// Finds the smallest UTF-8 char boundary `>= index` (clamped to `self.len()`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("abc".ceilCharBoundary(2) == 2)
+    /// assert("abc".ceilCharBoundary(99) == 3)
+    /// ```
+    @inline
+    @pure
+    ceilCharBoundary :: fn(in self, index: usize) -> usize {
+        n := self.bytes.len()
+        if index >= n {
+            return n
+        }
+        i := index
+        while i < n && isContByte(unsafe { self.bytes.getUnchecked(i) }) {
+            i = i +% 1
+        }
+        return i
+    }
+
+    /// Returns the first Unicode scalar [`char`] of this string, or `.none` if empty.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("abc".firstChar() is .some(c) && c == 'a')
+    /// assert("".firstChar() is .none)
+    /// ```
+    @inline
+    firstChar :: fn(in self) -> Option(char) {
+        if self.bytes.len() == 0 {
+            return .none
+        }
+        return .some(unsafe { decodeNextChar(self.bytes, 0) }.0)
+    }
+
+    /// Returns the last Unicode scalar [`char`] of this string, or `.none` if empty.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("abc".lastChar() is .some(c) && c == 'c')
+    /// assert("".lastChar() is .none)
+    /// ```
+    @inline
+    lastChar :: fn(in self) -> Option(char) {
+        n := self.bytes.len()
+        if n == 0 {
+            return .none
+        }
+        start := self.floorCharBoundary(n -% 1)
+        return .some(unsafe { decodeNextChar(self.bytes, start) }.0)
+    }
+
+    /// Repeatedly strips leading occurrences of [`pat`] from this string.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("///path".trimStartMatches("/") == "path")
+    /// ```
+    @inline
+    @pure
+    trimStartMatches :: fn(in self, pat: str) -> str from (self) {
+        m := pat.bytes.len()
+        if m == 0 {
+            return self
+        }
+        start: usize = 0
+        n := self.bytes.len()
+        while start +% m <= n && mem.eqBytes(unsafe { self.bytes.sliceUnchecked(start, start +% m) }, pat.bytes) {
+            start = start +% m
+        }
+        return unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, n)) }
+    }
+
+    /// Repeatedly strips trailing occurrences of [`pat`] from this string.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("path///".trimEndMatches("/") == "path")
+    /// ```
+    @inline
+    @pure
+    trimEndMatches :: fn(in self, pat: str) -> str from (self) {
+        m := pat.bytes.len()
+        if m == 0 {
+            return self
+        }
+        end := self.bytes.len()
+        while end >= m && mem.eqBytes(unsafe { self.bytes.sliceUnchecked(end -% m, end) }, pat.bytes) {
+            end = end -% m
+        }
+        return unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, end)) }
+    }
+
+    /// Repeatedly strips both leading and trailing occurrences of [`pat`] from this string.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("---hi---".trimMatches("-") == "hi")
+    /// ```
+    @inline
+    @pure
+    trimMatches :: fn(in self, pat: str) -> str from (self) =
+        self.trimStartMatches(pat).trimEndMatches(pat)
+
     /// Returns `true` if this string begins with [`pat`].
     @inline
     @pure

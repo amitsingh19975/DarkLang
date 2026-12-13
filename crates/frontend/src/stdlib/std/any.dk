@@ -8,7 +8,7 @@
 
 use .context.{ context }
 use std.core.base
-use std.core.mem.{ sizeOf, alignOf, alignUp, isZst, forget, dropFn }
+use std.core.mem.{ sizeOf, alignOf, isZst, forget, dropFn }
 use std.core.marker.{ Copy, Move }
 use std.core.reflection
 use std.core.dyn.{ Dyn }
@@ -51,7 +51,7 @@ isHeapInfo :: fn(info: Ptr(TypeInfo)) -> bool = unsafe {
 /// Byte offset of the erased payload inside a heap block (`[Dyn(Allocator) | pad | T]`).
 @inline(.always)
 @private(file)
-heapValueOffset :: fn(valAlign: usize) -> usize = alignUp(sizeOf(Dyn(Allocator)), valAlign)
+heapValueOffset :: fn(valAlign: Align) -> usize = valAlign.alignUp(sizeOf(Dyn(Allocator)))
 
 /// Total alignment of a heap block storing `[Dyn(Allocator) | pad | T]`.
 @inline(.always)
@@ -197,7 +197,7 @@ extend Any {
             }
         } else {
             alloc := context.allocator
-            valOff := heapValueOffset(alignOf(T))
+            valOff := heapValueOffset(Align.of(T))
             totalSize := valOff +% sizeOf(T)
             totalAlign := heapBlockAlign(Align.of(T))
             match alloc.alloc(totalSize, totalAlign, at = at) {
@@ -268,7 +268,7 @@ extend Any {
         }
         base := unsafe { self.storage.heap }
         if isHeapInfo(self.info) {
-            valOff := heapValueOffset(unsafe { self.info.align.bytes() })
+            valOff := heapValueOffset(unsafe { self.info.align })
             return unsafe { base.add(valOff) }
         }
         return base
@@ -283,7 +283,7 @@ extend Any {
                 base := self.storage.heap
                 alloc := base.cast(Dyn(Allocator)).read()
                 valAlign := self.info.align
-                totalSize := heapValueOffset(valAlign.bytes()) +% self.info.size
+                totalSize := heapValueOffset(valAlign) +% self.info.size
                 totalAlign := heapBlockAlign(valAlign)
                 buf := Slice(u8).fromRaw(base, totalSize)
                 alloc.free(buf, totalAlign)

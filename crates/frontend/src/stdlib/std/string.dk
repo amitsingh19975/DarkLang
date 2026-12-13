@@ -3,12 +3,18 @@
 //! For borrowed immutable string views without an allocator, see `std.core.str.str`.
 
 use .context.{ context }
-use std.core.assert.{ panic }
+use .hash.{ Hash, Hasher }
+use std.core.ascii
+use std.core.assert.{ assert, panic }
 use std.core.base
 use std.core.char.{ char }
-use std.core.cmp
-use std.core.mem.{ copyNonOverlapping }
-use std.core.str.{ str }
+use std.core.cmp.{ PartialEq, Eq, PartialOrd, Ordering }
+use std.core.convert.{ From }
+use std.core.marker.{ Clone }
+use std.core.mem.{ copy, copyNonOverlapping }
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.str.{ str, Utf8Error }
 use std.core.slice.{ Slice }
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Debug, Writer, Format, Text, FromInterpolation }
@@ -75,6 +81,78 @@ extend String {
         }
         return s
     }
+
+    /// Creates an owned [`String`] by copying the UTF-8 bytes of [`s`] in a single exact-capacity allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// owned := String.fromStr("hello")
+    /// assert(owned.view() == "hello")
+    /// ```
+    @inline
+    fromStr :: fn(s: str) -> Self {
+        n := s.len()
+        res := Self.withCapacity(n)
+        if n > 0 {
+            unsafe { copyNonOverlapping(res.buf.asPtr(), s.asBytes().asPtr(), n) }
+            res.len = n
+        }
+        return res
+    }
+
+    /// Validates [`bytes`] as UTF-8 and copies them into a newly allocated [`String`].
+    @inline
+    fromUtf8 :: fn(bytes: []u8) -> Result(Self, Utf8Error) {
+        return match str.fromUtf8(bytes) {
+            .ok(s) => .ok(Self.fromStr(s)),
+            .err(e) => .err(e),
+        }
+    }
+
+    /// Copies [`bytes`] into a newly allocated [`String`] without checking UTF-8 validity.
+    ///
+    /// > [!SAFETY]
+    /// > [`bytes`] must contain valid UTF-8.
+    @inline
+    @unsafe
+    fromBytesUnchecked :: fn(bytes: []u8) -> Self = Self.fromStr(str.fromBytesUnchecked(bytes))
+
+    /// Joins [`parts`] with separator [`sep`] (default `""`) in a single pre-sized allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// parts := ["a", "b", "c"]
+    /// joined := String.join(parts, ", ")
+    /// assert(joined.view() == "a, b, c")
+    /// ```
+    join :: fn(parts: []str, sep: str = "") -> Self {
+        n := parts.len()
+        if n == 0 {
+            return Self.new()
+        }
+        total: usize = sep.len() *% (n -% 1)
+        i: usize = 0
+        while i < n {
+            total = total +% parts[i].len()
+            i = i +% 1
+        }
+        res := Self.withCapacity(total)
+        i = 0
+        while i < n {
+            if i > 0 && sep.len() > 0 {
+                res.pushStr(sep)
+            }
+            res.pushStr(parts[i])
+            i = i +% 1
+        }
+        return res
+    }
+
+    /// Borrows this string's initialized bytes as a read-only byte slice.
+    @inline(.always)
+    asBytes :: fn(in self) -> []u8 = unsafe { self.buf.sliceUnchecked(0, self.len) }
 
     /// The length in bytes, not in characters.
     @inline
@@ -163,6 +241,145 @@ extend String {
         }
     }
 
+    /// Removes and returns the last Unicode scalar [`char`] from this string, or `.none` if empty.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// s := String.fromStr("ab")
+    /// assert(s.pop() is .some(c) && c == 'b')
+    /// assert(s.view() == "a")
+    /// ```
+    @inline
+    pop :: fn(inout self) -> Option(char) {
+        if self.len == 0 {
+            return .none
+        }
+        v := self.view()
+        start := v.floorCharBoundary(self.len -% 1)
+        tail := unsafe { str.fromBytesUnchecked(self.buf.sliceUnchecked(start, self.len)) }
+        ch := tail.firstChar()
+        self.len = start
+        return ch
+    }
+
+    /// Inserts UTF-8 string [`s`] at byte index [`idx`], shifting trailing bytes right.
+    ///
+    /// Traps if `idx > self.len()` or [`idx`] is not a UTF-8 char boundary.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// s := String.fromStr("helo")
+    /// s.insertStr(3, "l")
+    /// assert(s.view() == "hello")
+    /// ```
+    insertStr :: fn(inout self, idx: usize, s: str) {
+        assert(idx <= self.len && self.view().isCharBoundary(idx), "String.insertStr index is not a valid char boundary")
+        add := s.len()
+        if add == 0 {
+            return
+        }
+        self.reserve(add)
+        tailLen := self.len -% idx
+        if tailLen > 0 {
+            unsafe {
+                copy(self.buf.asPtr().add(idx +% add), self.buf.asPtr().add(idx), tailLen)
+            }
+        }
+        unsafe { copyNonOverlapping(self.buf.asPtr().add(idx), s.asBytes().asPtr(), add) }
+        self.len = self.len +% add
+    }
+
+    /// Inserts Unicode scalar [`c`] at byte index [`idx`].
+    ///
+    /// Traps if `idx > self.len()` or [`idx`] is not a UTF-8 char boundary.
+    @inline
+    insertChar :: fn(inout self, idx: usize, c: char) {
+        tmp: [4]u8 = [0, 0, 0, 0]
+        n := c.encodeUtf8(&tmp)
+        s := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(tmp).cast(u8), n)) }
+        self.insertStr(idx, s)
+    }
+
+    /// Removes and returns the Unicode scalar [`char`] starting at byte index [`idx`].
+    ///
+    /// Traps if `idx >= self.len()` or [`idx`] is not a UTF-8 char boundary.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// s := String.fromStr("abcd")
+    /// assert(s.remove(1) == 'b')
+    /// assert(s.view() == "acd")
+    /// ```
+    remove :: fn(inout self, idx: usize) -> char {
+        assert(idx < self.len && self.view().isCharBoundary(idx), "String.remove index is not a valid char boundary")
+        tail := unsafe { str.fromBytesUnchecked(self.buf.sliceUnchecked(idx, self.len)) }
+        ch := match tail.firstChar() {
+            .some(c) => c,
+            .none => panic("String.remove on empty tail"),
+        }
+        clen := ch.lenUtf8()
+        rem := self.len -% (idx +% clen)
+        if rem > 0 {
+            unsafe {
+                copy(self.buf.asPtr().add(idx), self.buf.asPtr().add(idx +% clen), rem)
+            }
+        }
+        self.len = self.len -% clen
+        return ch
+    }
+
+    /// Splits this string at byte index [`at`], keeping `[0..at]` in `self` and returning `[at..len]`
+    /// as a newly allocated [`String`].
+    ///
+    /// Traps if `at > self.len()` or [`at`] is not a UTF-8 char boundary.
+    splitOff :: fn(inout self, at: usize) -> Self {
+        assert(at <= self.len && self.view().isCharBoundary(at), "String.splitOff index is not a valid char boundary")
+        tail := unsafe { str.fromBytesUnchecked(self.buf.sliceUnchecked(at, self.len)) }
+        res := Self.fromStr(tail)
+        self.len = at
+        return res
+    }
+
+    /// Shrinks the allocated backing buffer to match `self.len()`, freeing memory if empty.
+    shrinkToFit :: fn(inout self) {
+        if self.len == self.buf.len() {
+            return
+        }
+        if self.len == 0 {
+            if self.buf.len() > 0 {
+                alloc := self.alloc
+                alloc.free(self.buf, Align.of(u8))
+                self.buf = Slice(u8).empty()
+            }
+            return
+        }
+        res := self.alloc.resize(self.buf, self.len, Align.of(u8), #loc)
+        if res.1 {
+            self.buf = res.0
+        }
+    }
+
+    /// Converts all ASCII uppercase bytes in this string to lowercase in place with zero allocation.
+    makeAsciiLowercase :: fn(inout self) {
+        i: usize = 0
+        while i < self.len {
+            self.buf[i] = self.buf[i].toAsciiLowercase()
+            i = i +% 1
+        }
+    }
+
+    /// Converts all ASCII lowercase bytes in this string to uppercase in place with zero allocation.
+    makeAsciiUppercase :: fn(inout self) {
+        i: usize = 0
+        while i < self.len {
+            self.buf[i] = self.buf[i].toAsciiUppercase()
+            i = i +% 1
+        }
+    }
+
     @private(file)
     @cold
     @inline(.never)
@@ -248,6 +465,112 @@ extend String: View(str) {
     /// Borrows this string as a read-only [`str`] slice.
     @inline(.always)
     asView :: fn(in self) -> str = self.view()
+}
+
+/// Structural equality for [`String`].
+extend String: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] contain the same UTF-8 bytes.
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.view() == other.view()
+}
+
+/// Lexicographical UTF-8 ordering for [`String`].
+extend String: PartialOrd {
+    /// Compares `self` and [`other`] lexicographically by UTF-8 byte sequence.
+    @inline
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) = self.view().partialCmp(other.view())
+}
+
+/// Content-based hashing for [`String`], matching [`str`].
+extend String: Hash {
+    /// Feeds this string's UTF-8 bytes into [`state`].
+    @inline
+    hash :: fn(in self, state: inout some Hasher) { state.write(self.asBytes()) }
+}
+
+/// Deep copy of [`String`] into a newly allocated buffer.
+extend String: Clone {
+    /// Returns a freshly allocated copy of this string.
+    @inline
+    clone :: fn(in self) -> Self = Self.fromStr(self.view())
+}
+
+/// Explicit conversion from [`str`] to [`String`] (`s.to(String)` / `String.from(s)`).
+extend String: From(str) {
+    /// Copies [`value`] into a newly allocated [`String`].
+    @inline
+    from :: fn(value: move str) -> Self = Self.fromStr(value)
+}
+
+/// Allocating string transforms on borrowed [`str`] slices.
+extend str {
+    /// Copies this string slice into a newly allocated owned [`String`].
+    @inline
+    toOwned :: fn(self) -> String = String.fromStr(self)
+
+    /// Repeats this string [`n`] times in a single allocation using exponential doubling.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("ab".repeat(3).view() == "ababab")
+    /// assert("ab".repeat(0).view() == "")
+    /// ```
+    repeat :: fn(self, n: usize) -> String {
+        unit := self.len()
+        if n == 0 || unit == 0 {
+            return String.new()
+        }
+        total := unit *% n
+        res := String.withCapacity(total)
+        base := res.buf.asPtr()
+        unsafe { copyNonOverlapping(base, self.asBytes().asPtr(), unit) }
+        filled := unit
+        while filled < total {
+            rem := total -% filled
+            chunk := if filled < rem { filled } else { rem }
+            unsafe { copyNonOverlapping(base.add(filled), base, chunk) }
+            filled = filled +% chunk
+        }
+        res.len = total
+        return res
+    }
+
+    /// Replaces all non-overlapping occurrences of [`from`] with [`to`], returning a newly allocated [`String`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("a-b-c".replace("-", "::").view() == "a::b::c")
+    /// ```
+    replace :: fn(self, from: str, to: str) -> String {
+        if from.len() == 0 {
+            return String.fromStr(self)
+        }
+        res := String.withCapacity(self.len())
+        rem := self
+        while rem.find(from) is .some(idx) {
+            res.pushStr(unsafe { rem.sliceUnchecked(0, idx) })
+            res.pushStr(to)
+            rem = unsafe { rem.sliceUnchecked(idx +% from.len(), rem.len()) }
+        }
+        res.pushStr(rem)
+        return res
+    }
+
+    /// Returns a newly allocated [`String`] with all ASCII uppercase letters converted to lowercase.
+    toAsciiLowercase :: fn(self) -> String {
+        res := String.fromStr(self)
+        res.makeAsciiLowercase()
+        return res
+    }
+
+    /// Returns a newly allocated [`String`] with all ASCII lowercase letters converted to uppercase.
+    toAsciiUppercase :: fn(self) -> String {
+        res := String.fromStr(self)
+        res.makeAsciiUppercase()
+        return res
+    }
 }
 
 /// Owned string conversion for any [`Display`] type.

@@ -4614,10 +4614,112 @@ pub fn is_any_view_type(s: &crate::session::Session, ty: TypeId) -> bool {
     }
 }
 
-/// True if `ty` is a contagiously borrowed view type (`Slice(T)`, `str`, `AnyView`, or any aggregate holding a `memref`).
-#[inline]
+/// Returns `true` if nominal type `entity` declares an automatic `@drop` destructor in its defining file.
+///
+/// Used by [`is_view_type`]: an owning `@drop` container (such as `String`, `Vec(T)`, `Dict(K, V)`)
+/// owns its internal backing buffer (`buf: []u8` / `buf: []T`) rather than borrowing it from a caller.
+fn entity_has_own_auto_drop(s: &crate::session::Session, entity: EntityId) -> bool {
+    let file = s.entities.get(entity).file;
+    let Some(scope) = s.sources.get(file).scope.get() else {
+        return false;
+    };
+    let drops = scope.drop_members();
+    if drops.is_empty() {
+        return false;
+    }
+    let entity_name = s.entities.get(entity).name;
+    let mut last_ext: Option<EntityId> = None;
+    for &(ext, _, _, is_explicit) in drops {
+        if is_explicit || last_ext == Some(ext) {
+            continue;
+        }
+        last_ext = Some(ext);
+        if let Some(Header::Extension { target, .. }) = s.entities.header(ext) {
+            if matches!(s.types.get(*target), Type::Nominal { entity: te, .. } if *te == entity) {
+                return true;
+            }
+        } else if let (Some(ename), Some(tree), Some(lexed)) = (
+            entity_name,
+            s.sources.get(file).tree.get(),
+            s.sources.get(file).lexed.get(),
+        ) {
+            // Extension header not yet computed (e.g. during early header/region resolution):
+            // check the written target name of `extend Target { ... }`.
+            let ext_node = s.entities.get(ext).node;
+            if let Some(target_node) = tree.nodes(ext_node).next() {
+                let target_head = match tree.kind(target_node) {
+                    K::Call => tree.nodes(target_node).next().unwrap_or(target_node),
+                    _ => target_node,
+                };
+                if let Some(tok) = tree.token(target_head)
+                    && lexed.get_token_text(tok) == s.stores.identifiers().get(ename)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// True if `ty` is a contagiously borrowed view type (`Slice(T)`, `str`, `AnyView`, or a non-owning
+/// aggregate holding one; an owning `@drop` container like `String` or `Vec(T)` is only a view type
+/// if one of its type arguments is itself a view type, e.g. `Vec(str)`).
 pub fn is_view_type(s: &crate::session::Session, ty: TypeId) -> bool {
-    contains_memref(s, ty) || is_any_view_type(s, ty)
+    let mut seen = SmallVec::<[EntityId; 8]>::new();
+    is_view_type_inner(s, ty, &mut seen)
+}
+
+fn is_view_type_inner(
+    s: &crate::session::Session,
+    ty: TypeId,
+    seen: &mut SmallVec<[EntityId; 8]>,
+) -> bool {
+    match s.types.get(ty) {
+        Type::MemRef { .. } => true,
+        Type::Array { elem, .. } => is_view_type_inner(s, *elem, seen),
+        Type::Tuple { elems, .. } => elems.iter().any(|&e| is_view_type_inner(s, e, seen)),
+        Type::Nominal { entity, args } => {
+            if Some(*entity) == s.well_known.any_view_ty || Some(*entity) == s.well_known.slice {
+                return true;
+            }
+            if seen.contains(entity) {
+                return false;
+            }
+            if entity_has_own_auto_drop(s, *entity) {
+                // Owning `@drop` container: its internal buffer is owned, not borrowed.
+                // It only borrows if one of its type arguments is a view type (e.g. `Vec(str)`).
+                return args.iter().any(|a| match a {
+                    CtValue::Type(arg_ty) => is_view_type_inner(s, *arg_ty, seen),
+                    _ => false,
+                });
+            }
+            seen.push(*entity);
+            let found = match s.entities.header(*entity) {
+                Some(Header::Record(h)) => h.fields.iter().any(|fl| {
+                    !fl.compile_time
+                        && is_view_type_inner(
+                            s,
+                            crate::types::subst::subst(s, fl.ty, *entity, args),
+                            seen,
+                        )
+                }),
+                Some(Header::Enum(h)) => h.variants.iter().any(|v| {
+                    v.payload.iter().any(|&pt| {
+                        is_view_type_inner(
+                            s,
+                            crate::types::subst::subst(s, pt, *entity, args),
+                            seen,
+                        )
+                    })
+                }),
+                _ => false,
+            };
+            seen.pop();
+            found
+        }
+        _ => false,
+    }
 }
 
 /// Whether a runtime parameter with `(mode, ty)` can act as an automatic borrow/view source for a
