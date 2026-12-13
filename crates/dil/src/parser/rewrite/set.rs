@@ -84,12 +84,20 @@ impl PatternSet {
         patterns.sort_by_key(|p| std::cmp::Reverse(p.benefit()));
         let mut by_root: AHashMap<StringLiteralId, SmallVec<[u32; 4]>> = AHashMap::new();
         let mut any_root = Vec::new();
+        let mut dialect_mask: u64 = 0;
         for (index, pattern) in patterns.iter().enumerate() {
             match pattern.root() {
-                Some(name) => by_root
-                    .entry(module.intern_string(name))
-                    .or_default()
-                    .push(index as u32),
+                Some(name) => {
+                    let op_id = crate::parser::ir::dialect::op_id::DialectOpId::from_name(name);
+                    let d = op_id.dialect();
+                    if d < 64 {
+                        dialect_mask |= 1u64 << d;
+                    }
+                    by_root
+                        .entry(module.intern_string(name))
+                        .or_default()
+                        .push(index as u32);
+                }
                 None => any_root.push(index as u32),
             }
         }
@@ -97,17 +105,20 @@ impl PatternSet {
             patterns,
             by_root,
             any_root,
+            dialect_mask,
         }
     }
 }
 
-/// What the driver reads: patterns bucketed by the interned name of their root op, so finding an
-/// op's patterns is one integer-keyed lookup with no string compare.
+/// What the driver reads: patterns bucketed by the interned name of their root op, pre-filtered by
+/// a 64-bit `DialectOpId::dialect()` bitmask so ops of unrelated dialects skip the hash table in 1 cycle.
 pub struct FrozenPatternSet {
     patterns: Vec<Box<dyn Pattern>>,
     by_root: AHashMap<StringLiteralId, SmallVec<[u32; 4]>>,
     /// Patterns with no root: tried after the rooted ones, on every op.
     any_root: Vec<u32>,
+    /// Bit `d` is set iff at least one rooted pattern matches `DialectOpId::dialect() == d` (`d < 64`).
+    dialect_mask: u64,
 }
 
 impl FrozenPatternSet {
@@ -120,15 +131,19 @@ impl FrozenPatternSet {
     }
 
     /// The patterns to try on `op`, in order: its bucket, then the unrooted ones.
+    #[inline]
     pub fn for_op<'a>(
         &'a self,
         module: &Module,
         op: OpId,
     ) -> impl Iterator<Item = &'a dyn Pattern> + 'a {
-        let rooted: &[u32] = self
-            .by_root
-            .get(&module.op(op).name)
-            .map_or(&[], |b| b.as_slice());
+        let o = module.op(op);
+        let d = o.op_id.dialect();
+        let rooted: &[u32] = if d < 64 && (self.dialect_mask & (1u64 << d)) == 0 {
+            &[]
+        } else {
+            self.by_root.get(&o.name).map_or(&[], |b| b.as_slice())
+        };
         rooted
             .iter()
             .chain(&self.any_root)
@@ -136,7 +151,14 @@ impl FrozenPatternSet {
     }
 
     /// Whether any pattern's `filter` accepts `op` (the parallel seeding uses this).
+    #[inline]
     pub fn may_match(&self, m: &Matchers<'_>, op: OpId) -> bool {
+        if self.any_root.is_empty() {
+            let d = m.module.op(op).op_id.dialect();
+            if d < 64 && (self.dialect_mask & (1u64 << d)) == 0 {
+                return false;
+            }
+        }
         self.for_op(m.module, op).any(|p| p.filter(m, op))
     }
 
