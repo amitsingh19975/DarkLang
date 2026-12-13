@@ -277,6 +277,7 @@ where
             let k_mode = intern("mode");
             let k_is_private = intern("isPrivate");
             let k_is_pinned = intern("isPinned");
+            let k_is_using = intern("isUsing");
             let k_index = intern("index");
             let mut members = Vec::with_capacity(elems.len());
             for (i, &et) in elems.iter().enumerate() {
@@ -294,6 +295,7 @@ where
                     (k_mode, param_mode_variant(pm_ent, Mode::Move)),
                     (k_is_private, CtValue::Bool(false)),
                     (k_is_pinned, CtValue::Bool(pinned)),
+                    (k_is_using, CtValue::Bool(false)),
                     (k_index, CtValue::Int(i as i128)),
                 ])));
             }
@@ -398,6 +400,7 @@ where
                     let k_mode = intern("mode");
                     let k_is_private = intern("isPrivate");
                     let k_is_pinned = intern("isPinned");
+                    let k_is_using = intern("isUsing");
                     let k_index = intern("index");
                     // (not a field of `Member`: what the compile-time methods find the declaration by)
                     let owner = crate::types::tags::fields_have_notes(s, entity)
@@ -421,6 +424,7 @@ where
                             (k_mode, param_mode_variant(pm_ent, f.mode)),
                             (k_is_private, CtValue::Bool(is_priv)),
                             (k_is_pinned, CtValue::Bool(is_pin)),
+                            (k_is_using, CtValue::Bool(f.using)),
                             (k_index, CtValue::Int(member_index)),
                         ];
                         fields.extend(owner.clone());

@@ -1,0 +1,1287 @@
+//! Core workspace, artifact, plugin, command, event-hook, and execution primitives for `std.build`.
+
+use std.core.assert.{ panic }
+use std.core.base
+use std.core.dyn.{ Dyn }
+mem :: use std.core.mem
+use std.core.mem.{ isZst, sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.time.{ Duration }
+use std.allocator
+use std.allocator.{ Align }
+use std.context.{ context }
+use std.time.{ Stopwatch }
+cli :: use std.cli
+use std.cli.{ Field }
+use std.path.{ Path }
+use std.string.{ String }
+term :: use std.term
+testing :: use std.testing
+use std.vec.{ Vec }
+
+use.export std.core.compiler.{
+    Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildInfo,
+    target, host, info, inComptime, define,
+    BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
+    TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
+    FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
+    LinkKind, LinkSpec, LinkOptions,
+    BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Workspace-Level Constant & Target Query Types
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Typed compile-time constant value passed to the compiled program.
+DefineValue :: enum {
+    text(str),
+    int(i64),
+    flag(bool),
+}
+
+extend DefineValue {
+    /// Formats this value into the canonical string representation read by `define(T, name)`.
+    toString :: fn(self) -> String = match self {
+        .text(s) => f"{s}",
+        .int(n)  => f"{n}",
+        .flag(b) => f"{b}",
+    }
+}
+
+/// A named compile-time constant for a build artifact.
+Constant :: struct {
+    name:  str,
+    value: DefineValue,
+}
+
+/// Typed cross-compilation target query (fields left `.none` default to the host).
+TargetQuery :: struct {
+    arch: Option(Arch) = .none,
+    os:   Option(Os)   = .none,
+    env:  Option(Env)  = .none,
+}
+
+extend TargetQuery {
+    /// Targets the host machine running the build script.
+    hostTarget :: fn() -> Self = .{}
+
+    /// Returns `true` when no target component overrides the host.
+    isHost :: fn(self) -> bool = self.arch.isNone() && self.os.isNone() && self.env.isNone()
+
+    /// Parses a target triple or shorthand such as `"aarch64-macos"`, `"x86_64-linux-musl"`, or
+    /// `"x86_64-unknown-linux-gnu"` into a typed [`TargetQuery`].
+    parse :: fn(text: str) -> Result(Self, str) {
+        if text.isEmpty() || text == "host" || text == "native" {
+            return .ok(.{})
+        }
+        q := Self.{}
+        bytes := text.asBytes()
+        start: usize = 0
+        partIdx: usize = 0
+        while start <= bytes.len() {
+            end := start
+            while end < bytes.len() && bytes[end] != 45u8 { // '-'
+                end += 1
+            }
+            part := text.slice(start, end)
+            if partIdx == 0 {
+                a := parseArch(part) ?? { return .err("unknown target architecture") }
+                q.arch = .some(a)
+            } else if part == "unknown" || part == "apple" || part == "pc" {
+                // vendor segment: ignored
+            } else if parseOs(part) is .some(o) {
+                q.os = .some(o)
+            } else if parseEnv(part) is .some(e) {
+                q.env = .some(e)
+            } else {
+                return .err("unknown target component")
+            }
+            partIdx += 1
+            if end >= bytes.len() {
+                break
+            }
+            start = end + 1
+        }
+        return .ok(q)
+    }
+
+    /// Formats this query as a canonical LLVM target triple (falling back to [`hostTriple`] when `.isHost()`).
+    triple :: fn(self, hostTriple: str) -> String from(self, hostTriple) {
+        if self.isHost() {
+            return f"{hostTriple}"
+        }
+        archName := match self.arch {
+            .some(a) => archTripleName(a),
+            .none    => archTripleName(host().arch),
+        }
+        osVal := match self.os {
+            .some(o) => o,
+            .none    => host().os,
+        }
+        vendor := match osVal {
+            .macos | .darwin | .ios | .tvos | .watchos | .visionos => "apple",
+            .windows => "pc",
+            _ => "unknown",
+        }
+        osName := osTripleName(osVal)
+        return match self.env {
+            .some(e) if e != .none => f"{archName}-{vendor}-{osName}-{envTripleName(e)}",
+            _ => f"{archName}-{vendor}-{osName}",
+        }
+    }
+}
+
+extend TargetQuery: Field {
+    empty :: fn() -> Self = .{}
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        parsed := TargetQuery.parse(text) ?? { |e| return .err(e) }
+        self = parsed
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+/// Complete typed compilation options for a workspace or individual artifact.
+CompileOptions :: struct {
+    /// Build profile (`.debug`, `.release`, `.profile`, `.test`).
+    mode:      BuildMode        = .debug,
+    /// Optimization level override (`.none` lets `mode` decide).
+    opt:       Option(OptLevel) = .none,
+    /// Compilation target query (host by default).
+    target:    TargetQuery      = .{},
+    /// Codegen backend and its backend-specific configuration (defaults to LLVM).
+    backend:   Backend          = .llvm(.{}),
+    /// Linker configuration and raw linker flag escape hatch.
+    link:      LinkOptions      = .{},
+    /// Runtime safety checks override (`.auto` follows `mode`).
+    safety:    SafetyMode       = .auto,
+    /// Floating-point fast-math settings.
+    fastMath:  FastMathSpec     = .{},
+    /// Implicit standard library prelude (`.std`, `.core`, `.none`).
+    libs:      Libs             = .std,
+    /// Typecheck only without emitting a binary.
+    checkOnly: bool             = false,
+}
+
+extend CompileOptions {
+    /// Default debug compilation options targeting the host with LLVM.
+    default :: fn() -> Self = .{
+        mode = .debug,
+        opt = .none,
+        target = .{},
+        backend = .llvm(.{}),
+        link = .{},
+        safety = .auto,
+        fastMath = .{},
+        libs = .std,
+        checkOnly = false,
+    }
+
+    /// Returns the output subfolder name for the active build mode (`"debug"`, `"release"`, `"profile"`, `"test"`).
+    modeDir :: fn(self) -> str = match self.mode {
+        .debug   => "debug",
+        .release => "release",
+        .profile => "profile",
+        .test    => "test",
+    }
+}
+
+/// Specification passed to [`Workspace.addExecutable`] or [`Workspace.addLibrary`].
+ArtifactSpec :: struct {
+    /// Output artifact name (e.g. `"server"`).
+    name:       str,
+    /// Entry source file relative to `rootDir` (defaults to `"main.dk"`).
+    entry:      str                    = "main.dk",
+    /// Source root directory (`.none` inherits the workspace package's `path`).
+    rootDir:    Option(str)            = .none,
+    /// Output artifact kind (defaults to `.executable`).
+    kind:       OutputKind             = .executable,
+    /// Optional per-artifact [`CompileOptions`] override (`.none` inherits workspace options).
+    options:    Option(CompileOptions) = .none,
+    /// Per-artifact compile-time constants.
+    defines:    []Constant             = [],
+    /// Per-artifact native library dependencies.
+    links:      []LinkSpec             = [],
+    /// Per-artifact raw linker arguments (`--link-arg`).
+    linkArgs:   []str                  = [],
+    /// Explicit output file path (`.none` uses `build/<target>/<mode>/<name>`).
+    outPath:    Option(str)            = .none,
+    /// Optional C header output path for `@export` symbols.
+    emitHeader: Option(str)            = .none,
+}
+
+/// A resolved build artifact with its own isolated compilation options, defines, and native links.
+Artifact :: struct {
+    name:       str,
+    kind:       OutputKind     = .executable,
+    rootDir:    str            = ".",
+    entry:      str            = "main.dk",
+    options:    CompileOptions = .{},
+    defines:    []Constant     = [],
+    links:      []LinkSpec     = [],
+    linkArgs:   []str          = [],
+    outPath:    Option(str)    = .none,
+    emitHeader: Option(str)    = .none,
+}
+
+extend Artifact {
+    /// Creates a new executable artifact with default options.
+    executable :: fn(name: str, entry: str = "main.dk", rootDir: str = ".") -> Self from(name, entry, rootDir) = .{
+        name,
+        kind = .executable,
+        rootDir,
+        entry,
+        options = CompileOptions.default(),
+        defines = [],
+        links = [],
+        linkArgs = [],
+        outPath = .none,
+        emitHeader = .none,
+    }
+
+    /// Creates a new artifact from [`spec`] inheriting [`defaults`] where unset.
+    fromSpec :: fn(spec: ArtifactSpec, defaultRoot: str, defaults: CompileOptions) -> Self from(spec, defaultRoot, defaults) = .{
+        name = spec.name,
+        kind = spec.kind,
+        rootDir = spec.rootDir.unwrapOr(defaultRoot),
+        entry = spec.entry,
+        options = spec.options.unwrapOr(defaults),
+        defines = spec.defines,
+        links = spec.links,
+        linkArgs = spec.linkArgs,
+        outPath = spec.outPath,
+        emitHeader = spec.emitHeader,
+    }
+}
+
+/// Handle identifying an artifact registered in a [`Workspace`].
+ArtifactId :: struct {
+    index: usize,
+}
+
+/// Raw string flag wrapper (used for linker/LLVM escape-hatch lists).
+RawFlag :: struct {
+    text: str,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Plugin, Command, and Compiler Event Hook Primitives
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Structural plugin trait for extending a [`Workspace`] with CLI commands, build configuration,
+/// or compiler event hooks, stored polymorphically in [`Workspace.plugins`] as `Dyn(Plugin)`.
+///
+/// Any struct implementing one or more of these methods satisfies `Plugin` automatically (no
+/// explicit `extend MyPlugin: Plugin` required). Override `mutatesAst` to return `true` when the
+/// plugin mutates compiler AST / declarations so read-only plugins can be scheduled in parallel.
+Plugin :: trait {
+    /// Whether this plugin mutates compiler AST / declarations via event hooks (defaults to `false`).
+    mutatesAst :: fn(in self) -> bool { return false }
+    /// Optional CLI subcommand name handled by this plugin (e.g. `"build"`, `"doc"`, `"greet"`).
+    command :: fn(in self) -> Option(str) { return .none }
+    /// Short help description shown in `dark --help`.
+    about :: fn(in self) -> str { return "" }
+    /// Subscribed compiler events (empty by default).
+    events :: fn(in self) -> []EventKind { return [] }
+    /// Optional workspace setup hook invoked when `w.plugin(p)` is called.
+    setup :: fn(in self, w: inout Workspace) { }
+    /// Handles this plugin's CLI subcommand when invoked.
+    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 { return 0 }
+    /// Handles a subscribed compiler event during artifact compilation.
+    onEvent :: fn(in self, job: Job, ev: Event) -> Change { return .keep }
+}
+
+/// Default [`Plugin`] implementations for any plugin type that does not override a given hook.
+extend $P where Plugin(P) {
+    mutatesAst :: fn(in self) -> bool = false
+    command    :: fn(in self) -> Option(str) = .none
+    about      :: fn(in self) -> str = ""
+    events     :: fn(in self) -> []EventKind = []
+    setup      :: fn(in self, w: inout Workspace) { }
+    run        :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = 0
+    onEvent    :: fn(in self, job: Job, ev: Event) -> Change = .keep
+}
+
+/// Context passed to a registered command plugin handler.
+CommandContext :: struct {
+    /// Raw CLI arguments for this command (index 0 is the command name, ready for `std.cli.parse`).
+    args:    []str,
+    /// Arguments passed after `--` (forwarded to executables by `run`, etc.).
+    runArgs: []str,
+}
+
+/// A registered CLI subcommand on a [`Workspace`].
+CommandEntry :: struct {
+    name:    str,
+    about:   str,
+    handler: fn(inout Workspace, CommandContext) -> i32,
+}
+
+/// A compiler event hook registered by a plugin via [`Workspace.onEvent`].
+EventHook :: struct {
+    events:     Vec(EventKind),
+    mutatesAst: bool = false,
+    handler:    fn(Job, Event) -> Change,
+}
+
+/// Shared common build CLI flags embeddable in any plugin's options struct via `using base: BuildFlags = .{}`.
+BuildFlags :: struct {
+    /// Build in release mode (shortcut for `--mode release`).
+    release:         bool                     = false,
+    /// Build profile: `debug`, `release`, `profile`, or `test`.
+    mode:            Option(BuildMode)        = .none,
+    /// Optimization goal: `none`, `size`, or `speed`.
+    opt:             Option(OptLevel)         = .none,
+    /// Target triple or shorthand (e.g. `aarch64-macos`, `x86_64-linux-musl`).
+    target:          Option(TargetQuery)      = .none,
+    /// Runtime safety checks: `auto`, `on`, or `off`.
+    safety:          Option(SafetyMode)       = .none,
+    /// Floating-point fast-math flags (`fast`, `none`, or comma list: `nnan,nsz,...`).
+    fastMath:        Option(FastMathSpec)     = .none,
+    /// Implicit prelude: `std`, `core`, or `none`.
+    lib:             Option(Libs)             = .none,
+    /// Typecheck only without emitting binaries.
+    check:           bool                     = false,
+    /// Input entry source file (overrides package default `main.dk`).
+    #[cli.opt(short = 'i', valueName = "FILE")]
+    input:           Option(str)              = .none,
+    /// Output binary/library file path (overrides `build/<target>/<mode>/<name>`).
+    #[cli.opt(short = 'o', valueName = "FILE")]
+    output:          Option(str)              = .none,
+    /// LLVM link-time optimization: `none`, `thin`, or `full`.
+    lto:             Option(LtoMode)          = .none,
+    /// LLVM target CPU (e.g. `native`, `apple-m4`, `x86-64-v3`).
+    cpu:             Option(str)              = .none,
+    /// LLVM code model: `default`, `tiny`, `small`, `kernel`, `medium`, or `large`.
+    codeModel:       Option(CodeModel)        = .none,
+    /// LLVM relocation model: `default`, `static`, `pic`, `dynamic-no-pic`, `ropi`, `rwpi`, `ropi-rwpi`.
+    relocModel:      Option(RelocModel)       = .none,
+    /// Frame pointer policy: `none`, `non-leaf`, or `all`.
+    framePointer:    Option(FramePointerMode) = .none,
+    /// Debug info level: `none`, `line-tables`, or `full`.
+    debugInfo:       Option(DebugInfoLevel)   = .none,
+    /// Override LLVM inline cost threshold.
+    inlineThreshold: Option(u32)              = .none,
+    /// Raw LLVM option (repeatable).
+    llvmArg:         Vec(str),
+    /// Native linker: `system`, `lld`, `mold`, `gold`, `ld64`, or `msvc`.
+    linker:          Option(Linker)           = .none,
+    /// Strip debug symbols from the linked binary.
+    strip:           bool                     = false,
+    /// Garbage-collect unused sections at link time.
+    gcSections:      bool                     = false,
+    /// Link a native library (repeatable).
+    #[cli.opt(short = 'l', valueName = "LIB")]
+    link:            Vec(str),
+    /// Raw linker flag passed through to the linker (repeatable).
+    linkArg:         Vec(str),
+    /// Define a compile-time constant `NAME=VALUE` (repeatable).
+    #[cli.opt(short = 'D', valueName = "NAME=VALUE")]
+    define:          Vec(str),
+}
+
+/// Heap allocation metadata for a non-ZST plugin stored in [`Workspace.plugins`].
+@private
+PluginAlloc :: struct {
+    ptr:   Ptr(u8),
+    size:  usize,
+    align: Align,
+}
+
+/// The project workspace passed to `build :: fn(w: inout Workspace)` in `build.dk`.
+Workspace :: struct {
+    /// The name of the project folder being built.
+    folder:            str,
+    /// Host target triple provided by the driver.
+    hostTarget:        str,
+    /// How many packages were declared.
+    packages:          usize,
+    /// The package's name, source root folder, and default entry file.
+    name:              str,
+    path:              str,
+    entry:             str,
+    /// Workspace-wide typed compilation options.
+    options:           CompileOptions,
+    /// Declared build artifacts (executables and libraries).
+    artifacts:         Vec(Artifact),
+    /// Workspace-wide compile-time constants inherited by all artifacts.
+    constants:         Vec(Constant),
+    /// Workspace-wide native library links inherited by all artifacts.
+    links:             Vec(LinkSpec),
+    /// Workspace-wide raw linker arguments inherited by all artifacts.
+    linkArgs:          Vec(RawFlag),
+    /// Workspace-wide raw LLVM backend arguments inherited by all artifacts.
+    llvmArgs:          Vec(RawFlag),
+    /// The executable `dark run` runs when none is named; empty when unset.
+    chosen:            str,
+    /// Optional explicit output path override (set via `-o`/`--output` or `w.setOutput(...)`).
+    output:            Option(str),
+    /// Raw CLI words before `--` (used by [`Workspace.option`]).
+    words:             []str,
+    /// Installed build plugins stored polymorphically as `Dyn(Plugin)`.
+    plugins:           Vec(Dyn(Plugin)),
+    /// Backing heap allocations for non-ZST plugins (freed by [`Workspace.releasePlugins`]).
+    @private
+    pluginAllocs:      Vec(PluginAlloc),
+    /// CLI subcommands registered imperatively via [`Workspace.command`].
+    commands:          Vec(CommandEntry),
+    /// Compiler event hooks registered imperatively via [`Workspace.onEvent`].
+    eventHooks:        Vec(EventHook),
+    /// `true` if any installed plugin declares `mutatesAst() == true` or registers a mutating event hook.
+    hasMutatingPlugin: bool,
+}
+
+extend Workspace {
+    /// Creates an empty workspace for the folder named [`folder`].
+    new :: fn(folder: str, hostTarget: str = "") -> Self from(folder, hostTarget) = .{
+        folder,
+        hostTarget,
+        packages = 0,
+        name = "",
+        path = ".",
+        entry = "main.dk",
+        options = CompileOptions.default(),
+        artifacts = .new(),
+        constants = .new(),
+        links = .new(),
+        linkArgs = .new(),
+        llvmArgs = .new(),
+        chosen = "",
+        output = .none,
+        words = [],
+        plugins = .new(),
+        pluginAllocs = .new(),
+        commands = .new(),
+        eventHooks = .new(),
+        hasMutatingPlugin = false,
+    }
+
+    /// Installs a build [`Plugin`] on this workspace, storing it in [`Workspace.plugins`] as `Dyn(Plugin)`.
+    plugin :: fn(inout self, p: move $P) where Plugin(P) {
+        d: Dyn(Plugin) = if isZst(P) {
+            p.asDyn(Plugin)
+        } else {
+            allocator := context.allocator
+            slot := allocator.alloc(P) ?? panic("out of memory")
+            unsafe { slot.write(move p) }
+            self.pluginAllocs.push(.{ ptr = slot.cast(u8), size = sizeOf(P), align = Align.of(P) })
+            unsafe { slot.*.asDyn(Plugin) }
+        }
+        if d.mutatesAst() {
+            self.hasMutatingPlugin = true
+        }
+        self.plugins.push(d)
+        d.setup(&self)
+    }
+
+    /// Releases backing heap storage for all installed non-ZST plugins.
+    releasePlugins :: fn(inout self) {
+        allocator := context.allocator
+        for i in 0..self.pluginAllocs.len() {
+            a := self.pluginAllocs[i]
+            unsafe { allocator.free(Slice(u8).fromRaw(a.ptr, a.size), a.align) }
+        }
+        self.pluginAllocs.clear()
+        self.plugins.clear()
+    }
+
+    /// Registers (or overrides) a CLI subcommand handled by [`handler`].
+    command :: fn(inout self, name: str, about: str, handler: fn(inout Workspace, CommandContext) -> i32) {
+        for i in 0..self.commands.len() {
+            if self.commands[i].name == name {
+                self.commands[i] = .{ name, about, handler }
+                return
+            }
+        }
+        self.commands.push(.{ name, about, handler })
+    }
+
+    /// Registers a compiler event hook invoked during compilation of workspace artifacts.
+    onEvent :: fn(inout self, events: []EventKind, handler: fn(Job, Event) -> Change, mutatesAst: bool = false) {
+        if mutatesAst {
+            self.hasMutatingPlugin = true
+        }
+        owned := Vec(EventKind).new()
+        for i in 0..events.len() {
+            owned.push(events[i])
+        }
+        self.eventHooks.push(.{ events = owned, mutatesAst, handler })
+    }
+
+    /// Declares the project's package root folder and default entry file.
+    package :: fn(inout self, name: str = "", path: str = ".", entry: str = "main.dk") {
+        self.packages += 1
+        self.name = if name.isEmpty() { self.folder } else { name }
+        self.path = path
+        self.entry = entry
+    }
+
+    /// Adds a typed executable artifact to the workspace and returns its [`ArtifactId`].
+    addExecutable :: fn(inout self, spec: ArtifactSpec) -> ArtifactId {
+        idx := self.artifacts.len()
+        a := Artifact.fromSpec(spec, self.path, self.options)
+        a.kind = .executable
+        self.artifacts.push(a)
+        return .{ index = idx }
+    }
+
+    /// Convenience helper for adding an executable with its name and entry file.
+    executable :: fn(inout self, name: str, entry: str) {
+        _ = self.addExecutable(.{ name, entry })
+    }
+
+    /// Adds a typed library artifact (`.sharedLibrary` or `.staticLibrary`) and returns its [`ArtifactId`].
+    addLibrary :: fn(inout self, spec: ArtifactSpec) -> ArtifactId {
+        idx := self.artifacts.len()
+        a := Artifact.fromSpec(spec, self.path, self.options)
+        if a.kind == .executable {
+            a.kind = .sharedLibrary
+        }
+        self.artifacts.push(a)
+        return .{ index = idx }
+    }
+
+    /// Replaces the workspace-wide typed [`CompileOptions`].
+    setOptions :: fn(inout self, opts: CompileOptions) {
+        self.options = opts
+    }
+
+    /// Sets the workspace [`BuildMode`] (`.debug`, `.release`, `.profile`, `.test`).
+    setMode :: fn(inout self, mode: BuildMode) {
+        self.options.mode = mode
+    }
+
+    /// Sets the workspace [`OptLevel`] override.
+    setOpt :: fn(inout self, opt: OptLevel) {
+        self.options.opt = .some(opt)
+    }
+
+    /// Sets the workspace [`TargetQuery`].
+    setTarget :: fn(inout self, target: TargetQuery) {
+        self.options.target = target
+    }
+
+    /// Sets the workspace [`Backend`] (e.g. `.llvm(.{ lto = .thin, cpu = .some("native") })`).
+    setBackend :: fn(inout self, backend: Backend) {
+        self.options.backend = backend
+    }
+
+    /// Sets the workspace [`LlvmConfig`] directly.
+    setLlvm :: fn(inout self, llvm: LlvmConfig) {
+        self.options.backend = .llvm(llvm)
+    }
+
+    /// Appends a raw LLVM backend option string inherited by all artifacts.
+    addLlvmArg :: fn(inout self, arg: str) {
+        self.llvmArgs.push(.{ text = arg })
+    }
+
+    /// Sets the workspace [`LinkOptions`].
+    setLinkOptions :: fn(inout self, link: LinkOptions) {
+        self.options.link = link
+    }
+
+    /// Sets the workspace [`Linker`].
+    setLinker :: fn(inout self, linker: Linker) {
+        self.options.link.linker = linker
+    }
+
+    /// Sets the workspace [`SafetyMode`].
+    setSafety :: fn(inout self, safety: SafetyMode) {
+        self.options.safety = safety
+    }
+
+    /// Sets the workspace [`FastMathSpec`].
+    setFastMath :: fn(inout self, fm: FastMathSpec) {
+        self.options.fastMath = fm
+    }
+
+    /// Sets the implicit standard library prelude ([`Libs`]).
+    setLibs :: fn(inout self, libs: Libs) {
+        self.options.libs = libs
+    }
+
+    /// Defines a string compile-time constant inherited by all artifacts (`define(str, name)`).
+    define :: fn(inout self, name: str, value: str) {
+        self.constants.push(.{ name, value = .text(value) })
+    }
+
+    /// Defines a typed compile-time constant inherited by all artifacts.
+    defineVal :: fn(inout self, name: str, value: DefineValue) {
+        self.constants.push(.{ name, value })
+    }
+
+    /// Defines an integer compile-time constant (`define(i64, name)`).
+    defineInt :: fn(inout self, name: str, value: i64) {
+        self.constants.push(.{ name, value = .int(value) })
+    }
+
+    /// Defines a boolean compile-time constant (`define(bool, name)`).
+    defineBool :: fn(inout self, name: str, value: bool) {
+        self.constants.push(.{ name, value = .flag(value) })
+    }
+
+    /// Links a dynamic native library into every artifact.
+    link :: fn(inout self, library: str) {
+        self.links.push(.{ name = library, kind = .dynamic })
+    }
+
+    /// Links a typed [`LinkSpec`] (dynamic, static, framework, or searchPath) into every artifact.
+    linkSpec :: fn(inout self, spec: LinkSpec) {
+        self.links.push(spec)
+    }
+
+    /// Links an Apple framework (`-framework <name>`) into every artifact.
+    linkFramework :: fn(inout self, name: str) {
+        self.links.push(.{ name, kind = .framework })
+    }
+
+    /// Adds a native library search directory (`-L<path>`) for every artifact.
+    addLibraryPath :: fn(inout self, path: str) {
+        self.links.push(.{ name = path, kind = .searchPath })
+    }
+
+    /// Appends a raw linker argument string inherited by all artifacts (`--link-arg`).
+    addLinkArg :: fn(inout self, arg: str) {
+        self.linkArgs.push(.{ text = arg })
+    }
+
+    /// Selects the default executable run by `dark run` when no name is given.
+    defaultRun :: fn(inout self, name: str) {
+        self.chosen = name
+    }
+
+    /// Sets the input entry source file for the workspace's default package.
+    setInput :: fn(inout self, path: str) {
+        self.entry = path
+    }
+
+    /// Overrides the output file path for the built artifact (`-o` / `--output`).
+    setOutput :: fn(inout self, path: str) {
+        self.output = .some(path)
+    }
+
+    /// Returns `true` when building in [`BuildMode.release`].
+    isRelease :: fn(self) -> bool = self.options.mode == .release
+
+    /// Returns the active [`BuildMode`].
+    mode :: fn(self) -> BuildMode = self.options.mode
+
+    /// Returns the output directory `build/<target>/<mode>` for the workspace's active options.
+    outDir :: fn(self) -> String {
+        triple := self.options.target.triple(self.hostTarget)
+        modeName := self.options.modeDir()
+        return f"build/{triple}/{modeName}"
+    }
+
+    /// Reads a `-D name=value` / `--define name=value` option from the command line.
+    option :: fn(self, name: str) -> Option(str) {
+        for i in 0..self.words.len() {
+            word := self.words[i]
+            given := if (word == "-D" || word == "--define") && i + 1 < self.words.len() {
+                self.words[i + 1]
+            } else if word.stripPrefix("--define=") is .some(rest) {
+                rest
+            } else if word.stripPrefix("-D") is .some(rest) {
+                rest
+            } else {
+                continue
+            }
+            if given.stripPrefix(name) is .some(rest) {
+                if rest.stripPrefix("=") is .some(value) {
+                    return .some(value)
+                }
+            }
+        }
+        return .none
+    }
+
+    /// Applies parsed [`BuildFlags`] onto this workspace's options, defines, links, and output override.
+    applyBuildFlags :: fn(inout self, flags: BuildFlags) {
+        opts := self.options
+        if flags.release { opts.mode = .release }
+        if flags.mode is .some(m) { opts.mode = m }
+        if flags.opt is .some(o) { opts.opt = .some(o) }
+        if flags.target is .some(t) { opts.target = t }
+        if flags.safety is .some(s) { opts.safety = s }
+        if flags.fastMath is .some(fm) { opts.fastMath = fm }
+        if flags.lib is .some(l) { opts.libs = l }
+        if flags.check { opts.checkOnly = true }
+
+        match opts.backend {
+            .llvm(llvm) => {
+                cfg := llvm
+                if flags.lto is .some(lto) { cfg.lto = lto }
+                if flags.cpu is .some(c) { cfg.cpu = .some(c) }
+                if flags.codeModel is .some(cm) { cfg.codeModel = cm }
+                if flags.relocModel is .some(rm) { cfg.relocModel = rm }
+                if flags.framePointer is .some(fp) { cfg.framePointer = fp }
+                if flags.debugInfo is .some(di) { cfg.debugInfo = di }
+                if flags.inlineThreshold is .some(t) { cfg.inlineThreshold = .some(t) }
+                opts.backend = .llvm(cfg)
+            }
+        }
+        for i in 0..flags.llvmArg.len() {
+            self.addLlvmArg(flags.llvmArg[i])
+        }
+
+        if flags.linker is .some(lk) { opts.link.linker = lk }
+        if flags.strip { opts.link.strip = true }
+        if flags.gcSections { opts.link.gcSections = true }
+        self.options = opts
+
+        for i in 0..flags.link.len() {
+            self.link(flags.link[i])
+        }
+        for i in 0..flags.linkArg.len() {
+            self.addLinkArg(flags.linkArg[i])
+        }
+        for i in 0..flags.define.len() {
+            def := flags.define[i]
+            eqPos := mem.findByte(def.asBytes(), 61u8) // '='
+            if eqPos is .some(pos) {
+                self.define(def.slice(0, pos), def.slice(pos + 1, def.len()))
+            } else {
+                self.define(def, "true")
+            }
+        }
+        if flags.output is .some(outPath) {
+            self.setOutput(outPath)
+        }
+    }
+
+    /// Synthesizes the default executable artifact from the declared package if no artifacts were explicitly added.
+    ensureDefaultArtifact :: fn(inout self) -> bool {
+        if self.artifacts.len() > 0 {
+            return true
+        }
+        if self.packages == 0 {
+            fail("there is no `main.dk`")
+            return false
+        }
+        execName := if self.name.isEmpty() { self.folder } else { self.name }
+        _ = self.addExecutable(.{ name = execName, entry = self.entry })
+        return true
+    }
+
+    /// Compiles [`artifact`] using this workspace's defines, links, raw flags, and registered plugins/event hooks.
+    compile :: fn(
+        self,
+        artifact: Artifact,
+        outputPath: str,
+        doc: Option(DocOptions) = .none,
+        testOpts: Option(TestOptions) = .none,
+    ) -> bool = compileArtifact(
+        artifact,
+        outputPath,
+        hostTarget = self.hostTarget,
+        extraDefines = self.constants.asSlice(),
+        extraLinks = self.links.asSlice(),
+        extraLinkArgs = self.linkArgs.asSlice(),
+        extraLlvmArgs = self.llvmArgs.asSlice(),
+        doc = doc,
+        testOpts = testOpts,
+        plugins = self.plugins.asSlice(),
+        eventHooks = self.eventHooks.asSlice(),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// High-Level Build Execution Helpers (built directly on `std.core.compiler.Job` & `Command`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Compiles a single typed [`Artifact`] in an isolated compiler [`Job`] with zero shared global flag state.
+///
+/// Optionally merges workspace-level [`extraDefines`], [`extraLinks`], [`extraLinkArgs`], [`extraLlvmArgs`],
+/// [`doc`], [`testOpts`], installed [`plugins`], and imperative [`eventHooks`] before compiling.
+compileArtifact :: fn(
+    artifact: Artifact,
+    outputPath: str,
+    hostTarget: str = "",
+    extraDefines: []Constant = [],
+    extraLinks: []LinkSpec = [],
+    extraLinkArgs: []RawFlag = [],
+    extraLlvmArgs: []RawFlag = [],
+    doc: Option(DocOptions) = .none,
+    testOpts: Option(TestOptions) = .none,
+    plugins: []Dyn(Plugin) = [],
+    eventHooks: []EventHook = [],
+) -> bool {
+    job := Job.new()
+    opts := artifact.options
+    job.setOptions(
+        mode = opts.mode,
+        opt = opts.opt,
+        safety = opts.safety,
+        fastMath = opts.fastMath,
+        libs = opts.libs,
+        checkOnly = opts.checkOnly,
+    )
+
+    match opts.backend {
+        .llvm(cfg) => {
+            job.setLlvm(cfg)
+            for i in 0..extraLlvmArgs.len() {
+                job.addLlvmArg(extraLlvmArgs[i].text)
+            }
+        }
+    }
+
+    job.setLinker(opts.link)
+
+    if !opts.target.isHost() {
+        tripleStr := opts.target.triple(hostTarget)
+        job.setTarget(tripleStr.view())
+    }
+
+    for i in 0..extraDefines.len() {
+        c := extraDefines[i]
+        valStr := c.value.toString()
+        job.define(c.name, valStr.view())
+    }
+    for i in 0..artifact.defines.len() {
+        c := artifact.defines[i]
+        valStr := c.value.toString()
+        job.define(c.name, valStr.view())
+    }
+
+    for i in 0..extraLinks.len() {
+        job.link(extraLinks[i])
+    }
+    for i in 0..artifact.links.len() {
+        job.link(artifact.links[i])
+    }
+
+    for i in 0..extraLinkArgs.len() {
+        job.linkArg(extraLinkArgs[i].text)
+    }
+    for i in 0..artifact.linkArgs.len() {
+        job.linkArg(artifact.linkArgs[i])
+    }
+
+    if artifact.emitHeader is .some(hdr) {
+        job.emitHeader(hdr)
+    }
+    if doc is .some(d) {
+        job.setDoc(d)
+    }
+    if testOpts is .some(t) {
+        job.setTest(t)
+    }
+
+    srcPath := joinPath(artifact.rootDir, artifact.entry)
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+
+    hasSubscribers := eventHooks.len() > 0
+    for i in 0..plugins.len() {
+        if plugins[i].events().len() > 0 {
+            hasSubscribers = true
+            break
+        }
+    }
+    if !hasSubscribers {
+        return job.compile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
+    }
+
+    for i in 0..plugins.len() {
+        evs := plugins[i].events()
+        if evs.len() > 0 {
+            job.subscribe(evs)
+        }
+    }
+    for i in 0..eventHooks.len() {
+        job.subscribe(eventHooks[i].events.asSlice())
+    }
+    job.startCompile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
+    while true {
+        ev := job.nextEvent(200)
+        match ev {
+            .declared(_) => {
+                finalChange := Change.keep
+                // Phase 1: read-only plugins (`!mutatesAst()`)
+                for i in 0..plugins.len() {
+                    p := plugins[i]
+                    if !p.mutatesAst() && p.events().len() > 0 {
+                        _ = p.onEvent(job, ev)
+                    }
+                }
+                // Phase 2: AST-mutating plugins (`mutatesAst()`)
+                for i in 0..plugins.len() {
+                    p := plugins[i]
+                    if p.mutatesAst() && p.events().len() > 0 {
+                        ch := p.onEvent(job, ev)
+                        match ch {
+                            .keep => {},
+                            _ => { finalChange = ch },
+                        }
+                    }
+                }
+                for i in 0..eventHooks.len() {
+                    h := eventHooks[i].handler
+                    ch := h(job, ev)
+                    match ch {
+                        .keep => {},
+                        _ => { finalChange = ch },
+                    }
+                }
+                job.reply(finalChange)
+            },
+            .done(rc) => {
+                return rc == 0
+            },
+            _ => {},
+        }
+    }
+    return false
+}
+
+/// Compiles and runs a test suite for [`artifact`] with 100% pure-Dark live reporting via
+/// `std.testing` and `std.term`.
+runTestSuite :: fn(
+    artifact: Artifact,
+    outDir: str,
+    hostTarget: str = "",
+    extraDefines: []Constant = [],
+    extraLinks: []LinkSpec = [],
+    extraLinkArgs: []RawFlag = [],
+    testOpts: TestOptions = .{},
+) -> bool {
+    caps := term.stdoutCaps()
+    srcPath := joinPath(artifact.rootDir, artifact.entry)
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+    binPath := f"{outDir}/{artifact.name}_tests"
+
+    job := Job.new()
+    opts := artifact.options
+    job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath)
+    job.setTest(testOpts)
+    for i in 0..extraDefines.len() {
+        c := extraDefines[i]
+        valStr := c.value.toString()
+        job.define(c.name, valStr.view())
+    }
+    for i in 0..artifact.defines.len() {
+        c := artifact.defines[i]
+        valStr := c.value.toString()
+        job.define(c.name, valStr.view())
+    }
+    for i in 0..extraLinks.len() {
+        job.link(extraLinks[i])
+    }
+    for i in 0..artifact.links.len() {
+        job.link(artifact.links[i])
+    }
+    for i in 0..extraLinkArgs.len() {
+        job.linkArg(extraLinkArgs[i].text)
+    }
+
+    job.startTest(srcPath.view(), sourcesDir, binPath.view())
+
+    maxLabel: usize = 28
+    passed: usize = 0
+    failed: usize = 0
+    skipped: usize = 0
+    sawHeader := false
+    failedIndices := Vec(usize).new()
+
+    suiteTimer := Stopwatch.start()
+    spinFrame: usize = 0
+    activeLabel := f"compiling {artifact.entry}"
+    testing.printSpinner(activeLabel.view(), spinFrame, caps)
+
+    doneStatus: i32 = 0
+    while true {
+        match job.nextEvent(80) {
+            .phase((p, target)) => {
+                evTarget := if !target.isEmpty() { target } else { artifact.entry }
+                activeLabel = f"{p.label()} {evTarget}"
+                spinFrame = 0
+                testing.printSpinner(activeLabel.view(), spinFrame, caps)
+            },
+            .testsReady(count) => {
+                sawHeader = true
+                for i in 0..count {
+                    name := job.testName(i)
+                    slow := job.testIsSlow(i)
+                    hasPanics := job.testPanics(i).isSome()
+                    extra: usize = if slow { 7 } else if hasPanics { 9 } else { 0 }
+                    w := name.len() + extra
+                    if w > maxLabel { maxLabel = w }
+                }
+                testing.printHeader(artifact.entry, count, caps)
+                suiteTimer.reset()
+            },
+            .testStarting(i) => {
+                activeLabel = f"{job.testName(i)}"
+                spinFrame = 0
+                testing.printRunning(activeLabel.view(), spinFrame, caps)
+            },
+            .tick => {
+                spinFrame += 1
+                testing.printSpinner(activeLabel.view(), spinFrame, caps)
+            },
+            .testSkipped(i) => {
+                skipped += 1
+                name := job.testName(i)
+                reason := job.testIgnore(i).unwrapOr("slow")
+                testing.printResult(name, .skipped, reason = reason, padWidth = maxLabel, caps = caps)
+            },
+            .testFinished((i, ok, elapsed)) => {
+                name := job.testName(i)
+                slow := job.testIsSlow(i)
+                hasPanics := job.testPanics(i).isSome()
+                tag := if slow { " (slow)" } else if hasPanics { " (panics)" } else { "" }
+                if ok {
+                    passed += 1
+                    testing.printResult(name, .passed, tag = tag, elapsed = elapsed, padWidth = maxLabel, caps = caps)
+                } else {
+                    failed += 1
+                    failedIndices.push(i)
+                    testing.printResult(name, .failed, elapsed = elapsed, padWidth = maxLabel, caps = caps)
+                }
+            },
+            .done(st) => {
+                doneStatus = st
+                break
+            },
+            .declared(_) => {
+                job.reply(.keep)
+            },
+        }
+    }
+
+    if !sawHeader {
+        job.cleanup()
+        return false
+    }
+
+    // Print failure boxes for any failed tests.
+    for fi in 0..failedIndices.len() {
+        idx := failedIndices[fi]
+        name := job.testName(idx)
+        if job.testDetail(idx) is .some(detail) {
+            if !name.isEmpty() && !detail.isEmpty() {
+                testing.printFailureBox(name, detail, caps)
+            }
+        }
+    }
+
+    ruleW := if maxLabel + 14 > 48 { maxLabel + 14 } else { 48 }
+    testing.printSummary(passed, failed, skipped, suiteTimer.elapsed(), ruleW, caps)
+    job.cleanup()
+    return failed == 0 && doneStatus == 0
+}
+
+/// Starts compiling [`artifact`] asynchronously in-process and returns a [`Job`] handle for
+/// driving [`Job.nextEvent`] and [`Job.reply`].
+startCompile :: fn(
+    artifact: Artifact,
+    outputPath: str,
+    subscribe: []EventKind = [],
+) -> Job {
+    job := Job.new()
+    opts := artifact.options
+    job.setOptions(mode = opts.mode, fastMath = opts.fastMath)
+    if subscribe.len() > 0 {
+        job.subscribe(subscribe)
+    }
+    srcPath := joinPath(artifact.rootDir, artifact.entry)
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+    job.startCompile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
+    return job
+}
+
+/// Runs a built executable at [`path`] with [`args`], returning its exit code.
+runBinary :: fn(path: str, args: []str = []) -> i32 {
+    cmd := Command.new()
+    for i in 0..args.len() {
+        cmd.arg(args[i])
+    }
+    return cmd.exec(path)
+}
+
+/// Default package discovery: registers `main.dk` or `src/main.dk` if present in [`projectRoot`].
+defaultPackages :: fn(w: inout Workspace) {
+    root := Path.new(projectRoot())
+    if root.join(Path.new("main.dk")).exists() {
+        w.package(path = ".", entry = "main.dk")
+    } else if root.join(Path.new("src/main.dk")).exists() {
+        w.package(path = "src", entry = "main.dk")
+    }
+}
+
+/// Parts of the default build that a project's `build.dk` may opt out of via `default(&w, except = [...])`.
+DefaultPart :: enum: u8 {
+    /// Discover the default package (`main.dk` or `src/main.dk`) and synthesize its default executable.
+    packages,
+    /// Grant declared permissions to dependencies (placeholder until `package.dk` permissions land).
+    grants,
+    /// Standard `main` entry-point wrappers.
+    entry,
+    /// Built-in `dark test` plugin.
+    test,
+    /// Built-in `dark doc` plugin.
+    doc,
+}
+
+/// Finds an artifact by [`name`] in [`artifacts`], returning its index if present.
+findArtifact :: fn(artifacts: []Artifact, name: str) -> Option(usize) {
+    for i in 0..artifacts.len() {
+        if artifacts[i].name == name {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+/// Computes the final output file path for [`art`] under [`outDir`], honoring [`outOverride`] and `art.outPath`.
+resolveOutPath :: fn(art: Artifact, outDir: str, outOverride: Option(str)) -> String from(art, outDir, outOverride) {
+    if outOverride is .some(p) {
+        return f"{p}"
+    }
+    if art.outPath is .some(p) {
+        return f"{p}"
+    }
+    return f"{outDir}/{art.name}"
+}
+
+/// Formats a helpful error message listing available executables when [`name`] is not found.
+unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from(name, artifacts) {
+    msg := f"there is no executable `{name}`"
+    if artifacts.len() > 0 {
+        msg.pushStr(": ")
+        for i in 0..artifacts.len() {
+            if i > 0 {
+                msg.pushStr(", ")
+            }
+            msg.pushStr(artifacts[i].name)
+        }
+    }
+    return msg
+}
+
+/// Resolves a direct `.dk` input file (`-i <file>` or positional `file.dk`) into an executable [`Artifact`] and output path.
+directInputArtifact :: fn(
+    w: Workspace,
+    named: str,
+    outOverride: Option(str),
+) -> Option((Artifact, String)) from(w, named, outOverride) {
+    if !Path.new(projectRoot()).join(Path.new(named)).exists() {
+        msg := f"there is no `{named}`"
+        fail(msg.view())
+        return .none
+    }
+    stem := if named.endsWith(".dk") { named.slice(0, named.len() - 3) } else { named }
+    outDir := w.outDir()
+    outPath: String = match outOverride {
+        .some(p) => f"{p}",
+        .none => match w.output {
+            .some(p) => f"{p}",
+            .none => f"{outDir}/{stem}",
+        },
+    }
+    art := Artifact.executable(stem, entry = named)
+    art.options = w.options
+    return .some((art, outPath))
+}
+
+@private
+joinPath :: fn(dir: str, file: str) -> String from(dir, file) {
+    if dir.isEmpty() || dir == "." {
+        return f"{file}"
+    }
+    if dir.endsWith("/") {
+        return f"{dir}{file}"
+    }
+    return f"{dir}/{file}"
+}
+
+@private
+parseArch :: fn(s: str) -> Option(Arch) {
+    if s == "x86_64" || s == "amd64" || s == "x64" { return .some(.x86_64) }
+    if s == "x86" || s == "x86_32" || s == "i386" || s == "i686" { return .some(.x86_32) }
+    if s == "aarch64" || s == "arm64" { return .some(.aarch64) }
+    if s == "arm" || s == "aarch32" { return .some(.aarch32) }
+    if s == "riscv64" { return .some(.riscv64) }
+    if s == "riscv32" { return .some(.riscv32) }
+    if s == "wasm32" { return .some(.wasm32) }
+    if s == "wasm64" { return .some(.wasm64) }
+    if s == "ppc64" || s == "powerpc64" { return .some(.ppc64) }
+    if s == "s390x" || s == "systemz" { return .some(.systemZ) }
+    return .none
+}
+
+@private
+parseOs :: fn(s: str) -> Option(Os) {
+    if s == "linux" { return .some(.linux) }
+    if s == "macos" || s == "darwin" { return .some(.macos) }
+    if s == "windows" { return .some(.windows) }
+    if s == "ios" { return .some(.ios) }
+    if s == "android" { return .some(.android) }
+    if s == "freebsd" { return .some(.freebsd) }
+    if s == "openbsd" { return .some(.openbsd) }
+    if s == "netbsd" { return .some(.netbsd) }
+    if s == "wasi" { return .some(.wasi) }
+    if s == "none" || s == "freestanding" { return .some(.none) }
+    return .none
+}
+
+@private
+parseEnv :: fn(s: str) -> Option(Env) {
+    if s == "gnu" { return .some(.gnu) }
+    if s == "musl" { return .some(.musl) }
+    if s == "msvc" { return .some(.msvc) }
+    if s == "android" { return .some(.android) }
+    if s == "eabi" { return .some(.eabi) }
+    if s == "eabihf" { return .some(.eabihf) }
+    if s == "none" { return .some(.none) }
+    return .none
+}
+
+@private
+archTripleName :: fn(a: Arch) -> str = match a {
+    .x86_64   => "x86_64",
+    .x86_32   => "i686",
+    .aarch64  => "aarch64",
+    .aarch32  => "arm",
+    .riscv64  => "riscv64",
+    .riscv32  => "riscv32",
+    .wasm32   => "wasm32",
+    .wasm64   => "wasm64",
+    .ppc64    => "powerpc64",
+    .systemZ  => "s390x",
+    _         => "unknown",
+}
+
+@private
+osTripleName :: fn(o: Os) -> str = match o {
+    .linux   => "linux",
+    .macos   => "darwin",
+    .darwin  => "darwin",
+    .windows => "windows",
+    .ios     => "ios",
+    .android => "android",
+    .freebsd => "freebsd",
+    .openbsd => "openbsd",
+    .netbsd  => "netbsd",
+    .wasi    => "wasi",
+    .none    => "none",
+    _        => "unknown",
+}
+
+@private
+envTripleName :: fn(e: Env) -> str = match e {
+    .gnu     => "gnu",
+    .musl    => "musl",
+    .msvc    => "msvc",
+    .android => "android",
+    .eabi    => "eabi",
+    .eabihf  => "eabihf",
+    .none    => "",
+}

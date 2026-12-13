@@ -327,3 +327,87 @@ main :: fn() {
     assert!(said.contains("answer=42"), "expected injected function output, got:\n{said}");
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Composable stateful `Dyn(Plugin)` plugins: selective built-in plugins (`b.plugin.build`, `b.plugin.run`),
+/// a stateful structural custom command plugin (`GreetPlugin.{ prefix = "..." }`), and a stateful
+/// mutating AST event-hook plugin (`CodegenPlugin.{ targetFn = "main" }`) stored as `Dyn(Plugin)`.
+#[test]
+fn plugins_compose_commands_and_event_hooks() {
+    let build_dk = r#"
+b :: use std.build
+cli :: use std.cli
+use std.io.{ println }
+
+GreetFlags :: struct {
+    who: str = "world",
+}
+
+// Stateful structural plugin (no `: b.Plugin` required; defaults to `mutatesAst = false`).
+GreetPlugin :: struct {
+    prefix: str = "hello from plugin",
+}
+extend GreetPlugin {
+    command :: fn(in self) -> ?str = .some("greet")
+    about   :: fn(in self) -> str = "Custom plugin greeting"
+    run     :: fn(in self, w: inout b.Workspace, ctx: b.CommandContext) -> i32 {
+        flags := cli.parse(GreetFlags, ctx.args, .{ name = "dark greet" }) ?? { |e| return cli.report(e) }
+        println(f"{self.prefix}, {flags.who}! mutating={w.hasMutatingPlugin}")
+        return 0
+    }
+}
+
+// Stateful mutating AST plugin stored in `w.plugins: Vec(Dyn(Plugin))`.
+CodegenPlugin :: struct {
+    targetFn: str,
+}
+extend CodegenPlugin: b.Plugin {
+    mutatesAst :: fn(in self) -> bool = true
+    events     :: fn(in self) -> []b.EventKind = [.declared]
+    onEvent    :: fn(in self, job: b.Job, ev: b.Event) -> b.Change {
+        match ev {
+            .declared((_, name)) if name == self.targetFn => return .add("pluginMagic :: fn() -> i64 = 777"),
+            _ => return .keep,
+        }
+    }
+}
+
+build :: fn(w: inout b.Workspace) {
+    b.defaultPackages(&w)
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(GreetPlugin.{ prefix = "hi from dyn plugin" })
+    w.plugin(CodegenPlugin.{ targetFn = "main" })
+}
+"#;
+    let main_dk = r#"
+use std.io.{ println }
+
+main :: fn() {
+    println(f"magic={pluginMagic()}")
+}
+"#;
+    let root = project("plugins", &[("build.dk", build_dk), ("main.dk", main_dk)]);
+
+    // 1. Stateful custom structural command plugin with its own std.cli flags.
+    let greeted = dark(&root, &["greet", "--who", "Dark"]);
+    assert!(
+        greeted.contains("hi from dyn plugin, Dark! mutating=true"),
+        "expected custom greet plugin output, got:\n{greeted}"
+    );
+
+    // 2. Unregistered built-in plugin (`doc`) is rejected cleanly.
+    let no_doc = dark(&root, &["doc"]);
+    assert!(
+        no_doc.contains("unknown command `doc`"),
+        "expected unknown command for disabled doc plugin, got:\n{no_doc}"
+    );
+
+    // 3. Mutating AST event hook plugin injects `pluginMagic()` during `dark run`.
+    let ran = dark(&root, &["run"]);
+    assert!(
+        ran.contains("magic=777"),
+        "expected plugin-injected function output during `dark run`, got:\n{ran}"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+}

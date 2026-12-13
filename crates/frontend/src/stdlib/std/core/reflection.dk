@@ -263,6 +263,8 @@ Member :: struct {
     isPrivate: bool,
     /// Field is address-pinned.
     isPinned:  bool,
+    /// Field is declared with `using` (promoted / embedded into the enclosing record's namespace).
+    isUsing:   bool,
     /// Position in [`RecordInfo.members`] (a tuple's element number).
     index:     u32,
 }

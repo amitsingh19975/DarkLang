@@ -1,0 +1,458 @@
+//! Built-in composable build plugins (`std.build.plugin`).
+//!
+//! Each standard Dark CLI subcommand (`build`, `run`, `check`, `test`, `doc`) is an ordinary
+//! [`Plugin`] that registers its command and parses its own `std.cli` options (embedding shared
+//! [`BuildFlags`] via `using base: BuildFlags = .{}` where appropriate).
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! b :: use std.build
+//!
+//! build :: fn(w: inout b.Workspace) {
+//!     b.defaultPackages(&w)
+//!     w.plugin(b.plugin.build)
+//!     w.plugin(b.plugin.run)
+//!     w.plugin(b.plugin.test)
+//!     w.plugin(b.plugin.doc)
+//!     w.plugin(b.plugin.check)
+//! }
+//! ```
+
+use std.core.base
+use std.core.option.{ Option }
+use std.core.str.{ str }
+cli :: use std.cli
+use std.build.workspace.{
+    Workspace, Plugin, CommandContext, BuildFlags, Artifact, DocFormat, DocOptions, TestOptions,
+    runTestSuite, runBinary, fail, findArtifact, resolveOutPath, unknownArtifactMessage,
+    directInputArtifact,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `build` Plugin
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// CLI options for `dark build`.
+BuildCmdFlags :: struct {
+    using base: BuildFlags,
+    /// Target executable name or `.dk` file to build.
+    #[cli.pos]
+    name: Option(str) = .none,
+}
+
+/// Built-in plugin providing the `dark build` subcommand.
+BuildPlugin :: struct {}
+
+/// Ready-to-use `build` plugin instance (`w.plugin(b.plugin.build)`).
+build :: BuildPlugin.{}
+
+@private
+runBuildCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
+    flags := cli.parse(BuildCmdFlags, ctx.args, .{
+        name = "dark build",
+        about = "Build a Dark project",
+    }) ?? { |err| return cli.report(err) }
+
+    w.applyBuildFlags(flags.base)
+
+    directInput: Option(str) = match flags.input {
+        .some(f) => .some(f),
+        .none => match flags.name {
+            .some(named) if named.endsWith(".dk") => .some(named),
+            _ => .none,
+        },
+    }
+    if directInput is .some(named) {
+        if directInputArtifact(w, named, flags.output) is .some((art, outPath)) {
+            return if w.compile(art, outPath.view()) { 0 } else { 1 }
+        }
+        return 1
+    }
+
+    if !w.ensureDefaultArtifact() {
+        return 1
+    }
+    outDir := w.outDir()
+    outOverride := match flags.output {
+        .some(p) => Option(str).some(p),
+        .none    => w.output,
+    }
+
+    if flags.name is .some(want) {
+        idx := findArtifact(w.artifacts.asSlice(), want) ?? {
+            msg := unknownArtifactMessage(want, w.artifacts.asSlice())
+            fail(msg.view())
+            return 1
+        }
+        art := w.artifacts[idx]
+        outPath := resolveOutPath(art, outDir.view(), outOverride)
+        return if w.compile(art, outPath.view()) { 0 } else { 1 }
+    }
+
+    for i in 0..w.artifacts.len() {
+        art := w.artifacts[i]
+        effOut := if w.artifacts.len() == 1 { outOverride } else { Option(str).none }
+        outPath := resolveOutPath(art, outDir.view(), effOut)
+        if !w.compile(art, outPath.view()) {
+            return 1
+        }
+    }
+    return 0
+}
+
+extend BuildPlugin: Plugin {
+    command :: fn(in self) -> Option(str) = .some("build")
+    about   :: fn(in self) -> str = "Build a Dark project"
+    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runBuildCommand(&w, ctx)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `run` Plugin
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// CLI options for `dark run`.
+RunCmdFlags :: struct {
+    using base: BuildFlags,
+    /// Target executable name or `.dk` file to run.
+    #[cli.pos]
+    name: Option(str) = .none,
+}
+
+/// Built-in plugin providing the `dark run` subcommand.
+RunPlugin :: struct {}
+
+/// Ready-to-use `run` plugin instance (`w.plugin(b.plugin.run)`).
+run :: RunPlugin.{}
+
+@private
+runRunCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
+    flags := cli.parse(RunCmdFlags, ctx.args, .{
+        name = "dark run",
+        about = "Build and run a Dark executable",
+    }) ?? { |err| return cli.report(err) }
+
+    w.applyBuildFlags(flags.base)
+
+    directInput: Option(str) = match flags.input {
+        .some(f) => .some(f),
+        .none => match flags.name {
+            .some(named) if named.endsWith(".dk") => .some(named),
+            _ => .none,
+        },
+    }
+    if directInput is .some(named) {
+        if directInputArtifact(w, named, flags.output) is .some((art, outPath)) {
+            if !w.compile(art, outPath.view()) {
+                return 1
+            }
+            if !w.options.checkOnly {
+                return runBinary(outPath.view(), ctx.runArgs)
+            }
+            return 0
+        }
+        return 1
+    }
+
+    if !w.ensureDefaultArtifact() {
+        return 1
+    }
+    outDir := w.outDir()
+    outOverride := match flags.output {
+        .some(p) => Option(str).some(p),
+        .none    => w.output,
+    }
+
+    targetName := match flags.name {
+        .some(n) => n,
+        .none => if !w.chosen.isEmpty() {
+            w.chosen
+        } else if w.artifacts.len() == 1 {
+            w.artifacts[0].name
+        } else {
+            fail("multiple executables declared; pass a name to `dark run <name>` or set `w.defaultRun(...)`")
+            return 1
+        },
+    }
+
+    idx := findArtifact(w.artifacts.asSlice(), targetName) ?? {
+        msg := unknownArtifactMessage(targetName, w.artifacts.asSlice())
+        fail(msg.view())
+        return 1
+    }
+    art := w.artifacts[idx]
+    outPath := resolveOutPath(art, outDir.view(), outOverride)
+    if !w.compile(art, outPath.view()) {
+        return 1
+    }
+    if !w.options.checkOnly {
+        return runBinary(outPath.view(), ctx.runArgs)
+    }
+    return 0
+}
+
+extend RunPlugin: Plugin {
+    command :: fn(in self) -> Option(str) = .some("run")
+    about   :: fn(in self) -> str = "Build and run a Dark executable"
+    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runRunCommand(&w, ctx)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `check` Plugin
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// CLI options for `dark check`.
+CheckCmdFlags :: struct {
+    using base: BuildFlags,
+    /// Target executable name or `.dk` file to typecheck.
+    #[cli.pos]
+    name: Option(str) = .none,
+}
+
+/// Built-in plugin providing the `dark check` subcommand.
+CheckPlugin :: struct {}
+
+/// Ready-to-use `check` plugin instance (`w.plugin(b.plugin.check)`).
+check :: CheckPlugin.{}
+
+@private
+runCheckCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
+    flags := cli.parse(CheckCmdFlags, ctx.args, .{
+        name = "dark check",
+        about = "Typecheck a Dark project without emitting binaries",
+    }) ?? { |err| return cli.report(err) }
+
+    w.applyBuildFlags(flags.base)
+    w.options.checkOnly = true
+
+    directInput: Option(str) = match flags.input {
+        .some(f) => .some(f),
+        .none => match flags.name {
+            .some(named) if named.endsWith(".dk") => .some(named),
+            _ => .none,
+        },
+    }
+    if directInput is .some(named) {
+        if directInputArtifact(w, named, flags.output) is .some((art, outPath)) {
+            a := art
+            a.options.checkOnly = true
+            return if w.compile(a, outPath.view()) { 0 } else { 1 }
+        }
+        return 1
+    }
+
+    if !w.ensureDefaultArtifact() {
+        return 1
+    }
+    outDir := w.outDir()
+
+    if flags.name is .some(want) {
+        idx := findArtifact(w.artifacts.asSlice(), want) ?? {
+            msg := unknownArtifactMessage(want, w.artifacts.asSlice())
+            fail(msg.view())
+            return 1
+        }
+        art := w.artifacts[idx]
+        art.options.checkOnly = true
+        outPath := resolveOutPath(art, outDir.view(), .none)
+        return if w.compile(art, outPath.view()) { 0 } else { 1 }
+    }
+
+    for i in 0..w.artifacts.len() {
+        art := w.artifacts[i]
+        art.options.checkOnly = true
+        outPath := resolveOutPath(art, outDir.view(), .none)
+        if !w.compile(art, outPath.view()) {
+            return 1
+        }
+    }
+    return 0
+}
+
+extend CheckPlugin: Plugin {
+    command :: fn(in self) -> Option(str) = .some("check")
+    about   :: fn(in self) -> str = "Typecheck a Dark project without emitting binaries"
+    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runCheckCommand(&w, ctx)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `test` Plugin
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// CLI options for `dark test`.
+TestCmdFlags :: struct {
+    using base: BuildFlags,
+    /// Skip tests marked `#[test(slow = true)]`.
+    skipSlow: bool = false,
+    /// Optional substring test filter or `.dk` file path.
+    #[cli.pos]
+    filter: Option(str) = .none,
+}
+
+/// Built-in plugin providing the `dark test` subcommand.
+TestPlugin :: struct {}
+
+/// Ready-to-use `test` plugin instance (`w.plugin(b.plugin.test)`).
+test :: TestPlugin.{}
+
+@private
+runTestCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
+    flags := cli.parse(TestCmdFlags, ctx.args, .{
+        name = "dark test",
+        about = "Run project tests",
+    }) ?? { |err| return cli.report(err) }
+
+    w.applyBuildFlags(flags.base)
+    w.options.mode = .test
+    w.options.safety = .on
+
+    flt: Option(str) = match flags.filter {
+        .some(n) if !n.endsWith(".dk") => .some(n),
+        _ => .none,
+    }
+    testOpts := TestOptions.{ filter = flt, skipSlow = flags.skipSlow }
+
+    directInput: Option(str) = match flags.input {
+        .some(f) => .some(f),
+        .none => match flags.filter {
+            .some(named) if named.endsWith(".dk") => .some(named),
+            _ => .none,
+        },
+    }
+    if directInput is .some(named) {
+        if directInputArtifact(w, named, flags.output) is .some((art, _)) {
+            outDir := w.outDir()
+            ok := runTestSuite(
+                art,
+                outDir.view(),
+                hostTarget = w.hostTarget,
+                extraDefines = w.constants.asSlice(),
+                extraLinks = w.links.asSlice(),
+                extraLinkArgs = w.linkArgs.asSlice(),
+                testOpts = testOpts,
+            )
+            return if ok { 0 } else { 1 }
+        }
+        return 1
+    }
+
+    if !w.ensureDefaultArtifact() {
+        return 1
+    }
+    outDir := w.outDir()
+    for i in 0..w.artifacts.len() {
+        art := w.artifacts[i]
+        if !runTestSuite(
+            art,
+            outDir.view(),
+            hostTarget = w.hostTarget,
+            extraDefines = w.constants.asSlice(),
+            extraLinks = w.links.asSlice(),
+            extraLinkArgs = w.linkArgs.asSlice(),
+            testOpts = testOpts,
+        ) {
+            return 1
+        }
+    }
+    return 0
+}
+
+extend TestPlugin: Plugin {
+    command :: fn(in self) -> Option(str) = .some("test")
+    about   :: fn(in self) -> str = "Run project tests"
+    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runTestCommand(&w, ctx)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `doc` Plugin
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// CLI options for `dark doc` (clean doc-only flags, no unrelated compiler/linker flags).
+DocCmdFlags :: struct {
+    /// Input entry source file (overrides package default `main.dk`).
+    #[cli.opt(short = 'i', valueName = "FILE")]
+    input:         Option(str)       = .none,
+    /// Output directory for generated documentation (defaults to `build/doc`).
+    docOut:        Option(str)       = .none,
+    /// Documentation output format: `html`, `markdown`, or `json`.
+    docFormat:     Option(DocFormat) = .none,
+    /// Check doc comments and intra-doc links without emitting files.
+    checkDocs:     bool              = false,
+    /// Execute fenced `dark` documentation examples.
+    doctest:       bool              = false,
+    /// Only run doctests whose item path contains this substring.
+    doctestFilter: Option(str)       = .none,
+    /// Target artifact name or `.dk` file to document.
+    #[cli.pos]
+    name:          Option(str)       = .none,
+}
+
+/// Built-in plugin providing the `dark doc` subcommand (configurable via `defaultFormat`).
+DocPlugin :: struct {
+    /// Default output format when `--doc-format` is not passed on the command line.
+    defaultFormat: DocFormat = .html,
+}
+
+/// Ready-to-use `doc` plugin instance (`w.plugin(b.plugin.doc)`).
+doc :: DocPlugin.{}
+
+@private
+runDocCommand :: fn(w: inout Workspace, ctx: CommandContext, defaultFormat: DocFormat) -> i32 {
+    flags := cli.parse(DocCmdFlags, ctx.args, .{
+        name = "dark doc",
+        about = "Generate, check, or test Dark documentation",
+    }) ?? { |err| return cli.report(err) }
+
+    docOpts := DocOptions.{
+        outDir = flags.docOut,
+        format = flags.docFormat.unwrapOr(defaultFormat),
+        checkDocs = flags.checkDocs,
+        doctest = flags.doctest,
+        filter = flags.doctestFilter,
+    }
+
+    directInput: Option(str) = match flags.input {
+        .some(f) => .some(f),
+        .none => match flags.name {
+            .some(named) if named.endsWith(".dk") => .some(named),
+            _ => .none,
+        },
+    }
+    if directInput is .some(named) {
+        if directInputArtifact(w, named, .none) is .some((art, outPath)) {
+            return if w.compile(art, outPath.view(), doc = .some(docOpts)) { 0 } else { 1 }
+        }
+        return 1
+    }
+
+    if !w.ensureDefaultArtifact() {
+        return 1
+    }
+    outDir := w.outDir()
+
+    if flags.name is .some(want) {
+        idx := findArtifact(w.artifacts.asSlice(), want) ?? {
+            msg := unknownArtifactMessage(want, w.artifacts.asSlice())
+            fail(msg.view())
+            return 1
+        }
+        art := w.artifacts[idx]
+        outPath := resolveOutPath(art, outDir.view(), .none)
+        return if w.compile(art, outPath.view(), doc = .some(docOpts)) { 0 } else { 1 }
+    }
+
+    for i in 0..w.artifacts.len() {
+        art := w.artifacts[i]
+        outPath := resolveOutPath(art, outDir.view(), .none)
+        if !w.compile(art, outPath.view(), doc = .some(docOpts)) {
+            return 1
+        }
+    }
+    return 0
+}
+
+extend DocPlugin: Plugin {
+    command :: fn(in self) -> Option(str) = .some("doc")
+    about   :: fn(in self) -> str = "Generate, check, or test Dark documentation"
+    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runDocCommand(&w, ctx, self.defaultFormat)
+}

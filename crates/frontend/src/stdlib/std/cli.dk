@@ -557,15 +557,10 @@ readShortValue :: fn(arg: str, isFlag: bool, at: inout usize, args: []str, i: in
     return .err(.missingValue(arg))
 }
 
-/// Reads `args` (the program's name first, as `main` is given them) into a `T`, one field at a time.
-///
-/// Options are written `--long value`, `--long=value`, `-s value`, `-svalue`, and flags together as `-abc`. After `--`
-/// every argument is positional. `--help` and `-h` print the help and give [`Error.help`].
-parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(args, command) {
-    allocator := context.allocator
-    place := allocator.alloc(T) ?? panic("out of memory")
-    seen: u64 = 0
-    // every field starts at its default, or at its type's empty value
+/// Initializes every field of `T` at `place` from its default value or `Field.empty()`,
+/// recursively descending into `using` sub-structs.
+@private
+initStruct :: fn($T: type, place: Ptr(T)) {
     #match T.Info.detail {
         .some(info) => {
             #match info.* {
@@ -573,10 +568,14 @@ parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(arg
                     #for m in r.members {
                         {
                             F :: m.ty()
-                            given := m.defaultValue(F)
-                            value := given ?? F.empty()
-                            // each field's first write, over memory that holds nothing to drop
-                            unsafe { Ptr.of(place.*.#insert(m.ident())).write(move value) }
+                            #if m.isUsing {
+                                initStruct(F, unsafe { Ptr.of(place.*.#insert(m.ident())) })
+                            } else {
+                                given := m.defaultValue(F)
+                                value := given ?? F.empty()
+                                // each field's first write, over memory that holds nothing to drop
+                                unsafe { Ptr.of(place.*.#insert(m.ident())).write(move value) }
+                            }
                         }
                     }
                 }
@@ -585,6 +584,192 @@ parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(arg
         }
         .none => {}
     }
+}
+
+/// Attempts to match `--key` against `T` (or any flattened `using` sub-struct).
+@private
+tryLong :: fn(
+    $T: type,
+    target: inout T,
+    key: str,
+    arg: str,
+    attached: ?str,
+    args: []str,
+    i: inout usize,
+    seen: inout u64,
+    bit: inout u64,
+) -> bool ! Error from(arg, attached, args) {
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            #if m.isUsing {
+                                if tryLong(F, &target.#insert(m.ident()), key, arg, attached, args, &i, &seen, &bit)? {
+                                    return .ok(true)
+                                }
+                            } else {
+                                cur := bit
+                                bit += 1u64
+                                p := m.tag(pos)
+                                if !p.isSome() && matchesOpt(key, m.name, m.tag(opt)) {
+                                    if cur < 64u64 { seen |= 1u64 << cur }
+                                    isFlag := if F.flag() { true } else { false }
+                                    text := readLongValue(arg, isFlag, attached, args, &i)?
+                                    target.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
+                                    return .ok(true)
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return .ok(false)
+}
+
+/// Attempts to match `-c` short option against `T` (or any flattened `using` sub-struct).
+@private
+tryShort :: fn(
+    $T: type,
+    target: inout T,
+    letter: u32,
+    arg: str,
+    at: inout usize,
+    args: []str,
+    i: inout usize,
+    seen: inout u64,
+    bit: inout u64,
+) -> bool ! Error from(arg, args) {
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            #if m.isUsing {
+                                if tryShort(F, &target.#insert(m.ident()), letter, arg, &at, args, &i, &seen, &bit)? {
+                                    return .ok(true)
+                                }
+                            } else {
+                                cur := bit
+                                bit += 1u64
+                                o := m.tag(opt)
+                                if o is .some(o) && o.short is .some(short) && short.to(u32) == letter {
+                                    if cur < 64u64 { seen |= 1u64 << cur }
+                                    isFlag := if F.flag() { true } else { false }
+                                    text := readShortValue(arg, isFlag, &at, args, &i)?
+                                    target.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
+                                    return .ok(true)
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return .ok(false)
+}
+
+/// Attempts to match the next positional argument against `T` (or any flattened `using` sub-struct).
+@private
+tryPos :: fn(
+    $T: type,
+    target: inout T,
+    arg: str,
+    positional: inout usize,
+    passed: inout usize,
+    seen: inout u64,
+    bit: inout u64,
+) -> bool ! Error from(arg) {
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            #if m.isUsing {
+                                if tryPos(F, &target.#insert(m.ident()), arg, &positional, &passed, &seen, &bit)? {
+                                    return .ok(true)
+                                }
+                            } else {
+                                cur := bit
+                                bit += 1u64
+                                if m.tag(pos).isSome() {
+                                    if passed == positional {
+                                        if cur < 64u64 { seen |= 1u64 << cur }
+                                        target.#insert(m.ident()).accept(arg) ?? { |why| return .err(.invalid((arg, why))) }
+                                        // one that must be given is given once; one that may be left out takes the rest
+                                        if F.required() {
+                                            positional += 1
+                                        }
+                                        return .ok(true)
+                                    }
+                                    passed += 1
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return .ok(false)
+}
+
+/// Verifies all required fields without defaults were provided across `T` and any `using` sub-structs.
+@private
+checkRequired :: fn($T: type, seen: u64, bit: inout u64) -> () ! Error {
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            #if m.isUsing {
+                                checkRequired(F, seen, &bit)?
+                            } else {
+                                cur := bit
+                                bit += 1u64
+                                wasSeen := if cur < 64u64 { (seen & (1u64 << cur)) != 0u64 } else { true }
+                                if F.required() && !m.defaultValue(F).isSome() && !wasSeen {
+                                    return .err(.missing(m.name))
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return .ok(())
+}
+
+/// Reads `args` (the program's name first, as `main` is given them) into a `T`, one field at a time.
+///
+/// Options are written `--long value`, `--long=value`, `-s value`, `-svalue`, and flags together as `-abc`.
+/// Embedded `using` struct fields are flattened automatically. After `--` every argument is positional.
+/// `--help` and `-h` print the help and give [`Error.help`].
+parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(args, command) {
+    allocator := context.allocator
+    place := allocator.alloc(T) ?? panic("out of memory")
+    seen: u64 = 0
+    initStruct(T, place)
     result := unsafe { place.read() }
     unsafe { allocator.free(place) }
 
@@ -614,30 +799,8 @@ parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(arg
                 attached = .some(written.slice(at + 1, written.len()))
                 key = written.slice(0, at)
             }
-            found := false
-            #match T.Info.detail {
-                .some(info) => {
-                    #match info.* {
-                        .record(r) => {
-                            #for m in r.members {
-                                {
-                                    F :: m.ty()
-                                    p := m.tag(pos)
-                                    if !found && !p.isSome() && matchesOpt(key, m.name, m.tag(opt)) {
-                                        found = true
-                                        seen |= 1u64 << m.index.to(u64)
-                                        isFlag := if F.flag() { true } else { false }
-                                        text := readLongValue(arg, isFlag, attached, args, &i)?
-                                        result.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                .none => {}
-            }
+            bit: u64 = 0
+            found := tryLong(T, &result, key, arg, attached, args, &i, &seen, &bit)?
             if !found {
                 return .err(.unknown(arg))
             }
@@ -649,30 +812,8 @@ parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(arg
             while at < arg.len() {
                 letter := unsafe { arg.asBytes().getUnchecked(at) }.to(u32)
                 at += 1
-                found := false
-                #match T.Info.detail {
-                    .some(info) => {
-                        #match info.* {
-                            .record(r) => {
-                                #for m in r.members {
-                                    {
-                                        F :: m.ty()
-                                        o := m.tag(opt)
-                                        if !found && o is .some(o) && o.short is .some(short) && short.to(u32) == letter {
-                                            found = true
-                                            seen |= 1u64 << m.index.to(u64)
-                                            isFlag := if F.flag() { true } else { false }
-                                            text := readShortValue(arg, isFlag, &at, args, &i)?
-                                            result.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    .none => {}
-                }
+                bit: u64 = 0
+                found := tryShort(T, &result, letter, arg, &at, args, &i, &seen, &bit)?
                 if !found {
                     return .err(.unknown(arg))
                 }
@@ -680,58 +821,16 @@ parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(arg
             continue
         }
         // positional: the next of the fields marked `pos`, or more of one that takes many
-        found := false
         passed: usize = 0
-        #match T.Info.detail {
-            .some(info) => {
-                #match info.* {
-                    .record(r) => {
-                        #for m in r.members {
-                            {
-                                F :: m.ty()
-                                if !found && m.tag(pos).isSome() {
-                                    if passed == positional {
-                                        found = true
-                                        seen |= 1u64 << m.index.to(u64)
-                                        result.#insert(m.ident()).accept(arg) ?? { |why| return .err(.invalid((arg, why))) }
-                                        // one that must be given is given once; one that may be left out takes the rest
-                                        if F.required() {
-                                            positional += 1
-                                        }
-                                    }
-                                    passed += 1
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            .none => {}
-        }
+        bit: u64 = 0
+        found := tryPos(T, &result, arg, &positional, &passed, &seen, &bit)?
         if !found {
             return .err(.unexpected(arg))
         }
     }
 
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            if F.required() && !m.defaultValue(F).isSome() && (seen & (1u64 << m.index.to(u64))) == 0u64 {
-                                return .err(.missing(m.name))
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        .none => {}
-    }
+    reqBit: u64 = 0
+    checkRequired(T, seen, &reqBit)?
     return .ok(result)
 }
 
@@ -817,6 +916,80 @@ printOptionHelp :: fn(fieldName: str, doc: str, isPos: bool, o: ?Opt, isFlag: bo
     println(about)
 }
 
+@private
+helpPosUsage :: fn($T: type) {
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            #if m.isUsing {
+                                helpPosUsage(F)
+                            } else {
+                                printPosUsage(m.name, m.tag(pos))
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+}
+
+@private
+helpPosLines :: fn($T: type) {
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            #if m.isUsing {
+                                helpPosLines(F)
+                            } else {
+                                printPosHelp(m.name, m.doc(), m.tag(pos))
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+}
+
+@private
+helpOptLines :: fn($T: type) {
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            #if m.isUsing {
+                                helpOptLines(F)
+                            } else {
+                                p := m.tag(pos)
+                                isFlag := if F.flag() { true } else { false }
+                                printOptionHelp(m.name, m.doc(), p.isSome(), m.tag(opt), isFlag)
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+}
+
 /// Prints the help of a program whose arguments [`parse`] reads into a `T`.
 help :: fn($T: type, command: Command = .{}) {
     theme := command.style
@@ -835,57 +1008,16 @@ help :: fn($T: type, command: Command = .{}) {
     print(" ")
     print(command.name)
     print(" [OPTIONS]")
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        printPosUsage(m.name, m.tag(pos))
-                    }
-                }
-                _ => {}
-            }
-        }
-        .none => {}
-    }
+    helpPosUsage(T)
     println("")
     println("")
     paint("ARGUMENTS:", theme.header)
     println("")
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        printPosHelp(m.name, m.doc(), m.tag(pos))
-                    }
-                }
-                _ => {}
-            }
-        }
-        .none => {}
-    }
+    helpPosLines(T)
     println("")
     paint("OPTIONS:", theme.header)
     println("")
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            p := m.tag(pos)
-                            isFlag := if F.flag() { true } else { false }
-                            printOptionHelp(m.name, m.doc(), p.isSome(), m.tag(opt), isFlag)
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        .none => {}
-    }
+    helpOptLines(T)
     println("  -h, --help  Print this help")
     if command.version.len() > 0 {
         println("      --version  Print the version")

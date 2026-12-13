@@ -73,3 +73,52 @@ fn a_programs_arguments_are_read_into_its_struct() {
         }
     }
 }
+
+#[test]
+fn using_embedded_struct_flattens_into_cli_options() {
+    let src = r#"cli :: use std.cli
+use std.io.{ println }
+
+BaseFlags :: struct {
+    /// Build in release mode
+    release: bool = false,
+    /// Output path
+    #[cli.opt(short = 'o', valueName = "PATH")]
+    output: ?str = .none,
+}
+
+TestCmd :: struct {
+    using base: BaseFlags = .{},
+    /// Filter tests by substring
+    filter: ?str = .none,
+    skipSlow: bool = false,
+    #[cli.pos]
+    suite: str = "all",
+}
+
+main :: fn(args: []str) -> i32 {
+    cmd := cli.parse(TestCmd, args, .{ name = "mytest", about = "Run tests" }) ?? { |err|
+        return cli.report(err)
+    }
+    out := cmd.output ?? "-"
+    flt := cmd.filter ?? "-"
+    println(f"release={cmd.release} output={out} filter={flt} skipSlow={cmd.skipSlow} suite={cmd.suite}")
+    return 0
+}
+"#;
+    let run = |args: &[&str]| dark("cli-using", src, "--no-jit", args);
+    let said = run(&["--release", "-o", "bin/t", "--filter=math", "--skip-slow", "unit"]);
+    assert!(
+        said.starts_with("release=true output=bin/t filter=math skipSlow=true suite=unit\n"),
+        "unexpected parse result: {said}"
+    );
+    let defaults = run(&[]);
+    assert!(
+        defaults.starts_with("release=false output=- filter=- skipSlow=false suite=all\n"),
+        "unexpected defaults: {defaults}"
+    );
+    let help = run(&["--help"]);
+    for needle in ["--release", "-o, --output <PATH>", "--filter <filter>", "--skip-slow", "<suite>"] {
+        assert!(help.contains(needle), "help missing `{needle}`:\n{help}");
+    }
+}
