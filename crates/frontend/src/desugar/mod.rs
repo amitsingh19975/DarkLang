@@ -1000,14 +1000,26 @@ impl<'a> Desugarer<'a> {
         }
     }
 
-    /// If `val` is a whole `Kind::Local` or `Kind::Param` of a potentially droppable type,
-    /// reads it into a hidden temporary and emits `Kind::MarkMoved(target)` so it will not be dropped twice.
+    /// If `val` is a whole `Kind::Local` / `Kind::Param` (or a field/element projection rooted at an owned
+    /// `Local` / `Param`) of a potentially droppable type, reads it into a hidden temporary and emits
+    /// `Kind::MarkMoved(target)` so it will not be dropped twice.
     pub(super) fn consume_moved(&mut self, val: CoreId, at: NodeId) -> CoreId {
-        let target = match self.nodes[val.0 as usize].kind {
-            Kind::Local(l) => DropTarget::Local(l),
-            Kind::Param(p) => DropTarget::Param(p),
-            _ => return val,
+        let mut cur = val;
+        let mut projected = false;
+        let target = loop {
+            match self.nodes[cur.0 as usize].kind {
+                Kind::Local(l) => break DropTarget::Local(l),
+                Kind::Param(p) => break DropTarget::Param(p),
+                Kind::Field { base, .. } | Kind::Element { base, .. } => {
+                    projected = true;
+                    cur = base;
+                }
+                _ => return val,
+            }
         };
+        if projected && !self.owned_targets.iter().any(|&(t, _)| t == target) {
+            return val;
+        }
         let ty = self.ty_of(val);
         if self.is_primitive_no_drop(ty) {
             return val;

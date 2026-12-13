@@ -224,12 +224,20 @@ pub(crate) fn write_address(at: usize, address: u64, width: usize) {
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, width) };
 }
 
+/// Striped lock table used by the VM for 16-byte (`i128`) atomic updates when stable Rust lacks `AtomicU128`.
+fn atomic128_lock(address: usize) -> &'static std::sync::Mutex<()> {
+    use std::sync::{Mutex, OnceLock};
+    static STRIPES: OnceLock<[Mutex<()>; 64]> = OnceLock::new();
+    let table = STRIPES.get_or_init(|| std::array::from_fn(|_| Mutex::new(())));
+    &table[(address >> 4) & 63]
+}
+
 /// An atomic update of the value at an address: a compare-and-swap loop on the bits, `SeqCst`. The VM's threads (and native code) see one
-/// indivisible step. Sizes of 1, 2, 4 and 8 bytes.
+/// indivisible step. Sizes of 1, 2, 4, 8, and 16 bytes.
 fn with_atomic<R>(
     address: usize,
     size: usize,
-    f: impl FnOnce(&dyn Fn() -> u64, &dyn Fn(u64, u64) -> Result<u64, u64>) -> R,
+    f: impl FnOnce(&dyn Fn() -> u128, &dyn Fn(u128, u128) -> Result<u128, u128>) -> R,
 ) -> Result<R, String> {
     use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::SeqCst};
     if address % size != 0 {
@@ -240,35 +248,50 @@ fn with_atomic<R>(
         Ok(match size {
             1 => {
                 let a = &*(address as *const AtomicU8);
-                f(&|| a.load(SeqCst) as u64, &|old, new| {
+                f(&|| a.load(SeqCst) as u128, &|old, new| {
                     a.compare_exchange(old as u8, new as u8, SeqCst, SeqCst)
-                        .map(u64::from)
-                        .map_err(u64::from)
+                        .map(u128::from)
+                        .map_err(u128::from)
                 })
             }
             2 => {
                 let a = &*(address as *const AtomicU16);
-                f(&|| a.load(SeqCst) as u64, &|old, new| {
+                f(&|| a.load(SeqCst) as u128, &|old, new| {
                     a.compare_exchange(old as u16, new as u16, SeqCst, SeqCst)
-                        .map(u64::from)
-                        .map_err(u64::from)
+                        .map(u128::from)
+                        .map_err(u128::from)
                 })
             }
             4 => {
                 let a = &*(address as *const AtomicU32);
-                f(&|| a.load(SeqCst) as u64, &|old, new| {
+                f(&|| a.load(SeqCst) as u128, &|old, new| {
                     a.compare_exchange(old as u32, new as u32, SeqCst, SeqCst)
-                        .map(u64::from)
-                        .map_err(u64::from)
+                        .map(u128::from)
+                        .map_err(u128::from)
                 })
             }
             8 => {
                 let a = &*(address as *const AtomicU64);
-                f(&|| a.load(SeqCst), &|old, new| {
-                    a.compare_exchange(old, new, SeqCst, SeqCst)
+                f(&|| a.load(SeqCst) as u128, &|old, new| {
+                    a.compare_exchange(old as u64, new as u64, SeqCst, SeqCst)
+                        .map(u128::from)
+                        .map_err(u128::from)
                 })
             }
-            _ => return Err("atomic operations are on values of 1, 2, 4 or 8 bytes".into()),
+            16 => {
+                let _guard = atomic128_lock(address).lock().unwrap_or_else(|e| e.into_inner());
+                let p = address as *mut u128;
+                f(&|| std::ptr::read(p), &|old, new| {
+                    let cur = std::ptr::read(p);
+                    if cur == old {
+                        std::ptr::write(p, new);
+                        Ok(cur)
+                    } else {
+                        Err(cur)
+                    }
+                })
+            }
+            _ => return Err("atomic operations are on values of 1, 2, 4, 8 or 16 bytes".into()),
         })
     }
 }
@@ -287,6 +310,7 @@ pub(super) fn update_op(code: i128) -> Option<&'static str> {
         0 => "",
         1 => "arith.addi",
         3 => "arith.andi",
+        4 => "nand",
         5 => "arith.ori",
         6 => "arith.xori",
         7 => "arith.maxsi",
@@ -314,17 +338,23 @@ fn atomic_rmw(frame: &mut VmFrame<'_>, op: OpId) -> Result<(), String> {
         .and_then(|a| int_of(frame.ctx, frame.module, a))
         .ok_or("an atomic update with no bin_op")?;
     let name = update_op(code).ok_or_else(|| format!("the atomic update {code}"))?;
-    let new_bits = |old_bits: u64| -> Result<u64, String> {
+    let new_bits = |old_bits: u128| -> Result<u128, String> {
         // SAFETY: a scalar slot
         let old = unsafe {
             crate::vm::boxed::from_raw(
                 kind,
                 crate::vm::boxed::RawValue {
-                    lo: old_bits,
-                    hi: 0,
+                    lo: old_bits as u64,
+                    hi: (old_bits >> 64) as u64,
                 },
             )
         };
+        if name == "nand" {
+            let rv = crate::vm::boxed::to_raw(kind, &value, &mut Vec::new())?;
+            let val_bits = u128::from(rv.lo) | (u128::from(rv.hi) << 64);
+            let mask = if size >= 16 { u128::MAX } else { (1u128 << (size * 8)) - 1 };
+            return Ok((!(old_bits & val_bits)) & mask);
+        }
         let new = if name.is_empty() {
             value.clone()
         } else {
@@ -336,9 +366,10 @@ fn atomic_rmw(frame: &mut VmFrame<'_>, op: OpId) -> Result<(), String> {
                 vec![old, value.clone()],
             )?
         };
-        Ok(crate::vm::boxed::to_raw(kind, &new, &mut Vec::new())?.lo)
+        let rv = crate::vm::boxed::to_raw(kind, &new, &mut Vec::new())?;
+        Ok(u128::from(rv.lo) | (u128::from(rv.hi) << 64))
     };
-    let old = with_atomic(at, size, |load, cas| -> Result<u64, String> {
+    let old = with_atomic(at, size, |load, cas| -> Result<u128, String> {
         let mut seen = load();
         loop {
             match cas(seen, new_bits(seen)?) {
@@ -349,7 +380,13 @@ fn atomic_rmw(frame: &mut VmFrame<'_>, op: OpId) -> Result<(), String> {
     })??;
     // SAFETY: a scalar slot
     frame.set(op, 0, unsafe {
-        crate::vm::boxed::from_raw(kind, crate::vm::boxed::RawValue { lo: old, hi: 0 })
+        crate::vm::boxed::from_raw(
+            kind,
+            crate::vm::boxed::RawValue {
+                lo: old as u64,
+                hi: (old >> 64) as u64,
+            },
+        )
     })
 }
 
@@ -357,8 +394,9 @@ fn atomic_cas(frame: &mut VmFrame<'_>, op: OpId) -> Result<(), String> {
     let ty = frame.operand_type(op, 1)?;
     let (kind, size) = scalar_kind(frame, ty)?;
     let at = address(frame, op, 0)?;
-    let bits = |frame: &VmFrame<'_>, i: usize| -> Result<u64, String> {
-        Ok(crate::vm::boxed::to_raw(kind, &frame.operand(op, i)?, &mut Vec::new())?.lo)
+    let bits = |frame: &VmFrame<'_>, i: usize| -> Result<u128, String> {
+        let rv = crate::vm::boxed::to_raw(kind, &frame.operand(op, i)?, &mut Vec::new())?;
+        Ok(u128::from(rv.lo) | (u128::from(rv.hi) << 64))
     };
     let (expected, new) = (bits(frame, 1)?, bits(frame, 2)?);
     let outcome = with_atomic(at, size, |_, cas| cas(expected, new))?;
@@ -368,7 +406,13 @@ fn atomic_cas(frame: &mut VmFrame<'_>, op: OpId) -> Result<(), String> {
     };
     // SAFETY: a scalar slot
     let old = unsafe {
-        crate::vm::boxed::from_raw(kind, crate::vm::boxed::RawValue { lo: old, hi: 0 })
+        crate::vm::boxed::from_raw(
+            kind,
+            crate::vm::boxed::RawValue {
+                lo: old as u64,
+                hi: (old >> 64) as u64,
+            },
+        )
     };
     // `{old, swapped}`, as the struct MLIR gives
     frame.set(

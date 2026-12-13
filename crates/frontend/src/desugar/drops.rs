@@ -1926,7 +1926,10 @@ impl<'a> DropPass<'a> {
                             }
 
                             if self.is_control_flow(rhs) {
-                                let (rhs2, rhs_live, rhs_unreach) = self.process_node(rhs, &live, block_unreach);
+                                let (rhs2, mut rhs_live, rhs_unreach) = self.process_node(rhs, &live, block_unreach);
+                                if let Some(idx) = self.local_idx(local) {
+                                    rhs_live.remove(idx);
+                                }
                                 if rhs2 != rhs {
                                     self.body.nodes[s.0 as usize].kind = Kind::Let { local, value: rhs2 };
                                 }
@@ -1946,6 +1949,12 @@ impl<'a> DropPass<'a> {
                                 let mut rm = TargetSet::empty(self.n);
                                 let mut has_cf = false;
                                 self.collect_uses_and_moves(rhs, &mut ru, &mut rm, &mut has_cf);
+                                // `local` is being declared here; flow-insensitive `local_deps` from later
+                                // statements (e.g. `v.append(&tail)`) must not treat `local` as used by `rhs`.
+                                if let Some(idx) = self.local_idx(local) {
+                                    ru.remove(idx);
+                                    rm.remove(idx);
+                                }
                                 let mut rhs_dying = ru.clone();
                                 rhs_dying.diff_with(&live);
                                 rhs_dying.diff_with(&rm);

@@ -1,6 +1,6 @@
 //! Borrowed UTF-8 string slices ([`str`]), UTF-8 validation ([`Utf8Error`]),
 //! and zero-allocation string iterators ([`Chars`], [`CharIndices`], [`Lines`],
-//! [`Split`], [`SplitAsciiWhitespace`]).
+//! [`Split`], [`SplitAsciiWhitespace`], [`SplitWhitespace`]).
 //!
 //! [`str`] lives in `core` because viewing and validating text requires no allocator.
 //! For an owned, growable string type, see `std.string.String`.
@@ -25,6 +25,7 @@ use .range
 use .result.{ Result }
 use .simd
 use .slice.{ Slice }
+unicode :: use .unicode
 use.syntax .syntax
 
 /// Error returned by [`str.fromUtf8`] when a byte slice contains invalid UTF-8.
@@ -86,20 +87,7 @@ isAsciiWsByte :: fn(b: u8) -> bool = b.isAsciiWhitespace()
 @private(file)
 @inline
 @pure
-isUnicodeWhitespaceCodePoint :: fn(code: u32) -> bool {
-    if code <= 0x7Fu32 {
-        return code == 0x20u32 || (code >= 0x09u32 && code <= 0x0Du32)
-    }
-    return code == 0x0085u32
-    || code == 0x00A0u32
-    || code == 0x1680u32
-    || (code >= 0x2000u32 && code <= 0x200Au32)
-    || code == 0x2028u32
-    || code == 0x2029u32
-    || code == 0x202Fu32
-    || code == 0x205Fu32
-    || code == 0x3000u32
-}
+isUnicodeWhitespaceCodePoint :: fn(code: u32) -> bool = unicode.isWhitespace(code)
 
 /// Decodes one valid UTF-8 scalar code point starting at [`i`] in [`bytes`], returning `(codePoint, nextIdx)`.
 ///
@@ -1821,6 +1809,10 @@ extend str {
     /// Returns an iterator over non-empty substrings separated by runs of ASCII whitespace.
     @inline
     splitAsciiWhitespace :: fn(self) -> SplitAsciiWhitespace = .{ bytes = self.bytes, pos = 0 }
+
+    /// Returns an iterator over non-empty substrings separated by runs of Unicode whitespace (`White_Space`).
+    @inline
+    splitWhitespace :: fn(self) -> SplitWhitespace = .{ bytes = self.bytes, pos = 0 }
 }
 
 // ---- String Iterators ----
@@ -1977,6 +1969,43 @@ extend SplitAsciiWhitespace: Iterator {
         start := i
         while i < n && !isAsciiWsByte(unsafe { self.bytes.getUnchecked(i) }) {
             i = i +% 1
+        }
+        self.pos = i
+        return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, i)) })
+    }
+}
+
+/// Iterator over non-empty substrings separated by runs of Unicode `White_Space`.
+SplitWhitespace :: struct {
+    @private(file) bytes: Slice(u8),
+    @private(file) pos: usize,
+}
+
+extend SplitWhitespace: Iterator {
+    Item :: str
+
+    @inline
+    next :: fn(inout self) -> Option(str) {
+        n := self.bytes.len()
+        i := self.pos
+        while i < n {
+            decoded := unsafe { decodeNextCodePoint(self.bytes, i) }
+            if !isUnicodeWhitespaceCodePoint(decoded.0) {
+                break
+            }
+            i = decoded.1
+        }
+        if i >= n {
+            self.pos = n
+            return .none
+        }
+        start := i
+        while i < n {
+            decoded := unsafe { decodeNextCodePoint(self.bytes, i) }
+            if isUnicodeWhitespaceCodePoint(decoded.0) {
+                break
+            }
+            i = decoded.1
         }
         self.pos = i
         return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, i)) })

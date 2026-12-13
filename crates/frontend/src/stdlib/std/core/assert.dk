@@ -12,6 +12,42 @@ use .base
 builtin :: use @compiler(builtin)
 use .compiler.{ info }
 
+@private
+@inline(.always)
+assertEq :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+    builtin.assert(l == r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+}
+
+@private
+@inline(.always)
+assertNe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+    builtin.assert(l != r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+}
+
+@private
+@inline(.always)
+assertLt :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+    builtin.assert(l < r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+}
+
+@private
+@inline(.always)
+assertLe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+    builtin.assert(l <= r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+}
+
+@private
+@inline(.always)
+assertGt :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+    builtin.assert(l > r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+}
+
+@private
+@inline(.always)
+assertGe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+    builtin.assert(l >= r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+}
+
 /// Stops the program when [`cond`] evaluates to `false` in builds with `info().safetyChecks` enabled.
 ///
 /// Because [`cond`] is a [`Code`] parameter, calls expand at compile time: when `info().safetyChecks`
@@ -39,93 +75,75 @@ assert :: fn(
         msg := if message.len() == 0 { "assertion failed" } else { f"assertion failed: {message}" }
 
         // Power-assert in pure Dark: when `cond` is a comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) and no
-        // explicit labels were passed, evaluate `lhs` and `rhs` once into hygienic locals and attach both
-        // runtime values + exact source spans via `Label.value(...)`.
+        // explicit labels were passed, borrow `lhs` and `rhs` once via `in` parameters (never moving or
+        // dropping `@drop` operands) and attach both runtime values + exact source spans via `Label.value(...)`.
         if labels.len() == 0 {
             match cond.form() {
                 .binary(op, lhs, rhs) => {
                     if op == "==" {
                         return #code {
-                            l := #insert(lhs)
-                            r := #insert(rhs)
-                            builtin.assert(
-                                l == r,
+                            assertEq(
+                                #insert(lhs),
+                                #insert(rhs),
                                 #insert(msg),
-                                loc = #insert(Loc.of(cond.span())),
-                                labels = [
-                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
-                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
-                                ],
+                                #insert(Loc.of(cond.span())),
+                                #insert(Loc.of(lhs.span())),
+                                #insert(Loc.of(rhs.span())),
                             )
                         }
                     } else if op == "!=" {
                         return #code {
-                            l := #insert(lhs)
-                            r := #insert(rhs)
-                            builtin.assert(
-                                l != r,
+                            assertNe(
+                                #insert(lhs),
+                                #insert(rhs),
                                 #insert(msg),
-                                loc = #insert(Loc.of(cond.span())),
-                                labels = [
-                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
-                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
-                                ],
+                                #insert(Loc.of(cond.span())),
+                                #insert(Loc.of(lhs.span())),
+                                #insert(Loc.of(rhs.span())),
                             )
                         }
                     } else if op == "<" {
                         return #code {
-                            l := #insert(lhs)
-                            r := #insert(rhs)
-                            builtin.assert(
-                                l < r,
+                            assertLt(
+                                #insert(lhs),
+                                #insert(rhs),
                                 #insert(msg),
-                                loc = #insert(Loc.of(cond.span())),
-                                labels = [
-                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
-                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
-                                ],
+                                #insert(Loc.of(cond.span())),
+                                #insert(Loc.of(lhs.span())),
+                                #insert(Loc.of(rhs.span())),
                             )
                         }
                     } else if op == "<=" {
                         return #code {
-                            l := #insert(lhs)
-                            r := #insert(rhs)
-                            builtin.assert(
-                                l <= r,
+                            assertLe(
+                                #insert(lhs),
+                                #insert(rhs),
                                 #insert(msg),
-                                loc = #insert(Loc.of(cond.span())),
-                                labels = [
-                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
-                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
-                                ],
+                                #insert(Loc.of(cond.span())),
+                                #insert(Loc.of(lhs.span())),
+                                #insert(Loc.of(rhs.span())),
                             )
                         }
                     } else if op == ">" {
                         return #code {
-                            l := #insert(lhs)
-                            r := #insert(rhs)
-                            builtin.assert(
-                                l > r,
+                            assertGt(
+                                #insert(lhs),
+                                #insert(rhs),
                                 #insert(msg),
-                                loc = #insert(Loc.of(cond.span())),
-                                labels = [
-                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
-                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
-                                ],
+                                #insert(Loc.of(cond.span())),
+                                #insert(Loc.of(lhs.span())),
+                                #insert(Loc.of(rhs.span())),
                             )
                         }
                     } else if op == ">=" {
                         return #code {
-                            l := #insert(lhs)
-                            r := #insert(rhs)
-                            builtin.assert(
-                                l >= r,
+                            assertGe(
+                                #insert(lhs),
+                                #insert(rhs),
                                 #insert(msg),
-                                loc = #insert(Loc.of(cond.span())),
-                                labels = [
-                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
-                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
-                                ],
+                                #insert(Loc.of(cond.span())),
+                                #insert(Loc.of(lhs.span())),
+                                #insert(Loc.of(rhs.span())),
                             )
                         }
                     }
@@ -137,7 +155,14 @@ assert :: fn(
         // `cond` is spliced once, so it is evaluated once; it must be a `bool`, checked where it lands (an error names the call and this line).
         // `cf.assert %cond, "..." label p "..." ~t` with `~t = [whole = loc(...), p = loc(...)]`: the failure path is cold and traps with the
         // message and the marked source.
-        return #code { builtin.assert(#insert(cond), #insert(msg), loc = #insert(Loc.of(cond.span())), labels = #insert(labels)) }
+        return #code {
+            builtin.assert(
+                #insert(cond),
+                #insert(msg),
+                loc = #insert(Loc.of(cond.span())),
+                labels = #insert(labels),
+            )
+        }
     } else {
         return Code.empty()
     }

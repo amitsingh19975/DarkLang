@@ -1,0 +1,392 @@
+//! Unicode character property predicates and simple 1-to-1 case mappings.
+//!
+//! Every predicate takes an ASCII fast path (`code <= 0x7F`) with zero table lookups,
+//! falling back to compact sorted range checks for non-ASCII Unicode scalar values.
+//! Most callers should use the convenience methods directly on [`std.core.char.char`]
+//! (`c.isWhitespace()`, `c.isAlphabetic()`, `c.isNumeric()`, `c.isAlphanumeric()`,
+//! `c.isLowercase()`, `c.isUppercase()`, `c.isControl()`, `c.toLowercase()`, `c.toUppercase()`).
+
+use .base
+use.syntax .syntax
+
+/// Binary-searches a sorted table of inclusive `(lo, hi)` Unicode code point ranges.
+@private(file)
+@inline
+inRanges :: fn(code: u32, ranges: [](u32, u32)) -> bool {
+    lo: usize = 0
+    hi: usize = ranges.len()
+    while lo < hi {
+        mid := lo +% ((hi -% lo) >>% 1)
+        r := unsafe { ranges.getUnchecked(mid) }
+        if code < r.0 {
+            hi = mid
+        } else if code > r.1 {
+            lo = mid +% 1
+        } else {
+            return true
+        }
+    }
+    return false
+}
+
+/// Returns `true` if [`code`] has the Unicode `White_Space` property (all 25 Unicode whitespace code points).
+@inline
+@pure
+isWhitespace :: fn(code: u32) -> bool {
+    if code <= 0x7Fu32 {
+        return code == 0x20u32 || (code >= 0x09u32 && code <= 0x0Du32)
+    }
+    return code == 0x0085u32
+        || code == 0x00A0u32
+        || code == 0x1680u32
+        || (code >= 0x2000u32 && code <= 0x200Au32)
+        || code == 0x2028u32
+        || code == 0x2029u32
+        || code == 0x202Fu32
+        || code == 0x205Fu32
+        || code == 0x3000u32
+}
+
+/// Returns `true` if [`code`] has the Unicode General Category `Cc` (C0 and C1 control characters).
+@inline(.always)
+isControl :: fn(code: u32) -> bool = code <= 0x1Fu32 || (code >= 0x7Fu32 && code <= 0x9Fu32)
+
+/// Returns `true` if [`code`] is a Unicode uppercase letter (ASCII fast path + Latin, Greek, Cyrillic, Armenian, Georgian).
+@inline
+isUppercase :: fn(code: u32) -> bool {
+    if code <= 0x7Fu32 {
+        return code >= b'A'.to(u32) && code <= b'Z'.to(u32)
+    }
+    return isUppercaseNonAscii(code)
+}
+
+@private(file)
+@cold
+isUppercaseNonAscii :: fn(code: u32) -> bool {
+    // Latin-1 Supplement: U+00C0..U+00D6, U+00D8..U+00DE
+    if code <= 0x00FFu32 {
+        return (code >= 0x00C0u32 && code <= 0x00D6u32) || (code >= 0x00D8u32 && code <= 0x00DEu32)
+    }
+    // Latin Extended-A: even code points in 0x0100..0x0136, odd in 0x0139..0x0147, even in 0x014A..0x0176, odd in 0x0179..0x017D, plus 0x0178 (Ÿ)
+    if code <= 0x017Fu32 {
+        if code <= 0x0136u32 {
+            return (code & 1u32) == 0u32
+        }
+        if code >= 0x0139u32 && code <= 0x0147u32 {
+            return (code & 1u32) == 1u32
+        }
+        if code >= 0x014Au32 && code <= 0x0176u32 {
+            return (code & 1u32) == 0u32
+        }
+        if code == 0x0178u32 {
+            return true
+        }
+        if code >= 0x0179u32 && code <= 0x017Du32 {
+            return (code & 1u32) == 1u32
+        }
+        return false
+    }
+    // Greek & Coptic uppercase
+    if code >= 0x0386u32 && code <= 0x03ABu32 {
+        return code == 0x0386u32
+            || (code >= 0x0388u32 && code <= 0x038Au32)
+            || code == 0x038Cu32
+            || code == 0x038Eu32
+            || code == 0x038Fu32
+            || (code >= 0x0391u32 && code <= 0x03A1u32)
+            || (code >= 0x03A3u32 && code <= 0x03ABu32)
+    }
+    // Cyrillic uppercase
+    if code >= 0x0400u32 && code <= 0x042Fu32 {
+        return true
+    }
+    // Armenian uppercase
+    if code >= 0x0531u32 && code <= 0x0556u32 {
+        return true
+    }
+    // Georgian Mtavruli uppercase
+    if code >= 0x1C90u32 && code <= 0x1CBAu32 {
+        return true
+    }
+    // Fullwidth Latin uppercase
+    if code >= 0xFF21u32 && code <= 0xFF3Au32 {
+        return true
+    }
+    return false
+}
+
+/// Returns `true` if [`code`] is a Unicode lowercase letter (ASCII fast path + Latin, Greek, Cyrillic, Armenian, Georgian).
+@inline
+isLowercase :: fn(code: u32) -> bool {
+    if code <= 0x7Fu32 {
+        return code >= b'a'.to(u32) && code <= b'z'.to(u32)
+    }
+    return isLowercaseNonAscii(code)
+}
+
+@private(file)
+@cold
+isLowercaseNonAscii :: fn(code: u32) -> bool {
+    // Latin-1 Supplement: U+00DF..U+00F6, U+00F8..U+00FF (plus 0x00B5 µ)
+    if code <= 0x00FFu32 {
+        return code == 0x00B5u32
+            || (code >= 0x00DFu32 && code <= 0x00F6u32)
+            || (code >= 0x00F8u32 && code <= 0x00FFu32)
+    }
+    // Latin Extended-A
+    if code <= 0x017Fu32 {
+        if code <= 0x0137u32 {
+            return (code & 1u32) == 1u32
+        }
+        if code == 0x0138u32 || code == 0x0149u32 || code == 0x017Fu32 {
+            return true
+        }
+        if code >= 0x013Au32 && code <= 0x0148u32 {
+            return (code & 1u32) == 0u32
+        }
+        if code >= 0x014Bu32 && code <= 0x0177u32 {
+            return (code & 1u32) == 1u32
+        }
+        if code >= 0x017Au32 && code <= 0x017Eu32 {
+            return (code & 1u32) == 0u32
+        }
+        return false
+    }
+    // Greek & Coptic lowercase
+    if code >= 0x03ACu32 && code <= 0x03CEu32 {
+        return true
+    }
+    // Cyrillic lowercase
+    if code >= 0x0430u32 && code <= 0x045Fu32 {
+        return true
+    }
+    // Armenian lowercase
+    if code >= 0x0561u32 && code <= 0x0587u32 {
+        return true
+    }
+    // Georgian Mkhedruli lowercase
+    if code >= 0x10D0u32 && code <= 0x10FAu32 {
+        return true
+    }
+    // Fullwidth Latin lowercase
+    if code >= 0xFF41u32 && code <= 0xFF5Au32 {
+        return true
+    }
+    return false
+}
+
+/// Returns `true` if [`code`] is a Unicode numeric character (decimal digits `Nd` and common numeric symbols `Nl`/`No`).
+@inline
+isNumeric :: fn(code: u32) -> bool {
+    if code <= 0x7Fu32 {
+        return (code -% b'0'.to(u32)) < 10u32
+    }
+    return isNumericNonAscii(code)
+}
+
+@private(file)
+@cold
+isNumericNonAscii :: fn(code: u32) -> bool {
+    ranges: [22](u32, u32) = [
+        (0x00B2u32, 0x00B3u32), // ² ³
+        (0x00B9u32, 0x00B9u32), // ¹
+        (0x00BCu32, 0x00BEu32), // ¼ ½ ¾
+        (0x0660u32, 0x0669u32), // Arabic-Indic digits
+        (0x06F0u32, 0x06F9u32), // Extended Arabic-Indic digits
+        (0x0966u32, 0x096Fu32), // Devanagari digits
+        (0x09E6u32, 0x09EFu32), // Bengali digits
+        (0x0A66u32, 0x0A6Fu32), // Gurmukhi digits
+        (0x0AE6u32, 0x0AEFu32), // Gujarati digits
+        (0x0B66u32, 0x0B6Fu32), // Oriya digits
+        (0x0BE6u32, 0x0BEFu32), // Tamil digits
+        (0x0C66u32, 0x0C6Fu32), // Telugu digits
+        (0x0CE6u32, 0x0CEFu32), // Kannada digits
+        (0x0D66u32, 0x0D6Fu32), // Malayalam digits
+        (0x0E50u32, 0x0E59u32), // Thai digits
+        (0x0ED0u32, 0x0ED9u32), // Lao digits
+        (0x0F20u32, 0x0F29u32), // Tibetan digits
+        (0x1040u32, 0x1049u32), // Myanmar digits
+        (0x2070u32, 0x2079u32), // Superscript digits
+        (0x2080u32, 0x2089u32), // Subscript digits
+        (0x2150u32, 0x2188u32), // Number forms & Roman numerals
+        (0xFF10u32, 0xFF19u32), // Fullwidth digits
+    ]
+    return inRanges(code, ranges.asSlice())
+}
+
+/// Returns `true` if [`code`] is a Unicode alphabetic character (ASCII fast path + major Unicode scripts).
+@inline
+isAlphabetic :: fn(code: u32) -> bool {
+    if code <= 0x7Fu32 {
+        return ((code | 32u32) -% b'a'.to(u32)) < 26u32
+    }
+    return isAlphabeticNonAscii(code)
+}
+
+@private(file)
+@cold
+isAlphabeticNonAscii :: fn(code: u32) -> bool {
+    ranges: [39](u32, u32) = [
+        (0x00AAu32, 0x00AAu32), // ª
+        (0x00B5u32, 0x00B5u32), // µ
+        (0x00BAu32, 0x00BAu32), // º
+        (0x00C0u32, 0x00D6u32), // Latin-1 uppercase
+        (0x00D8u32, 0x00F6u32), // Latin-1 letters
+        (0x00F8u32, 0x02AFu32), // Latin-1, Extended-A/B, IPA
+        (0x0370u32, 0x0373u32), // Greek
+        (0x0376u32, 0x0377u32),
+        (0x037Bu32, 0x037Du32),
+        (0x0386u32, 0x0386u32),
+        (0x0388u32, 0x038Au32),
+        (0x038Cu32, 0x038Cu32),
+        (0x038Eu32, 0x03A1u32),
+        (0x03A3u32, 0x03FFu32), // Greek & Coptic
+        (0x0400u32, 0x0481u32), // Cyrillic
+        (0x048Au32, 0x052Fu32), // Cyrillic Extended
+        (0x0531u32, 0x0556u32), // Armenian uppercase
+        (0x0561u32, 0x0587u32), // Armenian lowercase
+        (0x05D0u32, 0x05EAu32), // Hebrew
+        (0x0620u32, 0x064Au32), // Arabic
+        (0x066Eu32, 0x06D5u32), // Arabic Extended
+        (0x0904u32, 0x0939u32), // Devanagari
+        (0x0958u32, 0x0961u32), // Devanagari additional
+        (0x0985u32, 0x09B9u32), // Bengali
+        (0x0A05u32, 0x0A39u32), // Gurmukhi
+        (0x0A85u32, 0x0AB9u32), // Gujarati
+        (0x0B05u32, 0x0B39u32), // Oriya
+        (0x0B85u32, 0x0BB9u32), // Tamil
+        (0x0C05u32, 0x0C39u32), // Telugu
+        (0x0C85u32, 0x0CB9u32), // Kannada
+        (0x0D05u32, 0x0D3Au32), // Malayalam
+        (0x0E01u32, 0x0E3Au32), // Thai
+        (0x10A0u32, 0x10FAu32), // Georgian
+        (0x1100u32, 0x11FFu32), // Hangul Jamo
+        (0x3041u32, 0x3096u32), // Hiragana
+        (0x30A1u32, 0x30FAu32), // Katakana
+        (0x3400u32, 0x4DBFu32), // CJK Unified Ideographs Extension A
+        (0x4E00u32, 0x9FFFu32), // CJK Unified Ideographs
+        (0xAC00u32, 0xD7A3u32), // Hangul Syllables
+    ]
+    return inRanges(code, ranges.asSlice())
+}
+
+/// Returns `true` if [`code`] is Unicode alphabetic or numeric.
+@inline
+isAlphanumeric :: fn(code: u32) -> bool = isAlphabetic(code) || isNumeric(code)
+
+/// Returns the simple 1-to-1 Unicode lowercase mapping of [`code`] (unchanged if none exists).
+@inline
+toLowercase :: fn(code: u32) -> u32 {
+    if code <= 0x7Fu32 {
+        if code >= b'A'.to(u32) && code <= b'Z'.to(u32) {
+            return code +% 32u32
+        }
+        return code
+    }
+    return toLowercaseNonAscii(code)
+}
+
+@private(file)
+@cold
+toLowercaseNonAscii :: fn(code: u32) -> u32 {
+    // Latin-1 Supplement
+    if (code >= 0x00C0u32 && code <= 0x00D6u32) || (code >= 0x00D8u32 && code <= 0x00DEu32) {
+        return code +% 32u32
+    }
+    // Latin Extended-A
+    if code >= 0x0100u32 && code <= 0x0136u32 && (code & 1u32) == 0u32 {
+        return code +% 1u32
+    }
+    if code >= 0x0139u32 && code <= 0x0147u32 && (code & 1u32) == 1u32 {
+        return code +% 1u32
+    }
+    if code >= 0x014Au32 && code <= 0x0176u32 && (code & 1u32) == 0u32 {
+        return code +% 1u32
+    }
+    if code == 0x0178u32 {
+        return 0x00FFu32 // Ÿ -> ÿ
+    }
+    if code >= 0x0179u32 && code <= 0x017Du32 && (code & 1u32) == 1u32 {
+        return code +% 1u32
+    }
+    // Greek uppercase -> lowercase
+    if (code >= 0x0391u32 && code <= 0x03A1u32) || (code >= 0x03A3u32 && code <= 0x03ABu32) {
+        return code +% 32u32
+    }
+    // Cyrillic uppercase -> lowercase
+    if code >= 0x0410u32 && code <= 0x042Fu32 {
+        return code +% 32u32
+    }
+    if code >= 0x0400u32 && code <= 0x040Fu32 {
+        return code +% 80u32
+    }
+    // Armenian uppercase -> lowercase
+    if code >= 0x0531u32 && code <= 0x0556u32 {
+        return code +% 48u32
+    }
+    // Fullwidth Latin uppercase -> lowercase
+    if code >= 0xFF21u32 && code <= 0xFF3Au32 {
+        return code +% 32u32
+    }
+    return code
+}
+
+/// Returns the simple 1-to-1 Unicode uppercase mapping of [`code`] (unchanged if none exists).
+@inline
+toUppercase :: fn(code: u32) -> u32 {
+    if code <= 0x7Fu32 {
+        if code >= b'a'.to(u32) && code <= b'z'.to(u32) {
+            return code -% 32u32
+        }
+        return code
+    }
+    return toUppercaseNonAscii(code)
+}
+
+@private(file)
+@cold
+toUppercaseNonAscii :: fn(code: u32) -> u32 {
+    // Latin-1 Supplement
+    if (code >= 0x00E0u32 && code <= 0x00F6u32) || (code >= 0x00F8u32 && code <= 0x00FEu32) {
+        return code -% 32u32
+    }
+    if code == 0x00FFu32 {
+        return 0x0178u32 // ÿ -> Ÿ
+    }
+    // Latin Extended-A
+    if code >= 0x0101u32 && code <= 0x0137u32 && (code & 1u32) == 1u32 {
+        return code -% 1u32
+    }
+    if code >= 0x013Au32 && code <= 0x0148u32 && (code & 1u32) == 0u32 {
+        return code -% 1u32
+    }
+    if code >= 0x014Bu32 && code <= 0x0177u32 && (code & 1u32) == 1u32 {
+        return code -% 1u32
+    }
+    if code >= 0x017Au32 && code <= 0x017Eu32 && (code & 1u32) == 0u32 {
+        return code -% 1u32
+    }
+    // Greek lowercase -> uppercase
+    if (code >= 0x03B1u32 && code <= 0x03C1u32) || (code >= 0x03C3u32 && code <= 0x03CBu32) {
+        return code -% 32u32
+    }
+    if code == 0x03C2u32 {
+        return 0x03A3u32 // ς -> Σ
+    }
+    // Cyrillic lowercase -> uppercase
+    if code >= 0x0430u32 && code <= 0x044Fu32 {
+        return code -% 32u32
+    }
+    if code >= 0x0450u32 && code <= 0x045Fu32 {
+        return code -% 80u32
+    }
+    // Armenian lowercase -> uppercase
+    if code >= 0x0561u32 && code <= 0x0587u32 {
+        return code -% 48u32
+    }
+    // Fullwidth Latin lowercase -> uppercase
+    if code >= 0xFF41u32 && code <= 0xFF5Au32 {
+        return code -% 32u32
+    }
+    return code
+}

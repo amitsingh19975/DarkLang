@@ -1,0 +1,410 @@
+//! Lock-free atomic types ([`Atomic`]) and memory fences ([`fence`], [`compilerFence`]).
+//!
+//! Dark provides a single generic `Pinned` [`Atomic`] type parameterized by `T` (`bool`,
+//! `Ptr(U)`, `usize`, `isize`, or any 8/16/32/64-bit scalar integer). Memory [`Ordering`] is
+//! passed at compile time (defaulting to `.seqCst`), so invalid orderings (such as `.release`
+//! on a `load`) are rejected at compile time and zero runtime branching is emitted.
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.core.atomic.{ Atomic, Ordering }
+//!
+//! counter := Atomic(i64).new(0)
+//! prev := counter.fetchAdd(1)
+//! assert(prev == 0 && counter.load() == 1)
+//! ```
+
+use .base
+use .compiler.{ info }
+use .enum
+use .marker.{ Move }
+use .option.{ Option }
+use .ptr.{ Ptr }
+use .result.{ Result }
+use.syntax .syntax
+
+/// Memory ordering constraints for atomic operations and fences (C++20 / LLVM memory model).
+///
+/// Discriminants match LLVM's `AtomicOrdering` encoding directly for zero-overhead `#ir` lowering.
+Ordering :: enum: u8 {
+    /// No synchronization or ordering constraints; only atomicity is guaranteed (`monotonic`).
+    relaxed = 2,
+    /// Acquire barrier: no later reads/writes in this thread can be reordered before this operation.
+    acquire = 4,
+    /// Release barrier: no earlier reads/writes in this thread can be reordered after this operation.
+    release = 5,
+    /// Combined acquire and release barrier (for read-modify-write operations and fences).
+    acqRel = 6,
+    /// Sequentially consistent ordering: total global order across all `.seqCst` operations (default).
+    seqCst = 7,
+}
+
+/// Compile-time predicate: `true` if the current compilation target supports native lock-free 128-bit atomics.
+///
+/// - `aarch64`: always supported (`ldxp`/`stxp` in ARMv8.0, `casp` in LSE/ARMv8.1+).
+/// - `x86_64`: supported when `cx16` (`cmpxchg16b`) is enabled on the target.
+hasAtomic128 :: fn() -> bool =
+    info().target.arch == .aarch64 || (info().target.arch == .x86_64 && info().target.hasFeature("cx16"))
+
+/// Compile-time predicate: `true` if `T` is a scalar integer supported by native hardware atomics
+/// (8, 16, 32, 64 bits, or 128 bits when [`hasAtomic128`] is `true`).
+AtomicInt :: fn($T: type) -> bool =
+    Integer(T)
+        && T.Info.lanes == 1
+        && !T.Info.flags.scalable
+        && (T.Info.bits == 8
+            || T.Info.bits == 16
+            || T.Info.bits == 32
+            || T.Info.bits == 64
+            || (T.Info.bits == 128 && hasAtomic128()))
+
+/// Compile-time predicate: `true` if `T` can be stored in an [`Atomic`] (`bool`, `Ptr(U)`, or [`AtomicInt`]).
+AtomicValue :: fn($T: type) -> bool =
+    AtomicInt(T) || T == bool || T.Info.kind == .pointer
+
+/// Compile-time predicate: `true` if `Atomic(T)` is guaranteed lock-free on the current target.
+isLockFree :: fn($T: type) -> bool =
+    AtomicValue(T) && (T.Info.bits != 128 || hasAtomic128())
+
+/// Native LLVM integer storage type backing atomic ops on `T`.
+@private(file)
+AtomicStorage :: fn($T: type) -> type {
+    #if T == bool {
+        return u8
+    } else #if T == usize || T == isize || T.Info.kind == .pointer {
+        #if usize.Info.bits == 32 {
+            return u32
+        } else {
+            return u64
+        }
+    } else {
+        return T
+    }
+}
+
+@private(file)
+@inline(.always)
+toStorage :: fn($T: type, value: T) -> AtomicStorage(T) {
+    #if T == bool {
+        return if value { 1u8 } else { 0u8 }
+    } else #if T == usize || T == isize {
+        return value.to(AtomicStorage(T), .wrap)
+    } else #if T.Info.kind == .pointer {
+        return value.addr().to(AtomicStorage(T), .wrap)
+    } else {
+        return value
+    }
+}
+
+@private(file)
+@inline(.always)
+fromStorage :: fn($T: type, raw: AtomicStorage(T)) -> T {
+    #if T == bool {
+        return raw != 0u8
+    } else #if T == usize || T == isize {
+        return raw.to(T, .wrap)
+    } else #if T.Info.kind == .pointer {
+        return unsafe { T.fromAddr(raw.to(u64)) }
+    } else {
+        return raw
+    }
+}
+
+@private(file)
+@inline(.always)
+atomicLoadRaw :: fn($S: type, p: Ptr(S), $order: Ordering) -> S {
+    #if order == .release || order == .acqRel {
+        #error("Atomic.load only accepts .relaxed, .acquire, or .seqCst ordering")
+    }
+    return #ir(!S = S, %p = p, #ord = order.to(i64)) {
+        %v = llvm.load %p {ordering = #ord} : !llvm.ptr -> S
+        scf.yield %v : S
+    }
+}
+
+@private(file)
+@inline(.always)
+atomicStoreRaw :: fn($S: type, p: Ptr(S), val: S, $order: Ordering) {
+    #if order == .acquire || order == .acqRel {
+        #error("Atomic.store only accepts .relaxed, .release, or .seqCst ordering")
+    }
+    #ir(!S = S, %p = p, %v = val, #ord = order.to(i64)) -> () {
+        llvm.store %v, %p {ordering = #ord} : S, !llvm.ptr
+    }
+}
+
+// LLVM `AtomicBinOp` codes: xchg=0, add=1, sub=2, and=3, nand=4, or=5, xor=6, max=7, min=8, umax=9, umin=10.
+@private(file)
+@inline(.always)
+atomicRmwRaw :: fn($S: type, p: Ptr(S), val: S, $binOp: i64, $order: Ordering) -> S {
+    return #ir(!S = S, %p = p, %v = val, #op = binOp, #ord = order.to(i64)) {
+        %o = "llvm.atomicrmw"(%p, %v) <{bin_op = #op, ordering = #ord}> : (!llvm.ptr, S) -> S
+        scf.yield %o : S
+    }
+}
+
+@private(file)
+@inline(.always)
+atomicCasRaw :: fn(
+    $S: type,
+    p: Ptr(S),
+    expected: S,
+    desired: S,
+    oldOut: Ptr(S),
+    $success: Ordering,
+    $failure: Ordering,
+) -> bool {
+    #if failure == .release || failure == .acqRel {
+        #error("Atomic.compareExchange failure ordering cannot be .release or .acqRel")
+    }
+    return #ir(
+        !S = S,
+        %p = p,
+        %e = expected,
+        %n = desired,
+        %out = oldOut,
+        #s = success.to(i64),
+        #f = failure.to(i64),
+    ) {
+        %pair = "llvm.cmpxchg"(%p, %e, %n) <{success_ordering = #s, failure_ordering = #f}> : (!llvm.ptr, S, S) -> !llvm.struct<(S, i1)>
+        %old = llvm.extractvalue %pair[0] : !llvm.struct<(S, i1)>
+        %ok = llvm.extractvalue %pair[1] : !llvm.struct<(S, i1)>
+        llvm.store %old, %out : S, !llvm.ptr
+        scf.yield %ok : i1
+    }
+}
+
+/// An address-stable (`: ~Move`), lock-free atomic cell holding a value of type `T`.
+///
+/// Supports `bool`, `Ptr(U)`, `usize`, `isize`, and 8/16/32/64-bit scalar integers.
+/// All atomic operations accept `in self` (shared interior mutability) because `: ~Move`
+/// guarantees `self` is always passed by pointer with stable address.
+@repr(transparent)
+Atomic :: struct($T: type): ~Move {
+    @private(file)
+    raw: T,
+}
+
+/// Core atomic operations available for all [`AtomicValue`] types (`bool`, `Ptr`, and integers).
+extend Atomic($T) where AtomicValue(T) {
+    /// Compile-time constant: `true` if operations on `Atomic(T)` are lock-free on this target,
+    /// `false` if they use an internal lock fallback.
+    IS_LOCK_FREE :: isLockFree(T)
+
+    /// Creates a new [`Atomic`] initialized with [`value`].
+    @inline(.always)
+    new :: fn(value: T) -> Self = .{ raw = value }
+
+    /// Loads and returns the current value with the given memory [`order`] (defaults to `.seqCst`).
+    @inline
+    load :: fn(in self, $order: Ordering = .seqCst) -> T {
+        bits := atomicLoadRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), order)
+        return fromStorage(T, bits)
+    }
+
+    /// Stores [`value`] into this atomic cell with the given memory [`order`] (defaults to `.seqCst`).
+    @inline
+    store :: fn(in self, value: T, $order: Ordering = .seqCst) {
+        atomicStoreRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, value), order)
+    }
+
+    /// Atomically replaces the stored value with [`value`] and returns the previous value.
+    @inline
+    swap :: fn(in self, value: T, $order: Ordering = .seqCst) -> T {
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, value), 0i64, order)
+        return fromStorage(T, prev)
+    }
+
+    /// Atomically stores [`new`] if the current value equals [`current`].
+    ///
+    /// Returns `.ok(previous)` on success, or `.err(actual)` with the observed value on failure.
+    @inline
+    compareExchange :: fn(
+        in self,
+        current: T,
+        new: T,
+        $success: Ordering = .seqCst,
+        $failure: Ordering = .seqCst,
+    ) -> Result(T, T) {
+        oldBits: AtomicStorage(T) = toStorage(T, current)
+        ok := atomicCasRaw(
+            AtomicStorage(T),
+            Ptr.of(self.raw).cast(AtomicStorage(T)),
+            toStorage(T, current),
+            toStorage(T, new),
+            Ptr.of(oldBits),
+            success,
+            failure,
+        )
+        prev := fromStorage(T, oldBits)
+        if ok {
+            return .ok(prev)
+        }
+        return .err(prev)
+    }
+
+    /// Weak compare-and-exchange (may spuriously fail on LL/SC architectures; use in CAS loops).
+    @inline
+    compareExchangeWeak :: fn(
+        in self,
+        current: T,
+        new: T,
+        $success: Ordering = .seqCst,
+        $failure: Ordering = .seqCst,
+    ) -> Result(T, T) = self.compareExchange(current, new, success, failure)
+
+    /// Atomically updates the value using [`f`] in a compare-and-exchange loop.
+    ///
+    /// Calls `f(current)` until it returns `.none` (returning `.err(current)`) or the CAS succeeds
+    /// (returning `.ok(previous)`).
+    fetchUpdate :: fn(
+        in self,
+        f: fn(T) -> Option(T),
+        $setOrder: Ordering = .seqCst,
+        $fetchOrder: Ordering = .seqCst,
+    ) -> Result(T, T) {
+        prev := self.load(fetchOrder)
+        while true {
+            match f(prev) {
+                .none => return .err(prev),
+                .some(next) => {
+                    match self.compareExchangeWeak(prev, next, setOrder, fetchOrder) {
+                        .ok(old) => return .ok(old),
+                        .err(actual) => {
+                            prev = actual
+                        }
+                    }
+                }
+            }
+        }
+        return .err(prev)
+    }
+
+    /// Non-atomically reads the value when exclusive `inout` access guarantees no concurrent writers.
+    @inline(.always)
+    getNonAtomic :: fn(inout self) -> T = self.raw
+
+    /// Non-atomically overwrites the value when exclusive `inout` access guarantees no concurrent readers/writers.
+    @inline(.always)
+    setNonAtomic :: fn(inout self, value: T) {
+        self.raw = value
+    }
+}
+
+/// Atomic arithmetic and bitwise read-modify-write operations on integer [`Atomic`] cells.
+extend Atomic($T) where AtomicInt(T) {
+    /// Atomically adds [`val`] (wrapping on overflow) and returns the previous value.
+    @inline
+    fetchAdd :: fn(in self, val: T, $order: Ordering = .seqCst) -> T {
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, val), 1i64, order)
+        return fromStorage(T, prev)
+    }
+
+    /// Atomically subtracts [`val`] (wrapping on overflow) and returns the previous value.
+    @inline
+    fetchSub :: fn(in self, val: T, $order: Ordering = .seqCst) -> T {
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, val), 2i64, order)
+        return fromStorage(T, prev)
+    }
+
+    /// Atomically performs bitwise AND with [`val`] and returns the previous value.
+    @inline
+    fetchAnd :: fn(in self, val: T, $order: Ordering = .seqCst) -> T {
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, val), 3i64, order)
+        return fromStorage(T, prev)
+    }
+
+    /// Atomically performs bitwise NAND (`~(old & val)`) and returns the previous value.
+    @inline
+    fetchNand :: fn(in self, val: T, $order: Ordering = .seqCst) -> T {
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, val), 4i64, order)
+        return fromStorage(T, prev)
+    }
+
+    /// Atomically performs bitwise OR with [`val`] and returns the previous value.
+    @inline
+    fetchOr :: fn(in self, val: T, $order: Ordering = .seqCst) -> T {
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, val), 5i64, order)
+        return fromStorage(T, prev)
+    }
+
+    /// Atomically performs bitwise XOR with [`val`] and returns the previous value.
+    @inline
+    fetchXor :: fn(in self, val: T, $order: Ordering = .seqCst) -> T {
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, val), 6i64, order)
+        return fromStorage(T, prev)
+    }
+
+    /// Atomically stores the maximum of the current value and [`val`], returning the previous value.
+    @inline
+    fetchMax :: fn(in self, val: T, $order: Ordering = .seqCst) -> T {
+        op :: #if T.Info.flags.signed { 7i64 } else { 9i64 }
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, val), op, order)
+        return fromStorage(T, prev)
+    }
+
+    /// Atomically stores the minimum of the current value and [`val`], returning the previous value.
+    @inline
+    fetchMin :: fn(in self, val: T, $order: Ordering = .seqCst) -> T {
+        op :: #if T.Info.flags.signed { 8i64 } else { 10i64 }
+        prev := atomicRmwRaw(AtomicStorage(T), Ptr.of(self.raw).cast(AtomicStorage(T)), toStorage(T, val), op, order)
+        return fromStorage(T, prev)
+    }
+}
+
+/// Atomic logical read-modify-write operations on `Atomic(bool)`.
+extend Atomic(bool) {
+    /// Atomically performs logical AND with [`val`] and returns the previous value.
+    @inline
+    fetchAnd :: fn(in self, val: bool, $order: Ordering = .seqCst) -> bool =
+        atomicRmwRaw(u8, Ptr.of(self.raw).cast(u8), if val { 1u8 } else { 0u8 }, 3i64, order) != 0u8
+
+    /// Atomically performs logical NAND (`!(old && val)`) and returns the previous value.
+    @inline
+    fetchNand :: fn(in self, val: bool, $order: Ordering = .seqCst) -> bool {
+        prev := self.load(.relaxed)
+        while true {
+            next := !(prev && val)
+            match self.compareExchangeWeak(prev, next, order, .relaxed) {
+                .ok(old) => return old,
+                .err(actual) => {
+                    prev = actual
+                }
+            }
+        }
+        return prev
+    }
+
+    /// Atomically performs logical OR with [`val`] and returns the previous value.
+    @inline
+    fetchOr :: fn(in self, val: bool, $order: Ordering = .seqCst) -> bool =
+        atomicRmwRaw(u8, Ptr.of(self.raw).cast(u8), if val { 1u8 } else { 0u8 }, 5i64, order) != 0u8
+
+    /// Atomically performs logical XOR with [`val`] and returns the previous value.
+    @inline
+    fetchXor :: fn(in self, val: bool, $order: Ordering = .seqCst) -> bool =
+        atomicRmwRaw(u8, Ptr.of(self.raw).cast(u8), if val { 1u8 } else { 0u8 }, 6i64, order) != 0u8
+}
+
+/// Hardware memory fence enforcing the given memory [`order`] across threads.
+@inline(.always)
+fence :: fn($order: Ordering = .seqCst) {
+    #if order == .relaxed {
+        #error("fence cannot use .relaxed ordering")
+    }
+    #ir(#ord = order.to(i64)) -> () {
+        "llvm.fence"() <{ordering = #ord}> : () -> ()
+    }
+}
+
+/// Compiler-only memory fence (`singlethread` syncscope): prevents compiler reordering without emitting a CPU barrier instruction.
+@inline(.always)
+compilerFence :: fn($order: Ordering = .seqCst) {
+    #if order == .relaxed {
+        #error("compilerFence cannot use .relaxed ordering")
+    }
+    #ir(#ord = order.to(i64)) -> () {
+        "llvm.fence"() <{ordering = #ord, syncscope = "singlethread"}> : () -> ()
+    }
+}

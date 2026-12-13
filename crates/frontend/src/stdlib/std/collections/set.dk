@@ -80,6 +80,76 @@ extend Set($T) where Hash(T) {
         return true
     }
 
+    /// Returns `true` if every element of [`other`] is also in `self`.
+    @inline
+    isSuperset :: fn(in self, other: in Self) -> bool where Copy(T) = other.isSubset(self)
+
+    /// Returns a new [`Set`] containing all elements present in either `self` or [`other`].
+    union :: fn(in self, other: in Self) -> Self where Copy(T) {
+        capHint := if self.len() >= other.len() { self.len() } else { other.len() }
+        res := Self.withCapacity(capHint)
+        it1 := self.iter()
+        while it1.next() is .some(v) {
+            res.insert(v)
+        }
+        it2 := other.iter()
+        while it2.next() is .some(v) {
+            res.insert(v)
+        }
+        return res
+    }
+
+    /// Returns a new [`Set`] containing only elements present in both `self` and [`other`].
+    intersection :: fn(in self, other: in Self) -> Self where Copy(T) {
+        res := Self.new()
+        if self.len() <= other.len() {
+            it := self.iter()
+            while it.next() is .some(v) {
+                if other.contains(v) {
+                    res.insert(v)
+                }
+            }
+        } else {
+            it := other.iter()
+            while it.next() is .some(v) {
+                if self.contains(v) {
+                    res.insert(v)
+                }
+            }
+        }
+        return res
+    }
+
+    /// Returns a new [`Set`] containing elements in `self` that are not in [`other`].
+    difference :: fn(in self, other: in Self) -> Self where Copy(T) {
+        res := Self.new()
+        it := self.iter()
+        while it.next() is .some(v) {
+            if !other.contains(v) {
+                res.insert(v)
+            }
+        }
+        return res
+    }
+
+    /// Returns a new [`Set`] containing elements in either `self` or [`other`], but not both.
+    symmetricDifference :: fn(in self, other: in Self) -> Self where Copy(T) {
+        res := Self.new()
+        it1 := self.iter()
+        while it1.next() is .some(v) {
+            if !other.contains(v) {
+                res.insert(v)
+            }
+        }
+        it2 := other.iter()
+        while it2.next() is .some(v) {
+            if !self.contains(v) {
+                res.insert(v)
+            }
+        }
+        return res
+    }
+
     /// Returns `true` if `self` and [`other`] share no elements in common.
     isDisjoint :: fn(in self, other: in Self) -> bool where Copy(T) {
         if self.len() <= other.len() {

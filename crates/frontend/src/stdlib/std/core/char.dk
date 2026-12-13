@@ -13,6 +13,7 @@ use .ops
 use .option.{ Option }
 use .result.{ Result }
 use .slice.{ Slice }
+unicode :: use .unicode
 use.syntax .syntax
 
 @private(file)
@@ -135,6 +136,91 @@ extend char {
         c := self.raw.get()
         return c == 32 || c == 9 || c == 10 || c == 12 || c == 13
     }
+
+    /// Returns `true` if this character is ASCII punctuation (`!`, `"`, `#`, `$`, ..., `~` excluding letters and digits).
+    @inline(.always)
+    isAsciiPunctuation :: fn(self) -> bool {
+        c := self.raw.get()
+        return (c >= b'!'.to(u32) && c <= b'/'.to(u32))
+            || (c >= b':'.to(u32) && c <= b'@'.to(u32))
+            || (c >= b'['.to(u32) && c <= b'`'.to(u32))
+            || (c >= b'{'.to(u32) && c <= b'~'.to(u32))
+    }
+
+    /// Converts this character to a digit in the given [`radix`] (`2..=36`), or `.none` if not a valid digit.
+    ///
+    /// Traps if [`radix`] is outside `2..=36`.
+    @inline
+    toDigit :: fn(self, radix: u32) -> Option(u32) {
+        assert(radix >= 2u32 && radix <= 36u32, "char.toDigit radix must be in 2..=36")
+        c := self.raw.get()
+        d: u32 = if c >= b'0'.to(u32) && c <= b'9'.to(u32) {
+            c -% b'0'.to(u32)
+        } else if c >= b'a'.to(u32) && c <= b'z'.to(u32) {
+            c -% b'a'.to(u32) +% 10u32
+        } else if c >= b'A'.to(u32) && c <= b'Z'.to(u32) {
+            c -% b'A'.to(u32) +% 10u32
+        } else {
+            return .none
+        }
+        if d < radix {
+            return .some(d)
+        }
+        return .none
+    }
+
+    /// Returns `true` if this character is a valid digit in the given [`radix`] (`2..=36`).
+    @inline
+    isDigit :: fn(self, radix: u32) -> bool = self.toDigit(radix) is .some(_)
+
+    /// Converts a digit [`num`] in base [`radix`] (`2..=36`) to its lowercase ASCII [`char`], or `.none` if `num >= radix`.
+    ///
+    /// Traps if [`radix`] is outside `2..=36`.
+    @inline
+    fromDigit :: fn(num: u32, radix: u32) -> Option(char) {
+        assert(radix >= 2u32 && radix <= 36u32, "char.fromDigit radix must be in 2..=36")
+        if num >= radix {
+            return .none
+        }
+        code := if num < 10u32 { b'0'.to(u32) +% num } else { b'a'.to(u32) +% (num -% 10u32) }
+        return .some(unsafe { char.fromU32Unchecked(code) })
+    }
+
+    /// Returns `true` if this character has the Unicode `White_Space` property (ASCII whitespace plus Unicode spaces/separators).
+    @inline
+    isWhitespace :: fn(self) -> bool = unicode.isWhitespace(self.raw.get())
+
+    /// Returns `true` if this character is a Unicode control character (`Cc`: `U+0000..=U+001F`, `U+007F..=U+009F`).
+    @inline(.always)
+    isControl :: fn(self) -> bool = unicode.isControl(self.raw.get())
+
+    /// Returns `true` if this character is a Unicode alphabetic letter (ASCII fast path + major Unicode scripts).
+    @inline
+    isAlphabetic :: fn(self) -> bool = unicode.isAlphabetic(self.raw.get())
+
+    /// Returns `true` if this character is a Unicode numeric character (ASCII digits + Unicode decimal digits and number forms).
+    @inline
+    isNumeric :: fn(self) -> bool = unicode.isNumeric(self.raw.get())
+
+    /// Returns `true` if this character is Unicode alphabetic or numeric.
+    @inline
+    isAlphanumeric :: fn(self) -> bool = unicode.isAlphanumeric(self.raw.get())
+
+    /// Returns `true` if this character is a Unicode lowercase letter.
+    @inline
+    isLowercase :: fn(self) -> bool = unicode.isLowercase(self.raw.get())
+
+    /// Returns `true` if this character is a Unicode uppercase letter.
+    @inline
+    isUppercase :: fn(self) -> bool = unicode.isUppercase(self.raw.get())
+
+    /// Returns the simple 1-to-1 Unicode lowercase mapping of this character (unchanged if none exists).
+    @inline
+    toLowercase :: fn(self) -> char = unsafe { char.fromU32Unchecked(unicode.toLowercase(self.raw.get())) }
+
+    /// Returns the simple 1-to-1 Unicode uppercase mapping of this character (unchanged if none exists).
+    @inline
+    toUppercase :: fn(self) -> char = unsafe { char.fromU32Unchecked(unicode.toUppercase(self.raw.get())) }
 
     /// Returns the ASCII uppercase equivalent of this character, leaving other characters unchanged.
     @inline

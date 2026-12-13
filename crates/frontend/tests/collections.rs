@@ -44,6 +44,7 @@ fn run_main(src: &str) -> Result<Value, String> {
         return Err(format!("diagnostics:\n{diags}"));
     }
     let vm = Vm::new();
+    vm.set_check_memory(true);
     vm.set_leak_report(false);
     vm.add_built(&lowered.built).map_err(|e| format!("loads: {e}"))?;
     vm.call(&lowered.roots[0].1, &[])
@@ -147,6 +148,7 @@ main :: fn() -> i64 {
     v.resize(5, 7i32)
     assert(v.len() == 5 && v[4] == 7i32)
     tail := v.splitOff(3)
+    assert(tail[0] == 7i32)
     assert(v.len() == 3 && tail.len() == 2)
     v.append(&tail)
     assert(v.len() == 5 && tail.isEmpty())
@@ -309,6 +311,176 @@ main :: fn() -> i64 {
         assert(dqDrops == 2)
     }
     assert(dqDrops == 2)
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn binary_heap_deque_vec_and_set_advanced_ops() {
+    let src = r#"
+use std.collections.{ BinaryHeap, Deque, Set, Vec }
+use std.core.ptr.{ Ptr }
+
+DropNode :: struct {
+    val: i64,
+    hits: Ptr(i64),
+}
+
+extend DropNode {
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.hits.write(self.hits.read() + 1) }
+    }
+}
+
+extend DropNode: PartialEq {
+    eq :: fn(in self, other: in Self) -> bool = self.val == other.val
+}
+
+main :: fn() -> i64 {
+    // 1. BinaryHeap(i64): push, peek, pop, replace, fromVec, intoSortedVec, clone.
+    h := BinaryHeap(i64).new()
+    assert(h.isEmpty() && h.peek() is .none && h.pop() is .none)
+    h.push(30)
+    h.push(10)
+    h.push(50)
+    h.push(20)
+    h.push(40)
+    assert(h.len() == 5)
+    assert(h.peek() is .some(top) && top == 50)
+    hCopy := h.clone()
+    assert(h.replace(25) is .some(prev) && prev == 50)
+    assert(h.peek() is .some(top2) && top2 == 40)
+    assert(h.pop() is .some(p1) && p1 == 40)
+    assert(h.pop() is .some(p2) && p2 == 30)
+    assert(h.pop() is .some(p3) && p3 == 25)
+    assert(h.pop() is .some(p4) && p4 == 20)
+    assert(h.pop() is .some(p5) && p5 == 10)
+    assert(h.pop() is .none)
+
+    // intoSortedVec produces ascending order in-place.
+    assert(hCopy.peek() is .some(hcTop) && hcTop == 50)
+    sorted := hCopy.intoSortedVec()
+    assert(sorted.len() == 5)
+    assert(sorted[0] == 10)
+    assert(sorted[1] == 20)
+    assert(sorted[2] == 30)
+    assert(sorted[3] == 40)
+    assert(sorted[4] == 50)
+
+    // fromVec (Floyd O(n) heapify) on 100 pseudorandom elements.
+    raw := Vec(i64).withCapacity(100)
+    seed: i64 = 12345
+    i: usize = 0
+    while i < 100 {
+        seed = (seed *% 1103515245 +% 12345) & 0x7fff_ffff
+        raw.push(seed % 1000)
+        i += 1
+    }
+    bh := BinaryHeap(i64).fromVec(move raw)
+    assert(bh.len() == 100)
+    prevMax: i64 = 10000
+    popped: usize = 0
+    while bh.pop() is .some(v) {
+        assert(v <= prevMax)
+        prevMax = v
+        popped += 1
+    }
+    assert(popped == 100)
+
+    // 2. Deque: Shaped/for-in, swap, rotateLeft/Right, makeContiguous, shrinkToFit, ==, clone.
+    dq := Deque(i32).new()
+    dq.pushBack(10i32)
+    dq.pushBack(20i32)
+    dq.pushBack(30i32)
+    dq.pushBack(40i32)
+    // len == cap == 4: O(1) rotation!
+    dq.rotateLeft(1)
+    assert(dq[0] == 20i32 && dq[1] == 30i32 && dq[2] == 40i32 && dq[3] == 10i32)
+    dq.rotateRight(2)
+    assert(dq[0] == 40i32 && dq[1] == 10i32 && dq[2] == 20i32 && dq[3] == 30i32)
+    dq.swap(0, 3)
+    assert(dq[0] == 30i32 && dq[1] == 10i32 && dq[2] == 20i32 && dq[3] == 40i32)
+
+    // Shaped + IndexedIterator: `for x in dq`
+    dqSum: i32 = 0
+    for x in dq {
+        dqSum += x
+    }
+    assert(dqSum == 100i32)
+    assert(dq[1] == 10i32)
+
+    dqClone := dq.clone()
+    assert(dq[1] == 10i32)
+    assert(dq[0] == dqClone[0] && dq[1] == dqClone[1] && dq[2] == dqClone[2] && dq[3] == dqClone[3])
+    assert(dq == dqClone)
+    assert(dq.cap() == 4)
+    contig := dq.makeContiguous()
+    assert(dq[0] == 30i32)
+    assert(dq[2] == 20i32)
+    assert(dq[3] == 40i32)
+    assert(dq[1] == 10i32)
+    assert(contig.len() == 4)
+    assert(contig[0] == 30i32)
+    assert(contig[1] == 10i32)
+    assert(contig[2] == 20i32)
+    assert(contig[3] == 40i32)
+    assert(dq[0] == dqClone[0] && dq[1] == dqClone[1] && dq[2] == dqClone[2] && dq[3] == dqClone[3])
+    assert(dqClone == dq)
+
+    dq.reserve(32)
+    assert(dq.cap() >= 32)
+    dq.shrinkToFit()
+    assert(dq.cap() == 4 && dq == dqClone)
+
+    // 3. Vec: extendFromSlice, retain, dedup (including DropNode destructor checks).
+    v := Vec(i32).new()
+    arr: [4]i32 = [1i32, 2i32, 3i32, 4i32]
+    v.extendFromSlice(arr.asSlice())
+    v.extendFromSlice(arr.asSlice())
+    assert(v.len() == 8 && v[0] == 1i32 && v[4] == 1i32 && v[7] == 4i32)
+    v.retain(fn(x: in i32) -> bool = x % 2 == 0)
+    assert(v.len() == 4 && v[0] == 2i32 && v[1] == 4i32 && v[2] == 2i32 && v[3] == 4i32)
+    v.sort()
+    v.dedup()
+    assert(v.len() == 2 && v[0] == 2i32 && v[1] == 4i32)
+
+    // Drop checks for Vec.retain & Vec.dedup.
+    drops: i64 = 0
+    {
+        dv := Vec(DropNode).new()
+        dv.push(DropNode.{ val = 1, hits = Ptr.of(drops) })
+        dv.push(DropNode.{ val = 1, hits = Ptr.of(drops) })
+        dv.push(DropNode.{ val = 2, hits = Ptr.of(drops) })
+        dv.push(DropNode.{ val = 3, hits = Ptr.of(drops) })
+        dv.dedup()
+        assert(dv.len() == 3 && drops == 1)
+        dv.retain(fn(n: in DropNode) -> bool = n.val != 2)
+        assert(dv.len() == 2 && drops == 2)
+    }
+    assert(drops == 4)
+
+    // 4. Set: isSuperset, union, intersection, difference, symmetricDifference.
+    a := Set(i32).new()
+    a.insert(1i32)
+    a.insert(2i32)
+    a.insert(3i32)
+    b := Set(i32).new()
+    b.insert(2i32)
+    b.insert(3i32)
+    b.insert(4i32)
+
+    u := a.union(b)
+    assert(u.len() == 4 && u.contains(1i32) && u.contains(4i32) && u.isSuperset(a) && u.isSuperset(b))
+    inter := a.intersection(b)
+    assert(inter.len() == 2 && inter.contains(2i32) && inter.contains(3i32))
+    diff := a.difference(b)
+    assert(diff.len() == 1 && diff.contains(1i32))
+    sym := a.symmetricDifference(b)
+    assert(sym.len() == 2 && sym.contains(1i32) && sym.contains(4i32))
+
     return 1
 }
 "#;

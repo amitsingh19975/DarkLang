@@ -348,6 +348,91 @@ extend Vec($T) {
         s.sort()
     }
 
+    /// Retains only the elements for which [`pred`] returns `true`, preserving order in $O(n)$ time.
+    ///
+    /// Dropped elements run their destructors when `T` needs drop.
+    retain :: fn(inout self, pred: fn(in T) -> bool) {
+        readIdx: usize = 0
+        writeIdx: usize = 0
+        while readIdx < self.len {
+            keep := pred(unsafe { self.buf.getUnchecked(readIdx) })
+            if keep {
+                if writeIdx != readIdx && !isZst(T) {
+                    unsafe {
+                        copyNonOverlapping(
+                            self.buf.asPtr().add(writeIdx),
+                            self.buf.asPtr().add(readIdx),
+                            1,
+                        )
+                    }
+                }
+                writeIdx = writeIdx +% 1
+            } else {
+                #if T.Info.flags.needsDrop {
+                    match dropFn(T) {
+                        .some(glue) => {
+                            unsafe {
+                                p := #if isZst(T) {
+                                    Ptr(T).dangling()
+                                } else {
+                                    self.buf.asPtr().add(readIdx)
+                                }
+                                glue(p.cast(u8))
+                            }
+                        }
+                        .none => {}
+                    }
+                }
+            }
+            readIdx = readIdx +% 1
+        }
+        self.len = writeIdx
+    }
+
+    /// Removes consecutive duplicate elements in-place in $O(n)$ time (using [`PartialEq`]).
+    ///
+    /// If the vector is sorted, this removes all duplicates. Dropped duplicates run their destructors.
+    dedup :: fn(inout self) where PartialEq(T) {
+        if self.len <= 1 {
+            return
+        }
+        writeIdx: usize = 1
+        readIdx: usize = 1
+        while readIdx < self.len {
+            same := unsafe { self.buf.getUnchecked(readIdx) } == unsafe { self.buf.getUnchecked(writeIdx -% 1) }
+            if !same {
+                if writeIdx != readIdx && !isZst(T) {
+                    unsafe {
+                        copyNonOverlapping(
+                            self.buf.asPtr().add(writeIdx),
+                            self.buf.asPtr().add(readIdx),
+                            1,
+                        )
+                    }
+                }
+                writeIdx = writeIdx +% 1
+            } else {
+                #if T.Info.flags.needsDrop {
+                    match dropFn(T) {
+                        .some(glue) => {
+                            unsafe {
+                                p := #if isZst(T) {
+                                    Ptr(T).dangling()
+                                } else {
+                                    self.buf.asPtr().add(readIdx)
+                                }
+                                glue(p.cast(u8))
+                            }
+                        }
+                        .none => {}
+                    }
+                }
+            }
+            readIdx = readIdx +% 1
+        }
+        self.len = writeIdx
+    }
+
     /// Ensures capacity for at least [`additional`] more elements beyond `self.len`.
     @inline
     reserve :: fn(inout self, additional: usize) {

@@ -1,10 +1,11 @@
-//! Heap-allocated standard collection types ([`Vec`], [`Dict`], [`Set`], [`Deque`]).
+//! Heap-allocated standard collection types ([`Vec`], [`Dict`], [`Set`], [`Deque`], [`BinaryHeap`]).
 //!
 //! All collections allocate through the ambient `context.allocator` active when they are constructed:
 //! - [`Vec`] (`std.collections.vec`): growable contiguous array (`[..]T`).
 //! - [`Dict`] (`std.collections.dict`): SwissTable hash map (`[K: V]`).
 //! - [`Set`] (`std.collections.set`): SwissTable hash set backed by `Dict(T, ())`.
 //! - [`Deque`] (`std.collections.deque`): power-of-2 ring-buffer double-ended queue.
+//! - [`BinaryHeap`] (`std.collections.binary_heap`): priority queue backed by a binary max-heap.
 //!
 //! [`Vec`] and [`Dict`] are re-exported in `std.prelude`.
 
@@ -12,3 +13,4 @@ use.export std.collections.vec.{ Vec }
 use.export std.collections.dict.{ Dict, DictIter, DictKeys, DictValues }
 use.export std.collections.set.{ Set }
 use.export std.collections.deque.{ Deque }
+use.export std.collections.binary_heap.{ BinaryHeap }

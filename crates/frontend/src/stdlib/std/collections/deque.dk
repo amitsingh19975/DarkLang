@@ -6,12 +6,14 @@
 
 use std.allocator.{ Align, Allocator }
 use std.context.{ context }
+use std.core.array.{ FixedArray }
 use std.core.assert.{ assert, debugAssert, panic }
 use std.core.base
-use std.core.cmp.{ PartialEq }
+use std.core.cmp.{ PartialEq, Eq }
 use std.core.dyn.{ Dyn }
 use std.core.index.{ Index }
-use std.core.marker.{ Copy }
+use std.core.iter.{ Shaped }
+use std.core.marker.{ Clone, Copy }
 use std.core.mem.{ copyNonOverlapping, dropFn, forget, isZst, sizeOf }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -248,6 +250,114 @@ extend Deque($T) {
         return .some(unsafe { self.buf.asPtr().add(slot).read() })
     }
 
+    /// Swaps the elements at logical indices [`i`] and [`j`] in O(1).
+    ///
+    /// Traps if either index is out of bounds.
+    @inline
+    swap :: fn(inout self, i: usize, j: usize) {
+        assert(i < self.len && j < self.len, "Deque.swap index out of bounds")
+        if i == j || isZst(T) {
+            return
+        }
+        pi := self.physIdx(i)
+        pj := self.physIdx(j)
+        self.buf.swap(pi, pj)
+    }
+
+    /// Rotates the deque in-place such that the first [`mid`] elements move to the back.
+    ///
+    /// When the buffer is full (`len == cap`), this is $O(1)$ (just advances `head`).
+    /// Traps if `mid > self.len()`.
+    rotateLeft :: fn(inout self, mid: usize) {
+        assert(mid <= self.len, "Deque.rotateLeft mid out of bounds")
+        if mid == 0 || mid == self.len {
+            return
+        }
+        c := self.buf.len()
+        if self.len == c {
+            self.head = (self.head +% mid) & (c -% 1)
+            return
+        }
+        k := self.len -% mid
+        if mid <= k {
+            i: usize = 0
+            while i < mid {
+                match self.popFront() {
+                    .some(v) => self.pushBack(move v),
+                    .none => {}
+                }
+                i = i +% 1
+            }
+        } else {
+            i: usize = 0
+            while i < k {
+                match self.popBack() {
+                    .some(v) => self.pushFront(move v),
+                    .none => {}
+                }
+                i = i +% 1
+            }
+        }
+    }
+
+    /// Rotates the deque in-place such that the last [`k`] elements move to the front.
+    ///
+    /// Traps if `k > self.len()`.
+    @inline
+    rotateRight :: fn(inout self, k: usize) {
+        assert(k <= self.len, "Deque.rotateRight k out of bounds")
+        self.rotateLeft(self.len -% k)
+    }
+
+    /// Rearranges the internal ring buffer so all elements are stored contiguously from index 0,
+    /// returning a single contiguous slice of all elements.
+    makeContiguous :: fn(inout self) -> []T from (self) {
+        if self.len == 0 || isZst(T) {
+            self.head = 0
+            return Slice(T).empty()
+        }
+        if self.head == 0 {
+            return unsafe { self.buf.sliceUnchecked(0, self.len) }
+        }
+        c := self.buf.len()
+        firstLen := c -% self.head
+        if firstLen >= self.len {
+            // Contiguous but offset: shift left to 0 via slice.
+            i: usize = 0
+            while i < self.len {
+                unsafe {
+                    val := self.buf.asPtr().add(self.head +% i).read()
+                    self.buf.asPtr().add(i).write(move val)
+                }
+                i = i +% 1
+            }
+            self.head = 0
+            return unsafe { self.buf.sliceUnchecked(0, self.len) }
+        }
+        // Wrapped around: reallocate a fresh contiguous buffer of the same power-of-2 capacity.
+        self.growTo(c)
+        return unsafe { self.buf.sliceUnchecked(0, self.len) }
+    }
+
+    /// Shrinks the backing ring buffer to the smallest power-of-two capacity that fits `self.len()`.
+    shrinkToFit :: fn(inout self) {
+        if isZst(T) || self.buf.len() == 0 {
+            return
+        }
+        if self.len == 0 {
+            alloc := self.alloc
+            alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
+            self.buf = Slice(T).empty()
+            self.head = 0
+            return
+        }
+        target := if self.len < 4 { 4usize } else { self.len.nextPowerOfTwo() }
+        if target >= self.buf.len() {
+            return
+        }
+        self.growTo(target)
+    }
+
     /// Removes all elements (running destructors if `T` needs drop) while keeping allocated capacity.
     clear :: fn(inout self) {
         #if T.Info.flags.needsDrop {
@@ -310,5 +420,53 @@ extend Deque($T): Index {
     index :: fn($m self, i: usize) -> m T where m != .move {
         debugAssert(i < self.len, "Deque index out of bounds")
         return unsafe { self.buf.getUnchecked(self.physIdx(i)) }
+    }
+}
+
+/// Rank-1 [`Shaped`] conformance (enables [`std.core.iter.IndexedIterator`] and `for x in dq` loops).
+extend Deque($T): Shaped {
+    Rank :: 1
+    @inline(.always)
+    shape :: fn(in self) -> FixedArray(usize, 1) = [self.len]
+}
+
+/// Element-wise structural equality for [`Deque`].
+extend Deque($T): PartialEq, Eq where PartialEq(T) {
+    /// Returns `true` when `self` and [`other`] have the same length and equal elements in logical order.
+    eq :: fn(in self, other: in Self) -> bool {
+        if self.len != other.len {
+            return false
+        }
+        if self.len == 0 {
+            return true
+        }
+        // Fast path: when both deques are contiguous, delegate to SIMD-accelerated `Slice.eq`.
+        a := self.asSlices()
+        b := other.asSlices()
+        if a.1.len() == 0 && b.1.len() == 0 {
+            return a.0 == b.0
+        }
+        i: usize = 0
+        while i < self.len {
+            if !(self[i] == other[i]) {
+                return false
+            }
+            i = i +% 1
+        }
+        return true
+    }
+}
+
+/// Deep copy of [`Deque`] into a freshly allocated contiguous ring buffer.
+extend Deque($T): Clone where Clone(T) {
+    /// Returns a freshly allocated deque containing clones of all elements in logical order.
+    clone :: fn(in self) -> Self {
+        res := Self.withCapacity(self.len)
+        i: usize = 0
+        while i < self.len {
+            res.pushBack(self[i].clone())
+            i = i +% 1
+        }
+        return res
     }
 }

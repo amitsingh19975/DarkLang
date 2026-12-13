@@ -1,0 +1,207 @@
+//! Priority queue implemented with a binary max-heap ([`BinaryHeap`]).
+//!
+//! Backed by a contiguous [`Vec`]. Elements must conform to [`PartialOrd`].
+//!
+//! - `peek`: $O(1)$
+//! - `push` / `pop` / `replace`: $O(\log n)$ using hole-sifting (one write per level)
+//! - `fromVec`: $O(n)$ via Floyd's bottom-up heapify
+//! - `intoSortedVec`: $O(n \log n)$ in-place heapsort with zero extra allocations
+
+use std.core.base
+use std.core.cmp.{ PartialOrd }
+use std.core.marker.{ Clone, Copy }
+use std.core.mem.{ isZst, copyNonOverlapping }
+use std.core.option.{ Option }
+use std.core.slice.{ Slice }
+use .vec.{ Vec }
+
+/// A priority queue implemented with a binary max-heap.
+///
+/// The greatest element (according to [`PartialOrd`]) is always at the top of the heap
+/// and returned by [`BinaryHeap.peek`] and [`BinaryHeap.pop`].
+BinaryHeap :: struct($T: type) {
+    @private(file)
+    data: Vec(T),
+}
+
+/// Priority queue operations on [`BinaryHeap`].
+extend BinaryHeap($T) where PartialOrd(T) {
+    /// Creates an empty [`BinaryHeap`] bound to `context.allocator` without allocating memory.
+    @inline
+    new :: fn() -> Self = .{ data = Vec(T).new() }
+
+    /// Creates an empty [`BinaryHeap`] with pre-allocated capacity for at least [`cap`] elements.
+    @inline
+    withCapacity :: fn(cap: usize) -> Self = .{ data = Vec(T).withCapacity(cap) }
+
+    /// Builds a [`BinaryHeap`] in-place from an existing [`Vec`] in $O(n)$ time (Floyd's heapify).
+    fromVec :: fn(vec: move Vec(T)) -> Self {
+        heap := Self.{ data = vec }
+        n := heap.data.len()
+        if n > 1 {
+            i := n >>% 1
+            while i > 0 {
+                i = i -% 1
+                heap.siftDownRange(i, n)
+            }
+        }
+        return heap
+    }
+
+    /// Returns the number of elements in the heap.
+    @inline
+    len :: fn(in self) -> usize = self.data.len()
+
+    /// Returns the allocated capacity of the backing buffer.
+    @inline
+    cap :: fn(in self) -> usize = self.data.cap()
+
+    /// Returns `true` if the heap contains zero elements.
+    @inline
+    isEmpty :: fn(in self) -> bool = self.data.isEmpty()
+
+    /// Borrows the underlying heap array in arbitrary heap order.
+    @inline
+    asSlice :: fn(in self) -> []T from (self) = self.data.asSlice()
+
+    /// Returns a copy of the greatest element in the heap, or `.none` if empty ($O(1)$).
+    @inline
+    peek :: fn(in self) -> Option(T) where Copy(T) = self.data.get(0)
+
+    /// Ensures capacity for at least [`additional`] more elements without reallocating.
+    @inline
+    reserve :: fn(inout self, additional: usize) {
+        self.data.reserve(additional)
+    }
+
+    /// Shrinks the backing buffer to fit the current number of elements.
+    @inline
+    shrinkToFit :: fn(inout self) {
+        self.data.shrinkToFit()
+    }
+
+    /// Removes all elements (running destructors if `T` needs drop) while keeping capacity.
+    @inline
+    clear :: fn(inout self) {
+        self.data.clear()
+    }
+
+    /// Pushes [`value`] onto the heap in $O(\log n)$ time.
+    push :: fn(inout self, value: move T) {
+        pos := self.data.len()
+        self.data.push(move value)
+        self.siftUp(pos)
+    }
+
+    /// Removes and returns the greatest element from the heap, or `.none` if empty ($O(\log n)$).
+    pop :: fn(inout self) -> Option(T) {
+        n := self.data.len()
+        if n == 0 {
+            return .none
+        }
+        if n == 1 {
+            return self.data.pop()
+        }
+        self.data.swap(0, n -% 1)
+        out := self.data.pop()
+        self.siftDownRange(0, n -% 1)
+        return out
+    }
+
+    /// Replaces the greatest element with [`value`] and returns the previous greatest element in a single sift-down ($O(\log n)$).
+    ///
+    /// If the heap is empty, pushes [`value`] and returns `.none`.
+    replace :: fn(inout self, value: move T) -> Option(T) {
+        n := self.data.len()
+        if n == 0 {
+            self.data.push(move value)
+            return .none
+        }
+        #if isZst(T) {
+            old := self.data.pop()
+            self.data.push(move value)
+            return old
+        }
+        ptr := self.data.asSlice().asPtr()
+        old := unsafe { ptr.read() }
+        unsafe { ptr.write(move value) }
+        self.siftDownRange(0, n)
+        return .some(old)
+    }
+
+    /// Consumes the heap and returns a [`Vec`] sorted in ascending order via in-place heapsort ($O(n \log n)$, zero extra allocations).
+    intoSortedVec :: fn(move self) -> Vec(T) {
+        h := self
+        end := h.data.len()
+        while end > 1 {
+            end = end -% 1
+            h.data.swap(0, end)
+            h.siftDownRange(0, end)
+        }
+        return h.intoVec()
+    }
+
+    /// Consumes the heap and returns its underlying [`Vec`] in arbitrary heap order ($O(1)$).
+    @inline
+    intoVec :: fn(move self) -> Vec(T) = self.data
+
+    /// Restores the max-heap invariant by sifting element at [`startPos`] upward using hole-sifting.
+    @private
+    siftUp :: fn(inout self, startPos: usize) {
+        #if isZst(T) {
+            return
+        }
+        if startPos == 0 {
+            return
+        }
+        ptr := self.data.asSlice().asPtr()
+        val := unsafe { ptr.add(startPos).read() }
+        pos := startPos
+        while pos > 0 {
+            parent := (pos -% 1) >>% 1
+            if unsafe { ptr.add(parent).deref() } < val {
+                unsafe { copyNonOverlapping(ptr.add(pos), ptr.add(parent), 1) }
+                pos = parent
+            } else {
+                break
+            }
+        }
+        unsafe { ptr.add(pos).write(move val) }
+    }
+
+    /// Restores the max-heap invariant in `[startPos, end)` by sifting downward using hole-sifting.
+    @private
+    siftDownRange :: fn(inout self, startPos: usize, end: usize) {
+        #if isZst(T) {
+            return
+        }
+        ptr := self.data.asSlice().asPtr()
+        val := unsafe { ptr.add(startPos).read() }
+        pos := startPos
+        while true {
+            left := (pos <<% 1) +% 1
+            if left >= end {
+                break
+            }
+            right := left +% 1
+            best := left
+            if right < end && unsafe { ptr.add(left).deref() } < unsafe { ptr.add(right).deref() } {
+                best = right
+            }
+            if val < unsafe { ptr.add(best).deref() } {
+                unsafe { copyNonOverlapping(ptr.add(pos), ptr.add(best), 1) }
+                pos = best
+            } else {
+                break
+            }
+        }
+        unsafe { ptr.add(pos).write(move val) }
+    }
+}
+
+/// Deep copy of [`BinaryHeap`] into a newly allocated buffer.
+extend BinaryHeap($T): Clone where PartialOrd(T) && Clone(T) {
+    /// Returns a freshly allocated heap containing clones of all elements in `self`.
+    @inline
+    clone :: fn(in self) -> Self = .{ data = self.data.clone() }
+}
