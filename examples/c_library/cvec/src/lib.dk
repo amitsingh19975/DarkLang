@@ -1,0 +1,14 @@
+c :: use @c("cvec.h")
+
+Vec2 :: struct {
+    x: i32,
+    y: i32,
+}
+
+scaledDot :: fn(a: Vec2, b: Vec2) -> i32 {
+    return unsafe { c.cvec_dot(a.x, a.y, b.x, b.y) }
+}
+
+scaledLenSq :: fn(v: Vec2) -> i32 {
+    return unsafe { c.cvec_len_sq(v.x, v.y) }
+}

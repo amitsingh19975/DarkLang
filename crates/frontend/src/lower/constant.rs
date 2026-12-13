@@ -721,6 +721,12 @@ impl<'a> FnCx<'a> {
                     (EntityKind::Enum, Some(Header::Enum(_)), CtValue::Variant { ty: e, index }) if *e == entity => {
                         self.serialize_enum_into_bytes(lw, n, bytes, relocs, at, ty, ir_ty.ir(), *index, &[])
                     }
+                    (EntityKind::Enum, Some(Header::Enum(h)), CtValue::Member(name)) => {
+                        let Some(idx) = h.variants.iter().position(|var| var.name == *name) else {
+                            return Err(self.not_yet(n, "unknown enum variant in slice"));
+                        };
+                        self.serialize_enum_into_bytes(lw, n, bytes, relocs, at, ty, ir_ty.ir(), idx as u32, &[])
+                    }
                     (EntityKind::Enum, Some(Header::Enum(_)), CtValue::VariantOf { ty: e, index, payload })
                         if *e == entity =>
                     {

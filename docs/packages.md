@@ -1,0 +1,156 @@
+# Packages, Dependencies, & Native C/C++ Libraries (`pkg.dk`)
+
+Dark packages are regular folders of `.dk` files with an optional `pkg.dk` setup script. Every dependency is mounted under its declared package name (`use <name>...`) and resolved into a strict DAG with deterministic lockfile pinning for git dependencies and capability-based permissions controlled by the root `build.dk`.
+
+---
+
+## Declaring Dependencies in `build.dk`
+
+Add local path or git dependencies using `w.dependency(name, source, permissions = ...)`:
+
+```dark
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = "src", entry = "main.dk")
+
+    // Local path dependency (always rebuilt on change; never pinned in dark.lock)
+    _ = w.dependency("core_math", .path("../core_math"))
+
+    // Git dependency (fetched into ~/.dark/cache and pinned in dark.lock)
+    _ = w.dependency("json", .git(.{
+        url = "https://github.com/example/dark-json.git",
+        tag = .some("v1.2.0"),       // or `branch = .some("main")`, or `commit = .some("...")`
+    }))
+
+    // Restrict capabilities explicitly
+    _ = w.dependency("untrusted", .path("../untrusted"), permissions = [])
+    _ = w.dependency("cvec", .path("../cvec"), permissions = [.native])
+
+    b.default(&w)
+}
+```
+
+### Dependency Resolution Rules
+
+- **Root overrides**: If a transitive dependency and the root `build.dk` both declare the same package name, the root `build.dk` wins.
+- **Diamond conflicts**: If two packages declare the same dependency name pointing to different sources without a root override, the build fails with a conflict diagnostic.
+- **Cycle detection**: Circular dependency graphs (`a -> b -> a`) are rejected with the full cycle path.
+- **Git cache & lockfile (`dark.lock`)**:
+  - Git repos are cloned into `~/.dark/cache` (overridable via `DARK_CACHE_DIR`).
+  - On first fetch, the resolved commit SHA and content hash are pinned in `dark.lock`. Subsequent builds stay pinned even if upstream branches advance.
+  - Run `dark update` to re-fetch git dependencies and refresh `dark.lock`.
+  - Local path dependencies inside a git dependency cannot escape outside that git repository.
+
+---
+
+## Capability Permissions
+
+Permissions are granted exclusively by the root `build.dk` (libraries cannot escalate their own privileges):
+
+| Call in root `build.dk` | Granted permissions |
+|---|---|
+| `w.dependency("foo", source)` *(omitted)* | **All permissions enabled** (`.all`) |
+| `w.dependency("foo", source, permissions = [])` | **No permissions** (fully sandboxed) |
+| `w.dependency("foo", source, permissions = [.native])` | **Only `.native`** (can compile/link C libs & `pkg-config`, cannot pass raw `flags`) |
+| `w.dependency("foo", source, permissions = [.native, .rawFlags])` | **`.native` + `.rawFlags`** |
+
+Available `Permission` variants:
+- `.fsRead(glob)` — read files matching a glob relative to the package root
+- `.fsWrite(glob)` — write files matching a glob relative to the package root
+- `.net(host)` — network access to a host pattern
+- `.process(cmd)` — spawn an external tool/process
+- `.native` — compile C/C++ libraries (`p.cLibrary`), link native libraries (`p.link*`), or resolve `pkg-config` (`p.linkPkgConfig`)
+- `.rawFlags` — pass raw compiler flags in `CLibConfig.flags`
+- `.all` — grant all capabilities (default when `permissions` is omitted)
+
+Inside a library's `pkg.dk`, the granted capabilities are readable at compile time via `b.info().permissions` (`fsRead`, `fsWrite`, `net`, `process`, `native`, `rawFlags`) so a library can adapt cleanly (e.g. falling back to pure Dark when `.native` is withheld).
+
+---
+
+## Writing a Library `pkg.dk`
+
+A library with plain `.dk` files in `.` or `src/` needs **no `pkg.dk` at all**. Add `pkg.dk` with `setup :: fn(p: inout b.Package)` when a package needs custom source layout, generated modules, transitive dependencies, package preludes, defines, or native C/C++ libraries:
+
+```dark
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    // 1. Mount directories, individual files, or in-memory generated Dark code
+    p.addDir("src")
+    p.addFile("extra/helpers.dk", module = "helpers")
+
+    simdWidth := if b.info().mode == .release { 8 } else { 4 }
+    p.addSource("config", f"SIMD_WIDTH :: {simdWidth}\n")
+
+    // 2. Declare transitive dependencies
+    p.dependency("core_math", .path("../core_math"))
+
+    // 3. Export a package prelude (auto-imported into dependents unless removed in build.dk)
+    p.addPrelude("prelude")
+
+    // 4. Export compile-time defines
+    p.define("RENDERER_API", "1")
+
+    // 5. Adapt to root-granted permissions via b.info().permissions
+    if b.info().permissions.native {
+        p.define("RENDERER_BACKEND", "native")
+        p.link("z")
+    } else {
+        p.define("RENDERER_BACKEND", "software")
+    }
+}
+```
+
+`pkg.dk` runs in an isolated VM exposing only the restricted `Package` API and validates that all file/directory paths stay inside the package directory (no `..` traversal or absolute paths).
+
+### Standard Library as a Package
+
+`std` itself includes [std/pkg.dk](file:///Users/amitsingh/Desktop/code/rust/dark-lang/crates/frontend/src/stdlib/std/pkg.dk) declaring its directory and automatic preludes (`std.core.prelude`, `std.prelude`), matching the same package model used by external libraries.
+
+---
+
+## Native C/C++ Libraries (`cLibrary` & `linkPkgConfig`)
+
+Both `Workspace` (`w.cLibrary` / `w.linkPkgConfig`) and `Package` (`p.cLibrary` / `p.linkPkgConfig`) can compile and link native C/C++ code directly — no external CMake or Makefile required.
+
+### `cLibrary(cfg: CLibConfig)`
+
+```dark
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.cLibrary(.{
+        name = "cvec",
+        sources = ["vendor/*.c"],        // Supports literal paths, `*`, and `**` globs
+        include = ["vendor"],            // Auto-registered for `use @c(...)`
+        defines = ["CVEC_SCALE=10"],     // Passed as -DCVEC_SCALE=10
+        flags = [],                      // Extra compiler flags (requires `.rawFlags` in pkg.dk)
+        cpp = false,                     // true compiles with `c++` and links libc++/libstdc++
+    })
+}
+```
+
+What the toolchain does automatically:
+1. Compiles each source with `cc` (or `c++` when `cpp = true`; respects `CC` / `CXX` env vars) into cached `build/c/<name>/*.o`, skipping objects whose source, header mtimes, and flags hash are unchanged.
+2. Archives objects into `build/c/lib<name>.a` via `ar rcs` (if `sources` is empty, acts as a header-only library and only registers `include` dirs).
+3. Registers every `include` directory with the Clang importer so Dark code can import headers by bare name with zero paths:
+   ```dark
+   c :: use @c("cvec.h")
+   ```
+4. Links the static archive into executables and `dark test` binaries automatically.
+
+### `linkPkgConfig(name: str)`
+
+```dark
+w.linkPkgConfig("sqlite3")   // or p.linkPkgConfig("sqlite3") in pkg.dk (requires `.native`)
+```
+
+Invokes `pkg-config --cflags --libs <name>`, registering `-I` directories for `use @c(...)` and forwarding `-l`, `-L`, `-framework`, `-Wl,...`, and `-pthread` flags to the linker.
+
+---
+
+## Examples
+
+- [examples/packages](file:///Users/amitsingh/Desktop/code/rust/dark-lang/examples/packages/README.md) — 3-package DAG (`app -> renderer -> core_math`) with `p.addSource`, `p.addPrelude`, and `b.info().permissions`.
+- [examples/c_library](file:///Users/amitsingh/Desktop/code/rust/dark-lang/examples/c_library/README.md) — Both `w.cLibrary` (workspace) and `p.cLibrary` (package) wired into `use @c(...)` with `dark run` and `dark test`.

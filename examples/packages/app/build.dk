@@ -6,9 +6,9 @@ b :: use std.build
 build :: fn(w: inout b.Workspace) {
     w.package(path = "src", entry = "main.dk")
 
-    // Grant `.native` by default, or pass `-D software=true` to run `renderer` without `.native`:
+    // Grant `.native` by default, or pass `-D software=true` to run `renderer` with no permissions (`[]`):
     if w.option("software") is .some(_) {
-        _ = w.dependency("renderer", .path("../renderer"))
+        _ = w.dependency("renderer", .path("../renderer"), permissions = [])
     } else {
         _ = w.dependency("renderer", .path("../renderer"), permissions = [.native])
     }

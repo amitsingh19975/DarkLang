@@ -1,0 +1,22 @@
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+
+    // Compile a C library directly in the root workspace.
+    w.cLibrary(.{
+        name = "helper",
+        sources = ["native/*.c"],
+        include = ["native"],
+    })
+
+    // Depend on a Dark package that compiles its own C library.
+    // Omitting `permissions` enables all capabilities; pass `permissions = []` to deny all,
+    // or `permissions = [.native]` to grant only native compilation/linking.
+    _ = w.dependency("cvec", .path("../cvec"))
+
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+    w.plugin(b.plugin.test)
+}

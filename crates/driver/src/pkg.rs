@@ -14,6 +14,7 @@ use dark_lang_frontend::units::entity::EntityKind;
 use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
 use dark_lang_frontend::workspace::{BuildPermissions, Workspace};
 
+use crate::clib::{CLibSpec, decode_c_lib_spec, validate_rel_path};
 use crate::compile::JobConfig;
 use crate::git::{DepOrigin, GitDep, Lockfile, fetch_git_dep};
 use crate::{vm_fields, vm_str};
@@ -28,6 +29,8 @@ pub(crate) struct PkgSetupOutput {
     pub links: Vec<(i64, String)>,
     pub deps: Vec<(String, DepOrigin)>,
     pub preludes: Vec<String>,
+    pub c_libs: Vec<CLibSpec>,
+    pub pkg_configs: Vec<String>,
 }
 
 /// A resolved local-path dependency together with its `setup` output.
@@ -58,7 +61,9 @@ fn has_pkg_setup(pkg_dir: &Path) -> Result<bool, String> {
 
 fn has_granted_permission(granted: &[(u8, String)], kind: u8, pattern: &str) -> bool {
     granted.iter().any(|(gk, gpat)| {
-        *gk == kind && (gpat.is_empty() || gpat == "*" || gpat == "**" || gpat == pattern)
+        *gk == 255
+            || (*gk == kind
+                && (gpat.is_empty() || gpat == "*" || gpat == "**" || gpat == pattern))
     })
 }
 
@@ -463,6 +468,50 @@ fn run_pkg_setup(
         let state = out.clone();
         vm.add_host_function("__dark_build_pkg_clear_preludes", move |_args| {
             state.lock().expect("not poisoned").preludes.clear();
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        let perms = granted_vec.clone();
+        let pname = pkg_name_owned.clone();
+        let pdir = pkg_dir.to_path_buf();
+        vm.add_host_function("__dark_build_pkg_c_library", move |args| {
+            let spec = decode_c_lib_spec(args.get(1).ok_or("missing CLibConfig")?, pdir.clone())?;
+            if !has_granted_permission(&perms, 4, "") {
+                return Err(format!(
+                    "package `{pname}` tried to compile C/C++ library `{}` without `.native` permission (grant it in root `build.dk` via `permissions = [.native]`)",
+                    spec.name
+                ));
+            }
+            if !spec.flags.is_empty() && !has_granted_permission(&perms, 5, "") {
+                return Err(format!(
+                    "package `{pname}` tried to pass raw C/C++ compiler flags for `{}` without `.rawFlags` permission (grant it in root `build.dk` via `permissions = [.native, .rawFlags]`)",
+                    spec.name
+                ));
+            }
+            for s in &spec.sources {
+                validate_rel_path(&pname, s)?;
+            }
+            for inc in &spec.include {
+                validate_rel_path(&pname, inc)?;
+            }
+            state.lock().expect("not poisoned").c_libs.push(spec);
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        let perms = granted_vec.clone();
+        let pname = pkg_name_owned.clone();
+        vm.add_host_function("__dark_build_pkg_link_pkg_config", move |args| {
+            let name = vm_str(args.get(1).ok_or("missing name")?)?;
+            if !has_granted_permission(&perms, 4, "") {
+                return Err(format!(
+                    "package `{pname}` tried to link pkg-config library `{name}` without `.native` permission (grant it in root `build.dk` via `permissions = [.native]`)"
+                ));
+            }
+            state.lock().expect("not poisoned").pkg_configs.push(name);
             Ok(Value::Int(0))
         })?;
     }

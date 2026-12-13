@@ -1,0 +1,10 @@
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.cLibrary(.{
+        name = "cvec",
+        sources = ["vendor/*.c"],
+        include = ["vendor"],
+        defines = ["CVEC_SCALE=10"],
+    })
+}

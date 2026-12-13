@@ -803,8 +803,8 @@ DepSpec :: struct {
     name:        str,
     /// Where the dependency's sources live.
     source:      DepSource,
-    /// Capabilities granted to this dependency by the root `build.dk` (empty by default).
-    permissions: []Permission = [],
+    /// Capabilities granted to this dependency by the root `build.dk` (all enabled by default; pass `[]` for none).
+    permissions: []Permission = [.all],
 }
 
 /// Capability granted to a dependency by the root `build.dk` (e.g. `w.dependency("z", .path(...), permissions = [.native])`).
@@ -821,6 +821,24 @@ Permission :: enum {
     native,
     /// Pass raw compiler or linker flags.
     rawFlags,
+    /// Grant all capabilities (default when `permissions` is omitted; pass `permissions = []` for none).
+    all,
+}
+
+/// Configuration for compiling a C or C++ static library via `cc` / `c++`.
+CLibConfig :: struct {
+    /// Output archive name (produces cached `build/c/lib<name>.a`).
+    name:    str,
+    /// C/C++ source files or globs relative to the package root (e.g. `["vendor/*.c"]`).
+    sources: []str = [],
+    /// Include directories relative to the package root (automatically registered for `use @c(...)`).
+    include: []str = [],
+    /// Preprocessor defines (`-DFOO` or `-DFOO=1`).
+    defines: []str = [],
+    /// Extra raw C/C++ compiler flags (requires `.rawFlags` permission in external `pkg.dk`).
+    flags:   []str = [],
+    /// Compile as C++ (`c++`) instead of C (`cc`).
+    cpp:     bool  = false,
 }
 
 /// Native linker selection.
@@ -1096,6 +1114,14 @@ extend Job {
     @compiler(Build.Job.updateDeps)
     updateDeps :: fn(self) -> bool
 
+    /// Compiles and links a C/C++ static library described by [`cfg`], registering its include dirs for `use @c(...)`.
+    @compiler(Build.Job.addCLib)
+    addCLib :: fn(self, cfg: CLibConfig)
+
+    /// Resolves a system library via `pkg-config --cflags --libs <name>` and links it.
+    @compiler(Build.Job.linkPkgConfig)
+    linkPkgConfig :: fn(self, name: str)
+
     @private
     @compiler(Build.Job.grantDepPermission)
     grantDepPermissionRaw :: fn(self, name: str, kind: u8, pattern: str)
@@ -1109,6 +1135,7 @@ extend Job {
             .process(pat) => self.grantDepPermissionRaw(name, 3u8, pat),
             .native       => self.grantDepPermissionRaw(name, 4u8, ""),
             .rawFlags     => self.grantDepPermissionRaw(name, 5u8, ""),
+            .all          => self.grantDepPermissionRaw(name, 255u8, "*"),
         }
     }
 
@@ -1289,6 +1316,14 @@ extend Package {
     /// Clears all preludes exported by this package.
     @compiler(Build.Package.clearPreludes)
     clearPreludes :: fn(inout self)
+
+    /// Compiles and links a C/C++ static library inside this package (requires `.native`; non-empty `flags` requires `.rawFlags`).
+    @compiler(Build.Package.cLibrary)
+    cLibrary :: fn(inout self, cfg: CLibConfig)
+
+    /// Resolves and links a system library via `pkg-config` (requires `.native`).
+    @compiler(Build.Package.linkPkgConfig)
+    linkPkgConfig :: fn(inout self, name: str)
 }
 
 // =====================================================================================================================

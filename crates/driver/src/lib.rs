@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use dark_lang_dil::vm::{Value, Vm};
 
+mod clib;
 mod compile;
 mod git;
 mod pkg;
@@ -187,6 +188,8 @@ struct CompileJob {
     extra_modules: Vec<(String, String)>,
     deps: Vec<(String, git::DepOrigin)>,
     dep_permissions: Vec<(String, u8, String)>,
+    c_libs: Vec<clib::CLibSpec>,
+    pkg_configs: Vec<String>,
     // Test runner & unified bidirectional event channel
     test_enabled: bool,
     test_skip_slow: bool,
@@ -308,7 +311,7 @@ fn vm_u8_slice(v: &Value) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
-fn vm_str_slice(v: &Value) -> Result<Vec<String>, String> {
+pub(crate) fn vm_str_slice(v: &Value) -> Result<Vec<String>, String> {
     let [_, aligned, offset, size, stride] = vm_memref_words(v)?;
     let len = size.max(0) as usize;
     if len == 0 || aligned == 0 {
@@ -871,6 +874,26 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.dep_permissions.push((name, kind, pattern));
+        Ok(Value::Int(0))
+    })?;
+
+    let (state, base) = (asked.clone(), root.clone());
+    vm.add_host_function("__dark_build_job_add_c_lib", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let spec = clib::decode_c_lib_spec(args.get(1).ok_or("missing CLibConfig")?, base.clone())?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.c_libs.push(spec);
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_link_pkg_config", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let name = vm_str(args.get(1).ok_or("missing name")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.pkg_configs.push(name);
         Ok(Value::Int(0))
     })?;
 

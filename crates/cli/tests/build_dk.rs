@@ -723,7 +723,7 @@ main :: fn() {
     std::fs::write(unauth_lib.join("lib.dk"), "x :: 1\n").unwrap();
     std::fs::write(
         unauth_app.join("build.dk"),
-        "b :: use std.build\nbuild :: fn(w: inout b.Workspace) {\n    w.package(path = \".\", entry = \"main.dk\")\n    _ = w.dependency(\"unauth_lib\", .path(\"../unauth_lib\"))\n    w.plugin(b.plugin.check)\n}\n",
+        "b :: use std.build\nbuild :: fn(w: inout b.Workspace) {\n    w.package(path = \".\", entry = \"main.dk\")\n    _ = w.dependency(\"unauth_lib\", .path(\"../unauth_lib\"), permissions = [])\n    w.plugin(b.plugin.check)\n}\n",
     )
     .unwrap();
     std::fs::write(unauth_app.join("main.dk"), "main :: fn() {}\n").unwrap();
@@ -863,6 +863,181 @@ main :: fn() {
 
     let r3 = dark_cached(&["run"]);
     assert!(r3.contains("GREET=v2"), "expected v2 output after `dark update`, got:\n{r3}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn c_library_builds_archives_wires_use_c_and_enforces_permissions() {
+    let base = std::env::temp_dir().join(format!("dark_clib_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let cvec = base.join("cvec");
+    let app = base.join("app");
+    std::fs::create_dir_all(cvec.join("vendor")).unwrap();
+    std::fs::create_dir_all(cvec.join("src")).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+
+    // C library header + source using a macro define passed via CLibConfig.defines.
+    std::fs::write(
+        cvec.join("vendor/cvec.h"),
+        "int cvec_dot(int ax, int ay, int bx, int by);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cvec.join("vendor/cvec.c"),
+        r#"
+#include "cvec.h"
+#ifndef CVEC_SCALE
+#define CVEC_SCALE 1
+#endif
+int cvec_dot(int ax, int ay, int bx, int by) {
+    return (ax * bx + ay * by) * CVEC_SCALE;
+}
+"#,
+    )
+    .unwrap();
+
+    // Library pkg.dk compiles vendor/*.c with -DCVEC_SCALE=10 and registers vendor/ as include dir.
+    std::fs::write(
+        cvec.join("pkg.dk"),
+        r#"
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.cLibrary(.{
+        name = "cvec",
+        sources = ["vendor/*.c"],
+        include = ["vendor"],
+        defines = ["CVEC_SCALE=10"],
+    })
+}
+"#,
+    )
+    .unwrap();
+
+    // Library Dark code imports cvec.h by bare header name via `use @c("cvec.h")` (no path needed!).
+    std::fs::write(
+        cvec.join("src/lib.dk"),
+        r#"
+c :: use @c("cvec.h")
+
+scaledDot :: fn(ax: i32, ay: i32, bx: i32, by: i32) -> i32 {
+    return unsafe { c.cvec_dot(ax, ay, bx, by) }
+}
+"#,
+    )
+    .unwrap();
+
+    // App main.dk + test calling cvec.scaledDot.
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+use std.io.{ println }
+use std.testing.{ test, assert }
+use cvec.{ scaledDot }
+
+main :: fn() {
+    println(f"DOT={scaledDot(2i32, 3i32, 4i32, 5i32)}")
+}
+
+#[test]
+cvecDotWorks :: fn() {
+    assert(scaledDot(2i32, 3i32, 4i32, 5i32) == 230i32)
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Omitting `permissions` enables all capabilities by default -> `dark run` and `dark test` succeed.
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("cvec", .path("../cvec"))
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.test)
+}
+"#,
+    )
+    .unwrap();
+
+    let run_out = dark(&app, &["run"]);
+    assert!(
+        run_out.contains("DOT=230"),
+        "expected `DOT=230` from compiled C library, got:\n{run_out}"
+    );
+    assert!(
+        app.join("build/c/libcvec.a").is_file(),
+        "expected static archive `build/c/libcvec.a` to be created"
+    );
+
+    let test_out = dark(&app, &["test"]);
+    assert!(
+        test_out.contains("1 passed") && !test_out.contains("failed"),
+        "expected `dark test` to pass with C library, got:\n{test_out}"
+    );
+
+    // 2. Passing `permissions = []` denies all permissions -> `p.cLibrary(...)` must be rejected.
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("cvec", .path("../cvec"), permissions = [])
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}
+"#,
+    )
+    .unwrap();
+    let denied_native = dark(&app, &["build"]);
+    assert!(
+        denied_native.contains("without `.native` permission"),
+        "expected `.native` permission denial, got:\n{denied_native}"
+    );
+
+    // 3. Passing raw `flags` with only `.native` (no `.rawFlags`) must be rejected.
+    std::fs::write(
+        cvec.join("pkg.dk"),
+        r#"
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.cLibrary(.{
+        name = "cvec",
+        sources = ["vendor/*.c"],
+        include = ["vendor"],
+        defines = ["CVEC_SCALE=10"],
+        flags = ["-Wall"],
+    })
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("cvec", .path("../cvec"), permissions = [.native])
+    w.plugin(b.plugin.build)
+}
+"#,
+    )
+    .unwrap();
+    let denied_raw = dark(&app, &["build"]);
+    assert!(
+        denied_raw.contains("without `.rawFlags` permission"),
+        "expected `.rawFlags` permission denial, got:\n{denied_raw}"
+    );
 
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -1,0 +1,30 @@
+use std.io.{ println }
+use std.testing.{ test, assert }
+use cvec.{ Vec2, scaledDot, scaledLenSq }
+
+helper :: use @c("helper.h")
+
+clamp :: fn(v: i32, lo: i32, hi: i32) -> i32 {
+    return unsafe { helper.helper_clamp(v, lo, hi) }
+}
+
+main :: fn() {
+    a := Vec2.{ x = 2i32, y = 3i32 }
+    b := Vec2.{ x = 4i32, y = 5i32 }
+    dot := scaledDot(a, b)
+    lenSq := scaledLenSq(a)
+    clamped := clamp(dot, 0i32, 200i32)
+    println(f"scaledDot = {dot}")
+    println(f"scaledLenSq = {lenSq}")
+    println(f"clamped = {clamped}")
+}
+
+#[test]
+cvecAndHelperWork :: fn() {
+    a := Vec2.{ x = 2i32, y = 3i32 }
+    b := Vec2.{ x = 4i32, y = 5i32 }
+    assert(scaledDot(a, b) == 230i32)
+    assert(scaledLenSq(a) == 130i32)
+    assert(clamp(230i32, 0i32, 200i32) == 200i32)
+    assert(clamp(-5i32, 0i32, 200i32) == 0i32)
+}

@@ -217,6 +217,8 @@ pub(crate) struct JobConfig {
     pub extra_modules: Vec<(String, String)>,
     pub deps: Vec<(String, crate::git::DepOrigin)>,
     pub dep_permissions: Vec<(String, u8, String)>,
+    pub c_libs: Vec<crate::clib::CLibSpec>,
+    pub pkg_configs: Vec<String>,
 }
 
 impl JobConfig {
@@ -254,6 +256,8 @@ impl JobConfig {
             extra_modules: job.extra_modules.clone(),
             deps: job.deps.clone(),
             dep_permissions: job.dep_permissions.clone(),
+            c_libs: job.c_libs.clone(),
+            pkg_configs: job.pkg_configs.clone(),
         }
     }
 
@@ -462,29 +466,78 @@ fn add_extra_sources(
     Ok(())
 }
 
+#[derive(Default)]
+struct DepArtifacts {
+    links: Vec<(i64, String)>,
+    preludes: Vec<String>,
+    c_libs: Vec<crate::clib::CLibSpec>,
+    pkg_configs: Vec<String>,
+}
+
+/// Builds all declared C/C++ libraries and resolves `pkg-config` entries, registering their
+/// header search directories with `dark_lang_clang_import` (for `use @c(...)`) and returning
+/// `(extra_link_libs, extra_link_args)` for the AOT linker.
+fn prepare_native_libs(
+    root: &Path,
+    is_release: bool,
+    root_c_libs: &[crate::clib::CLibSpec],
+    dep_c_libs: &[crate::clib::CLibSpec],
+    root_pkg_configs: &[String],
+    dep_pkg_configs: &[String],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut link_libs = Vec::new();
+    let mut link_args = Vec::new();
+
+    for spec in root_c_libs.iter().chain(dep_c_libs.iter()) {
+        let (archive_opt, include_dirs) = crate::clib::build_c_library(root, spec, is_release)?;
+        for dir in &include_dirs {
+            dark_lang_clang_import::add_default_search_dir(dir);
+        }
+        if let Some(archive) = archive_opt {
+            link_args.push(archive.to_string_lossy().into_owned());
+            if spec.cpp {
+                let cpp_lib = if cfg!(target_os = "macos") { "c++" } else { "stdc++" };
+                if !link_libs.iter().any(|l| l == cpp_lib) {
+                    link_libs.push(cpp_lib.to_owned());
+                }
+            }
+        }
+    }
+
+    for name in root_pkg_configs.iter().chain(dep_pkg_configs.iter()) {
+        let (include_dirs, pc_libs, pc_args) = crate::clib::resolve_pkg_config(name)?;
+        for dir in &include_dirs {
+            dark_lang_clang_import::add_default_search_dir(dir);
+        }
+        link_libs.extend(pc_libs);
+        link_args.extend(pc_args);
+    }
+
+    Ok((link_libs, link_args))
+}
+
 /// Resolves the transitive local-path dependency graph (via `pkg.dk` static `dependencies`),
 /// runs any library `pkg.dk` `setup(p: inout Package)` in a restricted VM, loads each dependency
 /// into its own frontend package (`fe.add_package(name)`), applies package defines, and returns
-/// any native links requested by dependencies.
+/// any native links, preludes, C libraries, and pkg-config entries requested by dependencies.
 fn add_package_deps(
     fe: &mut Frontend,
     root: &Path,
     cfg: &JobConfig,
     lib_dir: &str,
     files: &mut Vec<FileId>,
-) -> Result<(Vec<(i64, String)>, Vec<String>), String> {
+) -> Result<DepArtifacts, String> {
     if cfg.deps.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(DepArtifacts::default());
     }
     let resolved = crate::pkg::resolve_and_setup_deps(root, cfg, lib_dir, false)?;
-    let mut extra_links = Vec::new();
-    let mut pkg_preludes = Vec::new();
+    let mut artifacts = DepArtifacts::default();
     for dep in resolved {
         let dep_pkg = fe.add_package(&dep.name);
         let setup_out = dep.setup;
         for p in &setup_out.preludes {
-            if !pkg_preludes.contains(p) {
-                pkg_preludes.push(p.clone());
+            if !artifacts.preludes.contains(p) {
+                artifacts.preludes.push(p.clone());
             }
         }
 
@@ -495,11 +548,13 @@ fn add_package_deps(
             if kind == 3 {
                 // Search path relative to this dependency's directory.
                 let full = dep.dir.join(&name);
-                extra_links.push((kind, full.to_string_lossy().into_owned()));
+                artifacts.links.push((kind, full.to_string_lossy().into_owned()));
             } else {
-                extra_links.push((kind, name));
+                artifacts.links.push((kind, name));
             }
         }
+        artifacts.c_libs.extend(setup_out.c_libs);
+        artifacts.pkg_configs.extend(setup_out.pkg_configs);
 
         let has_explicit_sources = !setup_out.dirs.is_empty()
             || !setup_out.files.is_empty()
@@ -570,7 +625,7 @@ fn add_package_deps(
             }
         }
     }
-    Ok((extra_links, pkg_preludes))
+    Ok(artifacts)
 }
 
 fn emit_phase(tx: Option<&Sender<HostEvent>>, phase: i64, label: &str) {
@@ -753,8 +808,16 @@ pub(crate) fn compile_artifact_in_process(
         }
     }
     add_extra_sources(&mut fe, app, root, cfg, &mut files)?;
-    let (dep_links, dep_preludes) = add_package_deps(&mut fe, root, cfg, lib_dir, &mut files)?;
-    apply_effective_preludes(&mut fe, cfg, &dep_preludes);
+    let dep_artifacts = add_package_deps(&mut fe, root, cfg, lib_dir, &mut files)?;
+    let (native_link_libs, native_link_args) = prepare_native_libs(
+        root,
+        cfg.mode == 1,
+        &cfg.c_libs,
+        &dep_artifacts.c_libs,
+        &cfg.pkg_configs,
+        &dep_artifacts.pkg_configs,
+    )?;
+    apply_effective_preludes(&mut fe, cfg, &dep_artifacts.preludes);
 
     emit_phase(event_tx, 0, file_name);
     let keys: Vec<_> = files
@@ -921,7 +984,7 @@ pub(crate) fn compile_artifact_in_process(
         let entry_return = if starts { EntryReturn::Start } else { entry_return };
 
         let (mut link_libs, mut link_args) = cfg.collect_link_args();
-        for (lk, name) in &dep_links {
+        for (lk, name) in &dep_artifacts.links {
             match lk {
                 2 => {
                     link_args.push("-framework".to_owned());
@@ -931,6 +994,8 @@ pub(crate) fn compile_artifact_in_process(
                 _ => link_libs.push(name.clone()),
             }
         }
+        link_libs.extend(native_link_libs);
+        link_args.extend(native_link_args);
         let out_path = (!output_rel.is_empty()).then(|| root.join(output_rel));
         if let Some(ref p) = out_path
             && let Some(parent) = p.parent()
@@ -1010,8 +1075,16 @@ pub(crate) fn compile_test_binary_in_process(
         }
     }
     add_extra_sources(&mut scan_fe, app, root, cfg, &mut files)?;
-    let (_, dep_preludes) = add_package_deps(&mut scan_fe, root, cfg, lib_dir, &mut files)?;
-    apply_effective_preludes(&mut scan_fe, cfg, &dep_preludes);
+    let scan_deps = add_package_deps(&mut scan_fe, root, cfg, lib_dir, &mut files)?;
+    let (native_link_libs, native_link_args) = prepare_native_libs(
+        root,
+        cfg.mode == 1,
+        &cfg.c_libs,
+        &scan_deps.c_libs,
+        &cfg.pkg_configs,
+        &scan_deps.pkg_configs,
+    )?;
+    apply_effective_preludes(&mut scan_fe, cfg, &scan_deps.preludes);
 
     let keys: Vec<_> = files
         .iter()
@@ -1219,8 +1292,8 @@ pub(crate) fn compile_test_binary_in_process(
             }
         }
         add_extra_sources(&mut fe, app2, root, cfg, &mut extra2)?;
-        let (dep_links, dep_preludes2) = add_package_deps(&mut fe, root, cfg, lib_dir, &mut extra2)?;
-        apply_effective_preludes(&mut fe, cfg, &dep_preludes2);
+        let dep_artifacts2 = add_package_deps(&mut fe, root, cfg, lib_dir, &mut extra2)?;
+        apply_effective_preludes(&mut fe, cfg, &dep_artifacts2.preludes);
         let key2 = fe.key(UnitId::File(prog2), FileStage::Imported);
         if let Outcome::Stuck(report) = fe.run(&[key2]) {
             return Err(format!("test build stuck: {report:?}"));
@@ -1258,7 +1331,7 @@ pub(crate) fn compile_test_binary_in_process(
             let _ = std::fs::create_dir_all(parent);
         }
         let (mut link_libs, mut link_args) = cfg.collect_link_args();
-        for (lk, name) in &dep_links {
+        for (lk, name) in &dep_artifacts2.links {
             match lk {
                 2 => {
                     link_args.push("-framework".to_owned());
@@ -1268,6 +1341,8 @@ pub(crate) fn compile_test_binary_in_process(
                 _ => link_libs.push(name.clone()),
             }
         }
+        link_libs.extend(native_link_libs);
+        link_args.extend(native_link_args);
         emit_phase(Some(event_tx), 5, file_name);
         let aot_opts = AotOptions {
             opt_level: cfg.opt_level(),

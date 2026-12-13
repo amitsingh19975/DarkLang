@@ -29,7 +29,7 @@ use.export std.core.compiler.{
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
     TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
-    LinkKind, LinkSpec, LinkOptions, GitSource, DepSource, DepSpec, Permission,
+    LinkKind, LinkSpec, LinkOptions, CLibConfig, GitSource, DepSource, DepSpec, Permission,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
 }
 
@@ -399,6 +399,81 @@ SourceMount :: struct {
     name: str = "",
 }
 
+/// Owned copy of [`CLibConfig`] stored inside [`PackageSpec`] so slice literals passed inside
+/// `build(w)` outlive the `build` stack frame until `applyToJob` runs.
+@private
+OwnedCLib :: struct {
+    name:    str,
+    sources: Vec(str),
+    include: Vec(str),
+    defines: Vec(str),
+    flags:   Vec(str),
+    cpp:     bool,
+}
+
+@private
+cloneStrSlice :: fn(xs: []str) -> Vec(str) {
+    result := Vec(str).new()
+    for i in 0..xs.len() {
+        result.push(xs[i])
+    }
+    return result
+}
+
+extend OwnedCLib {
+    fromConfig :: fn(cfg: CLibConfig) -> Self = .{
+        name = cfg.name,
+        sources = cloneStrSlice(cfg.sources),
+        include = cloneStrSlice(cfg.include),
+        defines = cloneStrSlice(cfg.defines),
+        flags = cloneStrSlice(cfg.flags),
+        cpp = cfg.cpp,
+    }
+
+    toConfig :: fn(in self) -> CLibConfig from(self) = .{
+        name = self.name,
+        sources = self.sources.asSlice(),
+        include = self.include.asSlice(),
+        defines = self.defines.asSlice(),
+        flags = self.flags.asSlice(),
+        cpp = self.cpp,
+    }
+}
+
+@private
+OwnedDep :: struct {
+    name:        str,
+    source:      DepSource,
+    permissions: Vec(Permission),
+}
+
+@private
+clonePermSlice :: fn(xs: []Permission) -> Vec(Permission) {
+    result := Vec(Permission).new()
+    for i in 0..xs.len() {
+        result.push(xs[i])
+    }
+    return result
+}
+
+extend OwnedDep {
+    applyToJob :: fn(in self, job: Job) {
+        match self.source {
+            .path(dir) => job.addDepPath(self.name, dir),
+            .git(g) => job.addDepGit(
+                self.name,
+                g.url,
+                g.tag.unwrapOr(""),
+                g.branch.unwrapOr(""),
+                g.commit.unwrapOr(""),
+            ),
+        }
+        for j in 0..self.permissions.len() {
+            job.grantDepPermission(self.name, self.permissions[j])
+        }
+    }
+}
+
 /// Package-level configuration (sources, preludes, defines, native links, and dependencies)
 /// embedded inside [`Workspace`] via `using pkg: PackageSpec`.
 PackageSpec :: struct {
@@ -423,7 +498,11 @@ PackageSpec :: struct {
     /// Module directories explicitly globbed and mounted via [`PackageSpec.addModule`].
     extraModules:    Vec(SourceMount),
     /// Declared external package dependencies (via [`PackageSpec.dependency`]).
-    deps:            Vec(DepSpec),
+    deps:            Vec(OwnedDep),
+    /// C/C++ static libraries compiled via [`PackageSpec.cLibrary`].
+    cLibs:           Vec(OwnedCLib),
+    /// System libraries resolved via `pkg-config` ([`PackageSpec.linkPkgConfig`]).
+    pkgConfigs:      Vec(str),
 }
 
 extend PackageSpec {
@@ -445,6 +524,8 @@ extend PackageSpec {
             extraFiles = .new(),
             extraModules = .new(),
             deps = .new(),
+            cLibs = .new(),
+            pkgConfigs = .new(),
         }
     }
 
@@ -503,20 +584,23 @@ extend PackageSpec {
     }
 
     /// Declares (or overrides) a package dependency importable via `use <name>...`.
+    ///
+    /// When `permissions` is omitted, all capabilities are enabled (`.all`). Pass `permissions = []` to deny all.
     dependency :: fn(
         inout self,
         name: str,
         source: DepSource,
-        permissions: []Permission = [],
+        permissions: []Permission = [.all],
     ) -> DepSpec from(name, source, permissions) {
         spec := DepSpec.{ name, source, permissions }
+        owned := OwnedDep.{ name, source, permissions = clonePermSlice(permissions) }
         for i in 0..self.deps.len() {
             if self.deps[i].name == name {
-                self.deps[i] = spec
+                self.deps[i] = owned
                 return spec
             }
         }
-        self.deps.push(spec)
+        self.deps.push(owned)
         return spec
     }
 
@@ -560,6 +644,16 @@ extend PackageSpec {
         self.links.push(.{ name = path, kind = .searchPath })
     }
 
+    /// Compiles and links a C/C++ static library into every artifact, registering its include dirs for `use @c(...)`.
+    cLibrary :: fn(inout self, cfg: CLibConfig) {
+        self.cLibs.push(OwnedCLib.fromConfig(cfg))
+    }
+
+    /// Resolves and links a system library via `pkg-config --cflags --libs <name>`.
+    linkPkgConfig :: fn(inout self, name: str) {
+        self.pkgConfigs.push(name)
+    }
+
     /// Applies this package's preludes, manual files/modules, dependencies, defines, and links to [`job`].
     applyToJob :: fn(self, job: Job) {
         if self.customPreludes {
@@ -582,20 +676,7 @@ extend PackageSpec {
             job.addModule(m.path, name = m.name)
         }
         for i in 0..self.deps.len() {
-            d := self.deps[i]
-            match d.source {
-                .path(dir) => job.addDepPath(d.name, dir),
-                .git(g) => job.addDepGit(
-                    d.name,
-                    g.url,
-                    g.tag.unwrapOr(""),
-                    g.branch.unwrapOr(""),
-                    g.commit.unwrapOr(""),
-                ),
-            }
-            for j in 0..d.permissions.len() {
-                job.grantDepPermission(d.name, d.permissions[j])
-            }
+            self.deps[i].applyToJob(job)
         }
         for i in 0..self.constants.len() {
             c := self.constants[i]
@@ -604,6 +685,12 @@ extend PackageSpec {
         }
         for i in 0..self.links.len() {
             job.link(self.links[i])
+        }
+        for i in 0..self.cLibs.len() {
+            job.addCLib(self.cLibs[i].toConfig())
+        }
+        for i in 0..self.pkgConfigs.len() {
+            job.linkPkgConfig(self.pkgConfigs[i])
         }
     }
 }
@@ -862,11 +949,13 @@ extend Workspace {
     addModule :: fn(inout self, dir: str, name: str = "") = self.pkg.addModule(dir, name)
 
     /// Declares (or overrides) a package dependency importable via `use <name>...` (delegates to [`Workspace.pkg`]).
+    ///
+    /// When `permissions` is omitted, all capabilities are enabled (`.all`). Pass `permissions = []` to deny all.
     dependency :: fn(
         inout self,
         name: str,
         source: DepSource,
-        permissions: []Permission = [],
+        permissions: []Permission = [.all],
     ) -> DepSpec from(name, source, permissions) = self.pkg.dependency(name, source, permissions)
 
     /// Defines a string compile-time constant inherited by all artifacts (delegates to [`Workspace.pkg`]).
@@ -892,6 +981,12 @@ extend Workspace {
 
     /// Adds a native library search directory (`-L<path>`) for every artifact (delegates to [`Workspace.pkg`]).
     addLibraryPath :: fn(inout self, path: str) = self.pkg.addLibraryPath(path)
+
+    /// Compiles and links a C/C++ static library (delegates to [`Workspace.pkg`]).
+    cLibrary :: fn(inout self, cfg: CLibConfig) = self.pkg.cLibrary(cfg)
+
+    /// Resolves and links a system library via `pkg-config` (delegates to [`Workspace.pkg`]).
+    linkPkgConfig :: fn(inout self, name: str) = self.pkg.linkPkgConfig(name)
 
     /// Appends a raw linker argument string inherited by all artifacts (`--link-arg`).
     addLinkArg :: fn(inout self, arg: str) {

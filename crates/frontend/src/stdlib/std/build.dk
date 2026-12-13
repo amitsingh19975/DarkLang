@@ -30,7 +30,7 @@ use.export std.core.compiler.{
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
     TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
-    LinkKind, LinkSpec, LinkOptions, GitSource, DepSource, DepSpec, Permission, Package,
+    LinkKind, LinkSpec, LinkOptions, CLibConfig, GitSource, DepSource, DepSpec, Permission, Package,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
 }
 
@@ -225,20 +225,7 @@ finish :: fn(r: inout Runner) {
     if r.commandName == "update" {
         job := Job.new()
         for i in 0..r.w.deps.len() {
-            d := r.w.deps[i]
-            match d.source {
-                .path(dir) => job.addDepPath(d.name, dir),
-                .git(g) => job.addDepGit(
-                    d.name,
-                    g.url,
-                    g.tag.unwrapOr(""),
-                    g.branch.unwrapOr(""),
-                    g.commit.unwrapOr(""),
-                ),
-            }
-            for j in 0..d.permissions.len() {
-                job.grantDepPermission(d.name, d.permissions[j])
-            }
+            r.w.deps[i].applyToJob(job)
         }
         ok := job.updateDeps()
         r.w.releasePlugins()
