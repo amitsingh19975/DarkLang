@@ -1348,6 +1348,19 @@ impl Frontend {
     pub fn set_workspace(&mut self, workspace: Workspace) {
         self.session.workspace = workspace;
         self.session.trusted_declared = false;
+        self.session.forms = None;
+    }
+
+    /// Registers `file` as a priority syntax-form file (`addSyntax`): parsed first and blocking
+    /// before other files. When `prelude` is `true`, its exported syntax forms are auto-imported
+    /// globally (group 0) without requiring `use.syntax`.
+    pub fn add_syntax_file(&mut self, file: FileId, prelude: bool) {
+        if let Some(existing) = self.session.workspace.syntax_files.iter_mut().find(|(f, _)| *f == file) {
+            existing.1 |= prelude;
+        } else {
+            self.session.workspace.syntax_files.push((file, prelude));
+        }
+        self.session.forms = None;
     }
 
     /// Overrides the compilation target (updating layout rules and default `link_libc` accordingly).

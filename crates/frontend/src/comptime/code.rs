@@ -1336,4 +1336,44 @@ impl<'a> Folder<'a> {
             _ => self.bad(caller_env, call_node, "a `Code` result"),
         }
     }
+
+    /// Evaluates a user-defined `fn.syntax` form body in `form_file` with its captures bound as `Code` nodes
+    /// pointing to `caller_file`.
+    pub(crate) fn eval_syntax_form(
+        &mut self,
+        caller_file: FileId,
+        call_node: NodeId,
+        form_file: FileId,
+        form_body: NodeId,
+        captures: &[(IdentifierId, NodeId)],
+    ) -> Result<CtCode, Stop> {
+        // Ensure the declaring file is parsed before folding its syntax form body.
+        if self.s.sources.get(form_file).tree.get().is_none() {
+            return Err(Stop::Wait(self.stages.key(
+                crate::units::UnitId::File(form_file),
+                crate::units::FileStage::Parsed,
+            )));
+        }
+        let mut inner = Env::new(form_file);
+        for &(cap_name, cap_node) in captures {
+            inner.bind(
+                cap_name,
+                CtValue::Code(Box::new(CtCode::Node { file: caller_file, node: cap_node })),
+            );
+        }
+        let result = if self.tree(form_file).kind(form_body) == K::Block {
+            match self.fold_block_flow(&mut inner, form_body)? {
+                BlockFlow::Value(v) | BlockFlow::Return(v) => v,
+            }
+        } else {
+            self.fold(&inner, form_body)?
+        };
+        match result {
+            CtValue::Code(code) => Ok(*code),
+            _ => {
+                let caller_env = Env::new(caller_file);
+                self.bad(&caller_env, call_node, "a `Code` result")
+            }
+        }
+    }
 }

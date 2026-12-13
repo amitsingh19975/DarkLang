@@ -71,8 +71,9 @@ If a `build.dk` declares its own `main :: fn(args: []str) -> i32`, the driver ru
 // Set root package directory and default entry file
 w.package(path = "src", entry = "main.dk")
 
-// Manually mount an individual .dk file or glob a directory as a module
+// Manually mount an individual .dk file, a priority syntax-form file, or a directory as a module
 w.addFile("generated/version.dk", module = "version")
+w.addSyntax("syntax.dk", prelude = true) // Parsed first and blocking; prelude = true auto-imports globally
 w.addModule("extra_utils", name = "utils")
 
 // Register multiple artifacts

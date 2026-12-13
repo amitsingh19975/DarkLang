@@ -1487,3 +1487,99 @@ main :: fn() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn package_add_syntax_parses_first_and_blocks_before_dependents() {
+    let base = std::env::temp_dir().join(format!("dark_add_syntax_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dsl = base.join("dsl");
+    let app = base.join("app");
+    std::fs::create_dir_all(&dsl).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+
+    // Package `dsl` registers `syntax.dk` via `p.addSyntax("syntax.dk")` so it parses FIRST and blocking.
+    std::fs::write(
+        dsl.join("pkg.dk"),
+        r#"
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.addSyntax("syntax.dk", prelude = true)
+    p.addDir(".")
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dsl.join("syntax.dk"),
+        r#"
+builtin :: use @compiler(builtin)
+when :: fn.syntax(when, c: .expr, then: .block) -> stmt {
+    builtin.node.if(c, then)
+}
+unless :: fn.syntax(unless, c: .expr, body: .block) -> stmt {
+    return #code {
+        if !(#insert(c)) {
+            #insert(body)
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    // Both `dsl/lib.dk` and `app/main.dk` use `when` and `unless` WITHOUT any manual `use.syntax`!
+    std::fs::write(
+        dsl.join("lib.dk"),
+        r#"
+choose :: fn(active: bool) -> i64 {
+    res: i64 = 10
+    when active {
+        res = 42
+    }
+    unless active {
+        res = 99
+    }
+    return res
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("dsl", .path("../dsl"))
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+use std.io.{ println }
+use dsl.{ choose }
+
+main :: fn() {
+    x := choose(true)
+    y := choose(false)
+    unless x != 42 {
+        println(f"WHEN={x} UNLESS={y}")
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let out = dark(&app, &["run"]);
+    assert!(
+        out.contains("WHEN=42 UNLESS=99"),
+        "expected `WHEN=42 UNLESS=99` using syntax forms from p.addSyntax(prelude = true), got:\n{out}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

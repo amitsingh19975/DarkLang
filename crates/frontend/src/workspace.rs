@@ -14,7 +14,7 @@ use dark_lang_adt::map::FastMap;
 use dark_lang_features::{cpu::CpuArch, os::OperatingSystem, target::TargetSpec};
 
 use crate::comptime::value::CtValue;
-use crate::ids::PackageId;
+use crate::ids::{FileId, PackageId};
 
 /// Active build profile (discriminants match `core.compiler.BuildMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -200,6 +200,10 @@ pub struct Workspace {
     /// `core`'s), so its own files import its own forms explicitly (`use.syntax .syntax`). Any other package's forms
     /// need `use.syntax`.
     pub trusted: Vec<PackageId>,
+    /// Explicit syntax-form files registered via `addSyntax(path, prelude = ...)` as `(file, is_prelude)`.
+    /// All entries parse first and block before other files; entries with `is_prelude == true` are
+    /// automatically active globally (group 0) without requiring `use.syntax`.
+    pub syntax_files: Vec<(FileId, bool)>,
     /// Optional explicit list of automatic prelude module paths (e.g. `["std.core.prelude", "std.prelude"]`,
     /// `["my_prelude"]`, or `[]` to disable all automatic preludes for user packages). When `None`, defaults to
     /// `std.core.prelude` and `std.prelude` when present.

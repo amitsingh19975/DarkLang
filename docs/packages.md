@@ -92,7 +92,11 @@ A library with plain `.dk` files in `.` or `src/` needs **no `pkg.dk` at all**. 
 b :: use std.build
 
 setup :: fn(p: inout b.Package) {
-    // 1. Mount directories, individual files, or in-memory generated Dark code
+    // 1. Register syntax-form files parsed FIRST and blocking before other files
+    //    Pass `prelude = true` to auto-import its syntax forms globally (no `use.syntax` needed).
+    p.addSyntax("src/syntax.dk", prelude = true)
+
+    // 2. Mount directories, individual files, or in-memory generated Dark code
     p.addDir("src")
     p.addFile("extra/helpers.dk", module = "helpers")
 

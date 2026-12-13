@@ -1118,6 +1118,12 @@ extend Job {
     @compiler(Build.Job.addFile)
     addFile :: fn(self, path: str, module: str = "")
 
+    /// Registers a syntax-form `.dk` file that is parsed and compiled to grammar FIRST (blocking
+    /// before other files). When [`prelude`] is `true`, its syntax forms are auto-imported globally
+    /// without requiring `use.syntax`.
+    @compiler(Build.Job.addSyntax)
+    addSyntax :: fn(self, path: str, module: str = "", prelude: bool = false)
+
     /// Globs all `.dk` files inside directory [`dir`] and mounts them as a module (under [`name`], or derived from [`dir`] if empty).
     @compiler(Build.Job.addModule)
     addModule :: fn(self, dir: str, name: str = "")
@@ -1284,6 +1290,12 @@ extend Package {
     /// Adds a single `.dk` file [`path`] (relative to this package's root) under optional module path [`module`].
     @compiler(Build.Package.addFile)
     addFile :: fn(inout self, path: str, module: str = "")
+
+    /// Registers a syntax-form `.dk` file [`path`] (relative to this package's root) that is parsed
+    /// and compiled to grammar FIRST (blocking before other files). When [`prelude`] is `true`, its
+    /// syntax forms are auto-imported globally without requiring `use.syntax`.
+    @compiler(Build.Package.addSyntax)
+    addSyntax :: fn(inout self, path: str, module: str = "", prelude: bool = false)
 
     /// Adds generated Dark source text directly into this package under [`module`] without writing to disk.
     @compiler(Build.Package.addSource)

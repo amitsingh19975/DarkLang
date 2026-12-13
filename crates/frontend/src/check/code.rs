@@ -137,6 +137,48 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Evaluates a user-defined `fn.syntax` form body (one that returns `#code { ... }` instead of
+    /// `builtin.node.*`) and checks the expanded code hygienically at `n`.
+    pub(super) fn expand_user_form(
+        &mut self,
+        n: NodeId,
+        form: &crate::syntax::forms::Form,
+        src_file: FileId,
+        body_node: NodeId,
+    ) -> Visit {
+        if let Some(CtValue::Code(code)) = self.walk.evaluated_code.get(&n).cloned() {
+            return self.finish_code_expansion(n, *code, &form.name);
+        }
+        let mut captures: SmallVec<[(IdentifierId, NodeId); 4]> = SmallVec::new();
+        let cap_names = form.items.iter().filter_map(|item| match item {
+            crate::syntax::forms::Item::Cap(name, _) => Some(name.as_str()),
+            _ => None,
+        });
+        for (cap_name, cap_node) in cap_names.zip(self.tree.nodes(n)) {
+            let id = self.s.stores.identifiers().intern(cap_name);
+            captures.push((id, cap_node));
+        }
+        let (res, problems, emitted) = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.generic = self.instance.is_none();
+            let res = folder.eval_syntax_form(self.walk.file, n, src_file, body_node, &captures);
+            (res, folder.problems, folder.emitted_diags)
+        };
+        match res {
+            Ok(code) => {
+                self.drain_emitted_diags(n, emitted);
+                self.walk.evaluated_code.insert(n, CtValue::Code(Box::new(code.clone())));
+                self.finish_code_expansion(n, code, &form.name)
+            }
+            Err(Stop::Wait(k)) => Visit::Wait(k),
+            Err(Stop::Generic) if self.instance.is_none() => Visit::Done(self.unit()),
+            Err(_) => {
+                self.drain_emitted_diags(n, emitted);
+                self.report_fold_errors(n, problems)
+            }
+        }
+    }
+
     /// Handles `#insert(expr)`: inside an expanded `#code { ... }` quote, resolves from `self.quote_splices`;
     /// outside a quote, evaluates `expr` at compile time and splices the resulting `Code` or constant value.
     pub(super) fn insert_expr(&mut self, n: NodeId) -> Visit {

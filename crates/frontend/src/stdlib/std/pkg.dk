@@ -5,6 +5,7 @@
 b :: use std.build
 
 setup :: fn(p: inout b.Package) {
+    p.addSyntax("core/syntax.dk", prelude = true)
     p.addDir(".")
     p.addPrelude("core.prelude")
     p.addPrelude("prelude")

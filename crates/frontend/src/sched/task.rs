@@ -97,9 +97,11 @@ impl ParseTask {
             .iter()
             .position(|&p| p == file.package)
             .unwrap_or(trusted.len());
+        let syntax_pos = s.workspace.syntax_files.iter().position(|&(f, _)| f == self.file);
         let imports = file.syntax_imports();
         if imports.is_empty()
             && upto == trusted.len()
+            && syntax_pos.is_none()
             && let Some(forms) = &s.forms
         {
             return Ok((forms.clone(), false));
@@ -110,6 +112,20 @@ impl ParseTask {
             .iter()
             .flat_map(|&p| s.sources.files_of(p))
             .collect();
+        // Explicit `addSyntax(..., prelude = true)` files: a trusted package (`upto < trusted.len()`) only sees
+        // prelude syntax files from earlier trusted packages; non-trusted packages see all earlier prelude syntax files.
+        let syntax_upto = syntax_pos.unwrap_or(s.workspace.syntax_files.len());
+        for &(sf, is_prelude) in &s.workspace.syntax_files[..syntax_upto] {
+            if !is_prelude {
+                continue;
+            }
+            if upto < trusted.len() && !trusted[..upto].contains(&s.sources.get(sf).package) {
+                continue;
+            }
+            if !trusted_files.contains(&sf) {
+                trusted_files.push(sf);
+            }
+        }
         // Non-`core` modules inside the `std` package implicitly see `std.core.*` syntax forms.
         if s.workspace.std == Some(file.package) && !file.is_core_module() {
             trusted_files.extend(
@@ -159,7 +175,7 @@ impl ParseTask {
                 .get_or_init(|| {
                     let mut f = Forms::default();
                     if let (Some(tree), Some(tokens)) = (target_sf.tree.get(), target_sf.lexed.get()) {
-                        f.add_file(tree, tokens, 1, false);
+                        f.add_file(*target_file, tree, tokens, 1, false);
                     }
                     f
                 })
@@ -172,7 +188,7 @@ impl ParseTask {
         let add = |forms: &mut Forms, f: FileId, group: u8, namespaced: bool| {
             let source = s.sources.get(f);
             if let (Some(tree), Some(tokens)) = (source.tree.get(), source.lexed.get()) {
-                forms.add_file(tree, tokens, group, namespaced);
+                forms.add_file(f, tree, tokens, group, namespaced);
             }
         };
         // the trusted packages' first: of two forms with one pattern, the first added wins
@@ -189,7 +205,7 @@ impl ParseTask {
         }
         forms.set_imports(groups);
         let forms = Arc::new(forms);
-        let cacheable = imports.is_empty() && upto == trusted.len();
+        let cacheable = imports.is_empty() && upto == trusted.len() && syntax_pos.is_none();
         Ok((forms, cacheable))
     }
 

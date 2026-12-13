@@ -401,6 +401,13 @@ SourceMount :: struct {
     name: str = "",
 }
 
+@private
+SyntaxMount :: struct {
+    path:    str,
+    name:    str,
+    prelude: bool,
+}
+
 /// Owned copy of [`CLibConfig`] stored inside [`PackageSpec`] so slice literals passed inside
 /// `build(w)` outlive the `build` stack frame until `applyToJob` runs.
 @private
@@ -528,6 +535,8 @@ PackageSpec :: struct {
     customPreludes:  bool,
     /// Individual `.dk` source files explicitly added via [`PackageSpec.addFile`].
     extraFiles:      Vec(SourceMount),
+    /// Priority syntax-form `.dk` files added via [`PackageSpec.addSyntax`] (parsed first and blocking).
+    syntaxFiles:     Vec(SyntaxMount),
     /// Module directories explicitly globbed and mounted via [`PackageSpec.addModule`].
     extraModules:    Vec(SourceMount),
     /// Declared external package dependencies (via [`PackageSpec.dependency`]).
@@ -559,6 +568,7 @@ extend PackageSpec {
             preludesCleared = false,
             customPreludes = false,
             extraFiles = .new(),
+            syntaxFiles = .new(),
             extraModules = .new(),
             deps = .new(),
             registry = .none,
@@ -615,6 +625,12 @@ extend PackageSpec {
     /// Manually adds a single `.dk` source file to the package.
     addFile :: fn(inout self, path: str, module: str = "") {
         self.extraFiles.push(.{ path, name = module })
+    }
+
+    /// Registers a syntax-form `.dk` file that is parsed first and blocks until its grammar is ready.
+    /// When [`prelude`] is `true`, its syntax forms are auto-imported globally without `use.syntax`.
+    addSyntax :: fn(inout self, path: str, module: str = "", prelude: bool = false) {
+        self.syntaxFiles.push(.{ path, name = module, prelude })
     }
 
     /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module.
@@ -719,6 +735,10 @@ extend PackageSpec {
         for i in 0..self.extraFiles.len() {
             f := self.extraFiles[i]
             job.addFile(f.path, module = f.name)
+        }
+        for i in 0..self.syntaxFiles.len() {
+            sf := self.syntaxFiles[i]
+            job.addSyntax(sf.path, module = sf.name, prelude = sf.prelude)
         }
         for i in 0..self.extraModules.len() {
             m := self.extraModules[i]
@@ -1004,6 +1024,9 @@ extend Workspace {
 
     /// Manually adds a single `.dk` source file to the workspace's package (delegates to [`Workspace.pkg`]).
     addFile :: fn(inout self, path: str, module: str = "") = self.pkg.addFile(path, module)
+
+    /// Registers a syntax-form `.dk` file parsed first and blocking (delegates to [`Workspace.pkg`]).
+    addSyntax :: fn(inout self, path: str, module: str = "", prelude: bool = false) = self.pkg.addSyntax(path, module, prelude)
 
     /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module (delegates to [`Workspace.pkg`]).
     addModule :: fn(inout self, dir: str, name: str = "") = self.pkg.addModule(dir, name)

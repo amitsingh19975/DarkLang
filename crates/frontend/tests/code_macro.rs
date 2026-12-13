@@ -50,7 +50,7 @@ const CORE_FILES: &[&str] = &[
     "fmt.dk",
     "loop.dk",
     "meta.dk",
-    "build.dk",
+    "time.dk",
 ];
 
 fn setup_with_config(src: &str, mode: BuildMode, safety_checks: bool) -> (Frontend, Arc<StringConsumer>, FileId) {

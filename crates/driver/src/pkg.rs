@@ -25,6 +25,7 @@ use crate::{vm_fields, vm_str};
 pub(crate) struct PkgSetupOutput {
     pub dirs: Vec<(String, String)>,
     pub files: Vec<(String, String)>,
+    pub syntax_files: Vec<(String, String, bool)>,
     pub sources: Vec<(String, String)>,
     pub defines: Vec<(String, String)>,
     pub links: Vec<(i64, String)>,
@@ -409,6 +410,18 @@ fn run_pkg_setup(
             let module = vm_str(args.get(2).ok_or("missing module")?)?;
             validate_pkg_rel_path(&pname, &path)?;
             state.lock().expect("not poisoned").files.push((path, module));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        let pname = pkg_name_owned.clone();
+        vm.add_host_function("__dark_build_pkg_add_syntax", move |args| {
+            let path = vm_str(args.get(1).ok_or("missing path")?)?;
+            let module = vm_str(args.get(2).ok_or("missing module")?)?;
+            let prelude = args.get(3).map_or(Ok(0), Value::int)? != 0;
+            validate_pkg_rel_path(&pname, &path)?;
+            state.lock().expect("not poisoned").syntax_files.push((path, module, prelude));
             Ok(Value::Int(0))
         })?;
     }

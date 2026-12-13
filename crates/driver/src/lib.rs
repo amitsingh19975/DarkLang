@@ -191,6 +191,7 @@ struct CompileJob {
     added_preludes: Vec<String>,
     removed_preludes: Vec<String>,
     extra_files: Vec<(String, String)>,
+    syntax_files: Vec<(String, String, bool)>,
     extra_modules: Vec<(String, String)>,
     deps: Vec<(String, git::DepOrigin)>,
     registry: Option<String>,
@@ -803,6 +804,18 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.extra_files.push((path, module));
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_add_syntax", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let path = vm_str(args.get(1).ok_or("missing path")?)?;
+        let module = vm_str(args.get(2).ok_or("missing module")?)?;
+        let prelude = args.get(3).map_or(Ok(0), Value::int)? != 0;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.syntax_files.push((path, module, prelude));
         Ok(Value::Int(0))
     })?;
 

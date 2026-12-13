@@ -928,7 +928,13 @@ impl<'a> Desugarer<'a> {
                         Ok(self.node(Kind::Unit, self.unit(), n))
                     }
                 }
-                _ => Err(self.not_yet(n, "this form")),
+                _ => {
+                    if let Some(exp) = self.side.expansion(n) {
+                        self.desugar_expansion(n, exp)
+                    } else {
+                        Err(self.not_yet(n, "this form"))
+                    }
+                }
             },
             K::Var | K::Const | K::Discard | K::Return | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
             kind => Err(self.not_yet(n, &format!("`{}`", kind.name()))),

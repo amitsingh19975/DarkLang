@@ -243,6 +243,7 @@ pub(crate) struct JobConfig {
     pub added_preludes: Vec<String>,
     pub removed_preludes: Vec<String>,
     pub extra_files: Vec<(String, String)>,
+    pub syntax_files: Vec<(String, String, bool)>,
     pub extra_modules: Vec<(String, String)>,
     pub deps: Vec<(String, crate::git::DepOrigin)>,
     pub registry: Option<String>,
@@ -285,6 +286,7 @@ impl JobConfig {
             added_preludes: job.added_preludes.clone(),
             removed_preludes: job.removed_preludes.clone(),
             extra_files: job.extra_files.clone(),
+            syntax_files: job.syntax_files.clone(),
             extra_modules: job.extra_modules.clone(),
             deps: job.deps.clone(),
             registry: job.registry.clone(),
@@ -459,8 +461,21 @@ fn apply_effective_preludes(fe: &mut Frontend, cfg: &JobConfig, pkg_preludes: &[
     fe.session.workspace.preludes = Some(effective);
 }
 
-/// Adds any manually registered `.dk` files (`addFile`) and globbed module directories (`addModule`)
-/// to `app`, skipping files already loaded into the package.
+/// Parses and compiles every registered `addSyntax(...)` file to `FileStage::Grammar` in order,
+/// blocking before any other package or application file is parsed.
+fn compile_syntax_files_blocking(fe: &mut Frontend) -> Result<(), String> {
+    let syntax_files = fe.session.workspace.syntax_files.clone();
+    for (f, _) in syntax_files {
+        let key = fe.key(UnitId::File(f), FileStage::Grammar);
+        if let Outcome::Stuck(report) = fe.run(&[key]) {
+            return Err(format!("syntax file compilation is stuck: {report:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Adds any manually registered `.dk` files (`addFile`), priority syntax files (`addSyntax`),
+/// and globbed module directories (`addModule`) to `app`.
 fn add_extra_sources(
     fe: &mut Frontend,
     app: dark_lang_frontend::ids::PackageId,
@@ -468,6 +483,23 @@ fn add_extra_sources(
     cfg: &JobConfig,
     files: &mut Vec<FileId>,
 ) -> Result<(), String> {
+    for (file_rel, mod_name, prelude) in &cfg.syntax_files {
+        let file_path = root.join(file_rel);
+        let content = std::fs::read_to_string(&file_path)
+            .map_err(|e| format!("can't read syntax file `{}`: {e}", file_path.display()))?;
+        let virtual_rel = if mod_name.is_empty() {
+            file_rel.replace('\\', "/")
+        } else {
+            let mut p = mod_name.replace('.', "/");
+            if !p.ends_with(".dk") {
+                p.push_str(".dk");
+            }
+            p
+        };
+        let fid = fe.add_file(app, &virtual_rel, content);
+        fe.add_syntax_file(fid, *prelude);
+        files.push(fid);
+    }
     for (dir_rel, mount_name) in &cfg.extra_modules {
         let dir_path = root.join(dir_rel);
         let prefix = if mount_name.is_empty() {
@@ -687,6 +719,12 @@ fn compute_build_fingerprint(
         fp.update_str(mod_name);
         fp.update_file_content(&root.join(file_rel));
     }
+    fp.update_u64(cfg.syntax_files.len() as u64);
+    for (file_rel, mod_name, prelude) in &cfg.syntax_files {
+        fp.update_str(mod_name);
+        fp.update_bool(*prelude);
+        fp.update_file_content(&root.join(file_rel));
+    }
     fp.update_u64(cfg.extra_modules.len() as u64);
     for (dir_rel, mount_name) in &cfg.extra_modules {
         fp.update_str(mount_name);
@@ -770,6 +808,26 @@ fn load_resolved_deps(
         artifacts.c_libs.extend(setup_out.c_libs.iter().cloned());
         artifacts.pkg_configs.extend(setup_out.pkg_configs.iter().cloned());
 
+        let mut mounted_syntax = std::collections::HashSet::new();
+        for (file_rel, mod_name, prelude) in &setup_out.syntax_files {
+            let file_path = dep.dir.join(file_rel);
+            let content = std::fs::read_to_string(&file_path)
+                .map_err(|e| format!("can't read package `{}` syntax file `{}`: {e}", dep.name, file_path.display()))?;
+            let virtual_rel = if mod_name.is_empty() {
+                file_rel.replace('\\', "/")
+            } else {
+                let mut p = mod_name.replace('.', "/");
+                if !p.ends_with(".dk") {
+                    p.push_str(".dk");
+                }
+                p
+            };
+            let fid = fe.add_file(dep_pkg, &virtual_rel, content);
+            fe.add_syntax_file(fid, *prelude);
+            files.push(fid);
+            mounted_syntax.insert(virtual_rel);
+        }
+
         let has_explicit_sources = !setup_out.dirs.is_empty()
             || !setup_out.files.is_empty()
             || !setup_out.sources.is_empty();
@@ -792,6 +850,9 @@ fn load_resolved_deps(
                     } else {
                         format!("{}/{rel}", mount_name.replace('.', "/"))
                     };
+                    if mounted_syntax.contains(&virtual_rel) {
+                        continue;
+                    }
                     files.push(fe.add_file(dep_pkg, &virtual_rel, content));
                 }
             }
@@ -808,6 +869,9 @@ fn load_resolved_deps(
                     }
                     p
                 };
+                if mounted_syntax.contains(&virtual_rel) {
+                    continue;
+                }
                 files.push(fe.add_file(dep_pkg, &virtual_rel, content));
             }
             for (mod_name, src_text) in &setup_out.sources {
@@ -835,6 +899,9 @@ fn load_resolved_deps(
             for (rel, content) in package_files(&src_root, None)
                 .map_err(|e| format!("can't read dependency `{}` in {}: {e}", dep.name, src_root.display()))?
             {
+                if mounted_syntax.contains(&rel) {
+                    continue;
+                }
                 files.push(fe.add_file(dep_pkg, &rel, content));
             }
         }
@@ -1068,6 +1135,7 @@ pub(crate) fn compile_artifact_in_process(
     add_extra_sources(&mut fe, app, root, cfg, &mut files)?;
     let dep_artifacts = load_resolved_deps(&mut fe, &resolved_deps, &mut files)?;
     apply_effective_preludes(&mut fe, cfg, &dep_artifacts.preludes);
+    compile_syntax_files_blocking(&mut fe)?;
 
     emit_phase(event_tx, 0, file_name);
     let keys: Vec<_> = files
@@ -1370,6 +1438,7 @@ pub(crate) fn compile_test_binary_in_process(
     add_extra_sources(&mut scan_fe, app, root, cfg, &mut files)?;
     let scan_deps = load_resolved_deps(&mut scan_fe, &resolved_deps, &mut files)?;
     apply_effective_preludes(&mut scan_fe, cfg, &scan_deps.preludes);
+    compile_syntax_files_blocking(&mut scan_fe)?;
 
     let keys: Vec<_> = files
         .iter()
@@ -1579,6 +1648,7 @@ pub(crate) fn compile_test_binary_in_process(
         add_extra_sources(&mut fe, app2, root, cfg, &mut extra2)?;
         let dep_artifacts2 = load_resolved_deps(&mut fe, &resolved_deps, &mut extra2)?;
         apply_effective_preludes(&mut fe, cfg, &dep_artifacts2.preludes);
+        compile_syntax_files_blocking(&mut fe)?;
         let key2 = fe.key(UnitId::File(prog2), FileStage::Imported);
         if let Outcome::Stuck(report) = fe.run(&[key2]) {
             return Err(format!("test build stuck: {report:?}"));

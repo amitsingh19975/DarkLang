@@ -350,14 +350,20 @@ impl ParallelDriver for Session {
             }
         }
         // Pre-build the shared trusted `Forms` table once before a parallel `ParseTask` wave when all trusted
-        // syntax-exporting files have already reached `Grammar`.
-        if self.forms.is_none() && !self.workspace.trusted.is_empty() {
-            let trusted_files: SmallVec<[FileId; 16]> = self
+        // and `addSyntax(..., prelude = true)` files have already reached `Grammar`.
+        let has_prelude_syntax = self.workspace.syntax_files.iter().any(|&(_, p)| p);
+        if self.forms.is_none() && (!self.workspace.trusted.is_empty() || has_prelude_syntax) {
+            let mut trusted_files: SmallVec<[FileId; 16]> = self
                 .workspace
                 .trusted
                 .iter()
                 .flat_map(|&p| self.sources.files_of(p))
                 .collect();
+            for &(sf, is_prelude) in &self.workspace.syntax_files {
+                if is_prelude && !trusted_files.contains(&sf) {
+                    trusted_files.push(sf);
+                }
+            }
             let all_lexed = trusted_files.iter().all(|&f| {
                 let key = stages.key(UnitId::File(f), FileStage::Lexed);
                 stages.status(key).0
@@ -376,7 +382,7 @@ impl ParallelDriver for Session {
                     for &f in &implicit {
                         let source = self.sources.get(f);
                         if let (Some(tree), Some(tokens)) = (source.tree.get(), source.lexed.get()) {
-                            forms.add_file(tree, tokens, 0, false);
+                            forms.add_file(f, tree, tokens, 0, false);
                         }
                     }
                     self.forms = Some(Arc::new(forms));

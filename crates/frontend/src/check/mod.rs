@@ -1026,10 +1026,15 @@ impl Walk {
                     // arm-deciding metadata when needed (`#if` always; plain `if` only in a generic instance).
                     Some(b @ (BuiltinForm::If | BuiltinForm::CtIf)) => {
                         let captures: SmallVec<[NodeId; 4]> = tree.nodes(n).collect();
-                        if tree.kind(captures[1]) == K::Block {
-                            structural_blocks.insert(captures[1]);
+                        if let Some(&then_node) = captures.get(1)
+                            && tree.kind(then_node) == K::Block
+                        {
+                            structural_blocks.insert(then_node);
                         }
-                        let elifs: SmallVec<[NodeId; 4]> = tree.nodes(captures[2]).collect();
+                        let elifs: SmallVec<[NodeId; 4]> = captures
+                            .get(2)
+                            .map(|&el| tree.nodes(el).collect())
+                            .unwrap_or_default();
                         for &e in &elifs {
                             if let Some(eb) = tree.nodes(e).nth(1)
                                 && tree.kind(eb) == K::Block
@@ -1037,12 +1042,15 @@ impl Walk {
                                 structural_blocks.insert(eb);
                             }
                         }
-                        if tree.kind(captures[3]) == K::Block {
-                            structural_blocks.insert(captures[3]);
+                        let else_node = captures.get(3).copied();
+                        if let Some(en) = else_node
+                            && tree.kind(en) == K::Block
+                        {
+                            structural_blocks.insert(en);
                         }
                         if b == BuiltinForm::CtIf || is_instance {
                             let ct = b == BuiltinForm::CtIf;
-                            let last = (tree.kind(captures[3]) != K::None).then_some(captures[3]);
+                            let last = else_node.filter(|&en| tree.kind(en) != K::None);
                             let mut after: SmallVec<[NodeId; 4]> = elifs.clone();
                             after.extend(last);
                             self.arms_bloom |= node_bloom_bit(captures[0]);
@@ -1115,6 +1123,29 @@ impl Walk {
                                 {
                                     structural_blocks.insert(body);
                                 }
+                            }
+                        }
+                    }
+                    None => {
+                        use crate::syntax::forms::{Item, Kind as FormKind, Leaf};
+                        let form = tree.form(n);
+                        let cap_kinds = form.into_iter().flat_map(|f| {
+                            f.items.iter().filter_map(|item| match item {
+                                Item::Cap(_, k) => Some(k),
+                                _ => None,
+                            })
+                        });
+                        for (c, kind) in tree.nodes(n).zip(cap_kinds) {
+                            if tree.kind(c) == K::Block {
+                                structural_blocks.insert(c);
+                            }
+                            if matches!(
+                                kind,
+                                FormKind::Leaf(
+                                    Leaf::Type | Leaf::Pat | Leaf::Iden | Leaf::Token | Leaf::Ssa | Leaf::IrRegion
+                                )
+                            ) {
+                                skip_subtree(tree, side, c);
                             }
                         }
                     }

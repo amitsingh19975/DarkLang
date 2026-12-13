@@ -52,7 +52,7 @@ const CORE_FILES: &[&str] = &[
     "fmt.dk",
     "loop.dk",
     "meta.dk",
-    "build.dk",
+    "time.dk",
 ];
 
 fn setup(src: &str) -> (Frontend, Arc<StringConsumer>, FileId) {

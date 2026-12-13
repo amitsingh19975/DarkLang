@@ -49,15 +49,17 @@ impl<'a> Desugarer<'a> {
         let never = self.s.types.never();
         let captures: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
         let ty = self.side.ty(n).unwrap_or(unit);
-        let has_else = t.kind(captures[3]) != K::None;
+        let has_else = captures.get(3).is_some_and(|&en| t.kind(en) != K::None);
         let is_opt_if = !has_else && ty != unit && ty != never;
         let opt_ty = is_opt_if.then_some(ty);
         let value_target = has_else || is_opt_if;
         let mut arms: SmallVec<[(NodeId, NodeId, NodeId); 4]> = SmallVec::new();
         arms.push((n, captures[0], captures[1]));
-        for arm in t.nodes(captures[2]) {
-            let parts: SmallVec<[NodeId; 2]> = t.nodes(arm).collect();
-            arms.push((arm, parts[0], parts[1]));
+        if let Some(&el) = captures.get(2) {
+            for arm in t.nodes(el) {
+                let parts: SmallVec<[NodeId; 2]> = t.nodes(arm).collect();
+                arms.push((arm, parts[0], parts[1]));
+            }
         }
         let id = self.enter_frame(false, false, Some(self.s.common.if_), opt_ty, value_target);
         let built_res: Result<CoreId, String> = (|| {

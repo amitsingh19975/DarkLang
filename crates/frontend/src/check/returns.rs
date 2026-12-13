@@ -90,8 +90,16 @@ impl Checker<'_> {
     fn if_completes(&self, side: &Side, n: NodeId) -> bool {
         let t = self.tree;
         let compile_time = t.builtin_form(n) == Some(BuiltinForm::CtIf);
-        let (cond, then, else_ifs, otherwise) = (t.child(n, 0), t.child(n, 1), t.child(n, 2), t.child(n, 3));
-        let arms = std::iter::once((cond, then)).chain(t.nodes(else_ifs).map(|arm| (t.child(arm, 0), t.child(arm, 1))));
+        let captures: smallvec::SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+        let (Some(&cond), Some(&then)) = (captures.first(), captures.get(1)) else {
+            return true;
+        };
+        let mut arms: smallvec::SmallVec<[(NodeId, NodeId); 4]> = smallvec::smallvec![(cond, then)];
+        if let Some(&else_ifs) = captures.get(2) {
+            for arm in t.nodes(else_ifs) {
+                arms.push((t.child(arm, 0), t.child(arm, 1)));
+            }
+        }
         let mut any = false;
         for (cond, body) in arms {
             match side.known(cond) {
@@ -102,6 +110,7 @@ impl Checker<'_> {
                 None => any |= self.completes(side, body),
             }
         }
-        any || t.kind(otherwise) == K::None || self.completes(side, otherwise)
+        let otherwise = captures.get(3).copied();
+        any || otherwise.is_none_or(|o| t.kind(o) == K::None || self.completes(side, o))
     }
 }

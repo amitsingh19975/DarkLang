@@ -202,6 +202,10 @@ pub struct Form {
     pub builds: Builds,
     /// Pre-classified `Builds::Node` tag, for O(1) dispatch in the checker.
     pub builtin: Option<BuiltinForm>,
+    /// File where this `fn.syntax` was declared (populated by [`Forms::add_file`]).
+    pub source_file: Option<crate::ids::FileId>,
+    /// Body CST node of this `fn.syntax` (for user-defined `#code` forms expanded at check time).
+    pub body_node: Option<NodeId>,
     /// Where it came from: 0 the trusted packages (always active), `i + 1` the file's `i`-th syntax import (active from
     /// that import on). The parser keeps the active groups as bits.
     pub group: u8,
@@ -772,7 +776,7 @@ impl Forms {
     /// Forms with the same pattern are allowed (a namespaced import reaches any of them): the first added wins, and the
     /// trusted packages' are added first, so they win over an import's. A `@shadow` form wins over the ones before it.
     /// A namespaced import's forms are compared only among themselves.
-    pub fn add_file(&mut self, tree: &Tree, tokens: &Tokens, group: u8, namespaced: bool) {
+    pub fn add_file(&mut self, file: crate::ids::FileId, tree: &Tree, tokens: &Tokens, group: u8, namespaced: bool) {
         for decl in tree.nodes(tree.root()) {
             let read = Reader {
                 tree,
@@ -780,6 +784,7 @@ impl Forms {
                 forms: self,
             };
             if let Some(mut form) = read.form(decl) {
+                form.source_file = Some(file);
                 form.group = group.min(MAX_GROUP);
                 form.namespaced = namespaced;
                 let index = self.forms.len();
@@ -1118,7 +1123,9 @@ impl Reader<'_> {
             }),
         };
         let items = t.nodes(items).filter_map(|i| self.item(i)).collect();
-        let builds = self.builds(t.child(value, 4));
+        let body = t.child(value, 4);
+        let body_node = (t.kind(body) != K::None).then_some(body);
+        let builds = self.builds(body);
         let builtin = match &builds {
             Builds::Node { name, .. } => Some(BuiltinForm::of(name)),
             _ => None,
@@ -1133,6 +1140,8 @@ impl Reader<'_> {
             items,
             builds,
             builtin,
+            source_file: None,
+            body_node,
             group: 0,
             namespaced: false,
             shadow,
