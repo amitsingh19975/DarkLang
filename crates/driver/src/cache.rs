@@ -217,6 +217,13 @@ impl Fingerprint {
                 self.update_bool(o.bool_val);
             }
         }
+        let mut trust_deps: Vec<&String> = cfg.dep_trusted.keys().collect();
+        trust_deps.sort();
+        self.update_u64(trust_deps.len() as u64);
+        for dep_name in trust_deps {
+            self.update_str(dep_name);
+            self.update_bool(cfg.dep_trusted[dep_name]);
+        }
     }
 
     pub fn finish_hex(&self) -> String {

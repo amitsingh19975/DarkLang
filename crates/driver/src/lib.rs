@@ -197,6 +197,7 @@ struct CompileJob {
     registry: Option<String>,
     dep_permissions: Vec<(String, u8, String)>,
     dep_options: std::collections::HashMap<String, Vec<compile::PkgOptionValue>>,
+    dep_trusted: std::collections::HashMap<String, bool>,
     c_libs: Vec<clib::CLibSpec>,
     swift_libs: Vec<clib::SwiftLibSpec>,
     pkg_configs: Vec<String>,
@@ -224,6 +225,8 @@ struct Asked {
     runs: Vec<RunJob>,
     /// Pinned host strings shared directly with the VM as zero-copy `str` slices for the build's lifetime.
     string_arena: Vec<Box<str>>,
+    /// Loaded build plugin commands exported by trusted dependencies' `pkg.dk`.
+    loaded_pkg_plugins: Vec<pkg::LoadedPkgPlugin>,
     /// The status to end with: the last failure's, or the program's that was run.
     status: i32,
 }
@@ -947,6 +950,88 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
             int_val,
             bool_val,
         });
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_set_dep_trusted", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let name = vm_str(args.get(1).ok_or("missing dep name")?)?;
+        let trusted = args.get(2).ok_or("missing trusted")?.int()? != 0;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.dep_trusted.insert(name, trusted);
+        Ok(Value::Int(0))
+    })?;
+
+    let (state, base, lib_for_plugins) = (asked.clone(), root.clone(), lib_dir.clone());
+    vm.add_host_function("__dark_build_job_load_pkg_plugins", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let cfg = {
+            let guard = state.lock().expect("not poisoned");
+            let job = guard.jobs.get(id).ok_or("invalid build job id")?;
+            compile::JobConfig::from_job(job)
+        };
+        match pkg::load_pkg_plugins(&base, &cfg, &lib_for_plugins) {
+            Ok(plugins) => {
+                let n = plugins.len();
+                state.lock().expect("not poisoned").loaded_pkg_plugins = plugins;
+                Ok(Value::Int(n as i64))
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                state.lock().expect("not poisoned").status = 1;
+                Ok(Value::Int(0))
+            }
+        }
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_pkg_plugin_cmd_name", move |args| {
+        let idx = args.get(1).ok_or("missing plugin index")?.int()? as usize;
+        let mut guard = state.lock().expect("not poisoned");
+        let name = guard
+            .loaded_pkg_plugins
+            .get(idx)
+            .map(|p| p.cmd_name.clone())
+            .unwrap_or_default();
+        Ok(rust_str_to_vm(&mut guard.string_arena, &name))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_pkg_plugin_cmd_about", move |args| {
+        let idx = args.get(1).ok_or("missing plugin index")?.int()? as usize;
+        let mut guard = state.lock().expect("not poisoned");
+        let about = guard
+            .loaded_pkg_plugins
+            .get(idx)
+            .map(|p| p.about.clone())
+            .unwrap_or_default();
+        Ok(rust_str_to_vm(&mut guard.string_arena, &about))
+    })?;
+
+    let (state, base, lib_for_run) = (asked.clone(), root.clone(), lib_dir.clone());
+    vm.add_host_function("__dark_build_job_run_pkg_plugin_cmd", move |args| {
+        let idx = args.get(1).ok_or("missing plugin index")?.int()? as usize;
+        let cli_args = vm_str_slice(args.get(2).ok_or("missing args")?)?;
+        let plugin = {
+            let guard = state.lock().expect("not poisoned");
+            guard.loaded_pkg_plugins.get(idx).cloned()
+        };
+        let Some(plugin) = plugin else {
+            return Ok(Value::Int(1));
+        };
+        match pkg::run_pkg_plugin(&plugin, &cli_args, &base, &lib_for_run) {
+            Ok(code) => Ok(Value::Int(i64::from(code))),
+            Err(e) => {
+                eprintln!("error: {e}");
+                state.lock().expect("not poisoned").status = 1;
+                Ok(Value::Int(1))
+            }
+        }
+    })?;
+
+    vm.add_host_function("__dark_build_job_register_pkg_plugin_meta", move |_args| {
         Ok(Value::Int(0))
     })?;
 

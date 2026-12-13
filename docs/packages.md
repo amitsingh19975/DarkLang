@@ -132,10 +132,14 @@ b :: use std.build
 
 setup :: fn(p: inout b.Package) {
     // 1. Register syntax-form files parsed FIRST and blocking before other files
+    // 1. Register syntax files (parsed first and blocking before other files)
     //    Pass `prelude = true` to auto-import its syntax forms globally (no `use.syntax` needed).
     p.addSyntax("src/syntax.dk", prelude = true)
 
-    // 2. Mount directories, individual files, or in-memory generated Dark code
+    // 2. Export a build plugin (ignored when root build.dk sets `trusted = false`)
+    p.addPlugin("plugin.dk")
+
+    // 3. Mount directories, individual files, or in-memory generated Dark code
     p.addDir("src")
     p.addFile("extra/helpers.dk", module = "helpers")
 
@@ -162,6 +166,21 @@ setup :: fn(p: inout b.Package) {
 ```
 
 `pkg.dk` runs in an isolated VM exposing only the restricted `Package` API and validates that all file/directory paths stay inside the package directory (no `..` traversal or absolute paths).
+
+### Package Plugins & `trusted` Gating
+
+A package can export CLI build plugins by calling `p.addPlugin("plugin.dk")` inside `pkg.dk`, where `plugin.dk` exports `plugin` implementing `std.build.Plugin` (`command`, `about`, `run`). Commands from trusted dependencies appear automatically in `dark --help` and run via `dark <command>`.
+
+In the root `build.dk`, pass `trusted = false` on `w.dependency(...)` or `w.dependencyWith(...)` to sandbox an untrusted dependency:
+
+```dark
+_ = w.dependency("untrusted", .path("../untrusted"), trusted = false)
+```
+
+When `trusted = false`:
+- All `p.addPlugin(...)` plugins from that package are **disabled**.
+- All `p.addSyntax(..., prelude = true)` global syntax preludes from that package are **downgraded to `prelude = false`** (callers can still opt in explicitly with `use.syntax untrusted.<mod>`).
+- `permissions` defaults to `[]` (all host capabilities denied unless granular permissions are explicitly passed).
 
 ### Standard Library as a Package
 

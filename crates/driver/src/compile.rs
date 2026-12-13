@@ -68,7 +68,7 @@ fn make_c_argv(prog: &str, run_args: &[String]) -> (Vec<CString>, Vec<*const c_c
     (cstrings, ptrs)
 }
 
-fn exec_build_vm(
+pub(crate) fn exec_build_vm(
     built: &dark_lang_dil::builder::Built,
     entry_sym: &str,
     name: &str,
@@ -259,6 +259,7 @@ pub(crate) struct JobConfig {
     pub registry: Option<String>,
     pub dep_permissions: Vec<(String, u8, String)>,
     pub dep_options: std::collections::HashMap<String, Vec<PkgOptionValue>>,
+    pub dep_trusted: std::collections::HashMap<String, bool>,
     pub c_libs: Vec<crate::clib::CLibSpec>,
     pub swift_libs: Vec<crate::clib::SwiftLibSpec>,
     pub pkg_configs: Vec<String>,
@@ -303,6 +304,7 @@ impl JobConfig {
             registry: job.registry.clone(),
             dep_permissions: job.dep_permissions.clone(),
             dep_options: job.dep_options.clone(),
+            dep_trusted: job.dep_trusted.clone(),
             c_libs: job.c_libs.clone(),
             swift_libs: job.swift_libs.clone(),
             pkg_configs: job.pkg_configs.clone(),
@@ -430,6 +432,7 @@ fn setup_frontend(
                 "std",
                 &std_dir,
                 &std_setup,
+                true,
                 &mut files,
                 &mut std_artifacts,
             )?;
@@ -783,12 +786,14 @@ fn compute_build_fingerprint(
 }
 
 /// Applies a single package's `PkgSetupOutput` (used for both `std/pkg.dk` and library dependencies).
+#[allow(clippy::too_many_arguments)]
 fn apply_pkg_setup_to_package(
     fe: &mut Frontend,
     pkg_id: dark_lang_frontend::ids::PackageId,
     pkg_name: &str,
     pkg_dir: &Path,
     setup_out: &crate::pkg::PkgSetupOutput,
+    allow_syntax_prelude: bool,
     files: &mut Vec<FileId>,
     artifacts: &mut DepArtifacts,
 ) -> Result<(), String> {
@@ -827,7 +832,7 @@ fn apply_pkg_setup_to_package(
             p
         };
         let fid = fe.add_file(pkg_id, &virtual_rel, content);
-        fe.add_syntax_file(fid, *prelude);
+        fe.add_syntax_file(fid, *prelude && allow_syntax_prelude);
         files.push(fid);
         mounted_syntax.insert(virtual_rel);
     }
@@ -921,7 +926,16 @@ fn load_resolved_deps(
     let mut artifacts = DepArtifacts::default();
     for dep in resolved {
         let dep_pkg = fe.add_package(&dep.name);
-        apply_pkg_setup_to_package(fe, dep_pkg, &dep.name, &dep.dir, &dep.setup, files, &mut artifacts)?;
+        apply_pkg_setup_to_package(
+            fe,
+            dep_pkg,
+            &dep.name,
+            &dep.dir,
+            &dep.setup,
+            dep.trusted,
+            files,
+            &mut artifacts,
+        )?;
     }
     Ok(artifacts)
 }

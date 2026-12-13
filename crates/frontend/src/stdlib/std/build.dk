@@ -173,8 +173,8 @@ printCommandLine :: fn(name: str, about: str, width: usize) {
 }
 
 @private
-printWorkspaceHelp :: fn(w: Workspace) {
-    // Compute alignment width across all registered plugin & imperative commands.
+printWorkspaceHelp :: fn(w: Workspace, pluginJob: Option(Job), pkgPluginCount: usize) {
+    // Compute alignment width across all registered plugin, imperative, and package-plugin commands.
     width: usize = 16
     for i in 0..w.plugins.len() {
         p := w.plugins[i]
@@ -185,6 +185,12 @@ printWorkspaceHelp :: fn(w: Workspace) {
     for i in 0..w.commands.len() {
         c := w.commands[i]
         if c.name.len() > width { width = c.name.len() }
+    }
+    if pluginJob is .some(pj) {
+        for i in 0usize..pkgPluginCount {
+            name := pj.pkgPluginCmdName(i)
+            if name.len() > width { width = name.len() }
+        }
     }
 
     println("Usage: dark <COMMAND> [OPTIONS]")
@@ -200,12 +206,33 @@ printWorkspaceHelp :: fn(w: Workspace) {
         c := w.commands[i]
         printCommandLine(c.name, c.about, width)
     }
+    if pluginJob is .some(pj) {
+        for i in 0usize..pkgPluginCount {
+            printCommandLine(pj.pkgPluginCmdName(i), pj.pkgPluginCmdAbout(i), width)
+        }
+    }
     println("")
     println("Direct toolchain commands:")
     printCommandLine("<file.dk>", "Compile, check, or run a single Dark source file", width)
     printCommandLine("dil <file.dil>", "Low-level DIL IR compiler, pass runner, and VM", width)
     println("")
     println("Run `dark <command> --help` for command-specific options.")
+}
+
+@private
+loadTrustedPackagePlugins :: fn(w: Workspace) -> (Option(Job), usize) {
+    if w.deps.len() == 0 {
+        return (.none, 0usize)
+    }
+    pj := Job.new()
+    if w.registry is .some(reg) {
+        pj.setRegistry(reg)
+    }
+    for i in 0..w.deps.len() {
+        w.deps[i].applyToJob(pj)
+    }
+    count := pj.loadPkgPlugins()
+    return (.some(pj), count)
 }
 
 /// Dispatches the requested subcommand to the matching plugin or command registered on `r.w`.
@@ -218,7 +245,8 @@ finish :: fn(r: inout Runner) {
     }
 
     if r.commandName == "--help" || r.commandName == "-h" || r.commandName == "help" {
-        printWorkspaceHelp(r.w)
+        loaded := loadTrustedPackagePlugins(r.w)
+        printWorkspaceHelp(r.w, loaded.0, loaded.1)
         r.w.releasePlugins()
         r.status = 0
         return
@@ -257,6 +285,18 @@ finish :: fn(r: inout Runner) {
         if p.command() is .some(name) {
             if name == r.commandName {
                 r.status = p.run(&r.w, .{ args = r.cliArgs, runArgs = r.runArgs })
+                r.w.releasePlugins()
+                return
+            }
+        }
+    }
+
+    // Check plugins exported by trusted dependency packages (`p.addPlugin(...)`).
+    loaded := loadTrustedPackagePlugins(r.w)
+    if loaded.0 is .some(pjob) {
+        for i in 0usize..loaded.1 {
+            if pjob.pkgPluginCmdName(i) == r.commandName {
+                r.status = pjob.runPkgPluginCmd(i, r.cliArgs)
                 r.w.releasePlugins()
                 return
             }

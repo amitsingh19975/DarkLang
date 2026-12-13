@@ -26,6 +26,7 @@ pub(crate) struct PkgSetupOutput {
     pub dirs: Vec<(String, String)>,
     pub files: Vec<(String, String)>,
     pub syntax_files: Vec<(String, String, bool)>,
+    pub plugins: Vec<String>,
     pub sources: Vec<(String, String)>,
     pub defines: Vec<(String, String)>,
     pub links: Vec<(i64, String)>,
@@ -42,6 +43,16 @@ pub(crate) struct ResolvedDep {
     pub name: String,
     pub dir: PathBuf,
     pub setup: PkgSetupOutput,
+    pub trusted: bool,
+}
+
+/// A discovered build plugin command exported by a trusted dependency's `pkg.dk`.
+#[derive(Clone, Debug)]
+pub(crate) struct LoadedPkgPlugin {
+    pub pkg_name: String,
+    pub plugin_path: PathBuf,
+    pub cmd_name: String,
+    pub about: String,
 }
 
 /// Loads `std`'s package setup by running `<lib_dir>/std/pkg.dk` (cached in-process and under
@@ -380,12 +391,14 @@ pub(crate) fn resolve_and_setup_deps(
 
         visiting.pop();
         visited.insert(name.to_owned());
+        let trusted = cfg.dep_trusted.get(name).copied().unwrap_or(true);
         resolved_map.insert(
             name.to_owned(),
             ResolvedDep {
                 name: name.to_owned(),
                 dir,
                 setup,
+                trusted,
             },
         );
         if !order.iter().any(|n| n == name) {
@@ -589,6 +602,16 @@ fn run_pkg_setup(
             let prelude = args.get(3).map_or(Ok(0), Value::int)? != 0;
             validate_pkg_rel_path(&pname, &path)?;
             state.lock().expect("not poisoned").syntax_files.push((path, module, prelude));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        let pname = pkg_name_owned.clone();
+        vm.add_host_function("__dark_build_pkg_add_plugin", move |args| {
+            let path = vm_str(args.get(1).ok_or("missing plugin path")?)?;
+            validate_rel_path(&pname, &path)?;
+            state.lock().expect("not poisoned").plugins.push(path);
             Ok(Value::Int(0))
         })?;
     }
@@ -849,4 +872,165 @@ fn run_pkg_setup(
 
     let result = out.lock().expect("not poisoned").clone();
     Ok(result)
+}
+
+fn compile_plugin_script(
+    label: &str,
+    text: String,
+    lib_dir: &str,
+) -> Result<(dark_lang_dil::builder::Built, String), String> {
+    let consumer = StreamConsumer::stderr(ColorChoice::Auto);
+    let mut fe = Frontend::new(consumer);
+    fe.set_build_config(dark_lang_frontend::workspace::BuildConfig::default());
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    let mut files = fe
+        .add_dir(std_pkg, &Path::new(lib_dir).join("std"))
+        .map_err(|e| format!("can't read stdlib in {lib_dir}: {e}"))?;
+    let app = fe.add_package("pkg_plugin");
+    let prog_file = fe.add_file(app, "plugin.dk", text);
+    files.push(prog_file);
+
+    let import_keys: Vec<_> = files
+        .iter()
+        .map(|&f| fe.key(UnitId::File(f), FileStage::Imported))
+        .collect();
+    if let Outcome::Stuck(report) = fe.run(&import_keys) {
+        return Err(format!("{label} is stuck: {report:?}"));
+    }
+    fe.check_type_decls(&[prog_file]);
+    let bodies: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == prog_file && matches!(ent.kind, EntityKind::Function(_) | EntityKind::Extension)
+        })
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
+        .collect();
+    if let Outcome::Stuck(report) = fe.run(&bodies) {
+        return Err(format!("{label} is stuck: {report:?}"));
+    }
+    let start_entity = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == prog_file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity
+                    .name
+                    .is_some_and(|n| fe.session.stores.identifiers().get(n) == "__start")
+        })
+        .ok_or_else(|| format!("{label} has no `__start` entrypoint"))?;
+    let lowered = dark_lang_frontend::lower::lower(&mut fe, &[start_entity])
+        .map_err(|e| format!("failed to lower {label}: {e}"))?;
+    let start_sym = lowered
+        .roots
+        .first()
+        .map(|(_, s)| s.clone())
+        .ok_or_else(|| format!("{label} failed to lower `__start`"))?;
+    Ok((lowered.built, start_sym))
+}
+
+/// Loads all build plugins exported via `p.addPlugin(...)` from `trusted == true` dependencies.
+/// Untrusted dependencies (`trusted = false`) have their plugins skipped.
+pub(crate) fn load_pkg_plugins(
+    root: &Path,
+    cfg: &JobConfig,
+    lib_dir: &str,
+) -> Result<Vec<LoadedPkgPlugin>, String> {
+    let resolved = resolve_and_setup_deps(root, cfg, lib_dir, false)?;
+    let mut loaded = Vec::new();
+    for dep in &resolved {
+        if !dep.trusted || dep.setup.plugins.is_empty() {
+            continue;
+        }
+        for rel in &dep.setup.plugins {
+            let plugin_path = dep.dir.join(rel);
+            let mut text = std::fs::read_to_string(&plugin_path)
+                .map_err(|e| format!("can't read package `{}` plugin `{}`: {e}", dep.name, plugin_path.display()))?;
+            text.push_str(
+                "\n__dark_build :: use std.build\n\
+                 __dark_plugin_meta_main :: fn(args: []str) -> i32 {\n\
+                     _ = args\n\
+                     j := __dark_build.Job.new()\n\
+                     if plugin.command() is .some(name) {\n\
+                         j.registerPkgPluginMeta(name, plugin.about())\n\
+                     }\n\
+                     return 0\n\
+                 }\n\
+                 use std.start.{ startProgram }\n\
+                 __start :: fn(argc: i32, argv: u64) -> i32 = startProgram(__dark_plugin_meta_main, argc, argv)\n",
+            );
+
+            let label = format!("`{}` plugin `{rel}`", dep.name);
+            let (built, start_sym) = compile_plugin_script(&label, text, lib_dir)?;
+
+            let vm = Vm::new();
+            let discovered: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+            vm.add_host_function("__dark_build_job_new", move |_args| Ok(Value::Int(0)))?;
+            {
+                let d = discovered.clone();
+                vm.add_host_function("__dark_build_job_register_pkg_plugin_meta", move |args| {
+                    let name = vm_str(args.get(1).ok_or("missing plugin command name")?)?;
+                    let about = vm_str(args.get(2).ok_or("missing plugin about")?)?;
+                    d.lock().expect("not poisoned").push((name, about));
+                    Ok(Value::Int(0))
+                })?;
+            }
+            vm.add_built(&built)
+                .map_err(|e| format!("{label} failed to load into VM:\n{e}"))?;
+            vm.call(&start_sym, &[Value::Int(0), Value::Int(0)])
+                .map_err(|e| format!("{label} discovery failed:\n{e}"))?;
+
+            for (cmd_name, about) in discovered.lock().expect("not poisoned").drain(..) {
+                loaded.push(LoadedPkgPlugin {
+                    pkg_name: dep.name.clone(),
+                    plugin_path: plugin_path.clone(),
+                    cmd_name,
+                    about,
+                });
+            }
+        }
+    }
+    Ok(loaded)
+}
+
+/// Executes a loaded package plugin's `plugin.run(&w, ctx)` inside the full build VM.
+pub(crate) fn run_pkg_plugin(
+    plugin: &LoadedPkgPlugin,
+    args: &[String],
+    root: &Path,
+    lib_dir: &str,
+) -> Result<i32, String> {
+    let mut text = std::fs::read_to_string(&plugin.plugin_path)
+        .map_err(|e| format!("can't read package `{}` plugin `{}`: {e}", plugin.pkg_name, plugin.plugin_path.display()))?;
+    text.push_str(
+        "\n__dark_build :: use std.build\n\
+         __dark_plugin_run_main :: fn(args: []str) -> i32 {\n\
+             r := __dark_build.start(args)\n\
+             return plugin.run(&r.w, .{ args = r.cliArgs, runArgs = r.runArgs })\n\
+         }\n\
+         use std.start.{ startProgram }\n\
+         __start :: fn(argc: i32, argv: u64) -> i32 = startProgram(__dark_plugin_run_main, argc, argv)\n",
+    );
+
+    let label = format!("`{}` plugin `{}`", plugin.pkg_name, plugin.cmd_name);
+    let (built, start_sym) = compile_plugin_script(&label, text, lib_dir)?;
+
+    let mut run_args = Vec::with_capacity(args.len() + 1);
+    run_args.push(plugin.cmd_name.clone());
+    run_args.extend(args.iter().cloned());
+    let prog = crate::Program {
+        file: plugin.plugin_path.clone(),
+        entry: "__start",
+    };
+    crate::compile::exec_build_vm(
+        &built,
+        &start_sym,
+        &plugin.cmd_name,
+        &prog,
+        root,
+        lib_dir,
+        &run_args,
+    )
 }

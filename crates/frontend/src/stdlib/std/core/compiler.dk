@@ -1156,6 +1156,30 @@ extend Job {
     @compiler(Build.Job.addDepOption)
     addDepOption :: fn(self, depName: str, key: str, kind: u8, textVal: str, intVal: i64, boolVal: bool)
 
+    /// Marks whether dependency [`name`] is trusted (enabling its `pkg.dk` plugins and global syntax preludes).
+    @compiler(Build.Job.setDepTrusted)
+    setDepTrusted :: fn(self, name: str, trusted: bool)
+
+    /// Loads plugins exported via `p.addPlugin(...)` from all trusted dependencies and returns how many commands were registered.
+    @compiler(Build.Job.loadPkgPlugins)
+    loadPkgPlugins :: fn(self) -> usize
+
+    /// Returns the CLI command name of loaded package plugin [`idx`].
+    @compiler(Build.Job.pkgPluginCmdName)
+    pkgPluginCmdName :: fn(self, idx: usize) -> str
+
+    /// Returns the `--help` description of loaded package plugin [`idx`].
+    @compiler(Build.Job.pkgPluginCmdAbout)
+    pkgPluginCmdAbout :: fn(self, idx: usize) -> str
+
+    /// Executes loaded package plugin [`idx`] with CLI arguments [`args`], returning its exit code.
+    @compiler(Build.Job.runPkgPluginCmd)
+    runPkgPluginCmd :: fn(self, idx: usize, args: []str) -> i32
+
+    /// Internal: reports a plugin's command name and help description during plugin discovery.
+    @compiler(Build.Job.registerPkgPluginMeta)
+    registerPkgPluginMeta :: fn(self, name: str, about: str)
+
     /// Sets the package registry index URL or local directory path for `.version(...)` dependencies.
     @compiler(Build.Job.setRegistry)
     setRegistry :: fn(self, url: str)
@@ -1309,9 +1333,15 @@ extend Package {
 
     /// Registers a syntax-form `.dk` file [`path`] (relative to this package's root) that is parsed
     /// and compiled to grammar FIRST (blocking before other files). When [`prelude`] is `true`, its
-    /// syntax forms are auto-imported globally without requiring `use.syntax`.
+    /// syntax forms are auto-imported globally without requiring `use.syntax` (downgraded to `prelude = false`
+    /// when the root `build.dk` marks this package `trusted = false`).
     @compiler(Build.Package.addSyntax)
     addSyntax :: fn(inout self, path: str, module: str = "", prelude: bool = false)
+
+    /// Registers a build plugin `.dk` file (e.g. `"plugin.dk"`) exporting `plugin` implementing `std.build.Plugin`.
+    /// Disabled when the root `build.dk` marks this package `trusted = false`.
+    @compiler(Build.Package.addPlugin)
+    addPlugin :: fn(inout self, path: str)
 
     /// Adds generated Dark source text directly into this package under [`module`] without writing to disk.
     @compiler(Build.Package.addSource)

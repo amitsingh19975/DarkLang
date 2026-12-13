@@ -1775,3 +1775,184 @@ main :: fn() { println("nope") }
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn package_plugin_and_trusted_gating() {
+    let base = std::env::temp_dir().join(format!("dark_pkg_plugin_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let toolpkg = base.join("toolpkg");
+    let app = base.join("app");
+    std::fs::create_dir_all(&toolpkg).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+
+    std::fs::write(
+        toolpkg.join("pkg.dk"),
+        r#"
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.addSyntax("syntax.dk", prelude = true)
+    p.addPlugin("plugin.dk")
+    p.addFile("lib.dk")
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        toolpkg.join("syntax.dk"),
+        r#"
+unless :: fn.syntax(unless, c: .expr, body: .block) -> stmt {
+    return #code {
+        if !(#insert(c)) {
+            #insert(body)
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        toolpkg.join("lib.dk"),
+        r#"
+answer :: fn() -> i64 = 42
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        toolpkg.join("plugin.dk"),
+        r#"
+b :: use std.build
+use std.io.{ println }
+use std.core.option.{ Option }
+
+GreetPlugin :: struct {}
+
+extend GreetPlugin: b.Plugin {
+    command :: fn(in self) -> Option(str) = .some("greet")
+    about   :: fn(in self) -> str = "Greet from toolpkg plugin"
+    run     :: fn(in self, w: inout b.Workspace, ctx: b.CommandContext) -> i32 {
+        _ = w
+        if ctx.args.len() > 0 {
+            println(f"HELLO_FROM_PKG_PLUGIN:{ctx.args[0]}")
+        } else {
+            println("HELLO_FROM_PKG_PLUGIN")
+        }
+        return 0
+    }
+}
+
+plugin :: GreetPlugin.{}
+"#,
+    )
+    .unwrap();
+
+    // 1. Default (`trusted = true`): plugin command appears in `--help`, runs via `dark greet`,
+    //    and `syntax.dk` prelude is active globally.
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("toolpkg", .path("../toolpkg"))
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+use std.io.{ println }
+use toolpkg.lib.{ answer }
+
+main :: fn() {
+    unless answer() != 42 {
+        println("SYNTAX_PRELUDE_ACTIVE")
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let help_trusted = dark(&app, &["--help"]);
+    assert!(
+        help_trusted.contains("greet") && help_trusted.contains("Greet from toolpkg plugin"),
+        "expected trusted package plugin command in --help, got:\n{help_trusted}"
+    );
+
+    let greet_out = dark(&app, &["greet", "world"]);
+    assert!(
+        greet_out.contains("HELLO_FROM_PKG_PLUGIN:world"),
+        "expected trusted package plugin command to run, got:\n{greet_out}"
+    );
+
+    let run_trusted = dark(&app, &["run"]);
+    assert!(
+        run_trusted.contains("SYNTAX_PRELUDE_ACTIVE"),
+        "expected trusted package syntax prelude to be active globally, got:\n{run_trusted}"
+    );
+
+    // 2. Untrusted (`trusted = false`): plugin is disabled (not in --help and not runnable),
+    //    and syntax prelude is downgraded to explicit `use.syntax` only.
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("toolpkg", .path("../toolpkg"), trusted = false)
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+}
+"#,
+    )
+    .unwrap();
+
+    let help_untrusted = dark(&app, &["--help"]);
+    assert!(
+        !help_untrusted.contains("Greet from toolpkg plugin"),
+        "expected untrusted package plugin to be excluded from --help, got:\n{help_untrusted}"
+    );
+
+    let greet_untrusted = dark(&app, &["greet"]);
+    assert!(
+        !greet_untrusted.contains("HELLO_FROM_PKG_PLUGIN") && greet_untrusted.contains("unknown command"),
+        "expected untrusted package plugin command to be disabled, got:\n{greet_untrusted}"
+    );
+
+    let check_untrusted_global = dark(&app, &["check"]);
+    assert!(
+        check_untrusted_global.contains("error"),
+        "expected untrusted syntax prelude to be disabled globally, got:\n{check_untrusted_global}"
+    );
+
+    // Explicit `use.syntax toolpkg.syntax` still works when `trusted = false`!
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+use.syntax toolpkg.syntax
+use std.io.{ println }
+use toolpkg.lib.{ answer }
+
+main :: fn() {
+    unless answer() != 42 {
+        println("EXPLICIT_SYNTAX_WORKS")
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run_explicit = dark(&app, &["run"]);
+    assert!(
+        run_explicit.contains("EXPLICIT_SYNTAX_WORKS"),
+        "expected explicit `use.syntax toolpkg.syntax` to still work when trusted = false, got:\n{run_explicit}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

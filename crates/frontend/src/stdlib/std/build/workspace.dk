@@ -534,6 +534,17 @@ OwnedDep :: struct {
     source:      DepSource,
     permissions: Vec(Permission),
     options:     Vec(PackageOption),
+    trusted:     bool,
+}
+
+@private
+effectiveDepPerms :: fn(trusted: bool, permissions: []Permission) -> Vec(Permission) {
+    if !trusted && permissions.len() == 1usize {
+        if permissions[0] is .all {
+            return Vec(Permission).new()
+        }
+    }
+    return clonePermSlice(permissions)
 }
 
 @private
@@ -561,6 +572,7 @@ extend OwnedDep {
         for j in 0..self.permissions.len() {
             job.grantDepPermission(self.name, self.permissions[j])
         }
+        job.setDepTrusted(self.name, self.trusted)
         for j in 0..self.options.len() {
             o := self.options[j]
             job.addDepOption(self.name, o.key, o.kind, o.textVal, o.intVal, o.boolVal)
@@ -702,21 +714,25 @@ extend PackageSpec {
 
     /// Declares (or overrides) a package dependency importable via `use <name>...`.
     ///
-    /// When `permissions` is omitted, all capabilities are enabled (`.all`). Pass `permissions = []` to deny all.
-    /// Pass `options = [b.opt("key", val), ...]` to configure the dependency's `pkg.dk` `Options` struct.
+    /// When `trusted` is `true` (default), `permissions` defaults to `[.all]`, and the package's
+    /// `p.addPlugin(...)` plugins and `p.addSyntax(..., prelude = true)` global syntax preludes are enabled.
+    /// When `trusted` is `false`, plugins are disabled, syntax preludes are downgraded to explicit `use.syntax`
+    /// only, and `permissions` defaults to `[]` unless granular capabilities are explicitly passed.
     dependency :: fn(
         inout self,
         name: str,
         source: DepSource,
         permissions: []Permission = [.all],
         options: []PackageOption = [],
+        trusted: bool = true,
     ) -> DepSpec from(name, source, permissions) {
         spec := DepSpec.{ name, source, permissions }
         owned := OwnedDep.{
             name,
             source,
-            permissions = clonePermSlice(permissions),
+            permissions = effectiveDepPerms(trusted, permissions),
             options = cloneOptionSlice(options),
+            trusted,
         }
         for i in 0..self.deps.len() {
             if self.deps[i].name == name {
@@ -736,6 +752,7 @@ extend PackageSpec {
         $O: type,
         options: O,
         permissions: []Permission = [.all],
+        trusted: bool = true,
     ) -> DepSpec from(name, source, permissions) {
         spec := DepSpec.{ name, source, permissions }
         opts := Vec(PackageOption).new()
@@ -743,8 +760,9 @@ extend PackageSpec {
         owned := OwnedDep.{
             name,
             source,
-            permissions = clonePermSlice(permissions),
+            permissions = effectiveDepPerms(trusted, permissions),
             options = opts,
+            trusted,
         }
         for i in 0..self.deps.len() {
             if self.deps[i].name == name {
@@ -1141,7 +1159,8 @@ extend Workspace {
         source: DepSource,
         permissions: []Permission = [.all],
         options: []PackageOption = [],
-    ) -> DepSpec from(name, source, permissions) = self.pkg.dependency(name, source, permissions, options)
+        trusted: bool = true,
+    ) -> DepSpec from(name, source, permissions) = self.pkg.dependency(name, source, permissions, options, trusted)
 
     /// Declares (or overrides) a package dependency with options supplied as any concrete struct value.
     dependencyWith :: fn(
@@ -1151,7 +1170,8 @@ extend Workspace {
         $O: type,
         options: O,
         permissions: []Permission = [.all],
-    ) -> DepSpec from(name, source, permissions) = self.pkg.dependencyWith(name, source, O, options, permissions)
+        trusted: bool = true,
+    ) -> DepSpec from(name, source, permissions) = self.pkg.dependencyWith(name, source, O, options, permissions, trusted)
 
     /// Passes typed options to `std/pkg.dk`'s `Options` struct (delegates to [`Workspace.pkg`]).
     configureStd :: fn(inout self, options: []PackageOption) = self.pkg.configureStd(options)
