@@ -369,6 +369,8 @@ BuildFlags :: struct {
     llvmArg:         Vec(str),
     /// Native linker: `system`, `lld`, `mold`, `gold`, `ld64`, or `msvc`.
     linker:          Option(Linker)           = .none,
+    /// Target sysroot directory for cross-compilation (`--sysroot=<dir>`).
+    sysroot:         Option(str)              = .none,
     /// Strip debug symbols from the linked binary.
     strip:           bool                     = false,
     /// Garbage-collect unused sections at link time.
@@ -886,6 +888,11 @@ extend Workspace {
         self.options.link.linker = linker
     }
 
+    /// Sets the target sysroot directory (`--sysroot=<dir>`) for cross-compilation.
+    setSysroot :: fn(inout self, path: str) {
+        self.options.link.sysroot = .some(path)
+    }
+
     /// Sets the workspace [`SafetyMode`].
     setSafety :: fn(inout self, safety: SafetyMode) {
         self.options.safety = safety
@@ -1073,6 +1080,7 @@ extend Workspace {
         }
 
         if flags.linker is .some(lk) { opts.link.linker = lk }
+        if flags.sysroot is .some(sr) { opts.link.sysroot = .some(sr) }
         if flags.strip { opts.link.strip = true }
         if flags.gcSections { opts.link.gcSections = true }
         self.options = opts

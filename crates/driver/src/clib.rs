@@ -214,12 +214,15 @@ fn newest_header_mtime(dirs: &[PathBuf]) -> Option<SystemTime> {
     newest
 }
 
-/// Compiles a `CLibSpec`'s sources into `<root>/build/c/<name>/*.o` and archives them into
-/// `<root>/build/c/lib<name>.a` (skipping up-to-date objects). Returns `(Option<archive_path>, include_dirs)`.
+/// Compiles a `CLibSpec`'s sources into `<root>/build/c[/<target>]/<name>/*.o` and archives them
+/// into `<root>/build/c[/<target>]/lib<name>.a` (skipping up-to-date objects). Returns
+/// `(Option<archive_path>, include_dirs)`.
 pub(crate) fn build_c_library(
     root: &Path,
     spec: &CLibSpec,
     is_release: bool,
+    target_triple: Option<&str>,
+    sysroot: Option<&str>,
 ) -> Result<(Option<PathBuf>, Vec<PathBuf>), String> {
     let mut include_dirs = Vec::with_capacity(spec.include.len());
     for inc in &spec.include {
@@ -239,7 +242,10 @@ pub(crate) fn build_c_library(
     }
 
     let sources = expand_source_globs(&spec.base_dir, &spec.sources)?;
-    let c_root = root.join("build").join("c");
+    let c_root = match target_triple {
+        Some(triple) if !triple.is_empty() => root.join("build").join("c").join(triple),
+        _ => root.join("build").join("c"),
+    };
     let obj_dir = c_root.join(&spec.name);
     std::fs::create_dir_all(&obj_dir)
         .map_err(|e| format!("can't create {}: {e}", obj_dir.display()))?;
@@ -252,6 +258,16 @@ pub(crate) fn build_c_library(
     let opt_flag = if is_release { "-O2" } else { "-g" };
 
     let mut hash_parts: Vec<String> = vec![compiler.clone(), opt_flag.to_owned()];
+    if let Some(triple) = target_triple
+        && !triple.is_empty()
+    {
+        hash_parts.push(format!("-target={triple}"));
+    }
+    if let Some(sr) = sysroot
+        && !sr.is_empty()
+    {
+        hash_parts.push(format!("--sysroot={sr}"));
+    }
     for inc in &include_dirs {
         hash_parts.push(format!("-I{}", inc.display()));
     }
@@ -288,6 +304,16 @@ pub(crate) fn build_c_library(
         if !up_to_date {
             let mut cmd = Command::new(&compiler);
             cmd.arg("-c").arg(opt_flag);
+            if let Some(triple) = target_triple
+                && !triple.is_empty()
+            {
+                cmd.arg("-target").arg(triple);
+            }
+            if let Some(sr) = sysroot
+                && !sr.is_empty()
+            {
+                cmd.arg(format!("--sysroot={sr}"));
+            }
             for inc in &include_dirs {
                 cmd.arg(format!("-I{}", inc.display()));
             }
@@ -368,12 +394,30 @@ fn split_shell_words(s: &str) -> Vec<String> {
     words
 }
 
-/// Runs `pkg-config --cflags --libs <name>` and returns `(include_dirs, link_libs, link_args)`.
+/// Runs `pkg-config --cflags --libs <name>` (respecting `PKG_CONFIG_SYSROOT_DIR` when `sysroot`
+/// is set) and returns `(include_dirs, link_libs, link_args)`.
 pub(crate) fn resolve_pkg_config(
     name: &str,
+    target_triple: Option<&str>,
+    sysroot: Option<&str>,
 ) -> Result<(Vec<PathBuf>, Vec<String>, Vec<String>), String> {
-    let out = Command::new("pkg-config")
-        .args(["--cflags", "--libs", name])
+    let mut cmd = Command::new("pkg-config");
+    cmd.args(["--cflags", "--libs", name]);
+    if let Some(sr) = sysroot
+        && !sr.is_empty()
+    {
+        cmd.env("PKG_CONFIG_SYSROOT_DIR", sr);
+        if target_triple.is_some() && std::env::var_os("PKG_CONFIG_LIBDIR").is_none() {
+            let sr_path = Path::new(sr);
+            let libdir = format!(
+                "{}:{}",
+                sr_path.join("usr/lib/pkgconfig").display(),
+                sr_path.join("usr/share/pkgconfig").display()
+            );
+            cmd.env("PKG_CONFIG_LIBDIR", libdir);
+        }
+    }
+    let out = cmd
         .output()
         .map_err(|e| format!("failed to invoke `pkg-config` for `{name}`: {e}"))?;
     if !out.status.success() {

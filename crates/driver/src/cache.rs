@@ -176,6 +176,7 @@ impl Fingerprint {
             Some(false) => 0,
             Some(true) => 1,
         });
+        self.update_opt_str(cfg.sysroot.as_deref());
         self.update_u64(cfg.links.len() as u64);
         for (k, n) in &cfg.links {
             self.update_i64(*k);

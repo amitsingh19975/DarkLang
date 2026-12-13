@@ -890,7 +890,9 @@ LinkOptions :: struct {
     /// Raw linker arguments (forwarded via `--link-arg`) when no typed field covers a flag.
     args:       []str      = [],
     /// Link against the target platform's C standard library (`true` by default; opt out via `w.removeLibc()`).
-    linkLibc:   bool       = true,
+    linkLibc:   bool        = true,
+    /// Optional target sysroot directory (`--sysroot=<dir>`) forwarded to `cc`/`c++`, the linker, and `pkg-config`.
+    sysroot:    Option(str) = .none,
 }
 
 extend LinkOptions {

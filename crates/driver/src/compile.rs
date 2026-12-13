@@ -227,6 +227,7 @@ pub(crate) struct JobConfig {
     pub static_link: bool,
     pub gc_sections: bool,
     pub link_libc: Option<bool>,
+    pub sysroot: Option<String>,
     pub links: Vec<(i64, String)>,
     pub link_args: Vec<String>,
     pub defines: Vec<(String, String)>,
@@ -266,6 +267,7 @@ impl JobConfig {
             static_link: job.static_link,
             gc_sections: job.gc_sections,
             link_libc: job.link_libc,
+            sysroot: job.sysroot.clone(),
             links: job.links.clone(),
             link_args: job.link_args.clone(),
             defines: job.defines.clone(),
@@ -341,8 +343,13 @@ impl JobConfig {
         if self.static_link {
             link_args.push("-static".to_owned());
         }
+        if let Some(ref sr) = self.sysroot
+            && !sr.is_empty()
+        {
+            link_args.push(format!("--sysroot={sr}"));
+        }
         if self.gc_sections {
-            if cfg!(target_os = "macos") {
+            if target_is_apple(self.target_triple.as_deref()) {
                 link_args.push("-Wl,-dead_strip".to_owned());
             } else {
                 link_args.push("-Wl,--gc-sections".to_owned());
@@ -502,12 +509,24 @@ struct DepArtifacts {
     pkg_configs: Vec<String>,
 }
 
+fn target_is_apple(target_triple: Option<&str>) -> bool {
+    match target_triple {
+        Some(t) if !t.is_empty() => {
+            t.contains("apple") || t.contains("darwin") || t.contains("macos") || t.contains("ios")
+        }
+        _ => cfg!(target_os = "macos"),
+    }
+}
+
 /// Builds all declared C/C++ libraries and resolves `pkg-config` entries, registering their
 /// header search directories with `dark_lang_clang_import` (for `use @c(...)`) and returning
 /// `(extra_link_libs, extra_link_args)` for the AOT linker.
+#[allow(clippy::too_many_arguments)]
 fn prepare_native_libs(
     root: &Path,
     is_release: bool,
+    target_triple: Option<&str>,
+    sysroot: Option<&str>,
     root_c_libs: &[crate::clib::CLibSpec],
     dep_c_libs: &[crate::clib::CLibSpec],
     root_pkg_configs: &[String],
@@ -516,15 +535,26 @@ fn prepare_native_libs(
     let mut link_libs = Vec::new();
     let mut link_args = Vec::new();
 
+    if let Some(sr) = sysroot
+        && !sr.is_empty()
+    {
+        let usr_inc = Path::new(sr).join("usr").join("include");
+        if usr_inc.is_dir() {
+            dark_lang_clang_import::add_default_search_dir(&usr_inc);
+        }
+    }
+
+    let is_apple = target_is_apple(target_triple);
     for spec in root_c_libs.iter().chain(dep_c_libs.iter()) {
-        let (archive_opt, include_dirs) = crate::clib::build_c_library(root, spec, is_release)?;
+        let (archive_opt, include_dirs) =
+            crate::clib::build_c_library(root, spec, is_release, target_triple, sysroot)?;
         for dir in &include_dirs {
             dark_lang_clang_import::add_default_search_dir(dir);
         }
         if let Some(archive) = archive_opt {
             link_args.push(archive.to_string_lossy().into_owned());
             if spec.cpp {
-                let cpp_lib = if cfg!(target_os = "macos") { "c++" } else { "stdc++" };
+                let cpp_lib = if is_apple { "c++" } else { "stdc++" };
                 if !link_libs.iter().any(|l| l == cpp_lib) {
                     link_libs.push(cpp_lib.to_owned());
                 }
@@ -533,7 +563,8 @@ fn prepare_native_libs(
     }
 
     for name in root_pkg_configs.iter().chain(dep_pkg_configs.iter()) {
-        let (include_dirs, pc_libs, pc_args) = crate::clib::resolve_pkg_config(name)?;
+        let (include_dirs, pc_libs, pc_args) =
+            crate::clib::resolve_pkg_config(name, target_triple, sysroot)?;
         for dir in &include_dirs {
             dark_lang_clang_import::add_default_search_dir(dir);
         }
@@ -946,6 +977,8 @@ pub(crate) fn compile_artifact_in_process(
     let (native_link_libs, native_link_args) = prepare_native_libs(
         root,
         cfg.mode == 1,
+        cfg.target_triple.as_deref(),
+        cfg.sysroot.as_deref(),
         &cfg.c_libs,
         &dep_c_libs,
         &cfg.pkg_configs,
@@ -1252,6 +1285,8 @@ pub(crate) fn compile_test_binary_in_process(
     let (native_link_libs, native_link_args) = prepare_native_libs(
         root,
         cfg.mode == 1,
+        cfg.target_triple.as_deref(),
+        cfg.sysroot.as_deref(),
         &cfg.c_libs,
         &dep_c_libs,
         &cfg.pkg_configs,

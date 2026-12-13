@@ -1141,3 +1141,74 @@ cacheSmoke :: fn() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cross_compile_c_library_namespaces_archives_per_target() {
+    let dir = std::env::temp_dir().join(format!("dark_cross_clib_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("native")).unwrap();
+
+    std::fs::write(dir.join("native/add.h"), "int c_add(int a, int b);\n").unwrap();
+    std::fs::write(
+        dir.join("native/add.c"),
+        "#include \"add.h\"\nint c_add(int a, int b) { return a + b; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.dk"),
+        r#"
+use std.io.{ println }
+c :: use @c("add.h")
+
+main :: fn() {
+    println(f"SUM={unsafe { c.c_add(20i32, 22i32) }}")
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    w.cLibrary(.{
+        name = "add",
+        sources = ["native/*.c"],
+        include = ["native"],
+    })
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Host build puts archive in `build/c/libadd.a`.
+    let host_run = dark(&dir, &["run"]);
+    assert!(host_run.contains("SUM=42"), "expected host run SUM=42, got:\n{host_run}");
+    assert!(dir.join("build/c/libadd.a").is_file(), "expected host archive build/c/libadd.a");
+
+    // 2. Cross-arch build on macOS puts archive in `build/c/<triple>/libadd.a` and links cleanly.
+    if cfg!(target_os = "macos") {
+        let cross_triple = if cfg!(target_arch = "aarch64") {
+            "x86_64-apple-darwin"
+        } else {
+            "aarch64-apple-darwin"
+        };
+        let cross_build = dark(&dir, &["build", "--target", cross_triple]);
+        assert!(
+            !cross_build.contains("error:"),
+            "expected cross build for `{cross_triple}` to succeed, got:\n{cross_build}"
+        );
+        let cross_archive = dir.join("build/c").join(cross_triple).join("libadd.a");
+        assert!(
+            cross_archive.is_file(),
+            "expected target-namespaced archive {}",
+            cross_archive.display()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

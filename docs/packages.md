@@ -132,13 +132,13 @@ setup :: fn(p: inout b.Package) {
 ```
 
 What the toolchain does automatically:
-1. Compiles each source with `cc` (or `c++` when `cpp = true`; respects `CC` / `CXX` env vars) into cached `build/c/<name>/*.o`, skipping objects whose source, header mtimes, and flags hash are unchanged.
-2. Archives objects into `build/c/lib<name>.a` via `ar rcs` (if `sources` is empty, acts as a header-only library and only registers `include` dirs).
+1. Compiles each source with `cc` (or `c++` when `cpp = true`; respects `CC` / `CXX` env vars) into cached `build/c/<name>/*.o` (or `build/c/<target>/<name>/*.o` when cross-compiling, passing `-target <triple>` and `--sysroot=<dir>` automatically), skipping objects whose source, header mtimes, and flags hash are unchanged.
+2. Archives objects into `build/c/lib<name>.a` (or `build/c/<target>/lib<name>.a`) via `ar rcs` (if `sources` is empty, acts as a header-only library and only registers `include` dirs).
 3. Registers every `include` directory with the Clang importer so Dark code can import headers by bare name with zero paths:
    ```dark
    c :: use @c("cvec.h")
    ```
-4. Links the static archive into executables and `dark test` binaries automatically.
+4. Links the static archive into executables and `dark test` binaries automatically (selecting `c++` for Apple targets and `stdc++` for non-Apple targets when `cpp = true`).
 
 ### `linkPkgConfig(name: str)`
 
@@ -146,7 +146,7 @@ What the toolchain does automatically:
 w.linkPkgConfig("sqlite3")   // or p.linkPkgConfig("sqlite3") in pkg.dk (requires `.native`)
 ```
 
-Invokes `pkg-config --cflags --libs <name>`, registering `-I` directories for `use @c(...)` and forwarding `-l`, `-L`, `-framework`, `-Wl,...`, and `-pthread` flags to the linker.
+Invokes `pkg-config --cflags --libs <name>` (setting `PKG_CONFIG_SYSROOT_DIR` and `PKG_CONFIG_LIBDIR` when `--sysroot` / `w.setSysroot` is configured), registering `-I` directories for `use @c(...)` and forwarding `-l`, `-L`, `-framework`, `-Wl,...`, and `-pthread` flags to the linker.
 
 ---
 

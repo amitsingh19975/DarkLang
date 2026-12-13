@@ -136,7 +136,12 @@ w.setLinker(.{
     gcSections = true,
     staticLink = false,
     linkLibc = true,               // Auto-linked by default; opt out via w.removeLibc()
+    sysroot = .some("/path/to/sysroot"), // Forwarded to cc/c++, linker, and pkg-config
 })
+
+// Cross-compilation target & sysroot helpers
+w.setTarget(.{ arch = .x86_64, os = .linux, env = .musl })
+w.setSysroot("/opt/sysroots/x86_64-linux-musl") // or CLI `--sysroot <dir>`
 
 // Native linking helpers
 w.link("z")                        // -lz
