@@ -871,7 +871,7 @@ impl Checks<'_> {
             }
             flow.set_loans(*arg, None, held);
         }
-        let nested = ops_under(module, f);
+        let nested = rpo_ops_under(module, f);
         while flow.changed {
             flow.changed = false;
             {
@@ -924,6 +924,17 @@ impl Checks<'_> {
                                     .and_then(|s| s.result_paths.get(i))
                                     .map_or(&[], |p| p.as_slice());
                                 if whole.is_none() && paths.is_empty() {
+                                    if sig
+                                        .and_then(|s| s.result_holds.get(i))
+                                        .is_some_and(|h| !h.is_empty())
+                                    {
+                                        let held: Loans = self
+                                            .call_loans(&flow, op, i, false, "")
+                                            .into_iter()
+                                            .map(|l| (String::new(), l))
+                                            .collect();
+                                        flow.set_loans(r, d.operands.first().map(|u| u.value), held);
+                                    }
                                     continue;
                                 }
                                 let ty = module.value(r).ty;
@@ -1180,10 +1191,15 @@ impl Checks<'_> {
                                     paths.iter().map(|p| (p.clone(), kind)).collect(),
                                 );
                             }
-                            // a view of the slot, and of what was stored in it if that was a view
+                            // a view of the slot, or of what was stored in it if the slot holds a view
                             let mut held: Loans = Vec::new();
                             for p in &paths {
-                                if kind != Kind::Owned {
+                                let stored_loans = stored(p);
+                                if !stored_loans.is_empty() {
+                                    // The slot holds a view into another root; loading that view copies its
+                                    // descriptor and borrows from the underlying root(s), not from the slot itself.
+                                    held.extend(stored_loans.into_iter().map(|l| (p.clone(), l)));
+                                } else if kind != Kind::Owned {
                                     held.push((
                                         p.clone(),
                                         Loan {
@@ -1198,7 +1214,6 @@ impl Checks<'_> {
                                         },
                                     ));
                                 }
-                                held.extend(stored(p).into_iter().map(|l| (p.clone(), l)));
                             }
                             flow.set_loans(r, Some(container), held);
                         }
@@ -1725,4 +1740,63 @@ impl Checks<'_> {
         }
         found.into_iter().flatten().collect()
     }
+}
+
+/// Collects all ops nested under `root` with each region's blocks ordered in Reverse Post-Order
+/// (RPO) so dominating stores/definitions are visited before dominated loads/uses on the first pass.
+fn rpo_ops_under(module: &Module, root: OpId) -> Vec<OpId> {
+    fn visit_region(module: &Module, reg: RegionId, out: &mut Vec<OpId>) {
+        let blocks: Vec<BlockId> = module.region(reg).blocks.to_vec();
+        if blocks.is_empty() {
+            return;
+        }
+        let in_region: AHashSet<BlockId> = blocks.iter().copied().collect();
+        let mut seen: AHashSet<BlockId> = AHashSet::with_capacity(blocks.len());
+        let mut post: Vec<BlockId> = Vec::with_capacity(blocks.len());
+
+        fn dfs(
+            module: &Module,
+            b: BlockId,
+            in_region: &AHashSet<BlockId>,
+            seen: &mut AHashSet<BlockId>,
+            post: &mut Vec<BlockId>,
+        ) {
+            if !seen.insert(b) {
+                return;
+            }
+            let tail = module.block(b).tail;
+            if tail.is_valid() {
+                for succ in &module.op(tail).successors {
+                    if in_region.contains(&succ.block) {
+                        dfs(module, succ.block, in_region, seen, post);
+                    }
+                }
+            }
+            post.push(b);
+        }
+
+        dfs(module, blocks[0], &in_region, &mut seen, &mut post);
+        post.reverse();
+        for b in blocks {
+            if seen.insert(b) {
+                post.push(b);
+            }
+        }
+        for b in post {
+            for op in module.block_ops(b) {
+                out.push(op);
+                let regions: Vec<_> = module.op(op).regions.to_vec();
+                for sub in regions {
+                    visit_region(module, sub, out);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let regions: Vec<_> = module.op(root).regions.to_vec();
+    for reg in regions {
+        visit_region(module, reg, &mut out);
+    }
+    out
 }

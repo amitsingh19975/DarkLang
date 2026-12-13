@@ -224,6 +224,9 @@ finish :: fn(r: inout Runner) {
 
     if r.commandName == "update" {
         job := Job.new()
+        if r.w.registry is .some(reg) {
+            job.setRegistry(reg)
+        }
         for i in 0..r.w.deps.len() {
             r.w.deps[i].applyToJob(job)
         }

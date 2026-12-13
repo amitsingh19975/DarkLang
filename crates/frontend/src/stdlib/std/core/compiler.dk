@@ -789,12 +789,14 @@ GitSource :: struct {
     commit: Option(str) = .none,
 }
 
-/// Where a package dependency is sourced from (local filesystem path or git repository).
+/// Where a package dependency is sourced from (local path, git repository, or semver registry).
 DepSource :: enum {
     /// A local directory path relative to the project root (never pinned; always rebuilt on change).
     path(str),
     /// A git repository fetched by the toolchain into `~/.dark/cache` and pinned in `dark.lock`.
     git(GitSource),
+    /// A semver constraint (e.g. `"^1.2"`, `">=1.0, <2.0"`) resolved from the configured package registry.
+    version(str),
 }
 
 /// A declared package dependency bound to an importable package name (e.g. `use json.{ parse }`).
@@ -1128,6 +1130,14 @@ extend Job {
     @compiler(Build.Job.addDepGit)
     addDepGit :: fn(self, name: str, url: str, tag: str, branch: str, commit: str)
 
+    /// Registers a semver registry package dependency named [`name`] with version constraint [`constraint`].
+    @compiler(Build.Job.addDepRegistry)
+    addDepRegistry :: fn(self, name: str, constraint: str)
+
+    /// Sets the package registry index URL or local directory path for `.version(...)` dependencies.
+    @compiler(Build.Job.setRegistry)
+    setRegistry :: fn(self, url: str)
+
     /// Re-fetches all registered git dependencies and updates `dark.lock` without compiling artifacts.
     @compiler(Build.Job.updateDeps)
     updateDeps :: fn(self) -> bool
@@ -1287,6 +1297,10 @@ extend Package {
     @compiler(Build.Package.addDepGit)
     addDepGit :: fn(inout self, name: str, url: str, tag: str, branch: str, commit: str)
 
+    @private
+    @compiler(Build.Package.addDepRegistry)
+    addDepRegistry :: fn(inout self, name: str, constraint: str)
+
     /// Declares a dependency of this package (e.g. `p.dependency("core_math", .path("../core_math"))`).
     ///
     /// Root `build.dk` declarations of the same name override this dependency.
@@ -1300,6 +1314,7 @@ extend Package {
                 g.branch.unwrapOr(""),
                 g.commit.unwrapOr(""),
             ),
+            .version(req) => self.addDepRegistry(name, req),
         }
     }
 

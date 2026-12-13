@@ -34,6 +34,7 @@ impl GitDep {
 pub(crate) enum DepOrigin {
     Path(String),
     Git(GitDep),
+    Registry(String),
 }
 
 /// One pinned git package entry stored in `dark.lock`.

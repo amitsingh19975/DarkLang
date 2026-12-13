@@ -1266,6 +1266,8 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             Tok::Dot if p.glued(i) && p.kind_at(i + 1) == Tok::LBrace && p.glued(i + 1) => {
                 Some(Postfix::new(POSTFIX, 1).node(K::StructLit))
             }
+            // Do not chain a newline-leading `.variant` / `.member` onto a block-ending form (`if { ... }\n.some(x)`).
+            Tok::Dot if !p.free_lines && p.newline_before(i) && matches!(p.kind_of(lhs), K::Form | K::Block) => None,
             Tok::Dot => Some(Postfix::new(POSTFIX, 1).node(K::Member)),
             Tok::LParen => Some(Postfix::new(POSTFIX, 0).node(K::Call)),
             Tok::LBracket => Some(Postfix::new(POSTFIX, 0).node(K::Index)),

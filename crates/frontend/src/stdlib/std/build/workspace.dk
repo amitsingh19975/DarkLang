@@ -499,6 +499,7 @@ extend OwnedDep {
                 g.branch.unwrapOr(""),
                 g.commit.unwrapOr(""),
             ),
+            .version(req) => job.addDepRegistry(self.name, req),
         }
         for j in 0..self.permissions.len() {
             job.grantDepPermission(self.name, self.permissions[j])
@@ -531,6 +532,8 @@ PackageSpec :: struct {
     extraModules:    Vec(SourceMount),
     /// Declared external package dependencies (via [`PackageSpec.dependency`]).
     deps:            Vec(OwnedDep),
+    /// Optional package registry URL or local index directory for `.version(...)` dependencies.
+    registry:        Option(str),
     /// C/C++/ObjC static libraries compiled via [`PackageSpec.cLibrary`].
     cLibs:           Vec(OwnedCLib),
     /// Swift static libraries compiled via [`PackageSpec.swiftLibrary`].
@@ -558,6 +561,7 @@ extend PackageSpec {
             extraFiles = .new(),
             extraModules = .new(),
             deps = .new(),
+            registry = .none,
             cLibs = .new(),
             swiftLibs = .new(),
             pkgConfigs = .new(),
@@ -616,6 +620,11 @@ extend PackageSpec {
     /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module.
     addModule :: fn(inout self, dir: str, name: str = "") {
         self.extraModules.push(.{ path = dir, name })
+    }
+
+    /// Sets the package registry index URL or local directory for `.version(...)` dependencies.
+    setRegistry :: fn(inout self, url: str) {
+        self.registry = .some(url)
     }
 
     /// Declares (or overrides) a package dependency importable via `use <name>...`.
@@ -714,6 +723,9 @@ extend PackageSpec {
         for i in 0..self.extraModules.len() {
             m := self.extraModules[i]
             job.addModule(m.path, name = m.name)
+        }
+        if self.registry is .some(reg) {
+            job.setRegistry(reg)
         }
         for i in 0..self.deps.len() {
             self.deps[i].applyToJob(job)
@@ -995,6 +1007,9 @@ extend Workspace {
 
     /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module (delegates to [`Workspace.pkg`]).
     addModule :: fn(inout self, dir: str, name: str = "") = self.pkg.addModule(dir, name)
+
+    /// Sets the package registry index URL or local directory for `.version(...)` dependencies (delegates to [`Workspace.pkg`]).
+    setRegistry :: fn(inout self, url: str) = self.pkg.setRegistry(url)
 
     /// Declares (or overrides) a package dependency importable via `use <name>...` (delegates to [`Workspace.pkg`]).
     ///

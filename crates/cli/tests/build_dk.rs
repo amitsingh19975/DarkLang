@@ -1334,3 +1334,156 @@ build :: fn(w: inout b.Workspace) {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn registry_semver_diamond_resolution_lock_and_update() {
+    let base = std::env::temp_dir().join(format!("dark_reg_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let reg = base.join("registry");
+    let app = base.join("app");
+    let pkg_a = base.join("pkg_a");
+    let pkg_b = base.join("pkg_b");
+    std::fs::create_dir_all(reg.join("index")).unwrap();
+    std::fs::create_dir_all(reg.join("pkgs/core-1.0.0")).unwrap();
+    std::fs::create_dir_all(reg.join("pkgs/core-1.2.0")).unwrap();
+    std::fs::create_dir_all(reg.join("pkgs/core-1.4.0")).unwrap();
+    std::fs::create_dir_all(reg.join("pkgs/core-1.5.0")).unwrap();
+    std::fs::create_dir_all(reg.join("pkgs/core-2.0.0")).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&pkg_a).unwrap();
+    std::fs::create_dir_all(&pkg_b).unwrap();
+
+    for ver in ["1.0.0", "1.2.0", "1.4.0", "1.5.0", "2.0.0"] {
+        std::fs::write(
+            reg.join(format!("pkgs/core-{ver}/lib.dk")),
+            format!("CORE_VER :: \"{ver}\"\n"),
+        )
+        .unwrap();
+    }
+
+    // Initially publish 1.0.0, 1.2.0, 1.5.0, 2.0.0 (NOT 1.4.0 yet).
+    std::fs::write(
+        reg.join("index/core.index"),
+        "1.0.0 path pkgs/core-1.0.0\n\
+         1.2.0 path pkgs/core-1.2.0\n\
+         1.5.0 path pkgs/core-1.5.0\n\
+         2.0.0 path pkgs/core-2.0.0\n",
+    )
+    .unwrap();
+
+    // Diamond: pkg_a wants `^1.2`, pkg_b wants `>=1.0, <1.5` -> highest compatible is `1.2.0`!
+    std::fs::write(
+        pkg_a.join("pkg.dk"),
+        "b :: use std.build\nsetup :: fn(p: inout b.Package) { p.dependency(\"core\", .version(\"^1.2\")) }\n",
+    )
+    .unwrap();
+    std::fs::write(pkg_a.join("lib.dk"), "use core.{ CORE_VER }\nA_VER :: CORE_VER\n").unwrap();
+
+    std::fs::write(
+        pkg_b.join("pkg.dk"),
+        "b :: use std.build\nsetup :: fn(p: inout b.Package) { p.dependency(\"core\", .version(\">=1.0, <1.5\")) }\n",
+    )
+    .unwrap();
+    std::fs::write(pkg_b.join("lib.dk"), "use core.{ CORE_VER }\nB_VER :: CORE_VER\n").unwrap();
+
+    let reg_str = reg.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        app.join("build.dk"),
+        format!(
+            r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {{
+    w.package(path = ".", entry = "main.dk")
+    w.setRegistry("{reg_str}")
+    _ = w.dependency("pkg_a", .path("../pkg_a"))
+    _ = w.dependency("pkg_b", .path("../pkg_b"))
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}}
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+use std.io.{ println }
+use std.semver.{ Version, VersionReq }
+use pkg_a.{ A_VER }
+use pkg_b.{ B_VER }
+
+optCheck :: fn(x: str) -> Option(str) from(x) {
+    res: Option(str) = if !x.isEmpty() {
+        if x == "bad" {
+            return .none
+        }
+        .some(x)
+    } else {
+        .none
+    }
+    return res
+}
+
+main :: fn() {
+    ok := if Version.parse(A_VER) is .ok(v) && VersionReq.parse("^1.2") is .ok(req) {
+        req.matches(v) && optCheck(A_VER).isSome() && Option.some(A_VER).isSome()
+    } else {
+        false
+    }
+    println(f"A={A_VER} B={B_VER} MATCH={ok}")
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. First run resolves diamond to 1.2.0 and writes `dark.lock`.
+    let r1 = dark(&app, &["run"]);
+    assert!(
+        r1.contains("A=1.2.0 B=1.2.0 MATCH=true"),
+        "expected diamond resolution to 1.2.0 + std.semver check, got:\n{r1}"
+    );
+    let lock1 = std::fs::read_to_string(app.join("dark.lock")).expect("dark.lock created");
+    assert!(lock1.contains("ref = \"version:1.2.0\""), "expected 1.2.0 pinned in dark.lock:\n{lock1}");
+
+    // 2. Publish 1.4.0 -> next `dark run` stays pinned at 1.2.0!
+    std::fs::write(
+        reg.join("index/core.index"),
+        "1.0.0 path pkgs/core-1.0.0\n\
+         1.2.0 path pkgs/core-1.2.0\n\
+         1.4.0 path pkgs/core-1.4.0\n\
+         1.5.0 path pkgs/core-1.5.0\n\
+         2.0.0 path pkgs/core-2.0.0\n",
+    )
+    .unwrap();
+    let r2 = dark(&app, &["run"]);
+    assert!(
+        r2.contains("A=1.2.0 B=1.2.0 MATCH=true"),
+        "expected lockfile to keep pinning 1.2.0, got:\n{r2}"
+    );
+
+    // 3. `dark update` refreshes `dark.lock` to 1.4.0, and next `dark run` prints 1.4.0.
+    let upd = dark(&app, &["update"]);
+    assert!(!upd.contains("error"), "expected clean `dark update`, got:\n{upd}");
+    let lock2 = std::fs::read_to_string(app.join("dark.lock")).expect("dark.lock updated");
+    assert!(lock2.contains("ref = \"version:1.4.0\""), "expected 1.4.0 in dark.lock:\n{lock2}");
+    let r3 = dark(&app, &["run"]);
+    assert!(
+        r3.contains("A=1.4.0 B=1.4.0 MATCH=true"),
+        "expected upgraded 1.4.0 output after `dark update`, got:\n{r3}"
+    );
+
+    // 4. Incompatible diamond (`^1.2` vs `^2.0`) fails cleanly.
+    std::fs::write(
+        pkg_b.join("pkg.dk"),
+        "b :: use std.build\nsetup :: fn(p: inout b.Package) { p.dependency(\"core\", .version(\"^2.0\")) }\n",
+    )
+    .unwrap();
+    let conflict = dark(&app, &["build"]);
+    assert!(
+        conflict.contains("satisfies all constraints"),
+        "expected semver incompatibility diagnostic, got:\n{conflict}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

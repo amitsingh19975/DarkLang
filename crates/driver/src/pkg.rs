@@ -17,6 +17,7 @@ use dark_lang_frontend::workspace::{BuildPermissions, Workspace};
 use crate::clib::{CLibSpec, SwiftLibSpec, decode_c_lib_spec, decode_swift_lib_spec, validate_rel_path};
 use crate::compile::JobConfig;
 use crate::git::{DepOrigin, GitDep, Lockfile, fetch_git_dep};
+use crate::semver::{Version, VersionReq, resolve_registry_dep};
 use crate::{vm_fields, vm_str};
 
 /// Output collected from running a library's `pkg.dk` `setup(p: inout Package)`.
@@ -90,6 +91,8 @@ pub(crate) fn resolve_and_setup_deps(
     }
 
     let mut resolved_map: HashMap<String, ResolvedDep> = HashMap::new();
+    let mut resolved_versions: HashMap<String, Version> = HashMap::new();
+    let mut registry_reqs: HashMap<String, Vec<VersionReq>> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut visiting: Vec<String> = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
@@ -108,6 +111,8 @@ pub(crate) fn resolve_and_setup_deps(
         root_overrides: &HashMap<String, DepOrigin>,
         perms_by_pkg: &HashMap<String, Vec<(u8, String)>>,
         resolved_map: &mut HashMap<String, ResolvedDep>,
+        resolved_versions: &mut HashMap<String, Version>,
+        registry_reqs: &mut HashMap<String, Vec<VersionReq>>,
         order: &mut Vec<String>,
         visiting: &mut Vec<String>,
         visited: &mut HashSet<String>,
@@ -118,6 +123,7 @@ pub(crate) fn resolve_and_setup_deps(
             return Err(format!("dependency cycle: {}", cycle.join(" -> ")));
         }
 
+        let mut re_resolved_registry = false;
         let (dir, own_git_root) = match origin {
             DepOrigin::Path(rel) => {
                 let candidate = parent_dir.join(rel);
@@ -142,6 +148,41 @@ pub(crate) fn resolve_and_setup_deps(
                 let canon = std::fs::canonicalize(&fetched).unwrap_or(fetched);
                 (canon.clone(), Some(canon))
             }
+            DepOrigin::Registry(constraint) => {
+                let req = VersionReq::parse(constraint)?;
+                let reqs = registry_reqs.entry(name.to_owned()).or_default();
+                if !reqs.iter().any(|r| r.raw == req.raw) {
+                    reqs.push(req.clone());
+                }
+                if let Some(existing_ver) = resolved_versions.get(name) {
+                    if req.matches(existing_ver) || root_overrides.contains_key(name) {
+                        return Ok(());
+                    }
+                    // Diamond constraint narrowed the compatible version set: re-resolve against all constraints!
+                    let (ver, rdir, rgit) = resolve_registry_dep(
+                        name,
+                        reqs,
+                        cfg.registry.as_deref(),
+                        root,
+                        lock,
+                        true,
+                    )?;
+                    resolved_versions.insert(name.to_owned(), ver);
+                    re_resolved_registry = true;
+                    (rdir, rgit)
+                } else {
+                    let (ver, rdir, rgit) = resolve_registry_dep(
+                        name,
+                        reqs,
+                        cfg.registry.as_deref(),
+                        root,
+                        lock,
+                        force_update,
+                    )?;
+                    resolved_versions.insert(name.to_owned(), ver);
+                    (rdir, rgit)
+                }
+            }
         };
 
         if !dir.is_dir() {
@@ -150,19 +191,21 @@ pub(crate) fn resolve_and_setup_deps(
                 dir.display()
             ));
         }
-        if let Some(existing) = resolved_map.get(name) {
-            let existing_canon = std::fs::canonicalize(&existing.dir).unwrap_or_else(|_| existing.dir.clone());
-            if existing_canon != dir && !root_overrides.contains_key(name) {
-                return Err(format!(
-                    "conflicting sources for dependency `{name}`: `{}` vs `{}` (override it in root `build.dk`)",
-                    existing.dir.display(),
-                    dir.display()
-                ));
+        if !re_resolved_registry {
+            if let Some(existing) = resolved_map.get(name) {
+                let existing_canon = std::fs::canonicalize(&existing.dir).unwrap_or_else(|_| existing.dir.clone());
+                if existing_canon != dir && !root_overrides.contains_key(name) {
+                    return Err(format!(
+                        "conflicting sources for dependency `{name}`: `{}` vs `{}` (override it in root `build.dk`)",
+                        existing.dir.display(),
+                        dir.display()
+                    ));
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
-        if visited.contains(name) {
-            return Ok(());
+            if visited.contains(name) {
+                return Ok(());
+            }
         }
 
         visiting.push(name.to_owned());
@@ -193,6 +236,8 @@ pub(crate) fn resolve_and_setup_deps(
                 root_overrides,
                 perms_by_pkg,
                 resolved_map,
+                resolved_versions,
+                registry_reqs,
                 order,
                 visiting,
                 visited,
@@ -209,7 +254,9 @@ pub(crate) fn resolve_and_setup_deps(
                 setup,
             },
         );
-        order.push(name.to_owned());
+        if !order.iter().any(|n| n == name) {
+            order.push(name.to_owned());
+        }
         Ok(())
     }
 
@@ -227,6 +274,8 @@ pub(crate) fn resolve_and_setup_deps(
             &root_overrides,
             &perms_by_pkg,
             &mut resolved_map,
+            &mut resolved_versions,
+            &mut registry_reqs,
             &mut order,
             &mut visiting,
             &mut visited,
@@ -402,6 +451,19 @@ fn run_pkg_setup(
                     commit: (!commit.is_empty()).then_some(commit),
                 }),
             ));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        vm.add_host_function("__dark_build_pkg_add_dep_registry", move |args| {
+            let dep_name = vm_str(args.get(1).ok_or("missing dep name")?)?;
+            let constraint = vm_str(args.get(2).ok_or("missing constraint")?)?;
+            state
+                .lock()
+                .expect("not poisoned")
+                .deps
+                .push((dep_name, DepOrigin::Registry(constraint)));
             Ok(Value::Int(0))
         })?;
     }

@@ -507,7 +507,41 @@ impl<'a> Checker<'a> {
                             let p = self.no_field_problem(ty, name);
                             return self.report(field, p);
                         }
-                        if matches!(self.header(e), Ok(Header::Enum(h)) if !h.params.is_empty()) {
+                        if let Ok(Header::Enum(h)) = self.header(e)
+                            && !h.params.is_empty()
+                        {
+                            let Some(variant) = h.variants.iter().find(|v| v.name == name) else {
+                                let (vname, suggestion) = self.no_variant(e, name);
+                                let tname = self.ty_name(ty);
+                                return self.report(field, Problem::NoVariant { name: vname, ty: tname, suggestion });
+                            };
+                            let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+                            let mut vals: SmallVec<[Val; 4]> = SmallVec::new();
+                            for &a in &args {
+                                match self.arg_value(a) {
+                                    Ok(v) => vals.push(v),
+                                    Err(v) => return v,
+                                }
+                            }
+                            let mut binds: SmallVec<[Option<CtValue>; 4]> = SmallVec::from_elem(None, h.params.len());
+                            for (&p_ty, &val) in variant.payload.iter().zip(&vals) {
+                                if let Val::Typed(at) = val {
+                                    crate::types::subst::unify(self.s, p_ty, at, e, &mut binds);
+                                }
+                            }
+                            if let Some(bound_args) =
+                                binds.into_iter().collect::<Option<SmallVec<[CtValue; 4]>>>()
+                            {
+                                let inst_ty = s.types.intern(Type::Nominal {
+                                    entity: e,
+                                    args: bound_args.into_vec().into_boxed_slice(),
+                                });
+                                self.side.set(base, NodeState::Done, Some(s.types.type_type()));
+                                return match self.payload_call(n, inst_ty, field, name) {
+                                    Ok(()) => Visit::Done(inst_ty),
+                                    Err(v) => v,
+                                };
+                            }
                             return self.unchecked(n, "a variant of a generic enum named without its arguments");
                         }
                         self.side.set(base, NodeState::Done, Some(s.types.type_type()));

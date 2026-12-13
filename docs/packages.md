@@ -23,6 +23,10 @@ build :: fn(w: inout b.Workspace) {
         tag = .some("v1.2.0"),       // or `branch = .some("main")`, or `commit = .some("...")`
     }))
 
+    // SemVer registry dependency (resolved from w.setRegistry(...) or DARK_REGISTRY, pinned in dark.lock)
+    w.setRegistry("https://packages.dark-lang.org") // or a local directory path
+    _ = w.dependency("http", .version("^1.2"))
+
     // Restrict capabilities explicitly
     _ = w.dependency("untrusted", .path("../untrusted"), permissions = [])
     _ = w.dependency("cvec", .path("../cvec"), permissions = [.native])
@@ -30,6 +34,18 @@ build :: fn(w: inout b.Workspace) {
     b.default(&w)
 }
 ```
+
+### SemVer Registry Index & `std.semver`
+
+- **Constraint syntax**: supports `MAJOR.MINOR.PATCH[-pre]`, caret (`^1.2`, `^0.2.3`), tilde (`~1.2`), comparators (`=`, `>=`, `<=`, `>`, `<`), wildcards (`*`), and comma-separated ranges (`>=1.0, <2.0`).
+- **Diamond resolution**: when multiple packages depend on the same registry package with different constraints (e.g. `^1.2` and `>=1.0, <1.5`), Dark resolves the highest version satisfying all constraints and pins it in `dark.lock` (refreshed via `dark update`), or reports an incompatibility error if no version matches all constraints.
+- **Index format**: `<registry>/index/<name>.index` lists one release per line:
+  ```text
+  1.0.0 git https://.../json.git tag=v1.0.0
+  1.2.0 path pkgs/json-1.2.0
+  1.4.2 git https://.../json.git commit=<sha>
+  ```
+- **Standard library**: `std.semver` (`Version`, `VersionReq`) exposes the same SemVer 2.0 parsing, precedence comparison, and constraint matching to any Dark program or `build.dk` script.
 
 ### Dependency Resolution Rules
 

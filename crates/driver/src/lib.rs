@@ -17,6 +17,7 @@ mod clib;
 mod compile;
 mod git;
 mod pkg;
+mod semver;
 
 /// Runs `dark build` or `dark run` with `words` after it, in the current folder; the exit status. `lib_dir` is the
 /// standard library's folder unless `--lib-dir` or `DARK_LIB_DIR` names another. Every other word is the build
@@ -192,6 +193,7 @@ struct CompileJob {
     extra_files: Vec<(String, String)>,
     extra_modules: Vec<(String, String)>,
     deps: Vec<(String, git::DepOrigin)>,
+    registry: Option<String>,
     dep_permissions: Vec<(String, u8, String)>,
     c_libs: Vec<clib::CLibSpec>,
     swift_libs: Vec<clib::SwiftLibSpec>,
@@ -851,6 +853,34 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
             existing.1 = origin;
         } else {
             job.deps.push((name, origin));
+        }
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_add_dep_registry", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let name = vm_str(args.get(1).ok_or("missing name")?)?;
+        let constraint = vm_str(args.get(2).ok_or("missing constraint")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        let origin = git::DepOrigin::Registry(constraint);
+        if let Some(existing) = job.deps.iter_mut().find(|(n, _)| n == &name) {
+            existing.1 = origin;
+        } else {
+            job.deps.push((name, origin));
+        }
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_set_registry", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let url = vm_str(args.get(1).ok_or("missing registry url")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        if !url.is_empty() {
+            job.registry = Some(url);
         }
         Ok(Value::Int(0))
     })?;

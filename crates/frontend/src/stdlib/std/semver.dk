@@ -1,0 +1,378 @@
+//! SemVer 2.0 version and requirement parsing (`Version`, `VersionReq`).
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.semver.{ Version, VersionReq }
+//!
+//! if Version.parse("1.4.2") is .ok(v) && VersionReq.parse("^1.2") is .ok(req) {
+//!     assert(req.matches(v))
+//! }
+//! ```
+
+use std.core.base
+use std.core.cmp.{ Ordering }
+mem :: use std.core.mem
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.str.{ str }
+use std.string.{ String }
+use std.vec.{ Vec }
+
+/// A parsed SemVer 2.0 version (`MAJOR.MINOR.PATCH[-prerelease]`).
+Version :: struct {
+    /// Major version number (breaking changes).
+    major: u64,
+    /// Minor version number (backwards-compatible features).
+    minor: u64,
+    /// Patch version number (backwards-compatible bug fixes).
+    patch: u64,
+    /// Optional pre-release identifier (e.g. `.some("alpha.1")`).
+    pre:   Option(str) = .none,
+}
+
+@private
+trimSpaces :: fn(s: str) -> str from(s) {
+    bytes := s.asBytes()
+    start: usize = 0
+    end := bytes.len()
+    while start < end && (bytes[start] == 32u8 || bytes[start] == 9u8 || bytes[start] == 10u8 || bytes[start] == 13u8) {
+        start += 1
+    }
+    while end > start && (bytes[end - 1] == 32u8 || bytes[end - 1] == 9u8 || bytes[end - 1] == 10u8 || bytes[end - 1] == 13u8) {
+        end -= 1
+    }
+    return s.slice(start, end)
+}
+
+@private
+parseU64 :: fn(s: str) -> Option(u64) {
+    bytes := s.asBytes()
+    if bytes.len() == 0 {
+        return .none
+    }
+    acc: u64 = 0
+    for i in 0..bytes.len() {
+        b := bytes[i]
+        if b < 48u8 || b > 57u8 {
+            return .none
+        }
+        acc = acc * 10 + (b - 48u8).to(u64)
+    }
+    return .some(acc)
+}
+
+@private
+cmpStr :: fn(a: str, b: str) -> Ordering {
+    ab := a.asBytes()
+    bb := b.asBytes()
+    n := if ab.len() < bb.len() { ab.len() } else { bb.len() }
+    for i in 0..n {
+        if ab[i] < bb[i] { return .less }
+        if ab[i] > bb[i] { return .greater }
+    }
+    if ab.len() < bb.len() { return .less }
+    if ab.len() > bb.len() { return .greater }
+    return .equal
+}
+
+extend Version {
+    /// Parses a SemVer string such as `"1.2.3"`, `"v1.2"`, or `"1.0.0-alpha.1"`.
+    parse :: fn(raw: str) -> Result(Self, str) from(raw) {
+        s := trimSpaces(raw)
+        if s.stripPrefix("v") is .some(rest) {
+            s = rest
+        }
+        // Strip optional build metadata `+...`
+        if mem.findByte(s.asBytes(), 43u8) is .some(plusIdx) {
+            s = s.slice(0, plusIdx)
+        }
+        core := s
+        pre: Option(str) = .none
+        if mem.findByte(s.asBytes(), 45u8) is .some(dashIdx) {
+            core = s.slice(0, dashIdx)
+            prePart := s.slice(dashIdx + 1, s.len())
+            if prePart.isEmpty() {
+                return .err("empty semver prerelease")
+            }
+            pre = Option.some(prePart)
+        }
+        bytes := core.asBytes()
+        if bytes.len() == 0 {
+            return .err("empty semver string")
+        }
+        major: u64 = 0
+        minor: u64 = 0
+        patch: u64 = 0
+        partIdx: usize = 0
+        start: usize = 0
+        while start <= bytes.len() {
+            end := start
+            while end < bytes.len() && bytes[end] != 46u8 { // '.'
+                end += 1
+            }
+            seg := core.slice(start, end)
+            num := parseU64(seg) ?? { return .err("invalid semver number") }
+            if partIdx == 0 {
+                major = num
+            } else if partIdx == 1 {
+                minor = num
+            } else if partIdx == 2 {
+                patch = num
+            } else {
+                return .err("too many semver components")
+            }
+            partIdx += 1
+            if end >= bytes.len() {
+                break
+            }
+            start = end + 1
+        }
+        return .ok(.{ major, minor, patch, pre })
+    }
+
+    /// Compares two versions according to SemVer 2.0 precedence (pre-release < release).
+    cmp :: fn(self, other: Self) -> Ordering {
+        if self.major < other.major { return .less }
+        if self.major > other.major { return .greater }
+        if self.minor < other.minor { return .less }
+        if self.minor > other.minor { return .greater }
+        if self.patch < other.patch { return .less }
+        if self.patch > other.patch { return .greater }
+        match self.pre {
+            .none => {
+                match other.pre {
+                    .none    => return .equal,
+                    .some(_) => return .greater,
+                }
+            }
+            .some(a) => {
+                match other.pre {
+                    .none    => return .less,
+                    .some(b) => return cmpStr(a, b),
+                }
+            }
+        }
+    }
+
+    /// Returns `true` when `self == other`.
+    eq :: fn(self, other: Self) -> bool = self.cmp(other) == .equal
+    /// Returns `true` when `self < other`.
+    lt :: fn(self, other: Self) -> bool = self.cmp(other) == .less
+    /// Returns `true` when `self <= other`.
+    le :: fn(self, other: Self) -> bool = self.cmp(other) != .greater
+    /// Returns `true` when `self > other`.
+    gt :: fn(self, other: Self) -> bool = self.cmp(other) == .greater
+    /// Returns `true` when `self >= other`.
+    ge :: fn(self, other: Self) -> bool = self.cmp(other) != .less
+
+    /// Formats this version as `"MAJOR.MINOR.PATCH"` (with optional `"-pre"`).
+    toString :: fn(self) -> String {
+        if self.pre is .some(p) {
+            return f"{self.major}.{self.minor}.{self.patch}-{p}"
+        }
+        return f"{self.major}.{self.minor}.{self.patch}"
+    }
+}
+
+@private
+CompOp :: enum: u8 {
+    any,
+    exact,
+    gt,
+    ge,
+    lt,
+    le,
+    caret,
+    tilde,
+}
+
+@private
+Comparator :: struct {
+    op:    CompOp,
+    major: u64,
+    minor: Option(u64),
+    patch: Option(u64),
+    pre:   Option(str),
+}
+
+extend Comparator {
+    parse :: fn(raw: str) -> Result(Self, str) from(raw) {
+        s := trimSpaces(raw)
+        if s.isEmpty() || s == "*" {
+            return .ok(.{ op = .any, major = 0, minor = .none, patch = .none, pre = .none })
+        }
+        op: CompOp = .caret
+        rest := s
+        if s.stripPrefix(">=") is .some(r) {
+            op = .ge
+            rest = r
+        } else if s.stripPrefix("<=") is .some(r) {
+            op = .le
+            rest = r
+        } else if s.stripPrefix(">") is .some(r) {
+            op = .gt
+            rest = r
+        } else if s.stripPrefix("<") is .some(r) {
+            op = .lt
+            rest = r
+        } else if s.stripPrefix("=") is .some(r) {
+            op = .exact
+            rest = r
+        } else if s.stripPrefix("^") is .some(r) {
+            op = .caret
+            rest = r
+        } else if s.stripPrefix("~") is .some(r) {
+            op = .tilde
+            rest = r
+        }
+        rest = trimSpaces(rest)
+        if rest.stripPrefix("v") is .some(r) {
+            rest = r
+        }
+        if mem.findByte(rest.asBytes(), 43u8) is .some(plusIdx) {
+            rest = rest.slice(0, plusIdx)
+        }
+        core := rest
+        pre: Option(str) = .none
+        if mem.findByte(rest.asBytes(), 45u8) is .some(dashIdx) {
+            core = rest.slice(0, dashIdx)
+            pre = Option.some(rest.slice(dashIdx + 1, rest.len()))
+        }
+        bytes := core.asBytes()
+        major: u64 = 0
+        minor: Option(u64) = .none
+        patch: Option(u64) = .none
+        partIdx: usize = 0
+        start: usize = 0
+        while start <= bytes.len() {
+            end := start
+            while end < bytes.len() && bytes[end] != 46u8 {
+                end += 1
+            }
+            seg := core.slice(start, end)
+            if partIdx == 0 {
+                major = parseU64(seg) ?? { return .err("invalid semver major") }
+            } else if partIdx == 1 {
+                if seg != "*" {
+                    minor = .some(parseU64(seg) ?? { return .err("invalid semver minor") })
+                }
+            } else if partIdx == 2 {
+                if seg != "*" {
+                    patch = .some(parseU64(seg) ?? { return .err("invalid semver patch") })
+                }
+            } else {
+                return .err("too many semver constraint components")
+            }
+            partIdx += 1
+            if end >= bytes.len() {
+                break
+            }
+            start = end + 1
+        }
+        return .ok(.{ op, major, minor, patch, pre })
+    }
+
+    matches :: fn(self, v: Version) -> bool {
+        if v.pre.isSome() && self.pre.isNone() && self.op != .any {
+            return false
+        }
+        lower := Version.{
+            major = self.major,
+            minor = self.minor.unwrapOr(0),
+            patch = self.patch.unwrapOr(0),
+            pre = self.pre,
+        }
+        match self.op {
+            .any   => return true,
+            .exact => {
+                if v.major != self.major { return false }
+                if self.minor is .some(m) && v.minor != m { return false }
+                if self.patch is .some(p) && v.patch != p { return false }
+                return match self.pre {
+                    .none => v.pre.isNone(),
+                    .some(a) => match v.pre {
+                        .some(b) => a == b,
+                        .none    => false,
+                    },
+                }
+            }
+            .gt    => return v.gt(lower),
+            .ge    => return v.ge(lower),
+            .lt    => return v.lt(lower),
+            .le    => return v.le(lower),
+            .tilde => {
+                if v.lt(lower) { return false }
+                upper := match self.minor {
+                    .some(m) => Version.{ major = self.major, minor = m + 1, patch = 0 },
+                    .none    => Version.{ major = self.major + 1, minor = 0, patch = 0 },
+                }
+                return v.lt(upper)
+            }
+            .caret => {
+                if v.lt(lower) { return false }
+                upper := if self.major > 0 {
+                    Version.{ major = self.major + 1, minor = 0, patch = 0 }
+                } else if self.minor is .some(m) {
+                    if m > 0 {
+                        Version.{ major = 0, minor = m + 1, patch = 0 }
+                    } else if self.patch is .some(p) {
+                        Version.{ major = 0, minor = 0, patch = p + 1 }
+                    } else {
+                        Version.{ major = 0, minor = 1, patch = 0 }
+                    }
+                } else {
+                    Version.{ major = 1, minor = 0, patch = 0 }
+                }
+                return v.lt(upper)
+            }
+        }
+    }
+}
+
+/// A comma-separated SemVer requirement (e.g. `"^1.2"`, `"~0.4"`, `">=1.0, <2.0"`, `"*"`).
+VersionReq :: struct {
+    @private
+    comparators: Vec(Comparator),
+}
+
+extend VersionReq {
+    /// Parses a comma-separated SemVer constraint string.
+    parse :: fn(raw: str) -> Result(Self, str) from(raw) {
+        comps := Vec(Comparator).new()
+        bytes := raw.asBytes()
+        start: usize = 0
+        while start <= bytes.len() {
+            end := start
+            while end < bytes.len() && bytes[end] != 44u8 { // ','
+                end += 1
+            }
+            seg := trimSpaces(raw.slice(start, end))
+            if !seg.isEmpty() {
+                c := match Comparator.parse(seg) {
+                    .ok(v)  => v,
+                    .err(e) => { return .err(e) },
+                }
+                comps.push(c)
+            }
+            if end >= bytes.len() {
+                break
+            }
+            start = end + 1
+        }
+        if comps.len() == 0 {
+            comps.push(.{ op = .any, major = 0, minor = .none, patch = .none, pre = .none })
+        }
+        return .ok(.{ comparators = comps })
+    }
+
+    /// Returns `true` if [`v`] satisfies every comparator in this requirement.
+    matches :: fn(in self, v: Version) -> bool {
+        for i in 0..self.comparators.len() {
+            if !self.comparators[i].matches(v) {
+                return false
+            }
+        }
+        return true
+    }
+}
