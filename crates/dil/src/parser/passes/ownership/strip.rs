@@ -42,8 +42,10 @@ impl Pass for StripOwnershipPass {
                 )
             })
         };
-        let mut func_ops: Vec<OpId> = Vec::new();
-        let mut agg_ops: Vec<OpId> = Vec::new();
+        use dark_lang_adt::sync_bump::ArenaVec;
+        let scratch = cx.scratch();
+        let mut func_ops = ArenaVec::new_in(scratch);
+        let mut agg_ops = ArenaVec::new_in(scratch);
         for (id, op) in module.ops.iter() {
             if !op.attrs.is_valid() {
                 continue;
@@ -73,11 +75,12 @@ impl Pass for StripOwnershipPass {
             return Ok(());
         }
         // Compute attribute edits directly without building a full-module UseDef / PatternRewriter.
-        let mut attr_edits: Vec<(OpId, &'static str, Option<crate::parser::ir::ids::AttrId>)> = Vec::new();
+        let mut attr_edits: ArenaVec<(OpId, &'static str, Option<crate::parser::ir::ids::AttrId>)> =
+            ArenaVec::new_in(scratch);
         if !func_ops.is_empty() {
             let by_symbol = callees(module);
             let m = Matchers::new(module, ctx);
-            for op in func_ops {
+            for &op in func_ops.as_slice() {
                 if target != module.root && !is_under(module, target, op) {
                     continue;
                 }
@@ -94,7 +97,7 @@ impl Pass for StripOwnershipPass {
         }
         if !agg_ops.is_empty() {
             let m = Matchers::new(module, ctx);
-            for op in agg_ops {
+            for &op in agg_ops.as_slice() {
                 if target != module.root && !is_under(module, target, op) {
                     continue;
                 }
@@ -110,7 +113,7 @@ impl Pass for StripOwnershipPass {
         }
         let ctx_shared = cx.ctx_shared();
         let mut ed = cx.edit()?;
-        for (op, key, value) in attr_edits {
+        for &(op, key, value) in attr_edits.as_slice() {
             match value {
                 Some(v) => ed.set_attr(ctx_shared, op, key, v),
                 None => ed.remove_attr(ctx_shared, op, key),

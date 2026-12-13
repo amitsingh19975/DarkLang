@@ -183,13 +183,15 @@ impl Pass for LowerGenPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         use crate::parser::ir::dialect::op_id::FuncOp;
+        use dark_lang_adt::sync_bump::ArenaVec;
         let ctx = cx.ctx_shared();
+        let scratch = cx.scratch();
         let generics = cx.module().keys.generics;
         // Find concrete functions containing a `gen.*` op by walking up from `gen.*` ops directly
         // instead of allocating `ops_under` for every function in the module.
-        let functions: Vec<OpId> = {
+        let mut functions = ArenaVec::new_in(scratch);
+        {
             let module = cx.module();
-            let mut funcs = Vec::new();
             let mut seen = ahash::AHashSet::new();
             for (op_id, op) in module.ops.iter() {
                 if op.op_id.is_known() || !module.get_string(op.name).starts_with("gen.") {
@@ -230,18 +232,17 @@ impl Pass for LowerGenPass {
                             if items.iter().any(|(k, _)| *k == generics)
                     );
                     if !generic {
-                        funcs.push(func);
+                        functions.push(func);
                     }
                 }
             }
-            funcs
-        };
+        }
         if functions.is_empty() {
             return Ok(());
         }
         let mut lowered = 0;
         let mut ed = cx.edit()?;
-        for f in functions {
+        for &f in functions.as_slice() {
             lowered += crate::parser::dialects::generic::lower(&mut ed, ctx, f);
         }
         drop(ed);

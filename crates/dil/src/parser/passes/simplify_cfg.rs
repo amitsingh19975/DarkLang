@@ -45,27 +45,40 @@ impl Pass for SimplifyCfgPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        let regions: Vec<RegionId> = {
+        use dark_lang_adt::sync_bump::ArenaVec;
+        let scratch = cx.scratch();
+        let mut regions = ArenaVec::new_in(scratch);
+        {
             let module = cx.module();
-            ops_under(module, target)
-                .into_iter()
-                .flat_map(|op| module.op(op).regions.iter().copied().collect::<Vec<_>>())
-                .filter(|&r| {
-                    matches!(
-                        module.region(r).kind,
-                        RegionKind::SsaCfg | RegionKind::Callable
-                    ) && module.region(r).blocks.len() > 0
-                })
-                .collect()
-        };
-        // most regions are one block with nothing to do: look before making an editor
-        let ctx = cx.ctx_shared();
-        if !regions.iter().any(|&r| worth_a_look(cx.module(), r)) {
+            let eligible = |r: RegionId| {
+                let reg = module.region(r);
+                matches!(reg.kind, RegionKind::SsaCfg | RegionKind::Callable)
+                    && !reg.blocks.is_empty()
+                    && worth_a_look(module, r)
+            };
+            if target == module.root {
+                for (r, _) in module.regions.iter() {
+                    if eligible(r) {
+                        regions.push(r);
+                    }
+                }
+            } else {
+                for op in ops_under(module, target) {
+                    for &r in &module.op(op).regions {
+                        if eligible(r) {
+                            regions.push(r);
+                        }
+                    }
+                }
+            }
+        }
+        if regions.is_empty() {
             return Ok(());
         }
+        let ctx = cx.ctx_shared();
         let mut ed = cx.edit()?;
         let mut changes = 0u64;
-        for region in regions {
+        for &region in regions.as_slice() {
             if !ed.module().regions.contains(region) {
                 continue;
             }
