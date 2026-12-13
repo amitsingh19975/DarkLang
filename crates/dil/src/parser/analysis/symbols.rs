@@ -155,6 +155,8 @@ struct Collected {
     type_uses: Vec<TypeUse>,
     // types are shared, so a type seen once is not walked again
     seen_types: AHashSet<TypeId>,
+    // interned AttrIds already walked that contain zero SymbolRefs (types already recorded in seen_types)
+    no_sym_ref_attrs: AHashSet<AttrId>,
     found: Vec<OpId>,
     dialects: Vec<(DialectId, Option<ArcDialect>)>,
 }
@@ -166,6 +168,7 @@ fn collect_op(module: &Module, ctx: &Context, acc: &mut Collected, current: OpId
         uses,
         type_uses,
         seen_types,
+        no_sym_ref_attrs,
         found,
         dialects,
     } = acc;
@@ -178,15 +181,27 @@ fn collect_op(module: &Module, ctx: &Context, acc: &mut Collected, current: OpId
             at: first_token(module, o.name_span),
         });
     }
-    if o.parent.is_valid() {
-        collect_references(module, ctx, o.attrs, current, uses);
-    }
     // the types this op holds: its results, its attributes, and what its regions declare
     found.clear();
+    if o.attrs.is_valid() && !no_sym_ref_attrs.contains(&o.attrs) {
+        let uses_before = uses.len();
+        collect_attr_refs_and_types(
+            module,
+            ctx,
+            o.attrs,
+            o.parent,
+            current,
+            uses,
+            seen_types,
+            found,
+        );
+        if o.parent.is_valid() && uses.len() == uses_before {
+            no_sym_ref_attrs.insert(o.attrs);
+        }
+    }
     for (result, _) in &o.results {
         applied_defs(ctx, module.value(*result).ty, seen_types, found);
     }
-    collect_attr_types(ctx, o.attrs, seen_types, found);
     for &region in &o.regions {
         let r = module.region(region);
         for param in &r.params {
@@ -271,29 +286,38 @@ impl RefSink for Sink<'_> {
 /// analysis: `seen` is shared by the whole walk, so a type the same in a hundred values costs one
 /// visit, and the op that holds the first one gets the use).
 fn applied_defs(ctx: &Context, ty: TypeId, seen: &mut AHashSet<TypeId>, out: &mut Vec<OpId>) {
-    // most types are scalars: nothing to walk, so no set to consult and nothing to allocate
+    if !seen.insert(ty.base()) {
+        return;
+    }
+    let Some(t) = ctx.get_type(ty) else { return };
     if !matches!(
-        ctx.get_type(ty),
-        Some(
-            Type::Apply { .. }
-                | Type::Vector { .. }
-                | Type::Tensor { .. }
-                | Type::Memref { .. }
-                | Type::Unranked { .. }
-                | Type::Complex(_)
-                | Type::Array { .. }
-                | Type::Struct { .. }
-                | Type::Func(_)
-        )
+        t,
+        Type::Apply { .. }
+            | Type::Vector { .. }
+            | Type::Tensor { .. }
+            | Type::Memref { .. }
+            | Type::Unranked { .. }
+            | Type::Complex(_)
+            | Type::Array { .. }
+            | Type::Struct { .. }
+            | Type::Func(_)
     ) {
         return;
     }
-    let mut pending = vec![ty];
-    while let Some(ty) = pending.pop() {
-        if !seen.insert(ty.base()) {
-            continue;
-        }
-        let Some(t) = ctx.get_type(ty) else { continue };
+    let mut pending: SmallVec<[TypeId; 8]> = SmallVec::new();
+    let mut first = Some(t);
+    loop {
+        let t = match first.take() {
+            Some(t) => t,
+            None => {
+                let Some(next) = pending.pop() else { break };
+                if !seen.insert(next.base()) {
+                    continue;
+                }
+                let Some(t) = ctx.get_type(next) else { continue };
+                t
+            }
+        };
         match t {
             Type::Apply { def, args } => {
                 if !out.contains(def) {
@@ -317,30 +341,43 @@ fn applied_defs(ctx: &Context, ty: TypeId, seen: &mut AHashSet<TypeId>, out: &mu
     }
 }
 
-/// The types written in an attribute dictionary (`function_type`, a `type` attribute, a typed
-/// literal), however deep.
-fn collect_attr_types(
+/// Walks `attrs` once, collecting both `@a::@b` symbol references (when `block.is_valid()`) and
+/// any `type.def` applications inside type attributes.
+#[allow(clippy::too_many_arguments)]
+fn collect_attr_refs_and_types(
+    module: &Module,
     ctx: &Context,
     attrs: AttrId,
-    seen: &mut AHashSet<TypeId>,
-    out: &mut Vec<OpId>,
+    block: crate::parser::ir::ids::BlockId,
+    op: OpId,
+    uses: &mut Vec<SymbolUse>,
+    seen_types: &mut AHashSet<TypeId>,
+    type_out: &mut Vec<OpId>,
 ) {
     let Some(root) = ctx.get_attr(attrs) else {
         return;
     };
+    let want_refs = block.is_valid();
     let mut pending: SmallVec<[&AttrValue; 8]> = SmallVec::new();
     pending.push(root);
     while let Some(value) = pending.pop() {
         match value {
-            AttrValue::Type(ty, _) => applied_defs(ctx, *ty, seen, out),
+            AttrValue::SymbolRef(path, span) if want_refs => uses.push(SymbolUse {
+                block,
+                op,
+                path: path.iter().copied().collect(),
+                at: first_token(module, *span),
+                ends: segment_ends(module, *span),
+            }),
+            AttrValue::Type(ty, _) => applied_defs(ctx, *ty, seen_types, type_out),
             AttrValue::Typed { value, ty, .. } => {
-                applied_defs(ctx, *ty, seen, out);
+                applied_defs(ctx, *ty, seen_types, type_out);
                 pending.extend(ctx.get_attr(*value));
             }
             AttrValue::Dict(items, _) => {
-                pending.extend(items.iter().filter_map(|(_, id)| ctx.get_attr(*id)))
+                pending.extend(items.iter().rev().filter_map(|(_, id)| ctx.get_attr(*id)));
             }
-            AttrValue::List(items, _) => pending.extend(items.iter()),
+            AttrValue::List(items, _) => pending.extend(items.iter().rev()),
             _ => {}
         }
     }
@@ -382,38 +419,7 @@ fn segment_ends(module: &Module, span: TokenSpanIndex) -> SmallVec<[TokenIndex; 
     ends
 }
 
-/// Every `@a::@b` in the attribute dictionary `attrs` of `op`.
-fn collect_references(
-    module: &Module,
-    ctx: &Context,
-    attrs: AttrId,
-    op: OpId,
-    out: &mut Vec<SymbolUse>,
-) {
-    let block = module.op(op).parent;
-    let Some(root) = ctx.get_attr(attrs) else {
-        return;
-    };
-    let mut pending: SmallVec<[&AttrValue; 8]> = SmallVec::new();
-    pending.push(root);
-    while let Some(value) = pending.pop() {
-        match value {
-            AttrValue::SymbolRef(path, span) => out.push(SymbolUse {
-                block,
-                op,
-                path: path.iter().copied().collect(),
-                at: first_token(module, *span),
-                ends: segment_ends(module, *span),
-            }),
-            AttrValue::Dict(items, _) => {
-                pending.extend(items.iter().rev().filter_map(|(_, id)| ctx.get_attr(*id)));
-            }
-            AttrValue::List(items, _) => pending.extend(items.iter().rev()),
-            AttrValue::Typed { value, .. } => pending.extend(ctx.get_attr(*value)),
-            _ => {}
-        }
-    }
-}
+
 
 #[cfg(test)]
 mod tests {
