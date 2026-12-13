@@ -175,6 +175,8 @@ pub struct Server {
     cancelled: FastSet<RequestId>,
     /// The client can watch files for us (`workspace/didChangeWatchedFiles` via dynamic registration).
     watch_files: bool,
+    /// The client supports `workspace/codeLens/refresh` server-to-client requests.
+    code_lens_refresh: bool,
     /// The client shows `$/progress` for tokens the server creates.
     progress_supported: bool,
     progress_active: bool,
@@ -243,6 +245,13 @@ impl Server {
             .and_then(|w| w.did_change_watched_files.as_ref())
             .and_then(|d| d.dynamic_registration)
             .unwrap_or(false);
+        let code_lens_refresh = init
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|w| w.code_lens.as_ref())
+            .and_then(|c| c.refresh_support)
+            .unwrap_or(false);
         let progress_supported = init
             .capabilities
             .window
@@ -253,6 +262,7 @@ impl Server {
         Self {
             cancelled: FastSet::default(),
             watch_files,
+            code_lens_refresh,
             progress_supported,
             progress_active: false,
             format_on_save,
@@ -420,10 +430,25 @@ impl Server {
         )));
     }
 
+    /// Asks the client to re-fetch code lenses so positions never go stale after edits or reloads.
+    fn request_code_lens_refresh(&mut self, conn: &Connection) {
+        if !self.code_lens_refresh {
+            return;
+        }
+        let id = RequestId::from(self.next_server_req_id);
+        self.next_server_req_id += 1;
+        let _ = conn.sender.send(Message::Request(Request::new(
+            id,
+            "workspace/codeLens/refresh".to_owned(),
+            Value::Null,
+        )));
+    }
+
     /// Re-analyzes every open `.dk` document except `except` and republishes its diagnostics: another project
     /// file changed, and what an open file imports from it may have changed with it.
     fn refresh_open_docs(&mut self, conn: &Connection, except: Option<&Uri>) {
         let uris: Vec<Uri> = self.dk_docs.keys().filter(|u| Some(*u) != except).cloned().collect();
+        let mut updated = false;
         for uri in uris {
             let Some((text, version)) = self.dk_docs.get(&uri).map(|s| (s.text.clone(), s.version)) else { continue };
             if has_interop_import(&text) {
@@ -434,8 +459,12 @@ impl Server {
             let diags = analysis.diagnostics.clone();
             if let Some(state) = self.dk_docs.get_mut(&uri) {
                 state.analysis = analysis;
+                updated = true;
             }
             let _ = publish_diagnostics(conn, uri, Some(version), diags);
+        }
+        if updated {
+            self.request_code_lens_refresh(conn);
         }
     }
 
@@ -560,6 +589,7 @@ impl Server {
         let (text, version) = (state.text.clone(), state.version);
         self.workspace.index_dk_text(&done.uri, &text);
         let _ = publish_diagnostics(conn, done.uri, Some(version), diags);
+        self.request_code_lens_refresh(conn);
     }
 
     /// Blocks (bounded) until the in-flight analysis of the document's current text lands. Completion
@@ -735,6 +765,7 @@ impl Server {
                     }
                 }
 
+                let mut dk_updated = false;
                 for uri in dirty {
                     if is_dk_uri(&uri) {
                         if let Some(text) = self.dk_docs.get(&uri).map(|s| s.text.clone()) {
@@ -750,6 +781,7 @@ impl Server {
                             if let Some(state) = self.dk_docs.get_mut(&uri) {
                                 let version = Some(state.version);
                                 state.analysis = analysis;
+                                dk_updated = true;
                                 publish_diagnostics(conn, uri, version, diags)?;
                             }
                         }
@@ -765,6 +797,9 @@ impl Server {
                         self.docs.set_analysis(&uri, analysis.clone());
                         publish_diagnostics(conn, uri, version, analysis.diagnostics.clone())?;
                     }
+                }
+                if dk_updated {
+                    self.request_code_lens_refresh(conn);
                 }
             }
             DidSaveTextDocument::METHOD => {
@@ -792,6 +827,7 @@ impl Server {
                                 state.analysis = analysis;
                                 publish_diagnostics(conn, uri.clone(), version, diags)?;
                             }
+                            self.request_code_lens_refresh(conn);
                         }
                         // The saved file may be imported by the other open ones.
                         crate::project::invalidate_scan();

@@ -198,42 +198,24 @@ extend str: Field {
     required :: fn() -> bool = true
 }
 
-/// The digits of `text` as a number no larger than `max`.
+/// Parses a CLI integer argument of scalar integer type `T` using `std.core.num`.
 @private
-digits :: fn(text: str, max: u64) -> u64 ! str {
-    bytes := text.asBytes()
-    if bytes.len() == 0 {
-        return .err("a number is expected")
+parseIntField :: fn($T: type, text: str) -> T ! str where Integer(T) && T.Info.lanes == 1 {
+    return match T.parse(text) {
+        .ok(v) => .ok(v),
+        .err(e) => match e.kind {
+            .empty => .err("a number is expected"),
+            .posOverflow => .err("the number is too large"),
+            .negOverflow => .err("the number is too large"),
+            _ => .err("not a number"),
+        },
     }
-    value: u64 = 0
-    for b in bytes {
-        if b < 48u8 || b > 57u8 {
-            return .err("not a number")
-        }
-        digit := (b - 48u8).to(u64)
-        if value > (max - digit) / 10 {
-            return .err("the number is too large")
-        }
-        value = value * 10 + digit
-    }
-    return .ok(value)
-}
-
-/// [`digits`] with an optional leading `-`, between `-max - 1` and `max`.
-@private
-signedDigits :: fn(text: str, max: u64) -> i64 ! str {
-    if text.startsWith("-") {
-        value := digits(text.slice(1, text.len()), max + 1)?
-        return .ok((0u64 -% value).to(i64, .wrap))
-    }
-    value := digits(text, max)?
-    return .ok(value.to(i64, .wrap))
 }
 
 extend u16: Field {
     empty :: fn() -> Self = 0
     accept :: fn(inout self, text: str) -> () ! str from (text) {
-        self = digits(text, 65535u64)? .to(u16, .wrap)
+        self = parseIntField(u16, text)?
         return .ok(())
     }
     flag :: fn() -> bool = false
@@ -243,7 +225,7 @@ extend u16: Field {
 extend u32: Field {
     empty :: fn() -> Self = 0
     accept :: fn(inout self, text: str) -> () ! str from (text) {
-        self = digits(text, 4294967295u64)? .to(u32, .wrap)
+        self = parseIntField(u32, text)?
         return .ok(())
     }
     flag :: fn() -> bool = false
@@ -253,7 +235,7 @@ extend u32: Field {
 extend u64: Field {
     empty :: fn() -> Self = 0
     accept :: fn(inout self, text: str) -> () ! str from (text) {
-        self = digits(text, 18446744073709551615u64)?
+        self = parseIntField(u64, text)?
         return .ok(())
     }
     flag :: fn() -> bool = false
@@ -263,7 +245,7 @@ extend u64: Field {
 extend usize: Field {
     empty :: fn() -> Self = 0
     accept :: fn(inout self, text: str) -> () ! str from (text) {
-        self = digits(text, 18446744073709551615u64)? .to(usize, .wrap)
+        self = parseIntField(usize, text)?
         return .ok(())
     }
     flag :: fn() -> bool = false
@@ -273,7 +255,7 @@ extend usize: Field {
 extend i32: Field {
     empty :: fn() -> Self = 0
     accept :: fn(inout self, text: str) -> () ! str from (text) {
-        self = signedDigits(text, 2147483647u64)? .to(i32, .wrap)
+        self = parseIntField(i32, text)?
         return .ok(())
     }
     flag :: fn() -> bool = false
@@ -283,7 +265,7 @@ extend i32: Field {
 extend i64: Field {
     empty :: fn() -> Self = 0
     accept :: fn(inout self, text: str) -> () ! str from (text) {
-        self = signedDigits(text, 9223372036854775807u64)?
+        self = parseIntField(i64, text)?
         return .ok(())
     }
     flag :: fn() -> bool = false
@@ -395,7 +377,9 @@ extend RelocModel: Field {
         if text == "default" { self = .default; return .ok(()) }
         if text == "static" { self = .static; return .ok(()) }
         if text == "pic" { self = .pic; return .ok(()) }
-        if text == "dynamic-no-pic" || text == "dynamicNoPic" { self = .dynamicNoPic; return .ok(()) }
+        if text == "dynamic-no-pic" || text == "dynamicNoPic" {
+            self = .dynamicNoPic; return .ok(())
+        }
         if text == "ropi" { self = .ropi; return .ok(()) }
         if text == "rwpi" { self = .rwpi; return .ok(()) }
         if text == "ropi-rwpi" || text == "ropiRwpi" { self = .ropiRwpi; return .ok(()) }
@@ -421,7 +405,9 @@ extend DebugInfoLevel: Field {
     empty :: fn() -> Self = .lineTables
     accept :: fn(inout self, text: str) -> () ! str from (text) {
         if text == "none" || text == "0" { self = .none; return .ok(()) }
-        if text == "line-tables" || text == "lineTables" || text == "1" { self = .lineTables; return .ok(()) }
+        if text == "line-tables" || text == "lineTables" || text == "1" {
+            self = .lineTables; return .ok(())
+        }
         if text == "full" || text == "2" { self = .full; return .ok(()) }
         return .err("expected none, line-tables, or full")
     }
@@ -531,7 +517,13 @@ matchesOpt :: fn(key: str, fieldName: str, o: ?Opt) -> bool {
 
 /// Extracts the value string for a matched `--long` option or flag.
 @private
-readLongValue :: fn(arg: str, isFlag: bool, attached: ?str, args: []str, i: inout usize) -> str ! Error from (arg, attached, args) {
+readLongValue :: fn(
+    arg: str,
+    isFlag: bool,
+    attached: ?str,
+    args: []str,
+    i: inout usize,
+) -> str ! Error from (arg, attached, args) {
     if isFlag {
         if attached.isSome() {
             return .err(.invalid((arg, "it takes no value")))
@@ -550,7 +542,13 @@ readLongValue :: fn(arg: str, isFlag: bool, attached: ?str, args: []str, i: inou
 
 /// Extracts the value string for a matched `-s` short option or flag.
 @private
-readShortValue :: fn(arg: str, isFlag: bool, at: inout usize, args: []str, i: inout usize) -> str ! Error from (arg, args) {
+readShortValue :: fn(
+    arg: str,
+    isFlag: bool,
+    at: inout usize,
+    args: []str,
+    i: inout usize,
+) -> str ! Error from (arg, args) {
     if isFlag {
         return .ok("")
     }
@@ -616,7 +614,17 @@ tryLong :: fn(
                         {
                             F :: m.ty()
                             #if m.isUsing {
-                                if tryLong(F, &target.#insert(m.ident()), key, arg, attached, args, &i, &seen, &bit)? {
+                                if tryLong(
+                                    F,
+                                    &target.#insert(m.ident()),
+                                    key,
+                                    arg,
+                                    attached,
+                                    args,
+                                    &i,
+                                    &seen,
+                                    &bit,
+                                )? {
                                     return .ok(true)
                                 }
                             } else {
@@ -627,7 +635,9 @@ tryLong :: fn(
                                     if cur < 64u64 { seen |= 1u64 << cur }
                                     isFlag := if F.flag() { true } else { false }
                                     text := readLongValue(arg, isFlag, attached, args, &i)?
-                                    target.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
+                                    target.#insert(m.ident()).accept(text) ?? { |why|
+                                        return .err(.invalid((arg, why)))
+                                    }
                                     return .ok(true)
                                 }
                             }
@@ -663,7 +673,17 @@ tryShort :: fn(
                         {
                             F :: m.ty()
                             #if m.isUsing {
-                                if tryShort(F, &target.#insert(m.ident()), letter, arg, &at, args, &i, &seen, &bit)? {
+                                if tryShort(
+                                    F,
+                                    &target.#insert(m.ident()),
+                                    letter,
+                                    arg,
+                                    &at,
+                                    args,
+                                    &i,
+                                    &seen,
+                                    &bit,
+                                )? {
                                     return .ok(true)
                                 }
                             } else {
@@ -674,7 +694,9 @@ tryShort :: fn(
                                     if cur < 64u64 { seen |= 1u64 << cur }
                                     isFlag := if F.flag() { true } else { false }
                                     text := readShortValue(arg, isFlag, &at, args, &i)?
-                                    target.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
+                                    target.#insert(m.ident()).accept(text) ?? { |why|
+                                        return .err(.invalid((arg, why)))
+                                    }
                                     return .ok(true)
                                 }
                             }
@@ -708,7 +730,15 @@ tryPos :: fn(
                         {
                             F :: m.ty()
                             #if m.isUsing {
-                                if tryPos(F, &target.#insert(m.ident()), arg, &positional, &passed, &seen, &bit)? {
+                                if tryPos(
+                                    F,
+                                    &target.#insert(m.ident()),
+                                    arg,
+                                    &positional,
+                                    &passed,
+                                    &seen,
+                                    &bit,
+                                )? {
                                     return .ok(true)
                                 }
                             } else {
@@ -717,7 +747,9 @@ tryPos :: fn(
                                 if m.tag(pos).isSome() {
                                     if passed == positional {
                                         if cur < 64u64 { seen |= 1u64 << cur }
-                                        target.#insert(m.ident()).accept(arg) ?? { |why| return .err(.invalid((arg, why))) }
+                                        target.#insert(m.ident()).accept(arg) ?? { |why|
+                                            return .err(.invalid((arg, why)))
+                                        }
                                         // one that must be given is given once; one that may be left out takes the rest
                                         if F.required() {
                                             positional += 1
@@ -753,7 +785,9 @@ checkRequired :: fn($T: type, seen: u64, bit: inout u64) -> () ! Error {
                             } else {
                                 cur := bit
                                 bit += 1u64
-                                wasSeen := if cur < 64u64 { (seen & (1u64 << cur)) != 0u64 } else { true }
+                                wasSeen := if cur < 64u64 {
+                                    (seen & (1u64 << cur)) != 0u64
+                                } else { true }
                                 if F.required() && !m.defaultValue(F).isSome() && !wasSeen {
                                     return .err(.missing(m.name))
                                 }

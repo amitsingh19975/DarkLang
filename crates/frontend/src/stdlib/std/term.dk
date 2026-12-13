@@ -242,12 +242,54 @@ BoxChars :: struct {
 borderChars :: fn(border: Border, unicode: bool = true) -> BoxChars {
     eff := if !unicode && border != .none { Border.ascii } else { border }
     return match eff {
-        .none => .{ topLeft = " ", topRight = " ", bottomLeft = " ", bottomRight = " ", horizontal = " ", vertical = " " },
-        .ascii => .{ topLeft = "+", topRight = "+", bottomLeft = "+", bottomRight = "+", horizontal = "-", vertical = "|" },
-        .light => .{ topLeft = "┌", topRight = "┐", bottomLeft = "└", bottomRight = "┘", horizontal = "─", vertical = "│" },
-        .heavy => .{ topLeft = "┏", topRight = "┓", bottomLeft = "┗", bottomRight = "┛", horizontal = "━", vertical = "┃" },
-        .rounded => .{ topLeft = "╭", topRight = "╮", bottomLeft = "╰", bottomRight = "╯", horizontal = "─", vertical = "│" },
-        .double => .{ topLeft = "╔", topRight = "╗", bottomLeft = "╚", bottomRight = "╝", horizontal = "═", vertical = "║" },
+        .none => .{
+            topLeft = " ",
+            topRight = " ",
+            bottomLeft = " ",
+            bottomRight = " ",
+            horizontal = " ",
+            vertical = " ",
+        },
+        .ascii => .{
+            topLeft = "+",
+            topRight = "+",
+            bottomLeft = "+",
+            bottomRight = "+",
+            horizontal = "-",
+            vertical = "|",
+        },
+        .light => .{
+            topLeft = "┌",
+            topRight = "┐",
+            bottomLeft = "└",
+            bottomRight = "┘",
+            horizontal = "─",
+            vertical = "│",
+        },
+        .heavy => .{
+            topLeft = "┏",
+            topRight = "┓",
+            bottomLeft = "┗",
+            bottomRight = "┛",
+            horizontal = "━",
+            vertical = "┃",
+        },
+        .rounded => .{
+            topLeft = "╭",
+            topRight = "╮",
+            bottomLeft = "╰",
+            bottomRight = "╯",
+            horizontal = "─",
+            vertical = "│",
+        },
+        .double => .{
+            topLeft = "╔",
+            topRight = "╗",
+            bottomLeft = "╚",
+            bottomRight = "╝",
+            horizontal = "═",
+            vertical = "║",
+        },
     }
 }
 
@@ -291,7 +333,12 @@ BoxOptions :: struct {
 }
 
 /// Draws a bordered box around [`lines`] into [`w`], respecting [`caps`].
-drawBox :: fn(w: inout Dyn(Writer), lines: []str, opts: BoxOptions = .{}, caps: Capabilities = Capabilities.rich()) {
+drawBox :: fn(
+    w: inout Dyn(Writer),
+    lines: []str,
+    opts: BoxOptions = .{},
+    caps: Capabilities = Capabilities.rich(),
+) {
     ch := borderChars(opts.border, caps.unicode)
     innerWidth := opts.minWidth
     for i in 0..lines.len() {
@@ -538,7 +585,14 @@ ansi256ToAnsi16Code :: fn(idx: u8, isBg: bool) -> u8 {
 }
 
 @private
-sgrAppendColor :: fn(buf: out []u8, len: inout usize, color: Color, isBg: bool, level: ColorLevel, first: inout bool) {
+sgrAppendColor :: fn(
+    buf: out []u8,
+    len: inout usize,
+    color: Color,
+    isBg: bool,
+    level: ColorLevel,
+    first: inout bool,
+) {
     ansi16Idx: usize = match color {
         .default => return,
         .black => 0,
@@ -645,7 +699,9 @@ detectUnicode :: fn() -> bool {
     enableWindowsVt :: fn(fd: BorrowedFd) {
         mode: u32 = 0
         if unsafe { raw.GetConsoleMode(fd.raw(), Ptr.of(mode)) } != 0 {
-            _ = unsafe { raw.SetConsoleMode(fd.raw(), mode | raw.ENABLE_VIRTUAL_TERMINAL_PROCESSING) }
+            _ = unsafe {
+                raw.SetConsoleMode(fd.raw(), mode | raw.ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+            }
         }
     }
 }
@@ -682,7 +738,13 @@ readEnv :: fn(name: str, outBuf: out []u8) -> Option(str) from (outBuf) {
         }
         return .some(unsafe { str.fromBytesUnchecked(outBuf.sliceUnchecked(0, n)) })
     } else #if target().isWindows() {
-        got := unsafe { raw.GetEnvironmentVariableA(Ptr.of(nameBuf).cast(u8), outBuf.asPtr(), outBuf.len().to(u32, .wrap)) }
+        got := unsafe {
+            raw.GetEnvironmentVariableA(
+                Ptr.of(nameBuf).cast(u8),
+                outBuf.asPtr(),
+                outBuf.len().to(u32, .wrap),
+            )
+        }
         if got == 0u32 || got.to(usize) >= outBuf.len() {
             return .none
         }
@@ -723,23 +785,8 @@ envContains :: fn(name: str, needle: str) -> bool {
 envU16 :: fn(name: str) -> Option(u16) {
     buf: [32]u8 = _
     val := readEnv(name, out buf) ?? { return .none }
-    bytes := val.asBytes()
-    if bytes.len() == 0 {
-        return .none
+    return match u16.parse(val) {
+        .ok(v) => if v == 0u16 { .none } else { .some(v) },
+        .err(_) => .none,
     }
-    acc: u32 = 0
-    for i in 0..bytes.len() {
-        b := bytes[i]
-        if b < 48u8 || b > 57u8 {
-            return .none
-        }
-        acc = acc * 10u32 + (b - 48u8).to(u32)
-        if acc > 65535u32 {
-            return .none
-        }
-    }
-    if acc == 0u32 {
-        return .none
-    }
-    return .some(acc.to(u16, .wrap))
 }

@@ -6,6 +6,7 @@
 //! `std.string.String`, `std.io.Stdout`, or `std.core.io.Writer`) without heap allocation.
 
 use .array.{ FixedArray }
+use .ascii.{ hexDigitLower, hexDigitUpper }
 use .base
 use .char.{ char }
 use .dyn.{ Dyn }
@@ -116,7 +117,9 @@ extend FixedWriter {
     ///
     /// Valid when all writes were valid UTF-8 and [`FixedWriter.isTruncated`] is `false`.
     @inline
-    asStr :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.buf.sliceUnchecked(0, self.len)) }
+    asStr :: fn(in self) -> str = unsafe {
+        str.fromBytesUnchecked(self.buf.sliceUnchecked(0, self.len))
+    }
 
     /// Resets the write cursor to `0` and clears the truncation flag.
     @inline(.always)
@@ -626,18 +629,6 @@ writeNumericPadded :: fn(
 
 @private(file)
 @inline
-hexDigitLower :: fn(nibble: u8) -> u8 {
-    return if nibble < 10u8 { 48u8 +% nibble } else { 87u8 +% nibble }
-}
-
-@private(file)
-@inline
-hexDigitUpper :: fn(nibble: u8) -> u8 {
-    return if nibble < 10u8 { 48u8 +% nibble } else { 55u8 +% nibble }
-}
-
-@private(file)
-@inline
 writeEscapedByte :: fn(w: inout Dyn(Writer), b: u8, quoteChar: u8) {
     if b == '\\' {
         w.write("\\\\".asBytes())
@@ -1093,7 +1084,13 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
     if rawExp == 0x7FFu64 {
         noZero := Format.{ zeroPad = false,..f }
         if frac != 0u64 {
-            writeNumericPadded(inout w, Slice(u8).empty(), Slice(u8).empty(), "NaN".asBytes(), noZero)
+            writeNumericPadded(
+                inout w,
+                Slice(u8).empty(),
+                Slice(u8).empty(),
+                "NaN".asBytes(),
+                noZero,
+            )
         } else {
             sign := signSlice(isNeg, f.sign)
             writeNumericPadded(inout w, sign, Slice(u8).empty(), "inf".asBytes(), noZero)
@@ -1217,7 +1214,13 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
             outLen = outLen +% 1
         }
         outFull := obuf
-        writeNumericPadded(inout w, sign, Slice(u8).empty(), unsafe { outFull.sliceUnchecked(0, outLen) }, f)
+        writeNumericPadded(
+            inout w,
+            sign,
+            Slice(u8).empty(),
+            unsafe { outFull.sliceUnchecked(0, outLen) },
+            f,
+        )
         return
     }
 
@@ -1434,7 +1437,13 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
     }
 
     outFull := obuf
-    writeNumericPadded(inout w, sign, Slice(u8).empty(), unsafe { outFull.sliceUnchecked(0, outLen) }, f)
+    writeNumericPadded(
+        inout w,
+        sign,
+        Slice(u8).empty(),
+        unsafe { outFull.sliceUnchecked(0, outLen) },
+        f,
+    )
 }
 
 extend $T: Display, Debug where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {

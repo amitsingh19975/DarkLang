@@ -1,0 +1,1748 @@
+//! Pure-Dark, zero-allocation numeric parsing and buffer formatting.
+//!
+//! Provides locale-independent, compile-time-safe parsing and formatting for all scalar
+//! integers (`i1..i65535`, `u1..u65535`, `isize`, `usize`) and floats (`f16`, `bf16`, `f32`, `f64`, `f128`) with
+//! zero libc or allocator dependencies (usable in `std.core`, freestanding targets, and `#run`).
+//!
+//! - Whole-string parsing: `i32.parse("42")`, `u32.parse("ff", radix = 16)`, `f64.parse("3.14")`
+//! - Streaming / prefix parsing: `u64.parsePrefix("12.34")` -> [`Parsed`] `{ value = 12, rest = ".34" }`
+//! - Raw byte-slice parsing: `u64.parseBytes(bytes)` (skips UTF-8 validation)
+//! - Generic trait: [`FromStr`] (used by `str.parse(T)`)
+//! - Zero-alloc formatting: `42i32.format(out buf)` and infallible stack [`IntBuf`]
+//!
+//! # Examples
+//!
+//! ```dark
+//! assert(u16.parse("8080") is .ok(port) && port == 8080u16)
+//! assert(u32.parse("0xff", allowPrefix = true) is .ok(mask) && mask == 255u32)
+//! assert(u64.parsePrefix("12.34.56") is .ok(p) && p.value == 12u64 && p.rest == ".34.56")
+//!
+//! ib := IntBuf.new()
+//! assert(ib.format(255u32, radix = 16, upper = true) == "FF")
+//! ```
+
+use .ascii
+use .ascii.{ digitValue, hexDigitLower, hexDigitUpper }
+use .base
+use .cmp.{ PartialEq, Eq }
+use .dyn.{ Dyn }
+use .error.{ Error }
+use .fmt.{ Writer }
+use .mem.{ copyNonOverlapping, zeroInit }
+use .ops
+use .option.{ Option }
+use .ptr.{ Ptr }
+use .result.{ Result }
+use .slice.{ Slice }
+use .str.{ str }
+use.syntax .syntax
+
+// =====================================================================================================================
+// MARK: Shared Types & Errors
+// =====================================================================================================================
+
+/// Valid numeric radix (`2..=36`), enforced by Dark's refinement type system.
+Radix :: u32 within 2..=36
+
+/// Result of prefix/streaming parsing: the parsed value plus the unconsumed tail of the input.
+Parsed :: struct($T: type) {
+    /// Successfully parsed numeric value.
+    value: T,
+    /// Remaining unconsumed suffix of the original input string.
+    rest: str,
+}
+
+/// Classification of an integer parsing failure.
+ParseIntErrorKind :: enum {
+    /// Input was empty or contained only a sign/base prefix with no digits.
+    empty,
+    /// Encountered a byte that is not a valid digit in the selected radix.
+    invalidDigit,
+    /// Parsed magnitude exceeded the target type's maximum value.
+    posOverflow,
+    /// Parsed negative value was smaller than the target type's minimum value.
+    negOverflow,
+    /// Valid digits were followed by unexpected trailing characters (whole-string `parse` only).
+    trailingChars,
+}
+
+/// Structural equality for [`ParseIntErrorKind`].
+extend ParseIntErrorKind: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] represent the same error kind.
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .empty => other is .empty,
+        .invalidDigit => other is .invalidDigit,
+        .posOverflow => other is .posOverflow,
+        .negOverflow => other is .negOverflow,
+        .trailingChars => other is .trailingChars,
+    }
+}
+
+/// Error returned when integer parsing fails.
+ParseIntError :: struct {
+    /// Specific reason parsing failed.
+    kind: ParseIntErrorKind,
+    /// Byte offset in the input where the error occurred.
+    offset: usize,
+}
+
+/// Structural equality for [`ParseIntError`].
+extend ParseIntError: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] have the same `kind` and `offset`.
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool =
+        self.kind == other.kind && self.offset == other.offset
+}
+
+/// Conforms [`ParseIntError`] to the standard [`Error`] contract.
+extend ParseIntError: Error {
+    /// Writes a human-readable description of this integer parsing error into [`w`].
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self.kind {
+            .empty => "cannot parse integer from empty string",
+            .invalidDigit => "invalid digit found in string",
+            .posOverflow => "number too large to fit in target type",
+            .negOverflow => "number too small to fit in target type",
+            .trailingChars => "unexpected trailing characters after integer",
+        }
+        w.write(msg.asBytes())
+    }
+}
+
+/// Classification of a floating-point parsing failure.
+ParseFloatErrorKind :: enum {
+    /// Input was empty or contained no digits.
+    empty,
+    /// Input was not a valid floating-point literal.
+    invalid,
+    /// Valid float was followed by unexpected trailing characters (whole-string `parse` only).
+    trailingChars,
+}
+
+/// Structural equality for [`ParseFloatErrorKind`].
+extend ParseFloatErrorKind: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] represent the same error kind.
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .empty => other is .empty,
+        .invalid => other is .invalid,
+        .trailingChars => other is .trailingChars,
+    }
+}
+
+/// Error returned when floating-point parsing fails.
+ParseFloatError :: struct {
+    /// Specific reason parsing failed.
+    kind: ParseFloatErrorKind,
+    /// Byte offset in the input where the error occurred.
+    offset: usize,
+}
+
+/// Structural equality for [`ParseFloatError`].
+extend ParseFloatError: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] have the same `kind` and `offset`.
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool =
+        self.kind == other.kind && self.offset == other.offset
+}
+
+/// Conforms [`ParseFloatError`] to the standard [`Error`] contract.
+extend ParseFloatError: Error {
+    /// Writes a human-readable description of this floating-point parsing error into [`w`].
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self.kind {
+            .empty => "cannot parse float from empty string",
+            .invalid => "invalid floating-point literal",
+            .trailingChars => "unexpected trailing characters after float",
+        }
+        w.write(msg.asBytes())
+    }
+}
+
+/// Accepted syntax for floating-point parsing.
+FloatNotation :: enum {
+    /// Decimal fixed or scientific notation (`3.14`, `1e-5`, `inf`, `nan`).
+    decimal,
+    /// Hexadecimal floating-point notation (`0x1.8p+1`, `inf`, `nan`).
+    hex,
+    /// Accepts either decimal or `0x`/`0X` hexadecimal floating-point notation.
+    any,
+}
+
+/// Error returned when a caller-supplied formatting buffer is too small.
+BufferTooSmall :: struct {
+    /// Minimum buffer length in bytes required to hold the formatted output.
+    needed: usize,
+}
+
+/// Structural equality for [`BufferTooSmall`].
+extend BufferTooSmall: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] require the same buffer length.
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = self.needed == other.needed
+}
+
+/// Conforms [`BufferTooSmall`] to the standard [`Error`] contract.
+extend BufferTooSmall: Error {
+    /// Writes a human-readable description of this buffer-capacity error into [`w`].
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        w.write("buffer too small to format number".asBytes())
+    }
+}
+
+/// Explicit trait for parsing a value from a `str`.
+///
+/// Implement via `extend MyType: FromStr { Err :: ...; fromStr :: fn(s: str) -> Result(Self, Self.Err) }`.
+@explicit
+FromStr :: trait {
+    /// Error type returned when parsing fails.
+    Err: type
+    /// Parses `s` into `Self`.
+    fromStr :: fn(s: str) -> Result(Self, Self.Err)
+}
+
+// =====================================================================================================================
+// MARK: Internal Integer Parsing Core (Pure Dark, Zero Alloc)
+// =====================================================================================================================
+
+@private(file)
+ParsedBytesU64 :: struct {
+    value: u64,
+    neg: bool,
+    consumed: usize,
+}
+
+@private(file)
+ParsedBytesU128 :: struct {
+    value: u128,
+    neg: bool,
+    consumed: usize,
+}
+
+/// Computes the maximum allowed unsigned magnitude for scalar integer type `T` given sign `neg`.
+@private(file)
+@inline(.always)
+maxMagU64 :: fn($T: type, neg: bool) -> u64 where Integer(T) && T.Info.lanes == 1 && T.Info.bits <= 64 {
+    #if T.Info.flags.signed {
+        #if T.Info.bits == 64 {
+            if neg {
+                return 0x8000_0000_0000_0000u64
+            }
+            return 0x7FFF_FFFF_FFFF_FFFFu64
+        } else {
+            half := 1u64 <<% (T.Info.bits - 1).to(u64)
+            if neg {
+                return half
+            }
+            return half -% 1u64
+        }
+    } else {
+        #if T.Info.bits == 64 {
+            return 0xFFFF_FFFF_FFFF_FFFFu64
+        } else {
+            return (1u64 <<% T.Info.bits.to(u64)) -% 1u64
+        }
+    }
+}
+
+@private(file)
+@inline(.always)
+maxMagU128 :: fn($T: type, neg: bool) -> u128 where Integer(T) && T.Info.lanes == 1 && T.Info.bits <= 128 {
+    #if T.Info.flags.signed {
+        #if T.Info.bits == 128 {
+            hi := 1u128 <<% 127u128
+            if neg {
+                return hi
+            }
+            return hi -% 1u128
+        } else {
+            half := 1u128 <<% (T.Info.bits - 1).to(u128)
+            if neg {
+                return half
+            }
+            return half -% 1u128
+        }
+    } else {
+        #if T.Info.bits == 128 {
+            return ~0u128
+        } else {
+            return (1u128 <<% T.Info.bits.to(u128)) -% 1u128
+        }
+    }
+}
+
+@private(file)
+parsePrefixU64Core :: fn(
+    bytes: Slice(u8),
+    radixIn: u32,
+    allowPrefix: bool,
+    isSigned: bool,
+    maxPos: u64,
+    maxNeg: u64,
+) -> Result(ParsedBytesU64, ParseIntError) {
+    n := bytes.len()
+    if n == 0 {
+        return .err(.{ kind = .empty, offset = 0 })
+    }
+    i: usize = 0
+    neg := false
+    first := bytes[0]
+    if first == b'-' {
+        if !isSigned {
+            return .err(.{ kind = .invalidDigit, offset = 0 })
+        }
+        neg = true
+        i = 1
+    } else if first == b'+' {
+        i = 1
+    }
+    if i >= n {
+        return .err(.{ kind = .empty, offset = i })
+    }
+
+    radix := radixIn
+    if allowPrefix && i +% 1 < n && bytes[i] == b'0' {
+        p := bytes[i +% 1]
+        if (p == b'x' || p == b'X') && (radix == 10u32 || radix == 16u32) {
+            radix = 16u32
+            i = i +% 2
+        } else if (p == b'b' || p == b'B') && (radix == 10u32 || radix == 2u32) {
+            radix = 2u32
+            i = i +% 2
+        } else if (p == b'o' || p == b'O') && (radix == 10u32 || radix == 8u32) {
+            radix = 8u32
+            i = i +% 2
+        }
+    }
+    if i >= n {
+        return .err(.{ kind = .empty, offset = i })
+    }
+
+    limit := if neg { maxNeg } else { maxPos }
+    acc: u64 = 0
+    digits: usize = 0
+
+    // Fast path for base 10 (the 99% case): single subtraction per digit, constant division by 10.
+    if radix == 10u32 {
+        cutoff := limit / 10u64
+        cutlim := limit % 10u64
+        while i < n {
+            d8 := bytes[i] -% b'0'
+            if d8 >= 10u8 {
+                break
+            }
+            d := d8.to(u64)
+            if acc > cutoff || (acc == cutoff && d > cutlim) {
+                kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+                return .err(.{ kind = kind, offset = i })
+            }
+            acc = acc *% 10u64 +% d
+            digits = digits +% 1
+            i = i +% 1
+        }
+    } else if radix == 16u32 {
+        cutoff := limit >>% 4u64
+        cutlim := limit & 15u64
+        while i < n {
+            b := bytes[i]
+            d8 := b -% b'0'
+            d: u64 = if d8 < 10u8 {
+                d8.to(u64)
+            } else {
+                a := (b | 32u8) -% b'a'
+                if a < 6u8 {
+                    (a +% 10u8).to(u64)
+                } else {
+                    break
+                }
+            }
+            if acc > cutoff || (acc == cutoff && d > cutlim) {
+                kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+                return .err(.{ kind = kind, offset = i })
+            }
+            acc = (acc <<% 4u64) | d
+            digits = digits +% 1
+            i = i +% 1
+        }
+    } else {
+        rad := radix.to(u64)
+        cutoff := limit / rad
+        cutlim := limit % rad
+        while i < n {
+            b := bytes[i]
+            dv := digitValue(b, radix)
+            match dv {
+                .none => break,
+                .some(d32) => {
+                    d := d32.to(u64)
+                    if acc > cutoff || (acc == cutoff && d > cutlim) {
+                        kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+                        return .err(.{ kind = kind, offset = i })
+                    }
+                    acc = acc *% rad +% d
+                    digits = digits +% 1
+                    i = i +% 1
+                }
+            }
+        }
+    }
+    if digits == 0 {
+        return .err(.{ kind = .invalidDigit, offset = i })
+    }
+    return .ok(.{ value = acc, neg = neg, consumed = i })
+}
+
+@private(file)
+parsePrefixU128Core :: fn(
+    bytes: Slice(u8),
+    radixIn: u32,
+    allowPrefix: bool,
+    isSigned: bool,
+    maxPos: u128,
+    maxNeg: u128,
+) -> Result(ParsedBytesU128, ParseIntError) {
+    n := bytes.len()
+    if n == 0 {
+        return .err(.{ kind = .empty, offset = 0 })
+    }
+    i: usize = 0
+    neg := false
+    first := bytes[0]
+    if first == b'-' {
+        if !isSigned {
+            return .err(.{ kind = .invalidDigit, offset = 0 })
+        }
+        neg = true
+        i = 1
+    } else if first == b'+' {
+        i = 1
+    }
+    if i >= n {
+        return .err(.{ kind = .empty, offset = i })
+    }
+
+    radix := radixIn
+    if allowPrefix && i +% 1 < n && bytes[i] == b'0' {
+        p := bytes[i +% 1]
+        if (p == b'x' || p == b'X') && (radix == 10u32 || radix == 16u32) {
+            radix = 16u32
+            i = i +% 2
+        } else if (p == b'b' || p == b'B') && (radix == 10u32 || radix == 2u32) {
+            radix = 2u32
+            i = i +% 2
+        } else if (p == b'o' || p == b'O') && (radix == 10u32 || radix == 8u32) {
+            radix = 8u32
+            i = i +% 2
+        }
+    }
+    if i >= n {
+        return .err(.{ kind = .empty, offset = i })
+    }
+
+    limit := if neg { maxNeg } else { maxPos }
+    rad := radix.to(u128)
+    cutoff := limit / rad
+    cutlim := limit % rad
+
+    acc: u128 = 0
+    digits: usize = 0
+    while i < n {
+        b := bytes[i]
+        dv := digitValue(b, radix)
+        match dv {
+            .none => break,
+            .some(d32) => {
+                d := d32.to(u128)
+                if acc > cutoff || (acc == cutoff && d > cutlim) {
+                    kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+                    return .err(.{ kind = kind, offset = i })
+                }
+                acc = acc *% rad +% d
+                digits = digits +% 1
+                i = i +% 1
+            }
+        }
+    }
+    if digits == 0 {
+        return .err(.{ kind = .invalidDigit, offset = i })
+    }
+    return .ok(.{ value = acc, neg = neg, consumed = i })
+}
+
+@private(file)
+parsePrefixArbitraryCore :: fn(
+    $T: type,
+    bytes: Slice(u8),
+    radixIn: u32,
+    allowPrefix: bool,
+) -> Result(Parsed(T), ParseIntError) where Integer(T) && T.Info.lanes == 1 {
+    U :: UInt(T.Info.bits)
+    n := bytes.len()
+    if n == 0 {
+        return .err(.{ kind = .empty, offset = 0 })
+    }
+    i: usize = 0
+    neg := false
+    first := bytes[0]
+    if first == b'-' {
+        #if !T.Info.flags.signed {
+            return .err(.{ kind = .invalidDigit, offset = 0 })
+        }
+        neg = true
+        i = 1
+    } else if first == b'+' {
+        i = 1
+    }
+    if i >= n {
+        return .err(.{ kind = .empty, offset = i })
+    }
+
+    radix := radixIn
+    if allowPrefix && i +% 1 < n && bytes[i] == b'0' {
+        p := bytes[i +% 1]
+        if (p == b'x' || p == b'X') && (radix == 10u32 || radix == 16u32) {
+            radix = 16u32
+            i = i +% 2
+        } else if (p == b'b' || p == b'B') && (radix == 10u32 || radix == 2u32) {
+            radix = 2u32
+            i = i +% 2
+        } else if (p == b'o' || p == b'O') && (radix == 10u32 || radix == 8u32) {
+            radix = 8u32
+            i = i +% 2
+        }
+    }
+    if i >= n {
+        return .err(.{ kind = .empty, offset = i })
+    }
+
+    zeroU: U = 0u8.to(U)
+    oneU: U = 1u8.to(U)
+    limit: U = #if T.Info.flags.signed {
+        hi := oneU <<% (T.Info.bits - 1).to(U, .wrap)
+        if neg { hi } else { hi -% oneU }
+    } else {
+        ~zeroU
+    }
+    rad: U = radix.to(U, .wrap)
+    cutoff := limit / rad
+    cutlim := limit % rad
+
+    acc: U = zeroU
+    digits: usize = 0
+    while i < n {
+        dv := digitValue(bytes[i], radix)
+        match dv {
+            .none => break,
+            .some(d32) => {
+                d: U = d32.to(U, .wrap)
+                if acc > cutoff || (acc == cutoff && d > cutlim) {
+                    kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+                    return .err(.{ kind = kind, offset = i })
+                }
+                acc = acc *% rad +% d
+                digits = digits +% 1
+                i = i +% 1
+            }
+        }
+    }
+    if digits == 0 {
+        return .err(.{ kind = .invalidDigit, offset = i })
+    }
+    val: T = if neg {
+        (zeroU -% acc).to(T, .wrap)
+    } else {
+        acc.to(T, .wrap)
+    }
+    restBytes := unsafe { bytes.sliceUnchecked(i, n) }
+    return .ok(.{ value = val, rest = unsafe { str.fromBytesUnchecked(restBytes) } })
+}
+
+// =====================================================================================================================
+// MARK: Public Integer Parsing & Formatting Extensions
+// =====================================================================================================================
+
+/// Parsing and zero-allocation buffer formatting for every scalar integer type (`i1..i65535`, `u1..u65535`, `isize`, `usize`).
+extend $T where Integer(T) && T.Info.lanes == 1 {
+    /// Parses the longest valid integer prefix of [`s`] in [`radix`] (`2..=36`, default `10`).
+    ///
+    /// Returns [`Parsed`] containing the parsed value and the unconsumed suffix borrowing [`s`].
+    /// When [`allowPrefix`] is `true`, recognizes `0x`/`0X` (base 16), `0b`/`0B` (base 2),
+    /// and `0o`/`0O` (base 8) prefixes.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(u64.parsePrefix("12.34") is .ok(p) && p.value == 12u64 && p.rest == ".34")
+    /// ```
+    parsePrefix :: fn(
+        s: str,
+        radix: Radix = 10,
+        allowPrefix: bool = false,
+    ) -> Result(Parsed(T), ParseIntError) from (s) {
+        bytes := s.asBytes()
+        #if T.Info.bits <= 64 {
+            res := parsePrefixU64Core(
+                bytes,
+                radix.get(),
+                allowPrefix,
+                T.Info.flags.signed,
+                maxMagU64(T, false),
+                maxMagU64(T, true),
+            )
+            match res {
+                .err(e) => return .err(e),
+                .ok(p) => {
+                    val: T = if p.neg {
+                        (0u64 -% p.value).to(T, .wrap)
+                    } else {
+                        p.value.to(T, .wrap)
+                    }
+                    rest := unsafe { s.sliceUnchecked(p.consumed, bytes.len()) }
+                    return .ok(.{ value = val, rest = rest })
+                }
+            }
+        } else {
+            #if T.Info.bits <= 128 {
+                res := parsePrefixU128Core(
+                    bytes,
+                    radix.get(),
+                    allowPrefix,
+                    T.Info.flags.signed,
+                    maxMagU128(T, false),
+                    maxMagU128(T, true),
+                )
+                match res {
+                    .err(e) => return .err(e),
+                    .ok(p) => {
+                        val: T = if p.neg {
+                            (0u128 -% p.value).to(T, .wrap)
+                        } else {
+                            p.value.to(T, .wrap)
+                        }
+                        rest := unsafe { s.sliceUnchecked(p.consumed, bytes.len()) }
+                        return .ok(.{ value = val, rest = rest })
+                    }
+                }
+            } else {
+                return parsePrefixArbitraryCore(T, bytes, radix.get(), allowPrefix)
+            }
+        }
+    }
+
+    /// Parses the entire byte slice [`bytes`] as an integer in [`radix`] without UTF-8 validation.
+    ///
+    /// Rejects empty input, whitespace, and trailing bytes. When [`allowPrefix`] is `true`,
+    /// recognizes `0x`/`0b`/`0o` base prefixes.
+    parseBytes :: fn(
+        bytes: Slice(u8),
+        radix: Radix = 10,
+        allowPrefix: bool = false,
+    ) -> Result(T, ParseIntError) {
+        #if T.Info.bits <= 64 {
+            res := parsePrefixU64Core(
+                bytes,
+                radix.get(),
+                allowPrefix,
+                T.Info.flags.signed,
+                maxMagU64(T, false),
+                maxMagU64(T, true),
+            )
+            match res {
+                .err(e) => return .err(e),
+                .ok(p) => {
+                    if p.consumed != bytes.len() {
+                        return .err(.{ kind = .trailingChars, offset = p.consumed })
+                    }
+                    val: T = if p.neg {
+                        (0u64 -% p.value).to(T, .wrap)
+                    } else {
+                        p.value.to(T, .wrap)
+                    }
+                    return .ok(val)
+                }
+            }
+        } else {
+            #if T.Info.bits <= 128 {
+                res := parsePrefixU128Core(
+                    bytes,
+                    radix.get(),
+                    allowPrefix,
+                    T.Info.flags.signed,
+                    maxMagU128(T, false),
+                    maxMagU128(T, true),
+                )
+                match res {
+                    .err(e) => return .err(e),
+                    .ok(p) => {
+                        if p.consumed != bytes.len() {
+                            return .err(.{ kind = .trailingChars, offset = p.consumed })
+                        }
+                        val: T = if p.neg {
+                            (0u128 -% p.value).to(T, .wrap)
+                        } else {
+                            p.value.to(T, .wrap)
+                        }
+                        return .ok(val)
+                    }
+                }
+            } else {
+                match parsePrefixArbitraryCore(T, bytes, radix.get(), allowPrefix) {
+                    .err(e) => return .err(e),
+                    .ok(p) => {
+                        if p.rest.len() != 0 {
+                            return .err(.{ kind = .trailingChars, offset = bytes.len() -% p.rest.len() })
+                        }
+                        return .ok(p.value)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Parses the entire string [`s`] as an integer in [`radix`] (`2..=36`, default `10`).
+    ///
+    /// Rejects empty input, whitespace, and trailing characters. When [`allowPrefix`] is `true`,
+    /// recognizes `0x`/`0b`/`0o` base prefixes.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(i32.parse("-42") is .ok(v1) && v1 == -42i32)
+    /// assert(u32.parse("ff", radix = 16) is .ok(v2) && v2 == 255u32)
+    /// ```
+    @inline
+    parse :: fn(
+        s: str,
+        radix: Radix = 10,
+        allowPrefix: bool = false,
+    ) -> Result(T, ParseIntError) = T.parseBytes(s.asBytes(), radix = radix, allowPrefix = allowPrefix)
+
+    /// Formats `self` into caller-supplied buffer [`dst`] in [`radix`] (`2..=36`, default `10`),
+    /// returning a `str` slice borrowing [`dst`].
+    ///
+    /// Uses uppercase hex/base-36 digits when [`upper`] is `true`. Works for every scalar integer
+    /// width (`1..=65535` bits) and returns [`BufferTooSmall`] with the exact required length if
+    /// [`dst`] cannot hold the formatted output.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// buf: [32]u8 = _
+    /// assert(255u32.format(out buf, radix = 16, upper = true) is .ok(s) && s == "FF")
+    /// ```
+    format :: fn(
+        self,
+        dst: out Slice(u8),
+        radix: Radix = 10,
+        upper: bool = false,
+    ) -> Result(str, BufferTooSmall) from (dst) {
+        #if T.Info.bits <= 128 {
+            tmp := IntBuf.new()
+            rendered := tmp.format(self, radix = radix, upper = upper)
+            rb := rendered.asBytes()
+            if rb.len() > dst.len() {
+                return .err(.{ needed = rb.len() })
+            }
+            if rb.len() > 0 {
+                unsafe { copyNonOverlapping(dst.asPtr(), rb.asPtr(), rb.len()) }
+            }
+            written := unsafe { Slice(u8).fromRaw(dst.asPtr(), rb.len()) }
+            return .ok(unsafe { str.fromBytesUnchecked(written) })
+        } else {
+            // Arbitrary-width integer (`> 128` bits): write digits in reverse directly into `dst`,
+            // count exact required length on overflow, then reverse in-place.
+            U :: UInt(T.Info.bits)
+            zeroU: U = 0u8.to(U)
+            isNeg := false
+            v: U = zeroU
+            #if T.Info.flags.signed {
+                if self < 0i8.to(T) {
+                    isNeg = true
+                    v = zeroU -% self.to(U, .wrap)
+                } else {
+                    v = self.to(U, .wrap)
+                }
+            } else {
+                v = self.to(U, .wrap)
+            }
+            rad: U = radix.get().to(U, .wrap)
+            outBuf := unsafe { Slice(u8).fromRaw(dst.asPtr(), dst.len()) }
+            needed: usize = 0
+            if v == zeroU {
+                if needed < outBuf.len() {
+                    outBuf[needed] = b'0'
+                }
+                needed = needed +% 1
+            } else {
+                while v > zeroU {
+                    d := (v % rad).to(u8, .wrap)
+                    if needed < outBuf.len() {
+                        outBuf[needed] = digitChar(d, upper)
+                    }
+                    needed = needed +% 1
+                    v = v / rad
+                }
+            }
+            if isNeg {
+                if needed < outBuf.len() {
+                    outBuf[needed] = b'-'
+                }
+                needed = needed +% 1
+            }
+            if needed > outBuf.len() {
+                return .err(.{ needed = needed })
+            }
+            // Reverse the written digits in place.
+            lo: usize = 0
+            hi: usize = needed -% 1
+            while lo < hi {
+                tmpByte := outBuf[lo]
+                outBuf[lo] = outBuf[hi]
+                outBuf[hi] = tmpByte
+                lo = lo +% 1
+                hi = hi -% 1
+            }
+            written := unsafe { outBuf.sliceUnchecked(0usize, needed) }
+            return .ok(unsafe { str.fromBytesUnchecked(written) })
+        }
+    }
+}
+
+/// Conforms every scalar integer type to [`FromStr`] (enabling `s.parse(T)`).
+extend $T: FromStr where Integer(T) && T.Info.lanes == 1 {
+    /// Error type returned when integer parsing fails.
+    Err :: ParseIntError
+
+    /// Parses [`s`] as a base-10 integer.
+    @inline
+    fromStr :: fn(s: str) -> Result(T, ParseIntError) = T.parse(s)
+}
+
+// =====================================================================================================================
+// MARK: Zero-Alloc Integer Buffer Formatter (`IntBuf`)
+// =====================================================================================================================
+
+@private(file)
+DEC_PAIR_TABLE :: "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+
+@private(file)
+@inline(.always)
+digitChar :: fn(d: u8, upper: bool) -> u8 {
+    if d < 10u8 {
+        return b'0' +% d
+    }
+    if upper {
+        return (b'A' -% 10u8) +% d
+    }
+    return (b'a' -% 10u8) +% d
+}
+
+/// Stack-allocated buffer guaranteed large enough to format any integer up to `i128` in any radix (`2..=36`).
+IntBuf :: struct {
+    @private(file)
+    buf: [129]u8,
+}
+
+/// Stack-allocated zero-allocation integer formatter methods on [`IntBuf`].
+extend IntBuf {
+    /// Creates a new [`IntBuf`] on the stack.
+    @inline(.always)
+    new :: fn() -> Self = .{ buf = zeroInit([129]u8) }
+
+    /// Formats [`value`] into `self` in [`radix`] (`2..=36`, default `10`), returning a `str` slice borrowing `self`.
+    ///
+    /// Uses uppercase digits when [`upper`] is `true`. Guaranteed never to fail for any scalar integer up to 128 bits.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// ib := IntBuf.new()
+    /// assert(ib.format(-128i8) == "-128")
+    /// assert(ib.format(255u32, radix = 16, upper = true) == "FF")
+    /// ```
+    format :: fn(
+        inout self,
+        value: $T,
+        radix: Radix = 10,
+        upper: bool = false,
+    ) -> str from (self) where Integer(T) && T.Info.lanes == 1 && T.Info.bits <= 128 {
+        u := unsafe { Slice(u8).fromRaw(Ptr.of(self.buf).cast(u8), 129usize) }
+        pos: usize = 129
+        rad := radix.get()
+
+        #if T.Info.bits <= 64 {
+            isNeg := false
+            v: u64 = 0
+            #if T.Info.flags.signed {
+                sv := value.to(i64)
+                if sv < 0i64 {
+                    isNeg = true
+                    v = 0u64 -% sv.to(u64, .wrap)
+                } else {
+                    v = sv.to(u64, .wrap)
+                }
+            } else {
+                v = value.to(u64)
+            }
+
+            if rad == 10u32 {
+                table := DEC_PAIR_TABLE.asBytes()
+                while v >= 100u64 {
+                    idx := ((v % 100u64) *% 2u64).to(usize)
+                    v = v / 100u64
+                    pos = pos -% 2
+                    u[pos] = table[idx]
+                    u[pos +% 1] = table[idx +% 1]
+                }
+                if v >= 10u64 {
+                    idx := (v *% 2u64).to(usize)
+                    pos = pos -% 2
+                    u[pos] = table[idx]
+                    u[pos +% 1] = table[idx +% 1]
+                } else {
+                    pos = pos -% 1
+                    u[pos] = b'0' +% v.to(u8, .wrap)
+                }
+            } else if rad == 16u32 {
+                if v == 0u64 {
+                    pos = pos -% 1
+                    u[pos] = b'0'
+                } else {
+                    while v > 0u64 {
+                        pos = pos -% 1
+                        nib := (v & 0xFu64).to(u8, .wrap)
+                        u[pos] = if upper { hexDigitUpper(nib) } else { hexDigitLower(nib) }
+                        v = v >>% 4u64
+                    }
+                }
+            } else if rad == 2u32 {
+                if v == 0u64 {
+                    pos = pos -% 1
+                    u[pos] = b'0'
+                } else {
+                    while v > 0u64 {
+                        pos = pos -% 1
+                        u[pos] = b'0' +% (v & 1u64).to(u8, .wrap)
+                        v = v >>% 1u64
+                    }
+                }
+            } else if rad == 8u32 {
+                if v == 0u64 {
+                    pos = pos -% 1
+                    u[pos] = b'0'
+                } else {
+                    while v > 0u64 {
+                        pos = pos -% 1
+                        u[pos] = b'0' +% (v & 7u64).to(u8, .wrap)
+                        v = v >>% 3u64
+                    }
+                }
+            } else {
+                r64 := rad.to(u64)
+                if v == 0u64 {
+                    pos = pos -% 1
+                    u[pos] = b'0'
+                } else {
+                    while v > 0u64 {
+                        pos = pos -% 1
+                        d := (v % r64).to(u8, .wrap)
+                        u[pos] = digitChar(d, upper)
+                        v = v / r64
+                    }
+                }
+            }
+
+            if isNeg {
+                pos = pos -% 1
+                u[pos] = b'-'
+            }
+        } else {
+            isNeg := false
+            v: u128 = 0
+            #if T.Info.flags.signed {
+                sv := value.to(i128)
+                if sv < 0i128 {
+                    isNeg = true
+                    v = 0u128 -% sv.to(u128, .wrap)
+                } else {
+                    v = sv.to(u128, .wrap)
+                }
+            } else {
+                v = value.to(u128)
+            }
+
+            if rad == 10u32 {
+                table := DEC_PAIR_TABLE.asBytes()
+                while v >= 100u128 {
+                    idx := ((v % 100u128) *% 2u128).to(usize)
+                    v = v / 100u128
+                    pos = pos -% 2
+                    u[pos] = table[idx]
+                    u[pos +% 1] = table[idx +% 1]
+                }
+                if v >= 10u128 {
+                    idx := (v *% 2u128).to(usize)
+                    pos = pos -% 2
+                    u[pos] = table[idx]
+                    u[pos +% 1] = table[idx +% 1]
+                } else {
+                    pos = pos -% 1
+                    u[pos] = b'0' +% v.to(u8, .wrap)
+                }
+            } else if rad == 16u32 {
+                if v == 0u128 {
+                    pos = pos -% 1
+                    u[pos] = b'0'
+                } else {
+                    while v > 0u128 {
+                        pos = pos -% 1
+                        nib := (v & 0xFu128).to(u8, .wrap)
+                        u[pos] = if upper { hexDigitUpper(nib) } else { hexDigitLower(nib) }
+                        v = v >>% 4u128
+                    }
+                }
+            } else if rad == 2u32 {
+                if v == 0u128 {
+                    pos = pos -% 1
+                    u[pos] = b'0'
+                } else {
+                    while v > 0u128 {
+                        pos = pos -% 1
+                        u[pos] = b'0' +% (v & 1u128).to(u8, .wrap)
+                        v = v >>% 1u128
+                    }
+                }
+            } else if rad == 8u32 {
+                if v == 0u128 {
+                    pos = pos -% 1
+                    u[pos] = b'0'
+                } else {
+                    while v > 0u128 {
+                        pos = pos -% 1
+                        u[pos] = b'0' +% (v & 7u128).to(u8, .wrap)
+                        v = v >>% 3u128
+                    }
+                }
+            } else {
+                r128 := rad.to(u128)
+                if v == 0u128 {
+                    pos = pos -% 1
+                    u[pos] = b'0'
+                } else {
+                    while v > 0u128 {
+                        pos = pos -% 1
+                        d := (v % r128).to(u8, .wrap)
+                        u[pos] = digitChar(d, upper)
+                        v = v / r128
+                    }
+                }
+            }
+
+            if isNeg {
+                pos = pos -% 1
+                u[pos] = b'-'
+            }
+        }
+
+        slice := unsafe { u.sliceUnchecked(pos, 129usize) }
+        return unsafe { str.fromBytesUnchecked(slice) }
+    }
+}
+
+// =====================================================================================================================
+// MARK: Pure-Dark Floating-Point Parsing (`f32`, `f64`)
+// =====================================================================================================================
+
+@private(file)
+ParsedBytesF64 :: struct {
+    value: f64,
+    consumed: usize,
+}
+
+@private(file)
+startsWithIgnoreAsciiCase :: fn(bytes: Slice(u8), offset: usize, lit: str) -> bool {
+    lb := lit.asBytes()
+    if offset +% lb.len() > bytes.len() {
+        return false
+    }
+    i: usize = 0
+    while i < lb.len() {
+        if bytes[offset +% i].toAsciiLowercase() != lb[i] {
+            return false
+        }
+        i = i +% 1
+    }
+    return true
+}
+
+@private(file)
+exactPow10 :: fn(exp: i32) -> f64 {
+    return match exp {
+        0 => 1.0,
+        1 => 1.0e1,
+        2 => 1.0e2,
+        3 => 1.0e3,
+        4 => 1.0e4,
+        5 => 1.0e5,
+        6 => 1.0e6,
+        7 => 1.0e7,
+        8 => 1.0e8,
+        9 => 1.0e9,
+        10 => 1.0e10,
+        11 => 1.0e11,
+        12 => 1.0e12,
+        13 => 1.0e13,
+        14 => 1.0e14,
+        15 => 1.0e15,
+        16 => 1.0e16,
+        17 => 1.0e17,
+        18 => 1.0e18,
+        19 => 1.0e19,
+        20 => 1.0e20,
+        21 => 1.0e21,
+        _ => 1.0e22,
+    }
+}
+
+@private(file)
+scalePow10 :: fn(x: f64, exp10: i32) -> f64 {
+    if x == 0.0 || exp10 == 0 {
+        return x
+    }
+    if exp10 > 309 {
+        return f64.fromBits(0x7FF0_0000_0000_0000u64)
+    }
+    if exp10 < -325 {
+        return 0.0
+    }
+    // Fast exact single-step path for |exp10| <= 22 (exact in IEEE-754 f64).
+    if exp10 > 0 {
+        if exp10 <= 22 {
+            return x * exactPow10(exp10)
+        }
+        // Binary exponentiation: at most 5 multiplies for any exponent up to 309.
+        e := exp10
+        v := x * exactPow10(e & 15)
+        if (e & 16) != 0 { v = v * 1.0e16 }
+        if (e & 32) != 0 { v = v * 1.0e32 }
+        if (e & 64) != 0 { v = v * 1.0e64 }
+        if (e & 128) != 0 { v = v * 1.0e128 }
+        if (e & 256) != 0 { v = v * 1.0e256 }
+        return v
+    } else {
+        e := -exp10
+        if e <= 22 {
+            return x / exactPow10(e)
+        }
+        v := x / exactPow10(e & 15)
+        if (e & 16) != 0 { v = v / 1.0e16 }
+        if (e & 32) != 0 { v = v / 1.0e32 }
+        if (e & 64) != 0 { v = v / 1.0e64 }
+        if (e & 128) != 0 { v = v / 1.0e128 }
+        if (e & 256) != 0 { v = v / 1.0e256 }
+        return v
+    }
+}
+
+@private(file)
+scalePow2 :: fn(x: f64, exp2: i32) -> f64 {
+    if x == 0.0 || exp2 == 0 {
+        return x
+    }
+    if exp2 > 1024 {
+        return f64.fromBits(0x7FF0_0000_0000_0000u64)
+    }
+    if exp2 < -1075 {
+        return 0.0
+    }
+    v := x
+    e := exp2
+    while e > 512 {
+        v = v * f64.fromBits((1023u64 +% 512u64) <<% 52u64)
+        e = e - 512
+    }
+    while e < -512 {
+        v = v * f64.fromBits((1023u64 -% 512u64) <<% 52u64)
+        e = e + 512
+    }
+    if e != 0 {
+        biased := (1023i32 + e).to(u64)
+        v = v * f64.fromBits(biased <<% 52u64)
+    }
+    return v
+}
+
+@private(file)
+parsePrefixF64Core :: fn(
+    bytes: Slice(u8),
+    notation: FloatNotation,
+) -> Result(ParsedBytesF64, ParseFloatError) {
+    n := bytes.len()
+    if n == 0 {
+        return .err(.{ kind = .empty, offset = 0 })
+    }
+    i: usize = 0
+    neg := false
+    if bytes[0] == b'-' {
+        neg = true
+        i = 1
+    } else if bytes[0] == b'+' {
+        i = 1
+    }
+    if i >= n {
+        return .err(.{ kind = .empty, offset = i })
+    }
+
+    // Special IEEE-754 values: `inf`, `infinity`, `nan` (case-insensitive).
+    if startsWithIgnoreAsciiCase(bytes, i, "infinity") {
+        bits: u64 = if neg { 0xFFF0_0000_0000_0000u64 } else { 0x7FF0_0000_0000_0000u64 }
+        return .ok(.{ value = f64.fromBits(bits), consumed = i +% 8 })
+    }
+    if startsWithIgnoreAsciiCase(bytes, i, "inf") {
+        bits: u64 = if neg { 0xFFF0_0000_0000_0000u64 } else { 0x7FF0_0000_0000_0000u64 }
+        return .ok(.{ value = f64.fromBits(bits), consumed = i +% 3 })
+    }
+    if startsWithIgnoreAsciiCase(bytes, i, "nan") {
+        bits: u64 = if neg { 0xFFF8_0000_0000_0000u64 } else { 0x7FF8_0000_0000_0000u64 }
+        return .ok(.{ value = f64.fromBits(bits), consumed = i +% 3 })
+    }
+
+    // Optional hexadecimal float path (`0x1.8p+1`).
+    hasHexPrefix := i +% 1 < n && bytes[i] == b'0' && (bytes[i +% 1] == b'x' || bytes[i +% 1] == b'X')
+    isHex := match notation {
+        .hex => true,
+        .any => hasHexPrefix,
+        .decimal => false,
+    }
+    if isHex {
+        if hasHexPrefix {
+            i = i +% 2
+        }
+        sig: u64 = 0
+        sigBits: i32 = 0
+        exp2: i32 = 0
+        sawDigit := false
+        sawDot := false
+        while i < n {
+            b := bytes[i]
+            if b == b'.' && !sawDot {
+                sawDot = true
+                i = i +% 1
+                continue
+            }
+            dv := digitValue(b, 16u32)
+            match dv {
+                .none => break,
+                .some(d) => {
+                    sawDigit = true
+                    if sigBits < 56 {
+                        sig = (sig <<% 4u64) | d.to(u64)
+                        if sig != 0u64 {
+                            sigBits = sigBits + 4
+                        }
+                        if sawDot {
+                            exp2 = exp2 - 4
+                        }
+                    } else if !sawDot {
+                        exp2 = exp2 + 4
+                    }
+                    i = i +% 1
+                }
+            }
+        }
+        if !sawDigit {
+            return .err(.{ kind = .invalid, offset = i })
+        }
+        if i < n && (bytes[i] == b'p' || bytes[i] == b'P') {
+            save := i
+            i = i +% 1
+            expNeg := false
+            if i < n && bytes[i] == b'-' {
+                expNeg = true
+                i = i +% 1
+            } else if i < n && bytes[i] == b'+' {
+                i = i +% 1
+            }
+            expVal: i32 = 0
+            expDigits: usize = 0
+            while i < n && bytes[i].isAsciiDigit() {
+                if expVal < 100000 {
+                    expVal = expVal * 10 + (bytes[i] -% b'0').to(i32)
+                }
+                expDigits = expDigits +% 1
+                i = i +% 1
+            }
+            if expDigits == 0 {
+                i = save
+            } else if expNeg {
+                exp2 = exp2 - expVal
+            } else {
+                exp2 = exp2 + expVal
+            }
+        }
+        val := scalePow2(sig.to(f64), exp2)
+        if neg {
+            val = -val
+        }
+        return .ok(.{ value = val, consumed = i })
+    }
+
+    // Decimal float path (`[digits][.digits][e|E[+|-]digits]`).
+    sig: u64 = 0
+    sigDigits: i32 = 0
+    exp10: i32 = 0
+    sawDigit := false
+    sawDot := false
+    while i < n {
+        b := bytes[i]
+        if b == b'.' && !sawDot {
+            sawDot = true
+            i = i +% 1
+            continue
+        }
+        if !b.isAsciiDigit() {
+            break
+        }
+        sawDigit = true
+        d := (b -% b'0').to(u64)
+        if sigDigits < 19 {
+            if sig != 0u64 || d != 0u64 {
+                sig = sig *% 10u64 +% d
+                sigDigits = sigDigits + 1
+            }
+            if sawDot {
+                exp10 = exp10 - 1
+            }
+        } else if !sawDot {
+            exp10 = exp10 + 1
+        }
+        i = i +% 1
+    }
+    if !sawDigit {
+        return .err(.{ kind = .invalid, offset = i })
+    }
+
+    // Optional exponent `e` / `E`.
+    if i < n && (bytes[i] == b'e' || bytes[i] == b'E') {
+        save := i
+        i = i +% 1
+        expNeg := false
+        if i < n && bytes[i] == b'-' {
+            expNeg = true
+            i = i +% 1
+        } else if i < n && bytes[i] == b'+' {
+            i = i +% 1
+        }
+        expVal: i32 = 0
+        expDigits: usize = 0
+        while i < n && bytes[i].isAsciiDigit() {
+            if expVal < 100000 {
+                expVal = expVal * 10 + (bytes[i] -% b'0').to(i32)
+            }
+            expDigits = expDigits +% 1
+            i = i +% 1
+        }
+        if expDigits == 0 {
+            // Backtrack: trailing `e` without exponent digits is not part of the float prefix.
+            i = save
+        } else if expNeg {
+            exp10 = exp10 - expVal
+        } else {
+            exp10 = exp10 + expVal
+        }
+    }
+
+    val := scalePow10(sig.to(f64), exp10)
+    if neg {
+        val = -val
+    }
+    return .ok(.{ value = val, consumed = i })
+}
+
+@private(file)
+ParsedBytesF128 :: struct {
+    value: f128,
+    consumed: usize,
+}
+
+@private(file)
+scalePow10F128 :: fn(x: f128, exp10: i32) -> f128 {
+    zero: f128 = 0.0.to(f128)
+    if x == zero || exp10 == 0 {
+        return x
+    }
+    if exp10 > 4933 {
+        return f128.fromBits(0x7FFF_0000_0000_0000_0000_0000_0000_0000u128)
+    }
+    if exp10 < -4966 {
+        return zero
+    }
+    ten: f128 = 10.0.to(f128)
+    if exp10 > 0 {
+        e := exp10
+        v := x
+        base := ten
+        while e > 0 {
+            if (e & 1) != 0 {
+                v = v * base
+            }
+            e = e >> 1
+            if e > 0 {
+                base = base * base
+            }
+        }
+        return v
+    } else {
+        e := -exp10
+        v := x
+        base := ten
+        while e > 0 {
+            if (e & 1) != 0 {
+                v = v / base
+            }
+            e = e >> 1
+            if e > 0 {
+                base = base * base
+            }
+        }
+        return v
+    }
+}
+
+@private(file)
+scalePow2F128 :: fn(x: f128, exp2: i32) -> f128 {
+    zero: f128 = 0.0.to(f128)
+    if x == zero || exp2 == 0 {
+        return x
+    }
+    if exp2 > 16384 {
+        return f128.fromBits(0x7FFF_0000_0000_0000_0000_0000_0000_0000u128)
+    }
+    if exp2 < -16495 {
+        return zero
+    }
+    two: f128 = 2.0.to(f128)
+    if exp2 > 0 {
+        e := exp2
+        v := x
+        base := two
+        while e > 0 {
+            if (e & 1) != 0 {
+                v = v * base
+            }
+            e = e >> 1
+            if e > 0 {
+                base = base * base
+            }
+        }
+        return v
+    } else {
+        e := -exp2
+        v := x
+        base := two
+        while e > 0 {
+            if (e & 1) != 0 {
+                v = v / base
+            }
+            e = e >> 1
+            if e > 0 {
+                base = base * base
+            }
+        }
+        return v
+    }
+}
+
+@private(file)
+parsePrefixF128Core :: fn(
+    bytes: Slice(u8),
+    notation: FloatNotation,
+) -> Result(ParsedBytesF128, ParseFloatError) {
+    n := bytes.len()
+    if n == 0 {
+        return .err(.{ kind = .empty, offset = 0 })
+    }
+    i: usize = 0
+    neg := false
+    if bytes[0] == b'-' {
+        neg = true
+        i = 1
+    } else if bytes[0] == b'+' {
+        i = 1
+    }
+    if i >= n {
+        return .err(.{ kind = .empty, offset = i })
+    }
+
+    if startsWithIgnoreAsciiCase(bytes, i, "infinity") {
+        bits: u128 = if neg {
+            0xFFFF_0000_0000_0000_0000_0000_0000_0000u128
+        } else {
+            0x7FFF_0000_0000_0000_0000_0000_0000_0000u128
+        }
+        return .ok(.{ value = f128.fromBits(bits), consumed = i +% 8 })
+    }
+    if startsWithIgnoreAsciiCase(bytes, i, "inf") {
+        bits: u128 = if neg {
+            0xFFFF_0000_0000_0000_0000_0000_0000_0000u128
+        } else {
+            0x7FFF_0000_0000_0000_0000_0000_0000_0000u128
+        }
+        return .ok(.{ value = f128.fromBits(bits), consumed = i +% 3 })
+    }
+    if startsWithIgnoreAsciiCase(bytes, i, "nan") {
+        bits: u128 = if neg {
+            0xFFFF_8000_0000_0000_0000_0000_0000_0000u128
+        } else {
+            0x7FFF_8000_0000_0000_0000_0000_0000_0000u128
+        }
+        return .ok(.{ value = f128.fromBits(bits), consumed = i +% 3 })
+    }
+
+    hasHexPrefix := i +% 1 < n && bytes[i] == b'0' && (bytes[i +% 1] == b'x' || bytes[i +% 1] == b'X')
+    isHex := match notation {
+        .hex => true,
+        .any => hasHexPrefix,
+        .decimal => false,
+    }
+    if isHex {
+        if hasHexPrefix {
+            i = i +% 2
+        }
+        sig: u128 = 0
+        sigBits: i32 = 0
+        exp2: i32 = 0
+        sawDigit := false
+        sawDot := false
+        while i < n {
+            b := bytes[i]
+            if b == b'.' && !sawDot {
+                sawDot = true
+                i = i +% 1
+                continue
+            }
+            dv := digitValue(b, 16u32)
+            match dv {
+                .none => break,
+                .some(d) => {
+                    sawDigit = true
+                    if sigBits < 120 {
+                        sig = (sig <<% 4u128) | d.to(u128)
+                        if sig != 0u128 {
+                            sigBits = sigBits + 4
+                        }
+                        if sawDot {
+                            exp2 = exp2 - 4
+                        }
+                    } else if !sawDot {
+                        exp2 = exp2 + 4
+                    }
+                    i = i +% 1
+                }
+            }
+        }
+        if !sawDigit {
+            return .err(.{ kind = .invalid, offset = i })
+        }
+        if i < n && (bytes[i] == b'p' || bytes[i] == b'P') {
+            save := i
+            i = i +% 1
+            expNeg := false
+            if i < n && bytes[i] == b'-' {
+                expNeg = true
+                i = i +% 1
+            } else if i < n && bytes[i] == b'+' {
+                i = i +% 1
+            }
+            expVal: i32 = 0
+            expDigits: usize = 0
+            while i < n && bytes[i].isAsciiDigit() {
+                if expVal < 100000 {
+                    expVal = expVal * 10 + (bytes[i] -% b'0').to(i32)
+                }
+                expDigits = expDigits +% 1
+                i = i +% 1
+            }
+            if expDigits == 0 {
+                i = save
+            } else if expNeg {
+                exp2 = exp2 - expVal
+            } else {
+                exp2 = exp2 + expVal
+            }
+        }
+        val := scalePow2F128(sig.to(f128), exp2)
+        if neg {
+            val = -val
+        }
+        return .ok(.{ value = val, consumed = i })
+    }
+
+    // Decimal quad-precision path: up to 36 significant digits in `u128`.
+    sig: u128 = 0
+    sigDigits: i32 = 0
+    exp10: i32 = 0
+    sawDigit := false
+    sawDot := false
+    while i < n {
+        b := bytes[i]
+        if b == b'.' && !sawDot {
+            sawDot = true
+            i = i +% 1
+            continue
+        }
+        if !b.isAsciiDigit() {
+            break
+        }
+        sawDigit = true
+        d := (b -% b'0').to(u128)
+        if sigDigits < 36 {
+            if sig != 0u128 || d != 0u128 {
+                sig = sig *% 10u128 +% d
+                sigDigits = sigDigits + 1
+            }
+            if sawDot {
+                exp10 = exp10 - 1
+            }
+        } else if !sawDot {
+            exp10 = exp10 + 1
+        }
+        i = i +% 1
+    }
+    if !sawDigit {
+        return .err(.{ kind = .invalid, offset = i })
+    }
+    if i < n && (bytes[i] == b'e' || bytes[i] == b'E') {
+        save := i
+        i = i +% 1
+        expNeg := false
+        if i < n && bytes[i] == b'-' {
+            expNeg = true
+            i = i +% 1
+        } else if i < n && bytes[i] == b'+' {
+            i = i +% 1
+        }
+        expVal: i32 = 0
+        expDigits: usize = 0
+        while i < n && bytes[i].isAsciiDigit() {
+            if expVal < 100000 {
+                expVal = expVal * 10 + (bytes[i] -% b'0').to(i32)
+            }
+            expDigits = expDigits +% 1
+            i = i +% 1
+        }
+        if expDigits == 0 {
+            i = save
+        } else if expNeg {
+            exp10 = exp10 - expVal
+        } else {
+            exp10 = exp10 + expVal
+        }
+    }
+    val := scalePow10F128(sig.to(f128), exp10)
+    if neg {
+        val = -val
+    }
+    return .ok(.{ value = val, consumed = i })
+}
+
+/// Parsing methods for every scalar floating-point type (`f16`, `bf16`, `f32`, `f64`, `f128`).
+extend $T where Floating(T) && T.Info.lanes == 1 {
+    /// Parses the longest valid floating-point prefix of [`s`] using [`notation`] (default `.decimal`).
+    ///
+    /// Returns [`Parsed`] containing the parsed value and the unconsumed suffix borrowing [`s`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(f64.parsePrefix("1.5px") is .ok(p) && p.value == 1.5 && p.rest == "px")
+    /// ```
+    parsePrefix :: fn(
+        s: str,
+        notation: FloatNotation = .decimal,
+    ) -> Result(Parsed(T), ParseFloatError) from (s) {
+        bytes := s.asBytes()
+        #if T.Info.bits == 128 {
+            match parsePrefixF128Core(bytes, notation) {
+                .err(e) => return .err(e),
+                .ok(p) => {
+                    rest := unsafe { s.sliceUnchecked(p.consumed, bytes.len()) }
+                    return .ok(.{ value = p.value, rest = rest })
+                }
+            }
+        } else {
+            match parsePrefixF64Core(bytes, notation) {
+                .err(e) => return .err(e),
+                .ok(p) => {
+                    val: T = #if T.Info.bits == 64 {
+                        p.value
+                    } else {
+                        p.value.to(T)
+                    }
+                    rest := unsafe { s.sliceUnchecked(p.consumed, bytes.len()) }
+                    return .ok(.{ value = val, rest = rest })
+                }
+            }
+        }
+    }
+
+    /// Parses the entire byte slice [`bytes`] as a floating-point number using [`notation`] without UTF-8 validation.
+    parseBytes :: fn(
+        bytes: Slice(u8),
+        notation: FloatNotation = .decimal,
+    ) -> Result(T, ParseFloatError) {
+        #if T.Info.bits == 128 {
+            match parsePrefixF128Core(bytes, notation) {
+                .err(e) => return .err(e),
+                .ok(p) => {
+                    if p.consumed != bytes.len() {
+                        return .err(.{ kind = .trailingChars, offset = p.consumed })
+                    }
+                    return .ok(p.value)
+                }
+            }
+        } else {
+            match parsePrefixF64Core(bytes, notation) {
+                .err(e) => return .err(e),
+                .ok(p) => {
+                    if p.consumed != bytes.len() {
+                        return .err(.{ kind = .trailingChars, offset = p.consumed })
+                    }
+                    #if T.Info.bits == 64 {
+                        return .ok(p.value)
+                    } else {
+                        return .ok(p.value.to(T))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Parses the entire string [`s`] as a floating-point number using [`notation`] (default `.decimal`).
+    ///
+    /// Supports decimal fixed/scientific notation, `inf`/`infinity`/`nan` (case-insensitive),
+    /// and hexadecimal floats (`0x1.8p+1`) when [`notation`] is `.hex` or `.any`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(f64.parse("-1.25e2") is .ok(v1) && v1 == -125.0)
+    /// assert(f32.parse("2.5") is .ok(v2) && v2 == 2.5f)
+    /// ```
+    @inline
+    parse :: fn(
+        s: str,
+        notation: FloatNotation = .decimal,
+    ) -> Result(T, ParseFloatError) = T.parseBytes(s.asBytes(), notation = notation)
+}
+
+/// Conforms every scalar floating-point type to [`FromStr`] (enabling `s.parse(T)`).
+extend $T: FromStr where Floating(T) && T.Info.lanes == 1 {
+    /// Error type returned when floating-point parsing fails.
+    Err :: ParseFloatError
+
+    /// Parses [`s`] as a decimal floating-point number.
+    @inline
+    fromStr :: fn(s: str) -> Result(T, ParseFloatError) = T.parse(s)
+}

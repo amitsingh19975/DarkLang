@@ -95,7 +95,9 @@ extend String {
     /// Borrows this string's contents as an immutable [`str`] view with zero copies.
     @inline
     @compiler(String.view)
-    view :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.buf.sliceUnchecked(0, self.len)) }
+    view :: fn(in self) -> str = unsafe {
+        str.fromBytesUnchecked(self.buf.sliceUnchecked(0, self.len))
+    }
 
     /// Clears this string's contents while retaining its allocated capacity.
     @inline(.always)
@@ -246,4 +248,55 @@ extend String: View(str) {
     /// Borrows this string as a read-only [`str`] slice.
     @inline(.always)
     asView :: fn(in self) -> str = self.view()
+}
+
+/// Owned string conversion for any [`Display`] type.
+extend $T where Display(T) {
+    /// Formats `self` into a newly allocated [`String`] using its [`Display`] implementation.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// s := 42i32.toString()
+    /// assert(s.view() == "42")
+    /// ```
+    toString :: fn(in self) -> String {
+        s := String.new()
+        self.show(&s, Format.{})
+        return s
+    }
+}
+
+/// Radix-parameterized owned string formatting for all scalar integer types (`i1..i65535`, `u1..u65535`).
+extend $T where Integer(T) && T.Info.lanes == 1 {
+    /// Formats this integer in [`radix`] (`2..=36`) into a newly allocated [`String`].
+    ///
+    /// Uses uppercase hex/base-36 digits when [`upper`] is `true`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// h := 255u32.toString(16, upper = true)
+    /// assert(h.view() == "FF")
+    /// ```
+    toString :: fn(self, radix: Radix, upper: bool = false) -> String {
+        #if T.Info.bits <= 128 {
+            ib := IntBuf.new()
+            rendered := ib.format(self, radix = radix, upper = upper)
+            s := String.withCapacity(rendered.len())
+            s.pushStr(rendered)
+            return s
+        } else {
+            cap := T.Info.bits +% 2
+            s := String.withCapacity(cap)
+            buf := unsafe { Slice(u8).fromRaw(s.asPtr(), cap) }
+            match self.format(out buf, radix = radix, upper = upper) {
+                .ok(rendered) => {
+                    s.len = rendered.len()
+                    return s
+                }
+                .err(_) => return s,
+            }
+        }
+    }
 }

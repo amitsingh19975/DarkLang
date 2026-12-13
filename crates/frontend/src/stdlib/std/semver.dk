@@ -32,49 +32,21 @@ Version :: struct {
 }
 
 @private
-trimSpaces :: fn(s: str) -> str from (s) {
-    bytes := s.asBytes()
-    start: usize = 0
-    end := bytes.len()
-    while start < end && (bytes[start] == 32u8 || bytes[start] == 9u8 || bytes[start] == 10u8 || bytes[start] == 13u8) {
-        start += 1
-    }
-    while end > start && (bytes[end - 1] == 32u8 || bytes[end - 1] == 9u8 || bytes[end - 1] == 10u8 || bytes[end - 1] == 13u8) {
-        end -= 1
-    }
-    return s.slice(start, end)
-}
+trimSpaces :: fn(s: str) -> str from (s) = s.trimAscii()
 
 @private
 parseU64 :: fn(s: str) -> Option(u64) {
-    bytes := s.asBytes()
-    if bytes.len() == 0 {
+    if s.startsWith("+") {
         return .none
     }
-    acc: u64 = 0
-    for i in 0..bytes.len() {
-        b := bytes[i]
-        if b < 48u8 || b > 57u8 {
-            return .none
-        }
-        acc = acc * 10 + (b - 48u8).to(u64)
+    return match u64.parse(s) {
+        .ok(v) => .some(v),
+        .err(_) => .none,
     }
-    return .some(acc)
 }
 
 @private
-cmpStr :: fn(a: str, b: str) -> Ordering {
-    ab := a.asBytes()
-    bb := b.asBytes()
-    n := if ab.len() < bb.len() { ab.len() } else { bb.len() }
-    for i in 0..n {
-        if ab[i] < bb[i] { return .less }
-        if ab[i] > bb[i] { return .greater }
-    }
-    if ab.len() < bb.len() { return .less }
-    if ab.len() > bb.len() { return .greater }
-    return .equal
-}
+cmpStr :: fn(a: str, b: str) -> Ordering = mem.cmpBytes(a.asBytes(), b.asBytes())
 
 extend Version {
     /// Parses a SemVer string such as `"1.2.3"`, `"v1.2"`, or `"1.0.0-alpha.1"`.

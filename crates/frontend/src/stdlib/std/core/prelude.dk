@@ -4,6 +4,7 @@
 
 use .base
 use .array.{ FixedArray }
+use .ascii
 use .assert.{ assert, debugAssert, panic, unreachable }
 use .compiler.{ NativeSimd }
 use .char.{ char }
@@ -16,6 +17,7 @@ use .index
 use .iter.{ Iterator, Iterable }
 use .marker.{ Sized, Copy, Move, NeedsDrop, Pod, Zst, Clone }
 use .mem.{ ZeroValid, NoPadding, AllBitPatternsValid }
+use .num.{ FromStr, ParseIntError, ParseIntErrorKind, ParseFloatError, ParseFloatErrorKind, FloatNotation, Radix, Parsed, IntBuf, BufferTooSmall }
 use .option
 use .ptr.{ Ptr }
 use .range

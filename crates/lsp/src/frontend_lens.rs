@@ -150,4 +150,25 @@ mod tests {
         assert_eq!(plural(1, "reference"), "1 reference");
         assert_eq!(plural(0, "reference"), "0 references");
     }
+
+    #[test]
+    fn code_lenses_on_core_num_dk_are_only_on_declaration_lines() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../frontend/src/stdlib/std/core/num.dk");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uri = crate::workspace::path_to_uri(&path).unwrap();
+        let a = crate::frontend_doc::DkAnalysis::analyze(uri, &text);
+        let lines: Vec<&str> = text.lines().collect();
+        let lenses = a.code_lenses();
+        assert!(!lenses.is_empty());
+        for l in lenses {
+            let ln = l.range.start.line as usize;
+            let line_text = lines.get(ln).copied().unwrap_or("");
+            assert!(
+                line_text.contains("::"),
+                "lens placed on non-declaration line {}: {line_text:?}",
+                ln + 1
+            );
+        }
+    }
 }

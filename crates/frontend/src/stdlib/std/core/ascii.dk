@@ -1,0 +1,200 @@
+//! ASCII byte classification, case conversion, and radix digit helpers.
+//!
+//! Operates directly on `u8` bytes without UTF-8 decoding or heap allocation, using
+//! branch-minimal unsigned range arithmetic for fast parsing and formatting hot paths.
+//!
+//! # Examples
+//!
+//! ```dark
+//! use std.core.ascii.{ digitValue, hexDigitUpper }
+//!
+//! assert(b'7'.isAsciiDigit())
+//! assert(b'A'.toAsciiLowercase() == b'a')
+//! assert(hexDigitUpper(15u8) == b'F')
+//! assert(digitValue(b'f', 16) == .some(15u32))
+//! ```
+
+use .base
+use .option.{ Option }
+use.syntax .syntax
+
+/// ASCII byte classification and case-conversion methods on `u8`.
+extend u8 {
+    /// Returns `true` if this byte is a 7-bit ASCII value (`0x00..=0x7F`).
+    @pure
+    @inline(.always)
+    isAscii :: fn(self) -> bool = self < 0x80u8
+
+    /// Returns `true` if this byte is an ASCII decimal digit (`'0'..='9'`).
+    @pure
+    @inline(.always)
+    isAsciiDigit :: fn(self) -> bool = (self -% b'0') < 10u8
+
+    /// Returns `true` if this byte is an ASCII hexadecimal digit (`'0'..='9'`, `'a'..='f'`, `'A'..='F'`).
+    @pure
+    @inline(.always)
+    isAsciiHexDigit :: fn(self) -> bool =
+        (self -% b'0') < 10u8 || ((self | 32u8) -% b'a') < 6u8
+
+    /// Returns `true` if this byte is an ASCII uppercase letter (`'A'..='Z'`).
+    @pure
+    @inline(.always)
+    isAsciiUppercase :: fn(self) -> bool = (self -% b'A') < 26u8
+
+    /// Returns `true` if this byte is an ASCII lowercase letter (`'a'..='z'`).
+    @pure
+    @inline(.always)
+    isAsciiLowercase :: fn(self) -> bool = (self -% b'a') < 26u8
+
+    /// Returns `true` if this byte is an ASCII letter (`'A'..='Z'` or `'a'..='z'`).
+    @pure
+    @inline(.always)
+    isAsciiAlphabetic :: fn(self) -> bool = ((self | 32u8) -% b'a') < 26u8
+
+    /// Returns `true` if this byte is an ASCII letter or decimal digit.
+    @pure
+    @inline(.always)
+    isAsciiAlphanumeric :: fn(self) -> bool =
+        (self -% b'0') < 10u8 || ((self | 32u8) -% b'a') < 26u8
+
+    /// Returns `true` if this byte is ASCII whitespace (`' '`, `\t`, `\n`, `\x0C`, `\r`).
+    @pure
+    @inline(.always)
+    isAsciiWhitespace :: fn(self) -> bool =
+        self == b' ' || (self -% b'\t') < 5u8 && self != 0x0Bu8
+
+    /// Returns `true` if this byte is an ASCII control character (`0x00..=0x1F` or `0x7F`).
+    @pure
+    @inline(.always)
+    isAsciiControl :: fn(self) -> bool = self < 0x20u8 || self == 0x7Fu8
+
+    /// Returns `true` if this byte is a printable, non-space ASCII graphic character (`'!'..='~'`).
+    @pure
+    @inline(.always)
+    isAsciiGraphic :: fn(self) -> bool = (self -% b'!') < 94u8
+
+    /// Converts an ASCII uppercase letter (`'A'..='Z'`) to lowercase; leaves other bytes unchanged.
+    @pure
+    @inline(.always)
+    toAsciiLowercase :: fn(self) -> u8 {
+        if (self -% b'A') < 26u8 {
+            return self | 32u8
+        }
+        return self
+    }
+
+    /// Converts an ASCII lowercase letter (`'a'..='z'`) to uppercase; leaves other bytes unchanged.
+    @pure
+    @inline(.always)
+    toAsciiUppercase :: fn(self) -> u8 {
+        if (self -% b'a') < 26u8 {
+            return self & ~32u8
+        }
+        return self
+    }
+
+    /// Compares `self` and [`other`] for equality, ignoring ASCII case differences.
+    @pure
+    @inline(.always)
+    eqIgnoreAsciiCase :: fn(self, other: u8) -> bool =
+        self.toAsciiLowercase() == other.toAsciiLowercase()
+}
+
+/// Converts the low 4-bit [`nibble`] (`0..16`) to its lowercase ASCII hex byte (`'0'..='9'`, `'a'..='f'`).
+///
+/// # Examples
+///
+/// ```dark
+/// use std.core.ascii.{ hexDigitLower }
+///
+/// assert(hexDigitLower(0u8) == b'0')
+/// assert(hexDigitLower(10u8) == b'a')
+/// assert(hexDigitLower(15u8) == b'f')
+/// ```
+@pure
+@inline(.always)
+hexDigitLower :: fn(nibble: u8) -> u8 {
+    n := nibble & 0x0Fu8
+    if n < 10u8 {
+        return b'0' +% n
+    }
+    return (b'a' -% 10u8) +% n
+}
+
+/// Converts the low 4-bit [`nibble`] (`0..16`) to its uppercase ASCII hex byte (`'0'..='9'`, `'A'..='F'`).
+///
+/// # Examples
+///
+/// ```dark
+/// use std.core.ascii.{ hexDigitUpper }
+///
+/// assert(hexDigitUpper(10u8) == b'A')
+/// assert(hexDigitUpper(15u8) == b'F')
+/// ```
+@pure
+@inline(.always)
+hexDigitUpper :: fn(nibble: u8) -> u8 {
+    n := nibble & 0x0Fu8
+    if n < 10u8 {
+        return b'0' +% n
+    }
+    return (b'A' -% 10u8) +% n
+}
+
+/// Converts ASCII digit byte [`b`] (`'0'..='9'`, `'a'..='z'`, `'A'..='Z'`) to its numeric value
+/// if it is strictly less than [`radix`] (`2..=36`), or `.none` otherwise.
+///
+/// # Examples
+///
+/// ```dark
+/// use std.core.ascii.{ digitValue }
+///
+/// assert(digitValue(b'9', 10) is .some(v1) && v1 == 9u32)
+/// assert(digitValue(b'f', 16) is .some(v2) && v2 == 15u32)
+/// assert(digitValue(b'z', 36) is .some(v3) && v3 == 35u32)
+/// assert(digitValue(b'g', 16) is .none)
+/// ```
+@pure
+@inline(.always)
+digitValue :: fn(b: u8, radix: u32) -> Option(u32) {
+    d := b -% b'0'
+    v: u32 = if d < 10u8 {
+        d.to(u32)
+    } else {
+        a := (b | 32u8) -% b'a'
+        if a < 26u8 {
+            (a +% 10u8).to(u32)
+        } else {
+            return .none
+        }
+    }
+    if v < radix {
+        return .some(v)
+    }
+    return .none
+}
+
+/// Converts ASCII hexadecimal digit byte [`b`] to its numeric value (`0..16`), or `.none`.
+///
+/// # Examples
+///
+/// ```dark
+/// use std.core.ascii.{ hexDigitValue }
+///
+/// assert(hexDigitValue(b'a') is .some(v1) && v1 == 10u8)
+/// assert(hexDigitValue(b'F') is .some(v2) && v2 == 15u8)
+/// assert(hexDigitValue(b'g') is .none)
+/// ```
+@pure
+@inline(.always)
+hexDigitValue :: fn(b: u8) -> Option(u8) {
+    d := b -% b'0'
+    if d < 10u8 {
+        return .some(d)
+    }
+    a := (b | 32u8) -% b'a'
+    if a < 6u8 {
+        return .some(a +% 10u8)
+    }
+    return .none
+}

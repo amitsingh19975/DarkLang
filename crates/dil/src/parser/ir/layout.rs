@@ -71,6 +71,7 @@ pub fn layout_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<TypeLayout>
         Type::Float(FloatKind::F16 | FloatKind::BF16) => scalar(2),
         Type::Float(FloatKind::F32) => scalar(4),
         Type::Float(FloatKind::F64) => scalar(8),
+        Type::Float(FloatKind::F128) => scalar(16),
         // the small floats: a byte (or the four of an f32 for tf32)
         Type::Float(k) if k.format().is_some() => scalar(u64::from(k.storage_bytes())),
         // a complex number: the real part and the imaginary part, one after the other

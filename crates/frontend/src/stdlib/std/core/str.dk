@@ -5,6 +5,7 @@
 //! [`str`] lives in `core` because viewing and validating text requires no allocator.
 //! For an owned, growable string type, see `std.string.String`.
 
+use .ascii
 use .assert.{ assert }
 use .base
 use .char.{ char }
@@ -17,6 +18,7 @@ use .fmt.{ Writer }
 use .iter.{ Iterator }
 use .literal.{ FromStringLiteral }
 mem :: use .mem
+use .num.{ FromStr, IntBuf }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
@@ -54,35 +56,18 @@ extend Utf8Error: PartialEq, Eq {
     }
 }
 
-@private(file)
-writeDecimalUsize :: fn(w: inout Dyn(Writer), value: usize) {
-    if value == 0 {
-        w.write("0".asBytes())
-        return
-    }
-    buf: [20]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    sl: Slice(u8) = buf
-    n := value
-    pos := 20usize
-    while n > 0 {
-        pos = pos -% 1
-        sl[pos] = 48u8 +% (n % 10usize).to(u8, .wrap)
-        n = n / 10usize
-    }
-    w.write(unsafe { sl.sliceUnchecked(pos, 20) })
-}
-
 /// Conforms [`Utf8Error`] to the standard [`Error`] contract.
 extend Utf8Error: Error {
     writeError :: fn(in self, w: inout Dyn(Writer)) {
+        ib := IntBuf.new()
         if self.errorLen is .some(len) {
             w.write("invalid utf-8 sequence of ".asBytes())
-            writeDecimalUsize(inout w, len)
+            w.write(ib.format(len).asBytes())
             w.write(" byte(s) from index ".asBytes())
-            writeDecimalUsize(inout w, self.validUpTo)
+            w.write(ib.format(self.validUpTo).asBytes())
         } else {
             w.write("incomplete utf-8 byte sequence from index ".asBytes())
-            writeDecimalUsize(inout w, self.validUpTo)
+            w.write(ib.format(self.validUpTo).asBytes())
         }
     }
 }
@@ -95,7 +80,7 @@ isContByte :: fn(b: u8) -> bool = (b & 0xC0u8) == 0x80u8
 
 @private(file)
 @inline(.always)
-isAsciiWsByte :: fn(b: u8) -> bool = b == 32u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8
+isAsciiWsByte :: fn(b: u8) -> bool = b.isAsciiWhitespace()
 
 /// Returns `true` if Unicode scalar code point [`code`] has the Unicode `White_Space` property.
 @private(file)
@@ -462,10 +447,54 @@ extend str {
                 prevInput = v3
                 prevIncomplete = zero
             } else {
-                e0 := checkUtf8Block(prevInput, v0, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
-                e1 := checkUtf8Block(v0, v1, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
-                e2 := checkUtf8Block(v1, v2, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
-                e3 := checkUtf8Block(v2, v3, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+                e0 := checkUtf8Block(
+                    prevInput,
+                    v0,
+                    byte1High,
+                    byte1Low,
+                    byte2High,
+                    splat0F,
+                    splat80,
+                    splatDF,
+                    splatEF,
+                    zero,
+                )
+                e1 := checkUtf8Block(
+                    v0,
+                    v1,
+                    byte1High,
+                    byte1Low,
+                    byte2High,
+                    splat0F,
+                    splat80,
+                    splatDF,
+                    splatEF,
+                    zero,
+                )
+                e2 := checkUtf8Block(
+                    v1,
+                    v2,
+                    byte1High,
+                    byte1Low,
+                    byte2High,
+                    splat0F,
+                    splat80,
+                    splatDF,
+                    splatEF,
+                    zero,
+                )
+                e3 := checkUtf8Block(
+                    v2,
+                    v3,
+                    byte1High,
+                    byte1Low,
+                    byte2High,
+                    splat0F,
+                    splat80,
+                    splatDF,
+                    splatEF,
+                    zero,
+                )
                 error = error | ((e0 | e1) | (e2 | e3))
                 prevInput = v3
                 prevIncomplete = v3.subSat(maxVal)
@@ -480,7 +509,18 @@ extend str {
                 prevInput = v
                 prevIncomplete = zero
             } else {
-                error = error | checkUtf8Block(prevInput, v, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+                error = error | checkUtf8Block(
+                    prevInput,
+                    v,
+                    byte1High,
+                    byte1Low,
+                    byte2High,
+                    splat0F,
+                    splat80,
+                    splatDF,
+                    splatEF,
+                    zero,
+                )
                 prevInput = v
                 prevIncomplete = v.subSat(maxVal)
             }
@@ -495,7 +535,18 @@ extend str {
                 vt = unsafe { vt.withUnchecked(k, p.add(i +% k).read()) }
                 k = k +% 1
             }
-            error = error | checkUtf8Block(prevInput, vt, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+            error = error | checkUtf8Block(
+                prevInput,
+                vt,
+                byte1High,
+                byte1Low,
+                byte2High,
+                splat0F,
+                splat80,
+                splatDF,
+                splatEF,
+                zero,
+            )
             prevIncomplete = vt.subSat(maxVal)
         }
 
@@ -1316,7 +1367,10 @@ extend str {
     @inline
     slice :: fn(self, start: usize, end: usize) -> str {
         assert(start <= end && end <= self.bytes.len(), "str slice range out of bounds")
-        assert(self.isCharBoundary(start) && self.isCharBoundary(end), "str slice index is not a UTF-8 char boundary")
+        assert(
+            self.isCharBoundary(start) && self.isCharBoundary(end),
+            "str slice index is not a UTF-8 char boundary",
+        )
         return unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, end)) }
     }
 
@@ -1326,7 +1380,11 @@ extend str {
     /// > Caller must guarantee `start <= end <= self.len()` and both are UTF-8 char boundaries.
     @inline
     @unsafe
-    sliceUnchecked :: fn(self, start: usize, end: usize) -> str = str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, end))
+    sliceUnchecked :: fn(
+        self,
+        start: usize,
+        end: usize,
+    ) -> str = str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, end))
 
     /// Returns `.some(subslice)` if `start..end` is in bounds and on UTF-8 char boundaries, else `.none`.
     @inline
@@ -1344,7 +1402,10 @@ extend str {
     @inline
     splitAt :: fn(self, mid: usize) -> (str, str) {
         n := self.bytes.len()
-        assert(mid <= n && self.isCharBoundary(mid), "str splitAt index is not a valid UTF-8 char boundary")
+        assert(
+            mid <= n && self.isCharBoundary(mid),
+            "str splitAt index is not a valid UTF-8 char boundary",
+        )
         return (
             unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, mid)) },
             unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(mid, n)) },
@@ -1525,7 +1586,9 @@ Chars :: struct {
 extend Chars {
     /// Returns the remaining unconsumed tail of the string.
     @inline
-    asStr :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(self.pos, self.bytes.len())) }
+    asStr :: fn(in self) -> str = unsafe {
+        str.fromBytesUnchecked(self.bytes.sliceUnchecked(self.pos, self.bytes.len()))
+    }
 }
 
 extend Chars: Iterator {
@@ -1551,7 +1614,9 @@ CharIndices :: struct {
 extend CharIndices {
     /// Returns the remaining unconsumed tail of the string.
     @inline
-    asStr :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(self.pos, self.bytes.len())) }
+    asStr :: fn(in self) -> str = unsafe {
+        str.fromBytesUnchecked(self.bytes.sliceUnchecked(self.pos, self.bytes.len()))
+    }
 }
 
 extend CharIndices: Iterator {
@@ -1690,7 +1755,10 @@ extend str: PartialOrd {
     /// Compares `self` and [`other`] lexicographically by UTF-8 byte sequence.
     @inline
     @pure
-    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) = .some(mem.cmpBytes(self.bytes, other.bytes))
+    partialCmp :: fn(
+        in self,
+        other: in Self,
+    ) -> Option(Ordering) = .some(mem.cmpBytes(self.bytes, other.bytes))
 }
 
 /// Constructs a [`str`] directly from immortal read-only literal bytes with zero copies.
@@ -1706,6 +1774,19 @@ extend str: TryFrom(Slice(u8)) {
 
     @inline
     tryFrom :: fn(value: move Slice(u8)) -> Result(str, Utf8Error) = str.fromUtf8(value)
+}
+
+/// Generic string parsing via [`FromStr`].
+extend str {
+    /// Parses `self` into target type [`T`] using its [`FromStr`] implementation.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("42".parse(i32) is .ok(v) && v == 42i32)
+    /// ```
+    @inline
+    parse :: fn(self, $T: type) -> Result(T, T.Err) where FromStr(T) = T.fromStr(self)
 }
 
 /// Default type of an unconstrained string literal (`s := "abc"`).
