@@ -38,22 +38,28 @@ impl Pass for ConvertMemrefTypesPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let (module, ctx) = (cx.module(), cx.ctx());
-        // most programs have no memref: one look at the values
-        if !module.values.iter().any(|(_, v)| has_memref(ctx, v.ty)) {
+        // most programs have no memref: check each distinct TypeId at most once
+        let mut seen = ahash::AHashSet::new();
+        let any_memref = module
+            .values
+            .iter()
+            .any(|(_, v)| seen.insert(v.ty.base()) && has_memref(ctx, v.ty));
+        if !any_memref {
             return Ok(());
         }
 
         // every type to change and its new one, and the attributes that hold a type, found before
         // anything is edited (the editor holds the module)
         let mut conv = Converter::default();
+        let mut checked = ahash::AHashSet::new();
         for (_, v) in module.values.iter() {
-            if has_memref(ctx, v.ty) {
+            if checked.insert(v.ty) && has_memref(ctx, v.ty) {
                 conv.convert(ctx, module, v.ty);
             }
         }
         for (_, region) in module.regions.iter() {
             for param in &region.params {
-                if has_memref(ctx, param.ty) {
+                if checked.insert(param.ty) && has_memref(ctx, param.ty) {
                     conv.convert(ctx, module, param.ty);
                 }
             }

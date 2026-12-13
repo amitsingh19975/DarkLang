@@ -1399,7 +1399,7 @@ impl Walk {
             // what moved may let it go on now
             if c.walk.deferred.is_empty() || (!progressed && !keys.is_empty()) {
                 if c.walk.is_done() && c.walk.problems.is_empty() {
-                    if let Err(wait_keys) = c.check_modes() {
+                    if let Err(wait_keys) = crate::profile::span("fe.check.modes", || c.check_modes()) {
                         return wait_keys;
                     }
                     c.check_missing_return();
@@ -1408,7 +1408,7 @@ impl Walk {
             }
             if !progressed && !c.unstick() {
                 if c.walk.is_done() && c.walk.problems.is_empty()
-                    && let Err(wait_keys) = c.check_modes()
+                    && let Err(wait_keys) = crate::profile::span("fe.check.modes", || c.check_modes())
                 {
                     return wait_keys;
                 }

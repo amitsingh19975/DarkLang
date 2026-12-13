@@ -61,24 +61,25 @@ fn has_packed(ctx: &Context, ty: TypeId) -> bool {
     }
 }
 
-/// Every packed struct type in `ty`.
-fn collect(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) {
-    if crate::parser::ir::types::is_generic(ctx, ty) {
+/// Every packed struct type in `ty` (deduplicated via `seen`).
+fn collect(ctx: &Context, ty: TypeId, seen: &mut ahash::AHashSet<TypeId>, out: &mut Vec<TypeId>) {
+    let base = ty.base();
+    if !seen.insert(base) || crate::parser::ir::types::is_generic(ctx, base) {
         return;
     }
-    match ctx.get_type(ty.base()) {
-        Some(Type::Struct { layout, .. }) if layout.contains(StructLayout::PACKED) => out.push(ty.base()),
+    match ctx.get_type(base) {
+        Some(Type::Struct { layout, .. }) if layout.contains(StructLayout::PACKED) => out.push(base),
         Some(Type::Struct { fields, .. }) => {
             for f in fields {
-                collect(ctx, f.ty, out);
+                collect(ctx, f.ty, seen, out);
             }
         }
         Some(Type::Func(sig)) => {
             for t in sig.inputs.iter().chain(&sig.outputs) {
-                collect(ctx, *t, out);
+                collect(ctx, *t, seen, out);
             }
         }
-        Some(Type::Memref { elem, .. }) => collect(ctx, *elem, out),
+        Some(Type::Memref { elem, .. }) => collect(ctx, *elem, seen, out),
         _ => {}
     }
 }
@@ -165,15 +166,16 @@ impl Pass for LowerPackedPass {
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
         // which types, and how each field of the ops on them sits in the integer: found before the editor holds the module
+        let mut seen = ahash::AHashSet::new();
         let mut found = Vec::new();
         for (_, v) in cx.module().values.iter() {
-            collect(ctx, v.ty, &mut found);
+            collect(ctx, v.ty, &mut seen, &mut found);
         }
         for (_, op) in cx.module().ops.iter() {
             if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs) {
                 for (_, v) in items {
                     if let Some(AttrValue::Type(t, _)) = ctx.get_attr(*v) {
-                        collect(ctx, *t, &mut found);
+                        collect(ctx, *t, &mut seen, &mut found);
                     }
                 }
             }

@@ -3306,6 +3306,9 @@ fn run_passes(ctx: &Arc<Context>, module: &mut Module, pipeline: &str) -> Result
     let pipeline = Pipeline::parse(pipeline, standard_pass_registry()).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
+    if std::env::var_os("DARK_DIL_TIMING").is_some() {
+        manager.instrument(crate::instrument::TimingHook::new());
+    }
     if manager.run(ctx, module, &consumer, &codes).is_err() {
         return Err(capture.take());
     }

@@ -17,15 +17,39 @@ impl Pass for StripOwnershipPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        use crate::parser::ir::dialect::op_id::{AggregateOp, FuncOp, MemrefOp};
         // most programs name no mode: nothing to look for
         let (module, ctx) = (cx.module(), cx.ctx());
-        let func = module.intern_string("func.func");
-        let m = Matchers::new(module, ctx);
-        let used = module.ops.iter().any(|(id, op)| {
-            op.name == func
-                && (m.attr(id, "arg_attrs").is_some() || m.attr(id, "res_attrs").is_some())
-                || is_aggregate_op(module.get_string(op.name))
-                    && MARKS.iter().any(|k| m.attr(id, k).is_some())
+        let arg_attrs_k = module.attr_key("arg_attrs");
+        let res_attrs_k = module.attr_key("res_attrs");
+        let mark_keys: smallvec::SmallVec<[dark_lang_common::value_store::StringLiteralId; 4]> =
+            MARKS.iter().map(|k| module.attr_key(k)).collect();
+        let used = module.ops.iter().any(|(_, op)| {
+            if !op.attrs.is_valid() {
+                return false;
+            }
+            if op.op_id == FuncOp::FUNC {
+                matches!(
+                    ctx.get_attr(op.attrs),
+                    Some(AttrValue::Dict(items, _))
+                        if items.iter().any(|(k, _)| *k == arg_attrs_k || *k == res_attrs_k)
+                )
+            } else if matches!(
+                op.op_id,
+                AggregateOp::STRUCT_MAKE
+                    | AggregateOp::STRUCT_INSERT
+                    | AggregateOp::STRUCT_EXTRACT
+                    | AggregateOp::STRUCT_UNPACK
+                    | MemrefOp::LOAD
+            ) {
+                matches!(
+                    ctx.get_attr(op.attrs),
+                    Some(AttrValue::Dict(items, _))
+                        if items.iter().any(|(k, _)| mark_keys.contains(k))
+                )
+            } else {
+                false
+            }
         });
         if !used {
             return Ok(());
@@ -642,6 +666,7 @@ fn replace_modes_with_hints(
 /// The attributes that say how an aggregate op holds what it is given or reads.
 pub(super) const MARKS: [&str; 3] = ["own", "borrow", "mut"];
 
+#[allow(dead_code)]
 pub(super) fn is_aggregate_op(name: &str) -> bool {
     matches!(
         name,

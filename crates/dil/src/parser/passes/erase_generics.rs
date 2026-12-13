@@ -182,26 +182,59 @@ impl Pass for LowerGenPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        use crate::parser::ir::dialect::op_id::FuncOp;
         let ctx = cx.ctx_shared();
-        let (generics, func_name) = (cx.module().keys.generics, cx.module().intern_string("func.func"));
-        // the concrete functions that hold a `gen` op
+        let generics = cx.module().keys.generics;
+        // Find concrete functions containing a `gen.*` op by walking up from `gen.*` ops directly
+        // instead of allocating `ops_under` for every function in the module.
         let functions: Vec<OpId> = {
             let module = cx.module();
-            crate::parser::ir::walk::collect(module, target, false, |op, out| {
-                let data = module.op(op);
-                let generic = matches!(
-                    ctx.get_attr(data.attrs),
-                    Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics)
-                );
-                if data.name == func_name
-                    && !generic
-                    && crate::parser::ir::walk::ops_under(module, op)
-                        .into_iter()
-                        .any(|o| module.get_string(module.op(o).name).starts_with("gen."))
-                {
-                    out.push(op);
+            let mut funcs = Vec::new();
+            let mut seen = ahash::AHashSet::new();
+            for (op_id, op) in module.ops.iter() {
+                if op.op_id.is_known() || !module.get_string(op.name).starts_with("gen.") {
+                    continue;
                 }
-            })
+                // Walk up enclosing blocks/regions/ops to find the owning `func.func` (within `target`).
+                let mut cur = op_id;
+                let mut found_func = None;
+                let mut inside_target = target == module.root || cur == target;
+                while cur.is_valid() {
+                    let parent_blk = module.op(cur).parent;
+                    if !parent_blk.is_valid() {
+                        break;
+                    }
+                    let parent_reg = module.block(parent_blk).parent;
+                    if !parent_reg.is_valid() {
+                        break;
+                    }
+                    let parent_op = module.region(parent_reg).parent;
+                    if !parent_op.is_valid() {
+                        break;
+                    }
+                    if parent_op == target {
+                        inside_target = true;
+                    }
+                    if found_func.is_none() && module.op(parent_op).op_id == FuncOp::FUNC {
+                        found_func = Some(parent_op);
+                    }
+                    cur = parent_op;
+                }
+                if inside_target
+                    && let Some(func) = found_func
+                    && seen.insert(func)
+                {
+                    let generic = matches!(
+                        ctx.get_attr(module.op(func).attrs),
+                        Some(crate::parser::ir::attr::AttrValue::Dict(items, _))
+                            if items.iter().any(|(k, _)| *k == generics)
+                    );
+                    if !generic {
+                        funcs.push(func);
+                    }
+                }
+            }
+            funcs
         };
         if functions.is_empty() {
             return Ok(());
