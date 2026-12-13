@@ -213,7 +213,7 @@ pub(crate) struct JobConfig {
     pub preludes: Option<Vec<String>>,
     pub extra_files: Vec<(String, String)>,
     pub extra_modules: Vec<(String, String)>,
-    pub dep_paths: Vec<(String, String)>,
+    pub deps: Vec<(String, crate::git::DepOrigin)>,
     pub dep_permissions: Vec<(String, u8, String)>,
 }
 
@@ -248,7 +248,7 @@ impl JobConfig {
             preludes: job.preludes.clone(),
             extra_files: job.extra_files.clone(),
             extra_modules: job.extra_modules.clone(),
-            dep_paths: job.dep_paths.clone(),
+            deps: job.deps.clone(),
             dep_permissions: job.dep_permissions.clone(),
         }
     }
@@ -434,10 +434,10 @@ fn add_package_deps(
     lib_dir: &str,
     files: &mut Vec<FileId>,
 ) -> Result<Vec<(i64, String)>, String> {
-    if cfg.dep_paths.is_empty() {
+    if cfg.deps.is_empty() {
         return Ok(Vec::new());
     }
-    let resolved = crate::pkg::resolve_and_setup_deps(root, cfg, lib_dir)?;
+    let resolved = crate::pkg::resolve_and_setup_deps(root, cfg, lib_dir, false)?;
     let mut extra_links = Vec::new();
     for dep in resolved {
         let dep_pkg = fe.add_package(&dep.name);

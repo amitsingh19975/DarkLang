@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use dark_lang_dil::vm::{Value, Vm};
 
 mod compile;
+mod git;
 mod pkg;
 
 /// Runs `dark build` or `dark run` with `words` after it, in the current folder; the exit status. `lib_dir` is the
@@ -182,7 +183,7 @@ struct CompileJob {
     preludes: Option<Vec<String>>,
     extra_files: Vec<(String, String)>,
     extra_modules: Vec<(String, String)>,
-    dep_paths: Vec<(String, String)>,
+    deps: Vec<(String, git::DepOrigin)>,
     dep_permissions: Vec<(String, u8, String)>,
     // Test runner & unified bidirectional event channel
     test_enabled: bool,
@@ -790,12 +791,55 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let dir = vm_str(args.get(2).ok_or("missing dir")?)?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        if let Some(existing) = job.dep_paths.iter_mut().find(|(n, _)| n == &name) {
-            existing.1 = dir;
+        let origin = git::DepOrigin::Path(dir);
+        if let Some(existing) = job.deps.iter_mut().find(|(n, _)| n == &name) {
+            existing.1 = origin;
         } else {
-            job.dep_paths.push((name, dir));
+            job.deps.push((name, origin));
         }
         Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_add_dep_git", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let name = vm_str(args.get(1).ok_or("missing name")?)?;
+        let url = vm_str(args.get(2).ok_or("missing url")?)?;
+        let tag = vm_str(args.get(3).ok_or("missing tag")?)?;
+        let branch = vm_str(args.get(4).ok_or("missing branch")?)?;
+        let commit = vm_str(args.get(5).ok_or("missing commit")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        let origin = git::DepOrigin::Git(git::GitDep {
+            url,
+            tag: (!tag.is_empty()).then_some(tag),
+            branch: (!branch.is_empty()).then_some(branch),
+            commit: (!commit.is_empty()).then_some(commit),
+        });
+        if let Some(existing) = job.deps.iter_mut().find(|(n, _)| n == &name) {
+            existing.1 = origin;
+        } else {
+            job.deps.push((name, origin));
+        }
+        Ok(Value::Int(0))
+    })?;
+
+    let (state, base, lib_for_update) = (asked.clone(), root.clone(), lib_dir.clone());
+    vm.add_host_function("__dark_build_job_update_deps", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let cfg = {
+            let guard = state.lock().expect("not poisoned");
+            let job = guard.jobs.get(id).ok_or("invalid build job id")?;
+            compile::JobConfig::from_job(job)
+        };
+        match pkg::resolve_and_setup_deps(&base, &cfg, &lib_for_update, true) {
+            Ok(_) => Ok(Value::Int(1)),
+            Err(e) => {
+                eprintln!("error: {e}");
+                state.lock().expect("not poisoned").status = 1;
+                Ok(Value::Int(0))
+            }
+        }
     })?;
 
     let state = asked.clone();

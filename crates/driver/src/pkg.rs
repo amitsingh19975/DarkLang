@@ -15,6 +15,7 @@ use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
 use dark_lang_frontend::workspace::{BuildPermissions, Workspace};
 
 use crate::compile::JobConfig;
+use crate::git::{DepOrigin, GitDep, Lockfile, fetch_git_dep};
 use crate::{vm_fields, vm_str};
 
 /// Output collected from running a library's `pkg.dk` `setup(p: inout Package)`.
@@ -25,7 +26,7 @@ pub(crate) struct PkgSetupOutput {
     pub sources: Vec<(String, String)>,
     pub defines: Vec<(String, String)>,
     pub links: Vec<(i64, String)>,
-    pub dep_paths: Vec<(String, String)>,
+    pub deps: Vec<(String, DepOrigin)>,
 }
 
 /// A resolved local-path dependency together with its `setup` output.
@@ -60,20 +61,18 @@ fn has_granted_permission(granted: &[(u8, String)], kind: u8, pattern: &str) -> 
     })
 }
 
-/// Resolves the transitive local-path dependency graph starting from the root's `w.dependency(...)`
-/// declarations, running each library's `pkg.dk` `setup(p: inout Package)` in a restricted VM
-/// with only the capabilities granted by the root `build.dk`, enforcing root overrides, conflict
-/// detection, and strict DAG (cycle detection).
+/// Resolves the transitive dependency graph (local path + git) starting from the root's `w.dependency(...)`
+/// declarations, fetching git deps into `~/.dark/cache` and pinning/verifying `dark.lock`, running each
+/// library's `pkg.dk` `setup(p: inout Package)` in a restricted VM with only root-granted capabilities,
+/// and enforcing root overrides, conflict detection, repo-boundary path checks, and strict DAG (cycle detection).
 pub(crate) fn resolve_and_setup_deps(
     root: &Path,
     cfg: &JobConfig,
     lib_dir: &str,
+    force_update: bool,
 ) -> Result<Vec<ResolvedDep>, String> {
-    let root_overrides: HashMap<String, PathBuf> = cfg
-        .dep_paths
-        .iter()
-        .map(|(n, rel)| (n.clone(), root.join(rel)))
-        .collect();
+    let root_overrides: HashMap<String, DepOrigin> = cfg.deps.iter().cloned().collect();
+    let mut lock = Lockfile::load(root)?;
 
     let mut perms_by_pkg: HashMap<String, Vec<(u8, String)>> = HashMap::new();
     for (name, kind, pat) in &cfg.dep_permissions {
@@ -91,10 +90,15 @@ pub(crate) fn resolve_and_setup_deps(
     #[allow(clippy::too_many_arguments)]
     fn visit(
         name: &str,
-        dir: PathBuf,
+        origin: &DepOrigin,
+        parent_dir: &Path,
+        parent_git_root: Option<&Path>,
+        root: &Path,
         cfg: &JobConfig,
         lib_dir: &str,
-        root_overrides: &HashMap<String, PathBuf>,
+        force_update: bool,
+        lock: &mut Lockfile,
+        root_overrides: &HashMap<String, DepOrigin>,
         perms_by_pkg: &HashMap<String, Vec<(u8, String)>>,
         resolved_map: &mut HashMap<String, ResolvedDep>,
         order: &mut Vec<String>,
@@ -106,13 +110,34 @@ pub(crate) fn resolve_and_setup_deps(
             cycle.push(name);
             return Err(format!("dependency cycle: {}", cycle.join(" -> ")));
         }
-        let canon = std::fs::canonicalize(&dir).map_err(|_| {
-            format!(
-                "dependency `{name}` path `{}` does not exist or is not a directory",
-                dir.display()
-            )
-        })?;
-        if !canon.is_dir() {
+
+        let (dir, own_git_root) = match origin {
+            DepOrigin::Path(rel) => {
+                let candidate = parent_dir.join(rel);
+                let canon = std::fs::canonicalize(&candidate).map_err(|_| {
+                    format!(
+                        "dependency `{name}` path `{}` does not exist or is not a directory",
+                        candidate.display()
+                    )
+                })?;
+                if let Some(git_root) = parent_git_root {
+                    let git_canon = std::fs::canonicalize(git_root).unwrap_or_else(|_| git_root.to_path_buf());
+                    if !canon.starts_with(&git_canon) {
+                        return Err(format!(
+                            "git library dependency `{name}` path `{rel}` escapes outside its repository"
+                        ));
+                    }
+                }
+                (canon, parent_git_root.map(Path::to_path_buf))
+            }
+            DepOrigin::Git(git_dep) => {
+                let fetched = fetch_git_dep(name, git_dep, lock, force_update)?;
+                let canon = std::fs::canonicalize(&fetched).unwrap_or(fetched);
+                (canon.clone(), Some(canon))
+            }
+        };
+
+        if !dir.is_dir() {
             return Err(format!(
                 "dependency `{name}` path `{}` is not a directory",
                 dir.display()
@@ -120,9 +145,9 @@ pub(crate) fn resolve_and_setup_deps(
         }
         if let Some(existing) = resolved_map.get(name) {
             let existing_canon = std::fs::canonicalize(&existing.dir).unwrap_or_else(|_| existing.dir.clone());
-            if existing_canon != canon && !root_overrides.contains_key(name) {
+            if existing_canon != dir && !root_overrides.contains_key(name) {
                 return Err(format!(
-                    "conflicting paths for dependency `{name}`: `{}` vs `{}` (override it in root `build.dk`)",
+                    "conflicting sources for dependency `{name}`: `{}` vs `{}` (override it in root `build.dk`)",
                     existing.dir.display(),
                     dir.display()
                 ));
@@ -135,23 +160,29 @@ pub(crate) fn resolve_and_setup_deps(
 
         visiting.push(name.to_owned());
         let granted = perms_by_pkg.get(name).map(Vec::as_slice).unwrap_or(&[]);
-        let setup = if has_pkg_setup(&canon)? {
-            run_pkg_setup(name, &canon, granted, cfg, lib_dir)?
+        let setup = if has_pkg_setup(&dir)? {
+            run_pkg_setup(name, &dir, granted, cfg, lib_dir)?
         } else {
             PkgSetupOutput::default()
         };
 
-        for (child_name, child_rel) in &setup.dep_paths {
-            let child_dir = if let Some(ov) = root_overrides.get(child_name) {
-                ov.clone()
-            } else {
-                canon.join(child_rel)
-            };
+        for (child_name, child_origin) in &setup.deps {
+            let (effective_origin, effective_parent, effective_git_root) =
+                if let Some(ov) = root_overrides.get(child_name) {
+                    (ov, root, None)
+                } else {
+                    (child_origin, dir.as_path(), own_git_root.as_deref())
+                };
             visit(
                 child_name,
-                child_dir,
+                effective_origin,
+                effective_parent,
+                effective_git_root,
+                root,
                 cfg,
                 lib_dir,
+                force_update,
+                lock,
                 root_overrides,
                 perms_by_pkg,
                 resolved_map,
@@ -167,7 +198,7 @@ pub(crate) fn resolve_and_setup_deps(
             name.to_owned(),
             ResolvedDep {
                 name: name.to_owned(),
-                dir: canon,
+                dir,
                 setup,
             },
         );
@@ -175,12 +206,17 @@ pub(crate) fn resolve_and_setup_deps(
         Ok(())
     }
 
-    for (name, rel) in &cfg.dep_paths {
+    for (name, origin) in &cfg.deps {
         visit(
             name,
-            root.join(rel),
+            origin,
+            root,
+            None,
+            root,
             cfg,
             lib_dir,
+            force_update,
+            &mut lock,
             &root_overrides,
             &perms_by_pkg,
             &mut resolved_map,
@@ -189,6 +225,8 @@ pub(crate) fn resolve_and_setup_deps(
             &mut visited,
         )?;
     }
+
+    lock.save(root)?;
 
     Ok(order
         .into_iter()
@@ -332,7 +370,31 @@ fn run_pkg_setup(
         vm.add_host_function("__dark_build_pkg_add_dep_path", move |args| {
             let dep_name = vm_str(args.get(1).ok_or("missing dep name")?)?;
             let dep_dir = vm_str(args.get(2).ok_or("missing dep dir")?)?;
-            state.lock().expect("not poisoned").dep_paths.push((dep_name, dep_dir));
+            state
+                .lock()
+                .expect("not poisoned")
+                .deps
+                .push((dep_name, DepOrigin::Path(dep_dir)));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        vm.add_host_function("__dark_build_pkg_add_dep_git", move |args| {
+            let dep_name = vm_str(args.get(1).ok_or("missing dep name")?)?;
+            let url = vm_str(args.get(2).ok_or("missing url")?)?;
+            let tag = vm_str(args.get(3).ok_or("missing tag")?)?;
+            let branch = vm_str(args.get(4).ok_or("missing branch")?)?;
+            let commit = vm_str(args.get(5).ok_or("missing commit")?)?;
+            state.lock().expect("not poisoned").deps.push((
+                dep_name,
+                DepOrigin::Git(GitDep {
+                    url,
+                    tag: (!tag.is_empty()).then_some(tag),
+                    branch: (!branch.is_empty()).then_some(branch),
+                    commit: (!commit.is_empty()).then_some(commit),
+                }),
+            ));
             Ok(Value::Int(0))
         })?;
     }

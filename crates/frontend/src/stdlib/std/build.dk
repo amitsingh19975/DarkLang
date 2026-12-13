@@ -222,6 +222,30 @@ finish :: fn(r: inout Runner) {
         return
     }
 
+    if r.commandName == "update" {
+        job := Job.new()
+        for i in 0..r.w.deps.len() {
+            d := r.w.deps[i]
+            match d.source {
+                .path(dir) => job.addDepPath(d.name, dir),
+                .git(g) => job.addDepGit(
+                    d.name,
+                    g.url,
+                    g.tag.unwrapOr(""),
+                    g.branch.unwrapOr(""),
+                    g.commit.unwrapOr(""),
+                ),
+            }
+            for j in 0..d.permissions.len() {
+                job.grantDepPermission(d.name, d.permissions[j])
+            }
+        }
+        ok := job.updateDeps()
+        r.w.releasePlugins()
+        r.status = if ok { 0 } else { 1 }
+        return
+    }
+
     // Check imperative `w.command(...)` overrides first.
     for i in 0..r.w.commands.len() {
         entry := r.w.commands[i]

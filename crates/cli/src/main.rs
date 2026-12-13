@@ -592,7 +592,7 @@ fn main() {
     } else if let Some(first) = words.first().map(String::as_str) {
         let is_flag = first.starts_with('-');
         let is_source_file = first.ends_with(".dk") || first.ends_with(".dil") || Path::new(first).is_file();
-        let is_reserved_builtin = matches!(first, "fmt" | "audit" | "update");
+        let is_reserved_builtin = matches!(first, "fmt" | "audit");
         if !is_flag && !is_source_file && !is_reserved_builtin {
             let lib_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
             match dark_lang_driver::project(first, &words[1..], lib_dir) {

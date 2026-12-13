@@ -993,17 +993,17 @@ compileArtifact :: fn(
     for i in 0..deps.len() {
         d := deps[i]
         match d.source {
-            .path(dir) => {
-                job.addDepPath(d.name, dir)
-                for j in 0..d.permissions.len() {
-                    job.grantDepPermission(d.name, d.permissions[j])
-                }
-            },
-            .git(g) => {
-                msg := f"git dependency `{d.name}` ({g.url}) is not fetched yet"
-                fail(msg.view())
-                return false
-            },
+            .path(dir) => job.addDepPath(d.name, dir),
+            .git(g) => job.addDepGit(
+                d.name,
+                g.url,
+                g.tag.unwrapOr(""),
+                g.branch.unwrapOr(""),
+                g.commit.unwrapOr(""),
+            ),
+        }
+        for j in 0..d.permissions.len() {
+            job.grantDepPermission(d.name, d.permissions[j])
         }
     }
 
@@ -1166,17 +1166,17 @@ runTestSuite :: fn(
     for i in 0..deps.len() {
         d := deps[i]
         match d.source {
-            .path(dir) => {
-                job.addDepPath(d.name, dir)
-                for j in 0..d.permissions.len() {
-                    job.grantDepPermission(d.name, d.permissions[j])
-                }
-            },
-            .git(g) => {
-                msg := f"git dependency `{d.name}` ({g.url}) is not fetched yet"
-                fail(msg.view())
-                return false
-            },
+            .path(dir) => job.addDepPath(d.name, dir),
+            .git(g) => job.addDepGit(
+                d.name,
+                g.url,
+                g.tag.unwrapOr(""),
+                g.branch.unwrapOr(""),
+                g.commit.unwrapOr(""),
+            ),
+        }
+        for j in 0..d.permissions.len() {
+            job.grantDepPermission(d.name, d.permissions[j])
         }
     }
     for i in 0..extraDefines.len() {

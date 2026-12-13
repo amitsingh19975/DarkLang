@@ -764,3 +764,103 @@ main :: fn() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Stage 3: git dependency fetching into cache, `dark.lock` pinning (ignores moved branch until `dark update`),
+/// and `dark update` refreshing the lockfile.
+#[test]
+fn git_dependency_fetch_lock_pin_and_update() {
+    let base = std::env::temp_dir().join(format!("dark-git-stage3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("greeter_repo");
+    let cache = base.join("cache");
+    let app = base.join("app");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "Dark Test")
+            .env("GIT_AUTHOR_EMAIL", "test@dark.local")
+            .env("GIT_COMMITTER_NAME", "Dark Test")
+            .env("GIT_COMMITTER_EMAIL", "test@dark.local")
+            .output()
+            .expect("git command");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    git(&["init", "-b", "main"]);
+    std::fs::write(repo.join("src/lib.dk"), "GREET :: \"v1\"\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "v1"]);
+
+    let repo_url = repo.to_string_lossy().replace('\\', "/");
+    let build_dk = format!(
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {{
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("greeter", .git(.{{ url = "{repo_url}", branch = .some("main") }}))
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}}
+"#
+    );
+    let main_dk = r#"
+use std.io.{ println }
+use greeter.{ GREET }
+
+main :: fn() {
+    println(f"GREET={GREET}")
+}
+"#;
+    std::fs::write(app.join("build.dk"), build_dk).unwrap();
+    std::fs::write(app.join("main.dk"), main_dk).unwrap();
+
+    let dark_cached = |args: &[&str]| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .args(args)
+            .current_dir(&app)
+            .env("DARK_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+
+    // 1. First run fetches v1 and creates `dark.lock`.
+    let r1 = dark_cached(&["run"]);
+    assert!(r1.contains("GREET=v1"), "expected v1 output, got:\n{r1}");
+    let lock1 = std::fs::read_to_string(app.join("dark.lock")).expect("dark.lock created");
+    assert!(lock1.contains("name = \"greeter\"") && lock1.contains("ref = \"branch:main\""), "{lock1}");
+
+    // 2. Push v2 to the repo — next `dark run` MUST stay pinned to v1!
+    std::fs::write(repo.join("src/lib.dk"), "GREET :: \"v2\"\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "v2"]);
+
+    let r2 = dark_cached(&["run"]);
+    assert!(r2.contains("GREET=v1"), "expected lockfile to keep pinning v1, got:\n{r2}");
+
+    // 3. `dark update` refreshes `dark.lock` to v2, and next `dark run` prints v2.
+    let upd = dark_cached(&["update"]);
+    assert!(!upd.contains("error"), "expected clean `dark update`, got:\n{upd}");
+    let lock2 = std::fs::read_to_string(app.join("dark.lock")).expect("dark.lock updated");
+    assert_ne!(lock1, lock2, "expected dark.lock commit/hash to change after `dark update`");
+
+    let r3 = dark_cached(&["run"]);
+    assert!(r3.contains("GREET=v2"), "expected v2 output after `dark update`, got:\n{r3}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}

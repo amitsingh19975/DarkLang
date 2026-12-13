@@ -1084,6 +1084,14 @@ extend Job {
     @compiler(Build.Job.addDepPath)
     addDepPath :: fn(self, name: str, dir: str)
 
+    /// Registers a git package dependency named [`name`] fetched by the toolchain into `~/.dark/cache`.
+    @compiler(Build.Job.addDepGit)
+    addDepGit :: fn(self, name: str, url: str, tag: str, branch: str, commit: str)
+
+    /// Re-fetches all registered git dependencies and updates `dark.lock` without compiling artifacts.
+    @compiler(Build.Job.updateDeps)
+    updateDeps :: fn(self) -> bool
+
     @private
     @compiler(Build.Job.grantDepPermission)
     grantDepPermissionRaw :: fn(self, name: str, kind: u8, pattern: str)
@@ -1222,13 +1230,23 @@ extend Package {
     @compiler(Build.Package.addDepPath)
     addDepPath :: fn(inout self, name: str, dir: str)
 
+    @private
+    @compiler(Build.Package.addDepGit)
+    addDepGit :: fn(inout self, name: str, url: str, tag: str, branch: str, commit: str)
+
     /// Declares a dependency of this package (e.g. `p.dependency("core_math", .path("../core_math"))`).
     ///
     /// Root `build.dk` declarations of the same name override this dependency.
     dependency :: fn(inout self, name: str, source: DepSource) {
         match source {
             .path(dir) => self.addDepPath(name, dir),
-            .git(_) => {},
+            .git(g) => self.addDepGit(
+                name,
+                g.url,
+                g.tag.unwrapOr(""),
+                g.branch.unwrapOr(""),
+                g.commit.unwrapOr(""),
+            ),
         }
     }
 
