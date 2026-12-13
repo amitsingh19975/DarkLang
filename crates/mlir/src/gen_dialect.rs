@@ -591,7 +591,7 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
             %n = memref.dim %m, %c : memref<#gen.v<1>x!T>\n %last = arith.subi %n, %c : index\n memref.store %x, %m[%c] : memref<#gen.v<1>x!T>\n \
             %v = memref.load %m[%c] : memref<#gen.v<1>x!T>\n func.return %v : !T\n}\n\
             func.func @size(%x: i64, %n: index) -> index {\n %m = memref.alloca(%n) : memref<?xi64>\n %r = func.call @fill(%x, %m) : (i64, memref<?xi64>) -> i64\n \
-            %c = arith.constant 0 : index\n %d = memref.dim %m, %c : memref<?xi64>\n func.return %d : index\n}";
+            %ri = arith.index_cast %r : i64 to index\n %c = arith.constant 0 : index\n %d = memref.dim %m, %c : memref<?xi64>\n %out = arith.addi %d, %ri : index\n func.return %out : index\n}";
         let context = jit::context();
         let compiled = crate::frontend::compile(SRC).unwrap_or_else(|e| panic!("{e}"));
         let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
@@ -605,7 +605,7 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         orc.add_module(&built, 2).expect("compiles");
         // SAFETY: a function of this module, with this signature
         let size: extern "C" fn(i64, usize) -> usize = unsafe { std::mem::transmute(orc.lookup("size").expect("size")) };
-        assert_eq!(size(7, 5), 5);
+        assert_eq!(size(7, 5), 12);
         // the VM's instance (specialized in DIL) takes it the same way
         let vm = dark_lang_dil::vm::Vm::new();
         vm.set_leak_report(false);

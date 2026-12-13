@@ -599,7 +599,7 @@ mod tests {
                 MlirAttr::Str("nounwind".into()),
             ]))
         );
-        assert_eq!(fn_attrs.get("dark.memory"), Some(&MlirAttr::Int(1, None)));
+        assert_eq!(fn_attrs.get("dark.memory"), Some(&MlirAttr::Int(4, None)));
         assert!(fn_attrs.get("noinline").is_none());
         assert!(fn_attrs.get("cold").is_none());
         assert!(fn_attrs.get("readonly").is_none());

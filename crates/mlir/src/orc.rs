@@ -27,7 +27,7 @@ use llvm_sys::{
         LLVMOrcCreateNewThreadSafeContextFromLLVMContext, LLVMOrcCreateNewThreadSafeModule,
         LLVMOrcCreateStaticLibrarySearchGeneratorForPath, LLVMOrcDefinitionGeneratorRef,
         LLVMOrcDisposeMaterializationUnit, LLVMOrcDisposeThreadSafeContext,
-        LLVMOrcDisposeThreadSafeModule, LLVMOrcJITDylibAddGenerator, LLVMOrcJITDylibDefine,
+        LLVMOrcJITDylibAddGenerator, LLVMOrcJITDylibDefine,
         lljit::{
             LLVMOrcDisposeLLJIT, LLVMOrcLLJITAddLLVMIRModule,
             LLVMOrcLLJITGetDataLayoutStr, LLVMOrcLLJITGetGlobalPrefix, LLVMOrcLLJITGetMainJITDylib,
@@ -305,15 +305,7 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
             }
         }
         if let Some(effects) = fact.memory {
-            if let Some(attribute) = enumeration("memory", effects) {
-                unsafe {
-                    LLVMAddAttributeAtIndex(
-                        function,
-                        llvm_sys::LLVMAttributeFunctionIndex,
-                        attribute,
-                    )
-                };
-            }
+            unsafe { dark_llvm_set_memory_effects(function, effects as u32) };
         }
         if fact.cc.as_deref() == Some("naked") {
             for attr_name in ["naked", "noinline"] {
@@ -504,6 +496,7 @@ unsafe fn supports_swiftcc(ir: LLVMModuleRef) -> bool {
         "arm",
         "thumb",
         "riscv32",
+        "riscv64",
         "powerpc64",
         "ppc64",
         "s390x",
@@ -840,6 +833,7 @@ unsafe extern "C" {
     fn dark_lljit_deinitialize(jit: *mut std::ffi::c_void) -> *mut c_char;
     fn dark_lljit_enable_debugger(jit: *mut std::ffi::c_void) -> *mut c_char;
     fn dark_llvm_mark_quick(module: LLVMModuleRef);
+    fn dark_llvm_set_memory_effects(function: llvm_sys::prelude::LLVMValueRef, kind: u32);
     fn free(p: *mut std::ffi::c_void);
 }
 
@@ -1385,7 +1379,7 @@ impl OrcJit {
             let error =
                 LLVMOrcLLJITAddLLVMIRModule(self.jit, LLVMOrcLLJITGetMainJITDylib(self.jit), tsm);
             if !error.is_null() {
-                LLVMOrcDisposeThreadSafeModule(tsm);
+                // `LLVMOrcLLJITAddLLVMIRModule` always consumes `tsm` (even on error).
                 return Err(message(error));
             }
             Ok(())
@@ -1565,11 +1559,42 @@ impl OrcJit {
                 out
             };
             let unoptimized = print(ir);
+            let mut target: llvm_sys::target_machine::LLVMTargetRef = std::ptr::null_mut();
+            let mut target_err: *mut c_char = std::ptr::null_mut();
+            let local_machine = if LLVMGetTargetFromTriple(self.triple.as_ptr(), &mut target, &mut target_err) == 0 {
+                let cpu_c = CString::new(self.cpu.as_str()).unwrap_or_default();
+                let feat_c = CString::new(self.features.as_str()).unwrap_or_default();
+                let opt = match level {
+                    0 => LLVMCodeGenOptLevel::LLVMCodeGenLevelNone,
+                    1 => LLVMCodeGenOptLevel::LLVMCodeGenLevelLess,
+                    2 => LLVMCodeGenOptLevel::LLVMCodeGenLevelDefault,
+                    _ => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
+                };
+                let tm = LLVMCreateTargetMachine(
+                    target,
+                    self.triple.as_ptr(),
+                    cpu_c.as_ptr(),
+                    feat_c.as_ptr(),
+                    opt,
+                    LLVMRelocMode::LLVMRelocDefault,
+                    LLVMCodeModel::LLVMCodeModelJITDefault,
+                );
+                if tm.is_null() { None } else { Some(tm) }
+            } else {
+                if !target_err.is_null() {
+                    LLVMDisposeMessage(target_err);
+                }
+                None
+            };
+            let tm = local_machine.unwrap_or(self.machine);
             let passes = llvm_pass_pipeline_with_lto(level, lto);
             let options = LLVMCreatePassBuilderOptions();
-            let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
+            let error = LLVMRunPasses(ir, passes.as_ptr(), tm, options);
             LLVMDisposePassBuilderOptions(options);
             if !error.is_null() {
+                if let Some(m) = local_machine {
+                    LLVMDisposeTargetMachine(m);
+                }
                 LLVMDisposeModule(ir);
                 LLVMContextDispose(context);
                 return Err(message(error));
@@ -1578,12 +1603,15 @@ impl OrcJit {
             let mut buffer: llvm_sys::prelude::LLVMMemoryBufferRef = std::ptr::null_mut();
             let mut failure: *mut c_char = std::ptr::null_mut();
             let failed = llvm_sys::target_machine::LLVMTargetMachineEmitToMemoryBuffer(
-                self.machine,
+                tm,
                 ir,
                 llvm_sys::target_machine::LLVMCodeGenFileType::LLVMAssemblyFile,
                 &mut failure,
                 &mut buffer,
             ) != 0;
+            if let Some(m) = local_machine {
+                LLVMDisposeTargetMachine(m);
+            }
             let asm = if failed {
                 let why = CStr::from_ptr(failure).to_string_lossy().into_owned();
                 LLVMDisposeMessage(failure);

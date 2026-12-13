@@ -381,6 +381,20 @@ fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64
                     } else {
                         memref_loads.remove(&mem);
                     }
+                    // Invalidate other potentially aliasing memrefs (distinct alloc/alloca ops cannot alias).
+                    let is_distinct_alloc = |v: ValueId| -> bool {
+                        matches!(
+                            ed.module().value(v).def,
+                            ValueDef::OpResult { op: def_op }
+                                if matches!(
+                                    ed.module().get_string(ed.module().op(def_op).name),
+                                    "memref.alloc" | "memref.alloca"
+                                )
+                        )
+                    };
+                    let mem_is_alloc = is_distinct_alloc(mem);
+                    memref_loads.retain(|&other, _| other == mem || (mem_is_alloc && is_distinct_alloc(other)));
+                    reused_memrefs.retain(|&other, _| other == mem || (mem_is_alloc && is_distinct_alloc(other)));
                 }
             }
             "memref.dim" => {
@@ -452,6 +466,18 @@ fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64
                     let val = d.operands[0].value;
                     let val_ty = ed.module().value(val).ty;
                     let (base, off_opt) = ptr_base_and_offset(ctx, ed.module(), d.operands[1].value);
+                    let rules = crate::parser::ir::layout::Rules::of(&ed.module().target);
+                    let store_sz = crate::parser::ir::layout::layout_for(rules, ctx, val_ty.base())
+                        .map(|l| l.size as i128);
+                    let ranges_overlap = |o: i128, cached_ty: crate::parser::ir::ids::TypeId, off: i128| -> bool {
+                        let Some(ssz) = store_sz else { return true };
+                        let Some(csz) = crate::parser::ir::layout::layout_for(rules, ctx, cached_ty.base())
+                            .map(|l| l.size as i128)
+                        else {
+                            return true;
+                        };
+                        off < o.saturating_add(csz) && o < off.saturating_add(ssz)
+                    };
                     if let Some(off) = off_opt
                         && let Some(snap) = reused_ptrs.get_mut(&base)
                     {
@@ -463,16 +489,28 @@ fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64
                             stores_elided += 1;
                             continue;
                         }
-                        // Overwrote this offset: remove any cached field at `off`.
-                        snap.retain(|&(o, _), _| o != off);
+                        // Overwrote `[off, off + store_sz)`: remove any overlapping cached field.
+                        snap.retain(|&(o, cty), _| !ranges_overlap(o, cty, off));
                     } else if reused_ptrs.contains_key(&base) {
                         reused_ptrs.remove(&base);
                     }
-                    // Conservative aliasing: an unknown-offset pointer write could alias other tracked ptrs.
+                    // Conservative aliasing: invalidate overlapping offsets on `base` and any other
+                    // base not provably disjoint from `base`.
                     if let Some(off) = off_opt {
                         if let Some(m) = ptr_loads.get_mut(&base) {
-                            m.retain(|&(o, _), _| o != off);
+                            m.retain(|&(o, cty), _| !ranges_overlap(o, cty, off));
                         }
+                        let is_distinct_ptr = |v: ValueId| -> bool {
+                            matches!(
+                                ed.module().value(v).def,
+                                ValueDef::OpResult { op: def_op }
+                                    if ed.module().get_string(ed.module().op(def_op).name) == "llvm.alloca"
+                                        || match_alloc_call(ctx, ed.module(), def_op).is_some()
+                            )
+                        };
+                        let base_is_alloc = is_distinct_ptr(base);
+                        ptr_loads.retain(|&other, _| other == base || (base_is_alloc && is_distinct_ptr(other)));
+                        reused_ptrs.retain(|&other, _| other == base || (base_is_alloc && is_distinct_ptr(other)));
                     } else {
                         ptr_loads.clear();
                         reused_ptrs.clear();
@@ -858,6 +896,10 @@ fn recycle_owned_buffers_inplace(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                             dst_ok = false;
                             break;
                         }
+                    } else {
+                        // Use in a nested region (e.g. inner loop / `scf.if`) or another block: reject.
+                        dst_ok = false;
+                        break;
                     }
                 }
                 if dst_ok && has_dst_store {

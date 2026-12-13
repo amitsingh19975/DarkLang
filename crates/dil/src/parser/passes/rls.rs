@@ -134,66 +134,238 @@ fn is_derived_from(module: &Module, mut ptr: ValueId, root: ValueId) -> bool {
     false
 }
 
-/// Collects all ops in `func` in block/op order and checks whether `dst` is ever used BEFORE `store_op`.
-fn dst_unused_before(module: &Module, func: OpId, dst: ValueId, store_op: OpId) -> bool {
-    let dst_def_op = match module.value(dst).def {
-        ValueDef::OpResult { op } => Some(op),
-        _ => None,
-    };
-    let all_ops = ops_under(module, func);
-    let mut seen_store = false;
-    for op in all_ops {
-        if op == store_op {
-            seen_store = true;
-            continue;
-        }
-        if Some(op) == dst_def_op {
-            continue;
-        }
-        if !seen_store {
-            for u in &module.op(op).operands {
-                if u.value == dst || is_derived_from(module, u.value, dst) {
-                    return false;
-                }
-            }
-        }
+/// Checks that `load_op` and `end_op` are in the same block and no op strictly between them
+/// can write memory (or contain nested regions that might write `slot`).
+fn no_intervening_writes(module: &Module, load_op: OpId, end_op: OpId) -> bool {
+    let blk = module.op(load_op).parent;
+    if blk != module.op(end_op).parent {
+        return false;
     }
-    seen_store
+    let mut cur = module.op(load_op).next;
+    while cur.is_valid() {
+        if cur == end_op {
+            return true;
+        }
+        let od = module.op(cur);
+        if !od.regions.is_empty() {
+            return false;
+        }
+        let name = module.get_string(od.name);
+        if matches!(
+            name,
+            "llvm.store"
+                | "memref.store"
+                | "affine.store"
+                | "func.call"
+                | "func.call_indirect"
+                | "dyn.call"
+                | "llvm.intr.memcpy"
+                | "llvm.intr.memmove"
+                | "llvm.intr.memset"
+                | "asm.block"
+        ) {
+            return false;
+        }
+        cur = od.next;
+    }
+    false
 }
 
-/// Checks that `tmp` (and any GEPs derived from it) have NO uses AFTER `store_op` in `func`.
-fn tmp_dead_after(module: &Module, func: OpId, tmp: ValueId, load_op: OpId, store_op: OpId) -> bool {
-    let all_ops = ops_under(module, func);
-    let mut after_store = false;
-    for op in all_ops {
-        if op == store_op {
-            after_store = true;
+/// Walks up from `op` until we reach a top-level op inside `func`'s body region, returning
+/// `(top_level_op, top_level_block)`.
+fn enclosing_top_op(module: &Module, func_region: crate::parser::ir::ids::RegionId, mut op: OpId) -> Option<(OpId, BlockId)> {
+    for _ in 0..64 {
+        let blk = module.op(op).parent;
+        if !blk.is_valid() {
+            return None;
+        }
+        let reg = module.block(blk).parent;
+        if reg == func_region {
+            return Some((op, blk));
+        }
+        let parent_op = module.region(reg).parent;
+        if !parent_op.is_valid() {
+            return None;
+        }
+        op = parent_op;
+    }
+    None
+}
+
+/// Computes blocks reachable from `start` via CFG successors (optionally blocking `skip`).
+fn reachable_blocks(module: &Module, start: BlockId, skip: Option<BlockId>) -> AHashSet<BlockId> {
+    let mut visited = AHashSet::new();
+    if Some(start) == skip {
+        return visited;
+    }
+    let mut work = vec![start];
+    visited.insert(start);
+    while let Some(b) = work.pop() {
+        let tail = module.block_tail(b);
+        if !tail.is_valid() {
             continue;
         }
-        if op == load_op {
-            continue;
-        }
-        // Reject escaping `tmp` into memory or integer casts.
-        let oname = module.get_string(module.op(op).name);
-        if oname == "llvm.ptrtoint"
-            && module.op(op).operands.iter().any(|u| u.value == tmp || is_derived_from(module, u.value, tmp))
-        {
-            return false;
-        }
-        if oname == "llvm.store"
-            && module.op(op).operands.first().is_some_and(|u| u.value == tmp || is_derived_from(module, u.value, tmp))
-        {
-            return false;
-        }
-        if after_store {
-            for u in &module.op(op).operands {
-                if u.value == tmp || is_derived_from(module, u.value, tmp) {
-                    return false;
-                }
+        for succ in &module.op(tail).successors {
+            let sb = succ.block;
+            if Some(sb) != skip && visited.insert(sb) {
+                work.push(sb);
             }
         }
     }
-    after_store
+    visited
+}
+
+/// Returns whether `start` can reach `start` via a non-empty CFG path (i.e. lies in a CFG cycle).
+fn block_in_cfg_cycle(module: &Module, start: BlockId) -> bool {
+    let tail = module.block_tail(start);
+    if !tail.is_valid() {
+        return false;
+    }
+    let mut visited = AHashSet::new();
+    let mut work: Vec<BlockId> = module.op(tail).successors.iter().map(|s| s.block).collect();
+    while let Some(b) = work.pop() {
+        if b == start {
+            return true;
+        }
+        if !visited.insert(b) {
+            continue;
+        }
+        let t = module.block_tail(b);
+        if !t.is_valid() {
+            continue;
+        }
+        for succ in &module.op(t).successors {
+            work.push(succ.block);
+        }
+    }
+    false
+}
+
+/// Collects all transitive uses of `root` (following pointer-deriving ops like `llvm.getelementptr`)
+/// using the editor's use-list in `O(uses)` time.
+fn collect_ptr_uses(ed: &Editor<'_>, root: ValueId) -> Vec<(OpId, crate::parser::pass::UseSlot)> {
+    let m = ed.module();
+    let mut out = Vec::new();
+    let mut seen_vals = AHashSet::new();
+    let mut work = vec![root];
+    seen_vals.insert(root);
+    while let Some(v) = work.pop() {
+        for u in ed.uses().uses_of(v) {
+            out.push((u.op, u.slot));
+            let od = m.op(u.op);
+            let oname = m.get_string(od.name);
+            if matches!(oname, "llvm.getelementptr" | "llvm.bitcast" | "memref.cast")
+                && u.slot == crate::parser::pass::UseSlot::Operand(0)
+                && let Some(&(res, _)) = od.results.first()
+                && seen_vals.insert(res)
+            {
+                work.push(res);
+            }
+        }
+    }
+    out
+}
+
+/// Checks via CFG dominance/reachability that `dst` is never used before `store_op` (or on any path
+/// bypassing `store_op`).
+fn dst_unused_before(
+    ed: &Editor<'_>,
+    func: OpId,
+    dst: ValueId,
+    store_op: OpId,
+    blk_pos: &AHashMap<OpId, usize>,
+) -> bool {
+    let m = ed.module();
+    let Some(&func_region) = m.op(func).regions.first() else {
+        return false;
+    };
+    let Some(&entry_blk) = m.region(func_region).blocks.first() else {
+        return false;
+    };
+    let store_blk = m.op(store_op).parent;
+    if m.block(store_blk).parent != func_region || block_in_cfg_cycle(m, store_blk) {
+        return false;
+    }
+    let Some(&store_pos) = blk_pos.get(&store_op) else {
+        return false;
+    };
+    let reachable_without_store = reachable_blocks(m, entry_blk, Some(store_blk));
+    let reachable_from_store = reachable_blocks(m, store_blk, None);
+    for (uop, _) in collect_ptr_uses(ed, dst) {
+        if uop == store_op {
+            continue;
+        }
+        let Some((top_op, top_blk)) = enclosing_top_op(m, func_region, uop) else {
+            return false;
+        };
+        if top_blk == store_blk {
+            // Must appear strictly AFTER `store_op` in `store_blk`.
+            if blk_pos.get(&top_op).copied().unwrap_or(0) <= store_pos {
+                return false;
+            }
+        } else {
+            // Must be strictly dominated by `store_blk` (only reachable through `store_blk`).
+            if !reachable_from_store.contains(&top_blk) || reachable_without_store.contains(&top_blk) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Checks via CFG reachability that `tmp` (and any GEPs derived from it) does not escape and has NO
+/// uses after `end_op` in `func`.
+fn tmp_dead_after(
+    ed: &Editor<'_>,
+    func: OpId,
+    tmp: ValueId,
+    load_op: OpId,
+    end_op: OpId,
+    blk_pos: &AHashMap<OpId, usize>,
+) -> bool {
+    let m = ed.module();
+    let Some(&func_region) = m.op(func).regions.first() else {
+        return false;
+    };
+    let end_blk = m.op(end_op).parent;
+    if m.block(end_blk).parent != func_region || block_in_cfg_cycle(m, end_blk) {
+        return false;
+    }
+    let Some(&end_pos) = blk_pos.get(&end_op) else {
+        return false;
+    };
+    let mut after_end_blks = AHashSet::new();
+    let tail = m.block_tail(end_blk);
+    if tail.is_valid() {
+        for succ in &m.op(tail).successors {
+            for b in reachable_blocks(m, succ.block, None) {
+                after_end_blks.insert(b);
+            }
+        }
+    }
+    for (uop, slot) in collect_ptr_uses(ed, tmp) {
+        if uop == load_op || uop == end_op {
+            continue;
+        }
+        let oname = m.get_string(m.op(uop).name);
+        if oname == "llvm.ptrtoint" {
+            return false;
+        }
+        if oname == "llvm.store" && slot == crate::parser::pass::UseSlot::Operand(0) {
+            return false;
+        }
+        let Some((top_op, top_blk)) = enclosing_top_op(m, func_region, uop) else {
+            return false;
+        };
+        if top_blk == end_blk {
+            if blk_pos.get(&top_op).copied().unwrap_or(usize::MAX) >= end_pos {
+                return false;
+            }
+        } else if after_end_blks.contains(&top_blk) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Intra-function copy elision: folds `%tmp = alloca; ...; %v = load %tmp; store %v, %dst`
@@ -281,10 +453,18 @@ fn elide_local_copies(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
                             continue;
                         }
                     }
-                    if !dst_unused_before(m, func, dst, op) {
+                    if !no_intervening_writes(m, load_op, op) {
                         continue;
                     }
-                    if !tmp_dead_after(m, func, tmp, load_op, op) {
+                    let blk_pos: AHashMap<OpId, usize> = m
+                        .block_ops(m.op(op).parent)
+                        .enumerate()
+                        .map(|(i, bo)| (bo, i))
+                        .collect();
+                    if !dst_unused_before(ed, func, dst, op, &blk_pos) {
+                        continue;
+                    }
+                    if !tmp_dead_after(ed, func, tmp, load_op, op, &blk_pos) {
                         continue;
                     }
                     found = Some((tmp_alloca, tmp, load_op, op, dst));
@@ -485,6 +665,8 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
         ed.remove_attr(ctx, fop, "res_attrs");
         ed.remove_attr(ctx, fop, "pure");
         ed.remove_attr(ctx, fop, "memory");
+        ed.remove_attr(ctx, fop, "readonly");
+        ed.remove_attr(ctx, fop, "argmem_effect");
 
         // Rewrite every `func.return %v` in `fop`.
         let returns: Vec<OpId> = ops_under(ed.module(), fop)
@@ -508,8 +690,14 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
                     && ed.uses().uses_of(val).len() == 1
                 {
                     let slot = m.op(load_op).operands[0].value;
+                    let blk_pos: AHashMap<OpId, usize> = m
+                        .block_ops(m.op(ret_op).parent)
+                        .enumerate()
+                        .map(|(i, bo)| (bo, i))
+                        .collect();
                     if let Some(alloca_op) = local_alloca_of(ctx, m, slot, ret_ty)
-                        && tmp_dead_after(m, fop, slot, load_op, ret_op)
+                        && no_intervening_writes(m, load_op, ret_op)
+                        && tmp_dead_after(ed, fop, slot, load_op, ret_op, &blk_pos)
                     {
                         let same_blk_only = single_ret || {
                             let rb = m.op(ret_op).parent;
@@ -844,5 +1032,48 @@ func.func @main(%n: i64) -> i64 {
         let vm = Vm::new();
         vm.add_source(&out).unwrap_or_else(|e| panic!("VM load failed:\n{e}\n{out}"));
         assert_eq!(vm.call("main", &[Value::Int(42)]).unwrap(), Value::Int(42));
+    }
+
+    #[test]
+    fn rls_strips_readonly_and_argmem_effect_on_sret_conversion() {
+        let src = r#"
+func.func @make_big(%n: i64) -> struct<a: i64, b: i64, c: i64, d: i64> attributes {readonly, argmem_effect = "read"} {
+  %c1 = arith.constant 1 : i64
+  %tmp = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  llvm.store %n, %tmp : i64, !llvm.ptr
+  %v = llvm.load %tmp : !llvm.ptr -> struct<a: i64, b: i64, c: i64, d: i64>
+  func.return %v : struct<a: i64, b: i64, c: i64, d: i64>
+}
+func.func @caller(%n: i64) -> i64 {
+  %r = func.call @make_big(%n) : (i64) -> struct<a: i64, b: i64, c: i64, d: i64>
+  %c1 = arith.constant 1 : i64
+  %dst = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  llvm.store %r, %dst : struct<a: i64, b: i64, c: i64, d: i64>, !llvm.ptr
+  %a = llvm.load %dst : !llvm.ptr -> i64
+  func.return %a : i64
+}
+"#;
+        let out = run_rls(src);
+        assert!(!out.contains("readonly"), "SRET conversion must strip readonly:\n{out}");
+        assert!(!out.contains("argmem_effect"), "SRET conversion must strip argmem_effect:\n{out}");
+    }
+
+    #[test]
+    fn rls_does_not_elide_copy_when_tmp_is_mutated_between_load_and_store() {
+        let src = r#"
+func.func @intervening_write(%n: i64, %m: i64, %out: !llvm.ptr) -> i64 {
+  %c1 = arith.constant 1 : i64
+  %tmp = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  llvm.store %n, %tmp : i64, !llvm.ptr
+  %v = llvm.load %tmp : !llvm.ptr -> struct<a: i64, b: i64, c: i64, d: i64>
+  llvm.store %m, %tmp : i64, !llvm.ptr
+  llvm.store %v, %out : struct<a: i64, b: i64, c: i64, d: i64>, !llvm.ptr
+  %a = llvm.load %out : !llvm.ptr -> i64
+  func.return %a : i64
+}
+"#;
+        let out = run_rls(src);
+        // Must preserve `%tmp` because `%tmp` is overwritten with `%m` after `%v = llvm.load %tmp`.
+        assert!(out.contains("llvm.alloca"), "must not elide copy across intervening write:\n{out}");
     }
 }

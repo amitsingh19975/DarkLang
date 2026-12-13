@@ -95,6 +95,7 @@ impl<'a> FnCx<'a> {
     ) -> Result<Option<Value>, String> {
         // inside an affine loop, an affine condition keeps the body affine
         if self.affine_depth > 0
+            && self.iter_arg_locals.is_empty()
             && let Some((constraints, swap)) = self.affine_condition(cond)
         {
             let (first, second) = if swap { (otherwise, Some(then)) } else { (Some(then), otherwise) };
@@ -690,7 +691,25 @@ impl<'a> FnCx<'a> {
                 Kind::Parallel(pl) => {
                     scan(fx, pl.body, true, candidates, forbidden);
                 }
-                Kind::Call { args, .. } | Kind::IndirectCall { args, .. } | Kind::MakeClosure { captures: args, .. } => {
+                Kind::Call { args, .. } | Kind::MakeClosure { captures: args, .. } => {
+                    for a in core.args(*args) {
+                        match a {
+                            crate::desugar::core::Arg::Value(v) => scan(fx, *v, in_nested_cf, candidates, forbidden),
+                            crate::desugar::core::Arg::Place(p) => {
+                                if let Root::Local(l) = p.root
+                                    && !forbidden.contains(&l)
+                                {
+                                    forbidden.push(l);
+                                } else if let Root::Expr(e) = p.root {
+                                    scan(fx, e, in_nested_cf, candidates, forbidden);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Kind::IndirectCall { callee, args, .. } => {
+                    scan(fx, *callee, in_nested_cf, candidates, forbidden);
                     for a in core.args(*args) {
                         match a {
                             crate::desugar::core::Arg::Value(v) => scan(fx, *v, in_nested_cf, candidates, forbidden),
@@ -719,11 +738,33 @@ impl<'a> FnCx<'a> {
                 Kind::DynCall { receiver, args, .. } => {
                     scan(fx, *receiver, in_nested_cf, candidates, forbidden);
                     for a in core.args(*args) {
-                        if let crate::desugar::core::Arg::Value(v) = a {
-                            scan(fx, *v, in_nested_cf, candidates, forbidden);
+                        match a {
+                            crate::desugar::core::Arg::Value(v) => scan(fx, *v, in_nested_cf, candidates, forbidden),
+                            crate::desugar::core::Arg::Place(p) => {
+                                if let Root::Local(l) = p.root
+                                    && !forbidden.contains(&l)
+                                {
+                                    forbidden.push(l);
+                                } else if let Root::Expr(e) = p.root {
+                                    scan(fx, e, in_nested_cf, candidates, forbidden);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
+                Kind::MakeDyn { source, .. } => match source {
+                    crate::desugar::core::DynSource::Value(v) => scan(fx, *v, in_nested_cf, candidates, forbidden),
+                    crate::desugar::core::DynSource::Place(p) => {
+                        if let Root::Local(l) = p.root
+                            && !forbidden.contains(&l)
+                        {
+                            forbidden.push(l);
+                        } else if let Root::Expr(e) = p.root {
+                            scan(fx, e, in_nested_cf, candidates, forbidden);
+                        }
+                    }
+                },
                 Kind::Field { base, .. }
                 | Kind::Element { base, .. }
                 | Kind::ArrayElem { base, .. }
@@ -764,11 +805,22 @@ impl<'a> FnCx<'a> {
                 Kind::SliceFromArray { array: Some(a), .. } => {
                     scan(fx, *a, in_nested_cf, candidates, forbidden);
                 }
-                Kind::Assert { cond, msg, .. } => {
+                Kind::Assert { cond, msg, labels, .. } => {
                     scan(fx, *cond, in_nested_cf, candidates, forbidden);
                     if let Some(m) = msg {
                         scan(fx, *m, in_nested_cf, candidates, forbidden);
                     }
+                    for lbl in labels.iter() {
+                        if let crate::desugar::core::AssertLabel::Value { val, .. } = lbl {
+                            scan(fx, *val, in_nested_cf, candidates, forbidden);
+                        }
+                    }
+                }
+                Kind::Return(Some(v))
+                | Kind::Break { value: Some(v), .. }
+                | Kind::Panic { msg: Some(v) }
+                | Kind::TypeInfoField { ty_expr: Some(v), .. } => {
+                    scan(fx, *v, in_nested_cf, candidates, forbidden);
                 }
                 Kind::Ir { values, .. } => {
                     for &(_, v) in values.iter() {
@@ -883,6 +935,8 @@ impl<'a> FnCx<'a> {
         }
 
         let saved_flags = (self.single_block, self.top);
+        let saved_entry_block = self.entry_block;
+        let saved_scratch = std::mem::take(&mut self.scratch);
         (self.single_block, self.top) = (true, false);
         let mut failed: Option<String> = None;
 
@@ -901,6 +955,9 @@ impl<'a> FnCx<'a> {
             &inits,
             &attrs,
             |b, ivs| {
+                // Rebind entry_block to this parallel body block so any temporary `alloc_local_ptr`
+                // stays thread-private instead of hoisting into the outer function's entry block.
+                self.entry_block = Some(b.current_block());
                 // Allocate thread-private slots for body locals inside the parallel body.
                 for &(l, old_slot) in &saved_slots {
                     self.slots[l.0 as usize] = match old_slot {
@@ -1028,6 +1085,8 @@ impl<'a> FnCx<'a> {
         for (l, old_slot) in saved_slots {
             self.slots[l.0 as usize] = old_slot;
         }
+        self.entry_block = saved_entry_block;
+        self.scratch = saved_scratch;
         (self.single_block, self.top) = saved_flags;
 
         if let Some(e) = failed {

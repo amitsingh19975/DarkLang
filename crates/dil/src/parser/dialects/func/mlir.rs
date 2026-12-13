@@ -272,17 +272,22 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
         attrs.set("dark.value_hints", MlirAttr::Array(value_hints));
     }
     // purity & effect lattice: what the function does to memory
-    // LLVM `MemoryEffectsBase` bitmask (ArgMem is bits 0..2: 0=none, 1=read, 2=write, 3=readwrite).
+    // Semantic `dark.memory` kind (translated via `llvm::MemoryEffects` in `orc.rs`):
+    // 0 = memory(none), 1 = memory(argmem: read), 2 = memory(argmem: write),
+    // 3 = memory(argmem: readwrite), 4 = memory(read).
     let mut has_memory = false;
+    let mut is_terminating_pure = false;
     if let Some(effect) = attrs.take("memory") {
         match effect.as_str(module) {
             Some("none") => {
                 attrs.set("dark.memory", MlirAttr::Int(0, None));
                 has_memory = true;
+                is_terminating_pure = true;
             }
             Some("read") => {
                 attrs.set("dark.memory", MlirAttr::Int(1, None));
                 has_memory = true;
+                is_terminating_pure = true;
             }
             Some("argmem_write") => {
                 attrs.set("dark.memory", MlirAttr::Int(2, None));
@@ -312,7 +317,7 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     }
     let has_readonly = attrs.take("readonly").and_then(|a| a.as_flag_bool()).unwrap_or(false);
     let has_pure = attrs.take("pure").and_then(|a| a.as_flag_bool()).unwrap_or(false);
-    let is_pure_effect = has_memory || has_pure;
+    let is_pure_effect = is_terminating_pure || has_pure;
     if !has_memory {
         if has_pure {
             fn type_has_addr(ctx: &Context, module: &Module, ty: crate::parser::ir::ids::TypeId) -> bool {
@@ -337,7 +342,8 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
                 attrs.set("dark.memory", MlirAttr::Int(if takes_addr { 1 } else { 0 }, None));
             }
         } else if has_readonly {
-            attrs.set("dark.memory", MlirAttr::Int(1, None));
+            // `readonly` may read globals or indirect memory, not just direct pointer arguments.
+            attrs.set("dark.memory", MlirAttr::Int(4, None));
         }
     }
 

@@ -48,7 +48,7 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
     // generic functions first: instances with concrete types, so nothing after this sees a type parameter
     crate::gen_dialect::specialize(module)?;
     let has = dialects_in(module);
-    let scf = has.scf || has.affine || has.vector || has.memref_realloc;
+    let scf = has.scf || has.affine || has.vector || has.memref_realloc || has.math;
     let manager = PassManager::new(context);
     if canonicalize {
         if has.memref {
@@ -76,6 +76,11 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
             .nested_under("func.func")
             .add_pass(pass::memref::create_expand_realloc_pass());
     }
+    if has.math {
+        // Run `math-to-funcs` before `scf-to-control-flow` because it lowers ops like `math.ipowi`
+        // into helper functions containing `scf` loops.
+        manager.add_pass(pass::conversion::create_math_to_funcs());
+    }
     if scf {
         if canonicalize {
             let f = manager.nested_under("func.func");
@@ -94,15 +99,18 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
     }
     if has.memref {
         let functions = manager.nested_under("func.func");
-        if has.memref {
-            functions.add_pass(pass::memref::create_expand_ops_pass());
-            functions.add_pass(pass::memref::create_expand_strided_metadata_pass());
-        }
+        functions.add_pass(pass::memref::create_expand_ops_pass());
+        functions.add_pass(pass::memref::create_expand_strided_metadata_pass());
+        // `expand-strided-metadata` emits `affine.apply` ops for strided offset calculations.
+        manager.add_pass(pass::conversion::create_lower_affine());
     }
     if has.math {
-        manager.add_pass(pass::conversion::create_math_to_funcs());
         manager.add_pass(pass::conversion::create_math_to_llvm());
         manager.add_pass(pass::conversion::create_math_to_libm());
+    }
+    if canonicalize && (scf || has.memref) {
+        manager.add_pass(pass::transform::create_canonicalizer());
+        manager.add_pass(pass::transform::create_cse());
     }
     if has.vector {
         manager.add_pass(pass::conversion::create_vector_to_llvm());

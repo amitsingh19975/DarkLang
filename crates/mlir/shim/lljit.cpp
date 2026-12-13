@@ -16,9 +16,12 @@
 #include "llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h"
 #include "llvm/ExecutionEngine/Orc/MemoryMapper.h"
 #include "llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h"
+#include "llvm/IR/Attributes.h"
+#include "llvm/IR/Function.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ModRef.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/SubtargetFeature.h"
@@ -75,11 +78,44 @@ private:
 
 extern "C" {
 
-// Marks an LLVM module so `TieredCompiler` compiles it with the `CodeGenOptLevel::None` fast backend.
+// Marks an LLVM module so `TieredCompiler` compiles it with the `CodeGenOptLevel::Less` fast backend.
 void dark_llvm_mark_quick(LLVMModuleRef mod) {
   if (auto *m = unwrap(mod)) {
     m->addModuleFlag(Module::Override, "dark.quick", 1u);
   }
+}
+
+// Attaches an LLVM `memory(...)` attribute using LLVM's own `MemoryEffects` API (avoiding
+// LLVM-version-specific raw bitmasks):
+//   0 = memory(none)
+//   1 = memory(argmem: read)
+//   2 = memory(argmem: write)
+//   3 = memory(argmem: readwrite)
+//   4 = memory(read)
+void dark_llvm_set_memory_effects(LLVMValueRef fn_ref, uint32_t kind) {
+  auto *fn = dyn_cast_or_null<Function>(unwrap(fn_ref));
+  if (!fn) return;
+  MemoryEffects me = MemoryEffects::unknown();
+  switch (kind) {
+    case 0:
+      me = MemoryEffects::none();
+      break;
+    case 1:
+      me = MemoryEffects::argMemOnly(ModRefInfo::Ref);
+      break;
+    case 2:
+      me = MemoryEffects::argMemOnly(ModRefInfo::Mod);
+      break;
+    case 3:
+      me = MemoryEffects::argMemOnly(ModRefInfo::ModRef);
+      break;
+    case 4:
+      me = MemoryEffects::readOnly();
+      break;
+    default:
+      return;
+  }
+  fn->setMemoryEffects(me);
 }
 
 // Creates an LLJIT with `TieredCompiler`. If `orc_rt` is non-null, attaches `ExecutorNativePlatform`

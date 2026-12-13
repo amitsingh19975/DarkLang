@@ -146,6 +146,15 @@ fn eliminate_self_tail_recursion(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 if matches!(oname, "llvm.alloca" | "memref.alloca") {
                     if bi > 0 || seen_non_alloca {
                         non_entry_alloca = true;
+                    } else if module
+                        .op(op)
+                        .operands
+                        .iter()
+                        .any(|u| entry_args.contains(&u.value))
+                    {
+                        // Dynamic-sized entry alloca depends on entry args and cannot be hoisted
+                        // above the TRE loop header without reusing iteration 0's size.
+                        non_entry_alloca = true;
                     }
                 } else {
                     seen_non_alloca = true;
@@ -169,6 +178,12 @@ fn eliminate_self_tail_recursion(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                     .zip(&arg_tys)
                     .all(|(u, &ty)| module.value(u.value).ty == ty)
             {
+                continue;
+            }
+            if call_ops.iter().any(|u| derives_from_alloca(module, ctx, u.value)) {
+                // Passing an entry-block alloca into a self-tail-call would alias across iterations
+                // once the alloca is hoisted above `^tco_loop`.
+                non_entry_alloca = true;
                 continue;
             }
             pairs.push((prev, tail));
@@ -341,5 +356,44 @@ func.func @sum_down(%n: i64, %acc: i64) -> i64 {
         let (out, val) = run(src, "tco, verify-structure, verify-types");
         assert!(!out.contains("func.call @sum_down"), "self-tail call must become loop:\n{out}");
         assert_eq!(val, Value::Int(5050));
+    }
+
+    #[test]
+    fn tco_does_not_hoist_entry_alloca_passed_to_recursive_call() {
+        let src = r#"
+func.func @rec_addr(%n: i64, %p: !llvm.ptr) -> i64 {
+    %c1 = arith.constant 1 : i64
+    %slot = llvm.alloca %c1 x i64 : (i64) -> !llvm.ptr
+    %z = arith.constant 0 : i64
+    %done = arith.cmpi sle, %n, %z : i64
+    cf.cond_br %done, ^base, ^rec
+^base:
+    %v = llvm.load %p : !llvm.ptr -> i64
+    func.return %v : i64
+^rec:
+    llvm.store %n, %slot : i64, !llvm.ptr
+    %n1 = arith.subi %n, %c1 : i64
+    %r = func.call @rec_addr(%n1, %slot) : (i64, !llvm.ptr) -> i64
+    func.return %r : i64
+}
+"#;
+        let mut c = parse_ir(src);
+        assert!(!c.has_error, "parse error:\n{}", c.diagnostics);
+        let mut reg = PassRegistry::new();
+        register_standard(&mut reg);
+        let pipeline = Pipeline::parse("tco, verify-structure, verify-types", &reg).expect("pipeline");
+        let mut pm = PassManager::new();
+        pm.set_pipeline(pipeline);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        pm.run(&c.ctx, &mut c.module, &consumer, &codes)
+            .unwrap_or_else(|_| panic!("failed:\n{}", capture.take()));
+        let mut out = String::new();
+        Writer::new(&mut out).write_module(&c.ctx, &c.module).expect("prints");
+        assert!(
+            out.contains("func.call @rec_addr"),
+            "must not eliminate self-tail-recursion when entry alloca escapes into call:\n{out}"
+        );
     }
 }

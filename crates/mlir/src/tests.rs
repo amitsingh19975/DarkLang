@@ -753,11 +753,20 @@ mod attributes {
         let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
         jit::lower(&context, &mut module).expect("lowers");
         let ir = crate::orc::llvm_ir(&module).expect("translates");
-        // Direct-only private helper: `fastcc`, no `swiftself` (LLVM DeadArgElim/fastcc optimizes freely).
-        assert!(ir.contains("define internal fastcc i64 @priv_helper(i64 %0, ptr %1)"), "{ir}");
+        // Direct-only private helper: `fastcc`, no `swiftself` (LLVM DeadArgElim/fastcc optimizes freely),
+        // with inferred `readonly captures(none)` from `purity`.
+        let priv_helper_line = ir
+            .lines()
+            .find(|l| l.starts_with("define internal fastcc i64 @priv_helper("))
+            .unwrap_or_else(|| panic!("missing fastcc @priv_helper:\n{ir}"));
+        assert!(!priv_helper_line.contains("swiftself"), "{priv_helper_line}");
         assert!(ir.contains("call fastcc i64 @priv_helper(i64 %0, ptr %1)"), "{ir}");
         // Address-taken private callback: stays `swiftcc` with `swiftself` to match indirect calls.
-        assert!(ir.contains("define internal swiftcc i64 @priv_cb(i64 %0, ptr swiftself %1)"), "{ir}");
+        let priv_cb_line = ir
+            .lines()
+            .find(|l| l.starts_with("define internal swiftcc i64 @priv_cb("))
+            .unwrap_or_else(|| panic!("missing swiftcc @priv_cb:\n{ir}"));
+        assert!(priv_cb_line.contains("swiftself"), "{priv_cb_line}");
         // Public Dark functions: `swiftcc` with `swiftself`, propagated onto direct call sites.
         assert!(ir.contains("define swiftcc i64 @ext(i64 %0, ptr swiftself %1)"), "{ir}");
         assert!(ir.contains("define swiftcc i64 @caller(ptr %0, i64 %1, ptr swiftself %2)"), "{ir}");

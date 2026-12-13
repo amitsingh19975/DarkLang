@@ -1082,7 +1082,8 @@ impl<'a> Checker<'a> {
             self.header(ent)?;
         }
 
-        if self.s.well_known.fmt_format.is_some() {
+        if let (Some(_), Some(writer_ent)) = (self.s.well_known.fmt_format, self.s.well_known.fmt_writer) {
+            let fmt_file = self.s.entities.get(writer_ent).file;
             let placeholders: SmallVec<[NodeId; 8]> = self
                 .tree
                 .nodes(n)
@@ -1110,7 +1111,6 @@ impl<'a> Checker<'a> {
                 let expr_ty = if names_type { self.default_type(DefaultType::String)? } else { expr_ty };
                 let use_debug = parsed.style == 1 && !names_type;
                 let method_name = if use_debug { self.s.common.debug } else { self.s.common.show };
-                let fmt_file = self.s.entities.get(self.s.well_known.fmt_writer.expect("checked above")).file;
                 let methods = self.methods_with_extra_files(expr_ty, method_name, &[fmt_file])?;
                 if let Some(chosen) = self.pick_fmt_method(&methods)? {
                     self.side.resolve(p, super::side::Resolution::Entity(chosen));
@@ -1155,10 +1155,6 @@ impl<'a> Checker<'a> {
                     return Ok(Some(m.f));
                 }
             }
-        }
-        if let Some(m) = candidates.first() {
-            self.header(m.f)?;
-            return Ok(Some(m.f));
         }
         Ok(None)
     }

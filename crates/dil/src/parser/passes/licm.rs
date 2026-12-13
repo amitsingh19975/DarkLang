@@ -1591,6 +1591,7 @@ fn sink_stores(
         let matchers = Matchers::new(m, ctx);
         let alias = Alias { module: m, roots };
         let mut out = Vec::new();
+        let mut loop_ops: Option<Vec<OpId>> = None;
         for op in m.block_ops(body) {
             let d = m.op(op);
             if m.get_string(d.name) != "memref.store"
@@ -1603,8 +1604,9 @@ fn sink_stores(
             let operands: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
             let key = key_of(&matchers, operands[1], &operands[2..]);
             // Ensure NO other op in `l` reads or writes a place that may alias `key`.
+            let ops_in_loop = loop_ops.get_or_insert_with(|| ops_under(m, l));
             let mut safe = true;
-            for other in ops_under(m, l) {
+            for &other in ops_in_loop.iter() {
                 if other == l || other == op {
                     continue;
                 }

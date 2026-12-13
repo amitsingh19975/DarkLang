@@ -168,20 +168,75 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
         }
         edges.insert(name, callees);
     }
+    // O(V + E) Tarjan SCC to find all directly or mutually recursive functions.
     let mut recursive: ahash::AHashSet<IdentifierId> = ahash::AHashSet::new();
-    for &start in eligible.keys() {
-        // Direct or mutual cycle reachable from `start` back to `start`.
-        let mut stack: Vec<IdentifierId> = edges.get(&start).cloned().unwrap_or_default();
-        let mut seen: ahash::AHashSet<IdentifierId> = ahash::AHashSet::new();
-        while let Some(cur) = stack.pop() {
-            if cur == start {
-                recursive.insert(start);
-                break;
+    {
+        struct Tarjan<'a> {
+            edges: &'a AHashMap<IdentifierId, Vec<IdentifierId>>,
+            next_idx: u32,
+            index: AHashMap<IdentifierId, u32>,
+            lowlink: AHashMap<IdentifierId, u32>,
+            on_stack: ahash::AHashSet<IdentifierId>,
+            stack: Vec<IdentifierId>,
+            recursive: &'a mut ahash::AHashSet<IdentifierId>,
+        }
+        impl Tarjan<'_> {
+            fn dfs(&mut self, v: IdentifierId) {
+                let idx = self.next_idx;
+                self.next_idx += 1;
+                self.index.insert(v, idx);
+                self.lowlink.insert(v, idx);
+                self.stack.push(v);
+                self.on_stack.insert(v);
+
+                if let Some(nexts) = self.edges.get(&v) {
+                    for &w in nexts {
+                        if !self.index.contains_key(&w) {
+                            self.dfs(w);
+                            let lw = self.lowlink[&w];
+                            let lv = self.lowlink.get_mut(&v).unwrap();
+                            if lw < *lv {
+                                *lv = lw;
+                            }
+                        } else if self.on_stack.contains(&w) {
+                            let iw = self.index[&w];
+                            let lv = self.lowlink.get_mut(&v).unwrap();
+                            if iw < *lv {
+                                *lv = iw;
+                            }
+                        }
+                    }
+                }
+
+                if self.lowlink[&v] == self.index[&v] {
+                    let mut scc = Vec::new();
+                    while let Some(w) = self.stack.pop() {
+                        self.on_stack.remove(&w);
+                        scc.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    let is_cycle = scc.len() > 1
+                        || self.edges.get(&v).is_some_and(|ns| ns.contains(&v));
+                    if is_cycle {
+                        self.recursive.extend(scc);
+                    }
+                }
             }
-            if seen.insert(cur)
-                && let Some(nexts) = edges.get(&cur)
-            {
-                stack.extend_from_slice(nexts);
+        }
+        let mut t = Tarjan {
+            edges: &edges,
+            next_idx: 0,
+            index: AHashMap::with_capacity(eligible.len()),
+            lowlink: AHashMap::with_capacity(eligible.len()),
+            on_stack: ahash::AHashSet::with_capacity(eligible.len()),
+            stack: Vec::with_capacity(eligible.len()),
+            recursive: &mut recursive,
+        };
+        for &start in eligible.keys() {
+            if !t.index.contains_key(&start) {
+                t.dfs(start);
             }
         }
     }
