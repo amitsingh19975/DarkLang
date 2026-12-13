@@ -18,7 +18,7 @@ use smallvec::SmallVec;
 use super::code::BlockFlow;
 use super::value::{CtCode, CtKeyPath, CtValue, KeyPathStep};
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, Offered, lookup, lookup_fast, offered_fast};
+use crate::names::scope::{Lookup, Offered, lookup, offered, suggest_in_scope};
 use crate::session::Session;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
@@ -235,6 +235,8 @@ pub struct Folder<'a> {
     depth: u32,
     /// Folding a signature: what needs a binder's value stops with `Stop::Generic` rather than an error.
     pub generic: bool,
+    /// Speculative fold whose problems are discarded (e.g. `decide_arm`): skip expensive "did you mean?" suggestion scans.
+    pub silent: bool,
     /// Folding a local type annotation or ascription: `_` folds to `Type::Deferred` for bidirectional inference.
     pub allow_infer: bool,
     /// Folding an extension's target (`extend Pair($T)`): its binders, each a parameter of the extension, by name.
@@ -271,6 +273,7 @@ impl<'a> Folder<'a> {
             in_where: false,
             depth: 0,
             generic: false,
+            silent: false,
             allow_infer: false,
             binders: None,
             binder_base: 0,
@@ -299,6 +302,7 @@ impl<'a> Folder<'a> {
             in_where: false,
             depth: 0,
             generic: false,
+            silent: false,
             allow_infer: false,
             binders: None,
             binder_base: 0,
@@ -1012,7 +1016,7 @@ impl<'a> Folder<'a> {
         }
         // Fast-path lookup without computing Levenshtein did-you-mean suggestions; only compute a suggestion
         // if both scope lookup and `fn.ident` resolvers fail (avoids O(|scope|) edit distance on `f32x4`/`i24`/etc.).
-        match lookup_fast(&s.sources, &s.entities, env.file, name) {
+        match lookup(&s.sources, &s.entities, env.file, name) {
             Lookup::Found(ids) => {
                 let len = ids.len();
                 let first = ids.first().copied();
@@ -1033,7 +1037,7 @@ impl<'a> Folder<'a> {
                 self.fail(env, n, Problem::AmbiguousName { name })
             }
             Lookup::Wait(f) => Err(self.wait_declared(f)),
-            Lookup::Missing { .. } => {
+            Lookup::Missing => {
                 // the compiler's own word for the type of types
                 if name == s.common.type_kw {
                     return Ok(CtValue::Type(s.types.type_type()));
@@ -1041,9 +1045,10 @@ impl<'a> Folder<'a> {
                 if let Some(v) = self.try_ident_resolver(env, n, name)? {
                     return Ok(v);
                 }
-                let suggestion = match lookup(&s.sources, &s.entities, env.file, name) {
-                    Lookup::Missing { suggestion } => suggestion,
-                    _ => None,
+                let suggestion = if self.silent {
+                    None
+                } else {
+                    suggest_in_scope(&s.sources, &s.entities, env.file, name)
                 };
                 let text = self.text(name).to_string();
                 self.fail(
@@ -1068,13 +1073,24 @@ impl<'a> Folder<'a> {
         n: NodeId,
         name: IdentifierId,
     ) -> Result<Option<CtValue>, Stop> {
-        let resolvers = match crate::names::scope::visible_ident_resolvers(
-            &self.s.sources,
-            &self.s.entities,
-            env.file,
-        ) {
-            Ok(r) => r,
-            Err(file) => return Err(self.wait_declared(file)),
+        let resolvers = if let Some(cached) = self.caches.as_deref().and_then(|c| c.ident_resolvers.get(&env.file)) {
+            if cached.is_empty() {
+                return Ok(None);
+            }
+            cached.clone()
+        } else {
+            let r = match crate::names::scope::visible_ident_resolvers(
+                &self.s.sources,
+                &self.s.entities,
+                env.file,
+            ) {
+                Ok(r) => r,
+                Err(file) => return Err(self.wait_declared(file)),
+            };
+            if let Some(c) = self.caches.as_deref_mut() {
+                c.ident_resolvers.insert(env.file, r.clone());
+            }
+            r
         };
         if resolvers.is_empty() {
             return Ok(None);
@@ -1383,11 +1399,11 @@ impl<'a> Folder<'a> {
             }
             CtValue::Module(m) => {
                 let s = self.s;
-                match offered_fast(&s.sources, &s.entities, m, name, env.file) {
+                match offered(&s.sources, &s.entities, m, name, env.file) {
                     Offered::Found(ids) if ids.len() == 1 => self.entity(env, n, ids[0]),
                     Offered::Found(_) => self.fail(env, n, Problem::NeedsVm),
                     Offered::Wait(w) => Err(self.wait_declared(w)),
-                    Offered::Private(_) | Offered::Missing { .. } => {
+                    Offered::Private(_) | Offered::Missing => {
                         let name = self.text(name).to_string();
                         self.fail(
                             env,
@@ -1656,7 +1672,7 @@ impl<'a> Folder<'a> {
         if tree.kind(callee_node) == K::Name {
             let (name, _) = self.ident(env.file, callee_node);
             if env.get(name).is_none()
-                && let Lookup::Found(ids) = lookup_fast(&self.s.sources, &self.s.entities, env.file, name)
+                && let Lookup::Found(ids) = lookup(&self.s.sources, &self.s.entities, env.file, name)
                 && ids.len() > 1
             {
                 let mut matched: SmallVec<[EntityId; 2]> = SmallVec::new();

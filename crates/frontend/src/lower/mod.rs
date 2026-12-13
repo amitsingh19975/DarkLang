@@ -75,13 +75,36 @@ impl From<String> for LowerStop {
 /// Uses a resumable [`LowerSession`] so already-lowered functions in the DIL [`Builder`] are preserved across
 /// `LowerStop::Need` pauses rather than discarded and re-lowered.
 pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
+    let timing = std::env::var_os("DARK_TIMING").is_some();
+    let mut step_time = std::time::Duration::ZERO;
+    let mut sched_time = std::time::Duration::ZERO;
+    let mut waves = 0usize;
+    let mut keys_total = 0usize;
     let mut session = LowerSession::new(roots, false);
     loop {
-        match session.step(&fe.session, fe.sched.stages()) {
-            Ok(p) => return Ok(p),
+        let t0 = std::time::Instant::now();
+        let res = session.step(&fe.session, fe.sched.stages());
+        step_time += t0.elapsed();
+        match res {
+            Ok(p) => {
+                if timing {
+                    eprintln!(
+                        "[timing] lower: waves={waves} keys={keys_total} step={:.1}ms sched(fe.run)={:.1}ms total={:.1}ms",
+                        step_time.as_secs_f64() * 1000.0,
+                        sched_time.as_secs_f64() * 1000.0,
+                        (step_time + sched_time).as_secs_f64() * 1000.0,
+                    );
+                }
+                return Ok(p);
+            }
             Err(LowerStop::Fail(e)) => return Err(e),
             Err(LowerStop::Need(keys)) => {
-                if !matches!(fe.run(&keys), Outcome::Done) {
+                waves += 1;
+                keys_total += keys.len();
+                let ts = std::time::Instant::now();
+                let out = fe.run(&keys);
+                sched_time += ts.elapsed();
+                if !matches!(out, Outcome::Done) {
                     return Err("lowering waits on a stage that can't be reached".to_owned());
                 }
             }
@@ -282,8 +305,8 @@ impl LowerSession {
                     Err(e) => return Err(e),
                 }
                 // a function of another library: its library's name too
-                if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
-                    match reached(s, stages, ext.library, EntityStage::Header, "its library didn't check") {
+                if let Some(Header::Function(FnHeader { extern_: Some(crate::types::header::Extern { library: Some(library), .. }), .. })) = s.entities.header(inst.f) {
+                    match reached(s, stages, *library, EntityStage::Header, "its library didn't check") {
                         Ok(()) => {}
                         Err(LowerStop::Need(k)) => {
                             push_unique(&mut missing, k);
@@ -370,8 +393,8 @@ impl LowerSession {
         }
         // the library symbols named before their library was known: check all headers before mutating `unchecked`
         for &e in &lw.unchecked {
-            if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(e) {
-                match reached(s, stages, ext.library, EntityStage::Header, "its library didn't check") {
+            if let Some(Header::Function(FnHeader { extern_: Some(crate::types::header::Extern { library: Some(library), .. }), .. })) = s.entities.header(e) {
+                match reached(s, stages, *library, EntityStage::Header, "its library didn't check") {
                     Ok(()) => {}
                     Err(LowerStop::Need(k)) => push_unique(&mut missing, k),
                     Err(e) => return Err(e),
@@ -602,7 +625,7 @@ fn agree(s: &Session, symbol: &str, a: EntityId, b: EntityId) -> Result<(), Stri
     }
     let of = |e: EntityId| match s.entities.header(e) {
         Some(Header::Function(FnHeader { extern_: Some(ext), .. })) => {
-            let lib = match s.entities.header(ext.library) {
+            let lib = match ext.library.and_then(|l| s.entities.header(l)) {
                 Some(Header::Library(l)) => l.clone(),
                 _ => String::new(),
             };
@@ -1140,7 +1163,7 @@ impl Lowerer {
         // a function of another library is its symbol there; two declarations of it from one library are one
         if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
             // what it says of the symbol (its library, `@pure`) is checked once its library is known
-            if matches!(s.entities.header(ext.library), Some(Header::Library(_))) {
+            if ext.library.is_none_or(|l| matches!(s.entities.header(l), Some(Header::Library(_)))) {
                 self.agrees(s, inst.f)?;
             } else {
                 self.unchecked.push(inst.f);
@@ -1327,8 +1350,9 @@ impl Lowerer {
                 .zip(&params)
                 .filter_map(|(p, &t)| Some((ids.get(p.name), t?)))
                 .collect();
-            let lib = match s.entities.header(ext.library) {
-                Some(Header::Library(l)) if !l.is_empty() => l.as_str(),
+            let lib = match ext.library.map(|l| s.entities.header(l)) {
+                None => None,
+                Some(Some(Header::Library(l))) if !l.is_empty() => Some(l.as_str()),
                 // reported where the library is declared
                 _ => return Err(FnFail::Fail(format!("`{name}`'s library has no name"))),
             };
@@ -1336,10 +1360,11 @@ impl Lowerer {
             fx.locate(b, source, func);
             let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
             let mut f = b.func(name);
-            f.args(&args)
-                .returns(&returns)
-                .attr("lib", Attr::str(lib))
-                .attr("cc", Attr::str(ext.cc.as_str()))
+            f.args(&args).returns(&returns);
+            if let Some(lib) = lib {
+                f.attr("lib", Attr::str(lib));
+            }
+            f.attr("cc", Attr::str(ext.cc.as_str()))
                 .attr("symbol", Attr::str(ext.symbol.as_str()));
             if ext.pure {
                 f.attr("pure", Attr::unit());

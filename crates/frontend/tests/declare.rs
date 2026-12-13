@@ -170,9 +170,16 @@ fn a_name_two_globs_declare_is_ambiguous_and_a_miss_suggests() {
     ]);
     assert!(report.is_empty(), "{report}");
     assert!(matches!(find(&fe, files[0], "both"), Lookup::Ambiguous(m) if m.as_slice() == [files[1], files[2]]));
+    assert_eq!(find(&fe, files[0], "lenght"), Lookup::Missing);
+    let typo = fe.session.stores.identifiers().intern("lenght");
     assert_eq!(
-        find(&fe, files[0], "lenght"),
-        Lookup::Missing { suggestion: Some("length".into()) }
+        dark_lang_frontend::names::scope::suggest_in_scope(
+            &fe.session.sources,
+            &fe.session.entities,
+            files[0],
+            typo,
+        ),
+        Some("length".into()),
     );
 }
 

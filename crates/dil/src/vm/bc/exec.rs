@@ -345,7 +345,6 @@ impl Vm {
                         ctx: &bc.unit.ctx,
                         module: &bc.unit.module,
                         regs: &mut tmp[..],
-                        value_base: bc.code.value_base(),
                         name: &instr.name,
                         unit: &bc.unit,
                         func: bc.func,

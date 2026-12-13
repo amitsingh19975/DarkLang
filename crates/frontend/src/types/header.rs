@@ -450,7 +450,8 @@ pub struct Export {
 /// A function of another library (`@extern`): which library, its symbol there, and how it is called.
 #[derive(Debug, Clone)]
 pub struct Extern {
-    pub library: EntityId,
+    /// The library it is in; none for a symbol that whatever links or hosts the program provides.
+    pub library: Option<EntityId>,
     pub symbol: String,
     /// The calling convention's name as the IR writes it (`dark`, the language's own and the default; `c`; a platform's).
     pub cc: String,
@@ -2050,17 +2051,23 @@ fn extern_(
     if params.iter().any(|p| p.kind != ParamKind::Run || p.bound.is_some() || p.binder.is_some() || open(p.ty)) || result.is_some_and(open) {
         return fail(f, at, Problem::ExportGeneric(name));
     }
-    let usage = "a library, then `name = \"...\"` and `cc = .c` as it needs them";
+    let usage = "a library if it is in one, then `name = \"...\"` and `cc = .c` as it needs them";
     let help = |s: &str| format!("{s}: `@extern(libc, name = \"malloc\", cc = .c)`");
-    // the library: the first argument, a name
-    let Some(lib_node) = first.filter(|&a| tree.kind(a) == K::Name) else {
-        return fail(f, at, Problem::ExternArguments(usage, help("the library comes first")));
-    };
-    let lib_id = f.ident(env.file, lib_node).0;
-    let library = match crate::names::scope::lookup_fast(&f.s.sources, &f.s.entities, env.file, lib_id) {
-        crate::names::scope::Lookup::Found(ids) if ids.len() == 1 && f.s.entities.get(ids[0]).kind == EntityKind::Library => ids[0],
-        crate::names::scope::Lookup::Wait(file) => return Err(f.wait_declared(file)),
-        _ => return fail(f, tree.span(lib_node).start_index(), Problem::ExternLibrary(f.text(lib_id).to_string())),
+    // the library: a first argument that is a name; left out, the symbol is for the linker or the host to provide
+    let lib_node = first.filter(|&a| tree.kind(a) == K::Name);
+    if lib_node.is_none() && !first.is_some_and(|a| tree.kind(a) == K::NamedArg) {
+        return fail(f, at, Problem::ExternArguments(usage, help("a library, or `name` and `cc` alone")));
+    }
+    let library = match lib_node {
+        Some(lib_node) => {
+            let lib_id = f.ident(env.file, lib_node).0;
+            Some(match crate::names::scope::lookup(&f.s.sources, &f.s.entities, env.file, lib_id) {
+                crate::names::scope::Lookup::Found(ids) if ids.len() == 1 && f.s.entities.get(ids[0]).kind == EntityKind::Library => ids[0],
+                crate::names::scope::Lookup::Wait(file) => return Err(f.wait_declared(file)),
+                _ => return fail(f, tree.span(lib_node).start_index(), Problem::ExternLibrary(f.text(lib_id).to_string())),
+            })
+        }
+        None => None,
     };
     let mut symbol = name.clone();
     let mut cc = "dark".to_string();
@@ -2068,7 +2075,7 @@ fn extern_(
         tree.kind(p) == K::Name && tree.token(p).is_some_and(|t| tokens.get_kind(t) == Tok::Identifier && tokens.get_identifier(t) == f.s.common.extern_)
     }));
     if let Some(attr) = attr {
-        for arg in tree.nodes(attr).skip(2) {
+        for arg in tree.nodes(attr).skip(1 + usize::from(library.is_some())) {
             let arg_at = tree.span(arg).start_index();
             if tree.kind(arg) != K::NamedArg {
                 return fail(f, arg_at, Problem::ExternArguments(usage, help("one library, then named arguments")));

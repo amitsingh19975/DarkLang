@@ -222,7 +222,7 @@ impl<'a> Checker<'a> {
             let count = hit.len();
             return self.emit_not_a_value(n, first_ent, count, None);
         }
-        match self.lookup_module(id, true) {
+        match self.lookup_module(id) {
             Lookup::Found(ids) if ids.len() == 1 => {
                 let e = ids[0];
                 self.side.resolve(n, Resolution::Entity(e));
@@ -238,10 +238,11 @@ impl<'a> Checker<'a> {
                 self.problem(n, Problem::Fold(FoldProblem::AmbiguousName { name }))
             }
             Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
-            Lookup::Missing { suggestion } => {
+            Lookup::Missing => {
                 if let Some(val) = self.try_ident_resolver_value(n, id)? {
                     return Ok(val);
                 }
+                let suggestion = self.suggest_module(id);
                 let name = self.text(n);
                 self.problem(n, Problem::Fold(FoldProblem::UnknownName { name, suggestion }))
             }
@@ -2673,7 +2674,7 @@ impl<'a> Checker<'a> {
                 let found_entity = if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
                     (hit.len() == 1).then_some(hit[0])
                 } else {
-                    match self.lookup_module(id, false) {
+                    match self.lookup_module(id) {
                         Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
                         Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
                         _ => None,

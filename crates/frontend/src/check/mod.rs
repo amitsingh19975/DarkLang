@@ -182,6 +182,8 @@ pub(crate) struct ResolvedOp {
 #[derive(Default)]
 pub struct CheckCaches {
     pub(crate) lookups: FastMap<(FileId, IdentifierId), SmallVec<[EntityId; 4]>>,
+    /// Cached `fn.ident` resolvers visible per file (empty for almost all files, avoiding repeated import-tree walks).
+    pub(crate) ident_resolvers: FastMap<FileId, SmallVec<[EntityId; 8]>>,
     /// Cached file-level plain type names (`Point`, `i32`, `Shape`, `type`) -> `TypeId`, shared by `HeaderTask` and `Checker`.
     pub(crate) type_names: FastMap<(FileId, IdentifierId), TypeId>,
     /// Cached 0- or 1-parameter `Type::Fn` types keyed by `(param_or_invalid, result, thin)` for fast closure/header typing.
@@ -1688,20 +1690,21 @@ impl<'a> Checker<'a> {
 
     /// Module-level name lookup with session cache for `Lookup::Found` hits (arch section 9).
     #[inline]
-    pub(super) fn lookup_module(&mut self, id: IdentifierId, want_suggestion: bool) -> crate::names::scope::Lookup {
-        use crate::names::scope::{Lookup, lookup, lookup_fast};
+    pub(super) fn lookup_module(&mut self, id: IdentifierId) -> crate::names::scope::Lookup {
+        use crate::names::scope::{Lookup, lookup};
         if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
             return Lookup::Found(SmallVec::from_slice(hit));
         }
-        let res = if want_suggestion {
-            lookup(&self.s.sources, &self.s.entities, self.walk.file, id)
-        } else {
-            lookup_fast(&self.s.sources, &self.s.entities, self.walk.file, id)
-        };
+        let res = lookup(&self.s.sources, &self.s.entities, self.walk.file, id);
         if let Lookup::Found(ref ids) = res {
             self.caches.lookups.insert((self.walk.file, id), SmallVec::from_slice(ids));
         }
         res
+    }
+
+    /// Did-you-mean suggestion for an unknown module-level name; call only when emitting a diagnostic.
+    pub(super) fn suggest_module(&self, id: IdentifierId) -> Option<String> {
+        crate::names::scope::suggest_in_scope(&self.s.sources, &self.s.entities, self.walk.file, id)
     }
 
     /// The type the library binds to a default literal path.
@@ -2149,7 +2152,7 @@ impl<'a> Checker<'a> {
             if let Some(&ty) = self.caches.type_names.get(&(self.walk.file, id)) {
                 return Ok(SuffixTarget::Type(ty));
             }
-            let found = match self.lookup_module(id, false) {
+            let found = match self.lookup_module(id) {
                 crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
                 crate::names::scope::Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
                 _ => None,
@@ -2357,6 +2360,7 @@ impl<'a> Checker<'a> {
         let (folded, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
+            folder.silent = true;
             let res = folder.fold(&env, cond);
             (res, folder.emitted_diags)
         };

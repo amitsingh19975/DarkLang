@@ -160,8 +160,31 @@ impl FinishCx<'_, '_> {
         self.conv.ctx
     }
 
-    /// Every converted op of this dialect.
+    /// Every converted op of this dialect (scoped to the region converted by `convert_region_into` when applicable).
     pub fn ops(&self) -> Vec<OpId> {
+        if let Some(root_region) = self.conv.scope_region {
+            fn walk_region(
+                module: &crate::parser::ir::module::Module,
+                region: crate::parser::ir::ids::RegionId,
+                dialect: crate::parser::ir::dialect::reg::DialectId,
+                out: &mut Vec<OpId>,
+            ) {
+                for &block in &module.region(region).blocks {
+                    for op_id in module.block_ops(block) {
+                        let op = module.op(op_id);
+                        if op.dialect == dialect {
+                            out.push(op_id);
+                        }
+                        for &inner in &op.regions {
+                            walk_region(module, inner, dialect, out);
+                        }
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk_region(&self.conv.module, root_region, self.dialect, &mut out);
+            return out;
+        }
         self.conv
             .module
             .ops

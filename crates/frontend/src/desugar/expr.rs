@@ -1211,7 +1211,7 @@ impl<'a> Desugarer<'a> {
             && t.kind(t.child(callee, 0)) == K::Name
             && let Some(base_id) = self.ident(t.child(callee, 0))
             && let crate::names::scope::Lookup::Found(ids) =
-                crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, self.file, base_id)
+                crate::names::scope::lookup(&self.s.sources, &self.s.entities, self.file, base_id)
             && ids.len() == 1
             && self.s.entities.get(ids[0]).kind
                 == EntityKind::Import(crate::units::entity::Import::Compiler)
@@ -1295,7 +1295,7 @@ impl<'a> Desugarer<'a> {
                 && t.kind(t.child(parent, 0)) == K::Name
                 && let Some(root_id) = self.ident(t.child(parent, 0))
                 && let crate::names::scope::Lookup::Found(ids) =
-                    crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, self.file, root_id)
+                    crate::names::scope::lookup(&self.s.sources, &self.s.entities, self.file, root_id)
                 && ids.len() == 1
                 && self.s.entities.get(ids[0]).kind
                     == EntityKind::Import(crate::units::entity::Import::Compiler)

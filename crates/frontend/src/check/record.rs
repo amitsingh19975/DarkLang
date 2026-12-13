@@ -14,7 +14,7 @@ use super::{CalleeDesc, Checker, Problem, SubjectKind, Val, Visit, first};
 use crate::comptime::fold::Problem as FoldProblem;
 use crate::comptime::value::{CtValue, CtVisibility};
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, Offered, offered_fast, suggest};
+use crate::names::scope::{Lookup, Offered, offered, suggest, suggest_offered};
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::{Header, Mode, RecordHeader};
 use crate::types::ty::Type;
@@ -475,7 +475,7 @@ impl<'a> Checker<'a> {
             let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
             if t.local(base_id, base).is_none() {
                 let s = self.s;
-                match self.lookup_module(base_id, false) {
+                match self.lookup_module(base_id) {
                     Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
                         EntityKind::Enum if name != s.common.info => return self.enum_member(ids[0], field, name),
                         _ => {}
@@ -499,7 +499,7 @@ impl<'a> Checker<'a> {
                 {
                     let cid = self.tokens.get_identifier(ctok);
                     if t.local(cid, callee).is_none() {
-                        match self.lookup_module(cid, false) {
+                        match self.lookup_module(cid) {
                             Lookup::Found(ids)
                                 if ids.len() == 1
                                     && crate::types::traits::is_trait(self.s.entities.get(ids[0]).kind) =>
@@ -800,7 +800,7 @@ impl<'a> Checker<'a> {
     /// `m.x` through a module alias (`m :: use .m`): the module's declaration, as a value.
     fn module_member(&mut self, n: NodeId, field: NodeId, m: FileId, name: IdentifierId) -> Visit {
         let s = self.s;
-        match offered_fast(&s.sources, &s.entities, m, name, self.walk.file) {
+        match offered(&s.sources, &s.entities, m, name, self.walk.file) {
             Offered::Found(ids) if ids.len() == 1 => {
                 self.side.resolve(n, Resolution::Entity(ids[0]));
                 if matches!(s.entities.get(ids[0]).kind, EntityKind::Import(Import::Module(_))) {
@@ -825,10 +825,7 @@ impl<'a> Checker<'a> {
                 self.report(field, Problem::PrivateField(format!("`{fname}` is private to its {scope}")))
             }
             _ => {
-                let suggestion = match crate::names::scope::offered(&s.sources, &s.entities, m, name, self.walk.file) {
-                    Offered::Missing { suggestion } => suggestion,
-                    _ => None,
-                };
+                let suggestion = suggest_offered(&s.sources, &s.entities, m, name, self.walk.file);
                 let name = s.stores.identifiers().get(name).to_string();
                 self.report(field, Problem::Fold(FoldProblem::UnknownName { name, suggestion }))
             }
@@ -1189,7 +1186,7 @@ impl<'a> Checker<'a> {
                     };
                 }
                 let s = self.s;
-                match self.lookup_module(id, false) {
+                match self.lookup_module(id) {
                     Lookup::Found(ids) if ids.len() == 1 && s.entities.get(ids[0]).kind == EntityKind::Variable => {
                         if let Some(ty) = self.current_context(n, ids[0]) {
                             return Ok(ty);

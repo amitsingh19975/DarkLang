@@ -201,6 +201,7 @@ pub fn convert_region_into(
     }
     c.local_types.pop();
     c.scopes.pop();
+    c.scope_region = region;
     c.resolve_symbols();
     c.finish_dialects();
     (c.module, region, c.has_error)
@@ -288,6 +289,9 @@ pub(crate) struct Converter<'a> {
         [std::cell::RefCell<HashMap<String, crate::parser::ir::dialect::reg::DialectId>>; 4],
     /// Interned identifiers, so the shared pool is asked once per distinct name, not per use.
     idents: std::cell::RefCell<HashMap<String, dark_lang_common::value_store::IdentifierId>>,
+    /// When set (by `convert_region_into`), `FinishCx::ops()` only walks ops inside this region
+    /// rather than rescanning the entire module arena (`O(N^2)`).
+    pub(super) scope_region: Option<crate::parser::ir::ids::RegionId>,
 }
 
 impl<'a> Converter<'a> {
@@ -315,6 +319,7 @@ impl<'a> Converter<'a> {
             alias_syms: Vec::new(),
             cur_block: BlockId::INVALID,
             used_dialects: Vec::new(),
+            scope_region: None,
             loc_alias_depth: 0,
             reported: 0,
             local_types: Vec::new(),

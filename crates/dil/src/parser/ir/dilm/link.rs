@@ -124,6 +124,37 @@ impl Module {
         Ok(LinkReport { module: nested, loaded: state.loaded, declarations: state.declarations })
     }
 
+    /// Loads every item of a standalone `.dilm` file directly into this module's top-level block,
+    /// preserving original symbol names (used to load cached build-runner modules into the VM).
+    pub fn load_dilm(&mut self, ctx: &Context, file: &DilmFile) -> Result<LinkReport, DilmError> {
+        file.check_dialects(ctx, self)?;
+        let upgrades = upgrade::Plan::new(ctx, self, file)?;
+        let root = self.root;
+        let region = self.ops[root].regions[0];
+        let block = self.regions[region].blocks[0];
+        let mut state = State {
+            file,
+            alias: "",
+            nested: root,
+            block,
+            bodies: Bodies::All,
+            upgrades,
+            loaded: Vec::new(),
+            declarations: Vec::new(),
+            active: Vec::new(),
+            done: AHashSet::new(),
+        };
+        let mut want: VecDeque<String> = file.items().iter().map(|i| i.name.clone()).collect();
+        let mut seen: AHashSet<String> = AHashSet::new();
+        while let Some(name) = want.pop_front() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            self.link_item(ctx, &mut state, &name, &mut want)?;
+        }
+        Ok(LinkReport { module: root, loaded: state.loaded, declarations: state.declarations })
+    }
+
     /// Reads one item, after the items its types name, and queues the ones it refers to.
     fn link_item(&mut self, ctx: &Context, st: &mut State, name: &str, want: &mut VecDeque<String>) -> Result<(), DilmError> {
         if st.done.contains(name) {

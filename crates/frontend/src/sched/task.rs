@@ -606,7 +606,14 @@ impl DeclareTask {
                         .error(check.at, PrivateImport::diag(&name, &check.module, to))
                         .found_at_loc(check.at, diag_msg!(found(&name) " is private to its " code(to)))
                 }
-                Offered::Missing { suggestion } => {
+                Offered::Missing => {
+                    let suggestion = crate::names::scope::suggest_offered(
+                        &s.sources,
+                        &s.entities,
+                        from,
+                        item,
+                        self.file,
+                    );
                     let label = match &suggestion {
                         Some(s) => diag_msg!("not found in " code(&check.module) " (did you mean " expected(s) "?)"),
                         None => diag_msg!("no item " found(&name) " exported by " code(&check.module)),

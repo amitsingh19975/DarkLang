@@ -687,13 +687,35 @@ pub struct BlockCode {
 }
 
 /// A function: its blocks (the first is the entry) and the size of its register file.
+/// Maps each `ValueId` defined in a function to a dense register slot `0..slots`.
+#[derive(Clone)]
+pub(crate) enum SlotMap {
+    /// Contiguous range (`high - low + 1 <= 2 * count + 16`): O(1) subtraction, zero hashing.
+    Dense { base: u32, len: usize },
+    /// Sparse `ValueId`s (e.g. builder-declared params + late pass-inserted values): compact `0..N` slots.
+    Sparse(dark_lang_adt::map::FastMap<u32, u32>),
+}
+
+impl SlotMap {
+    #[inline(always)]
+    pub(crate) fn get(&self, value: ValueId) -> Option<usize> {
+        match self {
+            SlotMap::Dense { base, len } => {
+                let at = value.index().checked_sub(*base)? as usize;
+                (at < *len).then_some(at)
+            }
+            SlotMap::Sparse(map) => map.get(&value.index()).map(|&s| s as usize),
+        }
+    }
+}
+
 pub struct FuncCode {
     pub blocks: Vec<BlockCode>,
-    /// Slots of the register file (one per value the function defines, in a range of value ids).
+    /// Slots of the register file (one per value the function defines).
     pub slots: usize,
     /// The values the function defines, with their slots (what a debugger shows).
     pub defined: Vec<(ValueId, usize)>,
-    value_base: u32,
+    slot_map: SlotMap,
     block_base: u32,
     block_index: Vec<u32>,
     /// How many times each block was entered by a branch, and how many times the function was called, in the interpreter (what a JIT reads to find the
@@ -768,10 +790,29 @@ impl FuncCode {
             }
         }
         walk(module, region, &mut note);
-        let (value_base, slots) = match outer {
-            Some(outer) => (outer.value_base, outer.slots),
-            None if low == u32::MAX => (0, 0),
-            None => (low, (high - low + 1) as usize),
+        let (slot_map, slots) = match outer {
+            Some(outer) => (outer.slot_map.clone(), outer.slots),
+            None if low == u32::MAX => (SlotMap::Dense { base: 0, len: 0 }, 0),
+            None => {
+                let span = (high - low + 1) as usize;
+                if span <= ids.len().saturating_mul(2).saturating_add(16) {
+                    (SlotMap::Dense { base: low, len: span }, span)
+                } else {
+                    let mut map = dark_lang_adt::map::FastMap::with_capacity_and_hasher(
+                        ids.len(),
+                        Default::default(),
+                    );
+                    let mut next = 0u32;
+                    for &v in &ids {
+                        map.entry(v.index()).or_insert_with(|| {
+                            let s = next;
+                            next += 1;
+                            s
+                        });
+                    }
+                    (SlotMap::Sparse(map), next as usize)
+                }
+            }
         };
 
         let block_base = blocks.iter().map(|b| b.index()).min().expect("not empty");
@@ -784,7 +825,7 @@ impl FuncCode {
                 .block(block)
                 .args
                 .iter()
-                .map(|a| (a.index() - value_base) as usize)
+                .map(|&a| slot_map.get(a).expect("block arg in slot_map"))
                 .collect();
             let instrs = module
                 .block_ops(block)
@@ -805,7 +846,7 @@ impl FuncCode {
             Some(outer) => outer.defined.clone(),
             None => ids
                 .iter()
-                .map(|&v| (v, (v.index() - value_base) as usize))
+                .map(|&v| (v, slot_map.get(v).expect("defined value in slot_map")))
                 .collect(),
         };
         let n_blocks = out.len();
@@ -813,7 +854,7 @@ impl FuncCode {
             blocks: out,
             slots,
             defined,
-            value_base,
+            slot_map,
             block_base,
             block_index,
             entries: (0..n_blocks).map(|_| Default::default()).collect(),
@@ -1200,9 +1241,9 @@ impl FuncCode {
     }
 
     /// The slot of a value of this function.
+    #[inline(always)]
     pub fn slot(&self, value: ValueId) -> Option<usize> {
-        let at = value.index().checked_sub(self.value_base)? as usize;
-        (at < self.slots).then_some(at)
+        self.slot_map.get(value)
     }
 
     /// The plan for native code that continues the function from block number `header`, made once.
@@ -1238,10 +1279,6 @@ impl FuncCode {
             count.load(std::sync::atomic::Ordering::Relaxed).wrapping_add(1),
             std::sync::atomic::Ordering::Relaxed,
         );
-    }
-
-    pub fn value_base(&self) -> u32 {
-        self.value_base
     }
 }
 

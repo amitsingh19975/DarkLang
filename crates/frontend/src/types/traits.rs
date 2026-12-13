@@ -717,7 +717,7 @@ fn eval_where_part(
             let args: smallvec::SmallVec<[NodeId; 4]> = tree.nodes(w).skip(1).collect();
             if tree.kind(callee) == K::Name && !args.is_empty() {
                 let id = tokens.get_identifier(tree.token(callee).expect("a name"));
-                match crate::names::scope::lookup_fast(&s.sources, &s.entities, file, id) {
+                match crate::names::scope::lookup(&s.sources, &s.entities, file, id) {
                     crate::names::scope::Lookup::Found(ids)
                         if ids.len() == 1 && is_trait(s.entities.get(ids[0]).kind) =>
                     {

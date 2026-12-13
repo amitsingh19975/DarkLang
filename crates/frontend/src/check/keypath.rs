@@ -9,7 +9,7 @@ use super::{Checker, Problem, Val, Visit};
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
 use crate::comptime::value::{CtKeyPath, CtValue, KeyPathStep};
 use crate::ids::{EntityId, TypeId};
-use crate::names::scope::{Lookup, Offered, offered_fast, suggest};
+use crate::names::scope::{Lookup, Offered, offered, suggest};
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::{Header, ParamKind, RecordHeader};
 use crate::types::layout::{KeyPathOffsetErr, Sizer};
@@ -282,7 +282,7 @@ impl<'a> Checker<'a> {
             return Ok((*t, &children[1..]));
         }
         // Look up in current module: might be a module alias (`\core.syntax.Span.line`) or a type (`\Point.x`)
-        let mod_file = match self.lookup_module(id, false) {
+        let mod_file = match self.lookup_module(id) {
             Lookup::Found(ids) if ids.len() == 1 => match self.s.entities.get(ids[0]).kind {
                 EntityKind::Import(Import::Module(m)) => Some(m),
                 _ => None,
@@ -302,7 +302,7 @@ impl<'a> Checker<'a> {
                 K::Name => {
                     let s_at = self.tree.token(step).expect("step name");
                     let s_id = self.tokens.get_identifier(s_at);
-                    match offered_fast(&self.s.sources, &self.s.entities, cur_mod, s_id, self.walk.file) {
+                    match offered(&self.s.sources, &self.s.entities, cur_mod, s_id, self.walk.file) {
                         Offered::Wait(w) => return Err(Visit::Wait(self.declared_key(w))),
                         Offered::Found(ids) if ids.len() == 1 => {
                             let e = ids[0];
@@ -335,7 +335,7 @@ impl<'a> Checker<'a> {
                     // e.g. `\core.option.Option(i32).some`
                     let callee = self.tree.child(step, 0);
                     let c_id = self.tokens.get_identifier(self.tree.token(callee).expect("callee name"));
-                    let e = match offered_fast(&self.s.sources, &self.s.entities, cur_mod, c_id, self.walk.file) {
+                    let e = match offered(&self.s.sources, &self.s.entities, cur_mod, c_id, self.walk.file) {
                         Offered::Wait(w) => return Err(Visit::Wait(self.declared_key(w))),
                         Offered::Found(ids) if ids.len() == 1 => ids[0],
                         _ => {

@@ -8,7 +8,7 @@ use super::{CalleeDesc, Checker, DefaultType, Method, OpKey, Problem, ResolvedOp
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, Offered, offered, offered_fast, suggest};
+use crate::names::scope::{Lookup, Offered, offered, suggest, suggest_offered};
 use crate::syntax::{NodeId, NodeKind as K};
 use crate::types::header::Header;
 use crate::types::ty::Type;
@@ -75,7 +75,7 @@ impl<'a> Checker<'a> {
                 return self.overloaded_call(n, &candidates);
             }
         } else {
-            match self.lookup_module(id, true) {
+            match self.lookup_module(id) {
                 Lookup::Found(ids) if ids.len() == 1 => ids[0],
                 Lookup::Found(ids) => {
                     let candidates: SmallVec<[EntityId; 4]> = ids
@@ -89,7 +89,8 @@ impl<'a> Checker<'a> {
                     let name = self.text(callee);
                     return self.report(callee, Problem::Fold(FoldProblem::AmbiguousName { name }));
                 }
-                Lookup::Missing { suggestion } => {
+                Lookup::Missing => {
+                    let suggestion = self.suggest_module(id);
                     let name = self.text(callee);
                     return self.report(callee, Problem::Fold(FoldProblem::UnknownName { name, suggestion }));
                 }
@@ -344,7 +345,7 @@ impl<'a> Checker<'a> {
                 if t.local(id, node).is_some() {
                     return Ok(None);
                 }
-                match self.lookup_module(id, false) {
+                match self.lookup_module(id) {
                     Lookup::Found(ids) if ids.len() == 1 => match self.s.entities.get(ids[0]).kind {
                         EntityKind::Import(Import::Module(m)) => Ok(Some(m)),
                         _ => Ok(None),
@@ -360,7 +361,7 @@ impl<'a> Checker<'a> {
                 };
                 let Some(at) = t.token(field) else { return Ok(None) };
                 let name = self.tokens.get_identifier(at);
-                match offered_fast(&self.s.sources, &self.s.entities, parent_mod, name, self.walk.file) {
+                match offered(&self.s.sources, &self.s.entities, parent_mod, name, self.walk.file) {
                     Offered::Found(ids) if ids.len() == 1 => match self.s.entities.get(ids[0]).kind {
                         EntityKind::Import(Import::Module(m)) => Ok(Some(m)),
                         _ => Ok(None),
@@ -376,7 +377,7 @@ impl<'a> Checker<'a> {
     /// `m.f(a, b)`: calls a function, overloaded function set, type constructor, or trait exported by module `m`.
     fn module_call(&mut self, n: NodeId, callee: NodeId, field: NodeId, m: FileId, name: IdentifierId) -> Visit {
         let s = self.s;
-        match offered_fast(&s.sources, &s.entities, m, name, self.walk.file) {
+        match offered(&s.sources, &s.entities, m, name, self.walk.file) {
             Offered::Found(ids) if ids.len() == 1 => self.call_entity(n, callee, ids[0]),
             Offered::Found(ids) => {
                 let candidates: SmallVec<[EntityId; 4]> = ids
@@ -398,11 +399,8 @@ impl<'a> Checker<'a> {
                 };
                 self.report(field, Problem::PrivateField(format!("`{fname}` is private to its {scope}")))
             }
-            Offered::Missing { .. } => {
-                let suggestion = match offered(&s.sources, &s.entities, m, name, self.walk.file) {
-                    Offered::Missing { suggestion } => suggestion,
-                    _ => None,
-                };
+            Offered::Missing => {
+                let suggestion = suggest_offered(&s.sources, &s.entities, m, name, self.walk.file);
                 let fname = s.stores.identifiers().get(name).to_string();
                 self.report(field, Problem::Fold(FoldProblem::UnknownName { name: fname, suggestion }))
             }
@@ -424,7 +422,7 @@ impl<'a> Checker<'a> {
             let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
             if t.local(base_id, base).is_none() {
                 let s = self.s;
-                match self.lookup_module(base_id, false) {
+                match self.lookup_module(base_id) {
                     Lookup::Found(ids)
                         if ids.len() == 1
                             && matches!(s.entities.get(ids[0]).kind, EntityKind::Enum | EntityKind::Struct | EntityKind::Union) =>
@@ -763,7 +761,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let r = if found_methods.is_empty() {
-                    let candidates: SmallVec<[EntityId; 4]> = match self.lookup_module(name, false) {
+                    let candidates: SmallVec<[EntityId; 4]> = match self.lookup_module(name) {
                         Lookup::Found(ids) => ids
                             .into_iter()
                             .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
@@ -886,7 +884,7 @@ impl<'a> Checker<'a> {
                 Err(v) => return v,
             }
         }
-        let candidates: SmallVec<[EntityId; 4]> = match self.lookup_module(name, false) {
+        let candidates: SmallVec<[EntityId; 4]> = match self.lookup_module(name) {
             Lookup::Found(ids) => ids
                 .into_iter()
                 .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
@@ -912,7 +910,7 @@ impl<'a> Checker<'a> {
         if t.local(id, root).is_some() {
             return Ok(false);
         }
-        match self.lookup_module(id, false) {
+        match self.lookup_module(id) {
             Lookup::Found(ids) => Ok(ids.len() == 1
                 && self.s.entities.get(ids[0]).kind == EntityKind::Import(Import::Compiler)),
             Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),

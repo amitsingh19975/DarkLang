@@ -16,7 +16,7 @@ use dark_lang_common::index::Index;
 use super::Checker;
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, lookup_fast};
+use crate::names::scope::{Lookup, lookup};
 use crate::syntax::{NodeId, NodeKind as K};
 use crate::types::header::Header;
 
@@ -176,7 +176,7 @@ impl Checker<'_> {
             K::Call if tree.nodes(n).count() == 2 && tree.kind(tree.child(n, 0)) == K::Name => {
                 if let Some(at) = tree.token(tree.child(n, 0))
                     && let Lookup::Found(found) =
-                        lookup_fast(&self.s.sources, &self.s.entities, file, lexed.get_identifier(at))
+                        lookup(&self.s.sources, &self.s.entities, file, lexed.get_identifier(at))
                     && let [predicate] = found[..]
                 {
                     let of = self.render(file, tree.child(n, 1), written);

@@ -11,7 +11,7 @@ use crate::comptime::fold::{Env, Folder, Located, Problem, Stop};
 use crate::comptime::value::{CtDefault, CtValue};
 use dark_lang_common::index::Index as _;
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, lookup_fast};
+use crate::names::scope::{Lookup, lookup};
 use crate::syntax::{NodeId, NodeKind as K};
 use crate::types::header::Header;
 use crate::types::ty::Type;
@@ -73,7 +73,7 @@ fn named(f: &mut Folder<'_>, env: &Env, path: NodeId) -> Result<Option<EntityId>
     };
     let Some(at) = tree.token(name) else { return Ok(None) };
     let id = f.tokens(env.file).get_identifier(at);
-    match lookup_fast(&f.s.sources, &f.s.entities, file, id) {
+    match lookup(&f.s.sources, &f.s.entities, file, id) {
         Lookup::Found(ids) if ids.len() == 1 => Ok(Some(ids[0])),
         Lookup::Wait(file) => Err(f.wait_declared(file)),
         _ => Ok(None),

@@ -184,7 +184,7 @@ impl<'a> Checker<'a> {
                         (ids.len() == 1 && crate::types::traits::is_trait(self.s.entities.get(ids[0]).kind))
                             .then_some(ids[0])
                     } else {
-                        match crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, file, id) {
+                        match crate::names::scope::lookup(&self.s.sources, &self.s.entities, file, id) {
                             Lookup::Found(ids) => {
                                 let res = (ids.len() == 1
                                     && crate::types::traits::is_trait(self.s.entities.get(ids[0]).kind))
@@ -380,7 +380,7 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                         let id = tokens.get_identifier(tree.token(callee).expect("a name"));
-                        let pred = match crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, file, id) {
+                        let pred = match crate::names::scope::lookup(&self.s.sources, &self.s.entities, file, id) {
                             Lookup::Found(ids) if ids.len() == 1 => ids[0],
                             Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
                             _ => continue,
@@ -686,7 +686,7 @@ impl<'a> Checker<'a> {
                     return Ok(());
                 }
                 let id = tokens.get_identifier(t.token(callee).expect("a name"));
-                let pred = match crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, file, id) {
+                let pred = match crate::names::scope::lookup(&self.s.sources, &self.s.entities, file, id) {
                     Lookup::Found(ids) if ids.len() == 1 => ids[0],
                     Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
                     _ => return Ok(()),

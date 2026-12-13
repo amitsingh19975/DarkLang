@@ -488,12 +488,12 @@ impl<'a> Checker<'a> {
 
     /// Whether the expression `n` of `file` (an extension's `where`) names a trait.
     fn names_a_trait(&self, file: crate::ids::FileId, n: NodeId) -> bool {
-        use crate::names::scope::{Lookup, lookup_fast};
+        use crate::names::scope::{Lookup, lookup};
         let tree = self.s.sources.tree(file);
         let named = tree.kind(n) == K::Name
             && tree.token(n).is_some_and(|at| {
                 let id = self.s.sources.lexed(file).get_identifier(at);
-                matches!(lookup_fast(&self.s.sources, &self.s.entities, file, id), Lookup::Found(found)
+                matches!(lookup(&self.s.sources, &self.s.entities, file, id), Lookup::Found(found)
                     if found.iter().any(|&e| self.s.entities.get(e).kind == crate::units::entity::EntityKind::Trait))
             });
         named || tree.nodes(n).any(|c| self.names_a_trait(file, c))

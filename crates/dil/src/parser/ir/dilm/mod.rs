@@ -595,6 +595,9 @@ fn op_range(ctx: &Context, module: &Module, op: OpId) -> Option<SourceRange> {
             _ => {}
         }
     }
+    if !data.name_span.is_valid() {
+        return None;
+    }
     let span = module.spans.try_get(&data.name_span)?;
     if !span.is_valid() {
         return None;

@@ -104,7 +104,7 @@ fn syntax_enum_entity(s: &crate::session::Session, enum_name: &str) -> EntityId 
     };
     let syntax_file = s.entities.get(code_entity).file;
     let enum_id = s.stores.identifiers().intern(enum_name);
-    match crate::names::scope::lookup_fast(&s.sources, &s.entities, syntax_file, enum_id) {
+    match crate::names::scope::lookup(&s.sources, &s.entities, syntax_file, enum_id) {
         crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => ids[0],
         _ => EntityId::INVALID,
     }

@@ -241,8 +241,8 @@ pub enum Lookup {
     Found(SmallVec<[EntityId; 1]>),
     /// Several modules imported by `use m` declare it.
     Ambiguous(SmallVec<[FileId; 2]>),
-    /// Nothing visible is called that; the closest name that is, if one is close.
-    Missing { suggestion: Option<String> },
+    /// Nothing visible is called that.
+    Missing,
     /// A module it could come from isn't declared yet: wait for its `Declared` stage and look again.
     Wait(FileId),
 }
@@ -253,7 +253,7 @@ pub enum Offered {
     Found(SmallVec<[EntityId; 1]>),
     /// It declares the name, but keeps it to its package or file.
     Private(Visibility),
-    Missing { suggestion: Option<String> },
+    Missing,
     /// A module along the lookup or `use.export` chain isn't declared yet: wait for its `Declared` stage.
     Wait(FileId),
 }
@@ -397,14 +397,14 @@ pub fn visible_ident_resolvers(
     };
     let push_item_imports = |sc: &Scope, out: &mut SmallVec<[EntityId; 8]>| -> Result<(), FileId> {
         for &(module, item) in sc.imported_items() {
-            match offered_inner(sources, entities, module, item, from, false) {
+            match offered(sources, entities, module, item, from) {
                 Offered::Found(ids) => {
                     for e in ids {
                         push_if_visible(out, e);
                     }
                 }
                 Offered::Wait(w) => return Err(w),
-                Offered::Private(_) | Offered::Missing { .. } => {}
+                Offered::Private(_) | Offered::Missing => {}
             }
         }
         Ok(())
@@ -424,14 +424,14 @@ pub fn visible_ident_resolvers(
                 if !vis_allows(vis, same_pkg) {
                     continue;
                 }
-                match offered_inner(sources, entities, target_mod, item, from, false) {
+                match offered(sources, entities, target_mod, item, from) {
                     Offered::Found(ids) => {
                         for e in ids {
                             push_if_visible(out, e);
                         }
                     }
                     Offered::Wait(w) => return Err(w),
-                    Offered::Private(_) | Offered::Missing { .. } => {}
+                    Offered::Private(_) | Offered::Missing => {}
                 }
             }
         }
@@ -461,15 +461,10 @@ pub fn visible_ident_resolvers(
     Ok(out)
 }
 
-/// The name `name` in the module `from` (its own names, then its globs), computing a did-you-mean suggestion on miss.
+/// The name `name` in the module `from` (its own names, then its globs, then automatic preludes).
+/// Never computes did-you-mean suggestions; call [`suggest_in_scope`] only when emitting a diagnostic.
 pub fn lookup(sources: &Sources, entities: &Entities, from: FileId, name: IdentifierId) -> Lookup {
-    lookup_inner(sources, entities, from, name, true)
-}
-
-/// Like [`lookup`], but skips Levenshtein did-you-mean search when the caller does not report missing-name suggestions
-/// (e.g. probing whether a name is a type, module, operator, or assignable variable).
-pub(crate) fn lookup_fast(sources: &Sources, entities: &Entities, from: FileId, name: IdentifierId) -> Lookup {
-    lookup_inner(sources, entities, from, name, false)
+    lookup_inner(sources, entities, from, name)
 }
 
 #[inline]
@@ -492,7 +487,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
     for &e in scope.get(name) {
         match entities.get(e).kind {
             EntityKind::Import(Import::Item { from: module, item }) => {
-                match offered_inner(sources, entities, module, item, from, false) {
+                match offered(sources, entities, module, item, from) {
                     Offered::Found(ids) => {
                         for id in ids {
                             if !found.contains(&id) {
@@ -501,7 +496,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
                         }
                     }
                     Offered::Wait(w) => return Lookup::Wait(w),
-                    Offered::Private(_) | Offered::Missing { .. } => {}
+                    Offered::Private(_) | Offered::Missing => {}
                 }
             }
             _ => {
@@ -512,7 +507,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
         }
     }
     for &module in scope.globs() {
-        match offered_inner(sources, entities, module, name, from, false) {
+        match offered(sources, entities, module, name, from) {
             Offered::Found(ids) => {
                 for e in ids {
                     if !found.contains(&e) {
@@ -521,7 +516,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
                 }
             }
             Offered::Wait(w) => return Lookup::Wait(w),
-            Offered::Private(_) | Offered::Missing { .. } => {}
+            Offered::Private(_) | Offered::Missing => {}
         }
     }
     for &prelude in scope.preludes() {
@@ -532,7 +527,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
         for &e in pown {
             match entities.get(e).kind {
                 EntityKind::Import(Import::Item { from: module, item }) => {
-                    match offered_inner(sources, entities, module, item, from, false) {
+                    match offered(sources, entities, module, item, from) {
                         Offered::Found(ids) => {
                             for id in ids {
                                 if !found.contains(&id) {
@@ -541,7 +536,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
                             }
                         }
                         Offered::Wait(w) => return Lookup::Wait(w),
-                        Offered::Private(_) | Offered::Missing { .. } => {}
+                        Offered::Private(_) | Offered::Missing => {}
                     }
                 }
                 _ if visible(sources, entities, e, from) => {
@@ -553,7 +548,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
             }
         }
         for &module in pscope.globs() {
-            match offered_inner(sources, entities, module, name, from, false) {
+            match offered(sources, entities, module, name, from) {
                 Offered::Found(ids) => {
                     for id in ids {
                         if !found.contains(&id) {
@@ -562,7 +557,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
                     }
                 }
                 Offered::Wait(w) => return Lookup::Wait(w),
-                Offered::Private(_) | Offered::Missing { .. } => {}
+                Offered::Private(_) | Offered::Missing => {}
             }
         }
     }
@@ -602,12 +597,12 @@ fn lookup_in_prelude(
         for &e in own {
             match entities.get(e).kind {
                 EntityKind::Import(Import::Item { from: module, item }) => {
-                    match offered_inner(sources, entities, module, item, from, false) {
+                    match offered(sources, entities, module, item, from) {
                         Offered::Found(targets) => {
                             found.extend(targets.into_iter().filter(|&id| !is_affix(entities, id)));
                         }
                         Offered::Wait(w) => return Lookup::Wait(w),
-                        Offered::Private(_) | Offered::Missing { .. } => {}
+                        Offered::Private(_) | Offered::Missing => {}
                     }
                 }
                 _ if visible(sources, entities, e, from) && !is_affix(entities, e) => found.push(e),
@@ -621,7 +616,7 @@ fn lookup_in_prelude(
     let mut hit: Option<(FileId, SmallVec<[EntityId; 1]>)> = None;
     let mut others: SmallVec<[FileId; 2]> = SmallVec::new();
     for &module in pscope.globs() {
-        match offered_inner(sources, entities, module, name, from, false) {
+        match offered(sources, entities, module, name, from) {
             Offered::Found(ids) => {
                 let ids: SmallVec<[EntityId; 1]> =
                     ids.into_iter().filter(|&id| !is_affix(entities, id)).collect();
@@ -636,7 +631,7 @@ fn lookup_in_prelude(
                 }
             }
             Offered::Wait(w) => return Lookup::Wait(w),
-            Offered::Private(_) | Offered::Missing { .. } => {}
+            Offered::Private(_) | Offered::Missing => {}
         }
     }
     match hit {
@@ -645,7 +640,7 @@ fn lookup_in_prelude(
             Lookup::Ambiguous(others)
         }
         Some((_, ids)) => Lookup::Found(ids),
-        None => Lookup::Missing { suggestion: None },
+        None => Lookup::Missing,
     }
 }
 
@@ -654,7 +649,6 @@ fn lookup_inner(
     entities: &Entities,
     from: FileId,
     name: IdentifierId,
-    want_suggestion: bool,
 ) -> Lookup {
     let Some(scope) = sources.get(from).lookup_scope() else {
         return Lookup::Wait(from);
@@ -665,13 +659,13 @@ fn lookup_inner(
         for &e in own {
             match entities.get(e).kind {
                 EntityKind::Import(Import::Item { from: module, item }) => {
-                    match offered_inner(sources, entities, module, item, from, false) {
+                    match offered(sources, entities, module, item, from) {
                         Offered::Found(targets) => {
                             found.extend(targets.into_iter().filter(|&id| !is_affix(entities, id)));
                         }
                         Offered::Wait(w) => return Lookup::Wait(w),
                         // reported where the import is
-                        Offered::Private(_) | Offered::Missing { .. } => {}
+                        Offered::Private(_) | Offered::Missing => {}
                     }
                 }
                 _ if !is_affix(entities, e) => found.push(e),
@@ -687,7 +681,7 @@ fn lookup_inner(
     for &module in scope.globs() {
         // Never compute per-glob edit-distance suggestions here: a miss in one glob is normal when
         // another glob declares the name.
-        match offered_inner(sources, entities, module, name, from, false) {
+        match offered(sources, entities, module, name, from) {
             Offered::Found(ids) => {
                 let ids: SmallVec<[EntityId; 1]> =
                     ids.into_iter().filter(|&id| !is_affix(entities, id)).collect();
@@ -703,7 +697,7 @@ fn lookup_inner(
                 }
             }
             Offered::Wait(w) => return Lookup::Wait(w),
-            Offered::Private(_) | Offered::Missing { .. } => {}
+            Offered::Private(_) | Offered::Missing => {}
         }
     }
     match hit {
@@ -729,7 +723,7 @@ fn lookup_inner(
                     }
                     Lookup::Ambiguous(files) => return Lookup::Ambiguous(files),
                     Lookup::Wait(w) => return Lookup::Wait(w),
-                    Lookup::Missing { .. } => {}
+                    Lookup::Missing => {}
                 }
             }
             if let Some(ids) = p_hit {
@@ -741,40 +735,48 @@ fn lookup_inner(
                 }
                 return Lookup::Found(ids);
             }
-            let suggestion = if want_suggestion {
-                let ids = sources.lexed(from).value_store.identifiers();
-                let mut names: Vec<IdentifierId> = scope.names().collect();
-                let mut seen_mods: SmallVec<[FileId; 16]> = SmallVec::new();
-                for &module in scope.globs() {
-                    expand_reexports(sources, module, from, &mut seen_mods);
-                }
-                for &prelude in scope.preludes() {
-                    if let Some(pscope) = sources.get(prelude).scope.get() {
-                        names.extend(pscope.names());
-                        for &module in pscope.globs() {
-                            expand_reexports(sources, module, from, &mut seen_mods);
-                        }
-                    }
-                }
-                for module in seen_mods {
-                    if let Some(glob) = sources.get(module).scope.get() {
-                        names.extend(glob.names().filter(|&n| {
-                            glob.get(n)
-                                .iter()
-                                .any(|&e| visible(sources, entities, e, from) && !is_affix(entities, e))
-                        }));
-                    }
-                }
-                suggest(ids.get(name), names.iter().map(|&n| ids.get(n)))
-            } else {
-                None
-            };
-            Lookup::Missing { suggestion }
+            Lookup::Missing
         }
     }
 }
 
-/// What `module` offers code in the file `to` under `name` (with a did-you-mean suggestion on miss).
+/// Computes a did-you-mean suggestion for an unknown `name` in `from`.
+/// Only call this when actually emitting a diagnostic.
+pub fn suggest_in_scope(
+    sources: &Sources,
+    entities: &Entities,
+    from: FileId,
+    name: IdentifierId,
+) -> Option<String> {
+    let scope = sources.get(from).lookup_scope()?;
+    let ids = sources.lexed(from).value_store.identifiers();
+    let mut names: Vec<IdentifierId> = scope.names().collect();
+    let mut seen_mods: SmallVec<[FileId; 16]> = SmallVec::new();
+    for &module in scope.globs() {
+        expand_reexports(sources, module, from, &mut seen_mods);
+    }
+    for &prelude in scope.preludes() {
+        if let Some(pscope) = sources.get(prelude).scope.get() {
+            names.extend(pscope.names());
+            for &module in pscope.globs() {
+                expand_reexports(sources, module, from, &mut seen_mods);
+            }
+        }
+    }
+    for module in seen_mods {
+        if let Some(glob) = sources.get(module).scope.get() {
+            names.extend(glob.names().filter(|&n| {
+                glob.get(n)
+                    .iter()
+                    .any(|&e| visible(sources, entities, e, from) && !is_affix(entities, e))
+            }));
+        }
+    }
+    suggest(ids.get(name), names.iter().map(|&n| ids.get(n)))
+}
+
+/// What `module` offers code in the file `to` under `name`.
+/// Never computes did-you-mean suggestions; call [`suggest_offered`] only when emitting a diagnostic.
 pub fn offered(
     sources: &Sources,
     entities: &Entities,
@@ -782,30 +784,8 @@ pub fn offered(
     name: IdentifierId,
     to: FileId,
 ) -> Offered {
-    offered_inner(sources, entities, module, name, to, true)
-}
-
-/// Like [`offered`], without computing did-you-mean suggestions on miss.
-pub(crate) fn offered_fast(
-    sources: &Sources,
-    entities: &Entities,
-    module: FileId,
-    name: IdentifierId,
-    to: FileId,
-) -> Offered {
-    offered_inner(sources, entities, module, name, to, false)
-}
-
-fn offered_inner(
-    sources: &Sources,
-    entities: &Entities,
-    module: FileId,
-    name: IdentifierId,
-    to: FileId,
-    want_suggestion: bool,
-) -> Offered {
     let mut visited: SmallVec<[FileId; 8]> = SmallVec::new();
-    offered_visited(sources, entities, module, name, to, want_suggestion, &mut visited)
+    offered_visited(sources, entities, module, name, to, &mut visited)
 }
 
 fn offered_visited(
@@ -814,11 +794,10 @@ fn offered_visited(
     module: FileId,
     name: IdentifierId,
     to: FileId,
-    want_suggestion: bool,
     visited: &mut SmallVec<[FileId; 8]>,
 ) -> Offered {
     if visited.contains(&module) {
-        return Offered::Missing { suggestion: None };
+        return Offered::Missing;
     }
     visited.push(module);
     let Some(scope) = sources.get(module).scope.get() else {
@@ -841,7 +820,7 @@ fn offered_visited(
             }
             match ent.kind {
                 EntityKind::Import(Import::Item { from: target_mod, item: target_item }) => {
-                    match offered_visited(sources, entities, target_mod, target_item, to, false, visited) {
+                    match offered_visited(sources, entities, target_mod, target_item, to, visited) {
                         Offered::Found(targets) => {
                             for t in targets {
                                 if !found.contains(&t) {
@@ -853,7 +832,7 @@ fn offered_visited(
                         Offered::Private(v) => {
                             saw_private.get_or_insert(v);
                         }
-                        Offered::Missing { .. } => {}
+                        Offered::Missing => {}
                     }
                 }
                 _ => {
@@ -881,7 +860,7 @@ fn offered_visited(
                 if vis == Visibility::Package {
                     let mut probe_visited = visited.clone();
                     if matches!(
-                        offered_visited(sources, entities, target_mod, name, module, false, &mut probe_visited),
+                        offered_visited(sources, entities, target_mod, name, module, &mut probe_visited),
                         Offered::Found(_)
                     ) {
                         saw_private.get_or_insert(Visibility::Package);
@@ -889,7 +868,7 @@ fn offered_visited(
                 }
                 continue;
             }
-            match offered_visited(sources, entities, target_mod, name, to, false, visited) {
+            match offered_visited(sources, entities, target_mod, name, to, visited) {
                 Offered::Found(targets) => {
                     for t in targets {
                         if !found.is_empty()
@@ -910,7 +889,7 @@ fn offered_visited(
                 Offered::Private(v) => {
                     saw_private.get_or_insert(v);
                 }
-                Offered::Missing { .. } => {}
+                Offered::Missing => {}
             }
         }
     }
@@ -923,26 +902,33 @@ fn offered_visited(
         return Offered::Private(vis);
     }
 
-    let suggestion = if want_suggestion {
-        let ids = sources.lexed(module).value_store.identifiers();
-        let mut mods: SmallVec<[FileId; 16]> = SmallVec::new();
-        expand_reexports(sources, module, to, &mut mods);
-        let mut cand_names: Vec<IdentifierId> = Vec::new();
-        for m in mods {
-            if let Some(mscope) = sources.get(m).scope.get() {
-                let m_same_pkg = sources.get(m).package == sources.get(to).package;
-                for n in mscope.names() {
-                    if mscope.get(n).iter().any(|&e| entities.get(e).visible_from(m_same_pkg)) {
-                        cand_names.push(n);
-                    }
+    Offered::Missing
+}
+
+/// Computes a did-you-mean suggestion for an unknown member `name` of `module` as viewed from `to`.
+/// Only call this when actually emitting a diagnostic.
+pub fn suggest_offered(
+    sources: &Sources,
+    entities: &Entities,
+    module: FileId,
+    name: IdentifierId,
+    to: FileId,
+) -> Option<String> {
+    let ids = sources.lexed(module).value_store.identifiers();
+    let mut mods: SmallVec<[FileId; 16]> = SmallVec::new();
+    expand_reexports(sources, module, to, &mut mods);
+    let mut cand_names: Vec<IdentifierId> = Vec::new();
+    for m in mods {
+        if let Some(mscope) = sources.get(m).scope.get() {
+            let m_same_pkg = sources.get(m).package == sources.get(to).package;
+            for n in mscope.names() {
+                if mscope.get(n).iter().any(|&e| entities.get(e).visible_from(m_same_pkg)) {
+                    cand_names.push(n);
                 }
             }
         }
-        suggest(ids.get(name), cand_names.iter().map(|&n| ids.get(n)))
-    } else {
-        None
-    };
-    Offered::Missing { suggestion }
+    }
+    suggest(ids.get(name), cand_names.iter().map(|&n| ids.get(n)))
 }
 
 /// Whether code in `to` may name the entity `e` of another module.

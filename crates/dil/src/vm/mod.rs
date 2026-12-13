@@ -36,7 +36,6 @@ pub mod track;
 use std::cell::Cell;
 use std::sync::{Arc, RwLock};
 
-use dark_lang_adt::arena::ArenaKey;
 use dark_lang_adt::map::{AppendVec, ConcurrentEntry, ConcurrentMap};
 
 use ffi::Signature;
@@ -182,7 +181,6 @@ pub struct VmFrame<'a> {
     pub module: &'a Module,
     /// The register file of the running function (see [`code::FuncCode`]).
     regs: &'a mut [Value],
-    value_base: u32,
     name: &'a str,
     /// The function that runs, for a region of it that runs on its own (`parallel`).
     unit: &'a Arc<Unit>,
@@ -198,10 +196,9 @@ impl<'a> VmFrame<'a> {
     }
 
     fn reg(&self, value: ValueId) -> Result<&Value, String> {
-        value
-            .index()
-            .checked_sub(self.value_base)
-            .and_then(|i| self.regs.get(i as usize))
+        self.code
+            .slot(value)
+            .and_then(|i| self.regs.get(i))
             .ok_or_else(|| "a value used before it is set".to_owned())
     }
 
@@ -235,10 +232,10 @@ impl<'a> VmFrame<'a> {
             .results
             .get(i)
             .ok_or_else(|| format!("result {i} is missing"))?;
-        let at = result
-            .index()
-            .checked_sub(self.value_base)
-            .ok_or("a result outside its function")? as usize;
+        let at = self
+            .code
+            .slot(result)
+            .ok_or("a result outside its function")?;
         *self
             .regs
             .get_mut(at)
@@ -1837,11 +1834,27 @@ impl Vm {
                 AttrValue::Id(id, _) => Some(module.get_ident(*id).to_owned()),
                 _ => None,
             };
-            let Some(lib) = text(attr("lib")) else {
-                continue;
-            };
             let name = module.get_ident(data.sym_name).to_owned();
             let symbol = text(attr("symbol")).unwrap_or_else(|| name.clone());
+            // a declaration with a symbol and no library is one the host provides, or else one of this process (the C
+            // library's)
+            let declared = attr("symbol").is_some() && data.regions.iter().all(|&r| module.region(r).blocks.is_empty());
+            let lib = text(attr("lib"));
+            if lib.is_none() && !declared {
+                continue;
+            }
+            // a function the host registered under the symbol's name is that symbol: no library is looked in
+            let provided = self.inner.functions.get(&symbol).map(|f| f.value().clone());
+            if let Some(host) = provided
+                && matches!(*host, Callable::Host(_))
+            {
+                if name != symbol {
+                    // (an earlier module may have declared it)
+                    self.inner.functions.entry(name).or_insert(host);
+                }
+                continue;
+            }
+            let lib = lib.unwrap_or_else(|| "c".to_owned());
             // the heap and process-termination symbols are the VM's: never resolve real libc `malloc` or `exit`/`abort`
             if let Some(which) = runtime_intercept(&symbol) {
                 if name == symbol {
@@ -2452,7 +2465,6 @@ impl Vm {
                     ctx,
                     module,
                     regs: &mut regs[base..base + code.slots],
-                    value_base: code.value_base(),
                     name: &instr.name,
                     unit: &unit,
                     func: func_op,

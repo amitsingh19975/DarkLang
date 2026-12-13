@@ -739,7 +739,7 @@ impl<'a> Checker<'a> {
                             return None;
                         }
                     } else {
-                        match self.lookup_module(id, true) {
+                        match self.lookup_module(id) {
                             Lookup::Found(ids) if ids.len() == 1 => ids[0],
                             Lookup::Found(_) => {
                                 return if has_rest {
@@ -756,7 +756,8 @@ impl<'a> Checker<'a> {
                                 let name = self.text(callee);
                                 return Some(self.report(callee, Problem::Fold(FoldProblem::AmbiguousName { name })));
                             }
-                            Lookup::Missing { suggestion } => {
+                            Lookup::Missing => {
+                                let suggestion = self.suggest_module(id);
                                 let name = self.text(callee);
                                 return Some(self.report(callee, Problem::Fold(FoldProblem::UnknownName { name, suggestion })));
                             }
