@@ -62,7 +62,7 @@ runBuildCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
     outDir := w.outDir()
     outOverride := match flags.output {
         .some(p) => Option(str).some(p),
-        .none    => w.output,
+        .none => w.output,
     }
 
     if flags.name is .some(want) {
@@ -91,8 +91,8 @@ runBuildCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
 
 extend BuildPlugin: Plugin {
     command :: fn(in self) -> Option(str) = .some("build")
-    about   :: fn(in self) -> str = "Build a Dark project"
-    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runBuildCommand(&w, ctx)
+    about :: fn(in self) -> str = "Build a Dark project"
+    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runBuildCommand(&w, ctx)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -128,7 +128,7 @@ runRunCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
     outDir := w.outDir()
     outOverride := match flags.output {
         .some(p) => Option(str).some(p),
-        .none    => w.output,
+        .none => w.output,
     }
 
     targetName := match flags.name {
@@ -161,8 +161,8 @@ runRunCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
 
 extend RunPlugin: Plugin {
     command :: fn(in self) -> Option(str) = .some("run")
-    about   :: fn(in self) -> str = "Build and run a Dark executable"
-    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runRunCommand(&w, ctx)
+    about :: fn(in self) -> str = "Build and run a Dark executable"
+    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runRunCommand(&w, ctx)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -225,8 +225,8 @@ runCheckCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
 
 extend CheckPlugin: Plugin {
     command :: fn(in self) -> Option(str) = .some("check")
-    about   :: fn(in self) -> str = "Typecheck a Dark project without emitting binaries"
-    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runCheckCommand(&w, ctx)
+    about :: fn(in self) -> str = "Typecheck a Dark project without emitting binaries"
+    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runCheckCommand(&w, ctx)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -288,8 +288,8 @@ runTestCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
 
 extend TestPlugin: Plugin {
     command :: fn(in self) -> Option(str) = .some("test")
-    about   :: fn(in self) -> str = "Run project tests"
-    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runTestCommand(&w, ctx)
+    about :: fn(in self) -> str = "Run project tests"
+    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runTestCommand(&w, ctx)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -299,18 +299,18 @@ extend TestPlugin: Plugin {
 /// CLI options for `dark doc` (clean doc-only flags, no unrelated compiler/linker flags).
 DocCmdFlags :: struct {
     /// Output directory for generated documentation (defaults to `build/doc`).
-    docOut:        Option(str)       = .none,
+    docOut: Option(str) = .none,
     /// Documentation output format: `html`, `markdown`, or `json`.
-    docFormat:     Option(DocFormat) = .none,
+    docFormat: Option(DocFormat) = .none,
     /// Check doc comments and intra-doc links without emitting files.
-    checkDocs:     bool              = false,
+    checkDocs: bool = false,
     /// Execute fenced `dark` documentation examples.
-    doctest:       bool              = false,
+    doctest: bool = false,
     /// Only run doctests whose item path contains this substring.
-    doctestFilter: Option(str)       = .none,
+    doctestFilter: Option(str) = .none,
     /// Target artifact name or `.dk` file to document.
     #[cli.pos]
-    name:          Option(str)       = .none,
+    name: Option(str) = .none,
 }
 
 /// Built-in plugin providing the `dark doc` subcommand (configurable via `defaultFormat`).
@@ -367,8 +367,8 @@ runDocCommand :: fn(w: inout Workspace, ctx: CommandContext, defaultFormat: DocF
 
 extend DocPlugin: Plugin {
     command :: fn(in self) -> Option(str) = .some("doc")
-    about   :: fn(in self) -> str = "Generate, check, or test Dark documentation"
-    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runDocCommand(&w, ctx, self.defaultFormat)
+    about :: fn(in self) -> str = "Generate, check, or test Dark documentation"
+    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runDocCommand(&w, ctx, self.defaultFormat)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -378,20 +378,20 @@ extend DocPlugin: Plugin {
 /// CLI options for `dark fmt`.
 FmtCmdFlags :: struct {
     /// Check formatting without writing files (exits non-zero if any file would change).
-    check:     bool = false,
+    check: bool = false,
     /// Print unified diffs for files that would change.
-    diff:      bool = false,
+    diff: bool = false,
     /// Print formatted source to stdout instead of writing in place.
-    stdout:    bool = false,
+    stdout: bool = false,
     /// Spaces per indentation level (overrides `FmtPlugin.indent`).
-    indent:    Option(usize) = .none,
+    indent: Option(usize) = .none,
     /// Target maximum line width (overrides `FmtPlugin.maxWidth`).
-    maxWidth:  Option(usize) = .none,
+    maxWidth: Option(usize) = .none,
     /// Indent with tabs instead of spaces.
-    tabs:      bool = false,
+    tabs: bool = false,
     /// Optional specific files or directories to format (defaults to all project `.dk` files).
     #[cli.pos]
-    files:     Vec(str),
+    files: Vec(str),
 }
 
 /// Built-in plugin providing the `dark fmt` subcommand (`rustfmt`-style formatter).
@@ -399,9 +399,9 @@ FmtCmdFlags :: struct {
 /// Defaults can be configured directly in `build.dk`:
 /// `w.plugin(b.FmtPlugin.{ indent = 2, maxWidth = 100, useTabs = false })`.
 FmtPlugin :: struct {
-    indent:   usize = 4,
+    indent: usize = 4,
     maxWidth: usize = 100,
-    useTabs:  bool  = false,
+    useTabs: bool = false,
 }
 
 /// Ready-to-use `fmt` plugin instance (`w.plugin(b.plugin.fmt)`).
@@ -429,6 +429,6 @@ runFmtCommand :: fn(w: inout Workspace, ctx: CommandContext, defaults: FmtPlugin
 
 extend FmtPlugin: Plugin {
     command :: fn(in self) -> Option(str) = .some("fmt")
-    about   :: fn(in self) -> str = "Format Dark source files"
-    run     :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runFmtCommand(&w, ctx, self)
+    about :: fn(in self) -> str = "Format Dark source files"
+    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = runFmtCommand(&w, ctx, self)
 }

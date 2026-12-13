@@ -31,7 +31,7 @@ TestConfig :: struct {
     /// Expect the test to panic with a message containing this substring.
     panics: Option(str) = .none,
     /// Mark this test as slow (skipped by `dark test --skip-slow`).
-    slow:   bool        = false,
+    slow: bool = false,
     /// Skip this test with an explanation.
     ignore: Option(str) = .none,
 }

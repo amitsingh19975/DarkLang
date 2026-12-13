@@ -68,7 +68,7 @@ fn fmt_env() -> &'static FmtEnv {
         let ops = Operators::standard(&stores);
         let words = Words::new(&stores);
         let vm = CompileVm::new(stores.clone());
-        let codes = Arc::new(DiagnosticCodeRegistry::new());
+        let codes = dark_lang_diagnostics::code_registry();
         let consumer: Arc<dyn Consumer> = Arc::new(SilentConsumer);
         let empty_forms = Arc::new(Forms::default());
 
@@ -169,7 +169,11 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
         }
         let start = tokens.get_token_offset(idx) as usize;
         let text = tokens.get_token_text(idx);
-        let end = (start + text.len()).min(src.len());
+        let mut raw_len = text.len();
+        if src.as_bytes().get(start) == Some(&b'`') && !text.starts_with('`') {
+            raw_len += 2;
+        }
+        let end = (start + raw_len).min(src.len());
         let line = tokens.get_line_number_from_token_index(idx);
         infos.push(TokInfo {
             kind,
@@ -183,6 +187,9 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
     let comments = &tokens.comments;
     let mut ci = 0usize;
     let mut out = String::with_capacity(src.len() + 32);
+    // Stack of open brackets `(source_line, incremented_indent)`: at most one indent level per line
+    // (so `foo(.{\n    x = 1,\n})` indents once, not twice).
+    let mut open_stack: Vec<(u32, bool)> = Vec::new();
     let mut depth: isize = 0;
     let mut at_line_start = true;
     let mut last_emitted_end: usize = 0;
@@ -231,7 +238,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
                 prev_tok = None;
                 prev2_tok = None;
             }
-            last_emitted_end = c_end;
+            last_emitted_end = c_start + c_text.len();
             ci += 1;
         }
 
@@ -312,11 +319,11 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
             let raw_start = tok.start;
             let raw_end = infos[end_ti].end;
             if at_line_start {
-                let leading = leading_closes_on_line(&infos, ti);
+                let leading = leading_close_dedent(&infos, ti, &open_stack);
                 push_indent(&mut out, &unit, (depth - leading).max(0));
                 at_line_start = false;
             } else if let Some(p) = prev_tok
-                && cst_needs_space(src, prev2_tok, p, tok, infos.get(ti + 1).copied())
+                && cst_needs_space(src, &infos, ti, prev2_tok, p, tok, infos.get(ti + 1).copied())
             {
                 out.push(' ');
             }
@@ -331,11 +338,11 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
         // Normal token: emit indentation at line start or CST-driven space mid-line.
         let next_tok = infos.get(ti + 1).copied();
         if at_line_start {
-            let leading = leading_closes_on_line(&infos, ti);
+            let leading = leading_close_dedent(&infos, ti, &open_stack);
             push_indent(&mut out, &unit, (depth - leading).max(0));
             at_line_start = false;
         } else if let Some(p) = prev_tok
-            && cst_needs_space(src, prev2_tok, p, tok, next_tok)
+            && cst_needs_space(src, &infos, ti, prev2_tok, p, tok, next_tok)
         {
             out.push(' ');
         }
@@ -344,8 +351,24 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
         out.push_str(text);
 
         match tok.kind {
-            Tok::LBrace | Tok::LParen | Tok::LBracket => depth += 1,
-            Tok::RBrace | Tok::RParen | Tok::RBracket => depth = (depth - 1).max(0),
+            Tok::LBrace | Tok::LParen | Tok::LBracket => {
+                let already_indented_line = open_stack
+                    .iter()
+                    .rev()
+                    .any(|&(line, ind)| line == tok.line && ind);
+                let inc = !already_indented_line;
+                open_stack.push((tok.line, inc));
+                if inc {
+                    depth += 1;
+                }
+            }
+            Tok::RBrace | Tok::RParen | Tok::RBracket => {
+                if let Some((_, inc)) = open_stack.pop() {
+                    if inc {
+                        depth = (depth - 1).max(0);
+                    }
+                }
+            }
             _ => {}
         }
 
@@ -377,7 +400,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
             out.push('\n');
             at_line_start = true;
         }
-        last_emitted_end = c_end;
+        last_emitted_end = c_start + c_text.len();
         ci += 1;
     }
 
@@ -390,21 +413,28 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
     out
 }
 
-/// Counts consecutive closing brackets (`}`, `)`, `]`) at the start of `infos[start]`'s line.
-fn leading_closes_on_line(infos: &[TokInfo], start: usize) -> isize {
+/// Computes how many indent levels the leading closing brackets (`}`, `)`, `]`) on `infos[start]`'s
+/// line pop from `open_stack`.
+fn leading_close_dedent(infos: &[TokInfo], start: usize, open_stack: &[(u32, bool)]) -> isize {
     let line = infos[start].line;
-    let mut n = 0isize;
+    let mut count = 0usize;
     for tok in &infos[start..] {
         if tok.line != line {
             break;
         }
         if matches!(tok.kind, Tok::RBrace | Tok::RParen | Tok::RBracket) {
-            n += 1;
+            count += 1;
         } else {
             break;
         }
     }
-    n
+    let mut dedent = 0isize;
+    for &(_, inc) in open_stack.iter().rev().take(count) {
+        if inc {
+            dedent += 1;
+        }
+    }
+    dedent
 }
 
 fn push_indent(out: &mut String, unit: &str, level: isize) {
@@ -419,6 +449,15 @@ fn is_control_keyword(s: &str) -> bool {
         "if" | "else" | "while" | "for" | "in" | "match" | "return" | "break" | "continue"
             | "use" | "extend" | "struct" | "enum" | "union" | "trait" | "where" | "is"
             | "from" | "as" | "out" | "inout" | "move" | "unsafe" | "defer" | "loop"
+    )
+}
+
+fn is_paren_spaced_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "if" | "else" | "while" | "for" | "in" | "match" | "return" | "break" | "continue"
+            | "where" | "is" | "from" | "as" | "out" | "inout" | "move" | "unsafe" | "defer"
+            | "loop"
     )
 }
 
@@ -444,6 +483,8 @@ fn is_prefix_context(src: &str, tok: TokInfo) -> bool {
 /// using their CST `NodeKind`s (`K::Prefix`, `K::Postfix`, `K::Binary`, `K::Call`, `K::Index`, etc.).
 fn cst_needs_space(
     src: &str,
+    infos: &[TokInfo],
+    cur_ti: usize,
     prev2: Option<TokInfo>,
     prev: TokInfo,
     cur: TokInfo,
@@ -451,6 +492,27 @@ fn cst_needs_space(
 ) -> bool {
     let p_text = &src[prev.start..prev.end];
     let c_text = &src[cur.start..cur.end];
+
+    // Typed literal suffixes (`0usize`, `45u8`, `1.0f32`) and prefixed string literals (`c"hi"`, `b"hi"`).
+    if matches!(
+        prev.kind,
+        Tok::IntLiteral | Tok::RealLiteral | Tok::StringLiteral | Tok::CharLiteral
+    ) && cur.kind == Tok::Identifier
+        && prev.end == cur.start
+    {
+        return false;
+    }
+    if prev.kind == Tok::Identifier
+        && matches!(cur.kind, Tok::StringLiteral | Tok::FormatBegin)
+        && prev.end == cur.start
+    {
+        return false;
+    }
+
+    // Never fuse two distinct operator tokens that were separated by whitespace (e.g. `1..= ~0`).
+    if prev.kind == Tok::Operator && cur.kind == Tok::Operator && prev.end < cur.start {
+        return true;
+    }
 
     // `:=` is lexed as adjacent `Tok::Colon` + `Tok::Eq`: space before `:`, NO space between `:` and `=`.
     if prev.kind == Tok::Colon && cur.kind == Tok::Eq && prev.end == cur.start {
@@ -473,17 +535,79 @@ fn cst_needs_space(
     ) {
         return false;
     }
-    // Range operators `..` and `..=` stay tight (`0..n`, `0..=10`).
-    if matches!(p_text, ".." | "..=") || matches!(c_text, ".." | "..=") {
+    // Label targets attached to control keywords (`return@ret .none`, `break@outer`).
+    if cur.kind == Tok::At
+        && prev.kind == Tok::Identifier
+        && is_control_keyword(p_text)
+        && prev.end == cur.start
+    {
+        return false;
+    }
+    // Range operators `..` and `..=` stay tight (`0..n`, `0..=10`), except next to another operator;
+    // pack/variadic prefix `...` stays tight before its operand (`...i`, `...[N]`).
+    if prev.kind == Tok::Operator && p_text == "..." && cur.kind != Tok::Operator {
+        return false;
+    }
+    if (matches!(p_text, ".." | "..=") && cur.kind != Tok::Operator)
+        || (matches!(c_text, ".." | "..=") && prev.kind != Tok::Operator)
+    {
         return false;
     }
     // Member access & implicit member/struct `.`: `a.b`, `p.*`, `.some(1)`, `.{ x = 1 }`.
+    // Also preserve `use.export .int` / `use.syntax .syntax` (modifier attached to `use`, space before relative `.path`).
     if prev.kind == Tok::Dot {
         return false;
     }
     if cur.kind == Tok::Dot {
+        if prev.kind == Tok::Identifier && is_control_keyword(p_text) && prev.end == cur.start {
+            return false;
+        }
+        if prev2.is_some_and(|p2| p2.kind == Tok::At) {
+            return true;
+        }
+        if prev2.is_some_and(|p2| p2.kind == Tok::Dot)
+            && cur_ti >= 3
+            && infos[cur_ti - 3].kind == Tok::Identifier
+            && &src[infos[cur_ti - 3].start..infos[cur_ti - 3].end] == "use"
+            && infos[cur_ti - 3].end == infos[cur_ti - 2].start
+        {
+            return true;
+        }
+        if prev2.is_some_and(|p2| p2.kind == Tok::Dot) {
+            return false;
+        }
         return is_prefix_context(src, prev)
-            && !matches!(prev.kind, Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::Dot);
+            && !matches!(prev.kind, Tok::LParen | Tok::LBracket | Tok::Dot);
+    }
+    // Always space before `::` (including operator declarations like `! :: fn.op.prefix(...)`).
+    if cur.kind == Tok::ColonColon {
+        return true;
+    }
+    // Block/closure capture parameters `{ |err| ... }` / `{ |a, b| ... }`: keep `|` tight to params.
+    if prev.kind == Tok::Operator
+        && p_text == "|"
+        && prev2.is_some_and(|p2| p2.kind == Tok::LBrace)
+    {
+        return false;
+    }
+    if cur.kind == Tok::Operator && c_text == "|" {
+        let mut k = cur_ti;
+        while k > 0 {
+            k -= 1;
+            let t = infos[k];
+            if t.line != cur.line {
+                break;
+            }
+            if t.kind == Tok::Operator && &src[t.start..t.end] == "|" {
+                if k > 0 && infos[k - 1].kind == Tok::LBrace && infos[k - 1].line == cur.line {
+                    return false;
+                }
+                break;
+            }
+            if matches!(t.kind, Tok::LBrace | Tok::RBrace | Tok::Semi) {
+                break;
+            }
+        }
     }
     // Braces: `{}` tight; single-line `{ a, b }` gets inner spaces; space before `{` unless `.{`, `({`, `[{`.
     if prev.kind == Tok::LBrace {
@@ -502,25 +626,40 @@ fn cst_needs_space(
     if cur.node_kind == K::Postfix && cur.kind == Tok::Operator {
         return false;
     }
-    // Fallback for prefix/postfix `?` or unary `-`/`!`/`&`/`*` inside error-recovered or form nodes.
+    // Fallback for prefix/postfix `?` or unary `-`/`!`/`&`/`*`/`~`/`%` inside error-recovered or form nodes.
     if cur.kind == Tok::Operator && c_text == "?" && !is_prefix_context(src, prev) {
         return false;
     }
     if prev.kind == Tok::Operator
-        && matches!(p_text, "-" | "+" | "!" | "&" | "*" | "~" | "?")
+        && matches!(p_text, "-" | "+" | "!" | "&" | "*" | "~" | "?" | "%")
         && prev.node_kind != K::Binary
         && prev2.is_none_or(|p2| is_prefix_context(src, p2))
     {
         return false;
     }
-    // Calls and indexing: `foo(x)`, `xs[i]`, `fn(a: i64)` stay tight; `if (x)` / `return (a, b)` get a space.
+    // Calls and indexing: `foo(x)`, `xs[i]`, `fn(a: i64)`, `enum($T)`, `@unsafe(c)`, `builtin.mask.is(T)` stay tight;
+    // `if (x)` / `return (a, b)` get a space.
     if matches!(cur.kind, Tok::LParen | Tok::LBracket) {
         return match prev.kind {
-            Tok::Identifier => is_control_keyword(p_text),
-            Tok::Operator => prev.node_kind != K::Prefix,
+            Tok::Identifier => {
+                is_paren_spaced_keyword(p_text)
+                    && !prev2.is_some_and(|p2| matches!(p2.kind, Tok::Dot | Tok::At))
+            }
+            Tok::Operator => prev.node_kind != K::Prefix && p_text != "...",
             Tok::Comma | Tok::Semi | Tok::Colon | Tok::LBrace | Tok::Eq | Tok::ColonColon | Tok::Arrow | Tok::FatArrow => true,
             _ => false,
         };
+    }
+    // Slice and fixed-array types: `[]T`, `[4]i32`, `[]$T`, `[]*T`, `[]?T` (not `...[N] i: usize`).
+    if prev.kind == Tok::RBracket {
+        if (cur.kind == Tok::Identifier
+            && !is_control_keyword(c_text)
+            && next.is_none_or(|nx| nx.kind != Tok::Colon))
+            || cur.kind == Tok::Dollar
+            || (cur.kind == Tok::Operator && cur.node_kind == K::Prefix)
+        {
+            return false;
+        }
     }
     // Space after `,`, `;`, `:`.
     if matches!(prev.kind, Tok::Comma | Tok::Semi | Tok::Colon) {
@@ -614,5 +753,44 @@ run :: fn(w: inout Workspace) {
         let formatted = format_source(src, &FormatOptions::default());
         assert!(formatted.contains("  %r = arith.addi %a, %b : i32\n"));
         assert!(formatted.contains("  func.return %r : i32\n"));
+    }
+
+    #[test]
+    fn preserves_use_modifiers_slice_types_member_keywords_and_comment_blank_lines() {
+        let src = "//! Module doc.\n\nuse.export .int\nuse.syntax .syntax\nuse .ops\n\n// section\n\nMaskType :: fn(T: type) -> bool = builtin.mask.is(T)\nxs :: fn(a: []T, b: [4]i32, c: []$U) -> []T = a\n! :: fn.op.prefix(a: bool) -> bool {\n    return #ir(%t = true) {\n        %r = arith.xori %a, %t : i1\n        scf.yield %r : i1\n    }\n}\nToken :: struct.opaque\nOption :: enum($T: type) { none, some(T), `union` }\nIndex :: trait($mode: Access = .in) {\n    @unsafe(mode == .inout)\n    index :: fn(mode self, ...[Self.Rank] i: usize) -> mode Self.Elem = item.index(...i)\n}\nisSome :: fn(self) -> bool = match self { .some(_) => true, .none => return@ret .none }\nrun :: fn() {\n    n := 0usize + 45u8 + 1.0f32\n    s := c\"hello\"\n    flags := parse(Flags, .{\n        name = \"fmt\",\n    }) ?? { |err| return report(err) }\n}\n";
+        let once = format_source(src, &FormatOptions::default());
+        assert_eq!(once, src);
+    }
+
+    #[test]
+    fn stdlib_formatting_is_idempotent() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/std");
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("dk") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&root, &mut files);
+        files.sort();
+        assert!(!files.is_empty());
+        let opts = FormatOptions::default();
+        for f in files {
+            let src = std::fs::read_to_string(&f).unwrap();
+            let once = format_source(&src, &opts);
+            let twice = format_source(&once, &opts);
+            assert_eq!(
+                once,
+                twice,
+                "formatter is not idempotent on {}:\n{}",
+                f.display(),
+                unified_diff(&f.display().to_string(), &once, &twice)
+            );
+        }
     }
 }

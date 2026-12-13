@@ -13,39 +13,39 @@ use.syntax .syntax
 @compiler(Float.Format)
 FloatFormat :: enum {
     /// IEEE 754 binary16 half-precision float.
-    @compiler(Float.f16)    f16,
+    @compiler(Float.f16) f16,
     /// Brain floating-point 16-bit format (8-bit exponent, 7-bit mantissa).
-    @compiler(Float.bf16)   bf16,
+    @compiler(Float.bf16) bf16,
     /// IEEE 754 binary32 single-precision float.
-    @compiler(Float.f32)    f32,
+    @compiler(Float.f32) f32,
     /// IEEE 754 binary64 double-precision float.
-    @compiler(Float.f64)    f64,
+    @compiler(Float.f64) f64,
     /// IEEE 754 binary128 quadruple-precision float.
-    @compiler(Float.f128)   f128,
+    @compiler(Float.f128) f128,
 }
 
 /// Builds a floating-point scalar or SIMD vector type with [`FloatFormat`] `F` and `Lanes` lanes.
 Float :: fn($F: FloatFormat, $Lanes: usize = 1, $Scalable: bool = false) -> type = builtin.float.make(F, Lanes, Scalable)
 
 /// 16-bit IEEE 754 half-precision floating-point number.
-f16     :: Float(.f16)
+f16 :: Float(.f16)
 /// 16-bit brain floating-point number.
-bf16    :: Float(.bf16)
+bf16 :: Float(.bf16)
 /// 32-bit IEEE 754 single-precision floating-point number.
-f32     :: Float(.f32)
+f32 :: Float(.f32)
 /// 64-bit IEEE 754 double-precision floating-point number (default float literal type).
-f64     :: Float(.f64)
+f64 :: Float(.f64)
 /// 128-bit IEEE 754 quadruple-precision floating-point number.
-f128    :: Float(.f128)
+f128 :: Float(.f128)
 
 /// SIMD vector of 16-bit IEEE half-precision floats (`f16x2`, `f16x4`, `f16x8`, ...).
-f16Vec  :: fn.ident("f16x",  $lanes: usize) -> type where lanes >= 1 = Float(.f16,  lanes)
+f16Vec :: fn.ident("f16x", $lanes: usize) -> type where lanes >= 1 = Float(.f16, lanes)
 /// SIMD vector of 16-bit brain floats (`bf16x2`, `bf16x4`, `bf16x8`, ...).
 bf16Vec :: fn.ident("bf16x", $lanes: usize) -> type where lanes >= 1 = Float(.bf16, lanes)
 /// SIMD vector of 32-bit IEEE single-precision floats (`f32x2`, `f32x4`, `f32x8`, `f32x16`, ...).
-f32Vec  :: fn.ident("f32x",  $lanes: usize) -> type where lanes >= 1 = Float(.f32,  lanes)
+f32Vec :: fn.ident("f32x", $lanes: usize) -> type where lanes >= 1 = Float(.f32, lanes)
 /// SIMD vector of 64-bit IEEE double-precision floats (`f64x2`, `f64x4`, `f64x8`, ...).
-f64Vec  :: fn.ident("f64x",  $lanes: usize) -> type where lanes >= 1 = Float(.f64,  lanes)
+f64Vec :: fn.ident("f64x", $lanes: usize) -> type where lanes >= 1 = Float(.f64, lanes)
 /// SIMD vector of 128-bit IEEE quad-precision floats (`f128x2`, `f128x4`, ...).
 f128Vec :: fn.ident("f128x", $lanes: usize) -> type where lanes >= 1 = Float(.f128, lanes)
 

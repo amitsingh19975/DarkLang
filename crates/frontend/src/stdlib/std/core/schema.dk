@@ -51,15 +51,15 @@ extend Default {
 @compiler(Schema.FieldSpec)
 FieldSpec :: struct.comptime {
     /// Field or parameter name.
-    name:       str,
+    name: str,
     /// Field or parameter type.
-    type:       type,
+    type: type,
     /// Parameter passing mode (`.in` for struct fields).
-    mode:       ParamMode  = .in,
+    mode: ParamMode = .in,
     /// Field visibility.
     visibility: Visibility = .public,
     /// Optional default value or quoted expression.
-    default:    Default    = .none,
+    default: Default = .none,
 }
 
 extend FieldSpec {
@@ -70,25 +70,25 @@ extend FieldSpec {
     hasDefault :: fn(self) -> bool = !self.default.isNone()
 
     /// Returns a copy of this descriptor with a new [`name`].
-    withName :: fn(self, name: str) -> Self = .{ name, ..self }
+    withName :: fn(self, name: str) -> Self = .{ name,..self }
 
     /// Returns a copy of this descriptor with a new [`type`].
-    withType :: fn(self, type: type) -> Self = .{ type, ..self }
+    withType :: fn(self, type: type) -> Self = .{ type,..self }
 
     /// Returns a copy of this descriptor with a new passing [`mode`].
-    withMode :: fn(self, mode: ParamMode) -> Self = .{ mode, ..self }
+    withMode :: fn(self, mode: ParamMode) -> Self = .{ mode,..self }
 
     /// Returns a copy of this descriptor with a new [`visibility`].
-    withVisibility :: fn(self, visibility: Visibility) -> Self = .{ visibility, ..self }
+    withVisibility :: fn(self, visibility: Visibility) -> Self = .{ visibility,..self }
 
     /// Returns a copy of this descriptor with compile-time default value [`val`].
-    withDefault :: fn(self, val: $T) -> Self = .{ default = Default.of(val), ..self }
+    withDefault :: fn(self, val: $T) -> Self = .{ default = Default.of(val),..self }
 
     /// Returns a copy of this descriptor with quoted call-site default expression [`expr`].
-    withDefaultCode :: fn(self, expr: Code) -> Self = .{ default = .code(expr), ..self }
+    withDefaultCode :: fn(self, expr: Code) -> Self = .{ default = .code(expr),..self }
 
     /// Returns a copy of this descriptor with no default value.
-    withoutDefault :: fn(self) -> Self = .{ default = .none, ..self }
+    withoutDefault :: fn(self) -> Self = .{ default = .none,..self }
 }
 
 /// Compile-time ordered list of [`FieldSpec`] descriptors, optionally rooted at `Root`

@@ -46,11 +46,11 @@ use.export std.build.plugin.{ BuildPlugin, RunPlugin, CheckPlugin, TestPlugin, D
 /// `b.plugin.check`, `b.plugin.test`, `b.plugin.doc`, `b.plugin.fmt`).
 Plugins :: struct {
     build: BuildPlugin = .{},
-    run:   RunPlugin   = .{},
+    run: RunPlugin = .{},
     check: CheckPlugin = .{},
-    test:  TestPlugin  = .{},
-    doc:   DocPlugin   = .{},
-    fmt:   FmtPlugin   = .{},
+    test: TestPlugin = .{},
+    doc: DocPlugin = .{},
+    fmt: FmtPlugin = .{},
 }
 
 /// Ready-to-use built-in plugins (`w.plugin(b.plugin.build)`, `w.plugin(b.plugin.doc)`, …).
@@ -58,12 +58,12 @@ plugin :: Plugins.{}
 
 /// Active build runner state bridging `start`, project `build(&w)`, and `finish`.
 Runner :: struct {
-    w:           Workspace,
+    w: Workspace,
     commandName: str,
-    cliArgs:     []str,
-    runArgs:     []str,
-    done:        bool,
-    status:      i32,
+    cliArgs: []str,
+    runArgs: []str,
+    done: bool,
+    status: i32,
 }
 
 /// Registers default package discovery and all standard built-in plugins (`build`, `run`, `check`, `test`, `doc`).
@@ -110,7 +110,7 @@ prescanProfileFlags :: fn(w: inout Workspace, words: []str) {
             || arg == "--lto" || arg == "--cpu" || arg == "--code-model" || arg == "--reloc-model"
             || arg == "--frame-pointer" || arg == "--debug-info" || arg == "--inline-threshold"
             || arg == "--linker" || arg == "--format" || arg == "--out-dir")
-            && i + 1 < words.len()
+        && i + 1 < words.len()
         {
             i += 1
         } else if !arg.startsWith("-") && arg.endsWith(".dk") && w.cliEntry.isNone() {
@@ -360,19 +360,19 @@ initPackageOptions :: fn($O: type, place: Ptr(O)) {
                             given := m.defaultValue(F)
                             #if F == str {
                                 val := given ?? ""
-                                unsafe { Ptr.of(place.*.#insert(m.ident())).write(val) }
+                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
                             } else #if F == bool {
                                 val := given ?? false
-                                unsafe { Ptr.of(place.*.#insert(m.ident())).write(val) }
+                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
                             } else #if F == i64 {
                                 val := given ?? 0i64
-                                unsafe { Ptr.of(place.*.#insert(m.ident())).write(val) }
+                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
                             } else #if F == i32 {
                                 val := given ?? 0i32
-                                unsafe { Ptr.of(place.*.#insert(m.ident())).write(val) }
+                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
                             } else #if F == usize {
                                 val := given ?? 0usize
-                                unsafe { Ptr.of(place.*.#insert(m.ident())).write(val) }
+                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
                             }
                         }
                     }

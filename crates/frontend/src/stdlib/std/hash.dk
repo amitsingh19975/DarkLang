@@ -70,7 +70,7 @@ extend bool: Hash {
     hash :: fn(in self, state: inout some Hasher) { state.writeU64(if self { 1u64 } else { 0u64 }) }
 }
 
-extend (): Hash {
+extend(): Hash {
     @inline(.always)
     hash :: fn(in self, state: inout some Hasher) {}
 }

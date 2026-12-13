@@ -25,11 +25,11 @@ use .base
 builtin :: use @compiler(builtin)
 
 /// Opaque compile-time handle to a single lexed token.
-@compiler(Token)   Token   :: struct.opaque
+@compiler(Token) Token :: struct.opaque
 /// Opaque compile-time handle to an interned identifier name.
-@compiler(Ident)   Ident   :: struct.opaque
+@compiler(Ident) Ident :: struct.opaque
 /// Opaque compile-time handle to a parsed syntax fragment produced by `#code { ... }`, [`Code.parse`], or `builtin.node.*`.
-Code    :: struct.opaque
+Code :: struct.opaque
 /// Source location pointing to a file, line, and column.
 @compiler(Span)
 Span :: struct {
@@ -38,7 +38,7 @@ Span :: struct {
     /// 1-based starting line number.
     line: NonZero(u32),
     /// 1-based starting column number.
-    col:  NonZero(u32),
+    col: NonZero(u32),
 }
 /// Opaque compile-time handle to a declared syntax sub-pattern.
 @compiler(ShapeId) ShapeId :: struct.opaque
@@ -47,19 +47,19 @@ Span :: struct {
 
 extend Ident {
     /// Formats this identifier's text.
-    @compiler(Ident.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Ident.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this identifier.
     @compiler(Ident.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 extend ShapeId {
     /// Formats this sub-pattern by name.
-    @compiler(ShapeId.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(ShapeId.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this sub-pattern.
     @compiler(ShapeId.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 extend Builder {
     /// Formats this syntax builder handle.
-    @compiler(Builder.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Builder.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this syntax builder handle.
     @compiler(Builder.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
@@ -176,9 +176,9 @@ CompletionKind :: enum: u8 {
 /// Single semantic highlight span emitted for the LSP.
 SemanticToken :: struct.comptime {
     /// Source span to color.
-    span:     Span,
+    span: Span,
     /// Semantic token type.
-    kind:     SemanticKind,
+    kind: SemanticKind,
     /// Optional semantic modifier.
     modifier: Option(SemanticModifier) = .none,
 }
@@ -186,13 +186,13 @@ SemanticToken :: struct.comptime {
 /// Single autocomplete suggestion emitted for the LSP inside an embedded `"""lang ... """` block.
 CompletionItem :: struct.comptime {
     /// Displayed completion label.
-    label:      str,
+    label: str,
     /// Completion category icon in the editor.
-    kind:       CompletionKind = .keyword,
+    kind: CompletionKind = .keyword,
     /// Short type or signature detail shown beside the label.
-    detail:     str            = "",
+    detail: str = "",
     /// Text inserted when accepted (defaults to `label` when empty).
-    insertText: str            = "",
+    insertText: str = "",
 }
 
 /// Ordered, balanced compile-time sequence of [`TokenTree`]s with preserved comment trivia and source spans.
@@ -217,16 +217,16 @@ TokenTree :: enum.comptime {
 /// Compile-time output of an embedded `fn.lang` handler: generated Dark [`Code`] plus optional LSP metadata.
 LangOutput :: struct.comptime {
     /// Generated Dark code spliced at the `"""lang ... """` site.
-    code:        Code,
+    code: Code,
     /// Semantic highlights for LSP syntax coloring inside the embedded block.
-    highlights:  Slice(SemanticToken)  = [],
+    highlights: Slice(SemanticToken) = [],
     /// Context-aware autocomplete items for the LSP inside the embedded block.
     completions: Slice(CompletionItem) = [],
 }
 
 extend Token {
     /// Formats this token as written in source.
-    @compiler(Token.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Token.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this token.
     @compiler(Token.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
@@ -377,7 +377,7 @@ extend TokenStream {
 /// Repetition quantifier for a syntax pattern ([`Rep`]).
 Mode :: enum {
     /// Optional: zero or one occurrence (`.opt`).
-    @compiler(Mode.opt)  opt,
+    @compiler(Mode.opt) opt,
     /// Zero or more occurrences (`.many`).
     @compiler(Mode.many) many,
     /// One or more occurrences (`.some`).
@@ -395,47 +395,47 @@ Category :: enum {
     /// Type expression position.
     @compiler(Category.type) type,
     /// Match or binding pattern position.
-    @compiler(Category.pat)  pat,
+    @compiler(Category.pat) pat,
 }
 
 /// Built-in parser non-terminal leaf accepted inside a `fn.syntax` pattern.
 Leaf :: enum {
     /// Any single token.
-    @compiler(Parser.token)      token,
+    @compiler(Parser.token) token,
     /// An identifier token.
-    @compiler(Parser.iden)       iden,
+    @compiler(Parser.iden) iden,
     /// Any literal token.
-    @compiler(Parser.literal)    literal,
+    @compiler(Parser.literal) literal,
     /// A string literal token.
-    @compiler(Parser.string)     string,
+    @compiler(Parser.string) string,
     /// An expression.
-    @compiler(Parser.expr)       expr,
+    @compiler(Parser.expr) expr,
     /// A single statement.
-    @compiler(Parser.stmt)       stmt,
+    @compiler(Parser.stmt) stmt,
     /// A `{ ... }` block holding statements.
-    @compiler(Parser.block)      block,
+    @compiler(Parser.block) block,
     /// A `{ ... }` block holding item declarations.
     @compiler(Parser.item_block) itemBlock,
     /// A variable binder.
-    @compiler(Parser.binder)     binder,
+    @compiler(Parser.binder) binder,
     /// A match/destructuring pattern.
-    @compiler(Parser.pat)        pat,
+    @compiler(Parser.pat) pat,
     /// A type expression.
-    @compiler(Parser.type)       type,
+    @compiler(Parser.type) type,
     /// A declaration item.
-    @compiler(Parser.item_decl)  item,
+    @compiler(Parser.item_decl) item,
     /// A form builder call block.
     @compiler(Parser.call_block) callBlock,
     /// An inline-IR SSA identifier (`%name`).
-    @compiler(Parser.ssa)        ssa,
+    @compiler(Parser.ssa) ssa,
     /// An inline-IR `{ ... }` body parsed by the DIL parser.
-    @compiler(Parser.ir_region)  irRegion,
+    @compiler(Parser.ir_region) irRegion,
 }
 
 /// Atomic grammar element matched by a syntax pattern.
 Atom :: enum.comptime {
     /// Built-in parser [`Leaf`].
-    @compiler(Kind.Atom.leaf)  leaf(Leaf),
+    @compiler(Kind.Atom.leaf) leaf(Leaf),
     /// Reference to a sub-pattern [`ShapeId`].
     @compiler(Kind.Atom.shape) shape(ShapeId),
     /// One exact literal [`Token`].
@@ -453,17 +453,17 @@ RepOf :: enum.comptime {
     /// Repeated single [`Atom`].
     @compiler(Kind.RepOf.atom) atom(Atom),
     /// Repeated alternation [`Alt`].
-    @compiler(Kind.RepOf.alt)  alt(Alt),
+    @compiler(Kind.RepOf.alt) alt(Alt),
 }
 
 /// Repeated syntax pattern (`.opt(k)`, `.many(k, sep)`, `.some(k, sep)`).
 Rep :: struct.comptime {
     /// Repeated element.
-    @compiler(Kind.Rep.of)   of: RepOf,
+    @compiler(Kind.Rep.of) of: RepOf,
     /// Repetition quantifier ([`Mode`]).
     @compiler(Kind.Rep.mode) mode: Mode,
     /// Optional separator [`Token`] between repetitions.
-    @compiler(Kind.Rep.sep)  sep: Option(Token),
+    @compiler(Kind.Rep.sep) sep: Option(Token),
 }
 
 /// Grammar matcher attached to an [`Item`] in a syntax form's [`Signature`].
@@ -471,9 +471,9 @@ Kind :: enum.comptime {
     /// Single atomic matcher.
     @compiler(Kind.atom) atom(Atom),
     /// Alternation matcher.
-    @compiler(Kind.alt)  alt(Alt),
+    @compiler(Kind.alt) alt(Alt),
     /// Repetition matcher.
-    @compiler(Kind.rep)  rep(Rep),
+    @compiler(Kind.rep) rep(Rep),
 }
 
 /// Identifier or exact token naming a syntax [`Item`].
@@ -487,11 +487,11 @@ Name :: enum.comptime {
 /// Single element in a `fn.syntax` form's item list.
 Item :: struct.comptime {
     /// Binder name or exact literal token.
-    @compiler(Item.name)   name: Name,
+    @compiler(Item.name) name: Name,
     /// Optional grammar [`Kind`]; `.none` matches [`Item.name`] as an exact token.
-    @compiler(Item.kind)   kind: Option(Kind) = .none,
+    @compiler(Item.kind) kind: Option(Kind) = .none,
     /// When `true`, forbids whitespace between the preceding token and this one.
-    @compiler(Item.glued)  glued: bool = false,
+    @compiler(Item.glued) glued: bool = false,
 }
 
 /// Marker inserted between syntax items (`.glued`) to forbid whitespace before the next token.
@@ -503,7 +503,7 @@ Glue :: enum.comptime {
 /// Compiled grammar signature of a `fn.syntax` form or sub-pattern.
 Signature :: struct.comptime {
     /// Ordered pattern items.
-    @compiler(Signature.items)  items: Slice(Item),
+    @compiler(Signature.items) items: Slice(Item),
     /// Target grammar [`Category`], or `.none` for a reusable sub-pattern.
     @compiler(Signature.result) result: Option(Category),
 }
@@ -511,14 +511,14 @@ Signature :: struct.comptime {
 /// Desugared value representation of a `fn.syntax` declaration returning `R`.
 Syntax :: struct.comptime($R: type) {
     /// Grammar [`Signature`].
-    @compiler(Syntax.sig)   sig: Signature,
+    @compiler(Syntax.sig) sig: Signature,
     /// Compile-time [`Builder`] invoked on matched captures.
     @compiler(Syntax.build) build: Builder,
 }
 
 extend Code {
     /// Formats this code fragment as source text.
-    @compiler(Code.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Code.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this code fragment.
     @compiler(Code.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
@@ -778,8 +778,8 @@ Form :: enum.comptime {
 @private
 KindAnn :: Syntax(Kind).{
     sig = .{ result = .none, items = [
-            .{ name = ":" },
-            .{ name = k, kind = .expr } ] },
+        .{ name = ":" },
+        .{ name = k, kind = .expr }] },
     build = fn(k: Code) -> Kind { builtin.syntax.kindOf(k) },
 }
 
@@ -787,8 +787,8 @@ KindAnn :: Syntax(Kind).{
 @private
 ItemPat :: Syntax(Item).{
     sig = .{ result = .none, items = [
-            .{ name = name, kind = .oneOf(.iden, .token) },
-            .{ name = ann,  kind = .opt(KindAnn) } ] },
+        .{ name = name, kind = .oneOf(.iden, .token) },
+        .{ name = ann, kind = .opt(KindAnn) }] },
     build = fn(name: Name, ann: Option(Kind)) -> Item { builtin.syntax.item(name, ann) },
 }
 
@@ -797,8 +797,8 @@ ItemPat :: Syntax(Item).{
 @private
 GluePat :: Syntax(Glue).{
     sig = .{ result = .none, items = [
-            .{ name = "." },
-            .{ name = "glued", glued = true } ] },
+        .{ name = "." },
+        .{ name = "glued", glued = true }] },
     build = fn() -> Glue { .glued },
 }
 
@@ -807,17 +807,17 @@ GluePat :: Syntax(Glue).{
 @private
 ResultAnn :: Syntax(Category).{
     sig = .{ result = .none, items = [
-            .{ name = "->" },
-            .{ name = c, kind = builtin.syntax.variants(Category) } ] },
+        .{ name = "->" },
+        .{ name = c, kind = builtin.syntax.variants(Category) }] },
     build = fn(c: Token) -> Category { builtin.syntax.variantOf(Category, c) },
 }
 
 /// Function flavour for declaring custom grammar forms (`name :: fn.syntax(...) -> Category { ... }`).
-fn.syntax :: @fn.flavour(
-    attrs  = allow(private, inline, shadow, since(int), deprecated(string)),
-    items  = .many(.oneOf(ItemPat, GluePat), ","),      // the compiler applies each `.glued` to the item after it
+fn.syntax :: @fn .flavour(
+    attrs = allow(private, inline, shadow, since(int), deprecated(string)),
+    items = .many(.oneOf(ItemPat, GluePat), ","), // the compiler applies each `.glued` to the item after it
     result = .opt(ResultAnn),
-    body   = .callBlock,
+    body = .callBlock,
 )
 
 // MARK: If-else Syntax

@@ -88,9 +88,9 @@ extend FixedArray($T, $N): View(Slice(T)) {
 /// changes that: `nsz` says a zero's sign doesn't matter, not that there is no `-0.0`.)
 @private(file)
 sameBytes :: fn($T: type) -> bool =
-    T.Info.kind == .int && T.Info.lanes == 1 && !T.Info.flags.scalable && T.Info.bits == sizeOf(T) * 8 ||
-    T.Info.kind == .mask && T.Info.lanes == 1 && !T.Info.flags.scalable ||
-    T.Info.kind == .pointer
+T.Info.kind == .int && T.Info.lanes == 1 && !T.Info.flags.scalable && T.Info.bits == sizeOf(T) * 8 ||
+T.Info.kind == .mask && T.Info.lanes == 1 && !T.Info.flags.scalable ||
+T.Info.kind == .pointer
 
 /// Whether the bytes of `a` and `b` are the same: one wide load when they are few, else [`eqBytes`].
 @private(file)

@@ -6,7 +6,7 @@
 use .syntax.{ Code }
 use .str.{ str }
 use .loc.{ Loc, Label }
-use.syntax .syntax      // the forms: `if`, `for`, `match`
+use.syntax .syntax // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
 use .base
 builtin :: use @compiler(builtin)

@@ -132,7 +132,7 @@ extend bool: PartialEq, Eq {
 }
 
 /// `()` has one value: any two are equal.
-extend (): PartialEq, Eq {
+extend(): PartialEq, Eq {
     @inline(.always)
     eq :: fn(in self, other: in Self) -> bool = true
 }

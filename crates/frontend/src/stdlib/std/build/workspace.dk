@@ -48,22 +48,22 @@ extend DefineValue {
     /// Formats this value into the canonical string representation read by `define(T, name)`.
     toString :: fn(self) -> String = match self {
         .text(s) => f"{s}",
-        .int(n)  => f"{n}",
+        .int(n) => f"{n}",
         .flag(b) => f"{b}",
     }
 }
 
 /// A named compile-time constant for a build artifact.
 Constant :: struct {
-    name:  str,
+    name: str,
     value: DefineValue,
 }
 
 /// Typed cross-compilation target query (fields left `.none` default to the host).
 TargetQuery :: struct {
     arch: Option(Arch) = .none,
-    os:   Option(Os)   = .none,
-    env:  Option(Env)  = .none,
+    os: Option(Os) = .none,
+    env: Option(Env) = .none,
 }
 
 extend TargetQuery {
@@ -111,17 +111,17 @@ extend TargetQuery {
     }
 
     /// Formats this query as a canonical LLVM target triple (falling back to [`hostTriple`] when `.isHost()`).
-    triple :: fn(self, hostTriple: str) -> String from(self, hostTriple) {
+    triple :: fn(self, hostTriple: str) -> String from (self, hostTriple) {
         if self.isHost() {
             return f"{hostTriple}"
         }
         archName := match self.arch {
             .some(a) => archTripleName(a),
-            .none    => archTripleName(host().arch),
+            .none => archTripleName(host().arch),
         }
         osVal := match self.os {
             .some(o) => o,
-            .none    => host().os,
+            .none => host().os,
         }
         vendor := match osVal {
             .macos | .darwin | .ios | .tvos | .watchos | .visionos => "apple",
@@ -138,7 +138,7 @@ extend TargetQuery {
 
 extend TargetQuery: Field {
     empty :: fn() -> Self = .{}
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
+    accept :: fn(inout self, text: str) -> () ! str from (text) {
         parsed := TargetQuery.parse(text) ?? { |e| return .err(e) }
         self = parsed
         return .ok(())
@@ -150,23 +150,23 @@ extend TargetQuery: Field {
 /// Complete typed compilation options for a workspace or individual artifact.
 CompileOptions :: struct {
     /// Build profile (`.debug`, `.release`, `.profile`, `.test`).
-    mode:      BuildMode        = .debug,
+    mode: BuildMode = .debug,
     /// Optimization level override (`.none` lets `mode` decide).
-    opt:       Option(OptLevel) = .none,
+    opt: Option(OptLevel) = .none,
     /// Compilation target query (host by default).
-    target:    TargetQuery      = .{},
+    target: TargetQuery = .{},
     /// Codegen backend and its backend-specific configuration (defaults to LLVM).
-    backend:   Backend          = .llvm(.{}),
+    backend: Backend = .llvm(.{}),
     /// Linker configuration and raw linker flag escape hatch.
-    link:      LinkOptions      = .{},
+    link: LinkOptions = .{},
     /// Runtime safety checks override (`.auto` follows `mode`).
-    safety:    SafetyMode       = .auto,
+    safety: SafetyMode = .auto,
     /// Floating-point fast-math settings.
-    fastMath:  FastMathSpec     = .{},
+    fastMath: FastMathSpec = .{},
     /// Implicit standard library prelude (`.std`, `.core`, `.none`).
-    libs:      Libs             = .std,
+    libs: Libs = .std,
     /// Typecheck only without emitting a binary.
-    checkOnly: bool             = false,
+    checkOnly: bool = false,
 }
 
 extend CompileOptions {
@@ -185,54 +185,54 @@ extend CompileOptions {
 
     /// Returns the output subfolder name for the active build mode (`"debug"`, `"release"`, `"profile"`, `"test"`).
     modeDir :: fn(self) -> str = match self.mode {
-        .debug   => "debug",
+        .debug => "debug",
         .release => "release",
         .profile => "profile",
-        .test    => "test",
+        .test => "test",
     }
 }
 
 /// Specification passed to [`Workspace.addExecutable`] or [`Workspace.addLibrary`].
 ArtifactSpec :: struct {
     /// Output artifact name (e.g. `"server"`).
-    name:       str,
+    name: str,
     /// Entry source file relative to `rootDir` (defaults to `"main.dk"`).
-    entry:      str                    = "main.dk",
+    entry: str = "main.dk",
     /// Source root directory (`.none` inherits the workspace package's `path`).
-    rootDir:    Option(str)            = .none,
+    rootDir: Option(str) = .none,
     /// Output artifact kind (defaults to `.executable`).
-    kind:       OutputKind             = .executable,
+    kind: OutputKind = .executable,
     /// Optional per-artifact [`CompileOptions`] override (`.none` inherits workspace options).
-    options:    Option(CompileOptions) = .none,
+    options: Option(CompileOptions) = .none,
     /// Per-artifact compile-time constants.
-    defines:    []Constant             = [],
+    defines: []Constant = [],
     /// Per-artifact native library dependencies.
-    links:      []LinkSpec             = [],
+    links: []LinkSpec = [],
     /// Per-artifact raw linker arguments (`--link-arg`).
-    linkArgs:   []str                  = [],
+    linkArgs: []str = [],
     /// Explicit output file path (`.none` uses `build/<target>/<mode>/<name>`).
-    outPath:    Option(str)            = .none,
+    outPath: Option(str) = .none,
     /// Optional C header output path for `@export` symbols.
-    emitHeader: Option(str)            = .none,
+    emitHeader: Option(str) = .none,
 }
 
 /// A resolved build artifact with its own isolated compilation options, defines, and native links.
 Artifact :: struct {
-    name:       str,
-    kind:       OutputKind     = .executable,
-    rootDir:    str            = ".",
-    entry:      str            = "main.dk",
-    options:    CompileOptions = .{},
-    defines:    []Constant     = [],
-    links:      []LinkSpec     = [],
-    linkArgs:   []str          = [],
-    outPath:    Option(str)    = .none,
-    emitHeader: Option(str)    = .none,
+    name: str,
+    kind: OutputKind = .executable,
+    rootDir: str = ".",
+    entry: str = "main.dk",
+    options: CompileOptions = .{},
+    defines: []Constant = [],
+    links: []LinkSpec = [],
+    linkArgs: []str = [],
+    outPath: Option(str) = .none,
+    emitHeader: Option(str) = .none,
 }
 
 extend Artifact {
     /// Creates a new executable artifact with default options.
-    executable :: fn(name: str, entry: str = "main.dk", rootDir: str = ".") -> Self from(name, entry, rootDir) = .{
+    executable :: fn(name: str, entry: str = "main.dk", rootDir: str = ".") -> Self from (name, entry, rootDir) = .{
         name,
         kind = .executable,
         rootDir,
@@ -246,7 +246,7 @@ extend Artifact {
     }
 
     /// Creates a new artifact from [`spec`] inheriting [`defaults`] where unset.
-    fromSpec :: fn(spec: ArtifactSpec, defaultRoot: str, defaults: CompileOptions) -> Self from(spec, defaultRoot, defaults) = .{
+    fromSpec :: fn(spec: ArtifactSpec, defaultRoot: str, defaults: CompileOptions) -> Self from (spec, defaultRoot, defaults) = .{
         name = spec.name,
         kind = spec.kind,
         rootDir = spec.rootDir.unwrapOr(defaultRoot),
@@ -290,7 +290,7 @@ Plugin :: trait {
     /// Subscribed compiler events (empty by default).
     events :: fn(in self) -> []EventKind { return [] }
     /// Optional workspace setup hook invoked when `w.plugin(p)` is called.
-    setup :: fn(in self, w: inout Workspace) { }
+    setup :: fn(in self, w: inout Workspace) {}
     /// Handles this plugin's CLI subcommand when invoked.
     run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 { return 0 }
     /// Handles a subscribed compiler event during artifact compilation.
@@ -300,96 +300,96 @@ Plugin :: trait {
 /// Default [`Plugin`] implementations for any plugin type that does not override a given hook.
 extend $P where Plugin(P) {
     mutatesAst :: fn(in self) -> bool = false
-    command    :: fn(in self) -> Option(str) = .none
-    about      :: fn(in self) -> str = ""
-    events     :: fn(in self) -> []EventKind = []
-    setup      :: fn(in self, w: inout Workspace) { }
-    run        :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = 0
-    onEvent    :: fn(in self, job: Job, ev: Event) -> Change = .keep
+    command :: fn(in self) -> Option(str) = .none
+    about :: fn(in self) -> str = ""
+    events :: fn(in self) -> []EventKind = []
+    setup :: fn(in self, w: inout Workspace) {}
+    run :: fn(in self, w: inout Workspace, ctx: CommandContext) -> i32 = 0
+    onEvent :: fn(in self, job: Job, ev: Event) -> Change = .keep
 }
 
 /// Context passed to a registered command plugin handler.
 CommandContext :: struct {
     /// Raw CLI arguments for this command (index 0 is the command name, ready for `std.cli.parse`).
-    args:    []str,
+    args: []str,
     /// Arguments passed after `--` (forwarded to executables by `run`, etc.).
     runArgs: []str,
 }
 
 /// A registered CLI subcommand on a [`Workspace`].
 CommandEntry :: struct {
-    name:    str,
-    about:   str,
+    name: str,
+    about: str,
     handler: fn(inout Workspace, CommandContext) -> i32,
 }
 
 /// A compiler event hook registered by a plugin via [`Workspace.onEvent`].
 EventHook :: struct {
-    events:     Vec(EventKind),
+    events: Vec(EventKind),
     mutatesAst: bool = false,
-    handler:    fn(Job, Event) -> Change,
+    handler: fn(Job, Event) -> Change,
 }
 
 /// Shared common build CLI flags embeddable in any plugin's options struct via `using base: BuildFlags = .{}`.
 BuildFlags :: struct {
     /// Build in release mode (shortcut for `--mode release`).
-    release:         bool                     = false,
+    release: bool = false,
     /// Build profile: `debug`, `release`, `profile`, or `test`.
-    mode:            Option(BuildMode)        = .none,
+    mode: Option(BuildMode) = .none,
     /// Optimization goal: `none`, `size`, or `speed`.
-    opt:             Option(OptLevel)         = .none,
+    opt: Option(OptLevel) = .none,
     /// Target triple or shorthand (e.g. `aarch64-macos`, `x86_64-linux-musl`).
-    target:          Option(TargetQuery)      = .none,
+    target: Option(TargetQuery) = .none,
     /// Runtime safety checks: `auto`, `on`, or `off`.
-    safety:          Option(SafetyMode)       = .none,
+    safety: Option(SafetyMode) = .none,
     /// Floating-point fast-math flags (`fast`, `none`, or comma list: `nnan,nsz,...`).
-    fastMath:        Option(FastMathSpec)     = .none,
+    fastMath: Option(FastMathSpec) = .none,
     /// Implicit prelude: `std`, `core`, or `none`.
-    lib:             Option(Libs)             = .none,
+    lib: Option(Libs) = .none,
     /// Typecheck only without emitting binaries.
-    check:           bool                     = false,
+    check: bool = false,
     /// Output binary/library file path (overrides `build/<target>/<mode>/<name>`).
     #[cli.opt(short = 'o', valueName = "FILE")]
-    output:          Option(str)              = .none,
+    output: Option(str) = .none,
     /// LLVM link-time optimization: `none`, `thin`, or `full`.
-    lto:             Option(LtoMode)          = .none,
+    lto: Option(LtoMode) = .none,
     /// LLVM target CPU (e.g. `native`, `apple-m4`, `x86-64-v3`).
-    cpu:             Option(str)              = .none,
+    cpu: Option(str) = .none,
     /// LLVM code model: `default`, `tiny`, `small`, `kernel`, `medium`, or `large`.
-    codeModel:       Option(CodeModel)        = .none,
+    codeModel: Option(CodeModel) = .none,
     /// LLVM relocation model: `default`, `static`, `pic`, `dynamic-no-pic`, `ropi`, `rwpi`, `ropi-rwpi`.
-    relocModel:      Option(RelocModel)       = .none,
+    relocModel: Option(RelocModel) = .none,
     /// Frame pointer policy: `none`, `non-leaf`, or `all`.
-    framePointer:    Option(FramePointerMode) = .none,
+    framePointer: Option(FramePointerMode) = .none,
     /// Debug info level: `none`, `line-tables`, or `full`.
-    debugInfo:       Option(DebugInfoLevel)   = .none,
+    debugInfo: Option(DebugInfoLevel) = .none,
     /// Override LLVM inline cost threshold.
-    inlineThreshold: Option(u32)              = .none,
+    inlineThreshold: Option(u32) = .none,
     /// Raw LLVM option (repeatable).
-    llvmArg:         Vec(str),
+    llvmArg: Vec(str),
     /// Native linker: `system`, `lld`, `mold`, `gold`, `ld64`, or `msvc`.
-    linker:          Option(Linker)           = .none,
+    linker: Option(Linker) = .none,
     /// Target sysroot directory for cross-compilation (`--sysroot=<dir>`).
-    sysroot:         Option(str)              = .none,
+    sysroot: Option(str) = .none,
     /// Strip debug symbols from the linked binary.
-    strip:           bool                     = false,
+    strip: bool = false,
     /// Garbage-collect unused sections at link time.
-    gcSections:      bool                     = false,
+    gcSections: bool = false,
     /// Link a native library (repeatable).
     #[cli.opt(short = 'l', valueName = "LIB")]
-    link:            Vec(str),
+    link: Vec(str),
     /// Raw linker flag passed through to the linker (repeatable).
-    linkArg:         Vec(str),
+    linkArg: Vec(str),
     /// Define a compile-time constant `NAME=VALUE` (repeatable).
     #[cli.opt(short = 'D', valueName = "NAME=VALUE")]
-    define:          Vec(str),
+    define: Vec(str),
 }
 
 /// Heap allocation metadata for a non-ZST plugin stored in [`Workspace.plugins`].
 @private
 PluginAlloc :: struct {
-    ptr:   Ptr(u8),
-    size:  usize,
+    ptr: Ptr(u8),
+    size: usize,
     align: Align,
 }
 
@@ -403,8 +403,8 @@ SourceMount :: struct {
 
 @private
 SyntaxMount :: struct {
-    path:    str,
-    name:    str,
+    path: str,
+    name: str,
     prelude: bool,
 }
 
@@ -412,13 +412,13 @@ SyntaxMount :: struct {
 /// `build(w)` outlive the `build` stack frame until `applyToJob` runs.
 @private
 OwnedCLib :: struct {
-    name:       str,
-    sources:    Vec(str),
-    include:    Vec(str),
-    defines:    Vec(str),
-    flags:      Vec(str),
-    cpp:        bool,
-    std:        Option(str),
+    name: str,
+    sources: Vec(str),
+    include: Vec(str),
+    defines: Vec(str),
+    flags: Vec(str),
+    cpp: bool,
+    std: Option(str),
     frameworks: Vec(str),
 }
 
@@ -443,7 +443,7 @@ extend OwnedCLib {
         frameworks = cloneStrSlice(cfg.frameworks),
     }
 
-    toConfig :: fn(in self) -> CLibConfig from(self) = .{
+    toConfig :: fn(in self) -> CLibConfig from (self) = .{
         name = self.name,
         sources = self.sources.asSlice(),
         include = self.include.asSlice(),
@@ -457,10 +457,10 @@ extend OwnedCLib {
 
 @private
 OwnedSwiftLib :: struct {
-    name:       str,
-    sources:    Vec(str),
+    name: str,
+    sources: Vec(str),
     frameworks: Vec(str),
-    flags:      Vec(str),
+    flags: Vec(str),
 }
 
 extend OwnedSwiftLib {
@@ -471,7 +471,7 @@ extend OwnedSwiftLib {
         flags = cloneStrSlice(cfg.flags),
     }
 
-    toConfig :: fn(in self) -> SwiftLibConfig from(self) = .{
+    toConfig :: fn(in self) -> SwiftLibConfig from (self) = .{
         name = self.name,
         sources = self.sources.asSlice(),
         frameworks = self.frameworks.asSlice(),
@@ -480,7 +480,7 @@ extend OwnedSwiftLib {
 }
 
 /// Constructs a string [`PackageOption`] for `w.dependency(..., options = [b.opt("a", "test")])`.
-opt :: fn(key: str, value: str) -> PackageOption from(key, value) = .{ key, kind = 0u8, textVal = value, intVal = 0i64, boolVal = false }
+opt :: fn(key: str, value: str) -> PackageOption from (key, value) = .{ key, kind = 0u8, textVal = value, intVal = 0i64, boolVal = false }
 
 /// Constructs a boolean [`PackageOption`] for `w.dependency(..., options = [b.opt("core", true)])`.
 opt :: fn(key: str, value: bool) -> PackageOption = .{ key, kind = 1u8, textVal = "", intVal = 0i64, boolVal = value }
@@ -530,11 +530,11 @@ cloneOptionSlice :: fn(xs: []PackageOption) -> Vec(PackageOption) {
 
 @private
 OwnedDep :: struct {
-    name:        str,
-    source:      DepSource,
+    name: str,
+    source: DepSource,
     permissions: Vec(Permission),
-    options:     Vec(PackageOption),
-    trusted:     bool,
+    options: Vec(PackageOption),
+    trusted: bool,
 }
 
 @private
@@ -584,39 +584,39 @@ extend OwnedDep {
 /// embedded inside [`Workspace`] via `using pkg: PackageSpec`.
 PackageSpec :: struct {
     /// The package's name, source root folder, and default entry file.
-    name:            str,
-    path:            str,
-    entry:           str,
+    name: str,
+    path: str,
+    entry: str,
     /// Package-wide compile-time constants inherited by all artifacts.
-    constants:       Vec(Constant),
+    constants: Vec(Constant),
     /// Package-wide native library links inherited by all artifacts.
-    links:           Vec(LinkSpec),
+    links: Vec(LinkSpec),
     /// Automatic prelude module paths (defaults to `["std.core.prelude", "std.prelude"]`).
-    preludes:        Vec(str),
+    preludes: Vec(str),
     /// Prelude module paths explicitly removed via [`PackageSpec.removePrelude`].
     removedPreludes: Vec(str),
     /// `true` once [`PackageSpec.clearPreludes`] is called.
     preludesCleared: bool,
     /// `true` once any prelude method is called.
-    customPreludes:  bool,
+    customPreludes: bool,
     /// Individual `.dk` source files explicitly added via [`PackageSpec.addFile`].
-    extraFiles:      Vec(SourceMount),
+    extraFiles: Vec(SourceMount),
     /// Priority syntax-form `.dk` files added via [`PackageSpec.addSyntax`] (parsed first and blocking).
-    syntaxFiles:     Vec(SyntaxMount),
+    syntaxFiles: Vec(SyntaxMount),
     /// Module directories explicitly globbed and mounted via [`PackageSpec.addModule`].
-    extraModules:    Vec(SourceMount),
+    extraModules: Vec(SourceMount),
     /// Declared external package dependencies (via [`PackageSpec.dependency`]).
-    deps:            Vec(OwnedDep),
+    deps: Vec(OwnedDep),
     /// Typed options passed to `std/pkg.dk` via [`PackageSpec.configureStd`].
-    stdOptions:      Vec(PackageOption),
+    stdOptions: Vec(PackageOption),
     /// Optional package registry URL or local index directory for `.version(...)` dependencies.
-    registry:        Option(str),
+    registry: Option(str),
     /// C/C++/ObjC static libraries compiled via [`PackageSpec.cLibrary`].
-    cLibs:           Vec(OwnedCLib),
+    cLibs: Vec(OwnedCLib),
     /// Swift static libraries compiled via [`PackageSpec.swiftLibrary`].
-    swiftLibs:       Vec(OwnedSwiftLib),
+    swiftLibs: Vec(OwnedSwiftLib),
     /// System libraries resolved via `pkg-config` ([`PackageSpec.linkPkgConfig`]).
-    pkgConfigs:      Vec(str),
+    pkgConfigs: Vec(str),
 }
 
 extend PackageSpec {
@@ -725,7 +725,7 @@ extend PackageSpec {
         permissions: []Permission = [.all],
         options: []PackageOption = [],
         trusted: bool = true,
-    ) -> DepSpec from(name, source, permissions) {
+    ) -> DepSpec from (name, source, permissions) {
         spec := DepSpec.{ name, source, permissions }
         owned := OwnedDep.{
             name,
@@ -753,7 +753,7 @@ extend PackageSpec {
         options: O,
         permissions: []Permission = [.all],
         trusted: bool = true,
-    ) -> DepSpec from(name, source, permissions) {
+    ) -> DepSpec from (name, source, permissions) {
         spec := DepSpec.{ name, source, permissions }
         opts := Vec(PackageOption).new()
         collectStructOptions(O, options, &opts)
@@ -899,45 +899,45 @@ extend PackageSpec {
 /// The project workspace passed to `build :: fn(w: inout Workspace)` in `build.dk`.
 Workspace :: struct {
     /// Embedded root package configuration (preludes, sources, deps, defines, and links).
-    using pkg:         PackageSpec,
+    using pkg: PackageSpec,
     /// The name of the project folder being built.
-    folder:            str,
+    folder: str,
     /// Host target triple provided by the driver.
-    hostTarget:        str,
+    hostTarget: str,
     /// How many packages were declared.
-    packages:          usize,
+    packages: usize,
     /// Workspace-wide typed compilation options.
-    options:           CompileOptions,
+    options: CompileOptions,
     /// Declared build artifacts (executables and libraries).
-    artifacts:         Vec(Artifact),
+    artifacts: Vec(Artifact),
     /// Workspace-wide raw linker arguments inherited by all artifacts.
-    linkArgs:          Vec(RawFlag),
+    linkArgs: Vec(RawFlag),
     /// Workspace-wide raw LLVM backend arguments inherited by all artifacts.
-    llvmArgs:          Vec(RawFlag),
+    llvmArgs: Vec(RawFlag),
     /// The executable `dark run` runs when none is named; empty when unset.
-    chosen:            str,
+    chosen: str,
     /// Optional positional `.dk` entry file passed on the command line (`dark build foo.dk`).
-    cliEntry:          Option(str),
+    cliEntry: Option(str),
     /// Optional explicit output path override (set via `-o`/`--output` or `w.setOutput(...)`).
-    output:            Option(str),
+    output: Option(str),
     /// Raw CLI words before `--` (used by [`Workspace.option`]).
-    words:             []str,
+    words: []str,
     /// Installed build plugins stored polymorphically as `Dyn(Plugin)`.
-    plugins:           Vec(Dyn(Plugin)),
+    plugins: Vec(Dyn(Plugin)),
     /// Backing heap allocations for non-ZST plugins (freed by [`Workspace.releasePlugins`]).
     @private
-    pluginAllocs:      Vec(PluginAlloc),
+    pluginAllocs: Vec(PluginAlloc),
     /// CLI subcommands registered imperatively via [`Workspace.command`].
-    commands:          Vec(CommandEntry),
+    commands: Vec(CommandEntry),
     /// Compiler event hooks registered imperatively via [`Workspace.onEvent`].
-    eventHooks:        Vec(EventHook),
+    eventHooks: Vec(EventHook),
     /// `true` if any installed plugin declares `mutatesAst() == true` or registers a mutating event hook.
     hasMutatingPlugin: bool,
 }
 
 extend Workspace {
     /// Creates an empty workspace for the folder named [`folder`].
-    new :: fn(folder: str, hostTarget: str = "") -> Self from(folder, hostTarget) = .{
+    new :: fn(folder: str, hostTarget: str = "") -> Self from (folder, hostTarget) = .{
         pkg = PackageSpec.new(),
         folder,
         hostTarget,
@@ -966,7 +966,7 @@ extend Workspace {
             slot := allocator.alloc(P) ?? panic("out of memory")
             unsafe { slot.write(move p) }
             self.pluginAllocs.push(.{ ptr = slot.cast(u8), size = sizeOf(P), align = Align.of(P) })
-            unsafe { slot.*.asDyn(Plugin) }
+            unsafe { slot.* .asDyn(Plugin) }
         }
         if d.mutatesAst() {
             self.hasMutatingPlugin = true
@@ -1160,7 +1160,7 @@ extend Workspace {
         permissions: []Permission = [.all],
         options: []PackageOption = [],
         trusted: bool = true,
-    ) -> DepSpec from(name, source, permissions) = self.pkg.dependency(name, source, permissions, options, trusted)
+    ) -> DepSpec from (name, source, permissions) = self.pkg.dependency(name, source, permissions, options, trusted)
 
     /// Declares (or overrides) a package dependency with options supplied as any concrete struct value.
     dependencyWith :: fn(
@@ -1171,7 +1171,7 @@ extend Workspace {
         options: O,
         permissions: []Permission = [.all],
         trusted: bool = true,
-    ) -> DepSpec from(name, source, permissions) = self.pkg.dependencyWith(name, source, O, options, permissions, trusted)
+    ) -> DepSpec from (name, source, permissions) = self.pkg.dependencyWith(name, source, O, options, permissions, trusted)
 
     /// Passes typed options to `std/pkg.dk`'s `Options` struct (delegates to [`Workspace.pkg`]).
     configureStd :: fn(inout self, options: []PackageOption) = self.pkg.configureStd(options)
@@ -1721,7 +1721,7 @@ findArtifact :: fn(artifacts: []Artifact, name: str) -> Option(usize) {
 }
 
 /// Computes the final output file path for [`art`] under [`outDir`], honoring [`outOverride`] and `art.outPath`.
-resolveOutPath :: fn(art: Artifact, outDir: str, outOverride: Option(str)) -> String from(art, outDir, outOverride) {
+resolveOutPath :: fn(art: Artifact, outDir: str, outOverride: Option(str)) -> String from (art, outDir, outOverride) {
     if outOverride is .some(p) {
         return f"{p}"
     }
@@ -1732,7 +1732,7 @@ resolveOutPath :: fn(art: Artifact, outDir: str, outOverride: Option(str)) -> St
 }
 
 /// Formats a helpful error message listing available executables when [`name`] is not found.
-unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from(name, artifacts) {
+unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from (name, artifacts) {
     msg := f"there is no executable `{name}`"
     if artifacts.len() > 0 {
         msg.pushStr(": ")
@@ -1747,7 +1747,7 @@ unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from(na
 }
 
 /// Extracts the basename stem of a `.dk` file path (e.g. `"src/foo.dk"` -> `"foo"`).
-fileStem :: fn(path: str) -> str from(path) {
+fileStem :: fn(path: str) -> str from (path) {
     bytes := path.asBytes()
     start: usize = 0
     for i in 0..bytes.len() {
@@ -1760,7 +1760,7 @@ fileStem :: fn(path: str) -> str from(path) {
 }
 
 @private
-joinPath :: fn(dir: str, file: str) -> String from(dir, file) {
+joinPath :: fn(dir: str, file: str) -> String from (dir, file) {
     if dir.isEmpty() || dir == "." {
         return f"{file}"
     }
@@ -1814,42 +1814,42 @@ parseEnv :: fn(s: str) -> Option(Env) {
 
 @private
 archTripleName :: fn(a: Arch) -> str = match a {
-    .x86_64   => "x86_64",
-    .x86_32   => "i686",
-    .aarch64  => "aarch64",
-    .aarch32  => "arm",
-    .riscv64  => "riscv64",
-    .riscv32  => "riscv32",
-    .wasm32   => "wasm32",
-    .wasm64   => "wasm64",
-    .ppc64    => "powerpc64",
-    .systemZ  => "s390x",
-    _         => "unknown",
+    .x86_64 => "x86_64",
+    .x86_32 => "i686",
+    .aarch64 => "aarch64",
+    .aarch32 => "arm",
+    .riscv64 => "riscv64",
+    .riscv32 => "riscv32",
+    .wasm32 => "wasm32",
+    .wasm64 => "wasm64",
+    .ppc64 => "powerpc64",
+    .systemZ => "s390x",
+    _ => "unknown",
 }
 
 @private
 osTripleName :: fn(o: Os) -> str = match o {
-    .linux   => "linux",
-    .macos   => "darwin",
-    .darwin  => "darwin",
+    .linux => "linux",
+    .macos => "darwin",
+    .darwin => "darwin",
     .windows => "windows",
-    .ios     => "ios",
+    .ios => "ios",
     .android => "android",
     .freebsd => "freebsd",
     .openbsd => "openbsd",
-    .netbsd  => "netbsd",
-    .wasi    => "wasi",
-    .none    => "none",
-    _        => "unknown",
+    .netbsd => "netbsd",
+    .wasi => "wasi",
+    .none => "none",
+    _ => "unknown",
 }
 
 @private
 envTripleName :: fn(e: Env) -> str = match e {
-    .gnu     => "gnu",
-    .musl    => "musl",
-    .msvc    => "msvc",
+    .gnu => "gnu",
+    .musl => "musl",
+    .msvc => "msvc",
     .android => "android",
-    .eabi    => "eabi",
-    .eabihf  => "eabihf",
-    .none    => "",
+    .eabi => "eabi",
+    .eabihf => "eabihf",
+    .none => "",
 }

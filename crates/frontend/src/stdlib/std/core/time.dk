@@ -34,13 +34,13 @@ NANOS_PER_MICRO :: 1_000u128
 /// Nanoseconds per millisecond (`1_000_000`).
 NANOS_PER_MILLI :: 1_000_000u128
 /// Nanoseconds per second (`1_000_000_000`).
-NANOS_PER_SEC   :: 1_000_000_000u128
+NANOS_PER_SEC :: 1_000_000_000u128
 /// Nanoseconds per minute (`60_000_000_000`).
-NANOS_PER_MIN   :: 60_000_000_000u128
+NANOS_PER_MIN :: 60_000_000_000u128
 /// Nanoseconds per hour (`3_600_000_000_000`).
-NANOS_PER_HOUR  :: 3_600_000_000_000u128
+NANOS_PER_HOUR :: 3_600_000_000_000u128
 /// Nanoseconds per day (`86_400_000_000_000`).
-NANOS_PER_DAY   :: 86_400_000_000_000u128
+NANOS_PER_DAY :: 86_400_000_000_000u128
 
 /// A non-negative span of time with exact nanosecond precision (`u128` nanoseconds).
 ///
@@ -298,22 +298,22 @@ extend Duration: Debug {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Nanosecond duration literal suffix (`500ns`).
-@inline ns  :: fn.suffix(n: u64) -> Duration = Duration.fromNanos(n.to(u128))
+@inline ns :: fn.suffix(n: u64) -> Duration = Duration.fromNanos(n.to(u128))
 
 /// Microsecond duration literal suffix (`250us`).
-@inline us  :: fn.suffix(n: u64) -> Duration = Duration.fromMicros(n)
+@inline us :: fn.suffix(n: u64) -> Duration = Duration.fromMicros(n)
 /// Floating-point microsecond duration literal suffix (`1.5us`).
-@inline us  :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v / 1_000_000.0)
+@inline us :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v / 1_000_000.0)
 
 /// Millisecond duration literal suffix (`250ms`).
-@inline ms  :: fn.suffix(n: u64) -> Duration = Duration.fromMillis(n)
+@inline ms :: fn.suffix(n: u64) -> Duration = Duration.fromMillis(n)
 /// Floating-point millisecond duration literal suffix (`12.5ms`).
-@inline ms  :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v / 1_000.0)
+@inline ms :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v / 1_000.0)
 
 /// Second duration literal suffix (`5s`).
-@inline s   :: fn.suffix(n: u64) -> Duration = Duration.fromSecs(n)
+@inline s :: fn.suffix(n: u64) -> Duration = Duration.fromSecs(n)
 /// Floating-point second duration literal suffix (`1.5s`).
-@inline s   :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v)
+@inline s :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v)
 
 /// Minute duration literal suffix (`2min`).
 @inline min :: fn.suffix(n: u64) -> Duration = Duration.fromMins(n)
@@ -321,12 +321,12 @@ extend Duration: Debug {
 @inline min :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v * 60.0)
 
 /// Hour duration literal suffix (`24h`).
-@inline h   :: fn.suffix(n: u64) -> Duration = Duration.fromHours(n)
+@inline h :: fn.suffix(n: u64) -> Duration = Duration.fromHours(n)
 /// Floating-point hour duration literal suffix (`1.5h`).
-@inline h   :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v * 3600.0)
+@inline h :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v * 3600.0)
 
 /// Day duration literal suffix (`7d`).
-@inline d   :: fn.suffix(n: u64) -> Duration = Duration.fromDays(n)
+@inline d :: fn.suffix(n: u64) -> Duration = Duration.fromDays(n)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Monotonic Instant & Injectable Clock Abstraction

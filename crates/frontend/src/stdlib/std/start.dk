@@ -131,7 +131,7 @@ Termination :: trait {
     code :: fn(in self) -> i32
 }
 
-extend (): Termination {
+extend(): Termination {
     @inline(.always)
     code :: fn(in self) -> i32 = 0
 }

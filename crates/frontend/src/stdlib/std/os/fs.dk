@@ -81,45 +81,45 @@ extend OpenFlags {
 
     /// Enables `O_CREAT`.
     @inline
-    withCreate :: fn(self) -> Self = OpenFlags.{ create = true, ..self }
+    withCreate :: fn(self) -> Self = OpenFlags.{ create = true,..self }
 
     /// Enables `O_TRUNC`.
     @inline
-    withTruncate :: fn(self) -> Self = OpenFlags.{ truncate = true, ..self }
+    withTruncate :: fn(self) -> Self = OpenFlags.{ truncate = true,..self }
 
     /// Enables `O_EXCL` (also implies `create = true`).
     @inline
-    withExclusive :: fn(self) -> Self = OpenFlags.{ create = true, exclusive = true, ..self }
+    withExclusive :: fn(self) -> Self = OpenFlags.{ create = true, exclusive = true,..self }
 
     /// Enables `O_APPEND`.
     @inline
-    withAppend :: fn(self) -> Self = OpenFlags.{ append = true, ..self }
+    withAppend :: fn(self) -> Self = OpenFlags.{ append = true,..self }
 
     /// Enables `O_NONBLOCK`.
     @inline
-    withNonBlock :: fn(self) -> Self = OpenFlags.{ nonBlock = true, ..self }
+    withNonBlock :: fn(self) -> Self = OpenFlags.{ nonBlock = true,..self }
 
     /// Enables `O_SYNC`.
     @inline
-    withSync :: fn(self) -> Self = OpenFlags.{ sync = true, ..self }
+    withSync :: fn(self) -> Self = OpenFlags.{ sync = true,..self }
 
     /// Enables `O_NOFOLLOW`.
     @inline
-    withNoFollow :: fn(self) -> Self = OpenFlags.{ noFollow = true, ..self }
+    withNoFollow :: fn(self) -> Self = OpenFlags.{ noFollow = true,..self }
 
     /// Enables `O_DIRECTORY`.
     @inline
-    withDirectory :: fn(self) -> Self = OpenFlags.{ directory = true, ..self }
+    withDirectory :: fn(self) -> Self = OpenFlags.{ directory = true,..self }
 
     /// Explicitly opts out of `O_CLOEXEC` so child processes inherit the descriptor.
     @inline
-    withInherit :: fn(self) -> Self = OpenFlags.{ closeOnExec = false, ..self }
+    withInherit :: fn(self) -> Self = OpenFlags.{ closeOnExec = false,..self }
 }
 
 /// Validates [`path`] (rejecting empty paths, interior NUL bytes, and paths `>= dst.len()`) and
 /// writes a NUL-terminated copy into [`dst`], returning the initialized slice including the NUL byte.
 @private(file)
-writeCStr :: fn(path: str, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from(dst) {
+writeCStr :: fn(path: str, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
     bytes := path.asBytes()
     n := bytes.len()
     if n == 0 {
@@ -265,7 +265,7 @@ using #if target().isUnix() && info().linkLibc {
     /// Writes the current working directory path into [`dst`] and returns the initialized path slice (excluding NUL).
     ///
     /// Fails with `OsErrorKind.invalidInput` if `dst` is empty, or the OS `ERANGE` error if `dst` is too small.
-    currentDir :: fn(dst: out Slice(u8)) -> Result(Slice(u8), OsError) from(dst) {
+    currentDir :: fn(dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
         if dst.len() == 0 {
             return .err(OsError.ofKind(.invalidInput))
         }

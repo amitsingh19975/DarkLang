@@ -18,7 +18,7 @@ use .result.{ Result }
 use .slice.{ Slice }
 use .str.{ str }
 use std.core.assert.{ assert }
-use.syntax .syntax      // the forms: `if`, `for`, `match`
+use.syntax .syntax // the forms: `if`, `for`, `match`
 
 // =====================================================================================================================
 // MARK: Writers
@@ -88,7 +88,7 @@ FixedWriter :: struct {
 extend FixedWriter {
     /// Creates a [`FixedWriter`] backed by caller-supplied buffer [`dst`].
     @inline
-    fromBuf :: fn(dst: out Slice(u8)) -> Self from(dst) {
+    fromBuf :: fn(dst: out Slice(u8)) -> Self from (dst) {
         return .{
             buf = unsafe { dst.sliceUnchecked(0usize, dst.len()) },
             len = 0,
@@ -181,7 +181,7 @@ extend CountingWriter: Writer {
 /// Formats interpolated [`Text`] [`t`] directly into buffer [`dst`] without allocating.
 ///
 /// Returns `.some(s)` referencing the formatted UTF-8 prefix if it fit completely, or `.none` on overflow.
-bufPrint :: fn(dst: out Slice(u8), t: Text) -> Option(str) from(dst) {
+bufPrint :: fn(dst: out Slice(u8), t: Text) -> Option(str) from (dst) {
     fw := FixedWriter.fromBuf(out dst)
     t.writeTo(&fw)
     if fw.isTruncated() {
@@ -241,25 +241,25 @@ Style :: enum: u8 {
 @compiler(Fmt.Format)
 Format :: struct {
     /// Presentation [`Style`].
-    style:     Style      = .display,
+    style: Style = .display,
     /// Pretty-print multiline debug output (`#?`).
-    pretty:    bool       = false,
+    pretty: bool = false,
     /// Alternate prefix form (`#`, e.g., `0x` for hex or `0b` for binary).
-    alternate: bool       = false,
+    alternate: bool = false,
     /// Numeric [`Sign`] policy.
-    sign:      Sign       = .minus,
+    sign: Sign = .minus,
     /// Padding fill byte.
-    fill:      u8         = ' ',
+    fill: u8 = ' ',
     /// Optional [`TextAlign`]; `.none` defaults to right for numbers and left for text.
-    align:     Option(TextAlign) = .none,
+    align: Option(TextAlign) = .none,
     /// Pad with leading zeros after the sign (`0`).
-    zeroPad:   bool       = false,
+    zeroPad: bool = false,
     /// Insert thousands separators (`,`).
-    thousands: bool       = false,
+    thousands: bool = false,
     /// Optional minimum field width.
-    width:      Option(usize)     = .none,
+    width: Option(usize) = .none,
     /// Optional numeric precision or maximum string length.
-    precision:  Option(usize)     = .none,
+    precision: Option(usize) = .none,
 }
 
 // =====================================================================================================================
@@ -643,18 +643,18 @@ writeEscapedByte :: fn(w: inout Dyn(Writer), b: u8, quoteChar: u8) {
         w.write("\\\\".asBytes())
     } else if b == quoteChar {
         if quoteChar == '"' { w.write("\\\"".asBytes()) } else { w.write("\\'".asBytes()) }
-} else if b == '\n' {
-w.write("\\n".asBytes())
-} else if b == '\r' {
-w.write("\\r".asBytes())
-} else if b == '\t' {
-w.write("\\t".asBytes())
-} else if b == 0u8 {
-w.write("\\0".asBytes())
-} else {
-esc: [4]u8 = ['\\', 'x', hexDigitLower((b >>% 4u8) & 0xFu8), hexDigitLower(b & 0xFu8)]
-w.write(esc)
-}
+    } else if b == '\n' {
+        w.write("\\n".asBytes())
+    } else if b == '\r' {
+        w.write("\\r".asBytes())
+    } else if b == '\t' {
+        w.write("\\t".asBytes())
+    } else if b == 0u8 {
+        w.write("\\0".asBytes())
+    } else {
+        esc: [4]u8 = ['\\', 'x', hexDigitLower((b >>% 4u8) & 0xFu8), hexDigitLower(b & 0xFu8)]
+        w.write(esc)
+    }
 }
 
 // =====================================================================================================================
@@ -1048,24 +1048,24 @@ normalizeDec10 :: fn(v: f64) -> (f64, i32) {
     exp: i32 = 0i32
     if m >= 1.0e256 { m = m / 1.0e256; exp = exp +% 256i32 }
     if m >= 1.0e128 { m = m / 1.0e128; exp = exp +% 128i32 }
-    if m >= 1.0e64  { m = m / 1.0e64;  exp = exp +% 64i32  }
-    if m >= 1.0e32  { m = m / 1.0e32;  exp = exp +% 32i32  }
-    if m >= 1.0e16  { m = m / 1.0e16;  exp = exp +% 16i32  }
-    if m >= 1.0e8   { m = m / 1.0e8;   exp = exp +% 8i32   }
-    if m >= 1.0e4   { m = m / 1.0e4;   exp = exp +% 4i32   }
-    if m >= 1.0e2   { m = m / 1.0e2;   exp = exp +% 2i32   }
-    if m >= 1.0e1   { m = m / 1.0e1;   exp = exp +% 1i32   }
+    if m >= 1.0e64 { m = m / 1.0e64; exp = exp +% 64i32 }
+    if m >= 1.0e32 { m = m / 1.0e32; exp = exp +% 32i32 }
+    if m >= 1.0e16 { m = m / 1.0e16; exp = exp +% 16i32 }
+    if m >= 1.0e8 { m = m / 1.0e8; exp = exp +% 8i32 }
+    if m >= 1.0e4 { m = m / 1.0e4; exp = exp +% 4i32 }
+    if m >= 1.0e2 { m = m / 1.0e2; exp = exp +% 2i32 }
+    if m >= 1.0e1 { m = m / 1.0e1; exp = exp +% 1i32 }
 
     if m < 1.0 / 1.0e255 { m = m * 1.0e256; exp = exp -% 256i32 }
     if m < 1.0 / 1.0e127 { m = m * 1.0e128; exp = exp -% 128i32 }
-    if m < 1.0 / 1.0e63  { m = m * 1.0e64;  exp = exp -% 64i32  }
-    if m < 1.0 / 1.0e31  { m = m * 1.0e32;  exp = exp -% 32i32  }
-    if m < 1.0 / 1.0e15  { m = m * 1.0e16;  exp = exp -% 16i32  }
-    if m < 1.0 / 1.0e7   { m = m * 1.0e8;   exp = exp -% 8i32   }
-    if m < 1.0 / 1.0e3   { m = m * 1.0e4;   exp = exp -% 4i32   }
-    if m < 1.0 / 1.0e1   { m = m * 1.0e2;   exp = exp -% 2i32   }
-    if m < 1.0           { m = m * 1.0e1;   exp = exp -% 1i32   }
-    if m >= 10.0         { m = m / 10.0;    exp = exp +% 1i32   }
+    if m < 1.0 / 1.0e63 { m = m * 1.0e64; exp = exp -% 64i32 }
+    if m < 1.0 / 1.0e31 { m = m * 1.0e32; exp = exp -% 32i32 }
+    if m < 1.0 / 1.0e15 { m = m * 1.0e16; exp = exp -% 16i32 }
+    if m < 1.0 / 1.0e7 { m = m * 1.0e8; exp = exp -% 8i32 }
+    if m < 1.0 / 1.0e3 { m = m * 1.0e4; exp = exp -% 4i32 }
+    if m < 1.0 / 1.0e1 { m = m * 1.0e2; exp = exp -% 2i32 }
+    if m < 1.0 { m = m * 1.0e1; exp = exp -% 1i32 }
+    if m >= 10.0 { m = m / 10.0; exp = exp +% 1i32 }
     return (m, exp)
 }
 
@@ -1091,7 +1091,7 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
     frac := bits & 0x000F_FFFF_FFFF_FFFFu64
 
     if rawExp == 0x7FFu64 {
-        noZero := Format.{ zeroPad = false, ..f }
+        noZero := Format.{ zeroPad = false,..f }
         if frac != 0u64 {
             writeNumericPadded(inout w, Slice(u8).empty(), Slice(u8).empty(), "NaN".asBytes(), noZero)
         } else {
@@ -1379,7 +1379,7 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
 
                 // Use decimal for reasonable magnitudes, fallback to scientific if huge/tiny
                 if exp10 >= 16i32 || exp10 < -4i32 {
-                    formatFloat64(val, defaultSig, isDebug, inout w, .{ style = .exp, ..f })
+                    formatFloat64(val, defaultSig, isDebug, inout w, .{ style = .exp,..f })
                     return
                 }
                 if exp10 < 0i32 {
@@ -1547,15 +1547,15 @@ extend str: Display, Debug {
                     w.write(unsafe { bytes.sliceUnchecked(runStart, i) })
                 }
                 writeEscapedByte(inout w, b, '"')
-            runStart = i +% 1
+                runStart = i +% 1
+            }
+            i = i +% 1
         }
-        i = i +% 1
+        if n > runStart {
+            w.write(unsafe { bytes.sliceUnchecked(runStart, n) })
+        }
+        w.write("\"".asBytes())
     }
-    if n > runStart {
-        w.write(unsafe { bytes.sliceUnchecked(runStart, n) })
-    }
-    w.write("\"".asBytes())
-}
 }
 
 extend Ptr($T): Debug {
@@ -1632,7 +1632,7 @@ extend FixedArray($T, $N): Debug where Debug(T) {
 
 extend type {
     /// Formats a compile-time `type` value by its name (e.g. `Array(i32)`).
-    @compiler(Fmt.typeName) show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Fmt.typeName) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats a `type` value using [`Display.show`].
     @inline
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(inout w, f)

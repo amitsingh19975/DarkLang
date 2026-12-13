@@ -50,21 +50,21 @@ extend Requires($T) {
     /// Requires a method with receiver `self`, name [`name`], and signature [`sig`].
     ///
     /// Appears in a `dyn` vtable unless [`static`] is `true`. Set [`unsafe`] to `true` to accept `@unsafe` witnesses.
-    @compiler(Requires.method)    method    :: fn(self, name: str, sig: type, static: bool = false, unsafe: bool = false)
+    @compiler(Requires.method) method :: fn(self, name: str, sig: type, static: bool = false, unsafe: bool = false)
     /// Requires an associated function without a `self` receiver.
-    @compiler(Requires.function)  function  :: fn(self, name: str, sig: type)
+    @compiler(Requires.function) function :: fn(self, name: str, sig: type)
     /// Requires a struct field named [`name`] with type [`ty`].
-    @compiler(Requires.field)     field     :: fn(self, name: str, ty: type)
+    @compiler(Requires.field) field :: fn(self, name: str, ty: type)
     /// Requires an associated type named [`name`] to be provided by conforming types.
     @compiler(Requires.assocType) assocType :: fn(self, name: str)
     /// Requires an operator overload with [`spelling`] and signature [`sig`].
-    @compiler(Requires.op)        op        :: fn(self, spelling: str, sig: type)
+    @compiler(Requires.op) op :: fn(self, spelling: str, sig: type)
     /// Merges all requirements from supertrait [`other`].
-    @compiler(Requires.extends)   extends   :: fn(self, other: type)
+    @compiler(Requires.extends) extends :: fn(self, other: type)
     /// Asserts a compile-time predicate [`ok`], reporting [`why`] if `false`.
-    @compiler(Requires.require)   require   :: fn(self, ok: bool, why: str)
+    @compiler(Requires.require) require :: fn(self, ok: bool, why: str)
     /// Supplies a default member implementation named [`name`] with quoted [`body`].
-    @compiler(Requires.provide)   provide   :: fn(self, name: str, body: Code)
+    @compiler(Requires.provide) provide :: fn(self, name: str, body: Code)
     /// Requires a destructor marked `@drop` on `T`.
-    @compiler(Requires.hasDrop)   hasDrop   :: fn(self)
+    @compiler(Requires.hasDrop) hasDrop :: fn(self)
 }

@@ -24,7 +24,7 @@ use .str.{ str }
 use .diag.{ Level }
 use .loc.{ Loc }
 use .reflection.{ TypeInfo, ParamMode }
-use.syntax .syntax      // the forms: `if`, `for`, `match`
+use.syntax .syntax // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
 use .option.{ Option }
 
@@ -68,31 +68,31 @@ Decl :: struct.opaque
 
 extend Decl {
     /// Formats this declaration handle for display.
-    @compiler(Meta.Decl.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Decl.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this declaration handle for debugging.
     @compiler(Meta.Decl.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the declaration's unqualified name.
-    @compiler(Meta.Decl.name)     name     :: fn(self) -> str
+    @compiler(Meta.Decl.name) name :: fn(self) -> str
     /// Returns the interned [`Ident`] for `#insert(d.ident())` splicing.
-    @compiler(Meta.Decl.ident)    ident    :: fn(self) -> Ident
+    @compiler(Meta.Decl.ident) ident :: fn(self) -> Ident
     /// Returns this declaration's [`DeclKind`].
-    @compiler(Meta.Decl.kind)     kind     :: fn(self) -> DeclKind
+    @compiler(Meta.Decl.kind) kind :: fn(self) -> DeclKind
     /// Returns the compile-time [`Span`] of the declaration's name.
-    @compiler(Meta.Decl.span)     span     :: fn(self) -> Span
+    @compiler(Meta.Decl.span) span :: fn(self) -> Span
     /// Returns the runtime [`Loc`] of the declaration's name.
-    @compiler(Meta.Decl.loc)      loc      :: fn(self) -> Loc
+    @compiler(Meta.Decl.loc) loc :: fn(self) -> Loc
     /// Returns the owning [`Package`].
-    @compiler(Meta.Decl.package)  package  :: fn(self) -> Package
+    @compiler(Meta.Decl.package) package :: fn(self) -> Package
     /// Returns the declaration's doc comment markdown (`""` if undocumented).
-    @compiler(Meta.Decl.doc)      doc      :: fn(self) -> str
+    @compiler(Meta.Decl.doc) doc :: fn(self) -> str
     /// Returns `true` if this declaration has public visibility.
     @compiler(Meta.Decl.isPublic) isPublic :: fn(self) -> bool
 
     /// Returns `true` if this declaration is annotated with [`Tag`] [`t`].
-    @compiler(Meta.Decl.has)      has      :: fn(self, t: Tag($T)) -> bool
+    @compiler(Meta.Decl.has) has :: fn(self, t: Tag($T)) -> bool
     /// Returns the payload attached to [`Tag`] [`t`] (e.g. `#[route(.get, "/users")]`), if present.
-    @compiler(Meta.Decl.tag)      tag      :: fn(self, t: Tag($T)) -> Option(T)
+    @compiler(Meta.Decl.tag) tag :: fn(self, t: Tag($T)) -> Option(T)
 }
 
 /// Returns the [`Decl`] for a type or function value [`x`], or `.none` for anonymous values.
@@ -103,15 +103,15 @@ declOf :: fn(x: $T) -> Option(Decl)
 @compiler(Meta.Package)
 Package :: struct {
     /// Package name.
-    name:    str,
+    name: str,
     /// Root filesystem path of this package.
-    path:    str,
+    path: str,
     /// SPDX license string declared by this package.
     license: str,
     /// Compile-time [`Capability`] grants given to this package.
-    grants:  Slice(Capability),
+    grants: Slice(Capability),
     /// Source [`Span`] of the `use` import that pulled in this package, if any.
-    usedAt:  Option(Span),
+    usedAt: Option(Span),
 }
 
 /// Sandbox capability grantable to compile-time code in external packages.
@@ -148,7 +148,7 @@ Capability :: enum {
 Tag :: struct.opaque($T: type = ())
 extend Tag($T) {
     /// Formats this tag for display.
-    @compiler(Meta.Tag.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Tag.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this tag for debugging.
     @compiler(Meta.Tag.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
@@ -158,7 +158,7 @@ extend Tag($T) {
 AnyTag :: struct.opaque
 extend AnyTag {
     /// Formats this erased tag for display.
-    @compiler(Meta.AnyTag.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.AnyTag.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this erased tag for debugging.
     @compiler(Meta.AnyTag.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
@@ -201,7 +201,7 @@ Lowered :: struct($K: DeclKind, $tagged: Option(AnyTag) = .none) {
     /// Subject [`Decl`].
     decl: Decl,
     /// Lowered DIL [`Ir`] descriptor.
-    ir:   Ir,
+    ir: Ir,
 }
 
 /// Kind of failed lookup observed by a [`Missing`] meta event.
@@ -218,11 +218,11 @@ MissingKind :: enum {
 @compiler(Meta.Missing)
 Missing :: struct($M: MissingKind, $name: Option(str) = .none) {
     /// Unresolved identifier or member name.
-    name:    str,
+    name: str,
     /// Receiver type when a member lookup failed.
-    owner:   Option(type),
+    owner: Option(type),
     /// Source [`Span`] of the failed lookup.
-    span:    Span,
+    span: Span,
     /// [`Package`] where the lookup occurred.
     package: Package,
 }
@@ -235,19 +235,19 @@ All :: struct.opaque($S: Stage, $K: DeclKind, $tagged: Option(AnyTag) = .none)
 @compiler(Meta.Diagnostic)
 Diagnostic :: struct {
     /// High-level diagnostic classification ([`DiagKind`]).
-    kind:    DiagKind,
+    kind: DiagKind,
     /// Diagnostic error code (e.g. `"E063"`).
-    code:    str,
+    code: str,
     /// Diagnostic severity [`Level`].
-    level:   Level,
+    level: Level,
     /// Diagnostic message text.
     message: str,
     /// Primary source [`Span`].
-    span:    Span,
+    span: Span,
     /// Identifier involved in this diagnostic, if any.
-    name:    Option(str),
+    name: Option(str),
     /// Owner type for an unknown-member diagnostic, if any.
-    owner:   Option(type),
+    owner: Option(type),
     /// [`Package`] where the diagnostic was emitted.
     package: Package,
 }
@@ -256,7 +256,7 @@ Diagnostic :: struct {
 @compiler(Meta.Output)
 Output :: struct {
     /// Target triple being linked.
-    target:  str,
+    target: str,
     /// Final [`Symbol`] list to be emitted.
     symbols: Slice(Symbol),
 }
@@ -265,21 +265,21 @@ Output :: struct {
 EventAt :: fn($S: Stage, $K: DeclKind) -> type {
     return match S {
         .declared => Declared(K),
-        .header   => Header(K),
-        .sized    => Sized(K),
-        .checked  => Checked(K),
-        .lowered  => Lowered(K),
+        .header => Header(K),
+        .sized => Sized(K),
+        .checked => Checked(K),
+        .lowered => Lowered(K),
     }
 }
 
 extend Header($K, $G) {
     /// Formats this header event for display.
-    @compiler(Meta.Header.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Header.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this header event for debugging.
     @compiler(Meta.Header.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the subject [`Decl`].
-    @compiler(Meta.decl)  decl  :: fn(self) -> Decl
+    @compiler(Meta.decl) decl :: fn(self) -> Decl
     /// Returns the declaration's value syntax for splicing.
     @compiler(Meta.value) value :: fn(self) -> Code
 }
@@ -291,16 +291,16 @@ extend Header($K, $G) where K == .function {
 
 extend Header($K, $G) where K != .function && K != .constant {
     /// Returns the declared compile-time `type`.
-    @compiler(Meta.type)    type    :: fn(self) -> type
+    @compiler(Meta.type) type :: fn(self) -> type
     /// Returns the type's [`TypeInfo`] reflection record.
-    @compiler(Meta.info)    info    :: fn(self) -> in TypeInfo
+    @compiler(Meta.info) info :: fn(self) -> in TypeInfo
     /// Returns struct fields or enum variants ([`MemberDecl`]) in source order.
     @compiler(Meta.members) members :: fn(self) -> Slice(MemberDecl)
 }
 
 extend Sized($K, $G) {
     /// Formats this sized event for display.
-    @compiler(Meta.Sized.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Sized.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this sized event for debugging.
     @compiler(Meta.Sized.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
@@ -310,11 +310,11 @@ extend Sized($K, $G) {
 
 extend Sized($K, $G) where K != .function && K != .constant {
     /// Returns the sized `type`.
-    @compiler(Meta.type)    type    :: fn(self) -> type
+    @compiler(Meta.type) type :: fn(self) -> type
     /// Returns the computed size in bytes.
-    @compiler(Meta.size)    size    :: fn(self) -> u64
+    @compiler(Meta.size) size :: fn(self) -> u64
     /// Returns the computed alignment in bytes.
-    @compiler(Meta.align)   align   :: fn(self) -> u64
+    @compiler(Meta.align) align :: fn(self) -> u64
     /// Returns struct fields or enum variants with computed byte offsets.
     @compiler(Meta.members) members :: fn(self) -> Slice(MemberDecl)
 }
@@ -326,18 +326,18 @@ extend Sized($K, $G) where K == .function {
 
 extend Checked($K, $G, $N) {
     /// Formats this checked event for display.
-    @compiler(Meta.Checked.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Checked.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this checked event for debugging.
     @compiler(Meta.Checked.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the subject [`Decl`].
-    @compiler(Meta.decl)   decl   :: fn(self) -> Decl
+    @compiler(Meta.decl) decl :: fn(self) -> Decl
     /// Returns the type-checked [`Body`] for inspection or rewriting.
-    @compiler(Meta.body)   body   :: fn(self) -> Body
+    @compiler(Meta.body) body :: fn(self) -> Body
     /// Returns all local variables declared inside the body.
     @compiler(Meta.locals) locals :: fn(self) -> Slice(Local)
     /// Returns compiler-inferred [`Facts`] (allocations, I/O, suspension, context usage).
-    @compiler(Meta.facts)  facts  :: fn(self) -> Facts
+    @compiler(Meta.facts) facts :: fn(self) -> Facts
 }
 
 extend Checked($K, $G, $N) where K == .function {
@@ -347,7 +347,7 @@ extend Checked($K, $G, $N) where K == .function {
 
 extend All($S, $K, $G) {
     /// Formats this barrier event for display.
-    @compiler(Meta.All.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.All.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this barrier event for debugging.
     @compiler(Meta.All.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
@@ -394,7 +394,7 @@ strEq :: fn(a: str, b: str) -> bool {
 @compiler(Meta.Signature)
 Signature :: struct {
     /// Parameter descriptors ([`ParamDecl`]) in declaration order.
-    params:     Slice(ParamDecl),
+    params: Slice(ParamDecl),
     /// Return type (`()` when void).
     resultType: type,
 }
@@ -422,13 +422,13 @@ extend Signature {
 @compiler(Meta.ParamDecl)
 ParamDecl :: struct {
     /// Parameter name.
-    name:  str,
+    name: str,
     /// Parameter's interned [`Ident`].
     ident: Ident,
     /// Parameter type.
-    type:  type,
+    type: type,
     /// Parameter passing [`ParamMode`].
-    mode:  ParamMode,
+    mode: ParamMode,
 }
 
 /// Compile-time descriptor of a struct field or enum variant.
@@ -437,37 +437,37 @@ MemberDecl :: struct.opaque
 
 extend MemberDecl {
     /// Formats this member descriptor for display.
-    @compiler(Meta.MemberDecl.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.MemberDecl.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this member descriptor for debugging.
     @compiler(Meta.MemberDecl.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the member's name.
-    @compiler(Meta.MemberDecl.name)   name   :: fn(self) -> str
+    @compiler(Meta.MemberDecl.name) name :: fn(self) -> str
     /// Returns the member's interned [`Ident`].
-    @compiler(Meta.MemberDecl.ident)  ident  :: fn(self) -> Ident
+    @compiler(Meta.MemberDecl.ident) ident :: fn(self) -> Ident
     /// Returns the field type, or payload type for an enum variant (`()` for unit variants).
-    @compiler(Meta.MemberDecl.type)   type   :: fn(self) -> type
+    @compiler(Meta.MemberDecl.type) type :: fn(self) -> type
     /// Returns the member's source [`Span`].
-    @compiler(Meta.MemberDecl.span)   span   :: fn(self) -> Span
+    @compiler(Meta.MemberDecl.span) span :: fn(self) -> Span
     /// Returns the field byte offset once the type has reached [`Stage.sized`].
     @compiler(Meta.MemberDecl.offset) offset :: fn(self) -> Option(u64)
     /// Returns `true` if this member carries [`Tag`] [`t`].
-    @compiler(Meta.MemberDecl.has)    has    :: fn(self, t: Tag($T)) -> bool
+    @compiler(Meta.MemberDecl.has) has :: fn(self, t: Tag($T)) -> bool
     /// Returns the payload attached to [`Tag`] [`t`] on this member, if any.
-    @compiler(Meta.MemberDecl.tag)    tag    :: fn(self, t: Tag($T)) -> Option(T)
+    @compiler(Meta.MemberDecl.tag) tag :: fn(self, t: Tag($T)) -> Option(T)
 }
 
 /// Compile-time descriptor of a local variable inside a checked [`Body`].
 @compiler(Meta.Local)
 Local :: struct {
     /// Local variable name.
-    name:  str,
+    name: str,
     /// Local variable's interned [`Ident`].
     ident: Ident,
     /// Inferred or declared type of this local.
-    type:  type,
+    type: type,
     /// Declaration syntax node handle for this local.
-    code:  Code,
+    code: Code,
 }
 
 extend Local {
@@ -481,24 +481,24 @@ Body :: struct.opaque
 
 extend Body {
     /// Formats this checked body for display.
-    @compiler(Meta.Body.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Body.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this checked body for debugging.
     @compiler(Meta.Body.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Transforms this body into new [`Code`] by replacing each [`Node`] where [`f`] returns `.some(code)`.
-    @compiler(Meta.Body.map)       map       :: fn(self, f: fn(n: Node) -> Option(Code)) -> Code
+    @compiler(Meta.Body.map) map :: fn(self, f: fn(n: Node) -> Option(Code)) -> Code
     /// Transforms each [`BlockNode`] in this body using [`f`].
     @compiler(Meta.Body.mapBlocks) mapBlocks :: fn(self, f: fn(b: BlockNode) -> Code) -> Code
     /// Returns all function call nodes ([`CallNode`]) inside this body.
-    @compiler(Meta.Body.calls)     calls     :: fn(self) -> Slice(CallNode)
+    @compiler(Meta.Body.calls) calls :: fn(self) -> Slice(CallNode)
     /// Returns all member access nodes ([`MemberNode`]) inside this body.
-    @compiler(Meta.Body.members)   members   :: fn(self) -> Slice(MemberNode)
+    @compiler(Meta.Body.members) members :: fn(self) -> Slice(MemberNode)
     /// Returns the total number of typed AST nodes in this body.
     @compiler(Meta.Body.nodeCount) nodeCount :: fn(self) -> u32
     /// Returns a pretty-printed string representation of the typed tree.
-    @compiler(Meta.Body.tree)      typedTree :: fn(self) -> str
+    @compiler(Meta.Body.tree) typedTree :: fn(self) -> str
     /// Converts this checked body back into spliceable [`Code`].
-    @compiler(Meta.Body.code)      code      :: fn(self) -> Code
+    @compiler(Meta.Body.code) code :: fn(self) -> Code
 }
 
 /// Coarse AST node categories used to filter [`Checked`] events via `$nodes`.
@@ -607,9 +607,9 @@ CallNode :: struct {
     /// Statically resolved callee [`Decl`], or `.none` for indirect calls.
     target: Option(Decl),
     /// Call expression's result type.
-    type:   type,
+    type: type,
     /// This call node as spliceable [`Code`].
-    code:   Code,
+    code: Code,
 }
 
 extend CallNode {
@@ -625,11 +625,11 @@ MemberNode :: struct {
     /// Type of the receiver expression.
     owner: type,
     /// Accessed member name.
-    name:  str,
+    name: str,
     /// Receiver expression as [`Code`].
-    base:  Code,
+    base: Code,
     /// This member node as spliceable [`Code`].
-    code:  Code,
+    code: Code,
 }
 
 extend MemberNode {
@@ -657,9 +657,9 @@ AssignNode :: struct {
     /// Destination [`Place`].
     target: Place,
     /// Assigned right-hand expression as [`Code`].
-    value:  Code,
+    value: Code,
     /// This assignment node as spliceable [`Code`].
-    code:   Code,
+    code: Code,
 }
 
 extend AssignNode {
@@ -671,11 +671,11 @@ extend AssignNode {
 @compiler(Meta.BinaryNode)
 BinaryNode :: struct {
     /// [`BinaryOp`] kind.
-    op:   BinaryOp,
+    op: BinaryOp,
     /// Left-hand operand as [`Code`].
-    lhs:  Code,
+    lhs: Code,
     /// Right-hand operand as [`Code`].
-    rhs:  Code,
+    rhs: Code,
     /// Result type.
     type: type,
     /// This node as spliceable [`Code`].
@@ -691,13 +691,13 @@ extend BinaryNode {
 @compiler(Meta.UnaryNode)
 UnaryNode :: struct {
     /// [`UnaryOp`] kind.
-    op:      UnaryOp,
+    op: UnaryOp,
     /// Operand expression as [`Code`].
     operand: Code,
     /// Result type.
-    type:    type,
+    type: type,
     /// This node as spliceable [`Code`].
-    code:    Code,
+    code: Code,
 }
 
 extend UnaryNode {
@@ -727,11 +727,11 @@ NameNode :: struct {
     /// Referenced top-level [`Decl`], or `.none` for a local variable.
     target: Option(Decl),
     /// Referenced [`Local`], or `.none` for a top-level declaration.
-    local:  Option(Local),
+    local: Option(Local),
     /// Identifier's resolved type.
-    type:   type,
+    type: type,
     /// This node as spliceable [`Code`].
-    code:   Code,
+    code: Code,
 }
 
 extend NameNode {
@@ -785,18 +785,18 @@ Facts :: struct.opaque
 
 extend Facts {
     /// Formats these inferred facts for display.
-    @compiler(Meta.Facts.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Facts.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats these inferred facts for debugging.
     @compiler(Meta.Facts.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns `true` if the function exhibits [`Fact`] [`f`].
-    @compiler(Meta.Facts.has) has  :: fn(self, f: Fact) -> bool
+    @compiler(Meta.Facts.has) has :: fn(self, f: Fact) -> bool
     /// Returns the transitive call [`Chain`] explaining why [`Fact`] [`f`] holds, if present.
-    @compiler(Meta.Facts.why) why  :: fn(self, f: Fact) -> Option(Chain)
+    @compiler(Meta.Facts.why) why :: fn(self, f: Fact) -> Option(Chain)
     /// Returns `true` if the function allocates memory.
     allocates :: fn(self) -> bool = self.has(.allocates)
     /// Returns `true` if the function neither allocates nor performs I/O.
-    pure      :: fn(self) -> bool = !self.has(.allocates) && !self.has(.io)
+    pure :: fn(self) -> bool = !self.has(.allocates) && !self.has(.io)
 }
 
 /// Call-path provenance chain attachable to diagnostics via `because = ...`.
@@ -804,7 +804,7 @@ extend Facts {
 Chain :: struct.opaque
 extend Chain {
     /// Formats this call chain for display.
-    @compiler(Meta.Chain.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Chain.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this call chain for debugging.
     @compiler(Meta.Chain.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
@@ -815,12 +815,12 @@ Ir :: struct.opaque
 
 extend Ir {
     /// Formats this IR handle for display.
-    @compiler(Meta.Ir.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    @compiler(Meta.Ir.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this IR handle for debugging.
     @compiler(Meta.Ir.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Formats this function's lowered DIL IR as text (printed lazily on demand).
-    @compiler(Meta.Ir.text)  text  :: fn(self) -> str
+    @compiler(Meta.Ir.text) text :: fn(self) -> str
 }
 
 /// Name and byte size of a compiled output binary symbol.
@@ -871,14 +871,14 @@ Change :: enum.comptime {
 }
 
 /// Diagnostic suggestion with an optional source replacement string.
-Hint       :: struct {
+Hint :: struct {
     /// Explanatory hint message.
     text: str,
     /// Optional replacement text for the diagnostic's span.
     fix: Option(str) = .none,
 }
 /// Output file payload for [`Change.file`].
-FileOut    :: struct {
+FileOut :: struct {
     /// Relative path under the build output directory.
     path: str,
     /// Raw file bytes.
@@ -892,7 +892,7 @@ SectionOut :: struct {
     bytes: Slice(u8),
 }
 /// Custom linker symbol payload for [`Change.symbol`].
-SymbolOut  :: struct {
+SymbolOut :: struct {
     /// Symbol name.
     name: str,
     /// Constant symbol value.
@@ -913,6 +913,6 @@ report :: fn(level: Level, msg: str, at: Option(Span) = .none, because: Option(C
 /// Emits a compile-time error diagnostic via [`report`].
 error :: fn(msg: str, at: Option(Span) = .none, because: Option(Chain) = .none) = report(.error, msg, at = at, because = because)
 /// Emits a compile-time warning diagnostic via [`report`].
-warn  :: fn(msg: str, at: Option(Span) = .none, because: Option(Chain) = .none) = report(.warning, msg, at = at, because = because)
+warn :: fn(msg: str, at: Option(Span) = .none, because: Option(Chain) = .none) = report(.warning, msg, at = at, because = because)
 /// Emits a compile-time note diagnostic via [`report`].
-note  :: fn(msg: str, at: Option(Span) = .none) = report(.note, msg, at = at)
+note :: fn(msg: str, at: Option(Span) = .none) = report(.note, msg, at = at)

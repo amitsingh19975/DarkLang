@@ -46,10 +46,10 @@ NeedsDrop :: fn.trait(r: Requires($T)) {
 Pod :: fn.trait(r: Requires($T)) {
     r.require(
         T.Info.flags.sized
-            && T.Info.flags.copy
-            && T.Info.flags.zeroValid
-            && T.Info.flags.noPadding
-            && T.Info.flags.allBitsValid,
+        && T.Info.flags.copy
+        && T.Info.flags.zeroValid
+        && T.Info.flags.noPadding
+        && T.Info.flags.allBitsValid,
         "type is not Plain Old Data (requires Sized, Copy, ZeroValid, NoPadding, and AllBitPatternsValid)",
     )
 }

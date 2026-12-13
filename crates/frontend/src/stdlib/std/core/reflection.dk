@@ -46,7 +46,7 @@ use .option.{ Option }
 use .ptr.{ Ptr }
 use .slice.{ Slice }
 use .str.{ str }
-use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
+use .syntax.{ Ident } // only the name type: syntax.dk has its own `Mode`
 use .meta.{ Tag }
 
 /// Parameter, field, or return value passing mode.
@@ -133,31 +133,31 @@ TypeKind :: enum: u8 {
 @repr(packed)
 TypeFlags :: struct {
     /// Type is trivially copyable (`Copy`).
-    copy:          bool,
+    copy: bool,
     /// Type (or an owned field/element/variant payload) has a `@drop` destructor.
-    needsDrop:     bool,
+    needsDrop: bool,
     /// All-zero byte pattern is a valid value of this type.
-    zeroValid:     bool,
+    zeroValid: bool,
     /// Type contains zero uninitialized padding bytes.
-    noPadding:     bool,
+    noPadding: bool,
     /// Every arbitrary byte sequence of `size` bytes is a valid value of this type.
-    allBitsValid:  bool,
+    allBitsValid: bool,
     /// Type has a statically known byte size (false for scalable SIMD vectors and opaque types).
-    sized:         bool,
+    sized: bool,
     /// Type is address-pinned (`Pinned`) and cannot be moved after initialization.
-    pinned:        bool,
+    pinned: bool,
     /// Integer or floating-point type is signed.
-    signed:        bool,
+    signed: bool,
     /// Type is a scalable SIMD vector or mask (`Simd(T)` / `vector<[N]xT>`).
-    scalable:      bool,
+    scalable: bool,
     /// Bit-packed representation (`@repr(packed)`).
-    isPacked:      bool,
+    isPacked: bool,
     /// Single-field transparent wrapper (`@repr(transparent)`).
     isTransparent: bool,
     /// Type exists only at compile time (never emitted in runtime `TypeInfo`).
-    comptimeOnly:  bool,
+    comptimeOnly: bool,
     /// Type (or an owned field/element/variant payload) requires explicit consumption via `@drop(.explicit)`.
-    explicitDrop:  bool,
+    explicitDrop: bool,
 }
 
 /// Flat, cache-friendly type reflection descriptor (`T.Info`).
@@ -182,23 +182,23 @@ TypeFlags :: struct {
 @repr(c)
 TypeInfo :: struct {
     /// Byte size of this type on the current target (`0` for ZSTs and unsized types).
-    size:   usize,
+    size: usize,
     /// Bit width per lane (`1` for masks, bit width for ints/floats, `0` otherwise).
-    bits:   usize,
+    bits: usize,
     /// SIMD lane count (`1` for scalars, `N` for fixed/scalable vectors, `0` otherwise).
-    lanes:  usize,
+    lanes: usize,
     /// Human-readable display name of this type.
-    name:   str,
+    name: str,
     /// Cold structural metadata (fields, variants, params, element/pointee types, `within` range).
     detail: Option(Ptr(TypeDetail)),
     /// Power-of-two alignment requirement (`1`-byte [`Align`]).
-    align:  Align,
+    align: Align,
     /// Category discriminant ([`TypeKind`]).
-    kind:   TypeKind,
+    kind: TypeKind,
     /// Floating-point encoding format (`FloatFormat.f32`, etc.; valid when `kind == .float`).
     format: FloatFormat,
     /// Packed layout, ownership, and validity flags ([`TypeFlags`]).
-    flags:  TypeFlags,
+    flags: TypeFlags,
 }
 
 /// Inclusive value range metadata for a restricted integer (`T within lo..=hi`).
@@ -231,7 +231,7 @@ ArrayInfo :: struct {
     /// Element type descriptor.
     elem: Ptr(TypeInfo),
     /// Compile-time element count.
-    len:  usize,
+    len: usize,
 }
 
 /// Reflected descriptor of a `struct`, `union`, or `tuple` field.
@@ -252,21 +252,21 @@ ArrayInfo :: struct {
 @repr(c)
 Member :: struct {
     /// Field name (or positional index `"0"`, `"1"`, … for unnamed tuples).
-    name:      str,
+    name: str,
     /// Field type descriptor.
-    type:      Ptr(TypeInfo),
+    type: Ptr(TypeInfo),
     /// Byte offset from the start of the enclosing record.
-    offset:    usize,
+    offset: usize,
     /// Passing mode (`in` / `inout` for borrowed fields, `move` for owned embedded fields).
-    mode:      ParamMode,
+    mode: ParamMode,
     /// Field is private to its file or package.
     isPrivate: bool,
     /// Field is address-pinned.
-    isPinned:  bool,
+    isPinned: bool,
     /// Field is declared with `using` (promoted / embedded into the enclosing record's namespace).
-    isUsing:   bool,
+    isUsing: bool,
     /// Position in [`RecordInfo.members`] (a tuple's element number).
-    index:     u32,
+    index: u32,
 }
 
 /// Structural metadata for a `struct`, `union`, or `tuple` type.
@@ -280,9 +280,9 @@ Member :: struct {
 @repr(c)
 RecordInfo :: struct {
     /// Contiguous slice of field descriptors ([`Member`]).
-    members:     Slice(Member),
+    members: Slice(Member),
     /// `true` for a `union`, `false` for a `struct` or `tuple`.
-    isUnion:     bool,
+    isUnion: bool,
     /// `true` if the compiler may reorder fields to minimize padding.
     isReordered: bool,
 }
@@ -331,21 +331,21 @@ EnumLayoutKind :: enum: u8 {
 @repr(c)
 Variant :: struct {
     /// Variant name.
-    name:    str,
+    name: str,
     /// Integer discriminant value.
-    value:   i64,
+    value: i64,
     /// Payload field type descriptors (empty for unit variants, 1+ for payload variants).
     payload: Slice(Ptr(TypeInfo)),
     /// Position in [`VariantsInfo.variants`]: what [`Variant.casePath`] reads the variant by.
-    index:   u32,
+    index: u32,
     /// `true` for a variant with no payload.
-    isUnit:  bool,
+    isUnit: bool,
     /// Byte offset of each payload value from the start of the enum value (`payload.len()` of them).
     payloadOffsets: Slice(usize),
     /// In a niche enum, the bit pattern at [`NicheInfo.offset`] that stands for this unit variant.
-    nicheValue:     u128,
+    nicheValue: u128,
     /// `true` if [`Variant.nicheValue`] is meaningful: this is a unit variant of a niche enum.
-    hasNicheValue:  bool,
+    hasNicheValue: bool,
 }
 
 /// Where a niche enum keeps its variants: unit variants are encoded in bit patterns a payload value never takes, so no
@@ -360,19 +360,18 @@ Variant :: struct {
 @repr(c)
 NicheInfo :: struct {
     /// Byte offset from the start of the enum value of the integer or pointer that holds the pattern.
-    offset:      usize,
+    offset: usize,
     /// Bytes of that leaf (`0`: the enum has no niche).
-    size:        u8,
+    size: u8,
     /// The first pattern a payload value never takes.
-    start:       u128,
+    start: u128,
     /// How many consecutive patterns (counting up from `start`, wrapping) stand for unit variants.
-    count:       u128,
+    count: u128,
     /// `true` if the leaf is a pointer (non-null and aligned).
-    isPointer:   bool,
+    isPointer: bool,
     /// The variant that holds a payload: the leaf has any other pattern.
     dataVariant: u32,
 }
-
 
 /// Structural metadata for an `enum` type.
 ///
@@ -385,29 +384,29 @@ NicheInfo :: struct {
 @repr(c)
 VariantsInfo :: struct {
     /// Contiguous slice of variant descriptors ([`Variant`]).
-    variants:   Slice(Variant),
+    variants: Slice(Variant),
     /// Backing discriminant bit width (`0` for empty or single-variant enums).
-    tagBits:    u8,
+    tagBits: u8,
     /// `true` if at least one variant carries a payload.
     hasPayload: bool,
     /// `true` if the enum is declared `@repr(open)`.
-    isOpen:     bool,
+    isOpen: bool,
     /// `true` if unit variants are niche-packed into the payload.
-    hasNiche:   bool,
+    hasNiche: bool,
     /// The memory layout the compiler chose.
-    layout:     EnumLayoutKind,
+    layout: EnumLayoutKind,
     /// The integer type of the tags: the one written (`enum: u8`), else the smallest that holds them all. It is the type
     /// of [`Variant.value`] in memory, whether or not the layout stores a tag.
-    tag:        Ptr(TypeInfo),
+    tag: Ptr(TypeInfo),
     /// What each variant's value is: the type after `enum:` when it is not the tag's own (`str`, `char`, `bool`, a
     /// struct), else the same as [`VariantsInfo.tag`].
-    raw:        Ptr(TypeInfo),
+    raw: Ptr(TypeInfo),
     /// Byte offset of the stored tag integer (valid when [`VariantsInfo.tagSize`] is not `0`).
-    tagOffset:  usize,
+    tagOffset: usize,
     /// Bytes of the stored tag, which holds the variant's [`Variant.value`] (`0`: no tag is stored).
-    tagSize:    u8,
+    tagSize: u8,
     /// Where a niche enum keeps its variants (`size == 0` for any other layout).
-    niche:      NicheInfo,
+    niche: NicheInfo,
 }
 
 /// Reflected descriptor of a function parameter.
@@ -440,11 +439,11 @@ Param :: struct {
 @repr(c)
 FunctionInfo :: struct {
     /// Contiguous slice of parameter descriptors ([`Param`]).
-    params:     Slice(Param),
+    params: Slice(Param),
     /// Return type descriptor (`()` for void functions).
-    result:     Ptr(TypeInfo),
+    result: Ptr(TypeInfo),
     /// `true` if the function is marked `@unsafe`.
-    isUnsafe:   bool,
+    isUnsafe: bool,
     /// `true` if the function accepts variadic arguments.
     isVariadic: bool,
 }
@@ -492,13 +491,13 @@ TypeDetail :: enum: u8 {
 @repr(c)
 VTableHeader :: struct {
     /// Concrete type size in bytes.
-    size:  usize,
+    size: usize,
     /// Concrete type power-of-two [`Align`].
     align: Align,
     /// Optional type-erased destructor thunk.
-    drop:  Option(fn(_: Ptr(u8)) -> ()),
+    drop: Option(fn(_: Ptr(u8)) -> ()),
     /// Concrete [`TypeInfo`] descriptor pointer.
-    info:  Ptr(TypeInfo),
+    info: Ptr(TypeInfo),
 }
 
 /// The [`TypeInfo`] record of `T`, which is what `T.Info` means. A `T` known while compiling gives its static record; one
@@ -535,7 +534,6 @@ typeOfRecord :: fn(record: Ptr(TypeInfo)) -> type
 @private(file)
 @compiler(Type.satisfies)
 typeSatisfies :: fn(T: type, Tr: type) -> bool
-
 
 extend Member {
     /// Returns this field's interned compile-time [`Ident`] for `#insert(...)` splicing.
@@ -610,11 +608,11 @@ extend Param {
 extend $F where F.Info.kind == .function {
     /// Tuple type of the function's parameter types (usable with `...args: F.Params`).
     @compiler(Type.fn_params)
-    Params : type
+    Params: type
 
     /// Return type of the function (`()` for void functions).
     @compiler(Type.fn_result)
-    Result : type
+    Result: type
 }
 
 // MARK: Printing the records
@@ -666,13 +664,13 @@ extend TypeDetail: Debug {
 extend Ptr(TypeDetail): Debug {
     /// What is there: `variants(VariantsInfo { ... })`.
     debug :: fn(self, w: inout Dyn(Writer), f: Format) {
-        unsafe { self.*.debug(inout w, f) }
+        unsafe { self.* .debug(inout w, f) }
     }
 }
 
 extend Ptr(TypeInfo): Debug {
     /// The name of the type it describes. (Following it would not end: a type's record can lead back to itself.)
     debug :: fn(self, w: inout Dyn(Writer), f: Format) {
-        unsafe { w.write(self.*.name.asBytes()) }
+        unsafe { w.write(self.* .name.asBytes()) }
     }
 }

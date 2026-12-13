@@ -409,7 +409,7 @@ extend GenericPath($F): PartialEq {
 }
 
 extend GenericPath($F): Display, Debug {
-    show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.raw.show(inout w, f)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.raw.show(inout w, f)
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.raw.debug(inout w, f)
 }
 
@@ -507,19 +507,19 @@ extend GenericPathBuf($F) {
     isAbsolute :: fn(in self) -> bool = self.asPath().isAbsolute()
 
     /// `Path.fileName`.
-    fileName :: fn(in self) -> Option(str) from(self) = self.asPath().fileName()
+    fileName :: fn(in self) -> Option(str) from (self) = self.asPath().fileName()
 
     /// `Path.stem`.
-    stem :: fn(in self) -> Option(str) from(self) = self.asPath().stem()
+    stem :: fn(in self) -> Option(str) from (self) = self.asPath().stem()
 
     /// `Path.extension`.
-    extension :: fn(in self) -> Option(str) from(self) = self.asPath().extension()
+    extension :: fn(in self) -> Option(str) from (self) = self.asPath().extension()
 
     /// `Path.parent`, as a view of this path.
-    parent :: fn(in self) -> Option(GenericPath(F)) from(self) = self.asPath().parent()
+    parent :: fn(in self) -> Option(GenericPath(F)) from (self) = self.asPath().parent()
 
     /// `Path.components`.
-    components :: fn(in self) -> Components(F) from(self) = self.asPath().components()
+    components :: fn(in self) -> Components(F) from (self) = self.asPath().components()
 
     /// `Path.startsWith`.
     startsWith :: fn(in self, prefix: GenericPath(F)) -> bool = self.asPath().startsWith(prefix)
@@ -593,7 +593,7 @@ extend GenericPathBuf($F): View(GenericPath(F)) {
 }
 
 extend GenericPathBuf($F): Display, Debug {
-    show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.buf.view().show(inout w, f)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.buf.view().show(inout w, f)
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.buf.view().debug(inout w, f)
 }
 

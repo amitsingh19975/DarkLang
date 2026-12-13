@@ -185,9 +185,9 @@ hasUnboundedIndex :: fn($T: type) -> bool where Integer(T) {
 floatSigBits :: fn(F: type) -> usize where Floating(F) {
     fmt := F.Info.format
     if fmt == .bf16 { return 8 }
-    if fmt == .f16  { return 11 }
-    if fmt == .f32  { return 24 }
-    if fmt == .f64  { return 53 }
+    if fmt == .f16 { return 11 }
+    if fmt == .f32 { return 24 }
+    if fmt == .f64 { return 53 }
     return 113
 }
 

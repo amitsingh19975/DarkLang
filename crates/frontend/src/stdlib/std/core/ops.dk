@@ -14,94 +14,94 @@
 //! ```
 
 /// Checked addition operator (`a + b`).
-+   :: @operator(.infix,  group = .addition,       name = "addition")
++ :: @operator(.infix, group = .addition, name = "addition")
 /// Checked subtraction operator (`a - b`).
--   :: @operator(.infix,  group = .addition,       name = "subtraction")
+- :: @operator(.infix, group = .addition, name = "subtraction")
 /// Unary arithmetic negation operator (`-a`).
--   :: @operator(.prefix,                         name = "negation")
+- :: @operator(.prefix, name = "negation")
 /// Checked multiplication operator (`a * b`).
-*   :: @operator(.infix,  group = .multiplication, name = "multiplication")
+* :: @operator(.infix, group = .multiplication, name = "multiplication")
 /// Division operator (`a / b`).
-/   :: @operator(.infix,  group = .multiplication, name = "division")
+/ :: @operator(.infix, group = .multiplication, name = "division")
 /// Remainder operator (`a % b`).
-%   :: @operator(.infix,  group = .multiplication, name = "remainder")
+% :: @operator(.infix, group = .multiplication, name = "remainder")
 /// Bitwise AND operator (`a & b`).
-&   :: @operator(.infix,  group = .multiplication, name = "bitwise and")
+& :: @operator(.infix, group = .multiplication, name = "bitwise and")
 /// Bitwise OR operator (`a | b`).
-|   :: @operator(.infix,  group = .addition,       name = "bitwise or")
+| :: @operator(.infix, group = .addition, name = "bitwise or")
 /// Bitwise XOR operator (`a ^ b`).
-^   :: @operator(.infix,  group = .addition,       name = "bitwise xor")
+^ :: @operator(.infix, group = .addition, name = "bitwise xor")
 /// Bitwise complement operator (`~a`).
-~   :: @operator(.prefix,                         name = "bitwise not")
+~ :: @operator(.prefix, name = "bitwise not")
 /// Checked left shift operator (`a << b`).
-<<  :: @operator(.infix,  group = .shift,          name = "left shift")
+<< :: @operator(.infix, group = .shift, name = "left shift")
 /// Checked right shift operator (`a >> b`).
->>  :: @operator(.infix,  group = .shift,          name = "right shift")
+>> :: @operator(.infix, group = .shift, name = "right shift")
 /// Half-open range operator (`a..b`).
-..  :: @operator(.infix,  group = .range,          name = "range")
+..:: @operator(.infix, group = .range, name = "range")
 /// Closed inclusive range operator (`a..=b`).
-..= :: @operator(.infix,  group = .range,          name = "inclusive range")
+..=:: @operator(.infix, group = .range, name = "inclusive range")
 /// Subscript indexing operator (`a[i]` or `a[i, j]`).
-[]  :: @operator(.subscript,                      name = "index")
+[] :: @operator(.subscript, name = "index")
 /// Two's-complement wrapping addition (`a +% b`).
-+%  :: @operator(.infix,  group = .addition,       name = "wrapping addition")
++% :: @operator(.infix, group = .addition, name = "wrapping addition")
 /// Two's-complement wrapping subtraction (`a -% b`).
--%  :: @operator(.infix,  group = .addition,       name = "wrapping subtraction")
+-% :: @operator(.infix, group = .addition, name = "wrapping subtraction")
 /// Two's-complement wrapping multiplication (`a *% b`).
-*%  :: @operator(.infix,  group = .multiplication, name = "wrapping multiplication")
+*% :: @operator(.infix, group = .multiplication, name = "wrapping multiplication")
 /// Masked (wrapping) left shift (`a <<% b`).
-<<% :: @operator(.infix,  group = .shift,          name = "masked left shift")
+<<% :: @operator(.infix, group = .shift, name = "masked left shift")
 /// Masked (wrapping) right shift (`a >>% b`).
->>% :: @operator(.infix,  group = .shift,          name = "masked right shift")
+>>% :: @operator(.infix, group = .shift, name = "masked right shift")
 /// Saturating addition (`a +| b`).
-+|  :: @operator(.infix,  group = .addition,       name = "saturating addition")
++| :: @operator(.infix, group = .addition, name = "saturating addition")
 /// Saturating subtraction (`a -| b`).
--|  :: @operator(.infix,  group = .addition,       name = "saturating subtraction")
+-| :: @operator(.infix, group = .addition, name = "saturating subtraction")
 /// Saturating multiplication (`a *| b`).
-*|  :: @operator(.infix,  group = .multiplication, name = "saturating multiplication")
+*| :: @operator(.infix, group = .multiplication, name = "saturating multiplication")
 /// Scalar equality comparison (`a == b`).
-==  :: @operator(.infix,  group = .comparison,     name = "equality")
+== :: @operator(.infix, group = .comparison, name = "equality")
 /// Scalar inequality comparison (`a != b`).
-!=  :: @operator(.infix,  group = .comparison,     name = "inequality")
+!= :: @operator(.infix, group = .comparison, name = "inequality")
 /// Scalar less-than comparison (`a < b`).
-<   :: @operator(.infix,  group = .comparison,     name = "less than")
+< :: @operator(.infix, group = .comparison, name = "less than")
 /// Scalar less-than-or-equal comparison (`a <= b`).
-<=  :: @operator(.infix,  group = .comparison,     name = "less or equal")
+<= :: @operator(.infix, group = .comparison, name = "less or equal")
 /// Scalar greater-than comparison (`a > b`).
->   :: @operator(.infix,  group = .comparison,     name = "greater than")
+> :: @operator(.infix, group = .comparison, name = "greater than")
 /// Scalar greater-than-or-equal comparison (`a >= b`).
->=  :: @operator(.infix,  group = .comparison,     name = "greater or equal")
+>= :: @operator(.infix, group = .comparison, name = "greater or equal")
 /// SIMD lane-wise equality comparison (`a .== b`).
-.== :: @operator(.infix,  group = .comparison,     name = "lane-wise equality")
+.== :: @operator(.infix, group = .comparison, name = "lane-wise equality")
 /// SIMD lane-wise inequality comparison (`a .!= b`).
-.!= :: @operator(.infix,  group = .comparison,     name = "lane-wise inequality")
+.!= :: @operator(.infix, group = .comparison, name = "lane-wise inequality")
 /// SIMD lane-wise less-than comparison (`a .< b`).
-.<  :: @operator(.infix,  group = .comparison,     name = "lane-wise less than")
+.< :: @operator(.infix, group = .comparison, name = "lane-wise less than")
 /// SIMD lane-wise less-than-or-equal comparison (`a .<= b`).
-.<= :: @operator(.infix,  group = .comparison,     name = "lane-wise less or equal")
+.<= :: @operator(.infix, group = .comparison, name = "lane-wise less or equal")
 /// SIMD lane-wise greater-than comparison (`a .> b`).
-.>  :: @operator(.infix,  group = .comparison,     name = "lane-wise greater than")
+.> :: @operator(.infix, group = .comparison, name = "lane-wise greater than")
 /// SIMD lane-wise greater-than-or-equal comparison (`a .>= b`).
-.>= :: @operator(.infix,  group = .comparison,     name = "lane-wise greater or equal")
+.>= :: @operator(.infix, group = .comparison, name = "lane-wise greater or equal")
 /// Lane-wise mask AND (`a .& b`).
-.&  :: @operator(.infix,  group = .multiplication, name = "mask and")
+.& :: @operator(.infix, group = .multiplication, name = "mask and")
 /// Lane-wise mask OR (`a .| b`).
-.|  :: @operator(.infix,  group = .addition,       name = "mask or")
+.| :: @operator(.infix, group = .addition, name = "mask or")
 /// Lane-wise mask XOR (`a .^ b`).
-.^  :: @operator(.infix,  group = .addition,       name = "mask xor")
+.^ :: @operator(.infix, group = .addition, name = "mask xor")
 /// Logical negation (`!a`).
-!   :: @operator(.prefix,                         name = "logical not")
+! :: @operator(.prefix, name = "logical not")
 /// Postfix error/option propagation operator (`e?`).
-?   :: @operator(.postfix,                        name = "try")
+? :: @operator(.postfix, name = "try")
 /// Short-circuiting logical AND (`a && b`).
-&&  :: @operator(.infix,  group = .logicalAnd,    lazy = .rhs, name = "logical and")
+&& :: @operator(.infix, group = .logicalAnd, lazy = .rhs, name = "logical and")
 /// Short-circuiting logical OR (`a || b`).
-||  :: @operator(.infix,  group = .logicalOr,     lazy = .rhs, name = "logical or")
+|| :: @operator(.infix, group = .logicalOr, lazy = .rhs, name = "logical or")
 /// Compound addition assignment (`a += b`).
-+=  :: @operator(.infix,  group = .assignment, base = +,  name = "add-assign")
++= :: @operator(.infix, group = .assignment, base = +, name = "add-assign")
 /// Compound subtraction assignment (`a -= b`).
--=  :: @operator(.infix,  group = .assignment, base = -,  name = "subtract-assign")
+-= :: @operator(.infix, group = .assignment, base = -, name = "subtract-assign")
 /// Compound multiplication assignment (`a *= b`).
-*=  :: @operator(.infix,  group = .assignment, base = *,  name = "multiply-assign")
+*= :: @operator(.infix, group = .assignment, base = *, name = "multiply-assign")
 /// Compound division assignment (`a /= b`).
-/=  :: @operator(.infix,  group = .assignment, base = /,  name = "divide-assign")
+/= :: @operator(.infix, group = .assignment, base = /, name = "divide-assign")

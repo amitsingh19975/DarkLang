@@ -28,11 +28,11 @@ Version :: struct {
     /// Patch version number (backwards-compatible bug fixes).
     patch: u64,
     /// Optional pre-release identifier (e.g. `.some("alpha.1")`).
-    pre:   Option(str) = .none,
+    pre: Option(str) = .none,
 }
 
 @private
-trimSpaces :: fn(s: str) -> str from(s) {
+trimSpaces :: fn(s: str) -> str from (s) {
     bytes := s.asBytes()
     start: usize = 0
     end := bytes.len()
@@ -78,7 +78,7 @@ cmpStr :: fn(a: str, b: str) -> Ordering {
 
 extend Version {
     /// Parses a SemVer string such as `"1.2.3"`, `"v1.2"`, or `"1.0.0-alpha.1"`.
-    parse :: fn(raw: str) -> Result(Self, str) from(raw) {
+    parse :: fn(raw: str) -> Result(Self, str) from (raw) {
         s := trimSpaces(raw)
         if s.stripPrefix("v") is .some(rest) {
             s = rest
@@ -142,13 +142,13 @@ extend Version {
         match self.pre {
             .none => {
                 match other.pre {
-                    .none    => return .equal,
+                    .none => return .equal,
                     .some(_) => return .greater,
                 }
             }
             .some(a) => {
                 match other.pre {
-                    .none    => return .less,
+                    .none => return .less,
                     .some(b) => return cmpStr(a, b),
                 }
             }
@@ -189,15 +189,15 @@ CompOp :: enum: u8 {
 
 @private
 Comparator :: struct {
-    op:    CompOp,
+    op: CompOp,
     major: u64,
     minor: Option(u64),
     patch: Option(u64),
-    pre:   Option(str),
+    pre: Option(str),
 }
 
 extend Comparator {
-    parse :: fn(raw: str) -> Result(Self, str) from(raw) {
+    parse :: fn(raw: str) -> Result(Self, str) from (raw) {
         s := trimSpaces(raw)
         if s.isEmpty() || s == "*" {
             return .ok(.{ op = .any, major = 0, minor = .none, patch = .none, pre = .none })
@@ -284,7 +284,7 @@ extend Comparator {
             pre = self.pre,
         }
         match self.op {
-            .any   => return true,
+            .any => return true,
             .exact => {
                 if v.major != self.major { return false }
                 if self.minor is .some(m) && v.minor != m { return false }
@@ -293,19 +293,19 @@ extend Comparator {
                     .none => v.pre.isNone(),
                     .some(a) => match v.pre {
                         .some(b) => a == b,
-                        .none    => false,
+                        .none => false,
                     },
                 }
             }
-            .gt    => return v.gt(lower),
-            .ge    => return v.ge(lower),
-            .lt    => return v.lt(lower),
-            .le    => return v.le(lower),
+            .gt => return v.gt(lower),
+            .ge => return v.ge(lower),
+            .lt => return v.lt(lower),
+            .le => return v.le(lower),
             .tilde => {
                 if v.lt(lower) { return false }
                 upper := match self.minor {
                     .some(m) => Version.{ major = self.major, minor = m + 1, patch = 0 },
-                    .none    => Version.{ major = self.major + 1, minor = 0, patch = 0 },
+                    .none => Version.{ major = self.major + 1, minor = 0, patch = 0 },
                 }
                 return v.lt(upper)
             }
@@ -338,7 +338,7 @@ VersionReq :: struct {
 
 extend VersionReq {
     /// Parses a comma-separated SemVer constraint string.
-    parse :: fn(raw: str) -> Result(Self, str) from(raw) {
+    parse :: fn(raw: str) -> Result(Self, str) from (raw) {
         comps := Vec(Comparator).new()
         bytes := raw.asBytes()
         start: usize = 0
@@ -350,7 +350,7 @@ extend VersionReq {
             seg := trimSpaces(raw.slice(start, end))
             if !seg.isEmpty() {
                 c := match Comparator.parse(seg) {
-                    .ok(v)  => v,
+                    .ok(v) => v,
                     .err(e) => { return .err(e) },
                 }
                 comps.push(c)

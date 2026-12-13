@@ -47,12 +47,15 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
     }
     cache::set_disabled(no_cache);
     let mut root = std::env::current_dir().map_err(|e| format!("can't read the current folder: {e}"))?;
-    // If the first positional argument before `--` is an existing directory, run the command in that project folder.
-    if let Some(pos) = rest.iter().take_while(|w| w.as_str() != "--").position(|w| !w.starts_with('-')) {
-        let candidate = root.join(&rest[pos]);
-        if candidate.is_dir() {
-            root = candidate.canonicalize().unwrap_or(candidate);
-            rest.remove(pos);
+    // If the first positional argument before `--` is an existing directory, run the command in that project folder
+    // (except for `fmt`, where positional arguments are target files/directories to format).
+    if command != "fmt" {
+        if let Some(pos) = rest.iter().take_while(|w| w.as_str() != "--").position(|w| !w.starts_with('-')) {
+            let candidate = root.join(&rest[pos]);
+            if candidate.is_dir() {
+                root = candidate.canonicalize().unwrap_or(candidate);
+                rest.remove(pos);
+            }
         }
     }
     let program = prepare(&root)?;
@@ -97,8 +100,19 @@ fn prepare(root: &Path) -> Result<Program, String> {
     let file = folder.join("build.dk");
     std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {}: {e}", folder.display()))?;
     let own = root.join("build.dk");
+    let is_build_script = |text: &str| {
+        text.lines().any(|l| {
+            l.strip_prefix("main").is_some_and(|r| r.trim_start().starts_with("::"))
+                || l.strip_prefix("build").is_some_and(|r| r.trim_start().starts_with("::"))
+        })
+    };
     let mut text = if own.exists() {
-        read(&own)?
+        let candidate = read(&own)?;
+        if is_build_script(&candidate) {
+            candidate
+        } else {
+            read(&toolchain.join("build.dk"))?
+        }
     } else {
         read(&toolchain.join("build.dk"))?
     };
@@ -1057,7 +1071,7 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let to_stdout = f[5].int()? != 0;
 
         let mut targets: Vec<PathBuf> = Vec::new();
-        fn collect_dk(dir: &Path, out: &mut Vec<PathBuf>) {
+        fn collect_dk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
             let Ok(rd) = std::fs::read_dir(dir) else { return };
             let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
             entries.sort();
@@ -1067,8 +1081,12 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
                     continue;
                 }
                 if p.is_dir() {
-                    if !matches!(name, "build" | "target" | "deps") {
-                        collect_dk(&p, out);
+                    let is_build_output = name == "build"
+                        && (p == root.join("build")
+                            || p.join(".runner").exists()
+                            || p.join(".cache").exists());
+                    if !is_build_output && !matches!(name, "target" | "deps") {
+                        collect_dk(&p, root, out);
                     }
                 } else if name.ends_with(".dk") {
                     out.push(p);
@@ -1077,7 +1095,7 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         }
 
         if paths.is_empty() {
-            collect_dk(&base_fmt, &mut targets);
+            collect_dk(&base_fmt, &base_fmt, &mut targets);
         } else {
             for rel in &paths {
                 let p = if Path::new(rel).is_absolute() {
@@ -1086,7 +1104,7 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
                     base_fmt.join(rel)
                 };
                 if p.is_dir() {
-                    collect_dk(&p, &mut targets);
+                    collect_dk(&p, &base_fmt, &mut targets);
                 } else if p.is_file() {
                     targets.push(p);
                 } else {

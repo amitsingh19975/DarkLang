@@ -62,7 +62,7 @@ defaultIntType :: fn($bits: usize, $signed: bool) -> type {
 Integer :: fn(T: type) -> bool = builtin.integer.is(T)
 
 /// Compile-time predicate returning `true` iff [`T`] is a signed integer type.
-Signed   :: fn(T: type) -> bool = Integer(T) && T.Info.flags.signed
+Signed :: fn(T: type) -> bool = Integer(T) && T.Info.flags.signed
 /// Compile-time predicate returning `true` iff [`T`] is an unsigned integer type.
 Unsigned :: fn(T: type) -> bool = Integer(T) && !T.Info.flags.signed
 
@@ -71,7 +71,7 @@ Unsigned :: fn(T: type) -> bool = Integer(T) && !T.Info.flags.signed
 /// Restricted integer type holding every value of `T` except `0`.
 ///
 /// Leaves bit pattern `0` free as a niche for packed `Option(NonZero(T))`.
-NonZero :: fn($T: Integer) -> type = T within 1 ..= ~0
+NonZero :: fn($T: Integer) -> type = T within 1..= ~0
 
 /// Returns the inclusive lower bound of values representable by integer type `T`.
 ///

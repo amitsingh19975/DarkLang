@@ -170,8 +170,8 @@ getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
 /// POSIX terminal window size structure (`struct winsize`).
 @repr(C)
 Winsize :: struct {
-    row:    u16,
-    col:    u16,
+    row: u16,
+    col: u16,
     xpixel: u16,
     ypixel: u16,
 }
@@ -187,7 +187,7 @@ ioctl :: fn(fd: i32, request: usize, arg: Ptr(u8)) -> i32
 /// POSIX nanosecond-resolution timestamp (`struct timespec`).
 @repr(C)
 Timespec :: struct {
-    sec:  i64,
+    sec: i64,
     nsec: i64,
 }
 

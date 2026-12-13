@@ -236,7 +236,7 @@ extend String: Writer {
 extend String: Display, Debug {
     /// Formats this string for display by delegating to [`String.view`].
     @inline
-    show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(inout w, f)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(inout w, f)
     /// Formats this string quoted and escaped for debugging via [`String.view`].
     @inline
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().debug(inout w, f)

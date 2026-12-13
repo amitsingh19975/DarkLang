@@ -21,7 +21,7 @@ use .option.{ Option }
 @compiler(LoopOptions)
 LoopOptions :: struct {
     /// Requested unroll factor; `.none` leaves unrolling to the optimizer.
-    $unroll:    Option(u32) = .none,
+    $unroll: Option(u32) = .none,
     /// Requested SIMD vector width in lanes; `.none` lets the optimizer decide, and `1` forbids vectorization.
     $vectorize: Option(u32) = .none,
 }
@@ -62,13 +62,13 @@ ParallelOptions :: struct {
     /// Per-worker loop unroll and vectorize hints.
     using loop: LoopOptions = .{},
     /// Minimum iterations per parallel task; `.none` uses adaptive splitting.
-    grain:          Option(usize)   = .none,
+    grain: Option(usize) = .none,
     /// Work distribution [`Schedule`].
-    schedule:       Schedule = .adaptive,
+    schedule: Schedule = .adaptive,
     /// Maximum number of workers to use; `.none` uses the entire pool.
-    workers:        Option(u32)     = .none,
+    workers: Option(u32) = .none,
     /// When `true`, reductions combine in a fixed tree shape dependent only on iteration count for bit-identical results.
-    $deterministic: bool     = false,
+    $deterministic: bool = false,
     /// Target [`Device`] (`cpu` or `gpu`).
-    $device:        Device   = .cpu,
+    $device: Device = .cpu,
 }

@@ -48,13 +48,13 @@ Size :: struct {
 /// Detected capabilities of a terminal stream.
 Capabilities :: struct {
     /// Whether the underlying file descriptor is an interactive TTY.
-    isTty:   bool       = false,
+    isTty: bool = false,
     /// Active color depth.
-    color:   ColorLevel = .none,
+    color: ColorLevel = .none,
     /// Whether UTF-8 box-drawing characters can be emitted (otherwise falls back to ASCII).
-    unicode: bool       = true,
+    unicode: bool = true,
     /// Terminal viewport dimensions.
-    size:    Size       = .{},
+    size: Size = .{},
 }
 
 extend Capabilities {
@@ -91,7 +91,7 @@ terminalSize :: fn(fd: BorrowedFd) -> Size {
     #if target().isUnix() && info().linkLibc && !(target().isApple() && target().arch == .aarch64) {
         ws := raw.Winsize.{ row = 0, col = 0, xpixel = 0, ypixel = 0 }
         if unsafe { raw.ioctl(fd.raw(), raw.TIOCGWINSZ, Ptr.of(ws).cast(u8)) } == 0
-            && ws.col > 0 && ws.row > 0
+        && ws.col > 0 && ws.row > 0
         {
             return .{ cols = ws.col, rows = ws.row }
         }
@@ -130,14 +130,14 @@ Color :: enum {
 
 /// Text style attributes (pure `Copy` value type).
 Style :: struct {
-    fg:            Color = .default,
-    bg:            Color = .default,
-    bold:          bool  = false,
-    dim:           bool  = false,
-    italic:        bool  = false,
-    underline:     bool  = false,
-    strikethrough: bool  = false,
-    reverse:       bool  = false,
+    fg: Color = .default,
+    bg: Color = .default,
+    bold: bool = false,
+    dim: bool = false,
+    italic: bool = false,
+    underline: bool = false,
+    strikethrough: bool = false,
+    reverse: bool = false,
 }
 
 extend Style {
@@ -146,13 +146,13 @@ extend Style {
 
     /// Returns `true` when no color or text attribute is set.
     isEmpty :: fn(self) -> bool = match self.fg { .default => true, _ => false }
-        && match self.bg { .default => true, _ => false }
-        && !self.bold
-        && !self.dim
-        && !self.italic
-        && !self.underline
-        && !self.strikethrough
-        && !self.reverse
+    && match self.bg { .default => true, _ => false }
+    && !self.bold
+    && !self.dim
+    && !self.italic
+    && !self.underline
+    && !self.strikethrough
+    && !self.reverse
 
     /// Emits the opening ANSI SGR escape sequence for [`self`] at [`level`] in a single buffered write.
     writeOpen :: fn(self, w: inout Dyn(Writer), level: ColorLevel) {
@@ -165,11 +165,11 @@ extend Style {
         buf[1] = 91u8 // '['
         len = 2
         first := true
-        if self.bold          { sgrAppendCode(out buf, &len, &first, 1u8) }
-        if self.dim           { sgrAppendCode(out buf, &len, &first, 2u8) }
-        if self.italic        { sgrAppendCode(out buf, &len, &first, 3u8) }
-        if self.underline     { sgrAppendCode(out buf, &len, &first, 4u8) }
-        if self.reverse       { sgrAppendCode(out buf, &len, &first, 7u8) }
+        if self.bold { sgrAppendCode(out buf, &len, &first, 1u8) }
+        if self.dim { sgrAppendCode(out buf, &len, &first, 2u8) }
+        if self.italic { sgrAppendCode(out buf, &len, &first, 3u8) }
+        if self.underline { sgrAppendCode(out buf, &len, &first, 4u8) }
+        if self.reverse { sgrAppendCode(out buf, &len, &first, 7u8) }
         if self.strikethrough { sgrAppendCode(out buf, &len, &first, 9u8) }
         sgrAppendColor(out buf, &len, self.fg, false, level, &first)
         sgrAppendColor(out buf, &len, self.bg, true, level, &first)
@@ -196,7 +196,7 @@ writeStyled :: fn(w: inout Dyn(Writer), text: str, style: Style, level: ColorLev
 
 /// A displayable styled string slice for embedding directly in `f"..."` strings.
 Styled :: struct {
-    text:  str,
+    text: str,
     style: Style,
     level: ColorLevel = .truecolor,
 }
@@ -208,7 +208,7 @@ extend Styled: Display {
 }
 
 /// Wraps [`text`] in a [`Styled`] value for `f"..."` interpolation.
-styled :: fn(text: str, style: Style, level: ColorLevel = .truecolor) -> Styled from(text) = .{
+styled :: fn(text: str, style: Style, level: ColorLevel = .truecolor) -> Styled from (text) = .{
     text,
     style,
     level,
@@ -230,24 +230,24 @@ Border :: enum: u8 {
 
 /// Character set for a box border.
 BoxChars :: struct {
-    topLeft:     str,
-    topRight:    str,
-    bottomLeft:  str,
+    topLeft: str,
+    topRight: str,
+    bottomLeft: str,
     bottomRight: str,
-    horizontal:  str,
-    vertical:    str,
+    horizontal: str,
+    vertical: str,
 }
 
 /// Returns the [`BoxChars`] for [`border`], falling back to `.ascii` when [`unicode`] is `false`.
 borderChars :: fn(border: Border, unicode: bool = true) -> BoxChars {
     eff := if !unicode && border != .none { Border.ascii } else { border }
     return match eff {
-        .none    => .{ topLeft = " ", topRight = " ", bottomLeft = " ", bottomRight = " ", horizontal = " ", vertical = " " },
-        .ascii   => .{ topLeft = "+", topRight = "+", bottomLeft = "+", bottomRight = "+", horizontal = "-", vertical = "|" },
-        .light   => .{ topLeft = "┌", topRight = "┐", bottomLeft = "└", bottomRight = "┘", horizontal = "─", vertical = "│" },
-        .heavy   => .{ topLeft = "┏", topRight = "┓", bottomLeft = "┗", bottomRight = "┛", horizontal = "━", vertical = "┃" },
+        .none => .{ topLeft = " ", topRight = " ", bottomLeft = " ", bottomRight = " ", horizontal = " ", vertical = " " },
+        .ascii => .{ topLeft = "+", topRight = "+", bottomLeft = "+", bottomRight = "+", horizontal = "-", vertical = "|" },
+        .light => .{ topLeft = "┌", topRight = "┐", bottomLeft = "└", bottomRight = "┘", horizontal = "─", vertical = "│" },
+        .heavy => .{ topLeft = "┏", topRight = "┓", bottomLeft = "┗", bottomRight = "┛", horizontal = "━", vertical = "┃" },
         .rounded => .{ topLeft = "╭", topRight = "╮", bottomLeft = "╰", bottomRight = "╯", horizontal = "─", vertical = "│" },
-        .double  => .{ topLeft = "╔", topRight = "╗", bottomLeft = "╚", bottomRight = "╝", horizontal = "═", vertical = "║" },
+        .double => .{ topLeft = "╔", topRight = "╗", bottomLeft = "╚", bottomRight = "╝", horizontal = "═", vertical = "║" },
     }
 }
 
@@ -282,12 +282,12 @@ visibleWidth :: fn(s: str) -> usize {
 
 /// Configuration for [`drawBox`].
 BoxOptions :: struct {
-    title:       Option(str)   = .none,
-    border:      Border        = .rounded,
-    borderStyle: Style         = .{},
-    titleStyle:  Style         = .{ bold = true },
-    paddingX:    usize         = 1,
-    minWidth:    usize         = 0,
+    title: Option(str) = .none,
+    border: Border = .rounded,
+    borderStyle: Style = .{},
+    titleStyle: Style = .{ bold = true },
+    paddingX: usize = 1,
+    minWidth: usize = 0,
 }
 
 /// Draws a bordered box around [`lines`] into [`w`], respecting [`caps`].
@@ -517,9 +517,9 @@ rgbToAnsi256 :: fn(r: u8, g: u8, b: u8) -> u8 {
 @private
 rgbToAnsi16Code :: fn(r: u8, g: u8, b: u8, isBg: bool) -> u8 {
     idx: usize = (if r >= 128u8 { 1usize } else { 0usize })
-        + (if g >= 128u8 { 2usize } else { 0usize })
-        + (if b >= 128u8 { 4usize } else { 0usize })
-        + (if r >= 192u8 || g >= 192u8 || b >= 192u8 { 8usize } else { 0usize })
+    + (if g >= 128u8 { 2usize } else { 0usize })
+    + (if b >= 128u8 { 4usize } else { 0usize })
+    + (if r >= 192u8 || g >= 192u8 || b >= 192u8 { 8usize } else { 0usize })
     return if isBg { ANSI16_BG[idx] } else { ANSI16_FG[idx] }
 }
 
@@ -540,23 +540,23 @@ ansi256ToAnsi16Code :: fn(idx: u8, isBg: bool) -> u8 {
 @private
 sgrAppendColor :: fn(buf: out []u8, len: inout usize, color: Color, isBg: bool, level: ColorLevel, first: inout bool) {
     ansi16Idx: usize = match color {
-        .default       => return,
-        .black         => 0,
-        .red           => 1,
-        .green         => 2,
-        .yellow        => 3,
-        .blue          => 4,
-        .magenta       => 5,
-        .cyan          => 6,
-        .white         => 7,
-        .brightBlack   => 8,
-        .brightRed     => 9,
-        .brightGreen   => 10,
-        .brightYellow  => 11,
-        .brightBlue    => 12,
+        .default => return,
+        .black => 0,
+        .red => 1,
+        .green => 2,
+        .yellow => 3,
+        .blue => 4,
+        .magenta => 5,
+        .cyan => 6,
+        .white => 7,
+        .brightBlack => 8,
+        .brightRed => 9,
+        .brightGreen => 10,
+        .brightYellow => 11,
+        .brightBlue => 12,
         .brightMagenta => 13,
-        .brightCyan    => 14,
-        .brightWhite   => 15,
+        .brightCyan => 14,
+        .brightWhite => 15,
         .ansi256(idx) => {
             sgrPushSep(out buf, &len, &first)
             if level == .ansi16 {
@@ -660,7 +660,7 @@ cstrLen :: fn(p: Ptr(u8)) -> usize {
 }
 
 @private
-readEnv :: fn(name: str, outBuf: out []u8) -> Option(str) from(outBuf) {
+readEnv :: fn(name: str, outBuf: out []u8) -> Option(str) from (outBuf) {
     nameBuf: [64]u8 = _
     nb := name.asBytes()
     if nb.len() + 1 > 64 {
@@ -697,7 +697,7 @@ envNonEmpty :: fn(name: str) -> bool {
     buf: [128]u8 = _
     return match readEnv(name, out buf) {
         .some(v) => !v.isEmpty(),
-        .none    => false,
+        .none => false,
     }
 }
 
@@ -706,7 +706,7 @@ envEquals :: fn(name: str, expected: str) -> bool {
     buf: [128]u8 = _
     return match readEnv(name, out buf) {
         .some(v) => v == expected,
-        .none    => false,
+        .none => false,
     }
 }
 
@@ -715,7 +715,7 @@ envContains :: fn(name: str, needle: str) -> bool {
     buf: [128]u8 = _
     return match readEnv(name, out buf) {
         .some(v) => v.contains(needle),
-        .none    => false,
+        .none => false,
     }
 }
 

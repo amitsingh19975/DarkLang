@@ -70,7 +70,7 @@ heapBlockAlign :: fn(valAlign: Align) -> Align = Align.of(Dyn(Allocator)).max(va
 @private(file)
 AnyStorage :: union {
     inline: [2]usize,
-    heap:   Ptr(u8),
+    heap: Ptr(u8),
 }
 
 /// Non-owning, `Copy`, zero-allocation dynamically typed borrowed view.

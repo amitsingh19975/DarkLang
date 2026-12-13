@@ -40,7 +40,7 @@ extend Loc {
     /// Returns the 1-based line number of this location.
     @compiler(Loc.line) line :: fn(self) -> NonZero(u32)
     /// Returns the 1-based column number of this location.
-    @compiler(Loc.col)  col  :: fn(self) -> NonZero(u32)
+    @compiler(Loc.col) col :: fn(self) -> NonZero(u32)
 }
 
 /// Pairs a source location ([`Label.at`]) with descriptive [`Label.text`] for diagnostic reports.
