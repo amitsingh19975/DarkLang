@@ -1358,31 +1358,71 @@ fn collect_dk_files_recursive(dir: &Path, rel_prefix: &str, out: &mut Vec<(Strin
 }
 
 /// Inserts `_` after every dangling member-access dot (`expr.` with no name after it: at a line's end, or before a
-/// closing bracket, `,` or `;`; not `..`), returning the patched text only if something changed. Line numbers are
-/// preserved and only columns after the dot move, so cursor positions right after the dot stay valid.
+/// closing bracket, `,` or `;`; not `..`), and closes unclosed `(` on a line ending in an incomplete member access
+/// (`f(a.` or `f(a.le`), returning the patched text only if something changed. Line numbers are preserved and only
+/// columns after the cursor move, so cursor positions stay valid.
 fn patch_dangling_dots(text: &str) -> Option<String> {
-    let mut out = String::with_capacity(text.len() + 8);
+    let mut out = String::with_capacity(text.len() + 16);
     let mut changed = false;
     for line in text.split_inclusive('\n') {
         if line.trim_start().starts_with("//") {
             out.push_str(line);
             continue;
         }
-        let bytes = line.as_bytes();
+        let line_no_nl = line.trim_end_matches(['\r', '\n']);
+        let nl = &line[line_no_nl.len()..];
+        let bytes = line_no_nl.as_bytes();
         let mut from = 0;
-        for (i, _) in line.match_indices('.') {
-            let before = line[..i].chars().next_back();
-            let after = bytes[i + 1..].iter().find(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+        let mut patched_line = String::with_capacity(line_no_nl.len() + 4);
+        let mut line_had_dot = false;
+        for (i, _) in line_no_nl.match_indices('.') {
+            let before = line_no_nl[..i].chars().next_back();
+            let after = bytes[i + 1..].iter().find(|b| !matches!(b, b' ' | b'\t'));
             let dangling = before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '"' | '}'))
                 && matches!(after, None | Some(b',' | b')' | b']' | b';' | b'}'));
             if dangling {
-                out.push_str(&line[from..=i]);
-                out.push('_');
+                patched_line.push_str(&line_no_nl[from..=i]);
+                patched_line.push('_');
                 from = i + 1;
+                changed = true;
+                line_had_dot = true;
+            }
+        }
+        patched_line.push_str(&line_no_nl[from..]);
+        // If the line ends with an incomplete member access inside an unclosed call (`f(a.` or `f(a.le`),
+        // close the unmatched `(` at the end of the line so the enclosing function parses and typechecks cleanly.
+        let trimmed = patched_line.trim_end();
+        let ends_member_access = line_had_dot
+            || trimmed
+                .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .strip_suffix('.')
+                .and_then(|s| s.chars().next_back())
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '"' | '}'));
+        if ends_member_access {
+            let mut open_parens = 0usize;
+            let mut in_str = false;
+            let mut prev = 0u8;
+            for &b in patched_line.as_bytes() {
+                if b == b'"' && prev != b'\\' {
+                    in_str = !in_str;
+                } else if !in_str {
+                    if b == b'(' {
+                        open_parens += 1;
+                    } else if b == b')' {
+                        open_parens = open_parens.saturating_sub(1);
+                    }
+                }
+                prev = b;
+            }
+            if open_parens > 0 {
+                for _ in 0..open_parens {
+                    patched_line.push(')');
+                }
                 changed = true;
             }
         }
-        out.push_str(&line[from..]);
+        out.push_str(&patched_line);
+        out.push_str(nl);
     }
     changed.then_some(out)
 }
@@ -2120,6 +2160,17 @@ Greeter :: trait {
         }
         let hash_if = hash_items.iter().find(|i| i.label == "if").expect("#if item");
         assert_eq!(hash_if.insert_text_format, Some(lsp_types::InsertTextFormat::SNIPPET));
+
+        // Inside `use mod.{ ... }`, accepting a completion must NOT carry `additional_text_edits` (no double import).
+        let use_src = "use std.core.option.{ Opt\n";
+        let use_a = analyze(use_src);
+        let use_items = use_a.completion(Position::new(0, 25));
+        let opt = use_items.iter().find(|i| i.label == "Option").expect("Option in use brace");
+        assert!(
+            opt.additional_text_edits.is_none(),
+            "use-brace completion must not emit additional_text_edits: {:?}",
+            opt.additional_text_edits
+        );
     }
 
     #[test]

@@ -583,11 +583,84 @@ impl DkAnalysis {
         let before = self.text.get(..offset)?;
         let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
         let t = line.trim_start();
-        let path = t.strip_prefix("use ").or_else(|| line.split(":: use ").nth(1))?.trim_start();
+        let after_use = t
+            .strip_prefix("use ")
+            .or_else(|| t.strip_prefix("use.export "))
+            .or_else(|| t.strip_prefix("use.syntax "))
+            .or_else(|| line.split(":: use ").nth(1))?;
+        let path = after_use.trim_start();
         if !path.bytes().all(|b| is_id(b) || b == b'.') {
             return None;
         }
         self.module_path_items(path)
+    }
+
+    /// Member completion inside a `use mod.{ ... | ... }` import list (single-line or multi-line).
+    /// Offers only accessible members of `mod` not already listed, with no `additional_text_edits`
+    /// so accepting an item never duplicates the `use` import.
+    pub(crate) fn use_brace_items(&self, offset: usize) -> Option<Vec<CompletionItem>> {
+        let before = self.text.get(..offset)?;
+        let (open, bracket) = innermost_opener(before)?;
+        if bracket != b'{' {
+            return None;
+        }
+        let head = self.text.get(..open)?.trim_end();
+        let line_start = head.rfind('\n').map_or(0, |i| i + 1);
+        let line = head[line_start..].trim_start();
+        let after_use = line
+            .strip_prefix("use ")
+            .or_else(|| line.strip_prefix("use.export "))
+            .or_else(|| line.strip_prefix("use.syntax "))
+            .or_else(|| line.split(":: use ").nth(1))?;
+        let mod_path = after_use.trim().trim_end_matches('.');
+        if mod_path.is_empty() || !mod_path.bytes().all(|b| is_id(b) || b == b'.') {
+            return None;
+        }
+        // Collect already-imported names in this `{ ... }` (excluding the partial token at `offset`).
+        let inside_before = &before[open + 1..];
+        let mut already: Vec<&str> = Vec::new();
+        let parts: Vec<&str> = inside_before.split(',').collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            if let Some(name) = part.split_whitespace().next() {
+                already.push(name);
+            }
+        }
+        if let Some(rest_after) = self.text.get(offset..) {
+            let close = rest_after.find('}').unwrap_or(rest_after.len());
+            let after_slice = &rest_after[..close];
+            for part in after_slice.split(',').skip(1) {
+                if let Some(name) = part.split_whitespace().next() {
+                    already.push(name);
+                }
+            }
+        }
+        let mut items = Vec::new();
+        if let Some(file_id) = self.resolve_module_file(mod_path) {
+            self.push_module_members(file_id, &mut items);
+        }
+        items.retain(|i| !already.iter().any(|&a| a == i.label));
+        let mut seen = dark_lang_adt::map::FastSet::default();
+        items.retain(|i| seen.insert(i.label.clone()));
+        Some(items)
+    }
+
+    /// Resolves a module path (`std.core.option`, `.lib`, `..sibling`) to its `FileId`.
+    fn resolve_module_file(&self, path: &str) -> Option<dark_lang_frontend::ids::FileId> {
+        let session = &self.frontend.session;
+        let sources = &session.sources;
+        if let ResolvedLink::Module(f) = session.resolve_doc_link(self.file, None, path) {
+            return Some(f);
+        }
+        let (pkg, target_mod) = if let Some(rel) = path.strip_prefix('.') {
+            (sources.get(self.file).package, rel.trim_start_matches('.'))
+        } else {
+            let (first, rest) = path.split_once('.').unwrap_or((path, ""));
+            (sources.package_named(first)?, rest)
+        };
+        sources
+            .files_of(pkg)
+            .into_iter()
+            .find(|&f| sources.get(f).module == target_mod)
     }
 
     /// The compiler's own names: `@compiler(|)` bindings, `builtin.|` paths and `#ir.|`. They are read from the sources

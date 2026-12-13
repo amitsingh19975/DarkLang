@@ -1115,12 +1115,16 @@ pub fn callable_as_method(f: &mut Folder<'_>, from: crate::ids::FileId, ty: Type
             return false;
         }
         let Ok(Header::Function(h)) = f.header(e) else { return false };
-        let Some(first) = h.params.first() else { return false };
-        // a `$T: type` takes a type, not a value
-        if first.ty == type_ty || !matches!(first.kind, ParamKind::Run | ParamKind::Bake | ParamKind::Const) {
+        // Skip leading type parameters (`$T: type`) to find the first value parameter that receives `x` in `x.f(...)`.
+        let Some(first) = h.params.iter().find(|p| p.ty != type_ty) else { return false };
+        if !matches!(first.kind, ParamKind::Run | ParamKind::Bake | ParamKind::Const) {
             return false;
         }
-        let (param_ty, bound) = (first.ty, first.bound);
+        let param_ty = first.ty;
+        let bound = first.bound.or_else(|| match s.types.get(param_ty) {
+            Type::Param { index, .. } => h.params.get(*index as usize).and_then(|p| p.bound),
+            _ => None,
+        });
         if !shape_takes(s, param_ty, ty) {
             return false;
         }

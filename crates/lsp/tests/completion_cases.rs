@@ -83,6 +83,28 @@ const CASES: &[(&str, &str, &[&str], &[&str])] = &[
     // Inside `extend T: Tr { ... }`: `Self`, trait params, associated types.
     ("extend_trait_param", "Add :: trait($Rhs: type) {\n    Output: type\n    add :: fn(self, rhs: Rhs) -> Output\n}\nextend P: Add(P) {\n    Output :: P\n    add :: fn(self, rhs: Rh|) -> Output\n}\n", &["Rhs"], &[]),
     ("extend_trait_self", "Add :: trait($Rhs: type) {\n    Output: type\n    add :: fn(self, rhs: Rhs) -> Output\n}\nextend P: Add(P) {\n    Output :: P\n    add :: fn(self, rhs: Se|) -> Output\n}\n", &["Self"], &[]),
+    // Member & UCS completion inside call arguments `f(a.|` / `f(a.|)`.
+    ("call_arg_closed_param", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn(a: P) -> i64 {\n    return take(a.|)\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    ("call_arg_unclosed_param", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn(a: P) -> i64 {\n    return take(a.|\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    ("call_arg_closed_local", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    a := P.origin()\n    return take(a.|)\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    ("call_arg_unclosed_local", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    a := P.origin()\n    return take(a.|\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    ("call_arg_unclosed_prefix", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    a := P.origin()\n    return take(a.uc|\n}\n", &["ucsFn"], &[]),
+    ("call_arg_2nd_unclosed", "take2 :: fn(n: i64, m: i64) -> i64 = n + m\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    a := P.origin()\n    return take2(1, a.|\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    ("call_arg_unclosed_stmt", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    a := P.origin()\n    take(a.|\n    return 0\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    ("call_arg_unclosed_int_ucs", "take :: fn(n: i64) -> i64 = n\ndouble :: fn(x: i64) -> i64 = x * 2\nmain :: fn() -> i64 {\n    a := 10i64\n    take(a.|\n    return 0\n}\n", &["double"], &[]),
+    ("call_arg_unclosed_vec", "take :: fn(n: usize) -> usize = n\nmain :: fn() -> i64 {\n    a := Vec(i64).new()\n    take(a.|\n    return 0\n}\n", &["len", "push"], &["new"]),
+    ("call_arg_closed_vec", "take :: fn(n: usize) -> usize = n\nmain :: fn() -> i64 {\n    a := Vec(i64).new()\n    take(a.|)\n    return 0\n}\n", &["len", "push"], &["new"]),
+    ("call_arg_unclosed_str", "take :: fn(n: usize) -> usize = n\nmain :: fn() -> i64 {\n    a := \"hello\"\n    take(a.|\n    return 0\n}\n", &["len"], &[]),
+    ("call_arg_unclosed_expr_ucs", "take :: fn(n: i64) -> i64 = n\ndouble :: fn(x: i64) -> i64 = x * 2\nmain :: fn() -> i64 {\n    a := 1i64 + 2i64\n    take(a.|\n    return 0\n}\n", &["double"], &[]),
+    ("call_arg_unclosed_chained_local", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    p := P.origin()\n    q := p.moved()\n    take(q.|\n    return 0\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    ("call_arg_unclosed_chained_prefix", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    p := P.origin()\n    q := p.moved()\n    take(q.le|\n    return 0\n}\n", &["len2"], &[]),
+    ("call_arg_generic_ucs", "take :: fn(n: i64) -> i64 = n\ngenUcs :: fn($T: type, xs: Vec(T)) -> i64 = 1\nmain :: fn() -> i64 {\n    a := Vec(i64).new()\n    take(a.|)\n    return 0\n}\n", &["len", "genUcs"], &["new"]),
+    ("call_arg_unclosed_struct_lit", "take :: fn(n: i64) -> i64 = n\nucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    a := P.{ x = 1, y = 2 }\n    take(a.|\n    return 0\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    ("call_arg_unknown_callee", "ucsFn :: fn(p: P) -> i64 = p.x\nmain :: fn() -> i64 {\n    a := P.origin()\n    unknownFn(a.|\n    return 0\n}\n", &["x", "y", "len2", "ucsFn"], &["origin"]),
+    // `use mod.{ ... }` brace list completion: only module members, never keywords or auto-imports.
+    ("use_brace_empty", "use std.core.option.{ |\n", &["Option"], &["if", "for", "Color", "P"]),
+    ("use_brace_prefix", "use std.core.option.{ Opt|\n", &["Option"], &[]),
+    ("use_brace_second", "use std.core.result.{ Result, |\n", &[], &["Result", "if", "for"]),
 ];
 
 #[test]

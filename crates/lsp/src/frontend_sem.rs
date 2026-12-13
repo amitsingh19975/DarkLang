@@ -1335,8 +1335,11 @@ impl DkAnalysis {
             return Vec::new();
         }
 
-        // `use std.core.|`: module paths.
+        // `use std.core.|`: module paths; `use std.core.option.{ | }`: module members.
         if let Some(items) = self.use_path_items(offset) {
+            return items;
+        }
+        if let Some(items) = self.use_brace_items(offset) {
             return items;
         }
 
@@ -1750,8 +1753,8 @@ impl DkAnalysis {
         items
     }
 
-    /// The public items of module `f` as completion items.
-    fn push_module_members(&self, f: dark_lang_frontend::ids::FileId, items: &mut Vec<CompletionItem>) {
+    /// The public items of module `f` as completion items (including `use.export` re-exports).
+    pub(crate) fn push_module_members(&self, f: dark_lang_frontend::ids::FileId, items: &mut Vec<CompletionItem>) {
         let session = &self.frontend.session;
         let Some(sc) = session.sources.get(f).scope.get() else { return };
         for id in sc.names() {
@@ -1759,10 +1762,20 @@ impl DkAnalysis {
                 let me = session.entities.get(m);
                 let name = session.stores.identifiers().get(id);
                 if self.accessible(me.file, me.visibility)
-                    && !matches!(me.kind, EntityKind::Import(_))
+                    && !matches!(me.kind, EntityKind::Import(Import::Module(_)))
                     && !name.starts_with("__")
                 {
-                    items.push(item_for_entity(self, name, m));
+                    let target = match me.kind {
+                        EntityKind::Import(Import::Item { from, item }) => session
+                            .sources
+                            .get(from)
+                            .scope
+                            .get()
+                            .and_then(|s| s.get(item).first().copied())
+                            .unwrap_or(m),
+                        _ => m,
+                    };
+                    items.push(item_for_entity(self, name, target));
                 }
             }
         }
