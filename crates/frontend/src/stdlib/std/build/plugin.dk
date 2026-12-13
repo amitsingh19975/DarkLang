@@ -274,16 +274,10 @@ runTestCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
         if !runTestSuite(
             art,
             outDir.view(),
+            pkg = w.pkg,
             hostTarget = w.hostTarget,
-            extraDefines = w.constants.asSlice(),
-            extraLinks = w.links.asSlice(),
             extraLinkArgs = w.linkArgs.asSlice(),
             testOpts = testOpts,
-            customPreludes = w.customPreludes,
-            preludes = w.preludes.asSlice(),
-            extraFiles = w.extraFiles.asSlice(),
-            extraModules = w.extraModules.asSlice(),
-            deps = w.deps.asSlice(),
         ) {
             return 1
         }

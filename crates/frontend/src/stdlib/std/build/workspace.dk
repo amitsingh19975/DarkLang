@@ -399,26 +399,229 @@ SourceMount :: struct {
     name: str = "",
 }
 
+/// Package-level configuration (sources, preludes, defines, native links, and dependencies)
+/// embedded inside [`Workspace`] via `using pkg: PackageSpec`.
+PackageSpec :: struct {
+    /// The package's name, source root folder, and default entry file.
+    name:            str,
+    path:            str,
+    entry:           str,
+    /// Package-wide compile-time constants inherited by all artifacts.
+    constants:       Vec(Constant),
+    /// Package-wide native library links inherited by all artifacts.
+    links:           Vec(LinkSpec),
+    /// Automatic prelude module paths (defaults to `["std.core.prelude", "std.prelude"]`).
+    preludes:        Vec(str),
+    /// Prelude module paths explicitly removed via [`PackageSpec.removePrelude`].
+    removedPreludes: Vec(str),
+    /// `true` once [`PackageSpec.clearPreludes`] is called.
+    preludesCleared: bool,
+    /// `true` once any prelude method is called.
+    customPreludes:  bool,
+    /// Individual `.dk` source files explicitly added via [`PackageSpec.addFile`].
+    extraFiles:      Vec(SourceMount),
+    /// Module directories explicitly globbed and mounted via [`PackageSpec.addModule`].
+    extraModules:    Vec(SourceMount),
+    /// Declared external package dependencies (via [`PackageSpec.dependency`]).
+    deps:            Vec(DepSpec),
+}
+
+extend PackageSpec {
+    /// Creates a default package configuration with standard preludes enabled.
+    new :: fn() -> Self {
+        defaultPreludes := Vec(str).new()
+        defaultPreludes.push("std.core.prelude")
+        defaultPreludes.push("std.prelude")
+        return .{
+            name = "",
+            path = ".",
+            entry = "main.dk",
+            constants = .new(),
+            links = .new(),
+            preludes = defaultPreludes,
+            removedPreludes = .new(),
+            preludesCleared = false,
+            customPreludes = false,
+            extraFiles = .new(),
+            extraModules = .new(),
+            deps = .new(),
+        }
+    }
+
+    /// Appends a prelude module path automatically imported into every user source file.
+    addPrelude :: fn(inout self, modulePath: str) {
+        self.customPreludes = true
+        keptRemoved := Vec(str).new()
+        for i in 0..self.removedPreludes.len() {
+            if self.removedPreludes[i] != modulePath {
+                keptRemoved.push(self.removedPreludes[i])
+            }
+        }
+        self.removedPreludes = keptRemoved
+        for i in 0..self.preludes.len() {
+            if self.preludes[i] == modulePath {
+                return
+            }
+        }
+        self.preludes.push(modulePath)
+    }
+
+    /// Removes [`modulePath`] from automatic preludes.
+    removePrelude :: fn(inout self, modulePath: str) {
+        self.customPreludes = true
+        kept := Vec(str).new()
+        for i in 0..self.preludes.len() {
+            if self.preludes[i] != modulePath {
+                kept.push(self.preludes[i])
+            }
+        }
+        self.preludes = kept
+        for i in 0..self.removedPreludes.len() {
+            if self.removedPreludes[i] == modulePath {
+                return
+            }
+        }
+        self.removedPreludes.push(modulePath)
+    }
+
+    /// Removes all automatic preludes for user source files (explicit `use std.*` still works).
+    clearPreludes :: fn(inout self) {
+        self.customPreludes = true
+        self.preludesCleared = true
+        self.preludes = Vec(str).new()
+        self.removedPreludes = Vec(str).new()
+    }
+
+    /// Manually adds a single `.dk` source file to the package.
+    addFile :: fn(inout self, path: str, module: str = "") {
+        self.extraFiles.push(.{ path, name = module })
+    }
+
+    /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module.
+    addModule :: fn(inout self, dir: str, name: str = "") {
+        self.extraModules.push(.{ path = dir, name })
+    }
+
+    /// Declares (or overrides) a package dependency importable via `use <name>...`.
+    dependency :: fn(
+        inout self,
+        name: str,
+        source: DepSource,
+        permissions: []Permission = [],
+    ) -> DepSpec from(name, source, permissions) {
+        spec := DepSpec.{ name, source, permissions }
+        for i in 0..self.deps.len() {
+            if self.deps[i].name == name {
+                self.deps[i] = spec
+                return spec
+            }
+        }
+        self.deps.push(spec)
+        return spec
+    }
+
+    /// Defines a string compile-time constant inherited by all artifacts (`define(str, name)`).
+    define :: fn(inout self, name: str, value: str) {
+        self.constants.push(.{ name, value = .text(value) })
+    }
+
+    /// Defines a typed compile-time constant inherited by all artifacts.
+    defineVal :: fn(inout self, name: str, value: DefineValue) {
+        self.constants.push(.{ name, value })
+    }
+
+    /// Defines an integer compile-time constant (`define(i64, name)`).
+    defineInt :: fn(inout self, name: str, value: i64) {
+        self.constants.push(.{ name, value = .int(value) })
+    }
+
+    /// Defines a boolean compile-time constant (`define(bool, name)`).
+    defineBool :: fn(inout self, name: str, value: bool) {
+        self.constants.push(.{ name, value = .flag(value) })
+    }
+
+    /// Links a dynamic native library into every artifact.
+    link :: fn(inout self, library: str) {
+        self.links.push(.{ name = library, kind = .dynamic })
+    }
+
+    /// Links a typed [`LinkSpec`] (dynamic, static, framework, or searchPath) into every artifact.
+    linkSpec :: fn(inout self, spec: LinkSpec) {
+        self.links.push(spec)
+    }
+
+    /// Links an Apple framework (`-framework <name>`) into every artifact.
+    linkFramework :: fn(inout self, name: str) {
+        self.links.push(.{ name, kind = .framework })
+    }
+
+    /// Adds a native library search directory (`-L<path>`) for every artifact.
+    addLibraryPath :: fn(inout self, path: str) {
+        self.links.push(.{ name = path, kind = .searchPath })
+    }
+
+    /// Applies this package's preludes, manual files/modules, dependencies, defines, and links to [`job`].
+    applyToJob :: fn(self, job: Job) {
+        if self.customPreludes {
+            if self.preludesCleared {
+                job.clearPreludes()
+            }
+            for i in 0..self.removedPreludes.len() {
+                job.removePrelude(self.removedPreludes[i])
+            }
+            for i in 0..self.preludes.len() {
+                job.addPrelude(self.preludes[i])
+            }
+        }
+        for i in 0..self.extraFiles.len() {
+            f := self.extraFiles[i]
+            job.addFile(f.path, module = f.name)
+        }
+        for i in 0..self.extraModules.len() {
+            m := self.extraModules[i]
+            job.addModule(m.path, name = m.name)
+        }
+        for i in 0..self.deps.len() {
+            d := self.deps[i]
+            match d.source {
+                .path(dir) => job.addDepPath(d.name, dir),
+                .git(g) => job.addDepGit(
+                    d.name,
+                    g.url,
+                    g.tag.unwrapOr(""),
+                    g.branch.unwrapOr(""),
+                    g.commit.unwrapOr(""),
+                ),
+            }
+            for j in 0..d.permissions.len() {
+                job.grantDepPermission(d.name, d.permissions[j])
+            }
+        }
+        for i in 0..self.constants.len() {
+            c := self.constants[i]
+            valStr := c.value.toString()
+            job.define(c.name, valStr.view())
+        }
+        for i in 0..self.links.len() {
+            job.link(self.links[i])
+        }
+    }
+}
+
 /// The project workspace passed to `build :: fn(w: inout Workspace)` in `build.dk`.
 Workspace :: struct {
+    /// Embedded root package configuration (preludes, sources, deps, defines, and links).
+    using pkg:         PackageSpec,
     /// The name of the project folder being built.
     folder:            str,
     /// Host target triple provided by the driver.
     hostTarget:        str,
     /// How many packages were declared.
     packages:          usize,
-    /// The package's name, source root folder, and default entry file.
-    name:              str,
-    path:              str,
-    entry:             str,
     /// Workspace-wide typed compilation options.
     options:           CompileOptions,
     /// Declared build artifacts (executables and libraries).
     artifacts:         Vec(Artifact),
-    /// Workspace-wide compile-time constants inherited by all artifacts.
-    constants:         Vec(Constant),
-    /// Workspace-wide native library links inherited by all artifacts.
-    links:             Vec(LinkSpec),
     /// Workspace-wide raw linker arguments inherited by all artifacts.
     linkArgs:          Vec(RawFlag),
     /// Workspace-wide raw LLVM backend arguments inherited by all artifacts.
@@ -429,16 +632,6 @@ Workspace :: struct {
     cliEntry:          Option(str),
     /// Optional explicit output path override (set via `-o`/`--output` or `w.setOutput(...)`).
     output:            Option(str),
-    /// Automatic prelude module paths (defaults to `["std.core.prelude", "std.prelude"]`).
-    preludes:          Vec(str),
-    /// `true` once [`Workspace.addPrelude`], [`Workspace.removePrelude`], or [`Workspace.clearPreludes`] is called.
-    customPreludes:    bool,
-    /// Individual `.dk` source files explicitly added via [`Workspace.addFile`].
-    extraFiles:        Vec(SourceMount),
-    /// Module directories explicitly globbed and mounted via [`Workspace.addModule`].
-    extraModules:      Vec(SourceMount),
-    /// Declared external package dependencies (via [`Workspace.dependency`]).
-    deps:              Vec(DepSpec),
     /// Raw CLI words before `--` (used by [`Workspace.option`]).
     words:             []str,
     /// Installed build plugins stored polymorphically as `Dyn(Plugin)`.
@@ -456,38 +649,24 @@ Workspace :: struct {
 
 extend Workspace {
     /// Creates an empty workspace for the folder named [`folder`].
-    new :: fn(folder: str, hostTarget: str = "") -> Self from(folder, hostTarget) {
-        defaultPreludes := Vec(str).new()
-        defaultPreludes.push("std.core.prelude")
-        defaultPreludes.push("std.prelude")
-        return .{
-            folder,
-            hostTarget,
-            packages = 0,
-            name = "",
-            path = ".",
-            entry = "main.dk",
-            options = CompileOptions.default(),
-            artifacts = .new(),
-            constants = .new(),
-            links = .new(),
-            linkArgs = .new(),
-            llvmArgs = .new(),
-            chosen = "",
-            cliEntry = .none,
-            output = .none,
-            preludes = defaultPreludes,
-            customPreludes = false,
-            extraFiles = .new(),
-            extraModules = .new(),
-            deps = .new(),
-            words = [],
-            plugins = .new(),
-            pluginAllocs = .new(),
-            commands = .new(),
-            eventHooks = .new(),
-            hasMutatingPlugin = false,
-        }
+    new :: fn(folder: str, hostTarget: str = "") -> Self from(folder, hostTarget) = .{
+        pkg = PackageSpec.new(),
+        folder,
+        hostTarget,
+        packages = 0,
+        options = CompileOptions.default(),
+        artifacts = .new(),
+        linkArgs = .new(),
+        llvmArgs = .new(),
+        chosen = "",
+        cliEntry = .none,
+        output = .none,
+        words = [],
+        plugins = .new(),
+        pluginAllocs = .new(),
+        commands = .new(),
+        eventHooks = .new(),
+        hasMutatingPlugin = false,
     }
 
     /// Installs a build [`Plugin`] on this workspace, storing it in [`Workspace.plugins`] as `Dyn(Plugin)`.
@@ -667,110 +846,52 @@ extend Workspace {
         self.options.link.linkLibc = false
     }
 
-    /// Appends a prelude module path (e.g. `"my_prelude"`, `"common.prelude"`, or `"std.prelude"`)
-    /// automatically imported into every user source file in this workspace.
-    addPrelude :: fn(inout self, modulePath: str) {
-        self.customPreludes = true
-        for i in 0..self.preludes.len() {
-            if self.preludes[i] == modulePath {
-                return
-            }
-        }
-        self.preludes.push(modulePath)
-    }
+    /// Appends a prelude module path (delegates to [`Workspace.pkg`]).
+    addPrelude :: fn(inout self, modulePath: str) = self.pkg.addPrelude(modulePath)
 
-    /// Removes [`modulePath`] from this workspace's automatic preludes (e.g. `w.removePrelude("std.prelude")`).
-    removePrelude :: fn(inout self, modulePath: str) {
-        self.customPreludes = true
-        kept := Vec(str).new()
-        for i in 0..self.preludes.len() {
-            if self.preludes[i] != modulePath {
-                kept.push(self.preludes[i])
-            }
-        }
-        self.preludes = kept
-    }
+    /// Removes [`modulePath`] from automatic preludes (delegates to [`Workspace.pkg`]).
+    removePrelude :: fn(inout self, modulePath: str) = self.pkg.removePrelude(modulePath)
 
-    /// Removes all automatic preludes for user source files (explicit `use std.*` still works).
-    clearPreludes :: fn(inout self) {
-        self.customPreludes = true
-        self.preludes = Vec(str).new()
-    }
+    /// Removes all automatic preludes for user source files (delegates to [`Workspace.pkg`]).
+    clearPreludes :: fn(inout self) = self.pkg.clearPreludes()
 
-    /// Manually adds a single `.dk` source file to the workspace's package.
-    ///
-    /// When [`module`] is empty, the module path is derived from [`path`].
-    addFile :: fn(inout self, path: str, module: str = "") {
-        self.extraFiles.push(.{ path, name = module })
-    }
+    /// Manually adds a single `.dk` source file to the workspace's package (delegates to [`Workspace.pkg`]).
+    addFile :: fn(inout self, path: str, module: str = "") = self.pkg.addFile(path, module)
 
-    /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module.
-    ///
-    /// When [`name`] is empty, the directory's basename is used as the module prefix.
-    addModule :: fn(inout self, dir: str, name: str = "") {
-        self.extraModules.push(.{ path = dir, name })
-    }
+    /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module (delegates to [`Workspace.pkg`]).
+    addModule :: fn(inout self, dir: str, name: str = "") = self.pkg.addModule(dir, name)
 
-    /// Declares (or overrides) a package dependency importable via `use <name>...`.
-    ///
-    /// Capabilities are opt-in and granted explicitly by the root `build.dk` via [`permissions`]:
-    /// `w.dependency("renderer", .path("../renderer"), permissions = [.native])`.
+    /// Declares (or overrides) a package dependency importable via `use <name>...` (delegates to [`Workspace.pkg`]).
     dependency :: fn(
         inout self,
         name: str,
         source: DepSource,
         permissions: []Permission = [],
-    ) -> DepSpec from(name, source, permissions) {
-        spec := DepSpec.{ name, source, permissions }
-        for i in 0..self.deps.len() {
-            if self.deps[i].name == name {
-                self.deps[i] = spec
-                return spec
-            }
-        }
-        self.deps.push(spec)
-        return spec
-    }
+    ) -> DepSpec from(name, source, permissions) = self.pkg.dependency(name, source, permissions)
 
-    /// Defines a string compile-time constant inherited by all artifacts (`define(str, name)`).
-    define :: fn(inout self, name: str, value: str) {
-        self.constants.push(.{ name, value = .text(value) })
-    }
+    /// Defines a string compile-time constant inherited by all artifacts (delegates to [`Workspace.pkg`]).
+    define :: fn(inout self, name: str, value: str) = self.pkg.define(name, value)
 
-    /// Defines a typed compile-time constant inherited by all artifacts.
-    defineVal :: fn(inout self, name: str, value: DefineValue) {
-        self.constants.push(.{ name, value })
-    }
+    /// Defines a typed compile-time constant inherited by all artifacts (delegates to [`Workspace.pkg`]).
+    defineVal :: fn(inout self, name: str, value: DefineValue) = self.pkg.defineVal(name, value)
 
-    /// Defines an integer compile-time constant (`define(i64, name)`).
-    defineInt :: fn(inout self, name: str, value: i64) {
-        self.constants.push(.{ name, value = .int(value) })
-    }
+    /// Defines an integer compile-time constant (delegates to [`Workspace.pkg`]).
+    defineInt :: fn(inout self, name: str, value: i64) = self.pkg.defineInt(name, value)
 
-    /// Defines a boolean compile-time constant (`define(bool, name)`).
-    defineBool :: fn(inout self, name: str, value: bool) {
-        self.constants.push(.{ name, value = .flag(value) })
-    }
+    /// Defines a boolean compile-time constant (delegates to [`Workspace.pkg`]).
+    defineBool :: fn(inout self, name: str, value: bool) = self.pkg.defineBool(name, value)
 
-    /// Links a dynamic native library into every artifact.
-    link :: fn(inout self, library: str) {
-        self.links.push(.{ name = library, kind = .dynamic })
-    }
+    /// Links a dynamic native library into every artifact (delegates to [`Workspace.pkg`]).
+    link :: fn(inout self, library: str) = self.pkg.link(library)
 
-    /// Links a typed [`LinkSpec`] (dynamic, static, framework, or searchPath) into every artifact.
-    linkSpec :: fn(inout self, spec: LinkSpec) {
-        self.links.push(spec)
-    }
+    /// Links a typed [`LinkSpec`] into every artifact (delegates to [`Workspace.pkg`]).
+    linkSpec :: fn(inout self, spec: LinkSpec) = self.pkg.linkSpec(spec)
 
-    /// Links an Apple framework (`-framework <name>`) into every artifact.
-    linkFramework :: fn(inout self, name: str) {
-        self.links.push(.{ name, kind = .framework })
-    }
+    /// Links an Apple framework (`-framework <name>`) into every artifact (delegates to [`Workspace.pkg`]).
+    linkFramework :: fn(inout self, name: str) = self.pkg.linkFramework(name)
 
-    /// Adds a native library search directory (`-L<path>`) for every artifact.
-    addLibraryPath :: fn(inout self, path: str) {
-        self.links.push(.{ name = path, kind = .searchPath })
-    }
+    /// Adds a native library search directory (`-L<path>`) for every artifact (delegates to [`Workspace.pkg`]).
+    addLibraryPath :: fn(inout self, path: str) = self.pkg.addLibraryPath(path)
 
     /// Appends a raw linker argument string inherited by all artifacts (`--link-arg`).
     addLinkArg :: fn(inout self, arg: str) {
@@ -913,30 +1034,24 @@ extend Workspace {
         return true
     }
 
-    /// Compiles [`artifact`] using this workspace's defines, links, raw flags, and registered plugins/event hooks.
+    /// Compiles [`artifact`] using this workspace's package config, raw flags, and registered plugins/event hooks.
     compile :: fn(
         self,
         artifact: Artifact,
         outputPath: str,
         doc: Option(DocOptions) = .none,
         testOpts: Option(TestOptions) = .none,
-    ) -> bool = compileArtifact(
+    ) -> bool = compileArtifactWithPkg(
         artifact,
         outputPath,
+        self.pkg,
         hostTarget = self.hostTarget,
-        extraDefines = self.constants.asSlice(),
-        extraLinks = self.links.asSlice(),
         extraLinkArgs = self.linkArgs.asSlice(),
         extraLlvmArgs = self.llvmArgs.asSlice(),
         doc = doc,
         testOpts = testOpts,
         plugins = self.plugins.asSlice(),
         eventHooks = self.eventHooks.asSlice(),
-        customPreludes = self.customPreludes,
-        preludes = self.preludes.asSlice(),
-        extraFiles = self.extraFiles.asSlice(),
-        extraModules = self.extraModules.asSlice(),
-        deps = self.deps.asSlice(),
     )
 }
 
@@ -945,26 +1060,44 @@ extend Workspace {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Compiles a single typed [`Artifact`] in an isolated compiler [`Job`] with zero shared global flag state.
-///
-/// Optionally merges workspace-level [`extraDefines`], [`extraLinks`], [`extraLinkArgs`], [`extraLlvmArgs`],
-/// [`doc`], [`testOpts`], installed [`plugins`], and imperative [`eventHooks`] before compiling.
 compileArtifact :: fn(
     artifact: Artifact,
     outputPath: str,
     hostTarget: str = "",
-    extraDefines: []Constant = [],
-    extraLinks: []LinkSpec = [],
     extraLinkArgs: []RawFlag = [],
     extraLlvmArgs: []RawFlag = [],
     doc: Option(DocOptions) = .none,
     testOpts: Option(TestOptions) = .none,
     plugins: []Dyn(Plugin) = [],
     eventHooks: []EventHook = [],
-    customPreludes: bool = false,
-    preludes: []str = [],
-    extraFiles: []SourceMount = [],
-    extraModules: []SourceMount = [],
-    deps: []DepSpec = [],
+) -> bool {
+    emptyPkg := PackageSpec.new()
+    return compileArtifactWithPkg(
+        artifact,
+        outputPath,
+        emptyPkg,
+        hostTarget = hostTarget,
+        extraLinkArgs = extraLinkArgs,
+        extraLlvmArgs = extraLlvmArgs,
+        doc = doc,
+        testOpts = testOpts,
+        plugins = plugins,
+        eventHooks = eventHooks,
+    )
+}
+
+/// Compiles [`artifact`] applying [`pkg`] (preludes, sources, dependencies, defines, links) by borrow.
+compileArtifactWithPkg :: fn(
+    artifact: Artifact,
+    outputPath: str,
+    pkg: PackageSpec,
+    hostTarget: str = "",
+    extraLinkArgs: []RawFlag = [],
+    extraLlvmArgs: []RawFlag = [],
+    doc: Option(DocOptions) = .none,
+    testOpts: Option(TestOptions) = .none,
+    plugins: []Dyn(Plugin) = [],
+    eventHooks: []EventHook = [],
 ) -> bool {
     job := Job.new()
     opts := artifact.options
@@ -976,36 +1109,7 @@ compileArtifact :: fn(
         libs = opts.libs,
         checkOnly = opts.checkOnly,
     )
-    if customPreludes {
-        job.clearPreludes()
-        for i in 0..preludes.len() {
-            job.addPrelude(preludes[i])
-        }
-    }
-    for i in 0..extraFiles.len() {
-        f := extraFiles[i]
-        job.addFile(f.path, module = f.name)
-    }
-    for i in 0..extraModules.len() {
-        m := extraModules[i]
-        job.addModule(m.path, name = m.name)
-    }
-    for i in 0..deps.len() {
-        d := deps[i]
-        match d.source {
-            .path(dir) => job.addDepPath(d.name, dir),
-            .git(g) => job.addDepGit(
-                d.name,
-                g.url,
-                g.tag.unwrapOr(""),
-                g.branch.unwrapOr(""),
-                g.commit.unwrapOr(""),
-            ),
-        }
-        for j in 0..d.permissions.len() {
-            job.grantDepPermission(d.name, d.permissions[j])
-        }
-    }
+    pkg.applyToJob(job)
 
     match opts.backend {
         .llvm(cfg) => {
@@ -1023,20 +1127,12 @@ compileArtifact :: fn(
         job.setTarget(tripleStr.view())
     }
 
-    for i in 0..extraDefines.len() {
-        c := extraDefines[i]
-        valStr := c.value.toString()
-        job.define(c.name, valStr.view())
-    }
     for i in 0..artifact.defines.len() {
         c := artifact.defines[i]
         valStr := c.value.toString()
         job.define(c.name, valStr.view())
     }
 
-    for i in 0..extraLinks.len() {
-        job.link(extraLinks[i])
-    }
     for i in 0..artifact.links.len() {
         job.link(artifact.links[i])
     }
@@ -1129,16 +1225,10 @@ compileArtifact :: fn(
 runTestSuite :: fn(
     artifact: Artifact,
     outDir: str,
+    pkg: PackageSpec,
     hostTarget: str = "",
-    extraDefines: []Constant = [],
-    extraLinks: []LinkSpec = [],
     extraLinkArgs: []RawFlag = [],
     testOpts: TestOptions = .{},
-    customPreludes: bool = false,
-    preludes: []str = [],
-    extraFiles: []SourceMount = [],
-    extraModules: []SourceMount = [],
-    deps: []DepSpec = [],
 ) -> bool {
     caps := term.stdoutCaps()
     srcPath := joinPath(artifact.rootDir, artifact.entry)
@@ -1149,48 +1239,11 @@ runTestSuite :: fn(
     opts := artifact.options
     job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath, libs = opts.libs)
     job.setTest(testOpts)
-    if customPreludes {
-        job.clearPreludes()
-        for i in 0..preludes.len() {
-            job.addPrelude(preludes[i])
-        }
-    }
-    for i in 0..extraFiles.len() {
-        f := extraFiles[i]
-        job.addFile(f.path, module = f.name)
-    }
-    for i in 0..extraModules.len() {
-        m := extraModules[i]
-        job.addModule(m.path, name = m.name)
-    }
-    for i in 0..deps.len() {
-        d := deps[i]
-        match d.source {
-            .path(dir) => job.addDepPath(d.name, dir),
-            .git(g) => job.addDepGit(
-                d.name,
-                g.url,
-                g.tag.unwrapOr(""),
-                g.branch.unwrapOr(""),
-                g.commit.unwrapOr(""),
-            ),
-        }
-        for j in 0..d.permissions.len() {
-            job.grantDepPermission(d.name, d.permissions[j])
-        }
-    }
-    for i in 0..extraDefines.len() {
-        c := extraDefines[i]
-        valStr := c.value.toString()
-        job.define(c.name, valStr.view())
-    }
+    pkg.applyToJob(job)
     for i in 0..artifact.defines.len() {
         c := artifact.defines[i]
         valStr := c.value.toString()
         job.define(c.name, valStr.view())
-    }
-    for i in 0..extraLinks.len() {
-        job.link(extraLinks[i])
     }
     for i in 0..artifact.links.len() {
         job.link(artifact.links[i])

@@ -654,7 +654,8 @@ fn pkg_dk_setup_transitive_deps_and_cycle_detection() {
     // Transitive leaf package `core_math` (no pkg.dk)
     std::fs::write(core_math.join("src/lib.dk"), "mul :: fn(a: i64, b: i64) -> i64 = a * b\n").unwrap();
 
-    // Middle package `geom` with `pkg.dk` querying `b.info().permissions.native` and declaring transitive dep
+    // Middle package `geom` with `pkg.dk` exporting a prelude (`p.addPrelude("gen")`),
+    // querying `b.info().permissions.native`, and declaring a transitive dep.
     let geom_pkg_dk = r#"
 b :: use std.build
 
@@ -662,6 +663,7 @@ setup :: fn(p: inout b.Package) {
     p.dependency("core_math", .path("../core_math"))
     p.addDir("custom")
     p.addSource("gen", "GEN_BONUS :: 7\n")
+    p.addPrelude("gen")
     if b.info().permissions.native {
         p.define("GEOM_READY", "native")
     } else {
@@ -688,11 +690,11 @@ build :: fn(w: inout b.Workspace) {
     w.plugin(b.plugin.check)
 }
 "#;
+    // Notice `GEN_BONUS` is available automatically via `geom`'s `p.addPrelude("gen")` with no `use geom.gen`!
     let app_main_dk = r#"
 use std.io.{ println }
 compiler :: use std.core.compiler
 use geom.{ area }
-use geom.gen.{ GEN_BONUS }
 
 main :: fn() {
     ready := compiler.define(str, "GEOM_READY") ?? "no"

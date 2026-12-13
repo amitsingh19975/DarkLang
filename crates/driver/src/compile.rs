@@ -210,7 +210,9 @@ pub(crate) struct JobConfig {
     pub doc_filter: Option<String>,
     pub test_filter: Option<String>,
     pub subscribe_mask: i64,
-    pub preludes: Option<Vec<String>>,
+    pub preludes_cleared: bool,
+    pub added_preludes: Vec<String>,
+    pub removed_preludes: Vec<String>,
     pub extra_files: Vec<(String, String)>,
     pub extra_modules: Vec<(String, String)>,
     pub deps: Vec<(String, crate::git::DepOrigin)>,
@@ -245,7 +247,9 @@ impl JobConfig {
             doc_filter: job.doc_filter.clone(),
             test_filter: job.test_filter.clone(),
             subscribe_mask: job.subscribe_mask,
-            preludes: job.preludes.clone(),
+            preludes_cleared: job.preludes_cleared,
+            added_preludes: job.added_preludes.clone(),
+            removed_preludes: job.removed_preludes.clone(),
             extra_files: job.extra_files.clone(),
             extra_modules: job.extra_modules.clone(),
             deps: job.deps.clone(),
@@ -353,7 +357,7 @@ fn setup_frontend(
         fe.allow_project_code();
     }
     let mut files = Vec::new();
-    let mut workspace = match cfg.libs {
+    let workspace = match cfg.libs {
         1 => {
             let std = fe.add_package("std");
             files.extend(
@@ -372,9 +376,44 @@ fn setup_frontend(
             Workspace::std(std)
         }
     };
-    workspace.preludes = cfg.preludes.clone();
     fe.set_workspace(workspace);
     Ok((fe, files, target_spec))
+}
+
+/// Computes the final automatic prelude list from `Libs` defaults, dependency-exported preludes
+/// (`p.addPrelude(...)`), and root workspace overrides (`w.addPrelude`, `w.removePrelude`, `w.clearPreludes`).
+fn apply_effective_preludes(fe: &mut Frontend, cfg: &JobConfig, pkg_preludes: &[String]) {
+    if !cfg.preludes_cleared
+        && cfg.added_preludes.is_empty()
+        && cfg.removed_preludes.is_empty()
+        && pkg_preludes.is_empty()
+    {
+        return;
+    }
+    let mut effective: Vec<String> = Vec::new();
+    let mut push_unique = |p: &str| {
+        if !effective.iter().any(|e| e == p) {
+            effective.push(p.to_owned());
+        }
+    };
+    if !cfg.preludes_cleared {
+        match cfg.libs {
+            1 => push_unique("std.core.prelude"),
+            2 => {}
+            _ => {
+                push_unique("std.core.prelude");
+                push_unique("std.prelude");
+            }
+        }
+        for p in pkg_preludes {
+            push_unique(p);
+        }
+    }
+    for p in &cfg.added_preludes {
+        push_unique(p);
+    }
+    effective.retain(|p| !cfg.removed_preludes.contains(p));
+    fe.session.workspace.preludes = Some(effective);
 }
 
 /// Adds any manually registered `.dk` files (`addFile`) and globbed module directories (`addModule`)
@@ -433,15 +472,21 @@ fn add_package_deps(
     cfg: &JobConfig,
     lib_dir: &str,
     files: &mut Vec<FileId>,
-) -> Result<Vec<(i64, String)>, String> {
+) -> Result<(Vec<(i64, String)>, Vec<String>), String> {
     if cfg.deps.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let resolved = crate::pkg::resolve_and_setup_deps(root, cfg, lib_dir, false)?;
     let mut extra_links = Vec::new();
+    let mut pkg_preludes = Vec::new();
     for dep in resolved {
         let dep_pkg = fe.add_package(&dep.name);
         let setup_out = dep.setup;
+        for p in &setup_out.preludes {
+            if !pkg_preludes.contains(p) {
+                pkg_preludes.push(p.clone());
+            }
+        }
 
         for (k, v) in &setup_out.defines {
             fe.define(k, CtValue::Bytes(v.as_bytes().into()));
@@ -525,7 +570,7 @@ fn add_package_deps(
             }
         }
     }
-    Ok(extra_links)
+    Ok((extra_links, pkg_preludes))
 }
 
 fn emit_phase(tx: Option<&Sender<HostEvent>>, phase: i64, label: &str) {
@@ -708,7 +753,8 @@ pub(crate) fn compile_artifact_in_process(
         }
     }
     add_extra_sources(&mut fe, app, root, cfg, &mut files)?;
-    let dep_links = add_package_deps(&mut fe, root, cfg, lib_dir, &mut files)?;
+    let (dep_links, dep_preludes) = add_package_deps(&mut fe, root, cfg, lib_dir, &mut files)?;
+    apply_effective_preludes(&mut fe, cfg, &dep_preludes);
 
     emit_phase(event_tx, 0, file_name);
     let keys: Vec<_> = files
@@ -964,7 +1010,8 @@ pub(crate) fn compile_test_binary_in_process(
         }
     }
     add_extra_sources(&mut scan_fe, app, root, cfg, &mut files)?;
-    let _ = add_package_deps(&mut scan_fe, root, cfg, lib_dir, &mut files)?;
+    let (_, dep_preludes) = add_package_deps(&mut scan_fe, root, cfg, lib_dir, &mut files)?;
+    apply_effective_preludes(&mut scan_fe, cfg, &dep_preludes);
 
     let keys: Vec<_> = files
         .iter()
@@ -1172,7 +1219,8 @@ pub(crate) fn compile_test_binary_in_process(
             }
         }
         add_extra_sources(&mut fe, app2, root, cfg, &mut extra2)?;
-        let dep_links = add_package_deps(&mut fe, root, cfg, lib_dir, &mut extra2)?;
+        let (dep_links, dep_preludes2) = add_package_deps(&mut fe, root, cfg, lib_dir, &mut extra2)?;
+        apply_effective_preludes(&mut fe, cfg, &dep_preludes2);
         let key2 = fe.key(UnitId::File(prog2), FileStage::Imported);
         if let Outcome::Stuck(report) = fe.run(&[key2]) {
             return Err(format!("test build stuck: {report:?}"));

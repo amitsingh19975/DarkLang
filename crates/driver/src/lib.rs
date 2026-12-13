@@ -180,7 +180,9 @@ struct CompileJob {
     doc_out_dir: Option<String>,
     doc_filter: Option<String>,
     // Preludes, manual sources, and package dependencies
-    preludes: Option<Vec<String>>,
+    preludes_cleared: bool,
+    added_preludes: Vec<String>,
+    removed_preludes: Vec<String>,
     extra_files: Vec<(String, String)>,
     extra_modules: Vec<(String, String)>,
     deps: Vec<(String, git::DepOrigin)>,
@@ -748,7 +750,9 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let id = vm_handle_id(args.first().ok_or("missing job")?)?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        job.preludes = Some(Vec::new());
+        job.preludes_cleared = true;
+        job.added_preludes.clear();
+        job.removed_preludes.clear();
         Ok(Value::Int(0))
     })?;
 
@@ -758,7 +762,23 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let module_path = vm_str(args.get(1).ok_or("missing modulePath")?)?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        job.preludes.get_or_insert_with(Vec::new).push(module_path);
+        job.removed_preludes.retain(|p| p != &module_path);
+        if !job.added_preludes.contains(&module_path) {
+            job.added_preludes.push(module_path);
+        }
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_remove_prelude", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let module_path = vm_str(args.get(1).ok_or("missing modulePath")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.added_preludes.retain(|p| p != &module_path);
+        if !job.removed_preludes.contains(&module_path) {
+            job.removed_preludes.push(module_path);
+        }
         Ok(Value::Int(0))
     })?;
 

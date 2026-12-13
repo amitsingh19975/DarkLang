@@ -1,0 +1,11 @@
+//! Standard library package configuration (`std/pkg.dk`).
+//!
+//! Declares `std` as an ordinary Dark package exporting `std.core.prelude` and `std.prelude`.
+
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.addDir(".")
+    p.addPrelude("core.prelude")
+    p.addPrelude("prelude")
+}

@@ -1072,6 +1072,10 @@ extend Job {
     @compiler(Build.Job.addPrelude)
     addPrelude :: fn(self, modulePath: str)
 
+    /// Removes a specific prelude module path (including preludes contributed by dependencies or `std`).
+    @compiler(Build.Job.removePrelude)
+    removePrelude :: fn(self, modulePath: str)
+
     /// Adds a single `.dk` source file to this job's package (mounted at [`module`], or derived from [`path`] if empty).
     @compiler(Build.Job.addFile)
     addFile :: fn(self, path: str, module: str = "")
@@ -1207,7 +1211,7 @@ fail :: fn(message: str)
 
 /// Restricted build handle passed to a library's `pkg.dk` `setup :: fn(p: inout Package)`.
 ///
-/// Unlike [`std.build.Workspace`], a [`Package`] can only configure its own sources, generated code,
+/// Unlike `std.build.Workspace`, a [`Package`] can only configure its own sources, generated code,
 /// compile-time defines, and named library links; it cannot mutate global build options or other packages.
 Package :: struct {
     id: i64,
@@ -1272,6 +1276,19 @@ extend Package {
     addLibraryPath :: fn(inout self, path: str) {
         self.linkSpec(.{ name = path, kind = .searchPath })
     }
+
+    /// Exports a prelude module from this package (e.g. `p.addPrelude("prelude")` -> `<pkg>.prelude`)
+    /// so dependents receive its names automatically unless removed by the root `build.dk`.
+    @compiler(Build.Package.addPrelude)
+    addPrelude :: fn(inout self, modulePath: str)
+
+    /// Removes [`modulePath`] from this package's exported preludes.
+    @compiler(Build.Package.removePrelude)
+    removePrelude :: fn(inout self, modulePath: str)
+
+    /// Clears all preludes exported by this package.
+    @compiler(Build.Package.clearPreludes)
+    clearPreludes :: fn(inout self)
 }
 
 // =====================================================================================================================

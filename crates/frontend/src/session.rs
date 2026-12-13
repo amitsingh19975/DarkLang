@@ -1463,6 +1463,9 @@ impl Frontend {
                     walk_dk(&p, &next_prefix, dirs, out)?;
                 } else if p.extension().is_some_and(|e| e == "dk") {
                     let Some(fname) = p.file_name().and_then(|n| n.to_str()) else { continue };
+                    if rel_prefix.is_empty() && fname == "pkg.dk" {
+                        continue;
+                    }
                     let rel = if rel_prefix.is_empty() {
                         fname.to_owned()
                     } else {

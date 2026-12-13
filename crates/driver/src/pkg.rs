@@ -27,6 +27,7 @@ pub(crate) struct PkgSetupOutput {
     pub defines: Vec<(String, String)>,
     pub links: Vec<(i64, String)>,
     pub deps: Vec<(String, DepOrigin)>,
+    pub preludes: Vec<String>,
 }
 
 /// A resolved local-path dependency together with its `setup` output.
@@ -427,6 +428,45 @@ fn run_pkg_setup(
             Ok(Value::Int(0))
         })?;
     }
+    {
+        let state = out.clone();
+        let pname = pkg_name_owned.clone();
+        vm.add_host_function("__dark_build_pkg_add_prelude", move |args| {
+            let raw = vm_str(args.get(1).ok_or("missing modulePath")?)?;
+            let qualified = if raw.starts_with(&format!("{pname}.")) || raw.starts_with("std.") {
+                raw
+            } else {
+                format!("{pname}.{raw}")
+            };
+            let mut guard = state.lock().expect("not poisoned");
+            if !guard.preludes.contains(&qualified) {
+                guard.preludes.push(qualified);
+            }
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        let pname = pkg_name_owned.clone();
+        vm.add_host_function("__dark_build_pkg_remove_prelude", move |args| {
+            let raw = vm_str(args.get(1).ok_or("missing modulePath")?)?;
+            let qualified = if raw.starts_with(&format!("{pname}.")) || raw.starts_with("std.") {
+                raw
+            } else {
+                format!("{pname}.{raw}")
+            };
+            state.lock().expect("not poisoned").preludes.retain(|p| p != &qualified);
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        vm.add_host_function("__dark_build_pkg_clear_preludes", move |_args| {
+            state.lock().expect("not poisoned").preludes.clear();
+            Ok(Value::Int(0))
+        })?;
+    }
+
     vm.add_built(&lowered.built)
         .map_err(|e| format!("`{pkg_name}` pkg.dk failed to load into VM:\n{e}"))?;
     vm.call(&start_sym, &[Value::Int(0), Value::Int(0)])
