@@ -31,9 +31,48 @@ build :: fn(w: inout b.Workspace) {
     _ = w.dependency("untrusted", .path("../untrusted"), permissions = [])
     _ = w.dependency("cvec", .path("../cvec"), permissions = [.native])
 
+    // Pass typed options to a package's `pkg.dk` `Options` struct
+    _ = w.dependency("mylib", .path("../mylib"), options = [
+        b.opt("core", true),
+        b.opt("tag", "fast"),
+    ])
+    // Or pass any concrete struct value via `dependencyWith`:
+    // _ = w.dependencyWith("mylib", .path("../mylib"), MyOpts, .{ core = true })
+
+    // Configure `std/pkg.dk` itself (e.g. core-only without allocator/OS I/O):
+    // w.configureStd([b.opt("core", true)])
+
     b.default(&w)
 }
 ```
+
+### Package Options (`Options :: struct` in `pkg.dk`)
+
+A library can expose typed build-time options by declaring an `Options` struct with default values and taking `opts: Options` as the second parameter of `setup`:
+
+```dark
+b :: use std.build
+
+Options :: struct {
+    core:  bool = false,
+    tag:   str  = "default",
+    level: i64  = 1,
+}
+
+setup :: fn(p: inout b.Package, opts: Options) {
+    p.define("MYLIB_TAG", opts.tag)
+    if opts.core {
+        p.addDir("core", name = "core")
+        return
+    }
+    p.addDir(".")
+}
+```
+
+- Supported option field types: `bool`, `str`, `i64`, `i32`, `usize`.
+- Omitted options automatically receive their field defaults from `Options`.
+- Unknown option names or mismatched value types fail the build with a clear error listing valid options.
+- `std/pkg.dk` uses this same mechanism (`Options :: struct { core: bool = false }`), configurable via `w.configureStd([b.opt("core", true)])`.
 
 ### SemVer Registry Index & `std.semver`
 

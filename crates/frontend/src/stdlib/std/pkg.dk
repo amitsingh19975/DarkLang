@@ -1,12 +1,25 @@
 //! Standard library package configuration (`std/pkg.dk`).
 //!
 //! Declares `std` as an ordinary Dark package exporting `std.core.prelude` and `std.prelude`.
+//! Configure via `w.configureStd([b.opt("core", true)])` to mount only `std.core`.
 
 b :: use std.build
 
-setup :: fn(p: inout b.Package) {
+Options :: struct {
+    /// When `true`, mounts only `std.core` and exports `std.core.prelude` (no allocator or OS I/O).
+    core: bool = false,
+}
+
+setup :: fn(p: inout b.Package, opts: Options) {
     p.addSyntax("core/syntax.dk", prelude = true)
+    if opts.core {
+        p.addDir("core", name = "core")
+        p.addPrelude("core.prelude")
+        return
+    }
     p.addDir(".")
+    p.addFile("build.dk")
+    p.addDir("build", name = "build")
     p.addPrelude("core.prelude")
     p.addPrelude("prelude")
 }

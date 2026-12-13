@@ -99,15 +99,15 @@ if w.option("feature") is .some(v) {
 
 ### Standard Library & Preludes
 
-By default, `std` (`std.core.prelude` + `std.prelude`) is included automatically. You can customize or strip both:
+By default, `std` is loaded via `std/pkg.dk` (which registers `core/syntax.dk`, `std.core.prelude`, and `std.prelude`). You can configure `std/pkg.dk` options, customize preludes, or opt out:
 
 ```dark
-w.removeStd()                      // Keep only std.core (--lib core)
-w.removeCore()                     // Bare build with no std or std.core (--lib none)
+w.configureStd([b.opt("core", true)]) // Mount only std.core via std/pkg.dk Options
+w.removeStd()                         // Bare build with no std package (--lib none)
 
-w.addPrelude("my_prelude")         // Auto-import a project prelude in every file
-w.removePrelude("std.prelude")     // Remove a specific automatic prelude
-w.clearPreludes()                  // Remove all automatic preludes
+w.addPrelude("my_prelude")            // Auto-import a project prelude in every file
+w.removePrelude("std.prelude")        // Remove a specific automatic prelude
+w.clearPreludes()                     // Remove all automatic preludes
 ```
 
 ### Compiler, LLVM, and Linker Options

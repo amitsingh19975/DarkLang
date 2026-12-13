@@ -29,7 +29,7 @@ use.export std.core.compiler.{
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
     TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
-    LinkKind, LinkSpec, LinkOptions, CLibConfig, SwiftLibConfig, GitSource, DepSource, DepSpec, Permission,
+    LinkKind, LinkSpec, LinkOptions, CLibConfig, SwiftLibConfig, GitSource, DepSource, DepSpec, PackageOption, Permission,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
 }
 
@@ -479,11 +479,61 @@ extend OwnedSwiftLib {
     }
 }
 
+/// Constructs a string [`PackageOption`] for `w.dependency(..., options = [b.opt("a", "test")])`.
+opt :: fn(key: str, value: str) -> PackageOption from(key, value) = .{ key, kind = 0u8, textVal = value, intVal = 0i64, boolVal = false }
+
+/// Constructs a boolean [`PackageOption`] for `w.dependency(..., options = [b.opt("core", true)])`.
+opt :: fn(key: str, value: bool) -> PackageOption = .{ key, kind = 1u8, textVal = "", intVal = 0i64, boolVal = value }
+
+/// Constructs an integer [`PackageOption`] for `w.dependency(..., options = [b.opt("level", 3)])`.
+opt :: fn(key: str, value: i64) -> PackageOption = .{ key, kind = 2u8, textVal = "", intVal = value, boolVal = false }
+
+@private
+collectStructOptions :: fn($O: type, opts: O, dst: inout Vec(PackageOption)) {
+    #match O.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            val := opts.#insert(m.ident())
+                            #if F == str {
+                                dst.push(opt(m.name, val))
+                            } else #if F == bool {
+                                dst.push(opt(m.name, val))
+                            } else #if F == i64 {
+                                dst.push(opt(m.name, val))
+                            } else #if F == i32 {
+                                dst.push(opt(m.name, val.as(i64)))
+                            } else #if F == usize {
+                                dst.push(opt(m.name, val.as(i64)))
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+}
+
+@private
+cloneOptionSlice :: fn(xs: []PackageOption) -> Vec(PackageOption) {
+    result := Vec(PackageOption).new()
+    for i in 0..xs.len() {
+        result.push(xs[i])
+    }
+    return result
+}
+
 @private
 OwnedDep :: struct {
     name:        str,
     source:      DepSource,
     permissions: Vec(Permission),
+    options:     Vec(PackageOption),
 }
 
 @private
@@ -510,6 +560,10 @@ extend OwnedDep {
         }
         for j in 0..self.permissions.len() {
             job.grantDepPermission(self.name, self.permissions[j])
+        }
+        for j in 0..self.options.len() {
+            o := self.options[j]
+            job.addDepOption(self.name, o.key, o.kind, o.textVal, o.intVal, o.boolVal)
         }
     }
 }
@@ -541,6 +595,8 @@ PackageSpec :: struct {
     extraModules:    Vec(SourceMount),
     /// Declared external package dependencies (via [`PackageSpec.dependency`]).
     deps:            Vec(OwnedDep),
+    /// Typed options passed to `std/pkg.dk` via [`PackageSpec.configureStd`].
+    stdOptions:      Vec(PackageOption),
     /// Optional package registry URL or local index directory for `.version(...)` dependencies.
     registry:        Option(str),
     /// C/C++/ObjC static libraries compiled via [`PackageSpec.cLibrary`].
@@ -571,6 +627,7 @@ extend PackageSpec {
             syntaxFiles = .new(),
             extraModules = .new(),
             deps = .new(),
+            stdOptions = .new(),
             registry = .none,
             cLibs = .new(),
             swiftLibs = .new(),
@@ -646,14 +703,21 @@ extend PackageSpec {
     /// Declares (or overrides) a package dependency importable via `use <name>...`.
     ///
     /// When `permissions` is omitted, all capabilities are enabled (`.all`). Pass `permissions = []` to deny all.
+    /// Pass `options = [b.opt("key", val), ...]` to configure the dependency's `pkg.dk` `Options` struct.
     dependency :: fn(
         inout self,
         name: str,
         source: DepSource,
         permissions: []Permission = [.all],
+        options: []PackageOption = [],
     ) -> DepSpec from(name, source, permissions) {
         spec := DepSpec.{ name, source, permissions }
-        owned := OwnedDep.{ name, source, permissions = clonePermSlice(permissions) }
+        owned := OwnedDep.{
+            name,
+            source,
+            permissions = clonePermSlice(permissions),
+            options = cloneOptionSlice(options),
+        }
         for i in 0..self.deps.len() {
             if self.deps[i].name == name {
                 self.deps[i] = owned
@@ -662,6 +726,46 @@ extend PackageSpec {
         }
         self.deps.push(owned)
         return spec
+    }
+
+    /// Declares (or overrides) a package dependency with options supplied as any concrete struct value.
+    dependencyWith :: fn(
+        inout self,
+        name: str,
+        source: DepSource,
+        $O: type,
+        options: O,
+        permissions: []Permission = [.all],
+    ) -> DepSpec from(name, source, permissions) {
+        spec := DepSpec.{ name, source, permissions }
+        opts := Vec(PackageOption).new()
+        collectStructOptions(O, options, &opts)
+        owned := OwnedDep.{
+            name,
+            source,
+            permissions = clonePermSlice(permissions),
+            options = opts,
+        }
+        for i in 0..self.deps.len() {
+            if self.deps[i].name == name {
+                self.deps[i] = owned
+                return spec
+            }
+        }
+        self.deps.push(owned)
+        return spec
+    }
+
+    /// Passes typed options to `std/pkg.dk`'s `Options` struct (e.g. `w.configureStd([b.opt("core", true)])`).
+    configureStd :: fn(inout self, options: []PackageOption) {
+        for i in 0..options.len() {
+            self.stdOptions.push(options[i])
+        }
+    }
+
+    /// Passes options from a concrete struct value to `std/pkg.dk`'s `Options` struct.
+    configureStdWith :: fn(inout self, $O: type, options: O) {
+        collectStructOptions(O, options, &self.stdOptions)
     }
 
     /// Defines a string compile-time constant inherited by all artifacts (`define(str, name)`).
@@ -749,6 +853,10 @@ extend PackageSpec {
         }
         for i in 0..self.deps.len() {
             self.deps[i].applyToJob(job)
+        }
+        for i in 0..self.stdOptions.len() {
+            o := self.stdOptions[i]
+            job.addDepOption("std", o.key, o.kind, o.textVal, o.intVal, o.boolVal)
         }
         for i in 0..self.constants.len() {
             c := self.constants[i]
@@ -976,14 +1084,11 @@ extend Workspace {
         self.options.fastMath = fm
     }
 
-    /// Sets the implicit standard library mode ([`Libs`]: `.std`, `.core`, or `.none`) and syncs default `std` preludes.
+    /// Sets the implicit standard library mode ([`Libs`]: `.std` or `.none`) and syncs default `std` preludes.
     setLibs :: fn(inout self, libs: Libs) {
         self.options.libs = libs
         match libs {
             .std => {},
-            .core => {
-                self.removePrelude("std.prelude")
-            },
             .none => {
                 self.removePrelude("std.prelude")
                 self.removePrelude("std.core.prelude")
@@ -991,15 +1096,8 @@ extend Workspace {
         }
     }
 
-    /// Removes the auto-added `std` library (and `std.prelude`), keeping only `std.core` (`--lib core`).
+    /// Removes the auto-added `std` package and its preludes for a bare build (`--lib none`).
     removeStd :: fn(inout self) {
-        if self.options.libs == .std {
-            self.setLibs(.core)
-        }
-    }
-
-    /// Removes both `std` and `std.core` (and their preludes) for a completely bare build (`--lib none`).
-    removeCore :: fn(inout self) {
         self.setLibs(.none)
     }
 
@@ -1042,7 +1140,24 @@ extend Workspace {
         name: str,
         source: DepSource,
         permissions: []Permission = [.all],
-    ) -> DepSpec from(name, source, permissions) = self.pkg.dependency(name, source, permissions)
+        options: []PackageOption = [],
+    ) -> DepSpec from(name, source, permissions) = self.pkg.dependency(name, source, permissions, options)
+
+    /// Declares (or overrides) a package dependency with options supplied as any concrete struct value.
+    dependencyWith :: fn(
+        inout self,
+        name: str,
+        source: DepSource,
+        $O: type,
+        options: O,
+        permissions: []Permission = [.all],
+    ) -> DepSpec from(name, source, permissions) = self.pkg.dependencyWith(name, source, O, options, permissions)
+
+    /// Passes typed options to `std/pkg.dk`'s `Options` struct (delegates to [`Workspace.pkg`]).
+    configureStd :: fn(inout self, options: []PackageOption) = self.pkg.configureStd(options)
+
+    /// Passes options from a concrete struct value to `std/pkg.dk`'s `Options` struct (delegates to [`Workspace.pkg`]).
+    configureStdWith :: fn(inout self, $O: type, options: O) = self.pkg.configureStdWith(O, options)
 
     /// Defines a string compile-time constant inherited by all artifacts (delegates to [`Workspace.pkg`]).
     define :: fn(inout self, name: str, value: str) = self.pkg.define(name, value)

@@ -202,6 +202,21 @@ impl Fingerprint {
         for p in &cfg.removed_preludes {
             self.update_str(p);
         }
+        let mut opt_deps: Vec<&String> = cfg.dep_options.keys().collect();
+        opt_deps.sort();
+        self.update_u64(opt_deps.len() as u64);
+        for dep_name in opt_deps {
+            self.update_str(dep_name);
+            let opts = &cfg.dep_options[dep_name];
+            self.update_u64(opts.len() as u64);
+            for o in opts {
+                self.update_str(&o.key);
+                self.update_u64(u64::from(o.kind));
+                self.update_str(&o.text_val);
+                self.update_i64(o.int_val);
+                self.update_bool(o.bool_val);
+            }
+        }
     }
 
     pub fn finish_hex(&self) -> String {

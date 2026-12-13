@@ -210,6 +210,16 @@ pub(crate) fn run_build_program_in_process(
     exec_build_vm(&lowered.built, entry_sym, name, program, root, lib_dir, run_args)
 }
 
+/// A typed key-value option passed from `build.dk` to a package's `pkg.dk` `Options` struct.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PkgOptionValue {
+    pub key: String,
+    pub kind: u8, // 0 = str, 1 = bool, 2 = i64
+    pub text_val: String,
+    pub int_val: i64,
+    pub bool_val: bool,
+}
+
 /// Snapshot of a `CompileJob`'s configuration passed to the in-process compiler thread.
 #[derive(Clone)]
 pub(crate) struct JobConfig {
@@ -248,6 +258,7 @@ pub(crate) struct JobConfig {
     pub deps: Vec<(String, crate::git::DepOrigin)>,
     pub registry: Option<String>,
     pub dep_permissions: Vec<(String, u8, String)>,
+    pub dep_options: std::collections::HashMap<String, Vec<PkgOptionValue>>,
     pub c_libs: Vec<crate::clib::CLibSpec>,
     pub swift_libs: Vec<crate::clib::SwiftLibSpec>,
     pub pkg_configs: Vec<String>,
@@ -291,6 +302,7 @@ impl JobConfig {
             deps: job.deps.clone(),
             registry: job.registry.clone(),
             dep_permissions: job.dep_permissions.clone(),
+            dep_options: job.dep_options.clone(),
             c_libs: job.c_libs.clone(),
             swift_libs: job.swift_libs.clone(),
             pkg_configs: job.pkg_configs.clone(),
@@ -391,7 +403,7 @@ fn setup_frontend(
     is_test: bool,
     allow_project_code: bool,
     consumer: Arc<ErrorTrackingConsumer>,
-) -> Result<(Frontend, Vec<FileId>, Option<dark_lang_features::target::TargetSpec>), String> {
+) -> Result<(Frontend, Vec<FileId>, Option<dark_lang_features::target::TargetSpec>, DepArtifacts), String> {
     let mut fe = Frontend::new(consumer);
     let (build, target_spec) = cfg.build_config(is_test)?;
     fe.set_build_config(build);
@@ -402,39 +414,38 @@ fn setup_frontend(
         fe.allow_project_code();
     }
     let mut files = Vec::new();
-    let workspace = match cfg.libs {
+    let mut std_artifacts = DepArtifacts::default();
+    match cfg.libs {
         1 => {
-            let std = fe.add_package("std");
-            files.extend(
-                fe.add_dir_under(std, "core", &Path::new(lib_dir).join("std").join("core"))
-                    .map_err(|e| format!("can't read `std.core` in {lib_dir}: {e}"))?,
-            );
-            Workspace::core(std)
+            fe.set_workspace(Workspace::bare());
         }
-        2 => Workspace::bare(),
         _ => {
+            let std_dir = Path::new(lib_dir).join("std");
+            let std_setup = crate::pkg::load_std_pkg_setup(cfg, lib_dir)?;
             let std = fe.add_package("std");
-            files.extend(
-                fe.add_dir(std, &Path::new(lib_dir).join("std"))
-                    .map_err(|e| format!("can't read `std` in {lib_dir}: {e}"))?,
-            );
-            Workspace::std(std)
+            fe.set_workspace(Workspace::std(std));
+            apply_pkg_setup_to_package(
+                &mut fe,
+                std,
+                "std",
+                &std_dir,
+                &std_setup,
+                &mut files,
+                &mut std_artifacts,
+            )?;
         }
-    };
-    fe.set_workspace(workspace);
-    Ok((fe, files, target_spec))
+    }
+    Ok((fe, files, target_spec, std_artifacts))
 }
 
-/// Computes the final automatic prelude list from `Libs` defaults, dependency-exported preludes
+/// Computes the final automatic prelude list from `std/pkg.dk` preludes, dependency-exported preludes
 /// (`p.addPrelude(...)`), and root workspace overrides (`w.addPrelude`, `w.removePrelude`, `w.clearPreludes`).
-fn apply_effective_preludes(fe: &mut Frontend, cfg: &JobConfig, pkg_preludes: &[String]) {
-    if !cfg.preludes_cleared
-        && cfg.added_preludes.is_empty()
-        && cfg.removed_preludes.is_empty()
-        && pkg_preludes.is_empty()
-    {
-        return;
-    }
+fn apply_effective_preludes(
+    fe: &mut Frontend,
+    cfg: &JobConfig,
+    std_preludes: &[String],
+    pkg_preludes: &[String],
+) {
     let mut effective: Vec<String> = Vec::new();
     let mut push_unique = |p: &str| {
         if !effective.iter().any(|e| e == p) {
@@ -442,13 +453,8 @@ fn apply_effective_preludes(fe: &mut Frontend, cfg: &JobConfig, pkg_preludes: &[
         }
     };
     if !cfg.preludes_cleared {
-        match cfg.libs {
-            1 => push_unique("std.core.prelude"),
-            2 => {}
-            _ => {
-                push_unique("std.core.prelude");
-                push_unique("std.prelude");
-            }
+        for p in std_preludes {
+            push_unique(p);
         }
         for p in pkg_preludes {
             push_unique(p);
@@ -776,6 +782,135 @@ fn compute_build_fingerprint(
     Ok(fp.finish_hex())
 }
 
+/// Applies a single package's `PkgSetupOutput` (used for both `std/pkg.dk` and library dependencies).
+fn apply_pkg_setup_to_package(
+    fe: &mut Frontend,
+    pkg_id: dark_lang_frontend::ids::PackageId,
+    pkg_name: &str,
+    pkg_dir: &Path,
+    setup_out: &crate::pkg::PkgSetupOutput,
+    files: &mut Vec<FileId>,
+    artifacts: &mut DepArtifacts,
+) -> Result<(), String> {
+    for p in &setup_out.preludes {
+        if !artifacts.preludes.contains(p) {
+            artifacts.preludes.push(p.clone());
+        }
+    }
+
+    for (k, v) in &setup_out.defines {
+        fe.define(k, CtValue::Bytes(v.as_bytes().into()));
+    }
+    for (kind, name) in &setup_out.links {
+        if *kind == 3 {
+            let full = pkg_dir.join(name);
+            artifacts.links.push((*kind, full.to_string_lossy().into_owned()));
+        } else {
+            artifacts.links.push((*kind, name.clone()));
+        }
+    }
+    artifacts.c_libs.extend(setup_out.c_libs.iter().cloned());
+    artifacts.pkg_configs.extend(setup_out.pkg_configs.iter().cloned());
+
+    let mut mounted_syntax = std::collections::HashSet::new();
+    for (file_rel, mod_name, prelude) in &setup_out.syntax_files {
+        let file_path = pkg_dir.join(file_rel);
+        let content = std::fs::read_to_string(&file_path)
+            .map_err(|e| format!("can't read package `{pkg_name}` syntax file `{}`: {e}", file_path.display()))?;
+        let virtual_rel = if mod_name.is_empty() {
+            file_rel.replace('\\', "/")
+        } else {
+            let mut p = mod_name.replace('.', "/");
+            if !p.ends_with(".dk") {
+                p.push_str(".dk");
+            }
+            p
+        };
+        let fid = fe.add_file(pkg_id, &virtual_rel, content);
+        fe.add_syntax_file(fid, *prelude);
+        files.push(fid);
+        mounted_syntax.insert(virtual_rel);
+    }
+
+    let has_explicit_sources = !setup_out.dirs.is_empty()
+        || !setup_out.files.is_empty()
+        || !setup_out.sources.is_empty();
+
+    if has_explicit_sources {
+        for (dir_rel, mount_name) in &setup_out.dirs {
+            let dir_path = pkg_dir.join(dir_rel);
+            if !dir_path.is_dir() {
+                return Err(format!(
+                    "package `{pkg_name}` `addDir(\"{dir_rel}\")` does not exist in {}",
+                    pkg_dir.display()
+                ));
+            }
+            for (rel, content) in package_files(&dir_path, None)
+                .map_err(|e| format!("can't read package `{pkg_name}` dir `{}`: {e}", dir_path.display()))?
+            {
+                let virtual_rel = if mount_name.is_empty() {
+                    rel
+                } else {
+                    format!("{}/{rel}", mount_name.replace('.', "/"))
+                };
+                if mounted_syntax.contains(&virtual_rel) {
+                    continue;
+                }
+                files.push(fe.add_file(pkg_id, &virtual_rel, content));
+            }
+        }
+        for (file_rel, mod_name) in &setup_out.files {
+            let file_path = pkg_dir.join(file_rel);
+            let content = std::fs::read_to_string(&file_path)
+                .map_err(|e| format!("can't read package `{pkg_name}` file `{}`: {e}", file_path.display()))?;
+            let virtual_rel = if mod_name.is_empty() {
+                file_rel.clone()
+            } else {
+                let mut p = mod_name.replace('.', "/");
+                if !p.ends_with(".dk") {
+                    p.push_str(".dk");
+                }
+                p
+            };
+            if mounted_syntax.contains(&virtual_rel) {
+                continue;
+            }
+            files.push(fe.add_file(pkg_id, &virtual_rel, content));
+        }
+        for (mod_name, src_text) in &setup_out.sources {
+            let mut virtual_rel = mod_name.replace('.', "/");
+            if !virtual_rel.ends_with(".dk") {
+                virtual_rel.push_str(".dk");
+            }
+            files.push(fe.add_file(pkg_id, &virtual_rel, src_text.clone()));
+        }
+    } else {
+        let has_root_dk = std::fs::read_dir(pkg_dir)
+            .map_err(|e| format!("can't read dependency `{pkg_name}` in {}: {e}", pkg_dir.display()))?
+            .flatten()
+            .any(|ent| {
+                let name = ent.file_name().to_string_lossy().into_owned();
+                ent.path().is_file()
+                    && name.ends_with(".dk")
+                    && !matches!(name.as_str(), "build.dk" | "pkg.dk")
+            });
+        let src_root = if !has_root_dk && pkg_dir.join("src").is_dir() {
+            pkg_dir.join("src")
+        } else {
+            pkg_dir.to_path_buf()
+        };
+        for (rel, content) in package_files(&src_root, None)
+            .map_err(|e| format!("can't read dependency `{pkg_name}` in {}: {e}", src_root.display()))?
+        {
+            if mounted_syntax.contains(&rel) {
+                continue;
+            }
+            files.push(fe.add_file(pkg_id, &rel, content));
+        }
+    }
+    Ok(())
+}
+
 /// Loads already-resolved dependencies into `fe`, applying package defines and returning
 /// any native links and preludes requested by dependencies.
 fn load_resolved_deps(
@@ -786,125 +921,7 @@ fn load_resolved_deps(
     let mut artifacts = DepArtifacts::default();
     for dep in resolved {
         let dep_pkg = fe.add_package(&dep.name);
-        let setup_out = &dep.setup;
-        for p in &setup_out.preludes {
-            if !artifacts.preludes.contains(p) {
-                artifacts.preludes.push(p.clone());
-            }
-        }
-
-        for (k, v) in &setup_out.defines {
-            fe.define(k, CtValue::Bytes(v.as_bytes().into()));
-        }
-        for (kind, name) in &setup_out.links {
-            if *kind == 3 {
-                // Search path relative to this dependency's directory.
-                let full = dep.dir.join(name);
-                artifacts.links.push((*kind, full.to_string_lossy().into_owned()));
-            } else {
-                artifacts.links.push((*kind, name.clone()));
-            }
-        }
-        artifacts.c_libs.extend(setup_out.c_libs.iter().cloned());
-        artifacts.pkg_configs.extend(setup_out.pkg_configs.iter().cloned());
-
-        let mut mounted_syntax = std::collections::HashSet::new();
-        for (file_rel, mod_name, prelude) in &setup_out.syntax_files {
-            let file_path = dep.dir.join(file_rel);
-            let content = std::fs::read_to_string(&file_path)
-                .map_err(|e| format!("can't read package `{}` syntax file `{}`: {e}", dep.name, file_path.display()))?;
-            let virtual_rel = if mod_name.is_empty() {
-                file_rel.replace('\\', "/")
-            } else {
-                let mut p = mod_name.replace('.', "/");
-                if !p.ends_with(".dk") {
-                    p.push_str(".dk");
-                }
-                p
-            };
-            let fid = fe.add_file(dep_pkg, &virtual_rel, content);
-            fe.add_syntax_file(fid, *prelude);
-            files.push(fid);
-            mounted_syntax.insert(virtual_rel);
-        }
-
-        let has_explicit_sources = !setup_out.dirs.is_empty()
-            || !setup_out.files.is_empty()
-            || !setup_out.sources.is_empty();
-
-        if has_explicit_sources {
-            for (dir_rel, mount_name) in &setup_out.dirs {
-                let dir_path = dep.dir.join(dir_rel);
-                if !dir_path.is_dir() {
-                    return Err(format!(
-                        "package `{}` `addDir(\"{dir_rel}\")` does not exist in {}",
-                        dep.name,
-                        dep.dir.display()
-                    ));
-                }
-                for (rel, content) in package_files(&dir_path, None)
-                    .map_err(|e| format!("can't read package `{}` dir `{}`: {e}", dep.name, dir_path.display()))?
-                {
-                    let virtual_rel = if mount_name.is_empty() {
-                        rel
-                    } else {
-                        format!("{}/{rel}", mount_name.replace('.', "/"))
-                    };
-                    if mounted_syntax.contains(&virtual_rel) {
-                        continue;
-                    }
-                    files.push(fe.add_file(dep_pkg, &virtual_rel, content));
-                }
-            }
-            for (file_rel, mod_name) in &setup_out.files {
-                let file_path = dep.dir.join(file_rel);
-                let content = std::fs::read_to_string(&file_path)
-                    .map_err(|e| format!("can't read package `{}` file `{}`: {e}", dep.name, file_path.display()))?;
-                let virtual_rel = if mod_name.is_empty() {
-                    file_rel.clone()
-                } else {
-                    let mut p = mod_name.replace('.', "/");
-                    if !p.ends_with(".dk") {
-                        p.push_str(".dk");
-                    }
-                    p
-                };
-                if mounted_syntax.contains(&virtual_rel) {
-                    continue;
-                }
-                files.push(fe.add_file(dep_pkg, &virtual_rel, content));
-            }
-            for (mod_name, src_text) in &setup_out.sources {
-                let mut virtual_rel = mod_name.replace('.', "/");
-                if !virtual_rel.ends_with(".dk") {
-                    virtual_rel.push_str(".dk");
-                }
-                files.push(fe.add_file(dep_pkg, &virtual_rel, src_text.clone()));
-            }
-        } else {
-            let has_root_dk = std::fs::read_dir(&dep.dir)
-                .map_err(|e| format!("can't read dependency `{}` in {}: {e}", dep.name, dep.dir.display()))?
-                .flatten()
-                .any(|ent| {
-                    let name = ent.file_name().to_string_lossy().into_owned();
-                    ent.path().is_file()
-                        && name.ends_with(".dk")
-                        && !matches!(name.as_str(), "build.dk" | "pkg.dk")
-                });
-            let src_root = if !has_root_dk && dep.dir.join("src").is_dir() {
-                dep.dir.join("src")
-            } else {
-                dep.dir.clone()
-            };
-            for (rel, content) in package_files(&src_root, None)
-                .map_err(|e| format!("can't read dependency `{}` in {}: {e}", dep.name, src_root.display()))?
-            {
-                if mounted_syntax.contains(&rel) {
-                    continue;
-                }
-                files.push(fe.add_file(dep_pkg, &rel, content));
-            }
-        }
+        apply_pkg_setup_to_package(fe, dep_pkg, &dep.name, &dep.dir, &dep.setup, files, &mut artifacts)?;
     }
     Ok(artifacts)
 }
@@ -1048,10 +1065,12 @@ pub(crate) fn compile_artifact_in_process(
         && let (Some(tx), Some(rx)) = (event_tx, reply_rx)
     {
         let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
-        let (mut fe, mut files, _) = setup_frontend(cfg, lib_dir, false, false, consumer.clone())?;
+        let (mut fe, mut files, _, std_artifacts) = setup_frontend(cfg, lib_dir, false, false, consumer.clone())?;
         let app = fe.add_package("app");
         let prog = fe.add_file(app, file_name, source_text.clone());
         files.push(prog);
+        apply_effective_preludes(&mut fe, cfg, &std_artifacts.preludes, &[]);
+        compile_syntax_files_blocking(&mut fe)?;
         emit_phase(event_tx, 1, file_name);
         let key = fe.key(UnitId::File(prog), FileStage::Declared);
         if matches!(fe.run(&[key]), Outcome::Done)
@@ -1114,7 +1133,8 @@ pub(crate) fn compile_artifact_in_process(
     }
 
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
-    let (mut fe, mut files, target_spec) = setup_frontend(cfg, lib_dir, false, allow_project_code, consumer.clone())?;
+    let (mut fe, mut files, target_spec, std_artifacts) =
+        setup_frontend(cfg, lib_dir, false, allow_project_code, consumer.clone())?;
     let app = fe.add_package("app");
     if let Some(parent) = src_path.parent()
         && !parent.as_os_str().is_empty()
@@ -1133,8 +1153,9 @@ pub(crate) fn compile_artifact_in_process(
         }
     }
     add_extra_sources(&mut fe, app, root, cfg, &mut files)?;
-    let dep_artifacts = load_resolved_deps(&mut fe, &resolved_deps, &mut files)?;
-    apply_effective_preludes(&mut fe, cfg, &dep_artifacts.preludes);
+    let mut dep_artifacts = load_resolved_deps(&mut fe, &resolved_deps, &mut files)?;
+    dep_artifacts.links.extend(std_artifacts.links);
+    apply_effective_preludes(&mut fe, cfg, &std_artifacts.preludes, &dep_artifacts.preludes);
     compile_syntax_files_blocking(&mut fe)?;
 
     emit_phase(event_tx, 0, file_name);
@@ -1417,7 +1438,7 @@ pub(crate) fn compile_test_binary_in_process(
 
     emit_phase(Some(event_tx), 0, file_name);
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
-    let (mut scan_fe, mut files, _) = setup_frontend(cfg, lib_dir, true, true, consumer.clone())?;
+    let (mut scan_fe, mut files, _, scan_std) = setup_frontend(cfg, lib_dir, true, true, consumer.clone())?;
     let app = scan_fe.add_package("app");
     if let Some(parent) = src_path.parent()
         && !parent.as_os_str().is_empty()
@@ -1437,7 +1458,7 @@ pub(crate) fn compile_test_binary_in_process(
     }
     add_extra_sources(&mut scan_fe, app, root, cfg, &mut files)?;
     let scan_deps = load_resolved_deps(&mut scan_fe, &resolved_deps, &mut files)?;
-    apply_effective_preludes(&mut scan_fe, cfg, &scan_deps.preludes);
+    apply_effective_preludes(&mut scan_fe, cfg, &scan_std.preludes, &scan_deps.preludes);
     compile_syntax_files_blocking(&mut scan_fe)?;
 
     let keys: Vec<_> = files
@@ -1633,7 +1654,7 @@ pub(crate) fn compile_test_binary_in_process(
 
         emit_phase(Some(event_tx), 1, file_name);
         let consumer2 = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
-        let (mut fe, _, _) = setup_frontend(cfg, lib_dir, true, true, consumer2.clone())?;
+        let (mut fe, _, _, std_artifacts2) = setup_frontend(cfg, lib_dir, true, true, consumer2.clone())?;
         let app2 = fe.add_package("app");
         let prog2 = fe.add_file(app2, file_name, harness);
         let mut extra2 = Vec::new();
@@ -1646,8 +1667,9 @@ pub(crate) fn compile_test_binary_in_process(
             }
         }
         add_extra_sources(&mut fe, app2, root, cfg, &mut extra2)?;
-        let dep_artifacts2 = load_resolved_deps(&mut fe, &resolved_deps, &mut extra2)?;
-        apply_effective_preludes(&mut fe, cfg, &dep_artifacts2.preludes);
+        let mut dep_artifacts2 = load_resolved_deps(&mut fe, &resolved_deps, &mut extra2)?;
+        dep_artifacts2.links.extend(std_artifacts2.links);
+        apply_effective_preludes(&mut fe, cfg, &std_artifacts2.preludes, &dep_artifacts2.preludes);
         compile_syntax_files_blocking(&mut fe)?;
         let key2 = fe.key(UnitId::File(prog2), FileStage::Imported);
         if let Outcome::Stuck(report) = fe.run(&[key2]) {

@@ -67,8 +67,7 @@ build :: fn(w: inout b.Workspace) {
     // Optional prelude / stdlib opt-outs:
     //   w.removePrelude("std.prelude")   // drop std.prelude, keep std.core.prelude
     //   w.clearPreludes()                // no automatic preludes (explicit `use std.*` still works)
-    //   w.removeStd()                    // core-only (`--lib core`)
-    //   w.removeCore()                   // bare (`--lib none`)
+    //   w.removeStd()                    // bare build with no std package (`--lib none`)
 
     // 2. Read user `-D feature=...` flag from the CLI and export compile-time defines to target code.
     feature := w.option("feature") ?? "standard"

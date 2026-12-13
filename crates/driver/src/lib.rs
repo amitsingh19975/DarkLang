@@ -196,6 +196,7 @@ struct CompileJob {
     deps: Vec<(String, git::DepOrigin)>,
     registry: Option<String>,
     dep_permissions: Vec<(String, u8, String)>,
+    dep_options: std::collections::HashMap<String, Vec<compile::PkgOptionValue>>,
     c_libs: Vec<clib::CLibSpec>,
     swift_libs: Vec<clib::SwiftLibSpec>,
     pkg_configs: Vec<String>,
@@ -925,6 +926,27 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.dep_permissions.push((name, kind, pattern));
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_add_dep_option", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let dep_name = vm_str(args.get(1).ok_or("missing dep name")?)?;
+        let key = vm_str(args.get(2).ok_or("missing option key")?)?;
+        let kind = args.get(3).ok_or("missing option kind")?.int()? as u8;
+        let text_val = vm_str(args.get(4).ok_or("missing option textVal")?)?;
+        let int_val = args.get(5).ok_or("missing option intVal")?.int()?;
+        let bool_val = args.get(6).ok_or("missing option boolVal")?.int()? != 0;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.dep_options.entry(dep_name).or_default().push(compile::PkgOptionValue {
+            key,
+            kind,
+            text_val,
+            int_val,
+            bool_val,
+        });
         Ok(Value::Int(0))
     })?;
 

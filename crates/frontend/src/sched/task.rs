@@ -107,27 +107,43 @@ impl ParseTask {
             return Ok((forms.clone(), false));
         }
 
-        // which trusted files export syntax is read from their tokens: they are lexed first
+        // which trusted files export syntax is read from their tokens: they are lexed first.
+        // Trusted packages that explicitly register `addSyntax(...)` (like `std/pkg.dk`) skip scanning all their files.
+        let has_explicit_syntax = |p| {
+            s.workspace
+                .syntax_files
+                .iter()
+                .any(|&(sf, _)| s.sources.get(sf).package == p)
+        };
         let mut trusted_files: SmallVec<[FileId; 16]> = trusted[..upto]
             .iter()
+            .filter(|&&p| !has_explicit_syntax(p))
             .flat_map(|&p| s.sources.files_of(p))
             .collect();
         // Explicit `addSyntax(..., prelude = true)` files: a trusted package (`upto < trusted.len()`) only sees
-        // prelude syntax files from earlier trusted packages; non-trusted packages see all earlier prelude syntax files.
+        // prelude syntax files from earlier trusted packages (or its own when outside `core/`); non-trusted packages
+        // see all earlier prelude syntax files.
         let syntax_upto = syntax_pos.unwrap_or(s.workspace.syntax_files.len());
         for &(sf, is_prelude) in &s.workspace.syntax_files[..syntax_upto] {
             if !is_prelude {
                 continue;
             }
-            if upto < trusted.len() && !trusted[..upto].contains(&s.sources.get(sf).package) {
+            let sf_pkg = s.sources.get(sf).package;
+            if upto < trusted.len()
+                && !trusted[..upto].contains(&sf_pkg)
+                && !(sf_pkg == file.package && !file.is_core_module())
+            {
                 continue;
             }
             if !trusted_files.contains(&sf) {
                 trusted_files.push(sf);
             }
         }
-        // Non-`core` modules inside the `std` package implicitly see `std.core.*` syntax forms.
-        if s.workspace.std == Some(file.package) && !file.is_core_module() {
+        // Fallback for tests that construct `Workspace::std` without registering `std/pkg.dk` syntax files.
+        if s.workspace.std == Some(file.package)
+            && !file.is_core_module()
+            && !has_explicit_syntax(file.package)
+        {
             trusted_files.extend(
                 s.sources
                     .files_of(file.package)

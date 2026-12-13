@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use dark_lang_diagnostics::consumer::{ColorChoice, StreamConsumer};
 use dark_lang_dil::vm::{Value, Vm};
@@ -42,6 +42,132 @@ pub(crate) struct ResolvedDep {
     pub name: String,
     pub dir: PathBuf,
     pub setup: PkgSetupOutput,
+}
+
+/// Loads `std`'s package setup by running `<lib_dir>/std/pkg.dk` (cached in-process and under
+/// `~/.dark/cache/` keyed by `std/pkg.dk` content + target triple).
+pub(crate) fn load_std_pkg_setup(cfg: &JobConfig, lib_dir: &str) -> Result<PkgSetupOutput, String> {
+    let std_dir = Path::new(lib_dir).join("std");
+    let pkg_file = std_dir.join("pkg.dk");
+    if !pkg_file.is_file() {
+        return Ok(PkgSetupOutput {
+            dirs: vec![(".".to_owned(), String::new())],
+            preludes: vec!["std.core.prelude".to_owned(), "std.prelude".to_owned()],
+            ..Default::default()
+        });
+    }
+
+    let canon = std_dir.canonicalize().unwrap_or_else(|_| std_dir.clone());
+    let use_cache = !crate::cache::is_disabled();
+    let std_opts: Vec<crate::compile::PkgOptionValue> = cfg.dep_options.get("std").cloned().unwrap_or_default();
+
+    static STD_PKG_CACHE: OnceLock<Mutex<HashMap<(PathBuf, String, Vec<crate::compile::PkgOptionValue>), PkgSetupOutput>>> = OnceLock::new();
+    let target_key = cfg.target_triple.clone().unwrap_or_default();
+    let mem_key = (canon.clone(), target_key.clone(), std_opts.clone());
+    if use_cache
+        && let Some(cached) = STD_PKG_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("not poisoned")
+            .get(&mem_key)
+            .cloned()
+    {
+        return Ok(cached);
+    }
+
+    let pkg_bytes = std::fs::read(&pkg_file)
+        .map_err(|e| format!("can't read {}: {e}", pkg_file.display()))?;
+    let mut fp = crate::cache::Fingerprint::new();
+    fp.update_str("std-pkg-setup-v1");
+    fp.update_bytes(&pkg_bytes);
+    fp.update_str(&target_key);
+    fp.update_u64(std_opts.len() as u64);
+    for o in &std_opts {
+        fp.update_str(&o.key);
+        fp.update_u64(u64::from(o.kind));
+        fp.update_str(&o.text_val);
+        fp.update_i64(o.int_val);
+        fp.update_bool(o.bool_val);
+    }
+    let cache_path = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join(".dark").join("cache").join(format!("std_pkg_{}.txt", fp.finish_hex())));
+
+    if use_cache
+        && let Some(cp) = &cache_path
+        && let Ok(text) = std::fs::read_to_string(cp)
+        && let Some(parsed) = parse_std_pkg_cache(&text)
+    {
+        STD_PKG_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("not poisoned")
+            .insert(mem_key, parsed.clone());
+        return Ok(parsed);
+    }
+
+    let out = run_pkg_setup("std", &std_dir, &[(255, String::new())], &std_opts, cfg, lib_dir)?;
+    if use_cache {
+        if let Some(cp) = &cache_path {
+            if let Some(parent) = cp.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(cp, serialize_std_pkg_cache(&out));
+        }
+        STD_PKG_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("not poisoned")
+            .insert(mem_key, out.clone());
+    }
+    Ok(out)
+}
+
+fn serialize_std_pkg_cache(out: &PkgSetupOutput) -> String {
+    let mut s = String::new();
+    for (p, m, pre) in &out.syntax_files {
+        s.push_str(&format!("syntax\t{p}\t{m}\t{}\n", if *pre { 1 } else { 0 }));
+    }
+    for (d, m) in &out.dirs {
+        s.push_str(&format!("dir\t{d}\t{m}\n"));
+    }
+    for (f, m) in &out.files {
+        s.push_str(&format!("file\t{f}\t{m}\n"));
+    }
+    for p in &out.preludes {
+        s.push_str(&format!("prelude\t{p}\n"));
+    }
+    for (k, v) in &out.defines {
+        s.push_str(&format!("define\t{k}\t{v}\n"));
+    }
+    for (k, v) in &out.links {
+        s.push_str(&format!("link\t{k}\t{v}\n"));
+    }
+    for p in &out.pkg_configs {
+        s.push_str(&format!("pkgconfig\t{p}\n"));
+    }
+    s
+}
+
+fn parse_std_pkg_cache(text: &str) -> Option<PkgSetupOutput> {
+    let mut out = PkgSetupOutput::default();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        match parts.as_slice() {
+            ["syntax", p, m, pre] => out.syntax_files.push(((*p).to_owned(), (*m).to_owned(), *pre == "1")),
+            ["dir", d, m] => out.dirs.push(((*d).to_owned(), (*m).to_owned())),
+            ["file", f, m] => out.files.push(((*f).to_owned(), (*m).to_owned())),
+            ["prelude", p] => out.preludes.push((*p).to_owned()),
+            ["define", k, v] => out.defines.push(((*k).to_owned(), (*v).to_owned())),
+            ["link", k, v] => out.links.push((k.parse().ok()?, (*v).to_owned())),
+            ["pkgconfig", p] => out.pkg_configs.push((*p).to_owned()),
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 /// Returns `true` if `pkg_dir/pkg.dk` exists and declares a `setup` function.
@@ -211,9 +337,16 @@ pub(crate) fn resolve_and_setup_deps(
 
         visiting.push(name.to_owned());
         let granted = perms_by_pkg.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        let pkg_opts = cfg.dep_options.get(name).map(Vec::as_slice).unwrap_or(&[]);
         let setup = if has_pkg_setup(&dir)? {
-            run_pkg_setup(name, &dir, granted, cfg, lib_dir)?
+            run_pkg_setup(name, &dir, granted, pkg_opts, cfg, lib_dir)?
         } else {
+            if !pkg_opts.is_empty() {
+                return Err(format!(
+                    "package `{name}` has no `pkg.dk` `setup`, but received option `{}`",
+                    pkg_opts[0].key
+                ));
+            }
             PkgSetupOutput::default()
         };
 
@@ -305,28 +438,62 @@ fn validate_pkg_rel_path(pkg_name: &str, rel: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs a library's `pkg.dk` `setup(p: inout Package)` in an isolated DIL VM exposing ONLY the
-/// restricted `Build.Package.*` host functions and enforcing root-granted capabilities.
+/// Returns `true` if `pkg.dk`'s `setup :: fn(...)` declares a second `Options` parameter.
+fn setup_takes_options(text: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed
+            .strip_prefix("setup")
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix("::"))
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix("fn"))
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix('('))
+        {
+            if let Some(close) = rest.find(')') {
+                return rest[..close].contains(',');
+            }
+        }
+        false
+    })
+}
+
+/// Runs a library's `pkg.dk` `setup(p: inout Package)` (or `setup(p: inout Package, opts: Options)`)
+/// in an isolated DIL VM exposing ONLY the restricted `Build.Package.*` host functions and enforcing
+/// root-granted capabilities.
 fn run_pkg_setup(
     pkg_name: &str,
     pkg_dir: &Path,
     granted: &[(u8, String)],
-    cfg: &JobConfig,
+    options: &[crate::compile::PkgOptionValue],
+    _cfg: &JobConfig,
     lib_dir: &str,
 ) -> Result<PkgSetupOutput, String> {
     let pkg_file = pkg_dir.join("pkg.dk");
     let mut text = std::fs::read_to_string(&pkg_file)
         .map_err(|e| format!("can't read {}: {e}", pkg_file.display()))?;
-    text.push_str(
-        "\n__dark_build :: use std.build\n\
-         __dark_pkg_main :: fn(args: []str) -> i32 = __dark_build.runPackage(args, setup)\n\
-         use std.start.{ startProgram }\n\
-         __start :: fn(argc: i32, argv: u64) -> i32 = startProgram(__dark_pkg_main, argc, argv)\n",
-    );
+    if setup_takes_options(&text) {
+        text.push_str(
+            "\n__dark_build :: use std.build\n\
+             __dark_pkg_main :: fn(args: []str) -> i32 = __dark_build.runPackageWithOptions(args, Options, setup)\n\
+             use std.start.{ startProgram }\n\
+             __start :: fn(argc: i32, argv: u64) -> i32 = startProgram(__dark_pkg_main, argc, argv)\n",
+        );
+    } else {
+        text.push_str(
+            "\n__dark_build :: use std.build\n\
+             __dark_pkg_main :: fn(args: []str) -> i32 = __dark_build.runPackage(args, setup)\n\
+             use std.start.{ startProgram }\n\
+             __start :: fn(argc: i32, argv: u64) -> i32 = startProgram(__dark_pkg_main, argc, argv)\n",
+        );
+    }
 
     let consumer = StreamConsumer::stderr(ColorChoice::Auto);
     let mut fe = Frontend::new(consumer);
-    let mut build_cfg = cfg.build_config(false)?.0;
+    // `pkg.dk` executes on the host inside the DIL VM, so always compile it for the host with libc enabled
+    // regardless of whether the target artifact is freestanding (`w.removeLibc()`) or cross-compiled.
+    let mut build_cfg = dark_lang_frontend::workspace::BuildConfig::default();
     build_cfg.permissions = BuildPermissions {
         fs_read: has_granted_permission(granted, 0, ""),
         fs_write: has_granted_permission(granted, 1, ""),
@@ -618,10 +785,67 @@ fn run_pkg_setup(
         })?;
     }
 
+    let opts_arc: Arc<Vec<crate::compile::PkgOptionValue>> = Arc::new(options.to_vec());
+    let string_arena: Arc<Mutex<Vec<Box<str>>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let opts = opts_arc.clone();
+        vm.add_host_function("__dark_build_pkg_option_count", move |_args| {
+            Ok(Value::Int(opts.len() as i64))
+        })?;
+    }
+    {
+        let opts = opts_arc.clone();
+        let arena = string_arena.clone();
+        vm.add_host_function("__dark_build_pkg_option_key", move |args| {
+            let idx = args.get(1).ok_or("missing option index")?.int()? as usize;
+            let key = opts.get(idx).map(|o| o.key.as_str()).unwrap_or("");
+            let mut a = arena.lock().expect("not poisoned");
+            Ok(crate::rust_str_to_vm(&mut a, key))
+        })?;
+    }
+    {
+        let opts = opts_arc.clone();
+        vm.add_host_function("__dark_build_pkg_option_kind", move |args| {
+            let idx = args.get(1).ok_or("missing option index")?.int()? as usize;
+            let kind = opts.get(idx).map(|o| o.kind).unwrap_or(0);
+            Ok(Value::Int(i64::from(kind)))
+        })?;
+    }
+    {
+        let opts = opts_arc.clone();
+        let arena = string_arena.clone();
+        vm.add_host_function("__dark_build_pkg_option_text", move |args| {
+            let idx = args.get(1).ok_or("missing option index")?.int()? as usize;
+            let val = opts.get(idx).map(|o| o.text_val.as_str()).unwrap_or("");
+            let mut a = arena.lock().expect("not poisoned");
+            Ok(crate::rust_str_to_vm(&mut a, val))
+        })?;
+    }
+    {
+        let opts = opts_arc.clone();
+        vm.add_host_function("__dark_build_pkg_option_int", move |args| {
+            let idx = args.get(1).ok_or("missing option index")?.int()? as usize;
+            let val = opts.get(idx).map(|o| o.int_val).unwrap_or(0);
+            Ok(Value::Int(val))
+        })?;
+    }
+    {
+        let opts = opts_arc.clone();
+        vm.add_host_function("__dark_build_pkg_option_bool", move |args| {
+            let idx = args.get(1).ok_or("missing option index")?.int()? as usize;
+            let val = opts.get(idx).map(|o| o.bool_val).unwrap_or(false);
+            Ok(Value::Int(if val { 1 } else { 0 }))
+        })?;
+    }
+
     vm.add_built(&lowered.built)
         .map_err(|e| format!("`{pkg_name}` pkg.dk failed to load into VM:\n{e}"))?;
-    vm.call(&start_sym, &[Value::Int(0), Value::Int(0)])
+    let ret = vm
+        .call(&start_sym, &[Value::Int(0), Value::Int(0)])
         .map_err(|e| format!("`{pkg_name}` pkg.dk setup failed:\n{e}"))?;
+    if ret.int().unwrap_or(0) != 0 {
+        return Err(format!("`{pkg_name}` pkg.dk setup failed"));
+    }
 
     let result = out.lock().expect("not poisoned").clone();
     Ok(result)

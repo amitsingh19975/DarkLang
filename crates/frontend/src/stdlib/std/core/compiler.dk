@@ -34,11 +34,9 @@ InfoLevel :: enum: u8 {
 
 /// Implicit standard library prelude provided to every source file.
 Libs :: enum {
-    /// Provide both `core` and `std` (default).
+    /// Provide `std` via `std/pkg.dk` (default).
     std,
-    /// Provide `core` only (no allocator or OS I/O).
-    core,
-    /// Provide no implicit prelude.
+    /// Provide no implicit standard library (bare build).
     none,
 }
 
@@ -799,6 +797,20 @@ DepSource :: enum {
     version(str),
 }
 
+/// A typed key-value option passed from `build.dk` to a package's `pkg.dk` `Options` struct.
+PackageOption :: struct {
+    /// Option field name in the target package's `Options` struct.
+    key:     str,
+    /// Value kind tag: `0 = str`, `1 = bool`, `2 = i64`.
+    kind:    u8,
+    /// String payload when `kind == 0`.
+    textVal: str,
+    /// Integer payload when `kind == 2`.
+    intVal:  i64,
+    /// Boolean payload when `kind == 1`.
+    boolVal: bool,
+}
+
 /// A declared package dependency bound to an importable package name (e.g. `use json.{ parse }`).
 DepSpec :: struct {
     /// Package name usable as the first segment of `use <name>...`.
@@ -1140,6 +1152,10 @@ extend Job {
     @compiler(Build.Job.addDepRegistry)
     addDepRegistry :: fn(self, name: str, constraint: str)
 
+    /// Passes a typed option (`kind`: `0 = str`, `1 = bool`, `2 = i64`) to dependency [`depName`]'s `pkg.dk` (or `"std"`).
+    @compiler(Build.Job.addDepOption)
+    addDepOption :: fn(self, depName: str, key: str, kind: u8, textVal: str, intVal: i64, boolVal: bool)
+
     /// Sets the package registry index URL or local directory path for `.version(...)` dependencies.
     @compiler(Build.Job.setRegistry)
     setRegistry :: fn(self, url: str)
@@ -1377,6 +1393,30 @@ extend Package {
     /// Resolves and links a system library via `pkg-config` (requires `.native`).
     @compiler(Build.Package.linkPkgConfig)
     linkPkgConfig :: fn(inout self, name: str)
+
+    /// Number of options passed to this package's `pkg.dk` by the root `build.dk`.
+    @compiler(Build.Package.optionCount)
+    optionCount :: fn(self) -> usize
+
+    /// Key name of option [`idx`] passed to this package.
+    @compiler(Build.Package.optionKey)
+    optionKey :: fn(self, idx: usize) -> str
+
+    /// Value kind of option [`idx`] (`0 = str`, `1 = bool`, `2 = i64`).
+    @compiler(Build.Package.optionKind)
+    optionKind :: fn(self, idx: usize) -> u8
+
+    /// String value of option [`idx`] (when `kind == 0`).
+    @compiler(Build.Package.optionText)
+    optionText :: fn(self, idx: usize) -> str
+
+    /// Integer value of option [`idx`] (when `kind == 2`).
+    @compiler(Build.Package.optionInt)
+    optionInt :: fn(self, idx: usize) -> i64
+
+    /// Boolean value of option [`idx`] (when `kind == 1`).
+    @compiler(Build.Package.optionBool)
+    optionBool :: fn(self, idx: usize) -> bool
 }
 
 // =====================================================================================================================

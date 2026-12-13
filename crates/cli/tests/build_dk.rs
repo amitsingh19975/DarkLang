@@ -497,7 +497,7 @@ main :: fn() {
         "expected Vec to be unavailable after removePrelude(\"std.prelude\"), got:\n{checked}"
     );
 
-    // Removing the auto-added `std` library makes `std.io` unavailable while `std.core` stays available.
+    // Removing the auto-added `std` package makes `std.io` unavailable (bare build).
     let no_std_build = r#"
 b :: use std.build
 
@@ -1579,6 +1579,198 @@ main :: fn() {
     assert!(
         out.contains("WHEN=42 UNLESS=99"),
         "expected `WHEN=42 UNLESS=99` using syntax forms from p.addSyntax(prelude = true), got:\n{out}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn package_options_typed_struct_and_validation() {
+    let base = std::env::temp_dir().join(format!("dark_pkg_opts_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let cfglib = base.join("cfglib");
+    let app = base.join("app");
+    std::fs::create_dir_all(&cfglib).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+
+    // Library declares a typed `Options` struct with defaults and conditionally mounts
+    // different modules / defines based on options passed from `build.dk`.
+    std::fs::write(
+        cfglib.join("pkg.dk"),
+        r#"
+b :: use std.build
+
+Options :: struct {
+    core:  bool = false,
+    tag:   str  = "default",
+    level: i64  = 1,
+}
+
+setup :: fn(p: inout b.Package, opts: Options) {
+    p.define("CFGLIB_TAG", opts.tag)
+    if opts.core {
+        p.define("CFGLIB_MODE", "core")
+    } else {
+        p.define("CFGLIB_MODE", "full")
+    }
+    if opts.level == 7 {
+        p.define("CFGLIB_LEVEL", "seven")
+    } else {
+        p.define("CFGLIB_LEVEL", "other")
+    }
+    p.addDir(".")
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        cfglib.join("lib.dk"),
+        r#"
+use std.core.compiler.{ define }
+
+summary :: fn() -> str {
+    return define(str, "CFGLIB_TAG").unwrapOr("?")
+}
+mode :: fn() -> str {
+    return define(str, "CFGLIB_MODE").unwrapOr("?")
+}
+level :: fn() -> str {
+    return define(str, "CFGLIB_LEVEL").unwrapOr("?")
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Valid options via `options = [b.opt(...), ...]`
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("cfglib", .path("../cfglib"), options = [
+        b.opt("core", true),
+        b.opt("tag", "test"),
+        b.opt("level", 7),
+    ])
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+use std.io.{ println }
+use cfglib.{ summary, mode, level }
+
+main :: fn() {
+    println(f"TAG={summary()} MODE={mode()} LEVEL={level()}")
+}
+"#,
+    )
+    .unwrap();
+
+    let out = dark(&app, &["run"]);
+    assert!(
+        out.contains("TAG=test MODE=core LEVEL=seven"),
+        "expected typed pkg.dk Options to configure cfglib, got:\n{out}"
+    );
+
+    // 2. Concrete struct via `w.dependencyWith(...)` + omitted fields falling back to defaults
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+CfgOpts :: struct {
+    tag: str,
+}
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependencyWith("cfglib", .path("../cfglib"), CfgOpts, .{ tag = "struct-val" })
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}
+"#,
+    )
+    .unwrap();
+    let out2 = dark(&app, &["run"]);
+    assert!(
+        out2.contains("TAG=struct-val MODE=full LEVEL=other"),
+        "expected dependencyWith struct + defaults to work, got:\n{out2}"
+    );
+
+    // 3. Unknown option name is rejected with a clear error listing valid options
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("cfglib", .path("../cfglib"), options = [b.opt("bogus", true)])
+    w.plugin(b.plugin.check)
+}
+"#,
+    )
+    .unwrap();
+    let bad_name = dark(&app, &["check"]);
+    assert!(
+        bad_name.contains("unknown package option `bogus`") && bad_name.contains("core, tag, level"),
+        "expected unknown option error listing valid options, got:\n{bad_name}"
+    );
+
+    // 4. Wrong option type is rejected with a clear type mismatch error
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("cfglib", .path("../cfglib"), options = [b.opt("core", "nope")])
+    w.plugin(b.plugin.check)
+}
+"#,
+    )
+    .unwrap();
+    let bad_type = dark(&app, &["check"]);
+    assert!(
+        bad_type.contains("expects `bool`, got `str`"),
+        "expected option type mismatch error, got:\n{bad_type}"
+    );
+
+    // 5. `std/pkg.dk` itself accepts `w.configureStd([b.opt("core", true)])`
+    std::fs::write(
+        app.join("build.dk"),
+        r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    w.configureStd([b.opt("core", true)])
+    w.plugin(b.plugin.check)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("main.dk"),
+        r#"
+use std.io.{ println }
+main :: fn() { println("nope") }
+"#,
+    )
+    .unwrap();
+    let std_core_only = dark(&app, &["check"]);
+    assert!(
+        std_core_only.contains("no module std.io"),
+        "expected std.io to be excluded when std/pkg.dk receives core = true, got:\n{std_core_only}"
     );
 
     let _ = std::fs::remove_dir_all(&base);

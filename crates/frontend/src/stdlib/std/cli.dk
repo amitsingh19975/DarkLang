@@ -333,9 +333,8 @@ extend Libs: Field {
     empty :: fn() -> Self = .std
     accept :: fn(inout self, text: str) -> () ! str from(text) {
         if text == "std" { self = .std; return .ok(()) }
-        if text == "core" { self = .core; return .ok(()) }
         if text == "none" { self = .none; return .ok(()) }
-        return .err("expected std, core, or none")
+        return .err("expected std or none")
     }
     flag :: fn() -> bool = false
     required :: fn() -> bool = true

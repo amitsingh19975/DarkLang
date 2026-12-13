@@ -353,10 +353,17 @@ impl ParallelDriver for Session {
         // and `addSyntax(..., prelude = true)` files have already reached `Grammar`.
         let has_prelude_syntax = self.workspace.syntax_files.iter().any(|&(_, p)| p);
         if self.forms.is_none() && (!self.workspace.trusted.is_empty() || has_prelude_syntax) {
+            let has_explicit_syntax = |p| {
+                self.workspace
+                    .syntax_files
+                    .iter()
+                    .any(|&(sf, _)| self.sources.get(sf).package == p)
+            };
             let mut trusted_files: SmallVec<[FileId; 16]> = self
                 .workspace
                 .trusted
                 .iter()
+                .filter(|&&p| !has_explicit_syntax(p))
                 .flat_map(|&p| self.sources.files_of(p))
                 .collect();
             for &(sf, is_prelude) in &self.workspace.syntax_files {
