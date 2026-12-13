@@ -1,0 +1,2203 @@
+//! Unified, type-checked build system API (`std.build`).
+//!
+//! Re-exports all compile-time target and build metadata from [`std.core.build`] (`Target`, `Arch`,
+//! `Os`, `Env`, `Abi`, `Endian`, `FastMath`, `BuildInfo`, `target`, `host`, `info`, `define`)
+//! alongside compiler enums (`BuildMode`, `OptLevel`, `OutputKind`, `InfoLevel`, `Libs`,
+//! `GpuBackend`), and provides strongly-typed structs and enums for `build.dk` — inspired by Zig's
+//! `build.zig` and Jai's metaprogram build scripts.
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! use std.build.{ Workspace, FastMathSpec }
+//!
+//! build :: fn(w: inout Workspace) {
+//!     w.package("app", path = "src")
+//!     _ = w.addExecutable(.{ name = "server", entry = "server.dk" })
+//!     _ = w.addExecutable(.{
+//!         name = "worker",
+//!         entry = "worker.dk",
+//!         options = .some(.{
+//!             mode = .release,
+//!             fastMath = FastMathSpec.fast(),
+//!             backend = .llvm(.{ lto = .thin, features = ["+avx2"] }),
+//!             link = .{ linker = .lld, gcSections = true },
+//!         }),
+//!     })
+//!     w.define("VERSION", "1.0")
+//!     w.link("z")
+//!     w.defaultRun("server")
+//! }
+//! ```
+
+use std.core.base
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+cli :: use .cli
+use .cli.{ Field }
+use .string.{ String }
+term :: use .term
+testing :: use .testing
+use .vec.{ Vec }
+
+use.export std.core.build
+use.export std.core.compiler.{ BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Typed Build, Backend (LLVM), and Linker Configuration (all `Copy` value types!)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Typed test runner options for `dark test`.
+TestOptions :: struct {
+    /// Only run tests whose name contains this substring.
+    filter:   Option(str) = .none,
+    /// Skip tests marked `#[test(slow = true)]`.
+    skipSlow: bool        = false,
+}
+
+/// Documentation output format for `dark doc`.
+DocFormat :: enum: u8 {
+    html,
+    markdown,
+    json,
+}
+
+/// Typed documentation generation, checking, and doctest options.
+DocOptions :: struct {
+    /// Output directory for generated documentation (defaults to `"build/doc"` when generating).
+    outDir:    Option(str) = .none,
+    /// Output format (`.html` or `.markdown`).
+    format:    DocFormat   = .html,
+    /// Check doc comments and intra-doc links without emitting files.
+    checkDocs: bool        = false,
+    /// Execute fenced `dark` documentation examples.
+    doctest:   bool        = false,
+    /// Optional substring filter for `--doctest`.
+    filter:    Option(str) = .none,
+}
+
+/// Runtime safety check override (`assert`, bounds checks).
+SafetyMode :: enum: u8 {
+    /// Follow the build mode (enabled in `.debug`/`.test`, disabled in `.release`).
+    auto,
+    /// Force runtime safety checks on (even in `.release`).
+    on,
+    /// Force runtime safety checks off (even in `.debug`).
+    off,
+}
+
+/// Link-time optimization mode for the LLVM backend.
+LtoMode :: enum: u8 {
+    /// No link-time optimization.
+    none,
+    /// Parallel ThinLTO across translation units.
+    thin,
+    /// Full monolithic LTO.
+    full,
+}
+
+/// LLVM code model controlling address range assumptions for symbols and jumps.
+CodeModel :: enum: u8 {
+    default,
+    tiny,
+    small,
+    kernel,
+    medium,
+    large,
+}
+
+/// LLVM relocation model for generated object code.
+RelocModel :: enum: u8 {
+    default,
+    static,
+    pic,
+    dynamicNoPic,
+    ropi,
+    rwpi,
+    ropiRwpi,
+}
+
+/// Frame-pointer preservation policy for stack unwinding and profiling.
+FramePointerMode :: enum: u8 {
+    /// Omit frame pointers where the ABI permits.
+    none,
+    /// Keep frame pointers in non-leaf functions (default).
+    nonLeaf,
+    /// Keep frame pointers in all functions.
+    all,
+}
+
+/// Debug information emission level.
+DebugInfoLevel :: enum: u8 {
+    /// Emit no debug info.
+    none,
+    /// Emit line tables for stack traces only.
+    lineTables,
+    /// Emit full DWARF/CodeView debug info.
+    full,
+}
+
+/// Typed floating-point fast-math specification.
+FastMathSpec :: struct {
+    /// Allow algebraic reassociation of floating-point operations.
+    reassoc:         bool = false,
+    /// Assume operands and results are never NaN.
+    noNans:          bool = false,
+    /// Assume operands and results are never infinite.
+    noInfs:          bool = false,
+    /// Ignore the sign of zero (`-0.0` vs `+0.0`).
+    noSignedZeros:   bool = false,
+    /// Allow division to be replaced by multiplication by reciprocal.
+    reciprocal:      bool = false,
+    /// Allow fused multiply-add contraction (`a * b + c`).
+    contract:        bool = false,
+    /// Allow approximate elementary math functions.
+    approxFunctions: bool = false,
+}
+
+extend FastMathSpec {
+    /// Strict IEEE-754 floating-point semantics (default).
+    none :: fn() -> Self = .{}
+
+    /// Enable all fast-math relaxations.
+    fast :: fn() -> Self = .{
+        reassoc = true,
+        noNans = true,
+        noInfs = true,
+        noSignedZeros = true,
+        reciprocal = true,
+        contract = true,
+        approxFunctions = true,
+    }
+
+    /// Returns `true` when no fast-math flags are enabled.
+    isEmpty :: fn(self) -> bool = !self.reassoc
+        && !self.noNans
+        && !self.noInfs
+        && !self.noSignedZeros
+        && !self.reciprocal
+        && !self.contract
+        && !self.approxFunctions
+
+    /// Encodes the flags as a bitmask for the typed build host ABI.
+    toMask :: fn(self) -> u8 {
+        mask: u8 = 0
+        if self.reassoc         { mask = mask | 1u8 }
+        if self.noNans          { mask = mask | 2u8 }
+        if self.noInfs          { mask = mask | 4u8 }
+        if self.noSignedZeros   { mask = mask | 8u8 }
+        if self.reciprocal      { mask = mask | 16u8 }
+        if self.contract        { mask = mask | 32u8 }
+        if self.approxFunctions { mask = mask | 64u8 }
+        return mask
+    }
+}
+
+/// Extensive typed configuration for the LLVM code-generation backend.
+LlvmConfig :: struct {
+    /// Target CPU model (e.g. `"native"`, `"apple-m4"`, `"x86-64-v3"`, `"generic"`).
+    cpu:              Option(str)      = .none,
+    /// Scheduling target CPU separate from the ISA CPU.
+    tuneCpu:          Option(str)      = .none,
+    /// Target CPU feature toggles (e.g. `["+avx2", "-fma", "+dotprod"]`).
+    features:         []str            = [],
+    /// Link-time optimization mode (`.none`, `.thin`, `.full`).
+    lto:              LtoMode          = .none,
+    /// Code model (`.default`, `.tiny`, `.small`, `.kernel`, `.medium`, `.large`).
+    codeModel:        CodeModel        = .default,
+    /// Relocation model (`.default`, `.static`, `.pic`, `.dynamicNoPic`, `.ropi`, `.rwpi`, `.ropiRwpi`).
+    relocModel:       RelocModel       = .default,
+    /// Frame-pointer retention policy.
+    framePointer:     FramePointerMode = .nonLeaf,
+    /// Debug info emission level.
+    debugInfo:        DebugInfoLevel   = .lineTables,
+    /// Override loop vectorization (`.none` lets the opt level decide).
+    vectorizeLoops:   Option(bool)     = .none,
+    /// Override SLP (superword-level) vectorization.
+    vectorizeSlp:     Option(bool)     = .none,
+    /// Override loop unrolling.
+    unrollLoops:      Option(bool)     = .none,
+    /// Merge identical functions to reduce code size.
+    mergeFunctions:   bool             = false,
+    /// Place each function in its own section (`-ffunction-sections`) for linker GC.
+    functionSections: bool             = false,
+    /// Place each global data item in its own section (`-fdata-sections`) for linker GC.
+    dataSections:     bool             = false,
+    /// Override LLVM's inline cost threshold (`.none` uses LLVM's default for the opt level).
+    inlineThreshold:  Option(u32)      = .none,
+    /// Custom DIL/LLVM pass pipeline string override.
+    passes:           Option(str)      = .none,
+    /// Emit LLVM IR (`.ll`) to this path alongside compilation.
+    emitLlvmIr:       Option(str)      = .none,
+    /// Emit native assembly (`.s`) to this path alongside compilation.
+    emitAsm:          Option(str)      = .none,
+    /// Emit object file (`.o`) to this path alongside compilation.
+    emitObj:          Option(str)      = .none,
+    /// Raw LLVM command-line options (e.g. `["-enable-misched=false"]`) when no typed field covers it.
+    args:             []str            = [],
+}
+
+extend LlvmConfig {
+    /// Default LLVM backend configuration.
+    default :: fn() -> Self = .{}
+}
+
+/// Code-generation backend selection and its backend-specific configuration.
+///
+/// Designed as a tagged enum so future backends can be added with their own typed config structs.
+Backend :: enum {
+    /// LLVM optimizing native/Wasm backend.
+    llvm(LlvmConfig),
+}
+
+extend Backend {
+    /// Default backend (`.llvm(LlvmConfig.default())`).
+    default :: fn() -> Self = .llvm(.{})
+}
+
+/// Native linker selection.
+Linker :: enum: u8 {
+    /// Platform default linker.
+    system,
+    /// LLVM `lld`.
+    lld,
+    /// `mold` fast linker.
+    mold,
+    /// GNU `gold`.
+    gold,
+    /// Apple `ld64` / `ld_prime`.
+    ld64,
+    /// Microsoft `link.exe`.
+    msvc,
+}
+
+/// How a native dependency is linked into an artifact.
+LinkKind :: enum: u8 {
+    /// Dynamic shared library (`-l<name>`).
+    dynamic,
+    /// Static archive library (`-l<name>`).
+    static,
+    /// Apple framework (`-framework <name>`).
+    framework,
+    /// Native library search directory (`-L<path>`).
+    searchPath,
+}
+
+/// Typed native library or linker search-path dependency.
+LinkSpec :: struct {
+    name: str,
+    kind: LinkKind = .dynamic,
+}
+
+/// Typed linker configuration with a raw string escape hatch (`args`) for target-specific flags.
+LinkOptions :: struct {
+    /// Linker binary selection (`.system` by default).
+    linker:     Linker     = .system,
+    /// Strip debug symbols from the linked output.
+    strip:      bool       = false,
+    /// Prefer static linking where supported.
+    staticLink: bool       = false,
+    /// Garbage-collect unused sections (`--gc-sections` / `-dead_strip`).
+    gcSections: bool       = false,
+    /// Typed library, framework, and search-path dependencies.
+    deps:       []LinkSpec = [],
+    /// Raw linker arguments (forwarded via `--link-arg`) when no typed field covers a flag.
+    args:       []str      = [],
+}
+
+extend LinkOptions {
+    /// Default linker configuration.
+    default :: fn() -> Self = .{}
+}
+
+/// Typed compile-time constant value passed to the compiled program.
+DefineValue :: enum {
+    text(str),
+    int(i64),
+    flag(bool),
+}
+
+extend DefineValue {
+    /// Formats this value into the canonical string representation read by `define(T, name)`.
+    toString :: fn(self) -> String = match self {
+        .text(s) => f"{s}",
+        .int(n)  => f"{n}",
+        .flag(b) => f"{b}",
+    }
+}
+
+/// A named compile-time constant for a build artifact.
+Constant :: struct {
+    name:  str,
+    value: DefineValue,
+}
+
+/// Typed cross-compilation target query (fields left `.none` default to the host).
+TargetQuery :: struct {
+    arch: Option(Arch) = .none,
+    os:   Option(Os)   = .none,
+    env:  Option(Env)  = .none,
+}
+
+extend TargetQuery {
+    /// Targets the host machine running the build script.
+    hostTarget :: fn() -> Self = .{}
+
+    /// Returns `true` when no target component overrides the host.
+    isHost :: fn(self) -> bool = self.arch.isNone() && self.os.isNone() && self.env.isNone()
+
+    /// Parses a target triple or shorthand such as `"aarch64-macos"`, `"x86_64-linux-musl"`, or
+    /// `"x86_64-unknown-linux-gnu"` into a typed [`TargetQuery`].
+    parse :: fn(text: str) -> Result(Self, str) {
+        if text.isEmpty() || text == "host" || text == "native" {
+            return .ok(.{})
+        }
+        q := Self.{}
+        bytes := text.asBytes()
+        start: usize = 0
+        partIdx: usize = 0
+        while start <= bytes.len() {
+            end := start
+            while end < bytes.len() && bytes[end] != 45u8 { // '-'
+                end += 1
+            }
+            part := text.slice(start, end)
+            if partIdx == 0 {
+                a := parseArch(part) ?? { return .err("unknown target architecture") }
+                q.arch = .some(a)
+            } else if part == "unknown" || part == "apple" || part == "pc" {
+                // vendor segment: ignored
+            } else if parseOs(part) is .some(o) {
+                q.os = .some(o)
+            } else if parseEnv(part) is .some(e) {
+                q.env = .some(e)
+            } else {
+                return .err("unknown target component")
+            }
+            partIdx += 1
+            if end >= bytes.len() {
+                break
+            }
+            start = end + 1
+        }
+        return .ok(q)
+    }
+
+    /// Formats this query as a canonical LLVM target triple (falling back to [`hostTriple`] when `.isHost()`).
+    triple :: fn(self, hostTriple: str) -> String from(self, hostTriple) {
+        if self.isHost() {
+            return f"{hostTriple}"
+        }
+        archName := match self.arch {
+            .some(a) => archTripleName(a),
+            .none    => archTripleName(host().arch),
+        }
+        osVal := match self.os {
+            .some(o) => o,
+            .none    => host().os,
+        }
+        vendor := match osVal {
+            .macos | .darwin | .ios | .tvos | .watchos | .visionos => "apple",
+            .windows => "pc",
+            _ => "unknown",
+        }
+        osName := osTripleName(osVal)
+        return match self.env {
+            .some(e) if e != .none => f"{archName}-{vendor}-{osName}-{envTripleName(e)}",
+            _ => f"{archName}-{vendor}-{osName}",
+        }
+    }
+}
+
+/// Complete typed compilation options for a workspace or individual artifact.
+CompileOptions :: struct {
+    /// Build profile (`.debug`, `.release`, `.profile`, `.test`).
+    mode:      BuildMode        = .debug,
+    /// Optimization level override (`.none` lets `mode` decide).
+    opt:       Option(OptLevel) = .none,
+    /// Compilation target query (host by default).
+    target:    TargetQuery      = .{},
+    /// Codegen backend and its backend-specific configuration (defaults to LLVM).
+    backend:   Backend          = .llvm(.{}),
+    /// Linker configuration and raw linker flag escape hatch.
+    link:      LinkOptions      = .{},
+    /// Runtime safety checks override (`.auto` follows `mode`).
+    safety:    SafetyMode       = .auto,
+    /// Floating-point fast-math settings.
+    fastMath:  FastMathSpec     = .{},
+    /// Implicit standard library prelude (`.std`, `.core`, `.none`).
+    libs:      Libs             = .std,
+    /// Typecheck only without emitting a binary.
+    checkOnly: bool             = false,
+}
+
+extend CompileOptions {
+    /// Default debug compilation options targeting the host with LLVM.
+    default :: fn() -> Self = .{
+        mode = .debug,
+        opt = .none,
+        target = .{},
+        backend = .llvm(.{}),
+        link = .{},
+        safety = .auto,
+        fastMath = .{},
+        libs = .std,
+        checkOnly = false,
+    }
+
+    /// Returns the output subfolder name for the active build mode (`"debug"`, `"release"`, `"profile"`, `"test"`).
+    modeDir :: fn(self) -> str = match self.mode {
+        .debug   => "debug",
+        .release => "release",
+        .profile => "profile",
+        .test    => "test",
+    }
+}
+
+/// Specification passed to [`Workspace.addExecutable`] or [`Workspace.addLibrary`].
+ArtifactSpec :: struct {
+    /// Output artifact name (e.g. `"server"`).
+    name:       str,
+    /// Entry source file relative to `rootDir` (defaults to `"main.dk"`).
+    entry:      str                    = "main.dk",
+    /// Source root directory (`.none` inherits the workspace package's `path`).
+    rootDir:    Option(str)            = .none,
+    /// Output artifact kind (defaults to `.executable`).
+    kind:       OutputKind             = .executable,
+    /// Optional per-artifact [`CompileOptions`] override (`.none` inherits workspace options).
+    options:    Option(CompileOptions) = .none,
+    /// Per-artifact compile-time constants.
+    defines:    []Constant             = [],
+    /// Per-artifact native library dependencies.
+    links:      []LinkSpec             = [],
+    /// Per-artifact raw linker arguments (`--link-arg`).
+    linkArgs:   []str                  = [],
+    /// Explicit output file path (`.none` uses `build/<target>/<mode>/<name>`).
+    outPath:    Option(str)            = .none,
+    /// Optional C header output path for `@export` symbols.
+    emitHeader: Option(str)            = .none,
+}
+
+/// A resolved build artifact with its own isolated compilation options, defines, and native links.
+Artifact :: struct {
+    name:       str,
+    kind:       OutputKind     = .executable,
+    rootDir:    str            = ".",
+    entry:      str            = "main.dk",
+    options:    CompileOptions = .{},
+    defines:    []Constant     = [],
+    links:      []LinkSpec     = [],
+    linkArgs:   []str          = [],
+    outPath:    Option(str)    = .none,
+    emitHeader: Option(str)    = .none,
+}
+
+extend Artifact {
+    /// Creates a new executable artifact with default options.
+    executable :: fn(name: str, entry: str = "main.dk", rootDir: str = ".") -> Self from(name, entry, rootDir) = .{
+        name,
+        kind = .executable,
+        rootDir,
+        entry,
+        options = CompileOptions.default(),
+        defines = [],
+        links = [],
+        linkArgs = [],
+        outPath = .none,
+        emitHeader = .none,
+    }
+
+    /// Creates a new artifact from [`spec`] inheriting [`defaults`] where unset.
+    fromSpec :: fn(spec: ArtifactSpec, defaultRoot: str, defaults: CompileOptions) -> Self from(spec, defaultRoot, defaults) = .{
+        name = spec.name,
+        kind = spec.kind,
+        rootDir = spec.rootDir.unwrapOr(defaultRoot),
+        entry = spec.entry,
+        options = spec.options.unwrapOr(defaults),
+        defines = spec.defines,
+        links = spec.links,
+        linkArgs = spec.linkArgs,
+        outPath = spec.outPath,
+        emitHeader = spec.emitHeader,
+    }
+}
+
+/// Handle identifying an artifact registered in a [`Workspace`].
+ArtifactId :: struct {
+    index: usize,
+}
+
+/// Raw string flag wrapper (used for linker/LLVM escape-hatch lists).
+RawFlag :: struct {
+    text: str,
+}
+
+/// The project workspace passed to `build :: fn(w: inout Workspace)` in `build.dk`.
+Workspace :: struct {
+    /// The name of the project folder being built.
+    folder:     str,
+    /// Host target triple provided by the driver.
+    hostTarget: str,
+    /// How many packages were declared.
+    packages:   usize,
+    /// The package's name, source root folder, and default entry file.
+    name:       str,
+    path:       str,
+    entry:      str,
+    /// Workspace-wide typed compilation options.
+    options:    CompileOptions,
+    /// Declared build artifacts (executables and libraries).
+    artifacts:  Vec(Artifact),
+    /// Workspace-wide compile-time constants inherited by all artifacts.
+    constants:  Vec(Constant),
+    /// Workspace-wide native library links inherited by all artifacts.
+    links:      Vec(LinkSpec),
+    /// Workspace-wide raw linker arguments inherited by all artifacts.
+    linkArgs:   Vec(RawFlag),
+    /// Workspace-wide raw LLVM backend arguments inherited by all artifacts.
+    llvmArgs:   Vec(RawFlag),
+    /// The executable `dark run` runs when none is named; empty when unset.
+    chosen:     str,
+    /// Optional explicit output path override (set via `-o`/`--output` or `w.setOutput(...)`).
+    output:     Option(str),
+    /// Raw CLI words before `--` (used by [`Workspace.option`]).
+    words:      []str,
+}
+
+extend Workspace {
+    /// Creates an empty workspace for the folder named [`folder`].
+    new :: fn(folder: str, hostTarget: str = "") -> Self from(folder, hostTarget) = .{
+        folder,
+        hostTarget,
+        packages = 0,
+        name = "",
+        path = ".",
+        entry = "main.dk",
+        options = CompileOptions.default(),
+        artifacts = .new(),
+        constants = .new(),
+        links = .new(),
+        linkArgs = .new(),
+        llvmArgs = .new(),
+        chosen = "",
+        output = .none,
+        words = [],
+    }
+
+    /// Declares the project's package root folder and default entry file.
+    package :: fn(inout self, name: str = "", path: str = ".", entry: str = "main.dk") {
+        self.packages += 1
+        self.name = if name.isEmpty() { self.folder } else { name }
+        self.path = path
+        self.entry = entry
+    }
+
+    /// Adds a typed executable artifact to the workspace and returns its [`ArtifactId`].
+    addExecutable :: fn(inout self, spec: ArtifactSpec) -> ArtifactId {
+        idx := self.artifacts.len()
+        a := Artifact.fromSpec(spec, self.path, self.options)
+        a.kind = .executable
+        self.artifacts.push(a)
+        return .{ index = idx }
+    }
+
+    /// Convenience helper for adding an executable with its name and entry file.
+    executable :: fn(inout self, name: str, entry: str) {
+        _ = self.addExecutable(.{ name, entry })
+    }
+
+    /// Adds a typed library artifact (`.sharedLibrary` or `.staticLibrary`) and returns its [`ArtifactId`].
+    addLibrary :: fn(inout self, spec: ArtifactSpec) -> ArtifactId {
+        idx := self.artifacts.len()
+        a := Artifact.fromSpec(spec, self.path, self.options)
+        if a.kind == .executable {
+            a.kind = .sharedLibrary
+        }
+        self.artifacts.push(a)
+        return .{ index = idx }
+    }
+
+    /// Replaces the workspace-wide typed [`CompileOptions`].
+    setOptions :: fn(inout self, opts: CompileOptions) {
+        self.options = opts
+    }
+
+    /// Sets the workspace [`BuildMode`] (`.debug`, `.release`, `.profile`, `.test`).
+    setMode :: fn(inout self, mode: BuildMode) {
+        self.options.mode = mode
+    }
+
+    /// Sets the workspace [`OptLevel`] override.
+    setOpt :: fn(inout self, opt: OptLevel) {
+        self.options.opt = .some(opt)
+    }
+
+    /// Sets the workspace [`TargetQuery`].
+    setTarget :: fn(inout self, target: TargetQuery) {
+        self.options.target = target
+    }
+
+    /// Sets the workspace [`Backend`] (e.g. `.llvm(.{ lto = .thin, cpu = .some("native") })`).
+    setBackend :: fn(inout self, backend: Backend) {
+        self.options.backend = backend
+    }
+
+    /// Sets the workspace [`LlvmConfig`] directly.
+    setLlvm :: fn(inout self, llvm: LlvmConfig) {
+        self.options.backend = .llvm(llvm)
+    }
+
+    /// Appends a raw LLVM backend option string inherited by all artifacts.
+    addLlvmArg :: fn(inout self, arg: str) {
+        self.llvmArgs.push(.{ text = arg })
+    }
+
+    /// Sets the workspace [`LinkOptions`].
+    setLinkOptions :: fn(inout self, link: LinkOptions) {
+        self.options.link = link
+    }
+
+    /// Sets the workspace [`Linker`].
+    setLinker :: fn(inout self, linker: Linker) {
+        self.options.link.linker = linker
+    }
+
+    /// Sets the workspace [`SafetyMode`].
+    setSafety :: fn(inout self, safety: SafetyMode) {
+        self.options.safety = safety
+    }
+
+    /// Sets the workspace [`FastMathSpec`].
+    setFastMath :: fn(inout self, fm: FastMathSpec) {
+        self.options.fastMath = fm
+    }
+
+    /// Sets the implicit standard library prelude ([`Libs`]).
+    setLibs :: fn(inout self, libs: Libs) {
+        self.options.libs = libs
+    }
+
+    /// Defines a string compile-time constant inherited by all artifacts (`define(str, name)`).
+    define :: fn(inout self, name: str, value: str) {
+        self.constants.push(.{ name, value = .text(value) })
+    }
+
+    /// Defines a typed compile-time constant inherited by all artifacts.
+    defineVal :: fn(inout self, name: str, value: DefineValue) {
+        self.constants.push(.{ name, value })
+    }
+
+    /// Defines an integer compile-time constant (`define(i64, name)`).
+    defineInt :: fn(inout self, name: str, value: i64) {
+        self.constants.push(.{ name, value = .int(value) })
+    }
+
+    /// Defines a boolean compile-time constant (`define(bool, name)`).
+    defineBool :: fn(inout self, name: str, value: bool) {
+        self.constants.push(.{ name, value = .flag(value) })
+    }
+
+    /// Links a dynamic native library into every artifact.
+    link :: fn(inout self, library: str) {
+        self.links.push(.{ name = library, kind = .dynamic })
+    }
+
+    /// Links a typed [`LinkSpec`] (dynamic, static, framework, or searchPath) into every artifact.
+    linkSpec :: fn(inout self, spec: LinkSpec) {
+        self.links.push(spec)
+    }
+
+    /// Links an Apple framework (`-framework <name>`) into every artifact.
+    linkFramework :: fn(inout self, name: str) {
+        self.links.push(.{ name, kind = .framework })
+    }
+
+    /// Adds a native library search directory (`-L<path>`) for every artifact.
+    addLibraryPath :: fn(inout self, path: str) {
+        self.links.push(.{ name = path, kind = .searchPath })
+    }
+
+    /// Appends a raw linker argument string inherited by all artifacts (`--link-arg`).
+    addLinkArg :: fn(inout self, arg: str) {
+        self.linkArgs.push(.{ text = arg })
+    }
+
+    /// Selects the default executable run by `dark run` when no name is given.
+    defaultRun :: fn(inout self, name: str) {
+        self.chosen = name
+    }
+
+    /// Sets the input entry source file for the workspace's default package.
+    setInput :: fn(inout self, path: str) {
+        self.entry = path
+    }
+
+    /// Overrides the output file path for the built artifact (`-o` / `--output`).
+    setOutput :: fn(inout self, path: str) {
+        self.output = .some(path)
+    }
+
+    /// Returns `true` when building in [`BuildMode.release`].
+    isRelease :: fn(self) -> bool = self.options.mode == .release
+
+    /// Returns the active [`BuildMode`].
+    mode :: fn(self) -> BuildMode = self.options.mode
+
+    /// Returns the output directory `build/<target>/<mode>` for the workspace's active options.
+    outDir :: fn(self) -> String {
+        triple := self.options.target.triple(self.hostTarget)
+        modeName := self.options.modeDir()
+        return f"build/{triple}/{modeName}"
+    }
+
+    /// Reads a `-D name=value` / `--define name=value` option from the command line.
+    option :: fn(self, name: str) -> Option(str) {
+        for i in 0..self.words.len() {
+            word := self.words[i]
+            given := if (word == "-D" || word == "--define") && i + 1 < self.words.len() {
+                self.words[i + 1]
+            } else if word.stripPrefix("--define=") is .some(rest) {
+                rest
+            } else if word.stripPrefix("-D") is .some(rest) {
+                rest
+            } else {
+                continue
+            }
+            if given.stripPrefix(name) is .some(rest) {
+                if rest.stripPrefix("=") is .some(value) {
+                    return .some(value)
+                }
+            }
+        }
+        return .none
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `std.cli.Field` Implementations for Typed Build, LLVM & Linker Enums/Structs
+// ---------------------------------------------------------------------------------------------------------------------
+
+// `BuildMode`, `OptLevel`, and `Libs` implement `Field` in `std.cli`.
+
+extend SafetyMode: Field {
+    empty :: fn() -> Self = .auto
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "auto" { self = .auto; return .ok(()) }
+        if text == "on" || text == "true" { self = .on; return .ok(()) }
+        if text == "off" || text == "false" { self = .off; return .ok(()) }
+        return .err("expected auto, on, or off")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend LtoMode: Field {
+    empty :: fn() -> Self = .none
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" || text == "off" { self = .none; return .ok(()) }
+        if text == "thin" { self = .thin; return .ok(()) }
+        if text == "full" || text == "fat" { self = .full; return .ok(()) }
+        return .err("expected none, thin, or full")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend CodeModel: Field {
+    empty :: fn() -> Self = .default
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "default" { self = .default; return .ok(()) }
+        if text == "tiny" { self = .tiny; return .ok(()) }
+        if text == "small" { self = .small; return .ok(()) }
+        if text == "kernel" { self = .kernel; return .ok(()) }
+        if text == "medium" { self = .medium; return .ok(()) }
+        if text == "large" { self = .large; return .ok(()) }
+        return .err("expected default, tiny, small, kernel, medium, or large")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend RelocModel: Field {
+    empty :: fn() -> Self = .default
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "default" { self = .default; return .ok(()) }
+        if text == "static" { self = .static; return .ok(()) }
+        if text == "pic" { self = .pic; return .ok(()) }
+        if text == "dynamic-no-pic" || text == "dynamicNoPic" { self = .dynamicNoPic; return .ok(()) }
+        if text == "ropi" { self = .ropi; return .ok(()) }
+        if text == "rwpi" { self = .rwpi; return .ok(()) }
+        if text == "ropi-rwpi" || text == "ropiRwpi" { self = .ropiRwpi; return .ok(()) }
+        return .err("expected default, static, pic, dynamic-no-pic, ropi, rwpi, or ropi-rwpi")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend FramePointerMode: Field {
+    empty :: fn() -> Self = .nonLeaf
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" { self = .none; return .ok(()) }
+        if text == "non-leaf" || text == "nonLeaf" { self = .nonLeaf; return .ok(()) }
+        if text == "all" { self = .all; return .ok(()) }
+        return .err("expected none, non-leaf, or all")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend DebugInfoLevel: Field {
+    empty :: fn() -> Self = .lineTables
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" || text == "0" { self = .none; return .ok(()) }
+        if text == "line-tables" || text == "lineTables" || text == "1" { self = .lineTables; return .ok(()) }
+        if text == "full" || text == "2" { self = .full; return .ok(()) }
+        return .err("expected none, line-tables, or full")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend Linker: Field {
+    empty :: fn() -> Self = .system
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "system" { self = .system; return .ok(()) }
+        if text == "lld" { self = .lld; return .ok(()) }
+        if text == "mold" { self = .mold; return .ok(()) }
+        if text == "gold" { self = .gold; return .ok(()) }
+        if text == "ld64" { self = .ld64; return .ok(()) }
+        if text == "msvc" { self = .msvc; return .ok(()) }
+        return .err("expected system, lld, mold, gold, ld64, or msvc")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend TargetQuery: Field {
+    empty :: fn() -> Self = .{}
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        parsed := TargetQuery.parse(text) ?? { |e| return .err(e) }
+        self = parsed
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend FastMathSpec: Field {
+    empty :: fn() -> Self = .{}
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" {
+            self = FastMathSpec.none()
+            return .ok(())
+        }
+        if text == "fast" || text == "all" {
+            self = FastMathSpec.fast()
+            return .ok(())
+        }
+        spec := FastMathSpec.none()
+        bytes := text.asBytes()
+        start: usize = 0
+        while start <= bytes.len() {
+            end := start
+            while end < bytes.len() && bytes[end] != 44u8 { // ','
+                end += 1
+            }
+            tok := text.slice(start, end)
+            if tok == "reassoc" { spec.reassoc = true }
+            else if tok == "nnan" || tok == "no-nans" { spec.noNans = true }
+            else if tok == "ninf" || tok == "no-infs" { spec.noInfs = true }
+            else if tok == "nsz" || tok == "no-signed-zeros" { spec.noSignedZeros = true }
+            else if tok == "arcp" || tok == "reciprocal" { spec.reciprocal = true }
+            else if tok == "contract" { spec.contract = true }
+            else if tok == "afn" || tok == "approx" { spec.approxFunctions = true }
+            else if !tok.isEmpty() {
+                return .err("unknown fast-math flag (expected fast, none, reassoc, nnan, ninf, nsz, arcp, contract, afn)")
+            }
+            if end >= bytes.len() {
+                break
+            }
+            start = end + 1
+        }
+        self = spec
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Typed Per-Job Host Bridge (Registered in VM by `crates/driver`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+@private
+@extern(name = "__dark_build_job_new", cc = .c)
+hostJobNew :: fn() -> i64
+
+@private
+@extern(name = "__dark_build_job_options", cc = .c)
+hostJobOptions :: fn(job: i64, mode: i64, opt: i64, safety: i64, fastMathMask: i64, libs: i64, checkOnly: i64) -> i32
+
+@private
+@extern(name = "__dark_build_job_llvm", cc = .c)
+hostJobLlvm :: fn(
+    job: i64,
+    lto: i64,
+    codeModel: i64,
+    relocModel: i64,
+    framePointer: i64,
+    debugInfo: i64,
+    flagsMask: i64,
+    inlineThreshold: i64,
+) -> i32
+
+@private
+@extern(name = "__dark_build_job_llvm_str", cc = .c)
+hostJobLlvmStr :: fn(job: i64, slot: i64, at: Ptr(u8), len: usize) -> i32
+
+@private
+@extern(name = "__dark_build_job_linker", cc = .c)
+hostJobLinker :: fn(job: i64, linker: i64, strip: i64, staticLink: i64, gcSections: i64) -> i32
+
+@private
+@extern(name = "__dark_build_job_link_arg", cc = .c)
+hostJobLinkArg :: fn(job: i64, at: Ptr(u8), len: usize) -> i32
+
+@private
+@extern(name = "__dark_build_job_target", cc = .c)
+hostJobTarget :: fn(job: i64, triple: Ptr(u8), tripleLen: usize) -> i32
+
+@private
+@extern(name = "__dark_build_job_define", cc = .c)
+hostJobDefine :: fn(job: i64, name: Ptr(u8), nameLen: usize, value: Ptr(u8), valueLen: usize) -> i32
+
+@private
+@extern(name = "__dark_build_job_link", cc = .c)
+hostJobLink :: fn(job: i64, kind: i64, name: Ptr(u8), nameLen: usize) -> i32
+
+@private
+@extern(name = "__dark_build_job_header", cc = .c)
+hostJobHeader :: fn(job: i64, path: Ptr(u8), pathLen: usize) -> i32
+
+@private
+@extern(name = "__dark_build_job_doc", cc = .c)
+hostJobDoc :: fn(
+    job: i64,
+    format: i64,
+    checkDocs: i64,
+    doctest: i64,
+    outDir: Ptr(u8), outDirLen: usize,
+    filter: Ptr(u8), filterLen: usize,
+) -> i32
+
+@private
+@extern(name = "__dark_build_job_test", cc = .c)
+hostJobTest :: fn(
+    job: i64,
+    skipSlow: i64,
+    filter: Ptr(u8), filterLen: usize,
+) -> i32
+
+@private
+@extern(name = "__dark_build_test_prepare", cc = .c)
+hostTestPrepare :: fn(
+    job: i64,
+    source: Ptr(u8), sourceLen: usize,
+    sources: Ptr(u8), sourcesLen: usize,
+    binPath: Ptr(u8), binPathLen: usize,
+) -> i64
+
+@private
+@extern(name = "__dark_build_test_meta", cc = .c)
+hostTestMeta :: fn(job: i64, idx: i64, field: i64, dst: Ptr(u8), cap: usize) -> i64
+
+@private
+@extern(name = "__dark_build_test_exec", cc = .c)
+hostTestExec :: fn(job: i64, idx: i64) -> i64
+
+@private
+@extern(name = "__dark_build_test_elapsed_us", cc = .c)
+hostTestElapsedUs :: fn(job: i64, idx: i64) -> i64
+
+@private
+@extern(name = "__dark_build_test_cleanup", cc = .c)
+hostTestCleanup :: fn(job: i64) -> i32
+
+@private
+@extern(name = "__dark_build_job_compile", cc = .c)
+hostJobCompile :: fn(
+    job: i64,
+    kind: i64,
+    source: Ptr(u8), sourceLen: usize,
+    sources: Ptr(u8), sourcesLen: usize,
+    output: Ptr(u8), outputLen: usize,
+) -> i32
+
+@private
+@extern(name = "__dark_build_run_new", cc = .c)
+hostRunNew :: fn() -> i64
+
+@private
+@extern(name = "__dark_build_run_arg", cc = .c)
+hostRunArg :: fn(runId: i64, at: Ptr(u8), len: usize) -> i32
+
+@private
+@extern(name = "__dark_build_run_exec", cc = .c)
+hostRunExec :: fn(runId: i64, at: Ptr(u8), len: usize) -> i32
+
+@private
+@extern(name = "__dark_build_exists", cc = .c)
+hostExists :: fn(at: Ptr(u8), len: usize) -> i32
+
+@private
+@extern(name = "__dark_build_fail", cc = .c)
+hostFail :: fn(at: Ptr(u8), len: usize) -> i32
+
+/// Compiles a single typed [`Artifact`] in an isolated compiler job with zero shared global flag state.
+///
+/// Optionally merges workspace-level [`extraDefines`], [`extraLinks`], [`extraLinkArgs`], [`extraLlvmArgs`],
+/// and optional [`doc`] options before compiling.
+compileArtifact :: fn(
+    artifact: Artifact,
+    outputPath: str,
+    hostTarget: str = "",
+    extraDefines: []Constant = [],
+    extraLinks: []LinkSpec = [],
+    extraLinkArgs: []RawFlag = [],
+    extraLlvmArgs: []RawFlag = [],
+    doc: Option(DocOptions) = .none,
+    testOpts: Option(TestOptions) = .none,
+) -> bool {
+    job := unsafe { hostJobNew() }
+    opts := artifact.options
+    modeTag: i64 = match opts.mode {
+        .debug   => 0,
+        .release => 1,
+        .profile => 2,
+        .test    => 3,
+    }
+    optTag: i64 = match opts.opt {
+        .none => -1,
+        .some(.none)  => 0,
+        .some(.size)  => 1,
+        .some(.speed) => 2,
+    }
+    safetyTag: i64 = match opts.safety {
+        .auto => 0,
+        .on   => 1,
+        .off  => 2,
+    }
+    libsTag: i64 = match opts.libs {
+        .std  => 0,
+        .core => 1,
+        .none => 2,
+    }
+    checkTag: i64 = if opts.checkOnly { 1 } else { 0 }
+    _ = unsafe {
+        hostJobOptions(job, modeTag, optTag, safetyTag, opts.fastMath.toMask().to(i64), libsTag, checkTag)
+    }
+
+    // Backend configuration (LLVM)
+    match opts.backend {
+        .llvm(cfg) => {
+            ltoTag: i64 = match cfg.lto {
+                .none => 0,
+                .thin => 1,
+                .full => 2,
+            }
+            cmTag: i64 = match cfg.codeModel {
+                .default => 0,
+                .tiny    => 1,
+                .small   => 2,
+                .kernel  => 3,
+                .medium  => 4,
+                .large   => 5,
+            }
+            rmTag: i64 = match cfg.relocModel {
+                .default      => 0,
+                .static       => 1,
+                .pic          => 2,
+                .dynamicNoPic => 3,
+                .ropi         => 4,
+                .rwpi         => 5,
+                .ropiRwpi     => 6,
+            }
+            fpTag: i64 = match cfg.framePointer {
+                .none    => 0,
+                .nonLeaf => 1,
+                .all     => 2,
+            }
+            dbgTag: i64 = match cfg.debugInfo {
+                .none       => 0,
+                .lineTables => 1,
+                .full       => 2,
+            }
+            flags: i64 = 0
+            flags = flags | triBoolBits(cfg.vectorizeLoops, 0)
+            flags = flags | triBoolBits(cfg.vectorizeSlp, 2)
+            flags = flags | triBoolBits(cfg.unrollLoops, 4)
+            if cfg.mergeFunctions   { flags = flags | 64 }
+            if cfg.functionSections { flags = flags | 128 }
+            if cfg.dataSections     { flags = flags | 256 }
+            thresh: i64 = match cfg.inlineThreshold {
+                .none    => -1,
+                .some(v) => v.to(i64),
+            }
+            _ = unsafe { hostJobLlvm(job, ltoTag, cmTag, rmTag, fpTag, dbgTag, flags, thresh) }
+
+            // String slots: 0=cpu, 1=tuneCpu, 2=feature, 3=passes, 4=emitLlvmIr, 5=emitAsm, 6=emitObj, 7=rawArg
+            if cfg.cpu is .some(s)        { _ = unsafe { hostJobLlvmStr(job, 0, s.asBytes().asPtr(), s.len()) } }
+            if cfg.tuneCpu is .some(s)    { _ = unsafe { hostJobLlvmStr(job, 1, s.asBytes().asPtr(), s.len()) } }
+            for i in 0..cfg.features.len() {
+                f := cfg.features[i]
+                _ = unsafe { hostJobLlvmStr(job, 2, f.asBytes().asPtr(), f.len()) }
+            }
+            if cfg.passes is .some(s)     { _ = unsafe { hostJobLlvmStr(job, 3, s.asBytes().asPtr(), s.len()) } }
+            if cfg.emitLlvmIr is .some(s) { _ = unsafe { hostJobLlvmStr(job, 4, s.asBytes().asPtr(), s.len()) } }
+            if cfg.emitAsm is .some(s)    { _ = unsafe { hostJobLlvmStr(job, 5, s.asBytes().asPtr(), s.len()) } }
+            if cfg.emitObj is .some(s)    { _ = unsafe { hostJobLlvmStr(job, 6, s.asBytes().asPtr(), s.len()) } }
+            for i in 0..extraLlvmArgs.len() {
+                a := extraLlvmArgs[i].text
+                _ = unsafe { hostJobLlvmStr(job, 7, a.asBytes().asPtr(), a.len()) }
+            }
+            for i in 0..cfg.args.len() {
+                a := cfg.args[i]
+                _ = unsafe { hostJobLlvmStr(job, 7, a.asBytes().asPtr(), a.len()) }
+            }
+        }
+    }
+
+    // Linker configuration
+    lnk := opts.link
+    linkerTag: i64 = match lnk.linker {
+        .system => 0,
+        .lld    => 1,
+        .mold   => 2,
+        .gold   => 3,
+        .ld64   => 4,
+        .msvc   => 5,
+    }
+    _ = unsafe {
+        hostJobLinker(
+            job,
+            linkerTag,
+            if lnk.strip { 1 } else { 0 },
+            if lnk.staticLink { 1 } else { 0 },
+            if lnk.gcSections { 1 } else { 0 },
+        )
+    }
+
+    if !opts.target.isHost() {
+        tripleStr := opts.target.triple(hostTarget)
+        tv := tripleStr.view()
+        _ = unsafe { hostJobTarget(job, tv.asBytes().asPtr(), tv.len()) }
+    }
+
+    for i in 0..extraDefines.len() {
+        c := extraDefines[i]
+        valStr := c.value.toString()
+        vv := valStr.view()
+        _ = unsafe { hostJobDefine(job, c.name.asBytes().asPtr(), c.name.len(), vv.asBytes().asPtr(), vv.len()) }
+    }
+    for i in 0..artifact.defines.len() {
+        c := artifact.defines[i]
+        valStr := c.value.toString()
+        vv := valStr.view()
+        _ = unsafe { hostJobDefine(job, c.name.asBytes().asPtr(), c.name.len(), vv.asBytes().asPtr(), vv.len()) }
+    }
+
+    for i in 0..lnk.deps.len() {
+        l := lnk.deps[i]
+        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+    }
+    for i in 0..extraLinks.len() {
+        l := extraLinks[i]
+        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+    }
+    for i in 0..artifact.links.len() {
+        l := artifact.links[i]
+        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+    }
+
+    for i in 0..lnk.args.len() {
+        a := lnk.args[i]
+        _ = unsafe { hostJobLinkArg(job, a.asBytes().asPtr(), a.len()) }
+    }
+    for i in 0..extraLinkArgs.len() {
+        a := extraLinkArgs[i].text
+        _ = unsafe { hostJobLinkArg(job, a.asBytes().asPtr(), a.len()) }
+    }
+    for i in 0..artifact.linkArgs.len() {
+        a := artifact.linkArgs[i]
+        _ = unsafe { hostJobLinkArg(job, a.asBytes().asPtr(), a.len()) }
+    }
+
+    if artifact.emitHeader is .some(hdr) {
+        _ = unsafe { hostJobHeader(job, hdr.asBytes().asPtr(), hdr.len()) }
+    }
+
+    if doc is .some(d) {
+        fmtTag: i64 = match d.format {
+            .html     => 0,
+            .markdown => 1,
+            .json     => 2,
+        }
+        outDir := d.outDir.unwrapOr("")
+        flt := d.filter.unwrapOr("")
+        _ = unsafe {
+            hostJobDoc(
+                job,
+                fmtTag,
+                if d.checkDocs { 1 } else { 0 },
+                if d.doctest { 1 } else { 0 },
+                outDir.asBytes().asPtr(), outDir.len(),
+                flt.asBytes().asPtr(), flt.len(),
+            )
+        }
+    }
+
+    if testOpts is .some(t) {
+        flt := t.filter.unwrapOr("")
+        _ = unsafe {
+            hostJobTest(
+                job,
+                if t.skipSlow { 1 } else { 0 },
+                flt.asBytes().asPtr(), flt.len(),
+            )
+        }
+    }
+
+    kindTag: i64 = match artifact.kind {
+        .executable    => 0,
+        .staticLibrary => 1,
+        .sharedLibrary => 2,
+    }
+    srcPath := joinPath(artifact.rootDir, artifact.entry)
+    sv := srcPath.view()
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+    built := unsafe {
+        hostJobCompile(
+            job,
+            kindTag,
+            sv.asBytes().asPtr(), sv.len(),
+            sourcesDir.asBytes().asPtr(), sourcesDir.len(),
+            outputPath.asBytes().asPtr(), outputPath.len(),
+        )
+    }
+    return built != 0
+}
+
+/// Compiles and runs a test suite for [`artifact`] with 100% pure-Dark live reporting via
+/// `std.testing` and `std.term`.
+runTestSuite :: fn(
+    artifact: Artifact,
+    outDir: str,
+    hostTarget: str = "",
+    extraDefines: []Constant = [],
+    extraLinks: []LinkSpec = [],
+    extraLinkArgs: []RawFlag = [],
+    testOpts: TestOptions = .{},
+) -> bool {
+    caps := term.stdoutCaps()
+    srcPath := joinPath(artifact.rootDir, artifact.entry)
+    sv := srcPath.view()
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+    binPath := f"{outDir}/{artifact.name}_tests"
+    bv := binPath.view()
+
+    testing.printCompiling(artifact.entry, caps)
+
+    job := unsafe { hostJobNew() }
+    opts := artifact.options
+    modeTag: i64 = match opts.mode {
+        .debug   => 0,
+        .release => 1,
+        .profile => 2,
+        .test    => 3,
+    }
+    _ = unsafe { hostJobOptions(job, modeTag, -1, 1, opts.fastMath.toMask().to(i64), 0, 0) }
+    flt := testOpts.filter.unwrapOr("")
+    _ = unsafe {
+        hostJobTest(job, if testOpts.skipSlow { 1 } else { 0 }, flt.asBytes().asPtr(), flt.len())
+    }
+    for i in 0..extraDefines.len() {
+        c := extraDefines[i]
+        valStr := c.value.toString()
+        vv := valStr.view()
+        _ = unsafe { hostJobDefine(job, c.name.asBytes().asPtr(), c.name.len(), vv.asBytes().asPtr(), vv.len()) }
+    }
+    for i in 0..artifact.defines.len() {
+        c := artifact.defines[i]
+        valStr := c.value.toString()
+        vv := valStr.view()
+        _ = unsafe { hostJobDefine(job, c.name.asBytes().asPtr(), c.name.len(), vv.asBytes().asPtr(), vv.len()) }
+    }
+    for i in 0..extraLinks.len() {
+        l := extraLinks[i]
+        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+    }
+    for i in 0..artifact.links.len() {
+        l := artifact.links[i]
+        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+    }
+    for i in 0..extraLinkArgs.len() {
+        a := extraLinkArgs[i].text
+        _ = unsafe { hostJobLinkArg(job, a.asBytes().asPtr(), a.len()) }
+    }
+
+    count := unsafe {
+        hostTestPrepare(
+            job,
+            sv.asBytes().asPtr(), sv.len(),
+            sourcesDir.asBytes().asPtr(), sourcesDir.len(),
+            bv.asBytes().asPtr(), bv.len(),
+        )
+    }
+    if count < 0 {
+        return false
+    }
+
+    n := count.to(usize, .wrap)
+    testing.printHeader(artifact.entry, n, caps)
+    if n == 0 {
+        testing.printSummary(0, 0, 0, 0u64, 48, caps)
+        _ = unsafe { hostTestCleanup(job) }
+        return true
+    }
+
+    // Pre-scan max label width for clean right-aligned durations.
+    maxLabel: usize = 28
+    nameBuf: [256]u8 = _
+    ignBuf: [256]u8 = _
+    panBuf: [256]u8 = _
+    detailBuf: [1024]u8 = _
+    for i in 0..n {
+        idx := i.to(i64)
+        nlen := unsafe { hostTestMeta(job, idx, 0, Ptr.of(nameBuf).cast(u8), 256usize) }
+        slow := unsafe { hostTestMeta(job, idx, 3, Ptr.of(nameBuf).cast(u8), 0usize) } != 0
+        plen := unsafe { hostTestMeta(job, idx, 2, Ptr.of(panBuf).cast(u8), 256usize) }
+        extra: usize = if slow { 7 } else if plen >= 0 { 9 } else { 0 }
+        w := (if nlen > 0 { nlen.to(usize, .wrap) } else { 0 }) + extra
+        if w > maxLabel { maxLabel = w }
+    }
+
+    passed: usize = 0
+    failed: usize = 0
+    skipped: usize = 0
+    totalUs: u64 = 0
+    failedIndices := Vec(usize).new()
+
+    for i in 0..n {
+        idx := i.to(i64)
+        nlen := unsafe { hostTestMeta(job, idx, 0, Ptr.of(nameBuf).cast(u8), 256usize) }
+        name := if nlen > 0 {
+            unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(nameBuf).cast(u8), nlen.to(usize, .wrap))) }
+        } else {
+            ""
+        }
+        slow := unsafe { hostTestMeta(job, idx, 3, Ptr.of(nameBuf).cast(u8), 0usize) } != 0
+        ilen := unsafe { hostTestMeta(job, idx, 1, Ptr.of(ignBuf).cast(u8), 256usize) }
+        plen := unsafe { hostTestMeta(job, idx, 2, Ptr.of(panBuf).cast(u8), 256usize) }
+
+        if ilen >= 0 {
+            skipped += 1
+            reason := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(ignBuf).cast(u8), ilen.to(usize, .wrap))) }
+            testing.printResult(name, .skipped, reason = reason, padWidth = maxLabel, caps = caps)
+            continue
+        }
+        if testOpts.skipSlow && slow {
+            skipped += 1
+            testing.printResult(name, .skipped, reason = "slow", padWidth = maxLabel, caps = caps)
+            continue
+        }
+
+        // Show live running indicator before spawning this test's isolated process!
+        testing.printRunning(name, caps)
+        ok := unsafe { hostTestExec(job, idx) } != 0
+        us := unsafe { hostTestElapsedUs(job, idx) }.to(u64, .wrap)
+        totalUs += us
+
+        tag := if slow { " (slow)" } else if plen >= 0 { " (panics)" } else { "" }
+        if ok {
+            passed += 1
+            testing.printResult(name, .passed, tag = tag, elapsedUs = us, padWidth = maxLabel, caps = caps)
+        } else {
+            failed += 1
+            failedIndices.push(i)
+            testing.printResult(name, .failed, elapsedUs = us, padWidth = maxLabel, caps = caps)
+        }
+    }
+
+    // Print failure boxes for any failed tests.
+    for fi in 0..failedIndices.len() {
+        idx := failedIndices[fi].to(i64)
+        nlen := unsafe { hostTestMeta(job, idx, 0, Ptr.of(nameBuf).cast(u8), 256usize) }
+        dlen := unsafe { hostTestMeta(job, idx, 4, Ptr.of(detailBuf).cast(u8), 1024usize) }
+        if nlen > 0 && dlen > 0 {
+            name := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(nameBuf).cast(u8), nlen.to(usize, .wrap))) }
+            detail := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(detailBuf).cast(u8), dlen.to(usize, .wrap))) }
+            testing.printFailureBox(name, detail, caps)
+        }
+    }
+
+    ruleW := if maxLabel + 14 > 48 { maxLabel + 14 } else { 48 }
+    testing.printSummary(passed, failed, skipped, totalUs, ruleW, caps)
+    _ = unsafe { hostTestCleanup(job) }
+    return failed == 0
+}
+
+/// Runs a built executable at [`path`] with [`args`], returning its exit code.
+runBinary :: fn(path: str, args: []str = []) -> i32 {
+    rid := unsafe { hostRunNew() }
+    for i in 0..args.len() {
+        a := args[i]
+        _ = unsafe { hostRunArg(rid, a.asBytes().asPtr(), a.len()) }
+    }
+    return unsafe { hostRunExec(rid, path.asBytes().asPtr(), path.len()) }
+}
+
+/// Returns `true` if [`path`] exists relative to the project root.
+pathExists :: fn(path: str) -> bool = unsafe { hostExists(path.asBytes().asPtr(), path.len()) } != 0
+
+/// Reports a build error message and marks the build as failed.
+fail :: fn(message: str) {
+    _ = unsafe { hostFail(message.asBytes().asPtr(), message.len()) }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Composable Default Build Parts & Default Runner (`std.build.default`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Parts of the default build that a project's `build.dk` may opt out of via `default(&w, except = [...])`.
+DefaultPart :: enum: u8 {
+    /// Discover the default package (`main.dk` or `src/main.dk`) and synthesize its default executable.
+    packages,
+    /// Grant declared permissions to dependencies (placeholder until `package.dk` permissions land).
+    grants,
+    /// Standard `main` entry-point wrappers.
+    entry,
+    /// Built-in `dark test` command.
+    test,
+    /// Built-in `dark doc` command.
+    doc,
+}
+
+/// High-level subcommand being executed by the driver.
+CommandKind :: enum: u8 {
+    build,
+    run,
+    check,
+    doc,
+    test,
+    custom,
+}
+
+extend DocFormat: Field {
+    empty :: fn() -> Self = .html
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "html" { self = .html; return .ok(()) }
+        if text == "markdown" || text == "md" { self = .markdown; return .ok(()) }
+        if text == "json" { self = .json; return .ok(()) }
+        return .err("expected html, markdown (md), or json")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+/// Typed CLI options for `dark build` and `dark run`, parsed directly by `std.cli`.
+CliOptions :: struct {
+    /// Build in release mode (shortcut for `--mode release`).
+    release: bool = false,
+
+    /// Build profile (`debug`, `release`, `profile`, `test`).
+    mode: Option(BuildMode) = .none,
+
+    /// Optimization level (`none`, `size`, `speed`).
+    opt: Option(OptLevel) = .none,
+
+    /// Cross-compilation target (e.g. `x86_64-linux-musl`, `aarch64-macos`).
+    target: Option(TargetQuery) = .none,
+
+    /// Runtime safety checks (`auto`, `on`, `off`).
+    safety: Option(SafetyMode) = .none,
+
+    /// Floating-point fast-math (`fast`, `none`, or comma-separated `nnan,ninf,nsz,arcp,contract,afn,reassoc`).
+    fastMath: Option(FastMathSpec) = .none,
+
+    /// Implicit standard library prelude (`std`, `core`, `none`).
+    lib: Option(Libs) = .none,
+
+    /// Typecheck only without emitting binaries.
+    check: bool = false,
+
+    /// LLVM link-time optimization (`none`, `thin`, `full`).
+    lto: Option(LtoMode) = .none,
+
+    /// LLVM target CPU name (e.g. `native`, `apple-m4`, `x86-64-v3`).
+    cpu: Option(str) = .none,
+
+    /// LLVM code model (`default`, `tiny`, `small`, `kernel`, `medium`, `large`).
+    codeModel: Option(CodeModel) = .none,
+
+    /// LLVM relocation model (`default`, `static`, `pic`, `dynamic-no-pic`, `ropi`, `rwpi`, `ropi-rwpi`).
+    relocModel: Option(RelocModel) = .none,
+
+    /// LLVM frame-pointer policy (`none`, `non-leaf`, `all`).
+    framePointer: Option(FramePointerMode) = .none,
+
+    /// LLVM debug info level (`none`, `line-tables`, `full`).
+    debugInfo: Option(DebugInfoLevel) = .none,
+
+    /// LLVM inline cost threshold override.
+    inlineThreshold: Option(u32) = .none,
+
+    /// Raw LLVM backend option (repeatable).
+    #[cli.opt(valueName = "ARG")]
+    llvmArg: Vec(str),
+
+    /// Linker selection (`system`, `lld`, `mold`, `gold`, `ld64`, `msvc`).
+    linker: Option(Linker) = .none,
+
+    /// Strip debug symbols from linked outputs.
+    strip: bool = false,
+
+    /// Garbage-collect unused sections at link time.
+    gcSections: bool = false,
+
+    /// Native library to link (repeatable).
+    #[cli.opt(short = 'l', long = "link", valueName = "LIB")]
+    link: Vec(str),
+
+    /// Raw linker flag forwarded via `--link-arg` (repeatable).
+    #[cli.opt(valueName = "ARG")]
+    linkArg: Vec(str),
+
+    /// Compile-time constant `NAME=VALUE` (repeatable).
+    #[cli.opt(short = 'D', long = "define", valueName = "NAME=VALUE")]
+    define: Vec(str),
+
+    /// Input `.dk` source file to compile directly.
+    #[cli.opt(short = 'i', long = "input", valueName = "FILE")]
+    input: Option(str) = .none,
+
+    /// Output file path for the compiled artifact.
+    #[cli.opt(short = 'o', long = "output", valueName = "PATH")]
+    output: Option(str) = .none,
+
+    /// Documentation output directory (`dark doc`).
+    #[cli.opt(valueName = "DIR")]
+    docOut: Option(str) = .none,
+
+    /// Documentation format (`html`, `markdown`).
+    docFormat: Option(DocFormat) = .none,
+
+    /// Check doc comments and links (`dark doc`).
+    checkDocs: bool = false,
+
+    /// Run fenced doc examples (`dark doc`).
+    doctest: bool = false,
+
+    /// Substring filter for `--doctest`.
+    #[cli.opt(valueName = "SUBSTR")]
+    doctestFilter: Option(str) = .none,
+
+    /// Skip tests marked `#[test(slow = true)]` (`dark test`).
+    skipSlow: bool = false,
+
+    /// Executable name, test filter, or `.dk` source file.
+    #[cli.pos(valueName = "TARGET")]
+    name: Option(str) = .none,
+}
+
+/// Active build runner state shared across `start` -> `build` -> `finish`.
+Runner :: struct {
+    w:           Workspace,
+    command:     CommandKind,
+    commandName: str,
+    chosen:      Option(str),
+    input:       Option(str),
+    output:      Option(str),
+    docOptions:  Option(DocOptions),
+    testOptions: Option(TestOptions),
+    runArgs:     []str,
+    done:        bool,
+    status:      i32,
+}
+
+/// Default package discovery: registers `main.dk` or `src/main.dk` if present.
+defaultPackages :: fn(w: inout Workspace) {
+    if pathExists("main.dk") {
+        w.package(path = ".", entry = "main.dk")
+    } else if pathExists("src/main.dk") {
+        w.package(path = "src", entry = "main.dk")
+    }
+}
+
+/// Applies all default build parts not listed in [`except`].
+///
+/// A project's `build.dk` can call `std.build.default(&w)` (or `std.build.default(&w, except = [.doc])`)
+/// and then layer its own defines, links, options, or extra artifacts on top.
+default :: fn(w: inout Workspace, except: []DefaultPart = []) {
+    if !hasPart(except, .packages) {
+        defaultPackages(&w)
+    }
+}
+
+/// Parses driver arguments (`[exe, command, folder, hostTarget, ...userArgs]`) into a [`Runner`].
+start :: fn(args: []str) -> Runner {
+    cmdStr := if args.len() > 1 { args[1] } else { "build" }
+    folder := if args.len() > 2 { args[2] } else { "app" }
+    hostTriple := if args.len() > 3 { args[3] } else { "" }
+
+    cmd: CommandKind = if cmdStr == "run" {
+        CommandKind.run
+    } else if cmdStr == "check" {
+        CommandKind.check
+    } else if cmdStr == "doc" {
+        CommandKind.doc
+    } else if cmdStr == "test" {
+        CommandKind.test
+    } else if cmdStr == "build" {
+        CommandKind.build
+    } else {
+        CommandKind.custom
+    }
+    w := Workspace.new(folder, hostTarget = hostTriple)
+
+    // Split user args at `--`: words before `--` go to `std.cli`, words after go to the built executable.
+    splitAt := args.len()
+    for i in 4..args.len() {
+        if args[i] == "--" {
+            splitAt = i
+            break
+        }
+    }
+
+    runArgs := if splitAt + 1 < args.len() { args.slice(splitAt + 1, args.len()) } else { [] }
+    buildWords := if args.len() > 4 { args.slice(4, splitAt) } else { [] }
+    w.words = buildWords
+
+    // `std.cli.parse` skips index 0 as argv[0]; slicing from index 3 (`hostTarget`) hands it `args[4..splitAt]`.
+    cliInput := if args.len() > 3 { args.slice(3, splitAt) } else { [] }
+
+    cmdLabel := match cmd {
+        .run    => "dark run",
+        .check  => "dark check",
+        .doc    => "dark doc",
+        .test   => "dark test",
+        .build  => "dark build",
+        .custom => "dark",
+    }
+    cmdAbout := match cmd {
+        .run    => "Build and run a Dark executable",
+        .check  => "Typecheck a Dark project without emitting binaries",
+        .doc    => "Generate, check, or test Dark documentation",
+        .test   => "Run project tests",
+        .build  => "Build a Dark project",
+        .custom => "Run a custom build command",
+    }
+
+    parsed := cli.parse(CliOptions, cliInput, .{
+        name = cmdLabel,
+        about = cmdAbout,
+    }) ?? { |err|
+        code := cli.report(err)
+        return .{
+            w,
+            command = cmd,
+            commandName = cmdStr,
+            chosen = .none,
+            input = .none,
+            output = .none,
+            docOptions = .none,
+            testOptions = .none,
+            runArgs,
+            done = true,
+            status = code,
+        }
+    }
+
+    // Apply typed CLI options onto the workspace's `CompileOptions`.
+    opts := CompileOptions.default()
+    if parsed.release {
+        opts.mode = .release
+    }
+    if parsed.mode is .some(m) {
+        opts.mode = m
+    }
+    opts.opt = parsed.opt
+    if parsed.target is .some(t) {
+        opts.target = t
+    }
+    if parsed.safety is .some(s) {
+        opts.safety = s
+    }
+    if parsed.fastMath is .some(fm) {
+        opts.fastMath = fm
+    }
+    if parsed.lib is .some(l) {
+        opts.libs = l
+    }
+    opts.checkOnly = parsed.check || cmd == .check
+
+    docOpts: Option(DocOptions) = if cmd == .doc || parsed.docOut.isSome() || parsed.checkDocs || parsed.doctest {
+        .some(.{
+            outDir = parsed.docOut,
+            format = parsed.docFormat.unwrapOr(.html),
+            checkDocs = parsed.checkDocs,
+            doctest = parsed.doctest,
+            filter = parsed.doctestFilter,
+        })
+    } else {
+        .none
+    }
+
+    if cmd == .test {
+        opts.mode = .test
+        opts.safety = .on
+    }
+    testOpts: Option(TestOptions) = if cmd == .test {
+        flt: Option(str) = match parsed.name {
+            .some(n) if !n.endsWith(".dk") => .some(n),
+            _ => .none,
+        }
+        Option(TestOptions).some(.{
+            filter = flt,
+            skipSlow = parsed.skipSlow,
+        })
+    } else {
+        .none
+    }
+
+    // Apply LLVM backend configuration.
+    llvm := LlvmConfig.default()
+    if parsed.lto is .some(lto) { llvm.lto = lto }
+    llvm.cpu = parsed.cpu
+    if parsed.codeModel is .some(cm) { llvm.codeModel = cm }
+    if parsed.relocModel is .some(rm) { llvm.relocModel = rm }
+    if parsed.framePointer is .some(fp) { llvm.framePointer = fp }
+    if parsed.debugInfo is .some(di) { llvm.debugInfo = di }
+    if parsed.inlineThreshold is .some(t) { llvm.inlineThreshold = .some(t) }
+    opts.backend = .llvm(llvm)
+    for i in 0..parsed.llvmArg.len() {
+        w.addLlvmArg(parsed.llvmArg[i])
+    }
+
+    // Apply linker configuration.
+    lnk := LinkOptions.default()
+    if parsed.linker is .some(lk) { lnk.linker = lk }
+    lnk.strip = parsed.strip
+    lnk.gcSections = parsed.gcSections
+    opts.link = lnk
+    w.setOptions(opts)
+
+    // Apply CLI `-l`, `--link-arg`, and `-D NAME=VALUE`.
+    for i in 0..parsed.link.len() {
+        w.link(parsed.link[i])
+    }
+    for i in 0..parsed.linkArg.len() {
+        w.addLinkArg(parsed.linkArg[i])
+    }
+    for i in 0..parsed.define.len() {
+        def := parsed.define[i]
+        eqPos := findByte(def, 61u8) // '='
+        if eqPos is .some(pos) {
+            w.define(def.slice(0, pos), def.slice(pos + 1, def.len()))
+        } else {
+            w.define(def, "true")
+        }
+    }
+
+    if parsed.output is .some(outPath) {
+        w.setOutput(outPath)
+    }
+
+    return .{
+        w,
+        command = cmd,
+        commandName = cmdStr,
+        chosen = parsed.name,
+        input = parsed.input,
+        output = parsed.output,
+        docOptions = docOpts,
+        testOptions = testOpts,
+        runArgs,
+        done = false,
+        status = 0,
+    }
+}
+
+/// Compiles all declared artifacts (for `dark build` / `dark check` / `dark doc` / `dark test`) or
+/// compiles and runs the selected executable (for `dark run`).
+finish :: fn(r: inout Runner) {
+    if r.command == .custom {
+        msg := f"unknown command `{r.commandName}` (define it in build.dk or run `dark --help`)"
+        fail(msg.view())
+        r.status = 1
+        return
+    }
+    // Handle explicit `-i <file>` or positional `file.dk` directly.
+    directInput: Option(str) = match r.input {
+        .some(f) => .some(f),
+        .none => match r.chosen {
+            .some(named) if named.endsWith(".dk") => .some(named),
+            _ => .none,
+        },
+    }
+    if directInput is .some(named) {
+        if !pathExists(named) {
+            msg := f"there is no `{named}`"
+            fail(msg.view())
+            r.status = 1
+            return
+        }
+        stem := if named.endsWith(".dk") { named.slice(0, named.len() - 3) } else { named }
+        outDir := r.w.outDir()
+        outPath: String = match r.output {
+            .some(p) => f"{p}",
+            .none => match r.w.output {
+                .some(p) => f"{p}",
+                .none => f"{outDir}/{stem}",
+            },
+        }
+        art := Artifact.executable(stem, entry = named)
+        art.options = r.w.options
+        if r.command == .test {
+            if !runTestSuite(
+                art,
+                outDir.view(),
+                hostTarget = r.w.hostTarget,
+                extraDefines = r.w.constants.asSlice(),
+                extraLinks = r.w.links.asSlice(),
+                extraLinkArgs = r.w.linkArgs.asSlice(),
+                testOpts = r.testOptions.unwrapOr(.{}),
+            ) {
+                r.status = 1
+            }
+            return
+        }
+        if !compileArtifact(
+            art,
+            outPath.view(),
+            hostTarget = r.w.hostTarget,
+            extraDefines = r.w.constants.asSlice(),
+            extraLinks = r.w.links.asSlice(),
+            extraLinkArgs = r.w.linkArgs.asSlice(),
+            extraLlvmArgs = r.w.llvmArgs.asSlice(),
+            doc = r.docOptions,
+            testOpts = r.testOptions,
+        ) {
+            r.status = 1
+            return
+        }
+        if r.command == .run && !r.w.options.checkOnly {
+            r.status = runBinary(outPath.view(), r.runArgs)
+        }
+        return
+    }
+
+    // If no explicit artifacts were added, synthesize the default executable from the package's entry.
+    if r.w.artifacts.len() == 0 {
+        if r.w.packages == 0 {
+            fail("there is no `main.dk`")
+            r.status = 1
+            return
+        }
+        execName := if r.w.name.isEmpty() { r.w.folder } else { r.w.name }
+        _ = r.w.addExecutable(.{ name = execName, entry = r.w.entry })
+    }
+
+    outDir := r.w.outDir()
+    outOverride := match r.output {
+        .some(p) => Option(str).some(p),
+        .none    => r.w.output,
+    }
+
+    if r.command == .build || r.command == .check || r.command == .doc || r.command == .test {
+        if r.command != .test && r.chosen is .some(want) {
+            idx := findArtifact(r.w.artifacts.asSlice(), want) ?? {
+                msg := unknownArtifactMessage(want, r.w.artifacts.asSlice())
+                fail(msg.view())
+                r.status = 1
+                return
+            }
+            art := r.w.artifacts[idx]
+            outPath := resolveOutPath(art, outDir.view(), outOverride)
+            if !compileArtifact(
+                art,
+                outPath.view(),
+                hostTarget = r.w.hostTarget,
+                extraDefines = r.w.constants.asSlice(),
+                extraLinks = r.w.links.asSlice(),
+                extraLinkArgs = r.w.linkArgs.asSlice(),
+                extraLlvmArgs = r.w.llvmArgs.asSlice(),
+                doc = r.docOptions,
+            testOpts = r.testOptions,
+            ) {
+                r.status = 1
+            }
+            return
+        }
+
+        for i in 0..r.w.artifacts.len() {
+            art := r.w.artifacts[i]
+            if r.command == .test {
+                if !runTestSuite(
+                    art,
+                    outDir.view(),
+                    hostTarget = r.w.hostTarget,
+                    extraDefines = r.w.constants.asSlice(),
+                    extraLinks = r.w.links.asSlice(),
+                    extraLinkArgs = r.w.linkArgs.asSlice(),
+                    testOpts = r.testOptions.unwrapOr(.{}),
+                ) {
+                    r.status = 1
+                    return
+                }
+                continue
+            }
+            effOut := if r.w.artifacts.len() == 1 { outOverride } else { Option(str).none }
+            outPath := resolveOutPath(art, outDir.view(), effOut)
+            if !compileArtifact(
+                art,
+                outPath.view(),
+                hostTarget = r.w.hostTarget,
+                extraDefines = r.w.constants.asSlice(),
+                extraLinks = r.w.links.asSlice(),
+                extraLinkArgs = r.w.linkArgs.asSlice(),
+                extraLlvmArgs = r.w.llvmArgs.asSlice(),
+                doc = r.docOptions,
+            testOpts = r.testOptions,
+            ) {
+                r.status = 1
+                return
+            }
+        }
+        return
+    }
+
+    // `dark run`: select requested executable, or `defaultRun`, or the sole executable.
+    targetName := match r.chosen {
+        .some(n) => n,
+        .none => if !r.w.chosen.isEmpty() {
+            r.w.chosen
+        } else if r.w.artifacts.len() == 1 {
+            r.w.artifacts[0].name
+        } else {
+            fail("multiple executables declared; pass a name to `dark run <name>` or set `w.defaultRun(...)`")
+            r.status = 1
+            return
+        },
+    }
+
+    idx := findArtifact(r.w.artifacts.asSlice(), targetName) ?? {
+        msg := unknownArtifactMessage(targetName, r.w.artifacts.asSlice())
+        fail(msg.view())
+        r.status = 1
+        return
+    }
+    art := r.w.artifacts[idx]
+    outPath := resolveOutPath(art, outDir.view(), outOverride)
+    if !compileArtifact(
+        art,
+        outPath.view(),
+        hostTarget = r.w.hostTarget,
+        extraDefines = r.w.constants.asSlice(),
+        extraLinks = r.w.links.asSlice(),
+        extraLinkArgs = r.w.linkArgs.asSlice(),
+        extraLlvmArgs = r.w.llvmArgs.asSlice(),
+    ) {
+        r.status = 1
+        return
+    }
+    if !r.w.options.checkOnly {
+        r.status = runBinary(outPath.view(), r.runArgs)
+    }
+}
+
+/// Runs the complete default build pipeline (`start` -> `default` -> `finish`).
+runDefault :: fn(args: []str) -> i32 {
+    r := start(args)
+    if !r.done {
+        default(&r.w)
+        finish(&r)
+    }
+    return r.status
+}
+
+@private
+hasPart :: fn(parts: []DefaultPart, target: DefaultPart) -> bool {
+    for i in 0..parts.len() {
+        if parts[i] == target {
+            return true
+        }
+    }
+    return false
+}
+
+@private
+findByte :: fn(s: str, needle: u8) -> Option(usize) {
+    bytes := s.asBytes()
+    for i in 0..bytes.len() {
+        if bytes[i] == needle {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+@private
+findArtifact :: fn(artifacts: []Artifact, name: str) -> Option(usize) {
+    for i in 0..artifacts.len() {
+        if artifacts[i].name == name {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+@private
+resolveOutPath :: fn(art: Artifact, outDir: str, outOverride: Option(str)) -> String from(art, outDir, outOverride) {
+    if outOverride is .some(p) {
+        return f"{p}"
+    }
+    if art.outPath is .some(p) {
+        return f"{p}"
+    }
+    return f"{outDir}/{art.name}"
+}
+
+@private
+unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from(name, artifacts) {
+    msg := f"there is no executable `{name}`"
+    if artifacts.len() > 0 {
+        msg.pushStr(": ")
+        for i in 0..artifacts.len() {
+            if i > 0 {
+                msg.pushStr(", ")
+            }
+            msg.pushStr(artifacts[i].name)
+        }
+    }
+    return msg
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Private Helpers
+// ---------------------------------------------------------------------------------------------------------------------
+
+@private
+triBoolBits :: fn(v: Option(bool), shift: u32) -> i64 {
+    code: i64 = match v {
+        .none        => 0,
+        .some(true)  => 1,
+        .some(false) => 2,
+    }
+    return code << shift.to(i64)
+}
+
+@private
+linkKindTag :: fn(k: LinkKind) -> i64 = match k {
+    .dynamic    => 0,
+    .static     => 1,
+    .framework  => 2,
+    .searchPath => 3,
+}
+
+@private
+joinPath :: fn(dir: str, file: str) -> String from(dir, file) {
+    if dir.isEmpty() || dir == "." {
+        return f"{file}"
+    }
+    if dir.endsWith("/") {
+        return f"{dir}{file}"
+    }
+    return f"{dir}/{file}"
+}
+
+@private
+parseArch :: fn(s: str) -> Option(Arch) {
+    if s == "x86_64" || s == "amd64" || s == "x64" { return .some(.x86_64) }
+    if s == "x86" || s == "x86_32" || s == "i386" || s == "i686" { return .some(.x86_32) }
+    if s == "aarch64" || s == "arm64" { return .some(.aarch64) }
+    if s == "arm" || s == "aarch32" { return .some(.aarch32) }
+    if s == "riscv64" { return .some(.riscv64) }
+    if s == "riscv32" { return .some(.riscv32) }
+    if s == "wasm32" { return .some(.wasm32) }
+    if s == "wasm64" { return .some(.wasm64) }
+    if s == "ppc64" || s == "powerpc64" { return .some(.ppc64) }
+    if s == "s390x" || s == "systemz" { return .some(.systemZ) }
+    return .none
+}
+
+@private
+parseOs :: fn(s: str) -> Option(Os) {
+    if s == "linux" { return .some(.linux) }
+    if s == "macos" || s == "darwin" { return .some(.macos) }
+    if s == "windows" { return .some(.windows) }
+    if s == "ios" { return .some(.ios) }
+    if s == "android" { return .some(.android) }
+    if s == "freebsd" { return .some(.freebsd) }
+    if s == "openbsd" { return .some(.openbsd) }
+    if s == "netbsd" { return .some(.netbsd) }
+    if s == "wasi" { return .some(.wasi) }
+    if s == "none" || s == "freestanding" { return .some(.none) }
+    return .none
+}
+
+@private
+parseEnv :: fn(s: str) -> Option(Env) {
+    if s == "gnu" { return .some(.gnu) }
+    if s == "musl" { return .some(.musl) }
+    if s == "msvc" { return .some(.msvc) }
+    if s == "android" { return .some(.android) }
+    if s == "eabi" { return .some(.eabi) }
+    if s == "eabihf" { return .some(.eabihf) }
+    if s == "none" { return .some(.none) }
+    return .none
+}
+
+@private
+archTripleName :: fn(a: Arch) -> str = match a {
+    .x86_64   => "x86_64",
+    .x86_32   => "i686",
+    .aarch64  => "aarch64",
+    .aarch32  => "arm",
+    .riscv64  => "riscv64",
+    .riscv32  => "riscv32",
+    .wasm32   => "wasm32",
+    .wasm64   => "wasm64",
+    .ppc64    => "powerpc64",
+    .systemZ  => "s390x",
+    _         => "unknown",
+}
+
+@private
+osTripleName :: fn(o: Os) -> str = match o {
+    .linux   => "linux",
+    .macos   => "darwin",
+    .darwin  => "darwin",
+    .windows => "windows",
+    .ios     => "ios",
+    .android => "android",
+    .freebsd => "freebsd",
+    .openbsd => "openbsd",
+    .netbsd  => "netbsd",
+    .wasi    => "wasi",
+    .none    => "none",
+    _        => "unknown",
+}
+
+@private
+envTripleName :: fn(e: Env) -> str = match e {
+    .gnu     => "gnu",
+    .musl    => "musl",
+    .msvc    => "msvc",
+    .android => "android",
+    .eabi    => "eabi",
+    .eabihf  => "eabihf",
+    .none    => "",
+}

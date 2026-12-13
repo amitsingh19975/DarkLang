@@ -1,0 +1,281 @@
+//! `dark build` and `dark run`: what `build.dk` asks for is built, and without one the folder's `main.dk`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("dark-build-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&root).ok();
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    root
+}
+
+fn dark(root: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_dark")).args(args).current_dir(root).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+}
+
+const BUILD: &str = r#"
+use std.build.{ Workspace }
+
+build :: fn(w: inout Workspace) {
+    w.package("app", path = "src")
+    w.executable("server", entry = "server.dk")
+    w.executable("migrate", entry = "migrate.dk")
+    w.define("VERSION", "1.0")
+    w.defaultRun("server")
+}
+"#;
+
+const SERVER: &str = r#"
+use std.io.{ println }
+use std.core.build.{ define }
+use .util.greet.{ hello }
+
+main :: fn(args: []str) {
+    println(f"{hello()} {define(str, "VERSION").unwrapOr("?")} with {args.len()} args")
+}
+"#;
+
+#[test]
+fn a_build_file_names_the_executables_and_what_they_are_given() {
+    let root = project(
+        "named",
+        &[
+            ("build.dk", BUILD),
+            ("src/server.dk", SERVER),
+            ("src/util/greet.dk", "hello :: fn() -> str = \"hello\"\n"),
+            ("src/migrate.dk", "use std.io.{ println }\nmain :: fn() { println(\"migrating\") }\n"),
+        ],
+    );
+    let said = dark(&root, &["run", "--", "--port", "80"]);
+    assert!(said.contains("hello 1.0 with 3 args"), "{said}");
+    assert!(dark(&root, &["run", "migrate"]).contains("migrating"));
+    let said = dark(&root, &["run", "nope"]);
+    assert!(said.contains("there is no executable `nope`: server, migrate"), "{said}");
+    let said = dark(&root, &["build"]);
+    assert!(!said.contains("error"), "{said}");
+    let folder = std::fs::read_dir(root.join("build")).unwrap().filter_map(Result::ok).find(|e| e.file_name() != ".runner");
+    let folder = folder.expect("a folder for the target").path().join("debug");
+    assert!(folder.join("server").is_file() && folder.join("migrate").is_file());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_folder_with_main_needs_no_build_file_and_a_file_needs_no_folder() {
+    let root = project("plain", &[("main.dk", "use std.io.{ println }\nmain :: fn() { println(\"plain project\") }\n")]);
+    assert!(dark(&root, &["run"]).contains("plain project"));
+    assert!(dark(&root, &["run", "main.dk"]).contains("plain project"));
+    std::fs::remove_file(root.join("main.dk")).unwrap();
+    let said = dark(&root, &["run"]);
+    assert!(said.contains("there is no `main.dk`"), "{said}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A `build.dk` with its own `main` is the whole build program: the toolchain's is not run, and it calls `dark` itself.
+#[test]
+fn a_build_file_with_main_is_the_whole_build() {
+    let own = r#"
+use std.build.{ Artifact, compileArtifact, runBinary }
+use std.io.{ println }
+
+main :: fn(args: []str) {
+    println(f"my build: {args[1]}")
+    art := Artifact.executable("hi", entry = "hi.dk")
+    if compileArtifact(art, "build/hi") {
+        println("built")
+        _ = runBinary("build/hi")
+    }
+}
+"#;
+    let root = project("own", &[("build.dk", own), ("hi.dk", "use std.io.{ println }\nmain :: fn() { println(\"hi\") }\n")]);
+    let said = dark(&root, &["run"]);
+    assert!(said.contains("my build: run\nbuilt\nhi\n"), "{said}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Typed `CompileOptions`, `LlvmConfig`, `FastMathSpec`, and `LinkOptions` work end-to-end in `build.dk`.
+#[test]
+fn typed_llvm_and_linker_options_in_build_dk() {
+    let build = r#"
+use std.build.{ Workspace, FastMathSpec, LlvmConfig, LinkOptions }
+
+build :: fn(w: inout Workspace) {
+    w.package("typed", path = "src")
+    w.setOptions(.{
+        mode = .release,
+        fastMath = FastMathSpec.fast(),
+        backend = .llvm(.{
+            lto = .thin,
+            framePointer = .nonLeaf,
+            inlineThreshold = .some(300),
+            functionSections = true,
+        }),
+        link = .{
+            linker = .system,
+            gcSections = true,
+        },
+    })
+    _ = w.addExecutable(.{ name = "app", entry = "main.dk" })
+    w.defineInt("ANSWER", 42)
+}
+"#;
+    let main = r#"
+use std.io.{ println }
+use std.build.{ define, info }
+
+main :: fn() {
+    ans := define(str, "ANSWER").unwrapOr("?")
+    println(f"answer={ans} release={info().isRelease()} nnan={info().fastMath.noNans}")
+}
+"#;
+    let root = project("typed_opts", &[("build.dk", build), ("src/main.dk", main)]);
+    let said = dark(&root, &["run"]);
+    assert!(said.contains("answer=42 release=true nnan=true"), "{said}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// `-i`/`--input` and `-o`/`--output` select an explicit input file and output binary path.
+#[test]
+fn input_and_output_file_options_work_in_build_and_run() {
+    let root = project(
+        "io_opts",
+        &[("custom.dk", "use std.io.{ println }\nmain :: fn() { println(\"custom io ok\") }\n")],
+    );
+    let built = dark(&root, &["build", "-i", "custom.dk", "-o", "dist/my_bin"]);
+    assert!(!built.contains("error"), "{built}");
+    assert!(root.join("dist/my_bin").is_file(), "expected output binary at dist/my_bin");
+    let ran = dark(&root, &["run", "--input", "custom.dk", "--output", "dist/my_run_bin"]);
+    assert!(ran.contains("custom io ok"), "{ran}");
+    assert!(root.join("dist/my_run_bin").is_file(), "expected output binary at dist/my_run_bin");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A project's `build.dk` can compose `std.build.default(&w)` and add its own overrides without repeating package setup.
+#[test]
+fn build_dk_composes_std_build_default() {
+    let build = r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+    w.define("TAG", "composed")
+}
+"#;
+    let main = r#"
+use std.io.{ println }
+use std.build.{ define }
+
+main :: fn() {
+    println(f"tag={define(str, "TAG").unwrapOr("?")}")
+}
+"#;
+    let root = project("compose_default", &[("build.dk", build), ("src/main.dk", main)]);
+    let said = dark(&root, &["run"]);
+    assert!(said.contains("tag=composed"), "{said}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// `dark check`, `dark doc`, `dark --help`, and `dark dil --help` route cleanly through the thin CLI.
+#[test]
+fn dark_check_doc_help_and_dil_routing() {
+    let root = project(
+        "check_doc",
+        &[(
+            "main.dk",
+            "/// Adds one to `x`.\naddOne :: fn(x: i64) -> i64 = x + 1\nmain :: fn() -> i64 = addOne(41)\n",
+        )],
+    );
+    let help = dark(&root, &["--help"]);
+    assert!(help.contains("build [TARGET]") && help.contains("dil <file.dil>"), "{help}");
+
+    let dil_help = dark(&root, &["dil", "--help"]);
+    assert!(dil_help.contains("--pipeline"), "{dil_help}");
+
+    let checked = dark(&root, &["check"]);
+    assert!(!checked.contains("error"), "{checked}");
+
+    let doc_checked = dark(&root, &["doc", "--check-docs"]);
+    assert!(!doc_checked.contains("error"), "{doc_checked}");
+
+    let doc_out = dark(&root, &["doc", "--doc-out", "docs_out", "--doc-format", "markdown"]);
+    assert!(!doc_out.contains("error"), "{doc_out}");
+    assert!(root.join("docs_out").is_dir(), "expected generated docs in docs_out");
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// `dark test`: `#[test]`, `#[test(slow = true)]`, `#[test(ignore = "...")]`, `#[test(panics = "...")]`,
+/// Result-returning tests, `--skip-slow`, filter, and per-test process isolation.
+#[test]
+fn dark_test_stage1_end_to_end() {
+    let main = r#"
+use std.testing.{ test, assert, panic }
+
+add :: fn(a: i64, b: i64) -> i64 = a + b
+
+#[test]
+addsTwo :: fn() {
+    assert(add(1, 1) == 2)
+    assert(add(1, 1) != 3)
+}
+
+#[test]
+resultOk :: fn() -> () ! i32 {
+    return .ok(())
+}
+
+#[test(slow = true)]
+slowCheck :: fn() {
+    assert(add(20, 22) == 42)
+}
+
+#[test(ignore = "wip")]
+skippedOne :: fn() {
+    panic("should not run")
+}
+
+#[test(panics = "assertion failed")]
+expectedPanic :: fn() {
+    assert(1 == 2)
+}
+
+main :: fn() {}
+"#;
+    let root = project("test_stage1", &[("main.dk", main)]);
+
+    // Full run: 4 pass, 0 fail, 1 skipped
+    let all = dark(&root, &["test"]);
+    assert!(all.contains("✓ addsTwo"), "{all}");
+    assert!(all.contains("resultOk") && all.contains("slowCheck") && all.contains("expectedPanic"), "{all}");
+    assert!(all.contains("○ skippedOne"), "{all}");
+    assert!(all.contains("4 passed") && all.contains("1 skipped"), "{all}");
+
+    // `--skip-slow`: skips `slowCheck` too -> 3 passed, 2 skipped
+    let fast = dark(&root, &["test", "--skip-slow"]);
+    assert!(fast.contains("3 passed") && fast.contains("2 skipped"), "{fast}");
+
+    // Substring filter: `dark test adds` runs only `addsTwo`
+    let filtered = dark(&root, &["test", "adds"]);
+    assert!(filtered.contains("1 passed") && filtered.contains("(1 total)"), "{filtered}");
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// `@extern` with no library names a symbol whatever links or hosts the program provides, here the C library's.
+#[test]
+fn an_external_function_needs_no_library_named() {
+    let main = "use std.io.{ println }\n@extern(name = \"abs\", cc = .c)\nmagnitude :: fn(x: i32) -> i32\nmain :: fn() { println(f\"{unsafe { magnitude(-7) }}\") }\n";
+    let root = project("extern", &[("main.dk", main)]);
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&root, &["main.dk", "--lib-dir", lib, "--run", "main", mode]);
+        assert!(said.starts_with("7\n"), "{mode}: {said}");
+    }
+    assert!(dark(&root, &["run"]).contains("7\n"), "the native executable");
+    std::fs::remove_dir_all(&root).ok();
+}

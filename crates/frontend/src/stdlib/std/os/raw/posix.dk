@@ -159,6 +159,58 @@ ftruncate :: fn(fd: i32, length: i64) -> i32
 @extern(libc, name = "isatty", cc = .c)
 isatty :: fn(fd: i32) -> i32
 
+/// Looks up environment variable [`name`] (NUL-terminated), returning a pointer to its value or null.
+///
+/// > [!SAFETY]
+/// > [`name`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "getenv", cc = .c)
+getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
+
+/// POSIX terminal window size structure (`struct winsize`).
+@repr(C)
+Winsize :: struct {
+    row:    u16,
+    col:    u16,
+    xpixel: u16,
+    ypixel: u16,
+}
+
+/// Performs device I/O control request [`request`] on [`fd`] with pointer argument [`arg`].
+///
+/// > [!SAFETY]
+/// > [`arg`] must point to valid storage matching [`request`].
+@unsafe
+@extern(libc, name = "ioctl", cc = .c)
+ioctl :: fn(fd: i32, request: usize, arg: Ptr(u8)) -> i32
+
+/// POSIX nanosecond-resolution timestamp (`struct timespec`).
+@repr(C)
+Timespec :: struct {
+    sec:  i64,
+    nsec: i64,
+}
+
+/// Reads clock [`clockId`] (`CLOCK_REALTIME` or `CLOCK_MONOTONIC`) into [`tp`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`tp`] must be valid for writing a [`Timespec`].
+@unsafe
+@extern(libc, name = "clock_gettime", cc = .c)
+clock_gettime :: fn(clockId: i32, tp: Ptr(Timespec)) -> i32
+
+/// Suspends the calling thread for the interval [`req`], writing any remaining time to [`rem`] on `EINTR`.
+///
+/// Returns `0` on completion, or `-1` on interruption/error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`req`] must point to a valid [`Timespec`]; [`rem`] may be null or point to writable [`Timespec`] storage.
+@unsafe
+@extern(libc, name = "nanosleep", cc = .c)
+nanosleep :: fn(req: Ptr(Timespec), rem: Ptr(Timespec)) -> i32
+
 /// Creates a unidirectional pipe, writing the read and write descriptors into `fds[0..2]`.
 ///
 /// Returns `0` on success, or `-1` on error with `errno` set.

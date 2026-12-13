@@ -33,6 +33,15 @@ openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 @extern(libc, name = "fcntl", cc = .c)
 fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
 
+/// Terminal window size ioctl request (`TIOCGWINSZ`).
+TIOCGWINSZ :: 0x5413usize
+
+/// System-wide wall-clock time (`CLOCK_REALTIME`).
+CLOCK_REALTIME :: 0i32
+
+/// Monotonic clock (`CLOCK_MONOTONIC` on Linux/Android).
+CLOCK_MONOTONIC :: 1i32
+
 using #if target().os == .android {
     /// Returns a pointer to the calling thread's `errno` storage (`__errno`).
     ///

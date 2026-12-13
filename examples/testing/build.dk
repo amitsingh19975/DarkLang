@@ -1,0 +1,8 @@
+//! Example `build.dk` composing `std.build.default(&w)` with typed options.
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+    w.define("APP_NAME", "testing-example")
+}

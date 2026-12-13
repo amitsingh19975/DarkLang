@@ -152,6 +152,20 @@ EISDIR :: 21i32
 EINVAL :: 22i32
 /// Too many open files in system (`ENFILE`).
 ENFILE :: 23i32
+/// Terminal window size ioctl request (`TIOCGWINSZ`).
+TIOCGWINSZ :: 0x4008_7468usize
+
+/// System-wide wall-clock time (`CLOCK_REALTIME`).
+CLOCK_REALTIME :: 0i32
+
+using #if target().os == .freebsd || target().os == .dragonfly {
+    /// Monotonic clock (`CLOCK_MONOTONIC` on FreeBSD/DragonFly).
+    CLOCK_MONOTONIC :: 4i32
+} else {
+    /// Monotonic clock (`CLOCK_MONOTONIC` on OpenBSD/NetBSD).
+    CLOCK_MONOTONIC :: 3i32
+}
+
 /// Too many open files (`EMFILE`).
 EMFILE :: 24i32
 /// Inappropriate ioctl for device (`ENOTTY`).

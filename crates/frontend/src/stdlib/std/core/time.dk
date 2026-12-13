@@ -1,0 +1,424 @@
+//! Freestanding nanosecond-resolution time primitives ([`Duration`], [`Instant`], [`Clock`],
+//! [`ManualClock`]) and zero-cost duration literal suffixes (`ns`, `us`, `ms`, `s`, `min`, `h`, `d`).
+//!
+//! Works without an operating system or allocator (embedded, Wasm, GPU, and compile-time `#run`).
+//! For OS-backed wall/monotonic clocks (`Instant.now`, `SystemTime.now`, `sleep`, `Stopwatch`),
+//! import `std.time`, which re-exports everything in this module.
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.core.time.{ Duration, ManualClock, ns, us, ms, s }
+//!
+//! d := 250ms + 500us + 20ns
+//! assert(d.asMicros() == 250_500u128)
+//! assert(1.5s == 1500ms)
+//!
+//! clk := ManualClock.new()
+//! t0 := clk.now()
+//! clk.advance(3s)
+//! assert(clk.now().durationSince(t0) == 3s)
+//! ```
+
+use .base
+use .cmp.{ PartialEq, Eq, PartialOrd, Ordering }
+use .dyn.{ Dyn }
+use .fmt.{ Display, Debug, Format, Writer }
+use .ops
+use .option.{ Option }
+use .str.{ str }
+use.syntax .syntax
+
+/// Nanoseconds per microsecond (`1_000`).
+NANOS_PER_MICRO :: 1_000u128
+/// Nanoseconds per millisecond (`1_000_000`).
+NANOS_PER_MILLI :: 1_000_000u128
+/// Nanoseconds per second (`1_000_000_000`).
+NANOS_PER_SEC   :: 1_000_000_000u128
+/// Nanoseconds per minute (`60_000_000_000`).
+NANOS_PER_MIN   :: 60_000_000_000u128
+/// Nanoseconds per hour (`3_600_000_000_000`).
+NANOS_PER_HOUR  :: 3_600_000_000_000u128
+/// Nanoseconds per day (`86_400_000_000_000`).
+NANOS_PER_DAY   :: 86_400_000_000_000u128
+
+/// A non-negative span of time with exact nanosecond precision (`u128` nanoseconds).
+///
+/// Represents spans up to ~10²¹ years with single-instruction arithmetic and zero carry/borrow
+/// branching. Implements [`Display`] with adaptive units (`ns`, `µs`, `ms`, `s`, `m s`).
+@repr(transparent)
+Duration :: struct {
+    /// Total length of this duration in nanoseconds.
+    totalNanos: u128,
+}
+
+extend Duration {
+    /// Zero-length duration (`0ns`).
+    @inline
+    zero :: fn() -> Self = .{ totalNanos = 0u128 }
+
+    /// Maximum representable duration (`u128.MAX` nanoseconds).
+    @inline
+    maxValue :: fn() -> Self = .{ totalNanos = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFFu128 }
+
+    /// Creates a [`Duration`] from [`nanos`] nanoseconds.
+    @inline
+    fromNanos :: fn(nanos: u128) -> Self = .{ totalNanos = nanos }
+
+    /// Creates a [`Duration`] from [`micros`] microseconds.
+    @inline
+    fromMicros :: fn(micros: u64) -> Self = .{ totalNanos = micros.to(u128) * NANOS_PER_MICRO }
+
+    /// Creates a [`Duration`] from [`millis`] milliseconds.
+    @inline
+    fromMillis :: fn(millis: u64) -> Self = .{ totalNanos = millis.to(u128) * NANOS_PER_MILLI }
+
+    /// Creates a [`Duration`] from [`secs`] seconds.
+    @inline
+    fromSecs :: fn(secs: u64) -> Self = .{ totalNanos = secs.to(u128) * NANOS_PER_SEC }
+
+    /// Creates a [`Duration`] from [`mins`] minutes.
+    @inline
+    fromMins :: fn(mins: u64) -> Self = .{ totalNanos = mins.to(u128) * NANOS_PER_MIN }
+
+    /// Creates a [`Duration`] from [`hours`] hours.
+    @inline
+    fromHours :: fn(hours: u64) -> Self = .{ totalNanos = hours.to(u128) * NANOS_PER_HOUR }
+
+    /// Creates a [`Duration`] from [`days`] 24-hour days.
+    @inline
+    fromDays :: fn(days: u64) -> Self = .{ totalNanos = days.to(u128) * NANOS_PER_DAY }
+
+    /// Creates a [`Duration`] from floating-point seconds (negative or NaN values clamp to [`Duration.zero`]).
+    @inline
+    fromSecsF64 :: fn(secs: f64) -> Self {
+        if !(secs > 0.0) {
+            return Self.zero()
+        }
+        scaled := secs * 1_000_000_000.0
+        return .{ totalNanos = scaled.to(u64, .clamp).to(u128) }
+    }
+
+    /// Returns `true` if this duration is zero (`0ns`).
+    @inline
+    isZero :: fn(self) -> bool = self.totalNanos == 0u128
+
+    /// Returns the total number of whole nanoseconds in this duration.
+    @inline
+    asNanos :: fn(self) -> u128 = self.totalNanos
+
+    /// Returns the total number of whole microseconds in this duration.
+    @inline
+    asMicros :: fn(self) -> u128 = self.totalNanos / NANOS_PER_MICRO
+
+    /// Returns the total number of whole milliseconds in this duration.
+    @inline
+    asMillis :: fn(self) -> u128 = self.totalNanos / NANOS_PER_MILLI
+
+    /// Returns the total number of whole seconds in this duration.
+    @inline
+    asSecs :: fn(self) -> u64 = (self.totalNanos / NANOS_PER_SEC).to(u64, .wrap)
+
+    /// Returns the total duration in seconds as an `f64`.
+    @inline
+    asSecsF64 :: fn(self) -> f64 {
+        secs := (self.totalNanos / NANOS_PER_SEC).to(u64, .wrap).to(f64)
+        sub := (self.totalNanos % NANOS_PER_SEC).to(u64, .wrap).to(f64)
+        return secs + sub / 1_000_000_000.0
+    }
+
+    /// Returns the fractional nanosecond component (`0..1_000_000_000`).
+    @inline
+    subsecNanos :: fn(self) -> u32 = (self.totalNanos % NANOS_PER_SEC).to(u32, .wrap)
+
+    /// Returns the fractional microsecond component (`0..1_000_000`).
+    @inline
+    subsecMicros :: fn(self) -> u32 = ((self.totalNanos % NANOS_PER_SEC) / NANOS_PER_MICRO).to(u32, .wrap)
+
+    /// Returns the fractional millisecond component (`0..1_000`).
+    @inline
+    subsecMillis :: fn(self) -> u32 = ((self.totalNanos % NANOS_PER_SEC) / NANOS_PER_MILLI).to(u32, .wrap)
+
+    /// Saturating addition (`a +| b`).
+    @inline
+    saturatingAdd :: fn(self, rhs: Self) -> Self = .{ totalNanos = self.totalNanos +| rhs.totalNanos }
+
+    /// Saturating subtraction (`a -| b`, floors at [`Duration.zero`]).
+    @inline
+    saturatingSub :: fn(self, rhs: Self) -> Self = .{ totalNanos = self.totalNanos -| rhs.totalNanos }
+
+    /// Saturating multiplication by a scalar (`a *| rhs`).
+    @inline
+    saturatingMul :: fn(self, rhs: u64) -> Self = .{ totalNanos = self.totalNanos *| rhs.to(u128) }
+
+    /// Checked addition, returning `.none` on overflow.
+    @inline
+    checkedAdd :: fn(self, rhs: Self) -> Option(Self) {
+        if self.totalNanos > Self.maxValue().totalNanos - rhs.totalNanos {
+            return .none
+        }
+        return .some(.{ totalNanos = self.totalNanos + rhs.totalNanos })
+    }
+
+    /// Checked subtraction, returning `.none` if `rhs > self`.
+    @inline
+    checkedSub :: fn(self, rhs: Self) -> Option(Self) {
+        if rhs.totalNanos > self.totalNanos {
+            return .none
+        }
+        return .some(.{ totalNanos = self.totalNanos - rhs.totalNanos })
+    }
+
+    /// Checked multiplication by a scalar, returning `.none` on overflow.
+    @inline
+    checkedMul :: fn(self, rhs: u64) -> Option(Self) {
+        r := rhs.to(u128)
+        if r != 0u128 && self.totalNanos > Self.maxValue().totalNanos / r {
+            return .none
+        }
+        return .some(.{ totalNanos = self.totalNanos * r })
+    }
+
+    /// Checked division by a scalar, returning `.none` if `rhs == 0`.
+    @inline
+    checkedDiv :: fn(self, rhs: u64) -> Option(Self) {
+        if rhs == 0u64 {
+            return .none
+        }
+        return .some(.{ totalNanos = self.totalNanos / rhs.to(u128) })
+    }
+
+    /// Returns the ratio `self / rhs` as an `f64`.
+    @inline
+    divDuration :: fn(self, rhs: Self) -> f64 = self.asSecsF64() / rhs.asSecsF64()
+
+    /// Returns the smaller of [`self`] and [`other`].
+    @inline
+    min :: fn(self, other: Self) -> Self = if self.totalNanos <= other.totalNanos { self } else { other }
+
+    /// Returns the larger of [`self`] and [`other`].
+    @inline
+    max :: fn(self, other: Self) -> Self = if self.totalNanos >= other.totalNanos { self } else { other }
+
+    /// Clamps [`self`] to `[lo, hi]`.
+    @inline
+    clamp :: fn(self, lo: Self, hi: Self) -> Self = self.max(lo).min(hi)
+
+    /// Duration addition (`a + b`).
+    @inline
+    + :: fn.op(a: Self, b: Self) -> Self = .{ totalNanos = a.totalNanos + b.totalNanos }
+
+    /// Duration subtraction (`a - b`, saturating at [`Duration.zero`]).
+    @inline
+    - :: fn.op(a: Self, b: Self) -> Self = a.saturatingSub(b)
+
+    /// Saturating duration addition (`a +| b`).
+    @inline
+    +| :: fn.op(a: Self, b: Self) -> Self = a.saturatingAdd(b)
+
+    /// Saturating duration subtraction (`a -| b`).
+    @inline
+    -| :: fn.op(a: Self, b: Self) -> Self = a.saturatingSub(b)
+
+    /// Scalar multiplication (`d * n`).
+    @inline
+    * :: fn.op(a: Self, n: u64) -> Self = .{ totalNanos = a.totalNanos * n.to(u128) }
+
+    /// Compares [`self`] and [`other`], returning an [`Ordering`].
+    @inline
+    cmp :: fn(in self, other: in Self) -> Ordering {
+        if self.totalNanos < other.totalNanos { return .less }
+        if self.totalNanos > other.totalNanos { return .greater }
+        return .equal
+    }
+
+    /// Scalar division (`d / n`).
+    @inline
+    / :: fn.op(a: Self, n: u64) -> Self = .{ totalNanos = a.totalNanos / n.to(u128) }
+}
+
+extend Duration: PartialEq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.totalNanos == other.totalNanos
+}
+
+extend Duration: Eq {}
+
+extend Duration: PartialOrd {
+    @inline
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) = .some(self.cmp(other))
+}
+
+extend Duration: Display {
+    /// Formats this duration with adaptive human-readable units (`420ns`, `12.4µs`, `388.3ms`, `1.25s`, `2m 5s`).
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        n := self.totalNanos
+        if n < NANOS_PER_MICRO {
+            w.print(f"{n}ns")
+            return
+        }
+        if n < NANOS_PER_MILLI {
+            us := (n / NANOS_PER_MICRO).to(u64, .wrap)
+            tenths := ((n % NANOS_PER_MICRO) / 100u128).to(u64, .wrap)
+            if tenths == 0u64 {
+                w.print(f"{us}µs")
+            } else {
+                w.print(f"{us}.{tenths}µs")
+            }
+            return
+        }
+        if n < NANOS_PER_SEC {
+            ms := (n / NANOS_PER_MILLI).to(u64, .wrap)
+            tenths := ((n % NANOS_PER_MILLI) / 100_000u128).to(u64, .wrap)
+            w.print(f"{ms}.{tenths}ms")
+            return
+        }
+        if n < NANOS_PER_MIN {
+            secs := (n / NANOS_PER_SEC).to(u64, .wrap)
+            hundredths := ((n % NANOS_PER_SEC) / 10_000_000u128).to(u64, .wrap)
+            if hundredths < 10u64 {
+                w.print(f"{secs}.0{hundredths}s")
+            } else {
+                w.print(f"{secs}.{hundredths}s")
+            }
+            return
+        }
+        mins := (n / NANOS_PER_MIN).to(u64, .wrap)
+        remSecs := ((n % NANOS_PER_MIN) / NANOS_PER_SEC).to(u64, .wrap)
+        w.print(f"{mins}m {remSecs}s")
+    }
+}
+
+extend Duration: Debug {
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(&w, f)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Duration Literal Suffixes (`ns`, `us`, `ms`, `s`, `min`, `h`, `d`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Nanosecond duration literal suffix (`500ns`).
+@inline ns  :: fn.suffix(n: u64) -> Duration = Duration.fromNanos(n.to(u128))
+
+/// Microsecond duration literal suffix (`250us`).
+@inline us  :: fn.suffix(n: u64) -> Duration = Duration.fromMicros(n)
+/// Floating-point microsecond duration literal suffix (`1.5us`).
+@inline us  :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v / 1_000_000.0)
+
+/// Millisecond duration literal suffix (`250ms`).
+@inline ms  :: fn.suffix(n: u64) -> Duration = Duration.fromMillis(n)
+/// Floating-point millisecond duration literal suffix (`12.5ms`).
+@inline ms  :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v / 1_000.0)
+
+/// Second duration literal suffix (`5s`).
+@inline s   :: fn.suffix(n: u64) -> Duration = Duration.fromSecs(n)
+/// Floating-point second duration literal suffix (`1.5s`).
+@inline s   :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v)
+
+/// Minute duration literal suffix (`2min`).
+@inline min :: fn.suffix(n: u64) -> Duration = Duration.fromMins(n)
+/// Floating-point minute duration literal suffix (`1.5min`).
+@inline min :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v * 60.0)
+
+/// Hour duration literal suffix (`24h`).
+@inline h   :: fn.suffix(n: u64) -> Duration = Duration.fromHours(n)
+/// Floating-point hour duration literal suffix (`1.5h`).
+@inline h   :: fn.suffix(v: f64) -> Duration = Duration.fromSecsF64(v * 3600.0)
+
+/// Day duration literal suffix (`7d`).
+@inline d   :: fn.suffix(n: u64) -> Duration = Duration.fromDays(n)
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Monotonic Instant & Injectable Clock Abstraction
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A measurement of a monotonically non-decreasing clock.
+///
+/// Opaque timestamp value: only meaningful when compared against or subtracted from another
+/// [`Instant`] taken from the same clock.
+@repr(transparent)
+Instant :: struct {
+    /// Monotonic nanoseconds from an arbitrary clock epoch.
+    ticksNanos: u128,
+}
+
+extend Instant {
+    /// Creates an [`Instant`] from raw monotonic nanosecond ticks (for custom [`Clock`] implementations).
+    @inline
+    fromRawNanos :: fn(nanos: u128) -> Self = .{ ticksNanos = nanos }
+
+    /// Returns the raw monotonic nanosecond tick count.
+    @inline
+    rawNanos :: fn(self) -> u128 = self.ticksNanos
+
+    /// Returns the elapsed [`Duration`] since [`earlier`], saturating at [`Duration.zero`] if `earlier > self`.
+    @inline
+    durationSince :: fn(self, earlier: Self) -> Duration = .{
+        totalNanos = self.ticksNanos -| earlier.ticksNanos,
+    }
+
+    /// Returns the elapsed [`Duration`] since [`earlier`], or `.none` if `earlier > self`.
+    @inline
+    checkedDurationSince :: fn(self, earlier: Self) -> Option(Duration) {
+        if earlier.ticksNanos > self.ticksNanos {
+            return .none
+        }
+        return .some(.{ totalNanos = self.ticksNanos - earlier.ticksNanos })
+    }
+
+    /// Advances this instant by [`d`] (saturating on overflow).
+    @inline
+    + :: fn.op(a: Self, d: Duration) -> Self = .{ ticksNanos = a.ticksNanos +| d.totalNanos }
+
+    /// Compares [`self`] and [`other`], returning an [`Ordering`].
+    @inline
+    cmp :: fn(in self, other: in Self) -> Ordering {
+        if self.ticksNanos < other.ticksNanos { return .less }
+        if self.ticksNanos > other.ticksNanos { return .greater }
+        return .equal
+    }
+
+    /// Moves this instant backward by [`d`] (saturating at 0).
+    @inline
+    - :: fn.op(a: Self, d: Duration) -> Self = .{ ticksNanos = a.ticksNanos -| d.totalNanos }
+}
+
+extend Instant: PartialEq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.ticksNanos == other.ticksNanos
+}
+
+extend Instant: Eq {}
+
+extend Instant: PartialOrd {
+    @inline
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) = .some(self.cmp(other))
+}
+
+/// Trait for monotonic clocks, enabling deterministic testing via [`ManualClock`].
+Clock :: trait {
+    /// Returns the current [`Instant`] on this clock.
+    now :: fn(in self) -> Instant
+}
+
+/// Deterministic, manually-controlled [`Clock`] for unit tests that advance time without sleeping.
+ManualClock :: struct {
+    current: Instant,
+}
+
+extend ManualClock {
+    /// Creates a new [`ManualClock`] starting at tick `0`.
+    @inline
+    new :: fn() -> Self = .{ current = Instant.fromRawNanos(0u128) }
+
+    /// Advances this clock by [`delta`].
+    @inline
+    advance :: fn(inout self, delta: Duration) {
+        self.current = self.current + delta
+    }
+}
+
+extend ManualClock: Clock {
+    @inline
+    now :: fn(in self) -> Instant = self.current
+}

@@ -252,6 +252,22 @@ struct Args {
     #[arg(long, value_name = "SUBSTR")]
     doctest_filter: Option<String>,
 
+    /// On `.dk` files: discover `#[test]` functions, compile a native test binary, and run each test in its own process.
+    #[arg(long, default_value_t = false)]
+    test: bool,
+
+    /// With `--test`: only run tests whose name contains this substring.
+    #[arg(long, value_name = "SUBSTR")]
+    test_filter: Option<String>,
+
+    /// With `--test`: skip tests marked `#[test(slow = true)]`.
+    #[arg(long, default_value_t = false)]
+    skip_slow: bool,
+
+    /// With `--test`: compile the test binary to `-o` and write a TSV test manifest to `PATH` without running tests.
+    #[arg(long, value_name = "PATH")]
+    test_manifest: Option<String>,
+
     /// On `.dk` files: generate documentation into `DIR` (HTML with search index, Markdown, or JSON).
     #[arg(long = "doc", value_name = "DIR")]
     doc_out: Option<String>,
@@ -397,6 +413,19 @@ struct Args {
     #[arg(long, value_name = "NAMES", value_delimiter = ',')]
     ignore: Vec<String>,
 
+    /// For a `.dk` program: every other `.dk` file under DIR is part of its package (`build.dk`, `package.dk`, and the
+    /// folders `build`, `tests` and `deps` are not).
+    #[arg(long, value_name = "DIR")]
+    sources: Option<std::path::PathBuf>,
+
+    /// For a `.dk` program: a compile-time constant `core.build.define(str, "NAME")` reads. Repeat for several.
+    #[arg(long = "define", value_name = "NAME=VALUE")]
+    defines: Vec<String>,
+
+    /// For `dark build` and `dark run`: this program is the build program, and is given the build's functions.
+    #[arg(long, default_value_t = false, hide = true, requires_all = ["run", "no_jit"])]
+    build_host: bool,
+
     /// The target the IR is compiled for, `arch-vendor-os[-env]` (default: this machine).
     #[arg(long, value_name = "TRIPLE")]
     target: Option<String>,
@@ -524,9 +553,60 @@ fn main() {
         dark_lang_dil::vm::isolate::run_worker();
         return;
     }
-    let args = Args::parse();
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.is_empty() || matches!(words.first().map(String::as_str), Some("-h" | "--help")) {
+        println!(
+            "Usage: dark <COMMAND> [OPTIONS]\n\
+             \n\
+             Project commands (handled by build.dk / std.build):\n\
+             \x20 build [TARGET]    Compile project artifacts\n\
+             \x20 run [TARGET]      Build and run an executable (`-- <args>` to forward)\n\
+             \x20 check [TARGET]    Typecheck without emitting binaries or running project code\n\
+             \x20 doc [OPTIONS]     Generate, check, or run documentation tests\n\
+             \x20 test [OPTIONS]    Run project tests\n\
+             \x20 <custom>          Any custom command defined in build.dk\n\
+             \n\
+             Direct toolchain commands:\n\
+             \x20 <file.dk>         Compile, check, or run a single Dark source file\n\
+             \x20 dil <file.dil>    Low-level DIL IR compiler, pass runner, and VM\n\
+             \n\
+             Run `dark <command> --help` for command-specific options."
+        );
+        return;
+    }
+
+    // `dark dil ...` invokes the low-level DIL IR/pass/VM CLI directly.
+    let args = if words.first().map(String::as_str) == Some("dil") {
+        let dil_argv = std::iter::once("dark dil".to_owned()).chain(words.into_iter().skip(1));
+        Args::parse_from(dil_argv)
+    } else if let Some(first) = words.first().map(String::as_str) {
+        let is_flag = first.starts_with('-');
+        let is_source_file = first.ends_with(".dk") || first.ends_with(".dil") || Path::new(first).is_file();
+        let is_reserved_builtin = matches!(first, "fmt" | "audit" | "update");
+        if !is_flag && !is_source_file && !is_reserved_builtin {
+            let lib_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+            match dark_lang_driver::project(first, &words[1..], lib_dir) {
+                Ok(status) => std::process::exit(status),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if is_reserved_builtin {
+            eprintln!("error: `dark {first}` is not implemented yet");
+            std::process::exit(1);
+        }
+        Args::parse()
+    } else {
+        Args::parse()
+    };
     if args.input.ends_with(".dk") {
         run_frontend(&args);
+        return;
+    }
+    if args.input.ends_with(".dil") && args.build_host {
+        run_cached_build_dil(&args);
         return;
     }
     if let Some(gpu) = &args.gpu {
@@ -747,6 +827,31 @@ fn takes_start_form(text: &str, name: &str) -> bool {
     params.contains(": Init") || params.contains(": []str") || params.contains(": Slice(str)") || result.contains(" ! ") || result.contains("Result(")
 }
 
+/// The `.dk` files of the package in `dir` but `entry`, each with its path inside `dir` (which names its module).
+fn package_files(dir: &Path, entry: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let entry = std::fs::canonicalize(entry)?;
+    let mut found = Vec::new();
+    let mut pending = vec![(dir.to_path_buf(), String::new())];
+    while let Some((folder, prefix)) = pending.pop() {
+        for item in std::fs::read_dir(&folder)? {
+            let at = item?.path();
+            let Some(name) = at.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+            if at.is_dir() {
+                if !name.starts_with('.') && !matches!(name.as_str(), "build" | "tests" | "deps") {
+                    pending.push((at, format!("{prefix}{name}/")));
+                }
+            } else if name.ends_with(".dk")
+                && !(prefix.is_empty() && matches!(name.as_str(), "build.dk" | "package.dk"))
+                && std::fs::canonicalize(&at)? != entry
+            {
+                found.push((format!("{prefix}{name}"), std::fs::read_to_string(&at)?));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// `s` as the text of a Dark string literal.
 fn dark_string(s: &str) -> String {
     let mut out = String::from("\"");
@@ -764,6 +869,500 @@ fn dark_string(s: &str) -> String {
     out
 }
 
+/// A discovered `#[test]` function and its parsed `TestConfig` metadata.
+struct DiscoveredTest {
+    name: String,
+    returns_result: bool,
+    slow: bool,
+    ignore: Option<String>,
+    panics: Option<String>,
+}
+
+/// Discovers `#[test]` functions in `program`, compiles a single native test binary with a
+/// synthesized dispatch entrypoint, and runs each matching test in its own isolated OS process.
+fn run_frontend_tests(
+    args: &Args,
+    scan_fe: &dark_lang_frontend::session::Frontend,
+    program: dark_lang_frontend::ids::FileId,
+    file_name: &str,
+    source_text: &str,
+    lib_dir: &Option<String>,
+) {
+    use dark_lang_diagnostics::consumer::ErrorTrackingConsumer;
+    use dark_lang_frontend::ids::EntityId;
+    use dark_lang_frontend::sched::Outcome;
+    use dark_lang_frontend::session::Frontend;
+    use dark_lang_frontend::syntax::NodeKind as K;
+    use dark_lang_frontend::types::header::Header;
+    use dark_lang_frontend::types::ty::Type;
+    use dark_lang_frontend::units::entity::EntityKind;
+    use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
+    use dark_lang_frontend::workspace::{BuildConfig, BuildMode, OptLevel, Workspace};
+
+    let tree = scan_fe.session.sources.tree(program);
+    let tokens = scan_fe.session.sources.lexed(program);
+    let result_ent = scan_fe.session.well_known.result;
+
+    let mut tests: Vec<DiscoveredTest> = Vec::new();
+    for i in 0..scan_fe.session.entities.len() {
+        let e = EntityId::new(i as i32);
+        let ent = scan_fe.session.entities.get(e);
+        if ent.file != program || !matches!(ent.kind, EntityKind::Function(_)) {
+            continue;
+        }
+        let Some(name_id) = ent.name else { continue };
+        let fn_name = scan_fe.session.stores.identifiers().get(name_id).to_owned();
+        let attrs = tree.child(ent.node, 0);
+        if tree.kind(attrs) != K::Attrs {
+            continue;
+        }
+        let mut found_test = false;
+        let mut slow = false;
+        let mut ignore: Option<String> = None;
+        let mut panics: Option<String> = None;
+        for group in tree.nodes(attrs).filter(|&g| tree.kind(g) == K::MetaAttrs) {
+            for mark in tree.nodes(group) {
+                let path = if tree.kind(mark) == K::Call { tree.child(mark, 0) } else { mark };
+                let mark_name = match tree.kind(path) {
+                    K::Name => tree.token(path).map(|t| tokens.get_identifier(t)),
+                    K::Member => tree.token(tree.child(path, 1)).map(|t| tokens.get_identifier(t)),
+                    _ => None,
+                };
+                if mark_name.map(|id| scan_fe.session.stores.identifiers().get(id)) != Some("test") {
+                    continue;
+                }
+                found_test = true;
+                if tree.kind(mark) == K::Call {
+                    for arg in tree.nodes(mark).skip(1) {
+                        if tree.kind(arg) == K::NamedArg {
+                            let aname = tree
+                                .token(tree.child(arg, 0))
+                                .map(|t| scan_fe.session.stores.identifiers().get(tokens.get_identifier(t)));
+                            let aval = tree.child(arg, 1);
+                            match aname {
+                                Some("slow") => {
+                                    if tree.kind(aval) == K::Bool {
+                                        slow = tree.token(aval).is_some_and(|t| {
+                                            tokens.get_kind(t) == dark_lang_dil::lexer::Tok::TrueLiteral
+                                        });
+                                    }
+                                }
+                                Some("ignore") => {
+                                    if tree.kind(aval) == K::Str {
+                                        ignore = tree.token(aval).map(|t| {
+                                            scan_fe
+                                                .session
+                                                .stores
+                                                .string_literals()
+                                                .get(tokens.get_string_literal(t))
+                                                .to_owned()
+                                        });
+                                    }
+                                }
+                                Some("panics") => {
+                                    if tree.kind(aval) == K::Str {
+                                        panics = tree.token(aval).map(|t| {
+                                            scan_fe
+                                                .session
+                                                .stores
+                                                .string_literals()
+                                                .get(tokens.get_string_literal(t))
+                                                .to_owned()
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !found_test {
+            continue;
+        }
+        let returns_result = match scan_fe.session.entities.header(e) {
+            Some(Header::Function(h)) => h.result.is_some_and(|r| {
+                matches!(
+                    scan_fe.session.types.get(r),
+                    Type::Nominal { entity, .. } if Some(*entity) == result_ent
+                )
+            }),
+            _ => false,
+        };
+        tests.push(DiscoveredTest { name: fn_name, returns_result, slow, ignore, panics });
+    }
+
+    if let Some(ref flt) = args.test_filter {
+        tests.retain(|t| t.name.contains(flt.as_str()));
+    }
+
+    let use_color = std::env::var_os("NO_COLOR").is_none()
+        && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let (c_reset, c_dim, c_bold, c_green, c_red, c_yellow, c_cyan) = if use_color {
+        ("\x1b[0m", "\x1b[2m", "\x1b[1m", "\x1b[32m", "\x1b[31m", "\x1b[33m", "\x1b[36m")
+    } else {
+        ("", "", "", "", "", "", "")
+    };
+
+    if tests.is_empty() {
+        if let Some(ref mpath) = args.test_manifest {
+            if let Some(parent) = Path::new(mpath).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(mpath, "");
+            return;
+        }
+        println!("\n {c_bold}{file_name}{c_reset} {c_dim}(0 tests){c_reset}");
+        println!("\n {c_dim}────────────────────────────────────────────────────{c_reset}");
+        println!(" {c_dim}Tests{c_reset}  {c_green}{c_bold}0 passed{c_reset} {c_dim}(0){c_reset}\n");
+        return;
+    }
+
+    // Synthesize a dispatch entry `__dark_test_entry(argc, argv) -> i32` appended in-memory so
+    // it can invoke both public and private `#[test]` functions without touching the user's file.
+    let mut harness = String::from(source_text);
+    harness.push_str(
+        "\n__dark_test_ptr :: use std.core.ptr\n\
+         __dark_test_io :: use std.io\n\
+         __dark_test_entry :: fn(argc: i32, argv: __dark_test_ptr.Ptr(__dark_test_ptr.Ptr(u8))) -> i32 {\n\
+             if argc < 2 { return 2 }\n\
+             p := unsafe { argv.add(1usize).read() }\n\
+             idx: i64 = 0\n\
+             i: usize = 0\n\
+             while true {\n\
+                 b := unsafe { p.add(i).read() }\n\
+                 if b == 0u8 { break }\n\
+                 idx = idx * 10 + (b - 48u8).to(i64)\n\
+                 i += 1\n\
+             }\n\
+             match idx {\n",
+    );
+    for (idx, t) in tests.iter().enumerate() {
+        if t.returns_result {
+            harness.push_str(&format!(
+                "        {idx} => match {}() {{\n\
+                             .ok(_) => return 0,\n\
+                             .err(e) => {{ __dark_test_io.eprintln(f\"test returned error: {{e:?}}\"); return 1 }},\n\
+                         }},\n",
+                t.name
+            ));
+        } else {
+            harness.push_str(&format!("        {idx} => {{ {}(); return 0 }},\n", t.name));
+        }
+    }
+    harness.push_str("        _ => return 2,\n    }\n}\n");
+
+    // Compile the single native test binary.
+    #[cfg(not(feature = "run"))]
+    {
+        eprintln!("error: `dark test` requires the `run` (LLVM/MLIR) feature");
+        std::process::exit(1);
+    }
+    #[cfg(feature = "run")]
+    {
+        use dark_lang_mlir::aot::{AotOptions, EntryReturn, compile_aot};
+        use dark_lang_mlir::frontend::Program;
+
+        let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
+        let mut fe = Frontend::new(consumer.clone());
+        let mut build = BuildConfig::host();
+        build.mode = BuildMode::Test;
+        build.safety_checks = true;
+        if args.release {
+            build.opt = OptLevel::Speed;
+        }
+        fe.set_build_config(build);
+        for define in &args.defines {
+            if let Some((k, v)) = define.split_once('=') {
+                fe.define(k, dark_lang_frontend::comptime::value::CtValue::Bytes(v.as_bytes().into()));
+            }
+        }
+        fe.allow_project_code();
+        let std_pkg = fe.add_package("std");
+        fe.set_workspace(Workspace::std(std_pkg));
+        if let Some(dir) = lib_dir {
+            fe.add_dir(std_pkg, &Path::new(dir).join("std")).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            });
+        }
+        let app = fe.add_package("app");
+        let prog = fe.add_file(app, file_name, harness);
+        if let Some(ref dir) = args.sources {
+            let _ = fe.add_dir(app, dir);
+        }
+        let key = fe.key(UnitId::File(prog), FileStage::Imported);
+        if let Outcome::Stuck(report) = fe.run(&[key]) {
+            eprintln!("error: test build stuck: {report:?}");
+            std::process::exit(1);
+        }
+        let bodies: Vec<_> = (0..fe.session.entities.len())
+            .map(|i| EntityId::new(i as i32))
+            .filter(|&e| {
+                let entity = fe.session.entities.get(e);
+                entity.file == prog && matches!(entity.kind, EntityKind::Function(_) | EntityKind::Extension)
+            })
+            .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
+            .collect();
+        let _ = fe.run(&bodies);
+        if consumer.seen_error() {
+            std::process::exit(1);
+        }
+
+        let entry = (0..fe.session.entities.len())
+            .map(|i| EntityId::new(i as i32))
+            .find(|&e| {
+                let entity = fe.session.entities.get(e);
+                entity.file == prog
+                    && matches!(entity.kind, EntityKind::Function(_))
+                    && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "__dark_test_entry")
+            })
+            .expect("__dark_test_entry");
+
+        let lowered = match dark_lang_frontend::lower::lower(&mut fe, &[entry]) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("error: failed to lower test harness: {e}");
+                std::process::exit(1);
+            }
+        };
+        let entry_symbol = lowered.roots.first().map(|(_, s)| s.clone());
+        let bin_path = args.output.as_ref().map(std::path::PathBuf::from).unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("dark-test-bin-{}", std::process::id()))
+        });
+        if let Some(parent) = bin_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let aot_opts = AotOptions {
+            opt_level: if args.release { args.opt.max(3) } else { args.opt },
+            output: Some(bin_path.clone()),
+            entry_symbol,
+            entry_return: EntryReturn::Start,
+            link_libs: args.link_libs.clone(),
+            link_args: args.link_args.clone(),
+            ..AotOptions::default()
+        };
+        if let Err(e) = compile_aot(&Program::Built(lowered.built), &aot_opts) {
+            eprintln!("error: failed to compile test binary:\n{e}");
+            std::process::exit(1);
+        }
+
+        // Manifest-only mode: `std.build` / `std.testing` handles execution and all UI reporting in Dark!
+        if let Some(ref mpath) = args.test_manifest {
+            let mut manifest = String::new();
+            for t in &tests {
+                let esc = |s: &str| s.replace('\t', " ").replace('\n', " ");
+                let slow_flag = if t.slow { "1" } else { "0" };
+                let ign = t.ignore.as_deref().map(esc).unwrap_or_default();
+                let pan = t.panics.as_deref().map(esc).unwrap_or_default();
+                manifest.push_str(&format!("{}\t{}\t{}\t{}\n", esc(&t.name), slow_flag, ign, pan));
+            }
+            if let Some(parent) = Path::new(mpath).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = std::fs::write(mpath, manifest) {
+                eprintln!("error: failed to write test manifest `{mpath}`: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+
+        // Execute each test in its own isolated OS child process in parallel!
+        let suite_start = std::time::Instant::now();
+        let mut results: Vec<(usize, &'static str, std::time::Duration, Option<String>)> =
+            Vec::with_capacity(tests.len());
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (idx, t) in tests.iter().enumerate() {
+                if t.ignore.is_some() || (args.skip_slow && t.slow) {
+                    results.push((idx, "skip", std::time::Duration::ZERO, None));
+                    continue;
+                }
+                let bin = bin_path.clone();
+                let panics = t.panics.clone();
+                handles.push(scope.spawn(move || {
+                    let t0 = std::time::Instant::now();
+                    let out = std::process::Command::new(&bin)
+                        .arg(idx.to_string())
+                        .output();
+                    let elapsed = t0.elapsed();
+                    match out {
+                        Ok(o) => {
+                            let combined = format!(
+                                "{}{}",
+                                String::from_utf8_lossy(&o.stdout),
+                                String::from_utf8_lossy(&o.stderr)
+                            );
+                            if let Some(expected_msg) = panics {
+                                if !o.status.success() && combined.contains(&expected_msg) {
+                                    (idx, "pass", elapsed, None)
+                                } else if o.status.success() {
+                                    (idx, "fail", elapsed, Some(format!("expected panic containing `{expected_msg}`, but test succeeded")))
+                                } else {
+                                    (idx, "fail", elapsed, Some(format!("expected panic containing `{expected_msg}`, got:\n{combined}")))
+                                }
+                            } else if o.status.success() {
+                                (idx, "pass", elapsed, None)
+                            } else {
+                                let detail = if combined.trim().is_empty() {
+                                    format!("exited with status {}", o.status)
+                                } else {
+                                    combined.trim().to_owned()
+                                };
+                                (idx, "fail", elapsed, Some(detail))
+                            }
+                        }
+                        Err(e) => (idx, "fail", elapsed, Some(format!("failed to spawn test process: {e}"))),
+                    }
+                }));
+            }
+            for h in handles {
+                if let Ok(r) = h.join() {
+                    results.push(r);
+                }
+            }
+        });
+        let suite_elapsed = suite_start.elapsed();
+        results.sort_by_key(|(idx, _, _, _)| *idx);
+
+        let fmt_dur = |d: std::time::Duration| -> String {
+            let ms = d.as_secs_f64() * 1000.0;
+            if ms < 1.0 {
+                format!("{:.0}µs", d.as_secs_f64() * 1_000_000.0)
+            } else if ms < 1000.0 {
+                format!("{ms:.1}ms")
+            } else {
+                format!("{:.2}s", d.as_secs_f64())
+            }
+        };
+
+        let mut passed = 0usize;
+        let mut failed = 0usize;
+        let mut skipped = 0usize;
+        let max_label = tests
+            .iter()
+            .map(|t| {
+                let extra = if t.slow { 7 } else if t.panics.is_some() { 9 } else { 0 };
+                t.name.len() + extra
+            })
+            .max()
+            .unwrap_or(20)
+            .max(28);
+
+        let noun = if tests.len() == 1 { "test" } else { "tests" };
+        println!("\n {c_bold}{c_cyan}{file_name}{c_reset} {c_dim}({} {noun}){c_reset}", tests.len());
+
+        let mut failures: Vec<(&str, String)> = Vec::new();
+        for (idx, status, dur, detail) in &results {
+            let t = &tests[*idx];
+            let name = t.name.as_str();
+            match *status {
+                "pass" => {
+                    passed += 1;
+                    let tag_plain = if t.slow {
+                        " (slow)"
+                    } else if t.panics.is_some() {
+                        " (panics)"
+                    } else {
+                        ""
+                    };
+                    let tag_styled = if !tag_plain.is_empty() {
+                        format!("{c_dim}{tag_plain}{c_reset}")
+                    } else {
+                        String::new()
+                    };
+                    let pad = max_label.saturating_sub(name.len() + tag_plain.len()) + 3;
+                    println!(
+                        "   {c_green}✓{c_reset} {name}{tag_styled}{:pad$}{c_dim}{}{c_reset}",
+                        "",
+                        fmt_dur(*dur),
+                    );
+                }
+                "skip" => {
+                    skipped += 1;
+                    let reason = if let Some(ref r) = t.ignore {
+                        format!(" {c_dim}— {r}{c_reset}")
+                    } else if args.skip_slow && t.slow {
+                        format!(" {c_dim}— slow{c_reset}")
+                    } else {
+                        String::new()
+                    };
+                    println!("   {c_yellow}○{c_reset} {c_dim}{name}{c_reset}{reason}");
+                }
+                _ => {
+                    failed += 1;
+                    let pad = max_label.saturating_sub(name.len()) + 3;
+                    println!(
+                        "   {c_red}✗{c_reset} {c_red}{c_bold}{name}{c_reset}{:pad$}{c_dim}{}{c_reset}",
+                        "",
+                        fmt_dur(*dur),
+                    );
+                    if let Some(msg) = detail {
+                        failures.push((name, msg.clone()));
+                    }
+                }
+            }
+        }
+
+        if !failures.is_empty() {
+            println!();
+            for (name, msg) in &failures {
+                let lines: Vec<&str> = msg.lines().collect();
+                let box_w = lines
+                    .iter()
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(0)
+                    .max(name.len() + 8)
+                    + 2;
+                let title_fill = box_w.saturating_sub(name.len() + 9);
+                eprintln!(
+                    " {c_red}╭─ {c_bold}FAIL{c_reset}{c_red}  {name} {}╮{c_reset}",
+                    "─".repeat(title_fill)
+                );
+                for line in &lines {
+                    let pad = box_w.saturating_sub(line.chars().count() + 2);
+                    eprintln!(" {c_red}│{c_reset} {line}{:pad$} {c_red}│{c_reset}", "");
+                }
+                eprintln!(" {c_red}╰{}╯{c_reset}", "─".repeat(box_w));
+            }
+        }
+
+        let rule_w = (max_label + 14).max(48);
+        println!("\n {c_dim}{}{c_reset}", "─".repeat(rule_w));
+        let mut parts: Vec<String> = Vec::new();
+        if passed > 0 || (failed == 0 && skipped == 0) {
+            parts.push(format!("{c_green}{c_bold}{passed} passed{c_reset}"));
+        }
+        if failed > 0 {
+            parts.push(format!("{c_red}{c_bold}{failed} failed{c_reset}"));
+        }
+        if skipped > 0 {
+            parts.push(format!("{c_yellow}{skipped} skipped{c_reset}"));
+        }
+        println!(
+            " {c_dim}Tests{c_reset}  {} {c_dim}({} total){c_reset}",
+            parts.join(&format!(" {c_dim}·{c_reset} ")),
+            tests.len()
+        );
+        println!(" {c_dim}Time{c_reset}   {}\n", fmt_dur(suite_elapsed));
+
+        if args.output.is_none() {
+            let _ = std::fs::remove_file(&bin_path);
+        }
+        if failed > 0 {
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Whether `text` declares the function `name` at the top level (`name :: fn`).
 fn declares_entry(text: &str, name: &str) -> bool {
     text.lines().any(|line| {
@@ -772,6 +1371,64 @@ fn declares_entry(text: &str, name: &str) -> bool {
             .and_then(|rest| rest.strip_prefix("::"))
             .is_some_and(|rest| rest.trim_start().starts_with("fn"))
     })
+}
+
+/// Builds a C-style `(argc, argv)` backing store for calling `std.start.startProgram(entry, argc, argv)` in the VM.
+fn make_c_argv(prog: &str, run_args: &[String]) -> (Vec<std::ffi::CString>, Vec<*const std::ffi::c_char>) {
+    let mut cstrings = Vec::with_capacity(1 + run_args.len());
+    cstrings.push(std::ffi::CString::new(prog.replace('\0', "")).unwrap_or_default());
+    for a in run_args {
+        cstrings.push(std::ffi::CString::new(a.replace('\0', "")).unwrap_or_default());
+    }
+    let ptrs = cstrings.iter().map(|s| s.as_ptr()).collect();
+    (cstrings, ptrs)
+}
+
+/// Executes a pre-lowered build-runner `.dil` module directly on the VM, skipping the frontend and lowering.
+fn run_cached_build_dil(args: &Args) {
+    let entry = args.run.as_deref().unwrap_or("__start");
+    let source = std::fs::read_to_string(&args.input).unwrap_or_else(|e| {
+        eprintln!("error: can't read {}: {e}", args.input);
+        std::process::exit(1);
+    });
+    let ctx = Arc::new(Context::new());
+    let module = dark_lang_dil::vm::parse_module(&ctx, &source, &args.input).unwrap_or_else(|e| {
+        eprintln!("error: cached runner failed to parse:\n{e}");
+        std::process::exit(1);
+    });
+    let built = dark_lang_dil::builder::Built { ctx, module };
+    let vm = dark_lang_dil::vm::Vm::new();
+    let lib_dir = args.lib_dir.clone().unwrap_or_default();
+    let build = dark_lang_driver::host(&vm, lib_dir).unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    });
+    if let Err(e) = vm.add_comptime_built(&built, &args.input) {
+        eprintln!("error: cached runner failed to load into VM:\n{e}");
+        std::process::exit(1);
+    }
+    let (_cstrings, ptrs) = make_c_argv(&args.input, &args.run_args);
+    let values = [
+        dark_lang_dil::vm::Value::Int(ptrs.len() as i64),
+        dark_lang_dil::vm::Value::Int(ptrs.as_ptr() as usize as i64),
+    ];
+    match vm.call_traced(entry, &values) {
+        Ok(value) => {
+            let asked = build.status();
+            let own = match value {
+                dark_lang_dil::vm::Value::Int(i) => i32::try_from(i).unwrap_or(1),
+                _ => 0,
+            };
+            std::process::exit(if asked != 0 { asked } else { own });
+        }
+        Err(e) => {
+            match args.panic {
+                PanicArg::Full => eprintln!("{}", e.render()),
+                PanicArg::Short => eprintln!("{}", e.render_short()),
+            }
+            std::process::exit(101);
+        }
+    }
 }
 
 /// A `.dk` program through the front end: the libraries the workspace asks for (loaded from `--lib-dir` or
@@ -786,6 +1443,8 @@ fn run_frontend(args: &Args) {
     use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
     use dark_lang_frontend::workspace::{BuildConfig, BuildMode, OptLevel, Workspace};
 
+    let timing = std::env::var_os("DARK_TIMING").is_some();
+    let t_start = std::time::Instant::now();
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
     let mut fe = Frontend::new(consumer.clone());
     let mut build = BuildConfig::host();
@@ -797,15 +1456,21 @@ fn run_frontend(args: &Args) {
         build.link_libc = BuildConfig::default_link_libc(&parsed);
         build.target = parsed;
     }
-    if args.release {
+    if args.test {
+        build.mode = BuildMode::Test;
+        // Safety checks are always on in a test run, even in `--release`.
+        build.safety_checks = true;
+    } else if args.release {
         build.mode = BuildMode::Release;
         build.opt = OptLevel::Speed;
         build.safety_checks = BuildConfig::default_safety_checks(BuildMode::Release);
     }
-    if args.safety_checks {
-        build.safety_checks = true;
-    } else if args.no_safety_checks {
-        build.safety_checks = false;
+    if !args.test {
+        if args.safety_checks {
+            build.safety_checks = true;
+        } else if args.no_safety_checks {
+            build.safety_checks = false;
+        }
     }
     if let Some(flags) = &args.fast_math {
         build.fast_math = dark_lang_dil::parser::dialects::arith::fastmath::parse(flags).unwrap_or_else(|e| {
@@ -814,8 +1479,16 @@ fn run_frontend(args: &Args) {
         });
     }
     fe.set_build_config(build);
+    for define in &args.defines {
+        let Some((name, value)) = define.split_once('=') else {
+            eprintln!("error: --define takes NAME=VALUE, not `{define}`");
+            std::process::exit(1);
+        };
+        fe.define(name, dark_lang_frontend::comptime::value::CtValue::Bytes(value.as_bytes().into()));
+    }
     // checking only reads; running or writing a program builds what it imports and lets its `#run`s call C
-    if args.run.is_some()
+    if args.test
+        || args.run.is_some()
         || args.output.is_some()
         || args.emit_dylib.is_some()
         || args.emit_obj.is_some()
@@ -896,12 +1569,19 @@ fn run_frontend(args: &Args) {
         && args.run.as_deref().is_some_and(|f| takes_start_form(&text, f));
     if run_starts {
         let entry = args.run.as_deref().unwrap_or("main");
-        let mut words = vec![dark_string(&args.input)];
-        words.extend(args.run_args.iter().map(|a| dark_string(a)));
-        text.push_str(&format!(
-            "\nuse std.start.{{ startWith }}\n__start :: fn() -> i32 = startWith({entry}, [{}])\n",
-            words.join(", ")
-        ));
+        if args.build_host {
+            // Argument-independent entry so the lowered build runner can be cached as `.dilm`.
+            text.push_str(&format!(
+                "\nuse std.start.{{ startProgram }}\n__start :: fn(argc: i32, argv: u64) -> i32 = startProgram({entry}, argc, argv)\n"
+            ));
+        } else {
+            let mut words = vec![dark_string(&args.input)];
+            words.extend(args.run_args.iter().map(|a| dark_string(a)));
+            text.push_str(&format!(
+                "\nuse std.start.{{ startWith }}\n__start :: fn() -> i32 = startWith({entry}, [{}])\n",
+                words.join(", ")
+            ));
+        }
     }
     let app = fe.add_package("app");
     if let Some(parent) = path.parent()
@@ -913,11 +1593,30 @@ fn run_frontend(args: &Args) {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&args.input);
     let program = fe.add_file(app, name, text.clone());
     files.push(program);
+    if let Some(dir) = &args.sources {
+        match package_files(dir, path) {
+            Ok(others) => files.extend(others.into_iter().map(|(name, text)| fe.add_file(app, &name, text))),
+            Err(e) => {
+                eprintln!("error: can't read the package in {}: {e}", dir.display());
+                std::process::exit(1);
+            }
+        }
+    }
 
+    let t_loaded = std::time::Instant::now();
     let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
     if let Outcome::Stuck(report) = fe.run(&keys) {
         eprintln!("error: the build is stuck: {report:?}");
         std::process::exit(1);
+    }
+    let t_imported = std::time::Instant::now();
+    if timing {
+        eprintln!(
+            "[timing] frontend: load_files={:.1}ms parse+declare+import={:.1}ms (files={})",
+            (t_loaded - t_start).as_secs_f64() * 1000.0,
+            (t_imported - t_loaded).as_secs_f64() * 1000.0,
+            files.len(),
+        );
     }
     if args.check_docs {
         fe.session.report_file_docs(program);
@@ -1031,6 +1730,10 @@ fn run_frontend(args: &Args) {
             println!("{}", fe.expansion_source());
         }
         std::process::exit(1);
+    }
+    if args.test {
+        run_frontend_tests(args, &fe, program, name, &text, &lib_dir);
+        return;
     }
     let wants_aot = args.output.is_some()
         || args.emit_dylib.is_some()
@@ -1298,31 +2001,92 @@ fn run_frontend(args: &Args) {
                 }
             }
         }
+        if let Some(ref cache_path) = args.emit_dilm
+            && args.build_host
+            && let Some((_, entry_sym)) = lowered.roots.first()
+        {
+            let p = Path::new(cache_path);
+            if let Some(parent) = p.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(p, lowered.built.text()).is_ok() {
+                let _ = std::fs::write(format!("{cache_path}.entry"), entry_sym);
+            }
+        }
         let vm = dark_lang_dil::vm::Vm::new();
         #[cfg(feature = "run")]
         let memory = memory_mode(args);
         #[cfg(feature = "run")]
         memory.apply(&vm);
-        if let Err(e) = vm.add_built_named(&lowered.built, name) {
+        let build = args.build_host.then(|| {
+            let lib_dir = args.lib_dir.clone().unwrap_or_default();
+            dark_lang_driver::host(&vm, lib_dir).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            })
+        });
+        let t_vm_load = std::time::Instant::now();
+        let load_res = if args.build_host {
+            vm.add_comptime_built(&lowered.built, name)
+        } else {
+            vm.add_built_named(&lowered.built, name)
+        };
+        if let Err(e) = load_res {
             eprintln!("error: the lowered program doesn't load:\n{e}");
             std::process::exit(1);
         }
-        let values: Vec<dark_lang_dil::vm::Value> = args
-            .run_args
-            .iter()
-            .filter(|_| !run_starts)
-            .map(|a| match a.parse::<i64>() {
-                Ok(i) => dark_lang_dil::vm::Value::Int(i),
-                Err(_) => match a.parse::<f64>() {
-                    Ok(f) => dark_lang_dil::vm::Value::Float(f),
-                    Err(_) => {
-                        eprintln!("error: `--arg {a}` is not a number");
-                        std::process::exit(1);
-                    }
-                },
-            })
-            .collect();
-        match vm.call_traced(&lowered.roots[0].1, &values) {
+        let t_vm_loaded = std::time::Instant::now();
+        if timing {
+            eprintln!(
+                "[timing] vm: load={:.1}ms",
+                (t_vm_loaded - t_vm_load).as_secs_f64() * 1000.0,
+            );
+        }
+        let _c_argv_storage: Option<(Vec<std::ffi::CString>, Vec<*const std::ffi::c_char>)>;
+        let values: Vec<dark_lang_dil::vm::Value> = if run_starts && args.build_host {
+            let (cstrings, ptrs) = make_c_argv(&args.input, &args.run_args);
+            let argc = ptrs.len() as i64;
+            let argv = ptrs.as_ptr() as usize as i64;
+            _c_argv_storage = Some((cstrings, ptrs));
+            vec![dark_lang_dil::vm::Value::Int(argc), dark_lang_dil::vm::Value::Int(argv)]
+        } else {
+            _c_argv_storage = None;
+            args.run_args
+                .iter()
+                .filter(|_| !run_starts)
+                .map(|a| match a.parse::<i64>() {
+                    Ok(i) => dark_lang_dil::vm::Value::Int(i),
+                    Err(_) => match a.parse::<f64>() {
+                        Ok(f) => dark_lang_dil::vm::Value::Float(f),
+                        Err(_) => {
+                            eprintln!("error: `--arg {a}` is not a number");
+                            std::process::exit(1);
+                        }
+                    },
+                })
+                .collect()
+        };
+        let t_vm_call = std::time::Instant::now();
+        let call_res = vm.call_traced(&lowered.roots[0].1, &values);
+        if timing {
+            eprintln!(
+                "[timing] vm: call={:.1}ms",
+                t_vm_call.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
+        match call_res {
+            // the build program's status is the build's
+            // the build program's status is the build's: a failure it asked `dark` for, or what its `main` gave
+            Ok(value) if build.is_some() => {
+                let asked = build.as_ref().map_or(0, |b| b.status());
+                let own = match value {
+                    dark_lang_dil::vm::Value::Int(i) => i32::try_from(i).unwrap_or(1),
+                    _ => 0,
+                };
+                std::process::exit(if asked != 0 { asked } else { own })
+            }
             Ok(dark_lang_dil::vm::Value::Int(i)) => println!("{i}"),
             Ok(dark_lang_dil::vm::Value::Float(f)) => println!("{f}"),
             // a function that returns nothing

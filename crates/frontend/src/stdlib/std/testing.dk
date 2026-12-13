@@ -1,0 +1,203 @@
+//! Testing tag and pure-Dark terminal test-result reporter (`std.testing`).
+//!
+//! Uses `std.core.assert` directly for power-assertions (`assert(a == b)` automatically reports
+//! both `lhs` and `rhs` values and source spans), and `std.term` for all terminal rendering.
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! use std.testing.{ test }
+//!
+//! #[test]
+//! addsTwo :: fn() {
+//!     assert(1 + 1 == 2)
+//! }
+//! ```
+
+use std.core.base
+use std.core.fmt.{ Writer }
+use std.core.meta.{ tag }
+use std.core.option.{ Option }
+use std.core.str.{ str }
+use std.core.time.{ Duration }
+use std.io.{ stdout, print }
+use std.string.{ String }
+term :: use .term
+
+use.export std.core.assert.{ assert, panic }
+
+/// Configuration payload for the `#[test]` tag.
+TestConfig :: struct {
+    /// Expect the test to panic with a message containing this substring.
+    panics: Option(str) = .none,
+    /// Mark this test as slow (skipped by `dark test --skip-slow`).
+    slow:   bool        = false,
+    /// Skip this test with an explanation.
+    ignore: Option(str) = .none,
+}
+
+/// Marks a function as a test discovered and executed by `dark test`.
+test :: tag(TestConfig)
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pure-Dark Terminal Test Reporter (powered by `std.term`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Outcome of a single executed test.
+TestOutcome :: enum: u8 {
+    passed,
+    failed,
+    skipped,
+}
+
+/// Formats a microsecond duration using [`Duration`]'s adaptive `Display`.
+formatDuration :: fn(elapsedUs: u64) -> String = f"{Duration.fromMicros(elapsedUs)}"
+
+/// Shows a live dim compiling indicator on interactive terminals (no-op when piped).
+printCompiling :: fn(fileName: str, caps: term.Capabilities = term.stdoutCaps()) {
+    if !caps.isTty {
+        return
+    }
+    sink := stdout()
+    term.clearLine(&sink, caps)
+    msg := f"  compiling {fileName}..."
+    term.writeStyled(&sink, msg.view(), .{ dim = true }, caps.color)
+}
+
+/// Prints the file header (`main.dk (6 tests)`), clearing any prior live status line.
+printHeader :: fn(fileName: str, count: usize, caps: term.Capabilities = term.stdoutCaps()) {
+    sink := stdout()
+    term.clearLine(&sink, caps)
+    noun := if count == 1 { "test" } else { "tests" }
+    print("\n ")
+    term.writeStyled(&sink, fileName, .{ fg = .cyan, bold = true }, caps.color)
+    print(" ")
+    cnt := f"({count} {noun})"
+    term.writeStyled(&sink, cnt.view(), .{ dim = true }, caps.color)
+    print("\n")
+}
+
+/// Shows a live `running <name>...` line on interactive terminals right before executing a test.
+printRunning :: fn(name: str, caps: term.Capabilities = term.stdoutCaps()) {
+    if !caps.isTty {
+        return
+    }
+    sink := stdout()
+    term.clearLine(&sink, caps)
+    print("   ")
+    term.writeStyled(&sink, if caps.unicode { "⠋" } else { ">" }, .{ fg = .cyan }, caps.color)
+    print(" ")
+    msg := f"{name}..."
+    term.writeStyled(&sink, msg.view(), .{ dim = true }, caps.color)
+}
+
+/// Prints a single styled test result line (`✓` / `✗` / `○` + test name + optional tag/reason + duration).
+printResult :: fn(
+    name: str,
+    outcome: TestOutcome,
+    tag: str = "",
+    reason: str = "",
+    elapsedUs: u64 = 0,
+    padWidth: usize = 32,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    sink := stdout()
+    term.clearLine(&sink, caps)
+    dur := formatDuration(elapsedUs)
+    match outcome {
+        .passed => {
+            print("   ")
+            term.writeStyled(&sink, if caps.unicode { "✓" } else { "ok" }, .{ fg = .green }, caps.color)
+            print(" ")
+            print(name)
+            if !tag.isEmpty() {
+                term.writeStyled(&sink, tag, .{ dim = true }, caps.color)
+            }
+            used := name.len() + tag.len()
+            pad := if padWidth > used { padWidth - used + 3 } else { 3 }
+            for _ in 0..pad { print(" ") }
+            term.writeStyled(&sink, dur.view(), .{ dim = true }, caps.color)
+        },
+        .failed => {
+            print("   ")
+            term.writeStyled(&sink, if caps.unicode { "✗" } else { "FAIL" }, .{ fg = .red, bold = true }, caps.color)
+            print(" ")
+            term.writeStyled(&sink, name, .{ fg = .red, bold = true }, caps.color)
+            used := name.len()
+            pad := if padWidth > used { padWidth - used + 3 } else { 3 }
+            for _ in 0..pad { print(" ") }
+            term.writeStyled(&sink, dur.view(), .{ dim = true }, caps.color)
+        },
+        .skipped => {
+            print("   ")
+            term.writeStyled(&sink, if caps.unicode { "○" } else { "-" }, .{ fg = .yellow }, caps.color)
+            print(" ")
+            term.writeStyled(&sink, name, .{ dim = true }, caps.color)
+            if !reason.isEmpty() {
+                msg := f" — {reason}"
+                term.writeStyled(&sink, msg.view(), .{ dim = true }, caps.color)
+            }
+        },
+    }
+    print("\n")
+}
+
+/// Prints a bordered failure box for a failing test using `std.term.drawBox`.
+printFailureBox :: fn(name: str, detail: str, caps: term.Capabilities = term.stdoutCaps()) {
+    sink := stdout()
+    title := f"FAIL  {name}"
+    term.drawBox(
+        &sink,
+        [detail],
+        .{
+            title = .some(title.view()),
+            border = .rounded,
+            borderStyle = .{ fg = .red },
+            titleStyle = .{ fg = .red, bold = true },
+        },
+        caps,
+    )
+}
+
+/// Prints the final test summary rule, counts, and total elapsed time.
+printSummary :: fn(
+    passed: usize,
+    failed: usize,
+    skipped: usize,
+    totalUs: u64 = 0,
+    ruleWidth: usize = 48,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    sink := stdout()
+    total := passed + failed + skipped
+    print("\n ")
+    term.drawRule(&sink, title = .none, width = ruleWidth, border = .light, caps = caps)
+    print(" ")
+    term.writeStyled(&sink, "Tests", .{ dim = true }, caps.color)
+    print("  ")
+    needDot := false
+    if passed > 0 || (failed == 0 && skipped == 0) {
+        pStr := f"{passed} passed"
+        term.writeStyled(&sink, pStr.view(), .{ fg = .green, bold = true }, caps.color)
+        needDot = true
+    }
+    if failed > 0 {
+        if needDot { term.writeStyled(&sink, " · ", .{ dim = true }, caps.color) }
+        fStr := f"{failed} failed"
+        term.writeStyled(&sink, fStr.view(), .{ fg = .red, bold = true }, caps.color)
+        needDot = true
+    }
+    if skipped > 0 {
+        if needDot { term.writeStyled(&sink, " · ", .{ dim = true }, caps.color) }
+        sStr := f"{skipped} skipped"
+        term.writeStyled(&sink, sStr.view(), .{ fg = .yellow }, caps.color)
+    }
+    tStr := f" ({total} total)"
+    term.writeStyled(&sink, tStr.view(), .{ dim = true }, caps.color)
+    print("\n ")
+    term.writeStyled(&sink, "Time", .{ dim = true }, caps.color)
+    print("   ")
+    dur := formatDuration(totalUs)
+    print(dur.view())
+    print("\n\n")
+}

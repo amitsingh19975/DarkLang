@@ -1,0 +1,190 @@
+//! OS-backed monotonic and wall-clock time ([`Instant`], [`SystemTime`], [`Stopwatch`], [`sleep`])
+//! plus all freestanding primitives from `std.core.time` (`Duration`, `Clock`, `ManualClock`, and
+//! literal suffixes `ns`, `us`, `ms`, `s`, `min`, `h`, `d`).
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! use std.time.{ Stopwatch, sleep, ms }
+//!
+//! sw := Stopwatch.start()
+//! sleep(5ms)
+//! elapsed := sw.elapsed()
+//! assert(elapsed >= 5ms)
+//! ```
+
+use std.core.base
+use std.core.build.{ target, info }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+raw :: use std.os.raw
+
+use.export std.core.time
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Monotonic Clock (`Instant.now`, `Instant.elapsed`, `MonotonicClock`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+extend Instant {
+    /// Returns the current monotonic timestamp from the operating system's monotonic clock.
+    now :: fn() -> Self {
+        #if target().isUnix() && info().linkLibc {
+            ts := raw.Timespec.{ sec = 0, nsec = 0 }
+            if unsafe { raw.clock_gettime(raw.CLOCK_MONOTONIC, Ptr.of(ts)) } == 0 {
+                sec := if ts.sec > 0 { ts.sec.to(u64, .wrap).to(u128) } else { 0u128 }
+                nsec := if ts.nsec > 0 { ts.nsec.to(u64, .wrap).to(u128) } else { 0u128 }
+                return Self.fromRawNanos(sec * NANOS_PER_SEC + nsec)
+            }
+            return Self.fromRawNanos(0u128)
+        } else #if target().isWindows() {
+            cnt: i64 = 0
+            freq: i64 = 0
+            _ = unsafe { raw.QueryPerformanceCounter(Ptr.of(cnt)) }
+            _ = unsafe { raw.QueryPerformanceFrequency(Ptr.of(freq)) }
+            if freq <= 0 || cnt <= 0 {
+                return Self.fromRawNanos(0u128)
+            }
+            c := cnt.to(u64, .wrap).to(u128)
+            f := freq.to(u64, .wrap).to(u128)
+            secs := c / f
+            rem := c % f
+            return Self.fromRawNanos(secs * NANOS_PER_SEC + (rem * NANOS_PER_SEC) / f)
+        } else {
+            return Self.fromRawNanos(0u128)
+        }
+    }
+
+    /// Returns the [`Duration`] elapsed since this [`Instant`] was captured.
+    @inline
+    elapsed :: fn(self) -> Duration = Instant.now().durationSince(self)
+}
+
+/// Zero-sized [`Clock`] implementation backed by the OS monotonic clock ([`Instant.now`]).
+MonotonicClock :: struct {}
+
+extend MonotonicClock: Clock {
+    @inline
+    now :: fn(in self) -> Instant = Instant.now()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Wall-Clock SystemTime (Unix Epoch UTC)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Wall-clock UTC timestamp measured as nanoseconds since `1970-01-01T00:00:00Z` ([`UNIX_EPOCH`]).
+///
+/// Unlike [`Instant`], [`SystemTime`] can jump backward or forward when the system clock is adjusted
+/// (e.g. NTP sync), so [`SystemTime.durationSince`] returns a `Result(Duration, Duration)`.
+@repr(transparent)
+SystemTime :: struct {
+    /// Nanoseconds since the Unix epoch (`1970-01-01T00:00:00Z`).
+    unixNanos: u128,
+}
+
+/// The Unix epoch (`1970-01-01T00:00:00Z`).
+UNIX_EPOCH :: SystemTime.{ unixNanos = 0u128 }
+
+extend SystemTime {
+    /// Returns the current wall-clock UTC timestamp from the operating system.
+    now :: fn() -> Self {
+        #if target().isUnix() && info().linkLibc {
+            ts := raw.Timespec.{ sec = 0, nsec = 0 }
+            if unsafe { raw.clock_gettime(raw.CLOCK_REALTIME, Ptr.of(ts)) } == 0 {
+                sec := if ts.sec > 0 { ts.sec.to(u64, .wrap).to(u128) } else { 0u128 }
+                nsec := if ts.nsec > 0 { ts.nsec.to(u64, .wrap).to(u128) } else { 0u128 }
+                return .{ unixNanos = sec * NANOS_PER_SEC + nsec }
+            }
+            return UNIX_EPOCH
+        } else #if target().isWindows() {
+            // Windows FILETIME: 100ns intervals since 1601-01-01; Unix epoch offset is 11644473600s.
+            ft: u64 = 0
+            unsafe { raw.GetSystemTimePreciseAsFileTime(Ptr.of(ft)) }
+            epochOffset100ns: u64 = 116_444_736_000_000_000u64
+            if ft <= epochOffset100ns {
+                return UNIX_EPOCH
+            }
+            return .{ unixNanos = (ft - epochOffset100ns).to(u128) * 100u128 }
+        } else {
+            return UNIX_EPOCH
+        }
+    }
+
+    /// Returns the duration elapsed since [`earlier`], or `.err(skew)` if `earlier` is later than `self`.
+    @inline
+    durationSince :: fn(self, earlier: Self) -> Result(Duration, Duration) {
+        if self.unixNanos >= earlier.unixNanos {
+            return .ok(Duration.fromNanos(self.unixNanos - earlier.unixNanos))
+        }
+        return .err(Duration.fromNanos(earlier.unixNanos - self.unixNanos))
+    }
+
+    /// Whole seconds since `1970-01-01T00:00:00Z`.
+    @inline
+    toUnixSecs :: fn(self) -> u64 = (self.unixNanos / NANOS_PER_SEC).to(u64, .wrap)
+
+    /// Whole milliseconds since `1970-01-01T00:00:00Z`.
+    @inline
+    toUnixMillis :: fn(self) -> u64 = (self.unixNanos / NANOS_PER_MILLI).to(u64, .wrap)
+
+    /// Total nanoseconds since `1970-01-01T00:00:00Z`.
+    @inline
+    toUnixNanos :: fn(self) -> u128 = self.unixNanos
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Stopwatch & Sleep
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Lightweight monotonic stopwatch for timing tests, build steps, and benchmarks.
+Stopwatch :: struct {
+    started: Instant,
+}
+
+extend Stopwatch {
+    /// Starts a new [`Stopwatch`] at [`Instant.now`].
+    @inline
+    start :: fn() -> Self = .{ started = Instant.now() }
+
+    /// Returns the elapsed [`Duration`] since start (or last [`Stopwatch.reset`]/[`Stopwatch.lap`]).
+    @inline
+    elapsed :: fn(self) -> Duration = Instant.now().durationSince(self.started)
+
+    /// Resets the start time to [`Instant.now`].
+    @inline
+    reset :: fn(inout self) {
+        self.started = Instant.now()
+    }
+
+    /// Returns the elapsed [`Duration`] since start and resets the stopwatch in one step.
+    @inline
+    lap :: fn(inout self) -> Duration {
+        now := Instant.now()
+        d := now.durationSince(self.started)
+        self.started = now
+        return d
+    }
+}
+
+/// Suspends the current thread for at least [`d`], automatically retrying `EINTR` on Unix.
+sleep :: fn(d: Duration) {
+    if d.isZero() {
+        return
+    }
+    #if target().isUnix() && info().linkLibc {
+        req := raw.Timespec.{
+            sec = d.asSecs().to(i64, .wrap),
+            nsec = d.subsecNanos().to(i64),
+        }
+        rem := raw.Timespec.{ sec = 0, nsec = 0 }
+        while unsafe { raw.nanosleep(Ptr.of(req), Ptr.of(rem)) } != 0 {
+            if raw.errno() != raw.EINTR {
+                break
+            }
+            req = rem
+        }
+    } else #if target().isWindows() {
+        ms := d.asMillis()
+        ms32: u32 = if ms > 0xFFFF_FFFFu128 { 0xFFFF_FFFFu32 } else { ms.to(u32, .wrap) }
+        unsafe { raw.Sleep(if ms32 == 0u32 { 1u32 } else { ms32 }) }
+    }
+}

@@ -161,3 +161,35 @@ fn a_declarations_else_leaves_and_does_not_see_its_names() {
     let said = run("unseen", source, &["--check"]);
     assert!(said.contains("no v here"), "{said}");
 }
+
+const INTERPOLATED_PARAMETERS: &str = r#"use std.core.base
+use std.io.{ println }
+S :: struct { out: String, n: i64 }
+mk :: fn() -> String { x: String = .new()
+    x.push("abc")
+    return x }
+a :: fn(x: String) { println(f"{x}/a") }
+b :: fn(s: S) { t: String = f"{s.out}/b"
+    println(t.view()) }
+c :: fn(s: inout S) { println(f"{s.out}/c") }
+e :: fn(move x: String) { println(f"{x}/e") }
+main :: fn() {
+    x := mk()
+    a(x)
+    s := S.{ out = mk(), n = 1 }
+    b(s)
+    c(&s)
+    y := mk()
+    e(y)
+    println(f"[{x}] [{s.out}]")
+}
+"#;
+
+#[test]
+fn interpolating_a_borrowed_string_does_not_free_it() {
+    for (i, mode) in ["--no-jit", "--jit-eager", "--check-memory"].into_iter().enumerate() {
+        let said = run(&format!("interp{i}"), INTERPOLATED_PARAMETERS, &["--run", "main", mode, "--fail-on-leaks"]);
+        assert!(said.starts_with("abc/a\nabc/b\nabc/c\nabc/e\n[abc] [abc]\n"), "{mode}: {said}");
+        assert!(!said.contains("bad free:") && !said.contains("that was freed") && !said.contains("never freed"), "{mode}: {said}");
+    }
+}

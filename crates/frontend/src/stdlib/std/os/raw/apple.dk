@@ -42,6 +42,15 @@ openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 @extern(libc, name = "__fcntl", cc = .c)
 fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
 
+/// Terminal window size ioctl request (`TIOCGWINSZ`).
+TIOCGWINSZ :: 0x4008_7468usize
+
+/// System-wide wall-clock time (`CLOCK_REALTIME`).
+CLOCK_REALTIME :: 0i32
+
+/// Monotonic clock (`CLOCK_MONOTONIC` on Apple Darwin).
+CLOCK_MONOTONIC :: 6i32
+
 /// Returns a pointer to the calling thread's `errno` storage (`__error`).
 ///
 /// > [!SAFETY]

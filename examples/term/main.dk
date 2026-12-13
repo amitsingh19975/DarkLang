@@ -1,0 +1,46 @@
+//! Example demonstrating `std.term` colors, styling, boxes, rules, and badges.
+//!
+//! Run with:
+//!   dark run
+
+use std.io.{ stdout, println }
+term :: use std.term
+
+main :: fn() {
+    sink := stdout()
+    caps := term.stdoutCaps()
+
+    // Use rich capabilities if running interactively, or fall back gracefully when piped.
+    level := caps.color
+
+    term.drawRule(&sink, title = .some("std.term demo"), width = 48, border = .light, caps = caps)
+
+    // Badges
+    term.drawBadge(&sink, "PASS", .{ fg = .black, bg = .green, bold = true }, level)
+    println(" addsNumbers")
+    term.drawBadge(&sink, "SKIP", .{ fg = .black, bg = .yellow, bold = true }, level)
+    println(" ignoredPlaceholder")
+    term.drawBadge(&sink, "FAIL", .{ fg = .white, bg = .red, bold = true }, level)
+    println(" expectedFailure\n")
+
+    // Inline styled text in `f"..."` strings (truecolor RGB downgrades automatically)
+    accent := term.Style.{ fg = .rgb(80u8, 200u8, 255u8), bold = true }
+    println(f"Detected terminal: {term.styled("ready", accent, level)} ({caps.size.cols}x{caps.size.rows})\n")
+
+    // Bordered box with title (auto-falls back to ASCII when `!caps.unicode`)
+    term.drawBox(
+        &sink,
+        [
+            "Cross-platform colors (16 / 256 / RGB)",
+            "Zero-allocation single-flush SGR buffer",
+            "ANSI-aware visibleWidth & box drawing",
+        ],
+        .{
+            title = .some("std.term"),
+            border = .rounded,
+            borderStyle = .{ fg = .cyan },
+            titleStyle = .{ fg = .cyan, bold = true },
+        },
+        caps,
+    )
+}

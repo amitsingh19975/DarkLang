@@ -20,6 +20,7 @@
 
 use .base
 use .str.{ str }
+use .ptr.{ Ptr }
 use .simd.{ Simd }
 use .option.{ Option }
 use .compiler.{ BuildMode, OptLevel, OutputKind, InfoLevel }

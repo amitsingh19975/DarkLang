@@ -1,0 +1,13 @@
+//! The default build program behind `dark build` and `dark run`.
+//!
+//! All reusable defaults (`start`, `default`, `defaultPackages`, `finish`, `runDefault`) live in
+//! `std.build` so any project's `build.dk` can compose or override them without re-implementing
+//! CLI parsing or artifact compilation.
+
+use std.core.str.{ str }
+b :: use std.build
+
+start  :: fn(args: []str) -> b.Runner = b.start(args)
+build  :: fn(w: inout b.Workspace)    = b.default(&w)
+finish :: fn(r: inout b.Runner)       = b.finish(&r)
+main   :: fn(args: []str) -> i32      = b.runDefault(args)

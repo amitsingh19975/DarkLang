@@ -1,0 +1,745 @@
+//! Cross-platform terminal styling, colors, capability detection, and layout primitives
+//! ([`Capabilities`], [`Color`], [`Style`], [`Border`], [`drawBox`], [`drawRule`], [`drawBadge`]).
+//!
+//! Shared by `std.cli`, `std.testing`, and user CLI tools. All rendering streams directly into any
+//! `std.core.fmt.Writer` without heap allocations, and automatically downgrades colors and box
+//! borders according to [`Capabilities`].
+
+use std.core.base
+use std.core.build.{ target, info }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Display, Format, Writer }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.os.fd.{ BorrowedFd }
+raw :: use std.os.raw
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Terminal Capabilities & Environment Detection
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Color depth supported by the target terminal.
+ColorLevel :: enum: u8 {
+    /// No ANSI color escape sequences.
+    none,
+    /// Standard 16 ANSI colors (SGR 30–37, 90–97).
+    ansi16,
+    /// 256-color indexed palette (SGR 38;5;N).
+    ansi256,
+    /// 24-bit RGB truecolor (SGR 38;2;R;G;B).
+    truecolor,
+}
+
+/// User-facing color policy (for `--color=auto|always|never`).
+ColorChoice :: enum: u8 {
+    auto,
+    always,
+    never,
+}
+
+/// Terminal viewport dimensions in character cells.
+Size :: struct {
+    cols: u16 = 80,
+    rows: u16 = 24,
+}
+
+/// Detected capabilities of a terminal stream.
+Capabilities :: struct {
+    /// Whether the underlying file descriptor is an interactive TTY.
+    isTty:   bool       = false,
+    /// Active color depth.
+    color:   ColorLevel = .none,
+    /// Whether UTF-8 box-drawing characters can be emitted (otherwise falls back to ASCII).
+    unicode: bool       = true,
+    /// Terminal viewport dimensions.
+    size:    Size       = .{},
+}
+
+extend Capabilities {
+    /// Plain non-interactive capabilities (no color, ASCII fallback, 80x24).
+    plain :: fn() -> Self = .{ isTty = false, color = .none, unicode = false, size = .{} }
+
+    /// Full interactive truecolor + Unicode capabilities (useful for tests or `--color=always`).
+    rich :: fn() -> Self = .{ isTty = true, color = .truecolor, unicode = true, size = .{} }
+}
+
+/// Detects terminal capabilities for [`fd`] respecting `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR_FORCE`,
+/// `COLORTERM`, `TERM`, and [`choice`].
+detect :: fn(fd: BorrowedFd, choice: ColorChoice = .auto) -> Capabilities {
+    isTty := fd.isTerminal()
+    #if target().isWindows() {
+        if isTty {
+            enableWindowsVt(fd)
+        }
+    }
+    sz := terminalSize(fd)
+    color := detectColorLevel(isTty, choice)
+    unicode := detectUnicode()
+    return .{ isTty, color, unicode, size = sz }
+}
+
+/// Detects terminal capabilities for standard output.
+stdoutCaps :: fn(choice: ColorChoice = .auto) -> Capabilities = detect(BorrowedFd.stdout(), choice)
+
+/// Detects terminal capabilities for standard error.
+stderrCaps :: fn(choice: ColorChoice = .auto) -> Capabilities = detect(BorrowedFd.stderr(), choice)
+
+/// Queries the terminal size for [`fd`], falling back to `COLUMNS`/`LINES` or `80×24`.
+terminalSize :: fn(fd: BorrowedFd) -> Size {
+    #if target().isUnix() && info().linkLibc && !(target().isApple() && target().arch == .aarch64) {
+        ws := raw.Winsize.{ row = 0, col = 0, xpixel = 0, ypixel = 0 }
+        if unsafe { raw.ioctl(fd.raw(), raw.TIOCGWINSZ, Ptr.of(ws).cast(u8)) } == 0
+            && ws.col > 0 && ws.row > 0
+        {
+            return .{ cols = ws.col, rows = ws.row }
+        }
+    }
+    cols := envU16("COLUMNS").unwrapOr(80u16)
+    rows := envU16("LINES").unwrapOr(24u16)
+    return .{ cols, rows }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Colors & Text Styling
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Terminal foreground or background color.
+Color :: enum {
+    default,
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    brightBlack,
+    brightRed,
+    brightGreen,
+    brightYellow,
+    brightBlue,
+    brightMagenta,
+    brightCyan,
+    brightWhite,
+    ansi256(u8),
+    rgb(u8, u8, u8),
+}
+
+/// Text style attributes (pure `Copy` value type).
+Style :: struct {
+    fg:            Color = .default,
+    bg:            Color = .default,
+    bold:          bool  = false,
+    dim:           bool  = false,
+    italic:        bool  = false,
+    underline:     bool  = false,
+    strikethrough: bool  = false,
+    reverse:       bool  = false,
+}
+
+extend Style {
+    /// Unstyled plain text.
+    plain :: fn() -> Self = .{}
+
+    /// Returns `true` when no color or text attribute is set.
+    isEmpty :: fn(self) -> bool = match self.fg { .default => true, _ => false }
+        && match self.bg { .default => true, _ => false }
+        && !self.bold
+        && !self.dim
+        && !self.italic
+        && !self.underline
+        && !self.strikethrough
+        && !self.reverse
+
+    /// Emits the opening ANSI SGR escape sequence for [`self`] at [`level`] in a single buffered write.
+    writeOpen :: fn(self, w: inout Dyn(Writer), level: ColorLevel) {
+        if level == .none || self.isEmpty() {
+            return
+        }
+        buf: [48]u8 = _
+        len: usize = 0
+        buf[0] = 27u8 // ESC
+        buf[1] = 91u8 // '['
+        len = 2
+        first := true
+        if self.bold          { sgrAppendCode(out buf, &len, &first, 1u8) }
+        if self.dim           { sgrAppendCode(out buf, &len, &first, 2u8) }
+        if self.italic        { sgrAppendCode(out buf, &len, &first, 3u8) }
+        if self.underline     { sgrAppendCode(out buf, &len, &first, 4u8) }
+        if self.reverse       { sgrAppendCode(out buf, &len, &first, 7u8) }
+        if self.strikethrough { sgrAppendCode(out buf, &len, &first, 9u8) }
+        sgrAppendColor(out buf, &len, self.fg, false, level, &first)
+        sgrAppendColor(out buf, &len, self.bg, true, level, &first)
+        buf[len] = 109u8 // 'm'
+        len += 1
+        w.write(unsafe { Slice(u8).fromRaw(Ptr.of(buf).cast(u8), len) })
+    }
+
+    /// Emits the ANSI SGR reset sequence (`\x1b[0m`) if [`self`] was active at [`level`].
+    writeReset :: fn(self, w: inout Dyn(Writer), level: ColorLevel) {
+        if level == .none || self.isEmpty() {
+            return
+        }
+        w.writeStr("\x1b[0m")
+    }
+}
+
+/// Writes [`text`] wrapped in [`style`] at [`level`] to [`w`].
+writeStyled :: fn(w: inout Dyn(Writer), text: str, style: Style, level: ColorLevel = .truecolor) {
+    style.writeOpen(&w, level)
+    w.writeStr(text)
+    style.writeReset(&w, level)
+}
+
+/// A displayable styled string slice for embedding directly in `f"..."` strings.
+Styled :: struct {
+    text:  str,
+    style: Style,
+    level: ColorLevel = .truecolor,
+}
+
+extend Styled: Display {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        writeStyled(&w, self.text, self.style, self.level)
+    }
+}
+
+/// Wraps [`text`] in a [`Styled`] value for `f"..."` interpolation.
+styled :: fn(text: str, style: Style, level: ColorLevel = .truecolor) -> Styled from(text) = .{
+    text,
+    style,
+    level,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Box Drawing, Rules, Badges & Cursor Helpers
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Border style for boxes and rules.
+Border :: enum: u8 {
+    none,
+    ascii,
+    light,
+    heavy,
+    rounded,
+    double,
+}
+
+/// Character set for a box border.
+BoxChars :: struct {
+    topLeft:     str,
+    topRight:    str,
+    bottomLeft:  str,
+    bottomRight: str,
+    horizontal:  str,
+    vertical:    str,
+}
+
+/// Returns the [`BoxChars`] for [`border`], falling back to `.ascii` when [`unicode`] is `false`.
+borderChars :: fn(border: Border, unicode: bool = true) -> BoxChars {
+    eff := if !unicode && border != .none { Border.ascii } else { border }
+    return match eff {
+        .none    => .{ topLeft = " ", topRight = " ", bottomLeft = " ", bottomRight = " ", horizontal = " ", vertical = " " },
+        .ascii   => .{ topLeft = "+", topRight = "+", bottomLeft = "+", bottomRight = "+", horizontal = "-", vertical = "|" },
+        .light   => .{ topLeft = "┌", topRight = "┐", bottomLeft = "└", bottomRight = "┘", horizontal = "─", vertical = "│" },
+        .heavy   => .{ topLeft = "┏", topRight = "┓", bottomLeft = "┗", bottomRight = "┛", horizontal = "━", vertical = "┃" },
+        .rounded => .{ topLeft = "╭", topRight = "╮", bottomLeft = "╰", bottomRight = "╯", horizontal = "─", vertical = "│" },
+        .double  => .{ topLeft = "╔", topRight = "╗", bottomLeft = "╚", bottomRight = "╝", horizontal = "═", vertical = "║" },
+    }
+}
+
+/// Computes the visible column width of [`s`], skipping ANSI CSI escape sequences (`\x1b[...m`).
+visibleWidth :: fn(s: str) -> usize {
+    bytes := s.asBytes()
+    n := bytes.len()
+    i: usize = 0
+    width: usize = 0
+    while i < n {
+        b := bytes[i]
+        // Skip ANSI CSI escape sequence: ESC '[' ... final byte (0x40..=0x7E)
+        if b == 27u8 && i + 1 < n && bytes[i + 1] == 91u8 {
+            i += 2
+            while i < n {
+                c := bytes[i]
+                i += 1
+                if c >= 64u8 && c <= 126u8 {
+                    break
+                }
+            }
+            continue
+        }
+        // Count UTF-8 codepoint start bytes (non-continuation bytes: `(b & 0xC0) != 0x80`).
+        if (b & 0xC0u8) != 0x80u8 {
+            width += 1
+        }
+        i += 1
+    }
+    return width
+}
+
+/// Configuration for [`drawBox`].
+BoxOptions :: struct {
+    title:       Option(str)   = .none,
+    border:      Border        = .rounded,
+    borderStyle: Style         = .{},
+    titleStyle:  Style         = .{ bold = true },
+    paddingX:    usize         = 1,
+    minWidth:    usize         = 0,
+}
+
+/// Draws a bordered box around [`lines`] into [`w`], respecting [`caps`].
+drawBox :: fn(w: inout Dyn(Writer), lines: []str, opts: BoxOptions = .{}, caps: Capabilities = Capabilities.rich()) {
+    ch := borderChars(opts.border, caps.unicode)
+    innerWidth := opts.minWidth
+    for i in 0..lines.len() {
+        lw := visibleWidth(lines[i])
+        if lw > innerWidth {
+            innerWidth = lw
+        }
+    }
+    if opts.title is .some(t) {
+        tw := visibleWidth(t) + 2
+        if tw > innerWidth {
+            innerWidth = tw
+        }
+    }
+    totalInner := innerWidth + opts.paddingX * 2
+
+    // Top border (with optional embedded title)
+    opts.borderStyle.writeOpen(&w, caps.color)
+    w.writeStr(ch.topLeft)
+    if opts.title is .some(t) {
+        w.writeStr(ch.horizontal)
+        w.writeStr(" ")
+        opts.borderStyle.writeReset(&w, caps.color)
+        writeStyled(&w, t, opts.titleStyle, caps.color)
+        opts.borderStyle.writeOpen(&w, caps.color)
+        w.writeStr(" ")
+        used := visibleWidth(t) + 3
+        if totalInner > used {
+            writeRepeat(&w, ch.horizontal, totalInner - used)
+        }
+    } else {
+        writeRepeat(&w, ch.horizontal, totalInner)
+    }
+    w.writeStr(ch.topRight)
+    opts.borderStyle.writeReset(&w, caps.color)
+    w.writeStr("\n")
+
+    // Content lines
+    for i in 0..lines.len() {
+        line := lines[i]
+        lw := visibleWidth(line)
+        writeStyled(&w, ch.vertical, opts.borderStyle, caps.color)
+        writeRepeat(&w, " ", opts.paddingX)
+        w.writeStr(line)
+        if innerWidth > lw {
+            writeRepeat(&w, " ", innerWidth - lw)
+        }
+        writeRepeat(&w, " ", opts.paddingX)
+        writeStyled(&w, ch.vertical, opts.borderStyle, caps.color)
+        w.writeStr("\n")
+    }
+
+    // Bottom border
+    opts.borderStyle.writeOpen(&w, caps.color)
+    w.writeStr(ch.bottomLeft)
+    writeRepeat(&w, ch.horizontal, totalInner)
+    w.writeStr(ch.bottomRight)
+    opts.borderStyle.writeReset(&w, caps.color)
+    w.writeStr("\n")
+}
+
+/// Draws a horizontal divider rule with an optional centered/left [`title`].
+drawRule :: fn(
+    w: inout Dyn(Writer),
+    title: Option(str) = .none,
+    width: usize = 60,
+    border: Border = .light,
+    style: Style = .{ dim = true },
+    titleStyle: Style = .{ bold = true },
+    caps: Capabilities = Capabilities.rich(),
+) {
+    ch := borderChars(border, caps.unicode)
+    if title is .some(t) {
+        tw := visibleWidth(t)
+        writeStyled(&w, ch.horizontal, style, caps.color)
+        writeStyled(&w, ch.horizontal, style, caps.color)
+        w.writeStr(" ")
+        writeStyled(&w, t, titleStyle, caps.color)
+        w.writeStr(" ")
+        used := tw + 4
+        if width > used {
+            style.writeOpen(&w, caps.color)
+            writeRepeat(&w, ch.horizontal, width - used)
+            style.writeReset(&w, caps.color)
+        }
+    } else {
+        style.writeOpen(&w, caps.color)
+        writeRepeat(&w, ch.horizontal, width)
+        style.writeReset(&w, caps.color)
+    }
+    w.writeStr("\n")
+}
+
+/// Draws a padded status badge (e.g. ` PASS `, ` FAIL `, ` SKIP `).
+drawBadge :: fn(w: inout Dyn(Writer), label: str, style: Style, level: ColorLevel = .truecolor) {
+    style.writeOpen(&w, level)
+    w.writeStr(" ")
+    w.writeStr(label)
+    w.writeStr(" ")
+    style.writeReset(&w, level)
+}
+
+/// Clears the current terminal line and moves the cursor to column 0 (no-op if `!caps.isTty`).
+clearLine :: fn(w: inout Dyn(Writer), caps: Capabilities) {
+    if caps.isTty {
+        w.writeStr("\r\x1b[2K")
+    }
+}
+
+/// Hides the terminal cursor (no-op if `!caps.isTty`).
+hideCursor :: fn(w: inout Dyn(Writer), caps: Capabilities) {
+    if caps.isTty {
+        w.writeStr("\x1b[?25l")
+    }
+}
+
+/// Shows the terminal cursor (no-op if `!caps.isTty`).
+showCursor :: fn(w: inout Dyn(Writer), caps: Capabilities) {
+    if caps.isTty {
+        w.writeStr("\x1b[?25h")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Private Helpers
+// ---------------------------------------------------------------------------------------------------------------------
+
+@private
+writeRepeat :: fn(w: inout Dyn(Writer), s: str, count: usize) {
+    if count == 0 {
+        return
+    }
+    sb := s.asBytes()
+    slen := sb.len()
+    if slen == 0 {
+        return
+    }
+    // Batch repeated bytes into a 64-byte stack chunk (like LLVM `raw_ostream::indent`) to avoid
+    // `count` separate virtual `Dyn(Writer)` calls.
+    if slen <= 8 {
+        chunk: [64]u8 = _
+        copies := 64 / slen
+        filled: usize = 0
+        for _ in 0..copies {
+            for j in 0..slen {
+                chunk[filled] = sb[j]
+                filled += 1
+            }
+        }
+        rem := count
+        while rem >= copies {
+            w.write(unsafe { Slice(u8).fromRaw(Ptr.of(chunk).cast(u8), filled) })
+            rem -= copies
+        }
+        if rem > 0 {
+            w.write(unsafe { Slice(u8).fromRaw(Ptr.of(chunk).cast(u8), rem * slen) })
+        }
+        return
+    }
+    for _ in 0..count {
+        w.writeStr(s)
+    }
+}
+
+@private
+ANSI16_FG :: [
+    30u8, 31u8, 32u8, 33u8, 34u8, 35u8, 36u8, 37u8,
+    90u8, 91u8, 92u8, 93u8, 94u8, 95u8, 96u8, 97u8,
+]
+
+@private
+ANSI16_BG :: [
+    40u8, 41u8, 42u8, 43u8, 44u8, 45u8, 46u8, 47u8,
+    100u8, 101u8, 102u8, 103u8, 104u8, 105u8, 106u8, 107u8,
+]
+
+@private
+sgrPushByte :: fn(buf: out []u8, len: inout usize, b: u8) {
+    if len < buf.len() {
+        buf[len] = b
+        len += 1
+    }
+}
+
+@private
+sgrPushSep :: fn(buf: out []u8, len: inout usize, first: inout bool) {
+    if !first {
+        sgrPushByte(out buf, &len, 59u8) // ';'
+    }
+    first = false
+}
+
+@private
+sgrPushU8 :: fn(buf: out []u8, len: inout usize, n: u8) {
+    if n >= 100u8 {
+        d2 := n / 100u8
+        rem := n % 100u8
+        sgrPushByte(out buf, &len, 48u8 + d2)
+        sgrPushByte(out buf, &len, 48u8 + rem / 10u8)
+        sgrPushByte(out buf, &len, 48u8 + rem % 10u8)
+    } else if n >= 10u8 {
+        sgrPushByte(out buf, &len, 48u8 + n / 10u8)
+        sgrPushByte(out buf, &len, 48u8 + n % 10u8)
+    } else {
+        sgrPushByte(out buf, &len, 48u8 + n)
+    }
+}
+
+@private
+sgrAppendCode :: fn(buf: out []u8, len: inout usize, first: inout bool, code: u8) {
+    sgrPushSep(out buf, &len, &first)
+    sgrPushU8(out buf, &len, code)
+}
+
+@private
+rgbToAnsi256 :: fn(r: u8, g: u8, b: u8) -> u8 {
+    ri := (r.to(u16) * 5u16 + 127u16) / 255u16
+    gi := (g.to(u16) * 5u16 + 127u16) / 255u16
+    bi := (b.to(u16) * 5u16 + 127u16) / 255u16
+    return (16u16 + 36u16 * ri + 6u16 * gi + bi).to(u8, .wrap)
+}
+
+@private
+rgbToAnsi16Code :: fn(r: u8, g: u8, b: u8, isBg: bool) -> u8 {
+    idx: usize = (if r >= 128u8 { 1usize } else { 0usize })
+        + (if g >= 128u8 { 2usize } else { 0usize })
+        + (if b >= 128u8 { 4usize } else { 0usize })
+        + (if r >= 192u8 || g >= 192u8 || b >= 192u8 { 8usize } else { 0usize })
+    return if isBg { ANSI16_BG[idx] } else { ANSI16_FG[idx] }
+}
+
+@private
+ansi256ToAnsi16Code :: fn(idx: u8, isBg: bool) -> u8 {
+    if idx < 16u8 {
+        i := idx.to(usize)
+        return if isBg { ANSI16_BG[i] } else { ANSI16_FG[i] }
+    }
+    if idx >= 232u8 {
+        i: usize = if idx >= 244u8 { 15 } else { 8 }
+        return if isBg { ANSI16_BG[i] } else { ANSI16_FG[i] }
+    }
+    c := idx - 16u8
+    return rgbToAnsi16Code((c / 36u8) * 51u8, ((c % 36u8) / 6u8) * 51u8, (c % 6u8) * 51u8, isBg)
+}
+
+@private
+sgrAppendColor :: fn(buf: out []u8, len: inout usize, color: Color, isBg: bool, level: ColorLevel, first: inout bool) {
+    ansi16Idx: usize = match color {
+        .default       => return,
+        .black         => 0,
+        .red           => 1,
+        .green         => 2,
+        .yellow        => 3,
+        .blue          => 4,
+        .magenta       => 5,
+        .cyan          => 6,
+        .white         => 7,
+        .brightBlack   => 8,
+        .brightRed     => 9,
+        .brightGreen   => 10,
+        .brightYellow  => 11,
+        .brightBlue    => 12,
+        .brightMagenta => 13,
+        .brightCyan    => 14,
+        .brightWhite   => 15,
+        .ansi256(idx) => {
+            sgrPushSep(out buf, &len, &first)
+            if level == .ansi16 {
+                sgrPushU8(out buf, &len, ansi256ToAnsi16Code(idx, isBg))
+            } else {
+                sgrPushU8(out buf, &len, if isBg { 48u8 } else { 38u8 })
+                sgrPushByte(out buf, &len, 59u8)
+                sgrPushByte(out buf, &len, 53u8) // '5'
+                sgrPushByte(out buf, &len, 59u8)
+                sgrPushU8(out buf, &len, idx)
+            }
+            return
+        },
+        .rgb(r, g, b) => {
+            sgrPushSep(out buf, &len, &first)
+            match level {
+                .truecolor => {
+                    sgrPushU8(out buf, &len, if isBg { 48u8 } else { 38u8 })
+                    sgrPushByte(out buf, &len, 59u8)
+                    sgrPushByte(out buf, &len, 50u8) // '2'
+                    sgrPushByte(out buf, &len, 59u8)
+                    sgrPushU8(out buf, &len, r)
+                    sgrPushByte(out buf, &len, 59u8)
+                    sgrPushU8(out buf, &len, g)
+                    sgrPushByte(out buf, &len, 59u8)
+                    sgrPushU8(out buf, &len, b)
+                },
+                .ansi256 => {
+                    sgrPushU8(out buf, &len, if isBg { 48u8 } else { 38u8 })
+                    sgrPushByte(out buf, &len, 59u8)
+                    sgrPushByte(out buf, &len, 53u8) // '5'
+                    sgrPushByte(out buf, &len, 59u8)
+                    sgrPushU8(out buf, &len, rgbToAnsi256(r, g, b))
+                },
+                _ => sgrPushU8(out buf, &len, rgbToAnsi16Code(r, g, b, isBg)),
+            }
+            return
+        },
+    }
+    code := if isBg { ANSI16_BG[ansi16Idx] } else { ANSI16_FG[ansi16Idx] }
+    sgrAppendCode(out buf, &len, &first, code)
+}
+
+@private
+detectColorLevel :: fn(isTty: bool, choice: ColorChoice) -> ColorLevel {
+    if choice == .never {
+        return .none
+    }
+    if choice == .auto {
+        if envNonEmpty("NO_COLOR") {
+            return .none
+        }
+        if envEquals("TERM", "dumb") {
+            return .none
+        }
+        forced := envNonEmpty("FORCE_COLOR") || envNonEmpty("CLICOLOR_FORCE")
+        if !isTty && !forced {
+            return .none
+        }
+    }
+    if envEquals("COLORTERM", "truecolor") || envEquals("COLORTERM", "24bit") {
+        return .truecolor
+    }
+    if envContains("TERM", "256color") {
+        return .ansi256
+    }
+    #if target().isWindows() {
+        return .truecolor
+    }
+    return .ansi16
+}
+
+@private
+detectUnicode :: fn() -> bool {
+    #if target().isWindows() {
+        return true
+    }
+    if envContains("LC_ALL", "UTF-8") || envContains("LC_ALL", "utf8") { return true }
+    if envContains("LC_CTYPE", "UTF-8") || envContains("LC_CTYPE", "utf8") { return true }
+    if envContains("LANG", "UTF-8") || envContains("LANG", "utf8") { return true }
+    return true
+}
+
+#if target().isWindows() {
+    @private
+    enableWindowsVt :: fn(fd: BorrowedFd) {
+        mode: u32 = 0
+        if unsafe { raw.GetConsoleMode(fd.raw(), Ptr.of(mode)) } != 0 {
+            _ = unsafe { raw.SetConsoleMode(fd.raw(), mode | raw.ENABLE_VIRTUAL_TERMINAL_PROCESSING) }
+        }
+    }
+}
+
+@private
+cstrLen :: fn(p: Ptr(u8)) -> usize {
+    n: usize = 0
+    while unsafe { p.add(n).read() } != 0u8 {
+        n += 1
+    }
+    return n
+}
+
+@private
+readEnv :: fn(name: str, outBuf: out []u8) -> Option(str) from(outBuf) {
+    nameBuf: [64]u8 = _
+    nb := name.asBytes()
+    if nb.len() + 1 > 64 {
+        return .none
+    }
+    for i in 0..nb.len() {
+        nameBuf[i] = nb[i]
+    }
+    nameBuf[nb.len()] = 0u8
+    #if target().isUnix() && info().linkLibc {
+        p := unsafe { raw.getenv(Ptr.of(nameBuf).cast(u8)) }
+        if p.addr() == 0u64 {
+            return .none
+        }
+        len := cstrLen(p)
+        n := if len < outBuf.len() { len } else { outBuf.len() }
+        for i in 0..n {
+            outBuf[i] = unsafe { p.add(i).read() }
+        }
+        return .some(unsafe { str.fromBytesUnchecked(outBuf.sliceUnchecked(0, n)) })
+    } else #if target().isWindows() {
+        got := unsafe { raw.GetEnvironmentVariableA(Ptr.of(nameBuf).cast(u8), outBuf.asPtr(), outBuf.len().to(u32, .wrap)) }
+        if got == 0u32 || got.to(usize) >= outBuf.len() {
+            return .none
+        }
+        return .some(unsafe { str.fromBytesUnchecked(outBuf.sliceUnchecked(0, got.to(usize))) })
+    } else {
+        return .none
+    }
+}
+
+@private
+envNonEmpty :: fn(name: str) -> bool {
+    buf: [128]u8 = _
+    return match readEnv(name, out buf) {
+        .some(v) => !v.isEmpty(),
+        .none    => false,
+    }
+}
+
+@private
+envEquals :: fn(name: str, expected: str) -> bool {
+    buf: [128]u8 = _
+    return match readEnv(name, out buf) {
+        .some(v) => v == expected,
+        .none    => false,
+    }
+}
+
+@private
+envContains :: fn(name: str, needle: str) -> bool {
+    buf: [128]u8 = _
+    return match readEnv(name, out buf) {
+        .some(v) => v.contains(needle),
+        .none    => false,
+    }
+}
+
+@private
+envU16 :: fn(name: str) -> Option(u16) {
+    buf: [32]u8 = _
+    val := readEnv(name, out buf) ?? { return .none }
+    bytes := val.asBytes()
+    if bytes.len() == 0 {
+        return .none
+    }
+    acc: u32 = 0
+    for i in 0..bytes.len() {
+        b := bytes[i]
+        if b < 48u8 || b > 57u8 {
+            return .none
+        }
+        acc = acc * 10u32 + (b - 48u8).to(u32)
+        if acc > 65535u32 {
+            return .none
+        }
+    }
+    if acc == 0u32 {
+        return .none
+    }
+    return .some(acc.to(u16, .wrap))
+}

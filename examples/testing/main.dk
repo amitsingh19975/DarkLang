@@ -1,0 +1,67 @@
+//! Example demonstrating `dark test` with `std.testing` and power-asserts (`std.core.assert`).
+//!
+//! Run with:
+//!   dark test
+//!   dark test --skip-slow
+//!   dark test divide
+
+use std.io.{ println }
+use std.testing.{ test, assert, panic }
+use std.build.{ define }
+
+MathError :: enum: u8 {
+    divByZero,
+}
+
+add :: fn(a: i64, b: i64) -> i64 = a + b
+
+safeDivide :: fn(a: i64, b: i64) -> i64 ! MathError {
+    if b == 0 {
+        return .err(.divByZero)
+    }
+    return .ok(a / b)
+}
+
+#[test]
+addsNumbers :: fn() {
+    assert(add(2, 3) == 5)
+    assert(add(-1, 1) == 0)
+    assert(add(10, 5) != 14)
+}
+
+#[test]
+divideSucceeds :: fn() -> () ! MathError {
+    q := safeDivide(42, 6)?
+    assert(q == 7)
+    return .ok(())
+}
+
+#[test]
+divideByZeroErrors :: fn() {
+    res := safeDivide(10, 0)
+    assert(res is .err(_))
+}
+
+#[test(slow = true)]
+slowSum :: fn() {
+    total: i64 = 0
+    for i in 1i64..=1000i64 {
+        total += i
+    }
+    assert(total == 500500)
+}
+
+#[test(ignore = "demonstrates skipped test")]
+ignoredPlaceholder :: fn() {
+    panic("ignored tests are not executed")
+}
+
+#[test(panics = "assertion failed")]
+expectedAssertionPanic :: fn() {
+    assert(2 + 2 == 5)
+}
+
+main :: fn() {
+    app := define(str, "APP_NAME").unwrapOr("app")
+    println(f"[{app}] run `dark test` to execute the test suite")
+}

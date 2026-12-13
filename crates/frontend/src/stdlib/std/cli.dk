@@ -36,8 +36,11 @@ use std.core.result.{ Result }
 use std.core.option.{ Option }
 use std.core.str.{ str }
 use std.core.fmt.{ Display, Writer, Format }
+use std.core.compiler.{ BuildMode, OptLevel, Libs }
 use std.core.dyn.{ Dyn }
-use std.io.{ print, println, eprintln }
+use std.io.{ print, println, eprintln, stdout }
+term :: use .term
+use .term.{ Style, ColorLevel }
 use .vec.{ Vec }
 use .allocator.{ Allocator }
 use .context.{ Context, context }
@@ -71,21 +74,14 @@ Command :: struct {
     style: HelpTheme = HelpTheme.PLAIN,
 }
 
-AnsiStyle :: struct {
-    fg:         ?u8 = .none,
-    bold:       bool = false,
-    underline:  bool = false,
-    dim:        bool = false,
-}
-
 HelpTheme :: struct {
-    header:      AnsiStyle = .{ fg = 33, bold = true },      // Section headings ("USAGE:", "OPTIONS:")
-    usage:       AnsiStyle = .{ fg = 32, bold = true },      // Binary & subcommand names
-    literal:     AnsiStyle = .{ fg = 36, bold = true },      // Flags like `--port`, `-p`
-    placeholder: AnsiStyle = .{ fg = 36 },                   // Value names like `<FILE>`, `<PORT>`
-    valid_value: AnsiStyle = .{ fg = 32 },                   // Enum choices & `[default: ...]`
-    invalid:     AnsiStyle = .{ fg = 31, bold = true },      // Error labels & invalid tokens
-    context:     AnsiStyle = .{ dim = true },                // `[env: ...]` and hints
+    header:      Style = .{ fg = .yellow, bold = true },      // Section headings ("USAGE:", "OPTIONS:")
+    usage:       Style = .{ fg = .green, bold = true },       // Binary & subcommand names
+    literal:     Style = .{ fg = .cyan, bold = true },        // Flags like `--port`, `-p`
+    placeholder: Style = .{ fg = .cyan },                     // Value names like `<FILE>`, `<PORT>`
+    valid_value: Style = .{ fg = .green },                    // Enum choices & `[default: ...]`
+    invalid:     Style = .{ fg = .red, bold = true },         // Error labels & invalid tokens
+    context:     Style = .{ dim = true },                     // `[env: ...]` and hints
 }
 
 extend HelpTheme {
@@ -304,6 +300,43 @@ extend Vec($T): Field where Field(T) {
     required :: fn() -> bool = false
 }
 
+extend BuildMode: Field {
+    empty :: fn() -> Self = .debug
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "debug" { self = .debug; return .ok(()) }
+        if text == "release" { self = .release; return .ok(()) }
+        if text == "profile" { self = .profile; return .ok(()) }
+        if text == "test" { self = .test; return .ok(()) }
+        return .err("expected debug, release, profile, or test")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend OptLevel: Field {
+    empty :: fn() -> Self = .none
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" || text == "0" { self = .none; return .ok(()) }
+        if text == "size" || text == "s" || text == "z" { self = .size; return .ok(()) }
+        if text == "speed" || text == "2" || text == "3" { self = .speed; return .ok(()) }
+        return .err("expected none, size, or speed")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend Libs: Field {
+    empty :: fn() -> Self = .std
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "std" { self = .std; return .ok(()) }
+        if text == "core" { self = .core; return .ok(()) }
+        if text == "none" { self = .none; return .ok(()) }
+        return .err("expected std, core, or none")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
 /// Whether `given` is how the field `name` is written as a long option: `likeThis` and `like_this` are `like-this`.
 @private
 matches :: fn(given: str, name: str) -> bool {
@@ -324,6 +357,52 @@ matches :: fn(given: str, name: str) -> bool {
         at += 1
     }
     return at == bytes.len()
+}
+
+/// Whether `key` matches option `o` (or kebab-cased `fieldName` when `o.long` is empty).
+@private
+matchesOpt :: fn(key: str, fieldName: str, o: ?Opt) -> bool {
+    return match o {
+        .some(o) => if o.long.len() > 0 { key == o.long } else { matches(key, fieldName) },
+        .none => matches(key, fieldName),
+    }
+}
+
+/// Extracts the value string for a matched `--long` option or flag.
+@private
+readLongValue :: fn(arg: str, isFlag: bool, attached: ?str, args: []str, i: inout usize) -> str ! Error from(arg, attached, args) {
+    if isFlag {
+        if attached.isSome() {
+            return .err(.invalid((arg, "it takes no value")))
+        }
+        return .ok("")
+    }
+    if attached is .some(value) {
+        return .ok(value)
+    }
+    if i < args.len() {
+        i += 1
+        return .ok(unsafe { args.getUnchecked(i - 1) })
+    }
+    return .err(.missingValue(arg))
+}
+
+/// Extracts the value string for a matched `-s` short option or flag.
+@private
+readShortValue :: fn(arg: str, isFlag: bool, at: inout usize, args: []str, i: inout usize) -> str ! Error from(arg, args) {
+    if isFlag {
+        return .ok("")
+    }
+    rest := at
+    at = arg.len()
+    if rest < arg.len() {
+        return .ok(arg.slice(rest, arg.len()))
+    }
+    if i < args.len() {
+        i += 1
+        return .ok(unsafe { args.getUnchecked(i - 1) })
+    }
+    return .err(.missingValue(arg))
 }
 
 /// Reads `args` (the program's name first, as `main` is given them) into a `T`, one field at a time.
@@ -391,28 +470,12 @@ parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(arg
                             #for m in r.members {
                                 {
                                     F :: m.ty()
-                                    o := m.tag(opt)
                                     p := m.tag(pos)
-                                    named := match o {
-                                        .some(o) => if o.long.len() > 0 { key == o.long } else { matches(key, m.name) },
-                                        .none => matches(key, m.name),
-                                    }
-                                    if !found && !p.isSome() && named {
+                                    if !found && !p.isSome() && matchesOpt(key, m.name, m.tag(opt)) {
                                         found = true
                                         seen |= 1u64 << m.index.to(u64)
-                                        if F.flag() && attached.isSome() {
-                                            return .err(.invalid((arg, "it takes no value")))
-                                        }
-                                        text := if F.flag() {
-                                            ""
-                                        } else if attached is .some(value) {
-                                            value
-                                        } else if i < args.len() {
-                                            i += 1
-                                            unsafe { args.getUnchecked(i - 1) }
-                                        } else {
-                                            return .err(.missingValue(arg))
-                                        }
+                                        isFlag := if F.flag() { true } else { false }
+                                        text := readLongValue(arg, isFlag, attached, args, &i)?
                                         result.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
                                     }
                                 }
@@ -446,20 +509,8 @@ parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(arg
                                         if !found && o is .some(o) && o.short is .some(short) && short.to(u32) == letter {
                                             found = true
                                             seen |= 1u64 << m.index.to(u64)
-                                            rest := at
-                                            if !F.flag() {
-                                                at = arg.len()
-                                            }
-                                            text := if F.flag() {
-                                                ""
-                                            } else if rest < arg.len() {
-                                                arg.slice(rest, arg.len())
-                                            } else if i < args.len() {
-                                                i += 1
-                                                unsafe { args.getUnchecked(i - 1) }
-                                            } else {
-                                                return .err(.missingValue(arg))
-                                            }
+                                            isFlag := if F.flag() { true } else { false }
+                                            text := readShortValue(arg, isFlag, &at, args, &i)?
                                             result.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
                                         }
                                     }
@@ -532,22 +583,13 @@ parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(arg
     return .ok(result)
 }
 
-/// Writes `text` in the colors of `style`.
+/// Writes `text` in the colors of `style` via `std.term`.
 @private
-paint :: fn(text: str, style: AnsiStyle) {
-    plain := !style.bold && !style.underline && !style.dim && !style.fg.isSome()
-    if !plain {
-        print("\x1b[0")
-        if style.bold { print(";1") }
-        if style.dim { print(";2") }
-        if style.underline { print(";4") }
-        if style.fg is .some(color) { print(f";{color}") }
-        print("m")
-    }
-    print(text)
-    if !plain {
-        print("\x1b[0m")
-    }
+paint :: fn(text: str, style: Style) {
+    sink := stdout()
+    caps := term.stdoutCaps()
+    level := if caps.color == .none && !style.isEmpty() { ColorLevel.ansi16 } else { caps.color }
+    term.writeStyled(&sink, text, style, level)
 }
 
 /// Writes the field `name` as its long option writes it.
@@ -567,6 +609,60 @@ printKebab :: fn(name: str) {
         }
         at += 1
     }
+}
+
+/// Prints one positional argument in the `USAGE:` line.
+@private
+printPosUsage :: fn(fieldName: str, p: ?Pos) {
+    if p is .some(p) {
+        name := if p.valueName.len() > 0 { p.valueName } else { fieldName }
+        print(" <")
+        print(name)
+        print(">")
+    }
+}
+
+/// Prints one positional argument's help line under `ARGUMENTS:`.
+@private
+printPosHelp :: fn(fieldName: str, doc: str, p: ?Pos) {
+    if p is .some(p) {
+        name := if p.valueName.len() > 0 { p.valueName } else { fieldName }
+        about := if p.help.len() > 0 { p.help } else { doc }
+        print("  <")
+        print(name)
+        print(">  ")
+        println(about)
+    }
+}
+
+/// Prints one option's help line under `OPTIONS:`.
+@private
+printOptionHelp :: fn(fieldName: str, doc: str, isPos: bool, o: ?Opt, isFlag: bool) {
+    if isPos {
+        return
+    }
+    optCfg := o ?? .{}
+    print("  ")
+    if optCfg.short is .some(short) {
+        print(f"-{short}, ")
+    } else {
+        print("    ")
+    }
+    print("--")
+    if optCfg.long.len() > 0 {
+        print(optCfg.long)
+    } else {
+        printKebab(fieldName)
+    }
+    if !isFlag {
+        value := if optCfg.valueName.len() > 0 { optCfg.valueName } else { fieldName }
+        print(" <")
+        print(value)
+        print(">")
+    }
+    about := if optCfg.help.len() > 0 { optCfg.help } else { doc }
+    print("  ")
+    println(about)
 }
 
 /// Prints the help of a program whose arguments [`parse`] reads into a `T`.
@@ -592,12 +688,7 @@ help :: fn($T: type, command: Command = .{}) {
             #match info.* {
                 .record(r) => {
                     #for m in r.members {
-                        {
-                            if m.tag(pos) is .some(p) {
-                                name := if p.valueName.len() > 0 { p.valueName } else { m.name }
-                                print(f" <{name}>")
-                            }
-                        }
+                        printPosUsage(m.name, m.tag(pos))
                     }
                 }
                 _ => {}
@@ -614,14 +705,7 @@ help :: fn($T: type, command: Command = .{}) {
             #match info.* {
                 .record(r) => {
                     #for m in r.members {
-                        {
-                            if m.tag(pos) is .some(p) {
-                                name := if p.valueName.len() > 0 { p.valueName } else { m.name }
-                                print(f"  <{name}>")
-                                about := if p.help.len() > 0 { p.help } else { m.doc() }
-                                println(f"  {about}")
-                            }
-                        }
+                        printPosHelp(m.name, m.doc(), m.tag(pos))
                     }
                 }
                 _ => {}
@@ -639,27 +723,9 @@ help :: fn($T: type, command: Command = .{}) {
                     #for m in r.members {
                         {
                             F :: m.ty()
-                            o := m.tag(opt) ?? .{}
-                            if !m.tag(pos).isSome() {
-                                print("  ")
-                                if o.short is .some(short) {
-                                    print(f"-{short}, ")
-                                } else {
-                                    print("    ")
-                                }
-                                print("--")
-                                if o.long.len() > 0 {
-                                    print(o.long)
-                                } else {
-                                    printKebab(m.name)
-                                }
-                                if !F.flag() {
-                                    value := if o.valueName.len() > 0 { o.valueName } else { m.name }
-                                    print(f" <{value}>")
-                                }
-                                about := if o.help.len() > 0 { o.help } else { m.doc() }
-                                println(f"  {about}")
-                            }
+                            p := m.tag(pos)
+                            isFlag := if F.flag() { true } else { false }
+                            printOptionHelp(m.name, m.doc(), p.isSome(), m.tag(opt), isFlag)
                         }
                     }
                 }

@@ -1030,6 +1030,14 @@ entries into scratch memory; ids cross as integers.
   leaves a package's interface hash unchanged does not rebuild its importers.
 - `build.dk` with `build :: fn(w: Workspace)`; without it the toolchain's default build program runs. The default
   is written in the language, ships with the toolchain, and is callable as `std.build.default(w)` for composition.
+- **Built so far** (`dark build`, `dark run [name] [-- args]`). The build is a Dark program. The toolchain's
+  `default/build.dk` holds the command line (`std.cli`: `--release`, `-D NAME=VALUE`, `-l`, `--target`, safety and
+  fast-math switches, `--help`), the default `build`, and the making and running. A project's `build.dk` declares
+  `build :: fn(w: inout Workspace)`, which is run in place of the default one; with a `main` of its own it is the whole
+  program. They have `dark` compile and run through the functions of `std.core.build`, which `dark` registers in the VM
+  the program runs on. `std.build.Workspace` has `package(name, path, entry)` (one package), `executable(name, entry)`,
+  `define`, `link`, `defaultRun`, `isRelease` and `option(name)` (a `-D`); outputs go to `build/<target>/<mode>/`. Not
+  built: the `Workspace` of `core.compiler` (`w.build()`, meta functions, commands), dependencies, permissions.
 - Two phases. Phase 1 compiles and runs the build program with the bundled stdlib. Phase 2 compiles the project with
   the resulting configuration (`w.libs(.std)`, `.core` or `.none` picks the libraries of section 14, `Libs` in
   `core/compiler.dk`; the driver's `--lib std|core|none` does the same without a build program). Settings that change the grammar (the libraries, the edition) must be set before
