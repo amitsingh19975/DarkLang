@@ -1,0 +1,7 @@
+//! Root module of `core_math` (imported via `use core_math.{ clamp }`).
+
+clamp :: fn(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}

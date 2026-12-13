@@ -1,0 +1,6 @@
+//! Root module of `renderer` (`use renderer.{ frameScore }`).
+
+use core_math.{ clamp }
+use core_math.vec2.{ Vec2 }
+
+frameScore :: fn(a: Vec2, b: Vec2) -> i64 = clamp(a.dot(b), 0, 100)

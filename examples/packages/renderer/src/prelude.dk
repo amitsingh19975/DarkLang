@@ -1,0 +1,4 @@
+//! Prelude exported by `renderer/pkg.dk` (`p.addPrelude("prelude")`).
+//! Dependents see `RENDER_VERSION` automatically unless removed via `w.removePrelude("renderer.prelude")`.
+
+RENDER_VERSION :: "1.0.0"

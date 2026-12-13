@@ -1,0 +1,20 @@
+//! Middle library `renderer`:
+//! - Declares a transitive dependency on `core_math`
+//! - Exports `renderer.prelude` via `p.addPrelude("prelude")`
+//! - Selects native vs software backend using root-granted `b.info().permissions.native`
+
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.dependency("core_math", .path("../core_math"))
+    p.addDir("src")
+    p.addPrelude("prelude")
+
+    if b.info().permissions.native {
+        p.addFile("backend/native.dk", module = "gpu")
+        p.define("RENDER_MODE", "native")
+    } else {
+        p.addFile("backend/software.dk", module = "gpu")
+        p.define("RENDER_MODE", "software")
+    }
+}

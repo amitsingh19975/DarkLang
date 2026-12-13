@@ -1,0 +1,21 @@
+//! Application consuming `renderer` (and transitively `core_math`).
+//! Notice `RENDER_VERSION` comes automatically from `renderer`'s `p.addPrelude("prelude")`.
+
+use std.io.{ println }
+use std.testing.{ test, assert }
+compiler :: use std.core.compiler
+use renderer.{ frameScore }
+use renderer.gpu.{ backendName }
+use core_math.vec2.{ Vec2 }
+use core_math.config.{ SIMD_WIDTH, PROFILE }
+
+main :: fn() {
+    mode := compiler.define(str, "RENDER_MODE") ?? "unknown"
+    score := frameScore(Vec2.{ x = 3, y = 4 }, Vec2.{ x = 5, y = 6 })
+    println(f"renderer v{RENDER_VERSION}: backend={backendName()} ({mode}), profile={PROFILE}, simd={SIMD_WIDTH}, score={score}")
+}
+
+#[test]
+rendererScoreWorks :: fn() {
+    assert(frameScore(Vec2.{ x = 2, y = 3 }, Vec2.{ x = 4, y = 5 }) == 23)
+}

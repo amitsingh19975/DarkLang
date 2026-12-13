@@ -1,0 +1,3 @@
+//! Pure-Dark software fallback selected when `.native` is not granted.
+
+backendName :: fn() -> str = "software-fallback"

@@ -1,0 +1,10 @@
+//! 2D integer vector submodule (`use core_math.vec2.{ Vec2 }`).
+
+Vec2 :: struct {
+    x: i64,
+    y: i64,
+}
+
+extend Vec2 {
+    dot :: fn(self, other: Vec2) -> i64 = self.x * other.x + self.y * other.y
+}

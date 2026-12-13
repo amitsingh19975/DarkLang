@@ -1,0 +1,3 @@
+//! Native GPU backend selected when root `build.dk` grants `.native`.
+
+backendName :: fn() -> str = "native-gpu"

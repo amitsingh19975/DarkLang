@@ -1,0 +1,14 @@
+//! Leaf library `core_math`: configures sources and generates a mode-aware `core_math.config`
+//! module in memory without touching disk.
+
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.addDir("src")
+
+    if b.info().mode == .release {
+        p.addSource("config", "SIMD_WIDTH :: 8\nPROFILE :: \"release\"\n")
+    } else {
+        p.addSource("config", "SIMD_WIDTH :: 1\nPROFILE :: \"debug\"\n")
+    }
+}

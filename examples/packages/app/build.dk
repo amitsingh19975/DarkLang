@@ -1,0 +1,20 @@
+//! Root application build script demonstrating multi-package composition (`app -> renderer -> core_math`)
+//! and root-granted capabilities (`permissions = [.native]`).
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = "src", entry = "main.dk")
+
+    // Grant `.native` by default, or pass `-D software=true` to run `renderer` without `.native`:
+    if w.option("software") is .some(_) {
+        _ = w.dependency("renderer", .path("../renderer"))
+    } else {
+        _ = w.dependency("renderer", .path("../renderer"), permissions = [.native])
+    }
+
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+    w.plugin(b.plugin.test)
+}
