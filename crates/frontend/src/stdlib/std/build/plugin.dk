@@ -283,6 +283,7 @@ runTestCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
             preludes = w.preludes.asSlice(),
             extraFiles = w.extraFiles.asSlice(),
             extraModules = w.extraModules.asSlice(),
+            deps = w.deps.asSlice(),
         ) {
             return 1
         }

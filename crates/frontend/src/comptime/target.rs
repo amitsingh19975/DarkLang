@@ -78,6 +78,8 @@ struct BuildInfoSchema {
     safety_checks: IdentifierId,
     /// The `fastMath` field, and its record's: `flags`, then one `bool` for each flag.
     fast_math: (IdentifierId, IdentifierId, [IdentifierId; 7]),
+    /// The `permissions` field, and its `BuildPermissions` record's 6 `bool` fields.
+    permissions: (IdentifierId, [IdentifierId; 6]),
 }
 
 /// The fields of `core.build.FastMath` and the flag each says.
@@ -167,7 +169,31 @@ fn build_info_schema(s: &Session, stages: &Stages) -> Result<BuildInfoSchema, St
         link_libc: find_field(s, rh, "linkLibc")?.0,
         safety_checks: find_field(s, rh, "safetyChecks")?.0,
         fast_math: fast_math_schema(s, stages, rh)?,
+        permissions: permissions_schema(s, stages, rh)?,
     })
+}
+
+fn permissions_schema(
+    s: &Session,
+    stages: &Stages,
+    rh: &crate::types::header::RecordHeader,
+) -> Result<(IdentifierId, [IdentifierId; 6]), Stop> {
+    let (field, fty) = find_field(s, rh, "permissions")?;
+    let entity = nominal_entity(s, fty).ok_or(Stop::Failed)?;
+    let Header::Record(prh) = header_of(s, stages, entity)? else {
+        return Err(Stop::Failed);
+    };
+    Ok((
+        field,
+        [
+            find_field(s, prh, "fsRead")?.0,
+            find_field(s, prh, "fsWrite")?.0,
+            find_field(s, prh, "net")?.0,
+            find_field(s, prh, "process")?.0,
+            find_field(s, prh, "native")?.0,
+            find_field(s, prh, "rawFlags")?.0,
+        ],
+    ))
 }
 
 /// Builds a compile-time `Target` record value from `spec`.
@@ -197,6 +223,16 @@ pub fn build_info_value(s: &Session, stages: &Stages) -> Result<CtValue, Stop> {
     let (fast_math, flags, fields) = schema.fast_math;
     let mut math: Vec<(IdentifierId, CtValue)> = vec![(flags, CtValue::Bytes(b.fast_math.names().into_bytes().into()))];
     math.extend(fields.into_iter().zip(FAST_MATH_FIELDS).map(|(field, (_, flag))| (field, CtValue::Bool(b.fast_math.has(flag)))));
+    let (perm_field, perm_ids) = schema.permissions;
+    let p = b.permissions;
+    let perms_rec: Vec<(IdentifierId, CtValue)> = vec![
+        (perm_ids[0], CtValue::Bool(p.fs_read)),
+        (perm_ids[1], CtValue::Bool(p.fs_write)),
+        (perm_ids[2], CtValue::Bool(p.net)),
+        (perm_ids[3], CtValue::Bool(p.process)),
+        (perm_ids[4], CtValue::Bool(p.native)),
+        (perm_ids[5], CtValue::Bool(p.raw_flags)),
+    ];
     Ok(CtValue::Record(std::sync::Arc::from([
         (schema.target, target),
         (schema.host, host),
@@ -209,6 +245,7 @@ pub fn build_info_value(s: &Session, stages: &Stages) -> Result<CtValue, Stop> {
         (schema.link_libc, CtValue::Bool(b.link_libc)),
         (schema.safety_checks, CtValue::Bool(b.safety_checks)),
         (fast_math, CtValue::Record(math.into())),
+        (perm_field, CtValue::Record(perms_rec.into())),
     ])))
 }
 

@@ -29,7 +29,7 @@ use.export std.core.compiler.{
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
     TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
-    LinkKind, LinkSpec, LinkOptions,
+    LinkKind, LinkSpec, LinkOptions, GitSource, DepSource, DepSpec, Permission,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
 }
 
@@ -437,6 +437,8 @@ Workspace :: struct {
     extraFiles:        Vec(SourceMount),
     /// Module directories explicitly globbed and mounted via [`Workspace.addModule`].
     extraModules:      Vec(SourceMount),
+    /// Declared external package dependencies (via [`Workspace.dependency`]).
+    deps:              Vec(DepSpec),
     /// Raw CLI words before `--` (used by [`Workspace.option`]).
     words:             []str,
     /// Installed build plugins stored polymorphically as `Dyn(Plugin)`.
@@ -478,6 +480,7 @@ extend Workspace {
             customPreludes = false,
             extraFiles = .new(),
             extraModules = .new(),
+            deps = .new(),
             words = [],
             plugins = .new(),
             pluginAllocs = .new(),
@@ -708,6 +711,27 @@ extend Workspace {
         self.extraModules.push(.{ path = dir, name })
     }
 
+    /// Declares (or overrides) a package dependency importable via `use <name>...`.
+    ///
+    /// Capabilities are opt-in and granted explicitly by the root `build.dk` via [`permissions`]:
+    /// `w.dependency("renderer", .path("../renderer"), permissions = [.native])`.
+    dependency :: fn(
+        inout self,
+        name: str,
+        source: DepSource,
+        permissions: []Permission = [],
+    ) -> DepSpec from(name, source, permissions) {
+        spec := DepSpec.{ name, source, permissions }
+        for i in 0..self.deps.len() {
+            if self.deps[i].name == name {
+                self.deps[i] = spec
+                return spec
+            }
+        }
+        self.deps.push(spec)
+        return spec
+    }
+
     /// Defines a string compile-time constant inherited by all artifacts (`define(str, name)`).
     define :: fn(inout self, name: str, value: str) {
         self.constants.push(.{ name, value = .text(value) })
@@ -912,6 +936,7 @@ extend Workspace {
         preludes = self.preludes.asSlice(),
         extraFiles = self.extraFiles.asSlice(),
         extraModules = self.extraModules.asSlice(),
+        deps = self.deps.asSlice(),
     )
 }
 
@@ -939,6 +964,7 @@ compileArtifact :: fn(
     preludes: []str = [],
     extraFiles: []SourceMount = [],
     extraModules: []SourceMount = [],
+    deps: []DepSpec = [],
 ) -> bool {
     job := Job.new()
     opts := artifact.options
@@ -963,6 +989,22 @@ compileArtifact :: fn(
     for i in 0..extraModules.len() {
         m := extraModules[i]
         job.addModule(m.path, name = m.name)
+    }
+    for i in 0..deps.len() {
+        d := deps[i]
+        match d.source {
+            .path(dir) => {
+                job.addDepPath(d.name, dir)
+                for j in 0..d.permissions.len() {
+                    job.grantDepPermission(d.name, d.permissions[j])
+                }
+            },
+            .git(g) => {
+                msg := f"git dependency `{d.name}` ({g.url}) is not fetched yet"
+                fail(msg.view())
+                return false
+            },
+        }
     }
 
     match opts.backend {
@@ -1096,6 +1138,7 @@ runTestSuite :: fn(
     preludes: []str = [],
     extraFiles: []SourceMount = [],
     extraModules: []SourceMount = [],
+    deps: []DepSpec = [],
 ) -> bool {
     caps := term.stdoutCaps()
     srcPath := joinPath(artifact.rootDir, artifact.entry)
@@ -1119,6 +1162,22 @@ runTestSuite :: fn(
     for i in 0..extraModules.len() {
         m := extraModules[i]
         job.addModule(m.path, name = m.name)
+    }
+    for i in 0..deps.len() {
+        d := deps[i]
+        match d.source {
+            .path(dir) => {
+                job.addDepPath(d.name, dir)
+                for j in 0..d.permissions.len() {
+                    job.grantDepPermission(d.name, d.permissions[j])
+                }
+            },
+            .git(g) => {
+                msg := f"git dependency `{d.name}` ({g.url}) is not fetched yet"
+                fail(msg.view())
+                return false
+            },
+        }
     }
     for i in 0..extraDefines.len() {
         c := extraDefines[i]

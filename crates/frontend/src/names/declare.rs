@@ -864,7 +864,12 @@ impl Declarer<'_> {
                     }
                 }
             } else if segs.len() == 1 {
-                if let Some(m) = self.sources.module(pkg, "module") {
+                let root_mod = self
+                    .sources
+                    .module(pkg, "module")
+                    .or_else(|| self.sources.module(pkg, "lib"))
+                    .or_else(|| self.sources.module(pkg, self.sources.package_name(pkg)));
+                if let Some(m) = root_mod {
                     return (Target::Module(m), self.written(path, 1));
                 }
             } else {

@@ -553,3 +553,214 @@ main :: fn() {}
     std::fs::remove_dir_all(&root3).ok();
     std::fs::remove_dir_all(&root4).ok();
 }
+
+/// Stage 1: `w.dependency(name, .path(dir))` loads external local-path packages for `run`, `check`, and `test`,
+/// with root overrides replacing earlier declarations of the same package name.
+#[test]
+fn local_path_dependencies_compile_run_and_test() {
+    let base = std::env::temp_dir().join(format!("dark-deps-stage1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let lib_v1 = base.join("mathlib_v1");
+    let lib_v2 = base.join("mathlib_v2");
+    let app = base.join("app");
+    std::fs::create_dir_all(lib_v1.join("src")).unwrap();
+    std::fs::create_dir_all(lib_v2.join("src")).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+
+    std::fs::write(
+        lib_v1.join("src/lib.dk"),
+        "double :: fn(x: i64) -> i64 = x * 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_v1.join("src/vec2.dk"),
+        "Vec2 :: struct { x: i64, y: i64 }\nextend Vec2 { sum :: fn(self) -> i64 = self.x + self.y }\n",
+    )
+    .unwrap();
+    // v2 overrides double to add 100 so we can verify root override takes effect.
+    std::fs::write(
+        lib_v2.join("src/lib.dk"),
+        "double :: fn(x: i64) -> i64 = x * 2 + 100\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_v2.join("src/vec2.dk"),
+        "Vec2 :: struct { x: i64, y: i64 }\nextend Vec2 { sum :: fn(self) -> i64 = self.x + self.y }\n",
+    )
+    .unwrap();
+
+    let build_dk = r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("mathlib", .path("../mathlib_v1"))
+    // Root override replaces v1 with v2:
+    _ = w.dependency("mathlib", .path("../mathlib_v2"))
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+    w.plugin(b.plugin.test)
+}
+"#;
+    let main_dk = r#"
+use std.io.{ println }
+use std.testing.{ test, assert }
+use mathlib.{ double }
+use mathlib.vec2.{ Vec2 }
+
+main :: fn() {
+    v := Vec2.{ x = 3, y = 4 }
+    println(f"dep={double(v.sum())}")
+}
+
+#[test]
+depWorksInTest :: fn() {
+    v := Vec2.{ x = 1, y = 2 }
+    assert(double(v.sum()) == 106)
+}
+"#;
+    std::fs::write(app.join("build.dk"), build_dk).unwrap();
+    std::fs::write(app.join("main.dk"), main_dk).unwrap();
+
+    let ran = dark(&app, &["run"]);
+    assert!(ran.contains("dep=114"), "expected overridden mathlib_v2 output, got:\n{ran}");
+
+    let checked = dark(&app, &["check"]);
+    assert!(!checked.contains("error"), "expected clean check with path dep, got:\n{checked}");
+
+    let tested = dark(&app, &["test"]);
+    assert!(
+        tested.contains("1 passed") && tested.contains("depWorksInTest"),
+        "expected test using path dep to pass, got:\n{tested}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Stage 2: `pkg.dk` static `dependencies` (transitive), `setup(p: inout Package)` (`addDir`, `addSource`, `define`),
+/// and dependency cycle detection.
+#[test]
+fn pkg_dk_setup_transitive_deps_and_cycle_detection() {
+    let base = std::env::temp_dir().join(format!("dark-pkg-stage2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let core_math = base.join("core_math");
+    let geom = base.join("geom");
+    let app = base.join("app");
+    std::fs::create_dir_all(core_math.join("src")).unwrap();
+    std::fs::create_dir_all(geom.join("custom")).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+
+    // Transitive leaf package `core_math` (no pkg.dk)
+    std::fs::write(core_math.join("src/lib.dk"), "mul :: fn(a: i64, b: i64) -> i64 = a * b\n").unwrap();
+
+    // Middle package `geom` with `pkg.dk` querying `b.info().permissions.native` and declaring transitive dep
+    let geom_pkg_dk = r#"
+b :: use std.build
+
+setup :: fn(p: inout b.Package) {
+    p.dependency("core_math", .path("../core_math"))
+    p.addDir("custom")
+    p.addSource("gen", "GEN_BONUS :: 7\n")
+    if b.info().permissions.native {
+        p.define("GEOM_READY", "native")
+    } else {
+        p.define("GEOM_READY", "pure")
+    }
+}
+"#;
+    std::fs::write(geom.join("pkg.dk"), geom_pkg_dk).unwrap();
+    std::fs::write(
+        geom.join("custom/lib.dk"),
+        "use core_math.{ mul }\narea :: fn(w: i64, h: i64) -> i64 = mul(w, h)\n",
+    )
+    .unwrap();
+
+    // Root `app` depends on `geom` and explicitly grants `.native`
+    let app_build_dk = r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    _ = w.dependency("geom", .path("../geom"), permissions = [.native])
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+    w.plugin(b.plugin.check)
+}
+"#;
+    let app_main_dk = r#"
+use std.io.{ println }
+compiler :: use std.core.compiler
+use geom.{ area }
+use geom.gen.{ GEN_BONUS }
+
+main :: fn() {
+    ready := compiler.define(str, "GEOM_READY") ?? "no"
+    println(f"area={area(6, 7) + GEN_BONUS} ready={ready}")
+}
+"#;
+    std::fs::write(app.join("build.dk"), app_build_dk).unwrap();
+    std::fs::write(app.join("main.dk"), app_main_dk).unwrap();
+
+    let ran = dark(&app, &["run"]);
+    assert!(
+        ran.contains("area=49 ready=native"),
+        "expected pkg.dk setup + granted permission output, got:\n{ran}"
+    );
+
+    // Calling `p.link(...)` without `.native` granted by root `build.dk` is refused.
+    let unauth_lib = base.join("unauth_lib");
+    let unauth_app = base.join("unauth_app");
+    std::fs::create_dir_all(&unauth_lib).unwrap();
+    std::fs::create_dir_all(&unauth_app).unwrap();
+    std::fs::write(
+        unauth_lib.join("pkg.dk"),
+        "b :: use std.build\nsetup :: fn(p: inout b.Package) { p.link(\"z\") }\n",
+    )
+    .unwrap();
+    std::fs::write(unauth_lib.join("lib.dk"), "x :: 1\n").unwrap();
+    std::fs::write(
+        unauth_app.join("build.dk"),
+        "b :: use std.build\nbuild :: fn(w: inout b.Workspace) {\n    w.package(path = \".\", entry = \"main.dk\")\n    _ = w.dependency(\"unauth_lib\", .path(\"../unauth_lib\"))\n    w.plugin(b.plugin.check)\n}\n",
+    )
+    .unwrap();
+    std::fs::write(unauth_app.join("main.dk"), "main :: fn() {}\n").unwrap();
+
+    let denied = dark(&unauth_app, &["check"]);
+    assert!(
+        denied.contains("without `.native` permission"),
+        "expected missing .native permission rejection, got:\n{denied}"
+    );
+
+    // Cycle detection: cyc_a -> cyc_b -> cyc_a
+    let cyc_a = base.join("cyc_a");
+    let cyc_b = base.join("cyc_b");
+    let cyc_app = base.join("cyc_app");
+    std::fs::create_dir_all(&cyc_a).unwrap();
+    std::fs::create_dir_all(&cyc_b).unwrap();
+    std::fs::create_dir_all(&cyc_app).unwrap();
+    std::fs::write(
+        cyc_a.join("pkg.dk"),
+        "b :: use std.build\nsetup :: fn(p: inout b.Package) { p.dependency(\"cyc_b\", .path(\"../cyc_b\")) }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cyc_b.join("pkg.dk"),
+        "b :: use std.build\nsetup :: fn(p: inout b.Package) { p.dependency(\"cyc_a\", .path(\"../cyc_a\")) }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cyc_app.join("build.dk"),
+        "b :: use std.build\nbuild :: fn(w: inout b.Workspace) {\n    w.package(path = \".\", entry = \"main.dk\")\n    _ = w.dependency(\"cyc_a\", .path(\"../cyc_a\"))\n    w.plugin(b.plugin.check)\n}\n",
+    )
+    .unwrap();
+    std::fs::write(cyc_app.join("main.dk"), "main :: fn() {}\n").unwrap();
+
+    let cyc_out = dark(&cyc_app, &["check"]);
+    assert!(
+        cyc_out.contains("dependency cycle: cyc_a -> cyc_b -> cyc_a"),
+        "expected dependency cycle diagnostic, got:\n{cyc_out}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

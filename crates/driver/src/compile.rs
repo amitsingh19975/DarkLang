@@ -22,9 +22,9 @@ use dark_lang_frontend::workspace::{BuildConfig, BuildMode, OptLevel, Workspace}
 
 use crate::{CompileJob, HostEvent, HostReply, Program, TestEntry, fast_math_string, host};
 
-/// Collects all sibling `.dk` files in `dir` except `entry`, `build.dk`, and `package.dk`.
-pub(crate) fn package_files(dir: &Path, entry: &Path) -> std::io::Result<Vec<(String, String)>> {
-    let entry = std::fs::canonicalize(entry)?;
+/// Collects all `.dk` files in `dir` except optional `entry`, `build.dk`, and `pkg.dk`.
+pub(crate) fn package_files(dir: &Path, entry: Option<&Path>) -> std::io::Result<Vec<(String, String)>> {
+    let entry = entry.map(std::fs::canonicalize).transpose()?;
     let mut found = Vec::new();
     let mut pending = vec![(dir.to_path_buf(), String::new())];
     while let Some((folder, prefix)) = pending.pop() {
@@ -38,8 +38,8 @@ pub(crate) fn package_files(dir: &Path, entry: &Path) -> std::io::Result<Vec<(St
                     pending.push((at, format!("{prefix}{name}/")));
                 }
             } else if name.ends_with(".dk")
-                && !(prefix.is_empty() && matches!(name.as_str(), "build.dk" | "package.dk"))
-                && std::fs::canonicalize(&at)? != entry
+                && !(prefix.is_empty() && matches!(name.as_str(), "build.dk" | "pkg.dk"))
+                && entry.as_ref().is_none_or(|e| std::fs::canonicalize(&at).ok().as_ref() != Some(e))
             {
                 found.push((format!("{prefix}{name}"), std::fs::read_to_string(&at)?));
             }
@@ -213,6 +213,8 @@ pub(crate) struct JobConfig {
     pub preludes: Option<Vec<String>>,
     pub extra_files: Vec<(String, String)>,
     pub extra_modules: Vec<(String, String)>,
+    pub dep_paths: Vec<(String, String)>,
+    pub dep_permissions: Vec<(String, u8, String)>,
 }
 
 impl JobConfig {
@@ -246,10 +248,12 @@ impl JobConfig {
             preludes: job.preludes.clone(),
             extra_files: job.extra_files.clone(),
             extra_modules: job.extra_modules.clone(),
+            dep_paths: job.dep_paths.clone(),
+            dep_permissions: job.dep_permissions.clone(),
         }
     }
 
-    fn build_config(&self, is_test: bool) -> Result<(BuildConfig, Option<dark_lang_features::target::TargetSpec>), String> {
+    pub(crate) fn build_config(&self, is_test: bool) -> Result<(BuildConfig, Option<dark_lang_features::target::TargetSpec>), String> {
         let mut build = BuildConfig::host();
         let target_spec = if let Some(ref spec) = self.target_triple {
             let parsed: dark_lang_features::target::TargetSpec = spec.parse().map_err(|e| format!("{e}"))?;
@@ -417,6 +421,111 @@ fn add_extra_sources(
         files.push(fe.add_file(app, &virtual_rel, content));
     }
     Ok(())
+}
+
+/// Resolves the transitive local-path dependency graph (via `pkg.dk` static `dependencies`),
+/// runs any library `pkg.dk` `setup(p: inout Package)` in a restricted VM, loads each dependency
+/// into its own frontend package (`fe.add_package(name)`), applies package defines, and returns
+/// any native links requested by dependencies.
+fn add_package_deps(
+    fe: &mut Frontend,
+    root: &Path,
+    cfg: &JobConfig,
+    lib_dir: &str,
+    files: &mut Vec<FileId>,
+) -> Result<Vec<(i64, String)>, String> {
+    if cfg.dep_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let resolved = crate::pkg::resolve_and_setup_deps(root, cfg, lib_dir)?;
+    let mut extra_links = Vec::new();
+    for dep in resolved {
+        let dep_pkg = fe.add_package(&dep.name);
+        let setup_out = dep.setup;
+
+        for (k, v) in &setup_out.defines {
+            fe.define(k, CtValue::Bytes(v.as_bytes().into()));
+        }
+        for (kind, name) in setup_out.links {
+            if kind == 3 {
+                // Search path relative to this dependency's directory.
+                let full = dep.dir.join(&name);
+                extra_links.push((kind, full.to_string_lossy().into_owned()));
+            } else {
+                extra_links.push((kind, name));
+            }
+        }
+
+        let has_explicit_sources = !setup_out.dirs.is_empty()
+            || !setup_out.files.is_empty()
+            || !setup_out.sources.is_empty();
+
+        if has_explicit_sources {
+            for (dir_rel, mount_name) in &setup_out.dirs {
+                let dir_path = dep.dir.join(dir_rel);
+                if !dir_path.is_dir() {
+                    return Err(format!(
+                        "package `{}` `addDir(\"{dir_rel}\")` does not exist in {}",
+                        dep.name,
+                        dep.dir.display()
+                    ));
+                }
+                for (rel, content) in package_files(&dir_path, None)
+                    .map_err(|e| format!("can't read package `{}` dir `{}`: {e}", dep.name, dir_path.display()))?
+                {
+                    let virtual_rel = if mount_name.is_empty() {
+                        rel
+                    } else {
+                        format!("{}/{rel}", mount_name.replace('.', "/"))
+                    };
+                    files.push(fe.add_file(dep_pkg, &virtual_rel, content));
+                }
+            }
+            for (file_rel, mod_name) in &setup_out.files {
+                let file_path = dep.dir.join(file_rel);
+                let content = std::fs::read_to_string(&file_path)
+                    .map_err(|e| format!("can't read package `{}` file `{}`: {e}", dep.name, file_path.display()))?;
+                let virtual_rel = if mod_name.is_empty() {
+                    file_rel.clone()
+                } else {
+                    let mut p = mod_name.replace('.', "/");
+                    if !p.ends_with(".dk") {
+                        p.push_str(".dk");
+                    }
+                    p
+                };
+                files.push(fe.add_file(dep_pkg, &virtual_rel, content));
+            }
+            for (mod_name, src_text) in &setup_out.sources {
+                let mut virtual_rel = mod_name.replace('.', "/");
+                if !virtual_rel.ends_with(".dk") {
+                    virtual_rel.push_str(".dk");
+                }
+                files.push(fe.add_file(dep_pkg, &virtual_rel, src_text.clone()));
+            }
+        } else {
+            let has_root_dk = std::fs::read_dir(&dep.dir)
+                .map_err(|e| format!("can't read dependency `{}` in {}: {e}", dep.name, dep.dir.display()))?
+                .flatten()
+                .any(|ent| {
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    ent.path().is_file()
+                        && name.ends_with(".dk")
+                        && !matches!(name.as_str(), "build.dk" | "pkg.dk")
+                });
+            let src_root = if !has_root_dk && dep.dir.join("src").is_dir() {
+                dep.dir.join("src")
+            } else {
+                dep.dir.clone()
+            };
+            for (rel, content) in package_files(&src_root, None)
+                .map_err(|e| format!("can't read dependency `{}` in {}: {e}", dep.name, src_root.display()))?
+            {
+                files.push(fe.add_file(dep_pkg, &rel, content));
+            }
+        }
+    }
+    Ok(extra_links)
 }
 
 fn emit_phase(tx: Option<&Sender<HostEvent>>, phase: i64, label: &str) {
@@ -592,13 +701,14 @@ pub(crate) fn compile_artifact_in_process(
     files.push(program);
     if !sources_rel.is_empty() {
         let sdir = root.join(sources_rel);
-        for (rel, content) in package_files(&sdir, &src_path)
+        for (rel, content) in package_files(&sdir, Some(&src_path))
             .map_err(|e| format!("can't read package in {}: {e}", sdir.display()))?
         {
             files.push(fe.add_file(app, &rel, content));
         }
     }
     add_extra_sources(&mut fe, app, root, cfg, &mut files)?;
+    let dep_links = add_package_deps(&mut fe, root, cfg, lib_dir, &mut files)?;
 
     emit_phase(event_tx, 0, file_name);
     let keys: Vec<_> = files
@@ -764,7 +874,17 @@ pub(crate) fn compile_artifact_in_process(
             .unwrap_or(EntryReturn::Void);
         let entry_return = if starts { EntryReturn::Start } else { entry_return };
 
-        let (link_libs, link_args) = cfg.collect_link_args();
+        let (mut link_libs, mut link_args) = cfg.collect_link_args();
+        for (lk, name) in &dep_links {
+            match lk {
+                2 => {
+                    link_args.push("-framework".to_owned());
+                    link_args.push(name.clone());
+                }
+                3 => link_args.push(format!("-L{name}")),
+                _ => link_libs.push(name.clone()),
+            }
+        }
         let out_path = (!output_rel.is_empty()).then(|| root.join(output_rel));
         if let Some(ref p) = out_path
             && let Some(parent) = p.parent()
@@ -837,13 +957,14 @@ pub(crate) fn compile_test_binary_in_process(
     files.push(program);
     if !sources_rel.is_empty() {
         let sdir = root.join(sources_rel);
-        for (rel, content) in package_files(&sdir, &src_path)
+        for (rel, content) in package_files(&sdir, Some(&src_path))
             .map_err(|e| format!("can't read package in {}: {e}", sdir.display()))?
         {
             files.push(scan_fe.add_file(app, &rel, content));
         }
     }
     add_extra_sources(&mut scan_fe, app, root, cfg, &mut files)?;
+    let _ = add_package_deps(&mut scan_fe, root, cfg, lib_dir, &mut files)?;
 
     let keys: Vec<_> = files
         .iter()
@@ -1044,13 +1165,14 @@ pub(crate) fn compile_test_binary_in_process(
         let mut extra2 = Vec::new();
         if !sources_rel.is_empty() {
             let sdir = root.join(sources_rel);
-            for (rel, content) in package_files(&sdir, &src_path)
+            for (rel, content) in package_files(&sdir, Some(&src_path))
                 .map_err(|e| format!("can't read package in {}: {e}", sdir.display()))?
             {
                 extra2.push(fe.add_file(app2, &rel, content));
             }
         }
         add_extra_sources(&mut fe, app2, root, cfg, &mut extra2)?;
+        let dep_links = add_package_deps(&mut fe, root, cfg, lib_dir, &mut extra2)?;
         let key2 = fe.key(UnitId::File(prog2), FileStage::Imported);
         if let Outcome::Stuck(report) = fe.run(&[key2]) {
             return Err(format!("test build stuck: {report:?}"));
@@ -1087,7 +1209,17 @@ pub(crate) fn compile_test_binary_in_process(
         {
             let _ = std::fs::create_dir_all(parent);
         }
-        let (link_libs, link_args) = cfg.collect_link_args();
+        let (mut link_libs, mut link_args) = cfg.collect_link_args();
+        for (lk, name) in &dep_links {
+            match lk {
+                2 => {
+                    link_args.push("-framework".to_owned());
+                    link_args.push(name.clone());
+                }
+                3 => link_args.push(format!("-L{name}")),
+                _ => link_libs.push(name.clone()),
+            }
+        }
         emit_phase(Some(event_tx), 5, file_name);
         let aot_opts = AotOptions {
             opt_level: cfg.opt_level(),

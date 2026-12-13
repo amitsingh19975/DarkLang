@@ -57,6 +57,44 @@ pub enum InfoLevel {
     Full = 2,
 }
 
+/// Capability flags granted to the current build unit (all enabled for the root workspace;
+/// explicitly granted by root `build.dk` for external packages).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildPermissions {
+    pub fs_read: bool,
+    pub fs_write: bool,
+    pub net: bool,
+    pub process: bool,
+    pub native: bool,
+    pub raw_flags: bool,
+}
+
+impl BuildPermissions {
+    /// All capabilities enabled (default for the root workspace and stdlib).
+    pub const fn all() -> Self {
+        Self {
+            fs_read: true,
+            fs_write: true,
+            net: true,
+            process: true,
+            native: true,
+            raw_flags: true,
+        }
+    }
+
+    /// No extra capabilities enabled (default for external packages unless granted by root `build.dk`).
+    pub const fn none() -> Self {
+        Self {
+            fs_read: false,
+            fs_write: false,
+            net: false,
+            process: false,
+            native: false,
+            raw_flags: false,
+        }
+    }
+}
+
 /// Target and build metadata exposed to user code via `core.build` (`@compiler(Target.*)`).
 #[derive(Debug, Clone)]
 pub struct BuildConfig {
@@ -82,6 +120,8 @@ pub struct BuildConfig {
     pub safety_checks: bool,
     /// The fast-math flags the build allows float code to use (`core.build.info().fastMath`); none by default.
     pub fast_math: dark_lang_dil::parser::dialects::arith::fastmath::FastMath,
+    /// Capabilities granted to this build unit (`core.compiler.info().permissions`).
+    pub permissions: BuildPermissions,
     /// User-supplied compile-time constants (`core.build.define`).
     pub defines: FastMap<String, CtValue>,
 }
@@ -103,6 +143,7 @@ impl BuildConfig {
             link_libc,
             safety_checks: Self::default_safety_checks(BuildMode::Debug),
             fast_math: Default::default(),
+            permissions: BuildPermissions::all(),
             defines: FastMap::default(),
         }
     }

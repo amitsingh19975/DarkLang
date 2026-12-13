@@ -1,0 +1,375 @@
+//! Restricted in-process `pkg.dk` `setup(p: inout Package)` runner and transitive dependency
+//! graph resolver with capability-based permissions granted exclusively by the root `build.dk`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use dark_lang_diagnostics::consumer::{ColorChoice, StreamConsumer};
+use dark_lang_dil::vm::{Value, Vm};
+use dark_lang_frontend::ids::EntityId;
+use dark_lang_frontend::sched::Outcome;
+use dark_lang_frontend::session::Frontend;
+use dark_lang_frontend::units::entity::EntityKind;
+use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
+use dark_lang_frontend::workspace::{BuildPermissions, Workspace};
+
+use crate::compile::JobConfig;
+use crate::{vm_fields, vm_str};
+
+/// Output collected from running a library's `pkg.dk` `setup(p: inout Package)`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PkgSetupOutput {
+    pub dirs: Vec<(String, String)>,
+    pub files: Vec<(String, String)>,
+    pub sources: Vec<(String, String)>,
+    pub defines: Vec<(String, String)>,
+    pub links: Vec<(i64, String)>,
+    pub dep_paths: Vec<(String, String)>,
+}
+
+/// A resolved local-path dependency together with its `setup` output.
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedDep {
+    pub name: String,
+    pub dir: PathBuf,
+    pub setup: PkgSetupOutput,
+}
+
+/// Returns `true` if `pkg_dir/pkg.dk` exists and declares a `setup` function.
+fn has_pkg_setup(pkg_dir: &Path) -> Result<bool, String> {
+    let pkg_file = pkg_dir.join("pkg.dk");
+    if !pkg_file.is_file() {
+        return Ok(false);
+    }
+    let text = std::fs::read_to_string(&pkg_file)
+        .map_err(|e| format!("can't read {}: {e}", pkg_file.display()))?;
+    Ok(text.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("setup")
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix("::"))
+            .map(str::trim_start)
+            .is_some_and(|r| r.starts_with("fn"))
+    }))
+}
+
+fn has_granted_permission(granted: &[(u8, String)], kind: u8, pattern: &str) -> bool {
+    granted.iter().any(|(gk, gpat)| {
+        *gk == kind && (gpat.is_empty() || gpat == "*" || gpat == "**" || gpat == pattern)
+    })
+}
+
+/// Resolves the transitive local-path dependency graph starting from the root's `w.dependency(...)`
+/// declarations, running each library's `pkg.dk` `setup(p: inout Package)` in a restricted VM
+/// with only the capabilities granted by the root `build.dk`, enforcing root overrides, conflict
+/// detection, and strict DAG (cycle detection).
+pub(crate) fn resolve_and_setup_deps(
+    root: &Path,
+    cfg: &JobConfig,
+    lib_dir: &str,
+) -> Result<Vec<ResolvedDep>, String> {
+    let root_overrides: HashMap<String, PathBuf> = cfg
+        .dep_paths
+        .iter()
+        .map(|(n, rel)| (n.clone(), root.join(rel)))
+        .collect();
+
+    let mut perms_by_pkg: HashMap<String, Vec<(u8, String)>> = HashMap::new();
+    for (name, kind, pat) in &cfg.dep_permissions {
+        perms_by_pkg
+            .entry(name.clone())
+            .or_default()
+            .push((*kind, pat.clone()));
+    }
+
+    let mut resolved_map: HashMap<String, ResolvedDep> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut visiting: Vec<String> = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        name: &str,
+        dir: PathBuf,
+        cfg: &JobConfig,
+        lib_dir: &str,
+        root_overrides: &HashMap<String, PathBuf>,
+        perms_by_pkg: &HashMap<String, Vec<(u8, String)>>,
+        resolved_map: &mut HashMap<String, ResolvedDep>,
+        order: &mut Vec<String>,
+        visiting: &mut Vec<String>,
+        visited: &mut HashSet<String>,
+    ) -> Result<(), String> {
+        if let Some(pos) = visiting.iter().position(|n| n == name) {
+            let mut cycle: Vec<&str> = visiting[pos..].iter().map(String::as_str).collect();
+            cycle.push(name);
+            return Err(format!("dependency cycle: {}", cycle.join(" -> ")));
+        }
+        let canon = std::fs::canonicalize(&dir).map_err(|_| {
+            format!(
+                "dependency `{name}` path `{}` does not exist or is not a directory",
+                dir.display()
+            )
+        })?;
+        if !canon.is_dir() {
+            return Err(format!(
+                "dependency `{name}` path `{}` is not a directory",
+                dir.display()
+            ));
+        }
+        if let Some(existing) = resolved_map.get(name) {
+            let existing_canon = std::fs::canonicalize(&existing.dir).unwrap_or_else(|_| existing.dir.clone());
+            if existing_canon != canon && !root_overrides.contains_key(name) {
+                return Err(format!(
+                    "conflicting paths for dependency `{name}`: `{}` vs `{}` (override it in root `build.dk`)",
+                    existing.dir.display(),
+                    dir.display()
+                ));
+            }
+            return Ok(());
+        }
+        if visited.contains(name) {
+            return Ok(());
+        }
+
+        visiting.push(name.to_owned());
+        let granted = perms_by_pkg.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        let setup = if has_pkg_setup(&canon)? {
+            run_pkg_setup(name, &canon, granted, cfg, lib_dir)?
+        } else {
+            PkgSetupOutput::default()
+        };
+
+        for (child_name, child_rel) in &setup.dep_paths {
+            let child_dir = if let Some(ov) = root_overrides.get(child_name) {
+                ov.clone()
+            } else {
+                canon.join(child_rel)
+            };
+            visit(
+                child_name,
+                child_dir,
+                cfg,
+                lib_dir,
+                root_overrides,
+                perms_by_pkg,
+                resolved_map,
+                order,
+                visiting,
+                visited,
+            )?;
+        }
+
+        visiting.pop();
+        visited.insert(name.to_owned());
+        resolved_map.insert(
+            name.to_owned(),
+            ResolvedDep {
+                name: name.to_owned(),
+                dir: canon,
+                setup,
+            },
+        );
+        order.push(name.to_owned());
+        Ok(())
+    }
+
+    for (name, rel) in &cfg.dep_paths {
+        visit(
+            name,
+            root.join(rel),
+            cfg,
+            lib_dir,
+            &root_overrides,
+            &perms_by_pkg,
+            &mut resolved_map,
+            &mut order,
+            &mut visiting,
+            &mut visited,
+        )?;
+    }
+
+    Ok(order
+        .into_iter()
+        .filter_map(|n| resolved_map.remove(&n))
+        .collect())
+}
+
+/// Validates that `rel` does not escape outside `pkg_dir` (no `..` traversal or absolute path).
+fn validate_pkg_rel_path(pkg_name: &str, rel: &str) -> Result<(), String> {
+    let p = Path::new(rel);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(format!(
+            "package `{pkg_name}` path `{rel}` escapes outside the package directory"
+        ));
+    }
+    Ok(())
+}
+
+/// Runs a library's `pkg.dk` `setup(p: inout Package)` in an isolated DIL VM exposing ONLY the
+/// restricted `Build.Package.*` host functions and enforcing root-granted capabilities.
+fn run_pkg_setup(
+    pkg_name: &str,
+    pkg_dir: &Path,
+    granted: &[(u8, String)],
+    cfg: &JobConfig,
+    lib_dir: &str,
+) -> Result<PkgSetupOutput, String> {
+    let pkg_file = pkg_dir.join("pkg.dk");
+    let mut text = std::fs::read_to_string(&pkg_file)
+        .map_err(|e| format!("can't read {}: {e}", pkg_file.display()))?;
+    text.push_str(
+        "\n__dark_build :: use std.build\n\
+         __dark_pkg_main :: fn(args: []str) -> i32 = __dark_build.runPackage(args, setup)\n\
+         use std.start.{ startProgram }\n\
+         __start :: fn(argc: i32, argv: u64) -> i32 = startProgram(__dark_pkg_main, argc, argv)\n",
+    );
+
+    let consumer = StreamConsumer::stderr(ColorChoice::Auto);
+    let mut fe = Frontend::new(consumer);
+    let mut build_cfg = cfg.build_config(false)?.0;
+    build_cfg.permissions = BuildPermissions {
+        fs_read: has_granted_permission(granted, 0, ""),
+        fs_write: has_granted_permission(granted, 1, ""),
+        net: has_granted_permission(granted, 2, ""),
+        process: has_granted_permission(granted, 3, ""),
+        native: has_granted_permission(granted, 4, ""),
+        raw_flags: has_granted_permission(granted, 5, ""),
+    };
+    fe.set_build_config(build_cfg);
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    let mut files = fe
+        .add_dir(std_pkg, &Path::new(lib_dir).join("std"))
+        .map_err(|e| format!("can't read stdlib in {lib_dir}: {e}"))?;
+    let app = fe.add_package("pkg_setup");
+    let prog_file = fe.add_file(app, "pkg.dk", text);
+    files.push(prog_file);
+
+    let keys: Vec<_> = files
+        .iter()
+        .map(|&f| fe.key(UnitId::File(f), FileStage::Imported))
+        .collect();
+    if let Outcome::Stuck(report) = fe.run(&keys) {
+        return Err(format!("`{pkg_name}` pkg.dk setup is stuck: {report:?}"));
+    }
+    fe.check_type_decls(&[prog_file]);
+    let bodies: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == prog_file
+                && matches!(entity.kind, EntityKind::Function(_) | EntityKind::Extension)
+        })
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
+        .collect();
+    if let Outcome::Stuck(report) = fe.run(&bodies) {
+        return Err(format!("`{pkg_name}` pkg.dk setup is stuck: {report:?}"));
+    }
+
+    let start_entity = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == prog_file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity
+                    .name
+                    .is_some_and(|n| fe.session.stores.identifiers().get(n) == "__start")
+        })
+        .ok_or_else(|| format!("`{pkg_name}` pkg.dk has no `__start` entrypoint"))?;
+
+    let lowered = dark_lang_frontend::lower::lower(&mut fe, &[start_entity])
+        .map_err(|e| format!("failed to lower `{pkg_name}` pkg.dk: {e}"))?;
+    let start_sym = lowered
+        .roots
+        .first()
+        .map(|(_, sym)| sym.clone())
+        .ok_or_else(|| format!("`{pkg_name}` pkg.dk failed to lower `__start`"))?;
+
+    let vm = Vm::new();
+    let out = Arc::new(Mutex::new(PkgSetupOutput::default()));
+    let granted_vec: Arc<Vec<(u8, String)>> = Arc::new(granted.to_vec());
+    let pkg_name_owned = pkg_name.to_owned();
+
+    {
+        let state = out.clone();
+        let pname = pkg_name_owned.clone();
+        vm.add_host_function("__dark_build_pkg_add_dir", move |args| {
+            let dir = vm_str(args.get(1).ok_or("missing dir")?)?;
+            let name = vm_str(args.get(2).ok_or("missing name")?)?;
+            validate_pkg_rel_path(&pname, &dir)?;
+            state.lock().expect("not poisoned").dirs.push((dir, name));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        let pname = pkg_name_owned.clone();
+        vm.add_host_function("__dark_build_pkg_add_file", move |args| {
+            let path = vm_str(args.get(1).ok_or("missing path")?)?;
+            let module = vm_str(args.get(2).ok_or("missing module")?)?;
+            validate_pkg_rel_path(&pname, &path)?;
+            state.lock().expect("not poisoned").files.push((path, module));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        vm.add_host_function("__dark_build_pkg_add_source", move |args| {
+            let module = vm_str(args.get(1).ok_or("missing module")?)?;
+            let src_text = vm_str(args.get(2).ok_or("missing text")?)?;
+            state.lock().expect("not poisoned").sources.push((module, src_text));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        vm.add_host_function("__dark_build_pkg_add_dep_path", move |args| {
+            let dep_name = vm_str(args.get(1).ok_or("missing dep name")?)?;
+            let dep_dir = vm_str(args.get(2).ok_or("missing dep dir")?)?;
+            state.lock().expect("not poisoned").dep_paths.push((dep_name, dep_dir));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        vm.add_host_function("__dark_build_pkg_define", move |args| {
+            let name = vm_str(args.get(1).ok_or("missing name")?)?;
+            let value = vm_str(args.get(2).ok_or("missing value")?)?;
+            state.lock().expect("not poisoned").defines.push((name, value));
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        let perms = granted_vec.clone();
+        let pname = pkg_name_owned.clone();
+        vm.add_host_function("__dark_build_pkg_link_spec", move |args| {
+            let f = vm_fields(args.get(1).ok_or("missing LinkSpec")?)?;
+            if f.len() < 2 {
+                return Err("expected 2 fields in LinkSpec".to_owned());
+            }
+            let name = vm_str(&f[0])?;
+            let kind = f[1].int()?;
+            if !has_granted_permission(&perms, 4, "") {
+                return Err(format!(
+                    "package `{pname}` tried to link native library `{name}` without `.native` permission (grant it in root `build.dk` via `permissions = [.native]`)"
+                ));
+            }
+            state.lock().expect("not poisoned").links.push((kind, name));
+            Ok(Value::Int(0))
+        })?;
+    }
+    vm.add_built(&lowered.built)
+        .map_err(|e| format!("`{pkg_name}` pkg.dk failed to load into VM:\n{e}"))?;
+    vm.call(&start_sym, &[Value::Int(0), Value::Int(0)])
+        .map_err(|e| format!("`{pkg_name}` pkg.dk setup failed:\n{e}"))?;
+
+    let result = out.lock().expect("not poisoned").clone();
+    Ok(result)
+}

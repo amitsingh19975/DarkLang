@@ -25,12 +25,12 @@ use std.core.str.{ str }
 use std.io.{ println }
 
 use.export std.core.compiler.{
-    Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildInfo,
+    Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildPermissions, BuildInfo,
     target, host, info, inComptime, define,
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
     TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
-    LinkKind, LinkSpec, LinkOptions,
+    LinkKind, LinkSpec, LinkOptions, GitSource, DepSource, DepSpec, Permission, Package,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
 }
 
@@ -265,3 +265,11 @@ run :: fn(args: []str, configure: fn(inout Workspace)) -> i32 {
 
 /// Runs the complete default build pipeline (`start` -> `default` -> `finish`).
 runDefault :: fn(args: []str) -> i32 = run(args, default)
+
+/// Runs a library's `pkg.dk` `setup(&p)` function with its restricted [`Package`] handle.
+runPackage :: fn(args: []str, setupFn: fn(inout Package)) -> i32 {
+    _ = args
+    p := Package.{ id = 0 }
+    setupFn(&p)
+    return 0
+}

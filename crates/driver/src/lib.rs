@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use dark_lang_dil::vm::{Value, Vm};
 
 mod compile;
+mod pkg;
 
 /// Runs `dark build` or `dark run` with `words` after it, in the current folder; the exit status. `lib_dir` is the
 /// standard library's folder unless `--lib-dir` or `DARK_LIB_DIR` names another. Every other word is the build
@@ -177,10 +178,12 @@ struct CompileJob {
     doc_test: bool,
     doc_out_dir: Option<String>,
     doc_filter: Option<String>,
-    // Preludes and manually added source files / module directories
+    // Preludes, manual sources, and package dependencies
     preludes: Option<Vec<String>>,
     extra_files: Vec<(String, String)>,
     extra_modules: Vec<(String, String)>,
+    dep_paths: Vec<(String, String)>,
+    dep_permissions: Vec<(String, u8, String)>,
     // Test runner & unified bidirectional event channel
     test_enabled: bool,
     test_skip_slow: bool,
@@ -219,7 +222,7 @@ impl Build {
     }
 }
 
-fn vm_fields(v: &Value) -> Result<&[Value], String> {
+pub(crate) fn vm_fields(v: &Value) -> Result<&[Value], String> {
     match v {
         Value::Struct(fields) => Ok(fields.as_slice()),
         _ => Err(format!("expected struct value, got {v:?}")),
@@ -257,7 +260,7 @@ fn vm_memref_words(v: &Value) -> Result<[i64; 5], String> {
     Ok([words[0], words[1], words[2], words[3], words[4]])
 }
 
-fn vm_str(v: &Value) -> Result<String, String> {
+pub(crate) fn vm_str(v: &Value) -> Result<String, String> {
     let [_, aligned, offset, size, _] = vm_memref_words(v)?;
     let len = size.max(0) as usize;
     if len == 0 || aligned == 0 {
@@ -428,7 +431,7 @@ fn memref_descriptor(ptr: usize, len: usize) -> Value {
     ]))
 }
 
-fn rust_str_to_vm(arena: &mut Vec<Box<str>>, s: &str) -> Value {
+pub(crate) fn rust_str_to_vm(arena: &mut Vec<Box<str>>, s: &str) -> Value {
     if s.is_empty() {
         // Non-null dangling pointer for empty `str` so `Option(str)` null-niche stays `.some("")`.
         return memref_descriptor(1, 0);
@@ -777,6 +780,33 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.extra_modules.push((dir, name));
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_add_dep_path", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let name = vm_str(args.get(1).ok_or("missing name")?)?;
+        let dir = vm_str(args.get(2).ok_or("missing dir")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        if let Some(existing) = job.dep_paths.iter_mut().find(|(n, _)| n == &name) {
+            existing.1 = dir;
+        } else {
+            job.dep_paths.push((name, dir));
+        }
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_grant_dep_permission", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let name = vm_str(args.get(1).ok_or("missing name")?)?;
+        let kind = args.get(2).ok_or("missing kind")?.int()? as u8;
+        let pattern = vm_str(args.get(3).ok_or("missing pattern")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.dep_permissions.push((name, kind, pattern));
         Ok(Value::Int(0))
     })?;
 

@@ -466,9 +466,27 @@ FastMath :: struct {
 ///     assert(cfg.isDebug())
 /// }
 /// ```
+/// Capability flags granted to the current build unit (`info().permissions`).
+BuildPermissions :: struct {
+    /// Whether filesystem read access was granted.
+    fsRead:   bool,
+    /// Whether filesystem write access was granted.
+    fsWrite:  bool,
+    /// Whether network access was granted.
+    net:      bool,
+    /// Whether external process execution was granted.
+    process:  bool,
+    /// Whether native C/C++/system library linking was granted.
+    native:   bool,
+    /// Whether raw compiler/linker flags were granted.
+    rawFlags: bool,
+}
+
 BuildInfo :: struct {
     /// Which fast-math flags float code may use (`dark --fast-math[=nnan,nsz]`).
     fastMath:     FastMath,
+    /// Capabilities granted to the current build unit (all `true` for the root workspace).
+    permissions:  BuildPermissions,
     /// Target machine this compilation emits code for.
     target:       Target,
     /// Host machine running the compiler and compile-time VM.
@@ -759,6 +777,52 @@ extend Backend {
     default :: fn() -> Self = .llvm(.{})
 }
 
+/// Git repository coordinates for a package dependency.
+GitSource :: struct {
+    /// Git repository URL (HTTPS or SSH).
+    url:    str,
+    /// Optional git tag to pin (e.g. `"v1.3.0"`).
+    tag:    Option(str) = .none,
+    /// Optional git branch to track.
+    branch: Option(str) = .none,
+    /// Optional exact commit SHA to pin.
+    commit: Option(str) = .none,
+}
+
+/// Where a package dependency is sourced from (local filesystem path or git repository).
+DepSource :: enum {
+    /// A local directory path relative to the project root (never pinned; always rebuilt on change).
+    path(str),
+    /// A git repository fetched by the toolchain into `~/.dark/cache` and pinned in `dark.lock`.
+    git(GitSource),
+}
+
+/// A declared package dependency bound to an importable package name (e.g. `use json.{ parse }`).
+DepSpec :: struct {
+    /// Package name usable as the first segment of `use <name>...`.
+    name:        str,
+    /// Where the dependency's sources live.
+    source:      DepSource,
+    /// Capabilities granted to this dependency by the root `build.dk` (empty by default).
+    permissions: []Permission = [],
+}
+
+/// Capability granted to a dependency by the root `build.dk` (e.g. `w.dependency("z", .path(...), permissions = [.native])`).
+Permission :: enum {
+    /// Read files matching a glob relative to the package root.
+    fsRead(str),
+    /// Write files matching a glob relative to the package root.
+    fsWrite(str),
+    /// Network access to a host pattern.
+    net(str),
+    /// Spawn a named external tool/process.
+    process(str),
+    /// Compile or link native C/C++/system libraries.
+    native,
+    /// Pass raw compiler or linker flags.
+    rawFlags,
+}
+
 /// Native linker selection.
 Linker :: enum: u8 {
     /// Platform default linker.
@@ -1016,6 +1080,26 @@ extend Job {
     @compiler(Build.Job.addModule)
     addModule :: fn(self, dir: str, name: str = "")
 
+    /// Registers a local-path package dependency named [`name`] located at directory [`dir`].
+    @compiler(Build.Job.addDepPath)
+    addDepPath :: fn(self, name: str, dir: str)
+
+    @private
+    @compiler(Build.Job.grantDepPermission)
+    grantDepPermissionRaw :: fn(self, name: str, kind: u8, pattern: str)
+
+    /// Grants a [`Permission`] capability to dependency [`name`] for this job.
+    grantDepPermission :: fn(self, name: str, perm: Permission) {
+        match perm {
+            .fsRead(pat)  => self.grantDepPermissionRaw(name, 0u8, pat),
+            .fsWrite(pat) => self.grantDepPermissionRaw(name, 1u8, pat),
+            .net(pat)     => self.grantDepPermissionRaw(name, 2u8, pat),
+            .process(pat) => self.grantDepPermissionRaw(name, 3u8, pat),
+            .native       => self.grantDepPermissionRaw(name, 4u8, ""),
+            .rawFlags     => self.grantDepPermissionRaw(name, 5u8, ""),
+        }
+    }
+
     /// Compiles [`source`] synchronously in-process, returning `true` on success.
     @compiler(Build.Job.compile)
     compile :: fn(self, kind: OutputKind, source: str, sourcesDir: str, output: str) -> bool
@@ -1112,6 +1196,65 @@ projectRoot :: fn() -> str
 /// Reports a build error message to the host driver and marks the build as failed.
 @compiler(Build.fail)
 fail :: fn(message: str)
+
+/// Restricted build handle passed to a library's `pkg.dk` `setup :: fn(p: inout Package)`.
+///
+/// Unlike [`std.build.Workspace`], a [`Package`] can only configure its own sources, generated code,
+/// compile-time defines, and named library links; it cannot mutate global build options or other packages.
+Package :: struct {
+    id: i64,
+}
+
+extend Package {
+    /// Globs all `.dk` files in [`dir`] (relative to this package's root) and mounts them under [`name`].
+    @compiler(Build.Package.addDir)
+    addDir :: fn(inout self, dir: str, name: str = "")
+
+    /// Adds a single `.dk` file [`path`] (relative to this package's root) under optional module path [`module`].
+    @compiler(Build.Package.addFile)
+    addFile :: fn(inout self, path: str, module: str = "")
+
+    /// Adds generated Dark source text directly into this package under [`module`] without writing to disk.
+    @compiler(Build.Package.addSource)
+    addSource :: fn(inout self, module: str, text: str)
+
+    @private
+    @compiler(Build.Package.addDepPath)
+    addDepPath :: fn(inout self, name: str, dir: str)
+
+    /// Declares a dependency of this package (e.g. `p.dependency("core_math", .path("../core_math"))`).
+    ///
+    /// Root `build.dk` declarations of the same name override this dependency.
+    dependency :: fn(inout self, name: str, source: DepSource) {
+        match source {
+            .path(dir) => self.addDepPath(name, dir),
+            .git(_) => {},
+        }
+    }
+
+    /// Defines a compile-time constant visible to target code via [`define`].
+    @compiler(Build.Package.define)
+    define :: fn(inout self, name: str, value: str)
+
+    /// Links a typed library, framework, or search-path dependency for this package.
+    @compiler(Build.Package.linkSpec)
+    linkSpec :: fn(inout self, spec: LinkSpec)
+
+    /// Links a dynamic native library (e.g. `"z"`) for this package.
+    link :: fn(inout self, library: str) {
+        self.linkSpec(.{ name = library, kind = .dynamic })
+    }
+
+    /// Links an Apple framework (`-framework <name>`) for this package.
+    linkFramework :: fn(inout self, name: str) {
+        self.linkSpec(.{ name, kind = .framework })
+    }
+
+    /// Adds a native library search directory (`-L<path>`) relative to this package's root.
+    addLibraryPath :: fn(inout self, path: str) {
+        self.linkSpec(.{ name = path, kind = .searchPath })
+    }
+}
 
 // =====================================================================================================================
 // Comptime meta-reflection build result types
