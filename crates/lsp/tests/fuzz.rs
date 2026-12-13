@@ -81,7 +81,7 @@ fn corpus() -> Vec<(PathBuf, String)> {
         .into_iter()
         .filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t)))
         // foreign imports run clang for every distinct mutated attribute: a different test, and slow
-        .filter(|(_, t)| !["@c(", "@cpp(", "@objc(", "@swift(", "@python(", "@rust(", "@py(", "@rs("].iter().any(|k| t.contains(k)))
+        .filter(|(_, t)| !["@c(", "@cpp(", "@objc(", "@swift(", "@python(", "@py("].iter().any(|k| t.contains(k)))
         .collect()
 }
 

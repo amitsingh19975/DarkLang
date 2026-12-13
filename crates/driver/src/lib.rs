@@ -194,6 +194,7 @@ struct CompileJob {
     deps: Vec<(String, git::DepOrigin)>,
     dep_permissions: Vec<(String, u8, String)>,
     c_libs: Vec<clib::CLibSpec>,
+    swift_libs: Vec<clib::SwiftLibSpec>,
     pkg_configs: Vec<String>,
     // Test runner & unified bidirectional event channel
     test_enabled: bool,
@@ -285,7 +286,7 @@ pub(crate) fn vm_str(v: &Value) -> Result<String, String> {
     Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 
-fn vm_opt_str(v: &Value) -> Result<Option<String>, String> {
+pub(crate) fn vm_opt_str(v: &Value) -> Result<Option<String>, String> {
     let [_, aligned, offset, size, _] = vm_memref_words(v)?;
     if aligned == 0 {
         return Ok(None);
@@ -891,6 +892,16 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.c_libs.push(spec);
+        Ok(Value::Int(0))
+    })?;
+
+    let (state, base) = (asked.clone(), root.clone());
+    vm.add_host_function("__dark_build_job_add_swift_lib", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let spec = clib::decode_swift_lib_spec(args.get(1).ok_or("missing SwiftLibConfig")?, base.clone())?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.swift_libs.push(spec);
         Ok(Value::Int(0))
     })?;
 

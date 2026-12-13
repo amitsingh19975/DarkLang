@@ -9,7 +9,6 @@ pub mod cpp_emit;
 pub mod emit;
 pub mod objc_emit;
 pub mod python;
-pub mod rust;
 pub mod swift;
 
 use std::ffi::{CStr, CString};
@@ -20,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 static DEFAULT_SEARCH_DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
 
 /// Registers an extra search directory (such as the importing `.dk` source file's parent directory
-/// from the CLI) so relative paths in `use @c` / `@cpp` / `@objc` / `@swift` / `@python` / `@rust`
+/// from the CLI) so relative paths in `use @c` / `@cpp` / `@objc` / `@swift` / `@python`
 /// resolve automatically without requiring redundant `include = "..."` paths.
 pub fn add_default_search_dir(dir: impl Into<PathBuf>) {
     let dir = dir.into();
@@ -71,7 +70,6 @@ pub enum ClangLang {
     Cpp,
     Swift,
     Python,
-    Rust,
 }
 
 /// Specification for a `use @c(...)` / `use @cpp(...)` import directive.
@@ -115,7 +113,7 @@ pub struct CImportSpec {
     /// The LLVM triple the headers are read and compiled for, when it isn't this machine's: layouts, macros and
     /// `#if`s are the target's.
     pub target: Option<String>,
-    /// Whether the import may run `cargo`, `rustc` or `swiftc`, which run or build the project's own code. Off unless
+    /// Whether the import may run `swiftc`, which builds the project's own code. Off unless
     /// the program is being built: checking a file, in a terminal or an editor, only reads.
     pub build_foreign: bool,
 }
@@ -551,7 +549,7 @@ pub fn build_virtual_tu(spec: &CImportSpec) -> String {
 pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
     let mut args = Vec::new();
     match spec.lang {
-        ClangLang::C | ClangLang::Python | ClangLang::Rust => {
+        ClangLang::C | ClangLang::Python => {
             args.push("-x".to_owned());
             args.push("c".to_owned());
             let std = spec.std.as_deref().unwrap_or("c11");
@@ -619,7 +617,7 @@ pub fn extract_c_unit(spec: &CImportSpec) -> Result<CUnit, String> {
     let tu = build_virtual_tu(spec);
     let args = build_clang_args(spec);
     let filename = match spec.lang {
-        ClangLang::C | ClangLang::Python | ClangLang::Rust => "dark_c_import.c",
+        ClangLang::C | ClangLang::Python => "dark_c_import.c",
         ClangLang::ObjC => "dark_objc_import.m",
         ClangLang::Cpp | ClangLang::Swift => "dark_cpp_import.cpp",
     };
@@ -666,7 +664,7 @@ pub fn preprocess(spec: &CImportSpec, code: &str) -> Option<String> {
     let language = match spec.lang {
         ClangLang::Cpp | ClangLang::Swift => "c++",
         ClangLang::ObjC => "objective-c",
-        ClangLang::C | ClangLang::Python | ClangLang::Rust => "c",
+        ClangLang::C | ClangLang::Python => "c",
     };
     let mut args = build_clang_args(spec);
     while let Some(at) = args.iter().position(|a| a == "-x") {
@@ -700,12 +698,12 @@ pub fn emit_bitcode_in_process(
 ) -> Result<(), String> {
     let compiler = match spec.lang {
         ClangLang::Cpp | ClangLang::Swift => env!("DARK_CLANGXX_BIN"),
-        ClangLang::C | ClangLang::ObjC | ClangLang::Python | ClangLang::Rust => env!("DARK_CLANG_BIN"),
+        ClangLang::C | ClangLang::ObjC | ClangLang::Python => env!("DARK_CLANG_BIN"),
     };
     let ext = match spec.lang {
         ClangLang::Cpp | ClangLang::Swift => "cpp",
         ClangLang::ObjC => "m",
-        ClangLang::C | ClangLang::Python | ClangLang::Rust => "c",
+        ClangLang::C | ClangLang::Python => "c",
     };
     let tmp_src = out_bc_path.with_extension(ext);
     std::fs::write(&tmp_src, code)
@@ -770,11 +768,6 @@ fn import_c_to_dark_uncached(spec: &CImportSpec) -> Result<String, String> {
             emit::emit_dark_module(&cpp_spec, &unit)
         }
         ClangLang::Python => python::emit_python_module(spec),
-        ClangLang::Rust => {
-            let c_spec = rust::prepare_rust_c_spec(spec)?;
-            let unit = extract_c_unit(&c_spec)?;
-            emit::emit_dark_module(&c_spec, &unit)
-        }
         _ => {
             let unit = extract_c_unit(spec)?;
             emit::emit_dark_module(spec, &unit)

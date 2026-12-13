@@ -1212,3 +1212,125 @@ build :: fn(w: inout b.Workspace) {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cpp_std_and_swift_library_build_and_link() {
+    let dir = std::env::temp_dir().join(format!("dark_cpp_swift_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("cpp")).unwrap();
+    std::fs::create_dir_all(dir.join("swift")).unwrap();
+
+    std::fs::write(
+        dir.join("cpp/cppmath.h"),
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint cpp_mul(int a, int b);\n#ifdef __cplusplus\n}\n#endif\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("cpp/cppmath.cpp"),
+        r#"
+#include "cppmath.h"
+consteval int base_bias() { return 2; }
+extern "C" int cpp_mul(int a, int b) { return a * b + base_bias(); }
+"#,
+    )
+    .unwrap();
+
+    if cfg!(target_os = "macos") {
+        std::fs::write(
+            dir.join("swift/SwiftAdd.swift"),
+            r#"
+@_cdecl("swift_triple")
+public func swiftTriple(_ x: Int32) -> Int32 {
+    return x * 3
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.dk"),
+            r#"
+use std.io.{ println }
+cppm :: use @c("cppmath.h")
+
+@extern(name = "swift_triple", cc = .c)
+swiftTriple :: fn(x: i32) -> i32
+
+main :: fn() {
+    a := unsafe { cppm.cpp_mul(6i32, 7i32) }
+    b := unsafe { swiftTriple(10i32) }
+    println(f"CPP={a} SWIFT={b}")
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("build.dk"),
+            r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    w.cLibrary(.{
+        name = "cppmath",
+        sources = ["cpp/*.cpp"],
+        include = ["cpp"],
+        cpp = true,
+        std = .some("c++20"),
+    })
+    w.swiftLibrary(.{
+        name = "SwiftAdd",
+        sources = ["swift/*.swift"],
+    })
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}
+"#,
+        )
+        .unwrap();
+    } else {
+        std::fs::write(
+            dir.join("main.dk"),
+            r#"
+use std.io.{ println }
+cppm :: use @c("cppmath.h")
+
+main :: fn() {
+    a := unsafe { cppm.cpp_mul(6i32, 7i32) }
+    println(f"CPP={a}")
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("build.dk"),
+            r#"
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    w.package(path = ".", entry = "main.dk")
+    w.cLibrary(.{
+        name = "cppmath",
+        sources = ["cpp/*.cpp"],
+        include = ["cpp"],
+        cpp = true,
+        std = .some("c++20"),
+    })
+    w.plugin(b.plugin.build)
+    w.plugin(b.plugin.run)
+}
+"#,
+        )
+        .unwrap();
+    }
+
+    let out = dark(&dir, &["run"]);
+    if cfg!(target_os = "macos") {
+        assert!(out.contains("CPP=44 SWIFT=30"), "expected CPP=44 SWIFT=30, got:\n{out}");
+        assert!(dir.join("build/swift/SwiftAdd/libSwiftAdd.a").is_file());
+        assert!(dir.join("build/swift/SwiftAdd/SwiftAdd-Swift.h").is_file());
+    } else {
+        assert!(out.contains("CPP=44"), "expected CPP=44, got:\n{out}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

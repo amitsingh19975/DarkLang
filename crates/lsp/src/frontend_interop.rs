@@ -1,4 +1,4 @@
-//! LSP support for foreign-language imports: `use @c(...)`, `@cpp`, `@objc`, `@swift`, `@python`, `@rust`.
+//! LSP support for foreign-language imports: `use @c(...)`, `@cpp`, `@objc`, `@swift`, `@python`.
 //!
 //! The compiler turns each import into a synthetic Dark module (`__c_import_N.dk`) that has no file on
 //! disk. This module maps that module back to what the user wrote and to the real header: hover on the
@@ -26,7 +26,6 @@ fn lang_of(name: &str) -> Option<ClangLang> {
         "cpp" => ClangLang::Cpp,
         "swift" => ClangLang::Swift,
         "python" | "py" => ClangLang::Python,
-        "rust" | "rs" => ClangLang::Rust,
         _ => return None,
     })
 }
@@ -38,7 +37,6 @@ fn lang_label(l: ClangLang) -> &'static str {
         ClangLang::Cpp => "C++",
         ClangLang::Swift => "Swift",
         ClangLang::Python => "Python",
-        ClangLang::Rust => "Rust",
     }
 }
 
@@ -563,7 +561,7 @@ impl DkAnalysis {
     pub(crate) fn interop_completion(&self, offset: usize) -> Option<Vec<CompletionItem>> {
         let before = self.text.get(..offset)?;
         // The innermost still-open `@lang(` before the cursor.
-        let (start, lang) = ["c", "cpp", "objc", "swift", "python", "py", "rust", "rs"]
+        let (start, lang) = ["c", "cpp", "objc", "swift", "python", "py"]
             .iter()
             .filter_map(|n| {
                 let pat = format!("@{n}(");
@@ -609,7 +607,7 @@ impl DkAnalysis {
                     let n = e.file_name().to_string_lossy().into_owned();
                     if matches!(
                         Path::new(&n).extension().and_then(|x| x.to_str()),
-                        Some("h" | "hpp" | "hh" | "hxx" | "m" | "swift" | "py" | "rs")
+                        Some("h" | "hpp" | "hh" | "hxx" | "m" | "swift" | "py")
                     ) {
                         seen.insert(n);
                     }
@@ -687,7 +685,6 @@ fn lang_attr(l: ClangLang) -> &'static str {
         ClangLang::Cpp => "cpp",
         ClangLang::Swift => "swift",
         ClangLang::Python => "python",
-        ClangLang::Rust => "rust",
     }
 }
 

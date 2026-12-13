@@ -110,9 +110,9 @@ setup :: fn(p: inout b.Package) {
 
 ---
 
-## Native C/C++ Libraries (`cLibrary` & `linkPkgConfig`)
+## Native C/C++/ObjC/Swift Libraries (`cLibrary`, `swiftLibrary`, & `linkPkgConfig`)
 
-Both `Workspace` (`w.cLibrary` / `w.linkPkgConfig`) and `Package` (`p.cLibrary` / `p.linkPkgConfig`) can compile and link native C/C++ code directly — no external CMake or Makefile required.
+Both `Workspace` and `Package` can compile and link native C, C++, Objective-C/ObjC++, and Swift code directly — no external CMake or Makefile required.
 
 ### `cLibrary(cfg: CLibConfig)`
 
@@ -122,23 +122,38 @@ b :: use std.build
 setup :: fn(p: inout b.Package) {
     p.cLibrary(.{
         name = "cvec",
-        sources = ["vendor/*.c"],        // Supports literal paths, `*`, and `**` globs
-        include = ["vendor"],            // Auto-registered for `use @c(...)`
+        sources = ["vendor/*.c"],        // Supports `.c`, `.cpp`, `.m`, `.mm` with `*` and `**` globs
+        include = ["vendor"],            // Auto-registered for `use @c(...)` / `use @cpp(...)` / `use @objc(...)`
         defines = ["CVEC_SCALE=10"],     // Passed as -DCVEC_SCALE=10
         flags = [],                      // Extra compiler flags (requires `.rawFlags` in pkg.dk)
         cpp = false,                     // true compiles with `c++` and links libc++/libstdc++
+        std = .some("c17"),              // Optional `-std=...` override (e.g. `"c++20"`)
+        frameworks = [],                 // Apple frameworks to link (e.g. `["Foundation", "Metal"]`)
     })
 }
 ```
 
 What the toolchain does automatically:
-1. Compiles each source with `cc` (or `c++` when `cpp = true`; respects `CC` / `CXX` env vars) into cached `build/c/<name>/*.o` (or `build/c/<target>/<name>/*.o` when cross-compiling, passing `-target <triple>` and `--sysroot=<dir>` automatically), skipping objects whose source, header mtimes, and flags hash are unchanged.
+1. Compiles each source with `cc` (or `c++` when `cpp = true` or for `.mm` files; respects `CC` / `CXX` env vars; automatically passes `-fobjc-arc` for `.m` / `.mm` files) into cached `build/c/<name>/*.o` (or `build/c/<target>/<name>/*.o` when cross-compiling, passing `-target <triple>` and `--sysroot=<dir>` automatically), skipping objects whose source, header mtimes, and flags hash are unchanged.
 2. Archives objects into `build/c/lib<name>.a` (or `build/c/<target>/lib<name>.a`) via `ar rcs` (if `sources` is empty, acts as a header-only library and only registers `include` dirs).
 3. Registers every `include` directory with the Clang importer so Dark code can import headers by bare name with zero paths:
    ```dark
    c :: use @c("cvec.h")
    ```
-4. Links the static archive into executables and `dark test` binaries automatically (selecting `c++` for Apple targets and `stdc++` for non-Apple targets when `cpp = true`).
+4. Links the static archive and any `frameworks` into executables and `dark test` binaries automatically (selecting `c++` for Apple targets and `stdc++` for non-Apple targets when `cpp = true` or `.mm` sources are present).
+
+### `swiftLibrary(cfg: SwiftLibConfig)`
+
+```dark
+w.swiftLibrary(.{
+    name = "MySwiftKit",
+    sources = ["swift/*.swift"],
+    frameworks = ["Foundation"],
+    flags = [],                          // Extra swiftc flags (requires `.rawFlags` in pkg.dk)
+})
+```
+
+Compiles `.swift` sources via `swiftc -emit-library -static` into cached `build/swift[/<target>]/<name>/lib<name>.a` alongside `<name>-Swift.h`, registers the generated header directory with the Clang importer, and links the archive + frameworks automatically.
 
 ### `linkPkgConfig(name: str)`
 

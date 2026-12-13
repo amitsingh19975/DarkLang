@@ -636,7 +636,6 @@ impl Declarer<'_> {
                 "cpp" => dark_lang_clang_import::ClangLang::Cpp,
                 "swift" => dark_lang_clang_import::ClangLang::Swift,
                 "python" | "py" => dark_lang_clang_import::ClangLang::Python,
-                "rust" | "rs" => dark_lang_clang_import::ClangLang::Rust,
                 _ => continue,
             };
             let mut spec = dark_lang_clang_import::CImportSpec {

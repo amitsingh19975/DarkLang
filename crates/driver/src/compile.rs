@@ -247,6 +247,7 @@ pub(crate) struct JobConfig {
     pub deps: Vec<(String, crate::git::DepOrigin)>,
     pub dep_permissions: Vec<(String, u8, String)>,
     pub c_libs: Vec<crate::clib::CLibSpec>,
+    pub swift_libs: Vec<crate::clib::SwiftLibSpec>,
     pub pkg_configs: Vec<String>,
 }
 
@@ -287,6 +288,7 @@ impl JobConfig {
             deps: job.deps.clone(),
             dep_permissions: job.dep_permissions.clone(),
             c_libs: job.c_libs.clone(),
+            swift_libs: job.swift_libs.clone(),
             pkg_configs: job.pkg_configs.clone(),
         }
     }
@@ -518,9 +520,9 @@ fn target_is_apple(target_triple: Option<&str>) -> bool {
     }
 }
 
-/// Builds all declared C/C++ libraries and resolves `pkg-config` entries, registering their
-/// header search directories with `dark_lang_clang_import` (for `use @c(...)`) and returning
-/// `(extra_link_libs, extra_link_args)` for the AOT linker.
+/// Builds all declared C/C++/ObjC/Swift libraries and resolves `pkg-config` entries, registering
+/// their header search directories with `dark_lang_clang_import` (for `use @c(...)` / `@cpp` / `@objc`)
+/// and returning `(extra_link_libs, extra_link_args)` for the AOT linker.
 #[allow(clippy::too_many_arguments)]
 fn prepare_native_libs(
     root: &Path,
@@ -529,6 +531,8 @@ fn prepare_native_libs(
     sysroot: Option<&str>,
     root_c_libs: &[crate::clib::CLibSpec],
     dep_c_libs: &[crate::clib::CLibSpec],
+    root_swift_libs: &[crate::clib::SwiftLibSpec],
+    dep_swift_libs: &[crate::clib::SwiftLibSpec],
     root_pkg_configs: &[String],
     dep_pkg_configs: &[String],
 ) -> Result<(Vec<String>, Vec<String>), String> {
@@ -553,12 +557,28 @@ fn prepare_native_libs(
         }
         if let Some(archive) = archive_opt {
             link_args.push(archive.to_string_lossy().into_owned());
-            if spec.cpp {
+            let has_objcxx = spec.sources.iter().any(|s| s.ends_with(".mm"));
+            if spec.cpp || has_objcxx {
                 let cpp_lib = if is_apple { "c++" } else { "stdc++" };
                 if !link_libs.iter().any(|l| l == cpp_lib) {
                     link_libs.push(cpp_lib.to_owned());
                 }
             }
+        }
+        for fw in &spec.frameworks {
+            link_args.push("-framework".to_owned());
+            link_args.push(fw.clone());
+        }
+    }
+
+    for spec in root_swift_libs.iter().chain(dep_swift_libs.iter()) {
+        let (archive, header_dir) =
+            crate::clib::build_swift_library(root, spec, is_release, target_triple)?;
+        dark_lang_clang_import::add_default_search_dir(&header_dir);
+        link_args.push(archive.to_string_lossy().into_owned());
+        for fw in &spec.frameworks {
+            link_args.push("-framework".to_owned());
+            link_args.push(fw.clone());
         }
     }
 
@@ -588,14 +608,16 @@ fn resolve_deps_if_any(
 
 fn collect_dep_native_specs(
     resolved: &[crate::pkg::ResolvedDep],
-) -> (Vec<crate::clib::CLibSpec>, Vec<String>) {
+) -> (Vec<crate::clib::CLibSpec>, Vec<crate::clib::SwiftLibSpec>, Vec<String>) {
     let mut c_libs = Vec::new();
+    let mut swift_libs = Vec::new();
     let mut pkg_configs = Vec::new();
     for dep in resolved {
         c_libs.extend(dep.setup.c_libs.iter().cloned());
+        swift_libs.extend(dep.setup.swift_libs.iter().cloned());
         pkg_configs.extend(dep.setup.pkg_configs.iter().cloned());
     }
-    (c_libs, pkg_configs)
+    (c_libs, swift_libs, pkg_configs)
 }
 
 /// Computes a deterministic Level 1 build fingerprint covering compiler binary, `JobConfig`,
@@ -973,7 +995,7 @@ pub(crate) fn compile_artifact_in_process(
 
     // Resolve dependencies and build C/C++ libraries before checking the Level 1 artifact cache.
     let resolved_deps = resolve_deps_if_any(root, cfg, lib_dir)?;
-    let (dep_c_libs, dep_pkg_configs) = collect_dep_native_specs(&resolved_deps);
+    let (dep_c_libs, dep_swift_libs, dep_pkg_configs) = collect_dep_native_specs(&resolved_deps);
     let (native_link_libs, native_link_args) = prepare_native_libs(
         root,
         cfg.mode == 1,
@@ -981,6 +1003,8 @@ pub(crate) fn compile_artifact_in_process(
         cfg.sysroot.as_deref(),
         &cfg.c_libs,
         &dep_c_libs,
+        &cfg.swift_libs,
+        &dep_swift_libs,
         &cfg.pkg_configs,
         &dep_pkg_configs,
     )?;
@@ -1281,7 +1305,7 @@ pub(crate) fn compile_test_binary_in_process(
 
     // Resolve dependencies and build C/C++ libraries before checking the Level 1 test cache.
     let resolved_deps = resolve_deps_if_any(root, cfg, lib_dir)?;
-    let (dep_c_libs, dep_pkg_configs) = collect_dep_native_specs(&resolved_deps);
+    let (dep_c_libs, dep_swift_libs, dep_pkg_configs) = collect_dep_native_specs(&resolved_deps);
     let (native_link_libs, native_link_args) = prepare_native_libs(
         root,
         cfg.mode == 1,
@@ -1289,6 +1313,8 @@ pub(crate) fn compile_test_binary_in_process(
         cfg.sysroot.as_deref(),
         &cfg.c_libs,
         &dep_c_libs,
+        &cfg.swift_libs,
+        &dep_swift_libs,
         &cfg.pkg_configs,
         &dep_pkg_configs,
     )?;

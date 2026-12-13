@@ -825,20 +825,36 @@ Permission :: enum {
     all,
 }
 
-/// Configuration for compiling a C or C++ static library via `cc` / `c++`.
+/// Configuration for compiling a C, C++, Objective-C, or Objective-C++ static library via `cc` / `c++`.
 CLibConfig :: struct {
     /// Output archive name (produces cached `build/c/lib<name>.a`).
-    name:    str,
-    /// C/C++ source files or globs relative to the package root (e.g. `["vendor/*.c"]`).
-    sources: []str = [],
-    /// Include directories relative to the package root (automatically registered for `use @c(...)`).
-    include: []str = [],
+    name:       str,
+    /// Source files or globs relative to the package root (`.c`, `.cpp`, `.m`, `.mm`).
+    sources:    []str       = [],
+    /// Include directories relative to the package root (automatically registered for `use @c(...)` / `use @cpp(...)` / `use @objc(...)`).
+    include:    []str       = [],
     /// Preprocessor defines (`-DFOO` or `-DFOO=1`).
-    defines: []str = [],
+    defines:    []str       = [],
     /// Extra raw C/C++ compiler flags (requires `.rawFlags` permission in external `pkg.dk`).
-    flags:   []str = [],
+    flags:      []str       = [],
     /// Compile as C++ (`c++`) instead of C (`cc`).
-    cpp:     bool  = false,
+    cpp:        bool        = false,
+    /// Optional language standard override (e.g. `.some("c17")` or `.some("c++20")`).
+    std:        Option(str) = .none,
+    /// Apple frameworks to link (e.g. `["Foundation", "Metal"]`).
+    frameworks: []str       = [],
+}
+
+/// Configuration for compiling a Swift static library via `swiftc`.
+SwiftLibConfig :: struct {
+    /// Swift module name and output archive name (`build/swift/lib<name>.a` + `<name>-Swift.h`).
+    name:       str,
+    /// Swift source files or globs relative to the package root (e.g. `["swift/*.swift"]`).
+    sources:    []str = [],
+    /// Apple frameworks to link (e.g. `["Foundation", "AppKit"]`).
+    frameworks: []str = [],
+    /// Extra raw `swiftc` flags (requires `.rawFlags` permission in external `pkg.dk`).
+    flags:      []str = [],
 }
 
 /// Native linker selection.
@@ -1116,9 +1132,13 @@ extend Job {
     @compiler(Build.Job.updateDeps)
     updateDeps :: fn(self) -> bool
 
-    /// Compiles and links a C/C++ static library described by [`cfg`], registering its include dirs for `use @c(...)`.
+    /// Compiles and links a C/C++/ObjC static library described by [`cfg`], registering its include dirs for `use @c(...)`.
     @compiler(Build.Job.addCLib)
     addCLib :: fn(self, cfg: CLibConfig)
+
+    /// Compiles and links a Swift static library described by [`cfg`], registering its generated Swift bridging header dir.
+    @compiler(Build.Job.addSwiftLib)
+    addSwiftLib :: fn(self, cfg: SwiftLibConfig)
 
     /// Resolves a system library via `pkg-config --cflags --libs <name>` and links it.
     @compiler(Build.Job.linkPkgConfig)
@@ -1319,9 +1339,13 @@ extend Package {
     @compiler(Build.Package.clearPreludes)
     clearPreludes :: fn(inout self)
 
-    /// Compiles and links a C/C++ static library inside this package (requires `.native`; non-empty `flags` requires `.rawFlags`).
+    /// Compiles and links a C/C++/ObjC static library inside this package (requires `.native`; non-empty `flags` requires `.rawFlags`).
     @compiler(Build.Package.cLibrary)
     cLibrary :: fn(inout self, cfg: CLibConfig)
+
+    /// Compiles and links a Swift static library inside this package (requires `.native`; non-empty `flags` requires `.rawFlags`).
+    @compiler(Build.Package.swiftLibrary)
+    swiftLibrary :: fn(inout self, cfg: SwiftLibConfig)
 
     /// Resolves and links a system library via `pkg-config` (requires `.native`).
     @compiler(Build.Package.linkPkgConfig)

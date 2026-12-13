@@ -442,7 +442,7 @@ pub struct Session {
     pub rules: Rules,
     /// Target and build metadata exposed through `core.build` (`@compiler(Target.*)`).
     pub build: BuildConfig,
-    /// Imports may run `cargo`, `rustc` and `swiftc` ([`Frontend::allow_foreign_builds`]).
+    /// Imports may run `swiftc` ([`Frontend::allow_foreign_builds`]).
     build_foreign: bool,
     /// Lazy side cache of extracted documentation (empty on normal builds).
     pub docs: crate::doc::DocCache,
@@ -1358,7 +1358,7 @@ impl Frontend {
         self.session.build.target = target;
     }
 
-    /// Lets the program's own code run while it compiles: `use @rust` and `use @swift` build what they import, and
+    /// Lets the program's own code run while it compiles: `use @swift` builds what it imports, and
     /// compile-time code may call into C. Only for a program that is being built to run, as it all runs as you; a
     /// program that is only checked runs none of it. Call before adding files.
     pub fn allow_project_code(&mut self) {

@@ -29,7 +29,7 @@ use.export std.core.compiler.{
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
     TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
-    LinkKind, LinkSpec, LinkOptions, CLibConfig, GitSource, DepSource, DepSpec, Permission,
+    LinkKind, LinkSpec, LinkOptions, CLibConfig, SwiftLibConfig, GitSource, DepSource, DepSpec, Permission,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
 }
 
@@ -405,12 +405,14 @@ SourceMount :: struct {
 /// `build(w)` outlive the `build` stack frame until `applyToJob` runs.
 @private
 OwnedCLib :: struct {
-    name:    str,
-    sources: Vec(str),
-    include: Vec(str),
-    defines: Vec(str),
-    flags:   Vec(str),
-    cpp:     bool,
+    name:       str,
+    sources:    Vec(str),
+    include:    Vec(str),
+    defines:    Vec(str),
+    flags:      Vec(str),
+    cpp:        bool,
+    std:        Option(str),
+    frameworks: Vec(str),
 }
 
 @private
@@ -430,6 +432,8 @@ extend OwnedCLib {
         defines = cloneStrSlice(cfg.defines),
         flags = cloneStrSlice(cfg.flags),
         cpp = cfg.cpp,
+        std = cfg.std,
+        frameworks = cloneStrSlice(cfg.frameworks),
     }
 
     toConfig :: fn(in self) -> CLibConfig from(self) = .{
@@ -439,6 +443,32 @@ extend OwnedCLib {
         defines = self.defines.asSlice(),
         flags = self.flags.asSlice(),
         cpp = self.cpp,
+        std = self.std,
+        frameworks = self.frameworks.asSlice(),
+    }
+}
+
+@private
+OwnedSwiftLib :: struct {
+    name:       str,
+    sources:    Vec(str),
+    frameworks: Vec(str),
+    flags:      Vec(str),
+}
+
+extend OwnedSwiftLib {
+    fromConfig :: fn(cfg: SwiftLibConfig) -> Self = .{
+        name = cfg.name,
+        sources = cloneStrSlice(cfg.sources),
+        frameworks = cloneStrSlice(cfg.frameworks),
+        flags = cloneStrSlice(cfg.flags),
+    }
+
+    toConfig :: fn(in self) -> SwiftLibConfig from(self) = .{
+        name = self.name,
+        sources = self.sources.asSlice(),
+        frameworks = self.frameworks.asSlice(),
+        flags = self.flags.asSlice(),
     }
 }
 
@@ -501,8 +531,10 @@ PackageSpec :: struct {
     extraModules:    Vec(SourceMount),
     /// Declared external package dependencies (via [`PackageSpec.dependency`]).
     deps:            Vec(OwnedDep),
-    /// C/C++ static libraries compiled via [`PackageSpec.cLibrary`].
+    /// C/C++/ObjC static libraries compiled via [`PackageSpec.cLibrary`].
     cLibs:           Vec(OwnedCLib),
+    /// Swift static libraries compiled via [`PackageSpec.swiftLibrary`].
+    swiftLibs:       Vec(OwnedSwiftLib),
     /// System libraries resolved via `pkg-config` ([`PackageSpec.linkPkgConfig`]).
     pkgConfigs:      Vec(str),
 }
@@ -527,6 +559,7 @@ extend PackageSpec {
             extraModules = .new(),
             deps = .new(),
             cLibs = .new(),
+            swiftLibs = .new(),
             pkgConfigs = .new(),
         }
     }
@@ -646,9 +679,14 @@ extend PackageSpec {
         self.links.push(.{ name = path, kind = .searchPath })
     }
 
-    /// Compiles and links a C/C++ static library into every artifact, registering its include dirs for `use @c(...)`.
+    /// Compiles and links a C/C++/ObjC static library into every artifact, registering its include dirs for `use @c(...)`.
     cLibrary :: fn(inout self, cfg: CLibConfig) {
         self.cLibs.push(OwnedCLib.fromConfig(cfg))
+    }
+
+    /// Compiles and links a Swift static library into every artifact, registering its generated bridging header dir.
+    swiftLibrary :: fn(inout self, cfg: SwiftLibConfig) {
+        self.swiftLibs.push(OwnedSwiftLib.fromConfig(cfg))
     }
 
     /// Resolves and links a system library via `pkg-config --cflags --libs <name>`.
@@ -690,6 +728,9 @@ extend PackageSpec {
         }
         for i in 0..self.cLibs.len() {
             job.addCLib(self.cLibs[i].toConfig())
+        }
+        for i in 0..self.swiftLibs.len() {
+            job.addSwiftLib(self.swiftLibs[i].toConfig())
         }
         for i in 0..self.pkgConfigs.len() {
             job.linkPkgConfig(self.pkgConfigs[i])
@@ -989,8 +1030,11 @@ extend Workspace {
     /// Adds a native library search directory (`-L<path>`) for every artifact (delegates to [`Workspace.pkg`]).
     addLibraryPath :: fn(inout self, path: str) = self.pkg.addLibraryPath(path)
 
-    /// Compiles and links a C/C++ static library (delegates to [`Workspace.pkg`]).
+    /// Compiles and links a C/C++/ObjC static library (delegates to [`Workspace.pkg`]).
     cLibrary :: fn(inout self, cfg: CLibConfig) = self.pkg.cLibrary(cfg)
+
+    /// Compiles and links a Swift static library (delegates to [`Workspace.pkg`]).
+    swiftLibrary :: fn(inout self, cfg: SwiftLibConfig) = self.pkg.swiftLibrary(cfg)
 
     /// Resolves and links a system library via `pkg-config` (delegates to [`Workspace.pkg`]).
     linkPkgConfig :: fn(inout self, name: str) = self.pkg.linkPkgConfig(name)

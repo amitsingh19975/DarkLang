@@ -8,9 +8,9 @@ use std::time::SystemTime;
 
 use dark_lang_dil::vm::Value;
 
-use crate::{vm_fields, vm_str, vm_str_slice};
+use crate::{vm_fields, vm_opt_str, vm_str, vm_str_slice};
 
-/// A C or C++ library declared by `w.cLibrary(...)` or `p.cLibrary(...)`.
+/// A C, C++, Objective-C, or Objective-C++ library declared by `w.cLibrary(...)` or `p.cLibrary(...)`.
 #[derive(Clone, Debug)]
 pub(crate) struct CLibSpec {
     pub base_dir: PathBuf,
@@ -20,6 +20,18 @@ pub(crate) struct CLibSpec {
     pub defines: Vec<String>,
     pub flags: Vec<String>,
     pub cpp: bool,
+    pub std: Option<String>,
+    pub frameworks: Vec<String>,
+}
+
+/// A Swift static library declared by `w.swiftLibrary(...)` or `p.swiftLibrary(...)`.
+#[derive(Clone, Debug)]
+pub(crate) struct SwiftLibSpec {
+    pub base_dir: PathBuf,
+    pub name: String,
+    pub sources: Vec<String>,
+    pub frameworks: Vec<String>,
+    pub flags: Vec<String>,
 }
 
 /// Decodes a Dark `CLibConfig` struct value from the build/pkg VM.
@@ -31,10 +43,12 @@ pub(crate) struct CLibSpec {
 ///   3: defines: []str
 ///   4: flags: []str
 ///   5: cpp: bool
+///   6: std: Option(str)
+///   7: frameworks: []str
 pub(crate) fn decode_c_lib_spec(val: &Value, base_dir: PathBuf) -> Result<CLibSpec, String> {
     let f = vm_fields(val)?;
-    if f.len() < 6 {
-        return Err(format!("expected 6 fields in CLibConfig, got {}", f.len()));
+    if f.len() < 8 {
+        return Err(format!("expected 8 fields in CLibConfig, got {}", f.len()));
     }
     let name = vm_str(&f[0])?;
     if name.is_empty()
@@ -49,6 +63,8 @@ pub(crate) fn decode_c_lib_spec(val: &Value, base_dir: PathBuf) -> Result<CLibSp
     let defines = vm_str_slice(&f[3])?;
     let flags = vm_str_slice(&f[4])?;
     let cpp = f[5].int()? != 0;
+    let std = vm_opt_str(&f[6])?;
+    let frameworks = vm_str_slice(&f[7])?;
     Ok(CLibSpec {
         base_dir,
         name,
@@ -57,6 +73,40 @@ pub(crate) fn decode_c_lib_spec(val: &Value, base_dir: PathBuf) -> Result<CLibSp
         defines,
         flags,
         cpp,
+        std,
+        frameworks,
+    })
+}
+
+/// Decodes a Dark `SwiftLibConfig` struct value from the build/pkg VM.
+///
+/// Field layout:
+///   0: name: str
+///   1: sources: []str
+///   2: frameworks: []str
+///   3: flags: []str
+pub(crate) fn decode_swift_lib_spec(val: &Value, base_dir: PathBuf) -> Result<SwiftLibSpec, String> {
+    let f = vm_fields(val)?;
+    if f.len() < 4 {
+        return Err(format!("expected 4 fields in SwiftLibConfig, got {}", f.len()));
+    }
+    let name = vm_str(&f[0])?;
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+    {
+        return Err(format!("invalid swiftLibrary name `{name}`"));
+    }
+    let sources = vm_str_slice(&f[1])?;
+    let frameworks = vm_str_slice(&f[2])?;
+    let flags = vm_str_slice(&f[3])?;
+    Ok(SwiftLibSpec {
+        base_dir,
+        name,
+        sources,
+        frameworks,
+        flags,
     })
 }
 
@@ -258,6 +308,11 @@ pub(crate) fn build_c_library(
     let opt_flag = if is_release { "-O2" } else { "-g" };
 
     let mut hash_parts: Vec<String> = vec![compiler.clone(), opt_flag.to_owned()];
+    if let Some(ref std_ver) = spec.std
+        && !std_ver.is_empty()
+    {
+        hash_parts.push(format!("-std={std_ver}"));
+    }
     if let Some(triple) = target_triple
         && !triple.is_empty()
     {
@@ -302,8 +357,24 @@ pub(crate) fn build_c_library(
         };
 
         if !up_to_date {
-            let mut cmd = Command::new(&compiler);
+            let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let is_objcxx = ext == "mm";
+            let is_objc = ext == "m" || is_objcxx;
+            let src_compiler = if is_objcxx && !spec.cpp {
+                std::env::var("CXX").unwrap_or_else(|_| "c++".to_owned())
+            } else {
+                compiler.clone()
+            };
+            let mut cmd = Command::new(&src_compiler);
             cmd.arg("-c").arg(opt_flag);
+            if let Some(ref std_ver) = spec.std
+                && !std_ver.is_empty()
+            {
+                cmd.arg(format!("-std={std_ver}"));
+            }
+            if is_objc {
+                cmd.arg("-fobjc-arc");
+            }
             if let Some(triple) = target_triple
                 && !triple.is_empty()
             {
@@ -361,6 +432,97 @@ pub(crate) fn build_c_library(
     }
 
     Ok((Some(archive_path), include_dirs))
+}
+
+/// Compiles a `SwiftLibSpec`'s `.swift` sources via `swiftc -emit-library -static` into
+/// `<root>/build/swift[/<target>]/<name>/lib<name>.a` alongside `<name>-Swift.h`.
+/// Returns `(archive_path, header_dir)`.
+pub(crate) fn build_swift_library(
+    root: &Path,
+    spec: &SwiftLibSpec,
+    is_release: bool,
+    target_triple: Option<&str>,
+) -> Result<(PathBuf, PathBuf), String> {
+    if spec.sources.is_empty() {
+        return Err(format!("swiftLibrary `{}` requires at least one `.swift` source file", spec.name));
+    }
+    let sources = expand_source_globs(&spec.base_dir, &spec.sources)?;
+    let out_dir = match target_triple {
+        Some(triple) if !triple.is_empty() => root.join("build").join("swift").join(triple).join(&spec.name),
+        _ => root.join("build").join("swift").join(&spec.name),
+    };
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("can't create {}: {e}", out_dir.display()))?;
+
+    let archive_path = out_dir.join(format!("lib{}.a", spec.name));
+    let header_path = out_dir.join(format!("{}-Swift.h", spec.name));
+    let hash_path = out_dir.join(format!("lib{}.a.hash", spec.name));
+
+    let opt_flag = if is_release { "-O" } else { "-g" };
+    let mut hash_parts = vec!["swiftc".to_owned(), spec.name.clone(), opt_flag.to_owned()];
+    if let Some(triple) = target_triple
+        && !triple.is_empty()
+    {
+        hash_parts.push(format!("-target={triple}"));
+    }
+    hash_parts.extend(spec.flags.iter().cloned());
+    let hash_refs: Vec<&str> = hash_parts.iter().map(String::as_str).collect();
+    let flags_hash = fnv1a64(&hash_refs);
+
+    let newest_src = sources
+        .iter()
+        .filter_map(|s| s.metadata().ok().and_then(|m| m.modified().ok()))
+        .max();
+    let up_to_date = archive_path.is_file()
+        && header_path.is_file()
+        && std::fs::read_to_string(&hash_path).ok().as_deref() == Some(flags_hash.as_str())
+        && archive_path
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .is_some_and(|amt| newest_src.is_none_or(|smt| amt >= smt));
+
+    if !up_to_date {
+        let module_cache = out_dir.join("ModuleCache");
+        let _ = std::fs::create_dir_all(&module_cache);
+        let mut cmd = Command::new("swiftc");
+        cmd.arg("-emit-library")
+            .arg("-static")
+            .arg(opt_flag)
+            .arg("-module-cache-path")
+            .arg(&module_cache)
+            .arg("-module-name")
+            .arg(&spec.name)
+            .arg("-emit-objc-header")
+            .arg("-emit-objc-header-path")
+            .arg(&header_path)
+            .arg("-o")
+            .arg(&archive_path);
+        if let Some(triple) = target_triple
+            && !triple.is_empty()
+        {
+            cmd.arg("-target").arg(triple);
+        }
+        for flag in &spec.flags {
+            cmd.arg(flag);
+        }
+        for src in &sources {
+            cmd.arg(src);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("failed to invoke `swiftc` for swiftLibrary `{}`: {e}", spec.name))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(format!(
+                "`swiftc` failed compiling swiftLibrary `{}`:\n{stderr}",
+                spec.name
+            ));
+        }
+        let _ = std::fs::write(&hash_path, &flags_hash);
+    }
+
+    Ok((archive_path, out_dir))
 }
 
 fn split_shell_words(s: &str) -> Vec<String> {

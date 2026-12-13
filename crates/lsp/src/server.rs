@@ -139,9 +139,9 @@ struct DkAnalysisDone {
 }
 
 /// Whether `text` pulls in a foreign language through `use @c(...)` / `@cpp` / `@objc` / `@swift` /
-/// `@python` / `@rust`. Those run clang (seconds for system headers), so they analyze off the main loop.
+/// `@python`. Those run clang (seconds for system headers), so they analyze off the main loop.
 fn has_interop_import(text: &str) -> bool {
-    ["@c(", "@cpp(", "@objc(", "@swift(", "@python(", "@py(", "@rust(", "@rs("]
+    ["@c(", "@cpp(", "@objc(", "@swift(", "@python(", "@py("]
         .iter()
         .any(|p| text.contains(p))
 }
@@ -150,7 +150,7 @@ fn has_interop_import(text: &str) -> bool {
 /// placeholder analysis (positions intact) can be built without invoking clang.
 fn neutralize_interop_imports(text: &str) -> String {
     let mut out = text.to_owned();
-    for name in ["cpp", "objc", "swift", "python", "rust", "py", "rs", "c"] {
+    for name in ["cpp", "objc", "swift", "python", "py", "c"] {
         out = out.replace(&format!("@{name}("), &format!("@{}(", "x".repeat(name.len())));
     }
     out

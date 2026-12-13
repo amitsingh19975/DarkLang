@@ -14,7 +14,7 @@ use dark_lang_frontend::units::entity::EntityKind;
 use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
 use dark_lang_frontend::workspace::{BuildPermissions, Workspace};
 
-use crate::clib::{CLibSpec, decode_c_lib_spec, validate_rel_path};
+use crate::clib::{CLibSpec, SwiftLibSpec, decode_c_lib_spec, decode_swift_lib_spec, validate_rel_path};
 use crate::compile::JobConfig;
 use crate::git::{DepOrigin, GitDep, Lockfile, fetch_git_dep};
 use crate::{vm_fields, vm_str};
@@ -30,6 +30,7 @@ pub(crate) struct PkgSetupOutput {
     pub deps: Vec<(String, DepOrigin)>,
     pub preludes: Vec<String>,
     pub c_libs: Vec<CLibSpec>,
+    pub swift_libs: Vec<SwiftLibSpec>,
     pub pkg_configs: Vec<String>,
 }
 
@@ -497,6 +498,32 @@ fn run_pkg_setup(
                 validate_rel_path(&pname, inc)?;
             }
             state.lock().expect("not poisoned").c_libs.push(spec);
+            Ok(Value::Int(0))
+        })?;
+    }
+    {
+        let state = out.clone();
+        let perms = granted_vec.clone();
+        let pname = pkg_name_owned.clone();
+        let pdir = pkg_dir.to_path_buf();
+        vm.add_host_function("__dark_build_pkg_swift_library", move |args| {
+            let spec = decode_swift_lib_spec(args.get(1).ok_or("missing SwiftLibConfig")?, pdir.clone())?;
+            if !has_granted_permission(&perms, 4, "") {
+                return Err(format!(
+                    "package `{pname}` tried to compile Swift library `{}` without `.native` permission (grant it in root `build.dk` via `permissions = [.native]`)",
+                    spec.name
+                ));
+            }
+            if !spec.flags.is_empty() && !has_granted_permission(&perms, 5, "") {
+                return Err(format!(
+                    "package `{pname}` tried to pass raw swiftc flags for `{}` without `.rawFlags` permission (grant it in root `build.dk` via `permissions = [.native, .rawFlags]`)",
+                    spec.name
+                ));
+            }
+            for s in &spec.sources {
+                validate_rel_path(&pname, s)?;
+            }
+            state.lock().expect("not poisoned").swift_libs.push(spec);
             Ok(Value::Int(0))
         })?;
     }
