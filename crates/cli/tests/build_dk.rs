@@ -2054,3 +2054,77 @@ main :: fn() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn scaffold_new_init_add_and_publish() {
+    let base = std::env::temp_dir().join(format!("dark_scaffold_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let registry = base.join("registry");
+    std::fs::create_dir_all(&base).unwrap();
+
+    // 1. `dark new mylib --lib`
+    let new_lib = dark(&base, &["new", "mylib", "--lib"]);
+    assert!(new_lib.contains("Created library package `mylib`"), "unexpected output:\n{new_lib}");
+    let mylib = base.join("mylib");
+    assert!(mylib.join("pkg.dk").is_file());
+    assert!(mylib.join("src/lib.dk").is_file());
+
+    // 2. `dark publish --registry <reg> --version 1.0.0`
+    let pub_out = dark(
+        &mylib,
+        &["publish", "--registry", registry.to_str().unwrap(), "--version", "1.0.0"],
+    );
+    assert!(pub_out.contains("Published `mylib` 1.0.0"), "unexpected publish output:\n{pub_out}");
+    assert!(registry.join("index/mylib.index").is_file());
+    assert!(registry.join("pkgs/mylib-1.0.0/pkg.dk").is_file());
+
+    // 3. `dark new myapp` (copies default/build.dk)
+    let new_app = dark(&base, &["new", "myapp"]);
+    assert!(new_app.contains("Created Dark project `myapp`"), "unexpected output:\n{new_app}");
+    let myapp = base.join("myapp");
+    let build_dk = std::fs::read_to_string(myapp.join("build.dk")).unwrap();
+    assert!(
+        build_dk.contains("w.plugin(b.plugin.build)") && build_dk.contains("src/main.dk"),
+        "expected default/build.dk copy, got:\n{build_dk}"
+    );
+
+    // 4. `dark add mylib --version ^1.0`
+    let add_out = dark(&myapp, &["add", "mylib", "--version", "^1.0"]);
+    assert!(add_out.contains("Added dependency `mylib`"), "unexpected add output:\n{add_out}");
+    let updated_build = std::fs::read_to_string(myapp.join("build.dk")).unwrap();
+    assert!(
+        updated_build.contains("_ = w.dependency(\"mylib\", .version(\"^1.0\"))"),
+        "expected dependency line in build.dk, got:\n{updated_build}"
+    );
+
+    // 5. Run the scaffolded app using the published registry package!
+    std::fs::write(
+        myapp.join("src/main.dk"),
+        r#"
+use std.io.{ println }
+use mylib.{ add }
+
+main :: fn() {
+    println(f"SCAFFOLD_SUM={add(20, 22)}")
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .current_dir(&myapp)
+        .env("DARK_REGISTRY", &registry)
+        .args(["run"])
+        .output()
+        .expect("run dark");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && combined.contains("SCAFFOLD_SUM=42"),
+        "expected scaffolded app + published registry dep to run and print SCAFFOLD_SUM=42, got:\n{combined}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

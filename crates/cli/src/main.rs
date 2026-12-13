@@ -577,11 +577,32 @@ fn main() {
              \x20 <custom>          Any custom command defined in build.dk\n\
              \n\
              Direct toolchain commands:\n\
+             \x20 new <NAME>        Create a new Dark project (`--lib` for a library package)\n\
+             \x20 init [DIR]        Initialize a Dark project in an existing directory (`--lib` for a library)\n\
+             \x20 add <NAME>        Add a dependency to build.dk or pkg.dk (`--path`, `--git`, `--version`)\n\
+             \x20 publish           Publish the current package to a registry (`--registry`, `--version`)\n\
              \x20 <file.dk>         Compile, check, or run a single Dark source file\n\
              \x20 dil <file.dil>    Low-level DIL IR compiler, pass runner, and VM\n\
              \n\
              Run `dark <command> --help` for command-specific options."
         );
+        return;
+    }
+
+    // Scaffolding & registry commands handled directly without requiring an existing `build.dk`.
+    if let Some(first @ ("new" | "init" | "add" | "publish")) = words.first().map(String::as_str) {
+        let rest = &words[1..];
+        let res = match first {
+            "new" => dark_lang_driver::cmd_new(rest),
+            "init" => dark_lang_driver::cmd_init(rest),
+            "add" => dark_lang_driver::cmd_add(rest),
+            "publish" => dark_lang_driver::cmd_publish(rest),
+            _ => unreachable!(),
+        };
+        if let Err(e) = res {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
         return;
     }
 
