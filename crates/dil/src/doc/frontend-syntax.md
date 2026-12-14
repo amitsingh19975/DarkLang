@@ -139,6 +139,7 @@ match c { b'a' => 1, b'b'..=b'y' => 2, _ => 0 }   // literals and ranges are pat
 
 ```text
 name :: value                  constant, public by default
+name: Type : value             typed constant (checks and folds `value` against `Type`, e.g. `CODE: i32 : 45`, `OK: Status : Status.{ code = 200u16 }`)
 name := expr                   variable
 name: Type = expr              typed variable
 _ = expr                       discard a value or return value (evaluates `expr` for side effects)
@@ -185,7 +186,7 @@ S :: struct { a: i3, b: i5 }
   | `X(...)` | generic parameters of a type or function (strictly parameters, matching `fn(...)`) | `struct($T: type, $N: usize)`, `enum($T: type, $E: type)`, `struct.opaque($T: type = ())` |
   | `enum: T` | an enum's explicit backing discriminant integer type (matching `trait: Super`) | `enum: u8`, `enum: u2`, `enum($T: type): u8` |
   | `X.name` | a variant of the construct (its grammar or kind differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.opaque`, `struct.comptime`, `enum.comptime`; a part: `for.reduce` |
-  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@align(N)`, `@align(.cacheline)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
+  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@align(N)`, `@align(.cacheline)`, `@align(.page)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
   | `#X`, `#[ ]` | compile time: a construct (a run, a quote, a splice), functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#run fib(30)`, `#code { x + 1 }`, `#insert(e)`, `#loc`, `#known(p)`, `price#p` (a capture); `#[flags]` (section 40) |
 
   Inside `X(...)` every item is a generic parameter (`$T: type`, `$N: usize`), matching `fn(...)`; memory layout and ABI choices live on `@repr(...)` (e.g. `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`), and an enum's backing integer type is written with `:` (`enum: u8`, `enum($T: type): u8`).
@@ -4804,3 +4805,59 @@ seqLaws :: rewrite(xs: i64, p: i64, k: i64, f: i64) {
 - **`@fact` / `@fact(join = .or | .and | .agree | .intersect)`**: declares a bodyless compile-time lattice predicate propagated across e-classes during saturation. Built-in facts are `Pure(x)`, `Unique(x)`, `Const(x)`, and `Range(x).lo` / `Range(x).hi`.
 - **`@cost(alloc = N, work = .const | .logN | .linear | .nLogN | .quad, cycles = N)`** *(optional)*: sets a function's lexicographic `(alloc, work, cycles)` cost tuple for Stage 1 `hl-egraph` DAG extraction (stripped cleanly before MLIR/LLVM lowering). When `@cost(...)` is present, its values are used directly with zero body analysis; only rewrite-referenced functions that omit `@cost` (and their unannotated callees) have `alloc`, `work`, and `cycles` inferred from their lowered IR bodies.
 
+
+## 49. Stackless Coroutines & Zero-Color Async
+
+Dark provides **stackless coroutines** (`yield` / `Coroutine(Y)`) and a **zero-color async runtime** (`std.async`) that work identically across the DIL VM (`--no-jit`), ORC JIT (`--jit-eager`), AOT native (`-O3`), POSIX (`kqueue`/`epoll`/`poll`), Windows (`WSAPoll`), and `wasm32-unknown-wasi` (`poll_oneoff`).
+
+### Generators (`yield` and `-> Coroutine(Y)`)
+
+A function returning `Coroutine(Y)` suspends on each `yield expr` and compiles via DIL's `CoroSplitPass` into an inline, heap-free state machine:
+
+```dark
+countUp :: fn(limit: i64) -> Coroutine(i64) {
+    i: i64 = 0
+    while i < limit {
+        yield i
+        i += 1
+    }
+}
+```
+
+- `Coroutine(Y)` is `~Move` (pinned in place) and implements `Iterator`, working directly with `for x in countUp(5)`, `IterRef` adapters (`map`, `filter`, `enumerate`, `take`, etc.), and consumers (`sum`, `fold`, `collect`).
+- Suspension status (`SuspendKind`: `Never`, `Direct`, `Transitive`) is cached in `dilm`/`FuncFlags` so non-suspending callees run with zero coroutine overhead on the normal sync stack.
+
+### Zero-Color Async (`std.async`)
+
+Ordinary synchronous-looking functions suspend automatically when invoked inside `async.run` / `async.runMulti` / `async.runShards` and run directly on the OS thread when called outside an async runtime:
+
+- **Single-threaded & sharded reactors**: `async.run`, `async.spawn`, `async.yieldNow`, `async.sleep`, `async.timeout`, `async.runMulti` (multi-threaded blocking pool), and `async.runShards` (thread-per-core sharded executors with linear multi-core scaling).
+- **Fair scheduling**: 61-step periodic non-blocking reactor/timer/remote poll, 128-op cooperative budget (`consumeBudget`, hooked into `std.net`, `std.fs`, and `std.sync.channel`), and a bounded LIFO handoff slot (max streak 8).
+- **Blocking offload**: `async.spawnBlocking` and reusable 8-byte `async.Pool` for blocking syscalls (`std.process.Child.wait`, `std.fs`, CPU work).
+- **Unified synchronization**: `std.sync` (`Mutex`, `RwLock`, `Condvar`, `OnceLock`, `Barrier`, `Semaphore`, `channel`) shares a single address-keyed park/wake layer that parks the coroutine inside `std.async` and uses OS futex (`ulock`/`futex`/`WaitOnAddress`) outside it.
+- **OS-native I/O readiness**: `kqueue` (macOS/BSD), `epoll`/`poll` (Linux), `WSAPoll` (Windows), and `poll_oneoff` (WASI Preview 1), hooked seamlessly into `std.net`, `std.http`, `std.fs`, and `std.process`.
+
+## 50. Compile-Time Block Builders (`FromBlock`) & Trailing Blocks
+
+Types implementing `std.core.literal.FromBlock` (`@compiler(Literal.block)`) transform plain `{ ... }` block literals at compile time (similar to Swift result builders):
+
+```dark
+extend ViewBuilder: FromBlock {
+    fromBlock :: fn(block: Code) -> Code = rewriteBuilderBlock(block)
+}
+```
+
+- When a `{ ... }` block appears where the expected type implements `FromBlock`, the checker evaluates `T.fromBlock(Code(block)) -> Code` at compile time and hygienically checks the returned `#code { ... }` expansion in place.
+- `Code.statements()` and `Code.form()` classify statements into `.decl`, `.ifElse`, `.forIn`, `.whileLoop`, `.matchOn`, `.call`, `.binary`, `.expr`, and `.other`.
+- **Swift-style trailing block/closure binding**: when a call ends with a trailing `{ ... }` block or closure and the callee's last parameter is not given by name, the trailing block binds directly to the last parameter even when earlier arguments are named or omitted via defaults (e.g. `VStack(spacing = 1) { ... }`, `Panel(title = "Services", accent = .green) { ... }`).
+- See [`examples/tui`](../../../../examples/tui/README.md) for a complete SwiftUI-like declarative TUI layout example.
+
+## 51. Systems & Data Standard Library Modules
+
+- **`std.sync` & `std.sync.channel`**: `Atomic`, `Mutex`, `RwLock`, `Condvar`, `OnceLock`, `Barrier`, `Semaphore`, bounded/unbounded MPMC channels, `@align(.cacheline)` / `@align(.page)` / `@align(N)` padding, and `Send`/`Sync` auto-traits (including closure capture verification and view-borrow exclusivity).
+- **`std.thread`**: OS threads (`spawn`, `JoinHandle`, `current`, `sleep`, `yieldNow`, `availableParallelism`) with `Send` bounds enforced on closures and return values.
+- **`std.fs`, `std.process`, `std.env`**: Cross-platform filesystem I/O, child process spawning/piping (`posix_spawnp` + `poll` / `WNOHANG` + `spawnBlocking` + `waitWithOutput`), and environment inspection across POSIX, Windows, and WASI Preview 1.
+- **`std.rand`**: `OsRng`, `SplitMix64`, `Xoshiro256PlusPlus`, Lemire unbiased integer ranges, and Fisher-Yates shuffle.
+- **`std.net` & `std.http`**: `Ipv4Addr`, `Ipv6Addr`, `IpAddr`, `SocketAddr`, `TcpListener`, `TcpStream`, `UdpSocket`, and zero-color HTTP/1.1 client/server with keep-alive, chunked transfer encoding, and typed `Status` constants.
+- **`std.json`**: Freestanding SIMD-accelerated (`NativeSimd(u8)`) JSON validator (`json.validate`), flat zero-copy SIMD Tape (`json.Document` / `DocView`), mutable DOM (`Value`, `JsonArray`, `JsonObject`, `parse`, `toJson`, `toJsonPretty`), and zero-boilerplate `AnyView` reflection serialization (`stringify`, `stringifyAny`, `writeAny`).
+- **Recursive `Vec(Self)` support**: `Vec(T)` stores `(ptr: Ptr(T), cap: usize, len: usize, alloc: Dyn(Allocator))`, allowing arbitrary recursive structs and enums containing `Vec(Self)` (ASTs, UI view trees, DOMs) while `asSlice()` continues to yield `[]T` (`memref<?xT>`).

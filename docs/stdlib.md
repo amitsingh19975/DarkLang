@@ -1,0 +1,112 @@
+# Standard Library & Modern Language Guide
+
+Overview of Dark's systems, concurrency, zero-color async, networking, data, and metaprogramming features. All modules compile cleanly across macOS, Linux, Windows, 32-bit targets, and `wasm32-unknown-wasi`, and run identically in the DIL VM (`--no-jit`), ORC JIT (`--jit-eager`), and AOT native (`-O3`).
+
+---
+
+## Language Features
+
+### Typed Constants (`name: Type : value`)
+
+Constants may carry an explicit type annotation that checks and folds the compile-time value against `Type`:
+
+```dark
+CODE: i32 : 45
+OK: Status : Status.{ code = 200u16 }
+```
+
+### Alignment Attributes (`@align`)
+
+Structs and fields support explicit power-of-two alignments as well as target-aware presets:
+
+```dark
+@align(.cacheline)
+PaddedCounter :: struct { value: Atomic(usize) }
+
+@align(.page)
+PageBuf :: struct { data: [4096]u8 }
+
+@align(64)
+AlignedVec :: struct { lanes: [16]f32 }
+```
+
+### Compile-Time Block Builders (`FromBlock`) & Trailing Blocks
+
+Any type implementing `std.core.literal.FromBlock` rewrites `{ ... }` blocks at compile time into hygienic Dark code (`Code.statements()`, `Code.form()`). Combined with Swift-style trailing-block binding for functions with named/default parameters, this enables declarative DSLs:
+
+```dark
+VStack(spacing = 1) {
+    Panel(title = "Services", accent = .green) {
+        ForEach(services) { |svc|
+            Badge(svc.status, svc.name, svc.color)
+        }
+    }
+    if showAlerts {
+        Divider(title = "Recent Events", color = .magenta)
+    }
+}
+```
+
+See the full working TUI dashboard in [`examples/tui`](../examples/tui/README.md).
+
+### `Send`, `Sync`, and Recursive `Vec(Self)`
+
+- `Send` and `Sync` are structural auto-traits checked across structs, enums, slices, views (views are `Sync` and `!Send` with borrow exclusivity), and capturing closures (`fn(...)` and `some fn(...)`).
+- `Vec(T)` stores `(ptr: Ptr(T), cap: usize, len: usize, alloc: Dyn(Allocator))`, so recursive tree/DOM/AST types containing `Vec(Self)` work natively without manual indirection.
+
+---
+
+## Stackless Coroutines & Zero-Color Async
+
+### `std.coro` (`yield` and `-> Coroutine(Y)`)
+
+```dark
+fib :: fn(n: usize) -> Coroutine(u64) {
+    a: u64 = 0
+    b: u64 = 1
+    i: usize = 0
+    while i < n {
+        yield a
+        next := a + b
+        a = b
+        b = next
+        i += 1
+    }
+}
+```
+
+`Coroutine(Y)` is `~Move` and implements `Iterator`, composing directly with `for` loops and `IterRef` adapters (`map`, `filter`, `enumerate`, `take`, `sum`, `collect`).
+
+### `std.async`
+
+Zero-color async runtime: normal functions suspend automatically when called inside an async executor and run directly on the OS thread outside it.
+
+- **Executors**: `async.run`, `async.runMulti`, `async.runShards` (thread-per-core sharded executors).
+- **Tasks & Timers**: `async.spawn`, `async.yieldNow`, `async.sleep`, `async.timeout`.
+- **Blocking Offload**: `async.spawnBlocking` and reusable `async.Pool`.
+- **Fair Scheduling**: periodic reactor/timer/remote polling, cooperative op budget (`consumeBudget`), and bounded LIFO handoff slots.
+- **OS Reactors**: `kqueue` (macOS/BSD), `epoll`/`poll` (Linux), `WSAPoll` (Windows), and `poll_oneoff` (WASI Preview 1).
+
+---
+
+## Concurrency & Synchronization
+
+- **`std.thread`**: `spawn`, `JoinHandle`, `sleep`, `yieldNow`, `current`, `availableParallelism`.
+- **`std.sync`**: `Atomic`, `Mutex`, `RwLock`, `Condvar`, `OnceLock`, `Barrier`, `Semaphore` — backed by a unified address-keyed park/wake layer that suspends coroutines inside `std.async` and uses OS futex outside it.
+- **`std.sync.channel`**: bounded and unbounded multi-producer / multi-consumer channels (`Sender`, `Receiver`, `channel`, `bounded`) with cooperative async integration.
+
+---
+
+## Systems, Networking & Data
+
+- **`std.fs`**: File and directory I/O (`readToString`, `write`, `File`, `Metadata`, `readDir`, `createDirAll`, `removeFile`, etc.) with cooperative async budgeting.
+- **`std.process`**: `Command`, `Child`, pipes, non-blocking `wait` (`WNOHANG` + `spawnBlocking`), and concurrent `waitWithOutput`.
+- **`std.env`**: `var`, `args`, `currentDir`, `tempDir`, `vars` across POSIX, Windows, and WASI.
+- **`std.rand`**: `OsRng`, `SplitMix64`, `Xoshiro256PlusPlus`, Lemire unbiased range sampling, and Fisher-Yates shuffle.
+- **`std.net`**: `Ipv4Addr`, `Ipv6Addr`, `IpAddr`, `SocketAddr`, `TcpListener`, `TcpStream`, `UdpSocket` (zero-color async-ready).
+- **`std.http`**: Freestanding zero-color HTTP/1.1 client and server (`Request`, `Response`, `Status`, `Headers`, `Server`, `Client`) with keep-alive and chunked transfer encoding.
+- **`std.json`**: Freestanding SIMD-accelerated (`NativeSimd(u8)`) JSON library:
+  - `json.validate(input)` — zero-allocation SIMD RFC 8259 validator (~1.36 GB/s at `-O3`).
+  - `json.Document.parse(input)` — flat SIMD Tape DOM with O(1) subtree skip pointers and zero-copy strings (~1.12 GB/s at `-O3`).
+  - `json.parse(input)` / `Value.toJson()` / `Value.toJsonPretty()` — mutable DOM with SIMD bulk-copy string escaping.
+  - `json.stringify(x)` / `json.stringifyAny(AnyView.of(x))` / `json.writeAny` — zero-boilerplate reflection serialization for arbitrary structs, slices, fixed arrays, tuples, and primitives.

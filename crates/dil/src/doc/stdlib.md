@@ -304,6 +304,14 @@ High-level algebraic rewrite rules and e-class lattice facts (`dialects/rewrite.
 - **Cost model (`cost` on `func.func`, optional — auto-inferred only when omitted):** Functions may carry `attributes {cost = {alloc = 0, work = "logN", cycles = 18}}` (`work` in `const < logN < linear < nLogN < quad`). When `cost` is present on a function, it is used as-is with zero body analysis (avoiding compile-time cost). Only rewrite-referenced functions lacking `cost` (and their unannotated transitive callees) have `(alloc, work, cycles)` inferred from their IR bodies (heap allocation ops/allocators for `alloc`, loop nesting & halving-loop detection for `work`, and weighted op/callee latency for `cycles`). `hl-egraph` extracts the globally minimum DAG under lexicographic `(allocs, work, cycles)` cost with shared-node refinement.
 - **Execution and MLIR lowering:** Both `rewrite.rule` and `rewrite.fact` are top-level compile-time metadata (`OpFlags::empty()`, so `simplify` DCE preserves them across rounds). The VM ignores them at runtime, `RewriteDialect::mlir_convert` erases them cleanly (`emit.replace_with(&[])`), and `func/mlir.rs` strips `cost` attributes before MLIR translation. `hl-egraph` runs in `OPT`, `OPT_SPECULATE`, and `FOR_MLIR` (O(1) no-op when no `rewrite.rule` is present).
 
+## `coro`
+
+Stackless coroutine lowering dialect (`coro.suspend`, `coro.yield`, `coro.resume`, `coro.done`, `coro.destroy`) powering Dark's `yield` generators (`-> Coroutine(Y)`) and zero-color `std.async` tasks:
+
+- **Cached suspension metadata (`SuspendKind`)**: each `func.func` records `SuspendKind` (`Never`, `Direct`, `Transitive`) in `FuncFlags` and binary `.dilm` modules so downstream passes skip non-suspending functions in O(1) without rescanning bodies.
+- **`CoroSplitPass`**: splits suspending functions at `coro.suspend`/`coro.yield` points into a state-machine dispatch function (`resume`) and a compact spill frame holding only values live across suspension points, with a fast sync-stack path for non-suspending callees and slab-pooled task frames for `std.async`.
+- **Universal execution**: lowered before MLIR/LLVM and VM execution, so coroutines and `std.async` execute identically in the DIL VM (`--no-jit`), ORC JIT (`--jit-eager`), and AOT native/WASM binaries.
+
 ## `asm`
 
 `asm.block` converts to an op whose inputs are operands and outputs results, with a region of kind
