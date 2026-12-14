@@ -779,3 +779,154 @@ using #if target().isApple() {
     @extern(libc, name = "_NSGetExecutablePath", cc = .c)
     nsGetExecutablePath :: fn(buf: Ptr(u8), bufsize: Ptr(u32)) -> i32
 }
+
+// MARK: POSIX Sockets (TCP / UDP)
+
+/// IPv4 address family (`AF_INET`).
+AF_INET :: 2i32
+/// Stream socket type (`SOCK_STREAM`).
+SOCK_STREAM :: 1i32
+/// Datagram socket type (`SOCK_DGRAM`).
+SOCK_DGRAM :: 2i32
+/// TCP protocol number (`IPPROTO_TCP`).
+IPPROTO_TCP :: 6i32
+/// Disable Nagle's algorithm (`TCP_NODELAY`).
+TCP_NODELAY :: 1i32
+/// Disallow further receptions (`SHUT_RD`).
+SHUT_RD :: 0i32
+/// Disallow further transmissions (`SHUT_WR`).
+SHUT_WR :: 1i32
+/// Disallow further receptions and transmissions (`SHUT_RDWR`).
+SHUT_RDWR :: 2i32
+
+using #if target().isApple() || target().isBsd() {
+    /// IPv6 address family (`AF_INET6` on Apple/BSD).
+    AF_INET6 :: 30i32
+    /// Socket-level option layer (`SOL_SOCKET` on Apple/BSD).
+    SOL_SOCKET :: 0xffffi32
+    /// Allow local address reuse (`SO_REUSEADDR` on Apple/BSD).
+    SO_REUSEADDR :: 4i32
+    /// Send timeout option (`SO_SNDTIMEO` on Apple/BSD).
+    SO_SNDTIMEO :: 0x1005i32
+    /// Receive timeout option (`SO_RCVTIMEO` on Apple/BSD).
+    SO_RCVTIMEO :: 0x1006i32
+    /// Suppress `SIGPIPE` on closed sockets (`SO_NOSIGPIPE` on Apple/BSD).
+    SO_NOSIGPIPE :: 0x1022i32
+} else {
+    /// IPv6 address family (`AF_INET6` on Linux).
+    AF_INET6 :: 10i32
+    /// Socket-level option layer (`SOL_SOCKET` on Linux).
+    SOL_SOCKET :: 1i32
+    /// Allow local address reuse (`SO_REUSEADDR` on Linux).
+    SO_REUSEADDR :: 2i32
+    /// Receive timeout option (`SO_RCVTIMEO` on Linux).
+    SO_RCVTIMEO :: 20i32
+    /// Send timeout option (`SO_SNDTIMEO` on Linux).
+    SO_SNDTIMEO :: 21i32
+    /// Suppress `SIGPIPE` on `send` (`MSG_NOSIGNAL` on Linux).
+    MSG_NOSIGNAL :: 0x4000i32
+}
+
+/// Creates an unbound socket in [`domain`] of [`sockType`] and [`protocol`] (`socket`).
+///
+/// > [!SAFETY]
+/// > Always safe to invoke; returns `-1` on error with `errno` set.
+@unsafe
+@extern(libc, name = "socket", cc = .c)
+socket :: fn(domain: i32, sockType: i32, protocol: i32) -> i32
+
+/// Assigns local address [`addr`] of length [`addrlen`] to [`sockfd`] (`bind`).
+///
+/// > [!SAFETY]
+/// > [`addr`] must point to at least [`addrlen`] readable bytes of a valid `sockaddr`.
+@unsafe
+@extern(libc, name = "bind", cc = .c)
+bind :: fn(sockfd: i32, addr: Ptr(u8), addrlen: u32) -> i32
+
+/// Marks [`sockfd`] as a passive listening socket with queue [`backlog`] (`listen`).
+///
+/// > [!SAFETY]
+/// > [`sockfd`] must be a valid bound stream socket descriptor.
+@unsafe
+@extern(libc, name = "listen", cc = .c)
+listen :: fn(sockfd: i32, backlog: i32) -> i32
+
+/// Accepts an incoming connection on [`sockfd`], writing peer address into [`addr`] (`accept`).
+///
+/// > [!SAFETY]
+/// > [`addr`] and [`addrlen`] must be valid writable buffers (or both null).
+@unsafe
+@extern(libc, name = "accept", cc = .c)
+accept :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
+
+/// Connects [`sockfd`] to remote address [`addr`] of length [`addrlen`] (`connect`).
+///
+/// > [!SAFETY]
+/// > [`addr`] must point to at least [`addrlen`] readable bytes of a valid `sockaddr`.
+@unsafe
+@extern(libc, name = "connect", cc = .c)
+connect :: fn(sockfd: i32, addr: Ptr(u8), addrlen: u32) -> i32
+
+/// Shuts down part or all of a full-duplex connection on [`sockfd`] (`shutdown`).
+///
+/// > [!SAFETY]
+/// > [`sockfd`] must be a valid connected socket descriptor.
+@unsafe
+@extern(libc, name = "shutdown", cc = .c)
+shutdown :: fn(sockfd: i32, how: i32) -> i32
+
+/// Sets socket option [`optname`] at [`level`] on [`sockfd`] (`setsockopt`).
+///
+/// > [!SAFETY]
+/// > [`optval`] must point to at least [`optlen`] readable bytes.
+@unsafe
+@extern(libc, name = "setsockopt", cc = .c)
+setsockopt :: fn(sockfd: i32, level: i32, optname: i32, optval: Ptr(u8), optlen: u32) -> i32
+
+/// Queries the local address bound to [`sockfd`] (`getsockname`).
+///
+/// > [!SAFETY]
+/// > [`addr`] must be writable for `*addrlen` bytes.
+@unsafe
+@extern(libc, name = "getsockname", cc = .c)
+getsockname :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
+
+/// Queries the remote peer address of connected [`sockfd`] (`getpeername`).
+///
+/// > [!SAFETY]
+/// > [`addr`] must be writable for `*addrlen` bytes.
+@unsafe
+@extern(libc, name = "getpeername", cc = .c)
+getpeername :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
+
+/// Sends [`len`] bytes from [`buf`] on [`sockfd`] with [`flags`] (`send`).
+///
+/// > [!SAFETY]
+/// > [`buf`] must be readable for at least [`len`] bytes.
+@unsafe
+@extern(libc, name = "send", cc = .c)
+send :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32) -> isize
+
+/// Receives up to [`len`] bytes from [`sockfd`] into [`buf`] with [`flags`] (`recv`).
+///
+/// > [!SAFETY]
+/// > [`buf`] must be writable for at least [`len`] bytes.
+@unsafe
+@extern(libc, name = "recv", cc = .c)
+recv :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32) -> isize
+
+/// Sends [`len`] bytes from [`buf`] to [`destAddr`] on [`sockfd`] (`sendto`).
+///
+/// > [!SAFETY]
+/// > [`buf`] must be readable for [`len`] bytes and [`destAddr`] for [`addrlen`] bytes.
+@unsafe
+@extern(libc, name = "sendto", cc = .c)
+sendto :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32, destAddr: Ptr(u8), addrlen: u32) -> isize
+
+/// Receives up to [`len`] bytes from [`sockfd`] into [`buf`], writing sender address to [`srcAddr`] (`recvfrom`).
+///
+/// > [!SAFETY]
+/// > [`buf`] must be writable for [`len`] bytes and [`srcAddr`] for `*addrlen` bytes.
+@unsafe
+@extern(libc, name = "recvfrom", cc = .c)
+recvfrom :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32, srcAddr: Ptr(u8), addrlen: Ptr(u32)) -> isize

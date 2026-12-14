@@ -1,0 +1,847 @@
+//! High-performance TCP and UDP networking: [`Ipv4Addr`], [`Ipv6Addr`], [`IpAddr`],
+//! [`SocketAddr`], [`Shutdown`], [`TcpListener`], [`TcpStream`], and [`UdpSocket`].
+//!
+//! - Address types ([`Ipv4Addr`], [`Ipv6Addr`], [`IpAddr`], [`SocketAddr`]) are completely
+//!   freestanding and available on every target (Unix, Windows, WASI).
+//! - Socket handles ([`TcpListener`], [`TcpStream`], [`UdpSocket`]) use RAII `@drop`, enable
+//!   `FD_CLOEXEC` and `SIGPIPE` suppression (`SO_NOSIGPIPE` / `MSG_NOSIGNAL`) by default, retry
+//!   `EINTR` automatically, and integrate directly with `std.io.Reader` / `std.io.Writer`.
+
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.compiler.{ target, info }
+use std.core.mem.{ findByte }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.time.{ Duration, NANOS_PER_SEC }
+use.export std.io.{ IoError, IoErrorKind, Reader, Writer, fdReader, fdWriter }
+use std.os.error.{ OsError }
+use std.os.fd.{ BorrowedFd }
+raw :: use std.os.raw
+
+// =================================================================================================
+// MARK: Freestanding IP & Socket Address Types
+// =================================================================================================
+
+/// Error returned when parsing an IP or socket address string fails.
+AddrParseError :: enum: u8 {
+    /// Input string does not conform to the expected address syntax.
+    invalidSyntax,
+    /// A numeric octet, segment, or port value was out of range.
+    outOfRange,
+}
+
+extend AddrParseError: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .invalidSyntax => other is .invalidSyntax,
+        .outOfRange => other is .outOfRange,
+    }
+}
+
+/// An IPv4 address stored as 4 network-order octets (`a.b.c.d`).
+Ipv4Addr :: struct {
+    /// Four octets in network (big-endian) order.
+    octets: [4]u8,
+}
+
+extend Ipv4Addr: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.toBits() == other.toBits()
+}
+
+extend Ipv4Addr {
+    /// IPv4 loopback address (`127.0.0.1`).
+    @inline
+    localhost :: fn() -> Self = Ipv4Addr.{ octets = [127u8, 0u8, 0u8, 1u8] }
+    /// IPv4 unspecified / wildcard bind address (`0.0.0.0`).
+    @inline
+    unspecified :: fn() -> Self = Ipv4Addr.{ octets = [0u8, 0u8, 0u8, 0u8] }
+    /// IPv4 limited broadcast address (`255.255.255.255`).
+    @inline
+    broadcast :: fn() -> Self = Ipv4Addr.{ octets = [255u8, 255u8, 255u8, 255u8] }
+
+    /// Constructs an [`Ipv4Addr`] from four octets `a.b.c.d`.
+    @inline
+    new :: fn(a: u8, b: u8, c: u8, d: u8) -> Self = Ipv4Addr.{ octets = [a, b, c, d] }
+
+    /// Packs the four octets into a host-order `u32` (`(a << 24) | (b << 16) | (c << 8) | d`).
+    @inline
+    toBits :: fn(in self) -> u32 =
+        (self.octets[0].to(u32) << 24u32)
+            | (self.octets[1].to(u32) << 16u32)
+            | (self.octets[2].to(u32) << 8u32)
+            | self.octets[3].to(u32)
+
+    /// Unpacks a host-order `u32` into four octets.
+    @inline
+    fromBits :: fn(bits: u32) -> Self = Ipv4Addr.{
+        octets = [
+            ((bits >> 24u32) & 0xFFu32).to(u8, .wrap),
+            ((bits >> 16u32) & 0xFFu32).to(u8, .wrap),
+            ((bits >> 8u32) & 0xFFu32).to(u8, .wrap),
+            (bits & 0xFFu32).to(u8, .wrap),
+        ],
+    }
+
+    /// Returns `true` if this address is in `127.0.0.0/8`.
+    @inline
+    isLoopback :: fn(in self) -> bool = self.octets[0] == 127u8
+
+    /// Returns `true` if this address is `0.0.0.0`.
+    @inline
+    isUnspecified :: fn(in self) -> bool = self.toBits() == 0u32
+
+    /// Returns `true` if this address is in RFC 1918 private space (`10/8`, `172.16/12`, `192.168/16`).
+    @inline
+    isPrivate :: fn(in self) -> bool {
+        if self.octets[0] == 10u8 { return true }
+        if self.octets[0] == 172u8 && self.octets[1] >= 16u8 && self.octets[1] <= 31u8 { return true }
+        if self.octets[0] == 192u8 && self.octets[1] == 168u8 { return true }
+        return false
+    }
+
+    /// Parses a dotted-decimal IPv4 address (`"127.0.0.1"`), rejecting leading zeros and trailing bytes.
+    parse :: fn(s: str) -> Result(Self, AddrParseError) {
+        bytes := s.asBytes()
+        n := bytes.len()
+        if n < 7usize || n > 15usize {
+            return .err(.invalidSyntax)
+        }
+        octs: [4]u8 = [0u8, 0u8, 0u8, 0u8]
+        pos: usize = 0usize
+        part: usize = 0usize
+        while part < 4usize {
+            if pos >= n {
+                return .err(.invalidSyntax)
+            }
+            start := pos
+            val: u32 = 0u32
+            while pos < n && bytes[pos] != b'.' {
+                ch := bytes[pos]
+                if ch < b'0' || ch > b'9' {
+                    return .err(.invalidSyntax)
+                }
+                if pos > start && bytes[start] == b'0' {
+                    return .err(.invalidSyntax)
+                }
+                val = val * 10u32 + (ch - b'0').to(u32)
+                if val > 255u32 {
+                    return .err(.outOfRange)
+                }
+                pos += 1usize
+            }
+            if pos == start {
+                return .err(.invalidSyntax)
+            }
+            octs[part] = val.to(u8, .wrap)
+            if part < 3usize {
+                if pos >= n || bytes[pos] != b'.' {
+                    return .err(.invalidSyntax)
+                }
+                pos += 1usize
+            } else if pos != n {
+                return .err(.invalidSyntax)
+            }
+            part += 1usize
+        }
+        return .ok(Ipv4Addr.{ octets = octs })
+    }
+}
+
+/// An IPv6 address stored as 16 network-order bytes.
+Ipv6Addr :: struct {
+    /// Sixteen octets in network (big-endian) order.
+    octets: [16]u8,
+}
+
+extend Ipv6Addr: PartialEq, Eq {
+    eq :: fn(in self, other: in Self) -> bool {
+        i: usize = 0usize
+        while i < 16usize {
+            if self.octets[i] != other.octets[i] {
+                return false
+            }
+            i += 1usize
+        }
+        return true
+    }
+}
+
+extend Ipv6Addr {
+    /// IPv6 loopback address (`::1`).
+    @inline
+    localhost :: fn() -> Self = Ipv6Addr.{
+        octets = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8],
+    }
+    /// IPv6 unspecified address (`::`).
+    @inline
+    unspecified :: fn() -> Self = Ipv6Addr.{
+        octets = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    }
+
+    /// Returns `true` if this address is `::1`.
+    @inline
+    isLoopback :: fn(in self) -> bool = self == Self.localhost()
+
+    /// Returns `true` if this address is `::`.
+    @inline
+    isUnspecified :: fn(in self) -> bool = self == Self.unspecified()
+}
+
+/// An IP address, either IPv4 or IPv6.
+IpAddr :: enum {
+    /// IPv4 address.
+    v4(Ipv4Addr),
+    /// IPv6 address.
+    v6(Ipv6Addr),
+}
+
+extend IpAddr: PartialEq, Eq {
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .v4(a) => if other is .v4(b) { a == b } else { false },
+        .v6(a) => if other is .v6(b) { a == b } else { false },
+    }
+}
+
+extend IpAddr {
+    /// Returns `true` if this is an IPv4 address.
+    @inline
+    isV4 :: fn(in self) -> bool = self is .v4(_)
+
+    /// Returns `true` if this is an IPv6 address.
+    @inline
+    isV6 :: fn(in self) -> bool = self is .v6(_)
+
+    /// Returns `true` if this is a loopback address (`127.0.0.0/8` or `::1`).
+    @inline
+    isLoopback :: fn(in self) -> bool = match self {
+        .v4(a) => a.isLoopback(),
+        .v6(a) => a.isLoopback(),
+    }
+
+    /// Returns `true` if this is an unspecified address (`0.0.0.0` or `::`).
+    @inline
+    isUnspecified :: fn(in self) -> bool = match self {
+        .v4(a) => a.isUnspecified(),
+        .v6(a) => a.isUnspecified(),
+    }
+}
+
+/// An internet socket address pairing an [`IpAddr`] with a TCP/UDP `port`.
+SocketAddr :: struct {
+    /// IPv4 or IPv6 host address.
+    ip: IpAddr,
+    /// Host-byte-order TCP/UDP port (`0` asks the OS to assign an ephemeral port on `bind`).
+    port: u16,
+}
+
+extend SocketAddr: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.port == other.port && self.ip == other.ip
+}
+
+extend SocketAddr {
+    /// Creates an IPv4 [`SocketAddr`].
+    @inline
+    v4 :: fn(ip: Ipv4Addr, port: u16) -> Self = SocketAddr.{ ip = .v4(ip), port = port }
+
+    /// Creates an IPv6 [`SocketAddr`].
+    @inline
+    v6 :: fn(ip: Ipv6Addr, port: u16) -> Self = SocketAddr.{ ip = .v6(ip), port = port }
+
+    /// Convenience constructor for `127.0.0.1:<port>`.
+    @inline
+    localhost :: fn(port: u16) -> Self = Self.v4(Ipv4Addr.localhost(), port)
+
+    /// Parses an IPv4 socket address of the form `"a.b.c.d:port"`.
+    parse :: fn(s: str) -> Result(Self, AddrParseError) {
+        bytes := s.asBytes()
+        colon := match findByte(bytes, b':') {
+            .some(i) => i,
+            .none => return .err(.invalidSyntax),
+        }
+        ipStr := unsafe { str.fromBytesUnchecked(bytes.sliceUnchecked(0usize, colon)) }
+        ip := Ipv4Addr.parse(ipStr)?
+        portStart := colon +% 1usize
+        if portStart >= bytes.len() {
+            return .err(.invalidSyntax)
+        }
+        portVal: u32 = 0u32
+        i := portStart
+        while i < bytes.len() {
+            ch := bytes[i]
+            if ch < b'0' || ch > b'9' {
+                return .err(.invalidSyntax)
+            }
+            if i > portStart && bytes[portStart] == b'0' {
+                return .err(.invalidSyntax)
+            }
+            portVal = portVal * 10u32 + (ch - b'0').to(u32)
+            if portVal > 65535u32 {
+                return .err(.outOfRange)
+            }
+            i += 1usize
+        }
+        return .ok(Self.v4(ip, portVal.to(u16, .wrap)))
+    }
+}
+
+/// Direction for [`TcpStream.shutdown`].
+Shutdown :: enum: u8 {
+    /// Close the reading half of the connection.
+    read,
+    /// Close the writing half of the connection.
+    write,
+    /// Close both halves of the connection.
+    both,
+}
+
+// =================================================================================================
+// MARK: POSIX Socket Implementation (Unix)
+// =================================================================================================
+
+using #if target().isUnix() && info().linkLibc {
+    @private(file)
+    @inline
+    rawBufPtr :: fn(dst: out Slice(u8)) -> Ptr(u8) = dst.asPtr()
+
+    @private(file)
+    @inline
+    sendFlags :: fn() -> i32 {
+        #if target().isApple() || target().isBsd() {
+            return 0i32
+        } else {
+            return raw.MSG_NOSIGNAL
+        }
+    }
+
+    @private(file)
+    configureSocket :: fn(fd: i32) {
+        _ = unsafe { raw.fcntl(fd, raw.F_SETFD, raw.FD_CLOEXEC) }
+        #if target().isApple() || target().isBsd() {
+            one: i32 = 1i32
+            _ = unsafe { raw.setsockopt(fd, raw.SOL_SOCKET, raw.SO_NOSIGPIPE, Ptr.of(one).cast(u8), 4u32) }
+        }
+    }
+
+    @private(file)
+    encodeSockAddr :: fn(addr: in SocketAddr, dst: out Slice(u8)) -> u32 {
+        p := dst.asPtr()
+        // Zero 32 bytes for clean sockaddr_in / sockaddr_in6 storage.
+        zi: usize = 0usize
+        while zi < 32usize {
+            unsafe { p.add(zi).write(0u8) }
+            zi += 1usize
+        }
+        portHi := ((addr.port >> 8u16) & 0xFFu16).to(u8, .wrap)
+        portLo := (addr.port & 0xFFu16).to(u8, .wrap)
+        match addr.ip {
+            .v4(v4) => {
+                #if target().isApple() || target().isBsd() {
+                    unsafe {
+                        p.add(0usize).write(16u8)
+                        p.add(1usize).write(raw.AF_INET.to(u8, .wrap))
+                    }
+                } else {
+                    fam := raw.AF_INET.to(u16, .wrap)
+                    unsafe { p.cast(u16).writeUnaligned(fam) }
+                }
+                unsafe {
+                    p.add(2usize).write(portHi)
+                    p.add(3usize).write(portLo)
+                    p.add(4usize).write(v4.octets[0])
+                    p.add(5usize).write(v4.octets[1])
+                    p.add(6usize).write(v4.octets[2])
+                    p.add(7usize).write(v4.octets[3])
+                }
+                return 16u32
+            },
+            .v6(v6) => {
+                #if target().isApple() || target().isBsd() {
+                    unsafe {
+                        p.add(0usize).write(28u8)
+                        p.add(1usize).write(raw.AF_INET6.to(u8, .wrap))
+                    }
+                } else {
+                    fam := raw.AF_INET6.to(u16, .wrap)
+                    unsafe { p.cast(u16).writeUnaligned(fam) }
+                }
+                unsafe {
+                    p.add(2usize).write(portHi)
+                    p.add(3usize).write(portLo)
+                }
+                i: usize = 0usize
+                while i < 16usize {
+                    unsafe { p.add(8usize +% i).write(v6.octets[i]) }
+                    i += 1usize
+                }
+                return 28u32
+            },
+        }
+    }
+
+    @private(file)
+    decodeSockAddr :: fn(p: Ptr(u8)) -> Result(SocketAddr, IoError) {
+        fam: i32 = 0i32
+        #if target().isApple() || target().isBsd() {
+            fam = (unsafe { p.add(1usize).read() }).to(i32)
+        } else {
+            fam = (unsafe { p.cast(u16).readUnaligned() }).to(i32)
+        }
+        portHi := (unsafe { p.add(2usize).read() }).to(u16)
+        portLo := (unsafe { p.add(3usize).read() }).to(u16)
+        port := (portHi << 8u16) | portLo
+        if fam == raw.AF_INET {
+            ip := Ipv4Addr.new(
+                unsafe { p.add(4usize).read() },
+                unsafe { p.add(5usize).read() },
+                unsafe { p.add(6usize).read() },
+                unsafe { p.add(7usize).read() },
+            )
+            return .ok(SocketAddr.v4(ip, port))
+        }
+        if fam == raw.AF_INET6 {
+            octs: [16]u8 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+            i: usize = 0usize
+            while i < 16usize {
+                octs[i] = unsafe { p.add(8usize +% i).read() }
+                i += 1usize
+            }
+            return .ok(SocketAddr.v6(Ipv6Addr.{ octets = octs }, port))
+        }
+        return .err(IoError.ofKind(.unsupported))
+    }
+
+    @private(file)
+    setFdNonblocking :: fn(fd: i32, nonblocking: bool) -> Result((), IoError) {
+        flags := unsafe { raw.fcntl(fd, raw.F_GETFL, 0i32) }
+        if flags < 0i32 {
+            return .err(IoError.from(OsError.last()))
+        }
+        next := if nonblocking { flags | raw.O_NONBLOCK } else { flags & ~raw.O_NONBLOCK }
+        if unsafe { raw.fcntl(fd, raw.F_SETFL, next) } < 0i32 {
+            return .err(IoError.from(OsError.last()))
+        }
+        return .ok(())
+    }
+
+    @private(file)
+    setSockTimeout :: fn(fd: i32, opt: i32, timeout: Option(Duration)) -> Result((), IoError) {
+        tv: [16]u8 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        p := Ptr.of(tv).cast(u8)
+        if timeout is .some(d) {
+            secs := (d.asNanos() / NANOS_PER_SEC).to(i64, .wrap)
+            usec := ((d.asNanos() % NANOS_PER_SEC) / 1000u128).to(i64, .wrap)
+            unsafe {
+                p.cast(i64).writeUnaligned(secs)
+                #if target().isApple() {
+                    p.add(8usize).cast(i32).writeUnaligned(usec.to(i32, .wrap))
+                } else {
+                    p.add(8usize).cast(i64).writeUnaligned(usec)
+                }
+            }
+        }
+        if unsafe { raw.setsockopt(fd, raw.SOL_SOCKET, opt, p, 16u32) } < 0i32 {
+            return .err(IoError.from(OsError.last()))
+        }
+        return .ok(())
+    }
+
+    // =============================================================================================
+    // MARK: TcpStream
+    // =============================================================================================
+
+    /// A connected TCP stream between a local and remote socket.
+    ///
+    /// Automatically closes the underlying socket descriptor on drop.
+    TcpStream :: struct: ~Copy {
+        @private(file)
+        fd: i32,
+    }
+
+    extend TcpStream {
+        @drop
+        drop :: fn(move self) {
+            if self.fd >= 0i32 {
+                _ = unsafe { raw.close(self.fd) }
+            }
+        }
+
+        /// Opens a TCP connection to remote [`addr`].
+        connect :: fn(addr: SocketAddr) -> Result(Self, IoError) {
+            domain: i32 = if addr.ip.isV6() { raw.AF_INET6 } else { raw.AF_INET }
+            fd := unsafe { raw.socket(domain, raw.SOCK_STREAM, 0i32) }
+            if fd < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            configureSocket(fd)
+            saBuf: [32]u8 = _
+            saLen := encodeSockAddr(addr, out saBuf)
+            saPtr := rawBufPtr(out saBuf)
+            while true {
+                rc := unsafe { raw.connect(fd, saPtr, saLen) }
+                if rc == 0i32 {
+                    return .ok(TcpStream.{ fd = fd })
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    _ = unsafe { raw.close(fd) }
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            _ = unsafe { raw.close(fd) }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Borrows this socket's underlying OS descriptor.
+        @inline
+        asFd :: fn(in self) -> BorrowedFd = unsafe { BorrowedFd.fromRaw(self.fd) }
+
+        /// Creates a buffered `std.io.Reader` over this TCP stream using caller buffer [`dst`].
+        @inline
+        reader :: fn(in self, dst: out Slice(u8)) -> Reader from (dst) = fdReader(self.asFd(), out dst)
+
+        /// Creates a buffered `std.io.Writer` over this TCP stream using caller buffer [`dst`].
+        @inline
+        writer :: fn(in self, dst: out Slice(u8)) -> Writer from (dst) = fdWriter(self.asFd(), out dst)
+
+        /// Reads up to `dst.len()` bytes from the peer into [`dst`], returning the initialized slice (`len == 0` on EOF).
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+            if dst.len() == 0usize {
+                return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
+            }
+            while true {
+                n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), 0i32) }
+                if n >= 0 {
+                    return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Writes up to `data.len()` bytes to the peer (`MSG_NOSIGNAL` / `SO_NOSIGPIPE`).
+        write :: fn(in self, data: Slice(u8)) -> Result(usize, IoError) {
+            if data.len() == 0usize {
+                return .ok(0usize)
+            }
+            while true {
+                n := unsafe { raw.send(self.fd, data.asPtr(), data.len(), sendFlags()) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Writes all bytes in [`data`] to the peer, looping over short writes.
+        writeAll :: fn(in self, data: Slice(u8)) -> Result((), IoError) {
+            off: usize = 0usize
+            total := data.len()
+            while off < total {
+                chunk := unsafe { data.sliceUnchecked(off, total) }
+                n := self.write(chunk)?
+                if n == 0usize {
+                    return .err(IoError.ofKind(.brokenPipe))
+                }
+                off = off +% n
+            }
+            return .ok(())
+        }
+
+        /// Shuts down the read, write, or both halves of this TCP connection.
+        shutdown :: fn(in self, how: Shutdown) -> Result((), IoError) {
+            rawHow: i32 = match how {
+                .read => raw.SHUT_RD,
+                .write => raw.SHUT_WR,
+                .both => raw.SHUT_RDWR,
+            }
+            if unsafe { raw.shutdown(self.fd, rawHow) } < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return .ok(())
+        }
+
+        /// Returns the remote peer's [`SocketAddr`] (`getpeername`).
+        peerAddr :: fn(in self) -> Result(SocketAddr, IoError) {
+            saBuf: [32]u8 = _
+            saPtr := rawBufPtr(out saBuf)
+            saLen: u32 = 32u32
+            if unsafe { raw.getpeername(self.fd, saPtr, Ptr.of(saLen)) } < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return decodeSockAddr(saPtr)
+        }
+
+        /// Returns the local [`SocketAddr`] (`getsockname`).
+        localAddr :: fn(in self) -> Result(SocketAddr, IoError) {
+            saBuf: [32]u8 = _
+            saPtr := rawBufPtr(out saBuf)
+            saLen: u32 = 32u32
+            if unsafe { raw.getsockname(self.fd, saPtr, Ptr.of(saLen)) } < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return decodeSockAddr(saPtr)
+        }
+
+        /// Enables or disables Nagle's algorithm (`TCP_NODELAY`).
+        setNodelay :: fn(in self, nodelay: bool) -> Result((), IoError) {
+            val: i32 = if nodelay { 1i32 } else { 0i32 }
+            if unsafe { raw.setsockopt(self.fd, raw.IPPROTO_TCP, raw.TCP_NODELAY, Ptr.of(val).cast(u8), 4u32) } < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return .ok(())
+        }
+
+        /// Enables or disables non-blocking mode (`O_NONBLOCK`).
+        @inline
+        setNonblocking :: fn(in self, nonblocking: bool) -> Result((), IoError) = setFdNonblocking(self.fd, nonblocking)
+
+        /// Sets the socket receive timeout (`SO_RCVTIMEO`); `.none` disables the timeout.
+        @inline
+        setReadTimeout :: fn(in self, timeout: Option(Duration)) -> Result((), IoError) =
+            setSockTimeout(self.fd, raw.SO_RCVTIMEO, timeout)
+
+        /// Sets the socket send timeout (`SO_SNDTIMEO`); `.none` disables the timeout.
+        @inline
+        setWriteTimeout :: fn(in self, timeout: Option(Duration)) -> Result((), IoError) =
+            setSockTimeout(self.fd, raw.SO_SNDTIMEO, timeout)
+    }
+
+    // =============================================================================================
+    // MARK: TcpListener
+    // =============================================================================================
+
+    /// A TCP socket server listening for incoming connections.
+    ///
+    /// Enables `SO_REUSEADDR` and `FD_CLOEXEC` automatically and closes the socket on drop.
+    TcpListener :: struct: ~Copy {
+        @private(file)
+        fd: i32,
+    }
+
+    extend TcpListener {
+        @drop
+        drop :: fn(move self) {
+            if self.fd >= 0i32 {
+                _ = unsafe { raw.close(self.fd) }
+            }
+        }
+
+        /// Binds and listens on [`addr`] with accept queue [`backlog`] (default `128`).
+        bind :: fn(addr: SocketAddr, backlog: i32 = 128i32) -> Result(Self, IoError) {
+            domain: i32 = if addr.ip.isV6() { raw.AF_INET6 } else { raw.AF_INET }
+            fd := unsafe { raw.socket(domain, raw.SOCK_STREAM, 0i32) }
+            if fd < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            configureSocket(fd)
+            one: i32 = 1i32
+            _ = unsafe { raw.setsockopt(fd, raw.SOL_SOCKET, raw.SO_REUSEADDR, Ptr.of(one).cast(u8), 4u32) }
+            saBuf: [32]u8 = _
+            saLen := encodeSockAddr(addr, out saBuf)
+            saPtr := rawBufPtr(out saBuf)
+            if unsafe { raw.bind(fd, saPtr, saLen) } < 0i32 {
+                err := OsError.last()
+                _ = unsafe { raw.close(fd) }
+                return .err(IoError.from(err))
+            }
+            if unsafe { raw.listen(fd, backlog) } < 0i32 {
+                err := OsError.last()
+                _ = unsafe { raw.close(fd) }
+                return .err(IoError.from(err))
+            }
+            return .ok(TcpListener.{ fd = fd })
+        }
+
+        /// Accepts a new incoming TCP connection, returning `(stream, peer)`.
+        accept :: fn(in self) -> Result((stream: TcpStream, peer: SocketAddr), IoError) {
+            saBuf: [32]u8 = _
+            saPtr := rawBufPtr(out saBuf)
+            while true {
+                saLen: u32 = 32u32
+                cfd := unsafe { raw.accept(self.fd, saPtr, Ptr.of(saLen)) }
+                if cfd >= 0i32 {
+                    configureSocket(cfd)
+                    peer := decodeSockAddr(saPtr)?
+                    return .ok((stream = TcpStream.{ fd = cfd }, peer = peer))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Returns the local [`SocketAddr`] this listener is bound to (useful with ephemeral port `0`).
+        localAddr :: fn(in self) -> Result(SocketAddr, IoError) {
+            saBuf: [32]u8 = _
+            saPtr := rawBufPtr(out saBuf)
+            saLen: u32 = 32u32
+            if unsafe { raw.getsockname(self.fd, saPtr, Ptr.of(saLen)) } < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return decodeSockAddr(saPtr)
+        }
+
+        /// Enables or disables non-blocking mode (`O_NONBLOCK`).
+        @inline
+        setNonblocking :: fn(in self, nonblocking: bool) -> Result((), IoError) = setFdNonblocking(self.fd, nonblocking)
+    }
+
+    // =============================================================================================
+    // MARK: UdpSocket
+    // =============================================================================================
+
+    /// A UDP datagram socket.
+    ///
+    /// Automatically closes the underlying socket descriptor on drop.
+    UdpSocket :: struct: ~Copy {
+        @private(file)
+        fd: i32,
+    }
+
+    extend UdpSocket {
+        @drop
+        drop :: fn(move self) {
+            if self.fd >= 0i32 {
+                _ = unsafe { raw.close(self.fd) }
+            }
+        }
+
+        /// Creates and binds a UDP socket to [`addr`].
+        bind :: fn(addr: SocketAddr) -> Result(Self, IoError) {
+            domain: i32 = if addr.ip.isV6() { raw.AF_INET6 } else { raw.AF_INET }
+            fd := unsafe { raw.socket(domain, raw.SOCK_DGRAM, 0i32) }
+            if fd < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            configureSocket(fd)
+            saBuf: [32]u8 = _
+            saLen := encodeSockAddr(addr, out saBuf)
+            saPtr := rawBufPtr(out saBuf)
+            if unsafe { raw.bind(fd, saPtr, saLen) } < 0i32 {
+                err := OsError.last()
+                _ = unsafe { raw.close(fd) }
+                return .err(IoError.from(err))
+            }
+            return .ok(UdpSocket.{ fd = fd })
+        }
+
+        /// Connects this UDP socket to a default remote [`addr`] for [`UdpSocket.send`] / [`UdpSocket.recv`].
+        connect :: fn(in self, addr: SocketAddr) -> Result((), IoError) {
+            saBuf: [32]u8 = _
+            saLen := encodeSockAddr(addr, out saBuf)
+            saPtr := rawBufPtr(out saBuf)
+            if unsafe { raw.connect(self.fd, saPtr, saLen) } < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return .ok(())
+        }
+
+        /// Sends a datagram containing [`data`] to [`addr`], returning bytes sent.
+        sendTo :: fn(in self, data: Slice(u8), addr: SocketAddr) -> Result(usize, IoError) {
+            saBuf: [32]u8 = _
+            saLen := encodeSockAddr(addr, out saBuf)
+            saPtr := rawBufPtr(out saBuf)
+            while true {
+                n := unsafe { raw.sendto(self.fd, data.asPtr(), data.len(), sendFlags(), saPtr, saLen) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Receives a datagram into [`dst`], returning `(data, from)`.
+        recvFrom :: fn(in self, dst: out Slice(u8)) -> Result((data: Slice(u8), from: SocketAddr), IoError) from (dst) {
+            saBuf: [32]u8 = _
+            saPtr := rawBufPtr(out saBuf)
+            while true {
+                saLen: u32 = 32u32
+                n := unsafe { raw.recvfrom(self.fd, dst.asPtr(), dst.len(), 0i32, saPtr, Ptr.of(saLen)) }
+                if n >= 0 {
+                    from := decodeSockAddr(saPtr)?
+                    sl := unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) }
+                    return .ok((data = sl, from = from))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Sends a datagram on a connected UDP socket.
+        send :: fn(in self, data: Slice(u8)) -> Result(usize, IoError) {
+            while true {
+                n := unsafe { raw.send(self.fd, data.asPtr(), data.len(), sendFlags()) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Receives a datagram on a connected UDP socket into [`dst`].
+        recv :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+            while true {
+                n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), 0i32) }
+                if n >= 0 {
+                    return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Returns the local [`SocketAddr`] this socket is bound to.
+        localAddr :: fn(in self) -> Result(SocketAddr, IoError) {
+            saBuf: [32]u8 = _
+            saPtr := rawBufPtr(out saBuf)
+            saLen: u32 = 32u32
+            if unsafe { raw.getsockname(self.fd, saPtr, Ptr.of(saLen)) } < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return decodeSockAddr(saPtr)
+        }
+
+        /// Enables or disables non-blocking mode (`O_NONBLOCK`).
+        @inline
+        setNonblocking :: fn(in self, nonblocking: bool) -> Result((), IoError) = setFdNonblocking(self.fd, nonblocking)
+
+        /// Sets the socket receive timeout (`SO_RCVTIMEO`).
+        @inline
+        setReadTimeout :: fn(in self, timeout: Option(Duration)) -> Result((), IoError) =
+            setSockTimeout(self.fd, raw.SO_RCVTIMEO, timeout)
+
+        /// Sets the socket send timeout (`SO_SNDTIMEO`).
+        @inline
+        setWriteTimeout :: fn(in self, timeout: Option(Duration)) -> Result((), IoError) =
+            setSockTimeout(self.fd, raw.SO_SNDTIMEO, timeout)
+    }
+}
