@@ -4,6 +4,8 @@
 //!
 //! Layout: 9 bytes per node (`NodeState` 1 B + `TypeId` 4 B + `PackedRes` 4 B), well under section 11's 32 B/node gate.
 
+use std::sync::Arc;
+
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 
@@ -327,7 +329,9 @@ pub(crate) fn register_side_expansions(
             ExpandedCode::Quote(q) => visit_quote(s, caller_file, &caller_name, &caller_tokens, q),
             ExpandedCode::Unrolled(arms) => {
                 for arm in arms.iter_mut() {
-                    register_side_expansions(s, caller_file, &mut arm.side.expansions);
+                    if let Some(side) = Arc::get_mut(&mut arm.side) {
+                        register_side_expansions(s, caller_file, &mut side.expansions);
+                    }
                 }
             }
             _ => {}
@@ -336,9 +340,10 @@ pub(crate) fn register_side_expansions(
 }
 
 /// One checked instance of a `#match` arm or `#for` unrolled iteration in the same file.
+#[derive(Clone)]
 pub struct UnrolledArm {
     pub body: NodeId,
-    pub side: Side,
+    pub side: Arc<Side>,
     pub result_ty: TypeId,
 }
 
@@ -1171,6 +1176,14 @@ impl Side {
 
     /// The resolved `Code` expansion at CST node `n`, if any.
     #[inline]
+    pub fn has_quote_expansion(&self) -> bool {
+        self.expansions.iter().any(|(_, exp)| match exp {
+            ExpandedCode::Quote(_) => true,
+            ExpandedCode::Unrolled(arms) => arms.iter().any(|a| a.side.has_quote_expansion()),
+            _ => false,
+        })
+    }
+
     pub fn expansion(&self, n: NodeId) -> Option<&ExpandedCode> {
         if self.expansions.is_empty() {
             return None;

@@ -1,5 +1,8 @@
 //! Compile-time `Code` macro expansion and hygienic quote checking in [`Checker`].
 
+use std::sync::Arc;
+
+use dark_lang_adt::map::FastMap;
 use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
@@ -643,6 +646,11 @@ impl<'a> Checker<'a> {
         let mut reuse_side: Option<Side> = None;
         let mut cached_record_ty: Option<TypeId> = None;
         let mut bindings: SmallVec<[(IdentifierId, CtValue, TypeId); 4]> = SmallVec::new();
+        // Memoize checked arms by exact comptime bindings (e.g. `#for _ in v.variants` checks once
+        // and shares `Arc<Side>` across all remaining iterations).
+        type ArmKey = SmallVec<[(IdentifierId, CtValue, TypeId); 4]>;
+        type ArmCacheVal = (Option<UnrolledArm>, Option<super::CtLoopExit>);
+        let mut arm_cache: FastMap<ArmKey, ArmCacheVal> = FastMap::default();
         for elem in elems {
             bindings.clear();
             if let Some(opt_id) = simple_bind {
@@ -695,13 +703,26 @@ impl<'a> Checker<'a> {
                 env.vars.truncate(var_mark);
                 env.var_types.truncate(ty_mark);
             }
+            if let Some((cached_arm, exit)) = arm_cache.get(&bindings) {
+                if let Some(arm) = cached_arm {
+                    unrolled.push(arm.clone());
+                }
+                if *exit == Some(super::CtLoopExit::Break) {
+                    break;
+                }
+                continue;
+            }
             match self.check_unrolled_body_with_side(body, &bindings, true, true, &mut reuse_side) {
                 Ok((checked, exit)) => {
                     if is_empty_unrolled_arm(self.tree, &checked.side, checked.body) {
                         // Iteration produced no runtime code (e.g. skipped immediately via `#continue`):
                         // drop the arm and recycle its `Side` buffer for the next iteration.
-                        reuse_side = Some(checked.side);
+                        arm_cache.insert(bindings.clone(), (None, exit));
+                        reuse_side = Arc::try_unwrap(checked.side).ok();
                     } else {
+                        if !side_has_quote(&checked.side) {
+                            arm_cache.insert(bindings.clone(), (Some(checked.clone()), exit));
+                        }
                         unrolled.push(checked);
                     }
                     if exit == Some(super::CtLoopExit::Break) {
@@ -1032,7 +1053,7 @@ impl<'a> Checker<'a> {
         sub_walk.local_consts.extend(self.walk.local_consts.iter().cloned());
         sub_walk.ct_const_decls.extend(self.walk.ct_const_decls.iter().copied());
         sub_walk.in_ct_for = in_ct_for;
-        sub_walk.base_env = self.walk.base_env.clone();
+        sub_walk.base_env = self.walk.base_env.take();
 
         let keys = {
             let mut outer_sides: SmallVec<[&Side; 2]> = SmallVec::with_capacity(self.outer_sides.len() + 1);
@@ -1075,6 +1096,7 @@ impl<'a> Checker<'a> {
             keys
         };
 
+        self.walk.base_env = sub_walk.base_env.take();
         let foreign = std::mem::take(&mut sub_walk.foreign);
         let problems = std::mem::take(&mut sub_walk.problems);
         let ct_exit = sub_walk.ct_loop_exit;
@@ -1105,7 +1127,7 @@ impl<'a> Checker<'a> {
         Ok((
             UnrolledArm {
                 body,
-                side: sub_side,
+                side: Arc::new(sub_side),
                 result_ty,
             },
             ct_exit,
@@ -1336,4 +1358,10 @@ fn is_empty_unrolled_stmt(tree: &crate::syntax::tree::Tree, side: &Side, st: Nod
         },
         _ => false,
     }
+}
+
+/// True when `side` (or any nested `Unrolled` arm inside it) contains an `ExpandedCode::Quote`
+/// that needs unique expansion-file registration.
+fn side_has_quote(side: &Side) -> bool {
+    side.has_quote_expansion()
 }

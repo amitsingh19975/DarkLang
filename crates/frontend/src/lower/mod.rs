@@ -235,6 +235,8 @@ impl LowerSession {
                 strings: FastMap::default(),
                 locs: loc::Locs::default(),
                 globals: Vec::new(),
+                const_globals: FastMap::default(),
+                outlined_helpers: FastMap::default(),
                 arenas: FastMap::default(),
                 vtables: FastMap::default(),
                 type_infos: FastMap::default(),
@@ -885,6 +887,10 @@ pub(super) struct Lowerer {
     pub(super) locs: loc::Locs,
     /// Relocatable constant blobs (pointer arenas and non-byte constant slices), emitted at the module's level.
     pub(super) globals: Vec<ConstGlobal>,
+    /// Deduplication map for read-only constant aggregate globals (`(bytes, align, relocs) -> sym`).
+    pub(super) const_globals: FastMap<(Vec<u8>, u32, Vec<(u32, String, i64)>), String>,
+    /// Deduplication map for concrete outlined `#for` helpers shared across monomorphizations.
+    pub(super) outlined_helpers: FastMap<Arc<crate::desugar::outline::OutlineKey>, String>,
     /// Deduplication map for [`ConstArena`]s so shared pointers into the same arena emit one global.
     pub(super) arenas: FastMap<Arc<crate::comptime::value::ConstArena>, String>,
     /// Deduplicated constant vtable globals per `(concrete_type, trait_entity)`.
@@ -977,6 +983,29 @@ impl Lowerer {
     pub(super) fn add_global(&mut self, bytes: Vec<u8>, align: u32, relocs: Vec<(u32, String, i64)>) -> String {
         let name = format!("ct${}${}", self.module, self.globals.len());
         self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs, vtable_trait: None });
+        name
+    }
+
+    /// Deduplicates a read-only constant aggregate global by its exact `(bytes, align, relocs)`.
+    pub(super) fn intern_const_global(
+        &mut self,
+        bytes: Vec<u8>,
+        align: u32,
+        relocs: Vec<(u32, String, i64)>,
+    ) -> String {
+        let key = (bytes, align, relocs);
+        if let Some(existing) = self.const_globals.get(&key) {
+            return existing.clone();
+        }
+        let name = format!("ct${}${}", self.module, self.globals.len());
+        self.globals.push(ConstGlobal {
+            name: name.clone(),
+            bytes: key.0.clone(),
+            align: key.1,
+            relocs: key.2.clone(),
+            vtable_trait: None,
+        });
+        self.const_globals.insert(key, name.clone());
         name
     }
 
@@ -1678,6 +1707,15 @@ impl Lowerer {
         let ptr_ty = b.ptr();
         for (idx, cl) in closures.iter().enumerate() {
             let cl_sym = format!("{parent_sym}$cl{idx}");
+            if let Some(key) = &cl.outline_key {
+                if let Some(owner) = self.outlined_helpers.get(key) {
+                    if owner != &cl_sym {
+                        continue;
+                    }
+                } else {
+                    self.outlined_helpers.insert(key.clone(), cl_sym.clone());
+                }
+            }
             let mut param_by_ptr_flags = smallvec::SmallVec::<[bool; 4]>::with_capacity(1 + cl.params.len());
             // Param 0 is `%env: !llvm.ptr` (raw pointer, not a Dark param-by-ptr)
             param_by_ptr_flags.push(false);

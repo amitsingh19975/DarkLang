@@ -22,6 +22,61 @@ use crate::types::ty::{FloatFormat, Type};
 use crate::units::entity::EntityKind;
 
 impl<'a> FnCx<'a> {
+    /// Emits a deduplicated read-only `.rodata` global for a compile-time aggregate constant
+    /// (`Variant`, `VariantOf`, `Record`, `Tuple`, `Array`) and returns its `!llvm.ptr` via a
+    /// single `llvm.mlir.addressof` op. Returns `Ok(None)` in comptime VM mode or if the value
+    /// cannot be serialized into static bytes (caller falls back to inline construction).
+    pub(super) fn const_aggregate_ptr(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        n: NodeId,
+        ty: TypeId,
+        v: &CtValue,
+    ) -> Result<Option<Value>, String> {
+        if lw.reuse {
+            return Ok(None);
+        }
+        if !matches!(
+            v,
+            CtValue::Variant { .. }
+                | CtValue::VariantOf { .. }
+                | CtValue::Record(_)
+                | CtValue::Tuple(_)
+                | CtValue::Array(_)
+        ) {
+            return Ok(None);
+        }
+        let Some(ir_ty) = self.ir(lw, n, ty)? else {
+            return Ok(None);
+        };
+        let Some(layout) = layout_for(self.s.rules, self.s.vm.context(), ir_ty.ir()) else {
+            return Ok(None);
+        };
+        let size = layout.size as usize;
+        if size == 0 {
+            return Ok(None);
+        }
+        let mut bytes = vec![0u8; size];
+        let mut relocs = Vec::new();
+        if self.serialize_ct_into_bytes(lw, n, &mut bytes, &mut relocs, 0, ty, v).is_err() {
+            return Ok(None);
+        }
+        let align = layout.align.clamp(1, 16) as u32;
+        let sym = lw.intern_const_global(bytes, align, relocs);
+        let ptr_ty = b.ptr();
+        let ptr = b
+            .op("llvm.mlir.addressof")
+            .attr("global_name", Attr::sym(sym))
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(n, "constant aggregate address"))?;
+        Ok(Some(ptr))
+    }
+
     /// The compile-time value `v` of type `ty`, as IR constants; none for a type of no run-time value (`()`).
     pub(super) fn constant(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ty: TypeId, v: &CtValue) -> Result<Option<Value>, String> {
         let Some(ir) = self.ir(lw, n, ty)? else { return Ok(None) };

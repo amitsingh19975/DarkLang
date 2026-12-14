@@ -12,7 +12,7 @@
 mod control;
 pub mod core;
 mod drops;
-mod outline;
+pub(crate) mod outline;
 mod temporaries;
 mod expr;
 mod pattern;

@@ -75,7 +75,60 @@ pub struct ClosureBody {
     /// True for compiler-outlined `#for` helper functions: emits `inlinehint` instead of forced `inline`
     /// so DIL stays compact and LLVM decides when to inline during AOT.
     pub inline_hint: bool,
+    /// Optional cross-monomorphization deduplication key for outlined `#for` helpers whose body is
+    /// completely concrete (independent of the enclosing function's generic parameters).
+    pub(crate) outline_key: Option<Arc<super::outline::OutlineKey>>,
     pub body: Body,
+}
+
+/// How one parameter column of an [`OutlinedLoop`] is supplied at each iteration.
+#[derive(Clone, Debug)]
+pub enum OutlinedCol {
+    /// Loop-invariant argument (same `Arg` passed on every iteration).
+    Invariant(Arg),
+    /// Per-iteration field byte offset relative to a base struct/pointer (`root`).
+    /// When `is_deref` is true, `root` is a `Ptr(root_ty)`; otherwise `root` is a place of `root_ty`.
+    FieldOffset {
+        root: OutlinedRoot,
+        root_ty: TypeId,
+        is_deref: bool,
+        by_ref: bool,
+        fields: Box<[IdentifierId]>,
+    },
+    /// Per-iteration compile-time constant node (`Kind::Bytes` or `Kind::Const`), serialized into
+    /// a deduplicated `.rodata` global whose pointer is stored in the table row.
+    ConstNodes(Box<[CoreId]>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OutlinedRoot {
+    Local(LocalId),
+    Param(u16),
+}
+
+/// Early-return behavior for an [`OutlinedLoop`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OutlinedReturn {
+    None,
+    Void,
+    Valued { local: LocalId, ty: TypeId },
+}
+
+/// Compact table-driven runtime loop replacing a span of outlined `#for` iterations.
+/// Stores per-iteration field byte offsets and constant pointers in one `.rodata` table and
+/// iterates `0..len` in exact declaration order, dispatching to the `closures` group helpers.
+#[derive(Clone, Debug)]
+pub struct OutlinedLoop {
+    /// Number of iterations.
+    pub len: u32,
+    /// Distinct outlined helper `Body.closures[idx]` indices referenced by this loop.
+    pub closures: Box<[u32]>,
+    /// Per-iteration group index `0..closures.len()` (empty when `closures.len() == 1`).
+    pub row_groups: Box<[u16]>,
+    /// Parameter columns in exact helper parameter order (excluding any trailing `Mode::Out` return param).
+    pub cols: Box<[OutlinedCol]>,
+    /// Early-return handling when a helper returns `true`.
+    pub ret: OutlinedReturn,
 }
 
 /// Desugared `#code { ... #insert(expr) ... }` quote for comptime DIL VM execution.
@@ -442,6 +495,8 @@ pub enum Kind {
     MakeClosure { closure: u32, captures: CoreRange },
     /// Direct call to a thin sibling [`ClosureBody`] (e.g. a compiler-outlined `#for` step helper).
     CallClosure { closure: u32, args: CoreRange },
+    /// Table-driven runtime loop over `.rodata` field byte offsets and constant pointers calling outlined `#for` helpers.
+    OutlinedLoop(Box<OutlinedLoop>),
     /// `w.vtable()` on `Witness(T, Tr)` -> `Ptr(VTable(Tr))`.
     WitnessVTable { concrete: TypeId, trait_ty: TypeId },
     /// `w.method(\.m)` on `Witness(T, Tr)` -> erased thunk `fn(Ptr(u8), ...) -> R`.

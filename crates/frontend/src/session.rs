@@ -405,6 +405,13 @@ pub struct Session {
     pub type_summaries: crate::types::layout::TypeSummaryCache,
     /// Per-`TypeId` cached compile-time `TypeDetail` `CtValue` trees (`T.Info.detail`, `.record()`, `.variants()`).
     pub type_detail_ct: dark_lang_adt::map::ConcurrentMap<crate::ids::TypeId, Option<crate::comptime::value::CtValue>>,
+    /// Per-record `EntityId` map of `field_name -> CST NodeId`, avoiding O(N^2) CST scans during `#for` reflection.
+    pub member_field_nodes: dark_lang_adt::map::ConcurrentMap<
+        EntityId,
+        Arc<FastMap<dark_lang_common::value_store::IdentifierId, crate::syntax::NodeId>>,
+    >,
+    /// Cached `Member.doc()` / `Member.defaultValue(F)` / `Member.tag(T)` `CtValue` results.
+    pub member_meta_ct: dark_lang_adt::map::ConcurrentMap<crate::types::tags::MemberMetaKey, crate::comptime::value::CtValue>,
     /// Cross-thread session cache for `Sizer::ir` and `Sizer::enum_layout_of`.
     pub layout_caches: crate::types::layout::LayoutCaches,
     /// The places a compile-time problem was reported at: each is reported once.
@@ -490,6 +497,8 @@ impl Session {
             check_caches: CheckCaches::default(),
             type_summaries: crate::types::layout::TypeSummaryCache::default(),
             type_detail_ct: dark_lang_adt::map::ConcurrentMap::default(),
+            member_field_nodes: dark_lang_adt::map::ConcurrentMap::default(),
+            member_meta_ct: dark_lang_adt::map::ConcurrentMap::default(),
             layout_caches: crate::types::layout::LayoutCaches::default(),
             reported: FastSet::default(),
             reported_custom: FastSet::default(),
@@ -1388,6 +1397,8 @@ impl Frontend {
         self.session.rules = Rules::of(&target);
         self.session.type_summaries.clear();
         self.session.type_detail_ct.clear();
+        self.session.member_field_nodes.clear();
+        self.session.member_meta_ct.clear();
         self.session.layout_caches.clear();
         self.session.build.target = target;
     }
@@ -1405,6 +1416,8 @@ impl Frontend {
         self.session.rules = Rules::of(&build.target);
         self.session.type_summaries.clear();
         self.session.type_detail_ct.clear();
+        self.session.member_field_nodes.clear();
+        self.session.member_meta_ct.clear();
         self.session.layout_caches.clear();
         self.session.build = build;
     }

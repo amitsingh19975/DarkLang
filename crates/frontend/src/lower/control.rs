@@ -710,6 +710,36 @@ impl<'a> FnCx<'a> {
                         }
                     }
                 }
+                Kind::OutlinedLoop(ol) => {
+                    for col in &ol.cols {
+                        match col {
+                            crate::desugar::core::OutlinedCol::Invariant(crate::desugar::core::Arg::Value(v)) => {
+                                scan(fx, *v, true, candidates, forbidden);
+                            }
+                            crate::desugar::core::OutlinedCol::Invariant(crate::desugar::core::Arg::Place(p)) => {
+                                if let Root::Local(l) = p.root && !forbidden.contains(&l) {
+                                    forbidden.push(l);
+                                } else if let Root::Expr(e) = p.root {
+                                    scan(fx, e, true, candidates, forbidden);
+                                }
+                            }
+                            crate::desugar::core::OutlinedCol::FieldOffset {
+                                root: crate::desugar::core::OutlinedRoot::Local(l),
+                                ..
+                            } => {
+                                if !forbidden.contains(l) {
+                                    forbidden.push(*l);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let crate::desugar::core::OutlinedReturn::Valued { local, .. } = ol.ret
+                        && !forbidden.contains(&local)
+                    {
+                        forbidden.push(local);
+                    }
+                }
                 Kind::IndirectCall { callee, args, .. } => {
                     scan(fx, *callee, in_nested_cf, candidates, forbidden);
                     for a in core.args(*args) {

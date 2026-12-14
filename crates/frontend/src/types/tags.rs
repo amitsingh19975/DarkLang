@@ -154,15 +154,26 @@ fn payload_type(f: &mut Folder<'_>, entity: EntityId) -> Result<Option<TypeId>, 
 
 /// The compile-time methods of a reflected struct field (`Member.tag`, `Member.defaultValue`, `Member.doc`). None when
 /// `record` is no such member, or `method` is another's.
+/// Session-level cache key for `Member.doc()`, `Member.defaultValue(T)`, and `Member.tag(Tag)`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum MemberMetaKey {
+    Doc(EntityId, dark_lang_common::value_store::IdentifierId),
+    DefaultValue(EntityId, dark_lang_common::value_store::IdentifierId, TypeId),
+    Tag(EntityId, dark_lang_common::value_store::IdentifierId, EntityId),
+}
+
+/// Evaluates `m.tag(t)`, `m.defaultValue(T)`, or `m.doc()` on a compile-time `Member` record.
 pub(crate) fn member_method(
     f: &mut Folder<'_>,
     record: &[(dark_lang_common::value_store::IdentifierId, CtValue)],
     method: &str,
     args: &[CtValue],
 ) -> Result<Option<CtValue>, Stop> {
-    let get = |f: &Folder<'_>, key: &str| record.iter().find(|(k, _)| f.text(*k) == key).map(|(_, v)| v.clone());
-    let (Some(CtValue::Bytes(name)), Some(CtValue::Int(_))) = (get(f, "name"), get(f, "offset")) else { return Ok(None) };
-    let Some(CtValue::Int(owner)) = get(f, OWNER) else {
+    let get = |f: &Folder<'_>, key: &str| record.iter().find(|(k, _)| f.text(*k) == key).map(|(_, v)| v);
+    let (Some(CtValue::Bytes(name)), Some(CtValue::Int(_))) = (get(f, "name"), get(f, "offset")) else {
+        return Ok(None);
+    };
+    let Some(CtValue::Int(owner_raw)) = get(f, OWNER) else {
         // a member with nothing said of it: no mark, default or comment to find
         let Some(option) = f.s.well_known.option else { return Err(Stop::Failed) };
         return Ok(match method {
@@ -171,59 +182,105 @@ pub(crate) fn member_method(
             _ => None,
         });
     };
-    let owner = *f.s.entities.get(EntityId::new(owner as i32));
-    let tree = f.tree(owner.file);
-    let mut pending: SmallVec<[NodeId; 16]> = smallvec::smallvec![owner.node];
-    let mut field = None;
-    while let Some(node) = pending.pop() {
-        if matches!(tree.kind(node), K::Field | K::UsingField) {
-            let written = tree.token(tree.child(node, 1)).map(|t| f.tokens(owner.file).get_token_text(t));
-            if written.is_some_and(|w| w.as_bytes() == &*name) {
-                field = Some(node);
-                break;
-            }
-        } else {
-            pending.extend(tree.nodes(node));
+    let owner_id = EntityId::new(*owner_raw as i32);
+    let Ok(name_str) = std::str::from_utf8(name) else {
+        return Ok(None);
+    };
+    let field_ident = f.s.stores.identifiers().intern(name_str);
+
+    // Check O(1) session cache before touching the CST or folding anything.
+    let cache_key = match (method, args) {
+        ("doc", []) => Some(MemberMetaKey::Doc(owner_id, field_ident)),
+        ("defaultValue", [CtValue::Type(ty)]) => {
+            Some(MemberMetaKey::DefaultValue(owner_id, field_ident, *ty))
         }
+        ("tag", [CtValue::Record(tag)]) => tag
+            .iter()
+            .find(|(k, _)| f.text(*k) == DECLARATION)
+            .and_then(|(_, v)| match v {
+                CtValue::Int(id) => Some(MemberMetaKey::Tag(owner_id, field_ident, EntityId::new(*id as i32))),
+                _ => None,
+            }),
+        _ => None,
+    };
+    if let Some(key) = cache_key
+        && let Some(cached) = f.s.member_meta_ct.get(&key)
+    {
+        return Ok(Some(cached.value().clone()));
     }
-    let Some(field) = field else { return Ok(None) };
+
+    let owner = *f.s.entities.get(owner_id);
+    let tree = f.tree(owner.file);
+    // O(1) cached `field_ident -> CST NodeId` map per struct (built once in O(N) instead of O(N^2) DFS).
+    let field_map = if let Some(existing) = f.s.member_field_nodes.get(&owner_id) {
+        std::sync::Arc::clone(existing.value())
+    } else {
+        let mut map = dark_lang_adt::map::FastMap::default();
+        let mut pending: SmallVec<[NodeId; 16]> = smallvec::smallvec![owner.node];
+        let tokens = f.tokens(owner.file);
+        while let Some(node) = pending.pop() {
+            if matches!(tree.kind(node), K::Field | K::UsingField) {
+                if let Some(tok) = tree.token(tree.child(node, 1)) {
+                    map.insert(tokens.get_identifier(tok), node);
+                }
+            } else {
+                pending.extend(tree.nodes(node));
+            }
+        }
+        let arc = std::sync::Arc::new(map);
+        f.s.member_field_nodes.insert(owner_id, std::sync::Arc::clone(&arc));
+        arc
+    };
+    let Some(&field) = field_map.get(&field_ident) else {
+        return Ok(None);
+    };
     let env = Env::new(owner.file);
     let Some(option) = f.s.well_known.option else { return Err(Stop::Failed) };
     let some = |value: CtValue| CtValue::VariantOf { ty: option, index: 1, payload: std::sync::Arc::from([value]) };
     let none = CtValue::Variant { ty: option, index: 0 };
-    match (method, args) {
+    let result = match (method, args) {
         ("doc", []) => {
             let text = crate::doc::extract::extract_node_doc(f.tokens(owner.file), tree, &f.s.common, None, field)
                 .map(|block| block.raw_markdown.trim().to_owned())
                 .unwrap_or_default();
-            Ok(Some(CtValue::Bytes(std::sync::Arc::from(text.as_bytes()))))
+            Some(CtValue::Bytes(std::sync::Arc::from(text.as_bytes())))
         }
         ("defaultValue", [CtValue::Type(ty)]) => {
             let written = tree.child(field, 3);
             if tree.kind(written) == K::None {
-                return Ok(Some(none));
+                Some(none)
+            } else {
+                Some(some(value_of(f, &env, written, *ty)?))
             }
-            Ok(Some(some(value_of(f, &env, written, *ty)?)))
         }
         ("tag", [CtValue::Record(tag)]) => {
-            let Some((_, CtValue::Int(tag))) = tag.iter().find(|(k, _)| f.text(*k) == DECLARATION) else { return Ok(None) };
+            let Some((_, CtValue::Int(tag))) = tag.iter().find(|(k, _)| f.text(*k) == DECLARATION) else {
+                return Ok(None);
+            };
             let tag = EntityId::new(*tag as i32);
             let attrs = tree.child(field, 0);
             if tree.kind(attrs) != K::Attrs {
-                return Ok(Some(none));
-            }
-            for group in tree.nodes(attrs).filter(|&g| tree.kind(g) == K::MetaAttrs) {
-                for mark in tree.nodes(group) {
-                    let path = if tree.kind(mark) == K::Call { tree.child(mark, 0) } else { mark };
-                    if named(f, &env, path)? == Some(tag) {
-                        return Ok(payload(f, &env, tag, mark)?.map(some).or(Some(none)));
+                Some(none)
+            } else {
+                let mut found = None;
+                'outer: for group in tree.nodes(attrs).filter(|&g| tree.kind(g) == K::MetaAttrs) {
+                    for mark in tree.nodes(group) {
+                        let path = if tree.kind(mark) == K::Call { tree.child(mark, 0) } else { mark };
+                        if named(f, &env, path)? == Some(tag) {
+                            found = payload(f, &env, tag, mark)?.map(some);
+                            break 'outer;
+                        }
                     }
                 }
+                Some(found.unwrap_or(none))
             }
-            Ok(Some(none))
         }
-        _ => Ok(None),
+        _ => None,
+    };
+    if let (Some(key), Some(val)) = (cache_key, &result) {
+        f.s.member_meta_ct.insert(key, val.clone());
     }
+    Ok(result)
 }
 
 /// `written` computed as a value of type `ty`: a `T` written for an `Option(T)` is its `.some`, as it is in code.

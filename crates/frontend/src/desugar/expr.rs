@@ -4048,6 +4048,7 @@ impl<'a> Desugarer<'a> {
             is_thin,
             contextless,
             inline_hint: false,
+            outline_key: None,
             body: child_body,
         });
 
@@ -4448,6 +4449,7 @@ impl<'a> Desugarer<'a> {
             is_thin: false,
             contextless: false,
             inline_hint: false,
+            outline_key: None,
             body: child_body,
         });
 

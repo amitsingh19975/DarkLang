@@ -23,7 +23,8 @@ use dark_lang_adt::map::FastMap;
 use smallvec::SmallVec;
 
 use super::core::{
-    Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Node, Place, Root,
+    Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Node,
+    OutlinedCol, OutlinedRoot, Place, Root,
 };
 use crate::ids::TypeId;
 use crate::session::Session;
@@ -373,6 +374,25 @@ impl<'a> DropPass<'a> {
                     match a {
                         Arg::Value(v) => self.collect_any_target_refs(*v, out),
                         Arg::Place(p) => self.place_target_refs(*p, out),
+                        _ => {}
+                    }
+                }
+            }
+            Kind::OutlinedLoop(ol) => {
+                for col in &ol.cols {
+                    match col {
+                        OutlinedCol::Invariant(Arg::Value(v)) => self.collect_any_target_refs(*v, out),
+                        OutlinedCol::Invariant(Arg::Place(p)) => self.place_target_refs(*p, out),
+                        OutlinedCol::FieldOffset { root: OutlinedRoot::Local(l), .. } => {
+                            if let Some(ti) = self.target_idx(DropTarget::Local(*l)) {
+                                out.insert(ti);
+                            }
+                        }
+                        OutlinedCol::FieldOffset { root: OutlinedRoot::Param(p), .. } => {
+                            if let Some(ti) = self.target_idx(DropTarget::Param(*p)) {
+                                out.insert(ti);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -807,6 +827,32 @@ impl<'a> DropPass<'a> {
                     match a {
                         Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
                         Arg::Place(p) => self.place_uses(*p, uses, moves, has_cf),
+                        _ => {}
+                    }
+                }
+            }
+            Kind::OutlinedLoop(ol) => {
+                if !matches!(ol.ret, super::core::OutlinedReturn::None) {
+                    *has_cf = true;
+                }
+                for col in &ol.cols {
+                    match col {
+                        OutlinedCol::Invariant(Arg::Value(v)) => {
+                            self.collect_uses_and_moves(*v, uses, moves, has_cf);
+                        }
+                        OutlinedCol::Invariant(Arg::Place(p)) => {
+                            self.place_uses(*p, uses, moves, has_cf);
+                        }
+                        OutlinedCol::FieldOffset { root: OutlinedRoot::Local(l), .. } => {
+                            if let Some(ti) = self.target_idx(DropTarget::Local(*l)) {
+                                uses.insert(ti);
+                            }
+                        }
+                        OutlinedCol::FieldOffset { root: OutlinedRoot::Param(p), .. } => {
+                            if let Some(ti) = self.target_idx(DropTarget::Param(*p)) {
+                                uses.insert(ti);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1472,6 +1518,7 @@ impl<'a> DropPass<'a> {
             | Kind::Break { .. }
             | Kind::Continue(_)
             | Kind::Return(_)
+            | Kind::OutlinedLoop(_)
             | Kind::Unreachable => {}
         }
     }

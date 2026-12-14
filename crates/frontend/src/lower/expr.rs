@@ -175,6 +175,28 @@ impl<'a> FnCx<'a> {
                         }
                     }
                 }
+                Kind::OutlinedLoop(ol) => {
+                    for col in &ol.cols {
+                        match col {
+                            crate::desugar::core::OutlinedCol::Invariant(Arg::Place(p)) => {
+                                if let Root::Local(l) = p.root {
+                                    need_ptr[l.0 as usize] = true;
+                                }
+                            }
+                            crate::desugar::core::OutlinedCol::FieldOffset {
+                                root: crate::desugar::core::OutlinedRoot::Local(l),
+                                is_deref: false,
+                                ..
+                            } => {
+                                need_ptr[l.0 as usize] = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let crate::desugar::core::OutlinedReturn::Valued { local, .. } = ol.ret {
+                        need_ptr[local.0 as usize] = true;
+                    }
+                }
                 Kind::Variant { .. } => {
                     let ety = self.concrete(node.ty);
                     self.ensure_enum_scratch(lw, b, node.at, ety)?;
@@ -1439,6 +1461,10 @@ impl<'a> FnCx<'a> {
             Kind::CallClosure { closure, args } => {
                 self.lower_call_closure(lw, b, source, at, ty, *closure, core.args(*args))
             }
+            Kind::OutlinedLoop(ol) => {
+                self.lower_outlined_loop(lw, b, source, at, ol)?;
+                Ok(None)
+            }
             Kind::WitnessVTable { concrete, trait_ty } => {
                 self.lower_witness_vtable(lw, b, at, *concrete, *trait_ty)
             }
@@ -2392,24 +2418,36 @@ impl<'a> FnCx<'a> {
                             contextless: false,
                         });
                         values.push(self.coerce_some_fn_to_fn(lw, b, source, at, *v, target_ty, fn_ty)?);
-                    } else if (arg_idx == 0 && self.s.is_view_receiver_by_ptr(f))
-                        || {
-                            let eff_mode = p_hdr
-                                .mode_binder
-                                .and_then(|slot| {
-                                    self.resolve_arg_mode_bind(args, crate::types::header::MODE_BINDERS + slot)
-                                        .map(crate::types::header::access_to_param_mode)
-                                })
-                                .unwrap_or(p_hdr.mode);
-                            super::types::param_mode_by_ptr(self.s, self.stages, h, eff_mode, target_ty, self.comptime_vm)
+                    } else {
+                        let eff_mode = p_hdr
+                            .mode_binder
+                            .and_then(|slot| {
+                                self.resolve_arg_mode_bind(args, crate::types::header::MODE_BINDERS + slot)
+                                    .map(crate::types::header::access_to_param_mode)
+                            })
+                            .unwrap_or(p_hdr.mode);
+                        let is_view_recv = arg_idx == 0 && self.s.is_view_receiver_by_ptr(f);
+                        if is_view_recv
+                            || super::types::param_mode_by_ptr(self.s, self.stages, h, eff_mode, target_ty, self.comptime_vm)
+                        {
+                            if self.ir(lw, at, target_ty)?.is_none() {
+                                continue;
+                            }
+                            let readonly = matches!(
+                                eff_mode,
+                                crate::types::header::Mode::Default | crate::types::header::Mode::In
+                            );
+                            if readonly
+                                && let Kind::Const(cv) = &core.node(*v).kind
+                                && let Some(ptr) = self.const_aggregate_ptr(lw, b, at, target_ty, cv)?
+                            {
+                                values.push(ptr);
+                            } else {
+                                values.push(self.lower_as_ptr(lw, b, source, at, *v)?);
+                            }
+                        } else if let Some(val) = self.lower(lw, b, source, *v)? {
+                            values.push(val);
                         }
-                    {
-                        if self.ir(lw, at, target_ty)?.is_none() {
-                            continue;
-                        }
-                        values.push(self.lower_as_ptr(lw, b, source, at, *v)?);
-                    } else if let Some(val) = self.lower(lw, b, source, *v)? {
-                        values.push(val);
                     }
                 }
                 // `inout`, `out`, and `@pinned` arguments always pass `!llvm.ptr` directly (zero copy).
@@ -4129,7 +4167,15 @@ impl<'a> FnCx<'a> {
         args: &[Arg],
     ) -> Result<Option<Value>, String> {
         let cl = &self.core.closures[closure as usize];
-        let cl_sym = format!("{}$cl{closure}", self.sym_name);
+        let default_sym = format!("{}$cl{closure}", self.sym_name);
+        let cl_sym = if let Some(key) = &cl.outline_key {
+            lw.outlined_helpers
+                .entry(key.clone())
+                .or_insert_with(|| default_sym.clone())
+                .clone()
+        } else {
+            default_sym
+        };
         let mut operands: SmallVec<[Value; 8]> = SmallVec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             let mode = cl.param_modes.get(i).copied().unwrap_or(crate::types::header::Mode::Default);
@@ -4151,7 +4197,17 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 Arg::Value(v) => {
-                    if let Some(val) = self.lower(lw, b, source, *v)? {
+                    let readonly = matches!(
+                        mode,
+                        crate::types::header::Mode::Default | crate::types::header::Mode::In
+                    );
+                    if by_ptr
+                        && readonly
+                        && let Kind::Const(cv) = &self.core.node(*v).kind
+                        && let Some(ptr) = self.const_aggregate_ptr(lw, b, at, pty, cv)?
+                    {
+                        operands.push(ptr);
+                    } else if let Some(val) = self.lower(lw, b, source, *v)? {
                         if by_ptr {
                             let ir_ty = self.ir(lw, at, pty)?.expect("sized by-ptr arg");
                             let one = b.const_int(b.i64(), 1);
@@ -4188,6 +4244,592 @@ impl<'a> FnCx<'a> {
         }
         let res = call.build();
         Ok(res.iter().next().copied())
+    }
+
+    /// Lowers `Kind::OutlinedLoop`: packs per-iteration field byte offsets and constant pointers
+    /// into a single deduplicated `.rodata` table and emits one runtime loop in exact declaration order.
+    fn lower_outlined_loop(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ol: &crate::desugar::core::OutlinedLoop,
+    ) -> Result<(), String> {
+        use crate::desugar::core::{CoreRange, OutlinedCol, OutlinedReturn, OutlinedRoot};
+        use dark_lang_dil::parser::ir::layout::layout_for;
+        use dark_lang_dil::vm::memory::put_uint;
+
+        let len = ol.len as usize;
+        let num_groups = ol.closures.len();
+        let has_group = num_groups > 1;
+        let ptr_ty = b.ptr();
+        let i8_ty = b.i8();
+        let i64_ty = b.i64();
+        let i1_ty = b.i1();
+        let little = self.s.build.target.is_little_endian();
+
+        // Resolve symbol names for all helper groups (honoring cross-monomorphization deduplication).
+        let mut cl_syms: SmallVec<[String; 8]> = SmallVec::with_capacity(num_groups);
+        for &cl_idx in &ol.closures {
+            let cl = &self.core.closures[cl_idx as usize];
+            let default_sym = format!("{}$cl{cl_idx}", self.sym_name);
+            let sym = if let Some(key) = &cl.outline_key {
+                lw.outlined_helpers
+                    .entry(key.clone())
+                    .or_insert_with(|| default_sym.clone())
+                    .clone()
+            } else {
+                default_sym
+            };
+            cl_syms.push(sym);
+        }
+
+        // Assign word slots in each `.rodata` table row for varying columns (`FieldOffset` and `ConstNodes`).
+        let mut word_count = usize::from(has_group);
+        let mut col_word: SmallVec<[Option<usize>; 8]> = SmallVec::with_capacity(ol.cols.len());
+        for col in &ol.cols {
+            match col {
+                OutlinedCol::Invariant(_) => col_word.push(None),
+                OutlinedCol::FieldOffset { .. } | OutlinedCol::ConstNodes(_) => {
+                    col_word.push(Some(word_count));
+                    word_count += 1;
+                }
+            }
+        }
+        let row_bytes = word_count * 8;
+
+        // Try serializing the entire `.rodata` table (skip in comptime VM mode `lw.reuse`).
+        let mut table_bytes = if !lw.reuse && row_bytes > 0 {
+            Some(vec![0u8; len * row_bytes])
+        } else {
+            None
+        };
+        let mut table_relocs: Vec<(u32, String, i64)> = Vec::new();
+        if let Some(ref mut bytes) = table_bytes {
+            if has_group {
+                for (j, &g) in ol.row_groups.iter().enumerate() {
+                    let off = j * row_bytes;
+                    put_uint(&mut bytes[off..off + 8], u128::from(g), little);
+                }
+            }
+            'pack: for (ci, col) in ol.cols.iter().enumerate() {
+                let Some(w) = col_word[ci] else { continue };
+                match col {
+                    OutlinedCol::Invariant(_) => {}
+                    OutlinedCol::FieldOffset { root_ty, fields, .. } => {
+                        let concrete_root = self.concrete(*root_ty);
+                        for (j, &fname) in fields.iter().enumerate() {
+                            let step = [crate::comptime::value::KeyPathStep::Field(fname)];
+                            let Ok(foff) = self.sizer_self().keypath_byte_offset(concrete_root, &step)
+                            else {
+                                table_bytes = None;
+                                break 'pack;
+                            };
+                            let off = j * row_bytes + w * 8;
+                            put_uint(&mut bytes[off..off + 8], u128::from(foff), little);
+                        }
+                    }
+                    OutlinedCol::ConstNodes(cids) => {
+                        for (j, &cid) in cids.iter().enumerate() {
+                            let cty = self.concrete(self.core.node(cid).ty);
+                            let Some(ir_ty) = self.ir(lw, at, cty)? else { continue };
+                            let Some(layout) = layout_for(self.s.rules, self.s.vm.context(), ir_ty.ir()) else {
+                                table_bytes = None;
+                                break 'pack;
+                            };
+                            let size = layout.size as usize;
+                            if size == 0 {
+                                continue;
+                            }
+                            let ct_val = match &self.core.node(cid).kind {
+                                Kind::Bytes(raw) => crate::comptime::value::CtValue::Bytes(raw.clone()),
+                                Kind::Const(v) => v.clone(),
+                                _ => {
+                                    table_bytes = None;
+                                    break 'pack;
+                                }
+                            };
+                            let mut cbytes = vec![0u8; size];
+                            let mut crelocs = Vec::new();
+                            if self
+                                .serialize_ct_into_bytes(lw, at, &mut cbytes, &mut crelocs, 0, cty, &ct_val)
+                                .is_err()
+                            {
+                                table_bytes = None;
+                                break 'pack;
+                            }
+                            let calign = layout.align.clamp(1, 16) as u32;
+                            let sym = lw.intern_const_global(cbytes, calign, crelocs);
+                            table_relocs.push(((j * row_bytes + w * 8) as u32, sym, 0));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback for comptime VM (`lw.reuse`) or unserializable constants: unroll direct calls.
+        let Some(bytes) = table_bytes else {
+            return self.lower_outlined_loop_unrolled_fallback(lw, b, source, at, ol);
+        };
+
+        let table_sym = lw.intern_const_global(bytes, 8, table_relocs);
+        let table_ptr = b
+            .op("llvm.mlir.addressof")
+            .attr("global_name", Attr::sym(&table_sym))
+            .result(ptr_ty)
+            .build()[0];
+
+        // Precompute loop-invariant arguments and base struct pointers ONCE before the loop.
+        enum PreCol {
+            InvVal(Option<Value>),
+            InvPtr(Option<Value>),
+            FieldBase(Value),
+            ConstTable,
+        }
+        let mut pre_cols: SmallVec<[PreCol; 8]> = SmallVec::with_capacity(ol.cols.len());
+        let first_cl = &self.core.closures[ol.closures[0] as usize];
+        for (ci, col) in ol.cols.iter().enumerate() {
+            match col {
+                OutlinedCol::Invariant(Arg::Value(v)) => {
+                    let pty = self.concrete(first_cl.params[ci]);
+                    let by_ptr = self.type_pass_by_ptr(pty);
+                    if by_ptr {
+                        if self.ir(lw, at, pty)?.is_none() {
+                            pre_cols.push(PreCol::InvPtr(None));
+                        } else {
+                            let ptr = self.lower_as_ptr(lw, b, source, at, *v)?;
+                            pre_cols.push(PreCol::InvPtr(Some(ptr)));
+                        }
+                    } else {
+                        pre_cols.push(PreCol::InvVal(self.lower(lw, b, source, *v)?));
+                    }
+                }
+                OutlinedCol::Invariant(Arg::Place(p)) => {
+                    let pty = self.concrete(first_cl.params[ci]);
+                    if self.ir(lw, at, pty)?.is_some() {
+                        let ptr = self.place_ptr(lw, b, source, at, p)?;
+                        pre_cols.push(PreCol::InvPtr(Some(ptr)));
+                    } else {
+                        pre_cols.push(PreCol::InvPtr(None));
+                    }
+                }
+                OutlinedCol::Invariant(_) => pre_cols.push(PreCol::InvVal(None)),
+                OutlinedCol::FieldOffset { root, root_ty, is_deref, .. } => {
+                    let base_ptr = if *is_deref {
+                        match *root {
+                            OutlinedRoot::Local(l) => self
+                                .read(b, l)
+                                .ok_or_else(|| self.not_yet(at, "deref local base pointer"))?,
+                            OutlinedRoot::Param(p) => {
+                                let pv = self
+                                    .params
+                                    .get(p as usize)
+                                    .copied()
+                                    .flatten()
+                                    .ok_or_else(|| self.not_yet(at, "deref param base pointer"))?;
+                                if self.param_by_ptr(p) {
+                                    b.op("llvm.load").operand(pv).result(ptr_ty).build()[0]
+                                } else {
+                                    pv
+                                }
+                            }
+                        }
+                    } else {
+                        let p = Place {
+                            root: match *root {
+                                OutlinedRoot::Local(l) => Root::Local(l),
+                                OutlinedRoot::Param(p) => Root::Param(p),
+                            },
+                            fields: CoreRange::EMPTY,
+                            ty: *root_ty,
+                        };
+                        self.place_ptr(lw, b, source, at, &p)?
+                    };
+                    pre_cols.push(PreCol::FieldBase(base_ptr));
+                }
+                OutlinedCol::ConstNodes(_) => pre_cols.push(PreCol::ConstTable),
+            }
+        }
+
+        let ret_ptr = match ol.ret {
+            OutlinedReturn::Valued { local, ty } => {
+                let p = Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty };
+                Some(self.place_ptr(lw, b, source, at, &p)?)
+            }
+            OutlinedReturn::None | OutlinedReturn::Void => None,
+        };
+
+        // Emit counted loop `for idx in 0..len`.
+        let zero = b.const_int(i64_ty, 0);
+        let one = b.const_int(i64_ty, 1);
+        let len_val = b.const_int(i64_ty, len as i64);
+        let stride_val = b.const_int(i64_ty, row_bytes as i64);
+
+        let hdr_bb = b.block(&[i64_ty]);
+        let body_bb = b.block(&[]);
+        let exit_bb = b.block(&[]);
+        let has_early_ret = !matches!(ol.ret, OutlinedReturn::None);
+        let after_call_bb = if has_group {
+            Some(if has_early_ret { b.block(&[i1_ty]) } else { b.block(&[]) })
+        } else {
+            None
+        };
+
+        b.br(hdr_bb, &[zero]);
+
+        // Header: `idx < len`
+        b.at(hdr_bb);
+        let idx = b.block_arg(hdr_bb, 0);
+        let cmp = b.cmpi(IntPredicate::Slt, idx, len_val);
+        b.cond_br(cmp, (body_bb, &[]), (exit_bb, &[]));
+
+        // Body: compute `row_ptr = table_ptr + idx * row_bytes`, load offsets & const ptrs.
+        b.at(body_bb);
+        let row_off = b.op("arith.muli").operand(idx).operand(stride_val).result(i64_ty).build()[0];
+        let row_ptr = b
+            .op("llvm.getelementptr")
+            .operand(table_ptr)
+            .operand(row_off)
+            .result(ptr_ty)
+            .attr("elem_type", Attr::ty(i8_ty))
+            .attr("inbounds", Attr::unit())
+            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+            .build()[0];
+
+        let load_word_ptr = |b: &mut Builder, w: usize| -> Value {
+            if w == 0 {
+                row_ptr
+            } else {
+                b.op("llvm.getelementptr")
+                    .operand(row_ptr)
+                    .result(ptr_ty)
+                    .attr("elem_type", Attr::ty(i8_ty))
+                    .attr("inbounds", Attr::unit())
+                    .attr("rawConstantIndices", Attr::List(vec![Attr::Int(((w * 8) as i64).into())]))
+                    .build()[0]
+            }
+        };
+
+        // Preload dynamic field pointers and constant pointers for this row.
+        let mut row_ptrs: SmallVec<[Option<Value>; 8]> = SmallVec::with_capacity(ol.cols.len());
+        for (ci, col) in ol.cols.iter().enumerate() {
+            match col {
+                OutlinedCol::Invariant(_) => row_ptrs.push(None),
+                OutlinedCol::FieldOffset { .. } => {
+                    let w = col_word[ci].unwrap();
+                    let wp = load_word_ptr(b, w);
+                    let foff = b.op("llvm.load").operand(wp).result(i64_ty).build()[0];
+                    let PreCol::FieldBase(base_ptr) = pre_cols[ci] else { unreachable!() };
+                    let fptr = b
+                        .op("llvm.getelementptr")
+                        .operand(base_ptr)
+                        .operand(foff)
+                        .result(ptr_ty)
+                        .attr("elem_type", Attr::ty(i8_ty))
+                        .attr("inbounds", Attr::unit())
+                        .attr(
+                            "rawConstantIndices",
+                            Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]),
+                        )
+                        .build()[0];
+                    row_ptrs.push(Some(fptr));
+                }
+                OutlinedCol::ConstNodes(_) => {
+                    let w = col_word[ci].unwrap();
+                    let wp = load_word_ptr(b, w);
+                    let cptr = b.op("llvm.load").operand(wp).result(ptr_ty).build()[0];
+                    row_ptrs.push(Some(cptr));
+                }
+            }
+        }
+
+        // Helper closure to emit a direct `func.call` to group `g` in the current block.
+        let emit_group_call = |fx: &mut Self,
+                               lw: &mut Lowerer,
+                               b: &mut Builder,
+                               g: usize|
+         -> Result<Option<Value>, String> {
+            let cl_idx = ol.closures[g];
+            let cl = &fx.core.closures[cl_idx as usize];
+            let mut ops: SmallVec<[Value; 8]> = SmallVec::with_capacity(ol.cols.len() + 1);
+            for (ci, col) in ol.cols.iter().enumerate() {
+                let pty = fx.concrete(cl.params[ci]);
+                let mode = cl
+                    .param_modes
+                    .get(ci)
+                    .copied()
+                    .unwrap_or(crate::types::header::Mode::Default);
+                let by_ptr = matches!(
+                    mode,
+                    crate::types::header::Mode::Inout | crate::types::header::Mode::Out
+                ) || fx.type_pass_by_ptr(pty);
+                let Some(ir_ty) = fx.ir(lw, at, pty)? else { continue };
+                match col {
+                    OutlinedCol::Invariant(_) => match pre_cols[ci] {
+                        PreCol::InvPtr(Some(p)) => {
+                            if by_ptr {
+                                ops.push(p);
+                            } else {
+                                ops.push(b.op("llvm.load").operand(p).result(ir_ty).build()[0]);
+                            }
+                        }
+                        PreCol::InvVal(Some(v)) => ops.push(v),
+                        _ => {}
+                    },
+                    OutlinedCol::FieldOffset { .. } | OutlinedCol::ConstNodes(_) => {
+                        let p = row_ptrs[ci].unwrap();
+                        if by_ptr {
+                            ops.push(p);
+                        } else {
+                            ops.push(b.op("llvm.load").operand(p).result(ir_ty).build()[0]);
+                        }
+                    }
+                }
+            }
+            if let Some(rp) = ret_ptr {
+                ops.push(rp);
+            }
+            let mut call = b.op("func.call").attr("callee", Attr::sym(&cl_syms[g]));
+            for op in ops {
+                call = call.operand(op);
+            }
+            if has_early_ret {
+                call = call.result(i1_ty);
+            }
+            Ok(call.build().iter().next().copied())
+        };
+
+        let early_ret_val = if !has_group {
+            emit_group_call(self, lw, b, 0)?
+        } else {
+            let gid = b.op("llvm.load").operand(row_ptr).result(i64_ty).build()[0];
+            let join_bb = after_call_bb.unwrap();
+            let mut call_bbs: SmallVec<[Block; 8]> = SmallVec::with_capacity(num_groups);
+            for _ in 0..num_groups {
+                call_bbs.push(b.block(&[]));
+            }
+            for g in 0..num_groups {
+                if g + 1 == num_groups {
+                    b.br(call_bbs[g], &[]);
+                } else {
+                    let g_const = b.const_int(i64_ty, g as i64);
+                    let is_g = b.cmpi(IntPredicate::Eq, gid, g_const);
+                    let next_check = b.block(&[]);
+                    b.cond_br(is_g, (call_bbs[g], &[]), (next_check, &[]));
+                    b.at(next_check);
+                }
+            }
+            for (g, &cbb) in call_bbs.iter().enumerate() {
+                b.at(cbb);
+                let res = emit_group_call(self, lw, b, g)?;
+                if let Some(rv) = res {
+                    b.br(join_bb, &[rv]);
+                } else {
+                    b.br(join_bb, &[]);
+                }
+            }
+            b.at(join_bb);
+            if has_early_ret { Some(b.block_arg(join_bb, 0)) } else { None }
+        };
+
+        // Early return check + loop backedge.
+        if let Some(er) = early_ret_val {
+            let ret_bb = b.block(&[]);
+            let cont_bb = b.block(&[]);
+            b.cond_br(er, (ret_bb, &[]), (cont_bb, &[]));
+
+            b.at(ret_bb);
+            match ol.ret {
+                OutlinedReturn::Void => {
+                    b.ret(&[]);
+                }
+                OutlinedReturn::Valued { ty, .. } => {
+                    let rp = ret_ptr.unwrap();
+                    let rty = self.concrete(ty);
+                    if self.returns_ptr() {
+                        b.ret(&[rp]);
+                    } else if let Some(rir) = self.ir(lw, at, rty)? {
+                        let rv = b.op("llvm.load").operand(rp).result(rir).build()[0];
+                        b.ret(&[rv]);
+                    } else {
+                        b.ret(&[]);
+                    }
+                }
+                OutlinedReturn::None => unreachable!(),
+            }
+
+            b.at(cont_bb);
+        }
+        let next = b.op("arith.addi").operand(idx).operand(one).result(i64_ty).build()[0];
+        b.br(hdr_bb, &[next]);
+
+        b.at(exit_bb);
+        Ok(())
+    }
+
+    /// Fallback unrolled lowering for `Kind::OutlinedLoop` in comptime VM mode (`lw.reuse`) or when
+    /// a constant column cannot be serialized into static `.rodata` bytes.
+    fn lower_outlined_loop_unrolled_fallback(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ol: &crate::desugar::core::OutlinedLoop,
+    ) -> Result<(), String> {
+        use crate::desugar::core::{CoreRange, OutlinedCol, OutlinedReturn, OutlinedRoot};
+        let ret_ty = match ol.ret {
+            OutlinedReturn::None => self.s.types.intern(Type::Unit),
+            OutlinedReturn::Void | OutlinedReturn::Valued { .. } => self
+                .s
+                .well_known
+                .default_bool
+                .and_then(|wk| match self.s.entities.header(wk) {
+                    Some(crate::types::header::Header::Constant(crate::comptime::value::CtValue::Type(t))) => Some(*t),
+                    _ => None,
+                })
+                .unwrap_or_else(|| self.s.types.intern(Type::Unit)),
+        };
+        let ret_ptr = match ol.ret {
+            OutlinedReturn::Valued { local, ty } => {
+                let p = Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty };
+                Some(self.place_ptr(lw, b, source, at, &p)?)
+            }
+            OutlinedReturn::None | OutlinedReturn::Void => None,
+        };
+        let ptr_ty = b.ptr();
+        for j in 0..ol.len as usize {
+            let g = if ol.row_groups.is_empty() { 0 } else { ol.row_groups[j] as usize };
+            let cl_idx = ol.closures[g];
+            let cl = &self.core.closures[cl_idx as usize];
+            let cl_sym = format!("{}$cl{cl_idx}", self.sym_name);
+            let mut operands: SmallVec<[Value; 8]> = SmallVec::with_capacity(ol.cols.len() + 1);
+            for (ci, col) in ol.cols.iter().enumerate() {
+                let pty = self.concrete(cl.params[ci]);
+                let mode = cl
+                    .param_modes
+                    .get(ci)
+                    .copied()
+                    .unwrap_or(crate::types::header::Mode::Default);
+                let by_ptr = matches!(
+                    mode,
+                    crate::types::header::Mode::Inout | crate::types::header::Mode::Out
+                ) || self.type_pass_by_ptr(pty);
+                let Some(ir_ty) = self.ir(lw, at, pty)? else { continue };
+                match col {
+                    OutlinedCol::Invariant(Arg::Value(v)) => {
+                        if by_ptr {
+                            operands.push(self.lower_as_ptr(lw, b, source, at, *v)?);
+                        } else if let Some(val) = self.lower(lw, b, source, *v)? {
+                            operands.push(val);
+                        }
+                    }
+                    OutlinedCol::Invariant(Arg::Place(p)) => {
+                        let ptr = self.place_ptr(lw, b, source, at, p)?;
+                        if by_ptr {
+                            operands.push(ptr);
+                        } else {
+                            operands.push(b.op("llvm.load").operand(ptr).result(ir_ty).build()[0]);
+                        }
+                    }
+                    OutlinedCol::Invariant(_) => {}
+                    OutlinedCol::FieldOffset { root, root_ty, is_deref, fields, .. } => {
+                        let base_ptr = if *is_deref {
+                            match *root {
+                                OutlinedRoot::Local(l) => self
+                                    .read(b, l)
+                                    .ok_or_else(|| self.not_yet(at, "deref local base pointer"))?,
+                                OutlinedRoot::Param(p) => {
+                                    let pv = self
+                                        .params
+                                        .get(p as usize)
+                                        .copied()
+                                        .flatten()
+                                        .ok_or_else(|| self.not_yet(at, "deref param base pointer"))?;
+                                    if self.param_by_ptr(p) {
+                                        b.op("llvm.load").operand(pv).result(ptr_ty).build()[0]
+                                    } else {
+                                        pv
+                                    }
+                                }
+                            }
+                        } else {
+                            let p = Place {
+                                root: match *root {
+                                    OutlinedRoot::Local(l) => Root::Local(l),
+                                    OutlinedRoot::Param(p) => Root::Param(p),
+                                },
+                                fields: CoreRange::EMPTY,
+                                ty: *root_ty,
+                            };
+                            self.place_ptr(lw, b, source, at, &p)?
+                        };
+                        let fptr = self.gep_field_offset(b, at, base_ptr, self.concrete(*root_ty), &[fields[j]])?;
+                        if by_ptr {
+                            operands.push(fptr);
+                        } else {
+                            operands.push(b.op("llvm.load").operand(fptr).result(ir_ty).build()[0]);
+                        }
+                    }
+                    OutlinedCol::ConstNodes(cids) => {
+                        if let Some(val) = self.lower(lw, b, source, cids[j])? {
+                            if by_ptr {
+                                let one = b.const_int(b.i64(), 1);
+                                let slot = b
+                                    .op("llvm.alloca")
+                                    .operand(one)
+                                    .attr("elem_type", Attr::ty(ir_ty))
+                                    .result(ptr_ty)
+                                    .build()[0];
+                                b.op("llvm.store").operand(val).operand(slot).build();
+                                operands.push(slot);
+                            } else {
+                                operands.push(val);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(rp) = ret_ptr {
+                operands.push(rp);
+            }
+            let res_ir = self.ir(lw, at, self.concrete(ret_ty))?;
+            let mut call = b.op("func.call").attr("callee", Attr::sym(&cl_sym));
+            for op in operands {
+                call = call.operand(op);
+            }
+            if let Some(r) = res_ir {
+                call = call.result(r);
+            }
+            let built = call.build();
+            if let Some(er) = built.iter().next().copied()
+                && !matches!(ol.ret, OutlinedReturn::None)
+            {
+                let ret_bb = b.block(&[]);
+                let next_bb = b.block(&[]);
+                b.cond_br(er, (ret_bb, &[]), (next_bb, &[]));
+                b.at(ret_bb);
+                match ol.ret {
+                    OutlinedReturn::Void => b.ret(&[]),
+                    OutlinedReturn::Valued { ty, .. } => {
+                        let rp = ret_ptr.unwrap();
+                        let rty = self.concrete(ty);
+                        if self.returns_ptr() {
+                            b.ret(&[rp]);
+                        } else if let Some(rir) = self.ir(lw, at, rty)? {
+                            let rv = b.op("llvm.load").operand(rp).result(rir).build()[0];
+                            b.ret(&[rv]);
+                        } else {
+                            b.ret(&[]);
+                        }
+                    }
+                    OutlinedReturn::None => unreachable!(),
+                }
+                b.at(next_bb);
+            }
+        }
+        Ok(())
     }
 
     /// Lowers `Kind::MakeClosure`: packs captured env values/pointers into a stack env slot (or null when
