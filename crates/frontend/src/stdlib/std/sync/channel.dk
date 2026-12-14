@@ -318,19 +318,12 @@ extend Sender($T) {
     send :: fn(in self, value: move T) -> Result((), SendError(T))
     where Move(T) {
         cur := value
-        out: Result((), SendError(T)) = .ok(())
-        done := false
         spin: u32 = 0u32
-        while !done && spin < SPIN_LIMIT {
-            r := self.trySend(move cur)
-            if r is .ok(_) {
-                out = .ok(())
-                done = true
-            } else if r is .err(e) {
-                if e is .closed(v) {
-                    out = .err(.{ value = v })
-                    done = true
-                } else if e is .full(v) {
+        while spin < SPIN_LIMIT {
+            match self.trySend(move cur) {
+                .ok(_) => return .ok(()),
+                .err(.closed(v)) => return .err(.{ value = v }),
+                .err(.full(v)) => {
                     cur = v
                     spinLoopHint()
                     spin += 1u32
@@ -338,27 +331,26 @@ extend Sender($T) {
             }
         }
         p := self.ptr
-        while !done {
+        while true {
             sig := unsafe { p.*.sendSignal.load(.acquire) }
             _ = unsafe { p.*.sendWaiters.fetchAdd(1u32, .seqCst) }
-            r := self.trySend(move cur)
-            if r is .ok(_) {
-                _ = unsafe { p.*.sendWaiters.fetchSub(1u32, .seqCst) }
-                out = .ok(())
-                done = true
-            } else if r is .err(e) {
-                if e is .closed(v) {
+            match self.trySend(move cur) {
+                .ok(_) => {
                     _ = unsafe { p.*.sendWaiters.fetchSub(1u32, .seqCst) }
-                    out = .err(.{ value = v })
-                    done = true
-                } else if e is .full(v) {
+                    return .ok(())
+                }
+                .err(.closed(v)) => {
+                    _ = unsafe { p.*.sendWaiters.fetchSub(1u32, .seqCst) }
+                    return .err(.{ value = v })
+                }
+                .err(.full(v)) => {
                     cur = v
                     unsafe { futex.wait(p.*.sendSignal, sig) }
                     _ = unsafe { p.*.sendWaiters.fetchSub(1u32, .seqCst) }
                 }
             }
         }
-        return out
+        return .err(.{ value = cur })
     }
 
     /// Explicitly closes the channel, waking all parked senders and receivers.

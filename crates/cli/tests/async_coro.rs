@@ -374,3 +374,144 @@ main :: fn() {
 "#,
     );
 }
+
+#[test]
+fn async_sync_primitives_work() {
+    run_dark(
+        r#"
+use std.core.assert.assert
+use std.core.ptr.Ptr
+use std.sync.channel.{ bounded, Sender, Receiver }
+use std.sync.latch.Latch
+use std.sync.mutex.Mutex
+use std.sync.semaphore.Semaphore
+use std.time.ms
+async :: use std.async
+
+producer :: fn(in tx: Sender(i64), n: i64) -> i64 {
+    i: i64 = 0i64
+    while i < n {
+        match tx.send(i) {
+            .ok(_) => {}
+            .err(_) => return -1i64,
+        }
+        i += 1i64
+    }
+    tx.close()
+    return n
+}
+
+consumer :: fn(in rx: Receiver(i64)) -> i64 {
+    sum: i64 = 0i64
+    while rx.recv() is .ok(v) {
+        sum = sum + v
+    }
+    return sum
+}
+
+mutexWorker :: fn(mPtr: Ptr(Mutex(i64)), iters: i64) -> i64 {
+    i: i64 = 0i64
+    while i < iters {
+        g := unsafe { mPtr.*.lock() }
+        cur := g.*
+        async.yieldNow()
+        g.* = cur + 1i64
+        i += 1i64
+    }
+    return iters
+}
+
+semWorker :: fn(sPtr: Ptr(Semaphore), activePtr: Ptr(i64), maxPtr: Ptr(i64)) -> i64 {
+    unsafe { sPtr.*.acquire() }
+    cur := unsafe { activePtr.read() } + 1i64
+    unsafe { activePtr.write(cur) }
+    if cur > unsafe { maxPtr.read() } {
+        unsafe { maxPtr.write(cur) }
+    }
+    async.sleep(10ms)
+    unsafe { activePtr.write(unsafe { activePtr.read() } - 1i64) }
+    unsafe { sPtr.*.release() }
+    return 1i64
+}
+
+main :: fn() {
+    // 1. Unified std.sync.Latch inside async.run (single thread, zero OS futex block!)
+    latchOk := async.run {
+        latch := Latch.new(2u32)
+        lPtr := Ptr.of(latch)
+        pair := async.all(
+            {
+                unsafe { lPtr.*.wait() }
+                100i64
+            },
+            {
+                async.yieldNow()
+                unsafe { lPtr.*.countDown() }
+                async.yieldNow()
+                unsafe { lPtr.*.countDown() }
+                200i64
+            },
+        )
+        pair.0 == 100i64 && pair.1 == 200i64
+    }
+    assert(latchOk)
+
+    // 2. Unified std.sync.Semaphore: caps concurrency at 2 across 4 tasks
+    semOk := async.run {
+        sem := Semaphore.new(2u32)
+        active: i64 = 0i64
+        maxActive: i64 = 0i64
+        sPtr := Ptr.of(sem)
+        aPtr := Ptr.of(active)
+        mPtr := Ptr.of(maxActive)
+        done := async.scope { |s|
+            t1 := s.async { semWorker(sPtr, aPtr, mPtr) }
+            t2 := s.async { semWorker(sPtr, aPtr, mPtr) }
+            t3 := s.async { semWorker(sPtr, aPtr, mPtr) }
+            t4 := s.async { semWorker(sPtr, aPtr, mPtr) }
+            t1.await() + t2.await() + t3.await() + t4.await()
+        }
+        assert(done == 4i64)
+        assert(maxActive == 2i64)
+        assert(active == 0i64)
+        assert(sem.availablePermits() == 2u32)
+        true
+    }
+    assert(semOk)
+
+    // 3. Unified std.sync.Mutex: RAII MutexGuard held across async.yieldNow()!
+    mutexOk := async.run {
+        m := Mutex(i64).new(0i64)
+        mPtr := Ptr.of(m)
+        pair := async.all(
+            { mutexWorker(mPtr, 25i64) },
+            { mutexWorker(mPtr, 25i64) },
+        )
+        assert(pair.0 == 25i64 && pair.1 == 25i64)
+        g := m.lock()
+        assert(g.* == 50i64)
+        true
+    }
+    assert(mutexOk)
+
+    // 4. Unified std.sync.channel.bounded: backpressure (cap = 2, 20 items) + close + recvTimeout!
+    chanOk := async.run {
+        ch := bounded(i64, 2usize)
+        pair := async.all(
+            { producer(ch.tx, 20i64) },
+            { consumer(ch.rx) },
+        )
+        assert(pair.0 == 20i64)
+        assert(pair.1 == 190i64)
+
+        // recvTimeout on empty open bounded channel uses async timer wheel (zero OS thread block!)
+        ch2 := bounded(i64, 2usize)
+        timedOut := ch2.rx.recvTimeout(15ms)
+        assert(timedOut is .err(.timeout))
+        true
+    }
+    assert(chanOk)
+}
+"#,
+    );
+}

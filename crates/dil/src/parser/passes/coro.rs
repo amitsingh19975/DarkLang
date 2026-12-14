@@ -672,7 +672,14 @@ fn split_generator(cx: &mut PassCx<'_>, func: OpId) -> PassResult {
                 let is_const = ed.module().op(cur).flags.contains(crate::parser::ir::flags::OpFlags::IS_CONST);
                 if op_id == LlvmOp::ALLOCA && ed.module().op(cur).results.len() == 1 {
                     let res = ed.module().op(cur).results[0].0;
-                    if crosses(res, b, Some(pos)) {
+                    // Promote if used across a suspend point OR if its address escapes (e.g.
+                    // `Ptr.of(local)` captured by a spawned async closure or passed to a call).
+                    let escapes = uses.uses_of(res).iter().any(|site| {
+                        let u = ed.module().op(site.op);
+                        !(u.op_id == LlvmOp::LOAD
+                            || (u.op_id == LlvmOp::STORE && site.slot == UseSlot::Operand(1)))
+                    });
+                    if crosses(res, b, Some(pos)) || escapes {
                         if let Some(elem_ty) = alloca_elem_type(ed.module(), ctx, cur) {
                             if let Some(lay) = layout_for(rules, ctx, elem_ty) {
                                 if lay.size > 0 {
@@ -1146,7 +1153,7 @@ fn split_async_func(
     }
     let blocks: Vec<BlockId> = cx.module().region(region).blocks.to_vec();
     let mut susp_points: Vec<SuspPoint> = Vec::new();
-    let mut block_first_susp: AHashMap<BlockId, usize> = AHashMap::new();
+    let mut block_susps: AHashMap<BlockId, Vec<usize>> = AHashMap::new();
     for &b in &blocks {
         let mut cur = cx.module().block(b).head;
         let mut idx = 0usize;
@@ -1154,7 +1161,7 @@ fn split_async_func(
             let id = cx.module().op(cur).op_id;
             if id == CoroOp::SUSPEND {
                 susp_points.push(SuspPoint::Suspend(cur));
-                block_first_susp.entry(b).or_insert(idx);
+                block_susps.entry(b).or_default().push(idx);
             } else if id == FuncOp::CALL || id == FuncOp::CALL_INDIRECT {
                 let is_susp_call = if id == FuncOp::CALL {
                     callee_name(cx.module(), ctx, cur).is_some_and(|name_id| {
@@ -1186,7 +1193,7 @@ fn split_async_func(
                         None
                     };
                     susp_points.push(SuspPoint::Call { op: cur, ret_off: call_ret });
-                    block_first_susp.entry(b).or_insert(idx);
+                    block_susps.entry(b).or_default().push(idx);
                 }
             }
             cur = cx.module().op(cur).next;
@@ -1221,16 +1228,16 @@ fn split_async_func(
         let ed = cx.edit()?;
         let uses = ed.uses();
         let crosses = |val: ValueId, def_block: BlockId, def_pos: Option<usize>| -> bool {
-            let susp_in_def = block_first_susp.get(&def_block).copied();
+            let susps_in_def = block_susps.get(&def_block);
             for site in uses.uses_of(val) {
                 let ublock = ed.module().op(site.op).parent;
                 if ublock != def_block {
                     return true;
                 }
-                if let (Some(dp), Some(sp), Some(up)) =
-                    (def_pos, susp_in_def, op_pos_in_block(ed.module(), def_block, site.op))
+                if let (Some(dp), Some(sps), Some(up)) =
+                    (def_pos, susps_in_def, op_pos_in_block(ed.module(), def_block, site.op))
                 {
-                    if dp < sp && up > sp {
+                    if sps.iter().any(|&sp| dp < sp && up > sp) {
                         return true;
                     }
                 }
@@ -1268,7 +1275,14 @@ fn split_async_func(
                     .contains(crate::parser::ir::flags::OpFlags::IS_CONST);
                 if op_id == LlvmOp::ALLOCA && ed.module().op(cur).results.len() == 1 {
                     let res = ed.module().op(cur).results[0].0;
-                    if crosses(res, b, Some(pos)) {
+                    // Promote if used across a suspend point OR if its address escapes (e.g.
+                    // `Ptr.of(local)` captured by a spawned async closure or passed to a call).
+                    let escapes = uses.uses_of(res).iter().any(|site| {
+                        let u = ed.module().op(site.op);
+                        !(u.op_id == LlvmOp::LOAD
+                            || (u.op_id == LlvmOp::STORE && site.slot == UseSlot::Operand(1)))
+                    });
+                    if crosses(res, b, Some(pos)) || escapes {
                         if let Some(elem_ty) = alloca_elem_type(ed.module(), ctx, cur) {
                             if let Some(lay) = layout_for(rules, ctx, elem_ty) {
                                 if lay.size > 0 {

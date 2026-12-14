@@ -12,6 +12,7 @@ use std.core.base
 use std.core.compiler.{ target, info }
 use std.core.ptr.{ Ptr }
 use std.core.time.{ Duration, NANOS_PER_SEC }
+async :: use std.async
 raw :: use std.os.raw
 
 /// Parks the calling thread while `atom.load(.relaxed) == expected`.
@@ -19,6 +20,12 @@ raw :: use std.os.raw
 /// May return spuriously; callers must always re-check their condition in a loop.
 @inline
 wait :: fn(atom: in Atomic(u32), expected: u32) {
+    if async.isActive() {
+        if atom.load(.relaxed) == expected {
+            _ = async.parkAddr(Ptr.of(atom).addr())
+        }
+        return
+    }
     addr := Ptr.of(atom).cast(u32)
     #if target().isApple() && info().linkLibc {
         op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
@@ -59,6 +66,12 @@ wait :: fn(atom: in Atomic(u32), expected: u32) {
 waitTimeout :: fn(atom: in Atomic(u32), expected: u32, timeout: Duration) -> bool {
     if timeout.totalNanos == 0u128 {
         return atom.load(.relaxed) != expected
+    }
+    if async.isActive() {
+        if atom.load(.relaxed) != expected {
+            return true
+        }
+        return async.parkAddrTimeout(Ptr.of(atom).addr(), timeout)
     }
     addr := Ptr.of(atom).cast(u32)
     #if target().isApple() && info().linkLibc {
@@ -117,6 +130,10 @@ waitTimeout :: fn(atom: in Atomic(u32), expected: u32, timeout: Duration) -> boo
 /// Wakes at most one thread currently parked on [`atom`].
 @inline
 wakeOne :: fn(atom: in Atomic(u32)) {
+    if async.isActive() {
+        async.wakeOneAddr(Ptr.of(atom).addr())
+        return
+    }
     addr := Ptr.of(atom).cast(u32)
     #if target().isApple() && info().linkLibc {
         op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
@@ -141,6 +158,10 @@ wakeOne :: fn(atom: in Atomic(u32)) {
 /// Wakes all threads currently parked on [`atom`].
 @inline
 wakeAll :: fn(atom: in Atomic(u32)) {
+    if async.isActive() {
+        async.wakeAllAddr(Ptr.of(atom).addr())
+        return
+    }
     addr := Ptr.of(atom).cast(u32)
     #if target().isApple() && info().linkLibc {
         op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_WAKE_ALL | raw.ULF_NO_ERRNO

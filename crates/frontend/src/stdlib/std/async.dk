@@ -163,6 +163,12 @@ IoWaiter :: struct {
     taskAddr: u64,
 }
 
+@private(file)
+AddrWaiter :: struct {
+    addr: u64,
+    taskAddr: u64,
+}
+
 /// Per-`run` cooperative executor state stored via `context.asyncRuntime`.
 @private(file)
 AsyncRuntime :: struct: ~Copy, ~Move {
@@ -175,6 +181,7 @@ AsyncRuntime :: struct: ~Copy, ~Move {
     readyHead: usize,
     timers: Vec(TimerEntry),
     ioWaiters: Vec(IoWaiter),
+    addrWaiters: Vec(AddrWaiter),
     reactorFd: i32,
     /// Intrusive O(1) free-list slab pools for coroutine frames (32B, 64B, 128B).
     pool32: u64,
@@ -219,6 +226,7 @@ extend AsyncRuntime {
         readyHead = 0usize,
         timers = Vec(TimerEntry).new(),
         ioWaiters = Vec(IoWaiter).new(),
+        addrWaiters = Vec(AddrWaiter).new(),
         reactorFd = -1i32,
         pool32 = 0u64,
         pool64 = 0u64,
@@ -347,6 +355,72 @@ extend AsyncRuntime {
                 self.enqueue(taskPtr)
             }
             j += 1usize
+        }
+        // Wake cancelled address-keyed waiters (std.sync.futex: Mutex, Semaphore, Channel, etc.).
+        k: usize = 0usize
+        while k < self.addrWaiters.len() {
+            tAddr := self.addrWaiters[k].taskAddr
+            taskPtr := unsafe { Ptr(u8).fromAddr(tAddr) }
+            if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+                self.removeAddrWaiterAt(k)
+                self.enqueue(taskPtr)
+            } else {
+                k += 1usize
+            }
+        }
+    }
+
+    @private(file)
+    removeAddrWaiterAt :: fn(inout self, idx: usize) {
+        // Preserve FIFO order for fair waking of futex waiters.
+        i := idx
+        lastIdx := self.addrWaiters.len() - 1usize
+        while i < lastIdx {
+            self.addrWaiters[i] = self.addrWaiters[i + 1usize]
+            i += 1usize
+        }
+        _ = self.addrWaiters.pop()
+    }
+
+    @private(file)
+    removeAddrWaiterByTask :: fn(inout self, addr: u64, taskAddr: u64) -> bool {
+        i: usize = 0usize
+        while i < self.addrWaiters.len() {
+            w := self.addrWaiters[i]
+            if w.addr == addr && w.taskAddr == taskAddr {
+                self.removeAddrWaiterAt(i)
+                return true
+            }
+            i += 1usize
+        }
+        return false
+    }
+
+    @private(file)
+    wakeOneOnAddr :: fn(inout self, addr: u64) {
+        i: usize = 0usize
+        while i < self.addrWaiters.len() {
+            w := self.addrWaiters[i]
+            if w.addr == addr {
+                self.removeAddrWaiterAt(i)
+                self.enqueue(unsafe { Ptr(u8).fromAddr(w.taskAddr) })
+                return
+            }
+            i += 1usize
+        }
+    }
+
+    @private(file)
+    wakeAllOnAddr :: fn(inout self, addr: u64) {
+        i: usize = 0usize
+        while i < self.addrWaiters.len() {
+            w := self.addrWaiters[i]
+            if w.addr == addr {
+                self.removeAddrWaiterAt(i)
+                self.enqueue(unsafe { Ptr(u8).fromAddr(w.taskAddr) })
+            } else {
+                i += 1usize
+            }
         }
     }
 
@@ -927,6 +1001,88 @@ waitWritable :: fn(fd: i32) -> bool {
         return !unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
     }
     return true
+}
+
+/// Parks the current coroutine on address [`addr`] until woken by [`wakeOneAddr`] /
+/// [`wakeAllAddr`] or cancelled. Used by `std.sync.futex` so all `std.sync` primitives
+/// (`Mutex`, `RwLock`, `Semaphore`, `Condvar`, `Barrier`, `Latch`, `Once`, `Channel`)
+/// work seamlessly without blocking the executor thread inside [`run`].
+parkAddr :: fn(addr: u64) -> bool {
+    rtPtr := match context.asyncRuntime {
+        .some(p) => p,
+        .none => return true,
+    }
+    rt := rtPtr.cast(AsyncRuntime)
+    if unsafe { rt.*.currentTask } is .some(taskPtr) {
+        if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+            return false
+        }
+        tAddr := taskPtr.addr()
+        unsafe {
+            rt.*.addrWaiters.push(AddrWaiter.{ addr = addr, taskAddr = tAddr })
+            rt.*.parked = true
+        }
+        #ir -> () {
+            coro.suspend
+        }
+        _ = unsafe { rt.*.removeAddrWaiterByTask(addr, tAddr) }
+        return !unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
+    }
+    return true
+}
+
+/// Parks the current coroutine on address [`addr`] up to [`dur`].
+///
+/// Returns `true` if woken by [`wakeOneAddr`] / [`wakeAllAddr`], or `false` if [`dur`]
+/// elapsed or the task was cancelled.
+parkAddrTimeout :: fn(addr: u64, dur: Duration) -> bool {
+    rtPtr := match context.asyncRuntime {
+        .some(p) => p,
+        .none => return false,
+    }
+    ns := dur.asNanos()
+    if ns == 0u128 {
+        return false
+    }
+    rt := rtPtr.cast(AsyncRuntime)
+    if unsafe { rt.*.currentTask } is .some(taskPtr) {
+        if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+            return false
+        }
+        tAddr := taskPtr.addr()
+        deadline := Instant.now().rawNanos() + ns
+        unsafe {
+            rt.*.addrWaiters.push(AddrWaiter.{ addr = addr, taskAddr = tAddr })
+            rt.*.pushTimer(deadline, taskPtr)
+            rt.*.parked = true
+        }
+        #ir -> () {
+            coro.suspend
+        }
+        // If our entry is still in `addrWaiters`, we woke via timer or cancellation (not wakeAddr).
+        wasStillWaiting := unsafe { rt.*.removeAddrWaiterByTask(addr, tAddr) }
+        if wasStillWaiting || unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+            return false
+        }
+        return true
+    }
+    return false
+}
+
+/// Wakes the first coroutine parked on [`addr`] in FIFO order.
+@inline
+wakeOneAddr :: fn(addr: u64) {
+    if context.asyncRuntime is .some(rtPtr) {
+        unsafe { rtPtr.cast(AsyncRuntime).*.wakeOneOnAddr(addr) }
+    }
+}
+
+/// Wakes all coroutines parked on [`addr`].
+@inline
+wakeAllAddr :: fn(addr: u64) {
+    if context.asyncRuntime is .some(rtPtr) {
+        unsafe { rtPtr.cast(AsyncRuntime).*.wakeAllOnAddr(addr) }
+    }
 }
 
 /// Executes [`body`] on a stackless cooperative async runtime until completion and returns its result.
