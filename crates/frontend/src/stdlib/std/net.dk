@@ -20,6 +20,7 @@ use std.core.time.{ Duration, NANOS_PER_SEC }
 use.export std.io.{ IoError, IoErrorKind, Reader, Writer, fdReader, fdWriter }
 use std.os.error.{ OsError }
 use std.os.fd.{ BorrowedFd }
+async :: use std.async
 raw :: use std.os.raw
 
 // =================================================================================================
@@ -417,13 +418,39 @@ using #if target().isUnix() && info().linkLibc {
     }
 
     @private(file)
+    @inline
+    isWouldBlock :: fn(err: i32) -> bool = err == raw.EAGAIN || err == raw.EWOULDBLOCK
+
+    @private(file)
+    @inline
+    recvFlags :: fn() -> i32 {
+        #if target().isApple() || target().isBsd() || target().os == .linux || target().os == .android {
+            if async.isActive() {
+                return raw.MSG_DONTWAIT
+            }
+        }
+        return 0i32
+    }
+
+    @private(file)
+    @inline
+    asyncSendFlags :: fn() -> i32 {
+        #if target().isApple() || target().isBsd() || target().os == .linux || target().os == .android {
+            if async.isActive() {
+                return sendFlags() | raw.MSG_DONTWAIT
+            }
+        }
+        return sendFlags()
+    }
+
+    @private(file)
     setFdNonblocking :: fn(fd: i32, nonblocking: bool) -> Result((), IoError) {
-        flags := unsafe { raw.fcntl(fd, raw.F_GETFL, 0i32) }
+        flags := unsafe { raw.fcntl(fd, raw.F_GETFL, 0isize) }
         if flags < 0i32 {
             return .err(IoError.from(OsError.last()))
         }
         next := if nonblocking { flags | raw.O_NONBLOCK } else { flags & ~raw.O_NONBLOCK }
-        if unsafe { raw.fcntl(fd, raw.F_SETFL, next) } < 0i32 {
+        if unsafe { raw.fcntl(fd, raw.F_SETFL, next.to(isize)) } < 0i32 {
             return .err(IoError.from(OsError.last()))
         }
         return .ok(())
@@ -479,6 +506,10 @@ using #if target().isUnix() && info().linkLibc {
                 return .err(IoError.from(OsError.last()))
             }
             configureSocket(fd)
+            isAsync := async.isActive()
+            if isAsync {
+                _ = setFdNonblocking(fd, true)
+            }
             saBuf: [32]u8 = _
             saLen := encodeSockAddr(addr, out saBuf)
             saPtr := rawBufPtr(out saBuf)
@@ -488,6 +519,24 @@ using #if target().isUnix() && info().linkLibc {
                     return .ok(TcpStream.{ fd = fd })
                 }
                 err := raw.errno()
+                if isAsync && err == raw.EINPROGRESS {
+                    if !async.waitWritable(fd) {
+                        _ = unsafe { raw.close(fd) }
+                        return .err(IoError.ofKind(.interrupted))
+                    }
+                    soErr: i32 = 0i32
+                    soLen: u32 = 4u32
+                    if unsafe { raw.getsockopt(fd, raw.SOL_SOCKET, raw.SO_ERROR, Ptr.of(soErr).cast(u8), Ptr.of(soLen)) } < 0i32 {
+                        last := OsError.last()
+                        _ = unsafe { raw.close(fd) }
+                        return .err(IoError.from(last))
+                    }
+                    if soErr != 0i32 {
+                        _ = unsafe { raw.close(fd) }
+                        return .err(IoError.from(OsError.fromRaw(soErr)))
+                    }
+                    return .ok(TcpStream.{ fd = fd })
+                }
                 if err != raw.EINTR {
                     _ = unsafe { raw.close(fd) }
                     return .err(IoError.from(OsError.fromRaw(err)))
@@ -515,11 +564,17 @@ using #if target().isUnix() && info().linkLibc {
                 return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
             }
             while true {
-                n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), 0i32) }
+                n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), recvFlags()) }
                 if n >= 0 {
                     return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
                 }
                 err := raw.errno()
+                if isWouldBlock(err) && async.isActive() {
+                    if !async.waitReadable(self.fd) {
+                        return .err(IoError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(IoError.from(OsError.fromRaw(err)))
                 }
@@ -533,11 +588,17 @@ using #if target().isUnix() && info().linkLibc {
                 return .ok(0usize)
             }
             while true {
-                n := unsafe { raw.send(self.fd, data.asPtr(), data.len(), sendFlags()) }
+                n := unsafe { raw.send(self.fd, data.asPtr(), data.len(), asyncSendFlags()) }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
                 }
                 err := raw.errno()
+                if isWouldBlock(err) && async.isActive() {
+                    if !async.waitWritable(self.fd) {
+                        return .err(IoError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(IoError.from(OsError.fromRaw(err)))
                 }
@@ -667,6 +728,10 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Accepts a new incoming TCP connection, returning `(stream, peer)`.
         accept :: fn(in self) -> Result((stream: TcpStream, peer: SocketAddr), IoError) {
+            isAsync := async.isActive()
+            if isAsync {
+                _ = setFdNonblocking(self.fd, true)
+            }
             saBuf: [32]u8 = _
             saPtr := rawBufPtr(out saBuf)
             while true {
@@ -678,6 +743,12 @@ using #if target().isUnix() && info().linkLibc {
                     return .ok((stream = TcpStream.{ fd = cfd }, peer = peer))
                 }
                 err := raw.errno()
+                if isWouldBlock(err) && isAsync {
+                    if !async.waitReadable(self.fd) {
+                        return .err(IoError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(IoError.from(OsError.fromRaw(err)))
                 }
@@ -757,11 +828,17 @@ using #if target().isUnix() && info().linkLibc {
             saLen := encodeSockAddr(addr, out saBuf)
             saPtr := rawBufPtr(out saBuf)
             while true {
-                n := unsafe { raw.sendto(self.fd, data.asPtr(), data.len(), sendFlags(), saPtr, saLen) }
+                n := unsafe { raw.sendto(self.fd, data.asPtr(), data.len(), asyncSendFlags(), saPtr, saLen) }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
                 }
                 err := raw.errno()
+                if isWouldBlock(err) && async.isActive() {
+                    if !async.waitWritable(self.fd) {
+                        return .err(IoError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(IoError.from(OsError.fromRaw(err)))
                 }
@@ -775,13 +852,19 @@ using #if target().isUnix() && info().linkLibc {
             saPtr := rawBufPtr(out saBuf)
             while true {
                 saLen: u32 = 32u32
-                n := unsafe { raw.recvfrom(self.fd, dst.asPtr(), dst.len(), 0i32, saPtr, Ptr.of(saLen)) }
+                n := unsafe { raw.recvfrom(self.fd, dst.asPtr(), dst.len(), recvFlags(), saPtr, Ptr.of(saLen)) }
                 if n >= 0 {
                     from := decodeSockAddr(saPtr)?
                     sl := unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) }
                     return .ok((data = sl, from = from))
                 }
                 err := raw.errno()
+                if isWouldBlock(err) && async.isActive() {
+                    if !async.waitReadable(self.fd) {
+                        return .err(IoError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(IoError.from(OsError.fromRaw(err)))
                 }
@@ -792,11 +875,17 @@ using #if target().isUnix() && info().linkLibc {
         /// Sends a datagram on a connected UDP socket.
         send :: fn(in self, data: Slice(u8)) -> Result(usize, IoError) {
             while true {
-                n := unsafe { raw.send(self.fd, data.asPtr(), data.len(), sendFlags()) }
+                n := unsafe { raw.send(self.fd, data.asPtr(), data.len(), asyncSendFlags()) }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
                 }
                 err := raw.errno()
+                if isWouldBlock(err) && async.isActive() {
+                    if !async.waitWritable(self.fd) {
+                        return .err(IoError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(IoError.from(OsError.fromRaw(err)))
                 }
@@ -807,11 +896,17 @@ using #if target().isUnix() && info().linkLibc {
         /// Receives a datagram on a connected UDP socket into [`dst`].
         recv :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
             while true {
-                n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), 0i32) }
+                n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), recvFlags()) }
                 if n >= 0 {
                     return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
                 }
                 err := raw.errno()
+                if isWouldBlock(err) && async.isActive() {
+                    if !async.waitReadable(self.fd) {
+                        return .err(IoError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(IoError.from(OsError.fromRaw(err)))
                 }

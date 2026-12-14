@@ -136,15 +136,20 @@ fn async_cross_target_check_passes() {
     std::fs::write(
         &main_dk,
         r#"
+use std.time.ms
 async :: use std.async
 
 work :: fn(x: i64) -> i64 {
     async.yieldNow()
+    async.sleep(1ms)
     return x * 2i64
 }
 
 main :: fn() {
-    _ = async.run { work(21i64) }
+    _ = async.run {
+        _ = async.all({ work(21i64) }, { work(10i64) })
+        async.timeout(10ms) { work(5i64) }
+    }
 }
 "#,
     )
@@ -246,5 +251,126 @@ main :: fn() -> i32 {
     assert!(
         !stderr.contains("{borrow}") && !stderr.contains("@__$") && !stderr.contains("%"),
         "IR leaked into E176 diagnostic:\n{stderr}"
+    );
+}
+
+#[test]
+fn async_timers_timeout_and_tcp_reactor_work() {
+    run_dark(
+        r#"
+use std.core.assert.assert
+use std.core.ptr.Ptr
+use std.core.slice.Slice
+use std.net.{ Ipv4Addr, SocketAddr, TcpListener, TcpStream }
+use std.time.{ Duration, Instant, Stopwatch, ms }
+async :: use std.async
+
+runServer :: fn(in listener: TcpListener) -> bool {
+    accepted := match listener.accept() {
+        .ok(a) => a,
+        .err(_) => return false,
+    }
+    buf: [32]u8 = _
+    dst := unsafe { Slice(u8).fromRaw(Ptr.of(buf).cast(u8), 32usize) }
+    got := match accepted.stream.read(out dst) {
+        .ok(s) => s,
+        .err(_) => return false,
+    }
+    if got.len() != 5usize {
+        return false
+    }
+    match accepted.stream.writeAll(got) {
+        .ok(_) => return true,
+        .err(_) => return false,
+    }
+}
+
+runClient :: fn(addr: SocketAddr) -> bool {
+    // Yield once so the server parks on `accept()` in kqueue/epoll first!
+    async.yieldNow()
+    stream := match TcpStream.connect(addr) {
+        .ok(s) => s,
+        .err(_) => return false,
+    }
+    match stream.writeAll("hello".asBytes()) {
+        .ok(_) => {}
+        .err(_) => return false,
+    }
+    replyBuf: [32]u8 = _
+    dst := unsafe { Slice(u8).fromRaw(Ptr.of(replyBuf).cast(u8), 32usize) }
+    reply := match stream.read(out dst) {
+        .ok(s) => s,
+        .err(_) => return false,
+    }
+    return reply.len() == 5usize && reply[0usize] == 104u8 && reply[4usize] == 111u8
+}
+
+main :: fn() {
+    // 1. Concurrent timers: 15ms finishes before 45ms on the binary min-heap timer wheel.
+    sw := Stopwatch.start()
+    pair := async.run {
+        async.all(
+            {
+                async.sleep(45ms)
+                Instant.now().rawNanos().to(u64, .wrap)
+            },
+            {
+                async.sleep(15ms)
+                Instant.now().rawNanos().to(u64, .wrap)
+            },
+        )
+    }
+    assert(pair.1 < pair.0)
+    assert(sw.elapsed().asNanos() >= 40_000_000u128)
+
+    // 2. async.timeout: fast task succeeds, slow task times out and is cancelled.
+    gotFast := async.run {
+        async.timeout(80ms) {
+            async.sleep(5ms)
+            42i64
+        }
+    }
+    assert(gotFast is .some(v) && v == 42i64)
+
+    gotSlow := async.run {
+        async.timeout(15ms) {
+            async.sleep(200ms)
+            99i64
+        }
+    }
+    assert(gotSlow.isNone())
+
+    // 3. Single-threaded concurrent TCP server + client over OS-native kqueue/epoll reactor!
+    // Zero threads, zero `async fn`, zero `.await`: regular `std.net` calls suspend on EAGAIN.
+    listener := match TcpListener.bind(SocketAddr.v4(Ipv4Addr.localhost(), 0u16)) {
+        .ok(l) => l,
+        .err(_) => panic("bind failed"),
+    }
+    addr := match listener.localAddr() {
+        .ok(a) => a,
+        .err(_) => panic("localAddr failed"),
+    }
+
+    echoOk := async.run {
+        res := async.all(
+            { runServer(listener) },
+            { runClient(addr) },
+        )
+        res.0 && res.1
+    }
+    assert(echoOk)
+
+    // 4. async.timeout cancels a parked `listener.accept()` on kqueue/epoll!
+    timedOutAccept := async.run {
+        async.timeout(15ms) {
+            match listener.accept() {
+                .ok(_) => 1i64,
+                .err(_) => 0i64,
+            }
+        }
+    }
+    assert(timedOutAccept.isNone())
+}
+"#,
     );
 }

@@ -955,6 +955,15 @@ shutdown :: fn(sockfd: i32, how: i32) -> i32
 @extern(libc, name = "setsockopt", cc = .c)
 setsockopt :: fn(sockfd: i32, level: i32, optname: i32, optval: Ptr(u8), optlen: u32) -> i32
 
+/// Reads socket option [`optname`] at [`level`] on [`sockfd`] (`getsockopt`).
+///
+/// > [!SAFETY]
+/// > [`optval`] must be writable for `*optlen` bytes and [`optlen`] must be valid for read/write.
+@unsafe
+@noexit
+@extern(libc, name = "getsockopt", cc = .c)
+getsockopt :: fn(sockfd: i32, level: i32, optname: i32, optval: Ptr(u8), optlen: Ptr(u32)) -> i32
+
 /// Queries the local address bound to [`sockfd`] (`getsockname`).
 ///
 /// > [!SAFETY]

@@ -231,7 +231,7 @@ impl Pass for OwnershipVerifyPass {
         };
         for &f in functions
             .iter()
-            .filter(|f| !self.instances || wanted.contains(f))
+            .filter(|&&f| (!self.instances || wanted.contains(&f)) && m.attr(f, "coro.resume").is_none())
         {
             checks.function(f, &mut found);
         }

@@ -444,6 +444,20 @@ impl Pass for CoroSplitPass {
                         LowerPass::control_for_vm().run(cx, func)?;
                         split_async_func(cx, func, &may_suspend_names)?;
                     }
+                } else {
+                    // Sync-only module (no `std.async.run` linked): erase dead `coro.suspend`
+                    // ops inside guarded `if async.isActive()` branches so sync callers pay zero
+                    // coroutine overhead and no stray `coro.suspend` survives to lowering.
+                    let suspends: Vec<OpId> = ops_under(cx.module(), target)
+                        .into_iter()
+                        .filter(|&op| cx.module().op(op).op_id == CoroOp::SUSPEND)
+                        .collect();
+                    if !suspends.is_empty() {
+                        let mut ed = cx.edit()?;
+                        for op in suspends {
+                            ed.erase_op(op);
+                        }
+                    }
                 }
             }
         }
@@ -1332,6 +1346,10 @@ fn split_async_func(
     ed.set_sym_name(ctx, func, &resume_name);
     let resume_fn_ty_attr = ctx.intern_attr(AttrValue::Type(resume_fn_ty, TokenSpanIndex::INVALID));
     ed.set_attr(ctx, func, "function_type", resume_fn_ty_attr);
+    ed.remove_attr(ctx, func, "arg_attrs");
+    ed.remove_attr(ctx, func, "res_attrs");
+    let unit_attr = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+    ed.set_attr(ctx, func, "coro.resume", unit_attr);
     let priv_id = ed.module().intern_string("private");
     let priv_attr = ctx.intern_attr(AttrValue::Str(priv_id, TokenSpanIndex::INVALID));
     ed.set_attr(ctx, func, "sym_visibility", priv_attr);
@@ -1372,10 +1390,35 @@ fn split_async_func(
         }
     }
 
-    // Materialize promoted `llvm.alloca` and 0-rank `memref.alloca` slots in `dispatch`.
+    // Materialize promoted `llvm.alloca` slots right before each use so no GEP holds a loan
+    // on `%frame` across state/spill stores (eliminating false E176 ownership conflicts).
     for &(alloc_op, alloc_val, off) in &promoted_allocas {
-        let gep = emit_frame_gep(&mut ed, ctx, Place::End(dispatch), frame_arg, off, i32_ty, ptr_ty, i8_attr);
-        ed.replace_all_uses(alloc_val, gep);
+        let op_uses: Vec<(OpId, usize)> = ed
+            .uses()
+            .uses_of(alloc_val)
+            .iter()
+            .filter_map(|s| match s.slot {
+                UseSlot::Operand(idx) => Some((s.op, idx as usize)),
+                _ => None,
+            })
+            .collect();
+        let succ_uses: Vec<(OpId, usize, usize)> = ed
+            .uses()
+            .uses_of(alloc_val)
+            .iter()
+            .filter_map(|s| match s.slot {
+                UseSlot::Successor { succ, arg } => Some((s.op, succ as usize, arg as usize)),
+                _ => None,
+            })
+            .collect();
+        for (u_op, operand_idx) in op_uses {
+            let gep = emit_frame_gep(&mut ed, ctx, Place::Before(u_op), frame_arg, off, i32_ty, ptr_ty, i8_attr);
+            ed.set_operand(u_op, operand_idx, gep);
+        }
+        for (term_op, succ_idx, arg_idx) in succ_uses {
+            let gep = emit_frame_gep(&mut ed, ctx, Place::Before(term_op), frame_arg, off, i32_ty, ptr_ty, i8_attr);
+            ed.set_successor_arg(term_op, succ_idx, arg_idx, gep);
+        }
         ed.erase_op(alloc_op);
     }
     for &(alloc_op, mr_val, elem_ty, off) in &promoted_memrefs {

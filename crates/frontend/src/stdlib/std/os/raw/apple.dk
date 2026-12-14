@@ -233,6 +233,76 @@ ENOSYS :: 78i32
 ECANCELED :: 89i32
 /// Operation not supported (`EOPNOTSUPP`).
 EOPNOTSUPP :: 102i32
+/// Operation now in progress (`EINPROGRESS`).
+EINPROGRESS :: 36i32
+/// Socket error option (`SO_ERROR`).
+SO_ERROR :: 0x1007i32
+/// Non-blocking socket I/O flag for `recv`/`send` (`MSG_DONTWAIT`).
+MSG_DONTWAIT :: 0x80i32
+
+/// `kqueue` read readiness filter (`EVFILT_READ`).
+EVFILT_READ :: -1i16
+/// `kqueue` write readiness filter (`EVFILT_WRITE`).
+EVFILT_WRITE :: -2i16
+/// Add event to `kqueue` (`EV_ADD`).
+EV_ADD :: 0x0001u16
+/// Delete event from `kqueue` (`EV_DELETE`).
+EV_DELETE :: 0x0002u16
+/// Enable event in `kqueue` (`EV_ENABLE`).
+EV_ENABLE :: 0x0004u16
+/// Only report one occurrence of the event (`EV_ONESHOT`).
+EV_ONESHOT :: 0x0010u16
+/// Reset state after event is retrieved (`EV_CLEAR`).
+EV_CLEAR :: 0x0020u16
+/// Error flag in returned `Kevent` (`EV_ERROR`).
+EV_ERROR :: 0x4000u16
+/// EOF flag in returned `Kevent` (`EV_EOF`).
+EV_EOF :: 0x8000u16
+
+/// Darwin `struct kevent` descriptor for `kevent(2)`.
+@repr(c)
+Kevent :: struct {
+    /// Event identifier (typically file descriptor).
+    ident: usize,
+    /// Filter type (`EVFILT_READ`, `EVFILT_WRITE`).
+    filter: i16,
+    /// Action flags (`EV_ADD`, `EV_ONESHOT`, etc.).
+    flags: u16,
+    /// Filter-specific flags.
+    fflags: u32,
+    /// Filter-specific data value.
+    data: isize,
+    /// Opaque user-defined pointer/token carried through the kernel.
+    udata: usize,
+}
+
+/// Creates a new kernel event queue (`kqueue`).
+///
+/// > [!SAFETY]
+/// > Caller must close the returned descriptor when no longer needed.
+@unsafe
+@noexit
+@extern(libc, name = "kqueue", cc = .c)
+kqueue :: fn() -> i32
+
+/// Registers changes and/or waits for events on `kqueue` [`kq`] (`kevent`).
+///
+/// Nullable pointer arguments (`changelist`, `eventlist`, `timeout`) are passed as raw `usize`
+/// addresses (`0usize` for `NULL`).
+///
+/// > [!SAFETY]
+/// > Any non-zero pointer address must point to valid memory for the requested count/struct.
+@unsafe
+@noexit
+@extern(libc, name = "kevent", cc = .c)
+kevent :: fn(
+    kq: i32,
+    changelist: usize,
+    nchanges: i32,
+    eventlist: usize,
+    nevents: i32,
+    timeout: usize,
+) -> i32
 
 /// Fills [`buf`] with [`nbytes`] cryptographically secure random bytes (`arc4random_buf`).
 ///

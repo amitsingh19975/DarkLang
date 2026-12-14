@@ -2703,10 +2703,17 @@ impl<'a> Checker<'a> {
         }
 
         // Enum variant / tuple struct constructors move their payload arguments into the constructed value.
-        let is_data_ctor = self.side.ty(n).is_some_and(|ty| {
-            matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
-                if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))
-        });
+        // Function-value calls (`Local` / `Param` / `Type::Fn` / `Type::SomeFn`) are NOT data constructors.
+        let callee_is_fn_val = matches!(res, Resolution::Local(_) | Resolution::Param(_))
+            || self
+                .side
+                .ty(callee)
+                .is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. }));
+        let is_data_ctor = !callee_is_fn_val
+            && self.side.ty(n).is_some_and(|ty| {
+                matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
+                    if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))
+            });
 
         let Resolution::Entity(f) = res else {
             for a in all_args {
@@ -5863,10 +5870,15 @@ impl<'a> LinearInstChecker<'a> {
             state.diverged = true;
             return;
         }
-        let is_ctor = self.expr_ty(n).is_some_and(|ty| {
-            matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
-                if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))
-        });
+        let callee_is_fn_val = matches!(res, Resolution::Local(_) | Resolution::Param(_))
+            || self
+                .expr_ty(callee)
+                .is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. }));
+        let is_ctor = !callee_is_fn_val
+            && self.expr_ty(n).is_some_and(|ty| {
+                matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
+                    if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))
+            });
         let is_explicit_move = |a: NodeId| {
             let arg = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
             t.kind(arg) == K::WithMode

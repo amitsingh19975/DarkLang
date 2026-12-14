@@ -1,11 +1,14 @@
-//! Universal stackless async coroutines and structured concurrency ([`run`], [`scope`], [`Scope`],
-//! [`Task`], [`yieldNow`], [`isCancelled`], [`all`], [`tryAll`], [`race`], [`tryMap`]).
+//! Universal stackless async coroutines, timers, OS-native I/O reactor, and structured concurrency
+//! ([`run`], [`scope`], [`Scope`], [`Task`], [`isActive`], [`yieldNow`], [`isCancelled`],
+//! [`sleep`], [`timeout`], [`waitReadable`], [`waitWritable`], [`all`], [`tryAll`], [`race`],
+//! [`tryMap`]).
 //!
 //! Powered by Context-Unified Bubble-Up CPS (`coro-split` + `context.asyncRuntime`):
 //! - **Zero function color**: regular `fn(...) -> T` functions suspend transparently without `async fn`
 //!   or `.await` contagion.
-//! - **Universal**: pure Dark + stackless DIL state machines — runs identically on Linux, macOS,
-//!   Windows, 32-bit, `wasm32-unknown-wasi`, the DIL VM (`--no-jit`), and ORC JIT (`--jit-eager`).
+//! - **OS-native reactor**: lazily opens `kqueue` (macOS/BSD), `epoll` (Linux/Android), `poll`
+//!   (other POSIX), or `poll_oneoff` (WASI) only when an I/O waiter is registered. Timer-only
+//!   and pure-CPU async workloads open zero reactor descriptors.
 //! - **Zero non-async tax**: programs that never use `std.async` never link the runtime hooks or
 //!   pay any runtime overhead.
 
@@ -13,6 +16,7 @@ use std.allocator.Align
 use std.collections.Vec
 use std.context.context
 use std.core.base
+use std.core.compiler.{ target, info }
 use std.core.marker.{ Copy, Move }
 use std.core.mem.{ Uninit, sizeOf }
 use std.core.option.Option
@@ -20,10 +24,13 @@ use std.core.ptr.Ptr
 use std.core.result.Result
 use std.core.slice.Slice
 use std.coro.suspend
+use std.time.{ Duration, Instant, NANOS_PER_SEC }
+raw :: use std.os.raw
+time :: use std.time
 use.syntax std.core.syntax
 
 // =================================================================================================
-// MARK: Internal Runtime State
+// MARK: Internal Runtime State (Tasks, Timers, I/O Reactor)
 // =================================================================================================
 
 @repr(transparent)
@@ -38,13 +45,15 @@ FrameEntry :: struct {
     frame: Ptr(u8),
 }
 
-/// Internal per-task continuation stack and cancellation state.
+/// Internal per-task continuation stack, completion waiter, and cancellation state.
 @private(file)
 AsyncTask :: struct: ~Copy, ~Move {
     frames: Vec(FrameEntry),
     done: bool,
     cancelled: bool,
+    queued: bool,
     parent: Option(Ptr(u8)),
+    waiter: Option(Ptr(u8)),
 }
 
 extend AsyncTask {
@@ -53,7 +62,9 @@ extend AsyncTask {
         frames = Vec(FrameEntry).new(),
         done = false,
         cancelled = false,
+        queued = false,
         parent = parent,
+        waiter = .none,
     }
 
     @private(file)
@@ -73,30 +84,66 @@ extend AsyncTask {
     }
 }
 
+@private(file)
+TimerEntry :: struct {
+    deadlineNs: u128,
+    taskAddr: u64,
+}
+
+@private(file)
+IoWaiter :: struct {
+    fd: i32,
+    writable: bool,
+    taskAddr: u64,
+}
+
 /// Per-`run` cooperative executor state stored via `context.asyncRuntime`.
 @private(file)
 AsyncRuntime :: struct: ~Copy, ~Move {
     suspended: bool,
+    parked: bool,
     unwindStart: usize,
     retSlot: Option(Ptr(u8)),
     currentTask: Option(Ptr(u8)),
     ready: Vec(Ptr(u8)),
     readyHead: usize,
+    timers: Vec(TimerEntry),
+    ioWaiters: Vec(IoWaiter),
+    reactorFd: i32,
 }
 
 extend AsyncRuntime {
+    @drop
+    drop :: fn(move self) {
+        #if target().isUnix() && info().linkLibc {
+            if self.reactorFd >= 0i32 {
+                _ = unsafe { raw.close(self.reactorFd) }
+            }
+        }
+    }
+
     @private(file)
     new :: fn() -> Self = .{
         suspended = false,
+        parked = false,
         unwindStart = 0usize,
         retSlot = .none,
         currentTask = .none,
         ready = Vec(Ptr(u8)).new(),
         readyHead = 0usize,
+        timers = Vec(TimerEntry).new(),
+        ioWaiters = Vec(IoWaiter).new(),
+        reactorFd = -1i32,
     }
 
+    /// Idempotently enqueues `task` onto the ready queue (a task is never queued twice).
     @private(file)
     enqueue :: fn(inout self, task: Ptr(u8)) {
+        t := task.cast(AsyncTask)
+        if unsafe { t.*.done } || unsafe { t.*.queued } {
+            return
+        }
+        unsafe { t.*.queued = true }
         self.ready.push(task)
     }
 
@@ -111,7 +158,351 @@ extend AsyncRuntime {
         }
         idx := self.readyHead
         self.readyHead += 1usize
-        return .some(self.ready[idx])
+        task := self.ready[idx]
+        unsafe { task.cast(AsyncTask).*.queued = false }
+        return .some(task)
+    }
+
+    /// Pushes a timer onto the binary min-heap (O(log N)).
+    @private(file)
+    pushTimer :: fn(inout self, deadlineNs: u128, task: Ptr(u8)) {
+        self.timers.push(TimerEntry.{ deadlineNs = deadlineNs, taskAddr = task.addr() })
+        i := self.timers.len() - 1usize
+        while i > 0usize {
+            parent := (i - 1usize) / 2usize
+            cur := self.timers[i]
+            par := self.timers[parent]
+            if cur.deadlineNs < par.deadlineNs {
+                self.timers[i] = par
+                self.timers[parent] = cur
+                i = parent
+            } else {
+                break
+            }
+        }
+    }
+
+    /// Pops the earliest timer from the binary min-heap (O(log N)).
+    @private(file)
+    popTimer :: fn(inout self) -> Option(TimerEntry) {
+        n := self.timers.len()
+        if n == 0usize {
+            return .none
+        }
+        top := self.timers[0usize]
+        last := match self.timers.pop() {
+            .some(e) => e,
+            .none => return .some(top),
+        }
+        newLen := self.timers.len()
+        if newLen > 0usize {
+            self.timers[0usize] = last
+            i: usize = 0usize
+            while true {
+                left := i * 2usize + 1usize
+                right := left + 1usize
+                smallest := i
+                if left < newLen && self.timers[left].deadlineNs < self.timers[smallest].deadlineNs {
+                    smallest = left
+                }
+                if right < newLen && self.timers[right].deadlineNs < self.timers[smallest].deadlineNs {
+                    smallest = right
+                }
+                if smallest == i {
+                    break
+                }
+                a := self.timers[i]
+                b := self.timers[smallest]
+                self.timers[i] = b
+                self.timers[smallest] = a
+                i = smallest
+            }
+        }
+        return .some(top)
+    }
+
+    /// Wakes all timers whose deadline has passed (`<= nowNs`).
+    @private(file)
+    drainExpiredTimers :: fn(inout self, nowNs: u128) {
+        while self.timers.len() > 0usize {
+            if self.timers[0usize].deadlineNs > nowNs {
+                break
+            }
+            if self.popTimer() is .some(entry) {
+                self.enqueue(unsafe { Ptr(u8).fromAddr(entry.taskAddr) })
+            }
+        }
+    }
+
+    /// Immediately wakes any parked timer or I/O waiter whose task has been cancelled.
+    @private(file)
+    wakeCancelled :: fn(inout self) {
+        // Wake cancelled I/O waiters and compact the list.
+        i: usize = 0usize
+        while i < self.ioWaiters.len() {
+            addr := self.ioWaiters[i].taskAddr
+            taskPtr := unsafe { Ptr(u8).fromAddr(addr) }
+            if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+                self.removeIoWaiterAt(i)
+                self.enqueue(taskPtr)
+            } else {
+                i += 1usize
+            }
+        }
+        // Wake cancelled timers (stale entries in the heap are harmlessly skipped on pop).
+        j: usize = 0usize
+        while j < self.timers.len() {
+            addr := self.timers[j].taskAddr
+            taskPtr := unsafe { Ptr(u8).fromAddr(addr) }
+            if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+                self.enqueue(taskPtr)
+            }
+            j += 1usize
+        }
+    }
+
+    @private(file)
+    removeIoWaiterAt :: fn(inout self, idx: usize) {
+        lastIdx := self.ioWaiters.len() - 1usize
+        if idx < lastIdx {
+            self.ioWaiters[idx] = self.ioWaiters[lastIdx]
+        }
+        _ = self.ioWaiters.pop()
+    }
+
+    /// Lazily opens the OS-native reactor descriptor (`kqueue` on Apple/BSD, `epoll` on Linux).
+    @private(file)
+    ensureReactor :: fn(inout self) -> bool {
+        #if (target().isApple() || target().isBsd()) && info().linkLibc {
+            if self.reactorFd < 0i32 {
+                self.reactorFd = unsafe { raw.kqueue() }
+            }
+            return self.reactorFd >= 0i32
+        } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+            if self.reactorFd < 0i32 {
+                self.reactorFd = unsafe { raw.epollCreate1(raw.EPOLL_CLOEXEC) }
+            }
+            return self.reactorFd >= 0i32
+        } else {
+            return true
+        }
+    }
+
+    /// Registers one-shot readiness interest for `(fd, writable)` on the OS reactor.
+    @private(file)
+    registerIo :: fn(inout self, fd: i32, writable: bool, task: Ptr(u8)) {
+        self.ioWaiters.push(IoWaiter.{ fd = fd, writable = writable, taskAddr = task.addr() })
+        #if (target().isApple() || target().isBsd()) && info().linkLibc {
+            if self.ensureReactor() {
+                filt: i16 = if writable { raw.EVFILT_WRITE } else { raw.EVFILT_READ }
+                ev := raw.Kevent.{
+                    ident = fd.to(usize, .wrap),
+                    filter = filt,
+                    flags = raw.EV_ADD | raw.EV_ENABLE | raw.EV_ONESHOT,
+                    fflags = 0u32,
+                    data = 0isize,
+                    udata = task.addr().to(usize, .wrap),
+                }
+                _ = unsafe { raw.kevent(self.reactorFd, Ptr.of(ev).addr().to(usize, .wrap), 1i32, 0usize, 0i32, 0usize) }
+            }
+        } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+            if self.ensureReactor() {
+                mask: u32 = (if writable { raw.EPOLLOUT } else { raw.EPOLLIN }) | raw.EPOLLONESHOT
+                tag := task.addr()
+                #if target().arch == .x86_64 {
+                    ev := raw.EpollEvent.{
+                        events = mask,
+                        dataLo = (tag & 0xFFFF_FFFFu64).to(u32, .wrap),
+                        dataHi = (tag >> 32u64).to(u32, .wrap),
+                    }
+                } else {
+                    ev := raw.EpollEvent.{
+                        events = mask,
+                        pad = 0u32,
+                        data = tag,
+                    }
+                }
+                evAddr := Ptr.of(ev).addr().to(usize, .wrap)
+                rc := unsafe { raw.epollCtl(self.reactorFd, raw.EPOLL_CTL_ADD, fd, evAddr) }
+                if rc < 0i32 {
+                    _ = unsafe { raw.epollCtl(self.reactorFd, raw.EPOLL_CTL_MOD, fd, evAddr) }
+                }
+            }
+        }
+    }
+
+    /// Removes any `ioWaiters` entry matching `taskAddr` and enqueues that task.
+    @private(file)
+    wakeIoTaskAddr :: fn(inout self, taskAddr: u64) {
+        i: usize = 0usize
+        while i < self.ioWaiters.len() {
+            if self.ioWaiters[i].taskAddr == taskAddr {
+                self.removeIoWaiterAt(i)
+                self.enqueue(unsafe { Ptr(u8).fromAddr(taskAddr) })
+                return
+            }
+            i += 1usize
+        }
+    }
+
+    /// Blocks in the OS reactor or timer sleep until at least one timer expires or I/O becomes ready.
+    /// Returns `false` if there are no pending timers or I/O waiters at all.
+    @private(file)
+    waitForEvents :: fn(inout self) -> bool {
+        // Drop any timers whose tasks already completed or were cancelled.
+        while self.timers.len() > 0usize {
+            topPtr := unsafe { Ptr(u8).fromAddr(self.timers[0usize].taskAddr) }
+            t := topPtr.cast(AsyncTask)
+            if unsafe { t.*.done } || unsafe { t.*.isCancelled() } {
+                if self.popTimer() is .some(e) {
+                    ep := unsafe { Ptr(u8).fromAddr(e.taskAddr) }
+                    if !unsafe { ep.cast(AsyncTask).*.done } {
+                        self.enqueue(ep)
+                    }
+                }
+            } else {
+                break
+            }
+        }
+        if self.readyHead < self.ready.len() {
+            return true
+        }
+        hasTimers := self.timers.len() > 0usize
+        hasIo := self.ioWaiters.len() > 0usize
+        if !hasTimers && !hasIo {
+            return false
+        }
+
+        nowNs := Instant.now().rawNanos()
+        if hasTimers {
+            self.drainExpiredTimers(nowNs)
+            if self.readyHead < self.ready.len() {
+                return true
+            }
+        }
+
+        hasTimeout := self.timers.len() > 0usize
+        waitNs: u128 = 0u128
+        if hasTimeout {
+            nextDeadline := self.timers[0usize].deadlineNs
+            if nextDeadline > nowNs {
+                waitNs = nextDeadline - nowNs
+            }
+        }
+
+        // Fast path: timer-only wait needs no reactor syscall or descriptor.
+        if self.ioWaiters.len() == 0usize {
+            if waitNs > 0u128 {
+                time.sleep(Duration.fromNanos(waitNs))
+            }
+            self.drainExpiredTimers(Instant.now().rawNanos())
+            return true
+        }
+
+        // OS-native reactor poll with optional timer timeout.
+        #if (target().isApple() || target().isBsd()) && info().linkLibc {
+            if self.reactorFd >= 0i32 {
+                events := Uninit([32]raw.Kevent).uninit()
+                evPtr := Ptr.of(events).cast(raw.Kevent)
+                ts := raw.Timespec.{
+                    sec = (waitNs / NANOS_PER_SEC).to(i64, .wrap),
+                    nsec = (waitNs % NANOS_PER_SEC).to(i64, .wrap),
+                }
+                tsAddr: usize = if hasTimeout { Ptr.of(ts).addr().to(usize, .wrap) } else { 0usize }
+                n := unsafe {
+                    raw.kevent(
+                        self.reactorFd,
+                        0usize,
+                        0i32,
+                        evPtr.addr().to(usize, .wrap),
+                        32i32,
+                        tsAddr,
+                    )
+                }
+                if n > 0i32 {
+                    k: usize = 0usize
+                    cnt := n.to(usize, .wrap)
+                    while k < cnt {
+                        ev := unsafe { evPtr.add(k).read() }
+                        self.wakeIoTaskAddr(ev.udata.to(u64))
+                        k += 1usize
+                    }
+                }
+            }
+        } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+            if self.reactorFd >= 0i32 {
+                events := Uninit([32]raw.EpollEvent).uninit()
+                evPtr := Ptr.of(events).cast(raw.EpollEvent)
+                timeoutMs: i32 = if hasTimeout {
+                    ms := (waitNs + 999_999u128) / 1_000_000u128
+                    if ms > 2_147_483_647u128 { 2_147_483_647i32 } else { ms.to(i32, .wrap) }
+                } else {
+                    -1i32
+                }
+                n := unsafe { raw.epollWait(self.reactorFd, evPtr, 32i32, timeoutMs) }
+                if n > 0i32 {
+                    k: usize = 0usize
+                    cnt := n.to(usize, .wrap)
+                    while k < cnt {
+                        ev := unsafe { evPtr.add(k).read() }
+                        #if target().arch == .x86_64 {
+                            tag := ev.dataLo.to(u64) | (ev.dataHi.to(u64) << 32u64)
+                        } else {
+                            tag := ev.data
+                        }
+                        self.wakeIoTaskAddr(tag)
+                        k += 1usize
+                    }
+                }
+            }
+        } else #if target().isUnix() && info().linkLibc {
+            count := self.ioWaiters.len()
+            pfds := Vec(raw.PollFd).withCapacity(count)
+            k: usize = 0usize
+            while k < count {
+                w := self.ioWaiters[k]
+                ev: i16 = if w.writable { raw.POLLOUT } else { raw.POLLIN }
+                pfds.push(raw.PollFd.{ fd = w.fd, events = ev, revents = 0i16 })
+                k += 1usize
+            }
+            timeoutMs: i32 = if hasTimeout {
+                ms := (waitNs + 999_999u128) / 1_000_000u128
+                if ms > 2_147_483_647u128 { 2_147_483_647i32 } else { ms.to(i32, .wrap) }
+            } else {
+                -1i32
+            }
+            n := unsafe { raw.poll(pfds.asPtr(), count.to(u32, .wrap), timeoutMs) }
+            if n > 0i32 {
+                idx: usize = count
+                while idx > 0usize {
+                    idx -= 1usize
+                    if pfds[idx].revents != 0i16 {
+                        addr := self.ioWaiters[idx].taskAddr
+                        self.removeIoWaiterAt(idx)
+                        self.enqueue(unsafe { Ptr(u8).fromAddr(addr) })
+                    }
+                }
+            }
+        } else #if target().os == .wasi {
+            if hasTimeout && waitNs > 0u128 {
+                time.sleep(Duration.fromNanos(waitNs))
+            }
+            // Wake any queued WASI I/O waiters after clock poll.
+            while self.ioWaiters.len() > 0usize {
+                if self.ioWaiters.pop() is .some(w) {
+                    self.enqueue(unsafe { Ptr(u8).fromAddr(w.taskAddr) })
+                }
+            }
+        } else {
+            if hasTimeout && waitNs > 0u128 {
+                time.sleep(Duration.fromNanos(waitNs))
+            }
+        }
+
+        if self.timers.len() > 0usize {
+            self.drainExpiredTimers(Instant.now().rawNanos())
+        }
+        return true
     }
 
     /// Reverses the frames pushed during the most recent bubble-up unwind so the innermost
@@ -136,6 +527,17 @@ extend AsyncRuntime {
         }
     }
 
+    /// Marks `taskPtr` as completed and wakes any task awaiting it.
+    @private(file)
+    completeTask :: fn(inout self, taskPtr: Ptr(u8)) {
+        task := taskPtr.cast(AsyncTask)
+        unsafe { task.*.done = true }
+        if unsafe { task.*.waiter } is .some(w) {
+            unsafe { task.*.waiter = .none }
+            self.enqueue(w)
+        }
+    }
+
     /// Steps one ready task from the top of its continuation stack until it either suspends
     /// again or completes.
     @private(file)
@@ -152,16 +554,20 @@ extend AsyncRuntime {
                 .none => break,
             }
             self.suspended = false
+            self.parked = false
             self.unwindStart = unsafe { task.*.frames.len() }
             (entry.resumeFn.f)(entry.frame)
             if self.suspended {
                 self.finishUnwind(taskPtr)
-                self.enqueue(taskPtr)
+                if !self.parked {
+                    self.enqueue(taskPtr)
+                }
+                self.parked = false
                 self.currentTask = prevTask
                 return
             }
         }
-        unsafe { task.*.done = true }
+        self.completeTask(taskPtr)
         self.currentTask = prevTask
     }
 }
@@ -199,7 +605,7 @@ dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
     _ = align
     sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
     alloc := context.allocator
-    got: Option(Ptr(u8)) = alloc.alloc(sz, Align.of(u64))
+    got: Option(Ptr(u8)) = alloc.alloc(sz, Align.of(u128))
     if got is .some(p) {
         return p
     }
@@ -212,7 +618,7 @@ dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
     sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
     buf := unsafe { Slice(u8).fromRaw(frame, sz) }
     alloc := context.allocator
-    alloc.free(move buf, Align.of(u64))
+    alloc.free(move buf, Align.of(u128))
 }
 
 /// Registers the caller's destination slot for the next suspending call's return value.
@@ -248,8 +654,15 @@ dark_async_keep_hooks :: fn() {
 }
 
 // =================================================================================================
-// MARK: Core Primitives (`yieldNow`, `isCancelled`, `run`)
+// MARK: Core Primitives (`isActive`, `yieldNow`, `isCancelled`, `sleep`, `waitReadable`, `waitWritable`, `run`)
 // =================================================================================================
+
+/// Returns `true` when executing inside an active [`run`] async runtime.
+///
+/// Compiles to a single null check on `context.asyncRuntime`, enabling zero-overhead sync fast
+/// paths in I/O libraries such as `std.net`.
+@inline
+isActive :: fn() -> bool = context.asyncRuntime.isSome()
 
 /// Cooperatively suspends the current coroutine so other ready tasks can make progress.
 ///
@@ -271,6 +684,87 @@ isCancelled :: fn() -> bool {
     return false
 }
 
+/// Suspends the current coroutine for at least [`dur`].
+///
+/// Outside [`run`], falls back directly to blocking [`std.time.sleep`]. Inside [`run`], parks the
+/// coroutine in the runtime's timer heap without blocking other tasks; returns early if cancelled.
+sleep :: fn(dur: Duration) {
+    rtPtr := match context.asyncRuntime {
+        .some(p) => p,
+        .none => {
+            time.sleep(dur)
+            return
+        }
+    }
+    ns := dur.asNanos()
+    if ns == 0u128 {
+        yieldNow()
+        return
+    }
+    rt := rtPtr.cast(AsyncRuntime)
+    if unsafe { rt.*.currentTask } is .some(taskPtr) {
+        if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+            return
+        }
+        deadline := Instant.now().rawNanos() + ns
+        unsafe {
+            rt.*.pushTimer(deadline, taskPtr)
+            rt.*.parked = true
+        }
+        suspend()
+    } else {
+        time.sleep(dur)
+    }
+}
+
+/// Parks the current coroutine on the OS reactor until descriptor [`fd`] becomes readable.
+///
+/// Returns `true` when ready, or `false` if the task was cancelled while waiting. Outside [`run`],
+/// returns `true` immediately.
+waitReadable :: fn(fd: i32) -> bool {
+    rtPtr := match context.asyncRuntime {
+        .some(p) => p,
+        .none => return true,
+    }
+    rt := rtPtr.cast(AsyncRuntime)
+    if unsafe { rt.*.currentTask } is .some(taskPtr) {
+        if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+            return false
+        }
+        unsafe {
+            rt.*.registerIo(fd, false, taskPtr)
+            rt.*.parked = true
+        }
+        suspend()
+        return !unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
+    }
+    return true
+}
+
+/// Parks the current coroutine on the OS reactor until descriptor [`fd`] becomes writable.
+///
+/// Returns `true` when ready, or `false` if the task was cancelled while waiting. Outside [`run`],
+/// returns `true` immediately.
+waitWritable :: fn(fd: i32) -> bool {
+    rtPtr := match context.asyncRuntime {
+        .some(p) => p,
+        .none => return true,
+    }
+    rt := rtPtr.cast(AsyncRuntime)
+    if unsafe { rt.*.currentTask } is .some(taskPtr) {
+        if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
+            return false
+        }
+        unsafe {
+            rt.*.registerIo(fd, true, taskPtr)
+            rt.*.parked = true
+        }
+        suspend()
+        return !unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
+    }
+    return true
+}
+
 /// Executes [`body`] on a stackless cooperative async runtime until completion and returns its result.
 run :: fn(body: fn() -> $R) -> R {
     rt := AsyncRuntime.new()
@@ -278,9 +772,11 @@ run :: fn(body: fn() -> $R) -> R {
         dark_async_keep_hooks()
     }
     rootTask := AsyncTask.new(.none)
+    prevRuntime := context.asyncRuntime
     context.asyncRuntime = .some(Ptr.of(rt).cast(u8))
     rt.currentTask = .some(Ptr.of(rootTask).cast(u8))
     rt.suspended = false
+    rt.parked = false
     rt.unwindStart = 0usize
 
     res := Uninit(R).uninit()
@@ -288,17 +784,26 @@ run :: fn(body: fn() -> $R) -> R {
     direct := body()
     if !rt.suspended {
         rootTask.done = true
+        context.asyncRuntime = prevRuntime
         return direct
     }
     rt.finishUnwind(Ptr.of(rootTask).cast(u8))
-    rt.enqueue(Ptr.of(rootTask).cast(u8))
+    if !rt.parked {
+        rt.enqueue(Ptr.of(rootTask).cast(u8))
+    }
+    rt.parked = false
 
     while !rootTask.done {
         match rt.dequeue() {
             .some(nextTask) => rt.stepTask(nextTask),
-            .none => break,
+            .none => {
+                if !rt.waitForEvents() {
+                    break
+                }
+            }
         }
     }
+    context.asyncRuntime = prevRuntime
     return unsafe { res.assumeInit() }
 }
 
@@ -306,7 +811,7 @@ run :: fn(body: fn() -> $R) -> R {
 // MARK: Structured Concurrency (`Scope`, `Task`, `scope`)
 // =================================================================================================
 
-@repr(C)
+@repr(c)
 @private(file)
 TaskBox :: struct($T: type): ~Copy, ~Move {
     task: AsyncTask,
@@ -317,6 +822,45 @@ TaskBox :: struct($T: type): ~Copy, ~Move {
 @private(file)
 @inline
 taskBoxResultPtr :: fn(b: inout TaskBox($T)) -> Ptr(u8) = Ptr.of(b.result).cast(u8)
+
+/// Parks the current task until `targetTask` completes (zero busy-spinning).
+@private(file)
+parkUntilDone :: fn(targetTask: Ptr(AsyncTask)) {
+    while !unsafe { targetTask.*.done } {
+        if context.asyncRuntime is .some(rtPtr) {
+            rt := rtPtr.cast(AsyncRuntime)
+            if unsafe { rt.*.currentTask } is .some(cur) {
+                unsafe {
+                    targetTask.*.waiter = .some(cur)
+                    rt.*.parked = true
+                }
+                suspend()
+                continue
+            }
+        }
+        yieldNow()
+    }
+}
+
+/// Parks the current task until either `a` or `b` completes (zero busy-spinning).
+@private(file)
+parkUntilEitherDone :: fn(a: Ptr(AsyncTask), b: Ptr(AsyncTask)) {
+    while !unsafe { a.*.done } && !unsafe { b.*.done } {
+        if context.asyncRuntime is .some(rtPtr) {
+            rt := rtPtr.cast(AsyncRuntime)
+            if unsafe { rt.*.currentTask } is .some(cur) {
+                unsafe {
+                    a.*.waiter = .some(cur)
+                    b.*.waiter = .some(cur)
+                    rt.*.parked = true
+                }
+                suspend()
+                continue
+            }
+        }
+        yieldNow()
+    }
+}
 
 /// A handle to a concurrent child coroutine spawned via [`Scope.async`].
 Task :: struct($T: type): ~Copy {
@@ -329,17 +873,17 @@ extend Task($T) {
     @inline
     isDone :: fn(in self) -> bool = unsafe { self.boxPtr.*.task.done }
 
-    /// Requests cooperative cancellation of this task.
-    @inline
+    /// Requests cooperative cancellation of this task and wakes it if parked on a timer or I/O.
     cancel :: fn(in self) {
         unsafe { self.boxPtr.*.task.cancelled = true }
+        if context.asyncRuntime is .some(rtPtr) {
+            unsafe { rtPtr.cast(AsyncRuntime).*.wakeCancelled() }
+        }
     }
 
     /// Suspends the current coroutine until this task completes and returns its result.
     await :: fn(move self) -> T {
-        while !self.isDone() {
-            yieldNow()
-        }
+        parkUntilDone(self.boxPtr.cast(AsyncTask))
         val := unsafe { taskBoxResultPtr(inout self.boxPtr.*).cast(T).read() }
         unsafe { self.boxPtr.*.task.frames.drop() }
         buf := unsafe { Slice(u8).fromRaw(self.boxPtr.cast(u8), sizeOf(TaskBox(T))) }
@@ -361,9 +905,12 @@ Scope :: struct: ~Copy, ~Move {
 }
 
 extend Scope {
-    /// Cooperatively cancels all tasks spawned inside this scope.
+    /// Cooperatively cancels all tasks spawned inside this scope and wakes any parked children.
     cancel :: fn(inout self) {
         self.scopeTask.cancelled = true
+        if context.asyncRuntime is .some(rtPtr) {
+            unsafe { rtPtr.cast(AsyncRuntime).*.wakeCancelled() }
+        }
     }
 
     /// Spawns a fire-and-forget child coroutine owned by this scope.
@@ -388,18 +935,23 @@ extend Scope {
         unsafe { tPtr.write(AsyncTask.new(.some(Ptr.of(self.scopeTask).cast(u8)))) }
         prevTask := unsafe { rt.*.currentTask }
         prevSusp := unsafe { rt.*.suspended }
+        prevParked := unsafe { rt.*.parked }
         prevUnwind := unsafe { rt.*.unwindStart }
         unsafe {
             rt.*.currentTask = .some(rawMem)
             rt.*.suspended = false
+            rt.*.parked = false
             rt.*.unwindStart = 0usize
         }
         body()
         didSusp := unsafe { rt.*.suspended }
+        didPark := unsafe { rt.*.parked }
         if didSusp {
             unsafe {
                 rt.*.finishUnwind(rawMem)
-                rt.*.enqueue(rawMem)
+                if !didPark {
+                    rt.*.enqueue(rawMem)
+                }
             }
             self.launched.push(tPtr)
         } else {
@@ -413,6 +965,7 @@ extend Scope {
         unsafe {
             rt.*.currentTask = prevTask
             rt.*.suspended = prevSusp
+            rt.*.parked = prevParked
             rt.*.unwindStart = prevUnwind
         }
     }
@@ -447,6 +1000,7 @@ extend Scope {
         rt := rtPtr.cast(AsyncRuntime)
         prevTask := unsafe { rt.*.currentTask }
         prevSusp := unsafe { rt.*.suspended }
+        prevParked := unsafe { rt.*.parked }
         prevUnwind := unsafe { rt.*.unwindStart }
         prevRet := unsafe { rt.*.retSlot }
         taskRaw := boxPtr.cast(u8)
@@ -454,19 +1008,22 @@ extend Scope {
         unsafe {
             rt.*.currentTask = .some(taskRaw)
             rt.*.suspended = false
+            rt.*.parked = false
             rt.*.unwindStart = 0usize
             rt.*.retSlot = .some(resRaw)
         }
-        v := body()
+        unsafe { resRaw.cast(T).write(body()) }
         didSusp := unsafe { rt.*.suspended }
+        didPark := unsafe { rt.*.parked }
         if didSusp {
             unsafe {
                 rt.*.finishUnwind(taskRaw)
-                rt.*.enqueue(taskRaw)
+                if !didPark {
+                    rt.*.enqueue(taskRaw)
+                }
             }
         } else {
             unsafe {
-                resRaw.cast(T).write(move v)
                 boxPtr.*.hasResult = true
                 boxPtr.*.task.done = true
             }
@@ -474,6 +1031,7 @@ extend Scope {
         unsafe {
             rt.*.currentTask = prevTask
             rt.*.suspended = prevSusp
+            rt.*.parked = prevParked
             rt.*.unwindStart = prevUnwind
             rt.*.retSlot = prevRet
         }
@@ -493,9 +1051,7 @@ scope :: fn(body: fn(inout Scope) -> $R) -> R {
     }
     res := body(inout s)
     while s.launched.pop() is .some(tPtr) {
-        while !unsafe { tPtr.*.done } {
-            yieldNow()
-        }
+        parkUntilDone(tPtr)
         unsafe { tPtr.*.frames.drop() }
         buf := unsafe { Slice(u8).fromRaw(tPtr.cast(u8), sizeOf(AsyncTask)) }
         alloc := context.allocator
@@ -505,7 +1061,7 @@ scope :: fn(body: fn(inout Scope) -> $R) -> R {
 }
 
 // =================================================================================================
-// MARK: Single-Line Concurrency Combinators
+// MARK: Single-Line Concurrency Combinators (`all`, `tryAll`, `race`, `timeout`, `tryMap`)
 // =================================================================================================
 
 /// Runs [`a`] and [`b`] concurrently in a structured scope and returns both results `(A, B)`.
@@ -524,9 +1080,7 @@ tryAll :: fn(a: fn() -> Result($A, $E), b: fn() -> Result($B, $E)) -> Result((A,
     return scope { |s|
         ta := s.async(a)
         tb := s.async(b)
-        while !ta.isDone() && !tb.isDone() {
-            yieldNow()
-        }
+        parkUntilEitherDone(ta.boxPtr.cast(AsyncTask), tb.boxPtr.cast(AsyncTask))
         if ta.isDone() {
             ra := ta.await()
             match ra {
@@ -568,9 +1122,7 @@ race :: fn(a: fn() -> $T, b: fn() -> $T) -> T {
     return scope { |s|
         ta := s.async(a)
         tb := s.async(b)
-        while !ta.isDone() && !tb.isDone() {
-            yieldNow()
-        }
+        parkUntilEitherDone(ta.boxPtr.cast(AsyncTask), tb.boxPtr.cast(AsyncTask))
         winner := if ta.isDone() {
             tb.cancel()
             w := ta.await()
@@ -583,6 +1135,27 @@ race :: fn(a: fn() -> $T, b: fn() -> $T) -> T {
             w
         }
         return winner
+    }
+}
+
+/// Runs [`body`] with a deadline of [`dur`], returning `.some(result)` if it completes in time
+/// or `.none` after cancelling [`body`] when the deadline expires.
+timeout :: fn(dur: Duration, body: fn() -> $T) -> Option(T) {
+    return scope { |s|
+        work := s.async(body)
+        timer := s.async {
+            sleep(dur)
+        }
+        parkUntilEitherDone(work.boxPtr.cast(AsyncTask), timer.boxPtr.cast(AsyncTask))
+        if work.isDone() {
+            timer.cancel()
+            _ = timer.await()
+            return Option(T).some(work.await())
+        }
+        work.cancel()
+        _ = timer.await()
+        _ = work.await()
+        return Option(T).none
     }
 }
 

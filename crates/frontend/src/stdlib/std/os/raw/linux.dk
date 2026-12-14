@@ -249,6 +249,84 @@ ETIMEDOUT :: 110i32
 ECONNREFUSED :: 111i32
 /// Operation canceled (`ECANCELED`).
 ECANCELED :: 125i32
+/// Operation now in progress (`EINPROGRESS`).
+EINPROGRESS :: 115i32
+/// Socket error option (`SO_ERROR`).
+SO_ERROR :: 4i32
+/// Non-blocking socket I/O flag for `recv`/`send` (`MSG_DONTWAIT`).
+MSG_DONTWAIT :: 0x40i32
+
+/// Close-on-exec flag for `epoll_create1` (`EPOLL_CLOEXEC`).
+EPOLL_CLOEXEC :: 0x80000i32
+/// Add descriptor to `epoll` instance (`EPOLL_CTL_ADD`).
+EPOLL_CTL_ADD :: 1i32
+/// Remove descriptor from `epoll` instance (`EPOLL_CTL_DEL`).
+EPOLL_CTL_DEL :: 2i32
+/// Modify descriptor in `epoll` instance (`EPOLL_CTL_MOD`).
+EPOLL_CTL_MOD :: 3i32
+/// Ready for read (`EPOLLIN`).
+EPOLLIN :: 0x001u32
+/// Ready for write (`EPOLLOUT`).
+EPOLLOUT :: 0x004u32
+/// Error condition (`EPOLLERR`).
+EPOLLERR :: 0x008u32
+/// Hang-up condition (`EPOLLHUP`).
+EPOLLHUP :: 0x010u32
+/// One-shot registration (`EPOLLONESHOT`).
+EPOLLONESHOT :: 0x4000_0000u32
+
+using #if target().arch == .x86_64 {
+    /// Linux `x86_64` packed `struct epoll_event` (12 bytes: `events: u32`, `data: u64`).
+    @repr(c)
+    EpollEvent :: struct {
+        /// Event bitmask (`EPOLLIN`, `EPOLLOUT`, etc.).
+        events: u32,
+        /// Low 32 bits of opaque user `data`.
+        dataLo: u32,
+        /// High 32 bits of opaque user `data`.
+        dataHi: u32,
+    }
+} else {
+    /// Linux non-`x86_64` `struct epoll_event` (16 bytes: `events: u32`, pad, `data: u64`).
+    @repr(c)
+    EpollEvent :: struct {
+        /// Event bitmask (`EPOLLIN`, `EPOLLOUT`, etc.).
+        events: u32,
+        /// Alignment padding.
+        pad: u32,
+        /// Opaque 64-bit user data.
+        data: u64,
+    }
+}
+
+/// Creates a new `epoll` instance with [`flags`] (`epoll_create1`).
+///
+/// > [!SAFETY]
+/// > Caller must close the returned descriptor when no longer needed.
+@unsafe
+@noexit
+@extern(libc, name = "epoll_create1", cc = .c)
+epollCreate1 :: fn(flags: i32) -> i32
+
+/// Controls descriptor [`fd`] on `epoll` instance [`epfd`] (`epoll_ctl`).
+///
+/// [`event`] is passed as a raw `usize` address (`0usize` for `NULL` on `EPOLL_CTL_DEL`).
+///
+/// > [!SAFETY]
+/// > Any non-zero [`event`] address must point to a valid [`EpollEvent`].
+@unsafe
+@noexit
+@extern(libc, name = "epoll_ctl", cc = .c)
+epollCtl :: fn(epfd: i32, op: i32, fd: i32, event: usize) -> i32
+
+/// Waits for events on `epoll` instance [`epfd`] (`epoll_wait`).
+///
+/// > [!SAFETY]
+/// > [`events`] must point to writable storage for at least [`maxevents`] [`EpollEvent`] entries.
+@unsafe
+@noexit
+@extern(libc, name = "epoll_wait", cc = .c)
+epollWait :: fn(epfd: i32, events: Ptr(EpollEvent), maxevents: i32, timeoutMs: i32) -> i32
 
 /// Fills [`buf`] with up to [`buflen`] cryptographically secure random bytes (`getrandom`).
 ///
