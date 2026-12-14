@@ -98,6 +98,9 @@ pub struct CheckExtras {
     known: SmallVec<[(NodeId, bool); 4]>,
     keypaths: SmallVec<[(NodeId, crate::comptime::value::CtKeyPath); 2]>,
     dyn_ops: SmallVec<[(NodeId, crate::check::side::DynInfo); 2]>,
+    view_coerces: SmallVec<[(NodeId, crate::check::side::ViewCoerce); 2]>,
+    deref_plans: SmallVec<[(NodeId, crate::check::side::DerefPlan); 2]>,
+    call_modes: SmallVec<[(NodeId, (u16, crate::check::side::ModeSource)); 2]>,
     variadic_calls: SmallVec<[(NodeId, crate::check::side::VariadicCall); 2]>,
     expansions: SmallVec<[(NodeId, crate::check::side::ExpandedCode); 2]>,
     closure_flags: SmallVec<[(NodeId, u8); 2]>,
@@ -106,6 +109,7 @@ pub struct CheckExtras {
     partial_calls: SmallVec<[(NodeId, crate::check::side::PartialCallPlan); 2]>,
     caller_calls: SmallVec<[(NodeId, crate::check::side::CallerCallInfo); 2]>,
     caller_returns: SmallVec<[(NodeId, u16); 2]>,
+    ct_block_cuts: SmallVec<[(NodeId, u32); 2]>,
     problems: Vec<(TokenIndex, Problem)>,
     foreign: Vec<Located>,
 }
@@ -666,7 +670,7 @@ impl ParallelDriver for Session {
             TaskOut::CheckDirect { entity, file, extras_idx } => {
                 if extras_idx != u32::MAX {
                     let scratch = scratch.expect("check scratch");
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, closure_flags, curried_bodies, hole_indices, partial_calls, caller_calls, caller_returns, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, view_coerces, deref_plans, call_modes, variadic_calls, mut expansions, closure_flags, curried_bodies, hole_indices, partial_calls, caller_calls, caller_returns, ct_block_cuts, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
@@ -677,6 +681,9 @@ impl ParallelDriver for Session {
                         || !known.is_empty()
                         || !keypaths.is_empty()
                         || !dyn_ops.is_empty()
+                        || !view_coerces.is_empty()
+                        || !deref_plans.is_empty()
+                        || !call_modes.is_empty()
                         || !variadic_calls.is_empty()
                         || !expansions.is_empty()
                         || !closure_flags.is_empty()
@@ -685,6 +692,7 @@ impl ParallelDriver for Session {
                         || !partial_calls.is_empty()
                         || !caller_calls.is_empty()
                         || !caller_returns.is_empty()
+                        || !ct_block_cuts.is_empty()
                     {
                         let dst = self.sides.get_mut(&file).expect("pre-allocated side");
                         if !iterations.is_empty() {
@@ -698,6 +706,15 @@ impl ParallelDriver for Session {
                         }
                         if !dyn_ops.is_empty() {
                             dst.extend_dyn_ops(dyn_ops);
+                        }
+                        if !view_coerces.is_empty() {
+                            dst.extend_view_coerces(view_coerces);
+                        }
+                        if !deref_plans.is_empty() {
+                            dst.extend_deref_plans(deref_plans);
+                        }
+                        if !call_modes.is_empty() {
+                            dst.extend_call_modes(call_modes);
                         }
                         if !variadic_calls.is_empty() {
                             dst.extend_variadic_calls(variadic_calls);
@@ -723,6 +740,9 @@ impl ParallelDriver for Session {
                         if !caller_returns.is_empty() {
                             dst.extend_caller_returns(caller_returns);
                         }
+                        if !ct_block_cuts.is_empty() {
+                            dst.extend_ct_block_cuts(ct_block_cuts);
+                        }
                     }
                     if !problems.is_empty() {
                         problems.sort_by_key(|(at, _)| at.index());
@@ -747,7 +767,7 @@ impl ParallelDriver for Session {
                     scratch.slab.merge_range_into(slab_offset, base, len, has_jumps, dst);
                 }
                 if extras_idx != u32::MAX {
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, closure_flags, curried_bodies, hole_indices, partial_calls, caller_calls, caller_returns, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, view_coerces, deref_plans, call_modes, variadic_calls, mut expansions, closure_flags, curried_bodies, hole_indices, partial_calls, caller_calls, caller_returns, ct_block_cuts, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
@@ -770,6 +790,15 @@ impl ParallelDriver for Session {
                     }
                     if !dyn_ops.is_empty() {
                         dst.extend_dyn_ops(dyn_ops);
+                    }
+                    if !view_coerces.is_empty() {
+                        dst.extend_view_coerces(view_coerces);
+                    }
+                    if !deref_plans.is_empty() {
+                        dst.extend_deref_plans(deref_plans);
+                    }
+                    if !call_modes.is_empty() {
+                        dst.extend_call_modes(call_modes);
                     }
                     if !variadic_calls.is_empty() {
                         dst.extend_variadic_calls(variadic_calls);
@@ -794,6 +823,9 @@ impl ParallelDriver for Session {
                     }
                     if !caller_returns.is_empty() {
                         dst.extend_caller_returns(caller_returns);
+                    }
+                    if !ct_block_cuts.is_empty() {
+                        dst.extend_ct_block_cuts(ct_block_cuts);
                     }
                     if !problems.is_empty() {
                         problems.sort_by_key(|(at, _)| at.index());
@@ -1094,6 +1126,9 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         || !side.known.is_empty()
         || !side.keypaths.is_empty()
         || !side.dyn_ops.is_empty()
+        || !side.view_coerces.is_empty()
+        || !side.deref_plans.is_empty()
+        || !side.call_modes.is_empty()
         || !side.variadic_calls.is_empty()
         || !side.expansions.is_empty()
         || !side.closure_flags.is_empty()
@@ -1102,6 +1137,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         || !side.partial_calls.is_empty()
         || !side.caller_calls.is_empty()
         || !side.caller_returns.is_empty()
+        || !side.ct_block_cuts.is_empty()
         || !problems.is_empty()
         || !foreign.is_empty();
     let extras_idx = if has_extras {
@@ -1110,6 +1146,12 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         let known: SmallVec<[(NodeId, bool); 4]> = side.known.drain(..).collect();
         let keypaths: SmallVec<[(NodeId, crate::comptime::value::CtKeyPath); 2]> = side.keypaths.drain(..).collect();
         let dyn_ops: SmallVec<[(NodeId, crate::check::side::DynInfo); 2]> = side.dyn_ops.drain(..).collect();
+        let view_coerces: SmallVec<[(NodeId, crate::check::side::ViewCoerce); 2]> =
+            side.view_coerces.drain(..).collect();
+        let deref_plans: SmallVec<[(NodeId, crate::check::side::DerefPlan); 2]> =
+            side.deref_plans.drain(..).collect();
+        let call_modes: SmallVec<[(NodeId, (u16, crate::check::side::ModeSource)); 2]> =
+            side.call_modes.drain(..).collect();
         let variadic_calls: SmallVec<[(NodeId, crate::check::side::VariadicCall); 2]> =
             side.variadic_calls.drain(..).collect();
         let expansions: SmallVec<[(NodeId, crate::check::side::ExpandedCode); 2]> =
@@ -1122,12 +1164,16 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         let caller_calls: SmallVec<[(NodeId, crate::check::side::CallerCallInfo); 2]> =
             side.caller_calls.drain(..).collect();
         let caller_returns: SmallVec<[(NodeId, u16); 2]> = side.caller_returns.drain(..).collect();
+        let ct_block_cuts: SmallVec<[(NodeId, u32); 2]> = side.ct_block_cuts.drain(..).collect();
         let idx = scratch.check_extras.len() as u32;
         scratch.check_extras.push(Some(CheckExtras {
             iterations,
             known,
             keypaths,
             dyn_ops,
+            view_coerces,
+            deref_plans,
+            call_modes,
             variadic_calls,
             expansions,
             closure_flags,
@@ -1136,6 +1182,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             partial_calls,
             caller_calls,
             caller_returns,
+            ct_block_cuts,
             problems,
             foreign,
         }));

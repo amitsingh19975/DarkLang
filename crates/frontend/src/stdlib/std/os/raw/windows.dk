@@ -329,3 +329,32 @@ BCRYPT_USE_SYSTEM_PREFERRED_RNG :: 2u32
 @noexit
 @extern(bcryptLib, name = "BCryptGenRandom", cc = .c)
 BCryptGenRandom :: fn(hAlgorithm: Ptr(u8), pbBuffer: Ptr(u8), cbBuffer: u32, dwFlags: u32) -> i32
+
+@private(file)
+ws2Lib :: @library("ws2_32")
+
+/// Winsock `WSAPoll` readable-data event flag (`POLLRDNORM`).
+POLLRDNORM :: 0x0100i16
+
+/// Winsock `WSAPoll` writable-data event flag (`POLLWRNORM`).
+POLLWRNORM :: 0x0010i16
+
+/// Winsock `WSAPOLLFD` descriptor passed to [`WSAPoll`].
+@repr(c)
+WsaPollFd :: struct {
+    /// Socket handle (`SOCKET`, pointer-sized unsigned integer).
+    fd: usize,
+    /// Requested event mask (`POLLRDNORM` / `POLLWRNORM`).
+    events: i16,
+    /// Returned event mask populated by [`WSAPoll`].
+    revents: i16,
+}
+
+/// Polls [`fds`] Winsock sockets in [`fdArray`] for up to [`timeout`] milliseconds (`WSAPoll`).
+///
+/// > [!SAFETY]
+/// > [`fdArray`] must point to at least [`fds`] valid [`WsaPollFd`] entries.
+@unsafe
+@noexit
+@extern(ws2Lib, name = "WSAPoll", cc = .c)
+WSAPoll :: fn(fdArray: Ptr(WsaPollFd), fds: u32, timeout: i32) -> i32

@@ -23,6 +23,7 @@ use std.string.{ String }
 use.export std.io.{ File, IoError, IoErrorKind }
 use std.os.error.{ OsError }
 use std.os.fd.{ OwnedFd }
+async :: use std.async
 os :: use std.os
 raw :: use std.os.raw
 
@@ -187,6 +188,51 @@ using #if target().isUnix() && info().linkLibc {
     }
 
     @private(file)
+    setPipeNonblocking :: fn(fd: i32) {
+        flags := unsafe { raw.fcntl(fd, raw.F_GETFL, 0isize) }
+        if flags >= 0i32 && (flags & raw.O_NONBLOCK) == 0i32 {
+            _ = unsafe { raw.fcntl(fd, raw.F_SETFL, (flags | raw.O_NONBLOCK).to(isize)) }
+        }
+    }
+
+    @private(file)
+    drainPipeAsync :: fn(fd: i32) -> Result(Vec(u8), IoError) {
+        setPipeNonblocking(fd)
+        dst := Vec(u8).new()
+        for {
+            if dst.spareCapacity().len() < 4096usize {
+                dst.reserve(4096usize)
+            }
+            spare := dst.spareCapacity()
+            n := unsafe { raw.read(fd, spare.asPtr().cast(u8), spare.len()) }
+            if n > 0 {
+                got := n.to(usize, .wrap)
+                unsafe { dst.setLen(dst.len() +% got) }
+                async.consumeBudget()
+                continue
+            }
+            if n == 0 {
+                _ = unsafe { raw.close(fd) }
+                return .ok(dst)
+            }
+            err := raw.errno()
+            if err == raw.EAGAIN || err == raw.EWOULDBLOCK {
+                if !async.waitReadable(fd) {
+                    _ = unsafe { raw.close(fd) }
+                    return .err(IoError.ofKind(.interrupted))
+                }
+                continue
+            }
+            if err != raw.EINTR {
+                _ = unsafe { raw.close(fd) }
+                return .err(IoError.from(OsError.fromRaw(err)))
+            }
+        }
+        _ = unsafe { raw.close(fd) }
+        return .ok(dst)
+    }
+
+    @private(file)
     readPipeChunk :: fn(fd: i32, dst: inout Vec(u8)) -> Result(usize, IoError) {
         if dst.spareCapacity().len() < 4096usize {
             dst.reserve(4096usize)
@@ -251,6 +297,9 @@ using #if target().isUnix() && info().linkLibc {
             }
             fd := self.stdinFd
             self.stdinFd = -1i32
+            if async.isActive() {
+                setPipeNonblocking(fd)
+            }
             return .some(File.fromOwnedFd(unsafe { OwnedFd.fromRaw(fd) }))
         }
 
@@ -261,6 +310,9 @@ using #if target().isUnix() && info().linkLibc {
             }
             fd := self.stdoutFd
             self.stdoutFd = -1i32
+            if async.isActive() {
+                setPipeNonblocking(fd)
+            }
             return .some(File.fromOwnedFd(unsafe { OwnedFd.fromRaw(fd) }))
         }
 
@@ -271,6 +323,9 @@ using #if target().isUnix() && info().linkLibc {
             }
             fd := self.stderrFd
             self.stderrFd = -1i32
+            if async.isActive() {
+                setPipeNonblocking(fd)
+            }
             return .some(File.fromOwnedFd(unsafe { OwnedFd.fromRaw(fd) }))
         }
 
@@ -313,6 +368,41 @@ using #if target().isUnix() && info().linkLibc {
             if self.reaped {
                 return .ok(ExitStatus.{ raw = self.cachedStatus })
             }
+            if async.isActive() {
+                st: i32 = 0i32
+                rc := unsafe { raw.waitpid(self.pidVal, Ptr.of(st), raw.WNOHANG) }
+                if rc > 0i32 {
+                    self.reaped = true
+                    self.cachedStatus = st
+                    return .ok(ExitStatus.{ raw = st })
+                }
+                if rc < 0i32 {
+                    return .err(IoError.from(OsError.last()))
+                }
+                pid := self.pidVal
+                res := async.spawnBlocking(move {
+                    st2: i32 = 0i32
+                    for {
+                        wrc := unsafe { raw.waitpid(pid, Ptr.of(st2), 0i32) }
+                        if wrc >= 0i32 {
+                            return Result(i32, i32).ok(st2)
+                        }
+                        werr := raw.errno()
+                        if werr != raw.EINTR {
+                            return Result(i32, i32).err(werr)
+                        }
+                    }
+                    return Result(i32, i32).err(raw.EINTR)
+                })
+                match res {
+                    .ok(s) => {
+                        self.reaped = true
+                        self.cachedStatus = s
+                        return .ok(ExitStatus.{ raw = s })
+                    }
+                    .err(e) => return .err(IoError.from(OsError.fromRaw(e))),
+                }
+            }
             st: i32 = 0i32
             for {
                 rc := unsafe { raw.waitpid(self.pidVal, Ptr.of(st), 0i32) }
@@ -344,6 +434,35 @@ using #if target().isUnix() && info().linkLibc {
             errFd := c.stderrFd
             c.stdoutFd = -1i32
             c.stderrFd = -1i32
+
+            if async.isActive() {
+                if outFd >= 0i32 && errFd >= 0i32 {
+                    outRes: Result(Vec(u8), IoError) = .ok(Vec(u8).new())
+                    errRes: Result(Vec(u8), IoError) = .ok(Vec(u8).new())
+                    outPtr := Ptr.of(outRes)
+                    errPtr := Ptr.of(errRes)
+                    async.scope { |s|
+                        ta := s.async { drainPipeAsync(outFd) }
+                        tb := s.async { drainPipeAsync(errFd) }
+                        unsafe {
+                            outPtr.write(ta.await())
+                            errPtr.write(tb.await())
+                        }
+                    }
+                    outBuf = outRes?
+                    errBuf = errRes?
+                } else if outFd >= 0i32 {
+                    outBuf = drainPipeAsync(outFd)?
+                } else if errFd >= 0i32 {
+                    errBuf = drainPipeAsync(errFd)?
+                }
+                st := c.wait()?
+                return .ok(Output.{
+                    status = st,
+                    stdout = outBuf,
+                    stderr = errBuf,
+                })
+            }
 
             while outFd >= 0i32 || errFd >= 0i32 {
                 pfds: [2]raw.PollFd = [

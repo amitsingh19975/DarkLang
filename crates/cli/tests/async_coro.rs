@@ -48,6 +48,7 @@ fn async_zero_color_coroutines_and_combinators_work() {
     run_dark(
         r#"
 async :: use std.async
+use std.collections.Vec
 use std.core.assert.assert
 use std.core.atomic.Atomic
 
@@ -267,6 +268,7 @@ main :: fn() -> i32 {
 fn async_timers_timeout_and_tcp_reactor_work() {
     run_dark(
         r#"
+use std.collections.Vec
 use std.core.assert.assert
 use std.core.ptr.Ptr
 use std.core.slice.Slice
@@ -388,6 +390,7 @@ main :: fn() {
 fn async_sync_primitives_work() {
     run_dark(
         r#"
+use std.collections.Vec
 use std.core.assert.assert
 use std.core.ptr.Ptr
 use std.sync.channel.{ bounded, Sender, Receiver }
@@ -529,6 +532,7 @@ main :: fn() {
 fn async_spawn_blocking_and_run_multi_work() {
     run_dark(
         r#"
+use std.collections.Vec
 use std.core.assert.assert
 use std.time.{ Stopwatch, ms }
 async :: use std.async
@@ -602,6 +606,7 @@ main :: fn() {
 fn async_fair_scheduling_budget_and_shards_work() {
     run_dark(
         r#"
+use std.collections.Vec
 use std.core.assert.assert
 use std.core.ptr.Ptr
 use std.sync.channel.bounded
@@ -722,6 +727,132 @@ main :: fn() {
     assert(results[3usize] == 34i64)
     // 4 shards sleeping 15ms in parallel take ~15-30ms (not 60ms sequential).
     assert(sw.elapsed().asNanos() >= 12_000_000u128)
+}
+"#,
+    );
+}
+
+#[test]
+fn async_fs_and_process_pipes_work() {
+    run_dark(
+        r#"
+use std.collections.Vec
+use std.core.assert.assert
+use std.core.ptr.Ptr
+use std.string.String
+use std.time.{ Stopwatch, ms }
+async :: use std.async
+fs :: use std.fs
+process :: use std.process
+
+main :: fn() {
+    // 1. Command.output() runs concurrently on the OS reactor while a sibling async timer fires!
+    procOk := async.run {
+        siblingTicked: i64 = 0i64
+        tickPtr := Ptr.of(siblingTicked)
+        pair := async.all(
+            {
+                cmd := process.Command.new("/bin/sh")
+                cmd.arg("-c")
+                cmd.arg("sleep 0.04; printf hello; printf oops >&2")
+                match cmd.output() {
+                    .ok(o) => {
+                        okOut := match String.fromUtf8(o.stdout.asSlice()) {
+                            .ok(s) => s.view() == "hello",
+                            .err(_) => false,
+                        }
+                        okErr := match String.fromUtf8(o.stderr.asSlice()) {
+                            .ok(s) => s.view() == "oops",
+                            .err(_) => false,
+                        }
+                        o.status.success() && okOut && okErr
+                    }
+                    .err(_) => false,
+                }
+            },
+            {
+                async.sleep(10ms)
+                unsafe { tickPtr.write(1i64) }
+                true
+            },
+        )
+        pair.0 && pair.1 && siblingTicked == 1i64
+    }
+    assert(procOk)
+
+    // 2. Interactive non-blocking pipes: Child.takeStdin() + Child.takeStdout() over `cat`!
+    pipeOk := async.run {
+        cmd := process.Command.new("/bin/cat")
+        cmd.stdin(.piped)
+        cmd.stdout(.piped)
+        child := match cmd.spawn() {
+            .ok(c) => c,
+            .err(_) => panic("spawn cat failed"),
+        }
+        stdinFile := match child.takeStdin() {
+            .some(f) => f,
+            .none => panic("missing stdin"),
+        }
+        stdoutFile := match child.takeStdout() {
+            .some(f) => f,
+            .none => panic("missing stdout"),
+        }
+        inFd := stdinFile.asFd()
+        outFd := stdoutFile.asFd()
+        pair := async.all(
+            {
+                async.sleep(10ms)
+                _ = inFd.writeAll("ping-pipe".asBytes())
+                true
+            },
+            {
+                buf := Vec(u8).withCapacity(64usize)
+                spare := buf.spareCapacity()
+                got := match outFd.read(out spare) {
+                    .ok(sl) => sl.len(),
+                    .err(_) => 0usize,
+                }
+                got == 9usize
+            },
+        )
+        _ = stdinFile.close()
+        _ = stdoutFile.close()
+        stOk := match child.wait() {
+            .ok(st) => st.success(),
+            .err(_) => false,
+        }
+        pair.0 && pair.1 && stOk
+    }
+    assert(pipeOk)
+
+    // 3. std.fs read/write/pread inside async.run (cooperative budget, zero errors)
+    fsOk := async.run {
+        path := "/tmp/dark_async_fs_test.txt"
+        _ = fs.write(path, "hello-async-fs")
+        got := match fs.readToString(path) {
+            .ok(s) => s.view() == "hello-async-fs",
+            .err(_) => false,
+        }
+        preadOk := match fs.File.open(path) {
+            .ok(f) => {
+                pbuf := Vec(u8).withCapacity(5usize)
+                pspare := pbuf.spareCapacity()
+                ok := match f.pread(out pspare, 6u64) {
+                    .ok(sl) => match String.fromUtf8(sl) {
+                        .ok(s) => s.view() == "async",
+                        .err(_) => false,
+                    },
+                    .err(_) => false,
+                }
+                _ = f.close()
+                ok
+            }
+            .err(_) => false,
+        }
+        _ = fs.removeFile(path)
+        got && preadOk
+    }
+    assert(fsOk)
 }
 "#,
     );

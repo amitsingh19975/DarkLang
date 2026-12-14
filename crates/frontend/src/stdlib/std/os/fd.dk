@@ -13,6 +13,7 @@ use std.core.result.{ Result }
 use std.core.slice.{ Slice }
 use std.core.view.{ View }
 use std.os.error.{ OsError, OsErrorKind }
+async :: use std.async
 raw :: use std.os.raw
 
 using #if target().isUnix() && info().linkLibc {
@@ -137,9 +138,18 @@ using #if target().isUnix() && info().linkLibc {
             for {
                 n := unsafe { raw.read(self.rawVal, dst.asPtr(), dst.len()) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
                 }
                 err := raw.errno()
+                if (err == raw.EAGAIN || err == raw.EWOULDBLOCK) && async.isActive() {
+                    if !async.waitReadable(self.rawVal) {
+                        return .err(OsError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(OsError.fromRaw(err))
                 }
@@ -157,9 +167,18 @@ using #if target().isUnix() && info().linkLibc {
             for {
                 n := unsafe { raw.write(self.rawVal, bytes.asPtr(), bytes.len()) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(n.to(usize, .wrap))
                 }
                 err := raw.errno()
+                if (err == raw.EAGAIN || err == raw.EWOULDBLOCK) && async.isActive() {
+                    if !async.waitWritable(self.rawVal) {
+                        return .err(OsError.ofKind(.interrupted))
+                    }
+                    continue
+                }
                 if err != raw.EINTR {
                     return .err(OsError.fromRaw(err))
                 }

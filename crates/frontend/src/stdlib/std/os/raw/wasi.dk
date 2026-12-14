@@ -182,6 +182,39 @@ SubscriptionClock :: struct {
     flags: u16,
 }
 
+/// WASI `poll_oneoff` event type: monotonic/realtime clock expiration (`EVENTTYPE_CLOCK`).
+EVENTTYPE_CLOCK :: 0u8
+
+/// WASI `poll_oneoff` event type: descriptor readable (`EVENTTYPE_FD_READ`).
+EVENTTYPE_FD_READ :: 1u8
+
+/// WASI `poll_oneoff` event type: descriptor writable (`EVENTTYPE_FD_WRITE`).
+EVENTTYPE_FD_WRITE :: 2u8
+
+/// WASI `poll_oneoff` unified 48-byte subscription (`subscription`), supporting both clock
+/// (`EVENTTYPE_CLOCK`) and FD readiness (`EVENTTYPE_FD_READ` / `EVENTTYPE_FD_WRITE`).
+@repr(c)
+Subscription :: struct {
+    /// User-defined opaque tag echoed back in [`Event.userdata`].
+    userdata: u64,
+    /// Event type (`EVENTTYPE_CLOCK`, `EVENTTYPE_FD_READ`, or `EVENTTYPE_FD_WRITE`).
+    kind: u8,
+    /// Alignment padding before the 8-byte aligned subscription union payload.
+    pad0: [7]u8,
+    /// `clock_id` for `EVENTTYPE_CLOCK`, or `fd` for `EVENTTYPE_FD_READ` / `EVENTTYPE_FD_WRITE`.
+    arg0: u32,
+    /// Padding after `arg0` before 64-bit `timeout`.
+    pad1: u32,
+    /// Timeout in nanoseconds (for `EVENTTYPE_CLOCK`, `0` otherwise).
+    timeout: u64,
+    /// Precision hint in nanoseconds (for `EVENTTYPE_CLOCK`, `0` otherwise).
+    precision: u64,
+    /// Clock flags (`0` = relative timeout, `1` = absolute; `0` for FD subscriptions).
+    flags: u16,
+    /// Trailing padding to 48 bytes.
+    pad2: [6]u8,
+}
+
 /// WASI `poll_oneoff` output event (`event`, 32 bytes).
 @repr(c)
 Event :: struct {
@@ -388,6 +421,20 @@ clockTimeGet :: fn(clockId: u32, precision: u64, time: Ptr(u64)) -> u16
 pollOneoff :: fn(
     inSub: Ptr(SubscriptionClock),
     outEv: Ptr(Event),
+    nsubscriptions: usize,
+    nevents: Ptr(usize),
+) -> u16
+
+/// Waits for one or more WASI clock and/or FD readiness subscriptions (`poll_oneoff`).
+///
+/// > [!SAFETY]
+/// > [`inSubs`], [`outEvs`], and [`nevents`] must point to valid memory for [`nsubscriptions`] items.
+@unsafe
+@noexit
+@extern(wasi, name = "poll_oneoff", cc = .c)
+pollOneoffMany :: fn(
+    inSubs: Ptr(Subscription),
+    outEvs: Ptr(Event),
     nsubscriptions: usize,
     nevents: Ptr(usize),
 ) -> u16

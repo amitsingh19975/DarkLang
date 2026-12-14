@@ -25,6 +25,7 @@ use.export std.io.{ File, IoError, IoErrorKind, Reader, Writer }
 use.export std.os.fd.{ BorrowedFd, SeekFrom }
 use.export std.os.fs.{ AccessMode, OpenFlags }
 use std.os.error.{ OsError, OsErrorKind }
+async :: use std.async
 os :: use std.os
 raw :: use std.os.raw
 
@@ -381,6 +382,9 @@ using #if target().isUnix() && info().linkLibc {
             for {
                 n := unsafe { raw.pread(self.asFd().raw(), dst.asPtr(), dst.len(), off) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
                 }
                 err := raw.errno()
@@ -400,6 +404,9 @@ using #if target().isUnix() && info().linkLibc {
             for {
                 n := unsafe { raw.pwrite(self.asFd().raw(), data.asPtr(), data.len(), off) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(n.to(usize, .wrap))
                 }
                 err := raw.errno()

@@ -745,6 +745,75 @@ extend AsyncRuntime {
                     }
                 }
             }
+        } else #if target().isWindows() {
+            count := self.ioWaiters.len()
+            pfds := Vec(raw.WsaPollFd).withCapacity(count)
+            k: usize = 0usize
+            while k < count {
+                w := self.ioWaiters[k]
+                ev: i16 = if w.writable { raw.POLLWRNORM } else { raw.POLLRDNORM }
+                pfds.push(raw.WsaPollFd.{ fd = w.fd.to(usize, .wrap), events = ev, revents = 0i16 })
+                k += 1usize
+            }
+            n := unsafe { raw.WSAPoll(pfds.asPtr(), count.to(u32, .wrap), 0i32) }
+            if n > 0i32 {
+                idx: usize = count
+                while idx > 0usize {
+                    idx -= 1usize
+                    if pfds[idx].revents != 0i16 {
+                        addr := self.ioWaiters[idx].taskAddr
+                        self.removeIoWaiterAt(idx)
+                        self.enqueue(unsafe { Ptr(u8).fromAddr(addr) })
+                    }
+                }
+            }
+        } else #if target().os == .wasi {
+            count := self.ioWaiters.len()
+            subs := Vec(raw.Subscription).withCapacity(count + 1usize)
+            evs := Vec(raw.Event).withCapacity(count + 1usize)
+            k: usize = 0usize
+            while k < count {
+                w := self.ioWaiters[k]
+                kind: u8 = if w.writable { raw.EVENTTYPE_FD_WRITE } else { raw.EVENTTYPE_FD_READ }
+                subs.push(raw.Subscription.{
+                    userdata = w.taskAddr,
+                    kind = kind,
+                    pad0 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+                    arg0 = w.fd.to(u32, .wrap),
+                    pad1 = 0u32,
+                    timeout = 0u64,
+                    precision = 0u64,
+                    flags = 0u16,
+                    pad2 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+                })
+                evs.push(raw.Event.{ userdata = 0u64, error = 0u16, kind = 0u8, nbytes = 0u64, flags = 0u16 })
+                k += 1usize
+            }
+            // Add a 0-ns relative clock subscription so `poll_oneoff` returns immediately if no FD is ready.
+            subs.push(raw.Subscription.{
+                userdata = 0u64,
+                kind = raw.EVENTTYPE_CLOCK,
+                pad0 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+                arg0 = raw.CLOCKID_MONOTONIC,
+                pad1 = 0u32,
+                timeout = 0u64,
+                precision = 0u64,
+                flags = 0u16,
+                pad2 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+            })
+            evs.push(raw.Event.{ userdata = 0u64, error = 0u16, kind = 0u8, nbytes = 0u64, flags = 0u16 })
+            nevents: usize = 0usize
+            rc := unsafe { raw.pollOneoffMany(subs.asPtr(), evs.asPtr(), subs.len(), Ptr.of(nevents)) }
+            if rc == 0u16 {
+                j: usize = 0usize
+                while j < nevents {
+                    ev := evs[j]
+                    if ev.kind != raw.EVENTTYPE_CLOCK && ev.userdata != 0u64 {
+                        self.wakeIoTaskAddr(ev.userdata)
+                    }
+                    j += 1usize
+                }
+            }
         }
     }
 
@@ -889,15 +958,94 @@ extend AsyncRuntime {
                     }
                 }
             }
-        } else #if target().os == .wasi {
-            if hasTimeout && waitNs > 0u128 {
-                time.sleep(Duration.fromNanos(waitNs))
-            }
-            // Wake any queued WASI I/O waiters after clock poll.
-            while self.ioWaiters.len() > 0usize {
-                if self.ioWaiters.pop() is .some(w) {
-                    self.enqueue(unsafe { Ptr(u8).fromAddr(w.taskAddr) })
+        } else #if target().isWindows() {
+            count := self.ioWaiters.len()
+            if count > 0usize {
+                pfds := Vec(raw.WsaPollFd).withCapacity(count)
+                k: usize = 0usize
+                while k < count {
+                    w := self.ioWaiters[k]
+                    ev: i16 = if w.writable { raw.POLLWRNORM } else { raw.POLLRDNORM }
+                    pfds.push(raw.WsaPollFd.{ fd = w.fd.to(usize, .wrap), events = ev, revents = 0i16 })
+                    k += 1usize
                 }
+                timeoutMs: i32 = if hasTimeout {
+                    ms := (waitNs + 999_999u128) / 1_000_000u128
+                    if ms > 2_147_483_647u128 { 2_147_483_647i32 } else { ms.to(i32, .wrap) }
+                } else if hasRemote {
+                    1i32
+                } else {
+                    -1i32
+                }
+                n := unsafe { raw.WSAPoll(pfds.asPtr(), count.to(u32, .wrap), timeoutMs) }
+                if n > 0i32 {
+                    idx: usize = count
+                    while idx > 0usize {
+                        idx -= 1usize
+                        if pfds[idx].revents != 0i16 {
+                            addr := self.ioWaiters[idx].taskAddr
+                            self.removeIoWaiterAt(idx)
+                            self.enqueue(unsafe { Ptr(u8).fromAddr(addr) })
+                        }
+                    }
+                }
+            } else if hasTimeout && waitNs > 0u128 {
+                time.sleep(Duration.fromNanos(waitNs))
+            } else if hasRemote {
+                time.sleep(Duration.fromNanos(100_000u128))
+            }
+        } else #if target().os == .wasi {
+            count := self.ioWaiters.len()
+            if count > 0usize {
+                subs := Vec(raw.Subscription).withCapacity(count + 1usize)
+                evs := Vec(raw.Event).withCapacity(count + 1usize)
+                k: usize = 0usize
+                while k < count {
+                    w := self.ioWaiters[k]
+                    kind: u8 = if w.writable { raw.EVENTTYPE_FD_WRITE } else { raw.EVENTTYPE_FD_READ }
+                    subs.push(raw.Subscription.{
+                        userdata = w.taskAddr,
+                        kind = kind,
+                        pad0 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+                        arg0 = w.fd.to(u32, .wrap),
+                        pad1 = 0u32,
+                        timeout = 0u64,
+                        precision = 0u64,
+                        flags = 0u16,
+                        pad2 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+                    })
+                    evs.push(raw.Event.{ userdata = 0u64, error = 0u16, kind = 0u8, nbytes = 0u64, flags = 0u16 })
+                    k += 1usize
+                }
+                if hasTimeout {
+                    tNs: u64 = if waitNs > 0xFFFF_FFFF_FFFF_FFFFu128 { 0xFFFF_FFFF_FFFF_FFFFu64 } else { waitNs.to(u64, .wrap) }
+                    subs.push(raw.Subscription.{
+                        userdata = 0u64,
+                        kind = raw.EVENTTYPE_CLOCK,
+                        pad0 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+                        arg0 = raw.CLOCKID_MONOTONIC,
+                        pad1 = 0u32,
+                        timeout = tNs,
+                        precision = 1_000_000u64,
+                        flags = 0u16,
+                        pad2 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+                    })
+                    evs.push(raw.Event.{ userdata = 0u64, error = 0u16, kind = 0u8, nbytes = 0u64, flags = 0u16 })
+                }
+                nevents: usize = 0usize
+                rc := unsafe { raw.pollOneoffMany(subs.asPtr(), evs.asPtr(), subs.len(), Ptr.of(nevents)) }
+                if rc == 0u16 {
+                    j: usize = 0usize
+                    while j < nevents {
+                        ev := evs[j]
+                        if ev.kind != raw.EVENTTYPE_CLOCK && ev.userdata != 0u64 {
+                            self.wakeIoTaskAddr(ev.userdata)
+                        }
+                        j += 1usize
+                    }
+                }
+            } else if hasTimeout && waitNs > 0u128 {
+                time.sleep(Duration.fromNanos(waitNs))
             }
         } else {
             if hasTimeout && waitNs > 0u128 {
