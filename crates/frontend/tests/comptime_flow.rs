@@ -543,3 +543,191 @@ main :: fn() -> i64 {
     );
     dark_lang_frontend::profile::finish();
 }
+
+#[test]
+fn ct_for_auto_outlines_valued_return_scope_tags_and_inout_fields() {
+    let src = r#"
+use std.core.reflection.{ TypeInfo }
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.cli.{ opt }
+
+Config :: struct {
+    #[opt(long = "x")]
+    a0: i64,
+    a1: i64,
+    #[opt(long = "z")]
+    a2: i64,
+    a3: i64,
+    a4: i64,
+}
+
+bump :: fn(x: inout i64, delta: i64) -> () ! i64 {
+    if delta < 0 { return .err(-1) }
+    x += delta
+    return .ok(())
+}
+
+applyByName :: fn($T: type, target: inout T, key: str, delta: i64) -> bool ! i64 {
+    r :: T.Info.record() ?? { return .ok(false) }
+    #for m in r.members {
+        F :: m.ty()
+        #if F != i64 { #continue }
+        tag := m.tag(opt)
+        matched := if tag is .some(t) { t.long == key || m.name == key } else { m.name == key }
+        if matched {
+            bump(&target.#insert(m.ident()), delta)?
+            return .ok(true)
+        }
+    }
+    return .ok(false)
+}
+
+main :: fn() -> i64 {
+    cfg := Config.{ a0 = 1, a1 = 2, a2 = 3, a3 = 4, a4 = 5 }
+    r1 := applyByName(Config, &cfg, "x", 10)
+    r2 := applyByName(Config, &cfg, "a3", 20)
+    r3 := applyByName(Config, &cfg, "missing", 5)
+    r4 := applyByName(Config, &cfg, "z", -9)
+    assert(r1 is .ok(true))
+    assert(r2 is .ok(true))
+    assert(r3 is .ok(false))
+    assert(r4 is .err(-1))
+    // 11 + 2 + 3 + 24 + 5 = 45
+    return cfg.a0 + cfg.a1 + cfg.a2 + cfg.a3 + cfg.a4
+}
+"#;
+    // 1. Verify runtime semantics (valued early return, `?` Scope/Break, `m.tag`, `&target.f_i`).
+    assert_eq!(run_main(src).unwrap(), Value::Int(45));
+
+    // 2. Verify `applyByName` emitted an outlined `$cl` helper with `inlinehint`.
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    fe.session.build.info_level = dark_lang_frontend::workspace::InfoLevel::Full;
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    fe.add_dir(
+        std_pkg,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+    )
+    .expect("std");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    let key = fe.key(UnitId::File(file), FileStage::Imported);
+    assert!(matches!(fe.run(&[key]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.map(|n| fe.session.stores.identifiers().get(n)) == Some("main")
+        })
+        .expect("main");
+    let lowered = lower(&mut fe, &[main]).expect("lower");
+    let diags = consumer.take();
+    assert!(diags.is_empty(), "diags: {diags}");
+    let dil_text = lowered.built.text();
+    assert!(
+        dil_text.contains("applyByName") && dil_text.contains("$cl0") && dil_text.contains("inlinehint"),
+        "expected outlined applyByName $cl0 helper with `inlinehint` in DIL:\n{dil_text}"
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_cli_32_fields() {
+    use std::fmt::Write;
+    use std::time::Instant;
+
+    let mut src = String::from(
+        r#"
+use std.cli.{ parse, help, opt, pos }
+
+BigCli :: struct {
+"#,
+    );
+    for i in 0..32 {
+        match i % 4 {
+            0 => writeln!(src, "    flag{i}: bool = false,").unwrap(),
+            1 => writeln!(src, "    name{i}: str = \"\",").unwrap(),
+            2 => writeln!(src, "    num{i}: i64 = 0,").unwrap(),
+            _ => writeln!(src, "    opt{i}: ?str = .none,").unwrap(),
+        }
+    }
+    src.push_str(
+        r#"}
+
+main :: fn(args: []str) -> i64 {
+    match parse(BigCli, args) {
+        .ok(parsed) => {
+            help(BigCli)
+            return parsed.num2
+        }
+        .err(_) => return 1
+    }
+}
+"#,
+    );
+
+    let measure = || -> (f64, f64, f64, usize, usize, usize) {
+        let t_total = Instant::now();
+        let consumer = StringConsumer::new();
+        let mut fe = Frontend::new(consumer.clone());
+        fe.session.build.info_level = dark_lang_frontend::workspace::InfoLevel::Full;
+        let std_pkg = fe.add_package("std");
+        fe.set_workspace(Workspace::std(std_pkg));
+        fe.add_dir(
+            std_pkg,
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+        )
+        .expect("std");
+        let app = fe.add_package("app");
+        let file = fe.add_file(app, "main.dk", &src);
+        let key = fe.key(UnitId::File(file), FileStage::Imported);
+        assert!(matches!(fe.run(&[key]), Outcome::Done));
+        let main = (0..fe.session.entities.len())
+            .map(|i| EntityId::new(i as i32))
+            .find(|&e| {
+                let ent = fe.session.entities.get(e);
+                ent.file == file
+                    && matches!(ent.kind, EntityKind::Function(_))
+                    && ent.name.map(|n| fe.session.stores.identifiers().get(n)) == Some("main")
+            })
+            .expect("main");
+        let t_check = Instant::now();
+        let check_key =
+            fe.key(UnitId::Entity(main), dark_lang_frontend::units::EntityStage::Desugared);
+        assert!(matches!(fe.run(&[check_key]), Outcome::Done));
+        let check_ms = t_check.elapsed().as_secs_f64() * 1000.0;
+        let t_lower = Instant::now();
+        let lowered = lower(&mut fe, &[main]).expect("lower");
+        let lower_ms = t_lower.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+        let diags = consumer.take();
+        assert!(diags.is_empty(), "diags: {diags}");
+        let ops = lowered.built.module.ops.len();
+        let blocks = lowered.built.module.blocks.len();
+        let dil = lowered.built.text();
+        let inlinehint_fns = dil.matches("inlinehint").count();
+        (check_ms, lower_ms, total_ms, ops, blocks, inlinehint_fns)
+    };
+
+    let (_, _, _, ops, blocks, inlinehint_fns) = measure();
+    let mut checks = Vec::new();
+    let mut lowers = Vec::new();
+    let mut totals = Vec::new();
+    for _ in 0..5 {
+        let (c, l, t, _, _, _) = measure();
+        checks.push(c);
+        lowers.push(l);
+        totals.push(t);
+    }
+    checks.sort_by(|a, b| a.total_cmp(b));
+    lowers.sort_by(|a, b| a.total_cmp(b));
+    totals.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "CLI_32_BENCH median check={:.2}ms lower={:.2}ms total={:.2}ms (min check={:.2}ms lower={:.2}ms) | DIL ops={ops} blocks={blocks} inlinehint_fns={inlinehint_fns}",
+        checks[2], lowers[2], totals[2], checks[0], lowers[0]
+    );
+}

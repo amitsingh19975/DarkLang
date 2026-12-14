@@ -4138,13 +4138,15 @@ impl<'a> FnCx<'a> {
                 || self.type_pass_by_ptr(pty);
             match a {
                 Arg::Place(p) => {
-                    let ptr = self.place_ptr(lw, b, source, at, p)?;
-                    if by_ptr {
-                        operands.push(ptr);
-                    } else if let Some(ir_ty) = self.ir(lw, at, pty)? {
-                        let loaded = b.op("llvm.load").operand(ptr).result(ir_ty).build();
-                        if let Some(&v) = loaded.first() {
-                            operands.push(v);
+                    if let Some(ir_ty) = self.ir(lw, at, pty)? {
+                        let ptr = self.place_ptr(lw, b, source, at, p)?;
+                        if by_ptr {
+                            operands.push(ptr);
+                        } else {
+                            let loaded = b.op("llvm.load").operand(ptr).result(ir_ty).build();
+                            if let Some(&v) = loaded.first() {
+                                operands.push(v);
+                            }
                         }
                     }
                 }

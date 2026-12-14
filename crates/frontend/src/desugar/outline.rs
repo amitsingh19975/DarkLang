@@ -17,7 +17,7 @@ use crate::types::header::Mode;
 
 use super::Desugarer;
 use super::core::{
-    Arg, Body, ClosureBody, CoreId, CoreRange, Kind, Local, LocalId, Node, Place, Root,
+    Arg, Body, ClosureBody, CoreId, CoreRange, DropTarget, Kind, Local, LocalId, LoopId, Node, Place, Root,
 };
 
 /// Minimum number of matching `#for` iterations required before outlining into a helper.
@@ -34,8 +34,15 @@ enum SlotSource {
     OuterParam(u16),
     /// Direct field projection on an outer local/param (`x.f_i`), passed as a value or `inout` place.
     OuterField { root: OuterRoot, field: IdentifierId, by_ref: bool },
-    /// Per-iteration string/bytes literal (`m.name`, etc.) passed as a value argument.
-    StringNode(CoreId),
+    /// Per-iteration constant/literal value (`m.name`, `m.tag(...)`, etc.) passed as a value argument.
+    ValueNode(CoreId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum ReturnKind {
+    None,
+    Void,
+    Valued(TypeId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -63,8 +70,11 @@ enum CanonOp {
     DynCall(crate::ids::EntityId, u32, usize, TypeId),
     IndirectCall(usize, TypeId),
     Block(usize, bool, TypeId),
+    Scope(u32, TypeId),
+    Break(u32, bool),
+    Continue(u32),
     Let(u32, TypeId),
-    Assign(usize),
+    Assign,
     PlaceRootParam(u16),
     PlaceRootLocal(u32),
     PlaceRootExpr,
@@ -78,8 +88,15 @@ enum CanonOp {
     Payload(u32, u32, TypeId),
     ArgValue,
     ArgPlace,
+    ArgType(NodeId),
     ArgKnownType(TypeId),
+    ArgConst(NodeId, TypeId),
+    ArgDefaultConst(u16),
+    ArgModeBind(u16, u8),
+    ArgModeForward(u16, u16),
     ReturnVoid,
+    ReturnVal,
+    MarkMoved(u32),
     Unreachable,
     IntAssume(TypeId),
     IntBase(TypeId),
@@ -96,19 +113,65 @@ struct AnalyzedArm {
     slots: SmallVec<[SlotSource; 6]>,
     /// Inner locals declared inside this arm, mapped to compact `0..inner_locals.len()`.
     inner_locals: SmallVec<[(LocalId, TypeId); 4]>,
-    /// Whether the arm contains `Kind::Return(None)` (void early return).
-    has_void_return: bool,
+    /// Self-contained inner `Scope` loop ids declared inside this arm, mapped to `0..inner_loops.len()`.
+    inner_loops: SmallVec<[LoopId; 4]>,
+    /// Early-return shape inside this arm.
+    ret_kind: ReturnKind,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ArmKey {
     /// `(param_ty, is_by_ref)` for each parameter.
     params: SmallVec<[(TypeId, bool); 6]>,
-    has_void_return: bool,
+    ret_kind: ReturnKind,
     ops: Vec<CanonOp>,
 }
 
+struct PrescanState {
+    enclosing_is_void: bool,
+    enclosing_valued_ret: Option<TypeId>,
+    inner_locals: SmallVec<[(LocalId, TypeId); 4]>,
+    inner_map: FastMap<LocalId, u32>,
+    inner_loops: SmallVec<[LoopId; 4]>,
+    inner_loop_map: FastMap<LoopId, u32>,
+    mutated_outer: SmallVec<[OuterRoot; 4]>,
+    node_count: usize,
+    ret_kind: ReturnKind,
+}
+
 impl<'a> Desugarer<'a> {
+    fn concrete_ty(&self, ty: TypeId) -> TypeId {
+        if !self.s.types.has_param(ty) {
+            return ty;
+        }
+        let Some(of) = self.s.entities.instance_of(self.me) else {
+            return ty;
+        };
+        let mut t = ty;
+        if !of.binders.is_empty() {
+            let mut args: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(of.binders.len());
+            for (i, b) in of.binders.iter().enumerate() {
+                args.push(match b {
+                    Some(bt) => CtValue::Type(*bt),
+                    None => CtValue::Type(self.s.types.intern(crate::types::ty::Type::Param {
+                        owner: of.f,
+                        index: i as u16,
+                    })),
+                });
+            }
+            t = crate::types::subst::subst(self.s, t, of.f, &args);
+        }
+        if !of.const_binders.is_empty() {
+            t = crate::types::subst::subst_const(self.s, t, of.f, &of.const_binders);
+        }
+        if !of.ext.is_empty()
+            && let Some(ext) = self.s.entities.get(of.f).owner
+        {
+            t = crate::types::subst::subst(self.s, t, ext, &of.ext);
+        }
+        t
+    }
+
     /// Inspects the desugared statements of an `ExpandedCode::Unrolled` `#for` loop and outlines
     /// any group of `>= MIN_OUTLINE_GROUP` structurally identical iterations into a shared thin
     /// [`ClosureBody`] with `inline_hint = true`.
@@ -116,10 +179,19 @@ impl<'a> Desugarer<'a> {
         if stmts.len() < MIN_OUTLINE_GROUP {
             return;
         }
-        let enclosing_is_void = self.h.result.is_none_or(|r| r == self.unit());
+        let enclosing_is_void = self.h.result.is_none_or(|r| self.concrete_ty(r) == self.unit());
+        let enclosing_valued_ret = if enclosing_is_void {
+            None
+        } else {
+            self.h.result.map(|r| self.concrete_ty(r)).filter(|&r| {
+                matches!(crate::types::layout::needs_drop_of_ty(self.s, self.stages, r), Ok(false))
+            })
+        };
         let mut analyzed: SmallVec<[AnalyzedArm; 8]> = SmallVec::new();
         for (arm_idx, &arm_root) in stmts.iter().enumerate() {
-            if let Some(a) = self.analyze_unrolled_arm(arm_idx, arm_root, enclosing_is_void) {
+            if let Some(a) =
+                self.analyze_unrolled_arm(arm_idx, arm_root, enclosing_is_void, enclosing_valued_ret)
+            {
                 analyzed.push(a);
             }
         }
@@ -150,7 +222,8 @@ impl<'a> Desugarer<'a> {
             let Some(closure_idx) = self.build_outlined_closure(n, template) else {
                 continue;
             };
-            let ret_ty = if template.has_void_return {
+            let ret_kind = template.ret_kind;
+            let ret_ty = if ret_kind != ReturnKind::None {
                 self.s
                     .well_known
                     .default_bool
@@ -162,10 +235,19 @@ impl<'a> Desugarer<'a> {
             } else {
                 self.unit()
             };
-            let has_void_ret = template.has_void_return;
+            let ret_tmp = match ret_kind {
+                ReturnKind::Valued(rty) => {
+                    let lid = LocalId(self.locals.len() as u32);
+                    self.locals.push(Local { ty: rty, assigned: true, at: n });
+                    Some((lid, rty))
+                }
+                ReturnKind::None | ReturnKind::Void => None,
+            };
             for &m_idx in &members {
                 let arm = &analyzed[m_idx];
-                let mut call_args: SmallVec<[Arg; 6]> = SmallVec::with_capacity(arm.slots.len());
+                let extra = usize::from(ret_tmp.is_some());
+                let mut call_args: SmallVec<[Arg; 6]> =
+                    SmallVec::with_capacity(arm.slots.len() + extra);
                 for (si, &src) in arm.slots.iter().enumerate() {
                     let (pty, by_ref) = arm.key.params[si];
                     match src {
@@ -229,10 +311,17 @@ impl<'a> Desugarer<'a> {
                                 call_args.push(Arg::Value(fld));
                             }
                         }
-                        SlotSource::StringNode(cid) => {
+                        SlotSource::ValueNode(cid) => {
                             call_args.push(Arg::Value(cid));
                         }
                     }
+                }
+                if let Some((lid, rty)) = ret_tmp {
+                    call_args.push(Arg::Place(Place {
+                        root: Root::Local(lid),
+                        fields: CoreRange::EMPTY,
+                        ty: rty,
+                    }));
                 }
                 let args_range = self.push_args(&call_args);
                 let call = self.node(
@@ -240,15 +329,27 @@ impl<'a> Desugarer<'a> {
                     ret_ty,
                     n,
                 );
-                let replacement = if has_void_ret {
-                    let ret_node = self.node(Kind::Return(None), self.s.types.never(), n);
-                    self.node(
-                        Kind::If { cond: call, then: ret_node, otherwise: None },
-                        self.unit(),
-                        n,
-                    )
-                } else {
-                    call
+                let replacement = match ret_kind {
+                    ReturnKind::None => call,
+                    ReturnKind::Void => {
+                        let ret_node = self.node(Kind::Return(None), self.s.types.never(), n);
+                        self.node(
+                            Kind::If { cond: call, then: ret_node, otherwise: None },
+                            self.unit(),
+                            n,
+                        )
+                    }
+                    ReturnKind::Valued(rty) => {
+                        let (lid, _) = ret_tmp.expect("ret_tmp allocated for Valued return");
+                        let val_node = self.node(Kind::Local(lid), rty, n);
+                        let ret_node =
+                            self.node(Kind::Return(Some(val_node)), self.s.types.never(), n);
+                        self.node(
+                            Kind::If { cond: call, then: ret_node, otherwise: None },
+                            self.unit(),
+                            n,
+                        )
+                    }
                 };
                 stmts[arm.arm_idx] = replacement;
             }
@@ -260,39 +361,39 @@ impl<'a> Desugarer<'a> {
         arm_idx: usize,
         root: CoreId,
         enclosing_is_void: bool,
+        enclosing_valued_ret: Option<TypeId>,
     ) -> Option<AnalyzedArm> {
-        let mut inner_locals: SmallVec<[(LocalId, TypeId); 4]> = SmallVec::new();
-        let mut inner_map: FastMap<LocalId, u32> = FastMap::default();
-        let mut mutated_outer: SmallVec<[OuterRoot; 4]> = SmallVec::new();
-        let mut node_count = 0usize;
-        let mut has_void_return = false;
-
-        if !self.prescan_arm(
-            root,
+        let mut st = PrescanState {
             enclosing_is_void,
-            &mut inner_locals,
-            &mut inner_map,
-            &mut mutated_outer,
-            &mut node_count,
-            &mut has_void_return,
-        ) {
+            enclosing_valued_ret,
+            inner_locals: SmallVec::new(),
+            inner_map: FastMap::default(),
+            inner_loops: SmallVec::new(),
+            inner_loop_map: FastMap::default(),
+            mutated_outer: SmallVec::new(),
+            node_count: 0,
+            ret_kind: ReturnKind::None,
+        };
+
+        if !self.prescan_arm(root, &mut st) {
             return None;
         }
-        if node_count < MIN_OUTLINE_NODES {
+        if st.node_count < MIN_OUTLINE_NODES {
             return None;
         }
-        if has_void_return && self.s.well_known.default_bool.is_none() {
+        if st.ret_kind != ReturnKind::None && self.s.well_known.default_bool.is_none() {
             return None;
         }
 
         let mut params: SmallVec<[(TypeId, bool); 6]> = SmallVec::new();
         let mut slots: SmallVec<[SlotSource; 6]> = SmallVec::new();
-        let mut ops: Vec<CanonOp> = Vec::with_capacity(node_count);
+        let mut ops: Vec<CanonOp> = Vec::with_capacity(st.node_count);
 
         self.canonicalize_node(
             root,
-            &inner_map,
-            &mutated_outer,
+            &st.inner_map,
+            &st.inner_loop_map,
+            &st.mutated_outer,
             &mut params,
             &mut slots,
             &mut ops,
@@ -301,25 +402,16 @@ impl<'a> Desugarer<'a> {
         Some(AnalyzedArm {
             arm_idx,
             root,
-            key: ArmKey { params, has_void_return, ops },
+            key: ArmKey { params, ret_kind: st.ret_kind, ops },
             slots,
-            inner_locals,
-            has_void_return,
+            inner_locals: st.inner_locals,
+            inner_loops: st.inner_loops,
+            ret_kind: st.ret_kind,
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn prescan_arm(
-        &self,
-        id: CoreId,
-        enclosing_is_void: bool,
-        inner_locals: &mut SmallVec<[(LocalId, TypeId); 4]>,
-        inner_map: &mut FastMap<LocalId, u32>,
-        mutated_outer: &mut SmallVec<[OuterRoot; 4]>,
-        node_count: &mut usize,
-        has_void_return: &mut bool,
-    ) -> bool {
-        *node_count += 1;
+    fn prescan_arm(&self, id: CoreId, st: &mut PrescanState) -> bool {
+        st.node_count += 1;
         let nd = &self.nodes[id.0 as usize];
         match &nd.kind {
             Kind::Unit
@@ -331,144 +423,65 @@ impl<'a> Desugarer<'a> {
             | Kind::Unreachable => true,
             Kind::Const(v) => matches!(
                 v,
-                CtValue::Bytes(_) | CtValue::Int(_) | CtValue::Bool(_)
+                CtValue::Bytes(_)
+                    | CtValue::Int(_)
+                    | CtValue::Bool(_)
+                    | CtValue::Variant { .. }
+                    | CtValue::VariantOf { .. }
+                    | CtValue::Record { .. }
+                    | CtValue::Tuple(_)
             ),
             Kind::Let { local, value } => {
-                if !inner_map.contains_key(local) {
-                    let idx = inner_locals.len() as u32;
-                    inner_map.insert(*local, idx);
-                    inner_locals.push((*local, self.locals[local.0 as usize].ty));
+                // Do not outline arms with droppable inner locals (the drop pass does not run on outlined closures).
+                let lty = self.concrete_ty(self.locals[local.0 as usize].ty);
+                if !matches!(
+                    crate::types::layout::needs_drop_of_ty(self.s, self.stages, lty),
+                    Ok(false)
+                ) {
+                    return false;
                 }
-                self.prescan_arm(
-                    *value,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                )
+                if !st.inner_map.contains_key(local) {
+                    let idx = st.inner_locals.len() as u32;
+                    st.inner_map.insert(*local, idx);
+                    st.inner_locals.push((*local, self.locals[local.0 as usize].ty));
+                }
+                self.prescan_arm(*value, st)
             }
             Kind::Assign { place, value } => {
-                self.prescan_place(
-                    place,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                ) && self.prescan_arm(
-                    *value,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                )
+                self.prescan_place(place, st) && self.prescan_arm(*value, st)
             }
             Kind::Block { stmts, value } => {
-                for &st in &self.items[stmts.as_usize_range()] {
-                    if !self.prescan_arm(
-                        st,
-                        enclosing_is_void,
-                        inner_locals,
-                        inner_map,
-                        mutated_outer,
-                        node_count,
-                        has_void_return,
-                    ) {
+                for &stmt in &self.items[stmts.as_usize_range()] {
+                    if !self.prescan_arm(stmt, st) {
                         return false;
                     }
                 }
-                value.is_none_or(|v| {
-                    self.prescan_arm(
-                        v,
-                        enclosing_is_void,
-                        inner_locals,
-                        inner_map,
-                        mutated_outer,
-                        node_count,
-                        has_void_return,
-                    )
-                })
+                value.is_none_or(|v| self.prescan_arm(v, st))
             }
+            Kind::Scope { id: loop_id, body } => {
+                if !st.inner_loop_map.contains_key(loop_id) {
+                    let idx = st.inner_loops.len() as u32;
+                    st.inner_loop_map.insert(*loop_id, idx);
+                    st.inner_loops.push(*loop_id);
+                }
+                self.prescan_arm(*body, st)
+            }
+            Kind::Break { to, value } => {
+                st.inner_loop_map.contains_key(to)
+                    && value.is_none_or(|v| self.prescan_arm(v, st))
+            }
+            Kind::Continue(to) => st.inner_loop_map.contains_key(to),
             Kind::If { cond, then, otherwise } => {
-                self.prescan_arm(
-                    *cond,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                ) && self.prescan_arm(
-                    *then,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                ) && otherwise.is_none_or(|e| {
-                    self.prescan_arm(
-                        e,
-                        enclosing_is_void,
-                        inner_locals,
-                        inner_map,
-                        mutated_outer,
-                        node_count,
-                        has_void_return,
-                    )
-                })
+                self.prescan_arm(*cond, st)
+                    && self.prescan_arm(*then, st)
+                    && otherwise.is_none_or(|e| self.prescan_arm(e, st))
             }
-            Kind::Call { args, .. } => self.prescan_args(
-                *args,
-                enclosing_is_void,
-                inner_locals,
-                inner_map,
-                mutated_outer,
-                node_count,
-                has_void_return,
-            ),
+            Kind::Call { args, .. } => self.prescan_args(*args, st),
             Kind::DynCall { receiver, args, .. } => {
-                self.prescan_arm(
-                    *receiver,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                ) && self.prescan_args(
-                    *args,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                )
+                self.prescan_arm(*receiver, st) && self.prescan_args(*args, st)
             }
             Kind::IndirectCall { callee, args } => {
-                self.prescan_arm(
-                    *callee,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                ) && self.prescan_args(
-                    *args,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                )
+                self.prescan_arm(*callee, st) && self.prescan_args(*args, st)
             }
             Kind::Field { base, .. }
             | Kind::Element { base, .. }
@@ -478,199 +491,87 @@ impl<'a> Desugarer<'a> {
             | Kind::Is { value: base, .. }
             | Kind::Payload { value: base, .. }
             | Kind::IntAssume(base)
-            | Kind::IntBase(base) => self.prescan_arm(
-                *base,
-                enclosing_is_void,
-                inner_locals,
-                inner_map,
-                mutated_outer,
-                node_count,
-                has_void_return,
-            ),
+            | Kind::IntBase(base) => self.prescan_arm(*base, st),
             Kind::ArrayIndex { base, index } => {
-                self.prescan_arm(
-                    *base,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                ) && self.prescan_arm(
-                    *index,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                )
+                self.prescan_arm(*base, st) && self.prescan_arm(*index, st)
             }
             Kind::Compare { a, b, .. } => {
-                self.prescan_arm(
-                    *a,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                ) && self.prescan_arm(
-                    *b,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                )
+                self.prescan_arm(*a, st) && self.prescan_arm(*b, st)
             }
             Kind::Struct(items)
             | Kind::Tuple(items)
             | Kind::Array(items)
             | Kind::Variant { payload: items, .. } => {
                 for &it in &self.items[items.as_usize_range()] {
-                    if !self.prescan_arm(
-                        it,
-                        enclosing_is_void,
-                        inner_locals,
-                        inner_map,
-                        mutated_outer,
-                        node_count,
-                        has_void_return,
-                    ) {
+                    if !self.prescan_arm(it, st) {
                         return false;
                     }
                 }
                 true
             }
             Kind::Assert { cond, msg, .. } => {
-                self.prescan_arm(
-                    *cond,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                ) && msg.is_none_or(|m| {
-                    self.prescan_arm(
-                        m,
-                        enclosing_is_void,
-                        inner_locals,
-                        inner_map,
-                        mutated_outer,
-                        node_count,
-                        has_void_return,
-                    )
-                })
+                self.prescan_arm(*cond, st) && msg.is_none_or(|m| self.prescan_arm(m, st))
             }
-            Kind::Panic { msg } => msg.is_none_or(|m| {
-                self.prescan_arm(
-                    m,
-                    enclosing_is_void,
-                    inner_locals,
-                    inner_map,
-                    mutated_outer,
-                    node_count,
-                    has_void_return,
-                )
-            }),
-            Kind::Return(None) if enclosing_is_void => {
-                *has_void_return = true;
+            Kind::Panic { msg } => msg.is_none_or(|m| self.prescan_arm(m, st)),
+            Kind::MarkMoved(DropTarget::Local(l)) => st.inner_map.contains_key(l),
+            Kind::Return(None) if st.enclosing_is_void => {
+                st.ret_kind = ReturnKind::Void;
                 true
+            }
+            Kind::Return(Some(v)) => {
+                let Some(rty) = st.enclosing_valued_ret else {
+                    return false;
+                };
+                st.ret_kind = ReturnKind::Valued(rty);
+                self.prescan_arm(*v, st)
             }
             _ => false,
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn prescan_args(
-        &self,
-        args: CoreRange,
-        enclosing_is_void: bool,
-        inner_locals: &mut SmallVec<[(LocalId, TypeId); 4]>,
-        inner_map: &mut FastMap<LocalId, u32>,
-        mutated_outer: &mut SmallVec<[OuterRoot; 4]>,
-        node_count: &mut usize,
-        has_void_return: &mut bool,
-    ) -> bool {
+    fn prescan_args(&self, args: CoreRange, st: &mut PrescanState) -> bool {
         for a in &self.args[args.as_usize_range()] {
             match a {
                 Arg::Value(v) => {
-                    if !self.prescan_arm(
-                        *v,
-                        enclosing_is_void,
-                        inner_locals,
-                        inner_map,
-                        mutated_outer,
-                        node_count,
-                        has_void_return,
-                    ) {
+                    if !self.prescan_arm(*v, st) {
                         return false;
                     }
                 }
                 Arg::Place(p) => {
-                    if !self.prescan_place(
-                        p,
-                        enclosing_is_void,
-                        inner_locals,
-                        inner_map,
-                        mutated_outer,
-                        node_count,
-                        has_void_return,
-                    ) {
+                    if !self.prescan_place(p, st) {
                         return false;
                     }
                 }
-                Arg::KnownType(_) => {}
-                Arg::Type(_)
+                Arg::KnownType(_)
+                | Arg::Type(_)
                 | Arg::Const { .. }
                 | Arg::DefaultConst(_)
                 | Arg::ModeBind { .. }
-                | Arg::ModeForward { .. } => return false,
+                | Arg::ModeForward { .. } => {}
             }
         }
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn prescan_place(
-        &self,
-        place: &Place,
-        enclosing_is_void: bool,
-        inner_locals: &mut SmallVec<[(LocalId, TypeId); 4]>,
-        inner_map: &mut FastMap<LocalId, u32>,
-        mutated_outer: &mut SmallVec<[OuterRoot; 4]>,
-        node_count: &mut usize,
-        has_void_return: &mut bool,
-    ) -> bool {
+    fn prescan_place(&self, place: &Place, st: &mut PrescanState) -> bool {
         match place.root {
             Root::Local(l) => {
-                if !inner_map.contains_key(&l) {
+                if !st.inner_map.contains_key(&l) {
                     let r = OuterRoot::Local(l);
-                    if !mutated_outer.contains(&r) {
-                        mutated_outer.push(r);
+                    if !st.mutated_outer.contains(&r) {
+                        st.mutated_outer.push(r);
                     }
                 }
                 true
             }
             Root::Param(p) => {
                 let r = OuterRoot::Param(p);
-                if !mutated_outer.contains(&r) {
-                    mutated_outer.push(r);
+                if !st.mutated_outer.contains(&r) {
+                    st.mutated_outer.push(r);
                 }
                 true
             }
-            Root::Expr(e) => self.prescan_arm(
-                e,
-                enclosing_is_void,
-                inner_locals,
-                inner_map,
-                mutated_outer,
-                node_count,
-                has_void_return,
-            ),
+            Root::Expr(e) => self.prescan_arm(e, st),
         }
     }
 
@@ -704,10 +605,12 @@ impl<'a> Desugarer<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn canonicalize_node(
         &self,
         id: CoreId,
         inner_map: &FastMap<LocalId, u32>,
+        inner_loop_map: &FastMap<LoopId, u32>,
         mutated_outer: &[OuterRoot],
         params: &mut SmallVec<[(TypeId, bool); 6]>,
         slots: &mut SmallVec<[SlotSource; 6]>,
@@ -719,8 +622,15 @@ impl<'a> Desugarer<'a> {
             Kind::Unit => ops.push(CanonOp::Unit),
             Kind::Bool(b) => ops.push(CanonOp::Bool(*b)),
             Kind::Int(i) => ops.push(CanonOp::Int(*i, ty)),
-            Kind::Bytes(_) | Kind::Const(CtValue::Bytes(_)) => {
-                let slot = Self::alloc_slot(SlotSource::StringNode(id), ty, false, params, slots);
+            Kind::Bytes(_)
+            | Kind::Const(
+                CtValue::Bytes(_)
+                | CtValue::Variant { .. }
+                | CtValue::VariantOf { .. }
+                | CtValue::Record { .. }
+                | CtValue::Tuple(_),
+            ) => {
+                let slot = Self::alloc_slot(SlotSource::ValueNode(id), ty, false, params, slots);
                 ops.push(CanonOp::Param(slot, ty));
             }
             Kind::Const(CtValue::Int(i)) => ops.push(CanonOp::Int(*i, ty)),
@@ -761,129 +671,153 @@ impl<'a> Desugarer<'a> {
                     ops.push(CanonOp::Param(slot, ty));
                 } else {
                     ops.push(CanonOp::Field(*name, ty));
-                    self.canonicalize_node(*base, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(*base, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             Kind::Element { base, index } => {
                 ops.push(CanonOp::Element(*index, ty));
-                self.canonicalize_node(*base, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*base, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::ArrayIndex { base, index } => {
                 ops.push(CanonOp::ArrayIndex(ty));
-                self.canonicalize_node(*base, inner_map, mutated_outer, params, slots, ops)?;
-                self.canonicalize_node(*index, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*base, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*index, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Deref(base) => {
                 ops.push(CanonOp::Deref(ty));
-                self.canonicalize_node(*base, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*base, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::AddrOf(base) => {
                 ops.push(CanonOp::AddrOf(ty));
-                self.canonicalize_node(*base, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*base, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Not(base) => {
                 ops.push(CanonOp::Not(ty));
-                self.canonicalize_node(*base, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*base, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Compare { op, a, b } => {
                 ops.push(CanonOp::Compare(*op as u8, ty));
-                self.canonicalize_node(*a, inner_map, mutated_outer, params, slots, ops)?;
-                self.canonicalize_node(*b, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*a, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*b, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Call { f, args } => {
                 ops.push(CanonOp::Call(*f, args.len as usize, ty));
-                self.canonicalize_args(*args, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_args(*args, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::DynCall { receiver, trait_entity, slot, args } => {
                 ops.push(CanonOp::DynCall(*trait_entity, *slot, args.len as usize, ty));
-                self.canonicalize_node(*receiver, inner_map, mutated_outer, params, slots, ops)?;
-                self.canonicalize_args(*args, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*receiver, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_args(*args, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::IndirectCall { callee, args } => {
                 ops.push(CanonOp::IndirectCall(args.len as usize, ty));
-                self.canonicalize_node(*callee, inner_map, mutated_outer, params, slots, ops)?;
-                self.canonicalize_args(*args, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*callee, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_args(*args, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Block { stmts, value } => {
                 ops.push(CanonOp::Block(stmts.len as usize, value.is_some(), ty));
                 for &st in &self.items[stmts.as_usize_range()] {
-                    self.canonicalize_node(st, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(st, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
                 if let Some(v) = value {
-                    self.canonicalize_node(*v, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
+            }
+            Kind::Scope { id: loop_id, body } => {
+                let idx = *inner_loop_map.get(loop_id)?;
+                ops.push(CanonOp::Scope(idx, ty));
+                self.canonicalize_node(*body, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+            }
+            Kind::Break { to, value } => {
+                let idx = *inner_loop_map.get(to)?;
+                ops.push(CanonOp::Break(idx, value.is_some()));
+                if let Some(v) = value {
+                    self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+                }
+            }
+            Kind::Continue(to) => {
+                let idx = *inner_loop_map.get(to)?;
+                ops.push(CanonOp::Continue(idx));
             }
             Kind::Let { local, value } => {
                 let idx = *inner_map.get(local)?;
                 ops.push(CanonOp::Let(idx, self.locals[local.0 as usize].ty));
-                self.canonicalize_node(*value, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*value, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Assign { place, value } => {
-                ops.push(CanonOp::Assign(place.fields.len as usize));
-                self.canonicalize_place(place, inner_map, mutated_outer, params, slots, ops)?;
-                self.canonicalize_node(*value, inner_map, mutated_outer, params, slots, ops)?;
+                ops.push(CanonOp::Assign);
+                self.canonicalize_place(place, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*value, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::If { cond, then, otherwise } => {
                 ops.push(CanonOp::If(otherwise.is_some(), ty));
-                self.canonicalize_node(*cond, inner_map, mutated_outer, params, slots, ops)?;
-                self.canonicalize_node(*then, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*cond, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*then, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 if let Some(e) = otherwise {
-                    self.canonicalize_node(*e, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(*e, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             Kind::Struct(items) => {
                 ops.push(CanonOp::Struct(items.len as usize, ty));
                 for &it in &self.items[items.as_usize_range()] {
-                    self.canonicalize_node(it, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(it, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             Kind::Tuple(items) => {
                 ops.push(CanonOp::Tuple(items.len as usize, ty));
                 for &it in &self.items[items.as_usize_range()] {
-                    self.canonicalize_node(it, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(it, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             Kind::Array(items) => {
                 ops.push(CanonOp::Array(items.len as usize, ty));
                 for &it in &self.items[items.as_usize_range()] {
-                    self.canonicalize_node(it, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(it, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             Kind::Variant { index, payload } => {
                 ops.push(CanonOp::Variant(*index, payload.len as usize, ty));
                 for &it in &self.items[payload.as_usize_range()] {
-                    self.canonicalize_node(it, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(it, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             Kind::Is { value, index } => {
                 ops.push(CanonOp::Is(*index));
-                self.canonicalize_node(*value, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*value, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Payload { value, index, field } => {
                 ops.push(CanonOp::Payload(*index, *field, ty));
-                self.canonicalize_node(*value, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*value, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+            }
+            Kind::MarkMoved(DropTarget::Local(l)) => {
+                let idx = *inner_map.get(l)?;
+                ops.push(CanonOp::MarkMoved(idx));
             }
             Kind::Return(None) => ops.push(CanonOp::ReturnVoid),
+            Kind::Return(Some(v)) => {
+                ops.push(CanonOp::ReturnVal);
+                self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+            }
             Kind::Unreachable => ops.push(CanonOp::Unreachable),
             Kind::IntAssume(v) => {
                 ops.push(CanonOp::IntAssume(ty));
-                self.canonicalize_node(*v, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::IntBase(v) => {
                 ops.push(CanonOp::IntBase(ty));
-                self.canonicalize_node(*v, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Assert { cond, msg, .. } => {
                 ops.push(CanonOp::Assert(msg.is_some()));
-                self.canonicalize_node(*cond, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(*cond, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 if let Some(m) = msg {
-                    self.canonicalize_node(*m, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(*m, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             Kind::Panic { msg } => {
                 ops.push(CanonOp::Panic(msg.is_some()));
                 if let Some(m) = msg {
-                    self.canonicalize_node(*m, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(*m, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             _ => return None,
@@ -891,10 +825,12 @@ impl<'a> Desugarer<'a> {
         Some(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn canonicalize_args(
         &self,
         args: CoreRange,
         inner_map: &FastMap<LocalId, u32>,
+        inner_loop_map: &FastMap<LoopId, u32>,
         mutated_outer: &[OuterRoot],
         params: &mut SmallVec<[(TypeId, bool); 6]>,
         slots: &mut SmallVec<[SlotSource; 6]>,
@@ -904,33 +840,61 @@ impl<'a> Desugarer<'a> {
             match a {
                 Arg::Value(v) => {
                     ops.push(CanonOp::ArgValue);
-                    self.canonicalize_node(*v, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
                 Arg::Place(p) => {
                     ops.push(CanonOp::ArgPlace);
-                    self.canonicalize_place(p, inner_map, mutated_outer, params, slots, ops)?;
+                    self.canonicalize_place(p, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
                 Arg::KnownType(t) => ops.push(CanonOp::ArgKnownType(*t)),
-                Arg::Type(_)
-                | Arg::Const { .. }
-                | Arg::DefaultConst(_)
-                | Arg::ModeBind { .. }
-                | Arg::ModeForward { .. } => return None,
+                Arg::Type(nid) => ops.push(CanonOp::ArgType(*nid)),
+                Arg::Const { node, ty } => ops.push(CanonOp::ArgConst(*node, *ty)),
+                Arg::DefaultConst(i) => ops.push(CanonOp::ArgDefaultConst(*i)),
+                Arg::ModeBind { binder, access } => {
+                    ops.push(CanonOp::ArgModeBind(*binder, *access));
+                }
+                Arg::ModeForward { binder, caller_binder } => {
+                    ops.push(CanonOp::ArgModeForward(*binder, *caller_binder));
+                }
             }
         }
         Some(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn canonicalize_place(
         &self,
         place: &Place,
         inner_map: &FastMap<LocalId, u32>,
+        inner_loop_map: &FastMap<LoopId, u32>,
         mutated_outer: &[OuterRoot],
         params: &mut SmallVec<[(TypeId, bool); 6]>,
         slots: &mut SmallVec<[SlotSource; 6]>,
         ops: &mut Vec<CanonOp>,
     ) -> Option<()> {
         let fields = &self.fields[place.fields.as_usize_range()];
+        // Abstract single-field `inout` places (`&target.field_i`) into a direct `inout FieldTy`
+        // parameter so fields of the same type share one helper regardless of field name.
+        if fields.len() == 1 {
+            let outer_root = match place.root {
+                Root::Local(l) if !inner_map.contains_key(&l) => Some(OuterRoot::Local(l)),
+                Root::Param(p) => Some(OuterRoot::Param(p)),
+                _ => None,
+            };
+            if let Some(root) = outer_root
+                && let Some(field_ty) = self.field_type(self.concrete_ty(place.ty), fields[0])
+            {
+                let slot = Self::alloc_slot(
+                    SlotSource::OuterField { root, field: fields[0], by_ref: true },
+                    field_ty,
+                    true,
+                    params,
+                    slots,
+                );
+                ops.push(CanonOp::PlaceRootParam(slot));
+                return Some(());
+            }
+        }
         match place.root {
             Root::Local(l) => {
                 if let Some(&idx) = inner_map.get(&l) {
@@ -948,7 +912,7 @@ impl<'a> Desugarer<'a> {
             }
             Root::Expr(e) => {
                 ops.push(CanonOp::PlaceRootExpr);
-                self.canonicalize_node(e, inner_map, mutated_outer, params, slots, ops)?;
+                self.canonicalize_node(e, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
         }
         for &f in fields {
@@ -959,10 +923,6 @@ impl<'a> Desugarer<'a> {
 
     /// Materializes a thin sibling [`ClosureBody`] (with `inline_hint = true`) for an outlined `#for` group.
     fn build_outlined_closure(&mut self, n: NodeId, tpl: &AnalyzedArm) -> Option<u32> {
-        let mut child_nodes: Vec<Node> = Vec::with_capacity(tpl.key.ops.len() + 2);
-        let mut child_items: Vec<CoreId> = Vec::new();
-        let mut child_args: Vec<Arg> = Vec::new();
-        let mut child_fields: Vec<IdentifierId> = Vec::new();
         let mut child_locals: Vec<Local> = Vec::with_capacity(tpl.inner_locals.len());
         let mut inner_map: FastMap<LocalId, LocalId> = FastMap::default();
         for &(orig_l, lty) in &tpl.inner_locals {
@@ -974,7 +934,11 @@ impl<'a> Desugarer<'a> {
                 at: self.locals[orig_l.0 as usize].at,
             });
         }
-        let bool_ty = if tpl.has_void_return {
+        let mut loop_map: FastMap<LoopId, LoopId> = FastMap::default();
+        for (idx, &orig_loop) in tpl.inner_loops.iter().enumerate() {
+            loop_map.insert(orig_loop, LoopId(idx as u32));
+        }
+        let bool_ty = if tpl.ret_kind != ReturnKind::None {
             self.s
                 .well_known
                 .default_bool
@@ -985,31 +949,36 @@ impl<'a> Desugarer<'a> {
         } else {
             self.unit()
         };
+        let ret_out_param = match tpl.ret_kind {
+            ReturnKind::Valued(rty) => Some((1 + tpl.key.params.len() as u16, rty)),
+            ReturnKind::None | ReturnKind::Void => None,
+        };
 
-        let body_root = self.clone_arm_into_child(
-            tpl.root,
+        let mut ctx = CloneCtx {
             tpl,
-            &inner_map,
+            inner_map,
+            loop_map,
             bool_ty,
-            &mut child_nodes,
-            &mut child_items,
-            &mut child_args,
-            &mut child_fields,
-        )?;
+            ret_out_param,
+            nodes: Vec::with_capacity(tpl.key.ops.len() + 4),
+            items: Vec::new(),
+            args: Vec::new(),
+            fields: Vec::new(),
+        };
 
-        let root = if tpl.has_void_return {
-            let false_node = CoreId(child_nodes.len() as u32);
-            child_nodes.push(Node { kind: Kind::Bool(false), ty: bool_ty, at: n });
-            let start = child_items.len() as u32;
-            child_items.push(body_root);
-            let stmts = CoreRange { start, len: 1 };
-            let blk = CoreId(child_nodes.len() as u32);
-            child_nodes.push(Node {
-                kind: Kind::Block { stmts, value: Some(false_node) },
-                ty: bool_ty,
-                at: n,
-            });
-            blk
+        let body_root = self.clone_arm_into_child(tpl.root, &mut ctx)?;
+
+        let root = if tpl.ret_kind != ReturnKind::None {
+            let false_node = ctx.push(Kind::Bool(false), bool_ty, n);
+            let ret_false = ctx.push(Kind::Return(Some(false_node)), self.s.types.never(), n);
+            let start = ctx.items.len() as u32;
+            ctx.items.push(body_root);
+            ctx.items.push(ret_false);
+            ctx.push(
+                Kind::Block { stmts: CoreRange { start, len: 2 }, value: None },
+                self.s.types.never(),
+                n,
+            )
         } else {
             body_root
         };
@@ -1017,10 +986,10 @@ impl<'a> Desugarer<'a> {
         let child_body = Body {
             file: self.file,
             locals: child_locals,
-            nodes: child_nodes,
-            items: child_items,
-            args: child_args,
-            fields: child_fields,
+            nodes: ctx.nodes,
+            items: ctx.items,
+            args: ctx.args,
+            fields: ctx.fields,
             exp_locs: Vec::new(),
             closures: Vec::new(),
             ct_quotes: Vec::new(),
@@ -1030,19 +999,23 @@ impl<'a> Desugarer<'a> {
             loop_hints: Box::new([]),
             root,
         };
-        let params: Box<[TypeId]> = tpl.key.params.iter().map(|&(t, _)| t).collect();
-        let param_modes: Box<[Mode]> = tpl
+        let mut params_vec: Vec<TypeId> = tpl.key.params.iter().map(|&(t, _)| t).collect();
+        let mut modes_vec: Vec<Mode> = tpl
             .key
             .params
             .iter()
             .map(|&(_, by_ref)| if by_ref { Mode::Inout } else { Mode::Default })
             .collect();
+        if let ReturnKind::Valued(rty) = tpl.ret_kind {
+            params_vec.push(rty);
+            modes_vec.push(Mode::Out);
+        }
         let closure_idx = self.closures.len() as u32;
         self.closures.push(ClosureBody {
             at: n,
-            params,
-            param_modes,
-            result: if tpl.has_void_return { bool_ty } else { self.unit() },
+            params: params_vec.into_boxed_slice(),
+            param_modes: modes_vec.into_boxed_slice(),
+            result: if tpl.ret_kind != ReturnKind::None { bool_ty } else { self.unit() },
             captures: Box::new([]),
             is_thin: true,
             contextless: self.h.contextless,
@@ -1052,129 +1025,126 @@ impl<'a> Desugarer<'a> {
         Some(closure_idx)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn clone_arm_into_child(
-        &self,
-        id: CoreId,
-        tpl: &AnalyzedArm,
-        inner_map: &FastMap<LocalId, LocalId>,
-        bool_ty: TypeId,
-        out_nodes: &mut Vec<Node>,
-        out_items: &mut Vec<CoreId>,
-        out_args: &mut Vec<Arg>,
-        out_fields: &mut Vec<IdentifierId>,
-    ) -> Option<CoreId> {
+    fn clone_arm_into_child(&self, id: CoreId, ctx: &mut CloneCtx<'_>) -> Option<CoreId> {
         let nd = &self.nodes[id.0 as usize];
         let ty = nd.ty;
         let at = nd.at;
-        let push = |out: &mut Vec<Node>, kind: Kind, ty: TypeId| -> CoreId {
-            let cid = CoreId(out.len() as u32);
-            out.push(Node { kind, ty, at });
-            cid
-        };
-        let find_slot = |src: SlotSource| -> Option<u16> {
+        let find_slot = |tpl: &AnalyzedArm, src: SlotSource| -> Option<u16> {
             tpl.slots.iter().position(|&s| s == src).map(|i| 1 + i as u16)
         };
         let kind = match &nd.kind {
             Kind::Unit => Kind::Unit,
             Kind::Bool(b) => Kind::Bool(*b),
             Kind::Int(i) => Kind::Int(*i),
-            Kind::Bytes(_) | Kind::Const(CtValue::Bytes(_)) => {
-                let p = find_slot(SlotSource::StringNode(id))?;
+            Kind::Bytes(_)
+            | Kind::Const(
+                CtValue::Bytes(_)
+                | CtValue::Variant { .. }
+                | CtValue::VariantOf { .. }
+                | CtValue::Record { .. }
+                | CtValue::Tuple(_),
+            ) => {
+                let p = find_slot(ctx.tpl, SlotSource::ValueNode(id))?;
                 Kind::Param(p)
             }
             Kind::Const(v) => Kind::Const(v.clone()),
             Kind::Local(l) => {
-                if let Some(&nl) = inner_map.get(l) {
+                if let Some(&nl) = ctx.inner_map.get(l) {
                     Kind::Local(nl)
                 } else {
-                    Kind::Param(find_slot(SlotSource::OuterLocal(*l))?)
+                    Kind::Param(find_slot(ctx.tpl, SlotSource::OuterLocal(*l))?)
                 }
             }
-            Kind::Param(p) => Kind::Param(find_slot(SlotSource::OuterParam(*p))?),
+            Kind::Param(p) => Kind::Param(find_slot(ctx.tpl, SlotSource::OuterParam(*p))?),
             Kind::Field { base, name } => {
                 let outer_root = match self.nodes[base.0 as usize].kind {
-                    Kind::Local(l) if !inner_map.contains_key(&l) => Some(OuterRoot::Local(l)),
+                    Kind::Local(l) if !ctx.inner_map.contains_key(&l) => Some(OuterRoot::Local(l)),
                     Kind::Param(p) => Some(OuterRoot::Param(p)),
                     _ => None,
                 };
                 if let Some(root) = outer_root
-                    && let Some(p) = find_slot(SlotSource::OuterField { root, field: *name, by_ref: false })
+                    && let Some(p) =
+                        find_slot(ctx.tpl, SlotSource::OuterField { root, field: *name, by_ref: false })
                 {
                     Kind::Param(p)
                 } else {
-                    let b = self.clone_arm_into_child(*base, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                    let b = self.clone_arm_into_child(*base, ctx)?;
                     Kind::Field { base: b, name: *name }
                 }
             }
             Kind::Element { base, index } => {
-                let b = self.clone_arm_into_child(*base, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let b = self.clone_arm_into_child(*base, ctx)?;
                 Kind::Element { base: b, index: *index }
             }
             Kind::ArrayIndex { base, index } => {
-                let b = self.clone_arm_into_child(*base, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                let i = self.clone_arm_into_child(*index, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let b = self.clone_arm_into_child(*base, ctx)?;
+                let i = self.clone_arm_into_child(*index, ctx)?;
                 Kind::ArrayIndex { base: b, index: i }
             }
-            Kind::Deref(base) => {
-                let b = self.clone_arm_into_child(*base, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                Kind::Deref(b)
-            }
-            Kind::AddrOf(base) => {
-                let b = self.clone_arm_into_child(*base, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                Kind::AddrOf(b)
-            }
-            Kind::Not(base) => {
-                let b = self.clone_arm_into_child(*base, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                Kind::Not(b)
-            }
+            Kind::Deref(base) => Kind::Deref(self.clone_arm_into_child(*base, ctx)?),
+            Kind::AddrOf(base) => Kind::AddrOf(self.clone_arm_into_child(*base, ctx)?),
+            Kind::Not(base) => Kind::Not(self.clone_arm_into_child(*base, ctx)?),
             Kind::Compare { op, a, b } => {
-                let ca = self.clone_arm_into_child(*a, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                let cb = self.clone_arm_into_child(*b, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let ca = self.clone_arm_into_child(*a, ctx)?;
+                let cb = self.clone_arm_into_child(*b, ctx)?;
                 Kind::Compare { op: *op, a: ca, b: cb }
             }
             Kind::Call { f, args } => {
-                let a = self.clone_args_into_child(*args, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let a = self.clone_args_into_child(*args, ctx)?;
                 Kind::Call { f: *f, args: a }
             }
             Kind::DynCall { receiver, trait_entity, slot, args } => {
-                let r = self.clone_arm_into_child(*receiver, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                let a = self.clone_args_into_child(*args, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let r = self.clone_arm_into_child(*receiver, ctx)?;
+                let a = self.clone_args_into_child(*args, ctx)?;
                 Kind::DynCall { receiver: r, trait_entity: *trait_entity, slot: *slot, args: a }
             }
             Kind::IndirectCall { callee, args } => {
-                let c = self.clone_arm_into_child(*callee, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                let a = self.clone_args_into_child(*args, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let c = self.clone_arm_into_child(*callee, ctx)?;
+                let a = self.clone_args_into_child(*args, ctx)?;
                 Kind::IndirectCall { callee: c, args: a }
             }
             Kind::Block { stmts, value } => {
                 let mut cloned: SmallVec<[CoreId; 8]> = SmallVec::with_capacity(stmts.len as usize);
                 for &st in &self.items[stmts.as_usize_range()] {
-                    cloned.push(self.clone_arm_into_child(st, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?);
+                    cloned.push(self.clone_arm_into_child(st, ctx)?);
                 }
                 let val = match value {
-                    Some(v) => Some(self.clone_arm_into_child(*v, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?),
+                    Some(v) => Some(self.clone_arm_into_child(*v, ctx)?),
                     None => None,
                 };
-                let start = out_items.len() as u32;
-                out_items.extend_from_slice(&cloned);
+                let start = ctx.items.len() as u32;
+                ctx.items.extend_from_slice(&cloned);
                 Kind::Block { stmts: CoreRange { start, len: cloned.len() as u32 }, value: val }
             }
+            Kind::Scope { id: loop_id, body } => {
+                let nloop = *ctx.loop_map.get(loop_id)?;
+                let cb = self.clone_arm_into_child(*body, ctx)?;
+                Kind::Scope { id: nloop, body: cb }
+            }
+            Kind::Break { to, value } => {
+                let nloop = *ctx.loop_map.get(to)?;
+                let cv = match value {
+                    Some(v) => Some(self.clone_arm_into_child(*v, ctx)?),
+                    None => None,
+                };
+                Kind::Break { to: nloop, value: cv }
+            }
+            Kind::Continue(to) => Kind::Continue(*ctx.loop_map.get(to)?),
             Kind::Let { local, value } => {
-                let nl = *inner_map.get(local)?;
-                let v = self.clone_arm_into_child(*value, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let nl = *ctx.inner_map.get(local)?;
+                let v = self.clone_arm_into_child(*value, ctx)?;
                 Kind::Let { local: nl, value: v }
             }
             Kind::Assign { place, value } => {
-                let p = self.clone_place_into_child(place, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                let v = self.clone_arm_into_child(*value, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let p = self.clone_place_into_child(place, ctx)?;
+                let v = self.clone_arm_into_child(*value, ctx)?;
                 Kind::Assign { place: p, value: v }
             }
             Kind::If { cond, then, otherwise } => {
-                let c = self.clone_arm_into_child(*cond, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                let t = self.clone_arm_into_child(*then, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let c = self.clone_arm_into_child(*cond, ctx)?;
+                let t = self.clone_arm_into_child(*then, ctx)?;
                 let e = match otherwise {
-                    Some(o) => Some(self.clone_arm_into_child(*o, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?),
+                    Some(o) => Some(self.clone_arm_into_child(*o, ctx)?),
                     None => None,
                 };
                 Kind::If { cond: c, then: t, otherwise: e }
@@ -1182,10 +1152,10 @@ impl<'a> Desugarer<'a> {
             Kind::Struct(items) | Kind::Tuple(items) | Kind::Array(items) => {
                 let mut cloned: SmallVec<[CoreId; 6]> = SmallVec::with_capacity(items.len as usize);
                 for &it in &self.items[items.as_usize_range()] {
-                    cloned.push(self.clone_arm_into_child(it, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?);
+                    cloned.push(self.clone_arm_into_child(it, ctx)?);
                 }
-                let start = out_items.len() as u32;
-                out_items.extend_from_slice(&cloned);
+                let start = ctx.items.len() as u32;
+                ctx.items.extend_from_slice(&cloned);
                 let r = CoreRange { start, len: cloned.len() as u32 };
                 match nd.kind {
                     Kind::Struct(_) => Kind::Struct(r),
@@ -1194,123 +1164,178 @@ impl<'a> Desugarer<'a> {
                 }
             }
             Kind::Variant { index, payload } => {
-                let mut cloned: SmallVec<[CoreId; 4]> = SmallVec::with_capacity(payload.len as usize);
+                let mut cloned: SmallVec<[CoreId; 4]> =
+                    SmallVec::with_capacity(payload.len as usize);
                 for &it in &self.items[payload.as_usize_range()] {
-                    cloned.push(self.clone_arm_into_child(it, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?);
+                    cloned.push(self.clone_arm_into_child(it, ctx)?);
                 }
-                let start = out_items.len() as u32;
-                out_items.extend_from_slice(&cloned);
-                Kind::Variant { index: *index, payload: CoreRange { start, len: cloned.len() as u32 } }
+                let start = ctx.items.len() as u32;
+                ctx.items.extend_from_slice(&cloned);
+                Kind::Variant {
+                    index: *index,
+                    payload: CoreRange { start, len: cloned.len() as u32 },
+                }
             }
             Kind::Is { value, index } => {
-                let v = self.clone_arm_into_child(*value, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let v = self.clone_arm_into_child(*value, ctx)?;
                 Kind::Is { value: v, index: *index }
             }
             Kind::Payload { value, index, field } => {
-                let v = self.clone_arm_into_child(*value, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let v = self.clone_arm_into_child(*value, ctx)?;
                 Kind::Payload { value: v, index: *index, field: *field }
             }
+            Kind::MarkMoved(DropTarget::Local(l)) => {
+                Kind::MarkMoved(DropTarget::Local(*ctx.inner_map.get(l)?))
+            }
             Kind::Return(None) => {
-                let t_val = push(out_nodes, Kind::Bool(true), bool_ty);
+                let t_val = ctx.push(Kind::Bool(true), ctx.bool_ty, at);
                 Kind::Return(Some(t_val))
             }
+            Kind::Return(Some(v)) => {
+                let (out_param, rty) = ctx.ret_out_param?;
+                let cv = self.clone_arm_into_child(*v, ctx)?;
+                let assign = ctx.push(
+                    Kind::Assign {
+                        place: Place {
+                            root: Root::Param(out_param),
+                            fields: CoreRange::EMPTY,
+                            ty: rty,
+                        },
+                        value: cv,
+                    },
+                    self.unit(),
+                    at,
+                );
+                let t_val = ctx.push(Kind::Bool(true), ctx.bool_ty, at);
+                let ret = ctx.push(Kind::Return(Some(t_val)), self.s.types.never(), at);
+                let start = ctx.items.len() as u32;
+                ctx.items.push(assign);
+                ctx.items.push(ret);
+                Kind::Block { stmts: CoreRange { start, len: 2 }, value: None }
+            }
             Kind::Unreachable => Kind::Unreachable,
-            Kind::IntAssume(v) => {
-                let cv = self.clone_arm_into_child(*v, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                Kind::IntAssume(cv)
-            }
-            Kind::IntBase(v) => {
-                let cv = self.clone_arm_into_child(*v, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
-                Kind::IntBase(cv)
-            }
+            Kind::IntAssume(v) => Kind::IntAssume(self.clone_arm_into_child(*v, ctx)?),
+            Kind::IntBase(v) => Kind::IntBase(self.clone_arm_into_child(*v, ctx)?),
             Kind::Assert { cond, msg, loc, labels } => {
-                let c = self.clone_arm_into_child(*cond, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let c = self.clone_arm_into_child(*cond, ctx)?;
                 let m = match msg {
-                    Some(mv) => Some(self.clone_arm_into_child(*mv, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?),
+                    Some(mv) => Some(self.clone_arm_into_child(*mv, ctx)?),
                     None => None,
                 };
                 Kind::Assert { cond: c, msg: m, loc: *loc, labels: labels.clone() }
             }
             Kind::Panic { msg } => {
                 let m = match msg {
-                    Some(mv) => Some(self.clone_arm_into_child(*mv, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?),
+                    Some(mv) => Some(self.clone_arm_into_child(*mv, ctx)?),
                     None => None,
                 };
                 Kind::Panic { msg: m }
             }
             _ => return None,
         };
-        Some(push(out_nodes, kind, ty))
+        Some(ctx.push(kind, ty, at))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn clone_args_into_child(
         &self,
         args: CoreRange,
-        tpl: &AnalyzedArm,
-        inner_map: &FastMap<LocalId, LocalId>,
-        bool_ty: TypeId,
-        out_nodes: &mut Vec<Node>,
-        out_items: &mut Vec<CoreId>,
-        out_args: &mut Vec<Arg>,
-        out_fields: &mut Vec<IdentifierId>,
+        ctx: &mut CloneCtx<'_>,
     ) -> Option<CoreRange> {
         let mut cloned: SmallVec<[Arg; 6]> = SmallVec::with_capacity(args.len as usize);
         for a in &self.args[args.as_usize_range()] {
             match a {
                 Arg::Value(v) => {
-                    let cv = self.clone_arm_into_child(*v, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                    let cv = self.clone_arm_into_child(*v, ctx)?;
                     cloned.push(Arg::Value(cv));
                 }
                 Arg::Place(p) => {
-                    let cp = self.clone_place_into_child(p, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                    let cp = self.clone_place_into_child(p, ctx)?;
                     cloned.push(Arg::Place(cp));
                 }
                 Arg::KnownType(t) => cloned.push(Arg::KnownType(*t)),
-                Arg::Type(_)
-                | Arg::Const { .. }
-                | Arg::DefaultConst(_)
-                | Arg::ModeBind { .. }
-                | Arg::ModeForward { .. } => return None,
+                Arg::Type(nid) => cloned.push(Arg::Type(*nid)),
+                Arg::Const { node, ty } => cloned.push(Arg::Const { node: *node, ty: *ty }),
+                Arg::DefaultConst(i) => cloned.push(Arg::DefaultConst(*i)),
+                Arg::ModeBind { binder, access } => {
+                    cloned.push(Arg::ModeBind { binder: *binder, access: *access });
+                }
+                Arg::ModeForward { binder, caller_binder } => {
+                    cloned.push(Arg::ModeForward {
+                        binder: *binder,
+                        caller_binder: *caller_binder,
+                    });
+                }
             }
         }
-        let start = out_args.len() as u32;
-        out_args.extend_from_slice(&cloned);
+        let start = ctx.args.len() as u32;
+        ctx.args.extend_from_slice(&cloned);
         Some(CoreRange { start, len: cloned.len() as u32 })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn clone_place_into_child(
-        &self,
-        place: &Place,
-        tpl: &AnalyzedArm,
-        inner_map: &FastMap<LocalId, LocalId>,
-        bool_ty: TypeId,
-        out_nodes: &mut Vec<Node>,
-        out_items: &mut Vec<CoreId>,
-        out_args: &mut Vec<Arg>,
-        out_fields: &mut Vec<IdentifierId>,
-    ) -> Option<Place> {
-        let find_slot = |src: SlotSource| -> Option<u16> {
+    fn clone_place_into_child(&self, place: &Place, ctx: &mut CloneCtx<'_>) -> Option<Place> {
+        let find_slot = |tpl: &AnalyzedArm, src: SlotSource| -> Option<u16> {
             tpl.slots.iter().position(|&s| s == src).map(|i| 1 + i as u16)
         };
         let fields = &self.fields[place.fields.as_usize_range()];
+        if fields.len() == 1 {
+            let outer_root = match place.root {
+                Root::Local(l) if !ctx.inner_map.contains_key(&l) => Some(OuterRoot::Local(l)),
+                Root::Param(p) => Some(OuterRoot::Param(p)),
+                _ => None,
+            };
+            if let Some(root) = outer_root
+                && let Some(p) = find_slot(
+                    ctx.tpl,
+                    SlotSource::OuterField { root, field: fields[0], by_ref: true },
+                )
+            {
+                let field_ty = self.field_type(self.concrete_ty(place.ty), fields[0])?;
+                return Some(Place {
+                    root: Root::Param(p),
+                    fields: CoreRange::EMPTY,
+                    ty: field_ty,
+                });
+            }
+        }
         let (root, ty) = match place.root {
             Root::Local(l) => {
-                if let Some(&nl) = inner_map.get(&l) {
+                if let Some(&nl) = ctx.inner_map.get(&l) {
                     (Root::Local(nl), place.ty)
                 } else {
-                    (Root::Param(find_slot(SlotSource::OuterLocal(l))?), place.ty)
+                    (Root::Param(find_slot(ctx.tpl, SlotSource::OuterLocal(l))?), place.ty)
                 }
             }
-            Root::Param(p) => (Root::Param(find_slot(SlotSource::OuterParam(p))?), place.ty),
+            Root::Param(p) => {
+                (Root::Param(find_slot(ctx.tpl, SlotSource::OuterParam(p))?), place.ty)
+            }
             Root::Expr(e) => {
-                let ce = self.clone_arm_into_child(e, tpl, inner_map, bool_ty, out_nodes, out_items, out_args, out_fields)?;
+                let ce = self.clone_arm_into_child(e, ctx)?;
                 (Root::Expr(ce), place.ty)
             }
         };
-        let start = out_fields.len() as u32;
-        out_fields.extend_from_slice(fields);
+        let start = ctx.fields.len() as u32;
+        ctx.fields.extend_from_slice(fields);
         Some(Place { root, fields: CoreRange { start, len: fields.len() as u32 }, ty })
+    }
+}
+
+struct CloneCtx<'a> {
+    tpl: &'a AnalyzedArm,
+    inner_map: FastMap<LocalId, LocalId>,
+    loop_map: FastMap<LoopId, LoopId>,
+    bool_ty: TypeId,
+    ret_out_param: Option<(u16, TypeId)>,
+    nodes: Vec<Node>,
+    items: Vec<CoreId>,
+    args: Vec<Arg>,
+    fields: Vec<IdentifierId>,
+}
+
+impl CloneCtx<'_> {
+    #[inline]
+    fn push(&mut self, kind: Kind, ty: TypeId, at: NodeId) -> CoreId {
+        let cid = CoreId(self.nodes.len() as u32);
+        self.nodes.push(Node { kind, ty, at });
+        cid
     }
 }
