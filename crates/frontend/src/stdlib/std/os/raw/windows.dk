@@ -286,3 +286,19 @@ GetTempPathA :: fn(nBufferLength: u32, lpBuffer: Ptr(u8)) -> u32
 @unsafe
 @extern(kernel32, name = "GetModuleFileNameA", cc = .c)
 GetModuleFileNameA :: fn(hModule: Ptr(u8), lpFilename: Ptr(u8), nSize: u32) -> u32
+
+@private(file)
+bcryptLib :: @library("bcrypt")
+
+/// `BCryptGenRandom` flag selecting the system-preferred CSPRNG (`BCRYPT_USE_SYSTEM_PREFERRED_RNG`).
+BCRYPT_USE_SYSTEM_PREFERRED_RNG :: 2u32
+
+/// Fills [`pbBuffer`] with [`cbBuffer`] cryptographically secure random bytes (`BCryptGenRandom`).
+///
+/// Returns `0` (`STATUS_SUCCESS`) on success.
+///
+/// > [!SAFETY]
+/// > [`pbBuffer`] must be valid for writes of at least [`cbBuffer`] bytes.
+@unsafe
+@extern(bcryptLib, name = "BCryptGenRandom", cc = .c)
+BCryptGenRandom :: fn(hAlgorithm: Ptr(u8), pbBuffer: Ptr(u8), cbBuffer: u32, dwFlags: u32) -> i32

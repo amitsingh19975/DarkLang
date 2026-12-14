@@ -206,3 +206,11 @@ ENOTEMPTY :: 66i32
 ENOSYS :: 78i32
 /// Operation canceled (`ECANCELED`).
 ECANCELED :: 85i32
+
+/// Fills [`buf`] with [`nbytes`] cryptographically secure random bytes (`arc4random_buf`).
+///
+/// > [!SAFETY]
+/// > [`buf`] must be valid for writes of at least [`nbytes`] bytes.
+@unsafe
+@extern(libc, name = "arc4random_buf", cc = .c)
+arc4randomBuf :: fn(buf: Ptr(u8), nbytes: usize)

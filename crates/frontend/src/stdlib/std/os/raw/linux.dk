@@ -243,3 +243,13 @@ ETIMEDOUT :: 110i32
 ECONNREFUSED :: 111i32
 /// Operation canceled (`ECANCELED`).
 ECANCELED :: 125i32
+
+/// Fills [`buf`] with up to [`buflen`] cryptographically secure random bytes (`getrandom`).
+///
+/// Returns bytes written on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`buf`] must be valid for writes of at least [`buflen`] bytes.
+@unsafe
+@extern(libc, name = "getrandom", cc = .c)
+getrandom :: fn(buf: Ptr(u8), buflen: usize, flags: u32) -> isize

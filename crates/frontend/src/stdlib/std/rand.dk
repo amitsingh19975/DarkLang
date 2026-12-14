@@ -1,0 +1,414 @@
+//! High-performance random number generation: [`Rng`], [`OsRng`], [`SplitMix64`],
+//! [`Xoshiro256PlusPlus`], [`DefaultRng`], and [`fillOsRandom`].
+//!
+//! - **OS CSPRNG** ([`OsRng`] / [`fillOsRandom`]): uses `arc4random_buf` on Apple/BSD, `getrandom`
+//!   on Linux/Android, `BCryptGenRandom` on Windows, and `random_get` on WASI.
+//! - **Fast statistical PRNGs**: [`Xoshiro256PlusPlus`] (32-byte state, 256-bit period, $2^{128}$
+//!   [`Xoshiro256PlusPlus.jump`] for independent parallel thread streams) and [`SplitMix64`].
+//! - **Unbiased sampling**: Lemire's nearly divisionless method for integer ranges (`u64Below`,
+//!   `range`, `rangeU64`), full-precision 53-bit `f64` / 24-bit `f32` uniform floats, and
+//!   in-place Fisher-Yates `shuffle`.
+
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.compiler.{ target, info }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+raw :: use std.os.raw
+
+// =================================================================================================
+// MARK: Error Type & OS CSPRNG
+// =================================================================================================
+
+/// Error returned when OS cryptographic entropy cannot be obtained.
+RandError :: enum: u8 {
+    /// The underlying OS CSPRNG syscall returned an error.
+    osFailed,
+    /// No OS entropy source is available on this freestanding target.
+    unsupported,
+}
+
+extend RandError: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .osFailed => other is .osFailed,
+        .unsupported => other is .unsupported,
+    }
+}
+
+/// Fills [`dst`] with cryptographically secure random bytes from the operating system and returns the initialized slice.
+fillOsRandom :: fn(dst: out Slice(u8)) -> Result(Slice(u8), RandError) from (dst) {
+    n := dst.len()
+    if n == 0usize {
+        return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
+    }
+    p := dst.asPtr()
+    #if (target().isApple() || target().isBsd()) && info().linkLibc {
+        unsafe { raw.arc4randomBuf(p, n) }
+        return .ok(unsafe { dst.sliceUnchecked(0usize, n) })
+    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+        off: usize = 0usize
+        while off < n {
+            rc := unsafe { raw.getrandom(p.add(off), n -% off, 0u32) }
+            if rc > 0 {
+                off = off +% rc.to(usize, .wrap)
+            } else if rc < 0 {
+                if raw.errno() != raw.EINTR {
+                    return .err(.osFailed)
+                }
+            } else {
+                return .err(.osFailed)
+            }
+        }
+        return .ok(unsafe { dst.sliceUnchecked(0usize, n) })
+    } else #if target().isWindows() {
+        off: usize = 0usize
+        while off < n {
+            rem := n -% off
+            chunk: u32 = if rem > 0x4000_0000usize { 0x4000_0000u32 } else { rem.to(u32, .wrap) }
+            rc := unsafe {
+                raw.BCryptGenRandom(
+                    Ptr(u8).fromAddr(0u64),
+                    p.add(off),
+                    chunk,
+                    raw.BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                )
+            }
+            if rc != 0i32 {
+                return .err(.osFailed)
+            }
+            off = off +% chunk.to(usize)
+        }
+        return .ok(unsafe { dst.sliceUnchecked(0usize, n) })
+    } else #if target().os == .wasi {
+        rc := unsafe { raw.randomGet(p, n) }
+        if rc != raw.ERRNO_SUCCESS {
+            return .err(.osFailed)
+        }
+        return .ok(unsafe { dst.sliceUnchecked(0usize, n) })
+    } else {
+        _ = p
+        return .err(.unsupported)
+    }
+}
+
+/// Cryptographically secure random number generator backed directly by the operating system.
+OsRng :: struct {}
+
+extend OsRng {
+    /// Creates an [`OsRng`] handle.
+    @inline
+    new :: fn() -> Self = OsRng.{}
+
+    /// Fills [`dst`] with cryptographically secure random bytes, surfacing any OS failure.
+    @inline
+    tryFillBytes :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), RandError) from (dst) = fillOsRandom(out dst)
+}
+
+// =================================================================================================
+// MARK: Rng Trait & High-Level Sampling Methods
+// =================================================================================================
+
+/// Core random number generator interface.
+///
+/// Implement [`Rng.nextU64`] to unlock unbiased integer ranges (`u64Below`, `usizeBelow`, `range`,
+/// `rangeU64`), uniform floats (`f64`, `f32`), booleans (`bool`, `chance`), `fillBytes`,
+/// Fisher-Yates `shuffle`, and `choose`.
+Rng :: trait {
+    /// Generates the next uniformly distributed `u64`.
+    nextU64 :: fn(inout self) -> u64
+}
+
+extend OsRng: Rng {
+    nextU64 :: fn(inout self) -> u64 {
+        buf: [8]u8 = _
+        if fillOsRandom(out buf) is .ok(sl) {
+            return unsafe { sl.asPtr().cast(u64).readUnaligned() }
+        }
+        return 0u64
+    }
+}
+
+extend OsRng {
+    /// Generates a cryptographically secure `u32` directly from OS entropy.
+    nextU32 :: fn(inout self) -> u32 {
+        buf: [4]u8 = _
+        if fillOsRandom(out buf) is .ok(sl) {
+            return unsafe { sl.asPtr().cast(u32).readUnaligned() }
+        }
+        return 0u32
+    }
+
+    /// Fills [`dst`] directly from OS cryptographic entropy and returns the initialized slice.
+    fillBytes :: fn(inout self, dst: out Slice(u8)) -> Slice(u8) from (dst) {
+        _ = fillOsRandom(out dst)
+        return unsafe { dst.sliceUnchecked(0usize, dst.len()) }
+    }
+}
+
+/// High-level unbiased sampling methods available on every [`Rng`].
+extend $R where Rng(R) {
+    /// Generates the next uniformly distributed `u32` (upper 32 bits of `nextU64`).
+    @inline
+    nextU32 :: fn(inout self) -> u32 = (self.nextU64() >> 32u64).to(u32, .wrap)
+
+    /// Fills [`dst`] with random bytes (8 bytes per `nextU64` call) and returns the initialized slice.
+    fillBytes :: fn(inout self, dst: out Slice(u8)) -> Slice(u8) from (dst) {
+        n := dst.len()
+        p := dst.asPtr()
+        off: usize = 0usize
+        while off +% 8usize <= n {
+            w := self.nextU64()
+            unsafe { p.add(off).cast(u64).writeUnaligned(w) }
+            off = off +% 8usize
+        }
+        if off < n {
+            w := self.nextU64()
+            while off < n {
+                unsafe { p.add(off).write((w & 0xFFu64).to(u8, .wrap)) }
+                w = w >> 8u64
+                off = off +% 1usize
+            }
+        }
+        return unsafe { dst.sliceUnchecked(0usize, n) }
+    }
+
+    /// Generates a uniformly random `bool` (using the highest-quality top bit).
+    @inline
+    bool :: fn(inout self) -> bool = (self.nextU64() >> 63u64) != 0u64
+
+    /// Returns `true` with probability [`p`] in `[0.0, 1.0]`.
+    @inline
+    chance :: fn(inout self, p: f64) -> bool {
+        if p <= 0.0 { return false }
+        if p >= 1.0 { return true }
+        return self.f64() < p
+    }
+
+    /// Generates a uniformly distributed `f64` in `[0.0, 1.0)` with full 53-bit significand precision.
+    @inline
+    f64 :: fn(inout self) -> f64 = (self.nextU64() >> 11u64).to(f64) * (1.0 / 9007199254740992.0)
+
+    /// Generates a uniformly distributed `f32` in `[0.0, 1.0)` with full 24-bit significand precision.
+    @inline
+    f32 :: fn(inout self) -> f32 = (self.nextU32() >> 8u32).to(f32) * (1.0f32 / 16777216.0f32)
+
+    /// Generates an unbiased uniform `u64` in `[0, bound)` using Lemire's nearly divisionless method.
+    ///
+    /// Returns `0` when `bound <= 1`.
+    u64Below :: fn(inout self, bound: u64) -> u64 {
+        if bound <= 1u64 {
+            return 0u64
+        }
+        b128 := bound.to(u128)
+        m := self.nextU64().to(u128) * b128
+        lo := m.to(u64, .wrap)
+        if lo < bound {
+            threshold := (0u64 -% bound) % bound
+            while lo < threshold {
+                m = self.nextU64().to(u128) * b128
+                lo = m.to(u64, .wrap)
+            }
+        }
+        return (m >> 64u128).to(u64, .wrap)
+    }
+
+    /// Generates an unbiased uniform `usize` in `[0, bound)`.
+    @inline
+    usizeBelow :: fn(inout self, bound: usize) -> usize = self.u64Below(bound.to(u64)).to(usize, .wrap)
+
+    /// Generates an unbiased uniform `u64` in the half-open interval `[lo, hi)`.
+    @inline
+    rangeU64 :: fn(inout self, lo: u64, hi: u64) -> u64 {
+        if hi <= lo {
+            return lo
+        }
+        return lo +% self.u64Below(hi -% lo)
+    }
+
+    /// Generates an unbiased uniform `i64` in the half-open interval `[lo, hi)`.
+    @inline
+    range :: fn(inout self, lo: i64, hi: i64) -> i64 {
+        if hi <= lo {
+            return lo
+        }
+        span := hi.to(u64, .wrap) -% lo.to(u64, .wrap)
+        return (lo.to(u64, .wrap) +% self.u64Below(span)).to(i64, .wrap)
+    }
+
+    /// Generates a uniformly distributed `f64` in `[lo, hi)`.
+    @inline
+    rangeF64 :: fn(inout self, lo: f64, hi: f64) -> f64 {
+        if hi <= lo {
+            return lo
+        }
+        return lo + self.f64() * (hi - lo)
+    }
+
+    /// Shuffles [`slice`] uniformly in-place in $O(n)$ time (Fisher-Yates).
+    shuffle :: fn(inout self, slice: inout Slice($T)) where Copy(T) {
+        n := slice.len()
+        if n <= 1usize {
+            return
+        }
+        i := n -% 1usize
+        while i > 0usize {
+            j := self.usizeBelow(i +% 1usize)
+            if i != j {
+                tmp := slice[i]
+                slice[i] = slice[j]
+                slice[j] = tmp
+            }
+            i = i -% 1usize
+        }
+    }
+
+    /// Returns a uniformly chosen element from [`slice`], or `.none` if empty.
+    @inline
+    choose :: fn(inout self, slice: Slice($T)) -> Option(T) where Copy(T) {
+        if slice.len() == 0usize {
+            return .none
+        }
+        return .some(slice[self.usizeBelow(slice.len())])
+    }
+}
+
+// =================================================================================================
+// MARK: SplitMix64
+// =================================================================================================
+
+/// Fast 64-bit SplitMix64 PRNG (8-byte state), ideal for seeding larger generators and lightweight
+/// deterministic streams.
+SplitMix64 :: struct {
+    @private(file)
+    state: u64,
+}
+
+extend SplitMix64 {
+    /// Creates a [`SplitMix64`] generator from a 64-bit [`seed`].
+    @inline
+    fromSeed :: fn(seed: u64) -> Self = SplitMix64.{ state = seed }
+
+    /// Creates a [`SplitMix64`] generator seeded from OS cryptographic entropy.
+    fromOs :: fn() -> Result(Self, RandError) {
+        buf: [8]u8 = _
+        sl := fillOsRandom(out buf)?
+        return .ok(Self.fromSeed(unsafe { sl.asPtr().cast(u64).readUnaligned() }))
+    }
+}
+
+extend SplitMix64: Rng {
+    @inline
+    nextU64 :: fn(inout self) -> u64 {
+        self.state = self.state +% 0x9e37_79b9_7f4a_7c15u64
+        z := self.state
+        z = (z ^ (z >> 30u64)) *% 0xbf58_476d_1ce4_e5b9u64
+        z = (z ^ (z >> 27u64)) *% 0x94d0_49bb_1331_11ebu64
+        return z ^ (z >> 31u64)
+    }
+}
+
+// =================================================================================================
+// MARK: Xoshiro256PlusPlus (DefaultRng)
+// =================================================================================================
+
+@private(file)
+@inline
+rotl64 :: fn(x: u64, k: u64) -> u64 = (x << k) | (x >> (64u64 -% k))
+
+/// Fast, high-quality 256-bit `xoshiro256++` PRNG (Blackman & Vigna).
+///
+/// Passes BigCrush and PractRand, generates 64 bits per step in a few cycles, and supports
+/// $O(1)$ [`Xoshiro256PlusPlus.jump`] by $2^{128}$ steps for independent parallel worker streams.
+/// Not cryptographically secure; use [`OsRng`] for security-sensitive randomness.
+Xoshiro256PlusPlus :: struct {
+    @private(file)
+    s0: u64,
+    @private(file)
+    s1: u64,
+    @private(file)
+    s2: u64,
+    @private(file)
+    s3: u64,
+}
+
+extend Xoshiro256PlusPlus {
+    /// Creates a [`Xoshiro256PlusPlus`] generator from a 64-bit [`seed`] (expanded via [`SplitMix64`]).
+    fromSeed :: fn(seed: u64) -> Self {
+        sm := SplitMix64.fromSeed(seed)
+        a := sm.nextU64()
+        b := sm.nextU64()
+        c := sm.nextU64()
+        d := sm.nextU64()
+        return Xoshiro256PlusPlus.{ s0 = a, s1 = b, s2 = c, s3 = d }
+    }
+
+    /// Creates a [`Xoshiro256PlusPlus`] generator seeded with 256 bits of OS cryptographic entropy.
+    fromOs :: fn() -> Result(Self, RandError) {
+        buf: [32]u8 = _
+        sl := fillOsRandom(out buf)?
+        p := sl.asPtr().cast(u64)
+        a := unsafe { p.readUnaligned() }
+        b := unsafe { p.add(1usize).readUnaligned() }
+        c := unsafe { p.add(2usize).readUnaligned() }
+        d := unsafe { p.add(3usize).readUnaligned() }
+        if (a | b | c | d) == 0u64 {
+            return .ok(Self.fromSeed(1u64))
+        }
+        return .ok(Xoshiro256PlusPlus.{ s0 = a, s1 = b, s2 = c, s3 = d })
+    }
+
+    /// Advances the generator by $2^{128}$ steps in $O(1)$ time, enabling $2^{128}$ non-overlapping
+    /// subsequences for parallel threads.
+    jump :: fn(inout self) {
+        coeffs: [4]u64 = [
+            0x180e_c6d3_3cfd_0abau64,
+            0xd5a6_1266_f0c9_392cu64,
+            0xa958_2618_e03f_c9aau64,
+            0x39ab_dc45_29b1_661cu64,
+        ]
+        j0: u64 = 0u64
+        j1: u64 = 0u64
+        j2: u64 = 0u64
+        j3: u64 = 0u64
+        i: usize = 0usize
+        while i < 4usize {
+            b: u64 = 0u64
+            while b < 64u64 {
+                if (coeffs[i] & (1u64 << b)) != 0u64 {
+                    j0 = j0 ^ self.s0
+                    j1 = j1 ^ self.s1
+                    j2 = j2 ^ self.s2
+                    j3 = j3 ^ self.s3
+                }
+                _ = self.nextU64()
+                b = b +% 1u64
+            }
+            i = i +% 1usize
+        }
+        self.s0 = j0
+        self.s1 = j1
+        self.s2 = j2
+        self.s3 = j3
+    }
+}
+
+extend Xoshiro256PlusPlus: Rng {
+    @inline
+    nextU64 :: fn(inout self) -> u64 {
+        res := rotl64(self.s0 +% self.s3, 23u64) +% self.s0
+        t := self.s1 << 17u64
+        self.s2 = self.s2 ^ self.s0
+        self.s3 = self.s3 ^ self.s1
+        self.s1 = self.s1 ^ self.s2
+        self.s0 = self.s0 ^ self.s3
+        self.s2 = self.s2 ^ t
+        self.s3 = rotl64(self.s3, 45u64)
+        return res
+    }
+}
+
+/// Default fast general-purpose PRNG ([`Xoshiro256PlusPlus`]).
+DefaultRng :: Xoshiro256PlusPlus
