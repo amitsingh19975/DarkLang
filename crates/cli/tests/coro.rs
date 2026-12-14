@@ -129,6 +129,26 @@ main :: fn() {
         }
     }
     assert(fibSum == 20i64)
+
+    // 5. Iterator adapters & consumers directly on `~Move` Coroutine (both rvalues and lvalues)
+    enumSum: i64 = 0i64
+    for (idx, val) in squares(4i64).enumerate() {
+        enumSum = enumSum + idx.to(i64, .wrap) * 10i64 + val
+    }
+    // (0*10+0) + (1*10+1) + (2*10+4) + (3*10+9) = 0 + 11 + 24 + 39 = 74
+    assert(enumSum == 74i64)
+
+    // Chained adapters: fibs().take(7).filter(even).map(*2).sum()
+    // fibs(7) = 0, 1, 1, 2, 3, 5, 8 -> even: 0, 2, 8 -> *2: 0, 4, 16 -> sum = 20
+    chainSum := fibs()
+        .take(7usize)
+        .filter({ |x: i64| x % 2i64 == 0i64 })
+        .map({ |x: i64| x * 2i64 })
+        .sum()
+    assert(chainSum == 20i64)
+
+    assert(squares(5i64).count() == 5usize)
+    assert(squares(5i64).sum() == 30i64)
 }
 "#,
     );

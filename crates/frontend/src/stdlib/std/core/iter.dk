@@ -7,9 +7,11 @@
 
 use .base
 use .compiler.{ info }
+use .marker.{ Copy }
 use .ops
 use .assert.{ debugAssert }
 use .option.{ Option }
+use .ptr.{ Ptr }
 use .array.{ FixedArray }
 use .index
 use .trait.{ Access }
@@ -105,7 +107,10 @@ extend Enumerate($S): Shaped, IndexedIterator where IndexedIterator(S) {
     @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, S.Rank) = self.base.shape()
     @inline(.always)
-    at :: fn(in self, ...[S.Rank] i: usize) -> (FixedArray(usize, S.Rank), S.Elem) = (i, self.base.at(...i))
+    at :: fn(in self, ...[S.Rank] i: usize) -> (
+        FixedArray(usize, S.Rank),
+        S.Elem,
+    ) = (i, self.base.at(...i))
 }
 
 /// Lockstep iteration over two [`IndexedIterator`]s of matching rank and shape.
@@ -114,11 +119,17 @@ Zip :: struct($A: type, $B: type) {
     @private(file) second: B,
 }
 
-extend Zip($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && IndexedIterator(B) && A.Rank == B.Rank {
+extend Zip(
+    $A,
+    $B,
+): Shaped, IndexedIterator where IndexedIterator(A) && IndexedIterator(B) && A.Rank == B.Rank {
     @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, A.Rank) = self.first.shape()
     @inline(.always)
-    at :: fn(in self, ...[A.Rank] i: usize) -> (A.Elem, B.Elem) = (self.first.at(...i), self.second.at(...i))
+    at :: fn(in self, ...[A.Rank] i: usize) -> (A.Elem, B.Elem) = (
+        self.first.at(...i),
+        self.second.at(...i),
+    )
 }
 
 /// Rank-preserving lazy transform over any [`IndexedIterator`]. Fuses into `affine.for` under `OPT`.
@@ -211,7 +222,10 @@ Chain :: struct($A: type, $B: type) {
     @private(file) second: B,
 }
 
-extend Chain($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && IndexedIterator(B) && A.Rank == 1 && B.Rank == 1 && A.Elem == B.Elem {
+extend Chain(
+    $A,
+    $B,
+): Shaped, IndexedIterator where IndexedIterator(A) && IndexedIterator(B) && A.Rank == 1 && B.Rank == 1 && A.Elem == B.Elem {
     Rank :: 1
     @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) {
@@ -357,7 +371,10 @@ extend Filter($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
 extend Filter($S, $Elem): FastIterator where FastIterator(S) && S.Item == Elem {
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, Elem) -> Acc) -> Acc {
-        return self.base.internalFold(init, { |acc: Acc, x: Elem| if self.pred(x) { f(acc, x) } else { acc } })
+        return self.base.internalFold(
+            init,
+            { |acc: Acc, x: Elem| if self.pred(x) { f(acc, x) } else { acc } },
+        )
     }
 }
 
@@ -451,12 +468,15 @@ extend IterSkip($S): Iterator where Iterator(S) {
 extend IterSkip($S): FastIterator where FastIterator(S) {
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, S.Item) -> Acc) -> Acc {
-        res: (Acc, usize) = self.base.internalFold((init, self.remaining), fn(st: (Acc, usize), x: S.Item) -> (Acc, usize) {
-            if st.1 > 0 {
-                return (st.0, st.1 -% 1)
-            }
-            nextAcc: Acc = f(st.0, x)
-            return (nextAcc, 0usize)
+        res: (Acc, usize) = self.base.internalFold((init, self.remaining), fn(
+            st: (Acc, usize),
+            x: S.Item,
+            ) -> (Acc, usize) {
+                if st.1 > 0 {
+                    return (st.0, st.1 -% 1)
+                }
+                nextAcc: Acc = f(st.0, x)
+                return (nextAcc, 0usize)
         })
         return res.0
     }
@@ -494,12 +514,15 @@ extend IterStepBy($S): FastIterator where FastIterator(S) {
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, S.Item) -> Acc) -> Acc {
         stride := self.step.get()
         initWait: usize = if !self.started { 0 } else { stride -% 1 }
-        res: (Acc, usize) = self.base.internalFold((init, initWait), fn(st: (Acc, usize), x: S.Item) -> (Acc, usize) {
-            if st.1 == 0 {
-                nextAcc: Acc = f(st.0, x)
-                return (nextAcc, stride -% 1)
-            }
-            return (st.0, st.1 -% 1)
+        res: (Acc, usize) = self.base.internalFold((init, initWait), fn(
+            st: (Acc, usize),
+            x: S.Item,
+            ) -> (Acc, usize) {
+                if st.1 == 0 {
+                    nextAcc: Acc = f(st.0, x)
+                    return (nextAcc, stride -% 1)
+                }
+                return (st.0, st.1 -% 1)
         })
         return res.0
     }
@@ -570,14 +593,17 @@ extend SkipWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
 extend SkipWhile($S, $Elem): FastIterator where FastIterator(S) && S.Item == Elem {
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, Elem) -> Acc) -> Acc {
-        res: (Acc, bool) = self.base.internalFold((init, self.skipping), fn(st: (Acc, bool), x: Elem) -> (Acc, bool) {
-            if st.1 {
-                if self.pred(x) {
-                    return (st.0, true)
+        res: (Acc, bool) = self.base.internalFold((init, self.skipping), fn(
+            st: (Acc, bool),
+            x: Elem,
+            ) -> (Acc, bool) {
+                if st.1 {
+                    if self.pred(x) {
+                        return (st.0, true)
+                    }
+                    return (f(st.0, x), false)
                 }
                 return (f(st.0, x), false)
-            }
-            return (f(st.0, x), false)
         })
         return res.0
     }
@@ -606,9 +632,12 @@ extend IterEnumerate($S): Iterator where Iterator(S) {
 extend IterEnumerate($S): FastIterator where FastIterator(S) {
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, (usize, S.Item)) -> Acc) -> Acc {
-        res: (Acc, usize) = self.base.internalFold((init, self.idx), fn(st: (Acc, usize), x: S.Item) -> (Acc, usize) {
-            nextAcc: Acc = f(st.0, (st.1, x))
-            return (nextAcc, st.1 +% 1)
+        res: (Acc, usize) = self.base.internalFold((init, self.idx), fn(
+            st: (Acc, usize),
+            x: S.Item,
+            ) -> (Acc, usize) {
+                nextAcc: Acc = f(st.0, (st.1, x))
+                return (nextAcc, st.1 +% 1)
         })
         return res.0
     }
@@ -635,16 +664,29 @@ extend IterZip($A, $B): Iterator where Iterator(A) && Iterator(B) {
     }
 }
 
-extend IterZip(IndexedIter1D($A), IndexedIter1D($B)): FastIterator where IndexedIterator(A) && A.Rank == 1 && IndexedIterator(B) && B.Rank == 1 {
+extend IterZip(
+    IndexedIter1D($A),
+    IndexedIter1D($B),
+): FastIterator where IndexedIterator(A) && A.Rank == 1 && IndexedIterator(B) && B.Rank == 1 {
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, (A.Elem, B.Elem)) -> Acc) -> Acc {
-        availA := if self.first.end > self.first.pos { self.first.end -% self.first.pos } else { 0usize }
-        availB := if self.second.end > self.second.pos { self.second.end -% self.second.pos } else { 0usize }
+        availA := if self.first.end > self.first.pos {
+            self.first.end -% self.first.pos
+        } else { 0usize }
+        availB := if self.second.end > self.second.pos {
+            self.second.end -% self.second.pos
+        } else { 0usize }
         count := if availA < availB { availA } else { availB }
         acc := init
         for c in Indices(1).{ dims = [count] } {
             k := c[0]
-            acc = f(acc, (self.first.base.at(self.first.pos +% k), self.second.base.at(self.second.pos +% k)))
+            acc = f(
+                acc,
+                (
+                    self.first.base.at(self.first.pos +% k),
+                    self.second.base.at(self.second.pos +% k),
+                ),
+            )
         }
         return acc
     }
@@ -670,7 +712,10 @@ extend IterChain($A, $B): Iterator where Iterator(A) && Iterator(B) && A.Item ==
     }
 }
 
-extend IterChain($A, $B): FastIterator where FastIterator(A) && FastIterator(B) && A.Item == B.Item {
+extend IterChain(
+    $A,
+    $B,
+): FastIterator where FastIterator(A) && FastIterator(B) && A.Item == B.Item {
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, A.Item) -> Acc) -> Acc {
         acc := if !self.firstDone { self.first.internalFold(init, f) } else { init }
@@ -1012,7 +1057,10 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
 
     /// Concatenates this 1D sequence with [`other`], staying random-access `IndexedIterator`.
     @inline(.always)
-    chain :: fn(in self, other: $U) -> Chain(T, U) where IndexedIterator(U) && U.Rank == 1 && T.Elem == U.Elem = .{
+    chain :: fn(
+        in self,
+        other: $U,
+    ) -> Chain(T, U) where IndexedIterator(U) && U.Rank == 1 && T.Elem == U.Elem = .{
         first = self,
         second = other,
     }
@@ -1030,7 +1078,10 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
 
     /// Filters and maps elements via [`f`] (transitions to pull-based [`FilterMap`] iterator).
     @inline(.always)
-    filterMap :: fn(in self, f: fn(T.Elem) -> Option($U)) -> FilterMap(IndexedIter1D(T), T.Elem, U) = .{
+    filterMap :: fn(
+        in self,
+        f: fn(T.Elem) -> Option($U),
+    ) -> FilterMap(IndexedIter1D(T), T.Elem, U) = .{
         base = self.toIter(),
         f = f,
     }
@@ -1052,20 +1103,49 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
     }
 }
 
-// ---- Pull-based `Iterator` adapters & consumers (take `in self` for frictionless rvalue chaining!) ----
+/// A lightweight, zero-cost borrowing [`Iterator`] handle over any [`Iterator`] (including
+/// `: ~Copy` and `: ~Move` iterators such as `std.coro.Coroutine`).
+///
+/// Advances the underlying iterator in place without copying or moving it.
+IterRef :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(T),
+}
+
+extend IterRef($T): Iterator where Iterator(T) {
+    Item :: T.Item
+
+    @inline(.always)
+    next :: fn(inout self) -> Option(T.Item) = unsafe { self.ptr.*.next() }
+}
 
 extend $T where Iterator(T) {
+    /// Borrows this iterator by pointer as a copyable [`IterRef`], allowing adapters and
+    /// consumers to advance `: ~Copy` or `: ~Move` iterators in place without moving them.
+    @inline(.always)
+    byRef :: fn(inout self) -> IterRef(T) = .{ ptr = Ptr.of(self) }
+}
+
+// ---- Pull-based `Iterator` adapters & consumers (take `in self` for frictionless rvalue chaining!) ----
+
+extend $T where Iterator(T) && Copy(T) {
     /// Lazily transforms each yielded item through [`f`].
     @inline(.always)
     map :: fn(in self, f: fn(T.Item) -> $U) -> IterMap(T, T.Item, U) = .{ base = self, f = f }
 
     /// Lazily yields only items satisfying [`pred`].
     @inline(.always)
-    filter :: fn(in self, pred: fn(T.Item) -> bool) -> Filter(T, T.Item) = .{ base = self, pred = pred }
+    filter :: fn(in self, pred: fn(T.Item) -> bool) -> Filter(T, T.Item) = .{
+        base = self,
+        pred = pred,
+    }
 
     /// Lazily filters and maps items via [`f`].
     @inline(.always)
-    filterMap :: fn(in self, f: fn(T.Item) -> Option($U)) -> FilterMap(T, T.Item, U) = .{ base = self, f = f }
+    filterMap :: fn(in self, f: fn(T.Item) -> Option($U)) -> FilterMap(T, T.Item, U) = .{
+        base = self,
+        f = f,
+    }
 
     /// Lazily yields at most [`n`] items.
     @inline(.always)
@@ -1079,7 +1159,11 @@ extend $T where Iterator(T) {
     @inline(.always)
     stepBy :: fn(in self, step: usize) -> IterStepBy(T) {
         debugAssert(step > 0, "stepBy step must be greater than zero")
-        return .{ base = self, step = unsafe { NonZero(usize).newUnchecked(step) }, started = false }
+        return .{
+            base = self,
+            step = unsafe { NonZero(usize).newUnchecked(step) },
+            started = false,
+        }
     }
 
     /// Lazily yields items while [`pred`] remains `true`.
@@ -1104,7 +1188,10 @@ extend $T where Iterator(T) {
 
     /// Lazily zips `self` with [`other`] until either iterator is exhausted.
     @inline(.always)
-    zip :: fn(in self, other: $U) -> IterZip(T, U) where Iterator(U) = .{ first = self, second = other }
+    zip :: fn(in self, other: $U) -> IterZip(T, U) where Iterator(U) = .{
+        first = self,
+        second = other,
+    }
 
     /// Lazily concatenates `self` followed by [`other`].
     @inline(.always)
@@ -1166,6 +1253,146 @@ extend $T where Iterator(T) {
     }
 }
 
+extend $T where Iterator(T) && !Copy(T) {
+    /// Lazily transforms each yielded item through [`f`] without moving or copying `self`.
+    @inline(.always)
+    map :: fn(in self, f: fn(T.Item) -> $U) -> IterMap(IterRef(T), T.Item, U) = .{
+        base = IterRef(T).{ ptr = Ptr.of(self) },
+        f = f,
+    }
+
+    /// Lazily yields only items satisfying [`pred`] without moving or copying `self`.
+    @inline(.always)
+    filter :: fn(in self, pred: fn(T.Item) -> bool) -> Filter(IterRef(T), T.Item) = .{
+        base = IterRef(T).{ ptr = Ptr.of(self) },
+        pred = pred,
+    }
+
+    /// Lazily filters and maps items via [`f`] without moving or copying `self`.
+    @inline(.always)
+    filterMap :: fn(in self, f: fn(T.Item) -> Option($U)) -> FilterMap(IterRef(T), T.Item, U) = .{
+        base = IterRef(T).{ ptr = Ptr.of(self) },
+        f = f,
+    }
+
+    /// Lazily yields at most [`n`] items without moving or copying `self`.
+    @inline(.always)
+    take :: fn(in self, n: usize) -> IterTake(IterRef(T)) = .{
+        base = IterRef(T).{ ptr = Ptr.of(self) },
+        remaining = n,
+    }
+
+    /// Lazily skips the first [`n`] items without moving or copying `self`.
+    @inline(.always)
+    skip :: fn(in self, n: usize) -> IterSkip(IterRef(T)) = .{
+        base = IterRef(T).{ ptr = Ptr.of(self) },
+        remaining = n,
+    }
+
+    /// Lazily yields every [`step`]-th item (`step > 0`) without moving or copying `self`.
+    @inline(.always)
+    stepBy :: fn(in self, step: usize) -> IterStepBy(IterRef(T)) {
+        debugAssert(step > 0, "stepBy step must be greater than zero")
+        return .{
+            base = IterRef(T).{ ptr = Ptr.of(self) },
+            step = unsafe { NonZero(usize).newUnchecked(step) },
+            started = false,
+        }
+    }
+
+    /// Lazily yields items while [`pred`] remains `true` without moving or copying `self`.
+    @inline(.always)
+    takeWhile :: fn(in self, pred: fn(T.Item) -> bool) -> TakeWhile(IterRef(T), T.Item) = .{
+        base = IterRef(T).{ ptr = Ptr.of(self) },
+        pred = pred,
+        done = false,
+    }
+
+    /// Lazily skips items while [`pred`] holds, then yields the rest, without moving or copying `self`.
+    @inline(.always)
+    skipWhile :: fn(in self, pred: fn(T.Item) -> bool) -> SkipWhile(IterRef(T), T.Item) = .{
+        base = IterRef(T).{ ptr = Ptr.of(self) },
+        pred = pred,
+        skipping = true,
+    }
+
+    /// Lazily pairs each item with its 0-based index `(usize, T.Item)` without moving or copying `self`.
+    @inline(.always)
+    enumerate :: fn(in self) -> IterEnumerate(IterRef(T)) = .{
+        base = IterRef(T).{ ptr = Ptr.of(self) },
+        idx = 0,
+    }
+
+    /// Lazily zips `self` with [`other`] until either iterator is exhausted.
+    @inline(.always)
+    zip :: fn(in self, other: $U) -> IterZip(IterRef(T), U) where Iterator(U) && Copy(U) = .{
+        first = IterRef(T).{ ptr = Ptr.of(self) },
+        second = other,
+    }
+
+    /// Lazily concatenates `self` followed by [`other`].
+    @inline(.always)
+    chain :: fn(
+        in self,
+        other: $U,
+    ) -> IterChain(IterRef(T), U) where Iterator(U) && Copy(U) && T.Item == U.Item = .{
+        first = IterRef(T).{ ptr = Ptr.of(self) },
+        second = other,
+        firstDone = false,
+    }
+
+    /// Invokes [`f`] on every yielded item without moving or copying `self`.
+    @inline(.always)
+    forEach :: fn(in self, f: inout fn(T.Item) -> ()) {
+        it := IterRef(T).{ ptr = Ptr.of(self) }
+        for x in it {
+            f(x)
+        }
+    }
+
+    /// Counts all yielded items without moving or copying `self`.
+    @inline(.always)
+    count :: fn(in self) -> usize {
+        return self.fold(0usize, { |n: usize, _: T.Item| n + 1 })
+    }
+
+    /// Returns `true` if any yielded item satisfies [`pred`] (short-circuiting).
+    @inline
+    any :: fn(in self, pred: fn(T.Item) -> bool) -> bool {
+        it := IterRef(T).{ ptr = Ptr.of(self) }
+        for x in it {
+            if pred(x) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` if every yielded item satisfies [`pred`] (short-circuiting).
+    @inline
+    all :: fn(in self, pred: fn(T.Item) -> bool) -> bool {
+        it := IterRef(T).{ ptr = Ptr.of(self) }
+        for x in it {
+            if !pred(x) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Returns the first yielded item satisfying [`pred`], or `.none`.
+    @inline
+    find :: fn(in self, pred: fn(T.Item) -> bool) -> Option(T.Item) {
+        it := IterRef(T).{ ptr = Ptr.of(self) }
+        for x in it {
+            if pred(x) {
+                return .some(x)
+            }
+        }
+        return .none
+    }
+}
+
 extend $T where FastIterator(T) {
     /// Reduces all items into an accumulator via single-loop internal iteration (`affine.for`).
     @inline(.always)
@@ -1174,11 +1401,24 @@ extend $T where FastIterator(T) {
     }
 }
 
-extend $T where Iterator(T) && !FastIterator(T) {
+extend $T where Iterator(T) && !FastIterator(T) && Copy(T) {
     /// Reduces all items into an accumulator starting from [`init`].
     @inline(.always)
     fold :: fn(in self, init: $Acc, f: fn(Acc, T.Item) -> Acc) -> Acc {
         it := self
+        acc := init
+        for x in it {
+            acc = f(acc, x)
+        }
+        return acc
+    }
+}
+
+extend $T where Iterator(T) && !FastIterator(T) && !Copy(T) {
+    /// Reduces all items into an accumulator starting from [`init`] without moving or copying `self`.
+    @inline(.always)
+    fold :: fn(in self, init: $Acc, f: fn(Acc, T.Item) -> Acc) -> Acc {
+        it := IterRef(T).{ ptr = Ptr.of(self) }
         acc := init
         for x in it {
             acc = f(acc, x)
