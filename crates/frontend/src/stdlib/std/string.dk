@@ -477,6 +477,13 @@ extend String: PartialEq, Eq {
     eq :: fn(in self, other: in Self) -> bool = self.view() == other.view()
 }
 
+/// Cross-type equality between [`String`] and `str` (`s == "hello"` and `"hello" == s`).
+extend String: PartialEq(str) {
+    /// Returns `true` when `self` contains the same UTF-8 bytes as [`other`].
+    @inline
+    eq :: fn(in self, other: in str) -> bool = self.view() == other
+}
+
 /// Lexicographical UTF-8 ordering for [`String`].
 extend String: PartialOrd {
     /// Compares `self` and [`other`] lexicographically by UTF-8 byte sequence.

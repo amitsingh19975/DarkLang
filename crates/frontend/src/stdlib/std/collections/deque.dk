@@ -460,6 +460,28 @@ extend Deque($T): PartialEq, Eq where PartialEq(T) {
     }
 }
 
+/// Cross-type equality between [`Deque`] and `Slice` (`deque == slice`).
+extend Deque($T): PartialEq(Slice(T)) where PartialEq(T) {
+    /// Returns `true` when `self` and [`other`] have the same length and equal elements in logical order.
+    eq :: fn(in self, other: in Slice(T)) -> bool {
+        if self.len != other.len() {
+            return false
+        }
+        if self.len == 0 {
+            return true
+        }
+        slices := self.asSlices()
+        firstLen := slices.0.len()
+        if slices.0 != unsafe { other.sliceUnchecked(0usize, firstLen) } {
+            return false
+        }
+        if slices.1.len() == 0 {
+            return true
+        }
+        return slices.1 == unsafe { other.sliceUnchecked(firstLen, self.len) }
+    }
+}
+
 /// Deep copy of [`Deque`] into a freshly allocated contiguous ring buffer.
 extend Deque($T): Clone where Clone(T) {
     /// Returns a freshly allocated deque containing clones of all elements in logical order.

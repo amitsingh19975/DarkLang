@@ -146,9 +146,25 @@ primitiveEq :: fn($T: type) -> bool {
 @inline(.always)
 == :: fn.op(a: in $T where PartialEq(T) && !primitiveEq(T), b: in T) -> bool = a.eq(b)
 
+/// Cross-type equality operator (`a == b`) dispatching to [`PartialEq.eq`] when `T != Rhs`.
+@inline(.always)
+== :: fn.op(a: in $T, b: in $Rhs) -> bool where T != Rhs && PartialEq(T, Rhs) = a.eq(b)
+
+/// Symmetric cross-type equality (`a == b`) when only `PartialEq(Rhs, T)` is implemented.
+@inline(.always)
+== :: fn.op(a: in $T, b: in $Rhs) -> bool where T != Rhs && !PartialEq(T, Rhs) && PartialEq(Rhs, T) = b.eq(a)
+
 /// Inequality operator (`a != b`) dispatching to [`PartialEq.neq`].
 @inline(.always)
 != :: fn.op(a: in $T where PartialEq(T) && !primitiveEq(T), b: in T) -> bool = !a.eq(b)
+
+/// Cross-type inequality operator (`a != b`) dispatching to [`PartialEq.eq`] when `T != Rhs`.
+@inline(.always)
+!= :: fn.op(a: in $T, b: in $Rhs) -> bool where T != Rhs && PartialEq(T, Rhs) = !a.eq(b)
+
+/// Symmetric cross-type inequality (`a != b`) when only `PartialEq(Rhs, T)` is implemented.
+@inline(.always)
+!= :: fn.op(a: in $T, b: in $Rhs) -> bool where T != Rhs && !PartialEq(T, Rhs) && PartialEq(Rhs, T) = !b.eq(a)
 
 /// Result of comparing two values.
 Ordering :: enum: i8 {

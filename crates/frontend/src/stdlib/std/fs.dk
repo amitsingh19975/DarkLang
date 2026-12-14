@@ -1,0 +1,883 @@
+//! High-level filesystem operations: [`File`], [`Metadata`], [`FileType`], [`Permissions`],
+//! [`ReadDir`], [`DirEntry`], whole-file helpers ([`read`], [`readToString`], [`write`],
+//! [`append`], [`copy`]), and directory/link management ([`createDir`], [`createDirAll`],
+//! [`removeDir`], [`removeDirAll`], [`removeFile`], [`rename`], [`hardLink`], [`symlink`],
+//! [`readLink`], [`canonicalize`], [`currentDir`], [`setCurrentDir`]).
+//!
+//! Built directly on `std.io` (`File`, `Reader`, `Writer`, `IoError`) and `std.os` with:
+//! - Zero-allocation stack path NUL-termination (`[4096]u8 = _`) rejecting interior NUL bytes.
+//! - `fstat`-guided pre-sizing in [`read`] / [`readToString`] to avoid redundant reallocations and EOF reads.
+//! - 64 KiB stack-buffered [`copy`] with zero heap allocations and permission preservation.
+//! - Automatic RAII cleanup (`@drop`) and `d_type` fast-path typing in [`ReadDir`].
+
+use std.core.base
+use std.core.compiler.{ target, info }
+use std.core.iter.{ Iterator }
+use std.core.mem.{ copyNonOverlapping, findByte }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.collections.{ Vec }
+use std.string.{ String }
+use.export std.io.{ File, IoError, IoErrorKind, Reader, Writer }
+use.export std.os.fd.{ BorrowedFd, SeekFrom }
+use.export std.os.fs.{ AccessMode, OpenFlags }
+use std.os.error.{ OsError, OsErrorKind }
+os :: use std.os
+raw :: use std.os.raw
+
+// =================================================================================================
+// MARK: FileType, Permissions, Metadata
+// =================================================================================================
+
+/// Kind of a filesystem entry returned by [`Metadata`] and [`DirEntry`].
+FileType :: enum: u8 {
+    /// Regular file.
+    file,
+    /// Directory.
+    directory,
+    /// Symbolic link.
+    symlink,
+    /// Named pipe (FIFO).
+    fifo,
+    /// Unix domain socket.
+    socket,
+    /// Block special device.
+    blockDevice,
+    /// Character special device.
+    charDevice,
+    /// Unknown or platform-specific entry type.
+    unknown,
+}
+
+extend FileType {
+    /// Returns `true` if this entry is a regular file.
+    @inline
+    isFile :: fn(self) -> bool = self == .file
+
+    /// Returns `true` if this entry is a directory.
+    @inline
+    isDir :: fn(self) -> bool = self == .directory
+
+    /// Returns `true` if this entry is a symbolic link.
+    @inline
+    isSymlink :: fn(self) -> bool = self == .symlink
+}
+
+/// POSIX file permission bits (lower 12 bits of `st_mode`, e.g. `0o644` or `0o755`).
+Permissions :: struct {
+    /// Raw POSIX permission mode bits (`mode & 0o7777`).
+    mode: u32,
+}
+
+extend Permissions {
+    /// Constructs [`Permissions`] from raw POSIX mode bits [`mode`].
+    @inline
+    fromMode :: fn(mode: u32) -> Self = Permissions.{ mode = mode & 0o7777u32 }
+
+    /// Returns `true` if no write permission bits (`0o222`) are set.
+    @inline
+    readonly :: fn(self) -> bool = (self.mode & 0o222u32) == 0u32
+
+    /// Returns a copy with write bits cleared when [`ro`] is `true`, or owner-write enabled when `false`.
+    @inline
+    withReadonly :: fn(self, ro: bool) -> Self {
+        if ro {
+            return Permissions.{ mode = self.mode & ~0o222u32 }
+        }
+        return Permissions.{ mode = self.mode | 0o200u32 }
+    }
+}
+
+/// Metadata for a filesystem entry queried via [`metadata`], [`symlinkMetadata`], or [`File.metadata`].
+Metadata :: struct {
+    /// Entry kind (regular file, directory, symlink, etc.).
+    fileType: FileType,
+    /// File size in bytes.
+    size: u64,
+    /// Permission bits.
+    permissions: Permissions,
+    /// Last modification timestamp seconds since Unix epoch.
+    modifiedSec: i64,
+    /// Last modification timestamp sub-second nanoseconds (`0..999_999_999`).
+    modifiedNsec: u32,
+    /// Last access timestamp seconds since Unix epoch.
+    accessedSec: i64,
+    /// Last access timestamp sub-second nanoseconds.
+    accessedNsec: u32,
+    /// Creation (birth) or status-change timestamp seconds since Unix epoch.
+    createdSec: i64,
+    /// Creation (birth) or status-change timestamp sub-second nanoseconds.
+    createdNsec: u32,
+    /// Device ID containing the file.
+    dev: u64,
+    /// Inode number.
+    ino: u64,
+    /// Hard link count.
+    nlink: u64,
+    /// Owner user ID.
+    uid: u32,
+    /// Owner group ID.
+    gid: u32,
+}
+
+extend Metadata {
+    /// Returns `true` if this entry is a regular file.
+    @inline
+    isFile :: fn(in self) -> bool = self.fileType.isFile()
+
+    /// Returns `true` if this entry is a directory.
+    @inline
+    isDir :: fn(in self) -> bool = self.fileType.isDir()
+
+    /// Returns `true` if this entry is a symbolic link.
+    @inline
+    isSymlink :: fn(in self) -> bool = self.fileType.isSymlink()
+
+    /// Returns the file size in bytes.
+    @inline
+    len :: fn(in self) -> u64 = self.size
+
+    /// Returns `true` if the file size is zero bytes.
+    @inline
+    isEmpty :: fn(in self) -> bool = self.size == 0u64
+}
+
+// =================================================================================================
+// MARK: Internal Path & Stat Helpers
+// =================================================================================================
+
+@private(file)
+writeCStr :: fn(path: str, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+    bytes := path.asBytes()
+    n := bytes.len()
+    if n == 0 {
+        return .err(IoError.from(OsError.invalidPath()))
+    }
+    if n >= dst.len() {
+        return .err(IoError.from(OsError.ofKind(.nameTooLong)))
+    }
+    if findByte(bytes, 0u8) is .some(_) {
+        return .err(IoError.from(OsError.invalidPath()))
+    }
+    unsafe { copyNonOverlapping(dst.asPtr(), bytes.asPtr(), n) }
+    dst[n] = 0u8
+    return .ok(unsafe { dst.sliceUnchecked(0usize, n +% 1usize) })
+}
+
+@private(file)
+@inline
+fileTypeFromMode :: fn(mode: u32) -> FileType {
+    kind := mode & raw.S_IFMT
+    if kind == raw.S_IFREG { return .file }
+    if kind == raw.S_IFDIR { return .directory }
+    if kind == raw.S_IFLNK { return .symlink }
+    if kind == raw.S_IFIFO { return .fifo }
+    if kind == raw.S_IFSOCK { return .socket }
+    if kind == raw.S_IFBLK { return .blockDevice }
+    if kind == raw.S_IFCHR { return .charDevice }
+    return .unknown
+}
+
+@private(file)
+@inline
+fileTypeFromDType :: fn(dt: u8) -> FileType {
+    if dt == raw.DT_REG { return .file }
+    if dt == raw.DT_DIR { return .directory }
+    if dt == raw.DT_LNK { return .symlink }
+    if dt == raw.DT_FIFO { return .fifo }
+    if dt == raw.DT_SOCK { return .socket }
+    if dt == raw.DT_BLK { return .blockDevice }
+    if dt == raw.DT_CHR { return .charDevice }
+    return .unknown
+}
+
+@private(file)
+@inline
+rawBufPtr :: fn(dst: out Slice(u8)) -> Ptr(u8) = dst.asPtr()
+
+@private(file)
+@inline
+readU16At :: fn(p: Ptr(u8), off: usize) -> u16 = unsafe { p.add(off).cast(u16).readUnaligned() }
+
+@private(file)
+@inline
+readU32At :: fn(p: Ptr(u8), off: usize) -> u32 = unsafe { p.add(off).cast(u32).readUnaligned() }
+
+@private(file)
+@inline
+readI32At :: fn(p: Ptr(u8), off: usize) -> i32 = unsafe { p.add(off).cast(i32).readUnaligned() }
+
+@private(file)
+@inline
+readU64At :: fn(p: Ptr(u8), off: usize) -> u64 = unsafe { p.add(off).cast(u64).readUnaligned() }
+
+@private(file)
+@inline
+readI64At :: fn(p: Ptr(u8), off: usize) -> i64 = unsafe { p.add(off).cast(i64).readUnaligned() }
+
+@private(file)
+decodeStat :: fn(p: Ptr(u8)) -> Metadata {
+    #if target().isApple() {
+        // Apple 64-bit `struct stat` (144 bytes on arm64 & x86_64 $INODE64)
+        dev := readI32At(p, 0usize).to(i64).to(u64, .wrap)
+        mode := readU16At(p, 4usize).to(u32)
+        nlink := readU16At(p, 6usize).to(u64)
+        ino := readU64At(p, 8usize)
+        uid := readU32At(p, 16usize)
+        gid := readU32At(p, 20usize)
+        aSec := readI64At(p, 32usize)
+        aNsec := readI64At(p, 40usize).to(u32, .wrap)
+        mSec := readI64At(p, 48usize)
+        mNsec := readI64At(p, 56usize).to(u32, .wrap)
+        bSec := readI64At(p, 80usize)
+        bNsec := readI64At(p, 88usize).to(u32, .wrap)
+        sz := readI64At(p, 96usize)
+        size: u64 = if sz > 0i64 { sz.to(u64, .wrap) } else { 0u64 }
+        return Metadata.{
+            fileType = fileTypeFromMode(mode),
+            size = size,
+            permissions = Permissions.fromMode(mode),
+            modifiedSec = mSec,
+            modifiedNsec = mNsec,
+            accessedSec = aSec,
+            accessedNsec = aNsec,
+            createdSec = bSec,
+            createdNsec = bNsec,
+            dev = dev,
+            ino = ino,
+            nlink = nlink,
+            uid = uid,
+            gid = gid,
+        }
+    } else #if (target().os == .linux || target().os == .android) && target().arch == .x86_64 {
+        // Linux x86_64 `struct stat` (144 bytes)
+        dev := readU64At(p, 0usize)
+        ino := readU64At(p, 8usize)
+        nlink := readU64At(p, 16usize)
+        mode := readU32At(p, 24usize)
+        uid := readU32At(p, 28usize)
+        gid := readU32At(p, 32usize)
+        sz := readI64At(p, 48usize)
+        aSec := readI64At(p, 72usize)
+        aNsec := readI64At(p, 80usize).to(u32, .wrap)
+        mSec := readI64At(p, 88usize)
+        mNsec := readI64At(p, 96usize).to(u32, .wrap)
+        cSec := readI64At(p, 104usize)
+        cNsec := readI64At(p, 112usize).to(u32, .wrap)
+        size: u64 = if sz > 0i64 { sz.to(u64, .wrap) } else { 0u64 }
+        return Metadata.{
+            fileType = fileTypeFromMode(mode),
+            size = size,
+            permissions = Permissions.fromMode(mode),
+            modifiedSec = mSec,
+            modifiedNsec = mNsec,
+            accessedSec = aSec,
+            accessedNsec = aNsec,
+            createdSec = cSec,
+            createdNsec = cNsec,
+            dev = dev,
+            ino = ino,
+            nlink = nlink,
+            uid = uid,
+            gid = gid,
+        }
+    } else {
+        // Linux aarch64 / riscv64 generic asm-generic `struct stat` (128 bytes)
+        dev := readU64At(p, 0usize)
+        ino := readU64At(p, 8usize)
+        mode := readU32At(p, 16usize)
+        nlink := readU32At(p, 20usize).to(u64)
+        uid := readU32At(p, 24usize)
+        gid := readU32At(p, 28usize)
+        sz := readI64At(p, 48usize)
+        aSec := readI64At(p, 72usize)
+        aNsec := readI64At(p, 80usize).to(u32, .wrap)
+        mSec := readI64At(p, 88usize)
+        mNsec := readI64At(p, 96usize).to(u32, .wrap)
+        cSec := readI64At(p, 104usize)
+        cNsec := readI64At(p, 112usize).to(u32, .wrap)
+        size: u64 = if sz > 0i64 { sz.to(u64, .wrap) } else { 0u64 }
+        return Metadata.{
+            fileType = fileTypeFromMode(mode),
+            size = size,
+            permissions = Permissions.fromMode(mode),
+            modifiedSec = mSec,
+            modifiedNsec = mNsec,
+            accessedSec = aSec,
+            accessedNsec = aNsec,
+            createdSec = cSec,
+            createdNsec = cNsec,
+            dev = dev,
+            ino = ino,
+            nlink = nlink,
+            uid = uid,
+            gid = gid,
+        }
+    }
+}
+
+@private(file)
+joinPath :: fn(dir: str, name: str) -> String {
+    db := dir.asBytes()
+    nb := name.asBytes()
+    needsSep := db.len() > 0 && db[db.len() - 1usize] != b'/'
+    total := db.len() + nb.len() + (if needsSep { 1usize } else { 0usize })
+    res := String.withCapacity(total)
+    res.pushStr(dir)
+    if needsSep {
+        res.push('/')
+    }
+    res.pushStr(name)
+    return res
+}
+
+// =================================================================================================
+// MARK: File Extensions (Unix)
+// =================================================================================================
+
+using #if target().isUnix() && info().linkLibc {
+    extend File {
+        /// Opens [`path`] relative to open directory descriptor [`dir`] with [`flags`] and [`mode`].
+        @inline
+        openAt :: fn(
+            dir: BorrowedFd,
+            path: str,
+            flags: OpenFlags = OpenFlags.readOnly(),
+            mode: u32 = 438u32,
+        ) -> Result(Self, IoError) {
+            fd := os.openAt(dir, path, flags, mode)?
+            return .ok(File.fromOwnedFd(move fd))
+        }
+
+        /// Queries [`Metadata`] for this open file descriptor (`fstat`).
+        metadata :: fn(in self) -> Result(Metadata, IoError) {
+            stBuf: [192]u8 = _
+            stPtr := rawBufPtr(out stBuf)
+            rc := unsafe { raw.fstat(self.asFd().raw(), stPtr) }
+            if rc < 0 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return .ok(decodeStat(stPtr))
+        }
+
+        /// Updates permission bits on this open file descriptor (`fchmod`).
+        setPermissions :: fn(in self, perms: Permissions) -> Result((), IoError) {
+            rc := unsafe { raw.fchmod(self.asFd().raw(), perms.mode) }
+            if rc < 0 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return .ok(())
+        }
+
+        /// Reads up to `dst.len()` bytes starting at absolute [`offset`] without modifying the file cursor (`pread`).
+        pread :: fn(in self, dst: out Slice(u8), offset: u64) -> Result(Slice(u8), IoError) from (dst) {
+            if dst.len() == 0 {
+                return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
+            }
+            off := offset.to(i64, .wrap)
+            while true {
+                n := unsafe { raw.pread(self.asFd().raw(), dst.asPtr(), dst.len(), off) }
+                if n >= 0 {
+                    return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.from(OsError.ofKind(.other)))
+        }
+
+        /// Writes up to `data.len()` bytes starting at absolute [`offset`] without modifying the file cursor (`pwrite`).
+        pwrite :: fn(in self, data: Slice(u8), offset: u64) -> Result(usize, IoError) {
+            if data.len() == 0 {
+                return .ok(0usize)
+            }
+            off := offset.to(i64, .wrap)
+            while true {
+                n := unsafe { raw.pwrite(self.asFd().raw(), data.asPtr(), data.len(), off) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.from(OsError.ofKind(.other)))
+        }
+    }
+
+    // =============================================================================================
+    // MARK: Metadata, Queries, Links, Permissions
+    // =============================================================================================
+
+    /// Queries [`Metadata`] for [`path`], following symbolic links (`stat`).
+    metadata :: fn(path: str) -> Result(Metadata, IoError) {
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
+        stBuf: [192]u8 = _
+        stPtr := rawBufPtr(out stBuf)
+        rc := unsafe { raw.stat(cpath.asPtr(), stPtr) }
+        if rc < 0 {
+            return .err(IoError.from(OsError.last()))
+        }
+        return .ok(decodeStat(stPtr))
+    }
+
+    /// Queries [`Metadata`] for [`path`] without following a trailing symbolic link (`lstat`).
+    symlinkMetadata :: fn(path: str) -> Result(Metadata, IoError) {
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
+        stBuf: [192]u8 = _
+        stPtr := rawBufPtr(out stBuf)
+        rc := unsafe { raw.lstat(cpath.asPtr(), stPtr) }
+        if rc < 0 {
+            return .err(IoError.from(OsError.last()))
+        }
+        return .ok(decodeStat(stPtr))
+    }
+
+    /// Returns `true` if a filesystem entry exists at [`path`].
+    @inline
+    exists :: fn(path: str) -> bool = os.exists(path)
+
+    /// Returns `true` if [`path`] exists and is a regular file (following symlinks).
+    @inline
+    isFile :: fn(path: str) -> bool {
+        if metadata(path) is .ok(m) {
+            return m.isFile()
+        }
+        return false
+    }
+
+    /// Returns `true` if [`path`] exists and is a directory (following symlinks).
+    @inline
+    isDir :: fn(path: str) -> bool {
+        if metadata(path) is .ok(m) {
+            return m.isDir()
+        }
+        return false
+    }
+
+    /// Returns `true` if [`path`] exists and is a symbolic link.
+    @inline
+    isSymlink :: fn(path: str) -> bool {
+        if symlinkMetadata(path) is .ok(m) {
+            return m.isSymlink()
+        }
+        return false
+    }
+
+    /// Updates POSIX permission bits of [`path`] to [`perms`] (`chmod`).
+    setPermissions :: fn(path: str, perms: Permissions) -> Result((), IoError) {
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
+        rc := unsafe { raw.chmod(cpath.asPtr(), perms.mode) }
+        if rc < 0 {
+            return .err(IoError.from(OsError.last()))
+        }
+        return .ok(())
+    }
+
+    /// Creates a hard link at [`link`] pointing to existing file [`original`].
+    hardLink :: fn(original: str, link: str) -> Result((), IoError) {
+        bufA: [4096]u8 = _
+        bufB: [4096]u8 = _
+        cOrig := writeCStr(original, out bufA)?
+        cLink := writeCStr(link, out bufB)?
+        rc := unsafe { raw.link(cOrig.asPtr(), cLink.asPtr()) }
+        if rc < 0 {
+            return .err(IoError.from(OsError.last()))
+        }
+        return .ok(())
+    }
+
+    /// Creates a symbolic link at [`link`] whose target is [`original`].
+    symlink :: fn(original: str, link: str) -> Result((), IoError) {
+        bufA: [4096]u8 = _
+        bufB: [4096]u8 = _
+        cOrig := writeCStr(original, out bufA)?
+        cLink := writeCStr(link, out bufB)?
+        rc := unsafe { raw.symlink(cOrig.asPtr(), cLink.asPtr()) }
+        if rc < 0 {
+            return .err(IoError.from(OsError.last()))
+        }
+        return .ok(())
+    }
+
+    /// Reads the target path stored inside symbolic link [`path`].
+    readLink :: fn(path: str) -> Result(String, IoError) {
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
+        dst: [4096]u8 = _
+        dstPtr := rawBufPtr(out dst)
+        n := unsafe { raw.readlink(cpath.asPtr(), dstPtr, 4096usize) }
+        if n < 0 {
+            return .err(IoError.from(OsError.last()))
+        }
+        len := n.to(usize, .wrap)
+        sl := unsafe { Slice(u8).fromRaw(dstPtr, len) }
+        if String.fromUtf8(sl) is .ok(s) {
+            return .ok(s)
+        }
+        return .err(IoError.ofKind(.invalidInput))
+    }
+
+    /// Resolves all symbolic links and relative path components in [`path`] (`realpath`).
+    canonicalize :: fn(path: str) -> Result(String, IoError) {
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
+        resolved: [4096]u8 = _
+        dstPtr := rawBufPtr(out resolved)
+        resPtr := unsafe { raw.realpath(cpath.asPtr(), dstPtr) }
+        if resPtr.addr() == 0u64 {
+            return .err(IoError.from(OsError.last()))
+        }
+        full := unsafe { Slice(u8).fromRaw(dstPtr, 4096usize) }
+        len := match findByte(full, 0u8) {
+            .some(i) => i,
+            .none => 4096usize,
+        }
+        sl := unsafe { full.sliceUnchecked(0usize, len) }
+        if String.fromUtf8(sl) is .ok(s) {
+            return .ok(s)
+        }
+        return .err(IoError.ofKind(.invalidInput))
+    }
+
+    /// Removes the file or symbolic link at [`path`].
+    @inline
+    removeFile :: fn(path: str) -> Result((), IoError) {
+        os.removeFile(path)?
+        return .ok(())
+    }
+
+    /// Renames or moves [`from`] to [`to`].
+    @inline
+    rename :: fn(from: str, to: str) -> Result((), IoError) {
+        os.rename(from, to)?
+        return .ok(())
+    }
+
+    /// Creates a new directory at [`path`] with permission bits [`mode`] (default `0o777`, masked by umask).
+    @inline
+    createDir :: fn(path: str, mode: u32 = 511u32) -> Result((), IoError) {
+        os.createDir(path, mode)?
+        return .ok(())
+    }
+
+    /// Recursively creates [`path`] and all missing parent directories (like `mkdir -p`).
+    createDirAll :: fn(path: str, mode: u32 = 511u32) -> Result((), IoError) {
+        bytes := path.asBytes()
+        n := bytes.len()
+        if n == 0 {
+            return .err(IoError.from(OsError.invalidPath()))
+        }
+        if isDir(path) {
+            return .ok(())
+        }
+        // Walk each `/` prefix in-place without heap allocation.
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
+        p := cpath.asPtr()
+        i: usize = 1usize
+        while i <= n {
+            cur := unsafe { p.add(i).read() }
+            prev := unsafe { p.add(i - 1usize).read() }
+            isSep := i == n || cur == b'/'
+            if isSep && prev != b'/' {
+                unsafe { p.add(i).write(0u8) }
+                rc := unsafe { raw.mkdir(p, mode) }
+                unsafe { p.add(i).write(cur) }
+                if rc < 0 {
+                    err := OsError.last()
+                    if err.kind() != .alreadyExists {
+                        return .err(IoError.from(err))
+                    }
+                    // Verify the existing entry is actually a directory.
+                    prefix := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(p, i)) }
+                    if !isDir(prefix) {
+                        return .err(IoError.from(err))
+                    }
+                }
+            }
+            i += 1usize
+        }
+        return .ok(())
+    }
+
+    /// Removes the empty directory at [`path`].
+    @inline
+    removeDir :: fn(path: str) -> Result((), IoError) {
+        os.removeDir(path)?
+        return .ok(())
+    }
+
+    /// Returns the process's current working directory as an owned [`String`].
+    currentDir :: fn() -> Result(String, IoError) {
+        buf: [4096]u8 = _
+        sl := os.currentDir(out buf)?
+        if String.fromUtf8(sl) is .ok(s) {
+            return .ok(s)
+        }
+        return .err(IoError.ofKind(.invalidInput))
+    }
+
+    /// Changes the process's current working directory to [`path`].
+    @inline
+    setCurrentDir :: fn(path: str) -> Result((), IoError) {
+        os.setCurrentDir(path)?
+        return .ok(())
+    }
+
+    // =============================================================================================
+    // MARK: Whole-File Helpers (read / readToString / write / append / copy)
+    // =============================================================================================
+
+    /// Reads the entire contents of [`path`] into a `Vec(u8)`.
+    ///
+    /// Pre-sizes the buffer from `fstat` (`size + 1`) so regular files are read in a single
+    /// allocation without redundant growth or extra EOF `read` syscalls.
+    read :: fn(path: str) -> Result(Vec(u8), IoError) {
+        f := File.open(path)?
+        defer f.closeIgnore()
+        initialCap: usize = 4096usize
+        if f.metadata() is .ok(m) {
+            if m.isFile() && m.size > 0u64 {
+                initialCap = m.size.to(usize, .wrap) +% 1usize
+            }
+        }
+        res := Vec(u8).withCapacity(initialCap)
+        while true {
+            if res.spareCapacity().len() < 4096usize && res.len() > 0 {
+                res.reserve(4096usize)
+            } else if res.spareCapacity().len() == 0 {
+                res.reserve(4096usize)
+            }
+            spare := res.spareCapacity()
+            got := f.read(out spare)?
+            n := got.len()
+            if n == 0 {
+                break
+            }
+            unsafe { res.setLen(res.len() +% n) }
+        }
+        f.close()?
+        return .ok(res)
+    }
+
+    /// Reads the entire contents of [`path`] into a UTF-8 [`String`].
+    ///
+    /// Returns `IoErrorKind.invalidInput` if the file contains invalid UTF-8.
+    readToString :: fn(path: str) -> Result(String, IoError) {
+        bytes := read(path)?
+        if String.fromUtf8(bytes.asSlice()) is .ok(s) {
+            return .ok(s)
+        }
+        return .err(IoError.ofKind(.invalidInput))
+    }
+
+    /// Creates or truncates [`path`] and writes all bytes in [`data`].
+    write :: fn(path: str, data: Slice(u8)) -> Result((), IoError) {
+        f := File.create(path)?
+        defer f.closeIgnore()
+        f.writeAll(data)?
+        f.close()?
+        return .ok(())
+    }
+
+    /// Creates or truncates [`path`] and writes the UTF-8 string [`text`].
+    @inline
+    write :: fn(path: str, text: str) -> Result((), IoError) = write(path, text.asBytes())
+
+    /// Opens [`path`] in append mode (creating it if needed) and appends all bytes in [`data`].
+    append :: fn(path: str, data: Slice(u8)) -> Result((), IoError) {
+        f := File.openWith(path, OpenFlags.appendOnly())?
+        defer f.closeIgnore()
+        f.writeAll(data)?
+        f.close()?
+        return .ok(())
+    }
+
+    /// Opens [`path`] in append mode (creating it if needed) and appends the UTF-8 string [`text`].
+    @inline
+    append :: fn(path: str, text: str) -> Result((), IoError) = append(path, text.asBytes())
+
+    /// Copies the contents and permission bits of [`from`] to [`to`] using a 64 KiB stack buffer,
+    /// returning the total number of bytes copied.
+    copy :: fn(from: str, to: str) -> Result(u64, IoError) {
+        src := File.open(from)?
+        defer src.closeIgnore()
+        srcMeta := src.metadata()?
+        if !srcMeta.isFile() {
+            return .err(IoError.from(OsError.ofKind(.invalidInput)))
+        }
+        dst := File.openWith(to, OpenFlags.createWrite(), srcMeta.permissions.mode)?
+        defer dst.closeIgnore()
+        _ = dst.setPermissions(srcMeta.permissions)
+        buf: [65536]u8 = _
+        total: u64 = 0u64
+        while true {
+            got := src.read(out buf)?
+            n := got.len()
+            if n == 0 {
+                break
+            }
+            dst.writeAll(got)?
+            total += n.to(u64)
+        }
+        dst.close()?
+        src.close()?
+        return .ok(total)
+    }
+
+    // =============================================================================================
+    // MARK: Directory Iteration (ReadDir / DirEntry) & removeDirAll
+    // =============================================================================================
+
+    /// A single entry yielded by [`ReadDir`].
+    DirEntry :: struct {
+        /// Base file name of the entry (without parent directory prefix).
+        name: String,
+        /// Full joined path (`dir/name`).
+        path: String,
+        /// Entry type (from `d_type` when available, else `lstat`).
+        fileType: FileType,
+        /// Inode number.
+        ino: u64,
+    }
+
+    extend DirEntry {
+        /// Queries full [`Metadata`] for this entry without following symlinks (`lstat`).
+        @inline
+        metadata :: fn(in self) -> Result(Metadata, IoError) = symlinkMetadata(self.path.view())
+    }
+
+    /// Iterator over entries in a directory opened by [`readDir`].
+    ///
+    /// Automatically skips `"."` and `".."` and closes the underlying `DIR*` stream on drop.
+    ReadDir :: struct: ~Copy {
+        @private(file)
+        dirp: Ptr(u8),
+        @private(file)
+        root: String,
+        @private(file)
+        done: bool,
+    }
+
+    extend ReadDir {
+        @drop
+        drop :: fn(move self) {
+            if self.dirp.addr() != 0u64 {
+                _ = unsafe { raw.closedir(self.dirp) }
+            }
+        }
+    }
+
+    extend ReadDir: Iterator {
+        Item :: Result(DirEntry, IoError)
+
+        next :: fn(inout self) -> Option(Result(DirEntry, IoError)) {
+            if self.done || self.dirp.addr() == 0u64 {
+                return .none
+            }
+            while true {
+                raw.setErrno(0i32)
+                ent := unsafe { raw.readdir(self.dirp) }
+                if ent.addr() == 0u64 {
+                    err := raw.errno()
+                    self.done = true
+                    if err != 0i32 {
+                        return .some(.err(IoError.from(OsError.fromRaw(err))))
+                    }
+                    return .none
+                }
+                ino := readU64At(ent, 0usize)
+                namlen: usize = 0usize
+                dtype: u8 = raw.DT_UNKNOWN
+                namePtr := unsafe { Ptr(u8).fromAddr(0u64) }
+                #if target().isApple() {
+                    namlen = readU16At(ent, 18usize).to(usize)
+                    dtype = unsafe { ent.add(20usize).read() }
+                    namePtr = unsafe { ent.add(21usize) }
+                } else {
+                    // Linux `struct dirent`: d_ino(0:8), d_off(8:8), d_reclen(16:2), d_type(18:1), d_name(19..)
+                    dtype = unsafe { ent.add(18usize).read() }
+                    namePtr = unsafe { ent.add(19usize) }
+                    maxScan := unsafe { Slice(u8).fromRaw(namePtr, 256usize) }
+                    namlen = match findByte(maxScan, 0u8) {
+                        .some(i) => i,
+                        .none => 256usize,
+                    }
+                }
+                nameSlice := unsafe { Slice(u8).fromRaw(namePtr, namlen) }
+                // Skip "." and ".."
+                if namlen == 1usize && nameSlice[0usize] == b'.' {
+                    continue
+                }
+                if namlen == 2usize && nameSlice[0usize] == b'.' && nameSlice[1usize] == b'.' {
+                    continue
+                }
+                nameStr := match String.fromUtf8(nameSlice) {
+                    .ok(s) => s,
+                    .err(_) => return .some(.err(IoError.ofKind(.invalidInput))),
+                }
+                fullPath := joinPath(self.root.view(), nameStr.view())
+                ft := fileTypeFromDType(dtype)
+                if ft == .unknown {
+                    if symlinkMetadata(fullPath.view()) is .ok(m) {
+                        ft = m.fileType
+                    }
+                }
+                return .some(.ok(DirEntry.{
+                    name = nameStr,
+                    path = fullPath,
+                    fileType = ft,
+                    ino = ino,
+                }))
+            }
+            return .none
+        }
+    }
+
+    /// Opens directory [`path`] for iteration, yielding each [`DirEntry`] except `"."` and `".."`.
+    readDir :: fn(path: str) -> Result(ReadDir, IoError) {
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf)?
+        dirp := unsafe { raw.opendir(cpath.asPtr()) }
+        if dirp.addr() == 0u64 {
+            return .err(IoError.from(OsError.last()))
+        }
+        rootStr := String.fromStr(path)
+        return .ok(ReadDir.{
+            dirp = dirp,
+            root = rootStr,
+            done = false,
+        })
+    }
+
+    /// Recursively removes directory [`path`] and all of its contents without following symlinks.
+    removeDirAll :: fn(path: str) -> Result((), IoError) {
+        meta := symlinkMetadata(path)?
+        if !meta.isDir() {
+            return removeFile(path)
+        }
+        iter := readDir(path)?
+        for entryRes in iter {
+            if entryRes is .ok(entry) {
+                if entry.fileType.isDir() {
+                    removeDirAll(entry.path.view())?
+                } else {
+                    removeFile(entry.path.view())?
+                }
+            } else if entryRes is .err(e) {
+                return .err(e)
+            }
+        }
+        return removeDir(path)
+    }
+}

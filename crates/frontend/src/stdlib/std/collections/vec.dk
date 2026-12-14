@@ -599,6 +599,20 @@ extend Vec($T): PartialEq, Eq where PartialEq(T) {
     eq :: fn(in self, other: in Self) -> bool = self.asSlice() == other.asSlice()
 }
 
+/// Cross-type equality between [`Vec`] and `Slice` (`vec == slice` and `slice == vec`).
+extend Vec($T): PartialEq(Slice(T)) where PartialEq(T) {
+    /// Returns `true` when `self` and [`other`] have the same length and equal elements.
+    @inline
+    eq :: fn(in self, other: in Slice(T)) -> bool = self.asSlice() == other
+}
+
+/// Cross-type equality between `FixedArray` and [`Vec`] (`[1, 2, 3] == vec` and `vec == [1, 2, 3]`).
+extend FixedArray($T, $N): PartialEq(Vec(T)) where PartialEq(T) {
+    /// Returns `true` when `self` and [`other`] have the same length and equal elements.
+    @inline
+    eq :: fn(in self, other: in Vec(T)) -> bool = self.asSlice() == other.asSlice()
+}
+
 /// Deep copy of [`Vec`] into a newly allocated buffer.
 extend Vec($T): Clone where Clone(T) {
     /// Returns a freshly allocated vector containing clones of all elements in `self`.

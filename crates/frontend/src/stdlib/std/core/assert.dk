@@ -8,6 +8,7 @@ use .str.{ str }
 use .loc.{ Loc, Label }
 use.syntax .syntax // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
+use .cmp.{ PartialEq }
 use .base
 builtin :: use @compiler(builtin)
 use .compiler.{ info }
@@ -20,7 +21,21 @@ assertEq :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) 
 
 @private
 @inline(.always)
+assertEq :: fn(l: in $T, r: in $U, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc)
+where T != U && (PartialEq(T, U) || PartialEq(U, T)) {
+    builtin.assert(l == r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+}
+
+@private
+@inline(.always)
 assertNe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+    builtin.assert(l != r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+}
+
+@private
+@inline(.always)
+assertNe :: fn(l: in $T, r: in $U, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc)
+where T != U && (PartialEq(T, U) || PartialEq(U, T)) {
     builtin.assert(l != r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
 }
 

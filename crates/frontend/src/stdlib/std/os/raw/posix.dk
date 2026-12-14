@@ -5,6 +5,7 @@
 //! by `std.os.raw`.
 
 use std.core.base
+use std.core.compiler.{ target }
 use std.core.ptr.{ Ptr }
 
 // MARK: Native Library
@@ -321,6 +322,192 @@ getcwd :: fn(buf: Ptr(u8), size: usize) -> Ptr(u8)
 @unsafe
 @extern(libc, name = "chdir", cc = .c)
 chdir :: fn(path: Ptr(u8)) -> i32
+
+/// Changes file permission bits of NUL-terminated [`path`] to [`mode`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`path`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "chmod", cc = .c)
+chmod :: fn(path: Ptr(u8), mode: u32) -> i32
+
+/// Changes file permission bits of open descriptor [`fd`] to [`mode`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`fd`] must be a valid open file descriptor.
+@unsafe
+@extern(libc, name = "fchmod", cc = .c)
+fchmod :: fn(fd: i32, mode: u32) -> i32
+
+/// Creates a hard link at [`newpath`] pointing to [`oldpath`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`oldpath`] and [`newpath`] must point to valid NUL-terminated byte strings.
+@unsafe
+@extern(libc, name = "link", cc = .c)
+link :: fn(oldpath: Ptr(u8), newpath: Ptr(u8)) -> i32
+
+/// Creates a symbolic link at [`linkpath`] containing [`target`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`target`] and [`linkpath`] must point to valid NUL-terminated byte strings.
+@unsafe
+@extern(libc, name = "symlink", cc = .c)
+symlink :: fn(target: Ptr(u8), linkpath: Ptr(u8)) -> i32
+
+/// Reads the target of symbolic link [`path`] into [`buf`] (up to [`bufsiz`] bytes, NOT NUL-terminated).
+///
+/// Returns bytes written on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`path`] must be NUL-terminated and [`buf`] must be valid for writes of [`bufsiz`] bytes.
+@unsafe
+@extern(libc, name = "readlink", cc = .c)
+readlink :: fn(path: Ptr(u8), buf: Ptr(u8), bufsiz: usize) -> isize
+
+/// Resolves all symbolic links and relative segments in [`path`], writing the canonical NUL-terminated path into [`resolved`].
+///
+/// Returns [`resolved`] on success, or null on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`path`] must be NUL-terminated and [`resolved`] must point to at least `PATH_MAX` writable bytes.
+@unsafe
+@extern(libc, name = "realpath", cc = .c)
+realpath :: fn(path: Ptr(u8), resolved: Ptr(u8)) -> Ptr(u8)
+
+/// Closes a directory stream opened by `opendir`.
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`dirp`] must be a valid non-null `DIR*` handle not previously closed.
+@unsafe
+@extern(libc, name = "closedir", cc = .c)
+closedir :: fn(dirp: Ptr(u8)) -> i32
+
+/// File type bitmask in POSIX `st_mode` (`S_IFMT`).
+S_IFMT :: 0o170000u32
+/// Named pipe / FIFO (`S_IFIFO`).
+S_IFIFO :: 0o010000u32
+/// Character device (`S_IFCHR`).
+S_IFCHR :: 0o020000u32
+/// Directory (`S_IFDIR`).
+S_IFDIR :: 0o040000u32
+/// Block device (`S_IFBLK`).
+S_IFBLK :: 0o060000u32
+/// Regular file (`S_IFREG`).
+S_IFREG :: 0o100000u32
+/// Symbolic link (`S_IFLNK`).
+S_IFLNK :: 0o120000u32
+/// Unix domain socket (`S_IFSOCK`).
+S_IFSOCK :: 0o140000u32
+
+/// Directory entry type unknown (`DT_UNKNOWN`).
+DT_UNKNOWN :: 0u8
+/// Directory entry is a FIFO (`DT_FIFO`).
+DT_FIFO :: 1u8
+/// Directory entry is a character device (`DT_CHR`).
+DT_CHR :: 2u8
+/// Directory entry is a directory (`DT_DIR`).
+DT_DIR :: 4u8
+/// Directory entry is a block device (`DT_BLK`).
+DT_BLK :: 6u8
+/// Directory entry is a regular file (`DT_REG`).
+DT_REG :: 8u8
+/// Directory entry is a symbolic link (`DT_LNK`).
+DT_LNK :: 10u8
+/// Directory entry is a socket (`DT_SOCK`).
+DT_SOCK :: 12u8
+
+using #if target().isApple() && target().arch == .x86_64 {
+    /// Queries metadata of [`path`] following symbolic links (`stat$INODE64` on Apple x86-64).
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid 144-byte `struct stat`.
+    @unsafe
+    @extern(libc, name = "stat$INODE64", cc = .c)
+    stat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
+
+    /// Queries metadata of [`path`] without following a trailing symlink (`lstat$INODE64` on Apple x86-64).
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid 144-byte `struct stat`.
+    @unsafe
+    @extern(libc, name = "lstat$INODE64", cc = .c)
+    lstat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
+
+    /// Queries metadata of open descriptor [`fd`] (`fstat$INODE64` on Apple x86-64).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must point to a valid 144-byte `struct stat`.
+    @unsafe
+    @extern(libc, name = "fstat$INODE64", cc = .c)
+    fstat :: fn(fd: i32, buf: Ptr(u8)) -> i32
+
+    /// Opens a directory stream for [`path`] (`opendir$INODE64` on Apple x86-64).
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must be NUL-terminated.
+    @unsafe
+    @extern(libc, name = "opendir$INODE64", cc = .c)
+    opendir :: fn(path: Ptr(u8)) -> Ptr(u8)
+
+    /// Reads the next directory entry from [`dirp`] (`readdir$INODE64` on Apple x86-64).
+    ///
+    /// > [!SAFETY]
+    /// > [`dirp`] must be a valid open `DIR*` stream.
+    @unsafe
+    @extern(libc, name = "readdir$INODE64", cc = .c)
+    readdir :: fn(dirp: Ptr(u8)) -> Ptr(u8)
+} else {
+    /// Queries metadata of [`path`] following symbolic links (`stat`).
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid target `struct stat`.
+    @unsafe
+    @extern(libc, name = "stat", cc = .c)
+    stat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
+
+    /// Queries metadata of [`path`] without following a trailing symlink (`lstat`).
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid target `struct stat`.
+    @unsafe
+    @extern(libc, name = "lstat", cc = .c)
+    lstat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
+
+    /// Queries metadata of open descriptor [`fd`] (`fstat`).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must point to a valid target `struct stat`.
+    @unsafe
+    @extern(libc, name = "fstat", cc = .c)
+    fstat :: fn(fd: i32, buf: Ptr(u8)) -> i32
+
+    /// Opens a directory stream for [`path`] (`opendir`).
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must be NUL-terminated.
+    @unsafe
+    @extern(libc, name = "opendir", cc = .c)
+    opendir :: fn(path: Ptr(u8)) -> Ptr(u8)
+
+    /// Reads the next directory entry from [`dirp`] (`readdir`).
+    ///
+    /// > [!SAFETY]
+    /// > [`dirp`] must be a valid open `DIR*` stream.
+    @unsafe
+    @extern(libc, name = "readdir", cc = .c)
+    readdir :: fn(dirp: Ptr(u8)) -> Ptr(u8)
+}
 
 /// Terminates the calling process immediately with exit [`status`] without running `atexit` handlers.
 ///

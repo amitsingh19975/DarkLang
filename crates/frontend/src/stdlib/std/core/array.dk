@@ -177,3 +177,9 @@ extend FixedArray($T, $N): PartialEq where PartialEq(T) {
 }
 
 extend FixedArray($T, $N): Eq where Eq(T) {}
+
+/// Cross-type equality between `FixedArray` and `Slice` (`arr == slice` and `slice == arr`).
+extend FixedArray($T, $N): PartialEq(Slice(T)) where PartialEq(T) {
+    @inline
+    eq :: fn(in self, other: in Slice(T)) -> bool = self.asSlice() == other
+}

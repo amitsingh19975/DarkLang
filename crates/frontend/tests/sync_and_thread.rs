@@ -766,3 +766,56 @@ main :: fn() -> i64 = sizeOf(Bad).to(i64)
     let err = check_source(bad_preset);
     assert!(err.contains("unknown `@align(.bogus)`"), "unexpected error:\n{err}");
 }
+
+#[test]
+fn cross_type_partial_eq_works() {
+    let src = r#"
+use std.collections.{ Vec, Deque }
+use std.string.{ String }
+
+main :: fn() -> i64 {
+    // String <-> str
+    s := String.fromStr("hello")
+    assert(s == "hello")
+    assert("hello" == s)
+    assert(s != "world")
+    assert("world" != s)
+
+    // Vec <-> Slice & Vec <-> FixedArray & FixedArray <-> Slice
+    v := Vec(i64).new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    arr: [3]i64 = [1, 2, 3]
+    other: [3]i64 = [1, 2, 4]
+    sl: Slice(i64) = arr
+
+    assert(v == sl)
+    assert(sl == v)
+    assert(v == arr)
+    assert(arr == v)
+    assert(arr == sl)
+    assert(sl == arr)
+    assert(v != other)
+    assert(other != v)
+    assert(sl != other)
+    assert(other != sl)
+
+    // Deque <-> Slice (including wrapped ring buffer)
+    d := Deque(i64).new()
+    d.pushBack(10)
+    d.pushBack(1)
+    d.pushBack(2)
+    d.pushBack(3)
+    _ = d.popFront()
+    assert(d == sl)
+    assert(sl == d)
+    otherSl: Slice(i64) = other
+    assert(d != otherSl)
+    assert(otherSl != d)
+
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
