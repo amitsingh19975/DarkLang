@@ -3653,6 +3653,30 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// Returns the cached compile-time `TypeDetail` `CtValue` for `target_ty`, building and caching it once per `TypeId`.
+    fn cached_type_detail_ct(&self, target_ty: TypeId) -> Result<Option<CtValue>, Stop> {
+        use crate::types::layout::SizeStop;
+        if let Some(hit) = self.s.type_detail_ct.get(&target_ty) {
+            return Ok(hit.clone());
+        }
+        let detail_opt = match crate::lower::typeinfo::build_type_detail_ct(
+            self.s,
+            self.stages,
+            target_ty,
+            |child_ty| {
+                Ok(CtValue::Ptr(crate::comptime::value::CtPtr::Value(
+                    std::sync::Arc::new(CtValue::Type(child_ty)),
+                )))
+            },
+        ) {
+            Ok(v) => v,
+            Err(SizeStop::Wait(k)) => return Err(Stop::Wait(k)),
+            Err(_) => return Err(Stop::Failed),
+        };
+        self.s.type_detail_ct.insert(target_ty, detail_opt.clone());
+        Ok(detail_opt)
+    }
+
     /// Folds `T.Info.record()` and `T.Info.variants()` directly from `build_type_detail_ct`,
     /// returning `Option(RecordInfo)` / `Option(VariantsInfo)` without constructing a full `TypeInfo` blob.
     fn try_type_info_method(
@@ -3661,7 +3685,6 @@ impl<'a> Folder<'a> {
         info_node: NodeId,
         method_name: IdentifierId,
     ) -> Result<Option<CtValue>, Stop> {
-        use crate::types::layout::SizeStop;
         let mname = self.text(method_name);
         let (variant_want, payload_struct) = match mname {
             "record" => ("record", "RecordInfo"),
@@ -3713,20 +3736,7 @@ impl<'a> Folder<'a> {
         let Some(opt_ent) = self.s.well_known.option else {
             return Err(Stop::Failed);
         };
-        let detail_opt = match crate::lower::typeinfo::build_type_detail_ct(
-            self.s,
-            self.stages,
-            target_ty,
-            |child_ty| {
-                Ok(CtValue::Ptr(crate::comptime::value::CtPtr::Value(
-                    std::sync::Arc::new(CtValue::Type(child_ty)),
-                )))
-            },
-        ) {
-            Ok(v) => v,
-            Err(SizeStop::Wait(k)) => return Err(Stop::Wait(k)),
-            Err(_) => return Err(Stop::Failed),
-        };
+        let detail_opt = self.cached_type_detail_ct(target_ty)?;
         let (none_idx, some_idx) = match self.header(opt_ent)? {
             Header::Enum(eh) => {
                 let none = eh
@@ -3858,20 +3868,7 @@ impl<'a> Folder<'a> {
             let Some(opt_ent) = self.s.well_known.option else {
                 return Err(Stop::Failed);
             };
-            let detail_opt = match crate::lower::typeinfo::build_type_detail_ct(
-                self.s,
-                self.stages,
-                target_ty,
-                |child_ty| {
-                    Ok(CtValue::Ptr(crate::comptime::value::CtPtr::Value(
-                        std::sync::Arc::new(CtValue::Type(child_ty)),
-                    )))
-                },
-            ) {
-                Ok(v) => v,
-                Err(SizeStop::Wait(k)) => return Err(Stop::Wait(k)),
-                Err(_) => return Err(Stop::Failed),
-            };
+            let detail_opt = self.cached_type_detail_ct(target_ty)?;
             let (none_idx, some_idx) = match self.s.entities.header(opt_ent) {
                 Some(Header::Enum(eh)) => {
                     let none = eh

@@ -2812,8 +2812,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Where this body's types are folded: its file, `Self` in an extension's member, and the function's parameters
-    /// (`a.Type`, a binder `T`).
-    pub(super) fn env(&self) -> Env {
+    /// Builds the body-invariant base `Env` (extension, params, nested/mode binders) once.
+    fn build_base_env(&self) -> Env {
         let mut env = Env::new(self.walk.file);
         if let Some(ext) = self.extension
             && let Some(Header::Extension { target, binders, .. }) = self.s.entities.header(ext)
@@ -2888,9 +2888,13 @@ impl<'a> Checker<'a> {
             },
             None => &self.header.mode_binders,
         };
-        let acc_ty_opt = self.s.well_known.access_ty.map(|e| {
-            self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) })
-        });
+        let acc_ty_opt = if mode_binders_src.is_empty() {
+            None
+        } else {
+            self.s.well_known.access_ty.map(|e| {
+                self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) })
+            })
+        };
         for (k, &mname) in mode_binders_src.iter().enumerate() {
             let idx = crate::types::header::MODE_BINDERS + k as u16;
             let val = self
@@ -2904,6 +2908,23 @@ impl<'a> Checker<'a> {
                 env.bind(mname, val);
             }
         }
+        env
+    }
+
+    /// Ensures `self.walk.base_env` is populated once for this body/instance.
+    #[inline]
+    pub(super) fn ensure_base_env(&mut self) {
+        if self.walk.base_env.is_none() {
+            self.walk.base_env = Some(self.build_base_env());
+        }
+    }
+
+    /// (`a.Type`, a binder `T`).
+    pub(super) fn env(&self) -> Env {
+        let mut env = match &self.walk.base_env {
+            Some(base) => base.clone(),
+            None => self.build_base_env(),
+        };
         for &(cname, ref cval, cty) in &self.walk.local_consts {
             if cty == self.s.types.type_type() {
                 env.bind(cname, cval.clone());

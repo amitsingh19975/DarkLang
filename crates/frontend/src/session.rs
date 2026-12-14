@@ -403,6 +403,8 @@ pub struct Session {
     pub check_caches: CheckCaches,
     /// Per-`TypeId` cached hot `TypeInfo` summaries (`size`, `align`, `kind`, `flags`, `bits`, `lanes`, `format`, `id`).
     pub type_summaries: crate::types::layout::TypeSummaryCache,
+    /// Per-`TypeId` cached compile-time `TypeDetail` `CtValue` trees (`T.Info.detail`, `.record()`, `.variants()`).
+    pub type_detail_ct: dark_lang_adt::map::ConcurrentMap<crate::ids::TypeId, Option<crate::comptime::value::CtValue>>,
     /// Cross-thread session cache for `Sizer::ir` and `Sizer::enum_layout_of`.
     pub layout_caches: crate::types::layout::LayoutCaches,
     /// The places a compile-time problem was reported at: each is reported once.
@@ -487,6 +489,7 @@ impl Session {
             trait_cache: crate::types::traits::TraitCache::default(),
             check_caches: CheckCaches::default(),
             type_summaries: crate::types::layout::TypeSummaryCache::default(),
+            type_detail_ct: dark_lang_adt::map::ConcurrentMap::default(),
             layout_caches: crate::types::layout::LayoutCaches::default(),
             reported: FastSet::default(),
             reported_custom: FastSet::default(),
@@ -1384,6 +1387,7 @@ impl Frontend {
         self.session.build.link_libc = BuildConfig::default_link_libc(&target);
         self.session.rules = Rules::of(&target);
         self.session.type_summaries.clear();
+        self.session.type_detail_ct.clear();
         self.session.layout_caches.clear();
         self.session.build.target = target;
     }
@@ -1400,6 +1404,7 @@ impl Frontend {
     pub fn set_build_config(&mut self, build: BuildConfig) {
         self.session.rules = Rules::of(&build.target);
         self.session.type_summaries.clear();
+        self.session.type_detail_ct.clear();
         self.session.layout_caches.clear();
         self.session.build = build;
     }

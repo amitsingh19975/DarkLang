@@ -208,6 +208,7 @@ impl<'a> Checker<'a> {
             };
         }
         let expr = self.tree.child(n, 0);
+        self.ensure_base_env();
         let env = self.env();
         let (res, problems, emitted, folded_ty) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
@@ -478,6 +479,7 @@ impl<'a> Checker<'a> {
     /// Evaluates `#match scrutinee { arms... }` at compile time, checking only the first matching arm
     /// with its pattern bindings injected as compile-time constants (`ExpandedCode::Unrolled`).
     pub(super) fn check_ct_match(&mut self, n: NodeId, scrutinee_node: NodeId, arms_node: NodeId) -> Visit {
+        self.ensure_base_env();
         let env = self.env();
         let generic = self.instance.is_none()
             && (self.header.has_generic_params
@@ -602,6 +604,7 @@ impl<'a> Checker<'a> {
             return Visit::Error;
         }
         let (pat, iter_node) = (parts[0], parts[1]);
+        self.ensure_base_env();
         let env = self.env();
         let (elems_res, problems, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
@@ -618,36 +621,89 @@ impl<'a> Checker<'a> {
             Err(Stop::Generic | Stop::Failed) if generic => return Visit::Done(self.unit()),
             Err(_) => return self.report_fold_errors(iter_node, problems),
         };
+        let start = first(self.tree, body).index();
+        if self.reads_untyped_local(body, start) {
+            return Visit::Blocked;
+        }
+        // Fast path for the common `#for m in ...` (`K::PatBind`) and `#for _ in ...` (`K::PatWildcard`) patterns:
+        // avoids cloning `env` and constructing a `Folder` on every iteration.
+        let simple_bind = match self.tree.kind(pat) {
+            K::Wildcard => Some(None),
+            K::PatBind => {
+                let name_node = self.tree.child(pat, 1);
+                self.tree.token(name_node).map(|tok| {
+                    let id = self.tokens.get_identifier(tok);
+                    (id != self.s.common.wildcard).then_some(id)
+                })
+            }
+            _ => None,
+        };
+        let mut env = env;
         let mut unrolled = Vec::with_capacity(elems.len());
+        let mut reuse_side: Option<Side> = None;
+        let mut cached_record_ty: Option<TypeId> = None;
+        let mut bindings: SmallVec<[(IdentifierId, CtValue, TypeId); 4]> = SmallVec::new();
         for elem in elems {
-            let mut iter_env = env.clone();
-            let mark = iter_env.vars.len();
-            let matched = {
-                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-                folder.generic = self.instance.is_none();
-                folder.match_ct_pattern(&mut iter_env, pat, &elem)
-            };
-            match matched {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(Stop::Wait(k)) => return Visit::Wait(k),
-                Err(Stop::Generic | Stop::Failed) if generic => return Visit::Done(self.unit()),
-                Err(_) => return Visit::Error,
-            }
-            let mut bindings: SmallVec<[(IdentifierId, CtValue, TypeId); 4]> = SmallVec::new();
-            for (bname, bval) in &iter_env.vars[mark..] {
-                let bty = match iter_env.var_types.iter().rev().find(|&&(k, _)| k == *bname) {
-                    Some(&(_, t)) => t,
-                    None => match self.ct_value_type(bval) {
-                        Ok(t) => t,
-                        Err(v) => return v,
-                    },
+            bindings.clear();
+            if let Some(opt_id) = simple_bind {
+                if let Some(id) = opt_id {
+                    let bty = if matches!(&elem, CtValue::Record(_))
+                        && let Some(ty) = cached_record_ty
+                    {
+                        ty
+                    } else {
+                        let ty = match self.ct_value_type(&elem) {
+                            Ok(t) => t,
+                            Err(v) => return v,
+                        };
+                        if matches!(&elem, CtValue::Record(_)) {
+                            cached_record_ty = Some(ty);
+                        }
+                        ty
+                    };
+                    bindings.push((id, elem, bty));
+                }
+            } else {
+                let var_mark = env.vars.len();
+                let ty_mark = env.var_types.len();
+                let matched = {
+                    let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                    folder.generic = self.instance.is_none();
+                    folder.match_ct_pattern(&mut env, pat, &elem)
                 };
-                bindings.push((*bname, bval.clone(), bty));
+                match matched {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        env.vars.truncate(var_mark);
+                        env.var_types.truncate(ty_mark);
+                        continue;
+                    }
+                    Err(Stop::Wait(k)) => return Visit::Wait(k),
+                    Err(Stop::Generic | Stop::Failed) if generic => return Visit::Done(self.unit()),
+                    Err(_) => return Visit::Error,
+                }
+                for (bname, bval) in &env.vars[var_mark..] {
+                    let bty = match env.var_types[ty_mark..].iter().rev().find(|&&(k, _)| k == *bname) {
+                        Some(&(_, t)) => t,
+                        None => match self.ct_value_type(bval) {
+                            Ok(t) => t,
+                            Err(v) => return v,
+                        },
+                    };
+                    bindings.push((*bname, bval.clone(), bty));
+                }
+                env.vars.truncate(var_mark);
+                env.var_types.truncate(ty_mark);
             }
-            match self.check_unrolled_body(body, &bindings, true) {
+            match self.check_unrolled_body_with_side(body, &bindings, true, true, &mut reuse_side) {
                 Ok((checked, exit)) => {
-                    unrolled.push(checked);
+                    if is_empty_unrolled_arm(self.tree, &checked.side, checked.body) {
+                        // Iteration produced no runtime code (e.g. skipped immediately via `#continue`):
+                        // drop the arm and recycle its `Side` buffer for the next iteration.
+                        reuse_side = Some(checked.side);
+                    } else {
+                        unrolled.push(checked);
+                    }
                     if exit == Some(super::CtLoopExit::Break) {
                         break;
                     }
@@ -832,6 +888,7 @@ impl<'a> Checker<'a> {
                 || self.extension.is_some_and(|x| {
                     matches!(self.s.entities.header(x), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
                 }));
+        self.ensure_base_env();
         let env = self.env();
         let (val_res, problems, emitted, folded_ty, escape) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
@@ -930,6 +987,18 @@ impl<'a> Checker<'a> {
         new_bindings: &[(IdentifierId, CtValue, TypeId)],
         in_ct_for: bool,
     ) -> Result<(UnrolledArm, Option<super::CtLoopExit>), Visit> {
+        let mut no_reuse = None;
+        self.check_unrolled_body_with_side(body, new_bindings, in_ct_for, false, &mut no_reuse)
+    }
+
+    fn check_unrolled_body_with_side(
+        &mut self,
+        body: NodeId,
+        new_bindings: &[(IdentifierId, CtValue, TypeId)],
+        in_ct_for: bool,
+        skip_untyped_check: bool,
+        reuse_side: &mut Option<Side>,
+    ) -> Result<(UnrolledArm, Option<super::CtLoopExit>), Visit> {
         let mut all_ct: SmallVec<[(IdentifierId, CtValue, TypeId); 8]> =
             SmallVec::with_capacity(self.ct_locals.len() + new_bindings.len());
         all_ct.extend(self.ct_locals.iter().cloned());
@@ -939,10 +1008,17 @@ impl<'a> Checker<'a> {
         let end = body.index();
         // The body is checked by a walk of its own, which can't move this one along: a call in it on a local still waiting
         // here would find nothing to wait for and be left unresolved. So the expansion waits.
-        if self.reads_untyped_local(body, start) {
+        if !skip_untyped_check && self.reads_untyped_local(body, start) {
             return Err(Visit::Blocked);
         }
-        let mut sub_side = Side::slice(start, end - start + 1);
+        let len = end - start + 1;
+        let mut sub_side = match reuse_side.take() {
+            Some(mut s) => {
+                s.reset_slice(start, len);
+                s
+            }
+            None => Side::slice(start, len),
+        };
         let mut sub_walk = self.caches.quote_walk.take().unwrap_or_else(|| Box::new(Walk::empty()));
         sub_walk.reset(
             self.walk.file,
@@ -955,6 +1031,7 @@ impl<'a> Checker<'a> {
         sub_walk.local_consts.extend(self.walk.local_consts.iter().cloned());
         sub_walk.ct_const_decls.extend(self.walk.ct_const_decls.iter().copied());
         sub_walk.in_ct_for = in_ct_for;
+        sub_walk.base_env = self.walk.base_env.clone();
 
         let keys = {
             let mut outer_sides: SmallVec<[&Side; 2]> = SmallVec::with_capacity(self.outer_sides.len() + 1);
@@ -1194,4 +1271,68 @@ impl<'a> Checker<'a> {
 #[inline]
 fn is_value_stmt(k: K) -> bool {
     !matches!(k, K::Var | K::Const | K::Discard | K::Return | K::Break | K::Continue | K::Assign | K::Labeled | K::Defer)
+}
+
+/// Whether an unrolled `#for` body emitted zero runtime statements (for example, an iteration that
+/// only evaluated `::` constants and exited via `#continue` / `#break` or an empty `#if` branch).
+fn is_empty_unrolled_arm(tree: &crate::syntax::tree::Tree, side: &Side, node: NodeId) -> bool {
+    match tree.kind(node) {
+        K::None => true,
+        K::Block => {
+            let limit = side.ct_block_cut(node).map(|c| c + 1);
+            for (idx, st) in tree.nodes(node).enumerate() {
+                if limit.is_some_and(|l| idx >= l) {
+                    break;
+                }
+                if !is_empty_unrolled_stmt(tree, side, st) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => is_empty_unrolled_stmt(tree, side, node),
+    }
+}
+
+fn is_empty_unrolled_stmt(tree: &crate::syntax::tree::Tree, side: &Side, st: NodeId) -> bool {
+    if matches!(side.expansion(st), Some(ExpandedCode::Empty)) {
+        return true;
+    }
+    if let Some(ExpandedCode::Unrolled(arms)) = side.expansion(st) {
+        return arms.is_empty();
+    }
+    match tree.kind(st) {
+        K::Block => is_empty_unrolled_arm(tree, side, st),
+        K::Form => match tree.builtin_form(st) {
+            Some(crate::syntax::forms::BuiltinForm::CtContinue | crate::syntax::forms::BuiltinForm::CtBreak) => true,
+            Some(crate::syntax::forms::BuiltinForm::CtIf) => {
+                let caps: SmallVec<[NodeId; 4]> = tree.nodes(st).collect();
+                if caps.len() < 4 {
+                    return false;
+                }
+                if side.known(caps[0]) == Some(true) {
+                    return is_empty_unrolled_arm(tree, side, caps[1]);
+                }
+                if side.known(caps[0]) != Some(false) {
+                    return false;
+                }
+                for arm in tree.nodes(caps[2]) {
+                    let c = tree.child(arm, 0);
+                    if side.known(c) == Some(true) {
+                        return is_empty_unrolled_arm(tree, side, tree.child(arm, 1));
+                    }
+                    if side.known(c) != Some(false) {
+                        return false;
+                    }
+                }
+                if tree.kind(caps[3]) == K::None {
+                    true
+                } else {
+                    is_empty_unrolled_arm(tree, side, caps[3])
+                }
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }

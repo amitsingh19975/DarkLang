@@ -550,6 +550,8 @@ pub struct Walk {
     pub(super) in_ct_for: bool,
     /// Compile-time `#continue` / `#break` hit during this `#for` iteration walk.
     pub(super) ct_loop_exit: Option<CtLoopExit>,
+    /// Cached base `Env` (extension, params, nested/mode binders) built once per body/instance and shared with `#for` sub-walks.
+    pub(super) base_env: Option<crate::comptime::fold::Env>,
 }
 
 /// Compile-time loop control signal emitted by `#continue` / `#break` inside `#for`.
@@ -652,6 +654,7 @@ impl Walk {
             structural_blocks: dark_lang_adt::map::FastSet::default(),
             in_ct_for: false,
             ct_loop_exit: None,
+            base_env: None,
         }
     }
 
@@ -724,6 +727,7 @@ impl Walk {
         self.evaluated_code.clear();
         self.in_ct_for = false;
         self.ct_loop_exit = None;
+        self.base_env = None;
 
         // Structural `K::Block` nodes (bodies of root fn, inner `fn`, `{ |...| }`, `if`, loops, `labeled`, `unsafe`,
         // `defer`, `else`) are never candidate shorthand closures or standalone value blocks.

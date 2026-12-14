@@ -279,3 +279,174 @@ main :: fn() -> i64 {
         "expected compile-time error for runtime RHS of `::`, got: {err}"
     );
 }
+
+#[test]
+#[ignore]
+fn bench_comptime_reflection_and_unrolling() {
+    use std::fmt::Write as _;
+    use std::time::Instant;
+
+    // Generate a realistic heavy comptime program:
+    // - 3 structs of 48 fields each (144 fields total, mixed types, half skipped by `#continue`)
+    // - 1 enum of 64 variants exercising `enum.name()`, `enum.tag()`, `enum.from()`, `fmt.debug`, `cmp.eq`, `hash`
+    // - Multiple reflection passes per struct (`T.Info.record()`, `#for m in r.members`, `F :: m.ty()`, `#if`, `#continue`)
+    let mut src = String::with_capacity(16 * 1024);
+    src.push_str("use std.core.option.{ Option }\nuse std.core.enum\nuse std.core.cmp\nuse std.hash\n\n");
+    for s_idx in 0..3 {
+        writeln!(src, "BigStruct{s_idx} :: struct {{").unwrap();
+        for f in 0..48 {
+            let ty = match f % 4 {
+                0 => "i64",
+                1 => "str",
+                2 => "bool",
+                _ => "u32",
+            };
+            writeln!(src, "    f{f}: {ty},").unwrap();
+        }
+        src.push_str("}\n\n");
+    }
+    src.push_str("BigEnum :: enum: u16 {\n");
+    for v in 0..64 {
+        writeln!(src, "    v{v},").unwrap();
+    }
+    src.push_str("}\n\n");
+    src.push_str(
+        r#"
+countI64Fields :: fn($T: type) -> usize {
+    r :: T.Info.record() ?? { return 0 }
+    n: usize = 0
+    #for m in r.members {
+        F :: m.ty()
+        #if F != i64 { #continue }
+        n += 1
+    }
+    return n
+}
+
+sumI64Fields :: fn($T: type, x: in T) -> i64 {
+    r :: T.Info.record() ?? { return 0 }
+    acc: i64 = 0
+    #for m in r.members {
+        F :: m.ty()
+        #if F != i64 { #continue }
+        acc += x.#insert(m.ident())
+    }
+    return acc
+}
+
+sumStrLens :: fn($T: type, x: in T) -> usize {
+    r :: T.Info.record() ?? { return 0 }
+    acc: usize = 0
+    #for m in r.members {
+        F :: m.ty()
+        #if F != str { #continue }
+        acc += x.#insert(m.ident()).len()
+    }
+    return acc
+}
+
+countBoolTrue :: fn($T: type, x: in T) -> usize {
+    r :: T.Info.record() ?? { return 0 }
+    acc: usize = 0
+    #for m in r.members {
+        F :: m.ty()
+        #if F != bool { #continue }
+        if x.#insert(m.ident()) { acc += 1 }
+    }
+    return acc
+}
+
+countEnumVariants :: fn($E: type) -> usize {
+    v :: E.Info.variants() ?? { return 0 }
+    n: usize = 0
+    #for _ in v.variants { n += 1 }
+    return n
+}
+
+main :: fn() -> i64 {
+"#,
+    );
+    for s_idx in 0..3 {
+        writeln!(src, "    s{s_idx} := BigStruct{s_idx}.{{").unwrap();
+        for f in 0..48 {
+            match f % 4 {
+                0 => writeln!(src, "        f{f} = {f}i64,").unwrap(),
+                1 => writeln!(src, "        f{f} = \"field_{f}\",").unwrap(),
+                2 => writeln!(src, "        f{f} = {},", f % 8 == 2).unwrap(),
+                _ => writeln!(src, "        f{f} = {f}u32,").unwrap(),
+            }
+        }
+        src.push_str("    }\n");
+        writeln!(
+            src,
+            "    t{s_idx} := countI64Fields(BigStruct{s_idx}).to(i64) + sumI64Fields(BigStruct{s_idx}, s{s_idx}) + sumStrLens(BigStruct{s_idx}, s{s_idx}).to(i64) + countBoolTrue(BigStruct{s_idx}, s{s_idx}).to(i64)"
+        )
+        .unwrap();
+    }
+    src.push_str(
+        r#"    e := BigEnum.v42
+    en := e.name().len().to(i64) + countEnumVariants(BigEnum).to(i64)
+    return t0 + t1 + t2 + en
+}
+"#,
+    );
+
+    // Warmup + 5 measured runs: split into stdlib/main setup vs comptime checking vs DIL lowering
+    let measure = || -> (f64, f64, f64) {
+        let t_total = Instant::now();
+        let consumer = StringConsumer::new();
+        let mut fe = Frontend::new(consumer.clone());
+        fe.session.build.info_level = dark_lang_frontend::workspace::InfoLevel::Full;
+        let std_pkg = fe.add_package("std");
+        fe.set_workspace(Workspace::std(std_pkg));
+        fe.add_dir(
+            std_pkg,
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+        )
+        .expect("std");
+        let app = fe.add_package("app");
+        let file = fe.add_file(app, "main.dk", &src);
+        let key = fe.key(UnitId::File(file), FileStage::Imported);
+        assert!(matches!(fe.run(&[key]), Outcome::Done));
+        let main = (0..fe.session.entities.len())
+            .map(|i| EntityId::new(i as i32))
+            .find(|&e| {
+                let ent = fe.session.entities.get(e);
+                ent.file == file
+                    && matches!(ent.kind, EntityKind::Function(_))
+                    && ent.name.map(|n| fe.session.stores.identifiers().get(n)) == Some("main")
+            })
+            .expect("main");
+        let t_check = Instant::now();
+        let check_key = fe.key(UnitId::Entity(main), dark_lang_frontend::units::EntityStage::Desugared);
+        assert!(matches!(fe.run(&[check_key]), Outcome::Done));
+        let check_ms = t_check.elapsed().as_secs_f64() * 1000.0;
+        let t_lower = Instant::now();
+        let lowered = lower(&mut fe, &[main]).expect("lower");
+        let lower_ms = t_lower.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+        let diags = consumer.take();
+        assert!(diags.is_empty(), "diags: {diags}");
+        assert!(!lowered.roots.is_empty());
+        (check_ms, lower_ms, total_ms)
+    };
+
+    let _ = measure(); // warmup
+    let mut checks = Vec::new();
+    let mut lowers = Vec::new();
+    let mut totals = Vec::new();
+    for _ in 0..5 {
+        let (c, l, t) = measure();
+        checks.push(c);
+        lowers.push(l);
+        totals.push(t);
+    }
+    checks.sort_by(|a, b| a.total_cmp(b));
+    lowers.sort_by(|a, b| a.total_cmp(b));
+    totals.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "COMPTIME_BENCH median check={:.2}ms lower={:.2}ms total={:.2}ms (min check={:.2}ms lower={:.2}ms)",
+        checks[2], lowers[2], totals[2], checks[0], lowers[0]
+    );
+    dark_lang_frontend::profile::finish();
+}
