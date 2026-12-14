@@ -165,6 +165,25 @@ fn match_arms() {
 }
 
 #[test]
+fn an_if_inside_a_match_arm_still_has_a_head() {
+    // The `if` nested in the match's brackets keeps its own head: `b {` is the then-block, not a
+    // call of `b` with a trailing closure.
+    assert_eq!(
+        codes("f :: fn(x: T) = match x { .flag(b) => if b { 1 } else { 0 }, .none => 2, }"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        codes("f :: fn(x: T) = match x { .a => if p { 1 } else if q { 2 } else { 3 }, }"),
+        Vec::<String>::new()
+    );
+    // Trailing closures in an arm body outside a head keep working.
+    assert_eq!(
+        codes("f :: fn(x: T) = match x { .a => xs.map { 1 }, }"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn a_head_takes_no_struct_literal_or_trailing_closure() {
     assert_eq!(tree("if p { }"), "(if Name:p (Block) (List) None)");
     assert_eq!(

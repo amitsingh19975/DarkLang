@@ -316,7 +316,12 @@ impl Parser<'_> {
     /// The form `f` at the cursor (ranked here by the caller): its node, its data the form.
     fn match_form(&mut self, f: usize, cx: FormCx) -> NodeId {
         let m = self.mark();
-        self.run_form(m, f, cx)
+        // A form nested in another form's bracket (`match x { .a => if b { 1 } else { 2 } }`) starts fresh:
+        // only the brackets *it* opens make its expressions whole, so its own head (`if b {`) still ends at `{`.
+        let outer = std::mem::replace(&mut self.in_form_bracket, false);
+        let n = self.run_form(m, f, cx);
+        self.in_form_bracket = outer;
+        n
     }
 
     /// Runs the form's compiled program (`forms.rs`, `Op`) in one loop: the nodes it opens, the brackets it enters and
