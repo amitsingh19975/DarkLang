@@ -927,7 +927,11 @@ impl CheckTask {
             Some(w) => w,
             None => {
                 let mut w = s.walk_pool.pop().unwrap_or_else(Walk::empty);
-                w.reset(file, tree, s.sources.lexed(file), &mut side, body, instance.is_some());
+                if instance.is_some() {
+                    w.reset_cached(&mut caches, file, tree, s.sources.lexed(file), &mut side, body, true);
+                } else {
+                    w.reset(file, tree, s.sources.lexed(file), &mut side, body, false);
+                }
                 w
             }
         };

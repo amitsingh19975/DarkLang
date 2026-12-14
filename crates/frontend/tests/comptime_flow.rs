@@ -385,14 +385,14 @@ main :: fn() -> i64 {
     }
     src.push_str(
         r#"    e := BigEnum.v42
-    en := e.name().len().to(i64) + countEnumVariants(BigEnum).to(i64)
+    en := e.name().len().to(i64) + countEnumVariants(BigEnum).to(i64) + (BigEnum.from(42u16) ?? BigEnum.v0).tag().to(i64)
     return t0 + t1 + t2 + en
 }
 "#,
     );
 
     // Warmup + 5 measured runs: split into stdlib/main setup vs comptime checking vs DIL lowering
-    let measure = || -> (f64, f64, f64) {
+    let measure = || -> (f64, f64, f64, usize, usize) {
         let t_total = Instant::now();
         let consumer = StringConsumer::new();
         let mut fe = Frontend::new(consumer.clone());
@@ -428,15 +428,17 @@ main :: fn() -> i64 {
         let diags = consumer.take();
         assert!(diags.is_empty(), "diags: {diags}");
         assert!(!lowered.roots.is_empty());
-        (check_ms, lower_ms, total_ms)
+        let ops = lowered.built.module.ops.len();
+        let blocks = lowered.built.module.blocks.len();
+        (check_ms, lower_ms, total_ms, ops, blocks)
     };
 
-    let _ = measure(); // warmup
+    let (_, _, _, ops, blocks) = measure(); // warmup
     let mut checks = Vec::new();
     let mut lowers = Vec::new();
     let mut totals = Vec::new();
     for _ in 0..5 {
-        let (c, l, t) = measure();
+        let (c, l, t, _, _) = measure();
         checks.push(c);
         lowers.push(l);
         totals.push(t);
@@ -445,7 +447,7 @@ main :: fn() -> i64 {
     lowers.sort_by(|a, b| a.total_cmp(b));
     totals.sort_by(|a, b| a.total_cmp(b));
     println!(
-        "COMPTIME_BENCH median check={:.2}ms lower={:.2}ms total={:.2}ms (min check={:.2}ms lower={:.2}ms)",
+        "COMPTIME_BENCH median check={:.2}ms lower={:.2}ms total={:.2}ms (min check={:.2}ms lower={:.2}ms) | DIL ops={ops} blocks={blocks}",
         checks[2], lowers[2], totals[2], checks[0], lowers[0]
     );
     dark_lang_frontend::profile::finish();

@@ -45,6 +45,16 @@ variantCount :: fn($E: type) -> usize {
     return info.variants.len()
 }
 
+/// Whether `E`'s variant tags are contiguous `0, 1, ..., N - 1` (enabling O(1) table indexing and bounds checks).
+@private(file)
+isDenseTags :: fn($E: type) -> bool {
+    info :: E.Info.variants() ?? { return false }
+    #for v in info.variants {
+        if v.value != v.index { return false }
+    }
+    return true
+}
+
 extend $E where E.Info.kind == .variants {
     /// The name of the variant `self` is, as it is declared. On every enum.
     ///
@@ -56,11 +66,22 @@ extend $E where E.Info.kind == .variants {
     /// ```
     name :: fn(self) -> str {
         info :: E.Info.variants() ?? { unsafe { unreachable() } }
-        #for v in info.variants {
-            known: EnumTag(E) = #insert(v.value)
-            if self.tag() == known { return v.name }
+        #if isDenseTags(E) && EnumTag(E).Info.bits <= 64 {
+            idx := self.tag().to(usize, .wrap)
+            return unsafe { info.variants.getUnchecked(idx).name }
+        } else #if EnumTag(E).Info.bits <= 63 || (EnumTag(E).Info.flags.signed && EnumTag(E).Info.bits <= 64) {
+            tag := self.tag().to(i64)
+            for v in info.variants {
+                if v.value == tag { return v.name }
+            }
+            unsafe { unreachable() }
+        } else {
+            #for v in info.variants {
+                known: EnumTag(E) = #insert(v.value)
+                if self.tag() == known { return v.name }
+            }
+            unsafe { unreachable() }
         }
-        unsafe { unreachable() }
     }
 
     /// The number that says which variant `self` is. A plain enum is that number, so this costs nothing.
@@ -175,11 +196,32 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
     /// ```
     from :: fn(raw: EnumRaw(E)) -> Option(E) {
         info :: E.Info.variants() ?? { return .none }
-        #for v in info.variants {
-            known: EnumRaw(E) = #insert(v.rawValue(E))
-            if raw == known { return .some(#insert(v.casePath(E)).embed(())) }
+        #if EnumRaw(E) == EnumTag(E) && isDenseTags(E) && EnumRaw(E).Info.bits <= 64 {
+            #if EnumRaw(E).Info.flags.signed {
+                if raw >= 0 && raw.to(usize, .wrap) < variantCount(E) {
+                    return .some(unsafe { Self.fromUnchecked(raw) })
+                }
+            } else {
+                if raw.to(usize, .wrap) < variantCount(E) {
+                    return .some(unsafe { Self.fromUnchecked(raw) })
+                }
+            }
+            return .none
+        } else #if EnumRaw(E) == EnumTag(E) && (EnumRaw(E).Info.bits <= 63 || (EnumRaw(E).Info.flags.signed && EnumRaw(E).Info.bits <= 64)) {
+            rawVal := raw.to(i64)
+            for v in info.variants {
+                if v.value == rawVal {
+                    return .some(unsafe { Self.fromUnchecked(raw) })
+                }
+            }
+            return .none
+        } else {
+            #for v in info.variants {
+                known: EnumRaw(E) = #insert(v.rawValue(E))
+                if raw == known { return .some(#insert(v.casePath(E)).embed(())) }
+            }
+            return .none
         }
-        return .none
     }
 
     /// The variant whose tag is `tag`. The enum is its tag, so this costs nothing.

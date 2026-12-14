@@ -1020,7 +1020,8 @@ impl<'a> Checker<'a> {
             None => Side::slice(start, len),
         };
         let mut sub_walk = self.caches.quote_walk.take().unwrap_or_else(|| Box::new(Walk::empty()));
-        sub_walk.reset(
+        sub_walk.reset_cached(
+            self.caches,
             self.walk.file,
             self.tree,
             self.tokens,

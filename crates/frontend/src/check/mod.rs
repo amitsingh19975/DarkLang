@@ -226,6 +226,64 @@ pub struct CheckCaches {
     pub(crate) default_ints: FastMap<(u32, bool), TypeId>,
     /// Pooled `Walk` reused across `#code { ... }` quote expansions (avoids per-call `Walk` allocation).
     pub(crate) quote_walk: Option<Box<Walk>>,
+    /// Cached static `Walk::reset` templates per `(file, body, is_instance)` so `#for` iterations and
+    /// repeated generic instantiations skip re-scanning the immutable CST.
+    pub(crate) walk_templates: FastMap<(FileId, NodeId, bool), WalkTemplate>,
+}
+
+/// Immutable snapshot of the static CST analysis produced by [`Walk::reset`] for a `(file, body, is_instance)`.
+pub(crate) struct WalkTemplate {
+    start: usize,
+    end: usize,
+    states: Box<[NodeState]>,
+    hole_indices: Box<[(NodeId, u16)]>,
+    subjects: Box<[(NodeId, (NodeId, SubjectKind))]>,
+    error_names: Box<[(NodeId, NodeId)]>,
+    subjects_bloom: u64,
+    pos_owners: Box<[(NodeId, PosOwner)]>,
+    shorthand_blocks: Box<[(NodeId, ShorthandClosure)]>,
+    curried_exprs: Box<[NodeId]>,
+    partial_calls: Box<[NodeId]>,
+    value_blocks: Box<[NodeId]>,
+    special_blocks_bloom: u64,
+    return_owner: Box<[(NodeId, NodeId)]>,
+    owner_returns: Box<[(NodeId, SmallVec<[NodeId; 2]>)]>,
+    value_block_outer_owner: Box<[(NodeId, Option<NodeId>)]>,
+    jumps: Box<[(usize, usize)]>,
+    arms: Box<[(NodeId, (NodeId, SmallVec<[NodeId; 4]>))]>,
+    arms_bloom: u64,
+    ct_conds: Box<[NodeId]>,
+    parents: Box<[NodeId]>,
+    parents_ready: bool,
+}
+
+impl WalkTemplate {
+    fn capture(walk: &Walk, side: &Side) -> Self {
+        Self {
+            start: walk.start,
+            end: walk.end,
+            states: side.states_range(walk.start, walk.end - walk.start + 1).into(),
+            hole_indices: side.hole_indices_slice().into(),
+            subjects: walk.subjects.iter().map(|(&k, &v)| (k, v)).collect(),
+            error_names: walk.error_names.iter().map(|(&k, &v)| (k, v)).collect(),
+            subjects_bloom: walk.subjects_bloom,
+            pos_owners: walk.pos_owners.iter().map(|(&k, &v)| (k, v)).collect(),
+            shorthand_blocks: walk.shorthand_blocks.iter().map(|(&k, v)| (k, v.clone())).collect(),
+            curried_exprs: walk.curried_exprs.iter().copied().collect(),
+            partial_calls: walk.partial_calls.iter().copied().collect(),
+            value_blocks: walk.value_blocks.iter().copied().collect(),
+            special_blocks_bloom: walk.special_blocks_bloom,
+            return_owner: walk.return_owner.iter().map(|(&k, &v)| (k, v)).collect(),
+            owner_returns: walk.owner_returns.iter().map(|(&k, v)| (k, v.clone())).collect(),
+            value_block_outer_owner: walk.value_block_outer_owner.iter().map(|(&k, &v)| (k, v)).collect(),
+            jumps: walk.jumps.iter().map(|(&k, &v)| (k, v)).collect(),
+            arms: walk.arms.iter().map(|(&k, v)| (k, v.clone())).collect(),
+            arms_bloom: walk.arms_bloom,
+            ct_conds: walk.ct_conds.iter().copied().collect(),
+            parents: if walk.parents_ready { walk.parents.as_slice().into() } else { Box::new([]) },
+            parents_ready: walk.parents_ready,
+        }
+    }
 }
 
 /// Lazy description of a callee or operator: formatted to `String` only when an overload error is actually reported,
@@ -665,6 +723,124 @@ impl Walk {
         let mut w = Self::empty();
         w.reset(file, tree, tokens, side, body, is_instance);
         w
+    }
+
+    /// Re-initializes a pooled `Walk` from a cached [`WalkTemplate`], falling back to a full CST scan once per `(file, body, is_instance)`.
+    pub fn reset_cached(
+        &mut self,
+        caches: &mut CheckCaches,
+        file: FileId,
+        tree: &Tree,
+        tokens: &Tokens,
+        side: &mut Side,
+        body: NodeId,
+        is_instance: bool,
+    ) {
+        if let Some(tpl) = caches.walk_templates.get(&(file, body, is_instance)) {
+            self.reset_from_template(file, tpl, side);
+            return;
+        }
+        self.reset(file, tree, tokens, side, body, is_instance);
+        let tpl = WalkTemplate::capture(self, side);
+        caches.walk_templates.insert((file, body, is_instance), tpl);
+    }
+
+    /// Stamps a precomputed [`WalkTemplate`] into `self` and `side` without re-walking the CST.
+    fn reset_from_template(&mut self, file: FileId, tpl: &WalkTemplate, side: &mut Side) {
+        self.file = file;
+        self.start = tpl.start;
+        self.cursor = tpl.start;
+        self.end = tpl.end;
+        self.deferred.clear();
+        self.problems.clear();
+        self.foreign.clear();
+        self.reported_unchecked = false;
+        self.finished.clear();
+        self.closure_ret.clear();
+        self.closure_some_fn.clear();
+        self.closure_thin.clear();
+        self.closure_contextless.clear();
+        self.where_rejections.clear();
+        self.eager_blocks.clear();
+        self.breaks.clear();
+        self.is_scopes.clear();
+        self.facts = None;
+        self.by_result.clear();
+        self.deferred_calls.clear();
+        self.local_consts.clear();
+        self.ct_const_decls.clear();
+        self.evaluated_code.clear();
+        self.in_ct_for = false;
+        self.ct_loop_exit = None;
+        self.base_env = None;
+
+        side.copy_states_from(tpl.start, &tpl.states);
+        if !tpl.hole_indices.is_empty() {
+            side.copy_hole_indices_from(&tpl.hole_indices);
+        }
+
+        self.subjects.clear();
+        if !tpl.subjects.is_empty() {
+            self.subjects.extend(tpl.subjects.iter().copied());
+        }
+        self.error_names.clear();
+        if !tpl.error_names.is_empty() {
+            self.error_names.extend(tpl.error_names.iter().copied());
+        }
+        self.subjects_bloom = tpl.subjects_bloom;
+
+        self.pos_owners.clear();
+        if !tpl.pos_owners.is_empty() {
+            self.pos_owners.extend(tpl.pos_owners.iter().copied());
+        }
+        self.shorthand_blocks.clear();
+        if !tpl.shorthand_blocks.is_empty() {
+            self.shorthand_blocks.extend(tpl.shorthand_blocks.iter().cloned());
+        }
+        self.curried_exprs.clear();
+        if !tpl.curried_exprs.is_empty() {
+            self.curried_exprs.extend(tpl.curried_exprs.iter().copied());
+        }
+        self.partial_calls.clear();
+        if !tpl.partial_calls.is_empty() {
+            self.partial_calls.extend(tpl.partial_calls.iter().copied());
+        }
+        self.value_blocks.clear();
+        if !tpl.value_blocks.is_empty() {
+            self.value_blocks.extend(tpl.value_blocks.iter().copied());
+        }
+        self.special_blocks_bloom = tpl.special_blocks_bloom;
+
+        self.return_owner.clear();
+        if !tpl.return_owner.is_empty() {
+            self.return_owner.extend(tpl.return_owner.iter().copied());
+        }
+        self.owner_returns.clear();
+        if !tpl.owner_returns.is_empty() {
+            self.owner_returns.extend(tpl.owner_returns.iter().cloned());
+        }
+        self.value_block_outer_owner.clear();
+        if !tpl.value_block_outer_owner.is_empty() {
+            self.value_block_outer_owner.extend(tpl.value_block_outer_owner.iter().copied());
+        }
+        self.jumps.clear();
+        if !tpl.jumps.is_empty() {
+            self.jumps.extend(tpl.jumps.iter().copied());
+        }
+        self.arms.clear();
+        if !tpl.arms.is_empty() {
+            self.arms.extend(tpl.arms.iter().cloned());
+        }
+        self.arms_bloom = tpl.arms_bloom;
+        self.ct_conds.clear();
+        if !tpl.ct_conds.is_empty() {
+            self.ct_conds.extend(tpl.ct_conds.iter().copied());
+        }
+        self.parents_ready = tpl.parents_ready;
+        if tpl.parents_ready {
+            self.parents.clear();
+            self.parents.extend_from_slice(&tpl.parents);
+        }
     }
 
     /// Re-initializes a pooled `Walk` for `body`, preserving allocated map/vector capacities across functions.

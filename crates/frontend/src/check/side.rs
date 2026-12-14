@@ -521,6 +521,33 @@ impl Side {
         self.ct_block_cuts_sorted = true;
     }
 
+    /// Raw initial node states slice for `[start .. start + len]` for snapshotting into a `WalkTemplate`.
+    #[inline]
+    pub(crate) fn states_range(&self, start: usize, len: usize) -> &[NodeState] {
+        let off = start - self.base;
+        &self.state[off..off + len]
+    }
+
+    /// Stamps a `WalkTemplate`'s precomputed node states into `[start .. start + src.len()]` in one `memcpy`.
+    #[inline]
+    pub(crate) fn copy_states_from(&mut self, start: usize, src: &[NodeState]) {
+        let off = start - self.base;
+        self.state[off..off + src.len()].copy_from_slice(src);
+    }
+
+    /// Raw hole-index entries for snapshotting into a `WalkTemplate`.
+    #[inline]
+    pub(crate) fn hole_indices_slice(&self) -> &[(NodeId, u16)] {
+        &self.hole_indices
+    }
+
+    /// Copies precomputed hole indices from a `WalkTemplate`.
+    #[inline]
+    pub(crate) fn copy_hole_indices_from(&mut self, src: &[(NodeId, u16)]) {
+        self.hole_indices.extend_from_slice(src);
+        self.hole_indices_sorted = false;
+    }
+
     /// Records how the `for` clause over `iterable` iterates.
     #[inline]
     pub(crate) fn set_iteration(&mut self, iterable: NodeId, iter: Iteration) {
