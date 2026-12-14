@@ -40,6 +40,10 @@ wait :: fn(atom: in Atomic(u32), expected: u32) {
         unsafe {
             _ = raw.WaitOnAddress(addr.cast(u8), Ptr.of(exp).cast(u8), 4usize, raw.INFINITE)
         }
+    } else #if target().os == .wasi {
+        while atom.load(.relaxed) == expected {
+            _ = unsafe { raw.schedYield() }
+        }
     } else {
         while atom.load(.relaxed) == expected {
             spinLoopHint()
@@ -101,6 +105,9 @@ waitTimeout :: fn(atom: in Atomic(u32), expected: u32, timeout: Duration) -> boo
             raw.WaitOnAddress(addr.cast(u8), Ptr.of(exp).cast(u8), 4usize, ms)
         }
         return ok != 0i32 || unsafe { raw.GetLastError() } != raw.ERROR_TIMEOUT
+    } else #if target().os == .wasi {
+        _ = unsafe { raw.schedYield() }
+        return atom.load(.relaxed) != expected
     } else {
         spinLoopHint()
         return atom.load(.relaxed) != expected

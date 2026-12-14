@@ -228,3 +228,61 @@ WaitForSingleObject :: fn(hHandle: Ptr(u8), dwMilliseconds: u32) -> u32
 @unsafe
 @extern(kernel32, name = "SwitchToThread", cc = .c)
 SwitchToThread :: fn() -> i32
+
+// MARK: Win32 Process & Environment
+
+/// Returns the process identifier of the calling process (`GetCurrentProcessId`).
+///
+/// > [!SAFETY]
+/// > Always safe to invoke on Windows.
+@unsafe
+@extern(kernel32, name = "GetCurrentProcessId", cc = .c)
+GetCurrentProcessId :: fn() -> u32
+
+/// Terminates the calling process and all its threads with exit code [`uExitCode`] (`ExitProcess`).
+///
+/// > [!SAFETY]
+/// > Never returns; skips Dark stack destructors.
+@unsafe
+@extern(kernel32, name = "ExitProcess", cc = .c)
+ExitProcess :: fn(uExitCode: u32)
+
+/// Sets or removes (when [`lpValue`] is null) environment variable [`lpName`] (`SetEnvironmentVariableA`).
+///
+/// > [!SAFETY]
+/// > [`lpName`] must be NUL-terminated and [`lpValue`] must be NUL-terminated or null.
+@unsafe
+@extern(kernel32, name = "SetEnvironmentVariableA", cc = .c)
+SetEnvironmentVariableA :: fn(lpName: Ptr(u8), lpValue: Ptr(u8)) -> i32
+
+/// Writes the current directory path into [`lpBuffer`] (`GetCurrentDirectoryA`).
+///
+/// > [!SAFETY]
+/// > [`lpBuffer`] must be writable for at least [`nBufferLength`] bytes.
+@unsafe
+@extern(kernel32, name = "GetCurrentDirectoryA", cc = .c)
+GetCurrentDirectoryA :: fn(nBufferLength: u32, lpBuffer: Ptr(u8)) -> u32
+
+/// Changes the current working directory to NUL-terminated [`lpPathName`] (`SetCurrentDirectoryA`).
+///
+/// > [!SAFETY]
+/// > [`lpPathName`] must be NUL-terminated.
+@unsafe
+@extern(kernel32, name = "SetCurrentDirectoryA", cc = .c)
+SetCurrentDirectoryA :: fn(lpPathName: Ptr(u8)) -> i32
+
+/// Writes the system temporary directory path into [`lpBuffer`] (`GetTempPathA`).
+///
+/// > [!SAFETY]
+/// > [`lpBuffer`] must be writable for at least [`nBufferLength`] bytes.
+@unsafe
+@extern(kernel32, name = "GetTempPathA", cc = .c)
+GetTempPathA :: fn(nBufferLength: u32, lpBuffer: Ptr(u8)) -> u32
+
+/// Writes the path of the executable module into [`lpFilename`] (`GetModuleFileNameA`).
+///
+/// > [!SAFETY]
+/// > [`lpFilename`] must be writable for at least [`nSize`] bytes.
+@unsafe
+@extern(kernel32, name = "GetModuleFileNameA", cc = .c)
+GetModuleFileNameA :: fn(hModule: Ptr(u8), lpFilename: Ptr(u8), nSize: u32) -> u32

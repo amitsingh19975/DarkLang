@@ -525,11 +525,11 @@ using #if target().isUnix() && info().linkLibc {
                         if parentEnv.addr() != 0u64 {
                             ei: usize = 0usize
                             while true {
-                                rawAddr := unsafe { parentEnv.cast(u64).add(ei).read() }
-                                if rawAddr == 0u64 {
+                                rawAddr := unsafe { parentEnv.cast(usize).add(ei).read() }
+                                if rawAddr == 0usize {
                                     break
                                 }
-                                entryPtr := unsafe { Ptr(u8).fromAddr(rawAddr) }
+                                entryPtr := unsafe { Ptr(u8).fromAddr(rawAddr.to(u64)) }
                                 elen := unsafe { cstrLen(entryPtr) }
                                 eslice := unsafe { Slice(u8).fromRaw(entryPtr, elen) }
                                 keySlice := match findByte(eslice, b'=') {
@@ -720,5 +720,41 @@ using #if target().isUnix() && info().linkLibc {
             child := self.spawnWithStdio(inCfg, .piped, .piped)?
             return child.waitWithOutput()
         }
+    }
+} else #if target().os == .wasi {
+    /// Returns `0` on WASI (no process identifier concept).
+    @inline
+    id :: fn() -> u32 = 0u32
+
+    /// Returns `0` on WASI.
+    @inline
+    parentId :: fn() -> u32 = 0u32
+
+    /// Terminates the WASI instance with exit code [`code`] (`proc_exit`).
+    @inline
+    exit :: fn(code: i32) {
+        unsafe { raw.procExit(code.to(u32, .wrap)) }
+    }
+
+    /// Aborts the WASI instance with exit code `134`.
+    @inline
+    abort :: fn() {
+        unsafe { raw.procExit(134u32) }
+    }
+} else #if target().isWindows() {
+    /// Returns the calling process identifier (`GetCurrentProcessId`).
+    @inline
+    id :: fn() -> u32 = unsafe { raw.GetCurrentProcessId() }
+
+    /// Terminates the calling process with exit code [`code`] (`ExitProcess`).
+    @inline
+    exit :: fn(code: i32) {
+        unsafe { raw.ExitProcess(code.to(u32, .wrap)) }
+    }
+
+    /// Aborts the calling process with exit code `3`.
+    @inline
+    abort :: fn() {
+        unsafe { raw.ExitProcess(3u32) }
     }
 }

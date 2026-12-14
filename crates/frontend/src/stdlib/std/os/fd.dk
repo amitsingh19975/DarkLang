@@ -21,6 +21,9 @@ using #if target().isUnix() && info().linkLibc {
 } else #if target().isWindows() {
     /// Platform-native raw OS handle type (`Ptr(u8)` / `HANDLE` on Windows).
     RawFd :: Ptr(u8)
+} else #if target().os == .wasi {
+    /// Platform-native WASI file descriptor type (`i32`).
+    RawFd :: i32
 }
 
 /// Origin and byte offset for [`BorrowedFd.seek`] and [`OwnedFd.seek`].
@@ -606,5 +609,154 @@ using #if target().isUnix() && info().linkLibc {
         /// Returns `true` if this handle refers to a console / character device.
         @inline
         isTerminal :: fn(in self) -> bool = self.asFd().isTerminal()
+    }
+} else #if target().os == .wasi {
+    extend BorrowedFd {
+        /// Returns a borrowed handle to WASI standard input (`fd 0`).
+        @inline
+        stdin :: fn() -> Self = BorrowedFd.{ rawVal = raw.STDIN_FILENO }
+
+        /// Returns a borrowed handle to WASI standard output (`fd 1`).
+        @inline
+        stdout :: fn() -> Self = BorrowedFd.{ rawVal = raw.STDOUT_FILENO }
+
+        /// Returns a borrowed handle to WASI standard error (`fd 2`).
+        @inline
+        stderr :: fn() -> Self = BorrowedFd.{ rawVal = raw.STDERR_FILENO }
+
+        /// Reads up to `dst.len()` bytes from this descriptor into [`dst`] via `fd_read`.
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
+            if dst.len() == 0 {
+                return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
+            }
+            iov := raw.Iovec.{ buf = dst.asPtr(), bufLen = dst.len() }
+            nread: usize = 0usize
+            rc := unsafe { raw.fdRead(self.rawVal, Ptr.of(iov), 1usize, Ptr.of(nread)) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(OsError.fromRaw(rc.to(i32)))
+            }
+            return .ok(unsafe { dst.sliceUnchecked(0usize, nread) })
+        }
+
+        /// Writes up to `bytes.len()` bytes from [`bytes`] to this descriptor via `fd_write`.
+        write :: fn(in self, bytes: Slice(u8)) -> Result(usize, OsError) {
+            if bytes.len() == 0 {
+                return .ok(0usize)
+            }
+            iov := raw.Iovec.{ buf = bytes.asPtr(), bufLen = bytes.len() }
+            nwritten: usize = 0usize
+            rc := unsafe { raw.fdWrite(self.rawVal, Ptr.of(iov), 1usize, Ptr.of(nwritten)) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(OsError.fromRaw(rc.to(i32)))
+            }
+            return .ok(nwritten)
+        }
+
+        /// Writes every byte in [`bytes`] to this descriptor, looping over short writes.
+        writeAll :: fn(in self, bytes: Slice(u8)) -> Result((), OsError) {
+            off: usize = 0usize
+            total := bytes.len()
+            while off < total {
+                chunk := unsafe { bytes.sliceUnchecked(off, total) }
+                n := self.write(chunk)?
+                if n == 0 {
+                    return .err(OsError.ofKind(.brokenPipe))
+                }
+                off = off +% n
+            }
+            return .ok(())
+        }
+
+        /// Repositions the WASI file offset according to [`pos`] (`fd_seek`).
+        seek :: fn(in self, pos: SeekFrom) -> Result(u64, OsError) {
+            off: i64 = 0i64
+            whence: u8 = raw.WHENCE_SET
+            match pos {
+                .start(n) => {
+                    off = n.to(i64, .wrap)
+                    whence = raw.WHENCE_SET
+                },
+                .current(d) => {
+                    off = d
+                    whence = raw.WHENCE_CUR
+                },
+                .end(d) => {
+                    off = d
+                    whence = raw.WHENCE_END
+                },
+            }
+            newOff: u64 = 0u64
+            rc := unsafe { raw.fdSeek(self.rawVal, off, whence, Ptr.of(newOff)) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(OsError.fromRaw(rc.to(i32)))
+            }
+            return .ok(newOff)
+        }
+
+        /// Synchronizes data and metadata of this descriptor (`fd_sync`).
+        sync :: fn(in self) -> Result((), OsError) {
+            rc := unsafe { raw.fdSync(self.rawVal) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(OsError.fromRaw(rc.to(i32)))
+            }
+            return .ok(())
+        }
+
+        /// Truncates or extends this descriptor to [`length`] bytes (`fd_filestat_set_size`).
+        truncate :: fn(in self, length: u64) -> Result((), OsError) {
+            rc := unsafe { raw.fdFilestatSetSize(self.rawVal, length) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(OsError.fromRaw(rc.to(i32)))
+            }
+            return .ok(())
+        }
+    }
+
+    extend OwnedFd {
+        /// Closes the WASI descriptor via `fd_close`, returning any deferred I/O error.
+        @drop(.explicit, "close descriptor and check for I/O errors")
+        close :: fn(move self) -> Result((), OsError) {
+            rc := unsafe { raw.fdClose(self.rawVal) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(OsError.fromRaw(rc.to(i32)))
+            }
+            return .ok(())
+        }
+
+        /// Closes the WASI descriptor, discarding any close error.
+        @drop(.explicit, "close descriptor, ignoring any close error")
+        closeIgnore :: fn(move self) {
+            _ = unsafe { raw.fdClose(self.rawVal) }
+        }
+
+        /// Reads up to `dst.len()` bytes into [`dst`] and returns the initialized prefix slice.
+        @inline
+        read :: fn(
+            in self,
+            dst: out Slice(u8),
+        ) -> Result(Slice(u8), OsError) from (dst) = self.asFd().read(out dst)
+
+        /// Writes up to `bytes.len()` bytes from [`bytes`].
+        @inline
+        write :: fn(in self, bytes: Slice(u8)) -> Result(usize, OsError) = self.asFd().write(bytes)
+
+        /// Writes every byte in [`bytes`].
+        @inline
+        writeAll :: fn(
+            in self,
+            bytes: Slice(u8),
+        ) -> Result((), OsError) = self.asFd().writeAll(bytes)
+
+        /// Repositions the file offset according to [`pos`].
+        @inline
+        seek :: fn(in self, pos: SeekFrom) -> Result(u64, OsError) = self.asFd().seek(pos)
+
+        /// Flushes modified data and metadata to stable storage.
+        @inline
+        sync :: fn(in self) -> Result((), OsError) = self.asFd().sync()
+
+        /// Truncates or extends this file to [`length`] bytes.
+        @inline
+        truncate :: fn(in self, length: u64) -> Result((), OsError) = self.asFd().truncate(length)
     }
 }

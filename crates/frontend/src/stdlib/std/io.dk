@@ -217,6 +217,54 @@ using #if target().isUnix() && info().linkLibc {
         got := fd.read(out sl)?
         return .ok(got.len())
     }
+} else #if target().os == .wasi {
+    @private(file)
+    @inline
+    encodeFd :: fn(fd: BorrowedFd) -> Ptr(u8) {
+        encoded: u64 = (fd.raw().to(i64) + 1i64).to(u64, .wrap)
+        return unsafe { Ptr(u8).fromAddr(encoded) }
+    }
+
+    @private(file)
+    @inline
+    decodeFd :: fn(ctx: Ptr(u8)) -> BorrowedFd {
+        rawVal: i32 = (ctx.addr().to(i64, .wrap) - 1i64).to(i32, .wrap)
+        return unsafe { BorrowedFd.fromRaw(rawVal) }
+    }
+
+    @private(file)
+    fdDrain :: fn(ctx: Ptr(u8), buffered: Slice(u8), data: Slice(u8)) -> Result(usize, IoError) {
+        fd := decodeFd(ctx)
+        if buffered.len() > 0 && data.len() > 0 {
+            iovs := [
+                os.raw.Iovec.{ buf = buffered.asPtr(), bufLen = buffered.len() },
+                os.raw.Iovec.{ buf = data.asPtr(), bufLen = data.len() },
+            ]
+            nwritten: usize = 0usize
+            rc := unsafe { os.raw.fdWrite(fd.raw(), Ptr.of(iovs).cast(os.raw.Iovec), 2usize, Ptr.of(nwritten)) }
+            if rc != os.raw.ERRNO_SUCCESS {
+                return .err(IoError.from(os.OsError.fromRaw(rc.to(i32))))
+            }
+            return .ok(nwritten)
+        }
+        if buffered.len() > 0 {
+            n := fd.write(buffered)?
+            return .ok(n)
+        }
+        if data.len() > 0 {
+            n := fd.write(data)?
+            return .ok(n)
+        }
+        return .ok(0usize)
+    }
+
+    @private(file)
+    fdFill :: fn(ctx: Ptr(u8), dst: Slice(u8)) -> Result(usize, IoError) {
+        fd := decodeFd(ctx)
+        sl := dst
+        got := fd.read(out sl)?
+        return .ok(got.len())
+    }
 } else #if target().isWindows() {
     @private(file)
     @inline

@@ -3383,16 +3383,23 @@ fn parse_align_attr(
             Some("simd") => Some((spec.recommended_lanes(8) as u64).max(16).next_power_of_two()),
             Some("pointer" | "word") => Some(((spec.pointer_width() / 8) as u64).max(1)),
             Some("page") => {
-                let is_apple_arm64 = matches!(
-                    spec.triple.os,
-                    dark_lang_features::os::OperatingSystem::MacOS
-                        | dark_lang_features::os::OperatingSystem::Darwin
-                        | dark_lang_features::os::OperatingSystem::IOS
-                        | dark_lang_features::os::OperatingSystem::TvOS
-                        | dark_lang_features::os::OperatingSystem::WatchOS
-                        | dark_lang_features::os::OperatingSystem::VisionOS
-                ) && matches!(spec.triple.arch, dark_lang_features::cpu::CpuArch::AArch64);
-                Some(if is_apple_arm64 { 16384 } else { 4096 })
+                if matches!(
+                    spec.triple.arch,
+                    dark_lang_features::cpu::CpuArch::Wasm32 | dark_lang_features::cpu::CpuArch::Wasm64
+                ) {
+                    Some(65536)
+                } else {
+                    let is_apple_arm64 = matches!(
+                        spec.triple.os,
+                        dark_lang_features::os::OperatingSystem::MacOS
+                            | dark_lang_features::os::OperatingSystem::Darwin
+                            | dark_lang_features::os::OperatingSystem::IOS
+                            | dark_lang_features::os::OperatingSystem::TvOS
+                            | dark_lang_features::os::OperatingSystem::WatchOS
+                            | dark_lang_features::os::OperatingSystem::VisionOS
+                    ) && matches!(spec.triple.arch, dark_lang_features::cpu::CpuArch::AArch64);
+                    Some(if is_apple_arm64 { 16384 } else { 4096 })
+                }
             }
             _ => None,
         };

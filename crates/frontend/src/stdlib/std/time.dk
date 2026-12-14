@@ -49,6 +49,12 @@ extend Instant {
             secs := c / f
             rem := c % f
             return Self.fromRawNanos(secs * NANOS_PER_SEC + (rem * NANOS_PER_SEC) / f)
+        } else #if target().os == .wasi {
+            nowNs: u64 = 0u64
+            if unsafe { raw.clockTimeGet(raw.CLOCKID_MONOTONIC, 1u64, Ptr.of(nowNs)) } == raw.ERRNO_SUCCESS {
+                return Self.fromRawNanos(nowNs.to(u128))
+            }
+            return Self.fromRawNanos(0u128)
         } else {
             return Self.fromRawNanos(0u128)
         }
@@ -104,6 +110,12 @@ extend SystemTime {
                 return UNIX_EPOCH
             }
             return .{ unixNanos = (ft - epochOffset100ns).to(u128) * 100u128 }
+        } else #if target().os == .wasi {
+            nowNs: u64 = 0u64
+            if unsafe { raw.clockTimeGet(raw.CLOCKID_REALTIME, 1u64, Ptr.of(nowNs)) } == raw.ERRNO_SUCCESS {
+                return .{ unixNanos = nowNs.to(u128) }
+            }
+            return UNIX_EPOCH
         } else {
             return UNIX_EPOCH
         }
@@ -186,5 +198,19 @@ sleep :: fn(d: Duration) {
         ms := d.asMillis()
         ms32: u32 = if ms > 0xFFFF_FFFFu128 { 0xFFFF_FFFFu32 } else { ms.to(u32, .wrap) }
         unsafe { raw.Sleep(if ms32 == 0u32 { 1u32 } else { ms32 }) }
+    } else #if target().os == .wasi {
+        ns := d.asNanos()
+        timeoutNs: u64 = if ns > 0xFFFF_FFFF_FFFF_FFFFu128 { 0xFFFF_FFFF_FFFF_FFFFu64 } else { ns.to(u64, .wrap) }
+        sub := raw.SubscriptionClock.{
+            userdata = 0u64,
+            kind = 0u8,
+            clockId = raw.CLOCKID_MONOTONIC,
+            timeout = timeoutNs,
+            precision = 0u64,
+            flags = 0u16,
+        }
+        ev := raw.Event.{ userdata = 0u64, error = 0u16, kind = 0u8, nbytes = 0u64, flags = 0u16 }
+        nevents: usize = 0usize
+        _ = unsafe { raw.pollOneoff(Ptr.of(sub), Ptr.of(ev), 1usize, Ptr.of(nevents)) }
     }
 }

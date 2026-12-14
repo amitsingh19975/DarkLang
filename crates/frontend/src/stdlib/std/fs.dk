@@ -880,4 +880,132 @@ using #if target().isUnix() && info().linkLibc {
         }
         return removeDir(path)
     }
+} else #if target().os == .wasi {
+    @private(file)
+    wasiFileType :: fn(ft: u8) -> FileType {
+        if ft == raw.FILETYPE_REGULAR_FILE { return .file }
+        if ft == raw.FILETYPE_DIRECTORY { return .directory }
+        if ft == raw.FILETYPE_SYMBOLIC_LINK { return .symlink }
+        if ft == raw.FILETYPE_BLOCK_DEVICE { return .blockDevice }
+        if ft == raw.FILETYPE_CHARACTER_DEVICE { return .charDevice }
+        if ft == raw.FILETYPE_SOCKET_DGRAM || ft == raw.FILETYPE_SOCKET_STREAM { return .socket }
+        return .unknown
+    }
+
+    @private(file)
+    wasiMetadata :: fn(st: in raw.Filestat) -> Metadata {
+        mSec := (st.mtim / 1_000_000_000u64).to(i64, .wrap)
+        mNsec := (st.mtim % 1_000_000_000u64).to(u32, .wrap)
+        aSec := (st.atim / 1_000_000_000u64).to(i64, .wrap)
+        aNsec := (st.atim % 1_000_000_000u64).to(u32, .wrap)
+        cSec := (st.ctim / 1_000_000_000u64).to(i64, .wrap)
+        cNsec := (st.ctim % 1_000_000_000u64).to(u32, .wrap)
+        return Metadata.{
+            fileType = wasiFileType(st.filetype),
+            size = st.size,
+            permissions = Permissions.fromMode(0o644u32),
+            modifiedSec = mSec,
+            modifiedNsec = mNsec,
+            accessedSec = aSec,
+            accessedNsec = aNsec,
+            createdSec = cSec,
+            createdNsec = cNsec,
+            dev = st.dev,
+            ino = st.ino,
+            nlink = st.nlink,
+            uid = 0u32,
+            gid = 0u32,
+        }
+    }
+
+    extend File {
+        /// Opens [`path`] relative to WASI preopened directory descriptor [`dir`] (`path_open`).
+        openAt :: fn(
+            dir: BorrowedFd,
+            path: str,
+            flags: OpenFlags = OpenFlags.readOnly(),
+            mode: u32 = 438u32,
+        ) -> Result(Self, IoError) {
+            _ = mode
+            pb := path.asBytes()
+            if pb.len() == 0 || findByte(pb, 0u8) is .some(_) {
+                return .err(IoError.from(OsError.invalidPath()))
+            }
+            oflags: u16 = 0u16
+            if flags.create { oflags = oflags | raw.OFLAGS_CREAT }
+            if flags.truncate { oflags = oflags | raw.OFLAGS_TRUNC }
+            if flags.exclusive { oflags = oflags | raw.OFLAGS_EXCL }
+            if flags.directory { oflags = oflags | raw.OFLAGS_DIRECTORY }
+            fdflags: u16 = 0u16
+            if flags.append { fdflags = fdflags | raw.FDFLAGS_APPEND }
+            if flags.nonBlock { fdflags = fdflags | raw.FDFLAGS_NONBLOCK }
+            if flags.sync { fdflags = fdflags | raw.FDFLAGS_SYNC }
+            dirflags: u32 = if flags.noFollow { 0u32 } else { raw.LOOKUPFLAGS_SYMLINK_FOLLOW }
+            opened: i32 = -1i32
+            rc := unsafe {
+                raw.pathOpen(
+                    dir.raw(),
+                    dirflags,
+                    pb.asPtr(),
+                    pb.len(),
+                    oflags,
+                    raw.RIGHTS_ALL_FILE,
+                    raw.RIGHTS_ALL_FILE,
+                    fdflags,
+                    Ptr.of(opened),
+                )
+            }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(IoError.from(OsError.fromRaw(rc.to(i32))))
+            }
+            return .ok(File.fromOwnedFd(unsafe { os.OwnedFd.fromRaw(opened) }))
+        }
+
+        /// Queries [`Metadata`] for this open WASI descriptor (`fd_filestat_get`).
+        metadata :: fn(in self) -> Result(Metadata, IoError) {
+            st := raw.Filestat.{
+                dev = 0u64,
+                ino = 0u64,
+                filetype = 0u8,
+                nlink = 0u64,
+                size = 0u64,
+                atim = 0u64,
+                mtim = 0u64,
+                ctim = 0u64,
+            }
+            rc := unsafe { raw.fdFilestatGet(self.asFd().raw(), Ptr.of(st)) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(IoError.from(OsError.fromRaw(rc.to(i32))))
+            }
+            return .ok(wasiMetadata(st))
+        }
+
+        /// Reads up to `dst.len()` bytes at [`offset`] without mutating the file cursor (`fd_pread`).
+        pread :: fn(in self, dst: out Slice(u8), offset: u64) -> Result(Slice(u8), IoError) from (dst) {
+            if dst.len() == 0 {
+                return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
+            }
+            iov := raw.Iovec.{ buf = dst.asPtr(), bufLen = dst.len() }
+            nread: usize = 0usize
+            rc := unsafe { raw.fdPread(self.asFd().raw(), Ptr.of(iov), 1usize, offset, Ptr.of(nread)) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(IoError.from(OsError.fromRaw(rc.to(i32))))
+            }
+            return .ok(unsafe { dst.sliceUnchecked(0usize, nread) })
+        }
+
+        /// Writes up to `data.len()` bytes at [`offset`] without mutating the file cursor (`fd_pwrite`).
+        pwrite :: fn(in self, data: Slice(u8), offset: u64) -> Result(usize, IoError) {
+            if data.len() == 0 {
+                return .ok(0usize)
+            }
+            iov := raw.Iovec.{ buf = data.asPtr(), bufLen = data.len() }
+            nwritten: usize = 0usize
+            rc := unsafe { raw.fdPwrite(self.asFd().raw(), Ptr.of(iov), 1usize, offset, Ptr.of(nwritten)) }
+            if rc != raw.ERRNO_SUCCESS {
+                return .err(IoError.from(OsError.fromRaw(rc.to(i32))))
+            }
+            return .ok(nwritten)
+        }
+    }
 }

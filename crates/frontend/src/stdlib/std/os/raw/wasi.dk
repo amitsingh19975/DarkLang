@@ -1,0 +1,414 @@
+//! Raw WASI Preview 1 (`wasi_snapshot_preview1`) ABI bindings for WebAssembly targets (`wasm32-unknown-wasi`).
+//!
+//! Every WASI function returns a `u16` errno value directly (`ERRNO_SUCCESS == 0`), avoiding
+//! thread-local `errno` globals.
+
+use std.core.base
+use std.core.ptr.{ Ptr }
+
+// MARK: Host Import Module
+
+@private(file)
+wasi :: @library("wasi_snapshot_preview1")
+
+// MARK: Standard File Descriptors
+
+/// Standard input file descriptor (`0`).
+STDIN_FILENO :: 0i32
+/// Standard output file descriptor (`1`).
+STDOUT_FILENO :: 1i32
+/// Standard error file descriptor (`2`).
+STDERR_FILENO :: 2i32
+
+// MARK: WASI Errno Constants
+
+/// No error occurred (`ESUCCESS`).
+ERRNO_SUCCESS :: 0u16
+/// Permission denied (`EACCES`).
+ERRNO_ACCES :: 2u16
+/// Resource unavailable, or operation would block (`EAGAIN`).
+ERRNO_AGAIN :: 6u16
+/// Bad file descriptor (`EBADF`).
+ERRNO_BADF :: 8u16
+/// Device or resource busy (`EBUSY`).
+ERRNO_BUSY :: 10u16
+/// File exists (`EEXIST`).
+ERRNO_EXIST :: 20u16
+/// Interrupted function (`EINTR`).
+ERRNO_INTR :: 27u16
+/// Invalid argument (`EINVAL`).
+ERRNO_INVAL :: 28u16
+/// I/O error (`EIO`).
+ERRNO_IO :: 29u16
+/// Is a directory (`EISDIR`).
+ERRNO_ISDIR :: 31u16
+/// Filename too long (`ENAMETOOLONG`).
+ERRNO_NAMETOOLONG :: 37u16
+/// No such file or directory (`ENOENT`).
+ERRNO_NOENT :: 44u16
+/// Not enough space (`ENOMEM`).
+ERRNO_NOMEM :: 48u16
+/// No space left on device (`ENOSPC`).
+ERRNO_NOSPC :: 51u16
+/// Function not supported (`ENOSYS`).
+ERRNO_NOSYS :: 52u16
+/// Not a directory (`ENOTDIR`).
+ERRNO_NOTDIR :: 54u16
+/// Directory not empty (`ENOTEMPTY`).
+ERRNO_NOTEMPTY :: 55u16
+/// Not supported (`ENOTSUP`).
+ERRNO_NOTSUP :: 58u16
+/// Operation not permitted (`EPERM`).
+ERRNO_PERM :: 63u16
+/// Broken pipe (`EPIPE`).
+ERRNO_PIPE :: 64u16
+/// Read-only file system (`EROFS`).
+ERRNO_ROFS :: 69u16
+/// Connection timed out (`ETIMEDOUT`).
+ERRNO_TIMEDOUT :: 73u16
+/// Cross-device link (`EXDEV`).
+ERRNO_XDEV :: 75u16
+/// Capabilities insufficient (`ENOTCAPABLE`).
+ERRNO_NOTCAPABLE :: 76u16
+
+// MARK: WASI Clocks, Seek & File Constants
+
+/// Realtime wall-clock (`CLOCKID_REALTIME`).
+CLOCKID_REALTIME :: 0u32
+/// Monotonic steady clock (`CLOCKID_MONOTONIC`).
+CLOCKID_MONOTONIC :: 1u32
+
+/// Seek relative to start of file (`WHENCE_SET`).
+WHENCE_SET :: 0u8
+/// Seek relative to current position (`WHENCE_CUR`).
+WHENCE_CUR :: 1u8
+/// Seek relative to end of file (`WHENCE_END`).
+WHENCE_END :: 2u8
+
+/// WASI file type: unknown.
+FILETYPE_UNKNOWN :: 0u8
+/// WASI file type: block device.
+FILETYPE_BLOCK_DEVICE :: 1u8
+/// WASI file type: character device.
+FILETYPE_CHARACTER_DEVICE :: 2u8
+/// WASI file type: directory.
+FILETYPE_DIRECTORY :: 3u8
+/// WASI file type: regular file.
+FILETYPE_REGULAR_FILE :: 4u8
+/// WASI file type: datagram socket.
+FILETYPE_SOCKET_DGRAM :: 5u8
+/// WASI file type: stream socket.
+FILETYPE_SOCKET_STREAM :: 6u8
+/// WASI file type: symbolic link.
+FILETYPE_SYMBOLIC_LINK :: 7u8
+
+/// Follow symbolic links during path lookup (`LOOKUPFLAGS_SYMLINK_FOLLOW`).
+LOOKUPFLAGS_SYMLINK_FOLLOW :: 1u32
+
+/// Create file if it does not exist (`OFLAGS_CREAT`).
+OFLAGS_CREAT :: 1u16
+/// Fail if not a directory (`OFLAGS_DIRECTORY`).
+OFLAGS_DIRECTORY :: 2u16
+/// Fail if file already exists (`OFLAGS_EXCL`).
+OFLAGS_EXCL :: 4u16
+/// Truncate file to size 0 (`OFLAGS_TRUNC`).
+OFLAGS_TRUNC :: 8u16
+
+/// Append mode (`FDFLAGS_APPEND`).
+FDFLAGS_APPEND :: 1u16
+/// Non-blocking mode (`FDFLAGS_NONBLOCK`).
+FDFLAGS_NONBLOCK :: 4u16
+/// Synchronized I/O (`FDFLAGS_SYNC`).
+FDFLAGS_SYNC :: 16u16
+
+/// Broad file read/write/seek/metadata rights bitmask for `path_open`.
+RIGHTS_ALL_FILE :: 0x0fffffffu64
+
+// MARK: WASI ABI Structs
+
+/// WASI scatter/gather I/O vector (`ciovec` / `iovec`).
+@repr(c)
+Iovec :: struct {
+    /// Pointer to byte buffer.
+    buf: Ptr(u8),
+    /// Buffer length in bytes.
+    bufLen: usize,
+}
+
+/// WASI file metadata (`filestat`, 64 bytes).
+@repr(c)
+Filestat :: struct {
+    /// Device ID.
+    dev: u64,
+    /// Inode number.
+    ino: u64,
+    /// WASI `filetype` byte (`FILETYPE_*`).
+    filetype: u8,
+    /// Hard link count.
+    nlink: u64,
+    /// File size in bytes.
+    size: u64,
+    /// Last access time in nanoseconds since Unix epoch.
+    atim: u64,
+    /// Last modification time in nanoseconds since Unix epoch.
+    mtim: u64,
+    /// Last status change time in nanoseconds since Unix epoch.
+    ctim: u64,
+}
+
+/// WASI preopened descriptor info (`prestat`).
+@repr(c)
+Prestat :: struct {
+    /// Tag (`0` = preopened directory).
+    tag: u8,
+    /// Length of the preopened directory name in bytes.
+    nameLen: usize,
+}
+
+/// WASI `poll_oneoff` clock subscription (`subscription`, 48 bytes).
+@repr(c)
+SubscriptionClock :: struct {
+    /// User-defined opaque tag.
+    userdata: u64,
+    /// Event type (`0` = clock).
+    kind: u8,
+    /// Clock ID (`CLOCKID_MONOTONIC` / `CLOCKID_REALTIME`).
+    clockId: u32,
+    /// Timeout in nanoseconds (relative when `flags == 0`).
+    timeout: u64,
+    /// Precision hint in nanoseconds.
+    precision: u64,
+    /// Flags (`0` = relative timeout, `1` = absolute).
+    flags: u16,
+}
+
+/// WASI `poll_oneoff` output event (`event`, 32 bytes).
+@repr(c)
+Event :: struct {
+    /// Userdata echoed from subscription.
+    userdata: u64,
+    /// Error code for this event.
+    error: u16,
+    /// Event type (`0` = clock).
+    kind: u8,
+    /// Padding / fd_readwrite payload.
+    nbytes: u64,
+    /// Event flags.
+    flags: u16,
+}
+
+// MARK: WASI Host Functions
+
+/// Reads from [`fd`] into scatter/gather [`iovs`], writing bytes read to [`nread`].
+///
+/// > [!SAFETY]
+/// > [`iovs`] must point to [`iovsLen`] valid writable [`Iovec`] descriptors and [`nread`] must be valid.
+@unsafe
+@extern(wasi, name = "fd_read", cc = .c)
+fdRead :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, nread: Ptr(usize)) -> u16
+
+/// Writes to [`fd`] from scatter/gather [`iovs`], writing bytes written to [`nwritten`].
+///
+/// > [!SAFETY]
+/// > [`iovs`] must point to [`iovsLen`] valid readable [`Iovec`] descriptors and [`nwritten`] must be valid.
+@unsafe
+@extern(wasi, name = "fd_write", cc = .c)
+fdWrite :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, nwritten: Ptr(usize)) -> u16
+
+/// Reads from [`fd`] at [`offset`] without updating the cursor.
+///
+/// > [!SAFETY]
+/// > [`iovs`] must point to [`iovsLen`] valid writable [`Iovec`] descriptors and [`nread`] must be valid.
+@unsafe
+@extern(wasi, name = "fd_pread", cc = .c)
+fdPread :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, offset: u64, nread: Ptr(usize)) -> u16
+
+/// Writes to [`fd`] at [`offset`] without updating the cursor.
+///
+/// > [!SAFETY]
+/// > [`iovs`] must point to [`iovsLen`] valid readable [`Iovec`] descriptors and [`nwritten`] must be valid.
+@unsafe
+@extern(wasi, name = "fd_pwrite", cc = .c)
+fdPwrite :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, offset: u64, nwritten: Ptr(usize)) -> u16
+
+/// Seeks [`fd`] by [`offset`] from [`whence`], writing the new offset to [`newoffset`].
+///
+/// > [!SAFETY]
+/// > [`newoffset`] must point to valid writable `u64` storage.
+@unsafe
+@extern(wasi, name = "fd_seek", cc = .c)
+fdSeek :: fn(fd: i32, offset: i64, whence: u8, newoffset: Ptr(u64)) -> u16
+
+/// Closes [`fd`].
+///
+/// > [!SAFETY]
+/// > [`fd`] must be a valid open WASI descriptor not closed twice.
+@unsafe
+@extern(wasi, name = "fd_close", cc = .c)
+fdClose :: fn(fd: i32) -> u16
+
+/// Synchronizes data and metadata of [`fd`] to stable storage.
+///
+/// > [!SAFETY]
+/// > [`fd`] must be a valid open WASI descriptor.
+@unsafe
+@extern(wasi, name = "fd_sync", cc = .c)
+fdSync :: fn(fd: i32) -> u16
+
+/// Truncates or extends [`fd`] to [`size`] bytes.
+///
+/// > [!SAFETY]
+/// > [`fd`] must be a valid open writable WASI descriptor.
+@unsafe
+@extern(wasi, name = "fd_filestat_set_size", cc = .c)
+fdFilestatSetSize :: fn(fd: i32, size: u64) -> u16
+
+/// Queries [`Filestat`] metadata for open descriptor [`fd`].
+///
+/// > [!SAFETY]
+/// > [`buf`] must point to writable [`Filestat`] storage.
+@unsafe
+@extern(wasi, name = "fd_filestat_get", cc = .c)
+fdFilestatGet :: fn(fd: i32, buf: Ptr(Filestat)) -> u16
+
+/// Queries preopened directory metadata for [`fd`].
+///
+/// > [!SAFETY]
+/// > [`buf`] must point to writable [`Prestat`] storage.
+@unsafe
+@extern(wasi, name = "fd_prestat_get", cc = .c)
+fdPrestatGet :: fn(fd: i32, buf: Ptr(Prestat)) -> u16
+
+/// Writes the preopened directory name of [`fd`] into [`path`] of length [`pathLen`].
+///
+/// > [!SAFETY]
+/// > [`path`] must be valid for writes of at least [`pathLen`] bytes.
+@unsafe
+@extern(wasi, name = "fd_prestat_dir_name", cc = .c)
+fdPrestatDirName :: fn(fd: i32, path: Ptr(u8), pathLen: usize) -> u16
+
+/// Opens a file or directory relative to directory descriptor [`dirfd`].
+///
+/// > [!SAFETY]
+/// > [`path`] must be readable for [`pathLen`] bytes and [`openedFd`] must be writable.
+@unsafe
+@extern(wasi, name = "path_open", cc = .c)
+pathOpen :: fn(
+    dirfd: i32,
+    dirflags: u32,
+    path: Ptr(u8),
+    pathLen: usize,
+    oflags: u16,
+    fsRightsBase: u64,
+    fsRightsInheriting: u64,
+    fdflags: u16,
+    openedFd: Ptr(i32),
+) -> u16
+
+/// Queries [`Filestat`] metadata of [`path`] relative to [`dirfd`].
+///
+/// > [!SAFETY]
+/// > [`path`] must be readable for [`pathLen`] bytes and [`buf`] must be writable.
+@unsafe
+@extern(wasi, name = "path_filestat_get", cc = .c)
+pathFilestatGet :: fn(dirfd: i32, flags: u32, path: Ptr(u8), pathLen: usize, buf: Ptr(Filestat)) -> u16
+
+/// Creates a directory at [`path`] relative to [`dirfd`].
+///
+/// > [!SAFETY]
+/// > [`path`] must be readable for [`pathLen`] bytes.
+@unsafe
+@extern(wasi, name = "path_create_directory", cc = .c)
+pathCreateDirectory :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
+
+/// Removes an empty directory at [`path`] relative to [`dirfd`].
+///
+/// > [!SAFETY]
+/// > [`path`] must be readable for [`pathLen`] bytes.
+@unsafe
+@extern(wasi, name = "path_remove_directory", cc = .c)
+pathRemoveDirectory :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
+
+/// Unlinks a file or symlink at [`path`] relative to [`dirfd`].
+///
+/// > [!SAFETY]
+/// > [`path`] must be readable for [`pathLen`] bytes.
+@unsafe
+@extern(wasi, name = "path_unlink_file", cc = .c)
+pathUnlinkFile :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
+
+/// Renames a path relative to [`oldFd`] to a path relative to [`newFd`].
+///
+/// > [!SAFETY]
+/// > [`oldPath`] and [`newPath`] must be readable for their respective lengths.
+@unsafe
+@extern(wasi, name = "path_rename", cc = .c)
+pathRename :: fn(
+    oldFd: i32,
+    oldPath: Ptr(u8),
+    oldPathLen: usize,
+    newFd: i32,
+    newPath: Ptr(u8),
+    newPathLen: usize,
+) -> u16
+
+/// Queries the current time in nanoseconds of clock [`clockId`] into [`time`].
+///
+/// > [!SAFETY]
+/// > [`time`] must point to writable `u64` storage.
+@unsafe
+@extern(wasi, name = "clock_time_get", cc = .c)
+clockTimeGet :: fn(clockId: u32, precision: u64, time: Ptr(u64)) -> u16
+
+/// Waits for one or more WASI subscriptions (used for monotonic sleep).
+///
+/// > [!SAFETY]
+/// > [`inSub`], [`outEv`], and [`nevents`] must point to valid memory for [`nsubscriptions`] items.
+@unsafe
+@extern(wasi, name = "poll_oneoff", cc = .c)
+pollOneoff :: fn(
+    inSub: Ptr(SubscriptionClock),
+    outEv: Ptr(Event),
+    nsubscriptions: usize,
+    nevents: Ptr(usize),
+) -> u16
+
+/// Queries the count and total byte size of WASI environment variables.
+///
+/// > [!SAFETY]
+/// > [`count`] and [`bufSize`] must point to writable `usize` storage.
+@unsafe
+@extern(wasi, name = "environ_sizes_get", cc = .c)
+environSizesGet :: fn(count: Ptr(usize), bufSize: Ptr(usize)) -> u16
+
+/// Copies WASI environment variable pointers into [`environ`] and NUL-terminated bytes into [`environBuf`].
+///
+/// > [!SAFETY]
+/// > [`environ`] and [`environBuf`] must be large enough for the sizes returned by [`environSizesGet`].
+@unsafe
+@extern(wasi, name = "environ_get", cc = .c)
+environGet :: fn(environ: Ptr(Ptr(u8)), environBuf: Ptr(u8)) -> u16
+
+/// Terminates the WASI process with exit code [`rval`].
+///
+/// > [!SAFETY]
+/// > Never returns; skips destructors.
+@unsafe
+@extern(wasi, name = "proc_exit", cc = .c)
+procExit :: fn(rval: u32)
+
+/// Fills [`buf`] with [`bufLen`] cryptographically secure random bytes.
+///
+/// > [!SAFETY]
+/// > [`buf`] must be valid for writes of [`bufLen`] bytes.
+@unsafe
+@extern(wasi, name = "random_get", cc = .c)
+randomGet :: fn(buf: Ptr(u8), bufLen: usize) -> u16
+
+/// Temporarily yields execution of the calling thread (`sched_yield`).
+///
+/// > [!SAFETY]
+/// > Always safe to invoke on WASI targets.
+@unsafe
+@extern(wasi, name = "sched_yield", cc = .c)
+schedYield :: fn() -> u16

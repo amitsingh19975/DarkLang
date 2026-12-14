@@ -94,3 +94,63 @@ fn env_vars_dirs_and_consts_work() {
         assert_eq!(out.lines().next(), Some("env_ok"), "unexpected output in {mode}: {out}");
     }
 }
+
+#[test]
+fn cross_target_stdlib_check_passes_for_wasi_linux_and_windows() {
+    let src = r#"
+use std.io.{ println }
+use std.time.{ Instant, SystemTime, sleep, Duration }
+use std.sync.{ Mutex, Arc, bounded }
+env :: use std.env
+fs :: use std.fs
+proc :: use std.process
+
+@align(.page)
+PageBuf :: struct {
+    first: u8,
+}
+
+main :: fn() -> i64 {
+    println(env.OS)
+    println(env.ARCH)
+    _ = env.varOr("HOME", "/tmp")
+    _ = Instant.now()
+    _ = SystemTime.now()
+    sleep(Duration.fromMillis(1u64))
+    m := Arc(Mutex(i64)).new(Mutex(i64).new(42))
+    g := m.*.lock()
+    v := g.*
+    g.unlock()
+    ch := bounded(i64, 4)
+    _ = ch.tx.trySend(v)
+    _ = proc.id()
+    p := PageBuf.{ first = 1u8 }
+    return p.first.to(i64)
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("dark-cross-target-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.dk");
+    std::fs::write(&file, src).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for triple in [
+        "wasm32-unknown-wasi",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--check", "--target", triple])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cross-target --check failed for {triple}:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

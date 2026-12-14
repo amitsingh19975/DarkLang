@@ -111,7 +111,10 @@ OsError :: struct {
 extend OsError: PartialEq, Eq {
     /// Returns `true` when both errors have the same kind and raw OS error code.
     @inline
-    eq :: fn(in self, other: in Self) -> bool = self.kindVal == other.kindVal && self.rawVal == other.rawVal
+    eq :: fn(
+        in self,
+        other: in Self,
+    ) -> bool = self.kindVal == other.kindVal && self.rawVal == other.rawVal
 }
 
 extend OsError: Error {
@@ -191,7 +194,9 @@ using #if target().isUnix() && info().linkLibc {
         if code == raw.EXDEV { return .crossDevice }
         if code == raw.EBUSY { return .busy }
         if code == raw.ENOMEM { return .outOfMemory }
-        if code == raw.ENOSYS || code == raw.EOPNOTSUPP || code == raw.ENOTTY { return .unsupported }
+        if code == raw.ENOSYS || code == raw.EOPNOTSUPP || code == raw.ENOTTY {
+            return .unsupported
+        }
         if code == raw.ETIMEDOUT { return .timedOut }
         if code == raw.ECONNRESET { return .connectionReset }
         if code == raw.ECONNREFUSED { return .connectionRefused }
@@ -245,5 +250,42 @@ using #if target().isUnix() && info().linkLibc {
         /// Captures the calling thread's last Win32 error (`GetLastError`) as an [`OsError`].
         @inline
         last :: fn() -> Self = Self.fromRaw((unsafe { raw.GetLastError() }).to(i32, .wrap))
+    }
+} else #if target().os == .wasi {
+    @private(file)
+    classifyWasi :: fn(code: u16) -> OsErrorKind {
+        if code == raw.ERRNO_NOENT { return .notFound }
+        if code == raw.ERRNO_ACCES || code == raw.ERRNO_PERM || code == raw.ERRNO_NOTCAPABLE { return .permissionDenied }
+        if code == raw.ERRNO_EXIST { return .alreadyExists }
+        if code == raw.ERRNO_AGAIN { return .wouldBlock }
+        if code == raw.ERRNO_INVAL { return .invalidInput }
+        if code == raw.ERRNO_BADF { return .invalidFd }
+        if code == raw.ERRNO_PIPE { return .brokenPipe }
+        if code == raw.ERRNO_INTR { return .interrupted }
+        if code == raw.ERRNO_ISDIR { return .isDirectory }
+        if code == raw.ERRNO_NOTDIR { return .notDirectory }
+        if code == raw.ERRNO_NOTEMPTY { return .directoryNotEmpty }
+        if code == raw.ERRNO_NOSPC { return .noSpace }
+        if code == raw.ERRNO_NOMEM { return .outOfMemory }
+        if code == raw.ERRNO_ROFS { return .readOnlyFilesystem }
+        if code == raw.ERRNO_BUSY { return .busy }
+        if code == raw.ERRNO_XDEV { return .crossDevice }
+        if code == raw.ERRNO_NAMETOOLONG { return .nameTooLong }
+        if code == raw.ERRNO_NOSYS || code == raw.ERRNO_NOTSUP { return .unsupported }
+        if code == raw.ERRNO_TIMEDOUT { return .timedOut }
+        return .other
+    }
+
+    extend OsError {
+        /// Wraps a raw WASI `errno` (`u16` widened to `i32`) into a structured [`OsError`].
+        @inline
+        fromRaw :: fn(code: i32) -> Self = OsError.{
+            kindVal = classifyWasi(code.to(u16, .wrap)),
+            rawVal = code,
+        }
+
+        /// Returns an [`OsError`] representing an unspecified WASI error (WASI returns errno directly).
+        @inline
+        last :: fn() -> Self = Self.ofKind(.other)
     }
 }
