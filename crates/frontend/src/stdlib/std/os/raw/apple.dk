@@ -71,6 +71,33 @@ setErrno :: fn(code: i32) {
     unsafe { errnoPtr().write(code) }
 }
 
+// MARK: Darwin ulock (Futex) & sysconf
+
+/// Darwin `ulock` operation: compare 32-bit word at `addr` with `value` and park if equal.
+UL_COMPARE_AND_WAIT :: 1u32
+/// Darwin `ulock` wake flag: wake all parked waiters instead of just one.
+ULF_WAKE_ALL :: 0x0000_0100u32
+/// Darwin `ulock` flag: return `-errno` directly instead of setting thread-local `errno`.
+ULF_NO_ERRNO :: 0x0100_0000u32
+/// `sysconf` selector for the number of online logical CPUs on Darwin (`_SC_NPROCESSORS_ONLN`).
+SC_NPROCESSORS_ONLN :: 58i32
+
+/// Parks the calling thread while `*addr == value` (up to [`timeoutUs`] microseconds, or indefinitely when `0`).
+///
+/// > [!SAFETY]
+/// > [`addr`] must point to a valid, 4-byte-aligned 32-bit word that remains alive while parked.
+@unsafe
+@extern(libc, name = "__ulock_wait", cc = .c)
+ulockWait :: fn(operation: u32, addr: Ptr(u32), value: u64, timeoutUs: u32) -> i32
+
+/// Wakes one (or all with [`ULF_WAKE_ALL`]) threads parked on [`addr`].
+///
+/// > [!SAFETY]
+/// > [`addr`] must point to a valid, 4-byte-aligned 32-bit word.
+@unsafe
+@extern(libc, name = "__ulock_wake", cc = .c)
+ulockWake :: fn(operation: u32, addr: Ptr(u32), wakeValue: u64) -> i32
+
 // MARK: Open Flags & fcntl Commands
 
 /// Special `dirfd` value indicating the current working directory (`AT_FDCWD`).

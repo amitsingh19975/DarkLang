@@ -72,6 +72,40 @@ setErrno :: fn(code: i32) {
     unsafe { errnoPtr().write(code) }
 }
 
+// MARK: Linux Futex & sysconf
+
+/// Linux `futex` op: park if `*uaddr == val` (process-private).
+FUTEX_WAIT_PRIVATE :: 128i32
+/// Linux `futex` op: wake up to `val` waiters (process-private).
+FUTEX_WAKE_PRIVATE :: 129i32
+/// `sysconf` selector for the number of online logical CPUs on Linux (`_SC_NPROCESSORS_ONLN`).
+SC_NPROCESSORS_ONLN :: 84i32
+
+/// Linux `SYS_futex` syscall number for the active architecture.
+SYS_FUTEX :: #if target().arch == .x86_64 {
+    202isize
+} else #if target().arch == .aarch64 || target().arch == .riscv64 {
+    98isize
+} else {
+    240isize
+}
+
+/// Invokes Linux `futex(uaddr, futex_op, val, timeout, uaddr2, val3)` via libc `syscall`.
+///
+/// > [!SAFETY]
+/// > [`uaddr`] must point to a valid, 4-byte-aligned 32-bit word; [`timeout`] must be null or point to a valid `TimeSpec`.
+@unsafe
+@extern(libc, name = "syscall", cc = .c)
+futexSyscall :: fn(
+    num: isize,
+    uaddr: Ptr(u32),
+    op: i32,
+    val: u32,
+    timeout: Ptr(u8),
+    uaddr2: Ptr(u32),
+    val3: u32,
+) -> isize
+
 // MARK: Open Flags & fcntl Commands
 
 /// Special `dirfd` value indicating the current working directory (`AT_FDCWD`).

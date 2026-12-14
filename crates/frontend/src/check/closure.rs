@@ -1689,7 +1689,16 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Dependent { .. }) {
             return Visit::Done(self.s.types.deferred());
         }
-        let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(ty) {
+        let eff_ty = match self.s.types.get(ty) {
+            Type::Param { owner, index } if *owner == self.me => self
+                .header
+                .params
+                .get(*index as usize)
+                .and_then(|p| p.some_fn)
+                .unwrap_or(ty),
+            _ => ty,
+        };
+        let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(eff_ty) {
             Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, *result),
             _ => {
                 if ty == self.s.types.error() {

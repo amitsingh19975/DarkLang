@@ -1,0 +1,344 @@
+//! Native OS threads ([`spawn`], [`spawnWith`], [`scope`], [`Scope`], [`JoinHandle`], [`sleep`], [`yieldNow`], [`availableParallelism`]).
+//!
+//! Backed by `pthread` on POSIX platforms (macOS, Linux, Android, BSD) and `CreateThread` on Windows.
+//!
+//! # Examples
+//!
+//! ```dark check
+//! thread :: use std.thread
+//!
+//! handle := thread.spawn { 40 + 2 }
+//! assert(handle.join() == 42)
+//! ```
+
+use std.allocator.{ Align, Allocator }
+use std.collections.vec.{ Vec }
+use std.context.{ Context, context }
+use std.core.assert.{ panic }
+use std.core.base
+use std.core.compiler.{ target, info }
+use std.core.dyn.{ Dyn }
+use std.core.loc.{ Loc }
+use std.core.marker.{ Move, Send, Sync }
+use std.core.mem.{ Uninit, sizeOf, forget }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.core.time.{ Duration }
+raw :: use std.os.raw
+time :: use std.time
+
+@private(file)
+ThreadPacket :: struct($A: type, $F: type, $R: type) {
+    entry: Uninit(F),
+    ctx: Context,
+    payload: Uninit(A),
+    result: Uninit(R),
+}
+
+@private(file)
+ClosurePacket :: struct($F: type, $R: type) {
+    entry: Uninit(F),
+    ctx: Context,
+    result: Uninit(R),
+}
+
+/// Owned handle to a spawned OS thread returning a value of type `T`.
+///
+/// Call [`JoinHandle.join`] to wait for the thread to finish and retrieve its return value.
+/// Dropping a [`JoinHandle`] without joining detaches the thread so OS resources are not leaked.
+JoinHandle :: struct($T: type) {
+    @private(file)
+    osHandle: usize,
+    @private(file)
+    resultPtr: Ptr(Uninit(T)),
+    @private(file)
+    packetPtr: Ptr(u8),
+    @private(file)
+    packetSize: usize,
+    @private(file)
+    packetAlign: Align,
+    @private(file)
+    alloc: Dyn(Allocator),
+    @private(file)
+    joined: bool,
+}
+
+extend JoinHandle($T): Send where Send(T) {}
+extend JoinHandle($T): Sync where Send(T) {}
+
+extend JoinHandle($T) {
+    /// Blocks until the spawned thread finishes, frees its packet, and returns its result.
+    @inline
+    join :: fn(move self) -> T
+    where Move(T) {
+        #if target().isUnix() && info().linkLibc {
+            _ = unsafe { raw.pthreadJoin(self.osHandle, Ptr(Ptr(u8)).fromAddr(0u64)) }
+        } else #if target().isWindows() {
+            h := unsafe { Ptr(u8).fromAddr(self.osHandle.to(u64)) }
+            _ = unsafe { raw.WaitForSingleObject(h, raw.INFINITE) }
+            _ = unsafe { raw.CloseHandle(h) }
+        }
+        val := unsafe { self.resultPtr.cast(T).read() }
+        unsafe {
+            alloc := self.alloc
+            buf := Slice(u8).fromRaw(self.packetPtr, self.packetSize)
+            alloc.free(buf, self.packetAlign)
+        }
+        forget(move self)
+        return val
+    }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        if !self.joined {
+            #if target().isUnix() && info().linkLibc {
+                _ = unsafe { raw.pthreadJoin(self.osHandle, Ptr(Ptr(u8)).fromAddr(0u64)) }
+            } else #if target().isWindows() {
+                h := unsafe { Ptr(u8).fromAddr(self.osHandle.to(u64)) }
+                _ = unsafe { raw.WaitForSingleObject(h, raw.INFINITE) }
+                _ = unsafe { raw.CloseHandle(h) }
+            }
+            unsafe {
+                alloc := self.alloc
+                buf := Slice(u8).fromRaw(self.packetPtr, self.packetSize)
+                alloc.free(buf, self.packetAlign)
+            }
+        }
+    }
+}
+
+/// Spawns a new OS thread running [`f`] with owned argument [`arg`], returning a [`JoinHandle`].
+@inline
+spawnWith :: fn(arg: move $A, f: move some fn(move A) -> $R, at: Loc = #loc) -> JoinHandle(R)
+where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type) {
+    F :: f.Type
+    Pkt :: ThreadPacket(A, F, R)
+    alloc := context.allocator
+    buf := match alloc.alloc(sizeOf(Pkt), Align.of(Pkt), at = at) {
+        .some(b) => b,
+        .none => panic("thread.spawnWith allocation failed (out of memory)", at = at),
+    }
+    pkt := buf.asPtr().cast(Pkt)
+    unsafe {
+        pkt.write(Pkt.{
+            entry = Uninit(F).uninit(),
+            ctx = context,
+            payload = Uninit(A).uninit(),
+            result = Uninit(R).uninit(),
+        })
+        Ptr.of(pkt.*.entry).cast(F).write(move f)
+        Ptr.of(pkt.*.payload).cast(A).write(move arg)
+    }
+
+    #if target().isUnix() && info().linkLibc {
+        trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
+            p := rawPtr.cast(ThreadPacket(A, f.Type, R))
+            context = unsafe { p.*.ctx }
+            a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
+            fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
+            res := fnVal(a)
+            unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
+            return unsafe { Ptr(u8).fromAddr(0u64) }
+        }
+        tid: usize = 0usize
+        rc := unsafe { raw.pthreadCreate(Ptr.of(tid), Ptr(u8).fromAddr(0u64), trampoline, pkt.cast(u8)) }
+        if rc != 0i32 {
+            panic("pthread_create failed", at = at)
+        }
+        return .{
+            osHandle = tid,
+            resultPtr = unsafe { Ptr.of(pkt.*.result) },
+            packetPtr = pkt.cast(u8),
+            packetSize = sizeOf(Pkt),
+            packetAlign = Align.of(Pkt),
+            alloc = alloc,
+            joined = false,
+        }
+    } else #if target().isWindows() {
+        trampoline: @contextless fn.thin(Ptr(u8)) -> u32 = fn(rawPtr: Ptr(u8)) -> u32 {
+            p := rawPtr.cast(ThreadPacket(A, f.Type, R))
+            context = unsafe { p.*.ctx }
+            a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
+            fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
+            res := fnVal(a)
+            unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
+            return 0u32
+        }
+        h := unsafe {
+            raw.CreateThread(Ptr(u8).fromAddr(0u64), 0usize, trampoline, pkt.cast(u8), 0u32, Ptr(u32).fromAddr(0u64))
+        }
+        if h.addr() == 0u64 {
+            panic("CreateThread failed", at = at)
+        }
+        return .{
+            osHandle = h.addr().to(usize),
+            resultPtr = unsafe { Ptr.of(pkt.*.result) },
+            packetPtr = pkt.cast(u8),
+            packetSize = sizeOf(Pkt),
+            packetAlign = Align.of(Pkt),
+            alloc = alloc,
+            joined = false,
+        }
+    } else {
+        panic("OS threads are not supported on this target", at = at)
+    }
+}
+
+@private(file)
+@inline
+spawnClosure :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
+where Move(R) {
+    F :: f.Type
+    Pkt :: ClosurePacket(F, R)
+    alloc := context.allocator
+    buf := match alloc.alloc(sizeOf(Pkt), Align.of(Pkt), at = at) {
+        .some(b) => b,
+        .none => panic("thread.spawn allocation failed (out of memory)", at = at),
+    }
+    pkt := buf.asPtr().cast(Pkt)
+    unsafe {
+        pkt.write(Pkt.{
+            entry = Uninit(F).uninit(),
+            ctx = context,
+            result = Uninit(R).uninit(),
+        })
+        Ptr.of(pkt.*.entry).cast(F).write(move f)
+    }
+
+    #if target().isUnix() && info().linkLibc {
+        trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
+            p := rawPtr.cast(ClosurePacket(f.Type, R))
+            context = unsafe { p.*.ctx }
+            fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
+            res := fnVal()
+            unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
+            return unsafe { Ptr(u8).fromAddr(0u64) }
+        }
+        tid: usize = 0usize
+        rc := unsafe { raw.pthreadCreate(Ptr.of(tid), Ptr(u8).fromAddr(0u64), trampoline, pkt.cast(u8)) }
+        if rc != 0i32 {
+            panic("pthread_create failed", at = at)
+        }
+        return .{
+            osHandle = tid,
+            resultPtr = unsafe { Ptr.of(pkt.*.result) },
+            packetPtr = pkt.cast(u8),
+            packetSize = sizeOf(Pkt),
+            packetAlign = Align.of(Pkt),
+            alloc = alloc,
+            joined = false,
+        }
+    } else #if target().isWindows() {
+        trampoline: @contextless fn.thin(Ptr(u8)) -> u32 = fn(rawPtr: Ptr(u8)) -> u32 {
+            p := rawPtr.cast(ClosurePacket(f.Type, R))
+            context = unsafe { p.*.ctx }
+            fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
+            res := fnVal()
+            unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
+            return 0u32
+        }
+        h := unsafe {
+            raw.CreateThread(Ptr(u8).fromAddr(0u64), 0usize, trampoline, pkt.cast(u8), 0u32, Ptr(u32).fromAddr(0u64))
+        }
+        if h.addr() == 0u64 {
+            panic("CreateThread failed", at = at)
+        }
+        return .{
+            osHandle = h.addr().to(usize),
+            resultPtr = unsafe { Ptr.of(pkt.*.result) },
+            packetPtr = pkt.cast(u8),
+            packetSize = sizeOf(Pkt),
+            packetAlign = Align.of(Pkt),
+            alloc = alloc,
+            joined = false,
+        }
+    } else {
+        panic("OS threads are not supported on this target", at = at)
+    }
+}
+
+/// Spawns a new OS thread running a `Send` closure [`f`], returning a [`JoinHandle`].
+///
+/// Zero-capture closures (`thread.spawn { ... }`) and `move` closures whose captured values
+/// are all `Send` (`thread.spawn move { ... }`) are accepted.
+@inline
+spawn :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
+where Send(f.Type) && Move(R) && Send(R) = spawnClosure(move f, at = at)
+
+/// A thread scope that automatically joins every thread spawned on it before [`scope`] returns.
+///
+/// Scoped threads may borrow `Sync` stack data (including `: ~Move` primitives like `Mutex`,
+/// `RwLock`, `Barrier`, `Latch`, `Semaphore`, `Condvar`, and `Atomic`) with zero heap allocation
+/// for the shared state.
+Scope :: struct: ~Move {
+    @private(file)
+    handles: Vec(JoinHandle(())),
+}
+
+extend Scope {
+    /// Spawns a scoped thread running [`f`]. The thread is automatically joined before the
+    /// enclosing [`scope`] call returns.
+    @inline
+    spawn :: fn(inout self, f: move some fn(), at: Loc = #loc)
+    where Sync(f.Type) {
+        h := spawnClosure(move f, at = at)
+        self.handles.push(move h)
+    }
+
+    @private(file)
+    joinAll :: fn(inout self) {
+        while self.handles.len() > 0usize {
+            h := self.handles.pop() ?? break
+            h.join()
+        }
+    }
+}
+
+/// Runs [`f`] with a [`Scope`] for spawning stack-borrowing threads, joining every spawned
+/// thread before returning [`f`]'s result.
+@inline
+scope :: fn(f: fn(inout Scope) -> $R) -> R
+where Move(R) {
+    s := Scope.{ handles = Vec(JoinHandle(())).new() }
+    res := f(inout s)
+    s.joinAll()
+    return res
+}
+
+/// Suspends the calling thread for at least [`duration`].
+@inline
+sleep :: fn(duration: Duration) {
+    time.sleep(duration)
+}
+
+/// Yields the calling thread's remaining timeslice to the OS scheduler.
+@inline
+yieldNow :: fn() {
+    #if target().isUnix() && info().linkLibc {
+        _ = unsafe { raw.schedYield() }
+    } else #if target().isWindows() {
+        _ = unsafe { raw.SwitchToThread() }
+    }
+}
+
+/// Returns the number of online hardware threads available to this process (at least `1`).
+@inline
+availableParallelism :: fn() -> usize {
+    #if (target().isApple() || target().os == .linux || target().os == .android) && info().linkLibc {
+        n := unsafe { raw.sysconf(raw.SC_NPROCESSORS_ONLN) }
+        return if n > 0isize { n.to(usize) } else { 1usize }
+    } else {
+        return 1usize
+    }
+}
+
+/// Returns an opaque identifier for the calling OS thread.
+@inline
+currentId :: fn() -> usize {
+    #if target().isUnix() && info().linkLibc {
+        return unsafe { raw.pthreadSelf() }
+    } else {
+        return 0usize
+    }
+}

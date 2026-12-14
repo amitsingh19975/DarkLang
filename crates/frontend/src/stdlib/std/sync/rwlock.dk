@@ -1,0 +1,291 @@
+//! Reader-writer locks ([`RawRwLock`], [`RwLock`], [`ReadGuard`], and [`WriteGuard`]).
+//!
+//! Allows many concurrent readers or one exclusive writer, backed by two 4-byte `Atomic(u32)`
+//! futex words with writer-preference (new readers yield when a writer is waiting, preventing
+//! writer starvation).
+
+futex :: use .futex
+use std.core.atomic.{ Atomic, Ordering, spinLoopHint }
+use std.core.base
+use std.core.deref.{ Deref }
+use std.core.marker.{ Move }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+
+@private(file)
+WRITE_LOCKED :: 0x8000_0000u32
+@private(file)
+WRITER_WAITING :: 0x4000_0000u32
+@private(file)
+READER_MASK :: 0x3FFF_FFFFu32
+@private(file)
+SPIN_LIMIT :: 40u32
+
+/// Bare futex-backed reader-writer lock with writer-preference.
+RawRwLock :: struct: ~Move {
+    /// Bit 31: write-locked, bit 30: writer waiting, bits 0..29: active reader count.
+    @private(file)
+    state: Atomic(u32),
+    /// Futex word woken when the last reader or writer finishes while a writer is waiting.
+    @private(file)
+    writerWake: Atomic(u32),
+}
+
+extend RawRwLock {
+    /// Creates a new unlocked [`RawRwLock`].
+    @inline(.always)
+    new :: fn() -> Self = .{
+        state = Atomic(u32).new(0u32),
+        writerWake = Atomic(u32).new(0u32),
+    }
+
+    /// Attempts to acquire a shared read lock without blocking.
+    @inline(.always)
+    tryRead :: fn(in self) -> bool {
+        cur := self.state.load(.relaxed)
+        while (cur & (WRITE_LOCKED | WRITER_WAITING)) == 0u32 && (cur & READER_MASK) < READER_MASK {
+            match self.state.compareExchangeWeak(cur, cur + 1u32, .acquire, .relaxed) {
+                .ok(_) => return true,
+                .err(actual) => { cur = actual },
+            }
+        }
+        return false
+    }
+
+    /// Acquires a shared read lock, blocking if a writer holds or is waiting for the lock.
+    @inline(.always)
+    readLock :: fn(in self) {
+        if self.tryRead() {
+            return
+        }
+        self.readLockContended()
+    }
+
+    @private(file)
+    @inline(.never)
+    readLockContended :: fn(in self) {
+        while true {
+            spins: u32 = 0u32
+            cur := self.state.load(.relaxed)
+            while (cur & (WRITE_LOCKED | WRITER_WAITING)) != 0u32 && spins < SPIN_LIMIT {
+                spinLoopHint()
+                spins += 1u32
+                cur = self.state.load(.relaxed)
+            }
+            if (cur & (WRITE_LOCKED | WRITER_WAITING)) == 0u32 && (cur & READER_MASK) < READER_MASK {
+                if self.state.compareExchangeWeak(cur, cur + 1u32, .acquire, .relaxed) is .ok(_) {
+                    return
+                }
+                continue
+            }
+            futex.wait(self.state, cur)
+        }
+    }
+
+    /// Releases a shared read lock, waking a waiting writer if this was the last active reader.
+    @inline(.always)
+    readUnlock :: fn(in self) {
+        prev := self.state.fetchSub(1u32, .release)
+        if (prev & READER_MASK) == 1u32 && (prev & WRITER_WAITING) != 0u32 {
+            self.wakeWriter()
+        }
+    }
+
+    /// Attempts to acquire an exclusive write lock without blocking.
+    @inline(.always)
+    tryWrite :: fn(in self) -> bool =
+        self.state.compareExchange(0u32, WRITE_LOCKED, .acquire, .relaxed) is .ok(_)
+
+    /// Acquires an exclusive write lock, blocking until all active readers and writers finish.
+    @inline(.always)
+    writeLock :: fn(in self) {
+        if self.state.compareExchangeWeak(0u32, WRITE_LOCKED, .acquire, .relaxed) is .ok(_) {
+            return
+        }
+        self.writeLockContended()
+    }
+
+    @private(file)
+    @inline(.never)
+    writeLockContended :: fn(in self) {
+        while true {
+            cur := self.state.load(.relaxed)
+            // If no readers and no writer hold the lock, grab WRITE_LOCKED (clearing WRITER_WAITING).
+            if (cur & (WRITE_LOCKED | READER_MASK)) == 0u32 {
+                if self.state.compareExchangeWeak(cur, WRITE_LOCKED, .acquire, .relaxed) is .ok(_) {
+                    return
+                }
+                continue
+            }
+            // Announce that a writer is waiting so new readers do not starve us.
+            if (cur & WRITER_WAITING) == 0u32 {
+                _ = self.state.compareExchangeWeak(cur, cur | WRITER_WAITING, .relaxed, .relaxed)
+                continue
+            }
+            seq := self.writerWake.load(.acquire)
+            // Re-check before parking to avoid lost wakeup.
+            if (self.state.load(.relaxed) & (WRITE_LOCKED | READER_MASK)) == 0u32 {
+                continue
+            }
+            futex.wait(self.writerWake, seq)
+        }
+    }
+
+    /// Releases an exclusive write lock and wakes waiting writers and readers.
+    @inline(.always)
+    writeUnlock :: fn(in self) {
+        prev := self.state.fetchAnd(~WRITE_LOCKED, .release)
+        if (prev & WRITER_WAITING) != 0u32 {
+            self.wakeWriter()
+        }
+        self.wakeReaders()
+    }
+
+    @private(file)
+    @inline(.never)
+    wakeWriter :: fn(in self) {
+        _ = self.writerWake.fetchAdd(1u32, .release)
+        futex.wakeOne(self.writerWake)
+    }
+
+    @private(file)
+    @inline(.never)
+    wakeReaders :: fn(in self) {
+        futex.wakeAll(self.state)
+    }
+}
+
+/// Reader-writer lock protecting an inline value of type `T`.
+RwLock :: struct($T: type): ~Move {
+    @private(file)
+    raw: RawRwLock,
+    @private(file)
+    value: T,
+}
+
+extend RwLock($T): Send where Send(T) {}
+extend RwLock($T): Sync where Send(T) && Sync(T) {}
+
+/// RAII shared-read guard returned by [`RwLock.read`] and [`RwLock.tryRead`].
+ReadGuard :: struct($T: type): ~Send {
+    @private(file)
+    raw: Ptr(RawRwLock),
+    @private(file)
+    data: Ptr(T),
+}
+
+extend ReadGuard($T): Sync where Sync(T) {}
+
+extend ReadGuard($T) {
+    @inline(.always)
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.raw.*.readUnlock() }
+    }
+}
+
+extend ReadGuard($T): Deref {
+    /// Borrows the locked value immutably (`g.*`, `g.field`, `g.method()`).
+    @inline(.always)
+    deref :: fn(in self) -> in T = unsafe { self.data.* }
+}
+
+/// RAII exclusive-write guard returned by [`RwLock.write`] and [`RwLock.tryWrite`].
+WriteGuard :: struct($T: type): ~Send {
+    @private(file)
+    raw: Ptr(RawRwLock),
+    @private(file)
+    data: Ptr(T),
+}
+
+extend WriteGuard($T): Sync where Sync(T) {}
+
+extend WriteGuard($T) {
+    @inline(.always)
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.raw.*.writeUnlock() }
+    }
+}
+
+extend WriteGuard($T): Deref {
+    /// Borrows the locked value immutably.
+    @inline(.always)
+    deref :: fn(in self) -> in T = unsafe { self.data.* }
+
+    /// Borrows the locked value mutably (`g.* = v`, `g.field = v`, `g.mutMethod()`).
+    @inline(.always)
+    deref :: fn(inout self) -> inout T = unsafe { self.data.* }
+}
+
+extend RwLock($T) {
+    /// Creates a new unlocked [`RwLock`] protecting [`value`].
+    @inline(.always)
+    new :: fn(value: move T) -> Self
+    where Move(T) = .{
+        raw = RawRwLock.new(),
+        value = value,
+    }
+
+    /// Acquires a shared read lock and returns an RAII [`ReadGuard`].
+    @inline(.always)
+    read :: fn(in self) -> ReadGuard(T) {
+        self.raw.readLock()
+        return .{ raw = Ptr.of(self.raw), data = Ptr.of(self.value) }
+    }
+
+    /// Attempts to acquire a shared read lock without blocking.
+    @inline(.always)
+    tryRead :: fn(in self) -> Option(ReadGuard(T)) {
+        if !self.raw.tryRead() {
+            return .none
+        }
+        return .some(.{ raw = Ptr.of(self.raw), data = Ptr.of(self.value) })
+    }
+
+    /// Acquires an exclusive write lock and returns an RAII [`WriteGuard`].
+    @inline(.always)
+    write :: fn(in self) -> WriteGuard(T) {
+        self.raw.writeLock()
+        return .{ raw = Ptr.of(self.raw), data = Ptr.of(self.value) }
+    }
+
+    /// Attempts to acquire an exclusive write lock without blocking.
+    @inline(.always)
+    tryWrite :: fn(in self) -> Option(WriteGuard(T)) {
+        if !self.raw.tryWrite() {
+            return .none
+        }
+        return .some(.{ raw = Ptr.of(self.raw), data = Ptr.of(self.value) })
+    }
+
+    /// Acquires a shared read lock, invokes [`f`] with immutable access, and unlocks on exit.
+    @inline
+    readWith :: fn(in self, f: inout fn(in T) -> $R) -> R {
+        self.raw.readLock()
+        defer self.raw.readUnlock()
+        return f(self.value)
+    }
+
+    /// Acquires an exclusive write lock, invokes [`f`] with mutable access, and unlocks on exit.
+    @inline
+    writeWith :: fn(in self, f: inout fn(inout T) -> $R) -> R {
+        self.raw.writeLock()
+        defer self.raw.writeUnlock()
+        data := Ptr.of(self.value)
+        return unsafe { f(&data.*) }
+    }
+
+    /// Returns mutable access to the inner value without locking when `self` is exclusively held.
+    @inline(.always)
+    getMut :: fn(inout self) -> inout T = self.value
+
+    /// Replaces the inner value without locking when `self` is exclusively held, returning the previous value.
+    @inline(.always)
+    replace :: fn(inout self, value: move T) -> T
+    where Move(T) {
+        old := unsafe { Ptr.of(self.value).read() }
+        unsafe { Ptr.of(self.value).write(move value) }
+        return old
+    }
+}

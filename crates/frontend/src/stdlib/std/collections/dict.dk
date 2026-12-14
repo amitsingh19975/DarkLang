@@ -163,6 +163,9 @@ Dict :: struct($K: type, $V: type) {
     alloc: Dyn(Allocator),
 }
 
+extend Dict($K, $V): Send where Send(K) && Send(V) {}
+extend Dict($K, $V): Sync where Sync(K) && Sync(V) {}
+
 extend Dict($K, $V) {
     /// Creates an empty [`Dict`] bound to `context.allocator` without allocating memory.
     @inline

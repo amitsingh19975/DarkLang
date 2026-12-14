@@ -174,6 +174,8 @@ pub struct Param {
     pub bound: Option<EntityId>,
     /// Trait arguments supplied on `some Trait(args...)` or `$T: Trait(args...)` (empty for unparameterized traits).
     pub bound_args: Box<[CtValue]>,
+    /// `f: some fn(A) -> R`: the expected function signature bound on a generic value-closure parameter (`p.ty` is `Type::Param`).
+    pub some_fn: Option<TypeId>,
     /// `x: $T`: the binder's name, which the rest of the signature uses.
     pub binder: Option<IdentifierId>,
     /// Variadic specification when `kind == ParamKind::Pack`.
@@ -531,6 +533,8 @@ pub struct RecordInvariant {
 pub enum TypeMarkerCheck {
     Sized,
     Move,
+    Send,
+    Sync,
     Pod,
     Zst,
     ZeroValid,
@@ -544,6 +548,8 @@ impl TypeMarkerCheck {
         match self {
             Self::Sized => "Sized",
             Self::Move => "Move",
+            Self::Send => "Send",
+            Self::Sync => "Sync",
             Self::Pod => "Pod",
             Self::Zst => "Zst",
             Self::ZeroValid => "ZeroValid",
@@ -564,8 +570,12 @@ pub struct RecordHeader {
     pub copy: bool,
     /// Explicit `: ~Copy` opt-out on the declaration (move-only even without `@drop`).
     pub no_copy: bool,
-    /// Explicit `: Pinned` on the declaration (address-pinned: no move, no copy).
+    /// Explicit `: ~Move` on the declaration (address-pinned: no move, no copy).
     pub pinned: bool,
+    /// Explicit `: ~Send` opt-out on the declaration (cannot be transferred across threads).
+    pub no_send: bool,
+    /// Explicit `: ~Sync` opt-out on the declaration (cannot be shared across threads).
+    pub no_sync: bool,
     /// Additional marker assertions checked once layout/flags are computed at `EntityStage::Sized`.
     pub marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     pub fields: Vec<Field>,
@@ -723,8 +733,12 @@ pub struct EnumHeader {
     pub copy: bool,
     /// Explicit `: ~Copy` opt-out on the declaration (move-only even without `@drop`).
     pub no_copy: bool,
-    /// Explicit `: Pinned` on the declaration (address-pinned: no move, no copy).
+    /// Explicit `: ~Move` on the declaration (address-pinned: no move, no copy).
     pub pinned: bool,
+    /// Explicit `: ~Send` opt-out on the declaration (cannot be transferred across threads).
+    pub no_send: bool,
+    /// Explicit `: ~Sync` opt-out on the declaration (cannot be shared across threads).
+    pub no_sync: bool,
     /// Additional marker assertions checked once layout/flags are computed at `EntityStage::Sized`.
     pub marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     pub variants: Vec<Variant>,
@@ -1039,6 +1053,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             default_val,
                             bound: None,
                             bound_args: Box::new([]),
+                            some_fn: None,
                             binder: None,
                             variadic: None,
                             from: SmallVec::new(),
@@ -1127,6 +1142,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                                 default_val: None,
                                 bound: None,
                                 bound_args: Box::new([]),
+                                some_fn: None,
                                 binder: None,
                                 variadic: None,
                                 from: SmallVec::new(),
@@ -1233,6 +1249,14 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         f.inferred_access = prev_acc;
                         res?
                     };
+                    let is_some_fn_param = tree.kind(ty_node) == K::SomeType
+                        && tree.kind(tree.child(ty_node, 0)) == K::FnType;
+                    let (raw_ty, some_fn) =
+                        if is_some_fn_param && matches!(f.s.types.get(raw_ty), Type::Fn { .. }) {
+                            (f.s.types.intern(Type::Param { owner: e, index: index as u16 }), Some(raw_ty))
+                        } else {
+                            (raw_ty, None)
+                        };
                     let default = Some(default_node).filter(|&d| tree.kind(d) != K::None);
                     let (ty, variadic) = if is_variadic {
                         if seen_variadic {
@@ -1349,6 +1373,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         default_val: None,
                         bound,
                         bound_args,
+                        some_fn,
                         binder,
                         variadic,
                         from: SmallVec::new(),
@@ -1375,6 +1400,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         default_val: None,
                         bound: None,
                         bound_args: Box::new([]),
+                        some_fn: None,
                         binder: None,
                         variadic: None,
                         from: SmallVec::new(),
@@ -1464,7 +1490,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                 } else {
                     Box::new([])
                 };
-                Some(f.s.types.intern(Type::SomeFn { owner: e, args: sf_args, params: fp, result: fr }))
+                Some(f.s.types.intern(Type::SomeFn { owner: e, args: sf_args, closure: None, params: fp, result: fr }))
             } else {
                 Some(raw_res)
             }
@@ -2483,12 +2509,16 @@ struct TypeClauses {
     no_copy_node: Option<NodeId>,
     pinned: bool,
     pinned_node: Option<NodeId>,
+    no_send: bool,
+    no_send_node: Option<NodeId>,
+    no_sync: bool,
+    no_sync_node: Option<NodeId>,
     marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     tag: Option<TypeId>,
     raw: Option<TypeId>,
 }
 
-/// Recognizes one of the built-in marker assertion names (`Sized`, `Movable`, `Pod`, `Zst`,
+/// Recognizes one of the built-in marker assertion names (`Sized`, `Move`, `Send`, `Sync`, `Pod`, `Zst`,
 /// `ZeroValid`, `NoPadding`, `AllBitPatternsValid`, `NeedsDrop`) on a `struct` / `enum` header.
 fn match_type_marker_clause(f: &Folder<'_>, file: FileId, n: NodeId) -> Option<TypeMarkerCheck> {
     let tree = f.tree(file);
@@ -2501,6 +2531,8 @@ fn match_type_marker_clause(f: &Folder<'_>, file: FileId, n: NodeId) -> Option<T
     match tokens.get_token_text(tok).as_ref() {
         "Sized" => Some(TypeMarkerCheck::Sized),
         "Move" => Some(TypeMarkerCheck::Move),
+        "Send" => Some(TypeMarkerCheck::Send),
+        "Sync" => Some(TypeMarkerCheck::Sync),
         "Pod" => Some(TypeMarkerCheck::Pod),
         "Zst" => Some(TypeMarkerCheck::Zst),
         "ZeroValid" => Some(TypeMarkerCheck::ZeroValid),
@@ -2561,8 +2593,58 @@ fn is_move_clause_name(f: &mut Folder<'_>, env: &Env, n: NodeId) -> Result<bool,
     Ok(false)
 }
 
-/// Parses `: Copy`, `: ~Copy`, `: Move`, `: ~Move`, marker assertions, and (for `enum`) backing integer tag types
-/// from a `K::Supers` clause, and rejects the removed `@copy` attribute with an actionable auto-fix.
+/// Checks if CST node `n` names the built-in `Send` trait (either bare `Send` or resolving to `well_known.send_trait`).
+fn is_send_clause_name(f: &mut Folder<'_>, env: &Env, n: NodeId) -> Result<bool, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    if tree.kind(n) == K::Name
+        && let Some(tok) = tree.token(n)
+        && tokens.get_token_text(tok) == "Send"
+    {
+        return Ok(true);
+    }
+    if let Some(send_tr) = f.s.well_known.send_trait {
+        match f.fold(env, n) {
+            Ok(CtValue::Function(id)) if id == send_tr => return Ok(true),
+            Ok(CtValue::Type(t))
+                if matches!(f.s.types.get(t), Type::Nominal { entity, .. } if *entity == send_tr) =>
+            {
+                return Ok(true);
+            }
+            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// Checks if CST node `n` names the built-in `Sync` trait (either bare `Sync` or resolving to `well_known.sync_trait`).
+fn is_sync_clause_name(f: &mut Folder<'_>, env: &Env, n: NodeId) -> Result<bool, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    if tree.kind(n) == K::Name
+        && let Some(tok) = tree.token(n)
+        && tokens.get_token_text(tok) == "Sync"
+    {
+        return Ok(true);
+    }
+    if let Some(sync_tr) = f.s.well_known.sync_trait {
+        match f.fold(env, n) {
+            Ok(CtValue::Function(id)) if id == sync_tr => return Ok(true),
+            Ok(CtValue::Type(t))
+                if matches!(f.s.types.get(t), Type::Nominal { entity, .. } if *entity == sync_tr) =>
+            {
+                return Ok(true);
+            }
+            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// Parses `: Copy`, `: ~Copy`, `: Move`, `: ~Move`, `: Send`, `: ~Send`, `: Sync`, `: ~Sync`, marker assertions,
+/// and (for `enum`) backing integer tag types from a `K::Supers` clause, and rejects the removed `@copy` attribute.
 fn parse_type_clauses(
     f: &mut Folder<'_>,
     env: &Env,
@@ -2578,6 +2660,10 @@ fn parse_type_clauses(
         no_copy_node: None,
         pinned: false,
         pinned_node: None,
+        no_send: false,
+        no_send_node: None,
+        no_sync: false,
+        no_sync_node: None,
         marker_checks: SmallVec::new(),
         tag: None,
         raw: None,
@@ -2656,6 +2742,12 @@ fn parse_type_clauses(
             } else if is_move_clause_name(f, env, inner)? {
                 out.pinned = true;
                 out.pinned_node = Some(item);
+            } else if is_send_clause_name(f, env, inner)? {
+                out.no_send = true;
+                out.no_send_node = Some(item);
+            } else if is_sync_clause_name(f, env, inner)? {
+                out.no_sync = true;
+                out.no_sync_node = Some(item);
             } else {
                 let at = f.tree(env.file).span(item).start_index();
                 f.problems.push(Located {
@@ -2666,8 +2758,12 @@ fn parse_type_clauses(
                         message: AnnotatedString::builder()
                             .text("only ")
                             .syntax(|s| s.ty("Copy"))
-                            .text(" and ")
+                            .text(", ")
                             .syntax(|s| s.ty("Move"))
+                            .text(", ")
+                            .syntax(|s| s.ty("Send"))
+                            .text(", and ")
+                            .syntax(|s| s.ty("Sync"))
                             .text(" can be negated with ")
                             .syntax(|s| s.operator("~"))
                             .text(" on a type declaration")
@@ -2678,9 +2774,12 @@ fn parse_type_clauses(
                         help: AnnotatedString::builder()
                             .text("use ")
                             .syntax(|s| s.operator("~").ty("Copy"))
-                            .text(" for move-only types, or ")
+                            .text(", ")
                             .syntax(|s| s.operator("~").ty("Move"))
-                            .text(" for address-pinned non-movable types")
+                            .text(", ")
+                            .syntax(|s| s.operator("~").ty("Send"))
+                            .text(", or ")
+                            .syntax(|s| s.operator("~").ty("Sync"))
                             .build(),
                         note: None,
                         fix: None,
@@ -2824,6 +2923,88 @@ fn parse_type_clauses(
                     .syntax(|s| s.ty("Move"))
                     .text(" or ")
                     .syntax(|s| s.operator("~").ty("Move"))
+                    .build(),
+                note,
+                fix: None,
+            },
+        });
+    }
+
+    if out.no_send
+        && let Some(&(_, send_node)) = out.marker_checks.iter().find(|&&(m, _)| m == TypeMarkerCheck::Send)
+    {
+        let at = f.tree(env.file).span(send_node).start_index();
+        let note = out.no_send_node.map(|pn| {
+            (
+                f.tree(env.file).span(pn).start_index(),
+                Some(pn),
+                AnnotatedString::builder()
+                    .syntax(|s| s.operator("~").ty("Send"))
+                    .text(" declared here")
+                    .build(),
+            )
+        });
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(send_node),
+            problem: Problem::InvalidCopyDecl {
+                message: AnnotatedString::builder()
+                    .text("type cannot specify both ")
+                    .syntax(|s| s.ty("Send"))
+                    .text(" and ")
+                    .syntax(|s| s.operator("~").ty("Send"))
+                    .build(),
+                found_label: AnnotatedString::builder()
+                    .text("conflicts with ")
+                    .syntax(|s| s.operator("~").ty("Send"))
+                    .build(),
+                help: AnnotatedString::builder()
+                    .text("remove either ")
+                    .syntax(|s| s.ty("Send"))
+                    .text(" or ")
+                    .syntax(|s| s.operator("~").ty("Send"))
+                    .build(),
+                note,
+                fix: None,
+            },
+        });
+    }
+
+    if out.no_sync
+        && let Some(&(_, sync_node)) = out.marker_checks.iter().find(|&&(m, _)| m == TypeMarkerCheck::Sync)
+    {
+        let at = f.tree(env.file).span(sync_node).start_index();
+        let note = out.no_sync_node.map(|pn| {
+            (
+                f.tree(env.file).span(pn).start_index(),
+                Some(pn),
+                AnnotatedString::builder()
+                    .syntax(|s| s.operator("~").ty("Sync"))
+                    .text(" declared here")
+                    .build(),
+            )
+        });
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(sync_node),
+            problem: Problem::InvalidCopyDecl {
+                message: AnnotatedString::builder()
+                    .text("type cannot specify both ")
+                    .syntax(|s| s.ty("Sync"))
+                    .text(" and ")
+                    .syntax(|s| s.operator("~").ty("Sync"))
+                    .build(),
+                found_label: AnnotatedString::builder()
+                    .text("conflicts with ")
+                    .syntax(|s| s.operator("~").ty("Sync"))
+                    .build(),
+                help: AnnotatedString::builder()
+                    .text("remove either ")
+                    .syntax(|s| s.ty("Sync"))
+                    .text(" or ")
+                    .syntax(|s| s.operator("~").ty("Sync"))
                     .build(),
                 note,
                 fix: None,
@@ -3083,6 +3264,8 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         copy,
         no_copy,
         pinned,
+        no_send: clauses.no_send,
+        no_sync: clauses.no_sync,
         marker_checks: clauses.marker_checks,
         fields,
         splices,
@@ -3568,6 +3751,8 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
         copy,
         no_copy,
         pinned,
+        no_send: clauses.no_send,
+        no_sync: clauses.no_sync,
         marker_checks: clauses.marker_checks,
         variants,
     }))
@@ -5238,6 +5423,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             default_val: p.default_val.clone(),
             bound: None,
             bound_args: Box::new([]),
+            some_fn: p.some_fn.map(&concrete),
             binder: p.binder,
             variadic,
             from: p.from.clone(),

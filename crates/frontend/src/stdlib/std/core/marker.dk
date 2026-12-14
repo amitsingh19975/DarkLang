@@ -1,5 +1,5 @@
 //! Marker and duplication traits for compile-time type properties
-//! ([`Sized`], [`Copy`], [`Move`], [`NeedsDrop`], [`Pod`], [`Zst`], [`Clone`]).
+//! ([`Sized`], [`Copy`], [`Move`], [`Send`], [`Sync`], [`NeedsDrop`], [`Pod`], [`Zst`], [`Clone`]).
 
 use .base
 use .ops
@@ -35,6 +35,28 @@ Copy :: fn.trait(r: Requires($T)) {
 Move :: fn.trait(r: Requires($T)) {
     r.require(!T.Info.flags.pinned, "type is ~Move and cannot be moved")
 }
+
+/// Types whose owned values can be safely transferred across thread boundaries.
+///
+/// Structs, enums, tuples, and arrays satisfy `Send` automatically when they do not opt out
+/// via `: ~Send` and all of their fields, variant payloads, and elements are `Send`.
+/// Raw pointers (`Ptr(T)`) and capturing closures (`fn(...)`) are not `Send` by default.
+///
+/// Types that encapsulate raw pointers or interior synchronization with thread-safe invariants
+/// can explicitly opt in via `extend T: Send where ... {}`.
+@compiler(Send)
+Send :: trait {}
+
+/// Types for which it is safe for multiple threads to share references concurrently.
+///
+/// Structs, enums, tuples, and arrays satisfy `Sync` automatically when they do not opt out
+/// via `: ~Sync` and all of their fields, variant payloads, and elements are `Sync`.
+/// Raw pointers (`Ptr(T)`) and capturing closures (`fn(...)`) are not `Sync` by default.
+///
+/// Types that provide interior synchronization (such as `Atomic`, `Mutex`, `RwLock`, or
+/// `OnceLock`) can explicitly opt in via `extend T: Sync where ... {}`.
+@compiler(Sync)
+Sync :: trait {}
 
 /// Types that have an automatic `@drop` destructor (directly or via an owned field/variant).
 NeedsDrop :: fn.trait(r: Requires($T)) {

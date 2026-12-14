@@ -638,17 +638,23 @@ impl ParallelDriver for Session {
                 let SizeOut { entity, sized } = *out;
                 match sized {
                     Ok(layout) => {
+                        if let Err(key) = crate::types::layout::ensure_send_sync_markers_ready(self, cx.stages(), entity) {
+                            return Step::wait(key);
+                        }
                         self.entities.set_layout(entity, layout);
                         cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Sized));
-                        crate::types::layout::verify_type_markers(self, cx.stages(), entity);
+                        let _ = crate::types::layout::verify_type_markers(self, cx.stages(), entity);
                         Step::Done
                     }
                     Err(SizeStop::Wait(key)) => Step::wait(key),
                     Err(SizeStop::Unsized(crate::types::layout::Unsized::Scalable, _))
                         if Sizer::new(self, cx.stages()).allows_scalable_value(entity) =>
                     {
+                        if let Err(key) = crate::types::layout::ensure_send_sync_markers_ready(self, cx.stages(), entity) {
+                            return Step::wait(key);
+                        }
                         cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Sized));
-                        crate::types::layout::verify_type_markers(self, cx.stages(), entity);
+                        let _ = crate::types::layout::verify_type_markers(self, cx.stages(), entity);
                         Step::Done
                     }
                     Err(SizeStop::Unsized(why, field)) => {

@@ -1,0 +1,66 @@
+//! Single-use downward-counting synchronization barrier ([`Latch`]).
+//!
+//! Inspired by C++20 `std::latch` and backed by a single 4-byte `Atomic(u32)` futex word
+//! (zero heap allocation). Threads call [`Latch.countDown`] or [`Latch.arriveAndWait`]; once the
+//! counter reaches `0`, all waiting threads are woken permanently.
+
+futex :: use .futex
+use std.core.atomic.{ Atomic, Ordering }
+use std.core.base
+
+/// Single-use 4-byte countdown synchronization point (C++20 `std::latch`).
+Latch :: struct: ~Move {
+    @private(file)
+    count: Atomic(u32),
+}
+
+extend Latch {
+    /// Creates a new [`Latch`] with the given initial countdown [`count`].
+    @inline(.always)
+    new :: fn(count: u32) -> Self = .{ count = Atomic(u32).new(count) }
+
+    /// Returns `true` if the latch counter has reached `0`.
+    @inline(.always)
+    tryWait :: fn(in self) -> bool = self.count.load(.acquire) == 0u32
+
+    /// Returns the remaining count (snapshot only).
+    @inline(.always)
+    remaining :: fn(in self) -> u32 = self.count.load(.acquire)
+
+    /// Decrements the counter by [`n`] without blocking, waking all waiters if it reaches `0`.
+    @inline(.always)
+    countDown :: fn(in self, n: u32 = 1u32) {
+        if n == 0u32 {
+            return
+        }
+        prev := self.count.fetchSub(n, .release)
+        if prev <= n {
+            futex.wakeAll(self.count)
+        }
+    }
+
+    /// Blocks the calling thread until the counter reaches `0`.
+    @inline
+    wait :: fn(in self) {
+        cur := self.count.load(.acquire)
+        while cur != 0u32 {
+            futex.wait(self.count, cur)
+            cur = self.count.load(.acquire)
+        }
+    }
+
+    /// Atomically decrements the counter by [`n`] and blocks until it reaches `0`.
+    @inline
+    arriveAndWait :: fn(in self, n: u32 = 1u32) {
+        if n == 0u32 {
+            self.wait()
+            return
+        }
+        prev := self.count.fetchSub(n, .acqRel)
+        if prev <= n {
+            futex.wakeAll(self.count)
+            return
+        }
+        self.wait()
+    }
+}

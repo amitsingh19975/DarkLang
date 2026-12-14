@@ -271,6 +271,8 @@ pub struct Folder<'a> {
     /// `(ty, name)` currently being inferred by `traits::inferred_assoc_of` (guards against cyclic self-references).
     pub(crate) inferring_assocs: SmallVec<[(TypeId, IdentifierId); 4]>,
     pub(crate) checking_exts: SmallVec<[(EntityId, TypeId); 4]>,
+    /// `(trait_entity, ty)` currently being checked by `Send`/`Sync` structural auto-trait derivation.
+    pub(crate) checking_auto_traits: SmallVec<[(EntityId, TypeId); 8]>,
     /// Set whenever a cycle guard (`checking_exts` or `inferring_assocs`) forces an early conservative return;
     /// prevents caching a cycle-dependent negative result while keeping non-cyclic sub-queries cached.
     pub(crate) cycle_hit: bool,
@@ -309,6 +311,7 @@ impl<'a> Folder<'a> {
             binder_base: 0,
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
+            checking_auto_traits: SmallVec::new(),
             cycle_hit: false,
             assoc_overrides: SmallVec::new(),
             call_site_file: None,
@@ -340,6 +343,7 @@ impl<'a> Folder<'a> {
             binder_base: 0,
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
+            checking_auto_traits: SmallVec::new(),
             cycle_hit: false,
             assoc_overrides: SmallVec::new(),
             call_site_file: None,

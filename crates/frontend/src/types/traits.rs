@@ -2989,6 +2989,255 @@ pub fn member_source(
     Ok(i128::from(given))
 }
 
+/// Result of scanning visible `extend` blocks for an explicit conformance to an auto-trait (`Send` / `Sync`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoExplicitConformance {
+    /// No `extend` block for `t`'s nominal type declares conformance to `tr`.
+    None,
+    /// At least one `extend` block for `t`'s nominal type declares conformance to `tr`, and one matched with its `where` satisfied.
+    Satisfied,
+    /// At least one `extend` block for `t`'s nominal type declares conformance to `tr`, but none had its `where` satisfied.
+    DeclaredButUnsatisfied,
+}
+
+/// Scans visible `extend` blocks for an explicit conformance to `tr` (`Send` or `Sync`) on `t`.
+/// Distinguishes "no explicit `extend` exists" (fall back to structural auto-derivation) from
+/// "an explicit conditional `extend` exists, but its `where` clause failed" (do NOT fall back).
+fn auto_explicit_conformance(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    tr: EntityId,
+    t: TypeId,
+) -> Result<AutoExplicitConformance, Stop> {
+    let s = f.s;
+    let target_ent = match s.types.get(t) {
+        Type::Nominal { entity, .. } => *entity,
+        _ => return Ok(AutoExplicitConformance::None),
+    };
+    let mut files = crate::names::scope::visible_modules(&s.sources, from);
+    files.push(s.entities.get(target_ent).file);
+    files.push(s.entities.get(tr).file);
+    let mut seen: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::SmallVec::new();
+    let mut declared = false;
+    for file in files {
+        if seen.contains(&file) {
+            continue;
+        }
+        seen.push(file);
+        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        for (ext, _) in scope.extensions() {
+            let ext_entity = *s.entities.get(*ext);
+            let ext_tree = s.sources.tree(ext_entity.file);
+            if ext_tree.kind(ext_tree.child(ext_entity.node, 1)) == K::None {
+                continue;
+            }
+            let Header::Extension { target, binders, where_, traits } = f.header(*ext)? else {
+                continue;
+            };
+            let (target, binders, where_, traits) = (*target, binders.clone(), *where_, traits.clone());
+            if traits.is_empty() {
+                continue;
+            }
+            let mut mentions_tr = false;
+            for &tr_ty in &traits {
+                if let Type::Nominal { entity: tr_e, .. } = s.types.get(tr_ty)
+                    && trait_refines(f, *tr_e, tr)?
+                {
+                    mentions_tr = true;
+                    break;
+                }
+            }
+            if !mentions_tr {
+                continue;
+            }
+            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
+            if !crate::types::subst::unify(s, target, t, *ext, &mut binds) {
+                continue;
+            }
+            let Some(ext_args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else {
+                continue;
+            };
+            // Only treat nominal-targeted extensions (`extend Foo($T): Send`) as disabling auto-derivation.
+            if matches!(s.types.get(target), Type::Nominal { entity, .. } if *entity == target_ent) {
+                declared = true;
+            }
+            if let Some(w) = where_
+                && !extension_where_holds(f, from, *ext, t, &binders, &ext_args, w)?
+            {
+                continue;
+            }
+            return Ok(AutoExplicitConformance::Satisfied);
+        }
+    }
+    if declared {
+        Ok(AutoExplicitConformance::DeclaredButUnsatisfied)
+    } else {
+        Ok(AutoExplicitConformance::None)
+    }
+}
+
+/// Evaluates whether `t` satisfies the built-in thread-safety auto-trait `tr` (`Send` or `Sync`).
+///
+/// Rules:
+/// - Primitives (`int`, `float`, `bool`, `char`, `str`, `()`, `never`, `fn.thin`, `KeyPath`) are `Send + Sync`.
+/// - Raw pointers (`Ptr(T)`), raw `MemRef`, and fat capturing closures (`fn(...)`) are `!Send` and `!Sync`.
+/// - Explicit `: ~Send` / `: ~Sync` on a `struct` or `enum` always opts out.
+/// - Explicit `extend T: Send where ... {}` / `extend T: Sync where ... {}` overrides structural derivation for `T`.
+/// - Otherwise, structs, enums, tuples, and arrays are structurally `Send`/`Sync` iff all their fields/payloads/elements are.
+fn satisfies_auto_thread_trait(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    tr: EntityId,
+    t: TypeId,
+) -> Result<bool, Stop> {
+    let s = f.s;
+    let is_send = Some(tr) == s.well_known.send_trait;
+    let is_sync = Some(tr) == s.well_known.sync_trait;
+    if !is_send && !is_sync {
+        return Ok(false);
+    }
+
+    match s.types.get(t).clone() {
+        Type::Error
+        | Type::Type
+        | Type::Unit
+        | Type::Never
+        | Type::Deferred
+        | Type::Int { .. }
+        | Type::Index { .. }
+        | Type::Within { .. }
+        | Type::Mask { .. }
+        | Type::Float { .. }
+        | Type::Param { .. }
+        | Type::Dependent { .. } => Ok(true),
+        Type::Ptr { .. } | Type::MemRef { .. } => Ok(false),
+        Type::SomeFn { owner, closure, .. } => {
+            // Check recorded closure capture metadata (populated by `check::modes`).
+            // If not yet recorded (inline closure being type-checked in the same body before `modes.rs` runs),
+            // defer to `modes.rs` which enforces exact capture `Send`/`Sync` and view provenance.
+            let Some(caps) = s.closure_captures.get(&(owner, closure)) else {
+                return Ok(true);
+            };
+            let caps = caps.clone();
+            for cap in caps.iter() {
+                if is_send {
+                    if !cap.by_val || !satisfies_trait(f, from, tr, cap.ty)? {
+                        return Ok(false);
+                    }
+                } else {
+                    // `Sync`: no `inout` borrows; every `in` borrow or `by_val` capture must be `Sync`.
+                    if cap.is_mut || !satisfies_trait(f, from, tr, cap.ty)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
+        }
+        Type::Fn { thin, .. } => Ok(thin),
+        Type::Array { elem, .. } => satisfies_trait(f, from, tr, elem),
+        Type::Tuple { elems, .. } => {
+            for &e in elems.iter() {
+                if !satisfies_trait(f, from, tr, e)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Type::Nominal { entity, args } => {
+            if Some(entity) == s.well_known.ptr {
+                return Ok(false);
+            }
+            if Some(entity) == s.well_known.default_string
+                || Some(entity) == s.well_known.key_path
+                || Some(entity) == s.well_known.field_path
+                || Some(entity) == s.well_known.case_path
+            {
+                return Ok(true);
+            }
+            if Some(entity) == s.well_known.fixed_array {
+                if let Some(CtValue::Type(elem)) = args.first() {
+                    return satisfies_trait(f, from, tr, *elem);
+                }
+                return Ok(true);
+            }
+            if Some(entity) == s.well_known.dyn_ty {
+                if let Some(CtValue::Type(tr_ty)) = args.first()
+                    && let Type::Nominal { entity: dyn_tr, .. } = s.types.get(*tr_ty)
+                {
+                    return trait_refines(f, *dyn_tr, tr);
+                }
+                return Ok(false);
+            }
+
+            // Check explicit `: ~Send` / `: ~Sync` opt-out before any explicit `extend`.
+            let hdr = f.header(entity)?;
+            let opted_out = match hdr {
+                Header::Record(h) => (is_send && h.no_send) || (is_sync && h.no_sync),
+                Header::Enum(h) => (is_send && h.no_send) || (is_sync && h.no_sync),
+                _ => false,
+            };
+            if opted_out {
+                return Ok(false);
+            }
+
+            // Check explicit `extend T: Send` / `extend T: Sync` conformances.
+            match auto_explicit_conformance(f, from, tr, t)? {
+                AutoExplicitConformance::Satisfied => return Ok(true),
+                AutoExplicitConformance::DeclaredButUnsatisfied => return Ok(false),
+                AutoExplicitConformance::None => {}
+            }
+
+            // Coinductive cycle guard for recursive structs/enums.
+            if f.checking_auto_traits.contains(&(tr, t)) {
+                f.cycle_hit = true;
+                return Ok(true);
+            }
+            f.checking_auto_traits.push((tr, t));
+            let res = (|| -> Result<bool, Stop> {
+                match f.header(entity)? {
+                    Header::Record(h) => {
+                        if h.variant == Some(s.common.opaque) {
+                            return Ok(false);
+                        }
+                        let fields: smallvec::SmallVec<[(TypeId, super::header::Mode, bool); 8]> =
+                            h.fields.iter().map(|fl| (fl.ty, fl.mode, fl.compile_time)).collect();
+                        for (fty, mode, comptime) in fields {
+                            if comptime {
+                                continue;
+                            }
+                            let sub_ty = crate::types::subst::subst(s, fty, entity, &args);
+                            // Borrowed `in` field (`&T`) requires `T: Sync` for both `Send` and `Sync`.
+                            let check_tr = if mode == super::header::Mode::In {
+                                s.well_known.sync_trait.unwrap_or(tr)
+                            } else {
+                                tr
+                            };
+                            if !satisfies_trait(f, from, check_tr, sub_ty)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    Header::Enum(h) => {
+                        let payloads: smallvec::SmallVec<[TypeId; 8]> =
+                            h.variants.iter().flat_map(|v| v.payload.iter().copied()).collect();
+                        for pt in payloads {
+                            let sub_ty = crate::types::subst::subst(s, pt, entity, &args);
+                            if !satisfies_trait(f, from, tr, sub_ty)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(true),
+                }
+            })();
+            f.checking_auto_traits.pop();
+            res
+        }
+    }
+}
+
 fn satisfies_trait_inner(
     f: &mut Folder<'_>,
     from: crate::ids::FileId,
@@ -2997,6 +3246,9 @@ fn satisfies_trait_inner(
     t: TypeId,
 ) -> Result<bool, Stop> {
     let s = f.s;
+    if Some(tr) == s.well_known.send_trait || Some(tr) == s.well_known.sync_trait {
+        return satisfies_auto_thread_trait(f, from, tr, t);
+    }
     let Header::Trait(h) = f.header(tr)? else { return Ok(true) };
     if h.explicit && !has_explicit_conformance(f, from, tr, trait_args, t)? {
         return Ok(false);
@@ -3169,6 +3421,17 @@ pub fn lacks(
 ) -> Result<Lacks, Stop> {
     let s = f.s;
     let mut out = Lacks::default();
+    if Some(tr) == s.well_known.send_trait || Some(tr) == s.well_known.sync_trait {
+        if !satisfies_auto_thread_trait(f, from, tr, t)? {
+            let msg = if Some(tr) == s.well_known.send_trait {
+                "type cannot be safely sent across threads (opted out via `: ~Send`, holds a raw pointer, or contains a non-`Send` field)"
+            } else {
+                "type cannot be safely shared across threads (opted out via `: ~Sync`, holds a raw pointer, or contains a non-`Sync` field)"
+            };
+            out.unmet.push(msg.to_owned());
+        }
+        return Ok(out);
+    }
     let Header::Trait(h) = f.header(tr)? else { return Ok(out) };
     let need_exts = !h.required.is_empty() || !h.ops.is_empty() || h.has_drop;
     let exts = if need_exts { matching_extensions(f, from, Some(tr), t, trait_args, h)? } else { smallvec::SmallVec::new() };

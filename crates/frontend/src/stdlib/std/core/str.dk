@@ -17,6 +17,7 @@ use .error.{ Error }
 use .fmt.{ Writer }
 use .iter.{ Iterator }
 use .literal.{ FromStringLiteral }
+use .marker.{ Send, Sync }
 mem :: use .mem
 use .num.{ FromStr, IntBuf }
 use .option.{ Option }
@@ -307,11 +308,13 @@ validateUtf8Scalar :: fn(bytes: Slice(u8), start: usize) -> Result(str, Utf8Erro
 /// assert(greeting.startsWith("hel"))
 /// ```
 @repr(transparent)
-str :: struct {
+str :: struct: ~Send {
     /// Underlying read-only UTF-8 byte slice.
     @private(file)
     bytes: Slice(u8)
 }
+
+extend str: Sync {}
 
 extend str {
     /// Returns the length of this string view in bytes.

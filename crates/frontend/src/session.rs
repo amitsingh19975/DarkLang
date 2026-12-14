@@ -271,6 +271,8 @@ pub struct WellKnownBindings {
     pub move_trait: Option<EntityId>,
     pub copy_trait: Option<EntityId>,
     pub clone_trait: Option<EntityId>,
+    pub send_trait: Option<EntityId>,
+    pub sync_trait: Option<EntityId>,
     pub type_info: Option<EntityId>,
     pub type_kind: Option<EntityId>,
     pub align_ty: Option<EntityId>,
@@ -376,6 +378,17 @@ impl EntityCores {
     }
 }
 
+/// Captured-variable metadata recorded by `check::modes` for each closure (`(owner_entity, closure_node)`),
+/// used by `traits` (`Send`/`Sync` auto-trait derivation) and `Sizer` (`Type::SomeFn` layout).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClosureCaptureMeta {
+    pub ty: crate::ids::TypeId,
+    /// `true` for `ByValue` (owned/moved or `CLOSURE_ESCAPE_COPY` copy), `false` for `InBorrow`/`InoutBorrow`.
+    pub by_val: bool,
+    /// `true` for `InoutBorrow`.
+    pub is_mut: bool,
+}
+
 pub struct Session {
     pub stores: Arc<SharedValueStores>,
     pub common: CommonIds,
@@ -414,6 +427,8 @@ pub struct Session {
     pub member_meta_ct: dark_lang_adt::map::ConcurrentMap<crate::types::tags::MemberMetaKey, crate::comptime::value::CtValue>,
     /// Cross-thread session cache for `Sizer::ir` and `Sizer::enum_layout_of`.
     pub layout_caches: crate::types::layout::LayoutCaches,
+    /// Captured-variable metadata per `(owner_entity, Option<closure_node>)` for `Type::SomeFn` layout and `Send`/`Sync`.
+    pub closure_captures: dark_lang_adt::map::ConcurrentMap<(EntityId, Option<crate::syntax::NodeId>), Arc<[ClosureCaptureMeta]>>,
     /// The places a compile-time problem was reported at: each is reported once.
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Deduplication hashes for user-emitted compile-time `Diag`s (so retries never duplicate
@@ -500,6 +515,7 @@ impl Session {
             member_field_nodes: dark_lang_adt::map::ConcurrentMap::default(),
             member_meta_ct: dark_lang_adt::map::ConcurrentMap::default(),
             layout_caches: crate::types::layout::LayoutCaches::default(),
+            closure_captures: dark_lang_adt::map::ConcurrentMap::default(),
             reported: FastSet::default(),
             reported_custom: FastSet::default(),
             rules,
@@ -1024,6 +1040,8 @@ impl Session {
             "Move" => self.well_known.move_trait = Some(id),
             "Copy" => self.well_known.copy_trait = Some(id),
             "Clone" => self.well_known.clone_trait = Some(id),
+            "Send" => self.well_known.send_trait = Some(id),
+            "Sync" => self.well_known.sync_trait = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "FixedArray.asPtr" => self.well_known.fixed_array_as_ptr = Some(id),
             "View" => self.well_known.view = Some(id),
@@ -1654,7 +1672,11 @@ impl Frontend {
             let _ = self.run(&size_keys);
         }
         for e in opaque_marker_checks {
-            crate::types::layout::verify_type_markers(&self.session, self.sched.stages(), e);
+            while let Err(k) = crate::types::layout::verify_type_markers(&self.session, self.sched.stages(), e) {
+                if !matches!(self.run(&[k]), Outcome::Done) {
+                    break;
+                }
+            }
         }
     }
 }

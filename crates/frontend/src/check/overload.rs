@@ -1263,9 +1263,58 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // `t: Tag($T)` or `f: fn(T.Elem) -> $U`: the binders in a parameter's type, from the argument's type
-        for (p, &(_, v)) in h.params.iter().zip(args) {
-            let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p.ty, &binders)?;
+        // `t: Tag($T)` or `f: fn(T.Elem) -> $U` or `f: some fn(...) -> $R`: the binders in a parameter's type, from the argument's type
+        for (p_idx, (p, &(arg_node, v))) in h.params.iter().zip(args).enumerate() {
+            let p_ty_raw = p.some_fn.unwrap_or(p.ty);
+            let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p_ty_raw, &binders)?;
+            if p.some_fn.is_some() {
+                if let Val::Typed(t) = v {
+                    // Match `t` against `p.some_fn` (`fn(...) -> $R`) to bind nested binders like `$R`.
+                    let fn_view = match self.s.types.get(t).clone() {
+                        Type::Fn { params, result, .. } => {
+                            Some((params, result, true))
+                        }
+                        Type::SomeFn { params, result, .. } => {
+                            Some((params, result, false))
+                        }
+                        _ => None,
+                    };
+                    let Some((arg_params, arg_result, is_plain_fn)) = fn_view else {
+                        return Ok(None);
+                    };
+                    let match_ty = self.s.types.intern(Type::Fn {
+                        params: arg_params.clone(),
+                        result: arg_result,
+                        thin: false,
+                        contextless: false,
+                    });
+                    if self.holds_param_of(p_ty, f) && !self.bind_structural(p_ty, match_ty, f, &mut binders) {
+                        return Ok(None);
+                    }
+                    // Bind the `some fn` parameter itself to a concrete `Type::SomeFn` when the argument is a closure literal.
+                    let inner_arg = self.unwrap_arg_for_some_fn(arg_node);
+                    let is_cl_lit = matches!(
+                        self.tree.kind(inner_arg),
+                        K::Closure | K::MoveClosure | K::Fn | K::Block
+                    );
+                    let bound_ty = if is_plain_fn && is_cl_lit {
+                        let sf_args = self.current_fn_some_fn_args();
+                        self.s.types.intern(Type::SomeFn {
+                            owner: self.me,
+                            args: sf_args,
+                            closure: Some(inner_arg),
+                            params: arg_params,
+                            result: arg_result,
+                        })
+                    } else {
+                        t
+                    };
+                    if p_idx < binders.len() {
+                        binders[p_idx] = Some(bound_ty);
+                    }
+                }
+                continue;
+            }
             if !matches!(self.s.types.get(p_ty), Type::Param { .. }) && self.holds_param_of(p_ty, f) {
                 match v {
                     Val::Typed(t) => {
@@ -1349,7 +1398,7 @@ impl<'a> Checker<'a> {
         let mut has_non_literal_soft = false;
         for literals in [false, true] {
             for (p, &(_, v)) in h.params.iter().zip(args) {
-                if p.kind != ParamKind::Run && p.ty == type_ty {
+                if (p.kind != ParamKind::Run && p.ty == type_ty) || p.some_fn.is_some() {
                     continue;
                 }
                 let Type::Param { owner, index } = *self.s.types.get(p.ty) else { continue };
@@ -2937,6 +2986,9 @@ impl<'a> Checker<'a> {
                 if is_dep {
                     for p in &h.params {
                         self.collect_param_indices(p.ty, f, &mut res_params);
+                        if let Some(sf) = p.some_fn {
+                            self.collect_param_indices(sf, f, &mut res_params);
+                        }
                     }
                 } else {
                     self.collect_param_indices(res, f, &mut res_params);
@@ -3174,7 +3226,7 @@ impl<'a> Checker<'a> {
                 if self.side.state(c) != NodeState::Soft {
                     continue;
                 }
-                let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p.ty, &binders)?;
+                let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p.some_fn.unwrap_or(p.ty), &binders)?;
                 let sub = self.subst(p_ty, f, &ct_args);
                 let (Type::Fn { params: fn_params, .. } | Type::SomeFn { params: fn_params, .. }) =
                     self.s.types.get(sub)
@@ -3209,6 +3261,51 @@ impl<'a> Checker<'a> {
         Ok(true)
     }
 
+    /// Unwraps `NamedArg` / `Paren` / `WithMode` around a call argument to find an underlying closure literal node.
+    fn unwrap_arg_for_some_fn(&self, mut n: NodeId) -> NodeId {
+        let t = self.tree;
+        if t.kind(n) == K::NamedArg {
+            n = t.child(n, 1);
+        }
+        loop {
+            match t.kind(n) {
+                K::Paren | K::WithMode => n = t.child(n, 0),
+                _ => return n,
+            }
+        }
+    }
+
+    /// Builds the `args` vector identifying the current function's generic instantiation for `Type::SomeFn`.
+    fn current_fn_some_fn_args(&self) -> Box<[CtValue]> {
+        let any_generic = self.header.params.iter().any(|p| {
+            p.binder.is_some()
+                || p.bound.is_some()
+                || p.some_fn.is_some()
+                || matches!(p.kind, ParamKind::Const | ParamKind::Bake)
+        });
+        if !any_generic {
+            return Box::new([]);
+        }
+        self.header
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if p.binder.is_some()
+                    || p.bound.is_some()
+                    || p.some_fn.is_some()
+                    || matches!(self.s.types.get(p.ty), Type::Type)
+                {
+                    CtValue::Type(self.s.types.intern(Type::Param { owner: self.me, index: i as u16 }))
+                } else if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
+                    CtValue::Param { owner: self.me, index: i as u16 }
+                } else {
+                    CtValue::Tuple(std::sync::Arc::from([]))
+                }
+            })
+            .collect()
+    }
+
     /// True if `h.result` mentions at least one `Type::Param` of `f` that does NOT appear in any parameter of `h`
     /// (e.g. `makeNone :: fn() -> Option($T)`, `zero :: fn() -> $T where Integer(T)`).
     fn has_return_only_param(&self, f: EntityId, h: &FnHeader) -> bool {
@@ -3219,6 +3316,9 @@ impl<'a> Checker<'a> {
         let mut in_params = SmallVec::<[u16; 4]>::new();
         for p in &h.params {
             self.collect_param_indices(p.ty, f, &mut in_params);
+            if let Some(sf) = p.some_fn {
+                self.collect_param_indices(sf, f, &mut in_params);
+            }
         }
         let mut in_res = SmallVec::<[u16; 4]>::new();
         self.collect_param_indices(res, f, &mut in_res);
@@ -3244,6 +3344,9 @@ impl<'a> Checker<'a> {
         if is_dep {
             for p in &h.params {
                 self.collect_param_indices(p.ty, f, &mut res_params);
+                if let Some(sf) = p.some_fn {
+                    self.collect_param_indices(sf, f, &mut res_params);
+                }
             }
         } else {
             self.collect_param_indices(res, f, &mut res_params);

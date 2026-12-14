@@ -1,0 +1,156 @@
+//! Low-level 32-bit OS futex wait/wake primitives.
+//!
+//! All blocking synchronization primitives in `std.sync` (`Mutex`, `RwLock`, `Condvar`,
+//! `Once`) build directly on this 4-byte `Atomic(u32)` wait/wake layer:
+//! - **Darwin (macOS/iOS)**: `__ulock_wait` / `__ulock_wake`
+//! - **Linux / Android**: `SYS_futex` (`FUTEX_WAIT_PRIVATE` / `FUTEX_WAKE_PRIVATE`)
+//! - **Windows**: `WaitOnAddress` / `WakeByAddressSingle` / `WakeByAddressAll`
+//! - **Other / freestanding**: cooperative `spinLoopHint()` fallback.
+
+use std.core.atomic.{ Atomic, Ordering, spinLoopHint }
+use std.core.base
+use std.core.compiler.{ target, info }
+use std.core.ptr.{ Ptr }
+use std.core.time.{ Duration, NANOS_PER_SEC }
+raw :: use std.os.raw
+
+/// Parks the calling thread while `atom.load(.relaxed) == expected`.
+///
+/// May return spuriously; callers must always re-check their condition in a loop.
+@inline
+wait :: fn(atom: in Atomic(u32), expected: u32) {
+    addr := Ptr.of(atom).cast(u32)
+    #if target().isApple() && info().linkLibc {
+        op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
+        unsafe { _ = raw.ulockWait(op, addr, expected.to(u64), 0u32) }
+    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+        unsafe {
+            _ = raw.futexSyscall(
+                raw.SYS_FUTEX,
+                addr,
+                raw.FUTEX_WAIT_PRIVATE,
+                expected,
+                Ptr(u8).fromAddr(0u64),
+                Ptr(u32).fromAddr(0u64),
+                0u32,
+            )
+        }
+    } else #if target().isWindows() {
+        exp := expected
+        unsafe {
+            _ = raw.WaitOnAddress(addr.cast(u8), Ptr.of(exp).cast(u8), 4usize, raw.INFINITE)
+        }
+    } else {
+        while atom.load(.relaxed) == expected {
+            spinLoopHint()
+        }
+    }
+}
+
+/// Parks the calling thread while `atom.load(.relaxed) == expected`, up to [`timeout`].
+///
+/// Returns `false` if the wait timed out, or `true` if woken (possibly spuriously) or if the
+/// value no longer matched [`expected`].
+@inline
+waitTimeout :: fn(atom: in Atomic(u32), expected: u32, timeout: Duration) -> bool {
+    if timeout.totalNanos == 0u128 {
+        return atom.load(.relaxed) != expected
+    }
+    addr := Ptr.of(atom).cast(u32)
+    #if target().isApple() && info().linkLibc {
+        // Darwin `__ulock_wait` takes a `u32` microsecond timeout (`0` means infinite, so clamp >= 1).
+        micros128 := (timeout.totalNanos + 999u128) / 1_000u128
+        timeoutUs := if micros128 > 0xFFFF_FFFFu128 {
+            0xFFFF_FFFFu32
+        } else if micros128 == 0u128 {
+            1u32
+        } else {
+            micros128.to(u32)
+        }
+        op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
+        rc := unsafe { raw.ulockWait(op, addr, expected.to(u64), timeoutUs) }
+        // With `ULF_NO_ERRNO`, `-ETIMEDOUT` (`-60` on Darwin) indicates timeout.
+        return rc != -60i32
+    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+        secs := (timeout.totalNanos / NANOS_PER_SEC).to(i64, .clamp)
+        nanos := (timeout.totalNanos % NANOS_PER_SEC).to(i64)
+        ts := raw.TimeSpec.{ sec = secs, nsec = nanos }
+        rc := unsafe {
+            raw.futexSyscall(
+                raw.SYS_FUTEX,
+                addr,
+                raw.FUTEX_WAIT_PRIVATE,
+                expected,
+                Ptr.of(ts).cast(u8),
+                Ptr(u32).fromAddr(0u64),
+                0u32,
+            )
+        }
+        return !(rc == -1isize && raw.errno() == raw.ETIMEDOUT)
+    } else #if target().isWindows() {
+        ms128 := (timeout.totalNanos + 999_999u128) / 1_000_000u128
+        ms := if ms128 >= 0xFFFF_FFFFu128 {
+            0xFFFF_FFFEu32
+        } else if ms128 == 0u128 {
+            1u32
+        } else {
+            ms128.to(u32)
+        }
+        exp := expected
+        ok := unsafe {
+            raw.WaitOnAddress(addr.cast(u8), Ptr.of(exp).cast(u8), 4usize, ms)
+        }
+        return ok != 0i32 || unsafe { raw.GetLastError() } != raw.ERROR_TIMEOUT
+    } else {
+        spinLoopHint()
+        return atom.load(.relaxed) != expected
+    }
+}
+
+/// Wakes at most one thread currently parked on [`atom`].
+@inline
+wakeOne :: fn(atom: in Atomic(u32)) {
+    addr := Ptr.of(atom).cast(u32)
+    #if target().isApple() && info().linkLibc {
+        op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
+        unsafe { _ = raw.ulockWake(op, addr, 0u64) }
+    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+        unsafe {
+            _ = raw.futexSyscall(
+                raw.SYS_FUTEX,
+                addr,
+                raw.FUTEX_WAKE_PRIVATE,
+                1u32,
+                Ptr(u8).fromAddr(0u64),
+                Ptr(u32).fromAddr(0u64),
+                0u32,
+            )
+        }
+    } else #if target().isWindows() {
+        unsafe { raw.WakeByAddressSingle(addr.cast(u8)) }
+    }
+}
+
+/// Wakes all threads currently parked on [`atom`].
+@inline
+wakeAll :: fn(atom: in Atomic(u32)) {
+    addr := Ptr.of(atom).cast(u32)
+    #if target().isApple() && info().linkLibc {
+        op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_WAKE_ALL | raw.ULF_NO_ERRNO
+        unsafe { _ = raw.ulockWake(op, addr, 0u64) }
+    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+        unsafe {
+            _ = raw.futexSyscall(
+                raw.SYS_FUTEX,
+                addr,
+                raw.FUTEX_WAKE_PRIVATE,
+                0x7FFF_FFFFu32,
+                Ptr(u8).fromAddr(0u64),
+                Ptr(u32).fromAddr(0u64),
+                0u32,
+            )
+        }
+    } else #if target().isWindows() {
+        unsafe { raw.WakeByAddressAll(addr.cast(u8)) }
+    }
+}

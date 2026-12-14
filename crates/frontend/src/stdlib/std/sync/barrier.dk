@@ -1,0 +1,89 @@
+//! Reusable phased synchronization barrier ([`Barrier`]).
+//!
+//! Inspired by C++20 `std::barrier` and backed by `std.sync.futex` (zero heap allocation).
+//! Supports reusable phases ([`Barrier.arriveAndWait`], returning `true` on the single leader
+//! thread per phase) and dynamic participant reduction ([`Barrier.arriveAndDrop`]).
+
+futex :: use .futex
+use .mutex.{ RawMutex }
+use std.core.atomic.{ Atomic, Ordering }
+use std.core.base
+use std.core.ptr.{ Ptr }
+
+/// Reusable phased barrier coordinating `parties` concurrent threads (C++20 `std::barrier`).
+Barrier :: struct: ~Move {
+    @private(file)
+    lock: RawMutex,
+    @private(file)
+    expected: u32,
+    @private(file)
+    arrived: u32,
+    @private(file)
+    gen: Atomic(u32),
+}
+
+extend Barrier {
+    /// Creates a new reusable [`Barrier`] expecting [`parties`] threads per phase.
+    @inline(.always)
+    new :: fn(parties: u32) -> Self = .{
+        lock = RawMutex.new(),
+        expected = parties,
+        arrived = 0u32,
+        gen = Atomic(u32).new(0u32),
+    }
+
+    /// Returns the current completed phase generation count.
+    @inline(.always)
+    generation :: fn(in self) -> u32 = self.gen.load(.acquire)
+
+    /// Arrives at the barrier and blocks until all expected threads have arrived.
+    ///
+    /// Returns `true` for the single leader thread that completed this phase, and `false` for all
+    /// other threads (matching Rust's `BarrierWaitResult.is_leader`).
+    @inline
+    arriveAndWait :: fn(in self) -> bool {
+        self.lock.lock()
+        myGen := self.gen.load(.relaxed)
+        arrivedPtr := Ptr.of(self.arrived)
+        expectedPtr := Ptr.of(self.expected)
+        next := unsafe { arrivedPtr.read() } + 1u32
+        exp := unsafe { expectedPtr.read() }
+        if next >= exp {
+            unsafe { arrivedPtr.write(0u32) }
+            self.gen.store(myGen +% 1u32, .release)
+            self.lock.unlock()
+            futex.wakeAll(self.gen)
+            return true
+        }
+        unsafe { arrivedPtr.write(next) }
+        self.lock.unlock()
+        while self.gen.load(.acquire) == myGen {
+            futex.wait(self.gen, myGen)
+        }
+        return false
+    }
+
+    /// Arrives at the barrier and permanently decrements the expected participant count by `1`
+    /// for this and all subsequent phases (C++20 `std::barrier::arrive_and_drop`).
+    @inline
+    arriveAndDrop :: fn(in self) {
+        self.lock.lock()
+        myGen := self.gen.load(.relaxed)
+        arrivedPtr := Ptr.of(self.arrived)
+        expectedPtr := Ptr.of(self.expected)
+        exp := unsafe { expectedPtr.read() }
+        if exp > 0u32 {
+            exp -= 1u32
+            unsafe { expectedPtr.write(exp) }
+        }
+        curArrived := unsafe { arrivedPtr.read() }
+        if curArrived >= exp {
+            unsafe { arrivedPtr.write(0u32) }
+            self.gen.store(myGen +% 1u32, .release)
+            self.lock.unlock()
+            futex.wakeAll(self.gen)
+            return
+        }
+        self.lock.unlock()
+    }
+}

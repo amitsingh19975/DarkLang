@@ -788,16 +788,22 @@ impl SizeTask {
         let sized = sizer.entity(e);
         match sized {
             Ok(layout) => {
+                if let Err(key) = crate::types::layout::ensure_send_sync_markers_ready(s, cx.stages(), e) {
+                    return Step::wait(key);
+                }
                 s.entities.set_layout(e, layout);
                 cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Sized));
-                crate::types::layout::verify_type_markers(s, cx.stages(), e);
+                let _ = crate::types::layout::verify_type_markers(s, cx.stages(), e);
                 Step::Done
             }
             Err(SizeStop::Wait(key)) => Step::wait(key),
             Err(SizeStop::Unsized(Unsized::Scalable, _)) if sizer.allows_scalable_value(e) => {
+                if let Err(key) = crate::types::layout::ensure_send_sync_markers_ready(s, cx.stages(), e) {
+                    return Step::wait(key);
+                }
                 // Register-only `!Sized` scalable struct/enum/alias: no static byte layout, valid in SSA/registers.
                 cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Sized));
-                crate::types::layout::verify_type_markers(s, cx.stages(), e);
+                let _ = crate::types::layout::verify_type_markers(s, cx.stages(), e);
                 Step::Done
             }
             Err(SizeStop::Unsized(why, field)) => {

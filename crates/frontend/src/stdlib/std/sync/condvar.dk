@@ -1,0 +1,69 @@
+//! Condition variable ([`Condvar`]) for blocking threads until a predicate becomes true.
+//!
+//! Backed by a single 4-byte `Atomic(u32)` sequence counter (zero heap allocation, no init/destroy).
+//! Prefer [`Condvar.waitWhile`] over raw [`Condvar.wait`] to handle spurious wakeups automatically.
+
+futex :: use .futex
+use .mutex.{ MutexGuard }
+use std.core.atomic.{ Atomic, Ordering }
+use std.core.base
+use std.core.time.{ Duration }
+
+/// Futex-backed condition variable paired with a `Mutex`.
+Condvar :: struct: ~Move {
+    @private(file)
+    seq: Atomic(u32),
+}
+
+extend Condvar {
+    /// Creates a new [`Condvar`].
+    @inline(.always)
+    new :: fn() -> Self = .{ seq = Atomic(u32).new(0u32) }
+
+    /// Atomically releases [`guard`], parks until notified (or spuriously woken), and re-acquires [`guard`].
+    @inline
+    wait :: fn(in self, guard: inout MutexGuard($T)) {
+        raw := guard.rawMutexPtr()
+        seq := self.seq.load(.relaxed)
+        unsafe { raw.*.unlock() }
+        futex.wait(self.seq, seq)
+        unsafe { raw.*.lock() }
+    }
+
+    /// Atomically releases [`guard`], parks up to [`timeout`] waiting for notification, and re-acquires [`guard`].
+    ///
+    /// Returns `false` if the wait timed out, or `true` if notified (possibly spuriously).
+    @inline
+    waitTimeout :: fn(in self, guard: inout MutexGuard($T), timeout: Duration) -> bool {
+        raw := guard.rawMutexPtr()
+        seq := self.seq.load(.relaxed)
+        unsafe { raw.*.unlock() }
+        woken := futex.waitTimeout(self.seq, seq, timeout)
+        unsafe { raw.*.lock() }
+        return woken
+    }
+
+    /// Repeatedly waits on this condition variable while [`pred`] returns `true` for the locked value.
+    ///
+    /// Handles spurious wakeups automatically.
+    @inline
+    waitWhile :: fn(in self, guard: inout MutexGuard($T), pred: fn(in T) -> bool) {
+        while pred(guard.*) {
+            self.wait(&guard)
+        }
+    }
+
+    /// Wakes one thread currently waiting on this condition variable.
+    @inline
+    notifyOne :: fn(in self) {
+        _ = self.seq.fetchAdd(1u32, .release)
+        futex.wakeOne(self.seq)
+    }
+
+    /// Wakes all threads currently waiting on this condition variable.
+    @inline
+    notifyAll :: fn(in self) {
+        _ = self.seq.fetchAdd(1u32, .release)
+        futex.wakeAll(self.seq)
+    }
+}

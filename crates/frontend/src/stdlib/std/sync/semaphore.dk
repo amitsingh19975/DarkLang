@@ -1,0 +1,164 @@
+//! Counting semaphore ([`Semaphore`] and RAII [`SemaphorePermit`]).
+//!
+//! Inspired by C++20 `std::counting_semaphore` and built directly on `std.sync.futex` (8 bytes,
+//! zero heap allocation, no OS semaphore handle limits).
+
+futex :: use .futex
+use std.core.atomic.{ Atomic, Ordering, spinLoopHint }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.time.{ Duration }
+
+@private(file)
+SPIN_LIMIT :: 40u32
+
+/// Futex-backed counting semaphore managing a pool of permits.
+Semaphore :: struct: ~Move {
+    @private(file)
+    permits: Atomic(u32),
+    @private(file)
+    waiters: Atomic(u32),
+}
+
+/// RAII guard representing one acquired permit from a [`Semaphore`].
+///
+/// Automatically releases its permit back to the semaphore on drop.
+SemaphorePermit :: struct {
+    @private(file)
+    sem: Ptr(Semaphore),
+}
+
+extend SemaphorePermit: Send {}
+extend SemaphorePermit: Sync {}
+
+extend SemaphorePermit {
+    /// Releases the permit back to its [`Semaphore`] immediately by consuming this guard.
+    @inline(.always)
+    release :: fn(move self) {
+        // Drop runs automatically when `self` goes out of scope.
+    }
+
+    @inline(.always)
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.sem.*.release() }
+    }
+}
+
+extend Semaphore {
+    /// Creates a new [`Semaphore`] initialized with [`initialPermits`] available permits.
+    @inline(.always)
+    new :: fn(initialPermits: u32) -> Self = .{
+        permits = Atomic(u32).new(initialPermits),
+        waiters = Atomic(u32).new(0u32),
+    }
+
+    /// Returns the approximate number of permits currently available.
+    @inline(.always)
+    availablePermits :: fn(in self) -> u32 = self.permits.load(.acquire)
+
+    /// Attempts to acquire one permit without blocking, returning `true` on success.
+    @inline(.always)
+    tryAcquire :: fn(in self) -> bool {
+        cur := self.permits.load(.relaxed)
+        while cur > 0u32 {
+            match self.permits.compareExchangeWeak(cur, cur - 1u32, .acquire, .relaxed) {
+                .ok(_) => return true,
+                .err(actual) => { cur = actual },
+            }
+        }
+        return false
+    }
+
+    /// Blocks until a permit is available, then acquires one.
+    @inline(.always)
+    acquire :: fn(in self) {
+        if self.tryAcquire() {
+            return
+        }
+        self.acquireContended()
+    }
+
+    @private(file)
+    @inline(.never)
+    acquireContended :: fn(in self) {
+        spins: u32 = 0u32
+        while spins < SPIN_LIMIT {
+            if self.tryAcquire() {
+                return
+            }
+            spinLoopHint()
+            spins += 1u32
+        }
+        _ = self.waiters.fetchAdd(1u32, .seqCst)
+        defer _ = self.waiters.fetchSub(1u32, .relaxed)
+        while true {
+            if self.tryAcquire() {
+                return
+            }
+            futex.wait(self.permits, 0u32)
+        }
+    }
+
+    /// Blocks up to [`timeout`] waiting to acquire one permit, returning `true` on success.
+    @inline
+    acquireTimeout :: fn(in self, timeout: Duration) -> bool {
+        if self.tryAcquire() {
+            return true
+        }
+        if timeout.totalNanos == 0u128 {
+            return false
+        }
+        _ = self.waiters.fetchAdd(1u32, .relaxed)
+        defer _ = self.waiters.fetchSub(1u32, .relaxed)
+        if self.tryAcquire() {
+            return true
+        }
+        if !futex.waitTimeout(self.permits, 0u32, timeout) {
+            return self.tryAcquire()
+        }
+        return self.tryAcquire()
+    }
+
+    /// Acquires one permit and returns an RAII [`SemaphorePermit`] that releases it on drop.
+    @inline(.always)
+    acquirePermit :: fn(in self) -> SemaphorePermit {
+        self.acquire()
+        return .{ sem = Ptr.of(self) }
+    }
+
+    /// Attempts to acquire one permit without blocking, returning an RAII [`SemaphorePermit`] on success.
+    @inline(.always)
+    tryAcquirePermit :: fn(in self) -> Option(SemaphorePermit) {
+        if !self.tryAcquire() {
+            return .none
+        }
+        return .some(.{ sem = Ptr.of(self) })
+    }
+
+    /// Releases one permit back to the semaphore, waking one waiting thread if any.
+    @inline(.always)
+    release :: fn(in self) {
+        _ = self.permits.fetchAdd(1u32, .seqCst)
+        if self.waiters.load(.seqCst) > 0u32 {
+            futex.wakeOne(self.permits)
+        }
+    }
+
+    /// Releases [`count`] permits back to the semaphore, waking waiting threads if any.
+    @inline
+    releaseMany :: fn(in self, count: u32) {
+        if count == 0u32 {
+            return
+        }
+        _ = self.permits.fetchAdd(count, .seqCst)
+        if self.waiters.load(.seqCst) > 0u32 {
+            if count == 1u32 {
+                futex.wakeOne(self.permits)
+            } else {
+                futex.wakeAll(self.permits)
+            }
+        }
+    }
+}

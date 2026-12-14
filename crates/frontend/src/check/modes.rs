@@ -258,6 +258,11 @@ struct ModeState {
     vars: SmallMap<NodeId, VarState>,
     /// Per-field moved state for wrapper structs/tuples and `self` inside `@drop` / `@drop(.explicit)`.
     moved_fields: SmallMap<(NodeId, LinearFieldKey), VarState>,
+    /// Active borrowed views (`view_decl -> owner_decl`, e.g. `v := s.view()` -> `v -> s`).
+    view_owners: SmallMap<NodeId, NodeId>,
+    /// Borrowed views whose owning container was mutated or moved (`view_decl -> (owner_decl, at_node, is_move)`).
+    /// Checked lazily on read (NLL / last-use precise: mutating `s` after the last use of `v` is allowed).
+    invalidated_views: SmallMap<NodeId, (NodeId, NodeId, bool)>,
     /// True once control flow has unconditionally exited (`return`, `break`, `continue`, `panic`).
     diverged: bool,
 }
@@ -268,6 +273,29 @@ impl ModeState {
         self.vars.remove(&decl);
         if !self.moved_fields.is_empty() {
             self.moved_fields.retain(|&(d, _), _| d != decl);
+        }
+        if !self.view_owners.is_empty() {
+            self.view_owners.remove(&decl);
+        }
+        if !self.invalidated_views.is_empty() {
+            self.invalidated_views.remove(&decl);
+        }
+    }
+
+    #[inline]
+    fn invalidate_views_of(&mut self, owner: NodeId, at: NodeId, is_move: bool) {
+        if self.view_owners.is_empty() {
+            return;
+        }
+        let to_inv: SmallVec<[NodeId; 4]> = self
+            .view_owners
+            .iter()
+            .filter_map(|(&v, &o)| (o == owner && v != owner).then_some(v))
+            .collect();
+        for v in to_inv {
+            if self.invalidated_views.get(&v).is_none() {
+                self.invalidated_views.insert(v, (owner, at, is_move));
+            }
         }
     }
 
@@ -290,12 +318,22 @@ impl ModeState {
             (true, true) => ModeState {
                 vars: SmallMap::default(),
                 moved_fields: SmallMap::default(),
+                view_owners: SmallMap::default(),
+                invalidated_views: SmallMap::default(),
                 diverged: true,
             },
             (true, false) => b.clone(),
             (false, true) => a.clone(),
             (false, false) => {
-                if a.vars.is_empty() && b.vars.is_empty() && a.moved_fields.is_empty() && b.moved_fields.is_empty() {
+                if a.vars.is_empty()
+                    && b.vars.is_empty()
+                    && a.moved_fields.is_empty()
+                    && b.moved_fields.is_empty()
+                    && a.view_owners.is_empty()
+                    && b.view_owners.is_empty()
+                    && a.invalidated_views.is_empty()
+                    && b.invalidated_views.is_empty()
+                {
                     return ModeState::default();
                 }
                 let mut vars = SmallMap::default();
@@ -324,7 +362,19 @@ impl ModeState {
                         moved_fields.0.push((key, st));
                     }
                 }
-                ModeState { vars, moved_fields, diverged: false }
+                let mut view_owners = a.view_owners.clone();
+                for (&v, &o) in b.view_owners.iter() {
+                    if view_owners.get(&v).is_none() {
+                        view_owners.0.push((v, o));
+                    }
+                }
+                let mut invalidated_views = a.invalidated_views.clone();
+                for (&v, &info) in b.invalidated_views.iter() {
+                    if invalidated_views.get(&v).is_none() {
+                        invalidated_views.0.push((v, info));
+                    }
+                }
+                ModeState { vars, moved_fields, view_owners, invalidated_views, diverged: false }
             }
         }
     }
@@ -1374,20 +1424,58 @@ impl<'a> Checker<'a> {
         self.side_ty_any(n)
     }
 
+    /// "cannot read uninitialized `x`": the read says what is wrong (not the generic mode label), a
+    /// note marks where `x` was declared without a value, and the help lists the ways to give it one.
+    fn uninit_read_problem(&self, decl: NodeId, name: &str, out_slice: bool) -> Problem {
+        let t = self.tree;
+        let (msg, label) = if out_slice {
+            (
+                format!("cannot read uninitialized `out` slice `{name}`"),
+                format!("`{name}` is read here, but its elements were not all written yet"),
+            )
+        } else {
+            (
+                format!("cannot read uninitialized `{name}`"),
+                format!("`{name}` is read here before it has been given a value"),
+            )
+        };
+        let mut p = Problem::BadArgMode(msg).found_label(crate::report::rich_text(&label));
+        let name_idx = match t.kind(decl) {
+            K::Param | K::VariadicParam => 2,
+            _ => 1,
+        };
+        if let Some(name_node) = t.nodes(decl).nth(name_idx)
+            && let Some(tok) = t.token(name_node)
+        {
+            let note = if t.kind(decl) == K::Param {
+                format!("`{name}` is an `out` parameter: it has no value until it is assigned")
+            } else {
+                format!("`{name}` is declared here without a value")
+            };
+            p = p.note(tok, note);
+        }
+        if !out_slice {
+            p = p.help(format!(
+                "give `{name}` a value before this read: initialize it where it is declared, assign `{name} = ...`, or pass `&{name}` to an `out` parameter"
+            ));
+        }
+        p
+    }
+
     fn check_readable(&mut self, n: NodeId, decl: NodeId, state: &ModeState) {
         if let Some(&vs) = state.vars.get(&decl) {
             let name = self.decl_name(decl);
             match vs {
                 VarState::Uninit => {
                     if !self.in_unsafe(n) {
-                        let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
-                            .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
+                        let p = self.uninit_read_problem(decl, &name, false);
                         self.mode_error(n, p);
                     }
                 }
                 VarState::OutSlice => {
                     if !self.in_unsafe(n) {
-                        let p = Problem::BadArgMode(format!("cannot read uninitialized `out` slice `{name}`"))
+                        let p = self
+                            .uninit_read_problem(decl, &name, true)
                             .help(format!(
                                 "write elements via `{name}[i] = ...`, pass `out {name}` to another `out` slice parameter, or convert the initialized prefix inside `unsafe`"
                             ));
@@ -1401,6 +1489,23 @@ impl<'a> Checker<'a> {
                     self.mode_error(n, p);
                 }
             }
+            return;
+        }
+        if let Some(&(owner, at_node, is_move)) = state.invalidated_views.get(&decl) {
+            let name = self.decl_name(decl);
+            let owner_name = self.decl_name(owner);
+            let action = if is_move { "moved" } else { "mutated" };
+            let p = Problem::BadArgMode(format!(
+                "cannot use borrowed view `{name}` after `{owner_name}` was {action}"
+            ))
+            .note(
+                self.tree.span(at_node).start_index(),
+                format!("`{owner_name}` was {action} here while `{name}` still borrows it"),
+            )
+            .help(format!(
+                "finish using `{name}` before `{owner_name}` is {action}, or clone `{owner_name}` first"
+            ));
+            self.mode_error(n, p);
             return;
         }
         // Reject reading a whole binding if one of its linear fields was moved out (partial move).
@@ -1448,14 +1553,14 @@ impl<'a> Checker<'a> {
             match vs {
                 VarState::Uninit => {
                     if !self.in_unsafe(n) {
-                        let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
-                            .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
+                        let p = self.uninit_read_problem(decl, &name, false);
                         self.mode_error(n, p);
                     }
                 }
                 VarState::OutSlice => {
                     if !self.in_unsafe(n) {
-                        let p = Problem::BadArgMode(format!("cannot read uninitialized `out` slice `{name}`"))
+                        let p = self
+                            .uninit_read_problem(decl, &name, true)
                             .help(format!(
                                 "write elements via `{name}[i] = ...`, pass `out {name}` to another `out` slice parameter, or convert the initialized prefix inside `unsafe`"
                             ));
@@ -1957,6 +2062,9 @@ impl<'a> Checker<'a> {
         }
         match t.kind(n) {
             K::None | K::Int | K::Real | K::Bool | K::Char | K::Str | K::Unit | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
+            K::Member
+                if t.token(t.child(n, 1))
+                    .is_some_and(|tok| matches!(self.tokens.get_token_text(tok).as_ref(), "Type" | "Info")) => {}
             K::Quote => {
                 let body = t.child(n, 0);
                 if t.kind(body) == K::Block {
@@ -2136,6 +2244,11 @@ impl<'a> Checker<'a> {
                     self.mark_expr_moved(value, n, state, linear);
                     // Re-executing a local declaration inside a loop freshly initializes it.
                     state.clear_decl(n);
+                    if self.side.ty(n).is_some_and(|ty| is_view_type(self.s, ty))
+                        && let Some(owner) = self.local_view_owner(value, state)
+                    {
+                        state.view_owners.insert(n, owner);
+                    }
                     if let Some(cl) = self.resolve_closure_node(value, closures) {
                         closures.var_closures.insert(n, cl);
                     }
@@ -2214,6 +2327,15 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 if let Some((decl, true, param_idx)) = self.root_decl(lhs) {
+                    state.invalidate_views_of(decl, n, false);
+                    if self.expr_type(lhs).is_some_and(|ty| is_view_type(self.s, ty)) {
+                        state.invalidated_views.remove(&decl);
+                        if let Some(owner) = self.local_view_owner(rhs, state) {
+                            state.view_owners.insert(decl, owner);
+                        } else {
+                            state.view_owners.remove(&decl);
+                        }
+                    }
                     if let Some(ty) = self.expr_type(lhs)
                         && let Some(binding) = self.make_linear_binding(decl, ty)
                     {
@@ -2772,6 +2894,11 @@ impl<'a> Checker<'a> {
                     if !is_safe_out_slice_meta {
                         self.mode_node(inner, state, closures, linear);
                     }
+                    if mode == Mode::Inout
+                        && let Some((decl, true, _)) = self.root_decl(inner)
+                    {
+                        state.invalidate_views_of(decl, a, false);
+                    }
                 }
             }
             // Enforce closure capture mutability (`in` / `inout` / `move`) against the callee parameter's mode.
@@ -2841,6 +2968,7 @@ impl<'a> Checker<'a> {
             match fk {
                 None => {
                     state.vars.insert(decl, VarState::Moved(tok));
+                    state.invalidate_views_of(decl, n, true);
                 }
                 Some(k) => {
                     state.moved_fields.insert((decl, k), VarState::Moved(tok));
@@ -2848,6 +2976,7 @@ impl<'a> Checker<'a> {
             }
         }
         for decl in out_inits {
+            state.invalidate_views_of(decl, n, false);
             state.clear_decl(decl);
         }
         if f != self.s.well_known.mem_forget.unwrap_or(EntityId::new(-1))
@@ -2860,6 +2989,7 @@ impl<'a> Checker<'a> {
         if self.side.caller_call(n).is_some() {
             self.check_caller_early_return(n, state, closures, linear);
         }
+        self.check_send_sync_call(n, f, h, &all_args, closures);
     }
 
     /// Verifies that all live `@drop(.explicit)` linear locals and `out` parameters are safely handled
@@ -3598,9 +3728,38 @@ impl<'a> Checker<'a> {
                 closures,
             );
         }
+        self.record_closure_captures(c, inner, &summary, false);
         closures.summaries.insert(c, summary.clone());
         if c != inner {
             closures.summaries.insert(inner, summary);
+        }
+    }
+
+    /// Publishes closure capture metadata onto `Session::closure_captures` so `Sizer` (`Type::SomeFn` layout)
+    /// and `traits::satisfies_auto_thread_trait` (`Send` / `Sync`) can inspect any closure's exact capture env.
+    fn record_closure_captures(&self, c: NodeId, inner: NodeId, summary: &ClosureSummary, escape_copy: bool) {
+        let metas: std::sync::Arc<[crate::session::ClosureCaptureMeta]> = summary
+            .captures
+            .iter()
+            .map(|cap| {
+                let by_val = match cap.kind {
+                    CaptureKind::ByValue => true,
+                    CaptureKind::InBorrow => escape_copy && self.is_copy_in_fn(cap.ty) && !is_pinned(self.s, cap.ty),
+                    CaptureKind::InoutBorrow => false,
+                };
+                crate::session::ClosureCaptureMeta {
+                    ty: cap.ty,
+                    by_val,
+                    is_mut: cap.kind == CaptureKind::InoutBorrow,
+                }
+            })
+            .collect();
+        self.s.closure_captures.insert((self.me, Some(c)), metas.clone());
+        if c != inner {
+            self.s.closure_captures.insert((self.me, Some(inner)), metas.clone());
+        }
+        if matches!(self.s.types.get(self.result()), Type::SomeFn { owner, closure: None, .. } if *owner == self.me) {
+            self.s.closure_captures.insert((self.me, None), metas);
         }
     }
 
@@ -3647,6 +3806,9 @@ impl<'a> Checker<'a> {
         }
         match t.kind(n) {
             K::None | K::Int | K::Real | K::Bool | K::Char | K::Str | K::Unit | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
+            K::Member
+                if t.token(t.child(n, 1))
+                    .is_some_and(|tok| matches!(self.tokens.get_token_text(tok).as_ref(), "Type" | "Info")) => {}
             K::Quote => {
                 let body = t.child(n, 0);
                 if t.kind(body) == K::Block {
@@ -3757,6 +3919,61 @@ impl<'a> Checker<'a> {
                     outer_state,
                     closures,
                 );
+            }
+            K::Binary => {
+                let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
+                let op_is_assign = t.token(n).is_some_and(|tok| {
+                    let txt = self.tokens.get_token_text(tok);
+                    txt.ends_with('=') && !matches!(txt.as_ref(), "==" | "!=" | "<=" | ">=")
+                });
+                let lhs_mut = op_is_assign
+                    || matches!(
+                        self.side.res(n),
+                        Resolution::Entity(f)
+                            if matches!(
+                                self.s.entities.header(f),
+                                Some(Header::Function(h)) if h.params.first().is_some_and(|p| p.mode == Mode::Inout)
+                            )
+                    );
+                self.scan_closure_body(
+                    rhs,
+                    lo,
+                    hi,
+                    is_move,
+                    closed_list,
+                    explicit_items,
+                    recorded_outer,
+                    summary,
+                    outer_state,
+                    closures,
+                );
+                if lhs_mut {
+                    self.record_place_mutation(
+                        lhs,
+                        lo,
+                        hi,
+                        is_move,
+                        closed_list,
+                        explicit_items,
+                        recorded_outer,
+                        summary,
+                        outer_state,
+                        closures,
+                    );
+                } else {
+                    self.scan_closure_body(
+                        lhs,
+                        lo,
+                        hi,
+                        is_move,
+                        closed_list,
+                        explicit_items,
+                        recorded_outer,
+                        summary,
+                        outer_state,
+                        closures,
+                    );
+                }
             }
             K::Call => {
                 let callee = t.child(n, 0);
@@ -3993,6 +4210,9 @@ impl<'a> Checker<'a> {
                     }
                     self.check_closure_arg_mode(a, inner, mode, closures);
                 }
+                if let (Resolution::Entity(cf), Some(ch)) = (res, fn_header) {
+                    self.check_send_sync_call(n, cf, ch, &all_args, closures);
+                }
             }
             K::Name => {
                 if let Some((decl, _, _)) = self.resolve_decl_for_capture(n)
@@ -4227,6 +4447,10 @@ impl<'a> Checker<'a> {
             return;
         }
 
+        // Compile-time local constants (`F :: ...`) are never runtime captures.
+        if self.tree.kind(decl) == K::Const {
+            return;
+        }
         // Unlisted outer variable reference inside a `fn.thin` closure or closed `[...]` capture list -> `E328`!
         if closed_list == 2 {
             let name = self.decl_name(decl);
@@ -4422,13 +4646,14 @@ impl<'a> Checker<'a> {
                 CaptureKind::ByValue => {}
             }
         }
-        if needs_escape_copy {
-            self.side.set_closure_flag(cl, CLOSURE_ESCAPE_COPY);
-            let unwrapped = self.unwrap_closure(cl);
-            if unwrapped != cl {
-                self.side.set_closure_flag(unwrapped, CLOSURE_ESCAPE_COPY);
-            }
-        }
+                    if needs_escape_copy {
+                        self.side.set_closure_flag(cl, CLOSURE_ESCAPE_COPY);
+                        let unwrapped = self.unwrap_closure(cl);
+                        if unwrapped != cl {
+                            self.side.set_closure_flag(unwrapped, CLOSURE_ESCAPE_COPY);
+                        }
+                        self.record_closure_captures(cl, unwrapped, sum, true);
+                    }
         // 2. A capturing closure cannot escape as a borrowed 16-byte `fn(...)` view (`{ fn_ptr, env_ptr }`),
         //    because `env_ptr` points to this function's stack frame. It MUST escape as `some fn(...)`!
         let escaping_ty = if is_return {
@@ -4446,6 +4671,362 @@ impl<'a> Checker<'a> {
                 )
                 .help("return `some fn(...)` so the closure escapes by value with its captures inline, or make it captureless (`{ [] ... }`)"),
             );
+        }
+    }
+
+    /// Checks whether concrete type `ty` satisfies a well-known auto-trait (`Send` or `Sync`).
+    fn type_satisfies_well_known(&mut self, tr: Option<EntityId>, ty: TypeId) -> bool {
+        let Some(tr) = tr else { return true };
+        if self.s.types.is_open(ty) || ty == self.s.types.error() {
+            return true;
+        }
+        let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+        crate::types::traits::satisfies_trait(&mut folder, self.walk.file, tr, ty).unwrap_or(true)
+    }
+
+    /// Returns the local variable `owner_decl` borrowed by a view expression `val_node`
+    /// (`s.view()`, `xs.asSlice()`, implicit `View` coercion `String -> str`, or chaining `v2 := v`).
+    fn local_view_owner(&self, val_node: NodeId, state: &ModeState) -> Option<NodeId> {
+        let t = self.tree;
+        let mut cur = val_node;
+        loop {
+            match t.kind(cur) {
+                K::Paren | K::WithMode => cur = t.child(cur, 0),
+                _ => break,
+            }
+        }
+        if self.is_static_view_root(cur) {
+            return None;
+        }
+        if self.side.view_coerce(cur).is_some()
+            && let Some((decl, true, _)) = self.root_decl(cur)
+        {
+            return Some(state.view_owners.get(&decl).copied().unwrap_or(decl));
+        }
+        if t.kind(cur) == K::Call {
+            let callee = t.child(cur, 0);
+            if t.kind(callee) == K::Member {
+                let base = self.unwrap_call_arg(t.child(callee, 0));
+                if let Some((decl, true, _)) = self.root_decl(base) {
+                    let is_view_res = self.expr_type(cur).is_some_and(|ty| is_view_type(self.s, ty));
+                    let is_owner_container = self
+                        .expr_type(base)
+                        .is_some_and(|ty| !is_view_type(self.s, ty) && !self.is_copy_in_fn(ty));
+                    if is_view_res && (is_owner_container || state.view_owners.get(&decl).is_some()) {
+                        return Some(state.view_owners.get(&decl).copied().unwrap_or(decl));
+                    }
+                }
+            }
+        }
+        if let Some((decl, true, _)) = self.root_decl(cur) {
+            return state.view_owners.get(&decl).copied();
+        }
+        None
+    }
+
+    /// Returns the local variable / `move` param / temporary origin borrowed by a view expression `val_node`
+    /// (such as `s.view()`, `s.asView()`, or an implicit `String -> str` coercion), or `None` if static/owned.
+    fn borrowed_view_origin(&self, val_node: NodeId, depth: u8) -> Option<Option<NodeId>> {
+        if depth > 4 {
+            return None;
+        }
+        let t = self.tree;
+        let mut cur = val_node;
+        loop {
+            match t.kind(cur) {
+                K::Paren | K::WithMode => cur = t.child(cur, 0),
+                _ => break,
+            }
+        }
+        if self.is_static_view_root(cur) {
+            return None;
+        }
+        if self.side.view_coerce(cur).is_some() {
+            if let Some((decl, _, _)) = self.root_decl(cur) {
+                return Some(Some(decl));
+            }
+            return Some(None);
+        }
+        if t.kind(cur) == K::Call {
+            let callee = t.child(cur, 0);
+            if t.kind(callee) == K::Member
+                && let Some(tok) = t.token(t.child(callee, 1))
+            {
+                let mname = self.tokens.get_token_text(tok);
+                if mname == "view" || mname == "asView" {
+                    let base = self.unwrap_call_arg(t.child(callee, 0));
+                    if self.is_static_view_root(base) {
+                        return None;
+                    }
+                    if let Some((decl, _, _)) = self.root_decl(base) {
+                        return Some(Some(decl));
+                    }
+                    return Some(None);
+                }
+            }
+        }
+        if let Some((decl, true, None)) = self.root_decl(cur)
+            && t.kind(decl) == K::Var
+        {
+            let init = t.child(decl, 3);
+            if init.is_valid() && t.kind(init) != K::None {
+                return self.borrowed_view_origin(init, depth + 1);
+            }
+        }
+        None
+    }
+
+    /// Scans `where` expression `n` in `callee_file` for `Send(...)` / `Sync(...)` bounds on parameters of `h`,
+    /// setting bit 0 for `Send` and bit 1 for `Sync` in `req_flags[param_idx]`.
+    fn collect_where_send_sync(
+        &self,
+        callee_file: crate::ids::FileId,
+        n: NodeId,
+        h: &crate::types::header::FnHeader,
+        req_flags: &mut [u8],
+    ) {
+        let ct = self.s.sources.tree(callee_file);
+        let ctoks = self.s.sources.lexed(callee_file);
+        match ct.kind(n) {
+            K::Paren => self.collect_where_send_sync(callee_file, ct.child(n, 0), h, req_flags),
+            K::Binary => {
+                if ct.token(n).is_some_and(|tok| ctoks.get_token_text(tok) == "&&") {
+                    self.collect_where_send_sync(callee_file, ct.child(n, 0), h, req_flags);
+                    self.collect_where_send_sync(callee_file, ct.child(n, 1), h, req_flags);
+                }
+            }
+            K::Call => {
+                let cal = ct.child(n, 0);
+                let pred_name = match ct.kind(cal) {
+                    K::Name => ct.token(cal).map(|tok| ctoks.get_token_text(tok)),
+                    K::Member => ct.token(ct.child(cal, 1)).map(|tok| ctoks.get_token_text(tok)),
+                    _ => None,
+                };
+                let bit: u8 = match pred_name.as_deref() {
+                    Some("Send") => 1,
+                    Some("Sync") => 2,
+                    _ => return,
+                };
+                let Some(arg) = ct.nodes(n).nth(1) else { return };
+                // Match either `Send(A)` (binder name) or `Send(f.Type)` (param name `.Type`).
+                let (is_param_type, ident_id) = match ct.kind(arg) {
+                    K::Name => (false, ct.token(arg).map(|tok| ctoks.get_identifier(tok))),
+                    K::Member => {
+                        let base = ct.child(arg, 0);
+                        let field = ct.child(arg, 1);
+                        let is_type_field = ct.token(field).is_some_and(|tok| ctoks.get_token_text(tok) == "Type");
+                        if is_type_field && ct.kind(base) == K::Name {
+                            (true, ct.token(base).map(|tok| ctoks.get_identifier(tok)))
+                        } else {
+                            (false, None)
+                        }
+                    }
+                    _ => (false, None),
+                };
+                let Some(id) = ident_id else { return };
+                for (i, p) in h.params.iter().enumerate() {
+                    if i >= req_flags.len() {
+                        break;
+                    }
+                    let matches_param = if is_param_type {
+                        p.name == id
+                    } else {
+                        p.binder == Some(id) || (p.kind != crate::types::header::ParamKind::Run && p.name == id)
+                    };
+                    if matches_param {
+                        req_flags[i] |= bit;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// General `Send` / `Sync` enforcement for ANY function call whose parameters require `Send` or `Sync`
+    /// (via `where Send(T)`, `where Send(f.Type)`, `where Sync(f.Type)`, `some Send`, or `some Sync`):
+    /// - For `Send` closures: rejects borrowing stack locals (auto-promoting `Copy` `in`-captures),
+    ///   verifies every capture is `Send`, and rejects captured borrowed views of local variables.
+    /// - For `Send` view arguments: rejects borrowed views of local variables (static `"..."` is allowed).
+    /// - For `Sync` closures: rejects `inout` borrows and verifies every `in`/`by_val` capture is `Sync`.
+    fn check_send_sync_call(
+        &mut self,
+        _call_node: NodeId,
+        callee: EntityId,
+        h: &crate::types::header::FnHeader,
+        all_args: &[NodeId],
+        closures: &ClosureTracker,
+    ) {
+        let send_tr = self.s.well_known.send_trait;
+        let sync_tr = self.s.well_known.sync_trait;
+        if h.where_.is_empty() && !h.params.iter().any(|p| p.bound == send_tr || p.bound == sync_tr) {
+            return;
+        }
+        let mut req_flags: SmallVec<[u8; 6]> = SmallVec::from_elem(0, h.params.len());
+        for (i, p) in h.params.iter().enumerate() {
+            if p.bound.is_some() && p.bound == send_tr {
+                req_flags[i] |= 1;
+            }
+            if p.bound.is_some() && p.bound == sync_tr {
+                req_flags[i] |= 2;
+            }
+        }
+        let callee_file = self.s.entities.get(callee).file;
+        for &w in &h.where_ {
+            self.collect_where_send_sync(callee_file, w, h, &mut req_flags);
+        }
+        if req_flags.iter().all(|&b| b == 0) {
+            return;
+        }
+
+        for (i, (&flags, &arg_node)) in req_flags.iter().zip(all_args.iter()).enumerate() {
+            let _ = i;
+            if flags == 0 {
+                continue;
+            }
+            let req_send = (flags & 1) != 0;
+            let req_sync = (flags & 2) != 0;
+            let inner = self.unwrap_call_arg(arg_node);
+
+            if let Some(cl) = self.resolve_closure_node(inner, closures) {
+                let Some(sum) = closures.summaries.get(&cl).cloned() else { continue };
+                let mut needs_escape_copy = false;
+                for cap in &sum.captures {
+                    let name = self.decl_name(cap.outer_decl);
+                    if req_send {
+                        match cap.kind {
+                            CaptureKind::InoutBorrow => {
+                                self.mode_error(
+                                    arg_node,
+                                    Problem::ClosureEscape(format!(
+                                        "closure mutably borrows `{name}` and cannot satisfy `Send`"
+                                    ))
+                                    .note(
+                                        self.tree.span(cap.at).start_index(),
+                                        format!("`{name}` is mutably borrowed here"),
+                                    )
+                                    .help("use `move { ... }` to transfer ownership, or a scoped `Sync` closure"),
+                                );
+                                continue;
+                            }
+                            CaptureKind::InBorrow => {
+                                if self.is_copy_in_fn(cap.ty) && !is_pinned(self.s, cap.ty) {
+                                    needs_escape_copy = true;
+                                } else {
+                                    self.mode_error(
+                                        arg_node,
+                                        Problem::ClosureEscape(format!(
+                                            "closure borrows `{name}` and cannot satisfy `Send`"
+                                        ))
+                                        .note(
+                                            self.tree.span(cap.at).start_index(),
+                                            format!("`{name}` is borrowed here"),
+                                        )
+                                        .help(format!(
+                                            "use `move {{ ... }}` to transfer ownership of `{name}`, or use a scoped `Sync` closure"
+                                        )),
+                                    );
+                                    continue;
+                                }
+                            }
+                            CaptureKind::ByValue => {}
+                        }
+                        if !self.type_satisfies_well_known(send_tr, cap.ty) {
+                            let ty_name = crate::types::display::name(self.s, cap.ty);
+                            self.mode_error(
+                                arg_node,
+                                Problem::ClosureEscape(format!(
+                                    "closure captures non-`Send` variable `{name}` of type `{ty_name}`"
+                                ))
+                                .note(
+                                    self.tree.span(cap.at).start_index(),
+                                    format!("`{name}` is captured here"),
+                                )
+                                .help("use a thread-safe type such as `Arc` / `Mutex`, or keep it on the current thread"),
+                            );
+                        } else if is_view_type(self.s, cap.ty)
+                            && self.tree.kind(cap.outer_decl) == K::Var
+                        {
+                            let init = self.tree.child(cap.outer_decl, 3);
+                            if init.is_valid()
+                                && self.tree.kind(init) != K::None
+                                && let Some(origin) = self.borrowed_view_origin(init, 0)
+                            {
+                                let msg = match origin {
+                                    Some(orig_decl) => format!(
+                                        "cannot capture borrowed view `{name}` of `{}` in a `Send` closure",
+                                        self.decl_name(orig_decl)
+                                    ),
+                                    None => format!(
+                                        "cannot capture borrowed view `{name}` of a temporary value in a `Send` closure"
+                                    ),
+                                };
+                                self.mode_error(
+                                    arg_node,
+                                    Problem::ClosureEscape(msg)
+                                        .note(
+                                            self.tree.span(cap.at).start_index(),
+                                            format!("`{name}` is captured here"),
+                                        )
+                                        .help("capture an owned value (`move` / `.clone()`), a static string literal, or use a scoped closure"),
+                                );
+                            }
+                        }
+                    }
+                    if req_sync {
+                        if cap.kind == CaptureKind::InoutBorrow {
+                            self.mode_error(
+                                arg_node,
+                                Problem::ClosureEscape(format!(
+                                    "closure mutably borrows `{name}` and cannot satisfy `Sync`"
+                                ))
+                                .note(
+                                    self.tree.span(cap.at).start_index(),
+                                    format!("`{name}` is mutably borrowed here"),
+                                )
+                                .help("wrap shared mutable state in `Mutex`, `RwLock`, or `Atomic`"),
+                            );
+                        } else if !self.type_satisfies_well_known(sync_tr, cap.ty) {
+                            let ty_name = crate::types::display::name(self.s, cap.ty);
+                            self.mode_error(
+                                arg_node,
+                                Problem::ClosureEscape(format!(
+                                    "closure captures non-`Sync` variable `{name}` of type `{ty_name}`"
+                                ))
+                                .note(
+                                    self.tree.span(cap.at).start_index(),
+                                    format!("`{name}` is captured here"),
+                                )
+                                .help("wrap shared state in `Mutex` or `RwLock` for synchronized concurrent access"),
+                            );
+                        }
+                    }
+                }
+                if needs_escape_copy {
+                    self.side.set_closure_flag(cl, CLOSURE_ESCAPE_COPY);
+                    let unwrapped = self.unwrap_closure(cl);
+                    if unwrapped != cl {
+                        self.side.set_closure_flag(unwrapped, CLOSURE_ESCAPE_COPY);
+                    }
+                    self.record_closure_captures(cl, unwrapped, &sum, true);
+                }
+            } else if req_send
+                && let Some(arg_ty) = self.expr_type(inner)
+                && is_view_type(self.s, arg_ty)
+                && let Some(origin) = self.borrowed_view_origin(inner, 0)
+            {
+                let msg = match origin {
+                    Some(decl) => format!(
+                        "cannot pass borrowed view of `{}` to a `Send` parameter",
+                        self.decl_name(decl)
+                    ),
+                    None => "cannot pass borrowed view of temporary value to a `Send` parameter".to_owned(),
+                };
+                self.mode_error(
+                    arg_node,
+                    Problem::ClosureEscape(msg)
+                        .help("pass an owned value (`move` / `.clone()`), a static string literal, or use `thread.scope`"),
+                );
+            }
         }
     }
 }

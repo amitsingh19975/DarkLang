@@ -1,0 +1,210 @@
+//! Mutual exclusion locks ([`RawMutex`], [`Mutex`], and [`MutexGuard`]).
+//!
+//! [`RawMutex`] is a 4-byte 3-state futex lock (`0` unlocked, `1` locked uncontended, `2` locked
+//! with parked waiters). Uncontended lock/unlock is a single atomic instruction with zero syscalls;
+//! contended locks briefly spin with [`spinLoopHint`] before parking in the OS kernel.
+//!
+//! [`Mutex`] owns its protected value directly (no separate lock/data variables and no Rust-style
+//! lock poisoning). Access the inner value via either a scoped closure (`m.with(|x| ...)`) or an
+//! RAII [`MutexGuard`] (`g := m.lock(); g.* += 1`).
+
+futex :: use .futex
+use std.core.atomic.{ Atomic, Ordering, spinLoopHint }
+use std.core.base
+use std.core.deref.{ Deref }
+use std.core.marker.{ Move }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+
+@private(file)
+UNLOCKED :: 0u32
+@private(file)
+LOCKED :: 1u32
+@private(file)
+CONTENDED :: 2u32
+@private(file)
+SPIN_LIMIT :: 40u32
+
+/// Bare 4-byte futex-backed mutual exclusion lock with no associated payload.
+///
+/// Prefer [`Mutex`] for general use so protected data is coupled with its lock.
+RawMutex :: struct: ~Move {
+    @private(file)
+    state: Atomic(u32),
+}
+
+extend RawMutex {
+    /// Creates a new unlocked [`RawMutex`].
+    @inline(.always)
+    new :: fn() -> Self = .{ state = Atomic(u32).new(UNLOCKED) }
+
+    /// Attempts to acquire the lock without blocking, returning `true` on success.
+    @inline(.always)
+    tryLock :: fn(in self) -> bool =
+        self.state.compareExchange(UNLOCKED, LOCKED, .acquire, .relaxed) is .ok(_)
+
+    /// Acquires the lock, blocking until it becomes available.
+    @inline(.always)
+    lock :: fn(in self) {
+        if self.state.compareExchangeWeak(UNLOCKED, LOCKED, .acquire, .relaxed) is .ok(_) {
+            return
+        }
+        self.lockContended()
+    }
+
+    /// Cold contended acquisition path: brief adaptive spin, then park via `futex.wait`.
+    @private(file)
+    @inline(.never)
+    lockContended :: fn(in self) {
+        // Brief spin for short critical sections before entering the kernel.
+        spins: u32 = 0u32
+        state := self.state.load(.relaxed)
+        while state == LOCKED && spins < SPIN_LIMIT {
+            spinLoopHint()
+            spins += 1u32
+            state = self.state.load(.relaxed)
+        }
+        if state == UNLOCKED {
+            if self.state.compareExchangeWeak(UNLOCKED, LOCKED, .acquire, .relaxed) is .ok(_) {
+                return
+            }
+        }
+        // Contended path: mark CONTENDED and park until woken.
+        while self.state.swap(CONTENDED, .acquire) != UNLOCKED {
+            futex.wait(self.state, CONTENDED)
+        }
+    }
+
+    /// Releases the lock and wakes one parked waiter if contended.
+    ///
+    /// > [!SAFETY]
+    /// > Must only be called by the thread that currently holds this lock.
+    @inline(.always)
+    unlock :: fn(in self) {
+        if self.state.swap(UNLOCKED, .release) == CONTENDED {
+            self.wakeWaiter()
+        }
+    }
+
+    @private(file)
+    @inline(.never)
+    wakeWaiter :: fn(in self) {
+        futex.wakeOne(self.state)
+    }
+
+    /// Returns `true` if the lock is currently held (snapshot only; racy under concurrency).
+    @inline(.always)
+    isLocked :: fn(in self) -> bool = self.state.load(.relaxed) != UNLOCKED
+}
+
+/// Mutual exclusion lock protecting an inline value of type `T`.
+Mutex :: struct($T: type): ~Move {
+    @private(file)
+    raw: RawMutex,
+    @private(file)
+    value: T,
+}
+
+extend Mutex($T): Send where Send(T) {}
+extend Mutex($T): Sync where Send(T) {}
+
+/// RAII lock guard returned by [`Mutex.lock`] and [`Mutex.tryLock`].
+///
+/// Automatically unlocks its [`Mutex`] on drop and implements [`Deref`] for direct field and
+/// method access (`g.*`, `g.field`, `g.method()`).
+///
+/// `MutexGuard` is `: ~Send` because a mutex must be unlocked on the same thread that locked it.
+MutexGuard :: struct($T: type): ~Send {
+    @private(file)
+    raw: Ptr(RawMutex),
+    @private(file)
+    data: Ptr(T),
+}
+
+extend MutexGuard($T): Sync where Sync(T) {}
+
+extend MutexGuard($T) {
+    /// Returns a raw pointer to the underlying [`RawMutex`] (used internally by `Condvar`).
+    @inline(.always)
+    rawMutexPtr :: fn(in self) -> Ptr(RawMutex) = self.raw
+
+    /// Releases the lock immediately by consuming this guard.
+    @inline(.always)
+    unlock :: fn(move self) {
+        // Drop runs automatically when `self` goes out of scope.
+    }
+
+    @inline(.always)
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.raw.*.unlock() }
+    }
+}
+
+extend MutexGuard($T): Deref {
+    /// Borrows the locked value immutably (`g.*`, `g.field`, `g.method()`).
+    @inline(.always)
+    deref :: fn(in self) -> in T = unsafe { self.data.* }
+
+    /// Borrows the locked value mutably (`g.* = v`, `g.field = v`, `g.mutMethod()`).
+    @inline(.always)
+    deref :: fn(inout self) -> inout T = unsafe { self.data.* }
+}
+
+extend Mutex($T) {
+    /// Creates a new unlocked [`Mutex`] protecting [`value`].
+    @inline(.always)
+    new :: fn(value: move T) -> Self
+    where Move(T) = .{
+        raw = RawMutex.new(),
+        value = value,
+    }
+
+    /// Acquires the lock, blocking until available, and returns an RAII [`MutexGuard`].
+    @inline(.always)
+    lock :: fn(in self) -> MutexGuard(T) {
+        self.raw.lock()
+        return .{
+            raw = Ptr.of(self.raw),
+            data = Ptr.of(self.value),
+        }
+    }
+
+    /// Attempts to acquire the lock without blocking, returning `.none` if already held.
+    @inline(.always)
+    tryLock :: fn(in self) -> Option(MutexGuard(T)) {
+        if !self.raw.tryLock() {
+            return .none
+        }
+        return .some(.{
+            raw = Ptr.of(self.raw),
+            data = Ptr.of(self.value),
+        })
+    }
+
+    /// Acquires the lock, invokes [`f`] with mutable access to the protected value, and unlocks on exit.
+    @inline
+    with :: fn(in self, f: inout fn(inout T) -> $R) -> R {
+        self.raw.lock()
+        defer self.raw.unlock()
+        data := Ptr.of(self.value)
+        return unsafe { f(&data.*) }
+    }
+
+    /// Returns mutable access to the protected value without locking, since `inout self` proves exclusive access.
+    @inline(.always)
+    getMut :: fn(inout self) -> inout T = self.value
+
+    /// Replaces the protected value without locking when `self` is exclusively held, returning the previous value.
+    @inline(.always)
+    replace :: fn(inout self, value: move T) -> T
+    where Move(T) {
+        old := unsafe { Ptr.of(self.value).read() }
+        unsafe { Ptr.of(self.value).write(move value) }
+        return old
+    }
+
+    /// Returns `true` if the mutex is currently locked (snapshot only).
+    @inline(.always)
+    isLocked :: fn(in self) -> bool = self.raw.isLocked()
+}

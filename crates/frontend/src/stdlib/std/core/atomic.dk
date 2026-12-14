@@ -18,7 +18,8 @@
 use .base
 use .compiler.{ info }
 use .enum
-use .marker.{ Move }
+use .marker.{ Move, Send, Sync }
+use .mem.{ alignOf }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .result.{ Result }
@@ -117,8 +118,8 @@ atomicLoadRaw :: fn($S: type, p: Ptr(S), $order: Ordering) -> S {
     #if order == .release || order == .acqRel {
         #error("Atomic.load only accepts .relaxed, .acquire, or .seqCst ordering")
     }
-    return #ir(!S = S, %p = p, #ord = order.to(i64)) {
-        %v = llvm.load %p {ordering = #ord} : !llvm.ptr -> S
+    return #ir(!S = S, %p = p, #ord = order.to(i64), #aln = alignOf(S).to(i64)) {
+        %v = llvm.load %p {alignment = #aln, ordering = #ord} : !llvm.ptr -> S
         scf.yield %v : S
     }
 }
@@ -129,8 +130,8 @@ atomicStoreRaw :: fn($S: type, p: Ptr(S), val: S, $order: Ordering) {
     #if order == .acquire || order == .acqRel {
         #error("Atomic.store only accepts .relaxed, .release, or .seqCst ordering")
     }
-    #ir(!S = S, %p = p, %v = val, #ord = order.to(i64)) -> () {
-        llvm.store %v, %p {ordering = #ord} : S, !llvm.ptr
+    #ir(!S = S, %p = p, %v = val, #ord = order.to(i64), #aln = alignOf(S).to(i64)) -> () {
+        llvm.store %v, %p {alignment = #aln, ordering = #ord} : S, !llvm.ptr
     }
 }
 
@@ -185,6 +186,9 @@ Atomic :: struct($T: type): ~Move {
     @private(file)
     raw: T,
 }
+
+extend Atomic($T): Send {}
+extend Atomic($T): Sync {}
 
 /// Core atomic operations available for all [`AtomicValue`] types (`bool`, `Ptr`, and integers).
 extend Atomic($T) where AtomicValue(T) {
@@ -407,4 +411,11 @@ compilerFence :: fn($order: Ordering = .seqCst) {
     #ir(#ord = order.to(i64)) -> () {
         "llvm.fence"() <{ordering = #ord, syncscope = "singlethread"}> : () -> ()
     }
+}
+
+/// Signals to the CPU and compiler that the calling thread is inside a spin-wait loop,
+/// reducing contention on shared cache lines and power consumption.
+@inline(.always)
+spinLoopHint :: fn() {
+    compilerFence(.seqCst)
 }

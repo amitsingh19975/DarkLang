@@ -1,0 +1,252 @@
+//! Thread-safe atomically reference-counted smart pointers ([`Arc`] and [`Weak`]).
+//!
+//! [`Arc`] allocates `{ strong, weak, value }` in a single heap block via `context.allocator`.
+//! - [`Arc.clone`] uses a single `.relaxed` atomic increment.
+//! - [`Arc.drop`] uses a `.release` atomic decrement and emits an `.acquire` [`fence`] **only**
+//!   when the last strong reference is dropped.
+
+use std.allocator.{ Align, Allocator }
+use std.context.{ context }
+use std.core.assert.{ panic }
+use std.core.atomic.{ Atomic, Ordering, fence }
+use std.core.base
+use std.core.deref.{ Deref }
+use std.core.dyn.{ Dyn }
+use std.core.loc.{ Loc }
+use std.core.marker.{ Move }
+use std.core.mem.{ sizeOf, forget, dropFn }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+
+@private(file)
+ArcInner :: struct($T: type) {
+    strong: Atomic(usize),
+    weak: Atomic(usize),
+    value: T,
+}
+
+/// Thread-safe atomically reference-counted pointer owning a shared value of type `T`.
+Arc :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(ArcInner(T)),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend Arc($T): Send where Send(T) && Sync(T) {}
+extend Arc($T): Sync where Send(T) && Sync(T) {}
+
+/// Thread-safe non-owning weak reference to an [`Arc`] allocation.
+Weak :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(ArcInner(T)),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend Weak($T): Send where Send(T) && Sync(T) {}
+extend Weak($T): Sync where Send(T) && Sync(T) {}
+
+extend Arc($T) {
+    /// Allocates a new [`Arc`] containing [`value`] through `context.allocator`, panicking on OOM.
+    ///
+    /// Accepts both `Move` values and fresh `: ~Move` prvalue expressions (e.g. `Arc(Mutex(i64)).new(Mutex(i64).new(0))`).
+    @inline
+    new :: fn(value: move T, at: Loc = #loc) -> Self
+    where !T.Info.flags.explicitDrop {
+        return match Self.tryNew(move value, at = at) {
+            .some(a) => a,
+            .none => panic("Arc allocation failed (out of memory)", at = at),
+        }
+    }
+
+    /// Fallibly allocates a new [`Arc`] containing [`value`], returning `.none` on OOM.
+    @inline
+    tryNew :: fn(value: move T, at: Loc = #loc) -> Option(Self)
+    where !T.Info.flags.explicitDrop {
+        alloc := context.allocator
+        Inner :: ArcInner(T)
+        match alloc.alloc(sizeOf(Inner), Align.of(Inner), at = at) {
+            .some(buf) => {
+                p := buf.asPtr().cast(Inner)
+                unsafe {
+                    Ptr.of(p.*.strong).cast(usize).write(1usize)
+                    Ptr.of(p.*.weak).cast(usize).write(1usize)
+                    Ptr.of(p.*.value).write(move value)
+                }
+                return .some(.{ ptr = p, alloc = alloc })
+            },
+            .none => return .none,
+        }
+    }
+
+    /// Allocates a new [`Arc`] and initializes its payload in place via [`init`], panicking on OOM.
+    @inline
+    newWith :: fn(init: fn(out T), at: Loc = #loc) -> Self
+    where !T.Info.flags.explicitDrop {
+        return match Self.tryNewWith(init, at = at) {
+            .some(a) => a,
+            .none => panic("Arc allocation failed (out of memory)", at = at),
+        }
+    }
+
+    /// Fallibly allocates a new [`Arc`] and initializes its payload in place via [`init`], returning `.none` on OOM.
+    @inline
+    tryNewWith :: fn(init: fn(out T), at: Loc = #loc) -> Option(Self)
+    where !T.Info.flags.explicitDrop {
+        alloc := context.allocator
+        Inner :: ArcInner(T)
+        match alloc.alloc(sizeOf(Inner), Align.of(Inner), at = at) {
+            .some(buf) => {
+                p := buf.asPtr().cast(Inner)
+                unsafe {
+                    Ptr.of(p.*.strong).cast(usize).write(1usize)
+                    Ptr.of(p.*.weak).cast(usize).write(1usize)
+                    init(&p.*.value)
+                }
+                return .some(.{ ptr = p, alloc = alloc })
+            },
+            .none => return .none,
+        }
+    }
+
+    /// Creates another [`Arc`] pointing to the same allocation with a `.relaxed` atomic increment.
+    @inline(.always)
+    clone :: fn(in self) -> Self {
+        _ = unsafe { self.ptr.*.strong.fetchAdd(1usize, .relaxed) }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    /// Creates a non-owning [`Weak`] pointing to the same allocation.
+    @inline(.always)
+    downgrade :: fn(in self) -> Weak(T) {
+        _ = unsafe { self.ptr.*.weak.fetchAdd(1usize, .relaxed) }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    /// Returns the approximate number of strong [`Arc`] handles pointing to this allocation.
+    @inline(.always)
+    strongCount :: fn(in self) -> usize = unsafe { self.ptr.*.strong.load(.acquire) }
+
+    /// Returns the approximate number of [`Weak`] handles pointing to this allocation.
+    @inline(.always)
+    weakCount :: fn(in self) -> usize {
+        w := unsafe { self.ptr.*.weak.load(.acquire) }
+        return if w > 0usize { w - 1usize } else { 0usize }
+    }
+
+    /// Returns `true` if [`self`] and [`other`] point to the same allocation.
+    @inline(.always)
+    ptrEq :: fn(in self, other: in Self) -> bool = self.ptr.addr() == other.ptr.addr()
+
+    /// Returns a raw pointer to the inner value.
+    @inline(.always)
+    asPtr :: fn(in self) -> Ptr(T) = unsafe { Ptr.of(self.ptr.*.value) }
+
+    /// Returns a mutable pointer to the inner value if this is the sole strong and weak reference.
+    @inline
+    getMut :: fn(inout self) -> Option(Ptr(T)) {
+        if unsafe { self.ptr.*.strong.load(.acquire) == 1usize && self.ptr.*.weak.load(.acquire) == 1usize } {
+            return .some(unsafe { Ptr.of(self.ptr.*.value) })
+        }
+        return .none
+    }
+
+    /// Moves the inner `T` out if this is the sole strong [`Arc`], otherwise returns `.err(self)`.
+    @inline
+    tryUnwrap :: fn(move self) -> Result(T, Self)
+    where Move(T) {
+        if unsafe { self.ptr.*.strong.compareExchange(1usize, 0usize, .acquire, .relaxed) } is .err(_) {
+            return .err(self)
+        }
+        val := unsafe { Ptr.of(self.ptr.*.value).read() }
+        unsafe {
+            if self.ptr.*.weak.fetchSub(1usize, .release) == 1usize {
+                fence(.acquire)
+                Inner :: ArcInner(T)
+                alloc := self.alloc
+                buf := Slice(u8).fromRaw(self.ptr.cast(u8), sizeOf(Inner))
+                alloc.free(buf, Align.of(Inner))
+            }
+        }
+        forget(move self)
+        return .ok(val)
+    }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        if unsafe { self.ptr.*.strong.fetchSub(1usize, .release) } != 1usize {
+            return
+        }
+        self.dropSlow()
+    }
+
+    @private(file)
+    @inline(.never)
+    dropSlow :: fn(in self) {
+        fence(.acquire)
+        unsafe {
+            match dropFn(T) {
+                .some(glue) => glue(Ptr.of(self.ptr.*.value).cast(u8)),
+                .none => {},
+            }
+            if self.ptr.*.weak.fetchSub(1usize, .release) == 1usize {
+                fence(.acquire)
+                Inner :: ArcInner(T)
+                alloc := self.alloc
+                buf := Slice(u8).fromRaw(self.ptr.cast(u8), sizeOf(Inner))
+                alloc.free(buf, Align.of(Inner))
+            }
+        }
+    }
+}
+
+extend Arc($T): Deref {
+    /// Borrows the shared value immutably (`a.*`, `a.field`, `a.method()`).
+    @inline(.always)
+    deref :: fn(in self) -> in T = unsafe { self.ptr.*.value }
+}
+
+extend Weak($T) {
+    /// Creates another [`Weak`] pointing to the same allocation.
+    @inline(.always)
+    clone :: fn(in self) -> Self {
+        _ = unsafe { self.ptr.*.weak.fetchAdd(1usize, .relaxed) }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    /// Atomically upgrades this [`Weak`] to a strong [`Arc`], returning `.none` if already dropped.
+    @inline
+    upgrade :: fn(in self) -> Option(Arc(T)) {
+        cur := unsafe { self.ptr.*.strong.load(.relaxed) }
+        while cur != 0usize {
+            match unsafe { self.ptr.*.strong.compareExchangeWeak(cur, cur + 1usize, .acquire, .relaxed) } {
+                .ok(_) => return .some(.{ ptr = self.ptr, alloc = self.alloc }),
+                .err(actual) => { cur = actual },
+            }
+        }
+        return .none
+    }
+
+    /// Returns the approximate number of strong [`Arc`] handles still alive.
+    @inline(.always)
+    strongCount :: fn(in self) -> usize = unsafe { self.ptr.*.strong.load(.acquire) }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        if unsafe { self.ptr.*.weak.fetchSub(1usize, .release) } != 1usize {
+            return
+        }
+        fence(.acquire)
+        unsafe {
+            Inner :: ArcInner(T)
+            alloc := self.alloc
+            buf := Slice(u8).fromRaw(self.ptr.cast(u8), sizeOf(Inner))
+            alloc.free(buf, Align.of(Inner))
+        }
+    }
+}

@@ -53,10 +53,11 @@ pub enum Type {
     MemRef { elem: TypeId },
     /// `fn(A, B) -> R` (`thin: false`, 16B `{ fn_ptr, env_ptr }`) or `fn.thin(A, B) -> R` (`thin: true`, 8B `!llvm.ptr`).
     Fn { params: Box<[TypeId]>, result: TypeId, thin: bool, contextless: bool },
-    /// `some fn(A, B) -> R`: concrete value-closure opaque return type owned by `owner`.
+    /// `some fn(A, B) -> R`: concrete value-closure opaque return/parameter type owned by `owner`.
     /// Stored inline by value (0 bytes if captureless, inline env struct if capturing); escapes safely by value
     /// and coerces to a non-escaping 16-byte `Type::Fn` view.
-    SomeFn { owner: EntityId, args: Box<[CtValue]>, params: Box<[TypeId]>, result: TypeId },
+    /// `closure` is `None` for `-> some fn(...)` return types and `Some(node)` for an inline closure passed to a `some fn(...)` parameter.
+    SomeFn { owner: EntityId, args: Box<[CtValue]>, closure: Option<NodeId>, params: Box<[TypeId]>, result: TypeId },
     /// A declared struct, enum, union or trait, with its parameters' arguments (none for one with no parameters).
     Nominal { entity: EntityId, args: Box<[CtValue]> },
     /// The `index`-th parameter of the generic declaration `owner` (`$T`), inside its own declaration: a function's

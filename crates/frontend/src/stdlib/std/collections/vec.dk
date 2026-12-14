@@ -35,6 +35,9 @@ Vec :: struct($T: type) {
     alloc: Dyn(Allocator),
 }
 
+extend Vec($T): Send where Send(T) {}
+extend Vec($T): Sync where Sync(T) {}
+
 extend Vec($T) {
     /// Creates an empty [`Vec`] bound to `context.allocator` without allocating memory.
     @inline

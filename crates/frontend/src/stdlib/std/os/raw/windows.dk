@@ -158,3 +158,73 @@ Sleep :: fn(dwMilliseconds: u32) -> ()
 @unsafe
 @extern(kernel32, name = "GetLastError", cc = .c)
 GetLastError :: fn() -> u32
+
+// MARK: Win32 Threads & Synchronization
+
+@private(file)
+synchLib :: @library("synchronization")
+
+/// Infinite wait timeout (`INFINITE`).
+INFINITE :: 0xFFFF_FFFFu32
+/// Win32 error code returned when `WaitOnAddress` times out (`ERROR_TIMEOUT`).
+ERROR_TIMEOUT :: 1460u32
+
+/// Parks while `*address == *compareAddress` (up to [`dwMilliseconds`] ms, or [`INFINITE`]).
+///
+/// > [!SAFETY]
+/// > [`address`] and [`compareAddress`] must point to valid storage of [`addressSize`] bytes.
+@unsafe
+@extern(synchLib, name = "WaitOnAddress", cc = .c)
+WaitOnAddress :: fn(
+    address: Ptr(u8),
+    compareAddress: Ptr(u8),
+    addressSize: usize,
+    dwMilliseconds: u32,
+) -> i32
+
+/// Wakes one thread parked on [`address`].
+///
+/// > [!SAFETY]
+/// > [`address`] must be a valid address passed to [`WaitOnAddress`].
+@unsafe
+@extern(synchLib, name = "WakeByAddressSingle", cc = .c)
+WakeByAddressSingle :: fn(address: Ptr(u8))
+
+/// Wakes all threads parked on [`address`].
+///
+/// > [!SAFETY]
+/// > [`address`] must be a valid address passed to [`WaitOnAddress`].
+@unsafe
+@extern(synchLib, name = "WakeByAddressAll", cc = .c)
+WakeByAddressAll :: fn(address: Ptr(u8))
+
+/// Spawns a new Win32 thread running [`lpStartAddress`] with [`lpParameter`].
+///
+/// > [!SAFETY]
+/// > [`lpParameter`] must remain valid for as long as [`lpStartAddress`] accesses it.
+@unsafe
+@extern(kernel32, name = "CreateThread", cc = .c)
+CreateThread :: fn(
+    lpThreadAttributes: Ptr(u8),
+    dwStackSize: usize,
+    lpStartAddress: @contextless fn.thin(Ptr(u8)) -> u32,
+    lpParameter: Ptr(u8),
+    dwCreationFlags: u32,
+    lpThreadId: Ptr(u32),
+) -> Ptr(u8)
+
+/// Waits up to [`dwMilliseconds`] for [`hHandle`] to become signaled.
+///
+/// > [!SAFETY]
+/// > [`hHandle`] must be a valid waitable Win32 handle.
+@unsafe
+@extern(kernel32, name = "WaitForSingleObject", cc = .c)
+WaitForSingleObject :: fn(hHandle: Ptr(u8), dwMilliseconds: u32) -> u32
+
+/// Yields execution to another ready thread on the current processor.
+///
+/// > [!SAFETY]
+/// > Always safe to invoke on Windows.
+@unsafe
+@extern(kernel32, name = "SwitchToThread", cc = .c)
+SwitchToThread :: fn() -> i32

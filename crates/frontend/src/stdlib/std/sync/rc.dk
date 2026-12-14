@@ -1,0 +1,199 @@
+//! Single-threaded reference-counted smart pointers ([`Rc`] and [`RcWeak`]).
+//!
+//! [`Rc`] allocates `{ strong, weak, value }` in a single heap block via `context.allocator`.
+//! Clones and drops are non-atomic integer increments/decrements with zero synchronization overhead.
+//! For thread-safe shared ownership, use `Arc`.
+
+use std.allocator.{ Align, Allocator }
+use std.context.{ context }
+use std.core.assert.{ panic }
+use std.core.base
+use std.core.deref.{ Deref }
+use std.core.dyn.{ Dyn }
+use std.core.loc.{ Loc }
+use std.core.marker.{ Move }
+use std.core.mem.{ sizeOf, forget, dropFn }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+
+@private(file)
+RcInner :: struct($T: type) {
+    strong: usize,
+    weak: usize,
+    value: T,
+}
+
+/// Single-threaded reference-counted pointer owning a shared value of type `T`.
+///
+/// Explicitly `: ~Send, ~Sync` because its reference counts are non-atomic.
+Rc :: struct($T: type): ~Send, ~Sync {
+    @private(file)
+    ptr: Ptr(RcInner(T)),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+/// Non-owning weak reference to an [`Rc`] allocation that does not prevent `T` from being dropped.
+RcWeak :: struct($T: type): ~Send, ~Sync {
+    @private(file)
+    ptr: Ptr(RcInner(T)),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend Rc($T) {
+    /// Allocates a new [`Rc`] containing [`value`] through `context.allocator`, panicking on OOM.
+    @inline
+    new :: fn(value: move T, at: Loc = #loc) -> Self
+    where !T.Info.flags.explicitDrop {
+        return match Self.tryNew(move value, at = at) {
+            .some(r) => r,
+            .none => panic("Rc allocation failed (out of memory)", at = at),
+        }
+    }
+
+    /// Fallibly allocates a new [`Rc`] containing [`value`], returning `.none` on OOM.
+    @inline
+    tryNew :: fn(value: move T, at: Loc = #loc) -> Option(Self)
+    where !T.Info.flags.explicitDrop {
+        alloc := context.allocator
+        Inner :: RcInner(T)
+        match alloc.alloc(sizeOf(Inner), Align.of(Inner), at = at) {
+            .some(buf) => {
+                p := buf.asPtr().cast(Inner)
+                unsafe {
+                    p.write(Inner.{ strong = 1usize, weak = 1usize, value = value })
+                }
+                return .some(.{ ptr = p, alloc = alloc })
+            },
+            .none => return .none,
+        }
+    }
+
+    /// Creates another [`Rc`] pointing to the same allocation by incrementing the strong count.
+    @inline(.always)
+    clone :: fn(in self) -> Self {
+        unsafe { self.ptr.*.strong += 1usize }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    /// Creates a non-owning [`RcWeak`] pointing to the same allocation.
+    @inline(.always)
+    downgrade :: fn(in self) -> RcWeak(T) {
+        unsafe { self.ptr.*.weak += 1usize }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    /// Returns the number of strong [`Rc`] handles pointing to this allocation.
+    @inline(.always)
+    strongCount :: fn(in self) -> usize = unsafe { self.ptr.*.strong }
+
+    /// Returns the number of [`RcWeak`] handles pointing to this allocation.
+    @inline(.always)
+    weakCount :: fn(in self) -> usize = unsafe { self.ptr.*.weak } - 1usize
+
+    /// Returns `true` if [`self`] and [`other`] point to the same allocation.
+    @inline(.always)
+    ptrEq :: fn(in self, other: in Self) -> bool = self.ptr.addr() == other.ptr.addr()
+
+    /// Returns a raw pointer to the inner value.
+    @inline(.always)
+    asPtr :: fn(in self) -> Ptr(T) = unsafe { Ptr.of(self.ptr.*.value) }
+
+    /// Returns a mutable pointer to the inner value if this is the sole strong and weak reference.
+    @inline(.always)
+    getMut :: fn(inout self) -> Option(Ptr(T)) {
+        if unsafe { self.ptr.*.strong == 1usize && self.ptr.*.weak == 1usize } {
+            return .some(unsafe { Ptr.of(self.ptr.*.value) })
+        }
+        return .none
+    }
+
+    /// Moves the inner `T` out if this is the last strong [`Rc`], otherwise returns `.err(self)`.
+    @inline
+    tryUnwrap :: fn(move self) -> Result(T, Self)
+    where Move(T) {
+        if unsafe { self.ptr.*.strong != 1usize } {
+            return .err(self)
+        }
+        val := unsafe { Ptr.of(self.ptr.*.value).read() }
+        unsafe {
+            self.ptr.*.strong = 0usize
+            self.ptr.*.weak -= 1usize
+            if self.ptr.*.weak == 0usize {
+                Inner :: RcInner(T)
+                alloc := self.alloc
+                buf := Slice(u8).fromRaw(self.ptr.cast(u8), sizeOf(Inner))
+                alloc.free(buf, Align.of(Inner))
+            }
+        }
+        forget(move self)
+        return .ok(val)
+    }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        unsafe {
+            self.ptr.*.strong -= 1usize
+            if self.ptr.*.strong == 0usize {
+                match dropFn(T) {
+                    .some(glue) => glue(Ptr.of(self.ptr.*.value).cast(u8)),
+                    .none => {},
+                }
+                self.ptr.*.weak -= 1usize
+                if self.ptr.*.weak == 0usize {
+                    Inner :: RcInner(T)
+                    alloc := self.alloc
+                    buf := Slice(u8).fromRaw(self.ptr.cast(u8), sizeOf(Inner))
+                    alloc.free(buf, Align.of(Inner))
+                }
+            }
+        }
+    }
+}
+
+extend Rc($T): Deref {
+    /// Borrows the shared value immutably (`r.*`, `r.field`, `r.method()`).
+    @inline(.always)
+    deref :: fn(in self) -> in T = unsafe { self.ptr.*.value }
+}
+
+extend RcWeak($T) {
+    /// Creates another [`RcWeak`] pointing to the same allocation.
+    @inline(.always)
+    clone :: fn(in self) -> Self {
+        unsafe { self.ptr.*.weak += 1usize }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    /// Attempts to upgrade this weak reference to a strong [`Rc`], returning `.none` if already dropped.
+    @inline(.always)
+    upgrade :: fn(in self) -> Option(Rc(T)) {
+        if unsafe { self.ptr.*.strong == 0usize } {
+            return .none
+        }
+        unsafe { self.ptr.*.strong += 1usize }
+        return .some(.{ ptr = self.ptr, alloc = self.alloc })
+    }
+
+    /// Returns the number of strong [`Rc`] handles still alive for this allocation.
+    @inline(.always)
+    strongCount :: fn(in self) -> usize = unsafe { self.ptr.*.strong }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        unsafe {
+            self.ptr.*.weak -= 1usize
+            if self.ptr.*.weak == 0usize {
+                Inner :: RcInner(T)
+                alloc := self.alloc
+                buf := Slice(u8).fromRaw(self.ptr.cast(u8), sizeOf(Inner))
+                alloc.free(buf, Align.of(Inner))
+            }
+        }
+    }
+}

@@ -1056,7 +1056,7 @@ impl Lowerer {
         if let Some(cached) = self.some_fn_layouts.get(&ty) {
             return Ok(cached.clone());
         }
-        let crate::types::ty::Type::SomeFn { owner, args, params, result } = s.types.get(ty).clone() else {
+        let crate::types::ty::Type::SomeFn { owner, args, closure, params, result } = s.types.get(ty).clone() else {
             return Err("expected `some fn` type".to_owned());
         };
         let owner_inst = if args.is_empty() {
@@ -1096,21 +1096,51 @@ impl Lowerer {
         let Some(Ok(owner_core)) = s.cores.get(&body_e) else {
             return Err("owner of `some fn` has no desugared body".to_owned());
         };
-        // Find the `MakeClosure` node producing this `Type::SomeFn` (or closure 0 if unique).
-        let cl_idx = owner_core
-            .nodes
-            .iter()
-            .find_map(|node| match node.kind {
-                crate::desugar::core::Kind::MakeClosure { closure, .. }
-                    if matches!(s.types.get(node.ty), crate::types::ty::Type::SomeFn { owner: o, .. } if *o == owner) =>
-                {
-                    Some(closure as usize)
+        // Recursively locate the exact `MakeClosure` (including nested closures like `Scope.spawn` inside `thread.scope`)
+        // and build its full mangled symbol path (`@owner$cl2$cl0`).
+        fn find_some_fn_closure<'a>(
+            s: &Session,
+            core: &'a crate::desugar::core::Body,
+            sym_prefix: &str,
+            owner: EntityId,
+            closure: Option<crate::syntax::NodeId>,
+        ) -> Option<(String, &'a crate::desugar::core::ClosureBody)> {
+            for node in &core.nodes {
+                if let crate::desugar::core::Kind::MakeClosure { closure: idx, .. } = node.kind {
+                    let matches = match closure {
+                        Some(cl_node) => {
+                            node.at == cl_node
+                                || matches!(
+                                    s.types.get(node.ty),
+                                    crate::types::ty::Type::SomeFn { owner: o, closure: c, .. }
+                                    if *o == owner && *c == Some(cl_node)
+                                )
+                        }
+                        None => matches!(
+                            s.types.get(node.ty),
+                            crate::types::ty::Type::SomeFn { owner: o, .. } if *o == owner
+                        ),
+                    };
+                    if matches {
+                        return Some((format!("{sym_prefix}$cl{idx}"), &core.closures[idx as usize]));
+                    }
                 }
-                _ => None,
+            }
+            for (i, cl) in core.closures.iter().enumerate() {
+                let child_sym = format!("{sym_prefix}$cl{i}");
+                if let Some(found) = find_some_fn_closure(s, &cl.body, &child_sym, owner, closure) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+
+        let (cl_sym, cl) = find_some_fn_closure(s, owner_core, &owner_sym, owner, closure)
+            .or_else(|| {
+                (closure.is_none() && !owner_core.closures.is_empty())
+                    .then(|| (format!("{owner_sym}$cl0"), &owner_core.closures[0]))
             })
-            .or_else(|| (!owner_core.closures.is_empty()).then_some(0))
-            .ok_or_else(|| "owner of `some fn` does not return a closure".to_owned())?;
-        let cl = &owner_core.closures[cl_idx];
+            .ok_or_else(|| "owner of `some fn` does not contain matching closure".to_owned())?;
         let ctx = s.vm.context();
         let ptr_ty = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr));
         let mut env_field_tys: smallvec::SmallVec<[Ty; 4]> = smallvec::SmallVec::new();
@@ -1172,7 +1202,7 @@ impl Lowerer {
                 .collect();
             Some(Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER })))
         };
-        let layout = SomeFnLayout { cl_sym: format!("{owner_sym}$cl{cl_idx}"), env_ty, params, result };
+        let layout = SomeFnLayout { cl_sym, env_ty, params, result };
         self.some_fn_layouts.insert(ty, layout.clone());
         self.ir_types.insert(ty, env_ty);
         Ok(layout)

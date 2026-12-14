@@ -1852,6 +1852,10 @@ impl<'a> Desugarer<'a> {
                         let p = self.node(Kind::Local(cap_local), ptr_ty, cur);
                         let deref = self.node(Kind::Deref(p), cap_ty, cur);
                         (Root::Expr(deref), cap_ty)
+                    } else if let Some(cs) = &self.closure_state
+                        && let Some(&(_, pidx, pty)) = cs.param_decls.iter().find(|&&(d, _, _)| d == decl)
+                    {
+                        (Root::Param(pidx), pty)
                     } else if self.closure_state.is_none()
                         && let Some(i) = self.param_of(decl)
                         && (matches!(self.h.params[i as usize].mode, Mode::Inout | Mode::Out)
@@ -2011,6 +2015,10 @@ impl<'a> Desugarer<'a> {
                         } else {
                             (Root::Local(cap_local), cap_ty)
                         }
+                    } else if let Some(cs) = &self.closure_state
+                        && let Some(&(_, pidx, pty)) = cs.param_decls.iter().find(|&&(d, _, _)| d == decl)
+                    {
+                        (Root::Param(pidx), pty)
                     } else if self.closure_state.is_none()
                         && let Some(i) = self.param_of(decl)
                         && matches!(self.h.params[i as usize].mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)

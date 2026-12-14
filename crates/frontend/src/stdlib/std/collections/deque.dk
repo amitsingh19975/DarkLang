@@ -36,6 +36,9 @@ Deque :: struct($T: type) {
     alloc: Dyn(Allocator),
 }
 
+extend Deque($T): Send where Send(T) {}
+extend Deque($T): Sync where Sync(T) {}
+
 /// Ring-buffer operations on [`Deque`].
 extend Deque($T) {
     /// Creates an empty [`Deque`] bound to `context.allocator` without allocating memory.

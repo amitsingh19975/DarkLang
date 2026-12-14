@@ -1313,6 +1313,13 @@ impl<'a> Checker<'a> {
                     || self.keypath_coerces_to_fn(t, ty)
                     || self.keypath_coerces_to_field_path(t, ty)
                     || self.some_fn_coerces_to_fn(t, ty)
+                    || matches!(
+                        (self.s.types.get(t), self.s.types.get(ty)),
+                        (
+                            Type::Fn { params: fp, result: fr, thin: false, contextless: false },
+                            Type::SomeFn { owner, params: ep, result: er, .. },
+                        ) if *owner == self.me && fp == ep && fr == er
+                    )
                     || self.dyn_coerces_candidate(t, ty)
             }
             Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::Char(_)
@@ -1491,7 +1498,30 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// Rejects passing a `Pinned` value to a `move` parameter (even as a fresh temporary — `Pinned` values cannot be moved).
+    /// True if `n` names a `move` parameter of the current function (forwarding an unaddressed `move` parameter
+    /// to another `move` parameter or `Ptr.write` is valid in-place forwarding for `~Move` prvalues).
+    fn is_own_move_param(&self, n: NodeId) -> bool {
+        if self.tree.kind(n) != K::Name {
+            return false;
+        }
+        match self.side.res(n) {
+            Resolution::Param(idx) => self
+                .header
+                .params
+                .get(idx as usize)
+                .is_some_and(|p| p.mode == crate::types::header::Mode::Move),
+            Resolution::Local(decl) if self.tree.kind(decl) == K::Param => {
+                let Some(tok) = self.tree.token(n) else { return false };
+                let id = self.tokens.get_identifier(tok);
+                self.header.params.iter().any(|p| p.mode == crate::types::header::Mode::Move && p.name == id)
+            }
+            _ => false,
+        }
+    }
+
+    /// Rejects passing an existing `~Move` place to a `move` parameter; fresh prvalues (e.g. `Arc.new(Mutex.new(0))`)
+    /// and forwarded `move` parameters are auto-promoted to in-place initialization without moving any previously
+    /// addressed object.
     pub(super) fn check_param_not_pinned_move(
         &mut self,
         arg_node: NodeId,
@@ -1499,8 +1529,17 @@ impl<'a> Checker<'a> {
         ty: TypeId,
     ) -> Result<(), Visit> {
         if mode == crate::types::header::Mode::Move && crate::types::header::is_pinned(self.s, ty) {
-            let name = self.ty_name(ty);
-            return self.problem(arg_node, Problem::PinnedMove(name));
+            let mut inner = arg_node;
+            if self.tree.kind(inner) == K::NamedArg {
+                inner = self.tree.child(inner, 1);
+            }
+            if let Some((_, unwrapped)) = self.arg_mode_marker(inner) {
+                inner = unwrapped;
+            }
+            if self.is_existing_place(inner) && !self.is_own_move_param(inner) {
+                let name = self.ty_name(ty);
+                return self.problem(arg_node, Problem::PinnedMove(name));
+            }
         }
         Ok(())
     }

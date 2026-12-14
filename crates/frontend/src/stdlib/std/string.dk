@@ -51,6 +51,9 @@ String :: struct {
     alloc: Dyn(Allocator),
 }
 
+extend String: Send {}
+extend String: Sync {}
+
 extend String {
     /// Creates an empty [`String`] bound to `context.allocator` without allocating memory.
     ///

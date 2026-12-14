@@ -1,0 +1,167 @@
+//! One-time thread-safe initialization primitives ([`Once`] and [`OnceLock`]).
+//!
+//! After initialization completes, every subsequent access is a single `load(.acquire)` check
+//! with zero CAS instructions and zero syscalls.
+
+futex :: use .futex
+use std.core.atomic.{ Atomic, Ordering }
+use std.core.base
+use std.core.marker.{ Move }
+use std.core.mem.{ Uninit, dropFn }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+
+@private(file)
+INCOMPLETE :: 0u32
+@private(file)
+RUNNING :: 1u32
+@private(file)
+COMPLETE :: 2u32
+
+/// Low-level synchronization primitive ensuring an initialization routine runs at most once.
+Once :: struct: ~Move {
+    @private(file)
+    state: Atomic(u32),
+}
+
+extend Once {
+    /// Creates a new uninitialized [`Once`].
+    @inline(.always)
+    new :: fn() -> Self = .{ state = Atomic(u32).new(INCOMPLETE) }
+
+    /// Returns `true` if [`Once.call`] has already completed.
+    @inline(.always)
+    isCompleted :: fn(in self) -> bool = self.state.load(.acquire) == COMPLETE
+
+    /// Executes [`f`] if and only if this [`Once`] has not yet completed.
+    ///
+    /// Concurrent callers block until the running initialization completes.
+    @inline(.always)
+    call :: fn(in self, f: inout fn()) {
+        if self.state.load(.acquire) == COMPLETE {
+            return
+        }
+        self.callSlow(inout f)
+    }
+
+    @private(file)
+    @inline(.never)
+    callSlow :: fn(in self, f: inout fn()) {
+        while true {
+            match self.state.compareExchange(INCOMPLETE, RUNNING, .acquire, .acquire) {
+                .ok(_) => {
+                    f()
+                    self.state.store(COMPLETE, .release)
+                    futex.wakeAll(self.state)
+                    return
+                },
+                .err(cur) => {
+                    if cur == COMPLETE {
+                        return
+                    }
+                    futex.wait(self.state, RUNNING)
+                },
+            }
+        }
+    }
+}
+
+/// Thread-safe write-once cell storing an inline value of type `T` with zero heap allocation.
+OnceLock :: struct($T: type): ~Move {
+    @private(file)
+    once: Once,
+    @private(file)
+    slot: Uninit(T),
+}
+
+extend OnceLock($T): Send where Send(T) {}
+extend OnceLock($T): Sync where Send(T) && Sync(T) {}
+
+extend OnceLock($T) {
+    /// Creates an empty [`OnceLock`].
+    @inline(.always)
+    new :: fn() -> Self = .{
+        once = Once.new(),
+        slot = Uninit(T).uninit(),
+    }
+
+    /// Returns `true` if a value has been initialized.
+    @inline(.always)
+    isInitialized :: fn(in self) -> bool = self.once.isCompleted()
+
+    /// Returns a pointer to the initialized value, or `.none` if not yet initialized.
+    @inline(.always)
+    get :: fn(in self) -> Option(Ptr(T)) {
+        if !self.once.isCompleted() {
+            return .none
+        }
+        return .some(Ptr.of(self.slot).cast(T))
+    }
+
+    /// Attempts to initialize the cell with [`value`], returning `.err(value)` if already set.
+    @inline
+    set :: fn(in self, value: move T) -> Result((), T)
+    where Move(T) {
+        if self.once.state.load(.acquire) == COMPLETE {
+            return .err(value)
+        }
+        while true {
+            match self.once.state.compareExchange(INCOMPLETE, RUNNING, .acquire, .acquire) {
+                .ok(_) => {
+                    unsafe { Ptr.of(self.slot).cast(T).write(move value) }
+                    self.once.state.store(COMPLETE, .release)
+                    futex.wakeAll(self.once.state)
+                    return .ok(())
+                },
+                .err(cur) => {
+                    if cur == COMPLETE {
+                        return .err(value)
+                    }
+                    futex.wait(self.once.state, RUNNING)
+                },
+            }
+        }
+        return .err(value)
+    }
+
+    /// Returns a pointer to the stored value, initializing it with [`init`] on the first call.
+    @inline
+    getOrInit :: fn(in self, init: inout fn() -> T) -> Ptr(T)
+    where Move(T) {
+        if self.once.isCompleted() {
+            return Ptr.of(self.slot).cast(T)
+        }
+        slotPtr := Ptr.of(self.slot).cast(T)
+        self.once.call(fn() {
+            val := init()
+            unsafe { slotPtr.write(move val) }
+        })
+        return slotPtr
+    }
+
+    /// Removes and returns the stored value if initialized, leaving this cell uninitialized.
+    @inline
+    take :: fn(inout self) -> Option(T)
+    where Move(T) {
+        if !self.once.isCompleted() {
+            return .none
+        }
+        val := unsafe { Ptr.of(self.slot).cast(T).read() }
+        self.once.state.store(INCOMPLETE, .relaxed)
+        return .some(val)
+    }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        if self.once.isCompleted() {
+            unsafe {
+                match dropFn(T) {
+                    .some(glue) => glue(Ptr.of(self.slot).cast(u8)),
+                    .none => {},
+                }
+            }
+        }
+    }
+}

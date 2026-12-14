@@ -1,0 +1,21 @@
+//! Thread-safe synchronization primitives and reference-counted smart pointers.
+//!
+//! - `Mutex`, `MutexGuard`, `RawMutex`: 4-byte futex-backed mutual exclusion locks (no poisoning).
+//! - `RwLock`, `ReadGuard`, `WriteGuard`, `RawRwLock`: writer-preferring reader-writer locks.
+//! - `Condvar`: futex-backed condition variable with `Condvar.waitWhile`.
+//! - `Semaphore`, `SemaphorePermit`: C++20-style counting semaphore.
+//! - `Latch`: C++20-style single-use 4-byte countdown barrier.
+//! - `Barrier`: C++20-style reusable phased barrier with `arriveAndDrop`.
+//! - `Once`, `OnceLock`: one-time thread-safe initialization with single-load fast path.
+//! - `Arc`, `Weak`, `Rc`, `RcWeak`: atomic and single-threaded reference-counted pointers.
+//! - `futex`: low-level 32-bit OS wait/wake primitives.
+
+use.export std.sync.arc.{ Arc, Weak }
+use.export std.sync.barrier.{ Barrier }
+use.export std.sync.condvar.{ Condvar }
+use.export std.sync.latch.{ Latch }
+use.export std.sync.mutex.{ Mutex, MutexGuard, RawMutex }
+use.export std.sync.once.{ Once, OnceLock }
+use.export std.sync.rc.{ Rc, RcWeak }
+use.export std.sync.rwlock.{ RwLock, ReadGuard, WriteGuard, RawRwLock }
+use.export std.sync.semaphore.{ Semaphore, SemaphorePermit }

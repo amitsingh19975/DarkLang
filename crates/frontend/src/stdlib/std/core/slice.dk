@@ -15,7 +15,7 @@ use .cmp
 use .cmp.{ PartialEq, Eq, PartialOrd, Ordering }
 use .index
 use .iter.{ Shaped }
-use .marker.{ Copy }
+use .marker.{ Copy, Send, Sync }
 mem :: use .mem
 use .option.{ Option }
 use .ptr.{ Ptr }
@@ -39,11 +39,13 @@ use .mem.{ sizeOf }
 /// }
 /// ```
 @repr(transparent)
-Slice :: struct($T: type) {
+Slice :: struct($T: type): ~Send {
     /// Underlying 1D dynamic `memref<?xT>` buffer view.
     @private(file)
     raw: builtin.memref.make(T),
 }
+
+extend Slice($T): Sync where Sync(T) {}
 
 extend Slice($T) {
     /// Returns an empty slice of length `0` without allocating memory.

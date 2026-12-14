@@ -329,3 +329,61 @@ chdir :: fn(path: Ptr(u8)) -> i32
 @unsafe
 @extern(libc, name = "_exit", cc = .c)
 exitImmediate :: fn(status: i32)
+
+// MARK: POSIX Threads & Scheduler
+
+/// Spawns a new OS thread running [`start`] with argument [`arg`], writing its handle to [`thread`].
+///
+/// Returns `0` on success, or an error code on failure.
+///
+/// > [!SAFETY]
+/// > [`thread`] must point to writable storage for a `pthread_t`, and [`arg`] must remain valid for
+/// > as long as [`start`] accesses it.
+@unsafe
+@extern(libc, name = "pthread_create", cc = .c)
+pthreadCreate :: fn(
+    thread: Ptr(usize),
+    attr: Ptr(u8),
+    start: @contextless fn.thin(Ptr(u8)) -> Ptr(u8),
+    arg: Ptr(u8),
+) -> i32
+
+/// Waits for [`thread`] to terminate and optionally writes its return value to [`retval`].
+///
+/// > [!SAFETY]
+/// > [`thread`] must be a valid joinable `pthread_t` that has not already been joined or detached.
+@unsafe
+@extern(libc, name = "pthread_join", cc = .c)
+pthreadJoin :: fn(thread: usize, retval: Ptr(Ptr(u8))) -> i32
+
+/// Detaches [`thread`] so its resources are reclaimed automatically upon exit.
+///
+/// > [!SAFETY]
+/// > [`thread`] must be a valid joinable `pthread_t` that has not already been joined or detached.
+@unsafe
+@extern(libc, name = "pthread_detach", cc = .c)
+pthreadDetach :: fn(thread: usize) -> i32
+
+/// Returns the calling thread's opaque `pthread_t` identifier.
+///
+/// > [!SAFETY]
+/// > Always safe to invoke on POSIX targets.
+@unsafe
+@extern(libc, name = "pthread_self", cc = .c)
+pthreadSelf :: fn() -> usize
+
+/// Yields the calling thread's remaining timeslice to the OS scheduler.
+///
+/// > [!SAFETY]
+/// > Always safe to invoke on POSIX targets.
+@unsafe
+@extern(libc, name = "sched_yield", cc = .c)
+schedYield :: fn() -> i32
+
+/// Queries a POSIX runtime configuration value (such as online CPU count).
+///
+/// > [!SAFETY]
+/// > Always safe to invoke on POSIX targets; invalid selectors return `-1`.
+@unsafe
+@extern(libc, name = "sysconf", cc = .c)
+sysconf :: fn(name: i32) -> isize

@@ -776,9 +776,29 @@ impl<'a> Sizer<'a> {
                 let ptr = ctx.intern_type(Ir::Ptr);
                 self.tuple(&[ptr, ptr])
             }
-            Type::SomeFn { .. } => {
-                // Concrete value-closure layout is resolved during lowering from its owner's `ClosureBody`.
-                return Err(SizeStop::Unsized(Unsized::Generic, None));
+            Type::SomeFn { owner, closure, .. } => {
+                // Concrete value-closure layout: inline tuple of its captured environment fields (`()` if captureless).
+                let Some(caps) = self.s.closure_captures.get(&(*owner, *closure)) else {
+                    return Err(SizeStop::Unsized(Unsized::Generic, None));
+                };
+                let caps = caps.clone();
+                if caps.is_empty() {
+                    self.tuple(&[])
+                } else {
+                    let ptr = ctx.intern_type(Ir::Ptr);
+                    let mut tys = SmallVec::<[IrType; 4]>::new();
+                    for cap in caps.iter() {
+                        if !cap.by_val {
+                            tys.push(ptr);
+                        } else {
+                            let ir = self.ir(cap.ty)?;
+                            if ir != self.tuple(&[]) {
+                                tys.push(ir);
+                            }
+                        }
+                    }
+                    self.tuple(&tys)
+                }
             }
             Type::Tuple { elems, .. } => {
                 let mut tys = SmallVec::<[IrType; 4]>::new();
@@ -3302,48 +3322,109 @@ pub fn eval_type_info_field(
 }
 
 /// Verifies declarative marker assertions (`: Sized`, `: Move`, `: Pod`, `: Zst`, `: ZeroValid`,
-/// `: NoPadding`, `: AllBitPatternsValid`, `: NeedsDrop`) on a concrete `struct`, `union`, or `enum`
+/// Ensures every header needed to evaluate `: Send` / `: Sync` assertions on `entity` is built
+/// before `EntityStage::Sized` is marked complete.
+pub fn ensure_send_sync_markers_ready(s: &Session, stages: &Stages, entity: EntityId) -> Result<(), Key> {
+    use crate::types::header::TypeMarkerCheck as M;
+    let checks: SmallVec<[(M, crate::syntax::NodeId); 2]> = match s.entities.header(entity) {
+        Some(Header::Record(h)) if h.params.is_empty() && !h.marker_checks.is_empty() => h.marker_checks.clone(),
+        Some(Header::Enum(h)) if h.params.is_empty() && !h.marker_checks.is_empty() => h.marker_checks.clone(),
+        _ => return Ok(()),
+    };
+    let ty = s.entities.nominal_type(entity, &s.types);
+    let ent = s.entities.get(entity);
+    for &(marker, _) in &checks {
+        let tr = match marker {
+            M::Send => s.well_known.send_trait,
+            M::Sync => s.well_known.sync_trait,
+            _ => None,
+        };
+        if let Some(tr) = tr {
+            let mut folder = crate::comptime::fold::Folder::new(s, stages);
+            if let Err(crate::comptime::fold::Stop::Wait(k)) =
+                crate::types::traits::satisfies_trait(&mut folder, ent.file, tr, ty)
+            {
+                return Err(k);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verifies declarative type marker assertions (`: Sized`, `: Move`, `: Send`, `: Sync`, `: Pod`, `: Zst`,
+/// `: ZeroValid`, `: NoPadding`, `: AllBitPatternsValid`, `: NeedsDrop`) on a concrete `struct`, `union`, or `enum`
 /// once its `EntityStage::Sized` layout is available. Emits rich `E341` diagnostics on failure.
-pub fn verify_type_markers(s: &Session, stages: &Stages, entity: EntityId) {
+/// Returns `Err(key)` if a `Send`/`Sync` auto-trait check needs an unbuilt header `key` first.
+pub fn verify_type_markers(s: &Session, stages: &Stages, entity: EntityId) -> Result<(), Key> {
     use crate::types::header::TypeMarkerCheck as M;
     use dark_lang_diagnostics::errors::diganostic_error::InvalidCopyDecl;
 
     let checks: SmallVec<[(M, crate::syntax::NodeId); 2]> = match s.entities.header(entity) {
         Some(Header::Record(h)) if h.params.is_empty() && !h.marker_checks.is_empty() => {
-            if h.pinned {
-                // `Move` + `~Move` conflict is already reported in `parse_type_clauses`.
-                h.marker_checks
-                    .iter()
-                    .copied()
-                    .filter(|&(m, _)| m != M::Move)
-                    .collect()
-            } else {
-                h.marker_checks.clone()
-            }
+            h.marker_checks
+                .iter()
+                .copied()
+                .filter(|&(m, _)| {
+                    !(h.pinned && m == M::Move)
+                        && !(h.no_send && m == M::Send)
+                        && !(h.no_sync && m == M::Sync)
+                })
+                .collect()
         }
         Some(Header::Enum(h)) if h.params.is_empty() && !h.marker_checks.is_empty() => {
-            if h.pinned {
-                h.marker_checks
-                    .iter()
-                    .copied()
-                    .filter(|&(m, _)| m != M::Move)
-                    .collect()
-            } else {
-                h.marker_checks.clone()
-            }
+            h.marker_checks
+                .iter()
+                .copied()
+                .filter(|&(m, _)| {
+                    !(h.pinned && m == M::Move)
+                        && !(h.no_send && m == M::Send)
+                        && !(h.no_sync && m == M::Sync)
+                })
+                .collect()
         }
-        _ => return,
+        _ => return Ok(()),
     };
     if checks.is_empty() {
-        return;
+        return Ok(());
     }
 
     let ty = s.entities.nominal_type(entity, &s.types);
-    let Ok(summary) = type_summary(s, stages, ty) else {
-        return;
-    };
-    let flags = summary.flags;
     let ent = s.entities.get(entity);
+    // Pre-check `Send` / `Sync` before emitting any diagnostics so a `Stop::Wait` never double-emits.
+    let mut send_ok = true;
+    let mut sync_ok = true;
+    let mut need_summary = false;
+    for &(marker, _) in &checks {
+        if marker == M::Send
+            && let Some(send_tr) = s.well_known.send_trait
+        {
+            let mut folder = crate::comptime::fold::Folder::new(s, stages);
+            match crate::types::traits::satisfies_trait(&mut folder, ent.file, send_tr, ty) {
+                Ok(b) => send_ok = b,
+                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(k),
+                Err(_) => send_ok = false,
+            }
+        } else if marker == M::Sync
+            && let Some(sync_tr) = s.well_known.sync_trait
+        {
+            let mut folder = crate::comptime::fold::Folder::new(s, stages);
+            match crate::types::traits::satisfies_trait(&mut folder, ent.file, sync_tr, ty) {
+                Ok(b) => sync_ok = b,
+                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(k),
+                Err(_) => sync_ok = false,
+            }
+        } else {
+            need_summary = true;
+        }
+    }
+
+    let summary_opt = if need_summary {
+        type_summary(s, stages, ty).ok()
+    } else {
+        None
+    };
+    let flags = summary_opt.map(|sm| sm.flags).unwrap_or_default();
+    let summary_size = summary_opt.map(|sm| sm.size).unwrap_or(0);
     let name = ent
         .name
         .map(|n| s.stores.identifiers().get(n).to_owned())
@@ -3353,6 +3434,19 @@ pub fn verify_type_markers(s: &Session, stages: &Stages, entity: EntityId) {
 
     for (marker, node) in checks {
         let failure: Option<(String, String)> = match marker {
+            M::Send => (!send_ok).then(|| {
+                (
+                    "is not `Send` and cannot be safely transferred across threads".to_owned(),
+                    "remove `: Send`, replace non-`Send` fields, or add an explicit `extend` conformance if thread-safe".to_owned(),
+                )
+            }),
+            M::Sync => (!sync_ok).then(|| {
+                (
+                    "is not `Sync` and cannot be safely shared across threads".to_owned(),
+                    "remove `: Sync`, replace non-`Sync` fields, or add an explicit `extend` conformance if thread-safe".to_owned(),
+                )
+            }),
+            _ if summary_opt.is_none() => None,
             M::Sized => (!flags.contains(TypeFlags::SIZED)).then(|| {
                 (
                     "does not have a statically known size".to_owned(),
@@ -3365,9 +3459,9 @@ pub fn verify_type_markers(s: &Session, stages: &Stages, entity: EntityId) {
                     "remove `: Move` or remove the `~Move` field".to_owned(),
                 )
             }),
-            M::Zst => (!(flags.contains(TypeFlags::SIZED) && summary.size == 0)).then(|| {
+            M::Zst => (!(flags.contains(TypeFlags::SIZED) && summary_size == 0)).then(|| {
                 (
-                    format!("has size {} bytes, not 0", summary.size),
+                    format!("has size {} bytes, not 0", summary_size),
                     "remove `: Zst` or remove non-zero-sized runtime fields".to_owned(),
                 )
             }),
@@ -3443,4 +3537,5 @@ pub fn verify_type_markers(s: &Session, stages: &Stages, entity: EntityId) {
             });
         }
     }
+    Ok(())
 }
