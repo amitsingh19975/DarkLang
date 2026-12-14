@@ -945,7 +945,7 @@ impl<'a> Desugarer<'a> {
                     }
                 }
             },
-            K::Var | K::Const | K::Discard | K::Return | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
+            K::Var | K::Const | K::Discard | K::Return | K::Yield | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
             kind => Err(self.not_yet(n, &format!("`{}`", kind.name()))),
         }
     }

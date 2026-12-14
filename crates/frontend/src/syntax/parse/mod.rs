@@ -62,6 +62,7 @@ pub struct Words {
     pub(super) else_: IdentifierId,
     pub(super) in_: IdentifierId,
     pub(super) return_: IdentifierId,
+    pub(super) yield_: IdentifierId,
     pub(super) break_: IdentifierId,
     pub(super) continue_: IdentifierId,
     pub(super) defer: IdentifierId,
@@ -120,6 +121,7 @@ impl Words {
             else_: w("else"),
             in_: w("in"),
             return_: w("return"),
+            yield_: w("yield"),
             break_: w("break"),
             continue_: w("continue"),
             defer: w("defer"),
@@ -676,7 +678,7 @@ impl<'t> Parser<'t> {
         let [condition, block, ..] = captures[..] else { return };
         // a jump, or `panic(...)`: the checker makes sure of the latter
         let leaves = nodes(block).last().is_some_and(|&s| match cst.node(s).kind {
-            K::Return | K::Break | K::Continue => true,
+            K::Return | K::Yield | K::Break | K::Continue => true,
             K::Call => nodes(s).first().is_some_and(|&callee| {
                 let callee = cst.node(callee);
                 callee.kind == K::Name && self.t.get_token_text(callee.token.start_index()) == "panic"

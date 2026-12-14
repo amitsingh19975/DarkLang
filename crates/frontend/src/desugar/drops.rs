@@ -524,6 +524,7 @@ impl<'a> DropPass<'a> {
             | Kind::IfAlive { .. }
             | Kind::MarkMoved(_)
             | Kind::Return(_)
+            | Kind::Yield(_)
             | Kind::Unreachable => {}
         }
     }
@@ -930,6 +931,12 @@ impl<'a> DropPass<'a> {
             Kind::Panic { msg: Some(m) } => {
                 self.collect_uses_and_moves(*m, uses, moves, has_cf);
             }
+            Kind::Yield(m) => {
+                *has_cf = true;
+                if let Some(m) = m {
+                    self.collect_uses_and_moves(*m, uses, moves, has_cf);
+                }
+            }
             Kind::Return(m) => {
                 *has_cf = true;
                 if let Some(m) = m {
@@ -1068,6 +1075,7 @@ impl<'a> DropPass<'a> {
                 | Kind::Counted { .. }
                 | Kind::Parallel(_)
                 | Kind::Return(_)
+            | Kind::Yield(_)
                 | Kind::Break { .. }
                 | Kind::Continue(_)
                 | Kind::Unreachable
@@ -1518,6 +1526,7 @@ impl<'a> DropPass<'a> {
             | Kind::Break { .. }
             | Kind::Continue(_)
             | Kind::Return(_)
+            | Kind::Yield(_)
             | Kind::OutlinedLoop(_)
             | Kind::Unreachable => {}
         }

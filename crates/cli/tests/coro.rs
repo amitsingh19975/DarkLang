@@ -1,5 +1,6 @@
-//! End-to-end integration tests for `std.coro` (stackless generators, `yield`, `Iterator`
-//! integration, and cross-target checking including `wasm32-unknown-wasi`).
+//! End-to-end integration tests for first-class `-> Generator(Y)` + `yield` syntax
+//! (captured parameters, `for` loops, early `return`, `reset`, delegation, VM & JIT,
+//! and cross-target checking including `wasm32-unknown-wasi`).
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -47,42 +48,51 @@ fn coro_stackless_generators_and_iterators_work() {
     run_dark(
         r#"
 use std.core.assert.assert
-use std.coro.{ Generator, yield }
+use std.coro.Generator
 
-// 1. Multi-yield straight-line + branch generator
-threeValues :: fn(frame: Ptr(u8), outVal: Ptr(i64)) -> bool {
-    yield(10i64)
-    yield(20i64)
-    yield(30i64)
-    return false
+// 1. Multi-yield straight-line generator (no trailing `return` required!)
+threeValues :: fn() -> Generator(i64) {
+    yield 10i64
+    yield 20i64
+    yield 30i64
 }
 
-// 2. Loop generator with mutable local across `yield`
-rangeFive :: fn(frame: Ptr(u8), outVal: Ptr(i64)) -> bool {
+// 2. Parameterized loop generator (captures `n: i64` in inline frame header!)
+squares :: fn(n: i64) -> Generator(i64) {
     i: i64 = 0i64
-    while i < 5i64 {
-        yield(i * i)
+    while i < n {
+        yield i * i
         i += 1i64
     }
-    return false
 }
 
-// 3. Fibonacci generator (two mutable locals + early termination via `.take`)
-fibStep :: fn(frame: Ptr(u8), outVal: Ptr(i64)) -> bool {
+// 3. Generator with early `return`
+upToLimit :: fn(limit: i64) -> Generator(i64) {
+    i: i64 = 1i64
+    while true {
+        if i > limit {
+            return
+        }
+        yield i
+        i += 1i64
+    }
+}
+
+// 4. Infinite Fibonacci generator
+fibs :: fn() -> Generator(i64) {
     a: i64 = 0i64
     b: i64 = 1i64
     while true {
-        yield(a)
+        yield a
         nxt := a + b
         a = b
         b = nxt
     }
-    return false
 }
 
 main :: fn() {
     // Straight-line 3 yields + exhaustion + reset
-    g1 := Generator(i64).new(threeValues)
+    g1 := threeValues()
     assert((g1.next() ?? -1i64) == 10i64)
     assert((g1.next() ?? -1i64) == 20i64)
     assert((g1.next() ?? -1i64) == 30i64)
@@ -94,19 +104,24 @@ main :: fn() {
     assert(!g1.isDone())
     assert((g1.next() ?? -1i64) == 10i64)
 
-    // Loop generator consumed with `for` loop (0 + 1 + 4 + 9 + 16 = 30)
-    g2 := Generator(i64).new(rangeFive)
+    // Parameterized loop generator consumed with `for` (0 + 1 + 4 + 9 + 16 = 30)
     sum: i64 = 0i64
-    for x in g2 {
+    for x in squares(5i64) {
         sum += x
     }
     assert(sum == 30i64)
 
+    // Early `return` inside generator (1 + 2 + 3 + 4 = 10)
+    limSum: i64 = 0i64
+    for x in upToLimit(4i64) {
+        limSum += x
+    }
+    assert(limSum == 10i64)
+
     // Infinite Fibonacci generator: 0, 1, 1, 2, 3, 5, 8 -> sum of first 7 = 20
-    g3 := Generator(i64).new(fibStep)
     fibSum: i64 = 0i64
     count: i64 = 0i64
-    for f in g3 {
+    for f in fibs() {
         fibSum += f
         count += 1i64
         if count == 7i64 {
@@ -126,16 +141,18 @@ fn coro_cross_target_check_passes() {
     std::fs::write(
         &main_dk,
         r#"
-use std.coro.{ Generator, yield }
+use std.coro.Generator
 
-step :: fn(frame: Ptr(u8), outVal: Ptr(i64)) -> bool {
-    yield(1i64)
-    yield(2i64)
-    return false
+count :: fn(n: i64) -> Generator(i64) {
+    i: i64 = 0i64
+    while i < n {
+        yield i
+        i += 1i64
+    }
 }
 
 main :: fn() {
-    g := Generator(i64).new(step)
+    g := count(3i64)
     _ = g.next()
 }
 "#,

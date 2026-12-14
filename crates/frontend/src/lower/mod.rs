@@ -1394,6 +1394,7 @@ impl Lowerer {
             ext: entity.owner,
             sym_name: name,
             is_closure: false,
+            in_generator_step: false,
             comptime_vm: self.reuse,
             closure_param_by_ptr: None,
             core,
@@ -1691,6 +1692,178 @@ impl Lowerer {
             }
             return Ok(());
         }
+        let is_gen_body = !comptime
+            && result.is_some()
+            && h.result.is_some_and(|r| {
+                let concrete_r = fx.concrete(r);
+                s.well_known.generator.is_some_and(|ge| {
+                    matches!(s.types.get(concrete_r), crate::types::ty::Type::Nominal { entity, .. } if *entity == ge)
+                })
+            })
+            && core.nodes.iter().any(|n| matches!(n.kind, crate::desugar::core::Kind::Yield(_)));
+
+        if is_gen_body {
+            let gen_ty = result.expect("generator return type");
+            let step_name = format!("{name}$step");
+            let ctx = s.vm.context();
+            let rules = dark_lang_dil::parser::ir::layout::Rules::of(&s.build.target);
+            // Compute byte offsets for captured runtime parameters inside `buf` starting at offset 8
+            // (after `state: i32` at 0..4 and `pad: i32` at 4..8).
+            let mut cur_off: u64 = 8;
+            let mut param_offsets: smallvec::SmallVec<[Option<(Ty, u64)>; 8]> = smallvec::SmallVec::with_capacity(params.len());
+            for &pt in &params {
+                if let Some(ty) = pt {
+                    let lay = dark_lang_dil::parser::ir::layout::layout_for(rules, &ctx, ty.ir())
+                        .unwrap_or(dark_lang_dil::parser::ir::layout::TypeLayout { size: 8, align: 8 });
+                    let align = lay.align.max(1);
+                    let off = cur_off.div_ceil(align) * align;
+                    cur_off = off + lay.size;
+                    param_offsets.push(Some((ty, off)));
+                } else {
+                    param_offsets.push(None);
+                }
+            }
+            let header_size = cur_off.div_ceil(8) * 8;
+
+            // 1. Emit the user-callable constructor `@{name}(params...) -> Generator(Y, ...)`.
+            let fref = f.define(|b, values| {
+                let ptr_ty = b.ptr();
+                let i1_ty = b.i1();
+                let i8_ty = b.i8();
+                let i32_ty = b.i32();
+                let step_fn_ty = fx.fn_ir_type(&[ptr_ty, ptr_ty], &[i1_ty]);
+                let c1 = b.const_int(b.i64(), 1);
+                let gen_slot = b
+                    .op("llvm.alloca")
+                    .operand(c1)
+                    .attr("elem_type", Attr::ty(gen_ty))
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .expect("alloca");
+                let zero32 = b.const_int(i32_ty, 0);
+                b.op("llvm.store").operand(zero32).operand(gen_slot).build();
+                let mut given = values.iter().copied();
+                for po in &param_offsets {
+                    if let Some((_, off)) = po {
+                        if let Some(v) = given.next() {
+                            let idx = Attr::List(vec![Attr::Int((*off as i128).into())]);
+                            let dst = b
+                                .op("llvm.getelementptr")
+                                .operand(gen_slot)
+                                .attr("elem_type", Attr::ty(i8_ty))
+                                .attr("rawConstantIndices", idx)
+                                .result(ptr_ty)
+                                .build()
+                                .iter()
+                                .next()
+                                .copied()
+                                .expect("gep");
+                            b.op("llvm.store").operand(v).operand(dst).build();
+                        }
+                    }
+                }
+                // Field 1 of `Generator` is `step: fn.thin(Ptr(u8), Ptr(T)) -> bool`.
+                let step_ptr = b
+                    .op("llvm.getelementptr")
+                    .operand(gen_slot)
+                    .attr("elem_type", Attr::ty(gen_ty))
+                    .attr("rawConstantIndices", Attr::List(vec![Attr::Int(0i128.into()), Attr::Int(1i128.into())]))
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .expect("gep step");
+                let step_fn = b
+                    .op("func.constant")
+                    .attr("value", Attr::sym(&step_name))
+                    .result(step_fn_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .expect("func.constant");
+                let step_raw = b
+                    .op("builtin.unrealized_conversion_cast")
+                    .operand(step_fn)
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .expect("cast step_fn to ptr");
+                b.op("llvm.store").operand(step_raw).operand(step_ptr).build();
+                let gen_val = b
+                    .op("llvm.load")
+                    .operand(gen_slot)
+                    .result(gen_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .expect("load gen");
+                b.ret(&[gen_val]);
+                Values::new()
+            });
+            emitted.push(fref);
+
+            // 2. Emit the state-machine step function `@{name}$step(%frame, %out) -> i1`,
+            //    which `CoroSplitPass` splits at every `coro.yield` into a `cf.switch`.
+            let ptr_ty = b.ptr();
+            let i1_ty = b.i1();
+            let i8_ty = b.i8();
+            let mut sf = b.func(&step_name);
+            sf.private()
+                .args(&[("frame", ptr_ty), ("out", ptr_ty)])
+                .returns(&[i1_ty])
+                .attr("generator", Attr::unit())
+                .attr("coro_frame_header", Attr::Int((header_size as i128).into()));
+            let sref = sf.define(|b, values| {
+                let frame_ptr = values[0];
+                fx.in_generator_step = true;
+                fx.params = param_offsets
+                    .iter()
+                    .map(|po| {
+                        let (ty, off) = (*po)?;
+                        let idx = Attr::List(vec![Attr::Int((off as i128).into())]);
+                        let src = b
+                            .op("llvm.getelementptr")
+                            .operand(frame_ptr)
+                            .attr("elem_type", Attr::ty(i8_ty))
+                            .attr("rawConstantIndices", idx)
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .expect("gep param");
+                        b.op("llvm.load").operand(src).result(ty).build().iter().next().copied()
+                    })
+                    .collect();
+                let out = fx.slots(self, b).and_then(|()| fx.lower(self, b, source, core.root));
+                if let Err(e) = out {
+                    failed = Some(e);
+                } else if !b.is_terminated() {
+                    let z = b.const_int(i1_ty, 0);
+                    b.ret(&[z]);
+                }
+                Values::new()
+            });
+            emitted.push(sref);
+            match failed {
+                Some(_) if !self.need.is_empty() => {
+                    b.rollback_funcs(&emitted, ckpt);
+                    return Err(FnFail::NeedBeforeEmit);
+                }
+                Some(e) => return Err(FnFail::Fail(e)),
+                None => {}
+            }
+            return Ok(());
+        }
+
         let fref = f.define(|b, values| {
             // each run-time parameter's value, by its place in the signature
             let mut given = values.iter().copied();
@@ -1774,6 +1947,7 @@ impl Lowerer {
                 ext,
                 sym_name: &cl_sym,
                 is_closure: true,
+            in_generator_step: false,
                 comptime_vm: self.reuse,
                 closure_param_by_ptr: None,
                 core: &cl.body,
@@ -2042,6 +2216,7 @@ pub(super) struct FnCx<'a> {
     pub(super) sym_name: &'a str,
     /// True while lowering a lambda-lifted [`ClosureBody`].
     pub(super) is_closure: bool,
+    pub(super) in_generator_step: bool,
     /// True when lowering for the comptime DIL VM (`Lowerer::reuse == true`).
     pub(super) comptime_vm: bool,
     /// Per-parameter by-ptr flags when lowering a [`ClosureBody`] (`param 0 = %env` is `false`).

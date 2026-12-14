@@ -752,6 +752,7 @@ pub(super) fn emit_drop_glue(
                                 ext: None,
                                 sym_name: &plan.name,
                                 is_closure: false,
+                                in_generator_step: false,
                                 comptime_vm: lw.reuse,
                                 closure_param_by_ptr: None,
                                 core: &super::EMPTY,

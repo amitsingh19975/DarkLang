@@ -38,7 +38,11 @@ impl Checker<'_> {
             return;
         }
         let result = self.result();
-        if result == self.unit() || result == self.s.types.error() || self.is_open(result) {
+        if result == self.unit()
+            || result == self.s.types.error()
+            || self.is_open(result)
+            || (self.generator_yield_ty().is_some() && body_has_yield(t, body))
+        {
             return;
         }
         if self.completes(self.side, body) {
@@ -114,4 +118,21 @@ impl Checker<'_> {
         let otherwise = captures.get(3).copied();
         any || otherwise.is_none_or(|o| t.kind(o) == K::None || self.completes(side, o))
     }
+}
+
+/// Returns `true` if `root` contains a `K::Yield` not nested inside a child `K::Fn`/`K::Closure`.
+pub(super) fn body_has_yield(t: &crate::syntax::Tree, root: NodeId) -> bool {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        match t.kind(n) {
+            K::Yield => return true,
+            K::Fn | K::Closure | K::MoveClosure => {}
+            _ => {
+                for c in t.nodes(n) {
+                    stack.push(c);
+                }
+            }
+        }
+    }
+    false
 }

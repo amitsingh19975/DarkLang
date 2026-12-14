@@ -1933,7 +1933,22 @@ impl<'a> FnCx<'a> {
                 let ptr = self.const_ptr(lw, b, at, &record)?;
                 Ok(b.op("llvm.load").operand(ptr).result(ir).build().iter().next().copied())
             }
+            Kind::Yield(v) => {
+                if let Some(v) = v {
+                    if let Some(val) = self.lower(lw, b, source, *v)? {
+                        b.op("coro.yield").operand(val).build();
+                    }
+                }
+                Ok(None)
+            }
             Kind::Return(v) => {
+                if self.in_generator_step {
+                    if !b.is_terminated() {
+                        let z = b.const_int(b.i1(), 0);
+                        b.ret(&[z]);
+                    }
+                    return Ok(None);
+                }
                 if self.returns_ptr() {
                     let values: SmallVec<[Value; 1]> = match v {
                         Some(v) => {

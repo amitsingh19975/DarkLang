@@ -1293,7 +1293,7 @@ impl<'a> Checker<'a> {
 
 #[inline]
 fn is_value_stmt(k: K) -> bool {
-    !matches!(k, K::Var | K::Const | K::Discard | K::Return | K::Break | K::Continue | K::Assign | K::Labeled | K::Defer)
+    !matches!(k, K::Var | K::Const | K::Discard | K::Return | K::Yield | K::Break | K::Continue | K::Assign | K::Labeled | K::Defer)
 }
 
 /// Whether an unrolled `#for` body emitted zero runtime statements (for example, an iteration that

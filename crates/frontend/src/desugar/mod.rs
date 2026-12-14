@@ -1127,7 +1127,7 @@ impl<'a> Desugarer<'a> {
                 } else if is_expression(t.kind(st))
                     && !matches!(
                         t.kind(st),
-                        K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard | K::Const
+                        K::Var | K::Assign | K::Return | K::Yield | K::Break | K::Continue | K::Defer | K::Discard | K::Const
                     )
                 {
                     out.push(self.bind_discarded_temp(c, st));
@@ -1580,6 +1580,19 @@ impl<'a> Desugarer<'a> {
             K::Discard => {
                 let v = self.expr(t.child(n, 0))?;
                 Ok(self.bind_discarded_temp(v, n))
+            }
+            K::Yield => {
+                let value = t.yield_value(n);
+                let v = if t.kind(value) == K::None {
+                    None
+                } else {
+                    let raw = self.expr(value)?;
+                    Some(self.consume_moved(raw, n))
+                };
+                for f in &mut self.loops {
+                    f.exits = true;
+                }
+                Ok(self.node(Kind::Yield(v), self.s.types.unit(), n))
             }
             K::Return => {
                 let (_, value) = t.return_parts(n);
@@ -2098,7 +2111,7 @@ impl<'a> Desugarer<'a> {
 /// Whether a statement of this kind is an expression (its value may be its block's).
 #[inline]
 fn is_expression(kind: K) -> bool {
-    !matches!(kind, K::Var | K::Const | K::Discard | K::Return | K::Break | K::Continue | K::Assign | K::Labeled | K::Defer)
+    !matches!(kind, K::Var | K::Const | K::Discard | K::Return | K::Yield | K::Break | K::Continue | K::Assign | K::Labeled | K::Defer)
 }
 
 #[inline]

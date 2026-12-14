@@ -1830,6 +1830,7 @@ impl<'a> Checker<'a> {
             K::WithMode => Visit::Soft,
             K::Prefix => self.operator(n),
             K::Return => self.ret(n),
+            K::Yield => self.yield_expr(n),
             K::ExprBody => {
                 if n.index() < self.walk.end {
                     // Inline `fn(p) = expr`: the enclosing `K::Fn` checks `expr` against its own return type.

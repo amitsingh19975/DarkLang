@@ -2616,7 +2616,7 @@ impl<'a> Checker<'a> {
             ),
         };
         if self.tree.kind(value) == K::None {
-            if result == self.unit() {
+            if result == self.unit() || (owner.is_none() && self.generator_yield_ty().is_some()) {
                 return Visit::Done(self.never());
             }
             return match self.emit_mismatch(n, result, None, Some("no value".into()), None) {
@@ -2633,6 +2633,53 @@ impl<'a> Checker<'a> {
                 }
                 Visit::Done(self.never())
             }
+            Err(v) => v,
+        }
+    }
+
+    /// If this function's return type is `@compiler(Generator)` (`Generator(Y, ...)`), returns `Y`.
+    pub(super) fn generator_yield_ty(&self) -> Option<TypeId> {
+        let gen_entity = self.s.well_known.generator?;
+        match self.s.types.get(self.result()) {
+            crate::types::ty::Type::Nominal { entity, args } if *entity == gen_entity => {
+                match args.first() {
+                    Some(crate::comptime::value::CtValue::Type(y)) => Some(*y),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `yield`, `yield v`: yields a value of type `Y` from a `-> Generator(Y, ...)` function.
+    pub(super) fn yield_expr(&mut self, n: NodeId) -> Visit {
+        let Some(y_ty) = self.generator_yield_ty() else {
+            return self.report(
+                n,
+                Problem::Custom(Box::new(crate::comptime::value::CtDiag {
+                    level: crate::comptime::value::CtDiagLevel::Error,
+                    message: "`yield` is only allowed inside a function returning `Generator(T)`".into(),
+                    code: None,
+                    primary: None,
+                    labels: Vec::new(),
+                    notes: Vec::new(),
+                    helps: vec!["change the function return type to `-> Generator(T)`".into()],
+                    fixes: Vec::new(),
+                })),
+            );
+        };
+        let value = self.tree.yield_value(n);
+        if self.tree.kind(value) == K::None {
+            if y_ty == self.unit() {
+                return Visit::Done(self.unit());
+            }
+            return match self.emit_mismatch(n, y_ty, None, Some("no value".into()), None) {
+                Ok(()) => Visit::Done(self.unit()),
+                Err(v) => v,
+            };
+        }
+        match self.expect(value, y_ty) {
+            Ok(()) => Visit::Done(self.unit()),
             Err(v) => v,
         }
     }

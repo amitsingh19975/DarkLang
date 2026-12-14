@@ -241,6 +241,12 @@ impl Parser<'_> {
                     self.optional_value();
                     return self.finish(m, K::Return);
                 }
+                if w == self.w.yield_ && self.kind_at(i + 1) != Tok::ColonColon {
+                    let m = self.mark();
+                    self.bump();
+                    self.optional_value();
+                    return self.finish(m, K::Yield);
+                }
                 if w == self.w.break_ || w == self.w.continue_ {
                     let m = self.mark();
                     self.bump();
@@ -901,7 +907,7 @@ impl Parser<'_> {
         let single = match (first, second) {
             (Some(only), None) => !matches!(
                 self.kind_of(only),
-                K::Var | K::Const | K::Assign | K::Return | K::Break | K::Continue | K::Discard | K::Defer
+                K::Var | K::Const | K::Assign | K::Return | K::Yield | K::Break | K::Continue | K::Discard | K::Defer
             ),
             _ => false,
         };

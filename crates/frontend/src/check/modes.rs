@@ -947,7 +947,7 @@ impl<'a> Checker<'a> {
             if !state.diverged
                 && !matches!(
                     self.tree.kind(inner),
-                    K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard
+                    K::Var | K::Assign | K::Return | K::Yield | K::Break | K::Continue | K::Defer | K::Discard
                 )
                 && let Some(sty) = self.expr_type(inner)
                 && self.explicit_drop_of(sty).is_some()
@@ -2423,6 +2423,13 @@ impl<'a> Checker<'a> {
                     } else {
                         self.mode_place_expr(lhs, state, closures, linear);
                     }
+                }
+            }
+            K::Yield => {
+                let val = t.yield_value(n);
+                if t.kind(val) != K::None {
+                    self.mode_node(val, state, closures, linear);
+                    self.mark_expr_moved(val, n, state, linear);
                 }
             }
             K::Return => {
@@ -5713,6 +5720,13 @@ impl<'a> LinearInstChecker<'a> {
                     if let Some((decl, fk)) = self.direct_field_place(lhs) {
                         state.moved_fields.remove(&(decl, fk));
                     }
+                }
+            }
+            K::Yield => {
+                let val = t.yield_value(n);
+                if t.kind(val) != K::None {
+                    self.walk(val, state, linear);
+                    self.mark_moved(val, n, state, linear);
                 }
             }
             K::Return => {

@@ -569,6 +569,8 @@ pub enum Kind {
     /// Clears `target`'s drop flag after ownership transfer (no-op when `!needs_drop(ty)`).
     MarkMoved(DropTarget),
     Return(Option<CoreId>),
+    /// `yield v`: suspends a `-> Generator(Y)` function and yields `v` to its caller.
+    Yield(Option<CoreId>),
     /// Not reached (after an exhaustive `match`'s arms).
     Unreachable,
 }

@@ -160,6 +160,8 @@ node_kinds! {
     TokenQuote,
     /// `return`, `return v`: (value | None).
     Return,
+    /// `yield`, `yield v`: (value | None).
+    Yield,
     /// `break`, `break@l v`: (label | None, value | None).
     Break,
     /// `continue`, `continue@l`: (label | None).
@@ -624,6 +626,12 @@ impl Tree {
             Some(val) => (Some(first), val),
             None => (None, first),
         }
+    }
+
+    /// For a `NodeKind::Yield` node, returns its value child (or `NodeKind::None` if bare `yield`).
+    #[inline]
+    pub fn yield_value(&self, n: NodeId) -> NodeId {
+        self.child(n, 0)
     }
 
     /// The node's first own token: a leaf's token, a `Binary`'s operator, a form's keyword.
