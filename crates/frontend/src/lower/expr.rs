@@ -4370,7 +4370,7 @@ impl<'a> FnCx<'a> {
 
         // Fallback for comptime VM (`lw.reuse`) or unserializable constants: unroll direct calls.
         let Some(bytes) = table_bytes else {
-            return self.lower_outlined_loop_unrolled_fallback(lw, b, source, at, ol);
+            return self.lower_outlined_loop_unrolled_fallback(lw, b, source, at, ol, &cl_syms);
         };
 
         let table_sym = lw.intern_const_global(bytes, 8, table_relocs);
@@ -4677,6 +4677,7 @@ impl<'a> FnCx<'a> {
         source: u32,
         at: NodeId,
         ol: &crate::desugar::core::OutlinedLoop,
+        cl_syms: &[String],
     ) -> Result<(), String> {
         use crate::desugar::core::{CoreRange, OutlinedCol, OutlinedReturn, OutlinedRoot};
         let ret_ty = match ol.ret {
@@ -4703,7 +4704,7 @@ impl<'a> FnCx<'a> {
             let g = if ol.row_groups.is_empty() { 0 } else { ol.row_groups[j] as usize };
             let cl_idx = ol.closures[g];
             let cl = &self.core.closures[cl_idx as usize];
-            let cl_sym = format!("{}$cl{cl_idx}", self.sym_name);
+            let cl_sym = &cl_syms[g];
             let mut operands: SmallVec<[Value; 8]> = SmallVec::with_capacity(ol.cols.len() + 1);
             for (ci, col) in ol.cols.iter().enumerate() {
                 let pty = self.concrete(cl.params[ci]);
@@ -4795,7 +4796,7 @@ impl<'a> FnCx<'a> {
                 operands.push(rp);
             }
             let res_ir = self.ir(lw, at, self.concrete(ret_ty))?;
-            let mut call = b.op("func.call").attr("callee", Attr::sym(&cl_sym));
+            let mut call = b.op("func.call").attr("callee", Attr::sym(cl_sym.as_str()));
             for op in operands {
                 call = call.operand(op);
             }
