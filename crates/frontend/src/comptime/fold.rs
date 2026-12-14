@@ -2400,8 +2400,18 @@ impl<'a> Folder<'a> {
         for (name, val) in ext_bindings {
             inner.bind(name, val);
         }
+        let ty_node = self.tree(m_ent.file).child(m_ent.node, 2);
         let v = self.fold(&inner, rhs)?;
-        let ty = self.last_expr_ty;
+        let ty = if self.tree(m_ent.file).kind(ty_node) != K::None {
+            self.ty(&inner, ty_node).ok().or(self.last_expr_ty)
+        } else if matches!(v, CtValue::Record(_))
+            && self.tree(m_ent.file).kind(rhs) == K::StructLit
+            && self.tree(m_ent.file).kind(self.tree(m_ent.file).child(rhs, 0)) != K::None
+        {
+            self.ty(&inner, self.tree(m_ent.file).child(rhs, 0)).ok().or(self.last_expr_ty)
+        } else {
+            self.s.entities.const_type(m).or(self.last_expr_ty)
+        };
         self.s.memo.results.insert(key.clone(), v.clone());
         if let Some(ty) = ty {
             self.s.memo.const_tys.insert(key.clone(), ty);

@@ -527,7 +527,13 @@ impl<'a> Checker<'a> {
                 Ok(Val::Typed(ty))
             }
             EntityKind::Constant | EntityKind::Variable => match self.header(e)? {
-                Header::Constant(CtValue::Int(i)) => Ok(Val::Int(*i)),
+                Header::Constant(CtValue::Int(i)) => {
+                    if let Some(ty) = self.s.entities.const_type(e) {
+                        self.side.set(n, NodeState::Done, Some(ty));
+                        return Ok(Val::Typed(ty));
+                    }
+                    Ok(Val::Int(*i))
+                }
                 Header::Constant(CtValue::Type(_)) => {
                     let ty = self.s.types.type_type();
                     self.side.set(n, NodeState::Done, Some(ty));

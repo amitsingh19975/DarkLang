@@ -1,0 +1,1511 @@
+//! High-performance, zero-color HTTP/1.1 client, server, parser, and serializer:
+//! [`Method`], [`StatusCode`], [`Header`], [`Headers`], [`Url`], [`Request`], [`Response`],
+//! [`HttpError`], [`Client`], [`Server`], [`get`], [`post`], and [`send`].
+//!
+//! - **Freestanding protocol types & wire codec** ([`Method`], [`StatusCode`], [`Headers`],
+//!   [`Url`], [`Request`], [`Response`], [`serializeRequest`], [`serializeResponse`]) work on
+//!   every target including `wasm32-wasi`.
+//! - **Zero-color sync & async I/O**: built directly on `std.net` (`TcpListener` / `TcpStream`),
+//!   so [`Client`], [`Server`], [`get`], and [`post`] run synchronously with zero overhead outside
+//!   `std.async.run`, and seamlessly multiplex concurrent keep-alive connections on the OS reactor
+//!   (`kqueue`/`epoll`/`WSAPoll`/`poll_oneoff`) inside `std.async.run`.
+//! - **Single-syscall response & request writes**: serializes head + body into a contiguous buffer
+//!   using zero-allocation stack integer formatting (`Int.format`) so each HTTP exchange completes
+//!   in a single `writeAll` syscall.
+//! - **HTTP/1.1 Keep-Alive & Chunked Transfer-Encoding**: persistent connection reuse in both
+//!   [`Server`] and [`Client`], plus streaming `Transfer-Encoding: chunked` decoding using SIMD
+//!   `std.core.mem.findBytes`.
+
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.compiler.{ target, info }
+use std.core.mem.{ copyNonOverlapping, findByte, findByte2, findBytes, sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.allocator.{ Align }
+use std.collections.{ Vec }
+use std.context.{ context }
+use std.string.{ String }
+use.export std.net.{ IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr }
+async :: use std.async
+net :: use std.net
+
+/// Maximum allowed size of an HTTP header block (`64 KiB`).
+MAX_HEADER_BYTES :: 65536usize
+
+/// Maximum allowed number of headers per message (`100`).
+MAX_HEADERS :: 100usize
+
+/// Maximum allowed HTTP message body size (`16 MiB`).
+MAX_BODY_BYTES :: 16_777_216usize
+
+// =================================================================================================
+// MARK: Error, Method, StatusCode
+// =================================================================================================
+
+/// Error returned by HTTP URL parsing, wire decoding, client requests, or server I/O.
+HttpError :: enum: u8 {
+    /// Underlying socket or transport I/O error.
+    io,
+    /// Malformed URL syntax or invalid port/host.
+    invalidUrl,
+    /// Unknown or malformed HTTP request method.
+    invalidMethod,
+    /// Malformed HTTP status line or non-numeric status code.
+    invalidStatus,
+    /// Malformed HTTP header line or invalid `Content-Length`.
+    invalidHeader,
+    /// Malformed `Transfer-Encoding: chunked` framing.
+    invalidChunked,
+    /// Header block exceeded [`MAX_HEADER_BYTES`] or [`MAX_HEADERS`].
+    headerTooLarge,
+    /// Message body exceeded [`MAX_BODY_BYTES`].
+    bodyTooLarge,
+    /// Peer closed the connection before the full HTTP message arrived.
+    unexpectedEof,
+    /// URL scheme is not supported (only `http://` is supported without TLS).
+    unsupportedScheme,
+    /// Peer closed the connection cleanly between keep-alive requests.
+    connectionClosed,
+    /// Response or request body is not valid UTF-8.
+    invalidUtf8,
+}
+
+extend HttpError: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .io => other is .io,
+        .invalidUrl => other is .invalidUrl,
+        .invalidMethod => other is .invalidMethod,
+        .invalidStatus => other is .invalidStatus,
+        .invalidHeader => other is .invalidHeader,
+        .invalidChunked => other is .invalidChunked,
+        .headerTooLarge => other is .headerTooLarge,
+        .bodyTooLarge => other is .bodyTooLarge,
+        .unexpectedEof => other is .unexpectedEof,
+        .unsupportedScheme => other is .unsupportedScheme,
+        .connectionClosed => other is .connectionClosed,
+        .invalidUtf8 => other is .invalidUtf8,
+    }
+}
+
+/// Standard HTTP/1.1 request method.
+Method :: enum: u8 {
+    /// `GET`
+    get,
+    /// `HEAD`
+    head,
+    /// `POST`
+    post,
+    /// `PUT`
+    put,
+    /// `DELETE`
+    delete,
+    /// `CONNECT`
+    connect,
+    /// `OPTIONS`
+    options,
+    /// `TRACE`
+    trace,
+    /// `PATCH`
+    patch,
+}
+
+extend Method: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .get => other is .get,
+        .head => other is .head,
+        .post => other is .post,
+        .put => other is .put,
+        .delete => other is .delete,
+        .connect => other is .connect,
+        .options => other is .options,
+        .trace => other is .trace,
+        .patch => other is .patch,
+    }
+}
+
+extend Method {
+    /// Returns the canonical uppercase wire token for this method (e.g. `"GET"`).
+    @inline
+    asStr :: fn(in self) -> str = match self {
+        .get => "GET",
+        .head => "HEAD",
+        .post => "POST",
+        .put => "PUT",
+        .delete => "DELETE",
+        .connect => "CONNECT",
+        .options => "OPTIONS",
+        .trace => "TRACE",
+        .patch => "PATCH",
+    }
+
+    /// Parses a canonical uppercase HTTP method token (e.g. `"GET"`, `"POST"`).
+    parse :: fn(token: str) -> Option(Method) {
+        if token == "GET" { return .some(.get) }
+        if token == "POST" { return .some(.post) }
+        if token == "PUT" { return .some(.put) }
+        if token == "DELETE" { return .some(.delete) }
+        if token == "HEAD" { return .some(.head) }
+        if token == "PATCH" { return .some(.patch) }
+        if token == "OPTIONS" { return .some(.options) }
+        if token == "CONNECT" { return .some(.connect) }
+        if token == "TRACE" { return .some(.trace) }
+        return .none
+    }
+}
+
+/// Three-digit HTTP status code (e.g. `200 OK`, `404 Not Found`).
+StatusCode :: struct {
+    /// Numeric HTTP status code (`100..=599`).
+    code: u16,
+}
+
+extend StatusCode: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.code == other.code
+}
+
+extend StatusCode {
+    /// `200 OK`
+    @inline
+    ok :: fn() -> Self = StatusCode.{ code = 200u16 }
+    /// `201 Created`
+    @inline
+    created :: fn() -> Self = StatusCode.{ code = 201u16 }
+    /// `202 Accepted`
+    @inline
+    accepted :: fn() -> Self = StatusCode.{ code = 202u16 }
+    /// `204 No Content`
+    @inline
+    noContent :: fn() -> Self = StatusCode.{ code = 204u16 }
+    /// `301 Moved Permanently`
+    @inline
+    movedPermanently :: fn() -> Self = StatusCode.{ code = 301u16 }
+    /// `302 Found`
+    @inline
+    found :: fn() -> Self = StatusCode.{ code = 302u16 }
+    /// `304 Not Modified`
+    @inline
+    notModified :: fn() -> Self = StatusCode.{ code = 304u16 }
+    /// `307 Temporary Redirect`
+    @inline
+    temporaryRedirect :: fn() -> Self = StatusCode.{ code = 307u16 }
+    /// `308 Permanent Redirect`
+    @inline
+    permanentRedirect :: fn() -> Self = StatusCode.{ code = 308u16 }
+    /// `400 Bad Request`
+    @inline
+    badRequest :: fn() -> Self = StatusCode.{ code = 400u16 }
+    /// `401 Unauthorized`
+    @inline
+    unauthorized :: fn() -> Self = StatusCode.{ code = 401u16 }
+    /// `403 Forbidden`
+    @inline
+    forbidden :: fn() -> Self = StatusCode.{ code = 403u16 }
+    /// `404 Not Found`
+    @inline
+    notFound :: fn() -> Self = StatusCode.{ code = 404u16 }
+    /// `405 Method Not Allowed`
+    @inline
+    methodNotAllowed :: fn() -> Self = StatusCode.{ code = 405u16 }
+    /// `409 Conflict`
+    @inline
+    conflict :: fn() -> Self = StatusCode.{ code = 409u16 }
+    /// `413 Payload Too Large`
+    @inline
+    payloadTooLarge :: fn() -> Self = StatusCode.{ code = 413u16 }
+    /// `429 Too Many Requests`
+    @inline
+    tooManyRequests :: fn() -> Self = StatusCode.{ code = 429u16 }
+    /// `500 Internal Server Error`
+    @inline
+    internalServerError :: fn() -> Self = StatusCode.{ code = 500u16 }
+    /// `501 Not Implemented`
+    @inline
+    notImplemented :: fn() -> Self = StatusCode.{ code = 501u16 }
+    /// `502 Bad Gateway`
+    @inline
+    badGateway :: fn() -> Self = StatusCode.{ code = 502u16 }
+    /// `503 Service Unavailable`
+    @inline
+    serviceUnavailable :: fn() -> Self = StatusCode.{ code = 503u16 }
+
+    /// Constructs a [`StatusCode`] from a raw numeric status [`code`].
+    @inline
+    new :: fn(code: u16) -> Self = StatusCode.{ code = code }
+
+    /// Returns `true` for `1xx` informational status codes.
+    @inline
+    isInformational :: fn(in self) -> bool = self.code >= 100u16 && self.code < 200u16
+
+    /// Returns `true` for `2xx` success status codes.
+    @inline
+    isSuccess :: fn(in self) -> bool = self.code >= 200u16 && self.code < 300u16
+
+    /// Returns `true` for `3xx` redirection status codes.
+    @inline
+    isRedirection :: fn(in self) -> bool = self.code >= 300u16 && self.code < 400u16
+
+    /// Returns `true` for `4xx` client error status codes.
+    @inline
+    isClientError :: fn(in self) -> bool = self.code >= 400u16 && self.code < 500u16
+
+    /// Returns `true` for `5xx` server error status codes.
+    @inline
+    isServerError :: fn(in self) -> bool = self.code >= 500u16 && self.code < 600u16
+
+    /// Returns the standard HTTP/1.1 reason phrase for this status code.
+    reasonPhrase :: fn(in self) -> str {
+        if self.code == 200u16 { return "OK" }
+        if self.code == 201u16 { return "Created" }
+        if self.code == 202u16 { return "Accepted" }
+        if self.code == 204u16 { return "No Content" }
+        if self.code == 301u16 { return "Moved Permanently" }
+        if self.code == 302u16 { return "Found" }
+        if self.code == 304u16 { return "Not Modified" }
+        if self.code == 307u16 { return "Temporary Redirect" }
+        if self.code == 308u16 { return "Permanent Redirect" }
+        if self.code == 400u16 { return "Bad Request" }
+        if self.code == 401u16 { return "Unauthorized" }
+        if self.code == 403u16 { return "Forbidden" }
+        if self.code == 404u16 { return "Not Found" }
+        if self.code == 405u16 { return "Method Not Allowed" }
+        if self.code == 409u16 { return "Conflict" }
+        if self.code == 413u16 { return "Payload Too Large" }
+        if self.code == 429u16 { return "Too Many Requests" }
+        if self.code == 500u16 { return "Internal Server Error" }
+        if self.code == 501u16 { return "Not Implemented" }
+        if self.code == 502u16 { return "Bad Gateway" }
+        if self.code == 503u16 { return "Service Unavailable" }
+        return "Unknown"
+    }
+}
+
+// =================================================================================================
+// MARK: Internal Helpers (Reusing `std.core.str`, `std.core.mem`, `std.core.num`)
+// =================================================================================================
+
+@private(file)
+@inline
+pushUsizeAscii :: fn(dst: inout Vec(u8), value: usize) {
+    buf: [32]u8 = _
+    if value.format(out buf) is .ok(s) {
+        dst.extendFromSlice(s.asBytes())
+    }
+}
+
+@private(file)
+containsIgnoreAsciiCase :: fn(haystack: str, needle: str) -> bool {
+    n := needle.len()
+    if n == 0usize {
+        return true
+    }
+    hb := haystack.asBytes()
+    h := hb.len()
+    if n > h {
+        return false
+    }
+    limit := h - n
+    i: usize = 0usize
+    while i <= limit {
+        sub := unsafe { str.fromBytesUnchecked(hb.sliceUnchecked(i, i + n)) }
+        if sub.eqIgnoreAsciiCase(needle) {
+            return true
+        }
+        i += 1usize
+    }
+    return false
+}
+
+// =================================================================================================
+// MARK: Header & Headers
+// =================================================================================================
+
+/// A single HTTP header name/value pair.
+Header :: struct {
+    /// Header field name (e.g. `"Content-Type"`).
+    name: String,
+    /// Header field value (e.g. `"application/json"`).
+    value: String,
+}
+
+/// Ordered collection of HTTP [`Header`] entries with case-insensitive ASCII lookup.
+Headers :: struct {
+    /// Underlying header entries in wire order.
+    entries: Vec(Header),
+}
+
+extend Headers {
+    /// Creates an empty [`Headers`] map with zero allocation.
+    @inline
+    new :: fn() -> Self = Headers.{ entries = Vec(Header).new() }
+
+    /// Returns the number of header entries.
+    @inline
+    len :: fn(in self) -> usize = self.entries.len()
+
+    /// Returns `true` when there are no headers.
+    @inline
+    isEmpty :: fn(in self) -> bool = self.entries.len() == 0usize
+
+    /// Looks up the first header whose name matches [`name`] (ASCII case-insensitive).
+    get :: fn(in self, name: str) -> Option(str) {
+        i: usize = 0usize
+        n := self.entries.len()
+        while i < n {
+            if self.entries[i].name.view().eqIgnoreAsciiCase(name) {
+                return .some(self.entries[i].value.view())
+            }
+            i += 1usize
+        }
+        return .none
+    }
+
+    /// Returns `true` if any header matches [`name`] (ASCII case-insensitive).
+    @inline
+    contains :: fn(in self, name: str) -> bool = self.get(name).isSome()
+
+    /// Appends a new `(name, value)` header without replacing existing headers of the same name.
+    append :: fn(inout self, name: str, value: str) {
+        self.entries.push(Header.{
+            name = String.fromStr(name),
+            value = String.fromStr(value),
+        })
+    }
+
+    /// Sets [`name`] to [`value`], replacing the first matching header or appending a new one.
+    set :: fn(inout self, name: str, value: str) {
+        i: usize = 0usize
+        n := self.entries.len()
+        while i < n {
+            if self.entries[i].name.view().eqIgnoreAsciiCase(name) {
+                self.entries[i].value = String.fromStr(value)
+                return
+            }
+            i += 1usize
+        }
+        self.append(name, value)
+    }
+
+    /// Removes all headers matching [`name`] (ASCII case-insensitive).
+    remove :: fn(inout self, name: str) {
+        i: usize = 0usize
+        while i < self.entries.len() {
+            if self.entries[i].name.view().eqIgnoreAsciiCase(name) {
+                j := i
+                last := self.entries.len() - 1usize
+                while j < last {
+                    self.entries[j] = Header.{
+                        name = self.entries[j + 1usize].name.clone(),
+                        value = self.entries[j + 1usize].value.clone(),
+                    }
+                    j += 1usize
+                }
+                _ = self.entries.pop()
+            } else {
+                i += 1usize
+            }
+        }
+    }
+}
+
+// =================================================================================================
+// MARK: Url
+// =================================================================================================
+
+/// Parsed HTTP URL (`scheme://host[:port]/path[?query]`).
+Url :: struct {
+    /// Scheme in lowercase (e.g. `"http"`).
+    scheme: String,
+    /// Hostname or IP literal (brackets stripped for IPv6).
+    host: String,
+    /// TCP port (`80` default for `http`, `443` default for `https`).
+    port: u16,
+    /// Path component beginning with `'/'` (defaults to `"/"`).
+    path: String,
+    /// Optional query string without leading `'?'`.
+    query: Option(String),
+}
+
+extend Url {
+    /// Parses an absolute URL string (`http://127.0.0.1:8080/hello?a=1`).
+    parse :: fn(rawUrl: str) -> Result(Url, HttpError) {
+        parts := match rawUrl.splitOnce("://") {
+            .some(p) => p,
+            .none => return .err(.invalidUrl),
+        }
+        if parts.0.isEmpty() || parts.1.isEmpty() {
+            return .err(.invalidUrl)
+        }
+        scheme := parts.0.toAsciiLowercase()
+        defaultPort: u16 = if scheme.view() == "http" {
+            80u16
+        } else if scheme.view() == "https" {
+            443u16
+        } else {
+            return .err(.unsupportedScheme)
+        }
+
+        rest := parts.1
+        restBytes := rest.asBytes()
+        authEnd := match findByte2(restBytes, b'/', b'?') {
+            .some(i) => i,
+            .none => restBytes.len(),
+        }
+        if authEnd == 0usize {
+            return .err(.invalidUrl)
+        }
+        auth := unsafe { rest.sliceUnchecked(0usize, authEnd) }
+        tail := unsafe { rest.sliceUnchecked(authEnd, rest.len()) }
+
+        hostStr := auth
+        port := defaultPort
+        if auth.asBytes()[0usize] == b'[' {
+            // IPv6 literal `[::1]:8080`
+            closeBracket := match auth.findByte(b']') {
+                .some(v) => v,
+                .none => return .err(.invalidUrl),
+            }
+            hostStr = unsafe { auth.sliceUnchecked(1usize, closeBracket) }
+            if closeBracket + 1usize < auth.len() {
+                if auth.asBytes()[closeBracket + 1usize] != b':' {
+                    return .err(.invalidUrl)
+                }
+                portStr := unsafe { auth.sliceUnchecked(closeBracket + 2usize, auth.len()) }
+                pVal := match u16.parse(portStr) {
+                    .ok(v) => v,
+                    .err(_) => return .err(.invalidUrl),
+                }
+                if pVal == 0u16 {
+                    return .err(.invalidUrl)
+                }
+                port = pVal
+            }
+        } else if auth.splitOnceByte(b':') is .some(hp) {
+            hostStr = hp.0
+            pVal := match u16.parse(hp.1) {
+                .ok(v) => v,
+                .err(_) => return .err(.invalidUrl),
+            }
+            if pVal == 0u16 {
+                return .err(.invalidUrl)
+            }
+            port = pVal
+        }
+        if hostStr.isEmpty() {
+            return .err(.invalidUrl)
+        }
+
+        path := String.fromStr("/")
+        query: Option(String) = .none
+        if !tail.isEmpty() {
+            if tail.splitOnceByte(b'?') is .some(pq) {
+                if !pq.0.isEmpty() {
+                    path = String.fromStr(pq.0)
+                }
+                query = .some(String.fromStr(pq.1))
+            } else {
+                path = String.fromStr(tail)
+            }
+        }
+
+        return .ok(Url.{
+            scheme = scheme,
+            host = String.fromStr(hostStr),
+            port = port,
+            path = path,
+            query = query,
+        })
+    }
+
+    /// Formats the HTTP request target (`"/path"` or `"/path?query"`).
+    requestTarget :: fn(in self) -> String {
+        res := self.path.clone()
+        if self.query is .some(q) {
+            res.pushChar('?')
+            res.pushStr(q.view())
+        }
+        return res
+    }
+
+    /// Formats the `Host` header value (`"host"` for default port, else `"host:port"`).
+    hostHeader :: fn(in self) -> String {
+        res := self.host.clone()
+        isDefault := (self.scheme.view() == "http" && self.port == 80u16)
+            || (self.scheme.view() == "https" && self.port == 443u16)
+        if !isDefault {
+            res.pushChar(':')
+            buf: [16]u8 = _
+            if self.port.format(out buf) is .ok(ps) {
+                res.pushStr(ps)
+            }
+        }
+        return res
+    }
+
+    /// Resolves a numeric IP literal or `"localhost"` URL to a [`SocketAddr`].
+    toSocketAddr :: fn(in self) -> Result(SocketAddr, HttpError) {
+        h := self.host.view()
+        if h == "localhost" {
+            return .ok(SocketAddr.v4(Ipv4Addr.localhost(), self.port))
+        }
+        if Ipv4Addr.parse(h) is .ok(v4) {
+            return .ok(SocketAddr.v4(v4, self.port))
+        }
+        if h == "::1" {
+            return .ok(SocketAddr.v6(Ipv6Addr.localhost(), self.port))
+        }
+        return .err(.invalidUrl)
+    }
+}
+
+// =================================================================================================
+// MARK: Request & Response
+// =================================================================================================
+
+/// An HTTP/1.1 request message.
+Request :: struct {
+    /// Request method (`GET`, `POST`, ...).
+    method: Method,
+    /// Request target (`"/users/42?active=true"`).
+    target: String,
+    /// HTTP minor version (`1` for HTTP/1.1, `0` for HTTP/1.0).
+    versionMinor: u8,
+    /// Request headers.
+    headers: Headers,
+    /// Request body bytes.
+    body: Vec(u8),
+}
+
+extend Request {
+    /// Creates a new HTTP/1.1 [`Request`] with the given [`method`] and [`target`].
+    new :: fn(method: Method, target: str) -> Self = Request.{
+        method = method,
+        target = String.fromStr(target),
+        versionMinor = 1u8,
+        headers = Headers.new(),
+        body = Vec(u8).new(),
+    }
+
+    /// Creates a `GET` request for [`target`].
+    @inline
+    get :: fn(target: str) -> Self = Request.new(.get, target)
+
+    /// Creates a `POST` request for [`target`] carrying [`body`] bytes.
+    post :: fn(target: str, body: Slice(u8)) -> Self {
+        req := Request.new(.post, target)
+        req.body.extendFromSlice(body)
+        return req
+    }
+
+    /// Creates a `POST` request for [`target`] carrying UTF-8 [`text`] with `text/plain; charset=utf-8`.
+    postText :: fn(target: str, text: str) -> Self {
+        req := Request.post(target, text.asBytes())
+        req.headers.set("Content-Type", "text/plain; charset=utf-8")
+        return req
+    }
+
+    /// Sets header [`name`] to [`value`].
+    @inline
+    header :: fn(inout self, name: str, value: str) {
+        self.headers.set(name, value)
+    }
+
+    /// Returns the path portion of [`target`] before any `'?'` query string (zero allocation).
+    path :: fn(in self) -> str {
+        v := self.target.view()
+        return match v.splitOnceByte(b'?') {
+            .some(pq) => pq.0,
+            .none => v,
+        }
+    }
+
+    /// Returns the query string after `'?'`, if present (zero allocation).
+    query :: fn(in self) -> Option(str) {
+        return match self.target.view().splitOnceByte(b'?') {
+            .some(pq) => .some(pq.1),
+            .none => .none,
+        }
+    }
+
+    /// Decodes the request body as a UTF-8 [`String`].
+    text :: fn(in self) -> Result(String, HttpError) {
+        return match String.fromUtf8(self.body.asSlice()) {
+            .ok(s) => .ok(s),
+            .err(_) => .err(.invalidUtf8),
+        }
+    }
+
+    /// Returns `true` if the connection should stay open for HTTP/1.1 keep-alive.
+    wantsKeepAlive :: fn(in self) -> bool {
+        if self.headers.get("Connection") is .some(conn) {
+            if containsIgnoreAsciiCase(conn, "close") {
+                return false
+            }
+            if containsIgnoreAsciiCase(conn, "keep-alive") {
+                return true
+            }
+        }
+        return self.versionMinor >= 1u8
+    }
+}
+
+/// An HTTP/1.1 response message.
+Response :: struct {
+    /// Numeric HTTP status code.
+    status: StatusCode,
+    /// HTTP minor version (`1` for HTTP/1.1, `0` for HTTP/1.0).
+    versionMinor: u8,
+    /// Response headers.
+    headers: Headers,
+    /// Response body bytes.
+    body: Vec(u8),
+}
+
+extend Response {
+    /// Creates an empty HTTP/1.1 response with [`status`].
+    new :: fn(status: StatusCode) -> Self = Response.{
+        status = status,
+        versionMinor = 1u8,
+        headers = Headers.new(),
+        body = Vec(u8).new(),
+    }
+
+    /// Creates a `200 OK` UTF-8 plain-text response.
+    ok :: fn(body: str) -> Self {
+        res := Response.new(StatusCode.ok())
+        res.headers.set("Content-Type", "text/plain; charset=utf-8")
+        res.body.extendFromSlice(body.asBytes())
+        return res
+    }
+
+    /// Creates a JSON response with `Content-Type: application/json`.
+    json :: fn(body: str, status: StatusCode = StatusCode.ok()) -> Self {
+        res := Response.new(status)
+        res.headers.set("Content-Type", "application/json")
+        res.body.extendFromSlice(body.asBytes())
+        return res
+    }
+
+    /// Creates a binary response with the given [`contentType`] and [`status`].
+    bytes :: fn(data: Slice(u8), contentType: str = "application/octet-stream", status: StatusCode = StatusCode.ok()) -> Self {
+        res := Response.new(status)
+        res.headers.set("Content-Type", contentType)
+        res.body.extendFromSlice(data)
+        return res
+    }
+
+    /// Creates a `404 Not Found` plain-text response.
+    notFound :: fn(msg: str = "Not Found") -> Self {
+        res := Response.new(StatusCode.notFound())
+        res.headers.set("Content-Type", "text/plain; charset=utf-8")
+        res.body.extendFromSlice(msg.asBytes())
+        return res
+    }
+
+    /// Creates a `400 Bad Request` plain-text response.
+    badRequest :: fn(msg: str = "Bad Request") -> Self {
+        res := Response.new(StatusCode.badRequest())
+        res.headers.set("Content-Type", "text/plain; charset=utf-8")
+        res.body.extendFromSlice(msg.asBytes())
+        return res
+    }
+
+    /// Creates a `500 Internal Server Error` plain-text response.
+    internalError :: fn(msg: str = "Internal Server Error") -> Self {
+        res := Response.new(StatusCode.internalServerError())
+        res.headers.set("Content-Type", "text/plain; charset=utf-8")
+        res.body.extendFromSlice(msg.asBytes())
+        return res
+    }
+
+    /// Sets header [`name`] to [`value`].
+    @inline
+    header :: fn(inout self, name: str, value: str) {
+        self.headers.set(name, value)
+    }
+
+    /// Decodes the response body as a UTF-8 [`String`].
+    text :: fn(in self) -> Result(String, HttpError) {
+        return match String.fromUtf8(self.body.asSlice()) {
+            .ok(s) => .ok(s),
+            .err(_) => .err(.invalidUtf8),
+        }
+    }
+
+    /// Returns `true` if the server kept the connection open for HTTP/1.1 keep-alive.
+    wantsKeepAlive :: fn(in self) -> bool {
+        if self.headers.get("Connection") is .some(conn) {
+            if containsIgnoreAsciiCase(conn, "close") {
+                return false
+            }
+            if containsIgnoreAsciiCase(conn, "keep-alive") {
+                return true
+            }
+        }
+        return self.versionMinor >= 1u8
+    }
+}
+
+// =================================================================================================
+// MARK: Freestanding HTTP/1.1 Wire Serializer
+// =================================================================================================
+
+/// Appends the complete HTTP/1.1 wire representation of [`req`] (including `Host` and
+/// `Content-Length` if absent) into [`dst`] for single-syscall transmission.
+serializeRequest :: fn(dst: inout Vec(u8), req: in Request, host: str, keepAlive: bool = true) {
+    dst.extendFromSlice(req.method.asStr().asBytes())
+    dst.push(b' ')
+    if req.target.len() > 0usize {
+        dst.extendFromSlice(req.target.view().asBytes())
+    } else {
+        dst.push(b'/')
+    }
+    dst.extendFromSlice(" HTTP/1.1\r\n".asBytes())
+
+    if !req.headers.contains("Host") && !host.isEmpty() {
+        dst.extendFromSlice("Host: ".asBytes())
+        dst.extendFromSlice(host.asBytes())
+        dst.extendFromSlice("\r\n".asBytes())
+    }
+    if !req.headers.contains("Connection") {
+        if keepAlive {
+            dst.extendFromSlice("Connection: keep-alive\r\n".asBytes())
+        } else {
+            dst.extendFromSlice("Connection: close\r\n".asBytes())
+        }
+    }
+    if !req.headers.contains("Content-Length") && (req.body.len() > 0usize || req.method == .post || req.method == .put || req.method == .patch) {
+        dst.extendFromSlice("Content-Length: ".asBytes())
+        pushUsizeAscii(inout dst, req.body.len())
+        dst.extendFromSlice("\r\n".asBytes())
+    }
+
+    i: usize = 0usize
+    n := req.headers.entries.len()
+    while i < n {
+        dst.extendFromSlice(req.headers.entries[i].name.view().asBytes())
+        dst.extendFromSlice(": ".asBytes())
+        dst.extendFromSlice(req.headers.entries[i].value.view().asBytes())
+        dst.extendFromSlice("\r\n".asBytes())
+        i += 1usize
+    }
+    dst.extendFromSlice("\r\n".asBytes())
+    if req.body.len() > 0usize {
+        dst.extendFromSlice(req.body.asSlice())
+    }
+}
+
+/// Appends the complete HTTP/1.1 wire representation of [`res`] (including `Content-Length`
+/// and `Connection` if absent) into [`dst`] for single-syscall transmission.
+serializeResponse :: fn(dst: inout Vec(u8), res: in Response, keepAlive: bool = true) {
+    dst.extendFromSlice("HTTP/1.1 ".asBytes())
+    pushUsizeAscii(inout dst, res.status.code.to(usize))
+    dst.push(b' ')
+    dst.extendFromSlice(res.status.reasonPhrase().asBytes())
+    dst.extendFromSlice("\r\n".asBytes())
+
+    if !res.headers.contains("Content-Length") && !res.headers.contains("Transfer-Encoding") {
+        dst.extendFromSlice("Content-Length: ".asBytes())
+        pushUsizeAscii(inout dst, res.body.len())
+        dst.extendFromSlice("\r\n".asBytes())
+    }
+    if !res.headers.contains("Connection") {
+        if keepAlive {
+            dst.extendFromSlice("Connection: keep-alive\r\n".asBytes())
+        } else {
+            dst.extendFromSlice("Connection: close\r\n".asBytes())
+        }
+    }
+
+    i: usize = 0usize
+    n := res.headers.entries.len()
+    while i < n {
+        dst.extendFromSlice(res.headers.entries[i].name.view().asBytes())
+        dst.extendFromSlice(": ".asBytes())
+        dst.extendFromSlice(res.headers.entries[i].value.view().asBytes())
+        dst.extendFromSlice("\r\n".asBytes())
+        i += 1usize
+    }
+    dst.extendFromSlice("\r\n".asBytes())
+    if res.body.len() > 0usize {
+        dst.extendFromSlice(res.body.asSlice())
+    }
+}
+
+// =================================================================================================
+// MARK: Freestanding Header-Block Parser Helpers
+// =================================================================================================
+
+@private(file)
+parseHeaderLines :: fn(rest: str, outHeaders: inout Headers) -> Result((), HttpError) {
+    rem := rest
+    count: usize = 0usize
+    while !rem.isEmpty() {
+        line := rem
+        if rem.splitOnce("\r\n") is .some(parts) {
+            line = parts.0
+            rem = parts.1
+        } else {
+            rem = ""
+        }
+        if line.isEmpty() {
+            break
+        }
+        count += 1usize
+        if count > MAX_HEADERS {
+            return .err(.headerTooLarge)
+        }
+        kv := match line.splitOnceByte(b':') {
+            .some(p) => p,
+            .none => return .err(.invalidHeader),
+        }
+        if kv.0.isEmpty() {
+            return .err(.invalidHeader)
+        }
+        outHeaders.entries.push(Header.{
+            name = String.fromStr(kv.0),
+            value = String.fromStr(kv.1.trimAscii()),
+        })
+    }
+    return .ok(())
+}
+
+@private(file)
+parseHttpVersionMinor :: fn(ver: str) -> Option(u8) {
+    if ver == "HTTP/1.1" { return .some(1u8) }
+    if ver == "HTTP/1.0" { return .some(0u8) }
+    return .none
+}
+
+@private(file)
+isChunkedEncoding :: fn(headers: in Headers) -> bool {
+    if headers.get("Transfer-Encoding") is .some(te) {
+        return containsIgnoreAsciiCase(te, "chunked")
+    }
+    return false
+}
+
+// =================================================================================================
+// MARK: Buffered Socket Reader, HTTP/1.1 Client, and Zero-Color Async Server (POSIX)
+// =================================================================================================
+
+using #if target().isUnix() && info().linkLibc {
+    /// Reusable buffered reader over a [`net.TcpStream`] for persistent HTTP/1.1 keep-alive.
+    @private(file)
+    ConnBuf :: struct {
+        buf: Vec(u8),
+        pos: usize,
+    }
+
+    extend ConnBuf {
+        @private(file)
+        new :: fn() -> Self = ConnBuf.{
+            buf = Vec(u8).withCapacity(8192usize),
+            pos = 0usize,
+        }
+
+        @private(file)
+        @inline
+        available :: fn(in self) -> usize = self.buf.len() - self.pos
+
+        @private(file)
+        @inline
+        slice :: fn(in self) -> Slice(u8) = unsafe { self.buf.asSlice().sliceUnchecked(self.pos, self.buf.len()) }
+
+        @private(file)
+        consume :: fn(inout self, n: usize) {
+            self.pos += n
+            if self.pos >= self.buf.len() {
+                self.buf.clear()
+                self.pos = 0usize
+            } else if self.pos >= 4096usize {
+                rem := self.buf.len() - self.pos
+                unsafe {
+                    copyNonOverlapping(self.buf.asPtr(), self.buf.asPtr().add(self.pos), rem)
+                    self.buf.setLen(rem)
+                }
+                self.pos = 0usize
+            }
+        }
+
+        /// Reads more bytes from [`stream`] into the buffer, returning the count read (`0` on EOF).
+        @private(file)
+        fillMore :: fn(inout self, stream: in net.TcpStream) -> Result(usize, HttpError) {
+            if self.pos > 0usize && self.pos >= self.buf.len() {
+                self.buf.clear()
+                self.pos = 0usize
+            }
+            if self.buf.spareCapacity().len() < 4096usize {
+                self.buf.reserve(4096usize)
+            }
+            spare := self.buf.spareCapacity()
+            got := match stream.read(out spare) {
+                .ok(sl) => sl.len(),
+                .err(_) => return .err(.io),
+            }
+            if got > 0usize {
+                unsafe { self.buf.setLen(self.buf.len() + got) }
+            }
+            return .ok(got)
+        }
+
+        /// Reads until `\r\n\r\n` is present in the buffer and returns the header-block byte length
+        /// (excluding the terminating `\r\n\r\n`).
+        @private(file)
+        readUntilHeaderEnd :: fn(inout self, stream: in net.TcpStream) -> Result(usize, HttpError) {
+            for {
+                cur := self.slice()
+                if findBytes(cur, "\r\n\r\n".asBytes()) is .some(idx) {
+                    return .ok(idx)
+                }
+                if cur.len() > MAX_HEADER_BYTES {
+                    return .err(.headerTooLarge)
+                }
+                got := self.fillMore(stream)?
+                if got == 0usize {
+                    if self.available() == 0usize {
+                        return .err(.connectionClosed)
+                    }
+                    return .err(.unexpectedEof)
+                }
+            }
+            return .err(.unexpectedEof)
+        }
+
+        /// Reads exactly [`want`] bytes into [`dst`].
+        @private(file)
+        readExact :: fn(inout self, stream: in net.TcpStream, want: usize, dst: inout Vec(u8)) -> Result((), HttpError) {
+            if want > MAX_BODY_BYTES {
+                return .err(.bodyTooLarge)
+            }
+            if want == 0usize {
+                return .ok(())
+            }
+            dst.reserve(want)
+            rem := want
+            while rem > 0usize {
+                avail := self.available()
+                if avail > 0usize {
+                    take := if avail < rem { avail } else { rem }
+                    chunk := unsafe { self.slice().sliceUnchecked(0usize, take) }
+                    dst.extendFromSlice(chunk)
+                    self.consume(take)
+                    rem -= take
+                } else {
+                    got := self.fillMore(stream)?
+                    if got == 0usize {
+                        return .err(.unexpectedEof)
+                    }
+                }
+            }
+            return .ok(())
+        }
+
+        /// Decodes an HTTP/1.1 `Transfer-Encoding: chunked` body into [`dst`].
+        @private(file)
+        readChunked :: fn(inout self, stream: in net.TcpStream, dst: inout Vec(u8)) -> Result((), HttpError) {
+            total: usize = 0usize
+            for {
+                lineLen: usize = 0usize
+                for {
+                    cur := self.slice()
+                    if findBytes(cur, "\r\n".asBytes()) is .some(idx) {
+                        lineLen = idx
+                        break
+                    }
+                    if cur.len() > 4096usize {
+                        return .err(.invalidChunked)
+                    }
+                    got := self.fillMore(stream)?
+                    if got == 0usize {
+                        return .err(.unexpectedEof)
+                    }
+                }
+                sizeBytes := unsafe { self.slice().sliceUnchecked(0usize, lineLen) }
+                sizeStr := match str.fromUtf8(sizeBytes) {
+                    .ok(s) => s.trimAscii(),
+                    .err(_) => return .err(.invalidChunked),
+                }
+                if sizeStr.splitOnceByte(b';') is .some(p) {
+                    sizeStr = p.0.trimAscii()
+                }
+                chunkSize := match usize.parse(sizeStr, radix = 16) {
+                    .ok(sz) => sz,
+                    .err(_) => return .err(.invalidChunked),
+                }
+                self.consume(lineLen + 2usize)
+
+                if chunkSize == 0usize {
+                    for {
+                        cur := self.slice()
+                        if cur.len() >= 2usize && cur[0usize] == b'\r' && cur[1usize] == b'\n' {
+                            self.consume(2usize)
+                            return .ok(())
+                        }
+                        if findBytes(cur, "\r\n\r\n".asBytes()) is .some(endIdx) {
+                            self.consume(endIdx + 4usize)
+                            return .ok(())
+                        }
+                        got := self.fillMore(stream)?
+                        if got == 0usize {
+                            return .ok(())
+                        }
+                    }
+                }
+
+                total += chunkSize
+                if total > MAX_BODY_BYTES {
+                    return .err(.bodyTooLarge)
+                }
+                self.readExact(stream, chunkSize, inout dst)?
+                while self.available() < 2usize {
+                    got := self.fillMore(stream)?
+                    if got == 0usize {
+                        return .err(.unexpectedEof)
+                    }
+                }
+                tail := self.slice()
+                if tail[0usize] != b'\r' || tail[1usize] != b'\n' {
+                    return .err(.invalidChunked)
+                }
+                self.consume(2usize)
+            }
+            return .ok(())
+        }
+    }
+
+    @private(file)
+    readRequestFrom :: fn(stream: in net.TcpStream, cb: inout ConnBuf) -> Result(Request, HttpError) {
+        hdrEnd := cb.readUntilHeaderEnd(stream)?
+        hdrBlock := match str.fromUtf8(unsafe { cb.slice().sliceUnchecked(0usize, hdrEnd) }) {
+            .ok(s) => s,
+            .err(_) => return .err(.invalidHeader),
+        }
+
+        reqLine := hdrBlock
+        restHeaders := ""
+        if hdrBlock.splitOnce("\r\n") is .some(parts) {
+            reqLine = parts.0
+            restHeaders = parts.1
+        }
+        p1 := match reqLine.splitOnceByte(b' ') {
+            .some(p) => p,
+            .none => return .err(.invalidMethod),
+        }
+        p2 := match p1.1.splitOnceByte(b' ') {
+            .some(p) => p,
+            .none => return .err(.invalidMethod),
+        }
+        method := match Method.parse(p1.0) {
+            .some(m) => m,
+            .none => return .err(.invalidMethod),
+        }
+        targetStr := String.fromStr(p2.0)
+        verMinor := match parseHttpVersionMinor(p2.1) {
+            .some(v) => v,
+            .none => return .err(.invalidHeader),
+        }
+
+        headers := Headers.new()
+        parseHeaderLines(restHeaders, inout headers)?
+        cb.consume(hdrEnd + 4usize)
+
+        body := Vec(u8).new()
+        if isChunkedEncoding(headers) {
+            cb.readChunked(stream, inout body)?
+        } else if headers.get("Content-Length") is .some(clStr) {
+            cl := match usize.parse(clStr.trimAscii()) {
+                .ok(v) => v,
+                .err(_) => return .err(.invalidHeader),
+            }
+            cb.readExact(stream, cl, inout body)?
+        }
+
+        return .ok(Request.{
+            method = method,
+            target = targetStr,
+            versionMinor = verMinor,
+            headers = headers,
+            body = body,
+        })
+    }
+
+    @private(file)
+    readResponseFrom :: fn(stream: in net.TcpStream, cb: inout ConnBuf, isHead: bool) -> Result(Response, HttpError) {
+        hdrEnd := cb.readUntilHeaderEnd(stream)?
+        hdrBlock := match str.fromUtf8(unsafe { cb.slice().sliceUnchecked(0usize, hdrEnd) }) {
+            .ok(s) => s,
+            .err(_) => return .err(.invalidHeader),
+        }
+
+        stLine := hdrBlock
+        restHeaders := ""
+        if hdrBlock.splitOnce("\r\n") is .some(parts) {
+            stLine = parts.0
+            restHeaders = parts.1
+        }
+        p1 := match stLine.splitOnceByte(b' ') {
+            .some(p) => p,
+            .none => return .err(.invalidStatus),
+        }
+        verMinor := match parseHttpVersionMinor(p1.0) {
+            .some(v) => v,
+            .none => return .err(.invalidStatus),
+        }
+        codeStr := match p1.1.splitOnceByte(b' ') {
+            .some(p) => p.0,
+            .none => p1.1,
+        }
+        codeVal := match u16.parse(codeStr) {
+            .ok(v) => v,
+            .err(_) => return .err(.invalidStatus),
+        }
+        if codeVal < 100u16 || codeVal > 999u16 {
+            return .err(.invalidStatus)
+        }
+        status := StatusCode.new(codeVal)
+
+        headers := Headers.new()
+        parseHeaderLines(restHeaders, inout headers)?
+        cb.consume(hdrEnd + 4usize)
+
+        body := Vec(u8).new()
+        noBody := isHead || status.isInformational() || status.code == 204u16 || status.code == 304u16
+        if !noBody {
+            if isChunkedEncoding(headers) {
+                cb.readChunked(stream, inout body)?
+            } else if headers.get("Content-Length") is .some(clStr) {
+                cl := match usize.parse(clStr.trimAscii()) {
+                    .ok(v) => v,
+                    .err(_) => return .err(.invalidHeader),
+                }
+                cb.readExact(stream, cl, inout body)?
+            } else {
+                for {
+                    if cb.available() > 0usize {
+                        if body.len() + cb.available() > MAX_BODY_BYTES {
+                            return .err(.bodyTooLarge)
+                        }
+                        body.extendFromSlice(cb.slice())
+                        cb.consume(cb.available())
+                    }
+                    got := cb.fillMore(stream)?
+                    if got == 0usize {
+                        break
+                    }
+                }
+            }
+        }
+
+        return .ok(Response.{
+            status = status,
+            versionMinor = verMinor,
+            headers = headers,
+            body = body,
+        })
+    }
+
+    // =============================================================================================
+    // MARK: HTTP/1.1 Client (`Client`, `send`, `get`, `post`)
+    // =============================================================================================
+
+    /// Sends a single HTTP/1.1 [`req`] to [`addr`] with `Host: host` and returns the [`Response`].
+    send :: fn(addr: SocketAddr, host: str, req: in Request) -> Result(Response, HttpError) {
+        stream := match net.TcpStream.connect(addr) {
+            .ok(s) => s,
+            .err(_) => return .err(.io),
+        }
+        _ = stream.setNodelay(true)
+        wire := Vec(u8).withCapacity(512usize + req.body.len())
+        serializeRequest(inout wire, req, host, keepAlive = false)
+        if stream.writeAll(wire.asSlice()) is .err(_) {
+            return .err(.io)
+        }
+        cb := ConnBuf.new()
+        return readResponseFrom(stream, inout cb, req.method == .head)
+    }
+
+    /// Sends an HTTP/1.1 `GET` request to [`rawUrl`] (e.g. `"http://127.0.0.1:8080/hello"`).
+    get :: fn(rawUrl: str) -> Result(Response, HttpError) {
+        url := Url.parse(rawUrl)?
+        addr := url.toSocketAddr()?
+        target := url.requestTarget()
+        host := url.hostHeader()
+        req := Request.get(target.view())
+        return send(addr, host.view(), req)
+    }
+
+    /// Sends an HTTP/1.1 `POST` request with [`body`] and [`contentType`] to [`rawUrl`].
+    post :: fn(rawUrl: str, body: Slice(u8), contentType: str = "application/octet-stream") -> Result(Response, HttpError) {
+        url := Url.parse(rawUrl)?
+        addr := url.toSocketAddr()?
+        target := url.requestTarget()
+        host := url.hostHeader()
+        req := Request.post(target.view(), body)
+        req.header("Content-Type", contentType)
+        return send(addr, host.view(), req)
+    }
+
+    /// Reusable HTTP/1.1 client with persistent Keep-Alive connection reuse and reusable I/O buffers.
+    Client :: struct: ~Copy {
+        @private(file)
+        conn: Option(net.TcpStream),
+        @private(file)
+        peer: Option(SocketAddr),
+        @private(file)
+        readBuf: ConnBuf,
+        @private(file)
+        writeBuf: Vec(u8),
+    }
+
+    extend Client {
+        /// Creates a new HTTP/1.1 [`Client`].
+        new :: fn() -> Self = Client.{
+            conn = .none,
+            peer = .none,
+            readBuf = ConnBuf.new(),
+            writeBuf = Vec(u8).withCapacity(1024usize),
+        }
+
+        /// Closes any cached keep-alive connection.
+        close :: fn(inout self) {
+            self.conn = .none
+            self.peer = .none
+            self.readBuf.buf.clear()
+            self.readBuf.pos = 0usize
+        }
+
+        /// Sends [`req`] to [`addr`] (`Host: host`), reusing the cached keep-alive socket when
+        /// connected to the same [`addr`].
+        request :: fn(inout self, addr: SocketAddr, host: str, req: in Request) -> Result(Response, HttpError) {
+            needConnect := match self.peer {
+                .some(p) => !(p == addr) || self.conn.isNone(),
+                .none => true,
+            }
+            if needConnect {
+                self.close()
+                s := match net.TcpStream.connect(addr) {
+                    .ok(st) => st,
+                    .err(_) => return .err(.io),
+                }
+                _ = s.setNodelay(true)
+                self.conn = .some(s)
+                self.peer = .some(addr)
+            }
+            self.writeBuf.clear()
+            serializeRequest(inout self.writeBuf, req, host, keepAlive = true)
+            res := match self.conn {
+                .some(s) => {
+                    if s.writeAll(self.writeBuf.asSlice()) is .err(_) {
+                        self.close()
+                        return .err(.io)
+                    }
+                    readResponseFrom(s, inout self.readBuf, req.method == .head)
+                }
+                .none => return .err(.io),
+            }
+            match res {
+                .ok(resp) => {
+                    if !resp.wantsKeepAlive() {
+                        self.close()
+                    }
+                    return .ok(resp)
+                }
+                .err(e) => {
+                    self.close()
+                    return .err(e)
+                }
+            }
+        }
+
+        /// Sends a `GET` request to [`rawUrl`] using this client's keep-alive connection.
+        get :: fn(inout self, rawUrl: str) -> Result(Response, HttpError) {
+            url := Url.parse(rawUrl)?
+            addr := url.toSocketAddr()?
+            target := url.requestTarget()
+            host := url.hostHeader()
+            req := Request.get(target.view())
+            return self.request(addr, host.view(), req)
+        }
+
+        /// Sends a `POST` request to [`rawUrl`] using this client's keep-alive connection.
+        post :: fn(inout self, rawUrl: str, body: Slice(u8), contentType: str = "application/octet-stream") -> Result(Response, HttpError) {
+            url := Url.parse(rawUrl)?
+            addr := url.toSocketAddr()?
+            target := url.requestTarget()
+            host := url.hostHeader()
+            req := Request.post(target.view(), body)
+            req.header("Content-Type", contentType)
+            return self.request(addr, host.view(), req)
+        }
+    }
+
+    // =============================================================================================
+    // MARK: Zero-Color HTTP/1.1 Server (`Server`)
+    // =============================================================================================
+
+    @private(file)
+    serveConnection :: fn(stream: in net.TcpStream, handler: fn(in Request) -> Response) {
+        _ = stream.setNodelay(true)
+        cb := ConnBuf.new()
+        writeBuf := Vec(u8).withCapacity(1024usize)
+        for {
+            match readRequestFrom(stream, inout cb) {
+                .ok(req) => {
+                    keepAlive := req.wantsKeepAlive()
+                    resp := handler(req)
+                    finalKeep := keepAlive && resp.wantsKeepAlive()
+                    writeBuf.clear()
+                    serializeResponse(inout writeBuf, resp, keepAlive = finalKeep)
+                    if stream.writeAll(writeBuf.asSlice()) is .err(_) {
+                        break
+                    }
+                    if !finalKeep {
+                        break
+                    }
+                }
+                .err(.connectionClosed) => break,
+                .err(.unexpectedEof) => break,
+                .err(_) => {
+                    writeBuf.clear()
+                    bad := Response.badRequest()
+                    serializeResponse(inout writeBuf, bad, keepAlive = false)
+                    _ = stream.writeAll(writeBuf.asSlice())
+                    break
+                }
+            }
+        }
+    }
+
+    @private(file)
+    AcceptedConn :: struct: ~Copy {
+        stream: net.TcpStream,
+    }
+
+    @private(file)
+    serveBoxedConn :: fn(boxPtr: Ptr(AcceptedConn), handler: fn(in Request) -> Response) {
+        acc := unsafe { boxPtr.read() }
+        alloc := context.allocator
+        buf := unsafe { Slice(u8).fromRaw(boxPtr.cast(u8), sizeOf(AcceptedConn)) }
+        alloc.free(move buf, Align.of(AcceptedConn))
+        serveConnection(acc.stream, handler)
+    }
+
+    /// Zero-color HTTP/1.1 server supporting HTTP/1.1 keep-alive and concurrent coroutine handling.
+    ///
+    /// Inside `std.async.run`, [`Server.serve`] and [`Server.serveN`] accept connections in a loop
+    /// and spawn a stackless coroutine per connection via `std.async.scope` + `s.launch`, running
+    /// all keep-alive connections concurrently on the OS reactor (`kqueue`/`epoll`).
+    Server :: struct: ~Copy {
+        @private(file)
+        listener: net.TcpListener,
+    }
+
+    extend Server {
+        /// Binds an HTTP/1.1 server to [`addr`] (use port `0` for an OS-assigned ephemeral port).
+        bind :: fn(addr: SocketAddr) -> Result(Server, HttpError) {
+            l := match net.TcpListener.bind(addr) {
+                .ok(v) => v,
+                .err(_) => return .err(.io),
+            }
+            return .ok(Server.{ listener = l })
+        }
+
+        /// Returns the local socket address this server is bound to.
+        localAddr :: fn(in self) -> Result(SocketAddr, HttpError) {
+            return match self.listener.localAddr() {
+                .ok(a) => .ok(a),
+                .err(_) => .err(.io),
+            }
+        }
+
+        /// Accepts a single connection and serves all HTTP/1.1 keep-alive requests on it until close.
+        serveOne :: fn(in self, handler: fn(in Request) -> Response) -> Result((), HttpError) {
+            match self.listener.accept() {
+                .ok(accepted) => {
+                    serveConnection(accepted.stream, handler)
+                    return .ok(())
+                }
+                .err(_) => return .err(.io),
+            }
+        }
+
+        /// Accepts and serves up to [`maxConns`] connections (concurrently via `std.async.scope`
+        /// when inside `std.async.run`, or sequentially outside `std.async.run`).
+        serveN :: fn(in self, maxConns: usize, handler: fn(in Request) -> Response) -> Result((), HttpError) {
+            if async.isActive() {
+                async.scope { |s|
+                    count: usize = 0usize
+                    while count < maxConns {
+                        match self.listener.accept() {
+                            .ok(accepted) => {
+                                alloc := context.allocator
+                                if alloc.alloc(AcceptedConn) is .some(p) {
+                                    unsafe { p.write(AcceptedConn.{ stream = accepted.stream }) }
+                                    s.launch {
+                                        serveBoxedConn(p, handler)
+                                    }
+                                } else {
+                                    serveConnection(accepted.stream, handler)
+                                }
+                                count += 1usize
+                            }
+                            .err(_) => break,
+                        }
+                    }
+                }
+                return .ok(())
+            }
+            count: usize = 0usize
+            while count < maxConns {
+                match self.listener.accept() {
+                    .ok(accepted) => {
+                        serveConnection(accepted.stream, handler)
+                        count += 1usize
+                    }
+                    .err(_) => return .err(.io),
+                }
+            }
+            return .ok(())
+        }
+
+        /// Accepts and serves connections indefinitely (concurrently via `std.async.scope` inside
+        /// `std.async.run`, or sequentially outside `std.async.run`).
+        serve :: fn(in self, handler: fn(in Request) -> Response) -> Result((), HttpError) {
+            if async.isActive() {
+                async.scope { |s|
+                    for {
+                        match self.listener.accept() {
+                            .ok(accepted) => {
+                                alloc := context.allocator
+                                if alloc.alloc(AcceptedConn) is .some(p) {
+                                    unsafe { p.write(AcceptedConn.{ stream = accepted.stream }) }
+                                    s.launch {
+                                        serveBoxedConn(p, handler)
+                                    }
+                                } else {
+                                    serveConnection(accepted.stream, handler)
+                                }
+                            }
+                            .err(_) => break,
+                        }
+                    }
+                }
+                return .ok(())
+            }
+            for {
+                match self.listener.accept() {
+                    .ok(accepted) => serveConnection(accepted.stream, handler),
+                    .err(_) => return .err(.io),
+                }
+            }
+            return .ok(())
+        }
+    }
+}

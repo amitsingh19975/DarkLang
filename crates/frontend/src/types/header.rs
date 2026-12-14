@@ -798,7 +798,12 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 Err(Stop::Failed) => CtValue::Type(f.s.types.error()),
                 other => other?,
             };
-            if let Some(ty) = const_ty
+            if let Some(ty_node) = slot(2) {
+                let ann_ty = f.ty_or_error(&env, ty_node)?;
+                if ann_ty != f.s.types.error() {
+                    f.s.entities.set_const_type(e, ann_ty);
+                }
+            } else if let Some(ty) = const_ty
                 && match (&value, f.s.types.get(ty)) {
                     (CtValue::Float(_) | CtValue::Float128(_), Type::Float { .. })
                     | (CtValue::Record(_), Type::Nominal { .. })

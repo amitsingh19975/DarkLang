@@ -317,6 +317,11 @@ impl Parser<'_> {
             self.expr();
         } else {
             self.ty();
+            if self.eat(Tok::Colon) {
+                self.expr();
+                self.finish(m, K::Const);
+                return;
+            }
             if self.eat(Tok::Eq) {
                 self.expr();
             } else {
