@@ -148,7 +148,11 @@ work :: fn(x: i64) -> i64 {
 main :: fn() {
     _ = async.run {
         _ = async.all({ work(21i64) }, { work(10i64) })
+        _ = async.spawnBlocking { 42i64 }
         async.timeout(10ms) { work(5i64) }
+    }
+    _ = async.runMulti(2usize) { |pool|
+        pool.submit { 7i64 }
     }
 }
 "#,
@@ -511,6 +515,79 @@ main :: fn() {
         true
     }
     assert(chanOk)
+}
+"#,
+    );
+}
+
+#[test]
+fn async_spawn_blocking_and_run_multi_work() {
+    run_dark(
+        r#"
+use std.core.assert.assert
+use std.time.{ Stopwatch, ms }
+async :: use std.async
+thread :: use std.thread
+
+main :: fn() {
+    mainTid := thread.currentId()
+
+    // 1. spawnBlocking runs on a separate OS thread without stalling sibling async timers!
+    pair := async.run {
+        async.all(
+            {
+                async.spawnBlocking {
+                    thread.sleep(30ms)
+                    wid := thread.currentId()
+                    if wid != mainTid { 100i64 } else { 0i64 }
+                }
+            },
+            {
+                // Runs concurrently on the async reactor while spawnBlocking sleeps on its OS thread.
+                async.sleep(5ms)
+                async.sleep(5ms)
+                23i64
+            },
+        )
+    }
+    assert(pair.0 == 100i64)
+    assert(pair.1 == 23i64)
+
+    // 2. runMulti + reusable Pool: 4 parallel blocking jobs across 2 OS worker threads.
+    sw := Stopwatch.start()
+    total := async.runMulti(2usize) { |pool|
+        assert(pool.workerCount() == 2usize)
+        async.scope { |s|
+            t1 := s.async {
+                pool.submit {
+                    thread.sleep(20ms)
+                    10i64
+                }
+            }
+            t2 := s.async {
+                pool.submit {
+                    thread.sleep(20ms)
+                    20i64
+                }
+            }
+            t3 := s.async {
+                pool.submit {
+                    thread.sleep(20ms)
+                    30i64
+                }
+            }
+            t4 := s.async {
+                pool.submit {
+                    thread.sleep(20ms)
+                    40i64
+                }
+            }
+            t1.await() + t2.await() + t3.await() + t4.await()
+        }
+    }
+    assert(total == 100i64)
+    // 4 x 20ms jobs on 2 workers take ~40ms (strictly >= 35ms, far less than sequential 80ms).
+    assert(sw.elapsed().asNanos() >= 35_000_000u128)
 }
 "#,
     );

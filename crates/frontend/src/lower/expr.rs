@@ -2329,6 +2329,12 @@ impl<'a> FnCx<'a> {
                             if self.bind_param_types(pat, t, f, &mut binders, &mut consts) {
                                 generic = true;
                             }
+                            if let Some(sf) = p.some_fn {
+                                let sf_pat = self.resolve_dep_pattern(f, h, &ext, sf, &binders);
+                                if self.bind_param_types(sf_pat, t, f, &mut binders, &mut consts) {
+                                    generic = true;
+                                }
+                            }
                         }
                     }
                     // `$U: type`: the type the argument names is the instance's

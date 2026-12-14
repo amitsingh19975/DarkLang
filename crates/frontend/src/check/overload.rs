@@ -1319,9 +1319,10 @@ impl<'a> Checker<'a> {
                         K::Closure | K::MoveClosure | K::Fn | K::Block
                     );
                     let bound_ty = if is_plain_fn && is_cl_lit {
+                        let sf_owner = self.instance.as_ref().map_or(self.me, |of| of.f);
                         let sf_args = self.current_fn_some_fn_args();
                         self.s.types.intern(Type::SomeFn {
-                            owner: self.me,
+                            owner: sf_owner,
                             args: sf_args,
                             closure: Some(inner_arg),
                             params: arg_params,
@@ -3343,16 +3344,37 @@ impl<'a> Checker<'a> {
 
     /// Builds the `args` vector identifying the current function's generic instantiation for `Type::SomeFn`.
     fn current_fn_some_fn_args(&self) -> Box<[CtValue]> {
-        let any_generic = self.header.params.iter().any(|p| {
-            p.binder.is_some()
-                || p.bound.is_some()
-                || p.some_fn.is_some()
-                || matches!(p.kind, ParamKind::Const | ParamKind::Bake)
-        });
+        if let Some(of) = &self.instance {
+            let max_const = of.const_binders.iter().map(|&(idx, _)| idx as usize + 1).max().unwrap_or(0);
+            let len = of.binders.len().max(max_const);
+            if len == 0 {
+                return Box::new([]);
+            }
+            let empty_tuple = CtValue::Tuple(std::sync::Arc::from([]));
+            let mut out = vec![empty_tuple; len];
+            for (i, b) in of.binders.iter().enumerate() {
+                if let Some(t) = b {
+                    out[i] = CtValue::Type(*t);
+                }
+            }
+            for &(idx, ref val) in of.const_binders.iter() {
+                out[idx as usize] = val.clone();
+            }
+            return out.into_boxed_slice();
+        }
+        let any_generic = !self.header.nested_binders.is_empty()
+            || self.header.params.iter().any(|p| {
+                p.binder.is_some()
+                    || p.bound.is_some()
+                    || p.some_fn.is_some()
+                    || matches!(p.kind, ParamKind::Const | ParamKind::Bake)
+            });
         if !any_generic {
             return Box::new([]);
         }
-        self.header
+        let empty_tuple = CtValue::Tuple(std::sync::Arc::from([]));
+        let mut out: Vec<CtValue> = self
+            .header
             .params
             .iter()
             .enumerate()
@@ -3366,10 +3388,22 @@ impl<'a> Checker<'a> {
                 } else if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
                     CtValue::Param { owner: self.me, index: i as u16 }
                 } else {
-                    CtValue::Tuple(std::sync::Arc::from([]))
+                    empty_tuple.clone()
                 }
             })
-            .collect()
+            .collect();
+        if !self.header.nested_binders.is_empty() {
+            let base = crate::types::header::NESTED_BINDERS as usize;
+            let needed = base + self.header.nested_binders.len();
+            if out.len() < needed {
+                out.resize(needed, empty_tuple);
+            }
+            for k in 0..self.header.nested_binders.len() {
+                let idx = crate::types::header::NESTED_BINDERS + k as u16;
+                out[base + k] = CtValue::Type(self.s.types.intern(Type::Param { owner: self.me, index: idx }));
+            }
+        }
+        out.into_boxed_slice()
     }
 
     /// True if `h.result` mentions at least one `Type::Param` of `f` that does NOT appear in any parameter of `h`
