@@ -62,7 +62,7 @@ impl<'a> FnCx<'a> {
         if self.serialize_ct_into_bytes(lw, n, &mut bytes, &mut relocs, 0, ty, v).is_err() {
             return Ok(None);
         }
-        let align = layout.align.clamp(1, 16) as u32;
+        let align = layout.align.clamp(1, 16384) as u32;
         let sym = lw.intern_const_global(bytes, align, relocs);
         let ptr_ty = b.ptr();
         let ptr = b
@@ -294,24 +294,24 @@ impl<'a> FnCx<'a> {
                         Ok(Some(b.const_int(ir, *code)))
                     }
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
-                        let mut fields = SmallVec::<[(TypeId, Value); 4]>::new();
+                        let mut fields = SmallVec::<[(dark_lang_common::value_store::IdentifierId, TypeId, Value); 4]>::new();
                         for f in h.fields.iter().filter(|f| !f.compile_time) {
                             let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
                             let val = match values.iter().find(|(name, _)| *name == f.name) {
                                 Some((_, fv)) => self.field(lw, b, n, fty, fv)?,
                                 None => return Err(cant(self)),
                             };
-                            fields.push((fty, val));
+                            fields.push((f.name, fty, val));
                         }
                         if self.transparent(h) {
                             let inner = fields
                                 .into_iter()
-                                .find(|(fty, _)| !self.is_zst_marker(*fty))
-                                .map(|(_, v)| v);
+                                .find(|(_, fty, _)| !self.is_zst_marker(*fty))
+                                .map(|(_, _, v)| v);
                             return inner.map(Some).ok_or_else(|| cant(self));
                         }
-                        let vals: SmallVec<[Value; 4]> = fields.into_iter().map(|(_, v)| v).collect();
-                        Ok(Some(b.struct_make(ir, &vals)))
+                        let named: SmallVec<[(dark_lang_common::value_store::IdentifierId, Value); 4]> = fields.into_iter().map(|(n, _, v)| (n, v)).collect();
+                        Ok(Some(self.struct_make_named(b, ir, &named)))
                     }
                     (EntityKind::Union, Some(Header::Record(_)), CtValue::Union { bytes: raw, .. }) => {
                         let layout = layout_for(self.s.rules, self.s.vm.context(), ir.ir())

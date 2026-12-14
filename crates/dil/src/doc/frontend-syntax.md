@@ -185,7 +185,7 @@ S :: struct { a: i3, b: i5 }
   | `X(...)` | generic parameters of a type or function (strictly parameters, matching `fn(...)`) | `struct($T: type, $N: usize)`, `enum($T: type, $E: type)`, `struct.opaque($T: type = ())` |
   | `enum: T` | an enum's explicit backing discriminant integer type (matching `trait: Super`) | `enum: u8`, `enum: u2`, `enum($T: type): u8` |
   | `X.name` | a variant of the construct (its grammar or kind differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.opaque`, `struct.comptime`, `enum.comptime`; a part: `for.reduce` |
-  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
+  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@align(N)`, `@align(.cacheline)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
   | `#X`, `#[ ]` | compile time: a construct (a run, a quote, a splice), functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#run fib(30)`, `#code { x + 1 }`, `#insert(e)`, `#loc`, `#known(p)`, `price#p` (a capture); `#[flags]` (section 40) |
 
   Inside `X(...)` every item is a generic parameter (`$T: type`, `$N: usize`), matching `fn(...)`; memory layout and ABI choices live on `@repr(...)` (e.g. `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`), and an enum's backing integer type is written with `:` (`enum: u8`, `enum($T: type): u8`).
@@ -222,6 +222,7 @@ enum with no payloads      iN
 tuple, function type       tuple<...>, function type
 named tuple                struct<reorder, x: A, y: B>   a struct with no declaration: the names are its fields
 @repr(transparent) struct   exactly its single field's IR type
+@align(N | .preset) struct  padded `struct<...>` with effective alignment >= N (also valid on individual struct fields; presets: `.cacheline`, `.falseSharing`, `.simd`, `.page`, `.pointer`)
 struct.opaque               no fields the language sees: with `@compiler(X)`, the compiler's type (an id: an integer, copy, `==`, hash);
                             without one, an incomplete type, used only behind a pointer (an FFI handle: no size, never a local or a field)
 Foo<T> generic             type.def @Foo = ... (its parameters, `!gen.t<0>`, written where they are used)

@@ -529,7 +529,9 @@ so one build reports every independent error.
   and `break@l`. It never waits.
 - Functions lower independently, so lowering is parallel, and DIL's passes already shard by function. Types lower to DIL
   types once, cached by type id. Layout words come from `@repr(...)` (`struct` writes `reorder`, `@repr(c)` none,
-  `@repr(packed)` `packed`; DIL `types.md`).
+  `@repr(packed)` `packed`; DIL `types.md`), and `@align(N | .cacheline | .falseSharing | .simd | .page | .pointer)`
+  on a struct or field raises effective alignment, inserts explicit byte-padding fields into the lowered `Ir::Struct`
+  so DIL/VM/MLIR/LLVM agree on offsets and size, and attaches `alignment` to over-aligned stack `llvm.alloca`s and globals.
 - `LoadTask` reaches `Runnable` when the entity and its callees are lowered and the VM has loaded them (the lowered DIL
   is added as IR, not text).
 - **Built so far** (`crates/frontend/src/lower`, `dark prog.dk --run main`): one function per instance (its binders' types, taken

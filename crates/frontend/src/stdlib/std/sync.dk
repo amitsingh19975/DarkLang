@@ -8,10 +8,24 @@
 //! - `Barrier`: C++20-style reusable phased barrier with `arriveAndDrop`.
 //! - `Once`, `OnceLock`: one-time thread-safe initialization with single-load fast path.
 //! - `Arc`, `Weak`, `Rc`, `RcWeak`: atomic and single-threaded reference-counted pointers.
+//! - `channel`: lock-free Vyukov MPMC bounded channels (`Sender`, `Receiver`) and unbounded channels.
 //! - `futex`: low-level 32-bit OS wait/wake primitives.
 
 use.export std.sync.arc.{ Arc, Weak }
 use.export std.sync.barrier.{ Barrier }
+use.export std.sync.channel.{
+    bounded,
+    unbounded,
+    Sender,
+    Receiver,
+    UnboundedSender,
+    UnboundedReceiver,
+    SendError,
+    TrySendError,
+    RecvError,
+    TryRecvError,
+    RecvTimeoutError,
+}
 use.export std.sync.condvar.{ Condvar }
 use.export std.sync.latch.{ Latch }
 use.export std.sync.mutex.{ Mutex, MutexGuard, RawMutex }

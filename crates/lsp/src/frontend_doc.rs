@@ -1755,6 +1755,36 @@ pub(crate) const BUILTIN_DK_ATTRS: &[(&str, &str, &str)] = &[
         "```dark\n@repr(c)           CVertex :: struct { x: f32, y: f32 }\n@repr(packed)      Flags   :: struct { a: u3, b: u5 }\n@repr(transparent) Handle  :: struct { raw: usize }\n```\n\nControls physical struct/enum representation:\n- `c`: C ABI field order, no field reordering, no enum niche optimization\n- `packed`: bit-packed integer layout\n- `transparent`: identical ABI representation to its single non-zero-sized field",
     ),
     (
+        "align",
+        "Set minimum byte alignment (`@align(64)` / `@align(.cacheline)` / `@align(N)`)",
+        "```dark\n@align(.cacheline)\nCachePadded :: struct($T: type) { value: T }\n\nRing :: struct {\n    @align(.cacheline) tail: Atomic(usize),\n    @align(.cacheline) head: Atomic(usize),\n}\n\n@align(64)\nHeader :: struct { magic: u32 }\n```\n\nSets the minimum byte alignment (like C++ `alignas`) on a `struct` declaration or an individual `struct` field.\n\nAccepts a compile-time power-of-two integer expression (`@align(64)`, `@align(N)`, `@align(target().cacheLineSize)`) or a target preset:\n- `.cacheline` / `.cacheLine`: target data cache line size (64 on x86-64, 128 on Apple Silicon)\n- `.falseSharing`: target destructive-interference separation size\n- `.simd`: target SIMD vector register width in bytes\n- `.page`: target OS memory page size\n- `.pointer` / `.word`: target pointer width in bytes",
+    ),
+    (
+        "align(.cacheline)",
+        "Align to target data cache line size",
+        "```dark\n@align(.cacheline)\n```\n\nAligns a `struct` or `struct` field to `target().cacheLineSize` (e.g. 64 bytes on x86-64, 128 bytes on Apple Silicon) to isolate hot concurrent fields on separate cache lines.",
+    ),
+    (
+        "align(.falseSharing)",
+        "Align to target false-sharing separation size",
+        "```dark\n@align(.falseSharing)\n```\n\nAligns a `struct` or `struct` field to the target's destructive interference size (at least the data cache line size; equivalent to C++ `std::hardware_destructive_interference_size`).",
+    ),
+    (
+        "align(.simd)",
+        "Align to target SIMD vector width",
+        "```dark\n@align(.simd)\n```\n\nAligns a `struct` or `struct` field to the target's SIMD vector register width in bytes (16 on NEON/SSE, 32 on AVX2, 64 on AVX-512).",
+    ),
+    (
+        "align(.page)",
+        "Align to target OS page size",
+        "```dark\n@align(.page)\n```\n\nAligns a `struct` or `struct` field to the target OS memory page size (16384 bytes on Apple Silicon, 4096 bytes elsewhere).",
+    ),
+    (
+        "align(.pointer)",
+        "Align to target pointer width",
+        "```dark\n@align(.pointer)\n```\n\nAligns a `struct` or `struct` field to `target().pointerWidth / 8` bytes.",
+    ),
+    (
         "drop",
         "Destructor or explicit linear consumer (`@drop` / `@drop(.explicit, msg?)`)",
         "```dark\n@drop\ndrop :: fn(inout self) { ... }\n\n@drop(.explicit, \"call .commit() or .rollback()\")\ncommit :: fn(move self) { ... }\n```\n\nMarks a type's automatic destructor (`@drop`) or an explicit linear-type consumer (`@drop(.explicit)`). Linear types must be consumed before leaving scope.",
@@ -2050,6 +2080,12 @@ CBox :: struct {
     inline: i64,
 }
 
+@align(.cacheline)
+AlignedBox :: struct {
+    @align(64)
+    val: i64,
+}
+
 main :: fn() -> i64 {
     cost := 42i64
     fact := 7i64
@@ -2080,6 +2116,8 @@ main :: fn() -> i64 {
         assert!(hover_text("@contextless", 2).contains("context"));
         assert!(hover_text("@cold", 1).contains("rarely"));
         assert!(hover_text("@repr(c)", 2).contains("C ABI"));
+        assert!(hover_text("@align(.cacheline)", 2).contains("cache line"));
+        assert!(hover_text("@align(64)", 2).contains("alignas"));
 
         // `#directive` hover works on both `#` and the directive name.
         assert!(hover_text("#assert(", 0).contains("compile-time"));

@@ -543,27 +543,7 @@ impl<'a> Sizer<'a> {
                     };
                     return Ok(*only);
                 }
-                let layout = if has(c.packed) {
-                    StructLayout::PACKED
-                } else if has(c.c) {
-                    StructLayout::empty()
-                } else {
-                    StructLayout::REORDER
-                };
-                let ids = self.s.stores.identifiers();
-                let strs = self.s.stores.string_literals();
-                let mut ir_fields = SmallVec::with_capacity(fields.len());
-                for f in &fields {
-                    let fir = self.field(sub(f.ty), f.name)?;
-                    if (has(c.c) || has(c.packed)) && dark_lang_dil::parser::passes::has_scalable(self.ctx, fir) {
-                        return Err(SizeStop::Unsized(Unsized::Scalable, Some(f.name)));
-                    }
-                    ir_fields.push(IrField {
-                        name: strs.intern(ids.get(f.name)),
-                        ty: fir,
-                    });
-                }
-                Ok(self.ctx.intern_type(Ir::Struct { fields: ir_fields, layout }))
+                Ok(self.build_record_ir_and_layout(e, args, h, &resolved_fields, false)?.0)
             }
             (EntityKind::Union, Header::Record(h)) => {
                 if !h.params.is_empty() && args.is_empty() {
@@ -670,32 +650,8 @@ impl<'a> Sizer<'a> {
                     };
                     return self.of(*only, None);
                 }
-                let layout = if has(c.packed) {
-                    StructLayout::PACKED
-                } else if has(c.c) {
-                    StructLayout::empty()
-                } else {
-                    StructLayout::REORDER
-                };
-                let ids = self.s.stores.identifiers();
-                let strs = self.s.stores.string_literals();
-                let mut ir_fields = SmallVec::with_capacity(fields.len());
-                for f in &fields {
-                    ir_fields.push(IrField {
-                        name: strs.intern(ids.get(f.name)),
-                        ty: self.field(sub(f.ty), f.name)?,
-                    });
-                }
-                let ir = self.ctx.intern_type(Ir::Struct { fields: ir_fields, layout });
-                // the offsets by position as written: compile-time fields have none
-                let mut layout_out = self.of(ir, Some(layout))?;
-                let mut by_position = Vec::with_capacity(resolved_fields.len());
-                let mut runtime = layout_out.offsets.iter();
-                for f in resolved_fields.iter() {
-                    by_position.push(if f.compile_time { 0 } else { *runtime.next().unwrap_or(&0) });
-                }
-                layout_out.offsets = by_position;
-                return Ok(layout_out);
+                let (_, layout_out) = self.build_record_ir_and_layout(e, args, h, &resolved_fields, true)?;
+                return Ok(layout_out.expect("layout requested"));
             }
             (EntityKind::Union, Header::Record(h)) => {
                 if !h.params.is_empty() && args.is_empty() {
@@ -946,8 +902,230 @@ impl<'a> Sizer<'a> {
 
     /// Computes size and alignment for any concrete frontend type `ty`.
     pub fn type_layout(&self, ty: TypeId) -> Result<Layout, SizeStop> {
-        let ir = self.ir(ty)?;
-        self.of(ir, None)
+        match self.s.types.get(ty) {
+            Type::Nominal { entity, args } => {
+                let (e, args) = (*entity, args.clone());
+                self.instance(e, &args)
+            }
+            Type::Within { base, .. } => self.type_layout(*base),
+            Type::Array { elem, .. } => {
+                let elem = *elem;
+                let ir = self.ir(ty)?;
+                let mut l = self.of(ir, None)?;
+                if let Ok(el) = self.type_layout(elem) {
+                    l.align = l.align.max(el.align);
+                }
+                Ok(l)
+            }
+            _ => {
+                let ir = self.ir(ty)?;
+                self.of(ir, None)
+            }
+        }
+    }
+
+    /// Evaluates a generic-dependent `@align(expr)` attribute for concrete `args`.
+    fn eval_align_expr(
+        &self,
+        entity: EntityId,
+        args: &[CtValue],
+        h: &crate::types::header::RecordHeader,
+        expr: crate::syntax::NodeId,
+    ) -> Result<Option<u64>, SizeStop> {
+        let entity_file = self.s.entities.get(entity).file;
+        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+        let mut inner = crate::comptime::fold::Env::new(entity_file);
+        for (p, v) in h.params.iter().zip(args.iter()) {
+            inner.bind(p.name, v.clone());
+        }
+        match folder.fold(&inner, expr) {
+            Ok(CtValue::Int(n)) if n >= 1 && n <= (1i128 << 29) && (n as u64).is_power_of_two() => {
+                Ok(Some(n as u64))
+            }
+            Err(crate::comptime::fold::Stop::Wait(k)) => Err(SizeStop::Wait(k)),
+            Err(crate::comptime::fold::Stop::Generic) => Err(SizeStop::Unsized(Unsized::Generic, None)),
+            _ => Err(SizeStop::Unsized(Unsized::Error, None)),
+        }
+    }
+
+    /// Builds the DIL `Ir::Struct` type and (when `need_layout`) the full frontend [`Layout`]
+    /// for a non-transparent `struct`, handling both regular structs and `@align(...)` over-aligned
+    /// structs/fields (including fields whose own type is over-aligned).
+    fn build_record_ir_and_layout(
+        &self,
+        e: EntityId,
+        args: &[CtValue],
+        h: &crate::types::header::RecordHeader,
+        resolved_fields: &[crate::types::header::Field],
+        need_layout: bool,
+    ) -> Result<(IrType, Option<Layout>), SizeStop> {
+        let c = &self.s.common;
+        let has = |w: IdentifierId| h.repr.contains(&w);
+        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
+        let fields: SmallVec<[&crate::types::header::Field; 8]> =
+            resolved_fields.iter().filter(|f| !f.compile_time).collect();
+
+        let struct_align = match (h.align, h.align_expr) {
+            (Some(a), _) => Some(a),
+            (None, Some(expr)) => self.eval_align_expr(e, args, h, expr)?,
+            (None, None) => None,
+        };
+
+        let mut field_irs: SmallVec<[IrType; 8]> = SmallVec::with_capacity(fields.len());
+        let mut field_explicit_aligns: SmallVec<[Option<u64>; 8]> = SmallVec::with_capacity(fields.len());
+        let mut field_true_layouts: SmallVec<[Option<(u64, u64)>; 8]> = SmallVec::with_capacity(fields.len());
+        let mut any_overaligned = struct_align.is_some();
+
+        for f in &fields {
+            let fty = sub(f.ty);
+            let fir = self.field(fty, f.name)?;
+            if (has(c.c) || has(c.packed)) && dark_lang_dil::parser::passes::has_scalable(self.ctx, fir) {
+                return Err(SizeStop::Unsized(Unsized::Scalable, Some(f.name)));
+            }
+            let explicit_a = match (f.align, f.align_expr) {
+                (Some(a), _) => Some(a),
+                (None, Some(expr)) => self.eval_align_expr(e, args, h, expr)?,
+                (None, None) => None,
+            };
+            if explicit_a.is_some() {
+                any_overaligned = true;
+            }
+            // Check if the field's own type is over-aligned relative to its DIL IR natural alignment.
+            let ir_nat_align = layout_for(self.rules, self.ctx, fir).map(|l| l.align);
+            let true_la = if !has(c.packed) {
+                self.type_layout(fty).ok().map(|l| (l.size, l.align))
+            } else {
+                None
+            };
+            if let (Some((_, ta)), Some(na)) = (true_la, ir_nat_align)
+                && ta > na
+            {
+                any_overaligned = true;
+            }
+            field_irs.push(fir);
+            field_explicit_aligns.push(explicit_a);
+            field_true_layouts.push(true_la);
+        }
+
+        let ids = self.s.stores.identifiers();
+        let strs = self.s.stores.string_literals();
+
+        if !any_overaligned || has(c.packed) {
+            let layout = if has(c.packed) {
+                StructLayout::PACKED
+            } else if has(c.c) {
+                StructLayout::empty()
+            } else {
+                StructLayout::REORDER
+            };
+            let mut ir_fields = SmallVec::with_capacity(fields.len());
+            for (f, &fir) in fields.iter().zip(&field_irs) {
+                ir_fields.push(IrField {
+                    name: strs.intern(ids.get(f.name)),
+                    ty: fir,
+                });
+            }
+            let ir = self.ctx.intern_type(Ir::Struct { fields: ir_fields, layout });
+            if !need_layout {
+                return Ok((ir, None));
+            }
+            let mut layout_out = self.of(ir, Some(layout))?;
+            let mut by_position = Vec::with_capacity(resolved_fields.len());
+            let mut runtime = layout_out.offsets.iter();
+            for f in resolved_fields.iter() {
+                by_position.push(if f.compile_time { 0 } else { *runtime.next().unwrap_or(&0) });
+            }
+            layout_out.offsets = by_position;
+            return Ok((ir, Some(layout_out)));
+        }
+
+        // Over-aligned struct or field(s): compute exact physical order, effective alignments,
+        // and explicit byte-padding fields so DIL, VM, MLIR, and LLVM agree on every byte offset & size.
+        let n = fields.len();
+        let mut sizes: SmallVec<[u64; 8]> = SmallVec::with_capacity(n);
+        let mut eff_aligns: SmallVec<[u64; 8]> = SmallVec::with_capacity(n);
+        for i in 0..n {
+            let (sz, nat_a) = match field_true_layouts[i] {
+                Some(pair) => pair,
+                None => match layout_for(self.rules, self.ctx, field_irs[i]) {
+                    Some(l) => (l.size, l.align),
+                    None => {
+                        let why = if dark_lang_dil::parser::passes::has_scalable(self.ctx, field_irs[i]) {
+                            Unsized::Scalable
+                        } else {
+                            Unsized::Error
+                        };
+                        return Err(SizeStop::Unsized(why, Some(fields[i].name)));
+                    }
+                },
+            };
+            sizes.push(sz);
+            eff_aligns.push(nat_a.max(field_explicit_aligns[i].unwrap_or(1)));
+        }
+
+        let mut order: SmallVec<[usize; 8]> = (0..n).collect();
+        if !has(c.c) {
+            order.sort_by(|&a, &b| eff_aligns[b].cmp(&eff_aligns[a]));
+        }
+
+        let i8_ir = self.ctx.intern_type(Ir::Integer(8));
+        let mut ir_fields: SmallVec<[IrField; 3]> = SmallVec::with_capacity(n * 2);
+        let mut runtime_offsets: SmallVec<[u64; 8]> = smallvec::smallvec![0u64; n];
+        let mut at = 0u64;
+        let mut total_align = struct_align.unwrap_or(1);
+        let mut pad_idx = 0usize;
+
+        for &i in &order {
+            let a = eff_aligns[i];
+            total_align = total_align.max(a);
+            let aligned = at.div_ceil(a) * a;
+            if aligned > at {
+                let pad_len = aligned - at;
+                let pad_ty = self.ctx.intern_type(Ir::Array { elem: i8_ir, len: Dim::Fixed(pad_len) });
+                ir_fields.push(IrField {
+                    name: strs.intern(format!("__align_pad{pad_idx}")),
+                    ty: pad_ty,
+                });
+                pad_idx += 1;
+            }
+            runtime_offsets[i] = aligned;
+            ir_fields.push(IrField {
+                name: strs.intern(ids.get(fields[i].name)),
+                ty: field_irs[i],
+            });
+            at = aligned + sizes[i];
+        }
+
+        let total_size = at.div_ceil(total_align) * total_align;
+        if total_size > at {
+            let tail_len = total_size - at;
+            let pad_ty = self.ctx.intern_type(Ir::Array { elem: i8_ir, len: Dim::Fixed(tail_len) });
+            ir_fields.push(IrField {
+                name: strs.intern("__align_tail_pad"),
+                ty: pad_ty,
+            });
+        }
+
+        let ir = self.ctx.intern_type(Ir::Struct { fields: ir_fields, layout: StructLayout::empty() });
+        if !need_layout {
+            return Ok((ir, None));
+        }
+
+        let mut by_position = Vec::with_capacity(resolved_fields.len());
+        let mut runtime = runtime_offsets.iter();
+        for f in resolved_fields.iter() {
+            by_position.push(if f.compile_time { 0 } else { *runtime.next().unwrap_or(&0) });
+        }
+        Ok((
+            ir,
+            Some(Layout {
+                size: total_size,
+                align: total_align,
+                ir,
+                offsets: by_position,
+                packed: false,
+            }),
+        ))
     }
 
     /// Computes byte offsets for every element of tuple type `ty` in one pass (O(N)).
@@ -1243,8 +1421,11 @@ impl<'a> Sizer<'a> {
                         } else {
                             match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
                                 Ok(fields) => {
-                                    let mut align = 1u32;
+                                    let mut align = h.align.unwrap_or(1) as u32;
                                     for f in fields.iter().filter(|f| !f.compile_time) {
+                                        if let Some(fa) = f.align {
+                                            align = align.max(fa as u32);
+                                        }
                                         align = align.max(self.min_guaranteed_align(sub(f.ty), seen)?);
                                     }
                                     Ok(align)

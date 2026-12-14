@@ -28,7 +28,7 @@ use std.collections.{ Dict }
 use std.core.atomic.{ Atomic, Ordering }
 use std.core.time.{ Duration }
 use std.io.{ println }
-use std.sync.{ Arc, Mutex, Latch, Barrier, Semaphore, Condvar, Once }
+use std.sync.{ Arc, Mutex, Latch, Barrier, Semaphore, Condvar, Once, bounded, unbounded }
 thread :: use std.thread
 
 Shared :: struct: Send, Sync {
@@ -143,6 +143,82 @@ main :: fn() -> i32 {
         shared.cv.waitWhile(&g, fn(ready: in bool) -> bool = !ready)
         assert(g.*)
     }
+
+    // 5. Bounded lock-free Vyukov MPMC channel: 4 producers x 2 consumers with heavy backpressure (cap = 8)
+    bch := bounded(i64, 8)
+    totalSum := Atomic(i64).new(0)
+    prodDone := Latch.new(4u32)
+    thread.scope { |s|
+        // 2 consumers draining concurrently via `bch.rx.recv()`
+        c: i64 = 0
+        while c < 2 {
+            s.spawn {
+                localSum: i64 = 0
+                running := true
+                while running {
+                    r := bch.rx.recv()
+                    if r is .ok(v) {
+                        localSum += v
+                    } else {
+                        running = false
+                    }
+                }
+                _ = totalSum.fetchAdd(localSum, .seqCst)
+            }
+            c += 1
+        }
+        // 4 producers each sending 1..=1000 (sum = 500_500 each -> 2_002_000 total)
+        p: i64 = 0
+        while p < 4 {
+            s.spawn {
+                i: i64 = 1
+                while i <= 1000 {
+                    assert(bch.tx.send(i) is .ok(_))
+                    i += 1
+                }
+                prodDone.countDown()
+            }
+            p += 1
+        }
+        prodDone.wait()
+        bch.tx.close()
+    }
+    assert(totalSum.load() == 2_002_000)
+
+    // 6. Unbounded MPMC channel: 4 producers x 1 consumer
+    uch := unbounded(i64)
+    uDone := Latch.new(4u32)
+    uSum := Atomic(i64).new(0)
+    thread.scope { |s|
+        s.spawn {
+            acc: i64 = 0
+            running := true
+            while running {
+                r := uch.rx.recv()
+                if r is .ok(v) {
+                    acc += v
+                } else {
+                    running = false
+                }
+            }
+            _ = uSum.fetchAdd(acc, .seqCst)
+        }
+        p: i64 = 0
+        while p < 4 {
+            s.spawn {
+                i: i64 = 1
+                while i <= 500 {
+                    assert(uch.tx.send(i) is .ok(_))
+                    i += 1
+                }
+                uDone.countDown()
+            }
+            p += 1
+        }
+        uDone.wait()
+        uch.tx.close()
+    }
+    assert(uSum.load() == 501_000)
 
     println("sync_thread_ok")
     return 0

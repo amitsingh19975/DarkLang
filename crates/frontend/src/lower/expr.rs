@@ -332,10 +332,19 @@ impl<'a> FnCx<'a> {
         self.slots = Vec::with_capacity(core.locals.len());
         for (i, local) in core.locals.iter().enumerate() {
             let ir_ty = self.ir(lw, local.at, local.ty)?;
+            let concrete_ty = self.concrete(local.ty);
+            let local_align = ir_ty
+                .and_then(|_| self.sizer_self().type_layout(concrete_ty).ok().map(|l| l.align))
+                .unwrap_or(1);
+            let ir_nat_align = ir_ty
+                .and_then(|t| dark_lang_dil::parser::ir::layout::layout_for(self.s.rules, self.s.vm.context(), t.ir()).map(|l| l.align))
+                .unwrap_or(1);
+            let overaligned = local_align > ir_nat_align;
             // Raw `!llvm.ptr` slots (e.g. `Ptr(T)` or niche-optimized `Option(Ptr(T))` bound in `if ... is .some(p)`)
-            // must use `llvm.alloca` (`Slot::Ptr`) rather than `memref.alloca`, so conditional initialization
-            // does not trigger DIL's `E179` managed-buffer slot verifier.
+            // and over-aligned `@align(...)` structs must use `llvm.alloca` (`Slot::Ptr`) rather than `memref.alloca`,
+            // so conditional initialization does not trigger `E179` and LLVM enforces the requested stack alignment.
             let use_ptr_slot = need_ptr[i]
+                || (need[i] && overaligned)
                 || (need[i]
                     && ir_ty.is_some_and(|ty| {
                         matches!(
@@ -345,16 +354,18 @@ impl<'a> FnCx<'a> {
                     }));
             let slot = match (use_ptr_slot, need[i], ir_ty) {
                 (true, _, Some(ty)) => {
-                    let one = *one_i64.get_or_insert_with(|| {
-                        let i64_ty = b.i64();
-                        b.const_int(i64_ty, 1)
-                    });
+                    let i64_ty = b.i64();
+                    let one = *one_i64.get_or_insert_with(|| b.const_int(i64_ty, 1));
                     let ptr_ty = b.ptr();
-                    let ptr = b
+                    let mut alloca = b
                         .op("llvm.alloca")
                         .operand(one)
                         .attr("elem_type", Attr::ty(ty))
-                        .result(ptr_ty)
+                        .result(ptr_ty);
+                    if overaligned && local_align.is_power_of_two() {
+                        alloca = alloca.attr("alignment", Attr::int_of(i64_ty, i128::from(local_align)));
+                    }
+                    let ptr = alloca
                         .build()
                         .iter()
                         .next()
@@ -372,6 +383,48 @@ impl<'a> FnCx<'a> {
             self.slots.push(slot);
         }
         Ok(())
+    }
+
+    /// Builds a `struct.make` for a record IR type `ir`, matching `(field_name, value)` pairs
+    /// into `ir`'s physical field list and zero-filling any synthetic `__align_pad*` fields.
+    pub(super) fn struct_make_named(&self, b: &mut Builder, ir: Ty, values: &[(IdentifierId, Value)]) -> Value {
+        let ir_fields = match self.s.vm.context().get_type(ir.ir().base()) {
+            Some(dark_lang_dil::parser::ir::types::Type::Struct { fields, .. }) => fields.clone(),
+            _ => {
+                let raw: SmallVec<[Value; 4]> = values.iter().map(|&(_, v)| v).collect();
+                return b.struct_make(ir, &raw);
+            }
+        };
+        let ids = self.s.stores.identifiers();
+        let strs = self.s.stores.string_literals();
+        let fast_match = ir_fields.len() == values.len()
+            && ir_fields
+                .iter()
+                .zip(values.iter())
+                .all(|(f, (id, _))| strs.get(f.name) == ids.get(*id));
+        if fast_match {
+            let raw: SmallVec<[Value; 4]> = values.iter().map(|&(_, v)| v).collect();
+            return b.struct_make(ir, &raw);
+        }
+        let mut ordered = SmallVec::<[Value; 8]>::with_capacity(ir_fields.len());
+        for f in &ir_fields {
+            let fname = strs.get(f.name);
+            if let Some(&(_, v)) = values.iter().find(|(id, _)| ids.get(*id) == fname) {
+                ordered.push(v);
+            } else {
+                let fty = Ty::from_ir(f.ty);
+                let z = b
+                    .op("llvm.mlir.zero")
+                    .result(fty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                ordered.push(z);
+            }
+        }
+        b.struct_make(ir, &ordered)
     }
 
     #[inline]
@@ -814,8 +867,8 @@ impl<'a> FnCx<'a> {
                     return Ok(None);
                 };
                 self.locate(b, source, at);
-                let raw: SmallVec<[Value; 4]> = values.into_iter().map(|(_, _, v)| v).collect();
-                Ok(Some(b.struct_make(ir, &raw)))
+                let named: SmallVec<[(IdentifierId, Value); 4]> = values.into_iter().map(|(n, _, v)| (n, v)).collect();
+                Ok(Some(self.struct_make_named(b, ir, &named)))
             }
             Kind::Union { value, .. } => {
                 let ty = self.concrete(ty);
@@ -4359,7 +4412,7 @@ impl<'a> FnCx<'a> {
                                 table_bytes = None;
                                 break 'pack;
                             }
-                            let calign = layout.align.clamp(1, 16) as u32;
+                            let calign = layout.align.clamp(1, 16384) as u32;
                             let sym = lw.intern_const_global(cbytes, calign, crelocs);
                             table_relocs.push(((j * row_bytes + w * 8) as u32, sym, 0));
                         }

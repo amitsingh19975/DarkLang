@@ -1,0 +1,859 @@
+//! High-performance multi-producer, multi-consumer (MPMC) channels.
+//!
+//! - [`bounded`] (`Sender`, `Receiver`): lock-free Vyukov MPMC ring-buffer channel with
+//!   cache-line padded producer/consumer cursors and 4-byte futex parking on contention.
+//! - [`unbounded`] (`UnboundedSender`, `UnboundedReceiver`): growable MPMC channel backed
+//!   by `Deque(T)`, `Mutex`, and `Condvar` where `send` never blocks.
+//!
+//! Both [`Receiver`] and [`UnboundedReceiver`] conform to [`Iterator`], allowing
+//! `for msg in rx { ... }` loops that drain remaining messages and terminate automatically
+//! once all senders are dropped or the channel is closed.
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.sync.channel.{ bounded }
+//!
+//! ch := bounded(i64, 16)
+//! assert(ch.tx.send(42) is .ok(_))
+//! assert(ch.rx.recv() is .ok(42))
+//! ```
+
+use std.allocator.{ Align, Allocator }
+use std.collections.deque.{ Deque }
+use std.context.{ context }
+use std.core.assert.{ panic }
+use std.core.atomic.{ Atomic, Ordering, fence, spinLoopHint }
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.dyn.{ Dyn }
+use std.core.iter.{ Iterator }
+use std.core.loc.{ Loc }
+use std.core.marker.{ Move, Send, Sync }
+use std.core.mem.{ Uninit, sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.time.{ Duration }
+use .condvar.{ Condvar }
+futex :: use .futex
+use .mutex.{ Mutex }
+time :: use std.time
+
+/// Error returned when sending fails because all receivers have been dropped or the channel is closed.
+///
+/// Carries the unsent `value` back to the caller so ownership is never lost.
+SendError :: struct($T: type) {
+    /// The value that could not be sent.
+    value: T,
+}
+
+/// Error returned by non-blocking [`Sender.trySend`].
+TrySendError :: enum($T: type) {
+    /// The bounded channel is currently full (returns the unsent value).
+    full(T),
+    /// All receivers have been dropped or the channel is closed (returns the unsent value).
+    closed(T),
+}
+
+/// Error returned by blocking [`Receiver.recv`] / [`UnboundedReceiver.recv`].
+RecvError :: enum: u8 {
+    /// All senders have been dropped (or the channel was closed) and no messages remain.
+    closed,
+}
+
+extend RecvError: PartialEq, Eq {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = true
+}
+
+/// Error returned by non-blocking [`Receiver.tryRecv`] / [`UnboundedReceiver.tryRecv`].
+TryRecvError :: enum: u8 {
+    /// No message is currently buffered, but at least one sender is still alive.
+    empty,
+    /// All senders have been dropped (or the channel was closed) and no messages remain.
+    closed,
+}
+
+extend TryRecvError: PartialEq, Eq {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = match (self, other) {
+        (.empty, .empty) => true,
+        (.closed, .closed) => true,
+        _ => false,
+    }
+}
+
+/// Error returned by [`Receiver.recvTimeout`] / [`UnboundedReceiver.recvTimeout`].
+RecvTimeoutError :: enum: u8 {
+    /// The timeout elapsed before a message arrived.
+    timeout,
+    /// All senders have been dropped (or the channel was closed) and no messages remain.
+    closed,
+}
+
+extend RecvTimeoutError: PartialEq, Eq {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = match (self, other) {
+        (.timeout, .timeout) => true,
+        (.closed, .closed) => true,
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bounded Lock-Free Vyukov MPMC Channel
+// ---------------------------------------------------------------------------
+
+@private(file)
+SPIN_LIMIT :: 32u32
+
+@private(file)
+Slot :: struct($T: type): ~Move {
+    seq: Atomic(usize),
+    value: Uninit(T),
+}
+
+@private(file)
+BoundedInner :: struct($T: type): ~Move {
+    /// Producer cursor (isolated on its own cache line).
+    @align(.cacheline)
+    tail: Atomic(usize),
+    /// Consumer cursor (isolated on its own cache line).
+    @align(.cacheline)
+    head: Atomic(usize),
+    /// Backing power-of-two ring buffer of [`Slot`]s (separated from `head`'s cache line).
+    @align(.cacheline)
+    buf: Ptr(Slot(T)),
+    cap: usize,
+    mask: usize,
+    /// Non-zero once explicitly closed.
+    closed: Atomic(u32),
+    /// Live [`Sender`] count.
+    senders: Atomic(usize),
+    /// Live [`Receiver`] count.
+    receivers: Atomic(usize),
+    /// Total live handle count (`senders + receivers`).
+    refs: Atomic(usize),
+    /// Number of producers currently parked in futex wait.
+    sendWaiters: Atomic(u32),
+    /// Number of consumers currently parked in futex wait.
+    recvWaiters: Atomic(u32),
+    /// Futex generation counter for waking parked producers.
+    sendSignal: Atomic(u32),
+    /// Futex generation counter for waking parked consumers.
+    recvSignal: Atomic(u32),
+}
+
+@private(file)
+@inline
+boundedRelease :: fn($T: type, p: Ptr(BoundedInner(T)), alloc: Dyn(Allocator)) {
+    if unsafe { p.*.refs.fetchSub(1usize, .acqRel) } != 1usize {
+        return
+    }
+    fence(.acquire)
+    // Drain any unread items still in the ring buffer so their destructors run.
+    #if T.Info.flags.needsDrop {
+        pos := unsafe { p.*.head.load(.relaxed) }
+        cap := unsafe { p.*.cap }
+        mask := unsafe { p.*.mask }
+        while true {
+            slot := unsafe { p.*.buf.add(pos & mask) }
+            seq := unsafe { slot.*.seq.load(.relaxed) }
+            if seq != pos +% 1usize {
+                break
+            }
+            dropped := unsafe { Ptr.of(slot.*.value).cast(T).read() }
+            _ = dropped
+            pos = pos +% 1usize
+            if pos == cap {
+                // Keep scanning until an unpopulated slot is hit.
+            }
+        }
+    }
+    unsafe {
+        a := alloc
+        bufBytes := p.*.cap * sizeOf(Slot(T))
+        bufSlice := Slice(u8).fromRaw(p.*.buf.cast(u8), bufBytes)
+        a.free(bufSlice, Align.of(Slot(T)))
+        innerSlice := Slice(u8).fromRaw(p.cast(u8), sizeOf(BoundedInner(T)))
+        a.free(innerSlice, Align.of(BoundedInner(T)))
+    }
+}
+
+/// Sending half of a bounded lock-free MPMC channel created by [`bounded`].
+///
+/// Cloneable via [`Sender.clone`] for multi-producer fan-in; dropping the last [`Sender`]
+/// closes the channel for receivers once remaining buffered items are drained.
+Sender :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(BoundedInner(T)),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend Sender($T): Send where Send(T) {}
+extend Sender($T): Sync where Send(T) {}
+
+/// Receiving half of a bounded lock-free MPMC channel created by [`bounded`].
+///
+/// Cloneable via [`Receiver.clone`] for multi-consumer work distribution, and implements
+/// [`Iterator`] so `for msg in rx { ... }` drains until disconnected.
+Receiver :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(BoundedInner(T)),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend Receiver($T): Send where Send(T) {}
+extend Receiver($T): Sync where Send(T) {}
+
+/// Creates a bounded lock-free MPMC channel with capacity at least [`capacity`]
+/// (rounded up to a power of two, minimum `2`).
+@inline
+bounded :: fn($T: type, capacity: usize, at: Loc = #loc) -> (tx: Sender(T), rx: Receiver(T))
+where !T.Info.flags.explicitDrop && Move(T) {
+    cap := if capacity <= 2usize { 2usize } else { capacity.nextPowerOfTwo() }
+    alloc := context.allocator
+    Inner :: BoundedInner(T)
+    SlotT :: Slot(T)
+    innerBuf := match alloc.alloc(sizeOf(Inner), Align.of(Inner), at = at) {
+        .some(b) => b,
+        .none => panic("channel.bounded allocation failed (out of memory)", at = at),
+    }
+    slotBytes := cap * sizeOf(SlotT)
+    slotBuf := match alloc.alloc(slotBytes, Align.of(SlotT), at = at) {
+        .some(b) => b,
+        .none => {
+            unsafe { alloc.free(innerBuf, Align.of(Inner)) }
+            panic("channel.bounded ring buffer allocation failed (out of memory)", at = at)
+        },
+    }
+    p := innerBuf.asPtr().cast(Inner)
+    slots := slotBuf.asPtr().cast(SlotT)
+    i: usize = 0usize
+    while i < cap {
+        unsafe {
+            slot := slots.add(i)
+            Ptr.of(slot.*.seq).cast(usize).write(i)
+        }
+        i += 1usize
+    }
+    unsafe {
+        Ptr.of(p.*.tail).cast(usize).write(0usize)
+        Ptr.of(p.*.head).cast(usize).write(0usize)
+        Ptr.of(p.*.buf).write(slots)
+        Ptr.of(p.*.cap).write(cap)
+        Ptr.of(p.*.mask).write(cap - 1usize)
+        Ptr.of(p.*.closed).cast(u32).write(0u32)
+        Ptr.of(p.*.senders).cast(usize).write(1usize)
+        Ptr.of(p.*.receivers).cast(usize).write(1usize)
+        Ptr.of(p.*.refs).cast(usize).write(2usize)
+        Ptr.of(p.*.sendWaiters).cast(u32).write(0u32)
+        Ptr.of(p.*.recvWaiters).cast(u32).write(0u32)
+        Ptr.of(p.*.sendSignal).cast(u32).write(0u32)
+        Ptr.of(p.*.recvSignal).cast(u32).write(0u32)
+    }
+    tx := Sender(T).{ ptr = p, alloc = alloc }
+    rx := Receiver(T).{ ptr = p, alloc = alloc }
+    return (tx = tx, rx = rx)
+}
+
+extend Sender($T) {
+    /// Attempts to send [`value`] without blocking.
+    ///
+    /// Returns `.err(.full(value))` if the buffer is full, or `.err(.closed(value))` if
+    /// all receivers were dropped or the channel was closed.
+    @inline
+    trySend :: fn(in self, value: move T) -> Result((), TrySendError(T))
+    where Move(T) {
+        p := self.ptr
+        if unsafe { p.*.closed.load(.acquire) != 0u32 || p.*.receivers.load(.acquire) == 0usize } {
+            return .err(.closed(value))
+        }
+        pos := unsafe { p.*.tail.load(.relaxed) }
+        out: Result((), TrySendError(T)) = .ok(())
+        cur := value
+        done := false
+        while !done {
+            slot := unsafe { p.*.buf.add(pos & p.*.mask) }
+            seq := unsafe { slot.*.seq.load(.acquire) }
+            diff := seq.to(isize) -% pos.to(isize)
+            if diff == 0isize {
+                cas := unsafe { p.*.tail.compareExchangeWeak(pos, pos +% 1usize, .relaxed, .relaxed) }
+                if cas is .ok(_) {
+                    unsafe {
+                        Ptr.of(slot.*.value).cast(T).write(move cur)
+                        slot.*.seq.store(pos +% 1usize, .release)
+                    }
+                    if unsafe { p.*.recvWaiters.load(.seqCst) > 0u32 } {
+                        _ = unsafe { p.*.recvSignal.fetchAdd(1u32, .seqCst) }
+                        unsafe { futex.wakeOne(p.*.recvSignal) }
+                    }
+                    out = .ok(())
+                    done = true
+                } else if cas is .err(nextPos) {
+                    pos = nextPos
+                }
+            } else if diff < 0isize {
+                if unsafe { p.*.closed.load(.acquire) != 0u32 || p.*.receivers.load(.acquire) == 0usize } {
+                    out = .err(.closed(cur))
+                } else {
+                    out = .err(.full(cur))
+                }
+                done = true
+            } else {
+                pos = unsafe { p.*.tail.load(.relaxed) }
+            }
+        }
+        return out
+    }
+
+    /// Sends [`value`], blocking via futex if the bounded buffer is currently full.
+    ///
+    /// Returns `.err(SendError.{ value })` if all receivers are dropped or the channel is closed.
+    @inline
+    send :: fn(in self, value: move T) -> Result((), SendError(T))
+    where Move(T) {
+        cur := value
+        out: Result((), SendError(T)) = .ok(())
+        done := false
+        spin: u32 = 0u32
+        while !done && spin < SPIN_LIMIT {
+            r := self.trySend(move cur)
+            if r is .ok(_) {
+                out = .ok(())
+                done = true
+            } else if r is .err(e) {
+                if e is .closed(v) {
+                    out = .err(.{ value = v })
+                    done = true
+                } else if e is .full(v) {
+                    cur = v
+                    spinLoopHint()
+                    spin += 1u32
+                }
+            }
+        }
+        p := self.ptr
+        while !done {
+            sig := unsafe { p.*.sendSignal.load(.acquire) }
+            _ = unsafe { p.*.sendWaiters.fetchAdd(1u32, .seqCst) }
+            r := self.trySend(move cur)
+            if r is .ok(_) {
+                _ = unsafe { p.*.sendWaiters.fetchSub(1u32, .seqCst) }
+                out = .ok(())
+                done = true
+            } else if r is .err(e) {
+                if e is .closed(v) {
+                    _ = unsafe { p.*.sendWaiters.fetchSub(1u32, .seqCst) }
+                    out = .err(.{ value = v })
+                    done = true
+                } else if e is .full(v) {
+                    cur = v
+                    unsafe { futex.wait(p.*.sendSignal, sig) }
+                    _ = unsafe { p.*.sendWaiters.fetchSub(1u32, .seqCst) }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Explicitly closes the channel, waking all parked senders and receivers.
+    @inline
+    close :: fn(in self) {
+        p := self.ptr
+        unsafe {
+            p.*.closed.store(1u32, .seqCst)
+            _ = p.*.sendSignal.fetchAdd(1u32, .seqCst)
+            _ = p.*.recvSignal.fetchAdd(1u32, .seqCst)
+            futex.wakeAll(p.*.sendSignal)
+            futex.wakeAll(p.*.recvSignal)
+        }
+    }
+
+    /// Returns `true` if the channel is closed or all receivers have been dropped.
+    @inline(.always)
+    isClosed :: fn(in self) -> bool =
+        unsafe { self.ptr.*.closed.load(.acquire) != 0u32 || self.ptr.*.receivers.load(.acquire) == 0usize }
+
+    /// Returns the ring-buffer capacity of this channel.
+    @inline(.always)
+    capacity :: fn(in self) -> usize = unsafe { self.ptr.*.cap }
+
+    /// Returns the approximate number of buffered messages currently in the channel.
+    @inline(.always)
+    len :: fn(in self) -> usize {
+        t := unsafe { self.ptr.*.tail.load(.relaxed) }
+        h := unsafe { self.ptr.*.head.load(.relaxed) }
+        return if t >= h { t - h } else { 0usize }
+    }
+
+    /// Clones this [`Sender`] handle for another producer thread.
+    @inline(.always)
+    clone :: fn(in self) -> Self {
+        unsafe {
+            _ = self.ptr.*.senders.fetchAdd(1usize, .relaxed)
+            _ = self.ptr.*.refs.fetchAdd(1usize, .relaxed)
+        }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        p := self.ptr
+        if unsafe { p.*.senders.fetchSub(1usize, .acqRel) } == 1usize {
+            _ = unsafe { p.*.recvSignal.fetchAdd(1u32, .seqCst) }
+            unsafe { futex.wakeAll(p.*.recvSignal) }
+        }
+        boundedRelease(T, p, self.alloc)
+    }
+}
+
+extend Receiver($T) {
+    /// Attempts to receive a message without blocking.
+    @inline
+    tryRecv :: fn(in self) -> Result(T, TryRecvError)
+    where Move(T) {
+        p := self.ptr
+        pos := unsafe { p.*.head.load(.relaxed) }
+        out: Result(T, TryRecvError) = .err(.closed)
+        done := false
+        while !done {
+            slot := unsafe { p.*.buf.add(pos & p.*.mask) }
+            seq := unsafe { slot.*.seq.load(.acquire) }
+            diff := seq.to(isize) -% (pos +% 1usize).to(isize)
+            if diff == 0isize {
+                cas := unsafe { p.*.head.compareExchangeWeak(pos, pos +% 1usize, .relaxed, .relaxed) }
+                if cas is .ok(_) {
+                    val := unsafe { Ptr.of(slot.*.value).cast(T).read() }
+                    unsafe { slot.*.seq.store(pos +% p.*.cap, .release) }
+                    if unsafe { p.*.sendWaiters.load(.seqCst) > 0u32 } {
+                        _ = unsafe { p.*.sendSignal.fetchAdd(1u32, .seqCst) }
+                        unsafe { futex.wakeOne(p.*.sendSignal) }
+                    }
+                    out = .ok(val)
+                    done = true
+                } else if cas is .err(nextPos) {
+                    pos = nextPos
+                }
+            } else if diff < 0isize {
+                if unsafe { p.*.closed.load(.acquire) != 0u32 || p.*.senders.load(.acquire) == 0usize } {
+                    out = .err(.closed)
+                } else {
+                    out = .err(.empty)
+                }
+                done = true
+            } else {
+                pos = unsafe { p.*.head.load(.relaxed) }
+            }
+        }
+        return out
+    }
+
+    /// Blocks until a message is available or all senders disconnect.
+    @inline
+    recv :: fn(in self) -> Result(T, RecvError)
+    where Move(T) {
+        out: Result(T, RecvError) = .err(.closed)
+        done := false
+        spin: u32 = 0u32
+        while !done && spin < SPIN_LIMIT {
+            r := self.tryRecv()
+            if r is .ok(v) {
+                out = .ok(v)
+                done = true
+            } else if r is .err(e) {
+                if e == .closed {
+                    out = .err(.closed)
+                    done = true
+                } else {
+                    spinLoopHint()
+                    spin += 1u32
+                }
+            }
+        }
+        p := self.ptr
+        while !done {
+            sig := unsafe { p.*.recvSignal.load(.acquire) }
+            _ = unsafe { p.*.recvWaiters.fetchAdd(1u32, .seqCst) }
+            r := self.tryRecv()
+            if r is .ok(v) {
+                _ = unsafe { p.*.recvWaiters.fetchSub(1u32, .seqCst) }
+                out = .ok(v)
+                done = true
+            } else if r is .err(e) {
+                if e == .closed {
+                    _ = unsafe { p.*.recvWaiters.fetchSub(1u32, .seqCst) }
+                    out = .err(.closed)
+                    done = true
+                } else {
+                    unsafe { futex.wait(p.*.recvSignal, sig) }
+                    _ = unsafe { p.*.recvWaiters.fetchSub(1u32, .seqCst) }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Blocks until a message arrives, the channel closes, or [`timeout`] elapses.
+    @inline
+    recvTimeout :: fn(in self, timeout: Duration) -> Result(T, RecvTimeoutError)
+    where Move(T) {
+        match self.tryRecv() {
+            .ok(v) => return .ok(v),
+            .err(.closed) => return .err(.closed),
+            .err(.empty) => {},
+        }
+        if timeout.isZero() {
+            return .err(.timeout)
+        }
+        start := time.Instant.now()
+        p := self.ptr
+        while true {
+            elapsed := start.elapsed()
+            if elapsed >= timeout {
+                return .err(.timeout)
+            }
+            rem := timeout.saturatingSub(elapsed)
+            sig := unsafe { p.*.recvSignal.load(.acquire) }
+            _ = unsafe { p.*.recvWaiters.fetchAdd(1u32, .seqCst) }
+            match self.tryRecv() {
+                .ok(v) => {
+                    _ = unsafe { p.*.recvWaiters.fetchSub(1u32, .seqCst) }
+                    return .ok(v)
+                },
+                .err(.closed) => {
+                    _ = unsafe { p.*.recvWaiters.fetchSub(1u32, .seqCst) }
+                    return .err(.closed)
+                },
+                .err(.empty) => {
+                    _ = unsafe { futex.waitTimeout(p.*.recvSignal, sig, rem) }
+                    _ = unsafe { p.*.recvWaiters.fetchSub(1u32, .seqCst) }
+                },
+            }
+        }
+        return .err(.timeout)
+    }
+
+    /// Explicitly closes the channel, waking all parked senders and receivers.
+    @inline
+    close :: fn(in self) {
+        p := self.ptr
+        unsafe {
+            p.*.closed.store(1u32, .seqCst)
+            _ = p.*.sendSignal.fetchAdd(1u32, .seqCst)
+            _ = p.*.recvSignal.fetchAdd(1u32, .seqCst)
+            futex.wakeAll(p.*.sendSignal)
+            futex.wakeAll(p.*.recvSignal)
+        }
+    }
+
+    /// Returns `true` if the channel is closed or all senders have been dropped.
+    @inline(.always)
+    isClosed :: fn(in self) -> bool =
+        unsafe { self.ptr.*.closed.load(.acquire) != 0u32 || self.ptr.*.senders.load(.acquire) == 0usize }
+
+    /// Returns the ring-buffer capacity of this channel.
+    @inline(.always)
+    capacity :: fn(in self) -> usize = unsafe { self.ptr.*.cap }
+
+    /// Returns the approximate number of buffered messages currently in the channel.
+    @inline(.always)
+    len :: fn(in self) -> usize {
+        t := unsafe { self.ptr.*.tail.load(.relaxed) }
+        h := unsafe { self.ptr.*.head.load(.relaxed) }
+        return if t >= h { t - h } else { 0usize }
+    }
+
+    /// Clones this [`Receiver`] handle for another consumer thread.
+    @inline(.always)
+    clone :: fn(in self) -> Self {
+        unsafe {
+            _ = self.ptr.*.receivers.fetchAdd(1usize, .relaxed)
+            _ = self.ptr.*.refs.fetchAdd(1usize, .relaxed)
+        }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        p := self.ptr
+        if unsafe { p.*.receivers.fetchSub(1usize, .acqRel) } == 1usize {
+            _ = unsafe { p.*.sendSignal.fetchAdd(1u32, .seqCst) }
+            unsafe { futex.wakeAll(p.*.sendSignal) }
+        }
+        boundedRelease(T, p, self.alloc)
+    }
+}
+
+extend Receiver($T): Iterator where Move(T) {
+    Item :: T
+
+    /// Receives the next message, returning `.none` once the channel is closed and empty.
+    @inline
+    next :: fn(inout self) -> Option(T) = match self.recv() {
+        .ok(v) => .some(v),
+        .err(_) => .none,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unbounded MPMC Channel (`Deque` + `Mutex` + `Condvar`)
+// ---------------------------------------------------------------------------
+
+@private(file)
+UnboundedState :: struct($T: type) {
+    queue: Deque(T),
+    closed: bool,
+}
+
+@private(file)
+UnboundedInner :: struct($T: type): ~Move {
+    state: Mutex(UnboundedState(T)),
+    cv: Condvar,
+    senders: Atomic(usize),
+    receivers: Atomic(usize),
+    refs: Atomic(usize),
+}
+
+@private(file)
+@inline
+unboundedRelease :: fn($T: type, p: Ptr(UnboundedInner(T)), alloc: Dyn(Allocator)) {
+    if unsafe { p.*.refs.fetchSub(1usize, .acqRel) } != 1usize {
+        return
+    }
+    fence(.acquire)
+    unsafe {
+        a := alloc
+        // Drop the `Deque(T)` inside `Mutex(UnboundedState(T))` so buffered items and its buffer are freed.
+        q := Ptr.of(p.*.state.getMut().queue).read()
+        _ = q
+        innerSlice := Slice(u8).fromRaw(p.cast(u8), sizeOf(UnboundedInner(T)))
+        a.free(innerSlice, Align.of(UnboundedInner(T)))
+    }
+}
+
+/// Sending half of an unbounded MPMC channel created by [`unbounded`].
+///
+/// [`UnboundedSender.send`] never blocks unless the allocator runs out of memory.
+UnboundedSender :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(UnboundedInner(T)),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend UnboundedSender($T): Send where Send(T) {}
+extend UnboundedSender($T): Sync where Send(T) {}
+
+/// Receiving half of an unbounded MPMC channel created by [`unbounded`].
+UnboundedReceiver :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(UnboundedInner(T)),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend UnboundedReceiver($T): Send where Send(T) {}
+extend UnboundedReceiver($T): Sync where Send(T) {}
+
+/// Creates an unbounded MPMC channel where sending never blocks.
+@inline
+unbounded :: fn($T: type, at: Loc = #loc) -> (tx: UnboundedSender(T), rx: UnboundedReceiver(T))
+where !T.Info.flags.explicitDrop && Move(T) {
+    alloc := context.allocator
+    Inner :: UnboundedInner(T)
+    buf := match alloc.alloc(sizeOf(Inner), Align.of(Inner), at = at) {
+        .some(b) => b,
+        .none => panic("channel.unbounded allocation failed (out of memory)", at = at),
+    }
+    p := buf.asPtr().cast(Inner)
+    unsafe {
+        Ptr.of(p.*.state).write(Mutex(UnboundedState(T)).new(UnboundedState(T).{
+            queue = Deque(T).new(),
+            closed = false,
+        }))
+        Ptr.of(p.*.cv).write(Condvar.new())
+        Ptr.of(p.*.senders).cast(usize).write(1usize)
+        Ptr.of(p.*.receivers).cast(usize).write(1usize)
+        Ptr.of(p.*.refs).cast(usize).write(2usize)
+    }
+    tx := UnboundedSender(T).{ ptr = p, alloc = alloc }
+    rx := UnboundedReceiver(T).{ ptr = p, alloc = alloc }
+    return (tx = tx, rx = rx)
+}
+
+extend UnboundedSender($T) {
+    /// Enqueues [`value`] without blocking, waking one waiting receiver.
+    @inline
+    send :: fn(in self, value: move T) -> Result((), SendError(T))
+    where Move(T) {
+        p := self.ptr
+        if unsafe { p.*.receivers.load(.acquire) == 0usize } {
+            return .err(.{ value = value })
+        }
+        {
+            g := unsafe { p.*.state.lock() }
+            if g.closed || unsafe { p.*.receivers.load(.relaxed) == 0usize } {
+                return .err(.{ value = value })
+            }
+            g.*.queue.pushBack(move value)
+        }
+        unsafe { p.*.cv.notifyOne() }
+        return .ok(())
+    }
+
+    /// Explicitly closes the channel, waking all waiting receivers.
+    @inline
+    close :: fn(in self) {
+        p := self.ptr
+        {
+            g := unsafe { p.*.state.lock() }
+            g.closed = true
+        }
+        unsafe { p.*.cv.notifyAll() }
+    }
+
+    /// Clones this [`UnboundedSender`] handle for another producer thread.
+    @inline(.always)
+    clone :: fn(in self) -> Self {
+        unsafe {
+            _ = self.ptr.*.senders.fetchAdd(1usize, .relaxed)
+            _ = self.ptr.*.refs.fetchAdd(1usize, .relaxed)
+        }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        p := self.ptr
+        if unsafe { p.*.senders.fetchSub(1usize, .acqRel) } == 1usize {
+            {
+                g := unsafe { p.*.state.lock() }
+                g.closed = true
+            }
+            unsafe { p.*.cv.notifyAll() }
+        }
+        unboundedRelease(T, p, self.alloc)
+    }
+}
+
+extend UnboundedReceiver($T) {
+    /// Attempts to receive a message without blocking.
+    @inline
+    tryRecv :: fn(in self) -> Result(T, TryRecvError)
+    where Move(T) {
+        p := self.ptr
+        g := unsafe { p.*.state.lock() }
+        match g.*.queue.popFront() {
+            .some(v) => return .ok(v),
+            .none => {
+                if g.closed || unsafe { p.*.senders.load(.acquire) == 0usize } {
+                    return .err(.closed)
+                }
+                return .err(.empty)
+            },
+        }
+    }
+
+    /// Blocks until a message is available or all senders disconnect.
+    @inline
+    recv :: fn(in self) -> Result(T, RecvError)
+    where Move(T) {
+        p := self.ptr
+        g := unsafe { p.*.state.lock() }
+        out: Result(T, RecvError) = .err(.closed)
+        done := false
+        while !done {
+            popped := g.*.queue.popFront()
+            if popped is .some(v) {
+                out = .ok(v)
+                done = true
+            } else if g.closed || unsafe { p.*.senders.load(.acquire) == 0usize } {
+                out = .err(.closed)
+                done = true
+            } else {
+                unsafe { p.*.cv.wait(&g) }
+            }
+        }
+        return out
+    }
+
+    /// Blocks until a message arrives, the channel closes, or [`timeout`] elapses.
+    @inline
+    recvTimeout :: fn(in self, timeout: Duration) -> Result(T, RecvTimeoutError)
+    where Move(T) {
+        p := self.ptr
+        start := time.Instant.now()
+        g := unsafe { p.*.state.lock() }
+        while true {
+            match g.*.queue.popFront() {
+                .some(v) => return .ok(v),
+                .none => {
+                    if g.closed || unsafe { p.*.senders.load(.acquire) == 0usize } {
+                        return .err(.closed)
+                    }
+                    elapsed := start.elapsed()
+                    if elapsed >= timeout {
+                        return .err(.timeout)
+                    }
+                    rem := timeout.saturatingSub(elapsed)
+                    _ = unsafe { p.*.cv.waitTimeout(&g, rem) }
+                },
+            }
+        }
+        return .err(.timeout)
+    }
+
+    /// Explicitly closes the channel, waking all waiting receivers.
+    @inline
+    close :: fn(in self) {
+        p := self.ptr
+        {
+            g := unsafe { p.*.state.lock() }
+            g.closed = true
+        }
+        unsafe { p.*.cv.notifyAll() }
+    }
+
+    /// Clones this [`UnboundedReceiver`] handle for another consumer thread.
+    @inline(.always)
+    clone :: fn(in self) -> Self {
+        unsafe {
+            _ = self.ptr.*.receivers.fetchAdd(1usize, .relaxed)
+            _ = self.ptr.*.refs.fetchAdd(1usize, .relaxed)
+        }
+        return .{ ptr = self.ptr, alloc = self.alloc }
+    }
+
+    @inline
+    @drop
+    drop :: fn(move self) {
+        p := self.ptr
+        if unsafe { p.*.receivers.fetchSub(1usize, .acqRel) } == 1usize {
+            {
+                g := unsafe { p.*.state.lock() }
+                g.closed = true
+            }
+            unsafe { p.*.cv.notifyAll() }
+        }
+        unboundedRelease(T, p, self.alloc)
+    }
+}
+
+extend UnboundedReceiver($T): Iterator where Move(T) {
+    Item :: T
+
+    /// Receives the next message, returning `.none` once the channel is closed and empty.
+    @inline
+    next :: fn(inout self) -> Option(T) = match self.recv() {
+        .ok(v) => .some(v),
+        .err(_) => .none,
+    }
+}

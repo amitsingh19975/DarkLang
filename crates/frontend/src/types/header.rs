@@ -482,6 +482,10 @@ pub struct Field {
     pub mode: Mode,
     /// `@compiler(X)`: the compiler's meaning of it.
     pub binding: Option<String>,
+    /// `@align(N)`: explicit minimum byte alignment (power of two >= 1), if resolved at header time.
+    pub align: Option<u64>,
+    /// `@align(expr)`: deferred alignment expression when it depends on generic parameters.
+    pub align_expr: Option<NodeId>,
 }
 
 /// One operand inside a struct `@invariant(...)` predicate.
@@ -586,6 +590,10 @@ pub struct RecordHeader {
     /// Struct-level `@invariant(...)` predicates checked on construction (when safety checks are on)
     /// and assumed for VRP / `hl-egraph` / LLVM on field reads.
     pub invariants: Vec<RecordInvariant>,
+    /// Struct-level `@align(N)` minimum byte alignment (power of two >= 1), if resolved at header time.
+    pub align: Option<u64>,
+    /// Struct-level `@align(expr)` deferred expression when it depends on generic parameters.
+    pub align_expr: Option<NodeId>,
 }
 
 impl RecordHeader {
@@ -3077,6 +3085,23 @@ fn find_copy_clause_node(s: &crate::session::Session, file: FileId, decl: NodeId
 fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: NodeId) -> Result<Header, Stop> {
     let (params, variant) = generic_params(f, e, &mut env, rec)?;
     let repr = repr_attrs(f, env.file, decl);
+    let is_generic = !params.is_empty();
+    let (struct_align, struct_align_expr, struct_align_node) =
+        parse_align_attr(f, &env, f.tree(env.file).child(decl, 0), is_generic)?;
+    if struct_align_node.is_some()
+        && (repr.contains(&f.s.common.packed) || repr.contains(&f.s.common.transparent))
+    {
+        let node = struct_align_node.unwrap_or(decl);
+        let at = f.tree(env.file).span(node).start_index();
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(node),
+            problem: Problem::BadArguments {
+                what: "`@align(...)` cannot be combined with `@repr(packed)` or `@repr(transparent)`".to_owned(),
+            },
+        });
+    }
     let supers_node = f.tree(env.file).child(rec, 2);
     let clauses = parse_type_clauses(f, &env, decl, supers_node, false)?;
     let copy = clauses.copy;
@@ -3142,6 +3167,22 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         let attrs = tree.child(field, 0);
         let visibility = field_visibility(tree, tokens, attrs, f.s.common.private, f.s.common.file);
         let private = visibility != crate::comptime::value::CtVisibility::Public;
+        let (field_align, field_align_expr, field_align_node) =
+            parse_align_attr(f, &env, attrs, is_generic)?;
+        if field_align_node.is_some()
+            && (repr.contains(&f.s.common.packed) || repr.contains(&f.s.common.transparent))
+        {
+            let node = field_align_node.unwrap_or(field);
+            let at = f.tree(env.file).span(node).start_index();
+            f.problems.push(Located {
+                file: env.file,
+                at,
+                node: Some(node),
+                problem: Problem::BadArguments {
+                    what: "field `@align(...)` cannot be used inside `@repr(packed)` or `@repr(transparent)`".to_owned(),
+                },
+            });
+        }
         fields.push(Field {
             name: f.ident(env.file, name).0,
             ty,
@@ -3154,6 +3195,8 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
             visibility,
             mode: field_mode,
             binding: tree.compiler_binding(tokens, attrs, compiler),
+            align: field_align,
+            align_expr: field_align_expr,
         });
     }
     if copy && !no_copy {
@@ -3271,7 +3314,141 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         splices,
         has_fn_field,
         invariants,
+        align: struct_align,
+        align_expr: struct_align_expr,
     }))
+}
+
+/// Evaluates an `@align(expr)` attribute on a struct declaration or field.
+/// Returns `(resolved_align, deferred_generic_expr, attr_node)`.
+fn parse_align_attr(
+    f: &mut Folder<'_>,
+    env: &Env,
+    attrs: NodeId,
+    is_generic: bool,
+) -> Result<(Option<u64>, Option<NodeId>, Option<NodeId>), Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    let align_id = f.s.common.align;
+    if tree.kind(attrs) != K::Attrs {
+        return Ok((None, None, None));
+    }
+    let mut found_attr = None;
+    let mut arg_expr = None;
+    let mut arg_count = 0usize;
+    for attr in tree.nodes(attrs) {
+        if tree.kind(attr) != K::Attr {
+            continue;
+        }
+        let path = tree.child(attr, 0);
+        let is_align = tree.kind(path) == K::Name
+            && tree.token(path).is_some_and(|t| tokens.get_identifier(t) == align_id);
+        if !is_align {
+            continue;
+        }
+        found_attr = Some(attr);
+        arg_count = 0;
+        arg_expr = None;
+        for arg in tree.nodes(attr).skip(1) {
+            arg_count += 1;
+            if arg_expr.is_none() {
+                arg_expr = Some(arg);
+            }
+        }
+    }
+    let Some(attr) = found_attr else {
+        return Ok((None, None, None));
+    };
+    let Some(expr) = arg_expr.filter(|_| arg_count == 1) else {
+        let at = tree.span(attr).start_index();
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(attr),
+            problem: Problem::BadArguments {
+                what: "`@align(...)` expects a power-of-two byte count or a target preset (`.cacheline`, `.falseSharing`, `.simd`, `.page`, `.pointer`)".to_owned(),
+            },
+        });
+        return Ok((None, None, Some(attr)));
+    };
+    if tree.kind(expr) == K::ImplicitMember {
+        let preset_name = tree
+            .tokens(expr)
+            .find(|&t| tokens.get_kind(t) == Tok::Identifier)
+            .map(|t| f.s.stores.identifiers().get(tokens.get_identifier(t)).to_owned());
+        let spec = &f.s.build.target;
+        let resolved = match preset_name.as_deref() {
+            Some("cacheline" | "cacheLine") => Some((spec.cache_line_bytes() as u64).max(1).next_power_of_two()),
+            Some("falseSharing") => Some((spec.false_sharing_bytes() as u64).max(1).next_power_of_two()),
+            Some("simd") => Some((spec.recommended_lanes(8) as u64).max(16).next_power_of_two()),
+            Some("pointer" | "word") => Some(((spec.pointer_width() / 8) as u64).max(1)),
+            Some("page") => {
+                let is_apple_arm64 = matches!(
+                    spec.triple.os,
+                    dark_lang_features::os::OperatingSystem::MacOS
+                        | dark_lang_features::os::OperatingSystem::Darwin
+                        | dark_lang_features::os::OperatingSystem::IOS
+                        | dark_lang_features::os::OperatingSystem::TvOS
+                        | dark_lang_features::os::OperatingSystem::WatchOS
+                        | dark_lang_features::os::OperatingSystem::VisionOS
+                ) && matches!(spec.triple.arch, dark_lang_features::cpu::CpuArch::AArch64);
+                Some(if is_apple_arm64 { 16384 } else { 4096 })
+            }
+            _ => None,
+        };
+        if let Some(bytes) = resolved {
+            return Ok((Some(bytes), None, Some(attr)));
+        }
+        let at = tree.span(expr).start_index();
+        let got = preset_name.unwrap_or_default();
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(expr),
+            problem: Problem::BadArguments {
+                what: format!(
+                    "unknown `@align(.{got})` preset; expected `.cacheline`, `.falseSharing`, `.simd`, `.page`, `.pointer`, or a power-of-two integer"
+                ),
+            },
+        });
+        return Ok((None, None, Some(attr)));
+    }
+    let saved_generic = f.generic;
+    f.generic = is_generic;
+    let folded = f.fold(env, expr);
+    f.generic = saved_generic;
+    match folded {
+        Ok(CtValue::Int(n)) => {
+            if n >= 1 && n <= (1i128 << 29) && (n as u64).is_power_of_two() {
+                Ok((Some(n as u64), None, Some(attr)))
+            } else {
+                let at = f.tree(env.file).span(expr).start_index();
+                f.problems.push(Located {
+                    file: env.file,
+                    at,
+                    node: Some(expr),
+                    problem: Problem::BadArguments {
+                        what: format!("`@align({n})` must be a positive power of two (at most 2^29)"),
+                    },
+                });
+                Ok((None, None, Some(attr)))
+            }
+        }
+        Ok(CtValue::Param { .. }) | Err(Stop::Generic) => Ok((None, Some(expr), Some(attr))),
+        Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+        Ok(_) | Err(Stop::Failed) => {
+            let at = f.tree(env.file).span(expr).start_index();
+            f.problems.push(Located {
+                file: env.file,
+                at,
+                node: Some(expr),
+                problem: Problem::BadArguments {
+                    what: "`@align(...)` argument must be a compile-time integer constant".to_owned(),
+                },
+            });
+            Ok((None, None, Some(attr)))
+        }
+    }
 }
 
 /// Parses `@invariant(...)` attributes on a struct declaration into atomic [`RecordInvariant`] predicates.

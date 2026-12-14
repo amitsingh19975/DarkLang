@@ -602,3 +602,167 @@ main :: fn() -> usize {
         "expected view invalidation error after moving String, got: {d3}"
     );
 }
+
+#[test]
+fn channel_bounded_and_unbounded_work() {
+    let src = r#"
+use std.string.{ String }
+use std.sync.{ bounded, unbounded, Sender, Receiver, UnboundedSender, UnboundedReceiver, Rc }
+
+main :: fn() -> i64 {
+    // 1. Send / Sync checks on channel handles
+    assert(Send(Sender(i64)) && Sync(Sender(i64)))
+    assert(Send(Receiver(i64)) && Sync(Receiver(i64)))
+    assert(Send(UnboundedSender(String)) && Sync(UnboundedSender(String)))
+    assert(Send(UnboundedReceiver(String)) && Sync(UnboundedReceiver(String)))
+    assert(!Send(Sender(Rc(i64))) && !Sync(Sender(Rc(i64))))
+    assert(!Send(Receiver(Rc(i64))) && !Sync(Receiver(Rc(i64))))
+
+    // 2. Bounded lock-free Vyukov ring buffer: capacity, full/empty, wraparound, iterator drain
+    ch := bounded(i64, 4)
+    assert(ch.tx.capacity() == 4usize)
+    assert(ch.rx.tryRecv() is .err(.empty))
+    assert(ch.tx.trySend(10) is .ok(_))
+    assert(ch.tx.trySend(20) is .ok(_))
+    assert(ch.tx.trySend(30) is .ok(_))
+    assert(ch.tx.trySend(40) is .ok(_))
+    assert(ch.tx.trySend(50) is .err(.full(50)))
+    assert(ch.tx.len() == 4usize)
+
+    assert(ch.rx.tryRecv() is .ok(10))
+    assert(ch.rx.tryRecv() is .ok(20))
+    assert(ch.tx.trySend(50) is .ok(_))
+    assert(ch.tx.trySend(60) is .ok(_))
+    ch.tx.close()
+    assert(ch.tx.trySend(70) is .err(.closed(70)))
+
+    sum: i64 = 0
+    for v in ch.rx {
+        sum += v
+    }
+    assert(sum == 30 + 40 + 50 + 60)
+    assert(ch.rx.recv() is .err(.closed))
+
+    // 3. Unbounded channel with owned String values + iterator drain
+    uch := unbounded(String)
+    assert(uch.rx.tryRecv() is .err(.empty))
+    assert(uch.tx.send(String.from("ab")) is .ok(_))
+    assert(uch.tx.send(String.from("cde")) is .ok(_))
+    uch.tx.close()
+    totalLen: usize = 0usize
+    for s in uch.rx {
+        totalLen += s.len()
+    }
+    assert(totalLen == 5usize)
+    assert(uch.rx.recv() is .err(.closed))
+
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn align_attribute_structs_fields_and_presets_work() {
+    let src = r#"
+use std.core.compiler.{ target }
+use std.core.mem.{ sizeOf, alignOf }
+
+@align(64)
+Fixed64 :: struct {
+    x: u8,
+}
+
+@align(.cacheline)
+CachePadded :: struct($T: type) {
+    value: T,
+}
+
+@align(N)
+Aligned :: struct($T: type, $N: usize) {
+    value: T,
+}
+
+TwoLines :: struct {
+    @align(.cacheline)
+    a: u64,
+    @align(.cacheline)
+    b: u64,
+    c: u32,
+}
+
+NestedPadded :: struct {
+    first: CachePadded(u64),
+    second: CachePadded(u64),
+}
+
+@align(.simd)
+SimdBuf :: struct {
+    data: [4]f32,
+}
+
+main :: fn() -> i64 {
+    cl := target().cacheLineSize
+
+    // Struct-level explicit @align(64)
+    assert(alignOf(Fixed64) == 64usize)
+    assert(sizeOf(Fixed64) == 64usize)
+
+    // Struct-level @align(.cacheline)
+    assert(alignOf(CachePadded(u64)) == cl)
+    assert(sizeOf(CachePadded(u64)) == cl)
+
+    // Generic const-param @align(N)
+    assert(alignOf(Aligned(u32, 32usize)) == 32usize)
+    assert(sizeOf(Aligned(u32, 32usize)) == 32usize)
+
+    // Field-level @align(.cacheline): `a` at 0, `b` at `cl`, `c` at `cl + 8`, total `2 * cl`
+    assert(alignOf(TwoLines) == cl)
+    assert(\TwoLines.a.offset() == 0usize)
+    assert(\TwoLines.b.offset() == cl)
+    assert(\TwoLines.c.offset() == cl + 8usize)
+    assert(sizeOf(TwoLines) == 2usize * cl)
+
+    // Nested over-aligned struct inherits child alignment & size
+    assert(alignOf(NestedPadded) == cl)
+    assert(\NestedPadded.first.offset() == 0usize)
+    assert(\NestedPadded.second.offset() == cl)
+    assert(sizeOf(NestedPadded) == 2usize * cl)
+
+    // Preset @align(.simd)
+    assert(alignOf(SimdBuf) >= 16usize)
+    assert(sizeOf(SimdBuf) >= 16usize)
+
+    // Runtime construction & field access on padded structs
+    t := TwoLines.{ a = 11u64, b = 22u64, c = 33u32 }
+    assert(t.a == 11u64 && t.b == 22u64 && t.c == 33u32)
+
+    p := CachePadded(i64).{ value = 99 }
+    assert(p.value == 99)
+
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn align_attribute_rejects_invalid_values() {
+    let bad_pow2 = r#"
+use std.core.mem.{ sizeOf }
+@align(3)
+Bad :: struct { x: u8 }
+main :: fn() -> i64 = sizeOf(Bad).to(i64)
+"#;
+    let err = check_source(bad_pow2);
+    assert!(err.contains("power of two"), "unexpected error:\n{err}");
+
+    let bad_preset = r#"
+use std.core.mem.{ sizeOf }
+@align(.bogus)
+Bad :: struct { x: u8 }
+main :: fn() -> i64 = sizeOf(Bad).to(i64)
+"#;
+    let err = check_source(bad_preset);
+    assert!(err.contains("unknown `@align(.bogus)`"), "unexpected error:\n{err}");
+}

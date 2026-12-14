@@ -2470,6 +2470,27 @@ fn attr_arg_items(before: &str) -> Option<Vec<CompletionItem>> {
             ("packed", CompletionItemKind::ENUM_MEMBER, "Bit-packed layout", "Pack fields tightly into a bit-packed integer."),
             ("transparent", CompletionItemKind::ENUM_MEMBER, "Transparent wrapper layout", "Use the exact ABI representation of the single non-zero-sized field."),
         ],
+        "align" => {
+            if after_dot {
+                &[
+                    ("cacheline", CompletionItemKind::ENUM_MEMBER, "Target data cache line size", "Align to the target's data cache line size (e.g. 64 on x86-64, 128 on Apple Silicon)."),
+                    ("falseSharing", CompletionItemKind::ENUM_MEMBER, "Destructive interference size", "Align to the target's false-sharing separation size (at least the cache line size)."),
+                    ("simd", CompletionItemKind::ENUM_MEMBER, "Target SIMD vector width", "Align to the target's SIMD vector register width in bytes (16 on NEON/SSE, 32 on AVX2, 64 on AVX-512)."),
+                    ("page", CompletionItemKind::ENUM_MEMBER, "Target OS memory page size", "Align to the target OS page size (16384 on Apple Silicon, 4096 elsewhere)."),
+                    ("pointer", CompletionItemKind::ENUM_MEMBER, "Target pointer width", "Align to the target's pointer width in bytes (4 or 8)."),
+                ]
+            } else {
+                &[
+                    (".cacheline", CompletionItemKind::ENUM_MEMBER, "Target data cache line size", "Align to the target's data cache line size (e.g. 64 on x86-64, 128 on Apple Silicon)."),
+                    (".falseSharing", CompletionItemKind::ENUM_MEMBER, "Destructive interference size", "Align to the target's false-sharing separation size (at least the cache line size)."),
+                    (".simd", CompletionItemKind::ENUM_MEMBER, "Target SIMD vector width", "Align to the target's SIMD vector register width in bytes (16 on NEON/SSE, 32 on AVX2, 64 on AVX-512)."),
+                    (".page", CompletionItemKind::ENUM_MEMBER, "Target OS memory page size", "Align to the target OS page size (16384 on Apple Silicon, 4096 elsewhere)."),
+                    (".pointer", CompletionItemKind::ENUM_MEMBER, "Target pointer width", "Align to the target's pointer width in bytes (4 or 8)."),
+                    ("64", CompletionItemKind::CONSTANT, "64-byte alignment", "Explicit 64-byte minimum alignment (any power-of-two comptime integer expression is valid)."),
+                    ("128", CompletionItemKind::CONSTANT, "128-byte alignment", "Explicit 128-byte minimum alignment (any power-of-two comptime integer expression is valid)."),
+                ]
+            }
+        }
         "private" => &[
             ("file", CompletionItemKind::ENUM_MEMBER, "File-private visibility", "Restrict visibility to the declaring file only (instead of the whole package)."),
         ],

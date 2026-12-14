@@ -1019,5 +1019,7 @@ pub fn field_from_spec(fs: &CtFieldSpec) -> crate::types::header::Field {
         visibility: fs.visibility,
         mode: u8_to_mode(fs.mode),
         binding: None,
+        align: None,
+        align_expr: None,
     }
 }
