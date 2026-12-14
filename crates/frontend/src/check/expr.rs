@@ -2637,11 +2637,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// If this function's return type is `@compiler(Generator)` (`Generator(Y, ...)`), returns `Y`.
+    /// If this function's return type is `@compiler(Coroutine)` (`Coroutine(Y, ...)`), returns `Y`.
     pub(super) fn generator_yield_ty(&self) -> Option<TypeId> {
-        let gen_entity = self.s.well_known.generator?;
+        let coro_entity = self.s.well_known.coroutine?;
         match self.s.types.get(self.result()) {
-            crate::types::ty::Type::Nominal { entity, args } if *entity == gen_entity => {
+            crate::types::ty::Type::Nominal { entity, args } if *entity == coro_entity => {
                 match args.first() {
                     Some(crate::comptime::value::CtValue::Type(y)) => Some(*y),
                     _ => None,
@@ -2651,19 +2651,19 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `yield`, `yield v`: yields a value of type `Y` from a `-> Generator(Y, ...)` function.
+    /// `yield`, `yield v`: yields a value of type `Y` from a `-> Coroutine(Y, ...)` function.
     pub(super) fn yield_expr(&mut self, n: NodeId) -> Visit {
         let Some(y_ty) = self.generator_yield_ty() else {
             return self.report(
                 n,
                 Problem::Custom(Box::new(crate::comptime::value::CtDiag {
                     level: crate::comptime::value::CtDiagLevel::Error,
-                    message: "`yield` is only allowed inside a function returning `Generator(T)`".into(),
+                    message: "`yield` is only allowed inside a function returning `Coroutine(T)`".into(),
                     code: None,
                     primary: None,
                     labels: Vec::new(),
                     notes: Vec::new(),
-                    helps: vec!["change the function return type to `-> Generator(T)`".into()],
+                    helps: vec!["change the function return type to `-> Coroutine(T)`".into()],
                     fixes: Vec::new(),
                 })),
             );

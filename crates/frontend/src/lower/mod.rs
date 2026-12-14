@@ -9,6 +9,7 @@
 
 mod constant;
 mod control;
+pub(crate) mod diagnostics;
 mod dyn_;
 mod expr;
 mod rewrite;
@@ -618,7 +619,10 @@ mod dil_context {
 fn coro_split(built: &mut Built, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
     let codes = dark_lang_diagnostics::code_registry();
     let mut manager = PassManager::new();
-    manager.add(dark_lang_dil::parser::passes::CoroSplitPass { annotate_effects: true });
+    manager.add(dark_lang_dil::parser::passes::CoroSplitPass {
+        annotate_effects: true,
+        split_async: true,
+    });
     manager
         .run(&built.ctx, &mut built.module, consumer, &codes)
         .map(|_| ())
@@ -1696,7 +1700,7 @@ impl Lowerer {
             && result.is_some()
             && h.result.is_some_and(|r| {
                 let concrete_r = fx.concrete(r);
-                s.well_known.generator.is_some_and(|ge| {
+                s.well_known.coroutine.is_some_and(|ge| {
                     matches!(s.types.get(concrete_r), crate::types::ty::Type::Nominal { entity, .. } if *entity == ge)
                 })
             })
@@ -1725,7 +1729,7 @@ impl Lowerer {
             }
             let header_size = cur_off.div_ceil(8) * 8;
 
-            // 1. Emit the user-callable constructor `@{name}(params...) -> Generator(Y, ...)`.
+            // 1. Emit the user-callable constructor `@{name}(params...) -> Coroutine(Y, ...)`.
             let fref = f.define(|b, values| {
                 let ptr_ty = b.ptr();
                 let i1_ty = b.i1();
@@ -1765,7 +1769,7 @@ impl Lowerer {
                         }
                     }
                 }
-                // Field 1 of `Generator` is `step: fn.thin(Ptr(u8), Ptr(T)) -> bool`.
+                // Field 1 of `Coroutine` is `step: fn.thin(Ptr(u8), Ptr(T)) -> bool`.
                 let step_ptr = b
                     .op("llvm.getelementptr")
                     .operand(gen_slot)

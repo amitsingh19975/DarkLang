@@ -297,7 +297,11 @@ impl CompileVm {
 
     /// The IR context, made on the first call: its dialects parse IR text, and its value store is the session's.
     pub fn context(&self) -> &Arc<Context> {
-        self.ir
-            .get_or_init(|| Arc::new(Context::with_value_store(self.stores.clone())))
+        self.ir.get_or_init(|| {
+            let ctx = Arc::new(Context::with_value_store(self.stores.clone()));
+            ctx.extension::<dark_lang_dil::parser::report::MapperSlot>()
+                .set(Some(Arc::new(crate::lower::diagnostics::DarkDiagnosticMapper)));
+            ctx
+        })
     }
 }

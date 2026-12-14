@@ -695,13 +695,31 @@ impl DiagnosticMapper for TemplateMapper {
     }
 }
 
+/// The mapper a new context starts with (see [`MapperSlot::hand_down`]).
+static HANDED_DOWN_MAPPER: std::sync::OnceLock<Option<Arc<dyn DiagnosticMapper>>> =
+    std::sync::OnceLock::new();
+
 /// The mapper of a context, if a front end set one.
-#[derive(Default)]
 pub struct MapperSlot {
     mapper: RwLock<Option<Arc<dyn DiagnosticMapper>>>,
 }
 
+impl Default for MapperSlot {
+    fn default() -> Self {
+        let initial = HANDED_DOWN_MAPPER.get().cloned().flatten();
+        Self {
+            mapper: RwLock::new(initial),
+        }
+    }
+}
+
 impl MapperSlot {
+    /// Every context made from now on starts with this mapper, matching [`SourceRegistry::hand_down`].
+    pub fn hand_down(&self) {
+        let current = self.get();
+        let _ = HANDED_DOWN_MAPPER.set(current);
+    }
+
     pub fn set(&self, mapper: Option<Arc<dyn DiagnosticMapper>>) {
         *self.mapper.write().expect("the mapper is not poisoned") = mapper;
     }

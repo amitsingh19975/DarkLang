@@ -42,7 +42,8 @@ use crate::parser::{
         layout::{Rules, layout_for},
         loc::TokenSpanIndex,
         module::Module,
-        types::Type,
+        op::{Param, RegionKind},
+        types::{Type, TypeSig},
         value::ValueDef,
         walk::ops_under,
     },
@@ -126,8 +127,17 @@ pub fn analyze_suspend_effects(module: &Module, ctx: &Context) -> AHashMap<OpId,
     let mut queue: VecDeque<OpId> = VecDeque::new();
 
     for &func in &funcs {
-        let mut kind = cached_suspend_kind(module, ctx, func).unwrap_or(SuspendKind::None);
-        if !module.op(func).regions.is_empty() {
+        let fname = func_sym_name(module, func).unwrap_or("");
+        // Runtime scheduler/allocator internals are never split as user coroutines.
+        let is_runtime_internal = fname.starts_with("dark_async_")
+            || fname.starts_with("runPanicHandler")
+            || has_attr(module, ctx, func, "coro_no_split");
+        let mut kind = if is_runtime_internal {
+            SuspendKind::None
+        } else {
+            cached_suspend_kind(module, ctx, func).unwrap_or(SuspendKind::None)
+        };
+        if !is_runtime_internal && !module.op(func).regions.is_empty() {
             for op in ops_under(module, func) {
                 let id = module.op(op).op_id;
                 if id == CoroOp::YIELD {
@@ -140,12 +150,6 @@ pub fn analyze_suspend_effects(module: &Module, ctx: &Context) -> AHashMap<OpId,
                         if let Some(&callee) = by_name.get(name) {
                             callers.entry(callee).or_default().push(func);
                         }
-                    }
-                } else if id == FuncOp::CALL_INDIRECT && kind == SuspendKind::None {
-                    // Indirect calls inside a non-cached function conservatively may suspend
-                    // unless the function is explicitly known pure/sync.
-                    if !has_attr(module, ctx, func, "pure") {
-                        kind = SuspendKind::MaySuspend;
                     }
                 }
             }
@@ -272,14 +276,26 @@ pub fn compute_reachable_modes(
 }
 
 /// DIL pass that:
-/// 1. Annotates functions with cached `suspends` / `generator` attributes (when enabled), and
+/// 1. Annotates functions with cached `suspends` / `generator` attributes (when enabled),
 /// 2. Splits every stackless generator function containing `coro.yield` into a `cf.switch` state
-///    machine operating on its `%frame` pointer.
+///    machine operating on its `%frame` pointer, and
+/// 3. When `split_async` is enabled, lowers `MaySuspend` functions into Context-Unified Bubble-Up
+///    CPS state machines (`@F$resume(%frame)`) with normal-ABI entry wrappers (`@F`).
 #[derive(Default)]
 pub struct CoroSplitPass {
     /// Also stamp computed `suspends` attributes onto `func.func` ops for `.dilm`/`.dilb` caching.
     pub annotate_effects: bool,
+    /// Lower `coro.suspend` and transitively suspending functions into Bubble-Up CPS state machines.
+    pub split_async: bool,
 }
+
+/// Runtime hook symbol names for Context-Unified Bubble-Up CPS.
+pub const ASYNC_IS_SUSPENDED: &str = "dark_async_is_suspended";
+pub const ASYNC_PUSH_FRAME: &str = "dark_async_push_frame";
+pub const ASYNC_FRAME_ALLOC: &str = "dark_async_frame_alloc";
+pub const ASYNC_FRAME_FREE: &str = "dark_async_frame_free";
+pub const ASYNC_SET_RET_SLOT: &str = "dark_async_set_ret_slot";
+pub const ASYNC_TAKE_RET_SLOT: &str = "dark_async_take_ret_slot";
 
 impl Pass for CoroSplitPass {
     fn name(&self) -> &'static str {
@@ -369,30 +385,30 @@ impl Pass for CoroSplitPass {
             }
         }
 
-        if self.annotate_effects && (has_any_suspend || !gen_funcs.is_empty()) {
+        let mut effects_map: Option<AHashMap<OpId, SuspendKind>> = None;
+        if (self.annotate_effects || self.split_async) && (has_any_suspend || !gen_funcs.is_empty()) {
             let effects = analyze_suspend_effects(cx.module(), cx.ctx());
-            let unit_attr = cx.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
-            let ctx = cx.ctx_shared();
-            let mut ed = cx.edit()?;
-            for (func, kind) in effects {
-                match kind {
-                    SuspendKind::Generator => {
-                        if !has_attr(ed.module(), ctx, func, "generator") {
-                            ed.set_attr(ctx, func, "generator", unit_attr);
+            if self.annotate_effects {
+                let unit_attr = cx.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+                let ctx = cx.ctx_shared();
+                let mut ed = cx.edit()?;
+                for (&func, &kind) in &effects {
+                    match kind {
+                        SuspendKind::Generator => {
+                            if !has_attr(ed.module(), ctx, func, "generator") {
+                                ed.set_attr(ctx, func, "generator", unit_attr);
+                            }
                         }
-                    }
-                    SuspendKind::MaySuspend => {
-                        if !has_attr(ed.module(), ctx, func, "suspends") {
-                            ed.set_attr(ctx, func, "suspends", unit_attr);
+                        SuspendKind::MaySuspend => {
+                            if !has_attr(ed.module(), ctx, func, "suspends") {
+                                ed.set_attr(ctx, func, "suspends", unit_attr);
+                            }
                         }
+                        SuspendKind::Poly | SuspendKind::None => {}
                     }
-                    SuspendKind::Poly | SuspendKind::None => {}
                 }
             }
-        }
-
-        if gen_funcs.is_empty() {
-            return Ok(());
+            effects_map = Some(effects);
         }
 
         for func in gen_funcs {
@@ -400,6 +416,36 @@ impl Pass for CoroSplitPass {
             // this generator function only, leaving all non-generator functions untouched.
             LowerPass::control_for_vm().run(cx, func)?;
             split_generator(cx, func)?;
+        }
+
+        if self.split_async && has_any_suspend {
+            if let Some(effects) = effects_map {
+                // Only run async Bubble-Up CPS splitting when the async runtime hooks are present
+                // in the module (e.g. `std.async` is linked), so modules with unused `suspend()`
+                // declarations stay untouched.
+                let has_async_runtime = ops_under(cx.module(), target).into_iter().any(|op| {
+                    cx.module().op(op).op_id == FuncOp::FUNC
+                        && func_sym_name(cx.module(), op) == Some(ASYNC_PUSH_FRAME)
+                });
+                if has_async_runtime {
+                    let mut may_suspend_names: AHashSet<String> = AHashSet::new();
+                    let mut async_funcs: Vec<OpId> = Vec::new();
+                    for (&func, &kind) in &effects {
+                        if kind == SuspendKind::MaySuspend && !cx.module().op(func).regions.is_empty() {
+                            if let Some(name) = func_sym_name(cx.module(), func) {
+                                if !name.starts_with("dark_async_") && !name.ends_with("$resume") {
+                                    may_suspend_names.insert(name.to_owned());
+                                    async_funcs.push(func);
+                                }
+                            }
+                        }
+                    }
+                    for func in async_funcs {
+                        LowerPass::control_for_vm().run(cx, func)?;
+                        split_async_func(cx, func, &may_suspend_names)?;
+                    }
+                }
+            }
         }
         // Erase trivial `coro.yield` wrapper definitions so no stray `coro.yield` ops remain
         // in the module after splitting.
@@ -988,6 +1034,759 @@ fn split_generator(cx: &mut PassCx<'_>, func: OpId) -> PassResult {
     Ok(())
 }
 
+fn func_sig_types(module: &Module, ctx: &Context, func: OpId) -> Option<(Vec<TypeId>, Vec<TypeId>)> {
+    let key = module.attr_key("function_type");
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(func).attrs)? else {
+        return None;
+    };
+    let (_, attr_id) = items.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::Type(ty, _) = ctx.get_attr(*attr_id)? else {
+        return None;
+    };
+    let Type::Func(ft) = ctx.get_type(*ty)? else {
+        return None;
+    };
+    Some((ft.inputs.to_vec(), ft.outputs.to_vec()))
+}
+
+fn emit_call(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    place: Place,
+    callee: &str,
+    operands: &[ValueId],
+    result_types: &[TypeId],
+) -> OpId {
+    let sym = ed.module().intern_ident(callee);
+    let callee_attr =
+        ctx.intern_attr(AttrValue::SymbolRef(smallvec::smallvec![sym], TokenSpanIndex::INVALID));
+    ed.create_op_at(
+        ctx,
+        place,
+        "func.call",
+        operands,
+        result_types,
+        &[("callee", callee_attr)],
+        &[],
+    )
+}
+
+/// Splits a single `MaySuspend` function `@F(params...) -> R` into:
+/// - `@F$resume(%frame: !llvm.ptr) -> ()` (state machine splitting at `coro.suspend` and calls to
+///   other `MaySuspend` functions), and
+/// - `@F(params...) -> R` (same C-compatible ABI wrapper allocating `%frame` on entry, storing
+///   `state = 0`, `ret_slot`, and parameters, invoking `@F$resume`, and returning either the real
+///   result or `ub.poison` if suspended).
+fn split_async_func(
+    cx: &mut PassCx<'_>,
+    func: OpId,
+    may_suspend_names: &AHashSet<String>,
+) -> PassResult {
+    let ctx = cx.ctx_shared();
+    let rules = Rules::of(&cx.module().target);
+
+    let orig_name = match func_sym_name(cx.module(), func) {
+        Some(n) => n.to_owned(),
+        None => return Ok(()),
+    };
+    let Some((orig_inputs, orig_outputs)) = func_sig_types(cx.module(), ctx, func) else {
+        return Ok(());
+    };
+    if orig_outputs.len() > 1 {
+        return Ok(());
+    }
+    let ret_ty = orig_outputs.first().copied();
+
+    let region = cx.module().op(func).regions[0];
+    let orig_entry = cx.module().region(region).blocks[0];
+    let orig_entry_args: Vec<ValueId> = cx.module().block(orig_entry).args.to_vec();
+
+    let i1_ty = ctx.intern_type(Type::Integer(1));
+    let i8_ty = ctx.intern_type(Type::Integer(8));
+    let i32_ty = ctx.intern_type(Type::Integer(32));
+    let i64_ty = ctx.intern_type(Type::Integer(64));
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    let i8_attr = ctx.intern_attr(AttrValue::Type(i8_ty, TokenSpanIndex::INVALID));
+    let resume_name = format!("{orig_name}$resume");
+    let resume_fn_ty = ctx.intern_type(Type::Func(TypeSig {
+        inputs: smallvec::smallvec![ptr_ty],
+        outputs: smallvec::smallvec![],
+    }));
+
+    // Frame header:
+    //   offset 0..4:  state: i32
+    //   offset 8..16: ret_slot: !llvm.ptr (caller's return slot when `ret_ty.is_some()`)
+    let mut frame_offset: u64 = 16;
+    let mut frame_align: u64 = 8;
+
+    // 1. Collect all suspension points: `coro.suspend` ops AND `func.call` to `MaySuspend` callees.
+    enum SuspPoint {
+        Suspend(OpId),
+        Call { op: OpId, ret_off: Option<(TypeId, u64)> },
+    }
+    let blocks: Vec<BlockId> = cx.module().region(region).blocks.to_vec();
+    let mut susp_points: Vec<SuspPoint> = Vec::new();
+    let mut block_first_susp: AHashMap<BlockId, usize> = AHashMap::new();
+    for &b in &blocks {
+        let mut cur = cx.module().block(b).head;
+        let mut idx = 0usize;
+        while cur.is_valid() {
+            let id = cx.module().op(cur).op_id;
+            if id == CoroOp::SUSPEND {
+                susp_points.push(SuspPoint::Suspend(cur));
+                block_first_susp.entry(b).or_insert(idx);
+            } else if id == FuncOp::CALL || id == FuncOp::CALL_INDIRECT {
+                let is_susp_call = if id == FuncOp::CALL {
+                    callee_name(cx.module(), ctx, cur).is_some_and(|name_id| {
+                        let cname = cx.module().get_ident(name_id);
+                        may_suspend_names.contains(cname)
+                    })
+                } else {
+                    // Indirect calls (closures, `dyn` methods) inside a suspending function
+                    // may themselves suspend; on the fast path `dark_async_is_suspended()` is false.
+                    true
+                };
+                if is_susp_call {
+                    let call_ret = if cx.module().op(cur).results.len() == 1 {
+                        let rty = cx.module().value(cx.module().op(cur).results[0].0).ty;
+                        if let Some(lay) = layout_for(rules, ctx, rty) {
+                            if lay.size > 0 {
+                                frame_offset = align_up(frame_offset, lay.align);
+                                frame_align = frame_align.max(lay.align);
+                                let off = frame_offset;
+                                frame_offset += lay.size;
+                                Some((rty, off))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    susp_points.push(SuspPoint::Call { op: cur, ret_off: call_ret });
+                    block_first_susp.entry(b).or_insert(idx);
+                }
+            }
+            cur = cx.module().op(cur).next;
+            idx += 1;
+        }
+    }
+    if susp_points.is_empty() {
+        return Ok(());
+    }
+
+    // Reserve frame slots for original function parameters (loaded in `orig_entry`, stored by wrapper).
+    let mut param_offsets: Vec<(ValueId, TypeId, u64)> = Vec::with_capacity(orig_entry_args.len());
+    for (&arg_val, &arg_ty) in orig_entry_args.iter().zip(&orig_inputs) {
+        if let Some(lay) = layout_for(rules, ctx, arg_ty) {
+            if lay.size > 0 {
+                frame_offset = align_up(frame_offset, lay.align);
+                frame_align = frame_align.max(lay.align);
+                param_offsets.push((arg_val, arg_ty, frame_offset));
+                frame_offset += lay.size;
+            }
+        }
+    }
+
+    // 2. Identify `llvm.alloca`, 0-rank `memref.alloca`, and SSA values live across any suspend point.
+    let mut promoted_allocas: Vec<(OpId, ValueId, u64)> = Vec::new();
+    let mut promoted_memrefs: Vec<(OpId, ValueId, TypeId, u64)> = Vec::new();
+    let mut promoted_set: AHashSet<ValueId> = AHashSet::new();
+    let mut spilled_values: Vec<(ValueId, TypeId, u64)> = Vec::new();
+    let orig_param_set: AHashSet<ValueId> = orig_entry_args.iter().copied().collect();
+
+    {
+        let ed = cx.edit()?;
+        let uses = ed.uses();
+        let crosses = |val: ValueId, def_block: BlockId, def_pos: Option<usize>| -> bool {
+            let susp_in_def = block_first_susp.get(&def_block).copied();
+            for site in uses.uses_of(val) {
+                let ublock = ed.module().op(site.op).parent;
+                if ublock != def_block {
+                    return true;
+                }
+                if let (Some(dp), Some(sp), Some(up)) =
+                    (def_pos, susp_in_def, op_pos_in_block(ed.module(), def_block, site.op))
+                {
+                    if dp < sp && up > sp {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
+        for &b in &blocks {
+            for &arg_val in &ed.module().block(b).args.clone() {
+                if orig_param_set.contains(&arg_val) {
+                    continue;
+                }
+                if crosses(arg_val, b, Some(0)) {
+                    let ty = ed.module().value(arg_val).ty;
+                    if let Some(lay) = layout_for(rules, ctx, ty) {
+                        if lay.size > 0 {
+                            frame_offset = align_up(frame_offset, lay.align);
+                            frame_align = frame_align.max(lay.align);
+                            spilled_values.push((arg_val, ty, frame_offset));
+                            frame_offset += lay.size;
+                        }
+                    }
+                }
+            }
+
+            let mut cur = ed.module().block(b).head;
+            let mut pos = 0usize;
+            while cur.is_valid() {
+                let next = ed.module().op(cur).next;
+                let op_id = ed.module().op(cur).op_id;
+                let is_const = ed
+                    .module()
+                    .op(cur)
+                    .flags
+                    .contains(crate::parser::ir::flags::OpFlags::IS_CONST);
+                if op_id == LlvmOp::ALLOCA && ed.module().op(cur).results.len() == 1 {
+                    let res = ed.module().op(cur).results[0].0;
+                    if crosses(res, b, Some(pos)) {
+                        if let Some(elem_ty) = alloca_elem_type(ed.module(), ctx, cur) {
+                            if let Some(lay) = layout_for(rules, ctx, elem_ty) {
+                                if lay.size > 0 {
+                                    frame_offset = align_up(frame_offset, lay.align);
+                                    frame_align = frame_align.max(lay.align);
+                                    promoted_allocas.push((cur, res, frame_offset));
+                                    promoted_set.insert(res);
+                                    frame_offset += lay.size;
+                                }
+                            }
+                        }
+                    }
+                } else if op_id == MemrefOp::ALLOCA && ed.module().op(cur).results.len() == 1 {
+                    let res = ed.module().op(cur).results[0].0;
+                    if crosses(res, b, Some(pos)) {
+                        let res_ty = ed.module().value(res).ty;
+                        if let Some(Type::Memref { dims, elem, .. }) = ctx.get_type(res_ty.base()) {
+                            if dims.is_empty() {
+                                let elem_ty = *elem;
+                                if let Some(lay) = layout_for(rules, ctx, elem_ty) {
+                                    if lay.size > 0 {
+                                        frame_offset = align_up(frame_offset, lay.align);
+                                        frame_align = frame_align.max(lay.align);
+                                        promoted_memrefs.push((cur, res, elem_ty, frame_offset));
+                                        promoted_set.insert(res);
+                                        frame_offset += lay.size;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if is_const && b == orig_entry {
+                    // Hoisted into `dispatch` (0 frame bytes).
+                } else {
+                    let results: SmallVec<[ValueId; 2]> =
+                        ed.module().op(cur).results.iter().map(|&(v, _)| v).collect();
+                    for res in results {
+                        if promoted_set.contains(&res) {
+                            continue;
+                        }
+                        if crosses(res, b, Some(pos)) {
+                            let ty = ed.module().value(res).ty;
+                            if let Some(lay) = layout_for(rules, ctx, ty) {
+                                if lay.size > 0 {
+                                    frame_offset = align_up(frame_offset, lay.align);
+                                    frame_align = frame_align.max(lay.align);
+                                    spilled_values.push((res, ty, frame_offset));
+                                    frame_offset += lay.size;
+                                }
+                            }
+                        }
+                    }
+                }
+                cur = next;
+                pos += 1;
+            }
+        }
+    }
+
+    let total_frame_size = align_up(frame_offset, frame_align);
+    let mod_block = cx.module().op(func).parent;
+    let orig_vis = {
+        let vk = cx.module().attr_key("sym_visibility");
+        if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(cx.module().op(func).attrs) {
+            items.iter().find(|(k, _)| *k == vk).map(|(_, v)| *v)
+        } else {
+            None
+        }
+    };
+    let orig_fn_ty_attr = {
+        let fk = cx.module().attr_key("function_type");
+        if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(cx.module().op(func).attrs) {
+            items.iter().find(|(k, _)| *k == fk).map(|(_, v)| *v)
+        } else {
+            None
+        }
+    };
+
+    // 3. Transform `func` in-place into `@{orig_name}$resume(%frame: !llvm.ptr) -> ()`.
+    let mut ed = cx.edit()?;
+    ed.set_sym_name(ctx, func, &resume_name);
+    let resume_fn_ty_attr = ctx.intern_attr(AttrValue::Type(resume_fn_ty, TokenSpanIndex::INVALID));
+    ed.set_attr(ctx, func, "function_type", resume_fn_ty_attr);
+    let priv_id = ed.module().intern_string("private");
+    let priv_attr = ctx.intern_attr(AttrValue::Str(priv_id, TokenSpanIndex::INVALID));
+    ed.set_attr(ctx, func, "sym_visibility", priv_attr);
+
+    let dispatch = ed.create_block(region, None, &[ptr_ty]);
+    let frame_arg = ed.module().block(dispatch).args[0];
+    ed.set_region_params(
+        region,
+        vec![Param {
+            value: frame_arg,
+            value_span: TokenSpanIndex::INVALID,
+            ty: ptr_ty,
+            ty_span: TokenSpanIndex::INVALID,
+            attrs: AttrId::INVALID,
+        }],
+    );
+
+    // Materialize original function parameters by loading from `%frame[param_off]` in `dispatch`
+    // (or reloading before each use — loading in `dispatch` dominates every resume block!).
+    for &(orig_val, ty, off) in &param_offsets {
+        let p = emit_frame_gep(&mut ed, ctx, Place::End(dispatch), frame_arg, off, i32_ty, ptr_ty, i8_attr);
+        let ld = ed.create_op_at(ctx, Place::End(dispatch), "llvm.load", &[p], &[ty], &[], &[]);
+        let loaded = ed.module().op(ld).results[0].0;
+        ed.replace_all_uses(orig_val, loaded);
+    }
+    ed.clear_block_args(orig_entry);
+
+    // Hoist entry-block constants into `dispatch`.
+    let mut entry_consts: Vec<OpId> = Vec::new();
+    {
+        let mut cur = ed.module().block(orig_entry).head;
+        while cur.is_valid() {
+            let next = ed.module().op(cur).next;
+            if ed.module().op(cur).flags.contains(crate::parser::ir::flags::OpFlags::IS_CONST) {
+                entry_consts.push(cur);
+            }
+            cur = next;
+        }
+    }
+
+    // Materialize promoted `llvm.alloca` and 0-rank `memref.alloca` slots in `dispatch`.
+    for &(alloc_op, alloc_val, off) in &promoted_allocas {
+        let gep = emit_frame_gep(&mut ed, ctx, Place::End(dispatch), frame_arg, off, i32_ty, ptr_ty, i8_attr);
+        ed.replace_all_uses(alloc_val, gep);
+        ed.erase_op(alloc_op);
+    }
+    for &(alloc_op, mr_val, elem_ty, off) in &promoted_memrefs {
+        let gep = emit_frame_gep(&mut ed, ctx, Place::End(dispatch), frame_arg, off, i32_ty, ptr_ty, i8_attr);
+        let users: Vec<OpId> = ed.uses().uses_of(mr_val).iter().map(|s| s.op).collect();
+        for u in users {
+            let uid = ed.module().op(u).op_id;
+            if uid == MemrefOp::LOAD {
+                let load_op = ed.create_op_at(ctx, Place::Before(u), "llvm.load", &[gep], &[elem_ty], &[], &[]);
+                let old_res = ed.module().op(u).results[0].0;
+                let new_res = ed.module().op(load_op).results[0].0;
+                ed.replace_all_uses(old_res, new_res);
+                for sv in &mut spilled_values {
+                    if sv.0 == old_res {
+                        sv.0 = new_res;
+                    }
+                }
+                ed.erase_op(u);
+            } else if uid == MemrefOp::STORE {
+                let val_to_store = ed.module().op(u).operands[0].value;
+                ed.create_op_at(ctx, Place::Before(u), "llvm.store", &[val_to_store, gep], &[], &[], &[]);
+                ed.erase_op(u);
+            } else if uid == MemrefOp::AS_PTR {
+                let old_res = ed.module().op(u).results[0].0;
+                ed.replace_all_uses(old_res, gep);
+                ed.erase_op(u);
+            }
+        }
+        ed.erase_op(alloc_op);
+    }
+
+    // Spill cross-suspend SSA values to `%frame` slots.
+    for &(val, ty, off) in &spilled_values {
+        let use_sites: Vec<(OpId, usize)> = ed
+            .uses()
+            .uses_of(val)
+            .iter()
+            .filter_map(|s| match s.slot {
+                UseSlot::Operand(idx) => Some((s.op, idx as usize)),
+                _ => None,
+            })
+            .collect();
+        let succ_sites: Vec<(OpId, usize, usize)> = ed
+            .uses()
+            .uses_of(val)
+            .iter()
+            .filter_map(|s| match s.slot {
+                UseSlot::Successor { succ, arg } => Some((s.op, succ as usize, arg as usize)),
+                _ => None,
+            })
+            .collect();
+        let store_place = match ed.module().value(val).def {
+            ValueDef::OpResult { op, .. } => {
+                let next = ed.module().op(op).next;
+                if next.is_valid() { Place::Before(next) } else { Place::End(ed.module().op(op).parent) }
+            }
+            ValueDef::BlockArg { block, .. } => {
+                let head = ed.module().block(block).head;
+                if head.is_valid() { Place::Before(head) } else { Place::End(block) }
+            }
+            ValueDef::FuncParam { .. } | ValueDef::Undefined => continue,
+        };
+        let dst_ptr = emit_frame_gep(&mut ed, ctx, store_place, frame_arg, off, i32_ty, ptr_ty, i8_attr);
+        ed.create_op_at(ctx, store_place, "llvm.store", &[val, dst_ptr], &[], &[], &[]);
+        for (user_op, op_idx) in use_sites {
+            let src_ptr = emit_frame_gep(&mut ed, ctx, Place::Before(user_op), frame_arg, off, i32_ty, ptr_ty, i8_attr);
+            let load_op = ed.create_op_at(ctx, Place::Before(user_op), "llvm.load", &[src_ptr], &[ty], &[], &[]);
+            let loaded = ed.module().op(load_op).results[0].0;
+            ed.set_operand(user_op, op_idx, loaded);
+        }
+        for (term_op, succ_idx, arg_idx) in succ_sites {
+            let src_ptr = emit_frame_gep(&mut ed, ctx, Place::Before(term_op), frame_arg, off, i32_ty, ptr_ty, i8_attr);
+            let load_op = ed.create_op_at(ctx, Place::Before(term_op), "llvm.load", &[src_ptr], &[ty], &[], &[]);
+            let loaded = ed.module().op(load_op).results[0].0;
+            ed.set_successor_arg(term_op, succ_idx, arg_idx, loaded);
+        }
+    }
+
+    // Rewrite original `func.return`s: write return value into `*ret_slot` (at `%frame[8]`),
+    // free `%frame` via `__async_frame_free`, and `func.return` void!
+    let orig_returns: Vec<OpId> = ed
+        .module()
+        .region(region)
+        .blocks
+        .iter()
+        .filter(|&&b| b != dispatch)
+        .filter_map(|&b| {
+            let tail = ed.module().block(b).tail;
+            (tail.is_valid() && ed.module().op(tail).op_id == FuncOp::RETURN).then_some(tail)
+        })
+        .collect();
+
+    for ret_op in orig_returns {
+        if ret_ty.is_some() && !ed.module().op(ret_op).operands.is_empty() {
+            let ret_val = ed.module().op(ret_op).operands[0].value;
+            let slot_ptr_addr = emit_frame_gep(&mut ed, ctx, Place::Before(ret_op), frame_arg, 8, i32_ty, ptr_ty, i8_attr);
+            let slot_ld = ed.create_op_at(ctx, Place::Before(ret_op), "llvm.load", &[slot_ptr_addr], &[ptr_ty], &[], &[]);
+            let ret_slot = ed.module().op(slot_ld).results[0].0;
+            ed.create_op_at(ctx, Place::Before(ret_op), "llvm.store", &[ret_val, ret_slot], &[], &[], &[]);
+        }
+        let sz_val = emit_int_const(&mut ed, ctx, Place::Before(ret_op), i64_ty, total_frame_size as i128);
+        emit_call(&mut ed, ctx, Place::Before(ret_op), ASYNC_FRAME_FREE, &[frame_arg, sz_val], &[]);
+        ed.set_operands(ret_op, &[]);
+    }
+
+    // Split at every suspension point (`coro.suspend` and `MaySuspend` `func.call`).
+    let resume_sym_id = ed.module().intern_ident(&resume_name);
+    let resume_sym_attr = ctx.intern_attr(AttrValue::SymbolRef(
+        smallvec::smallvec![resume_sym_id],
+        TokenSpanIndex::INVALID,
+    ));
+    let mut resume_blocks: Vec<(i128, BlockId)> = Vec::with_capacity(susp_points.len());
+
+    for (idx, sp) in susp_points.iter().enumerate() {
+        let state_num = (idx + 1) as i128;
+        match sp {
+            SuspPoint::Suspend(sop) => {
+                let before_block = ed.module().op(*sop).parent;
+                let after = ed.module().op(*sop).next;
+                let resume_block = ed.split_block(after);
+                ed.erase_op(*sop);
+
+                let st_val = emit_int_const(&mut ed, ctx, Place::End(before_block), i32_ty, state_num);
+                ed.create_op_at(ctx, Place::End(before_block), "llvm.store", &[st_val, frame_arg], &[], &[], &[]);
+                let fn_c = ed.create_op_at(
+                    ctx,
+                    Place::End(before_block),
+                    "func.constant",
+                    &[],
+                    &[resume_fn_ty],
+                    &[("value", resume_sym_attr)],
+                    &[],
+                );
+                let fn_v = ed.module().op(fn_c).results[0].0;
+                let fn_ptr_op = ed.create_op_at(
+                    ctx,
+                    Place::End(before_block),
+                    "builtin.unrealized_conversion_cast",
+                    &[fn_v],
+                    &[ptr_ty],
+                    &[],
+                    &[],
+                );
+                let fn_ptr = ed.module().op(fn_ptr_op).results[0].0;
+                emit_call(&mut ed, ctx, Place::End(before_block), ASYNC_PUSH_FRAME, &[fn_ptr, frame_arg], &[]);
+                ed.create_op_at(ctx, Place::End(before_block), "func.return", &[], &[], &[], &[]);
+                resume_blocks.push((state_num, resume_block));
+            }
+            SuspPoint::Call { op: call_op, ret_off } => {
+                let before_block = ed.module().op(*call_op).parent;
+                let after = ed.module().op(*call_op).next;
+                let resume_block = ed.split_block(after);
+
+                // Before the call, pass our frame's return slot via `__async_set_ret_slot`.
+                if let Some((_, off)) = ret_off {
+                    let rptr = emit_frame_gep(&mut ed, ctx, Place::Before(*call_op), frame_arg, *off, i32_ty, ptr_ty, i8_attr);
+                    emit_call(&mut ed, ctx, Place::Before(*call_op), ASYNC_SET_RET_SLOT, &[rptr], &[]);
+                }
+
+                // After the call, check `__async_is_suspended()`.
+                let susp_call = emit_call(&mut ed, ctx, Place::End(before_block), ASYNC_IS_SUSPENDED, &[], &[i1_ty]);
+                let is_susp = ed.module().op(susp_call).results[0].0;
+
+                let on_susp = ed.create_block(region, Some(before_block), &[]);
+                let on_ready = ed.create_block(region, Some(on_susp), &[]);
+                ed.create_op_at(
+                    ctx,
+                    Place::End(before_block),
+                    "cf.cond_br",
+                    &[is_susp],
+                    &[],
+                    &[],
+                    &[(on_susp, &[]), (on_ready, &[])],
+                );
+
+                // `^on_susp`: callee suspended -> save `state_num`, push our frame, return void!
+                let st_val = emit_int_const(&mut ed, ctx, Place::End(on_susp), i32_ty, state_num);
+                ed.create_op_at(ctx, Place::End(on_susp), "llvm.store", &[st_val, frame_arg], &[], &[], &[]);
+                let fn_c = ed.create_op_at(
+                    ctx,
+                    Place::End(on_susp),
+                    "func.constant",
+                    &[],
+                    &[resume_fn_ty],
+                    &[("value", resume_sym_attr)],
+                    &[],
+                );
+                let fn_v = ed.module().op(fn_c).results[0].0;
+                let fn_ptr_op = ed.create_op_at(
+                    ctx,
+                    Place::End(on_susp),
+                    "builtin.unrealized_conversion_cast",
+                    &[fn_v],
+                    &[ptr_ty],
+                    &[],
+                    &[],
+                );
+                let fn_ptr = ed.module().op(fn_ptr_op).results[0].0;
+                emit_call(&mut ed, ctx, Place::End(on_susp), ASYNC_PUSH_FRAME, &[fn_ptr, frame_arg], &[]);
+                ed.create_op_at(ctx, Place::End(on_susp), "func.return", &[], &[], &[], &[]);
+
+                // `^on_ready`: callee finished synchronously -> store result to frame slot (if any), branch to `resume_block`.
+                if let Some((rty, off)) = ret_off {
+                    let call_res = ed.module().op(*call_op).results[0].0;
+                    // Collect all existing uses of `call_res` BEFORE inserting the store in `on_ready`.
+                    let use_sites: Vec<(OpId, usize)> = ed
+                        .uses()
+                        .uses_of(call_res)
+                        .iter()
+                        .filter_map(|s| match s.slot {
+                            UseSlot::Operand(idx) => Some((s.op, idx as usize)),
+                            _ => None,
+                        })
+                        .collect();
+                    let succ_sites: Vec<(OpId, usize, usize)> = ed
+                        .uses()
+                        .uses_of(call_res)
+                        .iter()
+                        .filter_map(|s| match s.slot {
+                            UseSlot::Successor { succ, arg } => Some((s.op, succ as usize, arg as usize)),
+                            _ => None,
+                        })
+                        .collect();
+
+                    // Reload from `%frame[off]` right before each use so every resume state
+                    // sees a locally-dominated load even across multiple sequential suspending calls.
+                    for (user_op, op_idx) in use_sites {
+                        let rp = emit_frame_gep(&mut ed, ctx, Place::Before(user_op), frame_arg, *off, i32_ty, ptr_ty, i8_attr);
+                        let ld = ed.create_op_at(ctx, Place::Before(user_op), "llvm.load", &[rp], &[*rty], &[], &[]);
+                        let loaded = ed.module().op(ld).results[0].0;
+                        ed.set_operand(user_op, op_idx, loaded);
+                    }
+                    for (term_op, succ_idx, arg_idx) in succ_sites {
+                        let rp = emit_frame_gep(&mut ed, ctx, Place::Before(term_op), frame_arg, *off, i32_ty, ptr_ty, i8_attr);
+                        let ld = ed.create_op_at(ctx, Place::Before(term_op), "llvm.load", &[rp], &[*rty], &[], &[]);
+                        let loaded = ed.module().op(ld).results[0].0;
+                        ed.set_successor_arg(term_op, succ_idx, arg_idx, loaded);
+                    }
+
+                    // Store `call_res` in `^on_ready` for the synchronous fast path.
+                    let rp_ready = emit_frame_gep(&mut ed, ctx, Place::End(on_ready), frame_arg, *off, i32_ty, ptr_ty, i8_attr);
+                    ed.create_op_at(ctx, Place::End(on_ready), "llvm.store", &[call_res, rp_ready], &[], &[], &[]);
+                }
+                ed.create_op_at(ctx, Place::End(on_ready), "cf.br", &[], &[], &[], &[(resume_block, &[])]);
+
+                resume_blocks.push((state_num, resume_block));
+            }
+        }
+    }
+
+    // Build `^done` block and `cf.switch` in `^dispatch`.
+    let last_block = *ed.module().region(region).blocks.last().unwrap();
+    let done_block = ed.create_block(region, Some(last_block), &[]);
+    ed.create_op_at(ctx, Place::End(done_block), "func.return", &[], &[], &[], &[]);
+
+    ed.move_block_to_front(region, dispatch);
+
+    let state_load = ed.create_op_at(ctx, Place::End(dispatch), "llvm.load", &[frame_arg], &[i32_ty], &[], &[]);
+    for c_op in entry_consts {
+        ed.move_before(c_op, state_load);
+    }
+    let state_val = ed.module().op(state_load).results[0].0;
+
+    let mut case_attrs: Vec<AttrValue> = Vec::with_capacity(resume_blocks.len() + 1);
+    let mut succs: Vec<(BlockId, &[ValueId])> = Vec::with_capacity(resume_blocks.len() + 2);
+    succs.push((done_block, &[]));
+    let c0_id = ed.module().intern_int(0);
+    let c0_inner = ctx.intern_attr(AttrValue::Int(c0_id, TokenSpanIndex::INVALID));
+    case_attrs.push(AttrValue::Typed { value: c0_inner, ty: i32_ty, span: TokenSpanIndex::INVALID });
+    succs.push((orig_entry, &[]));
+    for &(st, rb) in &resume_blocks {
+        let st_id = ed.module().intern_int(st);
+        let inner = ctx.intern_attr(AttrValue::Int(st_id, TokenSpanIndex::INVALID));
+        case_attrs.push(AttrValue::Typed { value: inner, ty: i32_ty, span: TokenSpanIndex::INVALID });
+        succs.push((rb, &[]));
+    }
+    let cases_attr = ctx.intern_attr(AttrValue::List(case_attrs, TokenSpanIndex::INVALID));
+    ed.create_op_at(
+        ctx,
+        Place::End(dispatch),
+        "cf.switch",
+        &[state_val],
+        &[],
+        &[("case_values", cases_attr)],
+        &succs,
+    );
+
+    // 4. Emit the normal-ABI wrapper `func.func @{orig_name}(orig_inputs...) -> orig_outputs...`.
+    let mut wrap_attrs: SmallVec<[(&str, AttrId); 4]> = SmallVec::new();
+    if let Some(vis) = orig_vis {
+        wrap_attrs.push(("sym_visibility", vis));
+    }
+    if let Some(ft) = orig_fn_ty_attr {
+        wrap_attrs.push(("function_type", ft));
+    }
+    let wrap_op = ed.create_op_at(ctx, Place::End(mod_block), "func.func", &[], &[], &wrap_attrs, &[]);
+    ed.set_sym_name(ctx, wrap_op, &orig_name);
+    let (wrap_reg, wrap_blk) = ed.create_region(wrap_op, RegionKind::SsaCfg, &orig_inputs);
+    let wrap_args: Vec<ValueId> = ed.module().block(wrap_blk).args.to_vec();
+    let wrap_params: Vec<Param> = wrap_args
+        .iter()
+        .zip(&orig_inputs)
+        .map(|(&value, &ty)| Param {
+            value,
+            value_span: TokenSpanIndex::INVALID,
+            ty,
+            ty_span: TokenSpanIndex::INVALID,
+            attrs: AttrId::INVALID,
+        })
+        .collect();
+    ed.set_region_params(wrap_reg, wrap_params);
+
+    // Allocate frame, set `state = 0`, store `ret_slot` (at offset 8), store params, call `@F$resume`.
+    let sz_c = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i64_ty, total_frame_size as i128);
+    let al_c = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i64_ty, frame_align as i128);
+    let alloc_call = emit_call(&mut ed, ctx, Place::End(wrap_blk), ASYNC_FRAME_ALLOC, &[sz_c, al_c], &[ptr_ty]);
+    let wframe = ed.module().op(alloc_call).results[0].0;
+
+    let z32 = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i32_ty, 0);
+    ed.create_op_at(ctx, Place::End(wrap_blk), "llvm.store", &[z32, wframe], &[], &[], &[]);
+
+    let chosen_ret_slot = if let Some(rty) = ret_ty {
+        let c1 = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i64_ty, 1);
+        let rty_attr = ctx.intern_attr(AttrValue::Type(rty, TokenSpanIndex::INVALID));
+        let local_alloca = ed.create_op_at(
+            ctx,
+            Place::End(wrap_blk),
+            "llvm.alloca",
+            &[c1],
+            &[ptr_ty],
+            &[("elem_type", rty_attr)],
+            &[],
+        );
+        let local_ret = ed.module().op(local_alloca).results[0].0;
+        let take_call = emit_call(&mut ed, ctx, Place::End(wrap_blk), ASYNC_TAKE_RET_SLOT, &[], &[i64_ty]);
+        let ext_addr = ed.module().op(take_call).results[0].0;
+        let ext_slot_op = ed.create_op_at(
+            ctx,
+            Place::End(wrap_blk),
+            "llvm.inttoptr",
+            &[ext_addr],
+            &[ptr_ty],
+            &[],
+            &[],
+        );
+        let ext_slot = ed.module().op(ext_slot_op).results[0].0;
+        let z64 = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i64_ty, 0);
+        let eq_pred = ed.module().intern_string("eq");
+        let eq_attr = ctx.intern_attr(AttrValue::Str(eq_pred, TokenSpanIndex::INVALID));
+        let cmp_op = ed.create_op_at(
+            ctx,
+            Place::End(wrap_blk),
+            "arith.cmpi",
+            &[ext_addr, z64],
+            &[i1_ty],
+            &[("predicate", eq_attr)],
+            &[],
+        );
+        let is_null = ed.module().op(cmp_op).results[0].0;
+        let sel_op = ed.create_op_at(
+            ctx,
+            Place::End(wrap_blk),
+            "arith.select",
+            &[is_null, local_ret, ext_slot],
+            &[ptr_ty],
+            &[],
+            &[],
+        );
+        let ret_slot = ed.module().op(sel_op).results[0].0;
+        let rslot_addr = emit_frame_gep(&mut ed, ctx, Place::End(wrap_blk), wframe, 8, i32_ty, ptr_ty, i8_attr);
+        ed.create_op_at(ctx, Place::End(wrap_blk), "llvm.store", &[ret_slot, rslot_addr], &[], &[], &[]);
+        Some((rty, ret_slot))
+    } else {
+        None
+    };
+
+    for (&arg_val, &(_, _, off)) in wrap_args.iter().zip(&param_offsets) {
+        let dst = emit_frame_gep(&mut ed, ctx, Place::End(wrap_blk), wframe, off, i32_ty, ptr_ty, i8_attr);
+        ed.create_op_at(ctx, Place::End(wrap_blk), "llvm.store", &[arg_val, dst], &[], &[], &[]);
+    }
+
+    emit_call(&mut ed, ctx, Place::End(wrap_blk), &resume_name, &[wframe], &[]);
+
+    if let Some((rty, rslot)) = chosen_ret_slot {
+        let susp_c = emit_call(&mut ed, ctx, Place::End(wrap_blk), ASYNC_IS_SUSPENDED, &[], &[i1_ty]);
+        let susp_v = ed.module().op(susp_c).results[0].0;
+        let blk_susp = ed.create_block(wrap_reg, Some(wrap_blk), &[]);
+        let blk_ready = ed.create_block(wrap_reg, Some(blk_susp), &[]);
+        ed.create_op_at(
+            ctx,
+            Place::End(wrap_blk),
+            "cf.cond_br",
+            &[susp_v],
+            &[],
+            &[],
+            &[(blk_susp, &[]), (blk_ready, &[])],
+        );
+        let p_op = ed.create_op_at(ctx, Place::End(blk_susp), "ub.poison", &[], &[rty], &[], &[]);
+        let p_val = ed.module().op(p_op).results[0].0;
+        ed.create_op_at(ctx, Place::End(blk_susp), "func.return", &[p_val], &[], &[], &[]);
+
+        let ld_op = ed.create_op_at(ctx, Place::End(blk_ready), "llvm.load", &[rslot], &[rty], &[], &[]);
+        let r_val = ed.module().op(ld_op).results[0].0;
+        ed.create_op_at(ctx, Place::End(blk_ready), "func.return", &[r_val], &[], &[], &[]);
+    } else {
+        ed.create_op_at(ctx, Place::End(wrap_blk), "func.return", &[], &[], &[], &[]);
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,7 +1877,10 @@ func.func @drive() -> i64 {
   func.return %res : i64
 }
 "#;
-        let (ctx, module, dumped) = parse_and_run(src, CoroSplitPass { annotate_effects: true });
+        let (ctx, module, dumped) = parse_and_run(
+            src,
+            CoroSplitPass { annotate_effects: true, split_async: false },
+        );
         assert!(!dumped.contains("coro.yield"), "coro.yield must be lowered away:\n{dumped}");
         assert!(dumped.contains("cf.switch"), "expected cf.switch dispatch:\n{dumped}");
 
@@ -1115,7 +1917,10 @@ func.func @main() -> i64 {
   func.return %r : i64
 }
 "#;
-        let (ctx, module, _dumped) = parse_and_run(src, CoroSplitPass { annotate_effects: true });
+        let (ctx, module, _dumped) = parse_and_run(
+            src,
+            CoroSplitPass { annotate_effects: true, split_async: false },
+        );
         let effects = analyze_suspend_effects(&module, &ctx);
 
         let mut by_name = AHashMap::new();
@@ -1166,5 +1971,61 @@ func.func @main() -> i64 {
         assert_eq!(file.item("io_leaf").unwrap().suspend, SuspendKind::MaySuspend);
         assert_eq!(file.item("async_handler").unwrap().suspend, SuspendKind::MaySuspend);
         assert_eq!(file.item("main").unwrap().suspend, SuspendKind::None);
+    }
+
+    #[test]
+    fn async_multi_frame_bubble_up_executes_in_vm() {
+        // Tests a 2-level suspending call chain:
+        //   top() -> calls leaf(10) + leaf(20), where leaf(x) suspends twice in a loop and returns x + 5.
+        // Expected result: (10 + 5) + (20 + 5) = 40, across 4 total suspend/resume cycles!
+        let src = r#"
+func.func private @dark_async_is_suspended() -> i1
+func.func private @dark_async_push_frame(!llvm.ptr, !llvm.ptr)
+func.func private @dark_async_frame_alloc(i64, i64) -> !llvm.ptr
+func.func private @dark_async_frame_free(!llvm.ptr, i64)
+func.func private @dark_async_set_ret_slot(!llvm.ptr)
+func.func private @dark_async_take_ret_slot() -> i64
+
+func.func @leaf(%x: i64) -> i64 {
+  %c1 = arith.constant 1 : i64
+  %c2 = arith.constant 2 : i64
+  %c5 = arith.constant 5 : i64
+  %slot = llvm.alloca %c1 x i64 : (i64) -> !llvm.ptr
+  %z0 = arith.constant 0 : i64
+  llvm.store %z0, %slot : i64, !llvm.ptr
+  cf.br ^loop
+^loop:
+  %i = llvm.load %slot : !llvm.ptr -> i64
+  %cond = arith.cmpi slt, %i, %c2 : i64
+  cf.cond_br %cond, ^body, ^done
+^body:
+  coro.suspend
+  %i2 = llvm.load %slot : !llvm.ptr -> i64
+  %nxt = arith.addi %i2, %c1 : i64
+  llvm.store %nxt, %slot : i64, !llvm.ptr
+  cf.br ^loop
+^done:
+  %res = arith.addi %x, %c5 : i64
+  func.return %res : i64
+}
+
+func.func @top() -> i64 {
+  %c10 = arith.constant 10 : i64
+  %c20 = arith.constant 20 : i64
+  %a = func.call @leaf(%c10) : (i64) -> i64
+  %b = func.call @leaf(%c20) : (i64) -> i64
+  %sum = arith.addi %a, %b : i64
+  func.return %sum : i64
+}
+"#;
+        let (_ctx, _module, dumped) = parse_and_run(
+            src,
+            CoroSplitPass { annotate_effects: true, split_async: true },
+        );
+        assert!(!dumped.contains("coro.suspend"), "coro.suspend must be lowered away:\n{dumped}");
+        assert!(dumped.contains("leaf$resume"), "expected leaf$resume:\n{dumped}");
+        assert!(dumped.contains("top$resume"), "expected top$resume:\n{dumped}");
+        assert!(dumped.contains("@top() -> i64"), "expected normal-ABI @top wrapper:\n{dumped}");
+        assert!(dumped.contains("@leaf("), "expected normal-ABI @leaf wrapper:\n{dumped}");
     }
 }

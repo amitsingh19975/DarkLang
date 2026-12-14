@@ -216,6 +216,8 @@ Context :: struct {
     /// Run when `panic` is called (`unwrap` and `expect` among the callers), before the usual report: it may report the
     /// failure elsewhere. A check the compiler inserts (a bounds or overflow check, `assert`) does not run it.
     panicHandler: fn(str, Loc),
+    /// Active stackless async runtime pointer (`.none` outside `std.async.run`).
+    asyncRuntime: Option(Ptr(u8)),
 }
 
 extend Context {
@@ -250,6 +252,7 @@ extend Context {
             user = .{ value = .none, next = .none },
             logger = .{ write = writeLog, level = .info },
             panicHandler = ignorePanic,
+            asyncRuntime = .none,
         }
     }
 

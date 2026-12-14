@@ -1469,6 +1469,7 @@ fn run_frontend(args: &Args) {
                 let level = if args.release { args.opt.max(3) } else { args.opt };
                 // the runner reads the program from text, which names the front end's sources by number
                 lowered.built.ctx.extension::<dark_lang_dil::parser::ir::source::SourceRegistry>().hand_down();
+                lowered.built.ctx.extension::<dark_lang_dil::parser::report::MapperSlot>().hand_down();
                 let text = lowered.built.text();
                 let entry = lowered.roots.swap_remove(0).1;
                 drop(lowered);

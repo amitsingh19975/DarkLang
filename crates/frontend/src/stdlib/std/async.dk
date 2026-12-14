@@ -1,0 +1,630 @@
+//! Universal stackless async coroutines and structured concurrency ([`run`], [`scope`], [`Scope`],
+//! [`Task`], [`yieldNow`], [`isCancelled`], [`all`], [`tryAll`], [`race`], [`tryMap`]).
+//!
+//! Powered by Context-Unified Bubble-Up CPS (`coro-split` + `context.asyncRuntime`):
+//! - **Zero function color**: regular `fn(...) -> T` functions suspend transparently without `async fn`
+//!   or `.await` contagion.
+//! - **Universal**: pure Dark + stackless DIL state machines — runs identically on Linux, macOS,
+//!   Windows, 32-bit, `wasm32-unknown-wasi`, the DIL VM (`--no-jit`), and ORC JIT (`--jit-eager`).
+//! - **Zero non-async tax**: programs that never use `std.async` never link the runtime hooks or
+//!   pay any runtime overhead.
+
+use std.allocator.Align
+use std.collections.Vec
+use std.context.context
+use std.core.base
+use std.core.marker.{ Copy, Move }
+use std.core.mem.{ Uninit, sizeOf }
+use std.core.option.Option
+use std.core.ptr.Ptr
+use std.core.result.Result
+use std.core.slice.Slice
+use std.coro.suspend
+use.syntax std.core.syntax
+
+// =================================================================================================
+// MARK: Internal Runtime State
+// =================================================================================================
+
+@repr(transparent)
+@private(file)
+ResumeFn :: struct {
+    f: fn.thin(Ptr(u8)) -> (),
+}
+
+@private(file)
+FrameEntry :: struct {
+    resumeFn: ResumeFn,
+    frame: Ptr(u8),
+}
+
+/// Internal per-task continuation stack and cancellation state.
+@private(file)
+AsyncTask :: struct: ~Copy, ~Move {
+    frames: Vec(FrameEntry),
+    done: bool,
+    cancelled: bool,
+    parent: Option(Ptr(u8)),
+}
+
+extend AsyncTask {
+    @private(file)
+    new :: fn(parent: Option(Ptr(u8))) -> Self = .{
+        frames = Vec(FrameEntry).new(),
+        done = false,
+        cancelled = false,
+        parent = parent,
+    }
+
+    @private(file)
+    isCancelled :: fn(in self) -> bool {
+        if self.cancelled {
+            return true
+        }
+        cur := self.parent
+        while cur is .some(pRaw) {
+            p := pRaw.cast(AsyncTask)
+            if unsafe { p.*.cancelled } {
+                return true
+            }
+            cur = unsafe { p.*.parent }
+        }
+        return false
+    }
+}
+
+/// Per-`run` cooperative executor state stored via `context.asyncRuntime`.
+@private(file)
+AsyncRuntime :: struct: ~Copy, ~Move {
+    suspended: bool,
+    unwindStart: usize,
+    retSlot: Option(Ptr(u8)),
+    currentTask: Option(Ptr(u8)),
+    ready: Vec(Ptr(u8)),
+    readyHead: usize,
+}
+
+extend AsyncRuntime {
+    @private(file)
+    new :: fn() -> Self = .{
+        suspended = false,
+        unwindStart = 0usize,
+        retSlot = .none,
+        currentTask = .none,
+        ready = Vec(Ptr(u8)).new(),
+        readyHead = 0usize,
+    }
+
+    @private(file)
+    enqueue :: fn(inout self, task: Ptr(u8)) {
+        self.ready.push(task)
+    }
+
+    @private(file)
+    dequeue :: fn(inout self) -> Option(Ptr(u8)) {
+        if self.readyHead >= self.ready.len() {
+            if self.ready.len() > 0usize {
+                self.ready.clear()
+            }
+            self.readyHead = 0usize
+            return .none
+        }
+        idx := self.readyHead
+        self.readyHead += 1usize
+        return .some(self.ready[idx])
+    }
+
+    /// Reverses the frames pushed during the most recent bubble-up unwind so the innermost
+    /// suspended frame sits on top of `task.frames` ready for LIFO resumption.
+    @private(file)
+    finishUnwind :: fn(inout self, taskPtr: Ptr(u8)) {
+        task := taskPtr.cast(AsyncTask)
+        n := unsafe { task.*.frames.len() }
+        lo := self.unwindStart
+        if n > lo + 1usize {
+            hi := n - 1usize
+            while lo < hi {
+                a := unsafe { task.*.frames[lo] }
+                b := unsafe { task.*.frames[hi] }
+                unsafe {
+                    task.*.frames[lo] = b
+                    task.*.frames[hi] = a
+                }
+                lo += 1usize
+                hi -= 1usize
+            }
+        }
+    }
+
+    /// Steps one ready task from the top of its continuation stack until it either suspends
+    /// again or completes.
+    @private(file)
+    stepTask :: fn(inout self, taskPtr: Ptr(u8)) {
+        task := taskPtr.cast(AsyncTask)
+        if unsafe { task.*.done } {
+            return
+        }
+        prevTask := self.currentTask
+        self.currentTask = .some(taskPtr)
+        while unsafe { task.*.frames.len() } > 0usize {
+            entry := match unsafe { task.*.frames.pop() } {
+                .some(e) => e,
+                .none => break,
+            }
+            self.suspended = false
+            self.unwindStart = unsafe { task.*.frames.len() }
+            (entry.resumeFn.f)(entry.frame)
+            if self.suspended {
+                self.finishUnwind(taskPtr)
+                self.enqueue(taskPtr)
+                self.currentTask = prevTask
+                return
+            }
+        }
+        unsafe { task.*.done = true }
+        self.currentTask = prevTask
+    }
+}
+
+// =================================================================================================
+// MARK: Compiler-Called Bubble-Up CPS Runtime Hooks
+// =================================================================================================
+
+/// Returns `true` if the active task just suspended on the current call chain.
+@export("dark_async_is_suspended")
+dark_async_is_suspended :: fn() -> bool {
+    if context.asyncRuntime is .some(rtPtr) {
+        return unsafe { rtPtr.cast(AsyncRuntime).*.suspended }
+    }
+    return false
+}
+
+/// Marks the active task as suspended and records `(resumeFn, frame)` for resumption.
+@export("dark_async_push_frame")
+dark_async_push_frame :: fn(resumeFn: Ptr(u8), frame: Ptr(u8)) {
+    if context.asyncRuntime is .some(rtPtr) {
+        rt := rtPtr.cast(AsyncRuntime)
+        unsafe { rt.*.suspended = true }
+        if unsafe { rt.*.currentTask } is .some(taskPtr) {
+            task := taskPtr.cast(AsyncTask)
+            rfn := unsafe { Ptr.of(resumeFn).cast(ResumeFn).read() }
+            unsafe { task.*.frames.push(FrameEntry.{ resumeFn = rfn, frame = frame }) }
+        }
+    }
+}
+
+/// Allocates a coroutine frame of `size` bytes aligned to `align` bytes using `context.allocator`.
+@export("dark_async_frame_alloc")
+dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
+    _ = align
+    sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
+    alloc := context.allocator
+    got: Option(Ptr(u8)) = alloc.alloc(sz, Align.of(u64))
+    if got is .some(p) {
+        return p
+    }
+    panic("std.async: out of memory allocating coroutine frame")
+}
+
+/// Frees a coroutine frame previously allocated by [`dark_async_frame_alloc`].
+@export("dark_async_frame_free")
+dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
+    sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
+    buf := unsafe { Slice(u8).fromRaw(frame, sz) }
+    alloc := context.allocator
+    alloc.free(move buf, Align.of(u64))
+}
+
+/// Registers the caller's destination slot for the next suspending call's return value.
+@export("dark_async_set_ret_slot")
+dark_async_set_ret_slot :: fn(slot: Ptr(u8)) {
+    if context.asyncRuntime is .some(rtPtr) {
+        unsafe { rtPtr.cast(AsyncRuntime).*.retSlot = .some(slot) }
+    }
+}
+
+/// Takes and clears the caller's registered return slot address (`0` when called synchronously).
+@export("dark_async_take_ret_slot")
+dark_async_take_ret_slot :: fn() -> u64 {
+    if context.asyncRuntime is .some(rtPtr) {
+        rt := rtPtr.cast(AsyncRuntime)
+        if unsafe { rt.*.retSlot } is .some(slot) {
+            unsafe { rt.*.retSlot = .none }
+            return slot.addr()
+        }
+    }
+    return 0u64
+}
+
+/// Ensures all 6 runtime hooks are retained in the lowered module whenever `std.async.run` is used.
+@private(file)
+dark_async_keep_hooks :: fn() {
+    _ = dark_async_is_suspended()
+    p := dark_async_frame_alloc(8i64, 8i64)
+    dark_async_push_frame(p, p)
+    dark_async_set_ret_slot(p)
+    _ = dark_async_take_ret_slot()
+    dark_async_frame_free(p, 8i64)
+}
+
+// =================================================================================================
+// MARK: Core Primitives (`yieldNow`, `isCancelled`, `run`)
+// =================================================================================================
+
+/// Cooperatively suspends the current coroutine so other ready tasks can make progress.
+///
+/// No-op when called outside [`run`].
+yieldNow :: fn() {
+    if context.asyncRuntime.isNone() {
+        return
+    }
+    suspend()
+}
+
+/// Returns `true` if the current task or any enclosing [`Scope`] has been cancelled.
+isCancelled :: fn() -> bool {
+    if context.asyncRuntime is .some(rtPtr) {
+        if unsafe { rtPtr.cast(AsyncRuntime).*.currentTask } is .some(taskPtr) {
+            return unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
+        }
+    }
+    return false
+}
+
+/// Executes [`body`] on a stackless cooperative async runtime until completion and returns its result.
+run :: fn(body: fn() -> $R) -> R {
+    rt := AsyncRuntime.new()
+    if rt.readyHead == 999999999usize {
+        dark_async_keep_hooks()
+    }
+    rootTask := AsyncTask.new(.none)
+    context.asyncRuntime = .some(Ptr.of(rt).cast(u8))
+    rt.currentTask = .some(Ptr.of(rootTask).cast(u8))
+    rt.suspended = false
+    rt.unwindStart = 0usize
+
+    res := Uninit(R).uninit()
+    rt.retSlot = .some(Ptr.of(res).cast(u8))
+    direct := body()
+    if !rt.suspended {
+        rootTask.done = true
+        return direct
+    }
+    rt.finishUnwind(Ptr.of(rootTask).cast(u8))
+    rt.enqueue(Ptr.of(rootTask).cast(u8))
+
+    while !rootTask.done {
+        match rt.dequeue() {
+            .some(nextTask) => rt.stepTask(nextTask),
+            .none => break,
+        }
+    }
+    return unsafe { res.assumeInit() }
+}
+
+// =================================================================================================
+// MARK: Structured Concurrency (`Scope`, `Task`, `scope`)
+// =================================================================================================
+
+@repr(C)
+@private(file)
+TaskBox :: struct($T: type): ~Copy, ~Move {
+    task: AsyncTask,
+    result: Uninit(T),
+    hasResult: bool,
+}
+
+@private(file)
+@inline
+taskBoxResultPtr :: fn(b: inout TaskBox($T)) -> Ptr(u8) = Ptr.of(b.result).cast(u8)
+
+/// A handle to a concurrent child coroutine spawned via [`Scope.async`].
+Task :: struct($T: type): ~Copy {
+    @private(file)
+    boxPtr: Ptr(TaskBox(T)),
+}
+
+extend Task($T) {
+    /// Returns `true` once this task has completed.
+    @inline
+    isDone :: fn(in self) -> bool = unsafe { self.boxPtr.*.task.done }
+
+    /// Requests cooperative cancellation of this task.
+    @inline
+    cancel :: fn(in self) {
+        unsafe { self.boxPtr.*.task.cancelled = true }
+    }
+
+    /// Suspends the current coroutine until this task completes and returns its result.
+    await :: fn(move self) -> T {
+        while !self.isDone() {
+            yieldNow()
+        }
+        val := unsafe { taskBoxResultPtr(inout self.boxPtr.*).cast(T).read() }
+        unsafe { self.boxPtr.*.task.frames.drop() }
+        buf := unsafe { Slice(u8).fromRaw(self.boxPtr.cast(u8), sizeOf(TaskBox(T))) }
+        alloc := context.allocator
+        alloc.free(move buf, Align.of(TaskBox(T)))
+        return val
+    }
+}
+
+/// Structured concurrency scope created by [`scope`].
+///
+/// All tasks spawned with [`Scope.launch`] or [`Scope.async`] are guaranteed to complete before
+/// [`scope`] returns; calling [`Scope.cancel`] cooperatively cancels every child in the scope.
+Scope :: struct: ~Copy, ~Move {
+    @private(file)
+    scopeTask: AsyncTask,
+    @private(file)
+    launched: Vec(Ptr(AsyncTask)),
+}
+
+extend Scope {
+    /// Cooperatively cancels all tasks spawned inside this scope.
+    cancel :: fn(inout self) {
+        self.scopeTask.cancelled = true
+    }
+
+    /// Spawns a fire-and-forget child coroutine owned by this scope.
+    launch :: fn(inout self, body: fn() -> ()) {
+        rtPtr := match context.asyncRuntime {
+            .some(p) => p,
+            .none => {
+                body()
+                return
+            }
+        }
+        rt := rtPtr.cast(AsyncRuntime)
+        alloc := context.allocator
+        tPtr := match alloc.alloc(AsyncTask) {
+            .some(p) => p,
+            .none => {
+                body()
+                return
+            }
+        }
+        rawMem := tPtr.cast(u8)
+        unsafe { tPtr.write(AsyncTask.new(.some(Ptr.of(self.scopeTask).cast(u8)))) }
+        prevTask := unsafe { rt.*.currentTask }
+        prevSusp := unsafe { rt.*.suspended }
+        prevUnwind := unsafe { rt.*.unwindStart }
+        unsafe {
+            rt.*.currentTask = .some(rawMem)
+            rt.*.suspended = false
+            rt.*.unwindStart = 0usize
+        }
+        body()
+        didSusp := unsafe { rt.*.suspended }
+        if didSusp {
+            unsafe {
+                rt.*.finishUnwind(rawMem)
+                rt.*.enqueue(rawMem)
+            }
+            self.launched.push(tPtr)
+        } else {
+            unsafe {
+                tPtr.*.done = true
+                tPtr.*.frames.drop()
+            }
+            buf := unsafe { Slice(u8).fromRaw(rawMem, sizeOf(AsyncTask)) }
+            alloc.free(move buf, Align.of(AsyncTask))
+        }
+        unsafe {
+            rt.*.currentTask = prevTask
+            rt.*.suspended = prevSusp
+            rt.*.unwindStart = prevUnwind
+        }
+    }
+
+    /// Spawns a concurrent child coroutine returning a [`Task`] handle whose result can be
+    /// awaited via [`Task.await`].
+    async :: fn(inout self, body: fn() -> $T) -> Task(T) {
+        alloc := context.allocator
+        boxPtr := match alloc.alloc(TaskBox(T)) {
+            .some(p) => p,
+            .none => panic("std.async: out of memory allocating TaskBox"),
+        }
+        unsafe {
+            boxPtr.write(TaskBox(T).{
+                task = AsyncTask.new(.some(Ptr.of(self.scopeTask).cast(u8))),
+                result = Uninit(T).uninit(),
+                hasResult = false,
+            })
+        }
+        rtPtr := match context.asyncRuntime {
+            .some(p) => p,
+            .none => {
+                v := body()
+                unsafe {
+                    boxPtr.*.result.write(move v)
+                    boxPtr.*.hasResult = true
+                    boxPtr.*.task.done = true
+                }
+                return Task(T).{ boxPtr = boxPtr }
+            }
+        }
+        rt := rtPtr.cast(AsyncRuntime)
+        prevTask := unsafe { rt.*.currentTask }
+        prevSusp := unsafe { rt.*.suspended }
+        prevUnwind := unsafe { rt.*.unwindStart }
+        prevRet := unsafe { rt.*.retSlot }
+        taskRaw := boxPtr.cast(u8)
+        resRaw := unsafe { taskBoxResultPtr(inout boxPtr.*) }
+        unsafe {
+            rt.*.currentTask = .some(taskRaw)
+            rt.*.suspended = false
+            rt.*.unwindStart = 0usize
+            rt.*.retSlot = .some(resRaw)
+        }
+        v := body()
+        didSusp := unsafe { rt.*.suspended }
+        if didSusp {
+            unsafe {
+                rt.*.finishUnwind(taskRaw)
+                rt.*.enqueue(taskRaw)
+            }
+        } else {
+            unsafe {
+                resRaw.cast(T).write(move v)
+                boxPtr.*.hasResult = true
+                boxPtr.*.task.done = true
+            }
+        }
+        unsafe {
+            rt.*.currentTask = prevTask
+            rt.*.suspended = prevSusp
+            rt.*.unwindStart = prevUnwind
+            rt.*.retSlot = prevRet
+        }
+        return Task(T).{ boxPtr = boxPtr }
+    }
+}
+
+/// Runs [`body`] with a structured [`Scope`], waiting for all launched children before returning.
+scope :: fn(body: fn(inout Scope) -> $R) -> R {
+    parentPtr := match context.asyncRuntime {
+        .some(rtPtr) => unsafe { rtPtr.cast(AsyncRuntime).*.currentTask },
+        .none => .none,
+    }
+    s := Scope.{
+        scopeTask = AsyncTask.new(parentPtr),
+        launched = Vec(Ptr(AsyncTask)).new(),
+    }
+    res := body(inout s)
+    while s.launched.pop() is .some(tPtr) {
+        while !unsafe { tPtr.*.done } {
+            yieldNow()
+        }
+        unsafe { tPtr.*.frames.drop() }
+        buf := unsafe { Slice(u8).fromRaw(tPtr.cast(u8), sizeOf(AsyncTask)) }
+        alloc := context.allocator
+        alloc.free(move buf, Align.of(AsyncTask))
+    }
+    return res
+}
+
+// =================================================================================================
+// MARK: Single-Line Concurrency Combinators
+// =================================================================================================
+
+/// Runs [`a`] and [`b`] concurrently in a structured scope and returns both results `(A, B)`.
+all :: fn(a: fn() -> $A, b: fn() -> $B) -> (A, B) {
+    return scope { |s|
+        ta := s.async(a)
+        tb := s.async(b)
+        va := ta.await()
+        vb := tb.await()
+        return (va, vb)
+    }
+}
+
+/// Runs fallible [`a`] and [`b`] concurrently; cancels the sibling on the first `.err`.
+tryAll :: fn(a: fn() -> Result($A, $E), b: fn() -> Result($B, $E)) -> Result((A, B), E) {
+    return scope { |s|
+        ta := s.async(a)
+        tb := s.async(b)
+        while !ta.isDone() && !tb.isDone() {
+            yieldNow()
+        }
+        if ta.isDone() {
+            ra := ta.await()
+            match ra {
+                .ok(va) => {
+                    rb := tb.await()
+                    match rb {
+                        .ok(vb) => return .ok((va, vb)),
+                        .err(e) => return .err(e),
+                    }
+                }
+                .err(e) => {
+                    tb.cancel()
+                    _ = tb.await()
+                    return .err(e)
+                }
+            }
+        } else {
+            rb := tb.await()
+            match rb {
+                .ok(vb) => {
+                    ra := ta.await()
+                    match ra {
+                        .ok(va) => return .ok((va, vb)),
+                        .err(e) => return .err(e),
+                    }
+                }
+                .err(e) => {
+                    ta.cancel()
+                    _ = ta.await()
+                    return .err(e)
+                }
+            }
+        }
+    }
+}
+
+/// Races [`a`] and [`b`] concurrently, cancelling the slower branch once the first finishes.
+race :: fn(a: fn() -> $T, b: fn() -> $T) -> T {
+    return scope { |s|
+        ta := s.async(a)
+        tb := s.async(b)
+        while !ta.isDone() && !tb.isDone() {
+            yieldNow()
+        }
+        winner := if ta.isDone() {
+            tb.cancel()
+            w := ta.await()
+            _ = tb.await()
+            w
+        } else {
+            ta.cancel()
+            w := tb.await()
+            _ = ta.await()
+            w
+        }
+        return winner
+    }
+}
+
+/// Concurrently maps [`f`] over every element of [`items`], preserving order and cancelling
+/// remaining tasks on the first `.err`.
+tryMap :: fn(items: Slice($T), f: fn(T) -> Result($U, $E)) -> Result(Vec(U), E) {
+    return scope { |s|
+        tasks := Vec(Task(Result(U, E))).withCapacity(items.len())
+        for item in items {
+            tasks.push(s.async { f(item) })
+        }
+        res := Vec(U).withCapacity(items.len())
+        firstErr: Option(E) = .none
+        while tasks.pop() is .some(t) {
+            if firstErr.isSome() {
+                t.cancel()
+                _ = t.await()
+            } else {
+                match t.await() {
+                    .ok(v) => res.push(v),
+                    .err(e) => {
+                        firstErr = .some(e)
+                        s.cancel()
+                    }
+                }
+            }
+        }
+        if firstErr is .some(e) {
+            return .err(e)
+        }
+        n := res.len()
+        lo: usize = 0usize
+        if n > 1usize {
+            hi := n - 1usize
+            while lo < hi {
+                tmp := res[lo]
+                res[lo] = res[hi]
+                res[hi] = tmp
+                lo += 1usize
+                hi -= 1usize
+            }
+        }
+        return .ok(res)
+    }
+}

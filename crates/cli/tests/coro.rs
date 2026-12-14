@@ -1,4 +1,4 @@
-//! End-to-end integration tests for first-class `-> Generator(Y)` + `yield` syntax
+//! End-to-end integration tests for first-class `-> Coroutine(Y)` + `yield` syntax
 //! (captured parameters, `for` loops, early `return`, `reset`, delegation, VM & JIT,
 //! and cross-target checking including `wasm32-unknown-wasi`).
 
@@ -48,17 +48,17 @@ fn coro_stackless_generators_and_iterators_work() {
     run_dark(
         r#"
 use std.core.assert.assert
-use std.coro.Generator
+use std.coro.Coroutine
 
-// 1. Multi-yield straight-line generator (no trailing `return` required!)
-threeValues :: fn() -> Generator(i64) {
+// 1. Multi-yield straight-line coroutine (no trailing `return` required!)
+threeValues :: fn() -> Coroutine(i64) {
     yield 10i64
     yield 20i64
     yield 30i64
 }
 
 // 2. Parameterized loop generator (captures `n: i64` in inline frame header!)
-squares :: fn(n: i64) -> Generator(i64) {
+squares :: fn(n: i64) -> Coroutine(i64) {
     i: i64 = 0i64
     while i < n {
         yield i * i
@@ -66,8 +66,8 @@ squares :: fn(n: i64) -> Generator(i64) {
     }
 }
 
-// 3. Generator with early `return`
-upToLimit :: fn(limit: i64) -> Generator(i64) {
+// 3. Coroutine with early `return`
+upToLimit :: fn(limit: i64) -> Coroutine(i64) {
     i: i64 = 1i64
     while true {
         if i > limit {
@@ -79,7 +79,7 @@ upToLimit :: fn(limit: i64) -> Generator(i64) {
 }
 
 // 4. Infinite Fibonacci generator
-fibs :: fn() -> Generator(i64) {
+fibs :: fn() -> Coroutine(i64) {
     a: i64 = 0i64
     b: i64 = 1i64
     while true {
@@ -141,9 +141,9 @@ fn coro_cross_target_check_passes() {
     std::fs::write(
         &main_dk,
         r#"
-use std.coro.Generator
+use std.coro.Coroutine
 
-count :: fn(n: i64) -> Generator(i64) {
+count :: fn(n: i64) -> Coroutine(i64) {
     i: i64 = 0i64
     while i < n {
         yield i

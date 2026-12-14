@@ -526,21 +526,40 @@ impl<'m> Editor<'m> {
         });
     }
 
-    /// Sets the symbol name (`op.sym_name` and the `sym_name` string attribute) on a symbol-defining op such as `func.func`.
+    /// Sets the symbol name (`op.sym_name`, the `sym_name` string attribute, and `module.symbols`)
+    /// on a symbol-defining op such as `func.func`.
     pub fn set_sym_name(
         &mut self,
         ctx: &crate::parser::ir::context::Context,
         op: OpId,
         name: &str,
     ) -> IdentifierId {
+        let old = self.module.op(op).sym_name;
+        let table = self.module.enclosing_table(self.module.op(op).parent);
+        if old.is_valid() {
+            self.module.symbols.forget(op, table, old);
+        }
         let ident = self.module.intern_ident(name);
         self.module.op_mut(op).sym_name = ident;
+        if let Some(tbl) = table {
+            self.module.symbols.define(
+                tbl,
+                ident,
+                op,
+                dark_lang_common::lexer::token_buffer::TokenIndex::INVALID,
+            );
+        }
         let s = self.module.intern_string(name);
         let attr = ctx.intern_attr(crate::parser::ir::attr::AttrValue::Str(
             s,
             TokenSpanIndex::INVALID,
         ));
         self.set_attr(ctx, op, "sym_name", attr);
+        let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent {
+            changes: ChangeSet::SYMBOLS,
+            op: scope,
+        });
         ident
     }
 

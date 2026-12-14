@@ -1,0 +1,650 @@
+//! Maps DIL analysis reports (primarily ownership/borrow errors `E163`–`E183`) into Dark's own
+//! user-facing terminology so compiler IR details (`%17`, `%22`, `{borrow}`, `memref.alloc`,
+//! `@__$37$127`) never leak into Dark diagnostics.
+
+use dark_lang_common::index::Index;
+use dark_lang_dil::parser::{
+    ir::{ids::ValueId, loc::Loc, value::ValueDef},
+    report::{Action, DiagnosticMapper, Kind, MapCx, Mapped, Origin, Report, Role, Tone},
+};
+
+/// Frontend [`DiagnosticMapper`] installed on the session's DIL [`Context`].
+pub struct DarkDiagnosticMapper;
+
+impl DiagnosticMapper for DarkDiagnosticMapper {
+    fn map(&self, cx: &MapCx<'_>, report: &Report) -> Option<Mapped> {
+        let mut mapped = match &report.kind {
+            Kind::LoanConflict {
+                value,
+                holder,
+                exclusive,
+                access,
+            } => {
+                let target = describe_value(cx, *value);
+                let borrower = describe_value(cx, *holder);
+                let loan = if *exclusive {
+                    "an exclusive"
+                } else {
+                    "a read-only"
+                };
+                let (t_msg, h_msg, h_help, t_help) = match (target.as_deref(), borrower.as_deref()) {
+                    (Some(t), Some(h)) => (t.to_owned(), h.to_owned(), h.to_owned(), t.to_owned()),
+                    (Some(t), None) => (
+                        t.to_owned(),
+                        "a borrow".to_owned(),
+                        "the borrow".to_owned(),
+                        t.to_owned(),
+                    ),
+                    (None, Some(h)) => (
+                        "this value".to_owned(),
+                        h.to_owned(),
+                        h.to_owned(),
+                        "this value".to_owned(),
+                    ),
+                    (None, None) => (
+                        "this value".to_owned(),
+                        "an existing borrow".to_owned(),
+                        "that borrow".to_owned(),
+                        "this value".to_owned(),
+                    ),
+                };
+                Mapped {
+                    code: Some("E176"),
+                    message: format!(
+                        "{t_msg} is {access} while {h_msg} still holds {loan} borrow of it"
+                    ),
+                    helps: vec![format!(
+                        "{h_help} borrows from {t_help} and is used again after this, so the borrow is still active\nfinish using {h_help} first, or borrow again after this"
+                    )],
+                    ..Mapped::default()
+                }
+            }
+            Kind::UseAfterMove { value, moved_by } => {
+                let v = value_or(cx, *value, "this value");
+                let (how, fix) = dark_action_how(cx, moved_by);
+                Mapped {
+                    code: Some("E163"),
+                    message: format!("{v} is used after it was moved"),
+                    helps: vec![format!("{v} was moved when {how}\n{fix}")],
+                    ..Mapped::default()
+                }
+            }
+            Kind::ConsumeBorrowed {
+                value,
+                mode,
+                action,
+            } => {
+                let v = value_or(cx, *value, "this value");
+                let mode_desc = dark_mode_noun(mode);
+                let act = dark_action_verb(cx, action);
+                let why = match *mode {
+                    "stack" => "stack-allocated values live only until this function returns",
+                    "borrow" => "an `in` parameter is borrowed read-only: the caller keeps ownership",
+                    "mut" => "an `inout` parameter is borrowed mutably: the caller keeps ownership",
+                    "alias" => "a shared reference is borrowed: the caller keeps ownership",
+                    "view" => "this holds a borrowed view, not an owned value",
+                    _ => "an `out` parameter belongs to the caller",
+                };
+                let fix = match *mode {
+                    "view" => "store an owned value instead of a borrowed view",
+                    "stack" => "allocate or copy the value if it needs to outlive this function",
+                    _ => "take the parameter with `move` if this function should own it, or copy it first",
+                };
+                Mapped {
+                    code: Some("E164"),
+                    message: format!("{v} is {mode_desc}, so it cannot {act}"),
+                    helps: vec![format!("{why}\n{fix}")],
+                    ..Mapped::default()
+                }
+            }
+            Kind::WriteThroughBorrow { value } => {
+                let v = value_or(cx, *value, "this value");
+                Mapped {
+                    code: Some("E165"),
+                    message: format!("{v} is borrowed read-only, so it cannot be written to"),
+                    helps: vec![
+                        "pass the parameter as `inout` if this function needs to mutate it"
+                            .to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::AliasInCall { value, callee } => {
+                let v = value_or(cx, *value, "this value");
+                let call_part = match dark_symbol_name(cx, *callee) {
+                    Some(f) => format!("to {f}"),
+                    None => "to this call".to_owned(),
+                };
+                Mapped {
+                    code: Some("E166"),
+                    message: format!(
+                        "{v} is passed twice {call_part}, including as an exclusive (`inout`/`out`) argument"
+                    ),
+                    helps: vec![
+                        "an `inout` or `out` parameter requires exclusive access during the call\npass it once, or pass a copy as the other argument".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::OutNotInitialized { value } => {
+                let v = value_or(cx, *value, "this `out` parameter");
+                Mapped {
+                    code: Some("E167"),
+                    message: format!("{v} is an `out` parameter, but a path returns without initializing it"),
+                    helps: vec![
+                        "assign a value to it on every path before returning".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::ReadUninitialized { value } => {
+                let v = value_or(cx, *value, "this `out` parameter");
+                Mapped {
+                    code: Some("E168"),
+                    message: format!("{v} is read before it is initialized"),
+                    helps: vec!["write to it before reading its value".to_owned()],
+                    ..Mapped::default()
+                }
+            }
+            Kind::OwnershipLeak { value } => {
+                let v = value_or(cx, *value, "this value");
+                Mapped {
+                    code: Some("E169"),
+                    message: format!("{v} is owned, but a path ends without consuming or dropping it"),
+                    helps: vec![
+                        "consume, return, or explicitly drop it on every path".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::MixedOwnership { value, .. } => {
+                let v = value_or(cx, *value, "this value");
+                Mapped {
+                    code: Some("E170"),
+                    message: format!(
+                        "{v} receives an owned value from one branch and a borrowed value from another"
+                    ),
+                    helps: vec![
+                        "make all branches agree on whether the value is owned or borrowed"
+                            .to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::FreeUnowned { value } => {
+                let v = value_or(cx, *value, "this value");
+                Mapped {
+                    code: Some("E172"),
+                    message: format!("cannot free {v}, which is not owned"),
+                    helps: vec![
+                        "only owned values can be freed; borrowed and stack values are managed by their owner".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::StackEscapes { value, action } => {
+                let v = value_or(cx, *value, "this local value");
+                let act = dark_action_verb(cx, action);
+                Mapped {
+                    code: Some("E173"),
+                    message: format!("{v} lives on the stack and cannot {act}"),
+                    helps: vec![
+                        "local stack values are freed when this function returns\nborrow it only within this call, or move/copy it to heap storage".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::OverwriteOwned { value, field } => {
+                let v = value_or(cx, *value, "this value");
+                Mapped {
+                    code: Some("E175"),
+                    message: format!("field `{field}` of {v} owns a value, and this overwrites it"),
+                    helps: vec![format!(
+                        "move or drop field `{field}` first before replacing it"
+                    )],
+                    ..Mapped::default()
+                }
+            }
+            Kind::ReturnsLocalView { value, root, why } => {
+                let v = value_or(cx, *value, "this borrow");
+                let r = value_or(cx, *root, "a local value");
+                Mapped {
+                    code: Some("E177"),
+                    message: format!("{v} borrows from {r} and cannot be returned: {why}"),
+                    helps: vec![format!(
+                        "a returned borrow cannot outlive local storage\nreturn {r} by value, or copy the needed data"
+                    )],
+                    ..Mapped::default()
+                }
+            }
+            Kind::ReturnsOtherView { value, root, from } => {
+                let v = value_or(cx, *value, "this borrow");
+                let r = value_or(cx, *root, "another parameter");
+                Mapped {
+                    code: Some("E178"),
+                    message: format!("{v} borrows from {r}, which is not listed in the return borrow set ({from})"),
+                    helps: vec![
+                        "return a borrow of an allowed parameter, or return an owned copy"
+                            .to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::EmptySlot {
+                value,
+                place,
+                certain,
+            } => {
+                let v = value_or(cx, *value, "this value");
+                let state = if *certain {
+                    "is empty"
+                } else {
+                    "may be empty"
+                };
+                Mapped {
+                    code: Some("E179"),
+                    message: format!("{v} {state} at {place}, so it cannot be read"),
+                    helps: vec![
+                        "initialize it on every path before reading, or read it before moving it out".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::SlotStillOwns { value, place, how } => {
+                let v = value_or(cx, *value, "this value");
+                Mapped {
+                    code: Some("E180"),
+                    message: format!("{v} is {how} while {place} still owns a value"),
+                    helps: vec![
+                        "move or drop the owned value stored there first".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::ViewOutlives {
+                value,
+                root,
+                container,
+            } => {
+                let v = value_or(cx, *value, "this borrow");
+                let r = value_or(cx, *root, "a local value");
+                let c = value_or(cx, *container, "this container");
+                Mapped {
+                    code: Some("E181"),
+                    message: format!("{v} borrows from {r}, which does not live long enough to be stored in {c}"),
+                    helps: vec![
+                        "store a borrow of caller-owned data, or move an owned value into the container".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::AliasInAggregate { value, .. } => {
+                let v = value_or(cx, *value, "this value");
+                Mapped {
+                    code: Some("E182"),
+                    message: format!("{v} is placed into the same aggregate twice while one reference can mutate it"),
+                    helps: vec![
+                        "place it only once, or borrow it read-only in both places".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            Kind::RegionMismatch { value, regions } => {
+                let v = value_or(cx, *value, "this value");
+                Mapped {
+                    code: Some("E183"),
+                    message: format!("{v} borrows from a different region than expected ({regions})"),
+                    helps: vec![
+                        "pass a value whose borrow matches the expected region".to_owned(),
+                    ],
+                    ..Mapped::default()
+                }
+            }
+            // Leave IR invariants (`BadMode`) and already-formatted catalog diagnostics (`Raw`) to default rendering.
+            Kind::BadMode(_) | Kind::Raw(_) => return None,
+        };
+
+        for (role, loc) in &report.labels {
+            let (tone, text) = match role {
+                Role::Origin { value, origin } => {
+                    (Tone::Note, dark_origin_text(cx, *value, origin))
+                }
+                Role::Moved { value, action } => {
+                    let v = value_or(cx, *value, "this value");
+                    (Tone::Moved, format!("{v} moved here: {}", dark_action_how(cx, action).0))
+                }
+                Role::FirstUse { value } => {
+                    let v = value_or(cx, *value, "this value");
+                    (Tone::Note, format!("{v} is passed here first"))
+                }
+                Role::OtherUse { value } => {
+                    let v = value_or(cx, *value, "this value");
+                    (Tone::Note, format!("{v} is passed here as an exclusive argument"))
+                }
+                Role::StillUsed { value } => {
+                    let v = value_or(cx, *value, "this borrow");
+                    (Tone::Note, format!("{v} is used here, so the borrow is still active"))
+                }
+                Role::Given { value } => {
+                    let v = value_or(cx, *value, "this value");
+                    let text = match report.kind {
+                        Kind::FreeUnowned { .. } => {
+                            format!("{v} is not owned by this function")
+                        }
+                        _ => format!("{v} is not owned"),
+                    };
+                    (Tone::Note, text)
+                }
+            };
+            mapped.labels.push((tone, *loc, text));
+        }
+
+        Some(mapped)
+    }
+}
+
+/// Attempts to recover a clean, backtick-quoted Dark source name for IR value `v`, walking through
+/// defining ops and transparent address/projection ops when needed. Never returns raw SSA names.
+fn describe_value(cx: &MapCx<'_>, v: ValueId) -> Option<String> {
+    describe_value_depth(cx, v, 0)
+}
+
+/// Strips an assignment RHS from a statement-level source snippet (e.g. `self.readyHead+=1usize`
+/// or `t:=foo` → `self.readyHead` / `t`) while preserving comparisons (`==`, `!=`, `<=`, `>=`).
+fn strip_assignment_rhs(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'=' {
+            let prev = i.checked_sub(1).map(|j| bytes[j]);
+            let next = bytes.get(i + 1).copied();
+            if next == Some(b'=') || matches!(prev, Some(b'=' | b'!' | b'<' | b'>')) {
+                continue;
+            }
+            let cut = match prev {
+                Some(b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b':') => i - 1,
+                _ => i,
+            };
+            let lhs = s[..cut].trim();
+            if !lhs.is_empty() {
+                return lhs;
+            }
+        }
+    }
+    s
+}
+
+fn describe_value_depth(cx: &MapCx<'_>, v: ValueId, depth: u8) -> Option<String> {
+    if depth > 4 {
+        return None;
+    }
+    let clean = |s: String| -> Option<String> {
+        let trimmed = strip_assignment_rhs(s.trim());
+        if trimmed.is_empty() || trimmed.contains('\n') || trimmed.len() > 48 {
+            None
+        } else {
+            Some(format!("`{trimmed}`"))
+        }
+    };
+
+    let val = cx.module.value(v);
+
+    // 1. Direct source location attached to the value.
+    if let Some(name) = cx.loc_text(val.loc).and_then(clean) {
+        return Some(name);
+    }
+
+    // 2. Meaningful user identifier stored on the value (e.g., parameter/local name `self`, `x`).
+    if val.name.is_valid() {
+        let raw = cx.module.get_ident(val.name);
+        if is_user_ident(raw) {
+            return Some(format!("`{raw}`"));
+        }
+    }
+
+    // 3. Defining op's source text, or walk through transparent address/projection ops.
+    if let ValueDef::OpResult { op, .. } = val.def {
+        let op_data = cx.module.op(op);
+        if let Some(name) = cx.loc_text(op_data.loc).and_then(clean) {
+            return Some(name);
+        }
+        let op_name = cx.module.get_string(op_data.name);
+        if matches!(
+            op_name,
+            "llvm.getelementptr"
+                | "memref.field"
+                | "memref.cast"
+                | "memref.subview"
+                | "llvm.load"
+                | "memref.load"
+                | "struct.extract"
+        ) {
+            if let Some(base) = op_data.operands.first() {
+                return describe_value_depth(cx, base.value, depth + 1);
+            }
+        }
+    }
+
+    None
+}
+
+fn value_or(cx: &MapCx<'_>, v: ValueId, fallback: &str) -> String {
+    describe_value(cx, v).unwrap_or_else(|| fallback.to_owned())
+}
+
+/// Returns `true` when `raw` looks like a real Dark identifier rather than a compiler-generated
+/// SSA temporary (`17`, `22`, `r2568`, `a4`, `__tmp`, `foo$12`).
+fn is_user_ident(raw: &str) -> bool {
+    if raw.is_empty() || raw.starts_with("__") || raw.contains('$') {
+        return false;
+    }
+    if raw.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if (raw.starts_with('r') || raw.starts_with('a') || raw.starts_with('t') || raw.starts_with('v'))
+        && raw.len() > 1
+        && raw.bytes().skip(1).all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    raw.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+}
+
+/// Recovers a clean Dark function name for `func`, or `None` for compiler-internal/operator helpers.
+fn dark_symbol_name(cx: &MapCx<'_>, func: Option<dark_lang_dil::parser::ir::ids::OpId>) -> Option<String> {
+    let f = func?;
+    let op = cx.module.op(f);
+    if op.loc.is_valid() {
+        if let Loc::Name(name) = cx.module.location(op.loc) {
+            let s = cx.module.get_string(*name);
+            if !s.is_empty() && !s.starts_with("__") {
+                return Some(format!("`{s}`"));
+            }
+        }
+    }
+    if op.sym_name.is_valid() {
+        let raw = cx.module.get_ident(op.sym_name);
+        let base = raw.split('$').next().unwrap_or(raw);
+        if !base.is_empty() && !base.starts_with("__") {
+            return Some(format!("`{base}`"));
+        }
+    }
+    None
+}
+
+fn dark_mode_word(mode: &str) -> &str {
+    match mode {
+        "borrow" => "borrowed",
+        "mut" => "mutably borrowed",
+        "own" => "owned",
+        "alias" => "shared",
+        "out" => "uninitialized",
+        _ => mode,
+    }
+}
+
+fn dark_mode_noun(mode: &str) -> &str {
+    match mode {
+        "borrow" => "borrowed read-only",
+        "mut" => "mutably borrowed (`inout`)",
+        "alias" => "a shared reference",
+        "stack" => "stack-allocated",
+        "view" => "a borrowed view",
+        "out" => "an `out` parameter",
+        _ => mode,
+    }
+}
+
+fn dark_action_how(cx: &MapCx<'_>, action: &Action) -> (String, String) {
+    match action {
+        Action::Free => (
+            "it was freed".into(),
+            "use it before it is freed".into(),
+        ),
+        Action::GiveToParam { callee, param, .. } => {
+            let n = param + 1;
+            match dark_symbol_name(cx, *callee) {
+                Some(f) => (
+                    format!("{f} took ownership of argument {n}"),
+                    format!("use it before this call, or pass parameter {n} of {f} as `in` if it only reads"),
+                ),
+                None => (
+                    format!("argument {n} took ownership"),
+                    "use it before this call, or borrow it instead".into(),
+                ),
+            }
+        }
+        Action::Return => (
+            "it was returned".into(),
+            "use it before returning it".into(),
+        ),
+        Action::Store(_) => (
+            "it was stored into memory".into(),
+            "use it before storing it".into(),
+        ),
+        Action::PassOn { .. } => (
+            "control flow moved it into another branch".into(),
+            "use it before this branch".into(),
+        ),
+        Action::Cast => (
+            "it was moved into a cast".into(),
+            "use the result of the cast instead".into(),
+        ),
+        Action::Leak => (
+            "its ownership was leaked".into(),
+            "use it before leaking it".into(),
+        ),
+        Action::Pack(op) if op == "struct.unpack" => (
+            "it was destructured into its fields".into(),
+            "use the destructured fields instead".into(),
+        ),
+        Action::Pack(_) => (
+            "it was moved into a struct or aggregate".into(),
+            "use it before moving it in, or borrow it instead".into(),
+        ),
+        Action::Carry(_) => (
+            "it was moved into a loop or block".into(),
+            "use it before the loop or borrow it instead".into(),
+        ),
+        Action::Take { field } => (
+            format!("field `{field}` was moved out of it"),
+            format!("use field `{field}` before moving it out"),
+        ),
+    }
+}
+
+fn dark_action_verb(cx: &MapCx<'_>, action: &Action) -> String {
+    match action {
+        Action::Free => "be freed".into(),
+        Action::GiveToParam { callee, param, .. } => match dark_symbol_name(cx, *callee) {
+            Some(f) => format!("be moved into parameter {} of {f}", param + 1),
+            None => format!("be moved into parameter {}", param + 1),
+        },
+        Action::Return => "be returned as an owned value".into(),
+        Action::Store(_) => "be stored as an owned value".into(),
+        Action::PassOn { .. } => "be moved across branches".into(),
+        Action::Cast => "be moved by a cast".into(),
+        Action::Leak => "be leaked".into(),
+        Action::Pack(_) => "be moved into a struct or aggregate".into(),
+        Action::Take { field } => {
+            if field.starts_with("its ") {
+                format!("be moved out of {field}")
+            } else {
+                format!("be moved out of field `{field}`")
+            }
+        }
+        Action::Carry(_) => "be moved into a loop or block".into(),
+    }
+}
+
+fn dark_origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
+    let n = value_or(cx, value, "this borrow");
+    match origin {
+        Origin::Param { mode, func } => {
+            let fn_part = match dark_symbol_name(cx, Some(*func)) {
+                Some(f) => format!(" of {f}"),
+                None => String::new(),
+            };
+            match *mode {
+                "own" => format!("{n} is owned from here: a `move` parameter{fn_part}"),
+                "borrow" => format!("{n} is borrowed from here: an `in` parameter{fn_part}"),
+                "mut" => format!("{n} is mutably borrowed from here: an `inout` parameter{fn_part}"),
+                "alias" => format!("{n} is shared from here: a parameter{fn_part}"),
+                _ => format!("{n} is uninitialized from here: an `out` parameter{fn_part}"),
+            }
+        }
+        Origin::Alloc => format!("{n} is allocated here"),
+        Origin::Alloca { func } => match dark_symbol_name(cx, Some(*func)) {
+            Some(f) => format!("{n} is a local variable in {f}"),
+            None => format!("{n} is a local variable in this function"),
+        },
+        Origin::CallResult { callee, mode } => {
+            let how = dark_mode_word(mode);
+            match dark_symbol_name(cx, *callee) {
+                Some(f) => format!("{n} is {how} from here (returned by {f})"),
+                None => format!("{n} is {how} from here"),
+            }
+        }
+        Origin::Cast { from, .. } => format!(
+            "{n} refers to the same value as {}",
+            value_or(cx, *from, "this value")
+        ),
+        Origin::Leaked { from } => format!(
+            "{n} is a leaked view of {}",
+            value_or(cx, *from, "this value")
+        ),
+        Origin::Field { from, field, mode } => format!(
+            "{n} is {} from here: field `{field}` of {}",
+            dark_mode_word(mode),
+            value_or(cx, *from, "this value")
+        ),
+        Origin::Aggregate { .. } => format!("{n} is owned from here"),
+        Origin::Window { from, mode } => format!(
+            "{n} is {} from here: a slice/view into {}",
+            dark_mode_word(mode),
+            value_or(cx, *from, "this value")
+        ),
+        Origin::Global => format!("{n} is a global value"),
+        Origin::Slot { from, mode } => format!(
+            "{n} is {} from here: loaded from {}",
+            dark_mode_word(mode),
+            value_or(cx, *from, "this value")
+        ),
+        Origin::Holds => {
+            format!("{n} holds a borrow from here for as long as it is used")
+        }
+        Origin::Taken { from, field } => format!(
+            "{n} is moved out of field `{field}` of {}",
+            value_or(cx, *from, "this value")
+        ),
+        Origin::Extracted { from, field, mode } => format!(
+            "{n} is {} from here: field `{field}` of {}",
+            dark_mode_word(mode),
+            value_or(cx, *from, "this value")
+        ),
+        Origin::BlockArg { from, mode } => format!(
+            "{n} is {} from here (from {})",
+            dark_mode_word(mode),
+            value_or(cx, *from, "this value")
+        ),
+    }
+}
