@@ -1693,8 +1693,20 @@ impl<'a> Checker<'a> {
                 p.mode
             }
         };
-        let fit = if mode_access.is_some() {
-            let (solved, _) = self.instantiate_candidate(f, h, &binders, inst_idx, mode_access)?;
+        let has_closure_or_fn_for_where = !h.where_.is_empty()
+            && args.iter().enumerate().any(|(i, &(an, _))| {
+                h.params.get(i).is_some_and(|p| p.some_fn.is_none() && matches!(self.s.types.get(p.ty), Type::Fn { thin: false, .. }))
+                    && {
+                        let inner = self.unwrap_arg_for_some_fn(an);
+                        matches!(self.tree.kind(inner), K::Closure | K::MoveClosure | K::Fn | K::Block)
+                            || matches!(
+                                self.side.res(inner),
+                                Resolution::Entity(e) if matches!(self.s.entities.get(e).kind, crate::units::entity::EntityKind::Function(_))
+                            )
+                    }
+            });
+        let fit = if mode_access.is_some() || has_closure_or_fn_for_where {
+            let (solved, _) = self.instantiate_candidate(f, h, &binders, inst_idx, mode_access, Some(args))?;
             match solved {
                 Some(fit) => fit,
                 None => return Ok(None),
@@ -1754,7 +1766,7 @@ impl<'a> Checker<'a> {
                     None => return Ok(None),
                 }
             }
-            let (solved, clean) = self.instantiate_candidate(f, h, &key.3, Some(idx), None)?;
+            let (solved, clean) = self.instantiate_candidate(f, h, &key.3, Some(idx), None, Some(args))?;
             if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
                 self.caches.inst_candidates.insert(key, solved.clone());
             }
@@ -1816,7 +1828,7 @@ impl<'a> Checker<'a> {
                     None => return Ok(None),
                 }
             }
-            let (solved, clean) = self.instantiate_candidate(f, h, &key.1, None, None)?;
+            let (solved, clean) = self.instantiate_candidate(f, h, &key.1, None, None, Some(args))?;
             if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
                 self.caches.candidates.insert(key, solved.clone());
             }
@@ -1882,6 +1894,7 @@ impl<'a> Checker<'a> {
         binders: &[Option<TypeId>],
         inst_idx: Option<usize>,
         mode_access: Option<(u16, super::side::ModeSource)>,
+        call_args: Option<&[(NodeId, Val)]>,
     ) -> Result<(Option<Fit>, bool), Visit> {
         let entity = self.s.entities.get(f);
         let mut env = Env::new(entity.file);
@@ -2003,7 +2016,39 @@ impl<'a> Checker<'a> {
                 let given = binders.get(index).copied().flatten().unwrap_or(self.s.types.deferred());
                 env.bind(p.name, CtValue::Type(given));
             } else {
-                env.bind(p.name, CtValue::Typed(ty));
+                // For a fat `fn(...)` parameter checked by `where Send(f.Type)` / `Sync(f.Type)`:
+                // an inline closure literal defers capture verification to `modes.rs::check_send_sync_call`,
+                // and a top-level function entity is captureless (`thin: true`). Opaque `fn(...)` variables
+                // remain `Type::Fn { thin: false }` and are rejected by `Send`/`Sync`.
+                let mut env_ty = ty;
+                if let Some(cargs) = call_args
+                    && let Some(&(an, _)) = cargs.get(index)
+                    && let Type::Fn { params: fp, result: fr, thin: false, contextless } =
+                        self.s.types.get(ty).clone()
+                {
+                    let inner = self.unwrap_arg_for_some_fn(an);
+                    if matches!(self.tree.kind(inner), K::Closure | K::MoveClosure | K::Fn | K::Block) {
+                        env_ty = self.s.types.intern(Type::SomeFn {
+                            owner: self.me,
+                            args: Box::new([]),
+                            closure: Some(inner),
+                            params: fp,
+                            result: fr,
+                        });
+                    } else if matches!(
+                        self.side.res(inner),
+                        Resolution::Entity(e)
+                            if matches!(self.s.entities.get(e).kind, crate::units::entity::EntityKind::Function(_))
+                    ) {
+                        env_ty = self.s.types.intern(Type::Fn {
+                            params: fp,
+                            result: fr,
+                            thin: true,
+                            contextless,
+                        });
+                    }
+                }
+                env.bind(p.name, CtValue::Typed(env_ty));
             }
             if let Some(b) = p.binder {
                 env.bind(b, CtValue::Type(ty));
