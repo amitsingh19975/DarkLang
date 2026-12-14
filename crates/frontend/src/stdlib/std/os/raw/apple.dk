@@ -19,6 +19,7 @@ libc :: @library("c")
 /// > [!SAFETY]
 /// > [`path`] must point to a valid NUL-terminated byte string.
 @unsafe
+@noexit
 @extern(libc, name = "__open", cc = .c)
 open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 
@@ -29,6 +30,7 @@ open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 /// > [!SAFETY]
 /// > [`path`] must point to a valid NUL-terminated byte string.
 @unsafe
+@noexit
 @extern(libc, name = "__openat", cc = .c)
 openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 
@@ -39,6 +41,7 @@ openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 /// > [!SAFETY]
 /// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
 @unsafe
+@noexit
 @extern(libc, name = "__fcntl", cc = .c)
 fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
 
@@ -56,6 +59,7 @@ CLOCK_MONOTONIC :: 6i32
 /// > [!SAFETY]
 /// > The returned pointer is thread-local and must not be shared across threads.
 @unsafe
+@noexit
 @extern(libc, name = "__error", cc = .c)
 errnoPtr :: fn() -> Ptr(i32)
 
@@ -87,6 +91,7 @@ SC_NPROCESSORS_ONLN :: 58i32
 /// > [!SAFETY]
 /// > [`addr`] must point to a valid, 4-byte-aligned 32-bit word that remains alive while parked.
 @unsafe
+@noexit
 @extern(libc, name = "__ulock_wait", cc = .c)
 ulockWait :: fn(operation: u32, addr: Ptr(u32), value: u64, timeoutUs: u32) -> i32
 
@@ -95,6 +100,7 @@ ulockWait :: fn(operation: u32, addr: Ptr(u32), value: u64, timeoutUs: u32) -> i
 /// > [!SAFETY]
 /// > [`addr`] must point to a valid, 4-byte-aligned 32-bit word.
 @unsafe
+@noexit
 @extern(libc, name = "__ulock_wake", cc = .c)
 ulockWake :: fn(operation: u32, addr: Ptr(u32), wakeValue: u64) -> i32
 
@@ -233,5 +239,6 @@ EOPNOTSUPP :: 102i32
 /// > [!SAFETY]
 /// > [`buf`] must be valid for writes of at least [`nbytes`] bytes.
 @unsafe
+@noexit
 @extern(libc, name = "arc4random_buf", cc = .c)
 arc4randomBuf :: fn(buf: Ptr(u8), nbytes: usize)

@@ -204,6 +204,7 @@ Event :: struct {
 /// > [!SAFETY]
 /// > [`iovs`] must point to [`iovsLen`] valid writable [`Iovec`] descriptors and [`nread`] must be valid.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_read", cc = .c)
 fdRead :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, nread: Ptr(usize)) -> u16
 
@@ -212,6 +213,7 @@ fdRead :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, nread: Ptr(usize)) -> u1
 /// > [!SAFETY]
 /// > [`iovs`] must point to [`iovsLen`] valid readable [`Iovec`] descriptors and [`nwritten`] must be valid.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_write", cc = .c)
 fdWrite :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, nwritten: Ptr(usize)) -> u16
 
@@ -220,6 +222,7 @@ fdWrite :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, nwritten: Ptr(usize)) -
 /// > [!SAFETY]
 /// > [`iovs`] must point to [`iovsLen`] valid writable [`Iovec`] descriptors and [`nread`] must be valid.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_pread", cc = .c)
 fdPread :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, offset: u64, nread: Ptr(usize)) -> u16
 
@@ -228,6 +231,7 @@ fdPread :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, offset: u64, nread: Ptr
 /// > [!SAFETY]
 /// > [`iovs`] must point to [`iovsLen`] valid readable [`Iovec`] descriptors and [`nwritten`] must be valid.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_pwrite", cc = .c)
 fdPwrite :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, offset: u64, nwritten: Ptr(usize)) -> u16
 
@@ -236,6 +240,7 @@ fdPwrite :: fn(fd: i32, iovs: Ptr(Iovec), iovsLen: usize, offset: u64, nwritten:
 /// > [!SAFETY]
 /// > [`newoffset`] must point to valid writable `u64` storage.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_seek", cc = .c)
 fdSeek :: fn(fd: i32, offset: i64, whence: u8, newoffset: Ptr(u64)) -> u16
 
@@ -244,6 +249,7 @@ fdSeek :: fn(fd: i32, offset: i64, whence: u8, newoffset: Ptr(u64)) -> u16
 /// > [!SAFETY]
 /// > [`fd`] must be a valid open WASI descriptor not closed twice.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_close", cc = .c)
 fdClose :: fn(fd: i32) -> u16
 
@@ -252,6 +258,7 @@ fdClose :: fn(fd: i32) -> u16
 /// > [!SAFETY]
 /// > [`fd`] must be a valid open WASI descriptor.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_sync", cc = .c)
 fdSync :: fn(fd: i32) -> u16
 
@@ -260,6 +267,7 @@ fdSync :: fn(fd: i32) -> u16
 /// > [!SAFETY]
 /// > [`fd`] must be a valid open writable WASI descriptor.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_filestat_set_size", cc = .c)
 fdFilestatSetSize :: fn(fd: i32, size: u64) -> u16
 
@@ -268,6 +276,7 @@ fdFilestatSetSize :: fn(fd: i32, size: u64) -> u16
 /// > [!SAFETY]
 /// > [`buf`] must point to writable [`Filestat`] storage.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_filestat_get", cc = .c)
 fdFilestatGet :: fn(fd: i32, buf: Ptr(Filestat)) -> u16
 
@@ -276,6 +285,7 @@ fdFilestatGet :: fn(fd: i32, buf: Ptr(Filestat)) -> u16
 /// > [!SAFETY]
 /// > [`buf`] must point to writable [`Prestat`] storage.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_prestat_get", cc = .c)
 fdPrestatGet :: fn(fd: i32, buf: Ptr(Prestat)) -> u16
 
@@ -284,6 +294,7 @@ fdPrestatGet :: fn(fd: i32, buf: Ptr(Prestat)) -> u16
 /// > [!SAFETY]
 /// > [`path`] must be valid for writes of at least [`pathLen`] bytes.
 @unsafe
+@noexit
 @extern(wasi, name = "fd_prestat_dir_name", cc = .c)
 fdPrestatDirName :: fn(fd: i32, path: Ptr(u8), pathLen: usize) -> u16
 
@@ -292,6 +303,7 @@ fdPrestatDirName :: fn(fd: i32, path: Ptr(u8), pathLen: usize) -> u16
 /// > [!SAFETY]
 /// > [`path`] must be readable for [`pathLen`] bytes and [`openedFd`] must be writable.
 @unsafe
+@noexit
 @extern(wasi, name = "path_open", cc = .c)
 pathOpen :: fn(
     dirfd: i32,
@@ -310,6 +322,7 @@ pathOpen :: fn(
 /// > [!SAFETY]
 /// > [`path`] must be readable for [`pathLen`] bytes and [`buf`] must be writable.
 @unsafe
+@noexit
 @extern(wasi, name = "path_filestat_get", cc = .c)
 pathFilestatGet :: fn(dirfd: i32, flags: u32, path: Ptr(u8), pathLen: usize, buf: Ptr(Filestat)) -> u16
 
@@ -318,6 +331,7 @@ pathFilestatGet :: fn(dirfd: i32, flags: u32, path: Ptr(u8), pathLen: usize, buf
 /// > [!SAFETY]
 /// > [`path`] must be readable for [`pathLen`] bytes.
 @unsafe
+@noexit
 @extern(wasi, name = "path_create_directory", cc = .c)
 pathCreateDirectory :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
 
@@ -326,6 +340,7 @@ pathCreateDirectory :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
 /// > [!SAFETY]
 /// > [`path`] must be readable for [`pathLen`] bytes.
 @unsafe
+@noexit
 @extern(wasi, name = "path_remove_directory", cc = .c)
 pathRemoveDirectory :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
 
@@ -334,6 +349,7 @@ pathRemoveDirectory :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
 /// > [!SAFETY]
 /// > [`path`] must be readable for [`pathLen`] bytes.
 @unsafe
+@noexit
 @extern(wasi, name = "path_unlink_file", cc = .c)
 pathUnlinkFile :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
 
@@ -342,6 +358,7 @@ pathUnlinkFile :: fn(dirfd: i32, path: Ptr(u8), pathLen: usize) -> u16
 /// > [!SAFETY]
 /// > [`oldPath`] and [`newPath`] must be readable for their respective lengths.
 @unsafe
+@noexit
 @extern(wasi, name = "path_rename", cc = .c)
 pathRename :: fn(
     oldFd: i32,
@@ -357,6 +374,7 @@ pathRename :: fn(
 /// > [!SAFETY]
 /// > [`time`] must point to writable `u64` storage.
 @unsafe
+@noexit
 @extern(wasi, name = "clock_time_get", cc = .c)
 clockTimeGet :: fn(clockId: u32, precision: u64, time: Ptr(u64)) -> u16
 
@@ -365,6 +383,7 @@ clockTimeGet :: fn(clockId: u32, precision: u64, time: Ptr(u64)) -> u16
 /// > [!SAFETY]
 /// > [`inSub`], [`outEv`], and [`nevents`] must point to valid memory for [`nsubscriptions`] items.
 @unsafe
+@noexit
 @extern(wasi, name = "poll_oneoff", cc = .c)
 pollOneoff :: fn(
     inSub: Ptr(SubscriptionClock),
@@ -378,6 +397,7 @@ pollOneoff :: fn(
 /// > [!SAFETY]
 /// > [`count`] and [`bufSize`] must point to writable `usize` storage.
 @unsafe
+@noexit
 @extern(wasi, name = "environ_sizes_get", cc = .c)
 environSizesGet :: fn(count: Ptr(usize), bufSize: Ptr(usize)) -> u16
 
@@ -386,6 +406,7 @@ environSizesGet :: fn(count: Ptr(usize), bufSize: Ptr(usize)) -> u16
 /// > [!SAFETY]
 /// > [`environ`] and [`environBuf`] must be large enough for the sizes returned by [`environSizesGet`].
 @unsafe
+@noexit
 @extern(wasi, name = "environ_get", cc = .c)
 environGet :: fn(environ: Ptr(Ptr(u8)), environBuf: Ptr(u8)) -> u16
 
@@ -402,6 +423,7 @@ procExit :: fn(rval: u32)
 /// > [!SAFETY]
 /// > [`buf`] must be valid for writes of [`bufLen`] bytes.
 @unsafe
+@noexit
 @extern(wasi, name = "random_get", cc = .c)
 randomGet :: fn(buf: Ptr(u8), bufLen: usize) -> u16
 
@@ -410,5 +432,6 @@ randomGet :: fn(buf: Ptr(u8), bufLen: usize) -> u16
 /// > [!SAFETY]
 /// > Always safe to invoke on WASI targets.
 @unsafe
+@noexit
 @extern(wasi, name = "sched_yield", cc = .c)
 schedYield :: fn() -> u16

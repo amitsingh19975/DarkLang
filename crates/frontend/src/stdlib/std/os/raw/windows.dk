@@ -27,6 +27,7 @@ FILE_TYPE_CHAR :: 2u32
 /// > [!SAFETY]
 /// > The returned handle is owned by the process and must not be closed unless replaced.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetStdHandle", cc = .c)
 GetStdHandle :: fn(nStdHandle: u32) -> Ptr(u8)
 
@@ -38,6 +39,7 @@ GetStdHandle :: fn(nStdHandle: u32) -> Ptr(u8)
 /// > [`lpBuffer`] must be valid for writes of [`nNumberOfBytesToRead`] bytes, and [`lpNumberOfBytesRead`]
 /// > must be valid for writing a `u32` (or null only when [`lpOverlapped`] is non-null).
 @unsafe
+@noexit
 @extern(kernel32, name = "ReadFile", cc = .c)
 ReadFile :: fn(
     hFile: Ptr(u8),
@@ -55,6 +57,7 @@ ReadFile :: fn(
 /// > [`lpBuffer`] must be valid for reads of [`nNumberOfBytesToWrite`] bytes, and [`lpNumberOfBytesWritten`]
 /// > must be valid for writing a `u32` (or null only when [`lpOverlapped`] is non-null).
 @unsafe
+@noexit
 @extern(kernel32, name = "WriteFile", cc = .c)
 WriteFile :: fn(
     hFile: Ptr(u8),
@@ -71,6 +74,7 @@ WriteFile :: fn(
 /// > [!SAFETY]
 /// > [`hObject`] must be a valid owned handle and must not be used or closed again afterwards.
 @unsafe
+@noexit
 @extern(kernel32, name = "CloseHandle", cc = .c)
 CloseHandle :: fn(hObject: Ptr(u8)) -> i32
 
@@ -81,6 +85,7 @@ CloseHandle :: fn(hObject: Ptr(u8)) -> i32
 /// > [!SAFETY]
 /// > [`hFile`] must be a valid open file handle.
 @unsafe
+@noexit
 @extern(kernel32, name = "FlushFileBuffers", cc = .c)
 FlushFileBuffers :: fn(hFile: Ptr(u8)) -> i32
 
@@ -89,6 +94,7 @@ FlushFileBuffers :: fn(hFile: Ptr(u8)) -> i32
 /// > [!SAFETY]
 /// > [`hFile`] must be a valid open handle.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetFileType", cc = .c)
 GetFileType :: fn(hFile: Ptr(u8)) -> u32
 
@@ -100,6 +106,7 @@ ENABLE_VIRTUAL_TERMINAL_PROCESSING :: 0x0004u32
 /// > [!SAFETY]
 /// > [`hConsoleHandle`] must be a valid console handle and [`lpMode`] valid for writing a `u32`.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetConsoleMode", cc = .c)
 GetConsoleMode :: fn(hConsoleHandle: Ptr(u8), lpMode: Ptr(u32)) -> i32
 
@@ -108,6 +115,7 @@ GetConsoleMode :: fn(hConsoleHandle: Ptr(u8), lpMode: Ptr(u32)) -> i32
 /// > [!SAFETY]
 /// > [`hConsoleHandle`] must be a valid console handle.
 @unsafe
+@noexit
 @extern(kernel32, name = "SetConsoleMode", cc = .c)
 SetConsoleMode :: fn(hConsoleHandle: Ptr(u8), dwMode: u32) -> i32
 
@@ -116,6 +124,7 @@ SetConsoleMode :: fn(hConsoleHandle: Ptr(u8), dwMode: u32) -> i32
 /// > [!SAFETY]
 /// > [`lpName`] must be NUL-terminated and [`lpBuffer`] valid for writes of [`nSize`] bytes.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetEnvironmentVariableA", cc = .c)
 GetEnvironmentVariableA :: fn(lpName: Ptr(u8), lpBuffer: Ptr(u8), nSize: u32) -> u32
 
@@ -124,6 +133,7 @@ GetEnvironmentVariableA :: fn(lpName: Ptr(u8), lpBuffer: Ptr(u8), nSize: u32) ->
 /// > [!SAFETY]
 /// > [`lpPerformanceCount`] must be valid for writing an `i64`.
 @unsafe
+@noexit
 @extern(kernel32, name = "QueryPerformanceCounter", cc = .c)
 QueryPerformanceCounter :: fn(lpPerformanceCount: Ptr(i64)) -> i32
 
@@ -132,6 +142,7 @@ QueryPerformanceCounter :: fn(lpPerformanceCount: Ptr(i64)) -> i32
 /// > [!SAFETY]
 /// > [`lpFrequency`] must be valid for writing an `i64`.
 @unsafe
+@noexit
 @extern(kernel32, name = "QueryPerformanceFrequency", cc = .c)
 QueryPerformanceFrequency :: fn(lpFrequency: Ptr(i64)) -> i32
 
@@ -140,6 +151,7 @@ QueryPerformanceFrequency :: fn(lpFrequency: Ptr(i64)) -> i32
 /// > [!SAFETY]
 /// > [`lpSystemTimeAsFileTime`] must be valid for writing a `u64`.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetSystemTimePreciseAsFileTime", cc = .c)
 GetSystemTimePreciseAsFileTime :: fn(lpSystemTimeAsFileTime: Ptr(u64)) -> ()
 
@@ -148,6 +160,7 @@ GetSystemTimePreciseAsFileTime :: fn(lpSystemTimeAsFileTime: Ptr(u64)) -> ()
 /// > [!SAFETY]
 /// > Always safe to invoke on Windows.
 @unsafe
+@noexit
 @extern(kernel32, name = "Sleep", cc = .c)
 Sleep :: fn(dwMilliseconds: u32) -> ()
 
@@ -156,6 +169,7 @@ Sleep :: fn(dwMilliseconds: u32) -> ()
 /// > [!SAFETY]
 /// > Only meaningful immediately after a failing Win32 API call on the same thread.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetLastError", cc = .c)
 GetLastError :: fn() -> u32
 
@@ -174,6 +188,7 @@ ERROR_TIMEOUT :: 1460u32
 /// > [!SAFETY]
 /// > [`address`] and [`compareAddress`] must point to valid storage of [`addressSize`] bytes.
 @unsafe
+@noexit
 @extern(synchLib, name = "WaitOnAddress", cc = .c)
 WaitOnAddress :: fn(
     address: Ptr(u8),
@@ -187,6 +202,7 @@ WaitOnAddress :: fn(
 /// > [!SAFETY]
 /// > [`address`] must be a valid address passed to [`WaitOnAddress`].
 @unsafe
+@noexit
 @extern(synchLib, name = "WakeByAddressSingle", cc = .c)
 WakeByAddressSingle :: fn(address: Ptr(u8))
 
@@ -195,6 +211,7 @@ WakeByAddressSingle :: fn(address: Ptr(u8))
 /// > [!SAFETY]
 /// > [`address`] must be a valid address passed to [`WaitOnAddress`].
 @unsafe
+@noexit
 @extern(synchLib, name = "WakeByAddressAll", cc = .c)
 WakeByAddressAll :: fn(address: Ptr(u8))
 
@@ -203,6 +220,7 @@ WakeByAddressAll :: fn(address: Ptr(u8))
 /// > [!SAFETY]
 /// > [`lpParameter`] must remain valid for as long as [`lpStartAddress`] accesses it.
 @unsafe
+@noexit
 @extern(kernel32, name = "CreateThread", cc = .c)
 CreateThread :: fn(
     lpThreadAttributes: Ptr(u8),
@@ -218,6 +236,7 @@ CreateThread :: fn(
 /// > [!SAFETY]
 /// > [`hHandle`] must be a valid waitable Win32 handle.
 @unsafe
+@noexit
 @extern(kernel32, name = "WaitForSingleObject", cc = .c)
 WaitForSingleObject :: fn(hHandle: Ptr(u8), dwMilliseconds: u32) -> u32
 
@@ -226,6 +245,7 @@ WaitForSingleObject :: fn(hHandle: Ptr(u8), dwMilliseconds: u32) -> u32
 /// > [!SAFETY]
 /// > Always safe to invoke on Windows.
 @unsafe
+@noexit
 @extern(kernel32, name = "SwitchToThread", cc = .c)
 SwitchToThread :: fn() -> i32
 
@@ -236,6 +256,7 @@ SwitchToThread :: fn() -> i32
 /// > [!SAFETY]
 /// > Always safe to invoke on Windows.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetCurrentProcessId", cc = .c)
 GetCurrentProcessId :: fn() -> u32
 
@@ -252,6 +273,7 @@ ExitProcess :: fn(uExitCode: u32)
 /// > [!SAFETY]
 /// > [`lpName`] must be NUL-terminated and [`lpValue`] must be NUL-terminated or null.
 @unsafe
+@noexit
 @extern(kernel32, name = "SetEnvironmentVariableA", cc = .c)
 SetEnvironmentVariableA :: fn(lpName: Ptr(u8), lpValue: Ptr(u8)) -> i32
 
@@ -260,6 +282,7 @@ SetEnvironmentVariableA :: fn(lpName: Ptr(u8), lpValue: Ptr(u8)) -> i32
 /// > [!SAFETY]
 /// > [`lpBuffer`] must be writable for at least [`nBufferLength`] bytes.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetCurrentDirectoryA", cc = .c)
 GetCurrentDirectoryA :: fn(nBufferLength: u32, lpBuffer: Ptr(u8)) -> u32
 
@@ -268,6 +291,7 @@ GetCurrentDirectoryA :: fn(nBufferLength: u32, lpBuffer: Ptr(u8)) -> u32
 /// > [!SAFETY]
 /// > [`lpPathName`] must be NUL-terminated.
 @unsafe
+@noexit
 @extern(kernel32, name = "SetCurrentDirectoryA", cc = .c)
 SetCurrentDirectoryA :: fn(lpPathName: Ptr(u8)) -> i32
 
@@ -276,6 +300,7 @@ SetCurrentDirectoryA :: fn(lpPathName: Ptr(u8)) -> i32
 /// > [!SAFETY]
 /// > [`lpBuffer`] must be writable for at least [`nBufferLength`] bytes.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetTempPathA", cc = .c)
 GetTempPathA :: fn(nBufferLength: u32, lpBuffer: Ptr(u8)) -> u32
 
@@ -284,6 +309,7 @@ GetTempPathA :: fn(nBufferLength: u32, lpBuffer: Ptr(u8)) -> u32
 /// > [!SAFETY]
 /// > [`lpFilename`] must be writable for at least [`nSize`] bytes.
 @unsafe
+@noexit
 @extern(kernel32, name = "GetModuleFileNameA", cc = .c)
 GetModuleFileNameA :: fn(hModule: Ptr(u8), lpFilename: Ptr(u8), nSize: u32) -> u32
 
@@ -300,5 +326,6 @@ BCRYPT_USE_SYSTEM_PREFERRED_RNG :: 2u32
 /// > [!SAFETY]
 /// > [`pbBuffer`] must be valid for writes of at least [`cbBuffer`] bytes.
 @unsafe
+@noexit
 @extern(bcryptLib, name = "BCryptGenRandom", cc = .c)
 BCryptGenRandom :: fn(hAlgorithm: Ptr(u8), pbBuffer: Ptr(u8), cbBuffer: u32, dwFlags: u32) -> i32

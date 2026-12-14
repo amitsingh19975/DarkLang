@@ -14,6 +14,7 @@ libc :: @library("c")
 /// > [!SAFETY]
 /// > [`path`] must point to a valid NUL-terminated byte string.
 @unsafe
+@noexit
 @extern(libc, name = "open", cc = .c)
 open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 
@@ -22,6 +23,7 @@ open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 /// > [!SAFETY]
 /// > [`path`] must point to a valid NUL-terminated byte string.
 @unsafe
+@noexit
 @extern(libc, name = "openat", cc = .c)
 openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 
@@ -30,6 +32,7 @@ openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 /// > [!SAFETY]
 /// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
 @unsafe
+@noexit
 @extern(libc, name = "fcntl", cc = .c)
 fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
 
@@ -39,6 +42,7 @@ using #if target().os == .netbsd || target().os == .openbsd {
     /// > [!SAFETY]
     /// > The returned pointer is thread-local and must not be shared across threads.
     @unsafe
+    @noexit
     @extern(libc, name = "__errno", cc = .c)
     errnoPtr :: fn() -> Ptr(i32)
 } else {
@@ -47,6 +51,7 @@ using #if target().os == .netbsd || target().os == .openbsd {
     /// > [!SAFETY]
     /// > The returned pointer is thread-local and must not be shared across threads.
     @unsafe
+    @noexit
     @extern(libc, name = "__error", cc = .c)
     errnoPtr :: fn() -> Ptr(i32)
 }
@@ -212,5 +217,6 @@ ECANCELED :: 85i32
 /// > [!SAFETY]
 /// > [`buf`] must be valid for writes of at least [`nbytes`] bytes.
 @unsafe
+@noexit
 @extern(libc, name = "arc4random_buf", cc = .c)
 arc4randomBuf :: fn(buf: Ptr(u8), nbytes: usize)

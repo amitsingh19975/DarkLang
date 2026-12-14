@@ -34,6 +34,7 @@ libc :: @library("c")
 /// The value of the environment variable `name` (NUL-terminated), or a null pointer.
 @private(file)
 @unsafe
+@noexit
 @extern(libc, name = "getenv", cc = .c)
 getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
 
