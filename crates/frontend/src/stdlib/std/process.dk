@@ -192,7 +192,7 @@ using #if target().isUnix() && info().linkLibc {
             dst.reserve(4096usize)
         }
         spare := dst.spareCapacity()
-        while true {
+        for {
             n := unsafe { raw.read(fd, spare.asPtr().cast(u8), spare.len()) }
             if n >= 0 {
                 got := n.to(usize, .wrap)
@@ -314,7 +314,7 @@ using #if target().isUnix() && info().linkLibc {
                 return .ok(ExitStatus.{ raw = self.cachedStatus })
             }
             st: i32 = 0i32
-            while true {
+            for {
                 rc := unsafe { raw.waitpid(self.pidVal, Ptr.of(st), 0i32) }
                 if rc >= 0i32 {
                     self.reaped = true
@@ -524,7 +524,7 @@ using #if target().isUnix() && info().linkLibc {
                         parentEnv := unsafe { raw.nsGetEnviron().read() }
                         if parentEnv.addr() != 0u64 {
                             ei: usize = 0usize
-                            while true {
+                            for {
                                 rawAddr := unsafe { parentEnv.cast(usize).add(ei).read() }
                                 if rawAddr == 0usize {
                                     break

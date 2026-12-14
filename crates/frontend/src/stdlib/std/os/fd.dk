@@ -134,7 +134,7 @@ using #if target().isUnix() && info().linkLibc {
             if dst.len() == 0 {
                 return .ok(Slice(u8).empty())
             }
-            while true {
+            for {
                 n := unsafe { raw.read(self.rawVal, dst.asPtr(), dst.len()) }
                 if n >= 0 {
                     return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
@@ -154,7 +154,7 @@ using #if target().isUnix() && info().linkLibc {
             if bytes.len() == 0 {
                 return .ok(0usize)
             }
-            while true {
+            for {
                 n := unsafe { raw.write(self.rawVal, bytes.asPtr(), bytes.len()) }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
@@ -197,7 +197,7 @@ using #if target().isUnix() && info().linkLibc {
                 iovs[i] = raw.IoVec.{ base = sl.asPtr(), len = sl.len() }
                 i = i +% 1usize
             }
-            while true {
+            for {
                 n := unsafe {
                     raw.writev(self.rawVal, Ptr.of(iovs).cast(raw.IoVec), count.to(i32, .wrap))
                 }
@@ -220,7 +220,7 @@ using #if target().isUnix() && info().linkLibc {
             if offset > 0x7FFF_FFFF_FFFF_FFFFu64 {
                 return .err(OsError.ofKind(.invalidInput))
             }
-            while true {
+            for {
                 n := unsafe {
                     raw.pread(self.rawVal, buf.asPtr(), buf.len(), offset.to(i64, .wrap))
                 }
@@ -243,7 +243,7 @@ using #if target().isUnix() && info().linkLibc {
             if offset > 0x7FFF_FFFF_FFFF_FFFFu64 {
                 return .err(OsError.ofKind(.invalidInput))
             }
-            while true {
+            for {
                 n := unsafe {
                     raw.pwrite(self.rawVal, bytes.asPtr(), bytes.len(), offset.to(i64, .wrap))
                 }
@@ -288,7 +288,7 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Flushes modified file data and metadata to stable storage (`fsync`), retrying on `EINTR`.
         sync :: fn(in self) -> Result((), OsError) {
-            while true {
+            for {
                 rc := unsafe { raw.fsync(self.rawVal) }
                 if rc == 0 {
                     return .ok(())
@@ -306,7 +306,7 @@ using #if target().isUnix() && info().linkLibc {
             if length > 0x7FFF_FFFF_FFFF_FFFFu64 {
                 return .err(OsError.ofKind(.invalidInput))
             }
-            while true {
+            for {
                 rc := unsafe { raw.ftruncate(self.rawVal, length.to(i64, .wrap)) }
                 if rc == 0 {
                     return .ok(())
@@ -325,7 +325,7 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Duplicates this descriptor with `FD_CLOEXEC` set atomically (`F_DUPFD_CLOEXEC`).
         dup :: fn(in self) -> Result(OwnedFd, OsError) {
-            while true {
+            for {
                 fd := unsafe { raw.fcntl(self.rawVal, raw.F_DUPFD_CLOEXEC, 0isize) }
                 if fd >= 0 {
                     return .ok(OwnedFd.{ rawVal = fd })

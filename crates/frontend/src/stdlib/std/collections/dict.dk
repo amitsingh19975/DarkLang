@@ -352,7 +352,7 @@ extend Dict($K, $V) {
                     tag := h2Tag(h)
                     pos := h.to(usize) & capMask
                     stride: usize = 0
-                    while true {
+                    for {
                         emptyMask := matchEmpty(self.ctrl, pos)
                         if emptyMask != 0 {
                             slot := (pos + (emptyMask.trailingZeros().to(usize) >> SLOT_SHIFT)) & capMask
@@ -390,7 +390,7 @@ extend Dict($K, $V) {
         tag := h2Tag(h)
         pos := h.to(usize) & capMask
         stride: usize = 0
-        while true {
+        for {
             m := matchTag(self.ctrl, pos, tag)
             while m != 0 {
                 bit := m.trailingZeros().to(usize) >> SLOT_SHIFT
@@ -454,7 +454,7 @@ extend Dict($K, $V) {
         stride: usize = 0
         firstFree: usize = NOT_FOUND
 
-        while true {
+        for {
             m := matchTag(self.ctrl, pos, tag)
             while m != 0 {
                 bit := m.trailingZeros().to(usize) >> SLOT_SHIFT

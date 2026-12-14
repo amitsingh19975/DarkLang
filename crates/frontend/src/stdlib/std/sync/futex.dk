@@ -182,3 +182,12 @@ wakeAll :: fn(atom: in Atomic(u32)) {
         unsafe { raw.WakeByAddressAll(addr.cast(u8)) }
     }
 }
+
+/// Consumes one unit of the cooperative async execution budget when running inside `std.async.run`.
+/// Zero-cost no-op outside an async runtime.
+@inline
+consumeBudget :: fn() {
+    if async.isActive() {
+        async.consumeBudget()
+    }
+}

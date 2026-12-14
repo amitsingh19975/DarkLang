@@ -180,6 +180,13 @@ AsyncRuntime :: struct: ~Copy, ~Move {
     currentTask: Option(Ptr(u8)),
     ready: Vec(Ptr(u8)),
     readyHead: usize,
+    /// Bounded 1-element LIFO handoff slot (Go `runnext` / Tokio LIFO slot) for hot task/sync handoffs.
+    lifoSlot: Option(Ptr(u8)),
+    lifoStreak: u8,
+    /// Periodic event-poll tick counter (polls remote queue / timers / reactor every 61 steps).
+    tick: u32,
+    /// Cooperative per-step execution budget (reset to 128 in `stepTask`).
+    coopBudget: u16,
     timers: Vec(TimerEntry),
     ioWaiters: Vec(IoWaiter),
     addrWaiters: Vec(AddrWaiter),
@@ -238,6 +245,10 @@ extend AsyncRuntime {
         currentTask = .none,
         ready = Vec(Ptr(u8)).new(),
         readyHead = 0usize,
+        lifoSlot = .none,
+        lifoStreak = 0u8,
+        tick = 0u32,
+        coopBudget = 128u16,
         timers = Vec(TimerEntry).new(),
         ioWaiters = Vec(IoWaiter).new(),
         addrWaiters = Vec(AddrWaiter).new(),
@@ -253,7 +264,7 @@ extend AsyncRuntime {
         pool128 = 0u64,
     }
 
-    /// Idempotently enqueues `task` onto the ready queue (a task is never queued twice).
+    /// Idempotently enqueues `task` onto the FIFO ready queue (a task is never queued twice).
     @private(file)
     enqueue :: fn(inout self, task: Ptr(u8)) {
         t := task.cast(AsyncTask)
@@ -264,20 +275,52 @@ extend AsyncRuntime {
         self.ready.push(task)
     }
 
+    /// Idempotently places `task` into the 1-element LIFO handoff slot for immediate locality,
+    /// demoting any previous occupant to the FIFO ready queue so nothing is ever lost.
+    @private(file)
+    enqueueLifo :: fn(inout self, task: Ptr(u8)) {
+        t := task.cast(AsyncTask)
+        if unsafe { t.*.done } || unsafe { t.*.queued } {
+            return
+        }
+        unsafe { t.*.queued = true }
+        if self.lifoSlot is .some(prev) {
+            self.ready.push(prev)
+        }
+        self.lifoSlot = .some(task)
+    }
+
+    @private(file)
+    @inline
+    hasReady :: fn(in self) -> bool = self.lifoSlot.isSome() || self.readyHead < self.ready.len()
+
     @private(file)
     dequeue :: fn(inout self) -> Option(Ptr(u8)) {
-        if self.readyHead >= self.ready.len() {
-            if self.ready.len() > 0usize {
-                self.ready.clear()
-            }
-            self.readyHead = 0usize
-            return .none
+        // Take the LIFO handoff slot up to 8 consecutive times before yielding to FIFO fairness.
+        if self.lifoStreak < 8u8 && self.lifoSlot is .some(task) {
+            self.lifoSlot = .none
+            self.lifoStreak += 1u8
+            unsafe { task.cast(AsyncTask).*.queued = false }
+            return .some(task)
         }
-        idx := self.readyHead
-        self.readyHead += 1usize
-        task := self.ready[idx]
-        unsafe { task.cast(AsyncTask).*.queued = false }
-        return .some(task)
+        self.lifoStreak = 0u8
+        if self.readyHead < self.ready.len() {
+            idx := self.readyHead
+            self.readyHead += 1usize
+            task := self.ready[idx]
+            unsafe { task.cast(AsyncTask).*.queued = false }
+            return .some(task)
+        }
+        if self.ready.len() > 0usize {
+            self.ready.clear()
+        }
+        self.readyHead = 0usize
+        if self.lifoSlot is .some(task) {
+            self.lifoSlot = .none
+            unsafe { task.cast(AsyncTask).*.queued = false }
+            return .some(task)
+        }
+        return .none
     }
 
     /// Pushes a timer onto the binary min-heap (O(log N)).
@@ -423,7 +466,7 @@ extend AsyncRuntime {
             w := self.addrWaiters[i]
             if w.addr == addr {
                 self.removeAddrWaiterAt(i)
-                self.enqueue(unsafe { Ptr(u8).fromAddr(w.taskAddr) })
+                self.enqueueLifo(unsafe { Ptr(u8).fromAddr(w.taskAddr) })
                 return
             }
             i += 1usize
@@ -623,6 +666,88 @@ extend AsyncRuntime {
         self.drainWakePipe()
     }
 
+    /// Non-blocking poll of remote worker completions, expired timers, and ready OS I/O events.
+    /// Invoked periodically every 61 scheduler steps so busy yielding tasks cannot starve I/O,
+    /// timers, or offloaded `Pool`/`spawnBlocking` jobs.
+    @private(file)
+    pollEventsNonBlocking :: fn(inout self) {
+        self.drainRemote()
+        if self.timers.len() > 0usize {
+            self.drainExpiredTimers(Instant.now().rawNanos())
+        }
+        if self.ioWaiters.len() == 0usize {
+            return
+        }
+        #if (target().isApple() || target().isBsd()) && info().linkLibc {
+            if self.reactorFd >= 0i32 {
+                events := Uninit([32]raw.Kevent).uninit()
+                evPtr := Ptr.of(events).cast(raw.Kevent)
+                zeroTs := raw.Timespec.{ sec = 0i64, nsec = 0i64 }
+                n := unsafe {
+                    raw.kevent(
+                        self.reactorFd,
+                        0usize,
+                        0i32,
+                        evPtr.addr().to(usize, .wrap),
+                        32i32,
+                        Ptr.of(zeroTs).addr().to(usize, .wrap),
+                    )
+                }
+                if n > 0i32 {
+                    k: usize = 0usize
+                    cnt := n.to(usize, .wrap)
+                    while k < cnt {
+                        ev := unsafe { evPtr.add(k).read() }
+                        self.wakeIoTaskAddr(ev.udata.to(u64))
+                        k += 1usize
+                    }
+                }
+            }
+        } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+            if self.reactorFd >= 0i32 {
+                events := Uninit([32]raw.EpollEvent).uninit()
+                evPtr := Ptr.of(events).cast(raw.EpollEvent)
+                n := unsafe { raw.epollWait(self.reactorFd, evPtr, 32i32, 0i32) }
+                if n > 0i32 {
+                    k: usize = 0usize
+                    cnt := n.to(usize, .wrap)
+                    while k < cnt {
+                        ev := unsafe { evPtr.add(k).read() }
+                        #if target().arch == .x86_64 {
+                            tag := ev.dataLo.to(u64) | (ev.dataHi.to(u64) << 32u64)
+                        } else {
+                            tag := ev.data
+                        }
+                        self.wakeIoTaskAddr(tag)
+                        k += 1usize
+                    }
+                }
+            }
+        } else #if target().isUnix() && info().linkLibc {
+            count := self.ioWaiters.len()
+            pfds := Vec(raw.PollFd).withCapacity(count)
+            k: usize = 0usize
+            while k < count {
+                w := self.ioWaiters[k]
+                ev: i16 = if w.writable { raw.POLLOUT } else { raw.POLLIN }
+                pfds.push(raw.PollFd.{ fd = w.fd, events = ev, revents = 0i16 })
+                k += 1usize
+            }
+            n := unsafe { raw.poll(pfds.asPtr(), count.to(u32, .wrap), 0i32) }
+            if n > 0i32 {
+                idx: usize = count
+                while idx > 0usize {
+                    idx -= 1usize
+                    if pfds[idx].revents != 0i16 {
+                        addr := self.ioWaiters[idx].taskAddr
+                        self.removeIoWaiterAt(idx)
+                        self.enqueue(unsafe { Ptr(u8).fromAddr(addr) })
+                    }
+                }
+            }
+        }
+    }
+
     /// Blocks in the OS reactor or timer sleep until at least one timer expires, I/O becomes ready,
     /// or a remote worker thread wakes a task.
     /// Returns `false` if there are no pending timers, I/O waiters, or remote jobs at all.
@@ -644,7 +769,7 @@ extend AsyncRuntime {
                 break
             }
         }
-        if self.readyHead < self.ready.len() {
+        if self.hasReady() {
             return true
         }
         hasTimers := self.timers.len() > 0usize
@@ -657,7 +782,7 @@ extend AsyncRuntime {
         nowNs := Instant.now().rawNanos()
         if hasTimers {
             self.drainExpiredTimers(nowNs)
-            if self.readyHead < self.ready.len() {
+            if self.hasReady() {
                 return true
             }
         }
@@ -816,7 +941,7 @@ extend AsyncRuntime {
         unsafe { task.*.done = true }
         if unsafe { task.*.waiter } is .some(w) {
             unsafe { task.*.waiter = .none }
-            self.enqueue(w)
+            self.enqueueLifo(w)
         }
     }
 
@@ -830,7 +955,10 @@ extend AsyncRuntime {
             return
         }
         prevTask := unsafe { rt.*.currentTask }
-        unsafe { rt.*.currentTask = .some(taskPtr) }
+        unsafe {
+            rt.*.currentTask = .some(taskPtr)
+            rt.*.coopBudget = 128u16
+        }
         while unsafe { task.*.frameLen() } > 0usize {
             entry := match unsafe { task.*.popFrame() } {
                 .some(e) => e,
@@ -1204,6 +1332,31 @@ wakeAllAddr :: fn(addr: u64) {
     }
 }
 
+/// Consumes one unit of the current task's cooperative execution budget (128 ops per turn).
+///
+/// When the budget reaches zero inside [`run`], cooperatively yields to the back of the FIFO
+/// ready queue so tight loops of immediately-ready I/O or sync operations cannot starve sibling
+/// tasks, timers, or sockets. Outside [`run`], returns immediately.
+consumeBudget :: fn() {
+    rtPtr := match context.asyncRuntime {
+        .some(p) => p,
+        .none => return,
+    }
+    rt := rtPtr.cast(AsyncRuntime)
+    rem := unsafe { rt.*.coopBudget }
+    if rem > 1u16 {
+        unsafe { rt.*.coopBudget = rem - 1u16 }
+        return
+    }
+    unsafe {
+        rt.*.coopBudget = 128u16
+        rt.*.parked = false
+    }
+    #ir -> () {
+        coro.suspend
+    }
+}
+
 /// Executes [`body`] on a stackless cooperative async runtime until completion and returns its result.
 run :: fn(body: fn() -> $R) -> R {
     rt := AsyncRuntime.new()
@@ -1233,6 +1386,11 @@ run :: fn(body: fn() -> $R) -> R {
     rt.parked = false
 
     while !rootTask.done {
+        rt.tick += 1u32
+        if rt.tick >= 61u32 {
+            rt.tick = 0u32
+            rt.pollEventsNonBlocking()
+        }
         match rt.dequeue() {
             .some(nextTask) => AsyncRuntime.stepTask(Ptr.of(rt), nextTask),
             .none => {
@@ -2001,5 +2159,58 @@ runMulti :: fn(workers: usize, body: fn(in Pool) -> $R) -> R {
     pool := Pool.new(workers)
     return run {
         body(pool)
+    }
+}
+
+/// Runs [`shards`] independent thread-per-core async runtimes in parallel (`0` defaults to
+/// `thread.availableParallelism()`), invoking `body(shardId)` inside each shard's own lock-free
+/// [`run`] event loop and returning all shard results in order `0..shards`.
+///
+/// Each shard owns its own OS reactor (`kqueue`/`epoll`), timer wheel, slab frame pool, and ready
+/// queue with zero cross-thread scheduler contention; tasks spawned inside a shard do not need to
+/// be `Send`. Shard `0` runs directly on the calling thread while shards `1..shards` run on OS
+/// worker threads. On single-threaded targets (`wasm32-wasi`), runs 1 shard inline.
+runShards :: fn(shards: usize, body: some fn(usize) -> $R) -> Vec(R)
+where Move(R) && Send(R) && Sync(body.Type) {
+    #if (target().isUnix() && info().linkLibc) || target().isWindows() {
+        n := if shards == 0usize { thread.availableParallelism() } else { shards }
+        results := Vec(R).withCapacity(n)
+        if n <= 1usize {
+            results.push(run { body(0usize) })
+            return results
+        }
+        slots := Vec(Uninit(R)).withCapacity(n)
+        k: usize = 0usize
+        while k < n {
+            slots.push(Uninit(R).uninit())
+            k += 1usize
+        }
+        nextId := Atomic(usize).new(1usize)
+        slotsPtr := slots.asPtr()
+        slotsAddr := slotsPtr.addr()
+        thread.scope { |s|
+            k2: usize = 1usize
+            while k2 < n {
+                s.spawn {
+                    id := nextId.fetchAdd(1usize, .relaxed)
+                    r := run { body(id) }
+                    unsafe { Ptr(u8).fromAddr(slotsAddr).cast(Uninit(R)).add(id).cast(R).write(r) }
+                }
+                k2 += 1usize
+            }
+            // Run shard 0 on the calling thread while shards 1..n execute concurrently.
+            r0 := run { body(0usize) }
+            unsafe { slotsPtr.cast(R).write(r0) }
+        }
+        j: usize = 0usize
+        while j < n {
+            results.push(unsafe { slotsPtr.add(j).cast(R).read() })
+            j += 1usize
+        }
+        return results
+    } else {
+        results := Vec(R).withCapacity(1usize)
+        results.push(run { body(0usize) })
+        return results
     }
 }

@@ -378,7 +378,7 @@ using #if target().isUnix() && info().linkLibc {
                 return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
             }
             off := offset.to(i64, .wrap)
-            while true {
+            for {
                 n := unsafe { raw.pread(self.asFd().raw(), dst.asPtr(), dst.len(), off) }
                 if n >= 0 {
                     return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
@@ -397,7 +397,7 @@ using #if target().isUnix() && info().linkLibc {
                 return .ok(0usize)
             }
             off := offset.to(i64, .wrap)
-            while true {
+            for {
                 n := unsafe { raw.pwrite(self.asFd().raw(), data.asPtr(), data.len(), off) }
                 if n >= 0 {
                     return .ok(n.to(usize, .wrap))
@@ -652,7 +652,7 @@ using #if target().isUnix() && info().linkLibc {
             }
         }
         res := Vec(u8).withCapacity(initialCap)
-        while true {
+        for {
             if res.spareCapacity().len() < 4096usize && res.len() > 0 {
                 res.reserve(4096usize)
             } else if res.spareCapacity().len() == 0 {
@@ -721,7 +721,7 @@ using #if target().isUnix() && info().linkLibc {
         _ = dst.setPermissions(srcMeta.permissions)
         buf: [65536]u8 = _
         total: u64 = 0u64
-        while true {
+        for {
             got := src.read(out buf)?
             n := got.len()
             if n == 0 {
@@ -785,7 +785,7 @@ using #if target().isUnix() && info().linkLibc {
             if self.done || self.dirp.addr() == 0u64 {
                 return .none
             }
-            while true {
+            for {
                 raw.setErrno(0i32)
                 ent := unsafe { raw.readdir(self.dirp) }
                 if ent.addr() == 0u64 {

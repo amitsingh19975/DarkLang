@@ -48,7 +48,7 @@ extend Once {
     @private(file)
     @inline(.never)
     callSlow :: fn(in self, f: inout fn()) {
-        while true {
+        for {
             match self.state.compareExchange(INCOMPLETE, RUNNING, .acquire, .acquire) {
                 .ok(_) => {
                     f()
@@ -106,7 +106,7 @@ extend OnceLock($T) {
         if self.once.state.load(.acquire) == COMPLETE {
             return .err(value)
         }
-        while true {
+        for {
             match self.once.state.compareExchange(INCOMPLETE, RUNNING, .acquire, .acquire) {
                 .ok(_) => {
                     unsafe { Ptr.of(self.slot).cast(T).write(move value) }

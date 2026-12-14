@@ -462,7 +462,7 @@ using #if target().isUnix() && info().linkLibc {
 /// spare capacity with zero intermediate buffer or byte-by-byte copy, and returns total bytes appended.
 readToEnd :: fn(r: inout Reader, dst: inout Vec(u8)) -> Result(usize, IoError) {
     total := 0usize
-    while true {
+    for {
         if dst.spareCapacity().len() < 4096usize {
             dst.reserve(4096usize)
         }

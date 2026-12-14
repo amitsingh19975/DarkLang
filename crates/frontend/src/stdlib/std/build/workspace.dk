@@ -1541,7 +1541,7 @@ compileArtifactWithPkg :: fn(
         job.subscribe(eventHooks[i].events.asSlice())
     }
     job.startCompile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
-    while true {
+    for {
         ev := job.nextEvent(200)
         match ev {
             .declared(_) => {
@@ -1632,7 +1632,7 @@ runTestSuite :: fn(
     testing.printSpinner(activeLabel.view(), spinFrame, caps)
 
     doneStatus: i32 = 0
-    while true {
+    for {
         match job.nextEvent(80) {
             .phase((p, target)) => {
                 evTarget := if !target.isEmpty() { target } else { artifact.entry }

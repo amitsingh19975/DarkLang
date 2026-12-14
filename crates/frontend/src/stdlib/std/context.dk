@@ -84,7 +84,7 @@ extend UserData {
     /// The newest value of type `T`, or `.none`.
     find :: fn(in self, $T: type) -> Option(T) {
         link := self
-        while true {
+        for {
             if link.value is .some(view) {
                 if view.get(T) is .some(found) {
                     return .some(found)

@@ -513,7 +513,7 @@ using #if target().isUnix() && info().linkLibc {
             saBuf: [32]u8 = _
             saLen := encodeSockAddr(addr, out saBuf)
             saPtr := rawBufPtr(out saBuf)
-            while true {
+            for {
                 rc := unsafe { raw.connect(fd, saPtr, saLen) }
                 if rc == 0i32 {
                     return .ok(TcpStream.{ fd = fd })
@@ -563,9 +563,12 @@ using #if target().isUnix() && info().linkLibc {
             if dst.len() == 0usize {
                 return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
             }
-            while true {
+            for {
                 n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), recvFlags()) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
                 }
                 err := raw.errno()
@@ -587,9 +590,12 @@ using #if target().isUnix() && info().linkLibc {
             if data.len() == 0usize {
                 return .ok(0usize)
             }
-            while true {
+            for {
                 n := unsafe { raw.send(self.fd, data.asPtr(), data.len(), asyncSendFlags()) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(n.to(usize, .wrap))
                 }
                 err := raw.errno()
@@ -734,7 +740,7 @@ using #if target().isUnix() && info().linkLibc {
             }
             saBuf: [32]u8 = _
             saPtr := rawBufPtr(out saBuf)
-            while true {
+            for {
                 saLen: u32 = 32u32
                 cfd := unsafe { raw.accept(self.fd, saPtr, Ptr.of(saLen)) }
                 if cfd >= 0i32 {
@@ -827,9 +833,12 @@ using #if target().isUnix() && info().linkLibc {
             saBuf: [32]u8 = _
             saLen := encodeSockAddr(addr, out saBuf)
             saPtr := rawBufPtr(out saBuf)
-            while true {
+            for {
                 n := unsafe { raw.sendto(self.fd, data.asPtr(), data.len(), asyncSendFlags(), saPtr, saLen) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(n.to(usize, .wrap))
                 }
                 err := raw.errno()
@@ -850,7 +859,7 @@ using #if target().isUnix() && info().linkLibc {
         recvFrom :: fn(in self, dst: out Slice(u8)) -> Result((data: Slice(u8), from: SocketAddr), IoError) from (dst) {
             saBuf: [32]u8 = _
             saPtr := rawBufPtr(out saBuf)
-            while true {
+            for {
                 saLen: u32 = 32u32
                 n := unsafe { raw.recvfrom(self.fd, dst.asPtr(), dst.len(), recvFlags(), saPtr, Ptr.of(saLen)) }
                 if n >= 0 {
@@ -874,9 +883,12 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Sends a datagram on a connected UDP socket.
         send :: fn(in self, data: Slice(u8)) -> Result(usize, IoError) {
-            while true {
+            for {
                 n := unsafe { raw.send(self.fd, data.asPtr(), data.len(), asyncSendFlags()) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(n.to(usize, .wrap))
                 }
                 err := raw.errno()
@@ -895,9 +907,12 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Receives a datagram on a connected UDP socket into [`dst`].
         recv :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
-            while true {
+            for {
                 n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), recvFlags()) }
                 if n >= 0 {
+                    if async.isActive() {
+                        async.consumeBudget()
+                    }
                     return .ok(unsafe { dst.sliceUnchecked(0usize, n.to(usize, .wrap)) })
                 }
                 err := raw.errno()

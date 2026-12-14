@@ -149,10 +149,15 @@ main :: fn() {
     _ = async.run {
         _ = async.all({ work(21i64) }, { work(10i64) })
         _ = async.spawnBlocking { 42i64 }
+        async.consumeBudget()
         async.timeout(10ms) { work(5i64) }
     }
     _ = async.runMulti(2usize) { |pool|
         pool.submit { 7i64 }
+    }
+    _ = async.runShards(2usize) { |sid|
+        async.yieldNow()
+        sid.to(i64)
     }
 }
 "#,
@@ -588,6 +593,135 @@ main :: fn() {
     assert(total == 100i64)
     // 4 x 20ms jobs on 2 workers take ~40ms (strictly >= 35ms, far less than sequential 80ms).
     assert(sw.elapsed().asNanos() >= 35_000_000u128)
+}
+"#,
+    );
+}
+
+#[test]
+fn async_fair_scheduling_budget_and_shards_work() {
+    run_dark(
+        r#"
+use std.core.assert.assert
+use std.core.ptr.Ptr
+use std.sync.channel.bounded
+use std.time.{ Stopwatch, ms }
+async :: use std.async
+thread :: use std.thread
+
+main :: fn() {
+    // 1. Periodic non-blocking poll prevents timer starvation under continuous yieldNow() spin!
+    timerFairOk := async.run {
+        done: bool = false
+        donePtr := Ptr.of(done)
+        spins: i64 = 0i64
+        spinsPtr := Ptr.of(spins)
+        pair := async.all(
+            {
+                while !unsafe { donePtr.read() } {
+                    unsafe { spinsPtr.write(spinsPtr.read() + 1i64) }
+                    async.yieldNow()
+                }
+                1i64
+            },
+            {
+                async.sleep(15ms)
+                unsafe { donePtr.write(true) }
+                2i64
+            },
+        )
+        pair.0 == 1i64 && pair.1 == 2i64 && spins > 0i64
+    }
+    assert(timerFairOk)
+
+    // 2. Periodic non-blocking poll prevents remote worker starvation under continuous yieldNow() spin!
+    remoteFairOk := async.run {
+        done: bool = false
+        donePtr := Ptr.of(done)
+        pair := async.all(
+            {
+                while !unsafe { donePtr.read() } {
+                    async.yieldNow()
+                }
+                10i64
+            },
+            {
+                v := async.spawnBlocking {
+                    thread.sleep(10ms)
+                    42i64
+                }
+                unsafe { donePtr.write(true) }
+                v
+            },
+        )
+        pair.0 == 10i64 && pair.1 == 42i64
+    }
+    assert(remoteFairOk)
+
+    // 3. Cooperative budget (128 ops) forces a tight ready-only channel drain loop to yield to siblings!
+    coopOk := async.run {
+        ch := bounded(i64, 300usize)
+        i: i64 = 0i64
+        while i < 300i64 {
+            _ = ch.tx.trySend(i)
+            i += 1i64
+        }
+        peerRanAt: i64 = -1i64
+        peerPtr := Ptr.of(peerRanAt)
+        drained: i64 = 0i64
+        drainedPtr := Ptr.of(drained)
+        pair := async.all(
+            {
+                // Tight loop of 300 immediately-ready recvs (never blocks on futex!).
+                // Cooperative budget must yield around recv #128 so sibling runs mid-loop.
+                k: i64 = 0i64
+                sum: i64 = 0i64
+                while k < 300i64 {
+                    match ch.rx.recv() {
+                        .ok(v) => {
+                            sum += v
+                            k += 1i64
+                            unsafe { drainedPtr.write(k) }
+                        }
+                        .err(_) => break,
+                    }
+                }
+                sum
+            },
+            {
+                // Observe how many items task 0 had drained before we got scheduled.
+                unsafe { peerPtr.write(drainedPtr.read()) }
+                1i64
+            },
+        )
+        assert(pair.0 == 44850i64 && pair.1 == 1i64)
+        // Sibling ran BEFORE task 0 finished all 300 ready recvs!
+        peerRanAt >= 0i64 && peerRanAt < 300i64
+    }
+    assert(coopOk)
+
+    // 4. Thread-per-core async.runShards: 4 independent lock-free async runtimes in parallel!
+    sw := Stopwatch.start()
+    results := async.runShards(4usize) { |sid|
+        pair := async.all(
+            {
+                async.sleep(15ms)
+                sid.to(i64) * 10i64
+            },
+            {
+                async.yieldNow()
+                sid.to(i64) + 1i64
+            },
+        )
+        pair.0 + pair.1
+    }
+    assert(results.len() == 4usize)
+    assert(results[0usize] == 1i64)
+    assert(results[1usize] == 12i64)
+    assert(results[2usize] == 23i64)
+    assert(results[3usize] == 34i64)
+    // 4 shards sleeping 15ms in parallel take ~15-30ms (not 60ms sequential).
+    assert(sw.elapsed().asNanos() >= 12_000_000u128)
 }
 "#,
     );

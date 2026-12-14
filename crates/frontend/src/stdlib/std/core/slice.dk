@@ -566,7 +566,7 @@ extend Slice($T) {
             // Hoare-style two-pointer partition around pivot at `last`.
             i := lo
             j := last
-            while true {
+            for {
                 while i < j && unsafe { self.getUnchecked(i) } < unsafe { self.getUnchecked(last) } {
                     i = i +% 1
                 }

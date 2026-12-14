@@ -269,7 +269,7 @@ extend Atomic($T) where AtomicValue(T) {
         $fetchOrder: Ordering = .seqCst,
     ) -> Result(T, T) {
         prev := self.load(fetchOrder)
-        while true {
+        for {
             match f(prev) {
                 .none => return .err(prev),
                 .some(next) => {
@@ -368,7 +368,7 @@ extend Atomic(bool) {
     @inline
     fetchNand :: fn(in self, val: bool, $order: Ordering = .seqCst) -> bool {
         prev := self.load(.relaxed)
-        while true {
+        for {
             next := !(prev && val)
             match self.compareExchangeWeak(prev, next, order, .relaxed) {
                 .ok(old) => return old,

@@ -93,7 +93,7 @@ extend Semaphore {
         }
         _ = self.waiters.fetchAdd(1u32, .seqCst)
         defer _ = self.waiters.fetchSub(1u32, .relaxed)
-        while true {
+        for {
             if self.tryAcquire() {
                 return
             }

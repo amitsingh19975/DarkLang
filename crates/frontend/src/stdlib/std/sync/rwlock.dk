@@ -64,7 +64,7 @@ extend RawRwLock {
     @private(file)
     @inline(.never)
     readLockContended :: fn(in self) {
-        while true {
+        for {
             spins: u32 = 0u32
             cur := self.state.load(.relaxed)
             while (cur & (WRITE_LOCKED | WRITER_WAITING)) != 0u32 && spins < SPIN_LIMIT {
@@ -108,7 +108,7 @@ extend RawRwLock {
     @private(file)
     @inline(.never)
     writeLockContended :: fn(in self) {
-        while true {
+        for {
             cur := self.state.load(.relaxed)
             // If no readers and no writer hold the lock, grab WRITE_LOCKED (clearing WRITER_WAITING).
             if (cur & (WRITE_LOCKED | READER_MASK)) == 0u32 {

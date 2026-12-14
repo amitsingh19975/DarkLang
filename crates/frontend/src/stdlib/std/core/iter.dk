@@ -354,7 +354,7 @@ extend Filter($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
     Item :: Elem
     @inline(.always)
     next :: fn(inout self) -> Option(Elem) {
-        while true {
+        for {
             match self.base.next() {
                 .some(v) => {
                     if self.pred(v) {
@@ -388,7 +388,7 @@ extend FilterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
     Item :: Out
     @inline(.always)
     next :: fn(inout self) -> Option(Out) {
-        while true {
+        for {
             match self.base.next() {
                 .some(v) => {
                     match self.f(v) {
@@ -572,7 +572,7 @@ extend SkipWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
         if !self.skipping {
             return self.base.next()
         }
-        while true {
+        for {
             match self.base.next() {
                 .some(v) => {
                     if !self.pred(v) {

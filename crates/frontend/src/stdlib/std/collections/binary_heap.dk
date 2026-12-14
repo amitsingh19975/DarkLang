@@ -178,7 +178,7 @@ extend BinaryHeap($T) where PartialOrd(T) {
         ptr := self.data.asSlice().asPtr()
         val := unsafe { ptr.add(startPos).read() }
         pos := startPos
-        while true {
+        for {
             left := (pos <<% 1) +% 1
             if left >= end {
                 break
