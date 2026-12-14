@@ -1169,6 +1169,8 @@ impl<'a> Checker<'a> {
             BuiltinForm::LoopClause => Visit::Done(self.unit()),
             BuiltinForm::CtMatch => self.check_ct_match(n, captures[0], captures[1]),
             BuiltinForm::CtFor => self.check_ct_for(n, captures[0], captures[1]),
+            BuiltinForm::CtContinue => self.check_ct_loop_exit(n, super::CtLoopExit::Continue),
+            BuiltinForm::CtBreak => self.check_ct_loop_exit(n, super::CtLoopExit::Break),
             BuiltinForm::ForParallel => {
                 if let Some(&opts) = captures.get(1)
                     && self.tree.kind(opts) != K::None

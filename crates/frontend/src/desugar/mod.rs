@@ -669,7 +669,10 @@ impl<'a> Desugarer<'a> {
                 }
             }
             ExpandedCode::Const(v) => {
-                let ty = self.ty(n)?;
+                let ty = match self.side.ty(n) {
+                    Some(t) => t,
+                    None => self.ty(n)?,
+                };
                 Ok(self.node(Kind::Const(v.clone()), ty, n))
             }
             ExpandedCode::Quote(q) => self.desugar_checked_quote(n, q),
@@ -844,7 +847,7 @@ impl<'a> Desugarer<'a> {
             K::Name => match self.side.res(n) {
                 Resolution::Local(decl) => {
                     if self.side.contains(decl) {
-                        self.side.ty(decl)
+                        self.side.ty(decl).or_else(|| self.side.ty(n))
                     } else if let Some(l) = self.local_of.iter().rev().find_map(|&(_, d, l)| (d == decl).then_some(l)) {
                         Some(self.locals[l.0 as usize].ty)
                     } else {
@@ -1070,7 +1073,10 @@ impl<'a> Desugarer<'a> {
     /// A block: its statements, and its last expression as its value; its `defer`s and automatic `@drop`s run at its end.
     pub(super) fn block(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
-        let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
+        let mut stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
+        if let Some(cut) = self.side.ct_block_cut(n) {
+            stmts.truncate(cut + 1);
+        }
         let mut out = Vec::with_capacity(stmts.len());
         let mut value = None;
         self.block_depth += 1;
@@ -1506,6 +1512,20 @@ impl<'a> Desugarer<'a> {
                 Ok(self.node(Kind::Let { local, value: v }, unit, n))
             }
             K::Const => {
+                if let Some(exp) = self.side.expansion(n) {
+                    if matches!(exp, crate::check::side::ExpandedCode::Empty) {
+                        let name = t.child(n, 1);
+                        let value = t.child(n, 3);
+                        if t.kind(name) == K::Name
+                            && let Some(id) = self.ident(name)
+                            && id != self.s.common.wildcard
+                            && let Some(ty) = self.side.ty(n)
+                        {
+                            self.local_consts.push((id, value, ty));
+                        }
+                    }
+                    return self.desugar_expansion(n, exp);
+                }
                 let name = t.child(n, 1);
                 if t.kind(name) == K::Name && self.ident(name) == Some(self.s.common.wildcard) {
                     return Ok(self.node(Kind::Unit, unit, n));
@@ -1531,6 +1551,13 @@ impl<'a> Desugarer<'a> {
                 Ok(self.node(Kind::Let { local, value: v }, unit, n))
             }
             K::LetElse => self.let_else(n),
+            K::ConstElse => {
+                if let Some(exp) = self.side.expansion(n) {
+                    self.desugar_expansion(n, exp)
+                } else {
+                    Ok(self.node(Kind::Unit, unit, n))
+                }
+            }
             K::Discard => {
                 let v = self.expr(t.child(n, 0))?;
                 Ok(self.bind_discarded_temp(v, n))

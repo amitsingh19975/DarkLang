@@ -568,8 +568,13 @@ impl<'a> Checker<'a> {
                 };
                 bindings.push((*bname, bval.clone(), bty));
             }
-            match self.check_unrolled_body(body, &bindings) {
-                Ok(checked) => {
+            match self.check_unrolled_body(body, &bindings, self.walk.in_ct_for) {
+                Ok((checked, exit)) => {
+                    if let Some(ex) = exit {
+                        self.walk.ct_loop_exit = Some(ex);
+                        let root = NodeId::new(self.walk.end as i32);
+                        self.cut_enclosing_ct_blocks(n, root);
+                    }
                     let ty = checked.result_ty;
                     self.side.set_expansion(n, ExpandedCode::Unrolled(Box::new([checked])));
                     return Visit::Done(ty);
@@ -640,13 +645,267 @@ impl<'a> Checker<'a> {
                 };
                 bindings.push((*bname, bval.clone(), bty));
             }
-            match self.check_unrolled_body(body, &bindings) {
-                Ok(checked) => unrolled.push(checked),
+            match self.check_unrolled_body(body, &bindings, true) {
+                Ok((checked, exit)) => {
+                    unrolled.push(checked);
+                    if exit == Some(super::CtLoopExit::Break) {
+                        break;
+                    }
+                }
                 Err(v) => return v,
             }
         }
         self.side.set_expansion(n, ExpandedCode::Unrolled(unrolled.into_boxed_slice()));
         Visit::Done(self.unit())
+    }
+
+    /// Evaluates `pat :: expr else { ... }` at compile time.
+    ///
+    /// When `pat` matches the folded value of `expr`, binds the pattern's variables as compile-time constants
+    /// and skips the `else` block. When it does not match, checks/emits only the `else` block and skips
+    /// all subsequent statements in the enclosing block.
+    pub(super) fn check_const_else(&mut self, n: NodeId) -> Visit {
+        let pat = self.tree.child(n, 0);
+        let expr_node = self.tree.child(n, 1);
+        let else_block = self.tree.child(n, 2);
+        let enclosing_block = self.parent(n);
+        let generic = self.instance.is_none()
+            && (self.header.has_generic_params
+                || self.extension.is_some_and(|x| {
+                    matches!(self.s.entities.header(x), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
+                }));
+        let mut env = self.env();
+        let (val_res, emitted, escape) = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.generic = self.instance.is_none();
+            folder.allow_ct_escape = true;
+            let res = folder.fold(&env, expr_node);
+            (res, folder.emitted_diags, folder.ct_escape)
+        };
+        if !matches!(val_res, Err(Stop::Wait(_))) {
+            self.drain_emitted_diags(expr_node, emitted);
+        }
+        if let Some(esc) = escape {
+            return self.finish_ct_escape(n, enclosing_block, esc);
+        }
+        let val = match val_res {
+            Ok(v) => v,
+            Err(Stop::Wait(k)) => return Visit::Wait(k),
+            Err(Stop::Generic | Stop::Failed) if generic => {
+                if let Some(blk) = enclosing_block
+                    && self.tree.kind(blk) == K::Block
+                {
+                    self.cut_enclosing_ct_blocks(n, blk);
+                }
+                return Visit::Done(self.unit());
+            }
+            Err(_) => {
+                return self.report(
+                    expr_node,
+                    Problem::Arguments("`pat :: expr else { ... }` value must be known at compile time".into()),
+                );
+            }
+        };
+        if matches!(val, CtValue::Param { .. }) {
+            if generic {
+                if let Some(blk) = enclosing_block
+                    && self.tree.kind(blk) == K::Block
+                {
+                    self.cut_enclosing_ct_blocks(n, blk);
+                }
+                return Visit::Done(self.unit());
+            }
+            return self.report(
+                expr_node,
+                Problem::Arguments("`pat :: expr else { ... }` value must be known at compile time".into()),
+            );
+        }
+        let mark = env.vars.len();
+        let (matched_res, emitted_pat) = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.generic = self.instance.is_none();
+            let m = folder.match_ct_pattern(&mut env, pat, &val);
+            (m, folder.emitted_diags)
+        };
+        if !matches!(matched_res, Err(Stop::Wait(_))) {
+            self.drain_emitted_diags(pat, emitted_pat);
+        }
+        let matched = match matched_res {
+            Ok(b) => b,
+            Err(Stop::Wait(k)) => return Visit::Wait(k),
+            Err(Stop::Generic | Stop::Failed) if generic => {
+                if let Some(blk) = enclosing_block
+                    && self.tree.kind(blk) == K::Block
+                {
+                    self.cut_enclosing_ct_blocks(n, blk);
+                }
+                return Visit::Done(self.unit());
+            }
+            Err(_) => false,
+        };
+        if matched {
+            for (bname, bval) in &env.vars[mark..] {
+                let bty = match env.var_types.iter().rev().find(|&&(k, _)| k == *bname) {
+                    Some(&(_, t)) => t,
+                    None => match self.ct_value_type(bval) {
+                        Ok(t) => t,
+                        Err(v) => return v,
+                    },
+                };
+                self.walk.local_consts.push((*bname, bval.clone(), bty));
+            }
+            for j in first(self.tree, pat).index()..=pat.index() {
+                let m = NodeId::new(j as i32);
+                if self.tree.kind(m) == K::PatBind {
+                    self.walk.ct_const_decls.insert(m);
+                }
+            }
+            self.side.set_expansion(n, ExpandedCode::Empty);
+            return Visit::Done(self.unit());
+        }
+        match self.check_unrolled_body(else_block, &[], self.walk.in_ct_for) {
+            Ok((checked, exit)) => {
+                if let Some(ex) = exit {
+                    self.walk.ct_loop_exit = Some(ex);
+                }
+                self.side.set_expansion(n, ExpandedCode::Unrolled(Box::new([checked])));
+                if let Some(blk) = enclosing_block
+                    && self.tree.kind(blk) == K::Block
+                {
+                    self.cut_enclosing_ct_blocks(n, blk);
+                }
+                Visit::Done(self.unit())
+            }
+            Err(v) => v,
+        }
+    }
+
+    /// Emits a comptime escape block (e.g. a diverging `?? { return ... }` / `?? { |e| ... }` fallback)
+    /// and truncates all subsequent statements in the enclosing block.
+    fn finish_ct_escape(
+        &mut self,
+        n: NodeId,
+        enclosing_block: Option<NodeId>,
+        esc: crate::comptime::fold::CtEscape,
+    ) -> Visit {
+        let mut bindings: SmallVec<[(IdentifierId, CtValue, TypeId); 2]> = SmallVec::new();
+        for (id, val) in esc.bindings {
+            let ty = match self.ct_value_type(&val) {
+                Ok(t) => t,
+                Err(v) => return v,
+            };
+            bindings.push((id, val, ty));
+        }
+        match self.check_unrolled_body(esc.body, &bindings, self.walk.in_ct_for) {
+            Ok((checked, exit)) => {
+                if let Some(ex) = exit {
+                    self.walk.ct_loop_exit = Some(ex);
+                }
+                self.side.set_expansion(n, ExpandedCode::Unrolled(Box::new([checked])));
+                if let Some(blk) = enclosing_block
+                    && self.tree.kind(blk) == K::Block
+                {
+                    self.cut_enclosing_ct_blocks(n, blk);
+                }
+                Visit::Done(self.unit())
+            }
+            Err(v) => v,
+        }
+    }
+
+    /// Evaluates any local `name :: expr` (or `_ :: expr`) at compile time.
+    ///
+    /// Everything on the right of `::` must fold at compile time (including arbitrary `??` unwraps,
+    /// comptime calls, reflection, types, and constants). If evaluation triggers a diverging escape
+    /// block (`expr ?? { return ... }`), emits only that block and truncates the enclosing block;
+    /// if evaluation is not possible at compile time, reports an error.
+    pub(super) fn check_ct_const(
+        &mut self,
+        n: NodeId,
+        name_node: NodeId,
+        written_ty: Option<TypeId>,
+        value: NodeId,
+    ) -> Visit {
+        let enclosing_block = self.parent(n);
+        let generic = self.instance.is_none()
+            && (self.header.has_generic_params
+                || self.extension.is_some_and(|x| {
+                    matches!(self.s.entities.header(x), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
+                }));
+        let env = self.env();
+        let (val_res, problems, emitted, folded_ty, escape) = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.generic = self.instance.is_none();
+            folder.allow_ct_escape = true;
+            let res = match written_ty {
+                Some(ty) => folder.fold_expected(&env, value, Some(ty)),
+                None => folder.fold_constant(&env, value),
+            };
+            (res, folder.problems, folder.emitted_diags, folder.last_expr_ty, folder.ct_escape)
+        };
+        if !matches!(val_res, Err(Stop::Wait(_))) {
+            self.drain_emitted_diags(value, emitted);
+        }
+        if let Some(esc) = escape {
+            return self.finish_ct_escape(n, enclosing_block, esc);
+        }
+        let ct_val = match val_res {
+            Ok(v) => v,
+            Err(Stop::Wait(k)) => return Visit::Wait(k),
+            Err(Stop::Generic) if generic => {
+                if let Some(blk) = enclosing_block
+                    && self.tree.kind(blk) == K::Block
+                {
+                    self.cut_enclosing_ct_blocks(n, blk);
+                }
+                return Visit::Done(self.unit());
+            }
+            Err(_) => {
+                if !problems.is_empty() {
+                    return self.report_fold_errors(value, problems);
+                }
+                return self.report(
+                    value,
+                    Problem::Arguments(
+                        "constant declaration `::` requires a compile-time value (use `:=` for a runtime binding)"
+                            .into(),
+                    ),
+                );
+            }
+        };
+        if matches!(ct_val, CtValue::Param { .. }) && generic {
+            if let Some(blk) = enclosing_block
+                && self.tree.kind(blk) == K::Block
+            {
+                self.cut_enclosing_ct_blocks(n, blk);
+            }
+            return Visit::Done(self.unit());
+        }
+        let resolved = if let Some(ty) = written_ty {
+            ty
+        } else if matches!(ct_val, CtValue::Type(_)) {
+            self.s.types.type_type()
+        } else if let Some(ty) = folded_ty
+            && ty != self.unit()
+        {
+            ty
+        } else {
+            match self.ct_value_type(&ct_val) {
+                Ok(t) => t,
+                Err(v) => return v,
+            }
+        };
+        if self.tree.kind(name_node) == K::Name
+            && let Some(tok) = self.tree.token(name_node)
+        {
+            let name_id = self.tokens.get_identifier(tok);
+            if name_id != self.s.common.wildcard {
+                self.walk.local_consts.push((name_id, ct_val, resolved));
+                self.walk.ct_const_decls.insert(n);
+            }
+        }
+        self.side.set_expansion(n, ExpandedCode::Empty);
+        Visit::Done(resolved)
     }
 
     /// Type-checks an in-file CST subtree (`#match` chosen arm or one `#for` iteration) into its own
@@ -669,7 +928,8 @@ impl<'a> Checker<'a> {
         &mut self,
         body: NodeId,
         new_bindings: &[(IdentifierId, CtValue, TypeId)],
-    ) -> Result<UnrolledArm, Visit> {
+        in_ct_for: bool,
+    ) -> Result<(UnrolledArm, Option<super::CtLoopExit>), Visit> {
         let mut all_ct: SmallVec<[(IdentifierId, CtValue, TypeId); 8]> =
             SmallVec::with_capacity(self.ct_locals.len() + new_bindings.len());
         all_ct.extend(self.ct_locals.iter().cloned());
@@ -693,6 +953,8 @@ impl<'a> Checker<'a> {
             self.instance.is_some(),
         );
         sub_walk.local_consts.extend(self.walk.local_consts.iter().cloned());
+        sub_walk.ct_const_decls.extend(self.walk.ct_const_decls.iter().copied());
+        sub_walk.in_ct_for = in_ct_for;
 
         let keys = {
             let mut outer_sides: SmallVec<[&Side; 2]> = SmallVec::with_capacity(self.outer_sides.len() + 1);
@@ -737,6 +999,7 @@ impl<'a> Checker<'a> {
 
         let foreign = std::mem::take(&mut sub_walk.foreign);
         let problems = std::mem::take(&mut sub_walk.problems);
+        let ct_exit = sub_walk.ct_loop_exit;
         if self.caches.quote_walk.is_none() {
             self.caches.quote_walk = Some(sub_walk);
         }
@@ -761,11 +1024,14 @@ impl<'a> Checker<'a> {
             sub_side.ty(body).unwrap_or_else(|| self.unit())
         };
         sub_side.set(body, NodeState::Done, Some(result_ty));
-        Ok(UnrolledArm {
-            body,
-            side: sub_side,
-            result_ty,
-        })
+        Ok((
+            UnrolledArm {
+                body,
+                side: sub_side,
+                result_ty,
+            },
+            ct_exit,
+        ))
     }
 
     fn resolve_splice(

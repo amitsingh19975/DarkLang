@@ -111,31 +111,27 @@ extend $T: Hash where hasParts(T) && partsSatisfy(T, Hash) && memberSource(
 /// A struct's or tuple's members in order; an enum's variant and then its payload.
 @private(file)
 hashParts :: fn(v: in $T, state: inout some Hasher) {
-    #match T.Info.detail {
-        .some(d) => {
-            #match d.* {
-                .record(r) => {
-                    #for m in r.members {
-                        #if T.Info.kind == .tuple {
-                            v.#insert(m.index).hash(state)
-                        } else {
-                            v.#insert(m.ident()).hash(state)
-                        }
-                    }
+    d :: T.Info.detail ?? { return }
+    #match d.* {
+        .record(r) => {
+            #for m in r.members {
+                #if T.Info.kind == .tuple {
+                    v.#insert(m.index).hash(state)
+                } else {
+                    v.#insert(m.ident()).hash(state)
                 }
-                .variants(vi) => {
-                    #for case in vi.variants {
-                        if #insert(case.casePath(T)).extract(v) is .some(payload) {
-                            state.writeU64(case.index.to(u64))
-                            payload.hash(state)
-                            return
-                        }
-                    }
-                }
-                _ => {}
             }
         }
-        .none => {}
+        .variants(vi) => {
+            #for case in vi.variants {
+                if #insert(case.casePath(T)).extract(v) is .some(payload) {
+                    state.writeU64(case.index.to(u64))
+                    payload.hash(state)
+                    return
+                }
+            }
+        }
+        _ => {}
     }
 }
 

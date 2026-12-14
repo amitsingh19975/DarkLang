@@ -539,11 +539,24 @@ pub struct Walk {
     pub(super) deferred_calls: FastMap<NodeId, DeferredCall>,
     /// Folded local compile-time constants declared in this body (`N :: 4`, `V :: Simd(i32)`).
     pub(super) local_consts: SmallVec<[(IdentifierId, CtValue, TypeId); 2]>,
+    /// Declaration nodes (`K::PatBind` / `K::Const`) whose reads expand directly to their folded `local_consts` value.
+    pub(super) ct_const_decls: dark_lang_adt::map::FastSet<NodeId>,
     /// Cached evaluated `#insert(...)` / `Code`-macro results so `Visit::Wait` retries while
     /// typechecking expanded code never re-run the comptime VM function or re-emit diagnostics.
     pub(super) evaluated_code: FastMap<NodeId, CtValue>,
     /// Reusable scratch set for structural `K::Block` nodes during [`Walk::reset`].
     structural_blocks: dark_lang_adt::map::FastSet<NodeId>,
+    /// True when this walk is checking one iteration of a `#for` loop (permits `#continue` / `#break`).
+    pub(super) in_ct_for: bool,
+    /// Compile-time `#continue` / `#break` hit during this `#for` iteration walk.
+    pub(super) ct_loop_exit: Option<CtLoopExit>,
+}
+
+/// Compile-time loop control signal emitted by `#continue` / `#break` inside `#for`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CtLoopExit {
+    Continue,
+    Break,
 }
 
 /// Caller lexical scope exposed to synthetic `Code.parse` / `TokenStream.toCode` fragments
@@ -634,8 +647,11 @@ impl Walk {
             by_result: FastMap::default(),
             deferred_calls: FastMap::default(),
             local_consts: SmallVec::new(),
+            ct_const_decls: dark_lang_adt::map::FastSet::default(),
             evaluated_code: FastMap::default(),
             structural_blocks: dark_lang_adt::map::FastSet::default(),
+            in_ct_for: false,
+            ct_loop_exit: None,
         }
     }
 
@@ -704,7 +720,10 @@ impl Walk {
         self.by_result.clear();
         self.deferred_calls.clear();
         self.local_consts.clear();
+        self.ct_const_decls.clear();
         self.evaluated_code.clear();
+        self.in_ct_for = false;
+        self.ct_loop_exit = None;
 
         // Structural `K::Block` nodes (bodies of root fn, inner `fn`, `{ |...| }`, `if`, loops, `labeled`, `unsafe`,
         // `defer`, `else`) are never candidate shorthand closures or standalone value blocks.
@@ -737,18 +756,22 @@ impl Walk {
                 }
                 // a local's written type, a struct literal's type: folded by their node, not read as values
                 K::Var | K::Const => {
-                    let ty = tree.child(n, 2);
-                    if tree.kind(ty) != K::None {
-                        skip_subtree(tree, side, ty);
-                    }
-                    if tree.kind(n) == K::Var {
-                        // `x: T = _` declares an uninitialized local — never treat a bare `_` RHS as a lambda hole.
-                        let val = tree.child(n, 3);
-                        if tree.kind(val) == K::Hole
-                            || (tree.kind(val) == K::Name
-                                && tree.token(val).is_some_and(|tok| tokens.get_token_text(tok) == "_"))
-                        {
-                            uninit_var_holes.insert(val);
+                    if tree.kind(n) == K::Const && is_ct_const_rhs(tree, tree.child(n, 3)) {
+                        skip_descendants(tree, side, n);
+                    } else {
+                        let ty = tree.child(n, 2);
+                        if tree.kind(ty) != K::None {
+                            skip_subtree(tree, side, ty);
+                        }
+                        if tree.kind(n) == K::Var {
+                            // `x: T = _` declares an uninitialized local — never treat a bare `_` RHS as a lambda hole.
+                            let val = tree.child(n, 3);
+                            if tree.kind(val) == K::Hole
+                                || (tree.kind(val) == K::Name
+                                    && tree.token(val).is_some_and(|tok| tokens.get_token_text(tok) == "_"))
+                            {
+                                uninit_var_holes.insert(val);
+                            }
                         }
                     }
                 }
@@ -914,6 +937,10 @@ impl Walk {
                     skip_descendants(tree, side, root);
                     // its `else` block is statements, as an `if`'s: a `return` in it is the function's
                     structural_blocks.insert(tree.child(n, 2));
+                }
+                // `p :: v else { }`: evaluated at compile time; only `else` is checked if `p` does not match
+                K::ConstElse => {
+                    skip_descendants(tree, side, n);
                 }
                 // a label is no value; its body block is structural
                 K::Labeled => {
@@ -1286,9 +1313,9 @@ impl Walk {
                 let mut waiting_arm = false;
                 for n in deferred {
                     c.one(n, &mut keys);
-                    if (arms_bloom & node_bloom_bit(n)) != 0
-                        && c.side.state(n) == NodeState::Deferred
-                        && c.walk.arms.contains_key(&n)
+                    if c.side.state(n) == NodeState::Deferred
+                        && (((arms_bloom & node_bloom_bit(n)) != 0 && c.walk.arms.contains_key(&n))
+                            || is_ct_guard(c, n))
                     {
                         waiting_arm = true;
                     }
@@ -1365,10 +1392,9 @@ impl Walk {
                         c.one(n, &mut keys);
                         // an instance's `if` arm whose condition isn't decided yet: its arms wait for it (one it rules out isn't
                         // checked)
-                        if maybe_arm
-                            && !keys.is_empty()
+                        if !keys.is_empty()
                             && c.side.state(n) == NodeState::Deferred
-                            && c.walk.arms.contains_key(&n)
+                            && ((maybe_arm && c.walk.arms.contains_key(&n)) || is_ct_guard(c, n))
                         {
                             return keys;
                         }
@@ -1386,10 +1412,10 @@ impl Walk {
                     if c.side.state(n) == NodeState::Unvisited {
                         c.one(n, &mut keys);
                     }
-                    if (arms_bloom & node_bloom_bit(n)) != 0
-                        && !keys.is_empty()
+                    if !keys.is_empty()
                         && c.side.state(n) == NodeState::Deferred
-                        && c.walk.arms.contains_key(&n)
+                        && (((arms_bloom & node_bloom_bit(n)) != 0 && c.walk.arms.contains_key(&n))
+                            || is_ct_guard(c, n))
                     {
                         return keys;
                     }
@@ -1434,6 +1460,97 @@ fn skip_subtree(tree: &Tree, side: &mut Side, root: NodeId) {
 fn skip_descendants(tree: &Tree, side: &mut Side, root: NodeId) {
     for j in first(tree, root).index()..root.index() {
         side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+    }
+}
+
+impl Checker<'_> {
+    /// Truncates every enclosing `K::Block` from `at` up to `stop_at` (inclusive), marking all
+    /// sibling statements after `at`'s enclosing statement as skipped in both checker and desugarer.
+    pub(super) fn cut_enclosing_ct_blocks(&mut self, at: NodeId, stop_at: NodeId) {
+        let mut cur = at;
+        loop {
+            let Some(p) = self.parent(cur) else {
+                break;
+            };
+            if self.tree.kind(p) == K::Block {
+                let mut found_idx = None;
+                for (idx, child) in self.tree.nodes(p).enumerate() {
+                    if found_idx.is_some() {
+                        skip_subtree(self.tree, self.side, child);
+                    } else if child == cur {
+                        found_idx = Some(idx);
+                    }
+                }
+                if let Some(cut) = found_idx {
+                    self.side.set_ct_block_cut(p, cut);
+                }
+            }
+            if p == stop_at {
+                break;
+            }
+            cur = p;
+        }
+    }
+
+    /// Checks `#continue` / `#break` inside `#for`: validates it is not inside a runtime branch/loop,
+    /// records the compile-time exit, and skips all subsequent statements in enclosing `#for` blocks.
+    pub(super) fn check_ct_loop_exit(&mut self, n: NodeId, exit: CtLoopExit) -> Visit {
+        let label = match exit {
+            CtLoopExit::Continue => "`#continue`",
+            CtLoopExit::Break => "`#break`",
+        };
+        if !self.walk.in_ct_for {
+            return self.report(
+                n,
+                Problem::Arguments(format!("{label} can only be used inside a `#for` loop")),
+            );
+        }
+        let root = NodeId::new(self.walk.end as i32);
+        let mut cur = n;
+        while cur != root {
+            let Some(p) = self.parent(cur) else {
+                break;
+            };
+            let allowed = match self.tree.kind(p) {
+                K::Block | K::Unsafe | K::Discard | K::List | K::Var | K::Const => true,
+                K::Form => matches!(
+                    self.tree.builtin_form(p),
+                    Some(BuiltinForm::CtIf | BuiltinForm::ElseIf | BuiltinForm::CtMatch)
+                ),
+                _ => false,
+            };
+            if !allowed {
+                return self.report(
+                    n,
+                    Problem::Arguments(format!("{label} cannot be used inside a runtime branch or loop")),
+                );
+            }
+            cur = p;
+        }
+        self.walk.ct_loop_exit = Some(exit);
+        self.cut_enclosing_ct_blocks(n, root);
+        Visit::Done(self.unit())
+    }
+}
+
+/// Whether the RHS of a local `name :: value` declaration is evaluated at compile time via `Folder`.
+/// (Function/closure literals and `#run` expressions have their own checking/VM paths.)
+#[inline]
+pub(super) fn is_ct_const_rhs(tree: &Tree, value: NodeId) -> bool {
+    !matches!(
+        tree.kind(value),
+        K::None | K::Hole | K::Fn | K::Closure | K::MoveClosure | K::Run
+    )
+}
+
+/// Whether `n` is a compile-time constant or guard statement (`pat :: expr else { ... }` or `x :: expr`)
+/// that must resolve before subsequent statements in its enclosing block are checked.
+#[inline]
+fn is_ct_guard(c: &Checker<'_>, n: NodeId) -> bool {
+    match c.tree.kind(n) {
+        K::ConstElse => true,
+        K::Const => is_ct_const_rhs(c.tree, c.tree.child(n, 3)),
+        _ => false,
     }
 }
 
@@ -1612,6 +1729,7 @@ impl<'a> Checker<'a> {
             K::Unsafe => self.unsafe_(n),
             K::Is | K::NotIs => self.is(n),
             K::LetElse => self.let_else(n),
+            K::ConstElse => self.check_const_else(n),
             K::Real => Visit::Soft,
             K::Suffixed => self.suffixed(n),
             K::Prefixed => self.prefixed(n),
@@ -2387,12 +2505,17 @@ impl<'a> Checker<'a> {
         let generic = self.instance.is_none() && (self.header.has_generic_params || self.extension.is_some_and(|x| {
             matches!(self.s.entities.header(x), Some(Header::Extension { binders, .. }) if !binders.is_empty())
         }));
-        let env = self.env();
+        let mut env = self.env();
+        let env_mark = env.vars.len();
         let (folded, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             folder.silent = true;
-            let res = folder.fold(&env, cond);
+            let res = if self.walk.ct_conds.contains(&cond) {
+                folder.fold_ct_cond_with_bindings(&mut env, cond).map(CtValue::Bool)
+            } else {
+                folder.fold(&env, cond)
+            };
             (res, folder.emitted_diags)
         };
         if !matches!(folded, Err(crate::comptime::fold::Stop::Wait(_))) {
@@ -2420,6 +2543,25 @@ impl<'a> Checker<'a> {
             _ => return None,
         };
         self.side.set_known(cond, holds);
+        if holds && env.vars.len() > env_mark {
+            // Register comptime pattern bindings from `#if expr is pat` so `then_body` reads them as constants.
+            for (bname, bval) in &env.vars[env_mark..] {
+                let bty = match env.var_types.iter().rev().find(|&&(k, _)| k == *bname) {
+                    Some(&(_, t)) => t,
+                    None => match self.ct_value_type(bval) {
+                        Ok(t) => t,
+                        Err(_) => continue,
+                    },
+                };
+                self.walk.local_consts.push((*bname, bval.clone(), bty));
+            }
+            for j in first(self.tree, cond).index()..=cond.index() {
+                let m = NodeId::new(j as i32);
+                if self.tree.kind(m) == K::PatBind {
+                    self.walk.ct_const_decls.insert(m);
+                }
+            }
+        }
         let ruled_out: SmallVec<[NodeId; 4]> = if holds { after } else { [body].into_iter().collect() };
         for r in ruled_out {
             for j in first(self.tree, r).index()..=r.index() {

@@ -516,32 +516,19 @@ opt :: fn(key: str, value: i64) -> PackageOption = .{
 
 @private
 collectStructOptions :: fn($O: type, opts: O, dst: inout Vec(PackageOption)) {
-    #match O.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            val := opts.#insert(m.ident())
-                            #if F == str {
-                                dst.push(opt(m.name, val))
-                            } else #if F == bool {
-                                dst.push(opt(m.name, val))
-                            } else #if F == i64 {
-                                dst.push(opt(m.name, val))
-                            } else #if F == i32 {
-                                dst.push(opt(m.name, val.as(i64)))
-                            } else #if F == usize {
-                                dst.push(opt(m.name, val.as(i64)))
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+    r :: O.Info.record() ?? { return }
+
+    #for m in r.members {
+        F :: m.ty()
+        val := opts.#insert(m.ident())
+        item := #if F == str || F == bool || F == i64 {
+            opt(m.name, val)
+        } else #if F == i32 || F == usize {
+            opt(m.name, val.as(i64))
+        } else {
+            #continue
         }
-        .none => {}
+        dst.push(item)
     }
 }
 

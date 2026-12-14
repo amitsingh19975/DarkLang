@@ -89,33 +89,29 @@ extend $T: PartialEq where hasParts(T) && partsSatisfy(T, PartialEq) {
 /// variant (read through its case path) and then its payload.
 @private(file)
 eqParts :: fn(a: in $T, b: in T) -> bool {
-    #match T.Info.detail {
-        .some(d) => {
-            #match d.* {
-                .record(r) => {
-                    // a tuple's elements are read by position, a struct's by name
-                    #for m in r.members {
-                        #if T.Info.kind == .tuple {
-                            if !a.#insert(m.index).eq(b.#insert(m.index)) { return false }
-                        } else {
-                            if !a.#insert(m.ident()).eq(b.#insert(m.ident())) { return false }
-                        }
-                    }
-                    return true
+    d :: T.Info.detail ?? { return false }
+    #match d.* {
+        .record(r) => {
+            // a tuple's elements are read by position, a struct's by name
+            #for m in r.members {
+                #if T.Info.kind == .tuple {
+                    if !a.#insert(m.index).eq(b.#insert(m.index)) { return false }
+                } else {
+                    if !a.#insert(m.ident()).eq(b.#insert(m.ident())) { return false }
                 }
-                .variants(vi) => {
-                    #for v in vi.variants {
-                        if #insert(v.casePath(T)).extract(a) is .some(pa) {
-                            if #insert(v.casePath(T)).extract(b) is .some(pb) { return pa.eq(pb) }
-                            return false
-                        }
-                    }
+            }
+            return true
+        }
+        .variants(vi) => {
+            #for v in vi.variants {
+                if #insert(v.casePath(T)).extract(a) is .some(pa) {
+                    if #insert(v.casePath(T)).extract(b) is .some(pb) { return pa.eq(pb) }
                     return false
                 }
-                _ => { return false }
             }
+            return false
         }
-        .none => { return false }
+        _ => { return false }
     }
 }
 

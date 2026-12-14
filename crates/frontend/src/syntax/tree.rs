@@ -179,6 +179,8 @@ node_kinds! {
     Discard,
     /// `.some(x) := value else { return }`: (pattern, value, block that leaves). The names are bound after it.
     LetElse,
+    /// `.record(r) :: value else { return }`: compile-time pattern binding with diverging `else` block.
+    ConstElse,
 
     // MARK: Patterns
     /// `x`, `inout x`: (`Mode` | None, `Name`).

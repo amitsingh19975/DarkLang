@@ -86,10 +86,10 @@ impl Parser<'_> {
             && self.glued(self.pos + 1)
     }
 
-    /// `.name(...) :=` or `.name :=`
-    fn at_let_else(&self) -> bool {
+    /// `.name(...) :=` / `.name :=` (`Some(false)`) or `.name(...) ::` / `.name ::` (`Some(true)`).
+    fn at_let_or_const_else(&self) -> Option<bool> {
         if !(self.at(Tok::Dot) && self.glued(self.pos + 1) && matches!(self.kind_at(self.pos + 1), Tok::Identifier | Tok::RawIdentifier)) {
-            return false;
+            return None;
         }
         let mut i = self.pos + 2;
         if self.kind_at(i) == Tok::LParen && self.glued(i) {
@@ -98,7 +98,7 @@ impl Parser<'_> {
                 match self.kind_at(i) {
                     Tok::LParen => depth += 1,
                     Tok::RParen => depth -= 1,
-                    Tok::LBrace | Tok::RBrace | Tok::Semi => return false,
+                    Tok::LBrace | Tok::RBrace | Tok::Semi => return None,
                     _ => {}
                 }
                 i += 1;
@@ -107,18 +107,28 @@ impl Parser<'_> {
                 }
             }
         }
-        self.kind_at(i) == Tok::Colon && self.kind_at(i + 1) == Tok::Eq
+        if self.kind_at(i) == Tok::Colon && self.kind_at(i + 1) == Tok::Eq {
+            Some(false)
+        } else if self.kind_at(i) == Tok::ColonColon {
+            Some(true)
+        } else {
+            None
+        }
     }
 
-    /// `.some(x) := value else { return }`
-    fn let_else(&mut self) {
+    /// `.some(x) := value else { return }` or `.record(r) :: value else { return }`
+    fn let_else(&mut self, is_const: bool) {
         let m = self.mark();
         // the names are the statements' after it, so the value and the `else` block do not see them
         self.open_scope();
         let pattern = self.pattern();
         self.close_scope();
-        self.bump(); // `:`
-        self.bump(); // `=`
+        if is_const {
+            self.bump(); // `::`
+        } else {
+            self.bump(); // `:`
+            self.bump(); // `=`
+        }
         // (`else` is no operator, so the value ends before it)
         let saved = std::mem::replace(&mut self.no_brace, true);
         pratt::expr_bp(self, &Expr, NO_ASSIGN);
@@ -129,14 +139,16 @@ impl Parser<'_> {
         } else {
             self.unexpected("`else { ... }`, which leaves when the pattern does not match");
         }
-        self.finish(m, K::LetElse);
+        self.finish(m, if is_const { K::ConstElse } else { K::LetElse });
         self.open_scope();
         self.declare_pattern(pattern);
     }
 
     pub(super) fn statement(&mut self) {
-        if !self.open_scopes.is_empty() && self.at_let_else() {
-            return self.let_else();
+        if !self.open_scopes.is_empty()
+            && let Some(is_const) = self.at_let_or_const_else()
+        {
+            return self.let_else(is_const);
         }
         if self.starts_declaration() {
             let m = self.mark();

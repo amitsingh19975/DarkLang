@@ -523,6 +523,34 @@ extend TypeInfo {
     /// YES :: #run copies(Point)    // true
     /// ```
     satisfies :: fn(self, Tr: type) -> bool = typeSatisfies(self.asType(), Tr)
+
+    /// Returns this type's [`RecordInfo`] if it is a `struct` or `union`, or `.none` otherwise.
+    @inline
+    record :: fn(self) -> Option(RecordInfo) {
+        match self.detail {
+            .some(d) => {
+                match unsafe { d.* } {
+                    .record(r) => return .some(r),
+                    _ => return .none,
+                }
+            }
+            .none => return .none,
+        }
+    }
+
+    /// Returns this type's [`VariantsInfo`] if it is an `enum`, or `.none` otherwise.
+    @inline
+    variants :: fn(self) -> Option(VariantsInfo) {
+        match self.detail {
+            .some(d) => {
+                match unsafe { d.* } {
+                    .variants(v) => return .some(v),
+                    _ => return .none,
+                }
+            }
+            .none => return .none,
+        }
+    }
 }
 
 /// The compiler's answer behind [`TypeInfo.asType`].
@@ -588,15 +616,8 @@ extend Variant {
 
 /// The type of the values of the enum `E` ([`VariantsInfo.raw`]).
 EnumRaw :: fn($E: type) -> type {
-    #match E.Info.detail {
-        .some(d) => {
-            #match d.* {
-                .variants(info) => { return info.raw.* }
-                _ => { return u8 }
-            }
-        }
-        .none => { return u8 }
-    }
+    info :: E.Info.variants() ?? { return u8 }
+    return info.raw.*
 }
 
 extend Param {

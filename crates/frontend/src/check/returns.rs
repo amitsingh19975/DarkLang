@@ -70,6 +70,7 @@ impl Checker<'_> {
             K::Unsafe | K::Discard => t.nodes(n).all(|c| self.completes(side, c)),
             // its `else` block leaves; the statement goes on when the value matches
             K::LetElse => self.completes(side, t.child(n, 1)),
+            K::ConstElse => false,
             _ => match t.builtin_form(n) {
                 Some(BuiltinForm::If | BuiltinForm::CtIf) => self.if_completes(side, n),
                 Some(BuiltinForm::Match) => {

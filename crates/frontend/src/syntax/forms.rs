@@ -148,6 +148,10 @@ pub enum BuiltinForm {
     CtMatch,
     /// `#for`: a loop unrolled at compile time over a compile-time array, tuple, bytes, or range.
     CtFor,
+    /// `#continue`: skips the remainder of the current `#for` iteration at compile time.
+    CtContinue,
+    /// `#break`: stops unrolling the enclosing `#for` loop at compile time.
+    CtBreak,
     /// `for.parallel`: a data-parallel loop lowered to `scf.parallel` / `scf.reduce`.
     ForParallel,
     /// `for.reduce`: a reduction block inside `for.parallel`.
@@ -174,6 +178,8 @@ impl BuiltinForm {
             "ctIf" => BuiltinForm::CtIf,
             "ctMatch" => BuiltinForm::CtMatch,
             "ctFor" => BuiltinForm::CtFor,
+            "ctContinue" => BuiltinForm::CtContinue,
+            "ctBreak" => BuiltinForm::CtBreak,
             "forParallel" => BuiltinForm::ForParallel,
             "forReduce" => BuiltinForm::ForReduce,
             _ => BuiltinForm::Other,

@@ -1,0 +1,281 @@
+//! Runtime & diagnostic tests for flat comptime control flow:
+//! - `r :: expr ?? { ... }` (comptime Option/Result unwrap with diverging fallback)
+//! - `pat :: expr else { ... }` (comptime pattern binding with diverging else)
+//! - `#if expr is pat { ... }` (comptime pattern test & binding)
+//! - `#continue` and `#break` inside `#for` (with per-iteration scoping)
+//! - `TypeInfo.record()` and `TypeInfo.variants()` helpers
+
+use dark_lang_diagnostics::consumer::StringConsumer;
+use dark_lang_dil::vm::{Value, Vm};
+use dark_lang_frontend::ids::EntityId;
+use dark_lang_frontend::lower::lower;
+use dark_lang_frontend::sched::Outcome;
+use dark_lang_frontend::session::Frontend;
+use dark_lang_frontend::units::entity::EntityKind;
+use dark_lang_frontend::units::{FileStage, UnitId};
+use dark_lang_frontend::workspace::Workspace;
+
+fn run_main(src: &str) -> Result<Value, String> {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    fe.session.build.info_level = dark_lang_frontend::workspace::InfoLevel::Full;
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    fe.add_dir(
+        std_pkg,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+    )
+    .expect("std");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    let key = fe.key(UnitId::File(file), FileStage::Imported);
+    assert!(matches!(fe.run(&[key]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.map(|n| fe.session.stores.identifiers().get(n)) == Some("main")
+        })
+        .expect("main function");
+    let lowered = lower(&mut fe, &[main]);
+    let diags = consumer.take();
+    let lowered = match lowered {
+        Ok(p) => p,
+        Err(e) => return Err(format!("lower error: {e}\n{diags}")),
+    };
+    if !diags.is_empty() {
+        return Err(format!("diagnostics:\n{diags}"));
+    }
+    let vm = Vm::new();
+    vm.set_check_memory(true);
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).map_err(|e| format!("loads: {e}"))?;
+    vm.call(&lowered.roots[0].1, &[])
+        .map_err(|e| format!("vm error: {e}"))
+}
+
+#[test]
+fn comptime_flat_flow_coalesce_const_else_if_is_and_for_continue_break() {
+    let src = r#"
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+
+Inner :: struct {
+    nested: i64,
+}
+
+Config :: struct {
+    using inner: Inner,
+    count: i64,
+    label: str,
+    limit: i64,
+}
+
+Color :: enum: u8 {
+    red,
+    green,
+    blue,
+}
+
+// 1. `r :: T.Info.record() ?? { ... }` + `#for` with `#continue` and no extra `{ { ... } }`!
+sumDirectI64Fields :: fn($T: type, val: in T) -> i64 {
+    r :: T.Info.record() ?? { return -1 }
+
+    total: i64 = 0
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            total += sumDirectI64Fields(F, val.#insert(m.ident()))
+            #continue
+        }
+        #if F != i64 {
+            #continue
+        }
+        // Only typechecked for non-using `i64` fields (`label: str` was skipped by `#continue`!).
+        total += val.#insert(m.ident())
+    }
+    return total
+}
+
+// 2. `#for` with `#break`: stops unrolling at the first matching field.
+firstI64Field :: fn($T: type, val: in T) -> i64 {
+    r :: T.Info.record() ?? { return -1 }
+    found: i64 = -1
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing || F != i64 {
+            #continue
+        }
+        found = val.#insert(m.ident())
+        #break
+    }
+    return found
+}
+
+// 3. `pat :: expr else { ... }` (comptime pattern binding with diverging else).
+variantCount :: fn($T: type) -> usize {
+    .some(info) :: T.Info.detail else { return 0 }
+    .variants(v) :: info.* else { return 0 }
+    return v.variants.len()
+}
+
+// 4. `#if expr is pat { ... }` (and `TypeInfo.variants()`).
+enumCountIfIs :: fn($T: type) -> usize {
+    #if T.Info.variants() is .some(v) {
+        return v.variants.len()
+    }
+    return 99
+}
+
+// 5. `r :: Result ?? { |e| ... }` at comptime.
+ctResultHelper :: fn($ok: bool) -> Result(i64, i64) {
+    #if ok {
+        return .ok(42)
+    } else {
+        return .err(7)
+    }
+}
+
+unwrapCtResult :: fn($ok: bool) -> i64 {
+    v :: ctResultHelper(ok) ?? { |errCode|
+        return errCode * 10
+    }
+    return v + 1
+}
+
+// 6. Arbitrary comptime expressions on the right of `::` (nested `??`, chained `??`, value fallback, VM calls):
+ctLoopSum :: fn(n: i64) -> i64 {
+    acc: i64 = 0
+    i: i64 = 1
+    while i <= n {
+        acc += i
+        i += 1
+    }
+    return acc
+}
+
+chainedComptimeConsts :: fn() -> i64 {
+    a :: ctLoopSum(5); b :: a * 2; c :: (ctResultHelper(true) ?? { return -1 }) + b
+    return c
+}
+
+// 7. Value-position `#if ... else #if ... else { #continue }` inside `#for`:
+sumByCtIfExpr :: fn($T: type, x: in T) -> i64 {
+    r :: T.Info.record() ?? { return 0 }
+    total: i64 = 0
+    #for m in r.members {
+        F :: m.ty()
+        add := #if F == i64 {
+            x.#insert(m.ident())
+        } else #if F == str {
+            x.#insert(m.ident()).len().to(i64)
+        } else {
+            #continue
+        }
+        total += add
+    }
+    return total
+}
+
+nestedMemberCount :: fn($T: type) -> usize {
+    n :: (T.Info.record() ?? { return 0 }).members.len()
+    return n
+}
+
+comptimeFallbackValues :: fn() -> i64 {
+    a :: ctResultHelper(false) ?? { |e| e * 3 }
+    b :: ctResultHelper(false) ?? ctResultHelper(true) ?? { return -1 }
+    return a + b
+}
+
+main :: fn() -> i64 {
+    cfg := Config.{ inner = Inner.{ nested = 100 }, count = 10, label = "hi", limit = 25 }
+    assert(sumDirectI64Fields(Config, cfg) == 135)
+    assert(sumDirectI64Fields(i64, 5) == -1)
+
+    assert(firstI64Field(Config, cfg) == 10)
+    assert(firstI64Field(i64, 5) == -1)
+
+    assert(variantCount(Color) == 3)
+    assert(variantCount(Config) == 0)
+    assert(variantCount(i64) == 0)
+
+    assert(enumCountIfIs(Color) == 3)
+    assert(enumCountIfIs(Config) == 99)
+
+    assert(unwrapCtResult(true) == 43)
+    assert(unwrapCtResult(false) == 70)
+
+    assert(nestedMemberCount(Config) == 4)
+    assert(nestedMemberCount(i64) == 0)
+    assert(comptimeFallbackValues() == 63)
+    assert(chainedComptimeConsts() == 72)
+    assert(sumByCtIfExpr(Config, cfg) == 37)
+
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn ct_continue_outside_ct_for_or_in_runtime_if_is_rejected() {
+    let err1 = run_main(
+        r#"
+main :: fn() -> i64 {
+    #continue
+    return 1
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        err1.contains("#continue"),
+        "expected diagnostic mentioning #continue, got: {err1}"
+    );
+
+    let err2 = run_main(
+        r#"
+Point :: struct { x: i64, y: i64 }
+
+main :: fn() -> i64 {
+    p := Point.{ x = 1, y = 2 }
+    r :: Point.Info.record() ?? { return 0 }
+    #for m in r.members {
+        if p.#insert(m.ident()) == 1 {
+            #break
+        }
+    }
+    return 1
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        err2.contains("#break") && err2.contains("runtime"),
+        "expected diagnostic rejecting #break inside runtime if, got: {err2}"
+    );
+}
+
+#[test]
+fn non_comptime_rhs_of_const_decl_is_rejected() {
+    let err = run_main(
+        r#"
+helper :: fn(x: i64) -> i64 {
+    bad :: x + 1
+    return bad
+}
+
+main :: fn() -> i64 {
+    return helper(10)
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("compile") || err.contains("E261") || err.contains("E259") || err.contains("`::`"),
+        "expected compile-time error for runtime RHS of `::`, got: {err}"
+    );
+}

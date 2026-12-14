@@ -927,6 +927,9 @@ impl<'a> Desugarer<'a> {
                 Some(BuiltinForm::For) => self.for_loop(n),
                 Some(BuiltinForm::ForParallel) => self.for_parallel(n),
                 Some(BuiltinForm::ForReduce) => self.for_reduce(n),
+                Some(BuiltinForm::CtContinue | BuiltinForm::CtBreak) => {
+                    Ok(self.node(Kind::Unit, self.unit(), n))
+                }
                 Some(BuiltinForm::CtMatch | BuiltinForm::CtFor) => {
                     if let Some(exp) = self.side.expansion(n) {
                         self.desugar_expansion(n, exp)

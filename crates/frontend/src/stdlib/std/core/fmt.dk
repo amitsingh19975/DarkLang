@@ -368,91 +368,73 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
     } else #if T.Info.kind == .pointer {
         formatUint64(x.addr().to(u64), inout w, .{ style = .hex, alternate = true })
     } else #if T.Info.kind == .variants {
-        #match T.Info.detail {
-            .some(d) => {
-                #match d.* {
-                    .variants(vi) => {
-                        if !vi.hasPayload {
-                            tag: i64 = readUnitEnumTag(x)
-                            found := false
-                            for v in vi.variants {
-                                if !found && v.value == tag {
-                                    w.write(v.name.asBytes())
-                                    found = true
-                                }
-                            }
-                            if !found {
-                                w.write(T.Info.name.asBytes())
-                            }
-                        } else {
-                            // the variant `x` is, found through its case path, then what it holds
-                            // the variant `x` is, found through its case path, then what it holds
-                            #for v in vi.variants {
-                                if #insert(v.casePath(T)).extract(x) is .some(held) {
-                                    w.write(v.name.asBytes())
-                                    debugHeld(held, inout w, f)
-                                    return
-                                }
-                            }
-                        }
-                    }
-                    _ => w.write(T.Info.name.asBytes()),
+        vi :: T.Info.variants() ?? {
+            w.write(T.Info.name.asBytes())
+            return
+        }
+        if !vi.hasPayload {
+            tag: i64 = readUnitEnumTag(x)
+            found := false
+            for v in vi.variants {
+                if !found && v.value == tag {
+                    w.write(v.name.asBytes())
+                    found = true
                 }
             }
-            .none => w.write(T.Info.name.asBytes()),
+            if !found {
+                w.write(T.Info.name.asBytes())
+            }
+        } else {
+            // the variant `x` is, found through its case path, then what it holds
+            #for v in vi.variants {
+                if #insert(v.casePath(T)).extract(x) is .some(held) {
+                    w.write(v.name.asBytes())
+                    debugHeld(held, inout w, f)
+                    return
+                }
+            }
         }
     } else #if T.Info.kind == .tuple {
-        #match T.Info.detail {
-            .some(d) => {
-                #match d.* {
-                    .record(r) => {
-                        w.write("(".asBytes())
-                        first := true
-                        #for m in r.members {
-                            if !first {
-                                w.write(", ".asBytes())
-                            }
-                            first = false
-                            x.#insert(m.index).debug(inout w, f)
-                        }
-                        w.write(")".asBytes())
-                    }
-                    _ => w.write(T.Info.name.asBytes()),
-                }
-            }
-            .none => w.write(T.Info.name.asBytes()),
+        r :: T.Info.record() ?? {
+            w.write(T.Info.name.asBytes())
+            return
         }
+        w.write("(".asBytes())
+        first := true
+        #for m in r.members {
+            if !first {
+                w.write(", ".asBytes())
+            }
+            first = false
+            x.#insert(m.index).debug(inout w, f)
+        }
+        w.write(")".asBytes())
     } else {
-        #match T.Info.detail {
-            .some(d) => {
-                #match d.* {
-                    .record(r) => {
-                        w.write(T.Info.name.asBytes())
-                        w.write(if f.pretty { " {\n".asBytes() } else { " { ".asBytes() })
-                        first := true
-                        #for m in r.members {
-                            if !first {
-                                w.write(if f.pretty { ",\n".asBytes() } else { ", ".asBytes() })
-                            }
-                            first = false
-                            if f.pretty {
-                                w.write("  ".asBytes())
-                            }
-                            w.write(m.name.asBytes())
-                            w.write(": ".asBytes())
-                            // a private field is the type's own business: named, its value not shown
-                            #match m.isPrivate {
-                                true => { w.write("..".asBytes()) }
-                                false => { debugNested(x.#insert(m.ident()), inout w, f) }
-                            }
-                        }
-                        w.write(if f.pretty { "\n}".asBytes() } else { " }".asBytes() })
-                    }
-                    _ => w.write(T.Info.name.asBytes()),
-                }
-            }
-            .none => w.write(T.Info.name.asBytes()),
+        r :: T.Info.record() ?? {
+            w.write(T.Info.name.asBytes())
+            return
         }
+        w.write(T.Info.name.asBytes())
+        w.write(if f.pretty { " {\n".asBytes() } else { " { ".asBytes() })
+        first := true
+        #for m in r.members {
+            if !first {
+                w.write(if f.pretty { ",\n".asBytes() } else { ", ".asBytes() })
+            }
+            first = false
+            if f.pretty {
+                w.write("  ".asBytes())
+            }
+            w.write(m.name.asBytes())
+            w.write(": ".asBytes())
+            // a private field is the type's own business: named, its value not shown
+            #if m.isPrivate {
+                w.write("..".asBytes())
+            } else {
+                debugNested(x.#insert(m.ident()), inout w, f)
+            }
+        }
+        w.write(if f.pretty { "\n}".asBytes() } else { " }".asBytes() })
     }
 }
 

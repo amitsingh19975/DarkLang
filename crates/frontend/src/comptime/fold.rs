@@ -221,6 +221,31 @@ pub struct CallMemo {
     const_tys: ConcurrentMap<(EntityId, SmallVec<[CtValue; 4]>), TypeId>,
 }
 
+/// A runtime/comptime control-flow escape block triggered during compile-time evaluation
+/// (for example, the diverging fallback block of `expr ?? { return ... }` or `expr ?? { |e| ... }`).
+pub(crate) struct CtEscape {
+    pub body: NodeId,
+    pub bindings: SmallVec<[(IdentifierId, CtValue); 2]>,
+}
+
+/// Whether `root` contains a control-flow exit (`return`, `break`, `continue`, `#continue`, `#break`)
+/// not nested inside an inner function/closure literal.
+fn block_has_escape(tree: &Tree, root: NodeId) -> bool {
+    match tree.kind(root) {
+        K::Fn | K::Closure | K::MoveClosure => false,
+        K::Return | K::Break | K::Continue => true,
+        K::Form
+            if matches!(
+                tree.builtin_form(root),
+                Some(BuiltinForm::CtContinue | BuiltinForm::CtBreak)
+            ) =>
+        {
+            true
+        }
+        _ => tree.nodes(root).any(|c| block_has_escape(tree, c)),
+    }
+}
+
 pub struct Folder<'a> {
     pub s: &'a Session,
     pub(crate) stages: &'a Stages,
@@ -259,6 +284,11 @@ pub struct Folder<'a> {
     /// Enclosing parameter's `Access` mode (`0 = .in`, `1 = .inout`, `2 = .move`), used to infer `_` in trait bounds
     /// like `p: inout some Deref(_)` or `where Deref(P, _, .unsafe)`.
     pub(crate) inferred_access: Option<u8>,
+    /// Whether `??` inside a function-body comptime binding (`x :: expr`, `pat :: expr else {}`)
+    /// may escape via a diverging runtime/comptime fallback block (`{ return ... }`, `{ #continue }`, etc.).
+    pub(crate) allow_ct_escape: bool,
+    /// Populated when `allow_ct_escape` is true and a `??` hits a diverging fallback block.
+    pub(crate) ct_escape: Option<CtEscape>,
 }
 
 impl<'a> Folder<'a> {
@@ -284,6 +314,8 @@ impl<'a> Folder<'a> {
             call_site_file: None,
             last_expr_ty: None,
             inferred_access: None,
+            allow_ct_escape: false,
+            ct_escape: None,
         }
     }
 
@@ -313,6 +345,8 @@ impl<'a> Folder<'a> {
             call_site_file: None,
             last_expr_ty: None,
             inferred_access: None,
+            allow_ct_escape: false,
+            ct_escape: None,
         }
     }
 
@@ -601,6 +635,14 @@ impl<'a> Folder<'a> {
             K::VecType => self.fold_vec_type(env, n),
             K::Dict => self.fold_dict_type(env, n),
             K::Binary => self.binary(env, n),
+            K::Is | K::NotIs => {
+                let lhs = tree.child(n, 0);
+                let pat = tree.child(n, 1);
+                let val = self.fold(env, lhs)?;
+                let mut tmp = env.clone();
+                let matched = self.match_ct_pattern(&mut tmp, pat, &val)?;
+                Ok(CtValue::Bool(if tree.kind(n) == K::Is { matched } else { !matched }))
+            }
             K::Param => self.param_choice(env, n),
             K::Prefix => self.prefix(env, n),
             K::Postfix => {
@@ -1560,9 +1602,15 @@ impl<'a> Folder<'a> {
         let callee_node = tree.child(n, 0);
         let args: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(1).collect();
         if tree.kind(callee_node) == K::Member {
-            let base = self.fold(env, tree.child(callee_node, 0))?;
-            let recv_ty = self.last_expr_ty;
+            let base_node = tree.child(callee_node, 0);
             let (method_name, _) = self.ident(env.file, tree.child(callee_node, 1));
+            if args.is_empty()
+                && let Some(val) = self.try_type_info_method(env, base_node, method_name)?
+            {
+                return Ok(val);
+            }
+            let base = self.fold(env, base_node)?;
+            let recv_ty = self.last_expr_ty;
             if let CtValue::Schema(sc) = &base {
                 if let Some(v) = self.eval_schema_method(env, n, sc, method_name, &args)? {
                     return Ok(v);
@@ -1624,6 +1672,7 @@ impl<'a> Folder<'a> {
                     values.push(self.fold(env, a)?);
                 }
                 self.generic_stop(&values)?;
+                self.last_expr_ty = None;
                 if let Some(v) = self.eval_value_method(env, n, &base, method_name, &values)? {
                     return Ok(v);
                 }
@@ -3604,6 +3653,117 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// Folds `T.Info.record()` and `T.Info.variants()` directly from `build_type_detail_ct`,
+    /// returning `Option(RecordInfo)` / `Option(VariantsInfo)` without constructing a full `TypeInfo` blob.
+    fn try_type_info_method(
+        &mut self,
+        env: &Env,
+        info_node: NodeId,
+        method_name: IdentifierId,
+    ) -> Result<Option<CtValue>, Stop> {
+        use crate::types::layout::SizeStop;
+        let mname = self.text(method_name);
+        let (variant_want, payload_struct) = match mname {
+            "record" => ("record", "RecordInfo"),
+            "variants" => ("variants", "VariantsInfo"),
+            _ => return Ok(None),
+        };
+        let tree = self.tree(env.file);
+        let c = &self.s.common;
+        let tok_ident = |node: NodeId| -> Option<IdentifierId> {
+            let tok = tree.token(node)?;
+            matches!(
+                self.tokens(env.file).get_kind(tok),
+                Tok::Identifier | Tok::RawIdentifier
+            )
+            .then(|| self.tokens(env.file).get_identifier(tok))
+        };
+        let ty_node = match tree.kind(info_node) {
+            K::Member if tok_ident(tree.child(info_node, 1)) == Some(c.info) => tree.child(info_node, 0),
+            K::Call => {
+                let callee = tree.child(info_node, 0);
+                let mut args = tree.nodes(info_node).skip(1);
+                let (Some(lookup), Some(arg), None) = (self.s.well_known.type_info, args.next(), args.next()) else {
+                    return Ok(None);
+                };
+                if tree.kind(callee) != K::Name || tok_ident(callee) != self.s.entities.get(lookup).name {
+                    return Ok(None);
+                }
+                if !matches!(self.fold(env, callee)?, CtValue::Function(f) if f == lookup) {
+                    return Ok(None);
+                }
+                arg
+            }
+            _ => return Ok(None),
+        };
+        let CtValue::Type(target_ty) = self.fold(env, ty_node)? else {
+            return Ok(None);
+        };
+        if self.s.types.has_param(target_ty)
+            || matches!(
+                self.s.types.get(target_ty),
+                Type::Dependent { .. } | Type::Deferred
+            )
+        {
+            if self.generic {
+                return Err(Stop::Generic);
+            }
+            return Err(Stop::Failed);
+        }
+        let Some(opt_ent) = self.s.well_known.option else {
+            return Err(Stop::Failed);
+        };
+        let detail_opt = match crate::lower::typeinfo::build_type_detail_ct(
+            self.s,
+            self.stages,
+            target_ty,
+            |child_ty| {
+                Ok(CtValue::Ptr(crate::comptime::value::CtPtr::Value(
+                    std::sync::Arc::new(CtValue::Type(child_ty)),
+                )))
+            },
+        ) {
+            Ok(v) => v,
+            Err(SizeStop::Wait(k)) => return Err(Stop::Wait(k)),
+            Err(_) => return Err(Stop::Failed),
+        };
+        let (none_idx, some_idx) = match self.header(opt_ent)? {
+            Header::Enum(eh) => {
+                let none = eh
+                    .variants
+                    .iter()
+                    .position(|v| self.s.stores.identifiers().get(v.name) == "none")
+                    .unwrap_or(0) as u32;
+                let some = eh
+                    .variants
+                    .iter()
+                    .position(|v| self.s.stores.identifiers().get(v.name) == "some")
+                    .unwrap_or(1) as u32;
+                (none, some)
+            }
+            _ => (0, 1),
+        };
+        if let Some(payload_ent) = crate::lower::typeinfo::reflection_entity(self.s, payload_struct) {
+            let pty = self.s.entities.nominal_type(payload_ent, &self.s.types);
+            self.last_expr_ty = Some(self.s.types.intern(Type::Nominal {
+                entity: opt_ent,
+                args: Box::new([CtValue::Type(pty)]),
+            }));
+        }
+        if let Some(CtValue::VariantOf { ty, index, payload }) = detail_opt
+            && let Some(Header::Enum(eh)) = self.s.entities.header(ty)
+            && eh.variants.get(index as usize).is_some_and(|v| self.s.stores.identifiers().get(v.name) == variant_want)
+            && let Some(inner) = payload.first()
+        {
+            return Ok(Some(CtValue::VariantOf {
+                ty: opt_ent,
+                index: some_idx,
+                payload: std::sync::Arc::from([inner.clone()]),
+            }));
+        }
+        Ok(Some(CtValue::Variant { ty: opt_ent, index: none_idx }))
+    }
+
     /// Folds `T.Info.{size, align, bits, lanes, kind, format, name}` and `T.Info.flags.*`
     /// directly from `type_prim_info` / the cached `TypeSummary` in O(1) with zero blob construction.
     fn try_type_info_field(
@@ -4421,6 +4581,148 @@ impl<'a> Folder<'a> {
         Some(found)
     }
 
+    /// Evaluates `lhs ?? rhs` at compile time.
+    ///
+    /// - When `lhs` is `.some(v)` or `.ok(v)`, yields `v` without evaluating `rhs`.
+    /// - When `lhs` is `.none` or `.err(e)`:
+    ///   - Evaluates `rhs` (binding `|e|` for `K::Handler`) if it is a pure comptime expression.
+    ///   - When `allow_ct_escape` is set and `rhs` is a diverging block/handler (e.g. `{ return ... }`,
+    ///     `{ #continue }`, `{ #break }`, or a runtime block), records `self.ct_escape` and unwinds.
+    fn fold_coalesce(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        lhs_node: NodeId,
+        rhs_node: NodeId,
+    ) -> Result<CtValue, Stop> {
+        let tree = self.tree(env.file);
+        let a = self.fold(env, lhs_node)?;
+        let a_ty = self.last_expr_ty;
+        self.generic_stop(std::slice::from_ref(&a))?;
+        let (ty, index, payload) = match &a {
+            CtValue::Variant { ty, index } => (*ty, *index, None),
+            CtValue::VariantOf { ty, index, payload } => (*ty, *index, payload.first().cloned()),
+            _ => return self.bad(env, n, "`??` of an `Option` or a `Result`"),
+        };
+        let Header::Enum(h) = self.header(ty)? else {
+            return Err(Stop::Failed);
+        };
+        let name = h.variants.get(index as usize).map(|v| v.name);
+        if name == Some(self.s.common.some) || name == Some(self.s.common.ok) {
+            self.last_expr_ty = a_ty.and_then(|t| match self.s.types.get(t) {
+                Type::Nominal { args, .. } => match args.first() {
+                    Some(CtValue::Type(inner_ty)) => Some(*inner_ty),
+                    _ => None,
+                },
+                _ => None,
+            });
+            return payload.ok_or(Stop::Failed);
+        }
+        let is_none_or_err =
+            name == Some(self.s.common.none) || name == Some(self.s.common.err);
+        if !is_none_or_err {
+            return self.bad(env, n, "`??` of an `Option` or a `Result`");
+        }
+        if tree.kind(rhs_node) == K::Handler {
+            let params = tree.child(rhs_node, 1);
+            let fallback_body = tree.child(rhs_node, 3);
+            let mut bindings: SmallVec<[(IdentifierId, CtValue); 2]> = SmallVec::new();
+            if let Some(err_val) = payload
+                && let Some(param) = tree.nodes(params).next()
+            {
+                let root = tree.child(param, 0);
+                let bind_tok = if tree.kind(root) == K::PatBind {
+                    tree.token(tree.child(root, 1))
+                } else {
+                    tree.token(root)
+                };
+                if let Some(tok) = bind_tok {
+                    let id = self.tokens(env.file).get_identifier(tok);
+                    if id != self.s.common.wildcard {
+                        bindings.push((id, err_val));
+                    }
+                }
+            }
+            if self.allow_ct_escape && block_has_escape(tree, fallback_body) {
+                self.ct_escape = Some(CtEscape {
+                    body: fallback_body,
+                    bindings,
+                });
+                return Err(Stop::Failed);
+            }
+            let mut local = env.clone();
+            for (id, val) in &bindings {
+                local.vars.push((*id, val.clone()));
+            }
+            let prob_mark = self.problems.len();
+            match self.fold(&local, fallback_body) {
+                Ok(v) => return Ok(v),
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                Err(Stop::Generic) => return Err(Stop::Generic),
+                Err(Stop::Failed) => {
+                    if self.ct_escape.is_some() {
+                        return Err(Stop::Failed);
+                    }
+                    if self.allow_ct_escape {
+                        self.problems.truncate(prob_mark);
+                        self.ct_escape = Some(CtEscape {
+                            body: fallback_body,
+                            bindings,
+                        });
+                    }
+                    return Err(Stop::Failed);
+                }
+            }
+        }
+        if tree.kind(rhs_node) == K::Block {
+            if self.allow_ct_escape && block_has_escape(tree, rhs_node) {
+                self.ct_escape = Some(CtEscape {
+                    body: rhs_node,
+                    bindings: SmallVec::new(),
+                });
+                return Err(Stop::Failed);
+            }
+            let prob_mark = self.problems.len();
+            match self.fold(env, rhs_node) {
+                Ok(v) => return Ok(v),
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                Err(Stop::Generic) => return Err(Stop::Generic),
+                Err(Stop::Failed) => {
+                    if self.ct_escape.is_some() {
+                        return Err(Stop::Failed);
+                    }
+                    if self.allow_ct_escape {
+                        self.problems.truncate(prob_mark);
+                        self.ct_escape = Some(CtEscape {
+                            body: rhs_node,
+                            bindings: SmallVec::new(),
+                        });
+                    }
+                    return Err(Stop::Failed);
+                }
+            }
+        }
+        if self.allow_ct_escape
+            && matches!(
+                tree.kind(rhs_node),
+                K::Return | K::Break | K::Continue
+            )
+            || (self.allow_ct_escape
+                && tree.kind(rhs_node) == K::Form
+                && matches!(
+                    tree.builtin_form(rhs_node),
+                    Some(BuiltinForm::CtContinue | BuiltinForm::CtBreak)
+                ))
+        {
+            self.ct_escape = Some(CtEscape {
+                body: rhs_node,
+                bindings: SmallVec::new(),
+            });
+            return Err(Stop::Failed);
+        }
+        self.fold(env, rhs_node)
+    }
+
     fn binary(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let op = self
@@ -4441,26 +4743,9 @@ impl<'a> Folder<'a> {
         }
         let lhs_node = tree.child(n, 0);
         let rhs_node = tree.child(n, 1);
-        // `a ?? b`: the payload of `some` or `ok`, else `b`, read only then
+        // `a ?? b`: the payload of `some` or `ok`, else `b` (or a diverging escape block in `x :: expr`).
         if op.as_ref() == "??" {
-            let a = self.fold(env, lhs_node)?;
-            self.generic_stop(std::slice::from_ref(&a))?;
-            let (ty, index, payload) = match &a {
-                CtValue::Variant { ty, index } => (*ty, *index, None),
-                CtValue::VariantOf { ty, index, payload } => (*ty, *index, payload.first().cloned()),
-                _ => return self.bad(env, n, "`??` of an `Option` or a `Result`"),
-            };
-            let Header::Enum(h) = self.header(ty)? else {
-                return Err(Stop::Failed);
-            };
-            let name = h.variants.get(index as usize).map(|v| v.name);
-            if name == Some(self.s.common.some) || name == Some(self.s.common.ok) {
-                return payload.ok_or(Stop::Failed);
-            }
-            if tree.kind(rhs_node) == K::Handler {
-                return self.bad(env, rhs_node, "`{ |err| ... }` in a constant (use `#run` of a function)");
-            }
-            return self.fold(env, rhs_node);
+            return self.fold_coalesce(env, n, lhs_node, rhs_node);
         }
         let is_eq = matches!(op.as_ref(), "==" | "!=");
         let (a, a_ty, b, b_ty) = if is_eq

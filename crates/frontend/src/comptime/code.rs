@@ -753,6 +753,59 @@ impl<'a> Folder<'a> {
 
     /// Evaluates a compile-time `#for` iterable (`a..b`, `a..=b`, array, tuple, bytes, or range record)
     /// into its concrete element sequence.
+    /// Folds a `#if` condition, preserving any compile-time pattern bindings from `is` (and `&&` chains of `is`)
+    /// in `env` when the condition evaluates to `true`.
+    pub(crate) fn fold_ct_cond_with_bindings(&mut self, env: &mut Env, cond: NodeId) -> Result<bool, Stop> {
+        let tree = self.s.sources.tree(env.file);
+        match tree.kind(cond) {
+            K::Paren => self.fold_ct_cond_with_bindings(env, tree.child(cond, 0)),
+            K::Is => {
+                let lhs = tree.child(cond, 0);
+                let pat = tree.child(cond, 1);
+                let val = self.fold(env, lhs)?;
+                let mark = env.vars.len();
+                let tmark = env.var_types.len();
+                let matched = self.match_ct_pattern(env, pat, &val)?;
+                if !matched {
+                    env.vars.truncate(mark);
+                    env.var_types.truncate(tmark);
+                }
+                Ok(matched)
+            }
+            K::NotIs => {
+                let lhs = tree.child(cond, 0);
+                let pat = tree.child(cond, 1);
+                let val = self.fold(env, lhs)?;
+                let mut tmp = env.clone();
+                let matched = self.match_ct_pattern(&mut tmp, pat, &val)?;
+                Ok(!matched)
+            }
+            K::Binary
+                if tree.token(cond).is_some_and(|tok| self.tokens(env.file).get_token_text(tok).as_ref() == "&&") =>
+            {
+                let lhs = tree.child(cond, 0);
+                let rhs = tree.child(cond, 1);
+                let mark = env.vars.len();
+                let tmark = env.var_types.len();
+                if !self.fold_ct_cond_with_bindings(env, lhs)? {
+                    env.vars.truncate(mark);
+                    env.var_types.truncate(tmark);
+                    return Ok(false);
+                }
+                let r = self.fold_ct_cond_with_bindings(env, rhs)?;
+                if !r {
+                    env.vars.truncate(mark);
+                    env.var_types.truncate(tmark);
+                }
+                Ok(r)
+            }
+            _ => match self.fold(env, cond)? {
+                CtValue::Bool(b) => Ok(b),
+                _ => Err(Stop::Failed),
+            },
+        }
+    }
+
     pub(crate) fn fold_ct_iter(&mut self, env: &Env, iter_node: NodeId) -> Result<Vec<CtValue>, Stop> {
         const MAX_CT_FOR_ITERS: usize = 4096;
         let tree = self.tree(env.file);
@@ -941,8 +994,30 @@ impl<'a> Folder<'a> {
                         let (val, rhs_ty) = if tree.kind(rhs) == K::None {
                             (CtValue::Tuple(std::sync::Arc::from([])), None)
                         } else {
-                            let v = self.fold_expected(env, rhs, ann_ty)?;
-                            (v, self.last_expr_ty)
+                            let prev_esc = std::mem::replace(&mut self.allow_ct_escape, true);
+                            let res = self.fold_expected(env, rhs, ann_ty);
+                            self.allow_ct_escape = prev_esc;
+                            if let Some(esc) = self.ct_escape.take() {
+                                let mut esc_env = env.clone();
+                                for (k, v) in esc.bindings {
+                                    esc_env.bind(k, v);
+                                }
+                                let flow = if tree.kind(esc.body) == K::Block {
+                                    self.fold_block_flow_expected(&mut esc_env, esc.body, expected)?
+                                } else if tree.kind(esc.body) == K::Return {
+                                    let (_, ret_val) = tree.return_parts(esc.body);
+                                    let v = if tree.kind(ret_val) == K::None {
+                                        CtValue::Tuple(std::sync::Arc::from([]))
+                                    } else {
+                                        self.fold_expected(&esc_env, ret_val, expected)?
+                                    };
+                                    BlockFlow::Return(v)
+                                } else {
+                                    BlockFlow::Value(self.fold_expected(&esc_env, esc.body, expected)?)
+                                };
+                                return Ok(flow);
+                            }
+                            (res?, self.last_expr_ty)
                         };
                         let name_node = tree.child(stmt, 1);
                         if tree.kind(name_node) == K::Name {
@@ -952,6 +1027,16 @@ impl<'a> Folder<'a> {
                             } else {
                                 env.bind(name, val);
                             }
+                        }
+                        last_val = CtValue::Tuple(std::sync::Arc::from([]));
+                    }
+                    K::ConstElse => {
+                        let pat = tree.child(stmt, 0);
+                        let expr_node = tree.child(stmt, 1);
+                        let else_block = tree.child(stmt, 2);
+                        let val = self.fold(env, expr_node)?;
+                        if !self.match_ct_pattern(env, pat, &val)? {
+                            return self.fold_block_flow_expected(env, else_block, expected);
                         }
                         last_val = CtValue::Tuple(std::sync::Arc::from([]));
                     }

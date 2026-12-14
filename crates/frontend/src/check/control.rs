@@ -655,7 +655,12 @@ impl<'a> Checker<'a> {
             match t.kind(p) {
                 K::Paren => {}
                 K::Binary if t.token(p).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.or_or) => {}
-                K::Form if t.builtin_form(p) == Some(BuiltinForm::If) && t.nodes(p).next() == Some(c) => break p,
+                K::Form
+                    if matches!(t.builtin_form(p), Some(BuiltinForm::If | BuiltinForm::CtIf))
+                        && t.nodes(p).next() == Some(c) =>
+                {
+                    break p;
+                }
                 _ => return None,
             }
             c = p;
@@ -696,7 +701,7 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     match (t.builtin_form(p), truth) {
-                        (Some(BuiltinForm::If | BuiltinForm::ElseIf), true) => {
+                        (Some(BuiltinForm::If | BuiltinForm::CtIf | BuiltinForm::ElseIf), true) => {
                             out.push(subtree(captures[1]));
                         }
                         (Some(BuiltinForm::While), true) => {
@@ -704,7 +709,7 @@ impl<'a> Checker<'a> {
                                 out.push(subtree(body));
                             }
                         }
-                        (Some(BuiltinForm::If), false) => {
+                        (Some(BuiltinForm::If | BuiltinForm::CtIf), false) => {
                             for &rest in &captures[2..] {
                                 if t.kind(rest) != K::None {
                                     out.push(subtree(rest));

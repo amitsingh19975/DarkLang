@@ -845,7 +845,15 @@ ctElseIf :: fn.syntax(else, #, .glued, if, c: .expr, body: .block) {
 /// Compile-time conditional expression (`#if c { ... } else #if c2 { ... } else { ... }`).
 ///
 /// Only the selected branch is type-checked and lowered.
-_ :: fn.syntax(#, .glued, if, c: .expr, then: .block, arms: .many(ctElseIf), last: .opt(elseEnd)) -> expr {
+_ :: fn.syntax(
+    #,
+    .glued,
+    if,
+    c: .expr,
+    then: .block,
+    arms: .many(ctElseIf),
+    last: .opt(elseEnd),
+) -> expr {
     builtin.node.ctIf(c, then, arms, last, expose = false)
 }
 
@@ -941,8 +949,27 @@ _ :: fn.syntax(#, .glued, for, clauses: .some(loopClause, ","), body: .block) ->
     builtin.node.ctFor(clauses, body)
 }
 
+/// Skips the rest of the current `#for` iteration at compile time.
+_ :: fn.syntax(#, .glued, continue) -> stmt {
+    builtin.node.ctContinue()
+}
+
+/// Stops unrolling the enclosing `#for` loop at compile time.
+_ :: fn.syntax(#, .glued, break) -> stmt {
+    builtin.node.ctBreak()
+}
+
 /// Data-parallel loop (`for.parallel p in it [with opts] { ... }`) whose iterations run independently in any order.
-_ :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> stmt {
+_ :: fn.syntax(
+    for,
+    .glued,
+    ".",
+    .glued,
+    parallel,
+    clauses: .some(loopClause, ","),
+    opts: .opt(loopWith),
+    body: .block,
+) -> stmt {
     builtin.node.forParallel(clauses, opts, body)
 }
 
@@ -974,7 +1001,11 @@ irSpread :: fn.syntax("..", v: .expr) {
 }
 
 @private
-irBinds :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind, irAttrBind, irSpread), ","), ")") {
+irBinds :: fn.syntax(
+    "(",
+    binds: .many(.oneOf(irBind, irTypeBind, irAttrBind, irSpread), ","),
+    ")",
+) {
     binds
 }
 
@@ -990,11 +1021,29 @@ irResult :: fn.syntax(->, t: .type) {
 /// Its ops that take fast-math flags and write none get the build's (`--fast-math`). `..set` gives attributes the same
 /// way, from a named tuple or a struct whose fields are their names (`fastmath`, `overflowFlags`, `alignment`,
 /// `nontemporal`, `volatile_`), over what the build says. `#ir.strict` takes nothing from the build.
-_ :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
+_ :: fn.syntax(
+    #,
+    .glued,
+    ir,
+    binds: .opt(irBinds),
+    result: .opt(irResult),
+    body: .irRegion,
+) -> expr {
     builtin.node.irSnippet(binds, result, body)
 }
 
 /// `#ir` that takes nothing from the build: what looks for NaN, or depends on the exact order of its float ops.
-_ :: fn.syntax(#, .glued, ir, .glued, ".", .glued, strict, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
+_ :: fn.syntax(
+    #,
+    .glued,
+    ir,
+    .glued,
+    ".",
+    .glued,
+    strict,
+    binds: .opt(irBinds),
+    result: .opt(irResult),
+    body: .irRegion,
+) -> expr {
     builtin.node.irSnippet(binds, result, body)
 }

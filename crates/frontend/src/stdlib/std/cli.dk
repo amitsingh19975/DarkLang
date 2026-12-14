@@ -568,28 +568,18 @@ readShortValue :: fn(
 /// recursively descending into `using` sub-structs.
 @private
 initStruct :: fn($T: type, place: Ptr(T)) {
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            #if m.isUsing {
-                                initStruct(F, unsafe { Ptr.of(place.* .#insert(m.ident())) })
-                            } else {
-                                given := m.defaultValue(F)
-                                value := given ?? F.empty()
-                                // each field's first write, over memory that holds nothing to drop
-                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(move value) }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+    r :: T.Info.record() ?? return
+
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            initStruct(F, unsafe { Ptr.of(place.* .#insert(m.ident())) })
+            #continue
         }
-        .none => {}
+        given := m.defaultValue(F)
+        value := given ?? F.empty()
+        // each field's first write, over memory that holds nothing to drop
+        unsafe { Ptr.of(place.* .#insert(m.ident())).write(move value) }
     }
 }
 
@@ -606,48 +596,39 @@ tryLong :: fn(
     seen: inout u64,
     bit: inout u64,
 ) -> bool ! Error from (arg, attached, args) {
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            #if m.isUsing {
-                                if tryLong(
-                                    F,
-                                    &target.#insert(m.ident()),
-                                    key,
-                                    arg,
-                                    attached,
-                                    args,
-                                    &i,
-                                    &seen,
-                                    &bit,
-                                )? {
-                                    return .ok(true)
-                                }
-                            } else {
-                                cur := bit
-                                bit += 1u64
-                                p := m.tag(pos)
-                                if !p.isSome() && matchesOpt(key, m.name, m.tag(opt)) {
-                                    if cur < 64u64 { seen |= 1u64 << cur }
-                                    isFlag := if F.flag() { true } else { false }
-                                    text := readLongValue(arg, isFlag, attached, args, &i)?
-                                    target.#insert(m.ident()).accept(text) ?? { |why|
-                                        return .err(.invalid((arg, why)))
-                                    }
-                                    return .ok(true)
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
+    r :: T.Info.record() ?? return .ok(false)
+
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            if tryLong(
+                F,
+                &target.#insert(m.ident()),
+                key,
+                arg,
+                attached,
+                args,
+                &i,
+                &seen,
+                &bit,
+            )? {
+                return .ok(true)
             }
+            #continue
         }
-        .none => {}
+
+        cur := bit
+        bit += 1u64
+        p := m.tag(pos)
+        if !p.isSome() && matchesOpt(key, m.name, m.tag(opt)) {
+            if cur < 64u64 { seen |= 1u64 << cur }
+            isFlag := if F.flag() { true } else { false }
+            text := readLongValue(arg, isFlag, attached, args, &i)?
+            target.#insert(m.ident()).accept(text) ?? { |why|
+                return .err(.invalid((arg, why)))
+            }
+            return .ok(true)
+        }
     }
     return .ok(false)
 }
@@ -665,48 +646,39 @@ tryShort :: fn(
     seen: inout u64,
     bit: inout u64,
 ) -> bool ! Error from (arg, args) {
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            #if m.isUsing {
-                                if tryShort(
-                                    F,
-                                    &target.#insert(m.ident()),
-                                    letter,
-                                    arg,
-                                    &at,
-                                    args,
-                                    &i,
-                                    &seen,
-                                    &bit,
-                                )? {
-                                    return .ok(true)
-                                }
-                            } else {
-                                cur := bit
-                                bit += 1u64
-                                o := m.tag(opt)
-                                if o is .some(o) && o.short is .some(short) && short.to(u32) == letter {
-                                    if cur < 64u64 { seen |= 1u64 << cur }
-                                    isFlag := if F.flag() { true } else { false }
-                                    text := readShortValue(arg, isFlag, &at, args, &i)?
-                                    target.#insert(m.ident()).accept(text) ?? { |why|
-                                        return .err(.invalid((arg, why)))
-                                    }
-                                    return .ok(true)
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
+    r :: T.Info.record() ?? { return .ok(false) }
+
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            if tryShort(
+                F,
+                &target.#insert(m.ident()),
+                letter,
+                arg,
+                &at,
+                args,
+                &i,
+                &seen,
+                &bit,
+            )? {
+                return .ok(true)
             }
+            #continue
         }
-        .none => {}
+
+        cur := bit
+        bit += 1u64
+        o := m.tag(opt)
+        if o is .some(o) && o.short is .some(short) && short.to(u32) == letter {
+            if cur < 64u64 { seen |= 1u64 << cur }
+            isFlag := if F.flag() { true } else { false }
+            text := readShortValue(arg, isFlag, &at, args, &i)?
+            target.#insert(m.ident()).accept(text) ?? { |why|
+                return .err(.invalid((arg, why)))
+            }
+            return .ok(true)
+        }
     }
     return .ok(false)
 }
@@ -722,50 +694,41 @@ tryPos :: fn(
     seen: inout u64,
     bit: inout u64,
 ) -> bool ! Error from (arg) {
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            #if m.isUsing {
-                                if tryPos(
-                                    F,
-                                    &target.#insert(m.ident()),
-                                    arg,
-                                    &positional,
-                                    &passed,
-                                    &seen,
-                                    &bit,
-                                )? {
-                                    return .ok(true)
-                                }
-                            } else {
-                                cur := bit
-                                bit += 1u64
-                                if m.tag(pos).isSome() {
-                                    if passed == positional {
-                                        if cur < 64u64 { seen |= 1u64 << cur }
-                                        target.#insert(m.ident()).accept(arg) ?? { |why|
-                                            return .err(.invalid((arg, why)))
-                                        }
-                                        // one that must be given is given once; one that may be left out takes the rest
-                                        if F.required() {
-                                            positional += 1
-                                        }
-                                        return .ok(true)
-                                    }
-                                    passed += 1
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
+    r :: T.Info.record() ?? { return .ok(false) }
+
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            if tryPos(
+                F,
+                &target.#insert(m.ident()),
+                arg,
+                &positional,
+                &passed,
+                &seen,
+                &bit,
+            )? {
+                return .ok(true)
             }
+            #continue
         }
-        .none => {}
+
+        cur := bit
+        bit += 1u64
+        if m.tag(pos).isSome() {
+            if passed == positional {
+                if cur < 64u64 { seen |= 1u64 << cur }
+                target.#insert(m.ident()).accept(arg) ?? { |why|
+                    return .err(.invalid((arg, why)))
+                }
+                // one that must be given is given once; one that may be left out takes the rest
+                if F.required() {
+                    positional += 1
+                }
+                return .ok(true)
+            }
+            passed += 1
+        }
     }
     return .ok(false)
 }
@@ -773,32 +736,23 @@ tryPos :: fn(
 /// Verifies all required fields without defaults were provided across `T` and any `using` sub-structs.
 @private
 checkRequired :: fn($T: type, seen: u64, bit: inout u64) -> () ! Error {
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            #if m.isUsing {
-                                checkRequired(F, seen, &bit)?
-                            } else {
-                                cur := bit
-                                bit += 1u64
-                                wasSeen := if cur < 64u64 {
-                                    (seen & (1u64 << cur)) != 0u64
-                                } else { true }
-                                if F.required() && !m.defaultValue(F).isSome() && !wasSeen {
-                                    return .err(.missing(m.name))
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+    r :: T.Info.record() ?? { return .ok(()) }
+
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            checkRequired(F, seen, &bit)?
+            #continue
         }
-        .none => {}
+
+        cur := bit
+        bit += 1u64
+        wasSeen := if cur < 64u64 {
+            (seen & (1u64 << cur)) != 0u64
+        } else { true }
+        if F.required() && !m.defaultValue(F).isSome() && !wasSeen {
+            return .err(.missing(m.name))
+        }
     }
     return .ok(())
 }
@@ -961,75 +915,45 @@ printOptionHelp :: fn(fieldName: str, doc: str, isPos: bool, o: ?Opt, isFlag: bo
 
 @private
 helpPosUsage :: fn($T: type) {
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            #if m.isUsing {
-                                helpPosUsage(F)
-                            } else {
-                                printPosUsage(m.name, m.tag(pos))
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+    r :: T.Info.record() ?? { return }
+
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            helpPosUsage(F)
+            #continue
         }
-        .none => {}
+        printPosUsage(m.name, m.tag(pos))
     }
 }
 
 @private
 helpPosLines :: fn($T: type) {
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            #if m.isUsing {
-                                helpPosLines(F)
-                            } else {
-                                printPosHelp(m.name, m.doc(), m.tag(pos))
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+    r :: T.Info.record() ?? { return }
+
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            helpPosLines(F)
+            #continue
         }
-        .none => {}
+        printPosHelp(m.name, m.doc(), m.tag(pos))
     }
 }
 
 @private
 helpOptLines :: fn($T: type) {
-    #match T.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            #if m.isUsing {
-                                helpOptLines(F)
-                            } else {
-                                p := m.tag(pos)
-                                isFlag := if F.flag() { true } else { false }
-                                printOptionHelp(m.name, m.doc(), p.isSome(), m.tag(opt), isFlag)
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+    r :: T.Info.record() ?? { return }
+
+    #for m in r.members {
+        F :: m.ty()
+        #if m.isUsing {
+            helpOptLines(F)
+            #continue
         }
-        .none => {}
+        p := m.tag(pos)
+        isFlag := if F.flag() { true } else { false }
+        printOptionHelp(m.name, m.doc(), p.isSome(), m.tag(opt), isFlag)
     }
 }
 

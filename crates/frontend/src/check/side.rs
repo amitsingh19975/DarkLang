@@ -412,6 +412,10 @@ pub struct Side {
     /// `K::Return` nodes targeting a `@caller` parameter (`return@ret v`) -> parameter index `u16`.
     pub caller_returns: Vec<(NodeId, u16)>,
     caller_returns_sorted: bool,
+    /// `K::Block` nodes truncated early at compile time (`#continue`, `#break`, comptime `??`/`else` exit)
+    /// -> inclusive index of the last live statement in that block.
+    pub ct_block_cuts: Vec<(NodeId, u32)>,
+    ct_block_cuts_sorted: bool,
 }
 
 /// Closure `in`-captures of `@copy` locals are promoted to by-value copies (closure escapes its scope).
@@ -469,6 +473,8 @@ impl Side {
             caller_calls_sorted: true,
             caller_returns: Vec::new(),
             caller_returns_sorted: true,
+            ct_block_cuts: Vec::new(),
+            ct_block_cuts_sorted: true,
         }
     }
 
@@ -511,6 +517,8 @@ impl Side {
         self.caller_calls_sorted = true;
         self.caller_returns.clear();
         self.caller_returns_sorted = true;
+        self.ct_block_cuts.clear();
+        self.ct_block_cuts_sorted = true;
     }
 
     /// Records how the `for` clause over `iterable` iterates.
@@ -841,6 +849,10 @@ impl Side {
         if !self.caller_returns.is_empty() {
             dst.extend_caller_returns(self.caller_returns.drain(..));
             self.caller_returns_sorted = true;
+        }
+        if !self.ct_block_cuts.is_empty() {
+            dst.extend_ct_block_cuts(self.ct_block_cuts.drain(..));
+            self.ct_block_cuts_sorted = true;
         }
     }
 }
@@ -1372,6 +1384,41 @@ impl Side {
         } else {
             self.caller_returns.iter().rev().find(|(k, _)| *k == n).map(|&(_, v)| v)
         }
+    }
+
+    pub fn set_ct_block_cut(&mut self, block: NodeId, last_stmt_idx: usize) {
+        let cut = last_stmt_idx as u32;
+        if let Some(entry) = self.ct_block_cuts.iter_mut().rev().find(|(k, _)| *k == block) {
+            entry.1 = entry.1.min(cut);
+            return;
+        }
+        if let Some(last) = self.ct_block_cuts.last()
+            && last.0 >= block
+        {
+            self.ct_block_cuts_sorted = false;
+        }
+        self.ct_block_cuts.push((block, cut));
+    }
+
+    pub(crate) fn extend_ct_block_cuts(&mut self, items: impl IntoIterator<Item = (NodeId, u32)>) {
+        for (n, cut) in items {
+            self.set_ct_block_cut(n, cut as usize);
+        }
+    }
+
+    pub fn ct_block_cut(&self, block: NodeId) -> Option<usize> {
+        if self.ct_block_cuts.is_empty() {
+            return None;
+        }
+        let v = if self.ct_block_cuts_sorted {
+            self.ct_block_cuts
+                .binary_search_by_key(&block, |&(k, _)| k)
+                .ok()
+                .map(|i| self.ct_block_cuts[i].1)
+        } else {
+            self.ct_block_cuts.iter().rev().find(|(k, _)| *k == block).map(|&(_, v)| v)
+        };
+        v.map(|c| c as usize)
     }
 
     #[inline(always)]

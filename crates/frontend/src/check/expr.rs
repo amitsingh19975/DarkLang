@@ -368,6 +368,31 @@ impl<'a> Checker<'a> {
     /// A local read: its declaration's type (a parameter's from the header).
     fn local(&mut self, n: NodeId, decl: NodeId) -> Result<Val, Visit> {
         let t = self.tree;
+        // Comptime pattern/unwrap bindings (`#if expr is pat`, `pat :: expr else {}`, `r :: expr ?? {}`):
+        // expand every read directly to its folded compile-time constant value.
+        if self.walk.ct_const_decls.contains(&decl)
+            && let Some(at) = self.tree.token(n)
+            && let id = self.tokens.get_identifier(at)
+            && let Some((_, cval, cty)) = self.walk.local_consts.iter().rev().find(|c| c.0 == id)
+        {
+            let (cval, cty) = (cval.clone(), *cty);
+            self.side.resolve(n, Resolution::Local(decl));
+            self.side.set_expansion(n, super::side::ExpandedCode::Const(cval.clone()));
+            if let CtValue::Int(v) = cval
+                && cty != self.s.types.type_type()
+            {
+                if self.side.state(n) == NodeState::Done
+                    && let Some(fitted) = self.side.ty(n)
+                    && fitted != self.unit()
+                {
+                    return Ok(Val::Typed(fitted));
+                }
+                self.side.set(n, NodeState::Soft, None);
+                return Ok(Val::Int(v));
+            }
+            self.side.set(n, NodeState::Done, Some(cty));
+            return Ok(Val::Typed(cty));
+        }
         // a constant of this body that is a type (`F :: m.ty()`): its uses carry the type, which desugaring passes on as
         // a type argument without reading the name again (by then the body is one instance's and one `#for` turn's)
         if t.kind(decl) == K::Const
@@ -2446,6 +2471,9 @@ impl<'a> Checker<'a> {
         };
         if t.kind(value) == K::None {
             return Visit::Done(self.unit());
+        }
+        if super::is_ct_const_rhs(t, value) {
+            return self.check_ct_const(n, name_node, ty, value);
         }
         let v = match self.value(value) {
             Ok(v) => v,

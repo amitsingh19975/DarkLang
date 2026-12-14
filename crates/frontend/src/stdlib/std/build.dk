@@ -26,7 +26,7 @@ use std.core.assert.{ panic }
 use std.core.ptr.{ Ptr }
 use std.allocator
 use std.context.{ context }
-use std.io.{ println }
+use std.io.{ println, eprintln }
 use std.string.{ String }
 
 use.export std.core.compiler.{
@@ -40,7 +40,14 @@ use.export std.core.compiler.{
 }
 
 use.export std.build.workspace
-use.export std.build.plugin.{ BuildPlugin, RunPlugin, CheckPlugin, TestPlugin, DocPlugin, FmtPlugin }
+use.export std.build.plugin.{
+    BuildPlugin,
+    RunPlugin,
+    CheckPlugin,
+    TestPlugin,
+    DocPlugin,
+    FmtPlugin,
+}
 
 /// Namespace holding the built-in composable build plugins (`b.plugin.build`, `b.plugin.run`,
 /// `b.plugin.check`, `b.plugin.test`, `b.plugin.doc`, `b.plugin.fmt`).
@@ -333,7 +340,7 @@ runPackage :: fn(args: []str, setupFn: fn(inout Package)) -> i32 {
     p := Package.{ id = 0 }
     if p.optionCount() > 0usize {
         firstKey := p.optionKey(0usize)
-        println(f"error: package does not declare `Options`, but received option `{firstKey}`")
+        eprintln(f"error: package does not declare `Options`, but received option `{firstKey}`")
         return 1
     }
     setupFn(&p)
@@ -350,37 +357,25 @@ optionKindName :: fn(kind: u8) -> str {
 
 @private
 initPackageOptions :: fn($O: type, place: Ptr(O)) {
-    #match O.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            F :: m.ty()
-                            given := m.defaultValue(F)
-                            #if F == str {
-                                val := given ?? ""
-                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
-                            } else #if F == bool {
-                                val := given ?? false
-                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
-                            } else #if F == i64 {
-                                val := given ?? 0i64
-                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
-                            } else #if F == i32 {
-                                val := given ?? 0i32
-                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
-                            } else #if F == usize {
-                                val := given ?? 0usize
-                                unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+    r :: O.Info.record() ?? { return }
+
+    #for m in r.members {
+        F :: m.ty()
+        given := m.defaultValue(F)
+        val := #if F == str {
+            given ?? ""
+        } else #if F == bool {
+            given ?? false
+        } else #if F == i64 {
+            given ?? 0i64
+        } else #if F == i32 {
+            given ?? 0i32
+        } else #if F == usize {
+            given ?? 0usize
+        } else {
+            #continue
         }
-        .none => {}
+        unsafe { Ptr.of(place.* .#insert(m.ident())).write(val) }
     }
 }
 
@@ -388,80 +383,62 @@ initPackageOptions :: fn($O: type, place: Ptr(O)) {
 applyPackageOption :: fn($O: type, target: inout O, p: Package, idx: usize) -> i32 {
     key := p.optionKey(idx)
     kind := p.optionKind(idx)
-    #match O.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            if key == m.name {
-                                F :: m.ty()
-                                #if F == str {
-                                    if kind != 0u8 {
-                                        println(f"error: package option `{key}` expects `str`, got `{optionKindName(kind)}`")
-                                        return 1
-                                    }
-                                    target.#insert(m.ident()) = p.optionText(idx)
-                                    return 0
-                                } else #if F == bool {
-                                    if kind != 1u8 {
-                                        println(f"error: package option `{key}` expects `bool`, got `{optionKindName(kind)}`")
-                                        return 1
-                                    }
-                                    target.#insert(m.ident()) = p.optionBool(idx)
-                                    return 0
-                                } else #if F == i64 {
-                                    if kind != 2u8 {
-                                        println(f"error: package option `{key}` expects `i64`, got `{optionKindName(kind)}`")
-                                        return 1
-                                    }
-                                    target.#insert(m.ident()) = p.optionInt(idx)
-                                    return 0
-                                } else #if F == i32 {
-                                    if kind != 2u8 {
-                                        println(f"error: package option `{key}` expects `i32`, got `{optionKindName(kind)}`")
-                                        return 1
-                                    }
-                                    target.#insert(m.ident()) = p.optionInt(idx).as(i32)
-                                    return 0
-                                } else #if F == usize {
-                                    if kind != 2u8 {
-                                        println(f"error: package option `{key}` expects `usize`, got `{optionKindName(kind)}`")
-                                        return 1
-                                    }
-                                    target.#insert(m.ident()) = p.optionInt(idx).as(usize)
-                                    return 0
-                                } else {
-                                    println(f"error: package option `{key}` has unsupported field type")
-                                    return 1
-                                }
-                            }
-                        }
-                    }
+    r :: O.Info.record() ?? {
+        eprintln(f"error: unknown package option `{key}` (valid options: )")
+        return 1
+    }
+
+    #for m in r.members {
+        if key == m.name {
+            F :: m.ty()
+            #if F == str {
+                if kind != 0u8 {
+                    eprintln(f"error: package option `{key}` expects `str`, got `{optionKindName(kind)}`")
+                    return 1
                 }
-                _ => {}
+                target.#insert(m.ident()) = p.optionText(idx)
+                return 0
+            } else #if F == bool {
+                if kind != 1u8 {
+                    eprintln(f"error: package option `{key}` expects `bool`, got `{optionKindName(kind)}`")
+                    return 1
+                }
+                target.#insert(m.ident()) = p.optionBool(idx)
+                return 0
+            } else #if F == i64 {
+                if kind != 2u8 {
+                    eprintln(f"error: package option `{key}` expects `i64`, got `{optionKindName(kind)}`")
+                    return 1
+                }
+                target.#insert(m.ident()) = p.optionInt(idx)
+                return 0
+            } else #if F == i32 {
+                if kind != 2u8 {
+                    eprintln(f"error: package option `{key}` expects `i32`, got `{optionKindName(kind)}`")
+                    return 1
+                }
+                target.#insert(m.ident()) = p.optionInt(idx).as(i32)
+                return 0
+            } else #if F == usize {
+                if kind != 2u8 {
+                    eprintln(f"error: package option `{key}` expects `usize`, got `{optionKindName(kind)}`")
+                    return 1
+                }
+                target.#insert(m.ident()) = p.optionInt(idx).as(usize)
+                return 0
+            } else {
+                eprintln(f"error: package option `{key}` has unsupported field type")
+                return 1
             }
         }
-        .none => {}
     }
+
     valid := String.new()
-    #match O.Info.detail {
-        .some(info) => {
-            #match info.* {
-                .record(r) => {
-                    #for m in r.members {
-                        {
-                            if !valid.isEmpty() { valid.pushStr(", ") }
-                            valid.pushStr(m.name)
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        .none => {}
+    #for m in r.members {
+        if !valid.isEmpty() { valid.pushStr(", ") }
+        valid.pushStr(m.name)
     }
-    println(f"error: unknown package option `{key}` (valid options: {valid.view()})")
+    eprintln(f"error: unknown package option `{key}` (valid options: {valid.view()})")
     return 1
 }
 
