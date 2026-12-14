@@ -72,6 +72,9 @@ pub struct ClosureBody {
     pub is_thin: bool,
     /// True when its type is a `@contextless fn(...)`: it is given no context.
     pub contextless: bool,
+    /// True for compiler-outlined `#for` helper functions: emits `inlinehint` instead of forced `inline`
+    /// so DIL stays compact and LLVM decides when to inline during AOT.
+    pub inline_hint: bool,
     pub body: Body,
 }
 
@@ -437,6 +440,8 @@ pub enum Kind {
     IndirectCall { callee: CoreId, args: CoreRange },
     /// Builds a closure fat value `{ fn_ptr, env_ptr }` for `Body.closures[closure]` with captured env args.
     MakeClosure { closure: u32, captures: CoreRange },
+    /// Direct call to a thin sibling [`ClosureBody`] (e.g. a compiler-outlined `#for` step helper).
+    CallClosure { closure: u32, args: CoreRange },
     /// `w.vtable()` on `Witness(T, Tr)` -> `Ptr(VTable(Tr))`.
     WitnessVTable { concrete: TypeId, trait_ty: TypeId },
     /// `w.method(\.m)` on `Witness(T, Tr)` -> erased thunk `fn(Ptr(u8), ...) -> R`.

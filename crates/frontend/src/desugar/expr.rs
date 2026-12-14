@@ -4047,6 +4047,7 @@ impl<'a> Desugarer<'a> {
             captures: closure_captures,
             is_thin,
             contextless,
+            inline_hint: false,
             body: child_body,
         });
 
@@ -4446,6 +4447,7 @@ impl<'a> Desugarer<'a> {
             captures: closure_captures.into_boxed_slice(),
             is_thin: false,
             contextless: false,
+            inline_hint: false,
             body: child_body,
         });
 

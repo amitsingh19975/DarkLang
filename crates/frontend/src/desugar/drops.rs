@@ -368,7 +368,7 @@ impl<'a> DropPass<'a> {
             Kind::SliceFromArray { array: Some(a), .. } => {
                 self.collect_any_target_refs(*a, out);
             }
-            Kind::MakeClosure { captures, .. } => {
+            Kind::MakeClosure { captures, .. } | Kind::CallClosure { args: captures, .. } => {
                 for a in self.body.args(*captures) {
                     match a {
                         Arg::Value(v) => self.collect_any_target_refs(*v, out),
@@ -799,7 +799,10 @@ impl<'a> DropPass<'a> {
                 }
                 uses.union_with(&bu);
             }
-            Kind::Call { args, .. } | Kind::IndirectCall { args, .. } | Kind::MakeClosure { captures: args, .. } => {
+            Kind::Call { args, .. }
+            | Kind::IndirectCall { args, .. }
+            | Kind::MakeClosure { captures: args, .. }
+            | Kind::CallClosure { args, .. } => {
                 for a in self.body.args(*args) {
                     match a {
                         Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
@@ -1115,7 +1118,8 @@ impl<'a> DropPass<'a> {
                         Kind::DynCall { receiver: r2, trait_entity, slot, args: range };
                 }
             }
-            Kind::MakeClosure { closure, captures } => {
+            Kind::MakeClosure { closure, captures } | Kind::CallClosure { closure, args: captures } => {
+                let is_call = matches!(kind, Kind::CallClosure { .. });
                 let mut new_caps: SmallVec<[Arg; 6]> = self.body.args(captures).iter().copied().collect();
                 let mut changed = false;
                 for a in &mut new_caps {
@@ -1139,7 +1143,11 @@ impl<'a> DropPass<'a> {
                     let start = self.body.args.len() as u32;
                     self.body.args.extend_from_slice(&new_caps);
                     let range = CoreRange { start, len: new_caps.len() as u32 };
-                    self.body.nodes[id.0 as usize].kind = Kind::MakeClosure { closure, captures: range };
+                    self.body.nodes[id.0 as usize].kind = if is_call {
+                        Kind::CallClosure { closure, args: range }
+                    } else {
+                        Kind::MakeClosure { closure, captures: range }
+                    };
                 }
             }
             Kind::Struct(items) => {

@@ -165,7 +165,8 @@ impl<'a> FnCx<'a> {
                 }
                 Kind::IndirectCall { args, .. }
                 | Kind::DynCall { args, .. }
-                | Kind::MakeClosure { captures: args, .. } => {
+                | Kind::MakeClosure { captures: args, .. }
+                | Kind::CallClosure { args, .. } => {
                     for a in core.args(*args) {
                         if let Arg::Place(p) = a
                             && let Root::Local(l) = p.root
@@ -1434,6 +1435,9 @@ impl<'a> FnCx<'a> {
             }
             Kind::MakeClosure { closure, captures } => {
                 self.lower_make_closure(lw, b, source, at, ty, *closure, core.args(*captures))
+            }
+            Kind::CallClosure { closure, args } => {
+                self.lower_call_closure(lw, b, source, at, ty, *closure, core.args(*args))
             }
             Kind::WitnessVTable { concrete, trait_ty } => {
                 self.lower_witness_vtable(lw, b, at, *concrete, *trait_ty)
@@ -4110,6 +4114,78 @@ impl<'a> FnCx<'a> {
                 self.slots[local.0 as usize] = Slot::Value(val);
             }
         }
+    }
+
+    /// Lowers `Kind::CallClosure`: direct `func.call` to a thin sibling [`ClosureBody`] (no env struct).
+    #[allow(clippy::too_many_arguments)]
+    fn lower_call_closure(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        closure: u32,
+        args: &[Arg],
+    ) -> Result<Option<Value>, String> {
+        let cl = &self.core.closures[closure as usize];
+        let cl_sym = format!("{}$cl{closure}", self.sym_name);
+        let mut operands: SmallVec<[Value; 8]> = SmallVec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            let mode = cl.param_modes.get(i).copied().unwrap_or(crate::types::header::Mode::Default);
+            let pty = self.concrete(cl.params[i]);
+            let by_ptr = matches!(mode, crate::types::header::Mode::Inout | crate::types::header::Mode::Out)
+                || self.type_pass_by_ptr(pty);
+            match a {
+                Arg::Place(p) => {
+                    let ptr = self.place_ptr(lw, b, source, at, p)?;
+                    if by_ptr {
+                        operands.push(ptr);
+                    } else if let Some(ir_ty) = self.ir(lw, at, pty)? {
+                        let loaded = b.op("llvm.load").operand(ptr).result(ir_ty).build();
+                        if let Some(&v) = loaded.first() {
+                            operands.push(v);
+                        }
+                    }
+                }
+                Arg::Value(v) => {
+                    if let Some(val) = self.lower(lw, b, source, *v)? {
+                        if by_ptr {
+                            let ir_ty = self.ir(lw, at, pty)?.expect("sized by-ptr arg");
+                            let one = b.const_int(b.i64(), 1);
+                            let ptr_ty = b.ptr();
+                            let slot = b
+                                .op("llvm.alloca")
+                                .operand(one)
+                                .attr("elem_type", Attr::ty(ir_ty))
+                                .result(ptr_ty)
+                                .build()[0];
+                            b.op("llvm.store").operand(val).operand(slot).build();
+                            operands.push(slot);
+                        } else {
+                            operands.push(val);
+                        }
+                    }
+                }
+                Arg::Type(_)
+                | Arg::KnownType(_)
+                | Arg::Const { .. }
+                | Arg::DefaultConst(_)
+                | Arg::ModeBind { .. }
+                | Arg::ModeForward { .. } => {}
+            }
+        }
+        let res_ty = self.concrete(ty);
+        let ret_ir = self.ir(lw, at, res_ty)?;
+        let mut call = b.op("func.call").attr("callee", Attr::sym(&cl_sym));
+        for op in operands {
+            call = call.operand(op);
+        }
+        if let Some(rty) = ret_ir {
+            call = call.result(rty);
+        }
+        let res = call.build();
+        Ok(res.iter().next().copied())
     }
 
     /// Lowers `Kind::MakeClosure`: packs captured env values/pointers into a stack env slot (or null when

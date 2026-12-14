@@ -691,7 +691,9 @@ impl<'a> FnCx<'a> {
                 Kind::Parallel(pl) => {
                     scan(fx, pl.body, true, candidates, forbidden);
                 }
-                Kind::Call { args, .. } | Kind::MakeClosure { captures: args, .. } => {
+                Kind::Call { args, .. }
+                | Kind::MakeClosure { captures: args, .. }
+                | Kind::CallClosure { args, .. } => {
                     for a in core.args(*args) {
                         match a {
                             crate::desugar::core::Arg::Value(v) => scan(fx, *v, in_nested_cf, candidates, forbidden),

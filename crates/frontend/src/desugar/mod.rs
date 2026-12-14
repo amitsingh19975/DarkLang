@@ -12,6 +12,7 @@
 mod control;
 pub mod core;
 mod drops;
+mod outline;
 mod temporaries;
 mod expr;
 mod pattern;
@@ -704,6 +705,9 @@ impl<'a> Desugarer<'a> {
                             }
                             _ => stmts.push(part),
                         }
+                    }
+                    if !is_ct_match && stmts.len() >= 3 {
+                        self.try_outline_unrolled(n, &mut stmts);
                     }
                     if stmts.len() == 1 && (is_ct_match || self.ty_of(stmts[0]) == self.unit()) {
                         return Ok(stmts[0]);

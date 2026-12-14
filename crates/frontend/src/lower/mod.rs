@@ -1790,7 +1790,7 @@ impl Lowerer {
             f.private()
                 .args(&sig_args)
                 .returns(&returns)
-                .attr("inline", Attr::unit());
+                .attr(if cl.inline_hint { "inlinehint" } else { "inline" }, Attr::unit());
             if cl.contextless {
                 f.attr("contextless", Attr::unit());
             }

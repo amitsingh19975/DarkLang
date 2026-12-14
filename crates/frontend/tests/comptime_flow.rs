@@ -281,6 +281,97 @@ main :: fn() -> i64 {
 }
 
 #[test]
+fn ct_for_auto_outlines_repeated_arms_with_inlinehint_and_runs_correctly() {
+    let src = r#"
+use std.core.option.{ Option }
+
+Wide :: struct {
+    a0: i64, a1: i64, a2: i64, a3: i64, a4: i64,
+    s0: str, s1: str, s2: str, s3: str,
+    b0: bool, b1: bool, b2: bool, b3: bool,
+}
+
+accumulate :: fn($T: type, x: in T) -> i64 {
+    r :: T.Info.record() ?? { return 0 }
+    acc: i64 = 0
+    #for m in r.members {
+        F :: m.ty()
+        #if F == i64 {
+            v := x.#insert(m.ident())
+            if v > 0 { acc += v * 2 }
+        } else #if F == str {
+            acc += x.#insert(m.ident()).len().to(i64)
+        } else #if F == bool {
+            if x.#insert(m.ident()) { acc += 10 }
+        }
+    }
+    return acc
+}
+
+findFirstPositive :: fn($T: type, x: in T, outIdx: inout i64) {
+    r :: T.Info.record() ?? { return }
+    #for m in r.members {
+        F :: m.ty()
+        #if F != i64 { #continue }
+        v := x.#insert(m.ident())
+        if v > 5 {
+            outIdx = v
+            return
+        }
+    }
+}
+
+main :: fn() -> i64 {
+    w := Wide.{
+        a0 = 1, a1 = -3, a2 = 4, a3 = 7, a4 = 9,
+        s0 = "ab", s1 = "cde", s2 = "f", s3 = "ghij",
+        b0 = true, b1 = false, b2 = true, b3 = false,
+    }
+    // i64 > 0: (1 + 4 + 7 + 9) * 2 = 42; str lens: 2 + 3 + 1 + 4 = 10; bools true: 2 * 10 = 20 => 72
+    total := accumulate(Wide, w)
+    found: i64 = 0
+    findFirstPositive(Wide, w, &found)
+    assert(total == 72)
+    assert(found == 7)
+    return total + found
+}
+"#;
+    // 1. Verify runtime semantics on DIL VM
+    assert_eq!(run_main(src).unwrap(), Value::Int(79));
+
+    // 2. Verify outlined helper functions exist in DIL with `inlinehint` attribute
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    fe.session.build.info_level = dark_lang_frontend::workspace::InfoLevel::Full;
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    fe.add_dir(
+        std_pkg,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+    )
+    .expect("std");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    let key = fe.key(UnitId::File(file), FileStage::Imported);
+    assert!(matches!(fe.run(&[key]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.map(|n| fe.session.stores.identifiers().get(n)) == Some("main")
+        })
+        .expect("main");
+    let lowered = lower(&mut fe, &[main]).expect("lower");
+    let ir = lowered.built.text();
+    assert!(
+        ir.contains("$cl") && ir.contains("inlinehint"),
+        "expected outlined `$cl` helper with `inlinehint` in DIL:\n{ir}"
+    );
+}
+
+#[test]
 #[ignore]
 fn bench_comptime_reflection_and_unrolling() {
     use std::fmt::Write as _;
