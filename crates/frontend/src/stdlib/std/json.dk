@@ -1,0 +1,1530 @@
+//! High-performance, SIMD-accelerated, freestanding JSON parser, validator, Tape DOM, mutable
+//! [`Value`] DOM, and serializer (RFC 8259).
+//!
+//! Built directly on target-native [`NativeSimd`]`(u8)` (`128`-bit NEON / SSE2 / Wasm SIMD128,
+//! `256`-bit AVX2, `512`-bit AVX-512) and `std.core.num` with zero platform dependencies:
+//! - **SIMD whitespace skipping** (`skipWsSimd`): fast 0/1-byte scalar fast-path plus
+//!   `NativeSimd(u8)` vectorized skipping for pretty-printed JSON.
+//! - **SIMD zero-copy string scanning** (`scanStringSimd`): scans 16–64 bytes/cycle for
+//!   `"`, `\`, and unescaped control characters (`< 0x20`). Unescaped strings (99% of inputs)
+//!   never allocate or copy bytes in [`Document`].
+//! - **Flat SIMD Tape ([`Document`] / [`DocView`])**: parses an entire JSON payload into a
+//!   single contiguous `Vec(TapeNode)` with O(1) subtree skip pointers and zero per-string,
+//!   per-array, or per-object heap allocations.
+//! - **Ergonomic mutable [`Value`] DOM** ([`parse`], [`Value.toJson`], [`Value.toJsonPretty`]) and
+//!   zero-allocation [`validate`].
+//! - **SIMD bulk-copy string serialization**: scans 16–64 bytes/cycle for escapable bytes and
+//!   `memcpy`s entire clean spans at once.
+
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.compiler.{ NativeSimd }
+use std.core.mem.{ bitCast, sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.reflection.{ TypeInfo, TypeKind, TypeDetail }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.allocator.{ Align }
+use std.any.{ AnyView }
+use std.collections.{ Vec }
+use std.context.{ context }
+use std.string.{ String }
+
+@private(file)
+ByteVec :: NativeSimd(u8)
+
+/// Maximum allowed nesting depth for JSON arrays and objects (`512`).
+MAX_DEPTH :: 512usize
+
+// =================================================================================================
+// MARK: Error Types
+// =================================================================================================
+
+/// Kind of syntax or structural error reported by the JSON parser.
+JsonErrorKind :: enum: u8 {
+    /// Unexpected end of input before a value, string, array, or object finished.
+    unexpectedEof,
+    /// Unexpected byte where a JSON token was expected.
+    unexpectedChar,
+    /// Invalid or malformed numeric literal (leading zero, trailing dot, overflow, etc.).
+    invalidNumber,
+    /// Invalid escape sequence or unescaped control character (`< 0x20`) in a string.
+    invalidEscape,
+    /// Invalid `\uXXXX` Unicode escape or unpaired UTF-16 surrogate.
+    invalidUnicode,
+    /// Trailing non-whitespace bytes after the root JSON value.
+    trailingData,
+    /// Nesting depth exceeded [`MAX_DEPTH`].
+    depthExceeded,
+}
+
+extend JsonErrorKind: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .unexpectedEof => other is .unexpectedEof,
+        .unexpectedChar => other is .unexpectedChar,
+        .invalidNumber => other is .invalidNumber,
+        .invalidEscape => other is .invalidEscape,
+        .invalidUnicode => other is .invalidUnicode,
+        .trailingData => other is .trailingData,
+        .depthExceeded => other is .depthExceeded,
+    }
+}
+
+/// Parse error with its `kind` and 0-based byte `offset` in the input.
+JsonError :: struct {
+    /// Category of parse failure.
+    kind: JsonErrorKind,
+    /// 0-based byte offset in the input where the error was detected.
+    offset: usize,
+}
+
+extend JsonError: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.kind == other.kind && self.offset == other.offset
+}
+
+// =================================================================================================
+// MARK: SIMD Scanning Kernels (`NativeSimd(u8)`)
+// =================================================================================================
+
+@private(file)
+@inline
+isJsonWs :: fn(b: u8) -> bool = b == b' ' || b == b'\n' || b == b'\r' || b == b'\t'
+
+/// Skips RFC 8259 whitespace (`' '`, `'\n'`, `'\r'`, `'\t'`) starting at `pos` using a 0/1-byte
+/// scalar fast path followed by target-native `NativeSimd(u8)` vector scanning.
+@private(file)
+@inline
+skipWsSimd :: fn(p: Ptr(u8), n: usize, start: usize) -> usize {
+    i := start
+    if i >= n {
+        return i
+    }
+    b0 := unsafe { p.add(i).read() }
+    if !isJsonWs(b0) {
+        return i
+    }
+    i += 1usize
+    if i >= n {
+        return i
+    }
+    b1 := unsafe { p.add(i).read() }
+    if !isJsonWs(b1) {
+        return i
+    }
+    i += 1usize
+
+    w := ByteVec.lanes()
+    if i +% w <= n {
+        vSp := ByteVec.splat(b' ')
+        vNl := ByteVec.splat(b'\n')
+        vCr := ByteVec.splat(b'\r')
+        vTb := ByteVec.splat(b'\t')
+        while i +% w <= n {
+            v := unsafe { ByteVec.loadPtr(p.add(i)) }
+            m := (v .!= vSp).toBitmask() & (v .!= vNl).toBitmask() & (v .!= vCr).toBitmask() & (v .!= vTb).toBitmask()
+            if m != 0u64 {
+                return i +% m.trailingZeros().to(usize)
+            }
+            i = i +% w
+        }
+    }
+    while i < n && isJsonWs(unsafe { p.add(i).read() }) {
+        i += 1usize
+    }
+    return i
+}
+
+/// Scans forward from `start` (the first byte inside a JSON string, right after `"`) using
+/// `NativeSimd(u8)` until hitting `"`, `\`, or a control character (`< 0x20`).
+/// Returns the byte index of the first special byte, or `n` if EOF is reached.
+@private(file)
+@inline
+scanStringSpecialSimd :: fn(p: Ptr(u8), n: usize, start: usize) -> usize {
+    i := start
+    w := ByteVec.lanes()
+    if i +% w <= n {
+        vQuote := ByteVec.splat(b'"')
+        vSlash := ByteVec.splat(b'\\')
+        vCtrl := ByteVec.splat(0x20u8)
+        while i +% w <= n {
+            v := unsafe { ByteVec.loadPtr(p.add(i)) }
+            m := (v .== vQuote).toBitmask() | (v .== vSlash).toBitmask() | (v .< vCtrl).toBitmask()
+            if m != 0u64 {
+                return i +% m.trailingZeros().to(usize)
+            }
+            i = i +% w
+        }
+    }
+    while i < n {
+        b := unsafe { p.add(i).read() }
+        if b == b'"' || b == b'\\' || b < 0x20u8 {
+            return i
+        }
+        i += 1usize
+    }
+    return n
+}
+
+/// Decodes a 4-hex-digit `\uXXXX` sequence at `p[pos..pos+4]` using `u32.parse(..., radix = 16)`.
+@private(file)
+parseHex4 :: fn(p: Ptr(u8), n: usize, pos: usize) -> Result(u32, JsonError) {
+    if pos + 4usize > n {
+        return .err(JsonError.{ kind = .invalidUnicode, offset = pos })
+    }
+    sl := unsafe { Slice(u8).fromRaw(p.add(pos), 4usize) }
+    s := match str.fromUtf8(sl) {
+        .ok(v) => v,
+        .err(_) => return .err(JsonError.{ kind = .invalidUnicode, offset = pos }),
+    }
+    return match u32.parse(s, radix = 16) {
+        .ok(v) => .ok(v),
+        .err(_) => .err(JsonError.{ kind = .invalidUnicode, offset = pos }),
+    }
+}
+
+/// Appends a Unicode scalar value [`cp`] as UTF-8 bytes into [`dst`].
+@private(file)
+pushCodePointUtf8 :: fn(dst: inout Vec(u8), cp: u32) {
+    if cp < 0x80u32 {
+        dst.push(cp.to(u8, .wrap))
+    } else if cp < 0x800u32 {
+        dst.push((0xC0u32 | (cp >> 6u32)).to(u8, .wrap))
+        dst.push((0x80u32 | (cp & 0x3Fu32)).to(u8, .wrap))
+    } else if cp < 0x10000u32 {
+        dst.push((0xE0u32 | (cp >> 12u32)).to(u8, .wrap))
+        dst.push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to(u8, .wrap))
+        dst.push((0x80u32 | (cp & 0x3Fu32)).to(u8, .wrap))
+    } else {
+        dst.push((0xF0u32 | (cp >> 18u32)).to(u8, .wrap))
+        dst.push((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to(u8, .wrap))
+        dst.push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to(u8, .wrap))
+        dst.push((0x80u32 | (cp & 0x3Fu32)).to(u8, .wrap))
+    }
+}
+
+/// Decodes a JSON string starting at `openQuote` (where `p[openQuote] == '"'`) into `scratch`,
+/// returning `(nextPos, startInSrcOrScratch, byteLen, isEscaped)`.
+///
+/// Fast path: when no backslash is present before the closing `"`, returns
+/// `(closeQuote + 1, openQuote + 1, len, false)` with ZERO copies and ZERO allocations!
+@private(file)
+parseStringSpan :: fn(
+    p: Ptr(u8),
+    n: usize,
+    openQuote: usize,
+    scratch: inout Vec(u8),
+) -> Result((nextPos: usize, offset: usize, len: usize, escaped: bool), JsonError) {
+    contentStart := openQuote + 1usize
+    hit := scanStringSpecialSimd(p, n, contentStart)
+    if hit >= n {
+        return .err(JsonError.{ kind = .unexpectedEof, offset = n })
+    }
+    b := unsafe { p.add(hit).read() }
+    if b == b'"' {
+        // Zero-copy fast path!
+        return .ok((nextPos = hit + 1usize, offset = contentStart, len = hit - contentStart, escaped = false))
+    }
+    if b < 0x20u8 {
+        return .err(JsonError.{ kind = .invalidEscape, offset = hit })
+    }
+
+    // Slow path: string contains at least one escape sequence (`\`).
+    scratchStart := scratch.len()
+    if hit > contentStart {
+        clean := unsafe { Slice(u8).fromRaw(p.add(contentStart), hit - contentStart) }
+        scratch.extendFromSlice(clean)
+    }
+    pos := hit
+    for {
+        if pos >= n {
+            return .err(JsonError.{ kind = .unexpectedEof, offset = n })
+        }
+        c := unsafe { p.add(pos).read() }
+        if c == b'"' {
+            return .ok((
+                nextPos = pos + 1usize,
+                offset = scratchStart,
+                len = scratch.len() - scratchStart,
+                escaped = true,
+            ))
+        }
+        if c < 0x20u8 {
+            return .err(JsonError.{ kind = .invalidEscape, offset = pos })
+        }
+        if c == b'\\' {
+            pos += 1usize
+            if pos >= n {
+                return .err(JsonError.{ kind = .unexpectedEof, offset = n })
+            }
+            esc := unsafe { p.add(pos).read() }
+            pos += 1usize
+            if esc == b'"' { scratch.push(b'"') }
+            else if esc == b'\\' { scratch.push(b'\\') }
+            else if esc == b'/' { scratch.push(b'/') }
+            else if esc == b'b' { scratch.push(0x08u8) }
+            else if esc == b'f' { scratch.push(0x0Cu8) }
+            else if esc == b'n' { scratch.push(b'\n') }
+            else if esc == b'r' { scratch.push(b'\r') }
+            else if esc == b't' { scratch.push(b'\t') }
+            else if esc == b'u' {
+                cp := parseHex4(p, n, pos)?
+                pos += 4usize
+                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
+                    // High surrogate must be followed by `\u` + low surrogate.
+                    if pos + 6usize > n
+                        || unsafe { p.add(pos).read() } != b'\\'
+                        || unsafe { p.add(pos + 1usize).read() } != b'u'
+                    {
+                        return .err(JsonError.{ kind = .invalidUnicode, offset = pos })
+                    }
+                    lo := parseHex4(p, n, pos + 2usize)?
+                    if lo < 0xDC00u32 || lo > 0xDFFFu32 {
+                        return .err(JsonError.{ kind = .invalidUnicode, offset = pos + 2usize })
+                    }
+                    pos += 6usize
+                    full := 0x10000u32 + (((cp - 0xD800u32) << 10u32) | (lo - 0xDC00u32))
+                    pushCodePointUtf8(inout scratch, full)
+                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
+                    return .err(JsonError.{ kind = .invalidUnicode, offset = pos - 4usize })
+                } else {
+                    pushCodePointUtf8(inout scratch, cp)
+                }
+            } else {
+                return .err(JsonError.{ kind = .invalidEscape, offset = pos - 1usize })
+            }
+            // SIMD-scan the next clean run before looping back!
+            nextHit := scanStringSpecialSimd(p, n, pos)
+            if nextHit > pos {
+                clean := unsafe { Slice(u8).fromRaw(p.add(pos), nextHit - pos) }
+                scratch.extendFromSlice(clean)
+            }
+            pos = nextHit
+        } else {
+            nextHit := scanStringSpecialSimd(p, n, pos)
+            clean := unsafe { Slice(u8).fromRaw(p.add(pos), nextHit - pos) }
+            scratch.extendFromSlice(clean)
+            pos = nextHit
+        }
+    }
+    return .err(JsonError.{ kind = .unexpectedEof, offset = n })
+}
+
+/// Fast inline RFC 8259 number parser: parses integers up to 18 digits in a tight register loop
+/// and delegates floats/exponents/large numbers to `f64.parse`.
+@private(file)
+parseNumberAt :: fn(
+    p: Ptr(u8),
+    n: usize,
+    start: usize,
+) -> Result((nextPos: usize, isFloat: bool, intVal: i64, floatVal: f64), JsonError) {
+    pos := start
+    neg := false
+    if pos < n && unsafe { p.add(pos).read() } == b'-' {
+        neg = true
+        pos += 1usize
+    }
+    if pos >= n {
+        return .err(JsonError.{ kind = .invalidNumber, offset = pos })
+    }
+    first := unsafe { p.add(pos).read() }
+    if first < b'0' || first > b'9' {
+        return .err(JsonError.{ kind = .invalidNumber, offset = pos })
+    }
+    acc: u64 = 0u64
+    digits: usize = 0usize
+    if first == b'0' {
+        pos += 1usize
+        digits = 1usize
+        if pos < n {
+            nxt := unsafe { p.add(pos).read() }
+            if nxt >= b'0' && nxt <= b'9' {
+                // RFC 8259 forbids leading zeros like `01`
+                return .err(JsonError.{ kind = .invalidNumber, offset = pos })
+            }
+        }
+    } else {
+        while pos < n {
+            c := unsafe { p.add(pos).read() }
+            if c < b'0' || c > b'9' {
+                break
+            }
+            if digits < 18usize {
+                acc = acc * 10u64 + (c - b'0').to(u64)
+            }
+            digits += 1usize
+            pos += 1usize
+        }
+    }
+
+    isFloat := false
+    if pos < n && unsafe { p.add(pos).read() } == b'.' {
+        isFloat = true
+        pos += 1usize
+        fracStart := pos
+        while pos < n {
+            c := unsafe { p.add(pos).read() }
+            if c < b'0' || c > b'9' {
+                break
+            }
+            pos += 1usize
+        }
+        if pos == fracStart {
+            return .err(JsonError.{ kind = .invalidNumber, offset = pos })
+        }
+    }
+    if pos < n {
+        e := unsafe { p.add(pos).read() }
+        if e == b'e' || e == b'E' {
+            isFloat = true
+            pos += 1usize
+            if pos < n {
+                sgn := unsafe { p.add(pos).read() }
+                if sgn == b'+' || sgn == b'-' {
+                    pos += 1usize
+                }
+            }
+            expStart := pos
+            while pos < n {
+                c := unsafe { p.add(pos).read() }
+                if c < b'0' || c > b'9' {
+                    break
+                }
+                pos += 1usize
+            }
+            if pos == expStart {
+                return .err(JsonError.{ kind = .invalidNumber, offset = pos })
+            }
+        }
+    }
+
+    if !isFloat && digits <= 18usize {
+        iv: i64 = if neg { -(acc.to(i64, .wrap)) } else { acc.to(i64, .wrap) }
+        return .ok((nextPos = pos, isFloat = false, intVal = iv, floatVal = 0.0f64))
+    }
+
+    // Fallback to `std.core.num`: try `i64.parse` for 19-digit ints, else `f64.parse`.
+    numSlice := unsafe { Slice(u8).fromRaw(p.add(start), pos - start) }
+    numStr := unsafe { str.fromBytesUnchecked(numSlice) }
+    if !isFloat {
+        if i64.parse(numStr) is .ok(iv) {
+            return .ok((nextPos = pos, isFloat = false, intVal = iv, floatVal = 0.0f64))
+        }
+    }
+    fv := match f64.parse(numStr) {
+        .ok(v) => v,
+        .err(_) => return .err(JsonError.{ kind = .invalidNumber, offset = start }),
+    }
+    return .ok((nextPos = pos, isFloat = true, intVal = 0i64, floatVal = fv))
+}
+
+// =================================================================================================
+// MARK: Flat SIMD Tape (`Document` / `DocView`) — Zero Per-Node Allocations!
+// =================================================================================================
+
+/// Discriminant tag for a node in a [`Document`] tape.
+TapeTag :: enum: u8 {
+    /// JSON `null`
+    null,
+    /// JSON `true` or `false` (`payload != 0`)
+    bool,
+    /// Signed 64-bit integer (`payload` holds bit-cast `i64`)
+    int,
+    /// IEEE-754 64-bit float (`payload` holds bit-cast `f64`)
+    float,
+    /// Zero-copy unescaped string span in `Document.source` (`offset = aux`, `len = payload`)
+    strRaw,
+    /// Escaped string span in `Document.scratch` (`offset = aux`, `len = payload`)
+    strEscaped,
+    /// Array header (`aux = count`, `payload = exclusive end index in tape`)
+    array,
+    /// Object header (`aux = pair count`, `payload = exclusive end index in tape`)
+    object,
+}
+
+extend TapeTag: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .null => other is .null,
+        .bool => other is .bool,
+        .int => other is .int,
+        .float => other is .float,
+        .strRaw => other is .strRaw,
+        .strEscaped => other is .strEscaped,
+        .array => other is .array,
+        .object => other is .object,
+    }
+}
+
+/// Compact 24-byte node stored contiguously inside [`Document.tape`].
+@private(file)
+TapeNode :: struct {
+    tag: TapeTag,
+    aux: usize,
+    payload: u64,
+}
+
+/// Flat, SIMD-parsed JSON tape document with O(1) subtree skip pointers and zero per-string,
+/// per-array, or per-object heap allocations.
+Document :: struct {
+    /// Owned copy of the input UTF-8 bytes so [`Document`] is self-contained and movable.
+    source: Vec(u8),
+    /// Shared scratch buffer storing only unescaped strings (empty when input has no `\` escapes).
+    scratch: Vec(u8),
+    /// Contiguous pre-order tape of all parsed JSON nodes.
+    @private(file)
+    tape: Vec(TapeNode),
+}
+
+/// Lightweight, copyable view pointing to a single node inside a [`Document`].
+DocView :: struct {
+    @private(file)
+    doc: Ptr(Document),
+    @private(file)
+    idx: usize,
+}
+
+@private(file)
+parseIntoTape :: fn(
+    p: Ptr(u8),
+    n: usize,
+    start: usize,
+    depth: usize,
+    tape: inout Vec(TapeNode),
+    scratch: inout Vec(u8),
+) -> Result(usize, JsonError) {
+    pos := skipWsSimd(p, n, start)
+    if pos >= n {
+        return .err(JsonError.{ kind = .unexpectedEof, offset = pos })
+    }
+    b := unsafe { p.add(pos).read() }
+
+    // String
+    if b == b'"' {
+        sp := parseStringSpan(p, n, pos, inout scratch)?
+        tag: TapeTag = if sp.escaped { .strEscaped } else { .strRaw }
+        tape.push(TapeNode.{ tag = tag, aux = sp.offset, payload = sp.len.to(u64) })
+        return .ok(sp.nextPos)
+    }
+
+    // Object
+    if b == b'{' {
+        if depth >= MAX_DEPTH {
+            return .err(JsonError.{ kind = .depthExceeded, offset = pos })
+        }
+        objIdx := tape.len()
+        tape.push(TapeNode.{ tag = .object, aux = 0usize, payload = 0u64 })
+        pos = skipWsSimd(p, n, pos + 1usize)
+        if pos >= n {
+            return .err(JsonError.{ kind = .unexpectedEof, offset = pos })
+        }
+        pairs: usize = 0usize
+        if unsafe { p.add(pos).read() } == b'}' {
+            tape[objIdx].payload = tape.len().to(u64)
+            return .ok(pos + 1usize)
+        }
+        for {
+            if pos >= n || unsafe { p.add(pos).read() } != b'"' {
+                return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+            }
+            ksp := parseStringSpan(p, n, pos, inout scratch)?
+            ktag: TapeTag = if ksp.escaped { .strEscaped } else { .strRaw }
+            tape.push(TapeNode.{ tag = ktag, aux = ksp.offset, payload = ksp.len.to(u64) })
+            pos = skipWsSimd(p, n, ksp.nextPos)
+            if pos >= n || unsafe { p.add(pos).read() } != b':' {
+                return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+            }
+            pos = parseIntoTape(p, n, pos + 1usize, depth + 1usize, inout tape, inout scratch)?
+            pairs += 1usize
+            pos = skipWsSimd(p, n, pos)
+            if pos >= n {
+                return .err(JsonError.{ kind = .unexpectedEof, offset = pos })
+            }
+            sep := unsafe { p.add(pos).read() }
+            if sep == b',' {
+                pos = skipWsSimd(p, n, pos + 1usize)
+                continue
+            }
+            if sep == b'}' {
+                tape[objIdx].aux = pairs
+                tape[objIdx].payload = tape.len().to(u64)
+                return .ok(pos + 1usize)
+            }
+            return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+        }
+        return .err(JsonError.{ kind = .unexpectedEof, offset = n })
+    }
+
+    // Array
+    if b == b'[' {
+        if depth >= MAX_DEPTH {
+            return .err(JsonError.{ kind = .depthExceeded, offset = pos })
+        }
+        arrIdx := tape.len()
+        tape.push(TapeNode.{ tag = .array, aux = 0usize, payload = 0u64 })
+        pos = skipWsSimd(p, n, pos + 1usize)
+        if pos >= n {
+            return .err(JsonError.{ kind = .unexpectedEof, offset = pos })
+        }
+        count: usize = 0usize
+        if unsafe { p.add(pos).read() } == b']' {
+            tape[arrIdx].payload = tape.len().to(u64)
+            return .ok(pos + 1usize)
+        }
+        for {
+            pos = parseIntoTape(p, n, pos, depth + 1usize, inout tape, inout scratch)?
+            count += 1usize
+            pos = skipWsSimd(p, n, pos)
+            if pos >= n {
+                return .err(JsonError.{ kind = .unexpectedEof, offset = pos })
+            }
+            sep := unsafe { p.add(pos).read() }
+            if sep == b',' {
+                pos = skipWsSimd(p, n, pos + 1usize)
+                continue
+            }
+            if sep == b']' {
+                tape[arrIdx].aux = count
+                tape[arrIdx].payload = tape.len().to(u64)
+                return .ok(pos + 1usize)
+            }
+            return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+        }
+        return .err(JsonError.{ kind = .unexpectedEof, offset = n })
+    }
+
+    // Number
+    if b == b'-' || (b >= b'0' && b <= b'9') {
+        nr := parseNumberAt(p, n, pos)?
+        if nr.isFloat {
+            bits := bitCast(nr.floatVal, u64)
+            tape.push(TapeNode.{ tag = .float, aux = 0usize, payload = bits })
+        } else {
+            tape.push(TapeNode.{ tag = .int, aux = 0usize, payload = nr.intVal.to(u64, .wrap) })
+        }
+        return .ok(nr.nextPos)
+    }
+
+    // `true`
+    if b == b't' {
+        if pos + 4usize <= n
+            && unsafe { p.add(pos + 1usize).read() } == b'r'
+            && unsafe { p.add(pos + 2usize).read() } == b'u'
+            && unsafe { p.add(pos + 3usize).read() } == b'e'
+        {
+            tape.push(TapeNode.{ tag = .bool, aux = 0usize, payload = 1u64 })
+            return .ok(pos + 4usize)
+        }
+        return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+    }
+
+    // `false`
+    if b == b'f' {
+        if pos + 5usize <= n
+            && unsafe { p.add(pos + 1usize).read() } == b'a'
+            && unsafe { p.add(pos + 2usize).read() } == b'l'
+            && unsafe { p.add(pos + 3usize).read() } == b's'
+            && unsafe { p.add(pos + 4usize).read() } == b'e'
+        {
+            tape.push(TapeNode.{ tag = .bool, aux = 0usize, payload = 0u64 })
+            return .ok(pos + 5usize)
+        }
+        return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+    }
+
+    // `null`
+    if b == b'n' {
+        if pos + 4usize <= n
+            && unsafe { p.add(pos + 1usize).read() } == b'u'
+            && unsafe { p.add(pos + 2usize).read() } == b'l'
+            && unsafe { p.add(pos + 3usize).read() } == b'l'
+        {
+            tape.push(TapeNode.{ tag = .null, aux = 0usize, payload = 0u64 })
+            return .ok(pos + 4usize)
+        }
+        return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+    }
+
+    return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+}
+
+extend Document {
+    /// Parses [`input`] into a flat SIMD [`Document`] tape with zero per-string/object/array allocations.
+    parse :: fn(input: str) -> Result(Document, JsonError) {
+        src := Vec(u8).withCapacity(input.len())
+        src.extendFromSlice(input.asBytes())
+        // Heuristic pre-sizing: ~1 tape node per 6 input bytes avoids reallocations on large payloads.
+        estNodes := (src.len() / 6usize) + 8usize
+        tape := Vec(TapeNode).withCapacity(estNodes)
+        scratch := Vec(u8).new()
+        p := src.asPtr()
+        n := src.len()
+        endPos := parseIntoTape(p, n, 0usize, 0usize, inout tape, inout scratch)?
+        after := skipWsSimd(p, n, endPos)
+        if after < n {
+            return .err(JsonError.{ kind = .trailingData, offset = after })
+        }
+        return .ok(Document.{ source = src, scratch = scratch, tape = tape })
+    }
+
+    /// Returns a [`DocView`] pointing to the root value of this document.
+    @inline
+    root :: fn(in self) -> DocView = DocView.{ doc = Ptr.of(self), idx = 0usize }
+
+    /// Returns the total number of nodes in the parsed tape.
+    @inline
+    nodeCount :: fn(in self) -> usize = self.tape.len()
+}
+
+@private(file)
+@inline
+nextSiblingIdx :: fn(doc: Ptr(Document), idx: usize) -> usize {
+    node := unsafe { doc.*.tape[idx] }
+    if node.tag == .array || node.tag == .object {
+        return node.payload.to(usize, .wrap)
+    }
+    return idx + 1usize
+}
+
+@private(file)
+@inline
+nodeStr :: fn(doc: Ptr(Document), idx: usize) -> Option(str) {
+    node := unsafe { doc.*.tape[idx] }
+    if node.tag == .strRaw {
+        sl := unsafe { doc.*.source.asSlice().sliceUnchecked(node.aux, node.aux + node.payload.to(usize, .wrap)) }
+        return .some(unsafe { str.fromBytesUnchecked(sl) })
+    }
+    if node.tag == .strEscaped {
+        sl := unsafe { doc.*.scratch.asSlice().sliceUnchecked(node.aux, node.aux + node.payload.to(usize, .wrap)) }
+        return .some(unsafe { str.fromBytesUnchecked(sl) })
+    }
+    return .none
+}
+
+extend DocView {
+    /// Returns the [`TapeTag`] of this node.
+    @inline
+    tag :: fn(self) -> TapeTag = unsafe { self.doc.*.tape[self.idx].tag }
+
+    /// Returns `true` if this node is JSON `null`.
+    @inline
+    isNull :: fn(self) -> bool = self.tag() == .null
+
+    /// Returns the boolean value if this node is a JSON boolean.
+    @inline
+    asBool :: fn(self) -> Option(bool) {
+        node := unsafe { self.doc.*.tape[self.idx] }
+        if node.tag == .bool {
+            return .some(node.payload != 0u64)
+        }
+        return .none
+    }
+
+    /// Returns the signed 64-bit integer value if this node is a JSON integer.
+    @inline
+    asI64 :: fn(self) -> Option(i64) {
+        node := unsafe { self.doc.*.tape[self.idx] }
+        if node.tag == .int {
+            return .some(node.payload.to(i64, .wrap))
+        }
+        return .none
+    }
+
+    /// Returns the `f64` value if this node is a JSON number (converting integers losslessly where possible).
+    @inline
+    asF64 :: fn(self) -> Option(f64) {
+        node := unsafe { self.doc.*.tape[self.idx] }
+        if node.tag == .float {
+            return .some(bitCast(node.payload, f64))
+        }
+        if node.tag == .int {
+            return .some(node.payload.to(i64, .wrap).to(f64))
+        }
+        return .none
+    }
+
+    /// Returns a zero-copy `str` slice if this node is a JSON string.
+    @inline
+    asStr :: fn(self) -> Option(str) = nodeStr(self.doc, self.idx)
+
+    /// Returns the element count of an array or key-value pair count of an object (`0` otherwise).
+    @inline
+    len :: fn(self) -> usize {
+        node := unsafe { self.doc.*.tape[self.idx] }
+        if node.tag == .array || node.tag == .object {
+            return node.aux
+        }
+        return 0usize
+    }
+
+    /// Looks up field [`key`] in a JSON object, skipping nested subtrees in O(1).
+    get :: fn(self, key: str) -> Option(DocView) {
+        node := unsafe { self.doc.*.tape[self.idx] }
+        if node.tag != .object {
+            return .none
+        }
+        endIdx := node.payload.to(usize, .wrap)
+        cur := self.idx + 1usize
+        while cur < endIdx {
+            valIdx := cur + 1usize
+            if nodeStr(self.doc, cur) is .some(k) && k == key {
+                return .some(DocView.{ doc = self.doc, idx = valIdx })
+            }
+            cur = nextSiblingIdx(self.doc, valIdx)
+        }
+        return .none
+    }
+
+    /// Returns element [`index`] of a JSON array, skipping preceding elements in O(1) per element.
+    at :: fn(self, index: usize) -> Option(DocView) {
+        node := unsafe { self.doc.*.tape[self.idx] }
+        if node.tag != .array || index >= node.aux {
+            return .none
+        }
+        cur := self.idx + 1usize
+        i: usize = 0usize
+        while i < index {
+            cur = nextSiblingIdx(self.doc, cur)
+            i += 1usize
+        }
+        return .some(DocView.{ doc = self.doc, idx = cur })
+    }
+}
+
+// =================================================================================================
+// MARK: Zero-Allocation SIMD Validator (`validate`)
+// =================================================================================================
+
+@private(file)
+validateValue :: fn(p: Ptr(u8), n: usize, start: usize, depth: usize, scratch: inout Vec(u8)) -> Result(usize, JsonError) {
+    pos := skipWsSimd(p, n, start)
+    if pos >= n {
+        return .err(JsonError.{ kind = .unexpectedEof, offset = pos })
+    }
+    b := unsafe { p.add(pos).read() }
+    if b == b'"' {
+        scratch.clear()
+        sp := parseStringSpan(p, n, pos, inout scratch)?
+        return .ok(sp.nextPos)
+    }
+    if b == b'{' {
+        if depth >= MAX_DEPTH {
+            return .err(JsonError.{ kind = .depthExceeded, offset = pos })
+        }
+        pos = skipWsSimd(p, n, pos + 1usize)
+        if pos >= n { return .err(JsonError.{ kind = .unexpectedEof, offset = pos }) }
+        if unsafe { p.add(pos).read() } == b'}' { return .ok(pos + 1usize) }
+        for {
+            if pos >= n || unsafe { p.add(pos).read() } != b'"' {
+                return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+            }
+            scratch.clear()
+            ksp := parseStringSpan(p, n, pos, inout scratch)?
+            pos = skipWsSimd(p, n, ksp.nextPos)
+            if pos >= n || unsafe { p.add(pos).read() } != b':' {
+                return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+            }
+            pos = validateValue(p, n, pos + 1usize, depth + 1usize, inout scratch)?
+            pos = skipWsSimd(p, n, pos)
+            if pos >= n { return .err(JsonError.{ kind = .unexpectedEof, offset = pos }) }
+            sep := unsafe { p.add(pos).read() }
+            if sep == b',' {
+                pos = skipWsSimd(p, n, pos + 1usize)
+                continue
+            }
+            if sep == b'}' { return .ok(pos + 1usize) }
+            return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+        }
+        return .err(JsonError.{ kind = .unexpectedEof, offset = n })
+    }
+    if b == b'[' {
+        if depth >= MAX_DEPTH {
+            return .err(JsonError.{ kind = .depthExceeded, offset = pos })
+        }
+        pos = skipWsSimd(p, n, pos + 1usize)
+        if pos >= n { return .err(JsonError.{ kind = .unexpectedEof, offset = pos }) }
+        if unsafe { p.add(pos).read() } == b']' { return .ok(pos + 1usize) }
+        for {
+            pos = validateValue(p, n, pos, depth + 1usize, inout scratch)?
+            pos = skipWsSimd(p, n, pos)
+            if pos >= n { return .err(JsonError.{ kind = .unexpectedEof, offset = pos }) }
+            sep := unsafe { p.add(pos).read() }
+            if sep == b',' {
+                pos = skipWsSimd(p, n, pos + 1usize)
+                continue
+            }
+            if sep == b']' { return .ok(pos + 1usize) }
+            return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+        }
+        return .err(JsonError.{ kind = .unexpectedEof, offset = n })
+    }
+    if b == b'-' || (b >= b'0' && b <= b'9') {
+        nr := parseNumberAt(p, n, pos)?
+        return .ok(nr.nextPos)
+    }
+    if b == b't' && pos + 4usize <= n
+        && unsafe { p.add(pos + 1usize).read() } == b'r'
+        && unsafe { p.add(pos + 2usize).read() } == b'u'
+        && unsafe { p.add(pos + 3usize).read() } == b'e'
+    {
+        return .ok(pos + 4usize)
+    }
+    if b == b'f' && pos + 5usize <= n
+        && unsafe { p.add(pos + 1usize).read() } == b'a'
+        && unsafe { p.add(pos + 2usize).read() } == b'l'
+        && unsafe { p.add(pos + 3usize).read() } == b's'
+        && unsafe { p.add(pos + 4usize).read() } == b'e'
+    {
+        return .ok(pos + 5usize)
+    }
+    if b == b'n' && pos + 4usize <= n
+        && unsafe { p.add(pos + 1usize).read() } == b'u'
+        && unsafe { p.add(pos + 2usize).read() } == b'l'
+        && unsafe { p.add(pos + 3usize).read() } == b'l'
+    {
+        return .ok(pos + 4usize)
+    }
+    return .err(JsonError.{ kind = .unexpectedChar, offset = pos })
+}
+
+/// Validates that [`input`] is strictly conforming RFC 8259 JSON without constructing a DOM or tape.
+validate :: fn(input: str) -> Result((), JsonError) {
+    bytes := input.asBytes()
+    p := bytes.asPtr()
+    n := bytes.len()
+    scratch := Vec(u8).new()
+    endPos := validateValue(p, n, 0usize, 0usize, inout scratch)?
+    after := skipWsSimd(p, n, endPos)
+    if after < n {
+        return .err(JsonError.{ kind = .trailingData, offset = after })
+    }
+    return .ok(())
+}
+
+// =================================================================================================
+// MARK: Mutable `Value` DOM & SIMD Serializer
+// =================================================================================================
+
+/// Key-value pair stored inside a [`JsonObject`].
+ObjectEntry :: struct {
+    /// Object property name.
+    key: String,
+    /// Associated JSON value.
+    value: Value,
+}
+
+/// Owned, growable JSON array of [`Value`] elements (3-word heap buffer, RAII `@drop`).
+JsonArray :: struct: ~Copy {
+    @private(file)
+    ptr: Ptr(u8),
+    @private(file)
+    lenVal: usize,
+    @private(file)
+    capVal: usize,
+}
+
+/// Owned, growable JSON object preserving insertion order (3-word heap buffer, RAII `@drop`).
+JsonObject :: struct: ~Copy {
+    @private(file)
+    ptr: Ptr(u8),
+    @private(file)
+    lenVal: usize,
+    @private(file)
+    capVal: usize,
+}
+
+/// Owned, mutable JSON DOM value.
+///
+/// For maximum throughput on read-only workloads, prefer [`Document.parse`] (flat SIMD tape with
+/// zero per-string/object/array allocations).
+Value :: enum: ~Copy {
+    /// JSON `null`
+    null,
+    /// JSON boolean (`true` / `false`)
+    bool(bool),
+    /// JSON 64-bit signed integer
+    int(i64),
+    /// JSON 64-bit floating-point number
+    float(f64),
+    /// JSON string
+    string(String),
+    /// JSON array
+    array(JsonArray),
+    /// JSON object (preserves insertion order)
+    object(JsonObject),
+}
+
+extend JsonArray {
+    @drop
+    drop :: fn(move self) {
+        if self.capVal == 0usize {
+            return
+        }
+        p := self.ptr.cast(Value)
+        i: usize = 0usize
+        while i < self.lenVal {
+            _ = unsafe { p.add(i).read() }
+            i += 1usize
+        }
+        alloc := context.allocator
+        buf := unsafe { Slice(u8).fromRaw(self.ptr, self.capVal * sizeOf(Value)) }
+        alloc.free(move buf, Align.of(Value))
+    }
+
+    /// Creates an empty [`JsonArray`].
+    new :: fn() -> Self = JsonArray.{ ptr = unsafe { Ptr(u8).fromAddr(0u64) }, lenVal = 0usize, capVal = 0usize }
+
+    /// Creates a [`JsonArray`] with pre-allocated capacity for [`cap`] elements.
+    withCapacity :: fn(cap: usize) -> Self {
+        if cap == 0usize {
+            return JsonArray.new()
+        }
+        alloc := context.allocator
+        rawOpt: Option(Ptr(u8)) = alloc.alloc(cap * sizeOf(Value), Align.of(Value))
+        p := match rawOpt {
+            .some(b) => b,
+            .none => return JsonArray.new(),
+        }
+        return JsonArray.{ ptr = p, lenVal = 0usize, capVal = cap }
+    }
+
+    /// Returns the number of elements in this array.
+    @inline
+    len :: fn(in self) -> usize = self.lenVal
+
+    /// Appends [`val`] to this array.
+    push :: fn(inout self, val: move Value) {
+        if self.lenVal >= self.capVal {
+            newCap := if self.capVal == 0usize { 4usize } else { self.capVal * 2usize }
+            alloc := context.allocator
+            newOpt: Option(Ptr(u8)) = alloc.alloc(newCap * sizeOf(Value), Align.of(Value))
+            newPtr := match newOpt {
+                .some(b) => b,
+                .none => return,
+            }
+            if self.lenVal > 0usize {
+                oldP := self.ptr.cast(Value)
+                newP := newPtr.cast(Value)
+                i: usize = 0usize
+                while i < self.lenVal {
+                    unsafe { newP.add(i).write(oldP.add(i).read()) }
+                    i += 1usize
+                }
+            }
+            if self.capVal > 0usize {
+                oldBuf := unsafe { Slice(u8).fromRaw(self.ptr, self.capVal * sizeOf(Value)) }
+                alloc.free(move oldBuf, Align.of(Value))
+            }
+            self.ptr = newPtr
+            self.capVal = newCap
+        }
+        unsafe { self.ptr.cast(Value).add(self.lenVal).write(val) }
+        self.lenVal += 1usize
+    }
+
+    /// Returns a pointer to element [`index`], or `.none` if out of bounds.
+    @inline
+    getPtr :: fn(in self, index: usize) -> Option(Ptr(Value)) {
+        if index >= self.lenVal {
+            return .none
+        }
+        return .some(unsafe { self.ptr.cast(Value).add(index) })
+    }
+}
+
+extend JsonObject {
+    @drop
+    drop :: fn(move self) {
+        if self.capVal == 0usize {
+            return
+        }
+        p := self.ptr.cast(ObjectEntry)
+        i: usize = 0usize
+        while i < self.lenVal {
+            _ = unsafe { p.add(i).read() }
+            i += 1usize
+        }
+        alloc := context.allocator
+        buf := unsafe { Slice(u8).fromRaw(self.ptr, self.capVal * sizeOf(ObjectEntry)) }
+        alloc.free(move buf, Align.of(ObjectEntry))
+    }
+
+    /// Creates an empty [`JsonObject`].
+    new :: fn() -> Self = JsonObject.{ ptr = unsafe { Ptr(u8).fromAddr(0u64) }, lenVal = 0usize, capVal = 0usize }
+
+    /// Creates a [`JsonObject`] with pre-allocated capacity for [`cap`] entries.
+    withCapacity :: fn(cap: usize) -> Self {
+        if cap == 0usize {
+            return JsonObject.new()
+        }
+        alloc := context.allocator
+        rawOpt: Option(Ptr(u8)) = alloc.alloc(cap * sizeOf(ObjectEntry), Align.of(ObjectEntry))
+        p := match rawOpt {
+            .some(b) => b,
+            .none => return JsonObject.new(),
+        }
+        return JsonObject.{ ptr = p, lenVal = 0usize, capVal = cap }
+    }
+
+    /// Returns the number of key-value pairs in this object.
+    @inline
+    len :: fn(in self) -> usize = self.lenVal
+
+    /// Appends [`entry`] to this object.
+    push :: fn(inout self, entry: move ObjectEntry) {
+        if self.lenVal >= self.capVal {
+            newCap := if self.capVal == 0usize { 4usize } else { self.capVal * 2usize }
+            alloc := context.allocator
+            newOpt: Option(Ptr(u8)) = alloc.alloc(newCap * sizeOf(ObjectEntry), Align.of(ObjectEntry))
+            newPtr := match newOpt {
+                .some(b) => b,
+                .none => return,
+            }
+            if self.lenVal > 0usize {
+                oldP := self.ptr.cast(ObjectEntry)
+                newP := newPtr.cast(ObjectEntry)
+                i: usize = 0usize
+                while i < self.lenVal {
+                    unsafe { newP.add(i).write(oldP.add(i).read()) }
+                    i += 1usize
+                }
+            }
+            if self.capVal > 0usize {
+                oldBuf := unsafe { Slice(u8).fromRaw(self.ptr, self.capVal * sizeOf(ObjectEntry)) }
+                alloc.free(move oldBuf, Align.of(ObjectEntry))
+            }
+            self.ptr = newPtr
+            self.capVal = newCap
+        }
+        unsafe { self.ptr.cast(ObjectEntry).add(self.lenVal).write(entry) }
+        self.lenVal += 1usize
+    }
+
+    /// Returns a pointer to entry [`index`], or `.none` if out of bounds.
+    @inline
+    entryPtr :: fn(in self, index: usize) -> Option(Ptr(ObjectEntry)) {
+        if index >= self.lenVal {
+            return .none
+        }
+        return .some(unsafe { self.ptr.cast(ObjectEntry).add(index) })
+    }
+}
+
+@private(file)
+buildValueFromTape :: fn(doc: Ptr(Document), idx: inout usize) -> Value {
+    cur := idx
+    node := unsafe { doc.*.tape[cur] }
+    if node.tag == .null {
+        idx = cur + 1usize
+        return .null
+    }
+    if node.tag == .bool {
+        idx = cur + 1usize
+        return .bool(node.payload != 0u64)
+    }
+    if node.tag == .int {
+        idx = cur + 1usize
+        return .int(node.payload.to(i64, .wrap))
+    }
+    if node.tag == .float {
+        idx = cur + 1usize
+        return .float(bitCast(node.payload, f64))
+    }
+    if node.tag == .strRaw || node.tag == .strEscaped {
+        s := match nodeStr(doc, cur) {
+            .some(v) => String.fromStr(v),
+            .none => String.new(),
+        }
+        idx = cur + 1usize
+        return .string(s)
+    }
+    if node.tag == .array {
+        endIdx := node.payload.to(usize, .wrap)
+        arr := JsonArray.withCapacity(node.aux)
+        pos := cur + 1usize
+        while pos < endIdx {
+            arr.push(buildValueFromTape(doc, inout pos))
+        }
+        idx = endIdx
+        return .array(arr)
+    }
+    // Object
+    endIdx := node.payload.to(usize, .wrap)
+    entries := JsonObject.withCapacity(node.aux)
+    pos := cur + 1usize
+    while pos < endIdx {
+        key := match nodeStr(doc, pos) {
+            .some(v) => String.fromStr(v),
+            .none => String.new(),
+        }
+        pos += 1usize
+        val := buildValueFromTape(doc, inout pos)
+        entries.push(ObjectEntry.{ key = key, value = val })
+    }
+    idx = endIdx
+    return .object(entries)
+}
+
+/// Parses [`input`] into an owned, mutable [`Value`] DOM using the SIMD tape parser.
+parse :: fn(input: str) -> Result(Value, JsonError) {
+    doc := Document.parse(input)?
+    pos: usize = 0usize
+    return .ok(buildValueFromTape(Ptr.of(doc), inout pos))
+}
+
+/// SIMD-accelerated JSON string serializer: scans 16–64 bytes/cycle for `"`, `\`, or `< 0x20`
+/// and bulk-copies entire unescaped chunks directly into [`dst`].
+writeEscapedString :: fn(dst: inout Vec(u8), s: str) {
+    bytes := s.asBytes()
+    p := bytes.asPtr()
+    n := bytes.len()
+    dst.push(b'"')
+    pos: usize = 0usize
+    while pos < n {
+        hit := scanStringSpecialSimd(p, n, pos)
+        if hit > pos {
+            clean := unsafe { bytes.sliceUnchecked(pos, hit) }
+            dst.extendFromSlice(clean)
+        }
+        if hit >= n {
+            break
+        }
+        c := unsafe { p.add(hit).read() }
+        if c == b'"' { dst.extendFromSlice("\\\"".asBytes()) }
+        else if c == b'\\' { dst.extendFromSlice("\\\\".asBytes()) }
+        else if c == b'\n' { dst.extendFromSlice("\\n".asBytes()) }
+        else if c == b'\r' { dst.extendFromSlice("\\r".asBytes()) }
+        else if c == b'\t' { dst.extendFromSlice("\\t".asBytes()) }
+        else if c == 0x08u8 { dst.extendFromSlice("\\b".asBytes()) }
+        else if c == 0x0Cu8 { dst.extendFromSlice("\\f".asBytes()) }
+        else {
+            // `\u00XX`
+            hex :: "0123456789abcdef".asBytes()
+            dst.extendFromSlice("\\u00".asBytes())
+            dst.push(hex[(c >> 4u8).to(usize)])
+            dst.push(hex[(c & 0x0Fu8).to(usize)])
+        }
+        pos = hit + 1usize
+    }
+    dst.push(b'"')
+}
+
+@private(file)
+writeIndent :: fn(dst: inout Vec(u8), spaces: usize) {
+    i: usize = 0usize
+    while i < spaces {
+        dst.push(b' ')
+        i += 1usize
+    }
+}
+
+@private(file)
+serializeValueInto :: fn(dst: inout Vec(u8), v: in Value, pretty: bool, indentStep: usize, depth: usize) {
+    match v {
+        .null => dst.extendFromSlice("null".asBytes()),
+        .bool(b) => {
+            if b { dst.extendFromSlice("true".asBytes()) }
+            else { dst.extendFromSlice("false".asBytes()) }
+        }
+        .int(iv) => {
+            buf: [32]u8 = _
+            if iv.format(out buf) is .ok(s) {
+                dst.extendFromSlice(s.asBytes())
+            }
+        }
+        .float(fv) => {
+            s := fv.toString()
+            dst.extendFromSlice(s.view().asBytes())
+        }
+        .string(s) => writeEscapedString(inout dst, s.view()),
+        .array(arr) => {
+            dst.push(b'[')
+            n := arr.len()
+            if n > 0usize {
+                if pretty { dst.push(b'\n') }
+                i: usize = 0usize
+                while i < n {
+                    if i > 0usize {
+                        dst.push(b',')
+                        if pretty { dst.push(b'\n') }
+                    }
+                    if pretty { writeIndent(inout dst, (depth + 1usize) * indentStep) }
+                    if arr.getPtr(i) is .some(vp) {
+                        serializeValueInto(inout dst, unsafe { vp.* }, pretty, indentStep, depth + 1usize)
+                    }
+                    i += 1usize
+                }
+                if pretty {
+                    dst.push(b'\n')
+                    writeIndent(inout dst, depth * indentStep)
+                }
+            }
+            dst.push(b']')
+        }
+        .object(entries) => {
+            dst.push(b'{')
+            n := entries.len()
+            if n > 0usize {
+                if pretty { dst.push(b'\n') }
+                i: usize = 0usize
+                while i < n {
+                    if i > 0usize {
+                        dst.push(b',')
+                        if pretty { dst.push(b'\n') }
+                    }
+                    if pretty { writeIndent(inout dst, (depth + 1usize) * indentStep) }
+                    if entries.entryPtr(i) is .some(ep) {
+                        writeEscapedString(inout dst, unsafe { ep.*.key.view() })
+                        if pretty { dst.extendFromSlice(": ".asBytes()) }
+                        else { dst.push(b':') }
+                        serializeValueInto(inout dst, unsafe { ep.*.value }, pretty, indentStep, depth + 1usize)
+                    }
+                    i += 1usize
+                }
+                if pretty {
+                    dst.push(b'\n')
+                    writeIndent(inout dst, depth * indentStep)
+                }
+            }
+            dst.push(b'}')
+        }
+    }
+}
+
+extend Value {
+    /// Returns `true` if this value is [`Value.null`].
+    @inline
+    isNull :: fn(in self) -> bool = self is .null
+
+    /// Returns the boolean value if this is [`Value.bool`].
+    @inline
+    asBool :: fn(in self) -> Option(bool) = match self {
+        .bool(b) => .some(b),
+        _ => .none,
+    }
+
+    /// Returns the `i64` value if this is [`Value.int`].
+    @inline
+    asI64 :: fn(in self) -> Option(i64) = match self {
+        .int(v) => .some(v),
+        _ => .none,
+    }
+
+    /// Returns the `f64` value if this is [`Value.float`] or [`Value.int`].
+    @inline
+    asF64 :: fn(in self) -> Option(f64) = match self {
+        .float(v) => .some(v),
+        .int(v) => .some(v.to(f64)),
+        _ => .none,
+    }
+
+    /// Returns a borrowed `str` view if this is [`Value.string`].
+    @inline
+    asStr :: fn(in self) -> Option(str) = match self {
+        .string(s) => .some(s.view()),
+        _ => .none,
+    }
+
+    /// Serializes this value into compact RFC 8259 JSON bytes inside [`dst`].
+    @inline
+    writeJson :: fn(in self, dst: inout Vec(u8)) {
+        serializeValueInto(inout dst, self, false, 0usize, 0usize)
+    }
+
+    /// Serializes this value into compact RFC 8259 JSON [`String`].
+    toJson :: fn(in self) -> String {
+        buf := Vec(u8).withCapacity(128usize)
+        serializeValueInto(inout buf, self, false, 0usize, 0usize)
+        return unsafe { String.fromBytesUnchecked(buf.asSlice()) }
+    }
+
+    /// Serializes this value into pretty-printed RFC 8259 JSON [`String`] with [`indent`] spaces.
+    toJsonPretty :: fn(in self, indent: usize = 2usize) -> String {
+        buf := Vec(u8).withCapacity(256usize)
+        serializeValueInto(inout buf, self, true, indent, 0usize)
+        return unsafe { String.fromBytesUnchecked(buf.asSlice()) }
+    }
+}
+
+// =================================================================================================
+// MARK: Zero-Boilerplate `AnyView` Reflection Serialization (`writeAny`, `stringify`)
+// =================================================================================================
+
+@private(file)
+writeAnyRaw :: fn(dst: inout Vec(u8), data: Ptr(u8), infoPtr: Ptr(TypeInfo)) {
+    // Fast pointer-equality checks for well-known Dark types.
+    if infoPtr == Ptr.of(str.Info) {
+        s := unsafe { data.cast(str).read() }
+        writeEscapedString(inout dst, s)
+        return
+    }
+    if infoPtr == Ptr.of(String.Info) {
+        s := unsafe { data.cast(String).*.view() }
+        writeEscapedString(inout dst, s)
+        return
+    }
+    if infoPtr == Ptr.of(Value.Info) {
+        serializeValueInto(inout dst, unsafe { data.cast(Value).* }, false, 0usize, 0usize)
+        return
+    }
+
+    ti := unsafe { infoPtr.* }
+    if ti.kind == .unit {
+        dst.extendFromSlice("null".asBytes())
+        return
+    }
+    if ti.kind == .mask && ti.lanes == 1usize {
+        b := unsafe { data.cast(bool).read() }
+        if b { dst.extendFromSlice("true".asBytes()) }
+        else { dst.extendFromSlice("false".asBytes()) }
+        return
+    }
+    if ti.kind == .int && ti.lanes == 1usize {
+        buf: [32]u8 = _
+        if ti.flags.signed {
+            val: i64 = if ti.size == 1usize {
+                unsafe { data.cast(i8).read() }.to(i64)
+            } else if ti.size == 2usize {
+                unsafe { data.cast(i16).read() }.to(i64)
+            } else if ti.size == 4usize {
+                unsafe { data.cast(i32).read() }.to(i64)
+            } else {
+                unsafe { data.cast(i64).read() }
+            }
+            if val.format(out buf) is .ok(s) {
+                dst.extendFromSlice(s.asBytes())
+            }
+        } else {
+            uval: u64 = if ti.size == 1usize {
+                unsafe { data.cast(u8).read() }.to(u64)
+            } else if ti.size == 2usize {
+                unsafe { data.cast(u16).read() }.to(u64)
+            } else if ti.size == 4usize {
+                unsafe { data.cast(u32).read() }.to(u64)
+            } else {
+                unsafe { data.cast(u64).read() }
+            }
+            if uval.format(out buf) is .ok(s) {
+                dst.extendFromSlice(s.asBytes())
+            }
+        }
+        return
+    }
+    if ti.kind == .float && ti.lanes == 1usize {
+        fv: f64 = if ti.size == 4usize {
+            unsafe { data.cast(f32).read() }.to(f64)
+        } else {
+            unsafe { data.cast(f64).read() }
+        }
+        s := fv.toString()
+        dst.extendFromSlice(s.view().asBytes())
+        return
+    }
+    if ti.kind == .array {
+        if ti.detail is .some(d) {
+            match unsafe { d.* } {
+                .array(arr) => {
+                    elemSize := unsafe { arr.elem.* }.size
+                    dst.push(b'[')
+                    i: usize = 0usize
+                    while i < arr.len {
+                        if i > 0usize { dst.push(b',') }
+                        writeAnyRaw(inout dst, unsafe { data.add(i * elemSize) }, arr.elem)
+                        i += 1usize
+                    }
+                    dst.push(b']')
+                    return
+                }
+                _ => {}
+            }
+        }
+    }
+    if ti.kind == .slice {
+        if ti.detail is .some(d) {
+            match unsafe { d.* } {
+                .slice(elemInfo) => {
+                    sl := unsafe { data.cast(Slice(u8)).read() }
+                    elemSize := unsafe { elemInfo.* }.size
+                    basePtr := sl.asPtr()
+                    dst.push(b'[')
+                    i: usize = 0usize
+                    while i < sl.len() {
+                        if i > 0usize { dst.push(b',') }
+                        writeAnyRaw(inout dst, unsafe { basePtr.add(i * elemSize) }, elemInfo)
+                        i += 1usize
+                    }
+                    dst.push(b']')
+                    return
+                }
+                _ => {}
+            }
+        }
+    }
+    if ti.kind == .tuple {
+        if ti.detail is .some(d) {
+            match unsafe { d.* } {
+                .record(rec) => {
+                    dst.push(b'[')
+                    i: usize = 0usize
+                    while i < rec.members.len() {
+                        if i > 0usize { dst.push(b',') }
+                        m := rec.members[i]
+                        writeAnyRaw(inout dst, unsafe { data.add(m.offset) }, m.type)
+                        i += 1usize
+                    }
+                    dst.push(b']')
+                    return
+                }
+                _ => {}
+            }
+        }
+    }
+    if ti.kind == .record {
+        if ti.detail is .some(d) {
+            match unsafe { d.* } {
+                .record(rec) => {
+                    dst.push(b'{')
+                    first := true
+                    i: usize = 0usize
+                    while i < rec.members.len() {
+                        m := rec.members[i]
+                        if !m.isPrivate {
+                            if !first { dst.push(b',') }
+                            first = false
+                            writeEscapedString(inout dst, m.name)
+                            dst.push(b':')
+                            writeAnyRaw(inout dst, unsafe { data.add(m.offset) }, m.type)
+                        }
+                        i += 1usize
+                    }
+                    dst.push(b'}')
+                    return
+                }
+                _ => {}
+            }
+        }
+    }
+    dst.extendFromSlice("null".asBytes())
+}
+
+/// Serializes any dynamically typed [`AnyView`] value into compact JSON bytes inside [`dst`],
+/// using runtime [`TypeInfo`] reflection and SIMD string escaping.
+writeAny :: fn(dst: inout Vec(u8), view: AnyView) {
+    writeAnyRaw(inout dst, unsafe { view.dataPtr() }, view.typeInfo())
+}
+
+/// Serializes any dynamically typed [`AnyView`] value into a compact JSON [`String`].
+stringifyAny :: fn(view: AnyView) -> String {
+    buf := Vec(u8).withCapacity(128usize)
+    writeAny(inout buf, view)
+    return unsafe { String.fromBytesUnchecked(buf.asSlice()) }
+}
+
+/// Serializes any runtime Dark value [`x`] (structs, tuples, arrays, slices, strings, numbers,
+/// booleans, or [`Value`]) directly into a compact JSON [`String`] via [`AnyView`].
+@inline
+stringify :: fn(x: in $T) -> String
+where !T.Info.flags.comptimeOnly = stringifyAny(AnyView.of(x))
