@@ -1917,7 +1917,18 @@ impl<'a> Desugarer<'a> {
             let ty = self.ty(n)?;
             return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
         }
-        let positional: SmallVec<[NodeId; 4]> = args
+        let has_named_args = args.iter().any(|&a| t.kind(a) == K::NamedArg);
+        let trailing_last_block = args.last().is_some_and(|&a| {
+            matches!(t.kind(a), K::Block | K::Closure | K::MoveClosure)
+        }) && h.params.len() >= 2
+            && !args.iter().any(|&a| {
+                t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(h.params.last().unwrap().name)
+            })
+            && (has_named_args
+                || (args.len() < h.params.len()
+                    && h.params.last().is_some_and(|p| p.default.is_none() && p.default_val.is_none())));
+        let main_args = if trailing_last_block { &args[..args.len() - 1] } else { args };
+        let positional: SmallVec<[NodeId; 4]> = main_args
             .iter()
             .copied()
             .filter(|&a| !matches!(t.kind(a), K::NamedArg | K::ArgSplice))
@@ -2132,6 +2143,8 @@ impl<'a> Desugarer<'a> {
                         .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name))
                         .map(|a| t.child(a, 1)),
                 }
+            } else if trailing_last_block && i + 1 == h.params.len() {
+                args.last().copied()
             } else {
                 match positional.get(i) {
                     Some(&a) => Some(a),

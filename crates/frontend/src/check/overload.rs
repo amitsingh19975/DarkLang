@@ -376,7 +376,18 @@ impl<'a> Checker<'a> {
         }
         let has_spread = vals.iter().any(|&(a, _)| t.kind(a) == K::Spread);
         let has_arg_splice = vals.iter().any(|&(a, _)| t.kind(a) == K::ArgSplice);
-        if !has_named && !has_spread && !has_arg_splice {
+        let trailing_last_block = vals.last().is_some_and(|&(a, _)| {
+            matches!(t.kind(a), K::Block | K::Closure | K::MoveClosure)
+        }) && h.params.len() >= 2
+            && !vals.iter().any(|&(a, _)| {
+                t.kind(a) == K::NamedArg
+                    && t.token(t.child(a, 0)).map(|tok| self.tokens.get_identifier(tok))
+                        == Some(h.params.last().unwrap().name)
+            })
+            && (has_named
+                || (vals.len() < h.params.len()
+                    && h.params.last().is_some_and(|p| p.default.is_none() && p.default_val.is_none())));
+        if !has_named && !has_spread && !has_arg_splice && !trailing_last_block {
             if vals.len() == h.params.len() {
                 return Ok(Some((Arranged::Borrowed(vals), h)));
             }
@@ -403,7 +414,8 @@ impl<'a> Checker<'a> {
         }
         let mut positional = SmallVec::<[(NodeId, Val); 4]>::new();
         let mut spliced_named = SmallVec::<[(dark_lang_common::value_store::IdentifierId, NodeId, Val); 4]>::new();
-        for &(a, v) in vals {
+        let main_vals = if trailing_last_block { &vals[..vals.len() - 1] } else { vals };
+        for &(a, v) in main_vals {
             if t.kind(a) == K::NamedArg {
                 continue;
             }
@@ -466,8 +478,13 @@ impl<'a> Checker<'a> {
             }
         }
         let mut out = positional;
-        for p in &h.params[out.len()..] {
-            if let Some(&(a, v)) = vals.iter().find(|&&(a, _)| t.kind(a) == K::NamedArg && named_id(self, a) == p.name) {
+        let base_len = out.len();
+        let last_param_idx = h.params.len().saturating_sub(1);
+        for (off, p) in h.params[base_len..].iter().enumerate() {
+            let p_idx = base_len + off;
+            if trailing_last_block && p_idx == last_param_idx {
+                out.push(*vals.last().unwrap());
+            } else if let Some(&(a, v)) = vals.iter().find(|&&(a, _)| t.kind(a) == K::NamedArg && named_id(self, a) == p.name) {
                 out.push((t.child(a, 1), v));
             } else if let Some(&(_, a, v)) = spliced_named.iter().find(|&&(id, _, _)| id == p.name) {
                 out.push((a, v));

@@ -1,0 +1,557 @@
+//! SwiftUI-like declarative TUI layout DSL powered by `FromBlock`.
+//!
+//! Implementing `FromBlock` on `ViewBuilder` turns any `{ ... }` block passed to
+//! `VStack`, `HStack`, or `Panel` into a compile-time view tree builder that supports
+//! nested containers, `if`/`else`, `for` loops, and local bindings.
+
+use std.collections.{ Vec }
+use std.core.literal.{ FromBlock }
+use std.core.option.{ Option }
+use std.core.str.{ str }
+use std.core.syntax.{ Code }
+use std.io.{ print }
+use std.string.{ String }
+term :: use std.term
+
+// =================================================================================================
+// MARK: View Model
+// =================================================================================================
+
+ViewKind :: enum: u8 {
+    text,
+    badge,
+    progress,
+    divider,
+    spacer,
+    vstack,
+    hstack,
+    panel,
+}
+
+/// Declarative TUI node supporting fluent styling modifiers and nested layout containers.
+View :: struct {
+    kind: ViewKind,
+    text: String,
+    secondary: String,
+    style: term.Style,
+    border: term.Border,
+    spacing: usize,
+    percent: usize,
+    barWidth: usize,
+    children: Vec(View),
+}
+
+extend View {
+    /// Marks text as bold.
+    bold :: fn(move self) -> View {
+        v := self
+        v.style.bold = true
+        return v
+    }
+
+    /// Marks text as dim.
+    dim :: fn(move self) -> View {
+        v := self
+        v.style.dim = true
+        return v
+    }
+
+    /// Sets the foreground color.
+    fg :: fn(move self, color: term.Color) -> View {
+        v := self
+        v.style.fg = color
+        return v
+    }
+
+    /// Sets the background color.
+    bg :: fn(move self, color: term.Color) -> View {
+        v := self
+        v.style.bg = color
+        return v
+    }
+
+    /// Sets the border style on a `Panel` or `Divider`.
+    borderStyle :: fn(move self, b: term.Border) -> View {
+        v := self
+        v.border = b
+        return v
+    }
+}
+
+// =================================================================================================
+// MARK: SwiftUI-like `FromBlock` ViewBuilder
+// =================================================================================================
+
+/// Compile-time block builder collecting child `View`s inside `{ ... }` blocks.
+ViewBuilder :: struct {
+    children: Vec(View),
+}
+
+extend ViewBuilder {
+    new :: fn() -> ViewBuilder = .{ children = Vec(View).new() }
+
+    with :: fn(move self, view: move View) -> ViewBuilder {
+        vb := self
+        vb.children.push(move view)
+        return vb
+    }
+
+    append :: fn(move self, other: move ViewBuilder) -> ViewBuilder {
+        vb := self
+        o := other
+        vb.children.append(&o.children)
+        return vb
+    }
+
+    intoViews :: fn(move self) -> Vec(View) = self.children
+}
+
+@private(file)
+rewriteBuilderStmts :: fn(stmts: []Code, idx: usize, acc: Code) -> Code {
+    if idx >= stmts.len() {
+        return acc
+    }
+    stmt := stmts[idx]
+    nextIdx := idx + 1usize
+    return match stmt.form() {
+        .decl(_) => {
+            rest := rewriteBuilderStmts(stmts, nextIdx, acc)
+            #code {
+                {
+                    #insert(stmt)
+                    #insert(rest)
+                }
+            }
+        },
+        .ifElse(cond, thenBlock, elseOpt) => {
+            t := rewriteBuilderBlock(thenBlock)
+            branch := match elseOpt {
+                .some(elseBlock) => {
+                    e := rewriteBuilderBlock(elseBlock)
+                    #code {
+                        if #insert(cond) { #insert(t) } else { #insert(e) }
+                    }
+                },
+                .none => #code {
+                    if #insert(cond) { #insert(t) } else { ViewBuilder.new() }
+                },
+            }
+            rewriteBuilderStmts(stmts, nextIdx, #code { #insert(acc).append(#insert(branch)) })
+        },
+        _ => rewriteBuilderStmts(stmts, nextIdx, #code { #insert(acc).with(#insert(stmt)) }),
+    }
+}
+
+@private(file)
+rewriteBuilderBlock :: fn(block: Code) -> Code =
+    rewriteBuilderStmts(block.statements(), 0usize, #code { ViewBuilder.new() })
+
+extend ViewBuilder: FromBlock {
+    fromBlock :: fn(block: Code) -> Code = rewriteBuilderBlock(block)
+}
+
+// =================================================================================================
+// MARK: Declarative View Constructors
+// =================================================================================================
+
+/// Styled text line.
+Text :: fn(content: str) -> View = .{
+    kind = .text,
+    text = String.fromStr(content),
+    secondary = String.new(),
+    style = .{},
+    border = .light,
+    spacing = 0usize,
+    percent = 0usize,
+    barWidth = 0usize,
+    children = Vec(View).new(),
+}
+
+/// Colored status pill (`[ OK ]`) followed by an optional label.
+Badge :: fn(tag: str, label: str, bgColor: term.Color, fgColor: term.Color = .black) -> View = .{
+    kind = .badge,
+    text = String.fromStr(tag),
+    secondary = String.fromStr(label),
+    style = .{ fg = fgColor, bg = bgColor, bold = true },
+    border = .light,
+    spacing = 0usize,
+    percent = 0usize,
+    barWidth = 0usize,
+    children = Vec(View).new(),
+}
+
+/// Horizontal progress bar (`label  ████████░░░░  67%`).
+ProgressBar :: fn(label: str, percent: usize, color: term.Color = .green, barWidth: usize = 16usize) -> View = .{
+    kind = .progress,
+    text = String.fromStr(label),
+    secondary = String.new(),
+    style = .{ fg = color },
+    border = .light,
+    spacing = 0usize,
+    percent = percent,
+    barWidth = barWidth,
+    children = Vec(View).new(),
+}
+
+/// Horizontal rule with an optional centered/leading title.
+Divider :: fn(title: str = "", color: term.Color = .brightBlack) -> View = .{
+    kind = .divider,
+    text = String.fromStr(title),
+    secondary = String.new(),
+    style = .{ fg = color },
+    border = .light,
+    spacing = 0usize,
+    percent = 0usize,
+    barWidth = 0usize,
+    children = Vec(View).new(),
+}
+
+/// Blank vertical spacer line.
+Spacer :: fn(lines: usize = 1usize) -> View = .{
+    kind = .spacer,
+    text = String.new(),
+    secondary = String.new(),
+    style = .{},
+    border = .light,
+    spacing = lines,
+    percent = 0usize,
+    barWidth = 0usize,
+    children = Vec(View).new(),
+}
+
+/// Repeats a view for each element of a slice (SwiftUI-style `ForEach`).
+ForEach :: fn(items: []$T, body: some fn(in T) -> View) -> View {
+    children := Vec(View).new()
+    i: usize = 0usize
+    while i < items.len() {
+        children.push(body(items[i]))
+        i += 1usize
+    }
+    return .{
+        kind = .vstack,
+        text = String.new(),
+        secondary = String.new(),
+        style = .{},
+        border = .light,
+        spacing = 0usize,
+        percent = 0usize,
+        barWidth = 0usize,
+        children = children,
+    }
+}
+
+/// Vertical stack laying out child views top-to-bottom.
+VStack :: fn(spacing: usize = 0usize, content: move ViewBuilder) -> View = .{
+    kind = .vstack,
+    text = String.new(),
+    secondary = String.new(),
+    style = .{},
+    border = .light,
+    spacing = spacing,
+    percent = 0usize,
+    barWidth = 0usize,
+    children = content.intoViews(),
+}
+
+/// Horizontal stack laying out child views side-by-side in equal columns.
+HStack :: fn(spacing: usize = 2usize, content: move ViewBuilder) -> View = .{
+    kind = .hstack,
+    text = String.new(),
+    secondary = String.new(),
+    style = .{},
+    border = .light,
+    spacing = spacing,
+    percent = 0usize,
+    barWidth = 0usize,
+    children = content.intoViews(),
+}
+
+/// Bordered box container with an optional styled title.
+Panel :: fn(
+    title: str = "",
+    accent: term.Color = .cyan,
+    border: term.Border = .rounded,
+    content: move ViewBuilder,
+) -> View = .{
+    kind = .panel,
+    text = String.fromStr(title),
+    secondary = String.new(),
+    style = .{ fg = accent, bold = true },
+    border = border,
+    spacing = 0usize,
+    percent = 0usize,
+    barWidth = 0usize,
+    children = content.intoViews(),
+}
+
+// =================================================================================================
+// MARK: 2D TUI Layout & Renderer
+// =================================================================================================
+
+@private(file)
+appendStyled :: fn(buf: inout String, text: str, style: term.Style, level: term.ColorLevel) {
+    term.writeStyled(&buf, text, style, level)
+}
+
+@private(file)
+appendSpaces :: fn(buf: inout String, count: usize) {
+    i: usize = 0usize
+    while i < count {
+        buf.push(' ')
+        i += 1usize
+    }
+}
+
+@private(file)
+appendRepeat :: fn(buf: inout String, s: str, count: usize) {
+    i: usize = 0usize
+    while i < count {
+        buf.pushStr(s)
+        i += 1usize
+    }
+}
+
+@private(file)
+padLine :: fn(line: str, targetWidth: usize) -> String {
+    vis := term.visibleWidth(line)
+    buf := String.withCapacity(line.len() + if targetWidth > vis { targetWidth - vis } else { 0usize })
+    buf.pushStr(line)
+    if vis < targetWidth {
+        appendSpaces(&buf, targetWidth - vis)
+    }
+    return buf
+}
+
+@private(file)
+renderViewLines :: fn(v: in View, width: usize, caps: term.Capabilities) -> Vec(String) {
+    lines := Vec(String).new()
+    level := caps.color
+    match v.kind {
+        .text => {
+            s := String.new()
+            appendStyled(&s, v.text.view(), v.style, level)
+            lines.push(s)
+        },
+        .badge => {
+            s := String.new()
+            tag := String.new()
+            tag.push(' ')
+            tag.pushStr(v.text.view())
+            tag.push(' ')
+            appendStyled(&s, tag.view(), v.style, level)
+            if v.secondary.len() > 0usize {
+                s.push(' ')
+                s.pushStr(v.secondary.view())
+            }
+            lines.push(s)
+        },
+        .progress => {
+            pct := if v.percent > 100usize { 100usize } else { v.percent }
+            barW := v.barWidth
+            filled := (pct * barW) / 100usize
+            empty := barW - filled
+            fillCh := if caps.unicode { "█" } else { "#" }
+            emptyCh := if caps.unicode { "░" } else { "-" }
+
+            s := String.new()
+            lbl := v.text.view()
+            s.pushStr(lbl)
+            if lbl.len() < 8usize {
+                appendSpaces(&s, 8usize - lbl.len())
+            } else {
+                s.push(' ')
+            }
+
+            barFilled := String.new()
+            appendRepeat(&barFilled, fillCh, filled)
+            appendStyled(&s, barFilled.view(), v.style, level)
+
+            barEmpty := String.new()
+            appendRepeat(&barEmpty, emptyCh, empty)
+            appendStyled(&s, barEmpty.view(), .{ fg = .brightBlack }, level)
+
+            s.push(' ')
+            pctStr := f"{pct}%"
+            if pct < 10usize {
+                s.pushStr("  ")
+            } else if pct < 100usize {
+                s.push(' ')
+            }
+            appendStyled(&s, pctStr.view(), .{ bold = true }, level)
+            lines.push(s)
+        },
+        .divider => {
+            chars := term.borderChars(v.border, caps.unicode)
+            s := String.new()
+            if v.text.len() == 0usize {
+                rule := String.new()
+                appendRepeat(&rule, chars.horizontal, width)
+                appendStyled(&s, rule.view(), v.style, level)
+            } else {
+                title := v.text.view()
+                titleW := term.visibleWidth(title) + 2usize
+                leftW: usize = 2usize
+                rightW := if width > leftW + titleW { width - leftW - titleW } else { 2usize }
+                leftRule := String.new()
+                appendRepeat(&leftRule, chars.horizontal, leftW)
+                rightRule := String.new()
+                appendRepeat(&rightRule, chars.horizontal, rightW)
+                appendStyled(&s, leftRule.view(), v.style, level)
+                s.push(' ')
+                appendStyled(&s, title, .{ fg = v.style.fg, bold = true }, level)
+                s.push(' ')
+                appendStyled(&s, rightRule.view(), v.style, level)
+            }
+            lines.push(s)
+        },
+        .spacer => {
+            i: usize = 0usize
+            while i < v.spacing {
+                lines.push(String.new())
+                i += 1usize
+            }
+        },
+        .vstack => {
+            i: usize = 0usize
+            while i < v.children.len() {
+                if i > 0usize {
+                    g: usize = 0usize
+                    while g < v.spacing {
+                        lines.push(String.new())
+                        g += 1usize
+                    }
+                }
+                childLines := renderViewLines(v.children[i], width, caps)
+                j: usize = 0usize
+                while j < childLines.len() {
+                    lines.push(String.fromStr(childLines[j].view()))
+                    j += 1usize
+                }
+                i += 1usize
+            }
+        },
+        .hstack => {
+            n := v.children.len()
+            if n == 0usize {
+                return lines
+            }
+            totalGap := v.spacing * (n - 1usize)
+            avail := if width > totalGap { width - totalGap } else { n }
+            baseCol := avail / n
+            extra := avail % n
+
+            cols := Vec(Vec(String)).new()
+            colWidths := Vec(usize).new()
+            maxRows: usize = 0usize
+            i: usize = 0usize
+            while i < n {
+                cw := baseCol + if i < extra { 1usize } else { 0usize }
+                colWidths.push(cw)
+                cl := renderViewLines(v.children[i], cw, caps)
+                if cl.len() > maxRows {
+                    maxRows = cl.len()
+                }
+                cols.push(cl)
+                i += 1usize
+            }
+
+            row: usize = 0usize
+            while row < maxRows {
+                line := String.new()
+                c: usize = 0usize
+                while c < n {
+                    if c > 0usize {
+                        appendSpaces(&line, v.spacing)
+                    }
+                    cw := colWidths[c]
+                    if row < cols[c].len() {
+                        padded := padLine(cols[c][row].view(), cw)
+                        line.pushStr(padded.view())
+                    } else {
+                        appendSpaces(&line, cw)
+                    }
+                    c += 1usize
+                }
+                lines.push(line)
+                row += 1usize
+            }
+        },
+        .panel => {
+            chars := term.borderChars(v.border, caps.unicode)
+            borderSt := term.Style.{ fg = v.style.fg }
+            innerW := if width > 4usize { width - 4usize } else { 4usize }
+
+            // Top border with optional title
+            top := String.new()
+            appendStyled(&top, chars.topLeft, borderSt, level)
+            if v.text.len() > 0usize {
+                title := v.text.view()
+                titleW := term.visibleWidth(title)
+                appendStyled(&top, chars.horizontal, borderSt, level)
+                top.push(' ')
+                appendStyled(&top, title, v.style, level)
+                top.push(' ')
+                used := 3usize + titleW
+                rem := if innerW + 2usize > used { innerW + 2usize - used } else { 1usize }
+                tail := String.new()
+                appendRepeat(&tail, chars.horizontal, rem)
+                appendStyled(&top, tail.view(), borderSt, level)
+            } else {
+                bar := String.new()
+                appendRepeat(&bar, chars.horizontal, innerW + 2usize)
+                appendStyled(&top, bar.view(), borderSt, level)
+            }
+            appendStyled(&top, chars.topRight, borderSt, level)
+            lines.push(top)
+
+            // Body lines
+            i: usize = 0usize
+            while i < v.children.len() {
+                childLines := renderViewLines(v.children[i], innerW, caps)
+                j: usize = 0usize
+                while j < childLines.len() {
+                    row := String.new()
+                    appendStyled(&row, chars.vertical, borderSt, level)
+                    row.push(' ')
+                    padded := padLine(childLines[j].view(), innerW)
+                    row.pushStr(padded.view())
+                    row.push(' ')
+                    appendStyled(&row, chars.vertical, borderSt, level)
+                    lines.push(row)
+                    j += 1usize
+                }
+                i += 1usize
+            }
+
+            // Bottom border
+            bot := String.new()
+            appendStyled(&bot, chars.bottomLeft, borderSt, level)
+            bar := String.new()
+            appendRepeat(&bar, chars.horizontal, innerW + 2usize)
+            appendStyled(&bot, bar.view(), borderSt, level)
+            appendStyled(&bot, chars.bottomRight, borderSt, level)
+            lines.push(bot)
+        },
+    }
+    return lines
+}
+
+/// Renders a declarative `View` tree into a ready-to-print `String`.
+renderToString :: fn(root: in View, width: usize = 74usize, caps: term.Capabilities = term.stdoutCaps()) -> String {
+    lines := renderViewLines(root, width, caps)
+    buf := String.new()
+    i: usize = 0usize
+    while i < lines.len() {
+        buf.pushStr(lines[i].view())
+        buf.push('\n')
+        i += 1usize
+    }
+    return buf
+}
+
+/// Renders a declarative `View` tree directly to standard output.
+render :: fn(root: in View, width: usize = 74usize) {
+    caps := term.stdoutCaps()
+    rendered := renderToString(root, width = width, caps = caps)
+    print(rendered.view())
+}

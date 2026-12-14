@@ -155,6 +155,45 @@ pub(crate) fn code_form_in(s: &crate::session::Session, code: &CtCode) -> CtValu
             payload: std::sync::Arc::from([wrap(node)]),
         },
         K::Form => match tree.builtin_form(node) {
+            Some(BuiltinForm::If) => {
+                let captures: SmallVec<[NodeId; 4]> = tree.nodes(node).collect();
+                if captures.len() >= 2 {
+                    let opt_ty = s.well_known.option.unwrap_or(EntityId::INVALID);
+                    let else_val = match captures.get(3).copied().filter(|&en| tree.kind(en) != K::None) {
+                        Some(en) => CtValue::VariantOf {
+                            ty: opt_ty,
+                            index: 1,
+                            payload: std::sync::Arc::from([wrap(en)]),
+                        },
+                        None => CtValue::Variant { ty: opt_ty, index: 0 },
+                    };
+                    return CtValue::VariantOf {
+                        ty: form_ty,
+                        index: 2,
+                        payload: std::sync::Arc::from([wrap(captures[0]), wrap(captures[1]), else_val]),
+                    };
+                }
+                other()
+            }
+            Some(BuiltinForm::For) => {
+                let captures: SmallVec<[NodeId; 4]> = tree.nodes(node).collect();
+                if let (Some(&clauses), Some(&body)) = (captures.first(), captures.last())
+                    && captures.len() >= 2
+                {
+                    let mut clause_it = tree.nodes(clauses);
+                    if let (Some(clause), None) = (clause_it.next(), clause_it.next()) {
+                        let mut parts = tree.nodes(clause);
+                        if let (Some(pat), Some(iter)) = (parts.next(), parts.next()) {
+                            return CtValue::VariantOf {
+                                ty: form_ty,
+                                index: 3,
+                                payload: std::sync::Arc::from([wrap(pat), wrap(iter), wrap(body)]),
+                            };
+                        }
+                    }
+                }
+                other()
+            }
             Some(BuiltinForm::While) => {
                 let mut it = tree.nodes(node);
                 if let (Some(c), Some(b)) = (it.next(), it.next()) {

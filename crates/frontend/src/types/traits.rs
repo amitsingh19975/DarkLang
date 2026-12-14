@@ -2909,6 +2909,13 @@ pub fn satisfies_trait(f: &mut Folder<'_>, from: crate::ids::FileId, tr: EntityI
     satisfies_trait_args(f, from, tr, &[], t)
 }
 
+thread_local! {
+    /// Thread-local active `(tr, t)` trait-satisfaction stack. Survives `Folder` <-> comptime VM
+    /// re-entry (`host::dispatch_compiler_binding` creates a fresh `Folder` for `satisfies(...)`).
+    static ACTIVE_TRAIT_CHECKS: std::cell::RefCell<Vec<(EntityId, TypeId)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Fast short-circuit trait satisfaction check for `tr(t, trait_args...)` with zero diagnostic
 /// `String` or stub allocations and a single extension-graph scan.
 pub fn satisfies_trait_args(
@@ -2918,6 +2925,7 @@ pub fn satisfies_trait_args(
     trait_args: &[CtValue],
     t: TypeId,
 ) -> Result<bool, Stop> {
+    let is_auto_thread = Some(tr) == f.s.well_known.send_trait || Some(tr) == f.s.well_known.sync_trait;
     let cacheable = trait_args.is_empty() && !f.s.types.is_open(t) && f.assoc_overrides.is_empty();
     if cacheable {
         if let Some(caches) = f.caches.as_deref()
@@ -2932,9 +2940,22 @@ pub fn satisfies_trait_args(
             return Ok(known);
         }
     }
+    if trait_args.is_empty() {
+        let cyclic = ACTIVE_TRAIT_CHECKS.with(|stack| stack.borrow().contains(&(tr, t)));
+        if cyclic {
+            f.cycle_hit = true;
+            return Ok(is_auto_thread);
+        }
+        ACTIVE_TRAIT_CHECKS.with(|stack| stack.borrow_mut().push((tr, t)));
+    }
     let prev_cycle_hit = f.cycle_hit;
     f.cycle_hit = false;
     let res = satisfies_trait_inner(f, from, tr, trait_args, t);
+    if trait_args.is_empty() {
+        ACTIVE_TRAIT_CHECKS.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
     let hit = f.cycle_hit;
     f.cycle_hit |= prev_cycle_hit;
     if cacheable

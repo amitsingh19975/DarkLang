@@ -1,0 +1,8 @@
+//! Build file for the declarative SwiftUI-like TUI example.
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+    w.addFile("ui.dk")
+}

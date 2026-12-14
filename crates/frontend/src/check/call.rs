@@ -221,9 +221,23 @@ impl<'a> Checker<'a> {
             return visit;
         }
         // every argument's value first: a wait comes before any report, so a resume reports nothing twice
+        let raw_args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+        let has_named = raw_args.iter().any(|&a| t.kind(a) == K::NamedArg);
+        let trailing_last_block = raw_args.last().is_some_and(|&a| {
+            matches!(t.kind(a), K::Block | K::Closure | K::MoveClosure)
+        }) && h.params.len() >= 2
+            && !raw_args.iter().any(|&a| {
+                t.kind(a) == K::NamedArg
+                    && t.token(t.child(a, 0)).map(|tok| self.tokens.get_identifier(tok))
+                        == Some(h.params.last().unwrap().name)
+            })
+            && (has_named
+                || (raw_args.len() < h.params.len()
+                    && h.params.last().is_some_and(|p| p.default.is_none() && p.default_val.is_none())));
+        let main_raw = if trailing_last_block { &raw_args[..raw_args.len() - 1] } else { raw_args.as_slice() };
         let mut positional = SmallVec::<[(NodeId, Val); 4]>::new();
         let mut named = SmallVec::<[(NodeId, NodeId, Val); 2]>::new();
-        for a in t.nodes(n).skip(1) {
+        for &a in main_raw {
             if t.kind(a) == K::NamedArg {
                 let v = t.child(a, 1);
                 match self.arg_value(a) {
@@ -237,6 +251,15 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        let trailing_arg = if trailing_last_block {
+            let a = *raw_args.last().unwrap();
+            match self.arg_value(a) {
+                Ok(val) => Some((a, val)),
+                Err(visit) => return visit,
+            }
+        } else {
+            None
+        };
         for &(node, _) in &positional {
             if t.kind(node) == K::Spread {
                 return self.report(
@@ -252,12 +275,16 @@ impl<'a> Checker<'a> {
         }
         let mut failed = false;
         for (i, p) in h.params.iter().enumerate() {
-            let arg = positional.get(i).copied().or_else(|| {
-                named
-                    .iter()
-                    .find(|(name, ..)| self.tokens.get_identifier(t.token(*name).expect("a name")) == p.name)
-                    .map(|&(_, v, val)| (v, val))
-            });
+            let arg = if trailing_arg.is_some() && i + 1 == h.params.len() {
+                trailing_arg
+            } else {
+                positional.get(i).copied().or_else(|| {
+                    named
+                        .iter()
+                        .find(|(name, ..)| self.tokens.get_identifier(t.token(*name).expect("a name")) == p.name)
+                        .map(|&(_, v, val)| (v, val))
+                })
+            };
             match arg {
                 Some((node, val)) => match self.fit_call_arg_with_mode(node, val, p.ty, p.mode) {
                     Ok(()) => {

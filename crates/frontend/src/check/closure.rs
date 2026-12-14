@@ -1484,11 +1484,68 @@ impl<'a> Checker<'a> {
         self.problem(at, Problem::ClosureNeedsTypes.help(help))
     }
 
+    /// Fast `&self` check for whether `ty` has a `fromBlock` extension method (i.e. implements `FromBlock`).
+    pub(super) fn has_from_block_hook(&self, ty: TypeId) -> bool {
+        let name = self.s.common.from_block;
+        if let Some(hit) = self.caches.methods.get(&(self.walk.file, ty, name)) {
+            return !hit.is_empty();
+        }
+        let s = self.s;
+        let mut files = crate::names::scope::visible_modules(&s.sources, self.walk.file);
+        if let Type::Nominal { entity, .. } = s.types.get(ty) {
+            files.push(s.entities.get(*entity).file);
+        }
+        for f in files {
+            let Some(scope) = s.sources.get(f).scope.get() else {
+                continue;
+            };
+            if !scope.may_have_ext_member(name) {
+                continue;
+            }
+            for (ext, members) in scope.extensions() {
+                if !members.iter().any(|&(n, _)| n == name) {
+                    continue;
+                }
+                if let Ok(Header::Extension { target, binders, .. }) = self.header(*ext) {
+                    let mut binds: SmallVec<[Option<crate::comptime::value::CtValue>; 4]> =
+                        SmallVec::from_elem(None, binders.len());
+                    if crate::types::subst::unify(s, *target, ty, *ext, &mut binds) {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Resolves `ty`'s `FromBlock.fromBlock(block: Code) -> Code` hook, if any.
+    fn from_block_hook(&mut self, ty: TypeId) -> Result<Option<crate::ids::EntityId>, Visit> {
+        let hooks = self.methods(ty, self.s.common.from_block)?;
+        for hook in hooks {
+            let Header::Function(h) = self.header(hook.f)? else {
+                continue;
+            };
+            if h.params.len() == 1
+                && self.is_code_ty(h.params[0].ty)
+                && h.result.is_some_and(|r| self.is_code_ty(r))
+            {
+                return Ok(Some(hook.f));
+            }
+        }
+        Ok(None)
+    }
+
     /// Fast candidate check for a plain `{ ... }` value block: fits 0-arg `Type::Fn` as a shorthand closure,
-    /// or checks its tail expression against any non-`Fn` type as an eager block expression.
+    /// any type implementing `FromBlock`, or checks its tail expression against any non-`Fn` type as an eager
+    /// block expression.
     pub(super) fn block_fits(&self, b: NodeId, ty: TypeId) -> bool {
         if let Type::Fn { params, .. } | Type::SomeFn { params, .. } = self.s.types.get(ty) {
             return params.is_empty();
+        }
+        if self.walk.active_from_block.is_none() && self.has_from_block_hook(ty) {
+            return true;
         }
         let Some(last) = self.tree.nodes(b).last() else {
             return ty == self.unit() || ty == self.s.types.error();
@@ -1521,10 +1578,37 @@ impl<'a> Checker<'a> {
     }
 
     /// Fits a plain `{ ... }` value block `b`: as a 0-arg shorthand closure when `expected` is `Type::Fn`,
-    /// or as an eager block expression otherwise.
+    /// via `FromBlock.fromBlock(Code) -> Code` when `expected` implements `FromBlock`, or as an eager block
+    /// expression otherwise.
     pub(super) fn fit_block(&mut self, at: NodeId, b: NodeId, expected: TypeId) -> Result<(), Visit> {
         if matches!(self.s.types.get(expected), Type::Fn { .. } | Type::SomeFn { .. }) {
             return self.finish_closure(at, b, expected);
+        }
+        if let Some(hook_f) = self.from_block_hook(expected)?
+            && self.walk.active_from_block != Some(hook_f)
+        {
+            let prev = self.walk.active_from_block;
+            self.walk.active_from_block = Some(hook_f);
+            let visit = self.expand_code_call(b, hook_f, &[b], false);
+            self.walk.active_from_block = prev;
+            match visit {
+                Visit::Done(result_ty) => {
+                    if result_ty != expected
+                        && result_ty != self.never()
+                        && result_ty != self.s.types.error()
+                        && expected != self.s.types.error()
+                    {
+                        self.fit(b, Val::Typed(result_ty), expected)?;
+                    }
+                    self.side.set(b, NodeState::Done, Some(expected));
+                    return Ok(());
+                }
+                Visit::Soft => {
+                    self.side.set(b, NodeState::Done, Some(expected));
+                    return Ok(());
+                }
+                v @ (Visit::Wait(_) | Visit::Blocked | Visit::Error) => return Err(v),
+            }
         }
         self.eager_block(b, expected)
     }

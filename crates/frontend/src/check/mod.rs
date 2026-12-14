@@ -610,6 +610,9 @@ pub struct Walk {
     pub(super) ct_loop_exit: Option<CtLoopExit>,
     /// Cached base `Env` (extension, params, nested/mode binders) built once per body/instance and shared with `#for` sub-walks.
     pub(super) base_env: Option<crate::comptime::fold::Env>,
+    /// Active `FromBlock.fromBlock` hook whose returned `#code` quote is currently being checked
+    /// (prevents re-entrant `FromBlock` expansion on lexical `{ ... }` blocks inside its own output).
+    pub(super) active_from_block: Option<EntityId>,
 }
 
 /// Compile-time loop control signal emitted by `#continue` / `#break` inside `#for`.
@@ -713,6 +716,7 @@ impl Walk {
             in_ct_for: false,
             ct_loop_exit: None,
             base_env: None,
+            active_from_block: None,
         }
     }
 
@@ -773,6 +777,7 @@ impl Walk {
         self.in_ct_for = false;
         self.ct_loop_exit = None;
         self.base_env = None;
+        self.active_from_block = None;
 
         side.copy_states_from(tpl.start, &tpl.states);
         if !tpl.hole_indices.is_empty() {
@@ -904,6 +909,7 @@ impl Walk {
         self.in_ct_for = false;
         self.ct_loop_exit = None;
         self.base_env = None;
+        self.active_from_block = None;
 
         // Structural `K::Block` nodes (bodies of root fn, inner `fn`, `{ |...| }`, `if`, loops, `labeled`, `unsafe`,
         // `defer`, `else`) are never candidate shorthand closures or standalone value blocks.

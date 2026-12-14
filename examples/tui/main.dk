@@ -1,0 +1,69 @@
+//! Declarative SwiftUI-like TUI dashboard built with `FromBlock`.
+//!
+//! Run with:
+//!   cd examples/tui && dark run
+
+use .ui.{ View, VStack, HStack, Panel, ForEach, Text, Badge, ProgressBar, Divider, render }
+term :: use std.term
+
+Service :: struct {
+    name: str,
+    status: str,
+    color: term.Color,
+}
+
+Metric :: struct {
+    label: str,
+    percent: usize,
+    color: term.Color,
+}
+
+dashboard :: fn(services: []Service, metrics: []Metric, showAlerts: bool) -> View =
+    VStack(spacing = 1) {
+        Panel(title = "Dark TUI  •  SwiftUI-style FromBlock Layout", accent = .cyan) {
+            Text("Declarative layout tree compiled at comptime via FromBlock").bold()
+            Text("Supports VStack, HStack, Panel, if/else, for loops, and fluent modifiers").dim()
+        }
+
+        HStack(spacing = 2) {
+            Panel(title = "Services", accent = .green) {
+                ForEach(services) { |svc|
+                    Badge(svc.status, svc.name, svc.color)
+                }
+            }
+
+            Panel(title = "Resources", accent = .yellow) {
+                ForEach(metrics) { |m|
+                    ProgressBar(m.label, m.percent, color = m.color, barWidth = 14)
+                }
+            }
+        }
+
+        if showAlerts {
+            Divider(title = "Recent Events", color = .magenta)
+            Panel(title = "Alerts", accent = .magenta, border = .light) {
+                notice := "cache-node p99 latency above 120ms"
+                Badge("WARN", notice, .yellow)
+                Badge("INFO", "zero-color async reactor running on 4 shards", .cyan)
+            }
+        }
+    }
+
+main :: fn() {
+    services := [
+        Service.{ name = "api-gateway", status = "OK  ", color = .green },
+        Service.{ name = "worker-pool", status = "OK  ", color = .green },
+        Service.{ name = "cache-node", status = "WARN", color = .yellow },
+        Service.{ name = "search-idx", status = "OK  ", color = .green },
+    ]
+
+    metrics := [
+        Metric.{ label = "CPU", percent = 42, color = .green },
+        Metric.{ label = "Memory", percent = 71, color = .yellow },
+        Metric.{ label = "Disk", percent = 28, color = .cyan },
+        Metric.{ label = "Net IO", percent = 86, color = .red },
+    ]
+
+    root := dashboard(services.asSlice(), metrics.asSlice(), showAlerts = true)
+    render(root, width = 76)
+}

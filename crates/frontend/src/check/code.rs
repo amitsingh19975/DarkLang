@@ -100,7 +100,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Evaluates a `Code`-macro call at compile time and checks the expanded code hygienically at `n`.
-    fn expand_code_call(&mut self, n: NodeId, f: EntityId, args: &[NodeId], needs_caller_env: bool) -> Visit {
+    pub(super) fn expand_code_call(&mut self, n: NodeId, f: EntityId, args: &[NodeId], needs_caller_env: bool) -> Visit {
         let macro_name = self
             .s
             .entities
@@ -359,6 +359,7 @@ impl<'a> Checker<'a> {
         let mut quote_side = Side::slice(start, end - start + 1);
         let mut quote_walk = self.caches.quote_walk.take().unwrap_or_else(|| Box::new(Walk::empty()));
         quote_walk.reset(quote_file, quote_tree, quote_tokens, &mut quote_side, quote_body, false);
+        quote_walk.active_from_block = self.walk.active_from_block;
 
         let has_builtin = quote_scope.has_builtin();
         let is_synthetic_code = self.s.sources.get(quote_file).module.starts_with("<code_parse_");
