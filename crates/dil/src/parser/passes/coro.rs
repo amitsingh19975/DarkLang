@@ -291,6 +291,7 @@ pub struct CoroSplitPass {
 
 /// Runtime hook symbol names for Context-Unified Bubble-Up CPS.
 pub const ASYNC_IS_SUSPENDED: &str = "dark_async_is_suspended";
+pub const ASYNC_IS_ACTIVE: &str = "dark_async_is_active";
 pub const ASYNC_PUSH_FRAME: &str = "dark_async_push_frame";
 pub const ASYNC_FRAME_ALLOC: &str = "dark_async_frame_alloc";
 pub const ASYNC_FRAME_FREE: &str = "dark_async_frame_free";
@@ -427,6 +428,10 @@ impl Pass for CoroSplitPass {
                     cx.module().op(op).op_id == FuncOp::FUNC
                         && func_sym_name(cx.module(), op) == Some(ASYNC_PUSH_FRAME)
                 });
+                let has_is_active = ops_under(cx.module(), target).into_iter().any(|op| {
+                    cx.module().op(op).op_id == FuncOp::FUNC
+                        && func_sym_name(cx.module(), op) == Some(ASYNC_IS_ACTIVE)
+                });
                 if has_async_runtime {
                     let mut may_suspend_names: AHashSet<String> = AHashSet::new();
                     let mut async_funcs: Vec<OpId> = Vec::new();
@@ -442,7 +447,7 @@ impl Pass for CoroSplitPass {
                     }
                     for func in async_funcs {
                         LowerPass::control_for_vm().run(cx, func)?;
-                        split_async_func(cx, func, &may_suspend_names)?;
+                        split_async_func(cx, func, &may_suspend_names, has_is_active)?;
                     }
                 } else {
                     // Sync-only module (no `std.async.run` linked): erase dead `coro.suspend`
@@ -1095,6 +1100,7 @@ fn split_async_func(
     cx: &mut PassCx<'_>,
     func: OpId,
     may_suspend_names: &AHashSet<String>,
+    has_is_active: bool,
 ) -> PassResult {
     let ctx = cx.ctx_shared();
     let rules = Rules::of(&cx.module().target);
@@ -1731,11 +1737,48 @@ fn split_async_func(
         .collect();
     ed.set_region_params(wrap_reg, wrap_params);
 
-    // Allocate frame, set `state = 0`, store `ret_slot` (at offset 8), store params, call `@F$resume`.
+    // Allocate frame (stack fast-path when `!dark_async_is_active()`, O(1) slab pool when active),
+    // set `state = 0`, store `ret_slot` (at offset 8), store params, call `@F$resume`.
     let sz_c = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i64_ty, total_frame_size as i128);
-    let al_c = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i64_ty, frame_align as i128);
-    let alloc_call = emit_call(&mut ed, ctx, Place::End(wrap_blk), ASYNC_FRAME_ALLOC, &[sz_c, al_c], &[ptr_ty]);
-    let wframe = ed.module().op(alloc_call).results[0].0;
+    let (run_blk, wframe) = if has_is_active {
+        let active_call = emit_call(&mut ed, ctx, Place::End(wrap_blk), ASYNC_IS_ACTIVE, &[], &[i1_ty]);
+        let is_active = ed.module().op(active_call).results[0].0;
+        let blk_async = ed.create_block(wrap_reg, Some(wrap_blk), &[]);
+        let blk_sync = ed.create_block(wrap_reg, Some(blk_async), &[]);
+        let blk_run = ed.create_block(wrap_reg, Some(blk_sync), &[ptr_ty]);
+        ed.create_op_at(
+            ctx,
+            Place::End(wrap_blk),
+            "cf.cond_br",
+            &[is_active],
+            &[],
+            &[],
+            &[(blk_async, &[]), (blk_sync, &[])],
+        );
+        let al_c = emit_int_const(&mut ed, ctx, Place::End(blk_async), i64_ty, frame_align as i128);
+        let alloc_call = emit_call(&mut ed, ctx, Place::End(blk_async), ASYNC_FRAME_ALLOC, &[sz_c, al_c], &[ptr_ty]);
+        let heap_frame = ed.module().op(alloc_call).results[0].0;
+        ed.create_op_at(ctx, Place::End(blk_async), "cf.br", &[], &[], &[], &[(blk_run, &[heap_frame])]);
+        let stk_alloca = ed.create_op_at(
+            ctx,
+            Place::End(blk_sync),
+            "llvm.alloca",
+            &[sz_c],
+            &[ptr_ty],
+            &[("elem_type", i8_attr)],
+            &[],
+        );
+        let stk_frame = ed.module().op(stk_alloca).results[0].0;
+        ed.create_op_at(ctx, Place::End(blk_sync), "cf.br", &[], &[], &[], &[(blk_run, &[stk_frame])]);
+        let wf = ed.module().block(blk_run).args[0];
+        (blk_run, wf)
+    } else {
+        let al_c = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i64_ty, frame_align as i128);
+        let alloc_call = emit_call(&mut ed, ctx, Place::End(wrap_blk), ASYNC_FRAME_ALLOC, &[sz_c, al_c], &[ptr_ty]);
+        let wf = ed.module().op(alloc_call).results[0].0;
+        (wrap_blk, wf)
+    };
+    let wrap_blk = run_blk;
 
     let z32 = emit_int_const(&mut ed, ctx, Place::End(wrap_blk), i32_ty, 0);
     ed.create_op_at(ctx, Place::End(wrap_blk), "llvm.store", &[z32, wframe], &[], &[], &[]);

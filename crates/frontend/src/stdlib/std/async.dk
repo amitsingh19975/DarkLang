@@ -46,9 +46,14 @@ FrameEntry :: struct {
 }
 
 /// Internal per-task continuation stack, completion waiter, and cancellation state.
+///
+/// Stores up to 4 continuation frames inline (zero heap allocation for typical call depths)
+/// and spills deeper call chains into `extraFrames`.
 @private(file)
 AsyncTask :: struct: ~Copy, ~Move {
-    frames: Vec(FrameEntry),
+    inlineFrames: [4]FrameEntry,
+    inlineLen: usize,
+    extraFrames: Vec(FrameEntry),
     done: bool,
     cancelled: bool,
     queued: bool,
@@ -56,15 +61,76 @@ AsyncTask :: struct: ~Copy, ~Move {
     waiter: Option(Ptr(u8)),
 }
 
+@private(file)
+@inline
+emptyFrameEntry :: fn() -> FrameEntry = FrameEntry.{
+    resumeFn = unsafe { Ptr.of(dark_async_keep_hooks).cast(ResumeFn).read() },
+    frame = unsafe { Ptr(u8).fromAddr(1u64) },
+}
+
 extend AsyncTask {
     @private(file)
-    new :: fn(parent: Option(Ptr(u8))) -> Self = .{
-        frames = Vec(FrameEntry).new(),
-        done = false,
-        cancelled = false,
-        queued = false,
-        parent = parent,
-        waiter = .none,
+    new :: fn(parent: Option(Ptr(u8))) -> Self {
+        e := emptyFrameEntry()
+        return .{
+            inlineFrames = [e, e, e, e],
+            inlineLen = 0usize,
+            extraFrames = Vec(FrameEntry).new(),
+            done = false,
+            cancelled = false,
+            queued = false,
+            parent = parent,
+            waiter = .none,
+        }
+    }
+
+    @private(file)
+    @inline
+    frameLen :: fn(in self) -> usize = self.inlineLen + self.extraFrames.len()
+
+    @private(file)
+    @inline
+    pushFrame :: fn(inout self, entry: FrameEntry) {
+        if self.inlineLen < 4usize {
+            idx := self.inlineLen
+            self.inlineFrames[idx] = entry
+            self.inlineLen = idx + 1usize
+        } else {
+            self.extraFrames.push(entry)
+        }
+    }
+
+    @private(file)
+    @inline
+    popFrame :: fn(inout self) -> Option(FrameEntry) {
+        if self.extraFrames.len() > 0usize {
+            return self.extraFrames.pop()
+        }
+        if self.inlineLen > 0usize {
+            idx := self.inlineLen - 1usize
+            self.inlineLen = idx
+            return .some(self.inlineFrames[idx])
+        }
+        return .none
+    }
+
+    @private(file)
+    @inline
+    getFrame :: fn(in self, idx: usize) -> FrameEntry {
+        if idx < 4usize {
+            return self.inlineFrames[idx]
+        }
+        return self.extraFrames[idx - 4usize]
+    }
+
+    @private(file)
+    @inline
+    setFrame :: fn(inout self, idx: usize, entry: FrameEntry) {
+        if idx < 4usize {
+            self.inlineFrames[idx] = entry
+        } else {
+            self.extraFrames[idx - 4usize] = entry
+        }
     }
 
     @private(file)
@@ -110,11 +176,31 @@ AsyncRuntime :: struct: ~Copy, ~Move {
     timers: Vec(TimerEntry),
     ioWaiters: Vec(IoWaiter),
     reactorFd: i32,
+    /// Intrusive O(1) free-list slab pools for coroutine frames (32B, 64B, 128B).
+    pool32: u64,
+    pool64: u64,
+    pool128: u64,
+}
+
+@private(file)
+freePoolList :: fn(head: u64, slabSize: usize) {
+    alloc := context.allocator
+    cur := head
+    while cur != 0u64 {
+        p := unsafe { Ptr(u8).fromAddr(cur) }
+        next := unsafe { p.cast(u64).read() }
+        buf := unsafe { Slice(u8).fromRaw(p, slabSize) }
+        alloc.free(move buf, Align.of(u128))
+        cur = next
+    }
 }
 
 extend AsyncRuntime {
     @drop
     drop :: fn(move self) {
+        freePoolList(self.pool32, 32usize)
+        freePoolList(self.pool64, 64usize)
+        freePoolList(self.pool128, 128usize)
         #if target().isUnix() && info().linkLibc {
             if self.reactorFd >= 0i32 {
                 _ = unsafe { raw.close(self.reactorFd) }
@@ -134,6 +220,9 @@ extend AsyncRuntime {
         timers = Vec(TimerEntry).new(),
         ioWaiters = Vec(IoWaiter).new(),
         reactorFd = -1i32,
+        pool32 = 0u64,
+        pool64 = 0u64,
+        pool128 = 0u64,
     }
 
     /// Idempotently enqueues `task` onto the ready queue (a task is never queued twice).
@@ -506,20 +595,20 @@ extend AsyncRuntime {
     }
 
     /// Reverses the frames pushed during the most recent bubble-up unwind so the innermost
-    /// suspended frame sits on top of `task.frames` ready for LIFO resumption.
+    /// suspended frame sits on top of `task` ready for LIFO resumption.
     @private(file)
     finishUnwind :: fn(inout self, taskPtr: Ptr(u8)) {
         task := taskPtr.cast(AsyncTask)
-        n := unsafe { task.*.frames.len() }
+        n := unsafe { task.*.frameLen() }
         lo := self.unwindStart
         if n > lo + 1usize {
             hi := n - 1usize
             while lo < hi {
-                a := unsafe { task.*.frames[lo] }
-                b := unsafe { task.*.frames[hi] }
+                a := unsafe { task.*.getFrame(lo) }
+                b := unsafe { task.*.getFrame(hi) }
                 unsafe {
-                    task.*.frames[lo] = b
-                    task.*.frames[hi] = a
+                    task.*.setFrame(lo, b)
+                    task.*.setFrame(hi, a)
                 }
                 lo += 1usize
                 hi -= 1usize
@@ -539,42 +628,54 @@ extend AsyncRuntime {
     }
 
     /// Steps one ready task from the top of its continuation stack until it either suspends
-    /// again or completes.
+    /// again or completes. Takes a raw `Ptr(AsyncRuntime)` rather than `inout self` because
+    /// resumed coroutines mutate `rt.suspended`/`rt.parked` through `context.asyncRuntime`.
     @private(file)
-    stepTask :: fn(inout self, taskPtr: Ptr(u8)) {
+    stepTask :: fn(rt: Ptr(AsyncRuntime), taskPtr: Ptr(u8)) {
         task := taskPtr.cast(AsyncTask)
         if unsafe { task.*.done } {
             return
         }
-        prevTask := self.currentTask
-        self.currentTask = .some(taskPtr)
-        while unsafe { task.*.frames.len() } > 0usize {
-            entry := match unsafe { task.*.frames.pop() } {
+        prevTask := unsafe { rt.*.currentTask }
+        unsafe { rt.*.currentTask = .some(taskPtr) }
+        while unsafe { task.*.frameLen() } > 0usize {
+            entry := match unsafe { task.*.popFrame() } {
                 .some(e) => e,
                 .none => break,
             }
-            self.suspended = false
-            self.parked = false
-            self.unwindStart = unsafe { task.*.frames.len() }
+            unsafe {
+                rt.*.suspended = false
+                rt.*.parked = false
+                rt.*.unwindStart = task.*.frameLen()
+            }
             (entry.resumeFn.f)(entry.frame)
-            if self.suspended {
-                self.finishUnwind(taskPtr)
-                if !self.parked {
-                    self.enqueue(taskPtr)
+            if unsafe { rt.*.suspended } {
+                unsafe {
+                    rt.*.finishUnwind(taskPtr)
+                    if !rt.*.parked {
+                        rt.*.enqueue(taskPtr)
+                    }
+                    rt.*.parked = false
+                    rt.*.currentTask = prevTask
                 }
-                self.parked = false
-                self.currentTask = prevTask
                 return
             }
         }
-        self.completeTask(taskPtr)
-        self.currentTask = prevTask
+        unsafe {
+            rt.*.completeTask(taskPtr)
+            rt.*.currentTask = prevTask
+        }
     }
 }
 
 // =================================================================================================
 // MARK: Compiler-Called Bubble-Up CPS Runtime Hooks
 // =================================================================================================
+
+/// Returns `true` when executing inside an active `std.async.run` runtime.
+/// Used by `split_async_func` wrappers to take the zero-malloc stack fast path in sync code.
+@export("dark_async_is_active")
+dark_async_is_active :: fn() -> bool = context.asyncRuntime.isSome()
 
 /// Returns `true` if the active task just suspended on the current call chain.
 @export("dark_async_is_suspended")
@@ -594,16 +695,44 @@ dark_async_push_frame :: fn(resumeFn: Ptr(u8), frame: Ptr(u8)) {
         if unsafe { rt.*.currentTask } is .some(taskPtr) {
             task := taskPtr.cast(AsyncTask)
             rfn := unsafe { Ptr.of(resumeFn).cast(ResumeFn).read() }
-            unsafe { task.*.frames.push(FrameEntry.{ resumeFn = rfn, frame = frame }) }
+            unsafe { task.*.pushFrame(FrameEntry.{ resumeFn = rfn, frame = frame }) }
         }
     }
 }
 
-/// Allocates a coroutine frame of `size` bytes aligned to `align` bytes using `context.allocator`.
+/// Allocates a coroutine frame of `size` bytes, hitting the O(1) intrusive slab pool when active.
 @export("dark_async_frame_alloc")
 dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
     _ = align
     sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
+    if context.asyncRuntime is .some(rtPtr) {
+        rt := rtPtr.cast(AsyncRuntime)
+        if sz <= 32usize {
+            head := unsafe { rt.*.pool32 }
+            if head != 0u64 {
+                p := unsafe { Ptr(u8).fromAddr(head) }
+                unsafe { rt.*.pool32 = p.cast(u64).read() }
+                return p
+            }
+            sz = 32usize
+        } else if sz <= 64usize {
+            head := unsafe { rt.*.pool64 }
+            if head != 0u64 {
+                p := unsafe { Ptr(u8).fromAddr(head) }
+                unsafe { rt.*.pool64 = p.cast(u64).read() }
+                return p
+            }
+            sz = 64usize
+        } else if sz <= 128usize {
+            head := unsafe { rt.*.pool128 }
+            if head != 0u64 {
+                p := unsafe { Ptr(u8).fromAddr(head) }
+                unsafe { rt.*.pool128 = p.cast(u64).read() }
+                return p
+            }
+            sz = 128usize
+        }
+    }
     alloc := context.allocator
     got: Option(Ptr(u8)) = alloc.alloc(sz, Align.of(u128))
     if got is .some(p) {
@@ -612,10 +741,36 @@ dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
     panic("std.async: out of memory allocating coroutine frame")
 }
 
-/// Frees a coroutine frame previously allocated by [`dark_async_frame_alloc`].
+/// Returns a coroutine frame to the O(1) intrusive slab pool (no-op for sync stack frames).
 @export("dark_async_frame_free")
 dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
+    rtPtr := match context.asyncRuntime {
+        .some(p) => p,
+        .none => return,
+    }
     sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
+    rt := rtPtr.cast(AsyncRuntime)
+    if sz <= 32usize {
+        unsafe {
+            frame.cast(u64).write(rt.*.pool32)
+            rt.*.pool32 = frame.addr()
+        }
+        return
+    }
+    if sz <= 64usize {
+        unsafe {
+            frame.cast(u64).write(rt.*.pool64)
+            rt.*.pool64 = frame.addr()
+        }
+        return
+    }
+    if sz <= 128usize {
+        unsafe {
+            frame.cast(u64).write(rt.*.pool128)
+            rt.*.pool128 = frame.addr()
+        }
+        return
+    }
     buf := unsafe { Slice(u8).fromRaw(frame, sz) }
     alloc := context.allocator
     alloc.free(move buf, Align.of(u128))
@@ -642,9 +797,10 @@ dark_async_take_ret_slot :: fn() -> u64 {
     return 0u64
 }
 
-/// Ensures all 6 runtime hooks are retained in the lowered module whenever `std.async.run` is used.
+/// Ensures all 7 runtime hooks are retained in the lowered module whenever `std.async.run` is used.
 @private(file)
 dark_async_keep_hooks :: fn() {
+    _ = dark_async_is_active()
     _ = dark_async_is_suspended()
     p := dark_async_frame_alloc(8i64, 8i64)
     dark_async_push_frame(p, p)
@@ -671,7 +827,9 @@ yieldNow :: fn() {
     if context.asyncRuntime.isNone() {
         return
     }
-    suspend()
+    #ir -> () {
+        coro.suspend
+    }
 }
 
 /// Returns `true` if the current task or any enclosing [`Scope`] has been cancelled.
@@ -711,7 +869,9 @@ sleep :: fn(dur: Duration) {
             rt.*.pushTimer(deadline, taskPtr)
             rt.*.parked = true
         }
-        suspend()
+        #ir -> () {
+            coro.suspend
+        }
     } else {
         time.sleep(dur)
     }
@@ -735,7 +895,9 @@ waitReadable :: fn(fd: i32) -> bool {
             rt.*.registerIo(fd, false, taskPtr)
             rt.*.parked = true
         }
-        suspend()
+        #ir -> () {
+            coro.suspend
+        }
         return !unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
     }
     return true
@@ -759,7 +921,9 @@ waitWritable :: fn(fd: i32) -> bool {
             rt.*.registerIo(fd, true, taskPtr)
             rt.*.parked = true
         }
-        suspend()
+        #ir -> () {
+            coro.suspend
+        }
         return !unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
     }
     return true
@@ -795,7 +959,7 @@ run :: fn(body: fn() -> $R) -> R {
 
     while !rootTask.done {
         match rt.dequeue() {
-            .some(nextTask) => rt.stepTask(nextTask),
+            .some(nextTask) => AsyncRuntime.stepTask(Ptr.of(rt), nextTask),
             .none => {
                 if !rt.waitForEvents() {
                     break
@@ -834,7 +998,9 @@ parkUntilDone :: fn(targetTask: Ptr(AsyncTask)) {
                     targetTask.*.waiter = .some(cur)
                     rt.*.parked = true
                 }
-                suspend()
+                #ir -> () {
+                    coro.suspend
+                }
                 continue
             }
         }
@@ -854,7 +1020,9 @@ parkUntilEitherDone :: fn(a: Ptr(AsyncTask), b: Ptr(AsyncTask)) {
                     b.*.waiter = .some(cur)
                     rt.*.parked = true
                 }
-                suspend()
+                #ir -> () {
+                    coro.suspend
+                }
                 continue
             }
         }
@@ -885,7 +1053,7 @@ extend Task($T) {
     await :: fn(move self) -> T {
         parkUntilDone(self.boxPtr.cast(AsyncTask))
         val := unsafe { taskBoxResultPtr(inout self.boxPtr.*).cast(T).read() }
-        unsafe { self.boxPtr.*.task.frames.drop() }
+        unsafe { self.boxPtr.*.task.extraFrames.drop() }
         buf := unsafe { Slice(u8).fromRaw(self.boxPtr.cast(u8), sizeOf(TaskBox(T))) }
         alloc := context.allocator
         alloc.free(move buf, Align.of(TaskBox(T)))
@@ -957,7 +1125,7 @@ extend Scope {
         } else {
             unsafe {
                 tPtr.*.done = true
-                tPtr.*.frames.drop()
+                tPtr.*.extraFrames.drop()
             }
             buf := unsafe { Slice(u8).fromRaw(rawMem, sizeOf(AsyncTask)) }
             alloc.free(move buf, Align.of(AsyncTask))
@@ -1052,7 +1220,7 @@ scope :: fn(body: fn(inout Scope) -> $R) -> R {
     res := body(inout s)
     while s.launched.pop() is .some(tPtr) {
         parkUntilDone(tPtr)
-        unsafe { tPtr.*.frames.drop() }
+        unsafe { tPtr.*.extraFrames.drop() }
         buf := unsafe { Slice(u8).fromRaw(tPtr.cast(u8), sizeOf(AsyncTask)) }
         alloc := context.allocator
         alloc.free(move buf, Align.of(AsyncTask))
