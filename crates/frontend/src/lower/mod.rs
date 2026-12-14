@@ -577,6 +577,7 @@ impl LowerSession {
         let tfin = std::time::Instant::now();
         let mut built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
         self.finish_time += tfin.elapsed();
+        coro_split(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
         if let Some(default) = context {
             let tctx = std::time::Instant::now();
             let roots = named_roots.iter().map(|(_, name)| name.clone()).collect();
@@ -610,6 +611,18 @@ mod dil_context {
     pub(super) const CURRENT: &str = "dark_context";
     /// The call that makes another context the current one.
     pub(super) const SET: &str = "dark_context_set";
+}
+
+/// Splits any stackless coroutine/generator functions (`coro.yield`) into `cf.switch` state
+/// machines before context threading and VM/MLIR lowering. Fast-path no-op when no coroutines exist.
+fn coro_split(built: &mut Built, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.add(dark_lang_dil::parser::passes::CoroSplitPass { annotate_effects: true });
+    manager
+        .run(&built.ctx, &mut built.module, consumer, &codes)
+        .map(|_| ())
+        .map_err(|_| "failed to lower coroutine state machine".to_owned())
 }
 
 /// Hands the context along. What it reports, a use of the context where there is none, is the program's mistake and goes

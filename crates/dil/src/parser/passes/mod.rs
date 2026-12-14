@@ -39,6 +39,7 @@ mod bufferize;
 pub mod check_access;
 mod cold_outline;
 mod const_fold;
+mod coro;
 mod dead_fields;
 mod devirt;
 pub mod egraph;
@@ -96,6 +97,9 @@ pub use bufferize::BufferizePass;
 pub use cell_reuse::CellReusePass;
 pub use cold_outline::ColdOutlinePass;
 pub use const_fold::{ArithFolder, fold_constants};
+pub use coro::{
+    CoroSplitPass, ExecMode, NeedModes, analyze_suspend_effects, compute_reachable_modes,
+};
 pub use dead_fields::{DeadFieldsPass, ElimEmptyStructsPass};
 pub use devirt::{CompactVTablesPass, DedupVTablesPass, DevirtualizePass, SpeculateDevirtPass};
 pub use crate::parser::dialects::dyn_::lower::LowerDynPass;
@@ -325,6 +329,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("loop-raise", LoopRaisePass::default)
         .register("ipa", IpaPass::default)
         .register("cold-outline", ColdOutlinePass::default)
+        .register("coro-split", CoroSplitPass::default)
         .register("verify-purity", PurityVerifyPass::default)
         .register("symbol-dce", SymbolDcePass::default)
         .register("promote-allocs", PromoteAllocsPass::default)

@@ -16,6 +16,7 @@ pub use crate::parser::dialects::{
     arith::ArithOp,
     builtin::BuiltinOp,
     cf::CfOp,
+    coro::CoroOp,
     dyn_::DynOp,
     func::FuncOp,
     gpu::GpuOp,
@@ -99,6 +100,7 @@ impl DialectOpId {
             16 => UbOp::NAMES,
             17 => TypeOp::NAMES,
             18 => RewriteOp::NAMES,
+            19 => CoroOp::NAMES,
             _ => return None,
         };
         table.get(op - 1).copied()
@@ -129,6 +131,7 @@ impl DialectOpId {
             "ub" => UbOp::from_suffix(suffix),
             "type" => TypeOp::from_suffix(suffix),
             "rewrite" => RewriteOp::from_suffix(suffix),
+            "coro" => CoroOp::from_suffix(suffix),
             _ => None,
         };
         found.unwrap_or(Self::CUSTOM)
@@ -169,6 +172,7 @@ pub enum DialectKind {
     Ub = 16,
     Type = 17,
     Rewrite = 18,
+    Coro = 19,
 }
 
 /// Defines a dialect's packed [`DialectOpId`] constants, O(1) static `NAMES` table, and

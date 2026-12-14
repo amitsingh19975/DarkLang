@@ -44,6 +44,7 @@ use dark_lang_common::index::Index;
 
 use super::{
     context::Context,
+    func::SuspendKind,
     ids::OpId,
     loc::Loc,
     module::Module,
@@ -56,7 +57,7 @@ pub use link::{Bodies, GEN_ARTIFACT, LinkReport, Roots, import_module};
 pub use upgrade::{CURRENT_EDITION, OpRecord, Upgrader, UpgraderRegistry};
 
 /// The version of the layout of the file. A file of another version is not read.
-pub const FORMAT_VERSION: u32 = 8;
+pub const FORMAT_VERSION: u32 = 9;
 
 const MAGIC: &[u8; 4] = b"DILM";
 
@@ -167,6 +168,8 @@ pub struct Item {
     pub inline: bool,
     /// The function is marked `noexit` or `pure`: promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
+    /// Cached coroutine/suspension summary (`SuspendKind`), avoiding recomputation across imports.
+    pub suspend: SuspendKind,
     /// The items whose definitions its types name (a `type.def` it applies): they are loaded before it. Also in `deps`.
     pub needs: Vec<String>,
     /// The declaration of the function (`func.func private @name(types) -> types` with the attributes of the checks), when the item is a function that
@@ -265,6 +268,7 @@ struct Entry {
     generic: bool,
     inline: bool,
     noexit: bool,
+    suspend: SuspendKind,
     kind: Payload,
     source: Option<SourceRange>,
     deps: Vec<String>,
@@ -417,6 +421,7 @@ fn write_full(
             generic,
             inline: data.inline,
             noexit: data.noexit,
+            suspend: data.suspend,
             kind,
             source: source_range(ctx, module, op),
             deps,
@@ -451,7 +456,8 @@ fn write_full(
                 | (u8::from(e.inline) << 1)
                 | (u8::from(e.interface.is_some()) << 2)
                 | (u8::from(e.source_map.is_some()) << 3)
-                | (u8::from(e.noexit) << 4),
+                | (u8::from(e.noexit) << 4)
+                | ((e.suspend.bits() & 0x3) << 5),
         );
         out.u8(e.kind.code());
         match &e.source {
@@ -653,6 +659,7 @@ impl DilmFile {
             let has_interface = flags & 4 != 0;
             let has_map = flags & 8 != 0;
             let noexit = flags & 16 != 0;
+            let suspend = SuspendKind::from_bits(flags >> 5);
             let kind = match r.u8()? {
                 0 => Payload::Ir,
                 1 => Payload::Mlir,
@@ -697,7 +704,7 @@ impl DilmFile {
             for _ in 0..r.count()? {
                 artifacts.push(ArtifactEntry { kind: r.str()?.to_owned(), key: r.str()?.to_owned(), offset: r.index()?, len: r.index()? });
             }
-            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, noexit, needs, interface, source_map, artifacts, offset, len });
+            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, noexit, suspend, needs, interface, source_map, artifacts, offset, len });
         }
         // the bytes of the items start where the index ends
         let bodies = MAGIC.len() + r.consumed();

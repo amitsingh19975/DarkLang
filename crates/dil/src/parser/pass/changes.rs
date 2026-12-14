@@ -694,6 +694,80 @@ impl<'m> Editor<'m> {
         });
     }
 
+    /// Replaces successor argument `(succ, arg)` of terminator `op` with `value`, keeping the use index valid.
+    pub fn set_successor_arg(&mut self, op: OpId, succ: usize, arg: usize, value: ValueId) {
+        let old = self.module.op(op).successors[succ].args[arg].value;
+        if old == value {
+            return;
+        }
+        let scope = self.enclosing_op(op);
+        self.module.op_mut(op).successors[succ].args[arg].value = value;
+        self.uses.retarget(
+            UseSite {
+                op,
+                slot: UseSlot::Successor {
+                    succ: succ as u32,
+                    arg: arg as u32,
+                },
+            },
+            old,
+            value,
+        );
+        self.log.push(MutationEvent {
+            changes: ChangeSet::SSA,
+            op: scope,
+        });
+    }
+
+    /// Removes all block arguments from `block` (caller must have replaced their uses first).
+    pub fn clear_block_args(&mut self, block: BlockId) {
+        let region = self.module.block(block).parent;
+        let scope = self.module.region(region).parent;
+        self.module.block_mut(block).args.clear();
+        self.log.push(MutationEvent {
+            changes: ChangeSet::STRUCTURE | ChangeSet::SSA,
+            op: scope,
+        });
+    }
+
+    /// Moves `block` to index 0 of `region` so it becomes the region's entry block, and ensures
+    /// no non-entry block in `region` retains the entry label `bb0`.
+    pub fn move_block_to_front(&mut self, region: RegionId, block: BlockId) {
+        let scope = self.module.region(region).parent;
+        let blocks = &mut self.module.region_mut(region).blocks;
+        if let Some(pos) = blocks.iter().position(|&b| b == block) {
+            blocks.remove(pos);
+            blocks.insert(0, block);
+        }
+        let non_entry: Vec<BlockId> = self.module.region(region).blocks[1..].to_vec();
+        for b in non_entry {
+            let lbl = self.module.block(b).label;
+            let is_bb0 = !lbl.is_valid() || self.module.get_ident(lbl) == "bb0";
+            if is_bb0 {
+                let mut n = self.module.region(region).blocks.len();
+                let fresh = loop {
+                    let candidate = format!("coro_b{n}");
+                    let id = self.module.intern_ident(&candidate);
+                    let used = self
+                        .module
+                        .region(region)
+                        .blocks
+                        .iter()
+                        .any(|&other| self.module.block(other).label == id);
+                    if !used {
+                        break id;
+                    }
+                    n += 1;
+                };
+                self.module.block_mut(b).label = fresh;
+            }
+        }
+        self.log.push(MutationEvent {
+            changes: ChangeSet::STRUCTURE | ChangeSet::CFG,
+            op: scope,
+        });
+    }
+
     /// Splits the block holding `at` in two. Only for `SsaCfg` and `Callable` regions: a `Graph`
     /// region has no order to cut and no terminator to end the old block with, and an `Asm` body
     /// is one linear block whose labels are ops (both are rejected in debug builds).

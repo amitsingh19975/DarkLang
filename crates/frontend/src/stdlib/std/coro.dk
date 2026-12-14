@@ -1,0 +1,98 @@
+//! Stackless coroutines and zero-allocation generators ([`Generator`], [`yield`], [`suspend`]).
+//!
+//! Functions calling [`yield`] are lowered by DIL's `coro-split` pass into `cf.switch` state
+//! machines whose live locals reside directly inside the caller's `: ~Move` [`Generator`] frame
+//! buffer — requiring zero heap allocations, no `Pin` ceremony, and zero OS-specific assembly.
+//! Works identically across the DIL VM, ORC JIT, AOT native targets, and `wasm32-wasi`.
+
+use std.core.base
+use std.core.iter.Iterator
+use std.core.marker.{ Copy, Move }
+use std.core.mem.Uninit
+use std.core.option.Option
+use std.core.ptr.Ptr
+use.syntax std.core.syntax
+
+/// Suspends the enclosing stackless generator and yields [`val`] to its caller's [`Iterator.next`].
+///
+/// Lowered away by DIL's `coro-split` pass into a state-machine transition that writes [`val`]
+/// into the caller's output slot and stores the next resume state in the generator frame.
+@inline(.always)
+yield :: fn(val: $T) {
+    #ir(!T = T, %v = val) -> () {
+        coro.yield %v : T
+    }
+}
+
+/// Marks a suspension point inside a stackless async coroutine.
+///
+/// Used as the root suspension primitive for `coro-split` and cached `.dilm`/`.dilb`
+/// suspend-effect propagation.
+@inline(.always)
+suspend :: fn() {
+    #ir -> () {
+        coro.suspend
+    }
+}
+
+@repr(C)
+@private(file)
+GenFrame :: struct($FrameWords: usize): ~Copy, ~Move {
+    state: i32,
+    pad: i32,
+    data: Uninit([FrameWords]u64),
+}
+
+/// A stackless, address-stable (`: ~Copy, ~Move`) generator backed by an inline 8-byte-aligned
+/// frame buffer of `FrameWords * 8` payload bytes (default `16` words = 128 bytes).
+///
+/// Implements [`Iterator`] with `Item :: T`, so `for x in gen`, `.map`, `.filter`, `.take`,
+/// `.sum`, and all standard iterator adapters work with zero heap allocation.
+Generator :: struct($T: type, $FrameWords: usize = 16usize): ~Copy, ~Move {
+    @private(file)
+    buf: GenFrame(FrameWords),
+    @private(file)
+    step: fn(Ptr(u8), Ptr(T)) -> bool,
+}
+
+extend Generator($T, $FrameWords) {
+    /// Constructs a generator in place on the caller's stack with step function [`step`].
+    ///
+    /// Only initializes the 4-byte state header (`state = 0`); the remaining frame storage is
+    /// left uninitialized until live locals are spilled on [`yield`].
+    @inline
+    new :: fn(step: fn(Ptr(u8), Ptr(T)) -> bool) -> Self = .{
+        buf = GenFrame(FrameWords).{
+            state = 0i32,
+            pad = 0i32,
+            data = Uninit([FrameWords]u64).uninit(),
+        },
+        step = step,
+    }
+
+    /// Returns `true` once this generator has reached exhaustion.
+    @inline
+    isDone :: fn(in self) -> bool = unsafe { Ptr.of(self.buf).cast(i32).read() } < 0i32
+
+    /// Resets the generator state back to the beginning (`state = 0`).
+    @inline
+    reset :: fn(inout self) {
+        unsafe { Ptr.of(self.buf).cast(i32).write(0i32) }
+    }
+}
+
+extend Generator($T, $FrameWords): Iterator {
+    Item :: T
+
+    /// Advances the generator state machine, returning `.some(val)` on each [`yield`] or `.none`
+    /// once exhausted.
+    @inline
+    next :: fn(inout self) -> Option(T) {
+        val := Uninit(T).uninit()
+        framePtr := Ptr.of(self.buf).cast(u8)
+        if (self.step)(framePtr, Ptr.of(val).cast(T)) {
+            return .some(unsafe { val.assumeInit() })
+        }
+        return .none
+    }
+}

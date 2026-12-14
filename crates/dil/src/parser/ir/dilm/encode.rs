@@ -17,6 +17,8 @@ use super::{DilmError, bytes::Writer};
 use crate::parser::ir::{
     attr::{AttrValue, DenseData, ElemKind},
     context::Context,
+    dialect::op_id::CoroOp,
+    func::SuspendKind,
     ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId},
     module::Module,
     op::RegionKind,
@@ -36,6 +38,8 @@ pub(super) struct ItemData {
     pub inline: bool,
     /// The function is marked `noexit` or `pure` (`pure` implies `noexit`): promises not to terminate the host process.
     pub noexit: bool,
+    /// Cached coroutine/suspension summary (`SuspendKind`), stored in `.dilm` index flags bits 5..6.
+    pub suspend: SuspendKind,
     /// The other top-level items that types of the item name (the `type.def` of a type it applies): they must be loaded before it.
     pub needs: Vec<String>,
 }
@@ -69,7 +73,20 @@ pub(super) fn encode(ctx: &Context, module: &Module, root: OpId) -> Result<ItemD
     };
     let inline = has_attr(ctx, module, data.attrs, "inline");
     let noexit = has_attr(ctx, module, data.attrs, "noexit") || has_attr(ctx, module, data.attrs, "pure");
-    Ok(ItemData { body, hash: hash128(&canonical), refs, interface, inline, noexit, needs })
+    let suspend = if has_attr(ctx, module, data.attrs, "generator")
+        || shape.ops.iter().any(|&op| module.op(op).op_id == CoroOp::YIELD)
+    {
+        SuspendKind::Generator
+    } else if has_attr(ctx, module, data.attrs, "suspends")
+        || shape.ops.iter().any(|&op| module.op(op).op_id == CoroOp::SUSPEND)
+    {
+        SuspendKind::MaySuspend
+    } else if has_attr(ctx, module, data.attrs, "suspends_poly") {
+        SuspendKind::Poly
+    } else {
+        SuspendKind::None
+    };
+    Ok(ItemData { body, hash: hash128(&canonical), refs, interface, inline, noexit, suspend, needs })
 }
 
 /// Whether the attribute dictionary has the key `key`.
