@@ -695,9 +695,17 @@ impl<'a> Desugarer<'a> {
                         self.local_of.truncate(local_mark);
                         self.ref_locals.truncate(ref_mark);
                         self.local_consts.truncate(const_mark);
-                        stmts.push(part?);
+                        let part = part?;
+                        match self.nodes[part.0 as usize].kind {
+                            Kind::Unit => {}
+                            Kind::Block { stmts: arm_stmts, value: None } if arm_stmts.len == 0 => {}
+                            Kind::Block { stmts: arm_stmts, value: None } if arm_stmts.len == 1 => {
+                                stmts.push(self.items[arm_stmts.start as usize]);
+                            }
+                            _ => stmts.push(part),
+                        }
                     }
-                    if is_ct_match && stmts.len() == 1 {
+                    if stmts.len() == 1 && (is_ct_match || self.ty_of(stmts[0]) == self.unit()) {
                         return Ok(stmts[0]);
                     }
                     let unit = self.unit();
@@ -1105,6 +1113,13 @@ impl<'a> Desugarer<'a> {
                 let last = i + 1 == stmts.len();
                 if last && is_expression(t.kind(st)) && self.ty(st).is_ok_and(|ty| ty != self.unit()) {
                     value = Some(c);
+                } else if match self.nodes[c.0 as usize].kind {
+                    Kind::Unit => true,
+                    Kind::Block { stmts, value: None } => stmts.len == 0,
+                    _ => false,
+                } {
+                    // Pure compile-time statement (`::`, `#continue`, `#break`, empty `#if`/`#for`):
+                    // elide the no-op `Unit` / empty `Block` so Core and DIL stay tight.
                 } else if is_expression(t.kind(st))
                     && !matches!(
                         t.kind(st),

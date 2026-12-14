@@ -434,7 +434,7 @@ applyPackageOption :: fn($O: type, target: inout O, p: Package, idx: usize) -> i
     }
 
     valid := String.new()
-    #for m in r.members {
+    for m in r.members {
         if !valid.isEmpty() { valid.pushStr(", ") }
         valid.pushStr(m.name)
     }
