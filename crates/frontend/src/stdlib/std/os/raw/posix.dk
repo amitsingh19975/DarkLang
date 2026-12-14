@@ -168,6 +168,28 @@ isatty :: fn(fd: i32) -> i32
 @extern(libc, name = "getenv", cc = .c)
 getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
 
+/// Sets environment variable [`name`] to [`value`] (replacing existing value when [`overwrite`] is non-zero).
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`name`] and [`value`] must be valid NUL-terminated byte strings, and no other thread may
+/// > concurrently read or mutate the process environment.
+@unsafe
+@extern(libc, name = "setenv", cc = .c)
+setenv :: fn(name: Ptr(u8), value: Ptr(u8), overwrite: i32) -> i32
+
+/// Removes environment variable [`name`] from the process environment (`unsetenv`).
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`name`] must be a valid NUL-terminated byte string, and no other thread may concurrently
+/// > read or mutate the process environment.
+@unsafe
+@extern(libc, name = "unsetenv", cc = .c)
+unsetenv :: fn(name: Ptr(u8)) -> i32
+
 /// POSIX terminal window size structure (`struct winsize`).
 @repr(C)
 Winsize :: struct {
@@ -746,4 +768,14 @@ using #if target().isApple() {
     @unsafe
     @extern(libc, name = "_NSGetEnviron", cc = .c)
     nsGetEnviron :: fn() -> Ptr(Ptr(Ptr(u8)))
+
+    /// Writes the path of the main executable into [`buf`], updating [`bufsize`] (`_NSGetExecutablePath`).
+    ///
+    /// Returns `0` on success, or `-1` if [`buf`] is too small (with the required size written to [`bufsize`]).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be writable for `*bufsize` bytes and [`bufsize`] must point to a valid `u32`.
+    @unsafe
+    @extern(libc, name = "_NSGetExecutablePath", cc = .c)
+    nsGetExecutablePath :: fn(buf: Ptr(u8), bufsize: Ptr(u32)) -> i32
 }

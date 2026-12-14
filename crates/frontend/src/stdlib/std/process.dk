@@ -525,10 +525,11 @@ using #if target().isUnix() && info().linkLibc {
                         if parentEnv.addr() != 0u64 {
                             ei: usize = 0usize
                             while true {
-                                entryPtr := unsafe { parentEnv.add(ei).read() }
-                                if entryPtr.addr() == 0u64 {
+                                rawAddr := unsafe { parentEnv.cast(u64).add(ei).read() }
+                                if rawAddr == 0u64 {
                                     break
                                 }
+                                entryPtr := unsafe { Ptr(u8).fromAddr(rawAddr) }
                                 elen := unsafe { cstrLen(entryPtr) }
                                 eslice := unsafe { Slice(u8).fromRaw(entryPtr, elen) }
                                 keySlice := match findByte(eslice, b'=') {
