@@ -574,3 +574,176 @@ schedYield :: fn() -> i32
 @unsafe
 @extern(libc, name = "sysconf", cc = .c)
 sysconf :: fn(name: i32) -> isize
+
+// MARK: POSIX Processes, Spawn & Poll
+
+/// Non-blocking `waitpid` option (`WNOHANG`).
+WNOHANG :: 1i32
+/// Immediate termination signal (`SIGKILL`).
+SIGKILL :: 9i32
+/// Polite termination signal (`SIGTERM`).
+SIGTERM :: 15i32
+/// Readable data available (`POLLIN`).
+POLLIN :: 1i16
+/// Error condition on polled descriptor (`POLLERR`).
+POLLERR :: 8i16
+/// Hang-up on polled descriptor (`POLLHUP`).
+POLLHUP :: 16i16
+
+/// POSIX `struct pollfd` descriptor entry for `poll(2)`.
+@repr(c)
+PollFd :: struct {
+    /// File descriptor to monitor (negative values are ignored by `poll`).
+    fd: i32,
+    /// Requested event bitmask (e.g. `POLLIN`).
+    events: i16,
+    /// Returned event bitmask populated by the kernel.
+    revents: i16,
+}
+
+/// Returns the calling process ID (`getpid`).
+///
+/// > [!SAFETY]
+/// > Always safe to invoke on POSIX targets.
+@unsafe
+@extern(libc, name = "getpid", cc = .c)
+getpid :: fn() -> i32
+
+/// Returns the parent process ID (`getppid`).
+///
+/// > [!SAFETY]
+/// > Always safe to invoke on POSIX targets.
+@unsafe
+@extern(libc, name = "getppid", cc = .c)
+getppid :: fn() -> i32
+
+/// Terminates the process cleanly after flushing stdio buffers (`exit`).
+///
+/// > [!SAFETY]
+/// > Never returns; skips Dark stack destructors.
+@unsafe
+@extern(libc, name = "exit", cc = .c)
+exit :: fn(status: i32)
+
+/// Aborts the calling process immediately (`abort`).
+///
+/// > [!SAFETY]
+/// > Terminates the process abnormally with `SIGABRT`.
+@unsafe
+@extern(libc, name = "abort", cc = .c)
+abort :: fn()
+
+/// Sends signal [`sig`] to process [`pid`] (`kill`).
+///
+/// > [!SAFETY]
+/// > Caller must ensure [`pid`] is a valid target process ID.
+@unsafe
+@extern(libc, name = "kill", cc = .c)
+kill :: fn(pid: i32, sig: i32) -> i32
+
+/// Waits for state change in child process [`pid`], storing wait status in [`status`] (`waitpid`).
+///
+/// > [!SAFETY]
+/// > [`status`] must point to writable `i32` storage (or null).
+@unsafe
+@extern(libc, name = "waitpid", cc = .c)
+waitpid :: fn(pid: i32, status: Ptr(i32), options: i32) -> i32
+
+/// Monitors [`nfds`] descriptors in [`fds`] for I/O readiness up to [`timeoutMs`] milliseconds (`poll`).
+///
+/// > [!SAFETY]
+/// > [`fds`] must point to at least [`nfds`] valid [`PollFd`] entries.
+@unsafe
+@extern(libc, name = "poll", cc = .c)
+poll :: fn(fds: Ptr(PollFd), nfds: u32, timeoutMs: i32) -> i32
+
+/// Initializes a `posix_spawn_file_actions_t` object at [`actions`].
+///
+/// > [!SAFETY]
+/// > [`actions`] must point to writable storage large enough for `posix_spawn_file_actions_t`.
+@unsafe
+@extern(libc, name = "posix_spawn_file_actions_init", cc = .c)
+posixSpawnFileActionsInit :: fn(actions: Ptr(u8)) -> i32
+
+/// Destroys a previously initialized `posix_spawn_file_actions_t` object at [`actions`].
+///
+/// > [!SAFETY]
+/// > [`actions`] must have been initialized by [`posixSpawnFileActionsInit`].
+@unsafe
+@extern(libc, name = "posix_spawn_file_actions_destroy", cc = .c)
+posixSpawnFileActionsDestroy :: fn(actions: Ptr(u8)) -> i32
+
+/// Records a `dup2(fd, newfd)` action in [`actions`].
+///
+/// > [!SAFETY]
+/// > [`actions`] must be initialized.
+@unsafe
+@extern(libc, name = "posix_spawn_file_actions_adddup2", cc = .c)
+posixSpawnFileActionsAddDup2 :: fn(actions: Ptr(u8), fd: i32, newfd: i32) -> i32
+
+/// Records a `close(fd)` action in [`actions`].
+///
+/// > [!SAFETY]
+/// > [`actions`] must be initialized.
+@unsafe
+@extern(libc, name = "posix_spawn_file_actions_addclose", cc = .c)
+posixSpawnFileActionsAddClose :: fn(actions: Ptr(u8), fd: i32) -> i32
+
+/// Records an `open(path, oflag, mode)` onto [`fd`] in [`actions`].
+///
+/// > [!SAFETY]
+/// > [`actions`] must be initialized and [`path`] must be NUL-terminated.
+@unsafe
+@extern(libc, name = "posix_spawn_file_actions_addopen", cc = .c)
+posixSpawnFileActionsAddOpen :: fn(actions: Ptr(u8), fd: i32, path: Ptr(u8), oflag: i32, mode: u32) -> i32
+
+/// Records a `chdir(path)` action in [`actions`] (macOS 10.15+ / glibc 2.29+).
+///
+/// > [!SAFETY]
+/// > [`actions`] must be initialized and [`path`] must be NUL-terminated.
+@unsafe
+@extern(libc, name = "posix_spawn_file_actions_addchdir_np", cc = .c)
+posixSpawnFileActionsAddChdir :: fn(actions: Ptr(u8), path: Ptr(u8)) -> i32
+
+/// Initializes a `posix_spawnattr_t` object at [`attr`].
+///
+/// > [!SAFETY]
+/// > [`attr`] must point to writable storage large enough for `posix_spawnattr_t`.
+@unsafe
+@extern(libc, name = "posix_spawnattr_init", cc = .c)
+posixSpawnAttrInit :: fn(attr: Ptr(u8)) -> i32
+
+/// Destroys a previously initialized `posix_spawnattr_t` object at [`attr`].
+///
+/// > [!SAFETY]
+/// > [`attr`] must have been initialized by [`posixSpawnAttrInit`].
+@unsafe
+@extern(libc, name = "posix_spawnattr_destroy", cc = .c)
+posixSpawnAttrDestroy :: fn(attr: Ptr(u8)) -> i32
+
+/// Spawns a child process searching `PATH` for [`file`] (`posix_spawnp`).
+///
+/// Returns `0` on success (writing the child PID into [`pid`]), or a positive POSIX error code.
+///
+/// > [!SAFETY]
+/// > [`pid`], [`file`], [`argv`], and [`envp`] must satisfy POSIX `posix_spawnp` preconditions.
+@unsafe
+@extern(libc, name = "posix_spawnp", cc = .c)
+posixSpawnp :: fn(
+    pid: Ptr(i32),
+    file: Ptr(u8),
+    fileActions: Ptr(u8),
+    attrp: Ptr(u8),
+    argv: Ptr(Ptr(u8)),
+    envp: Ptr(Ptr(u8)),
+) -> i32
+
+using #if target().isApple() {
+    /// Returns a pointer to the current process's `char** environ` pointer on Apple Darwin (`_NSGetEnviron`).
+    ///
+    /// > [!SAFETY]
+    /// > Must not be mutated concurrently with other threads reading the environment.
+    @unsafe
+    @extern(libc, name = "_NSGetEnviron", cc = .c)
+    nsGetEnviron :: fn() -> Ptr(Ptr(Ptr(u8)))
+}

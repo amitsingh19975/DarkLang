@@ -1,0 +1,723 @@
+//! Child process spawning and management: [`Command`], [`Child`], [`Output`], [`ExitStatus`],
+//! [`Stdio`], and process helpers ([`id`], [`parentId`], [`exit`], [`abort`]).
+//!
+//! Designed for speed and multi-threaded safety on POSIX targets:
+//! - Uses `posix_spawnp` (avoiding `fork()` page-table duplication and multi-threaded lock hazards).
+//! - Packs `argv` (and custom `envp`) into a single contiguous byte buffer with zero per-argument heap churn;
+//!   when no environment overrides are set, passes the parent's `environ` directly with zero allocations.
+//! - [`Command.output`] and [`Child.waitWithOutput`] drain `stdout` and `stderr` concurrently with `poll(2)`,
+//!   preventing classic pipe-buffer deadlocks without spawning helper threads.
+
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.compiler.{ target, info }
+use std.core.cstr.{ cstrLen }
+use std.core.mem.{ copyNonOverlapping, findByte }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.collections.{ Vec }
+use std.string.{ String }
+use.export std.io.{ File, IoError, IoErrorKind }
+use std.os.error.{ OsError }
+use std.os.fd.{ OwnedFd }
+os :: use std.os
+raw :: use std.os.raw
+
+// =================================================================================================
+// MARK: Stdio, ExitStatus, Output
+// =================================================================================================
+
+/// Configuration for a child process's standard I/O stream (`stdin`, `stdout`, or `stderr`).
+Stdio :: enum: u8 {
+    /// Inherit the parent process's corresponding stream.
+    inherit,
+    /// Connect the child stream to a new OS pipe (`O_CLOEXEC` on the parent end).
+    piped,
+    /// Redirect the child stream to `/dev/null`.
+    null,
+}
+
+/// Termination status of a finished child process.
+ExitStatus :: struct {
+    /// Raw POSIX `waitpid` status word.
+    raw: i32,
+}
+
+extend ExitStatus: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.raw == other.raw
+}
+
+extend ExitStatus {
+    /// Returns `true` if the child exited normally with exit code `0`.
+    @inline
+    success :: fn(in self) -> bool = (self.raw & 0x7fi32) == 0i32 && ((self.raw >> 8i32) & 0xffi32) == 0i32
+
+    /// Returns the normal exit code (`0..=255`), or `.none` if the child was terminated by a signal.
+    @inline
+    code :: fn(in self) -> Option(i32) {
+        if (self.raw & 0x7fi32) == 0i32 {
+            return .some((self.raw >> 8i32) & 0xffi32)
+        }
+        return .none
+    }
+
+    /// Returns the terminating signal number (e.g. `9` for `SIGKILL`), or `.none` if exited normally.
+    @inline
+    signal :: fn(in self) -> Option(i32) {
+        sig := self.raw & 0x7fi32
+        if sig != 0i32 && sig != 0x7fi32 {
+            return .some(sig)
+        }
+        return .none
+    }
+}
+
+/// Captured exit status and standard output/error streams of a completed child process.
+Output :: struct {
+    /// Exit status of the child process.
+    status: ExitStatus,
+    /// Bytes captured from the child's `stdout`.
+    stdout: Vec(u8),
+    /// Bytes captured from the child's `stderr`.
+    stderr: Vec(u8),
+}
+
+extend Output {
+    /// Decodes captured `stdout` bytes as a UTF-8 [`String`], returning `IoErrorKind.invalidInput` on invalid UTF-8.
+    stdoutString :: fn(in self) -> Result(String, IoError) {
+        if String.fromUtf8(self.stdout.asSlice()) is .ok(s) {
+            return .ok(s)
+        }
+        return .err(IoError.ofKind(.invalidInput))
+    }
+
+    /// Decodes captured `stderr` bytes as a UTF-8 [`String`], returning `IoErrorKind.invalidInput` on invalid UTF-8.
+    stderrString :: fn(in self) -> Result(String, IoError) {
+        if String.fromUtf8(self.stderr.asSlice()) is .ok(s) {
+            return .ok(s)
+        }
+        return .err(IoError.ofKind(.invalidInput))
+    }
+}
+
+// =================================================================================================
+// MARK: Internal Helpers
+// =================================================================================================
+
+@private(file)
+EnvEntry :: struct {
+    key: String,
+    val: Option(String),
+}
+
+@private(file)
+@align(8)
+SpawnFileActionsBuf :: struct {
+    raw: [80]u8,
+}
+
+@private(file)
+@align(8)
+SpawnAttrBuf :: struct {
+    raw: [384]u8,
+}
+
+@private(file)
+@inline
+rawBufPtr :: fn(dst: out Slice(u8)) -> Ptr(u8) = dst.asPtr()
+
+@private(file)
+@inline
+nullPtr :: fn() -> Ptr(u8) = unsafe { Ptr(u8).fromAddr(0u64) }
+
+@private(file)
+appendCStr :: fn(arena: inout Vec(u8), s: str) -> Result(usize, IoError) {
+    bytes := s.asBytes()
+    if findByte(bytes, 0u8) is .some(_) {
+        return .err(IoError.from(OsError.invalidPath()))
+    }
+    off := arena.len()
+    arena.extendFromSlice(bytes)
+    arena.push(0u8)
+    return .ok(off)
+}
+
+@private(file)
+appendEnvPair :: fn(arena: inout Vec(u8), key: str, val: str) -> Result(usize, IoError) {
+    kb := key.asBytes()
+    vb := val.asBytes()
+    if kb.len() == 0 || findByte(kb, 0u8) is .some(_) || findByte(kb, b'=') is .some(_) || findByte(vb, 0u8) is .some(_) {
+        return .err(IoError.ofKind(.invalidInput))
+    }
+    off := arena.len()
+    arena.extendFromSlice(kb)
+    arena.push(b'=')
+    arena.extendFromSlice(vb)
+    arena.push(0u8)
+    return .ok(off)
+}
+
+// =================================================================================================
+// MARK: Process Functions, Child & Command (Unix)
+// =================================================================================================
+
+using #if target().isUnix() && info().linkLibc {
+    /// Returns the OS process identifier (PID) of the current process (`getpid`).
+    @inline
+    id :: fn() -> u32 = (unsafe { raw.getpid() }).to(u32, .wrap)
+
+    /// Returns the OS process identifier of the parent process (`getppid`).
+    @inline
+    parentId :: fn() -> u32 = (unsafe { raw.getppid() }).to(u32, .wrap)
+
+    /// Terminates the current process with exit status [`code`] (`exit`).
+    @inline
+    exit :: fn(code: i32) {
+        unsafe { raw.exit(code) }
+    }
+
+    /// Aborts the current process abnormally (`abort`).
+    @inline
+    abort :: fn() {
+        unsafe { raw.abort() }
+    }
+
+    @private(file)
+    readPipeChunk :: fn(fd: i32, dst: inout Vec(u8)) -> Result(usize, IoError) {
+        if dst.spareCapacity().len() < 4096usize {
+            dst.reserve(4096usize)
+        }
+        spare := dst.spareCapacity()
+        while true {
+            n := unsafe { raw.read(fd, spare.asPtr().cast(u8), spare.len()) }
+            if n >= 0 {
+                got := n.to(usize, .wrap)
+                unsafe { dst.setLen(dst.len() +% got) }
+                return .ok(got)
+            }
+            err := raw.errno()
+            if err != raw.EINTR {
+                return .err(IoError.from(OsError.fromRaw(err)))
+            }
+        }
+        return .ok(0usize)
+    }
+
+    /// Handle to a running or completed child process spawned by [`Command.spawn`].
+    ///
+    /// Any untaken piped standard streams (`stdin`, `stdout`, `stderr`) are automatically closed
+    /// when the [`Child`] is dropped.
+    Child :: struct: ~Copy {
+        @private(file)
+        pidVal: i32,
+        @private(file)
+        stdinFd: i32,
+        @private(file)
+        stdoutFd: i32,
+        @private(file)
+        stderrFd: i32,
+        @private(file)
+        reaped: bool,
+        @private(file)
+        cachedStatus: i32,
+    }
+
+    extend Child {
+        @drop
+        drop :: fn(move self) {
+            if self.stdinFd >= 0i32 {
+                _ = unsafe { raw.close(self.stdinFd) }
+            }
+            if self.stdoutFd >= 0i32 {
+                _ = unsafe { raw.close(self.stdoutFd) }
+            }
+            if self.stderrFd >= 0i32 {
+                _ = unsafe { raw.close(self.stderrFd) }
+            }
+        }
+
+        /// Returns the OS process ID of this child.
+        @inline
+        id :: fn(in self) -> u32 = self.pidVal.to(u32, .wrap)
+
+        /// Takes ownership of the child's piped `stdin` handle as a [`File`], if configured with `Stdio.piped`.
+        takeStdin :: fn(inout self) -> Option(File) {
+            if self.stdinFd < 0i32 {
+                return .none
+            }
+            fd := self.stdinFd
+            self.stdinFd = -1i32
+            return .some(File.fromOwnedFd(unsafe { OwnedFd.fromRaw(fd) }))
+        }
+
+        /// Takes ownership of the child's piped `stdout` handle as a [`File`], if configured with `Stdio.piped`.
+        takeStdout :: fn(inout self) -> Option(File) {
+            if self.stdoutFd < 0i32 {
+                return .none
+            }
+            fd := self.stdoutFd
+            self.stdoutFd = -1i32
+            return .some(File.fromOwnedFd(unsafe { OwnedFd.fromRaw(fd) }))
+        }
+
+        /// Takes ownership of the child's piped `stderr` handle as a [`File`], if configured with `Stdio.piped`.
+        takeStderr :: fn(inout self) -> Option(File) {
+            if self.stderrFd < 0i32 {
+                return .none
+            }
+            fd := self.stderrFd
+            self.stderrFd = -1i32
+            return .some(File.fromOwnedFd(unsafe { OwnedFd.fromRaw(fd) }))
+        }
+
+        /// Sends `SIGKILL` to terminate this child process immediately.
+        kill :: fn(inout self) -> Result((), IoError) {
+            if self.reaped {
+                return .ok(())
+            }
+            rc := unsafe { raw.kill(self.pidVal, raw.SIGKILL) }
+            if rc < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            return .ok(())
+        }
+
+        /// Checks whether the child has exited without blocking (`waitpid(..., WNOHANG)`).
+        tryWait :: fn(inout self) -> Result(Option(ExitStatus), IoError) {
+            if self.reaped {
+                return .ok(.some(ExitStatus.{ raw = self.cachedStatus }))
+            }
+            st: i32 = 0i32
+            rc := unsafe { raw.waitpid(self.pidVal, Ptr.of(st), raw.WNOHANG) }
+            if rc < 0i32 {
+                return .err(IoError.from(OsError.last()))
+            }
+            if rc == 0i32 {
+                return .ok(.none)
+            }
+            self.reaped = true
+            self.cachedStatus = st
+            return .ok(.some(ExitStatus.{ raw = st }))
+        }
+
+        /// Closes any untaken `stdin` pipe and blocks until the child exits, returning its [`ExitStatus`].
+        wait :: fn(inout self) -> Result(ExitStatus, IoError) {
+            if self.stdinFd >= 0i32 {
+                _ = unsafe { raw.close(self.stdinFd) }
+                self.stdinFd = -1i32
+            }
+            if self.reaped {
+                return .ok(ExitStatus.{ raw = self.cachedStatus })
+            }
+            st: i32 = 0i32
+            while true {
+                rc := unsafe { raw.waitpid(self.pidVal, Ptr.of(st), 0i32) }
+                if rc >= 0i32 {
+                    self.reaped = true
+                    self.cachedStatus = st
+                    return .ok(ExitStatus.{ raw = st })
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+            }
+            return .err(IoError.ofKind(.other))
+        }
+
+        /// Closes `stdin`, drains piped `stdout` and `stderr` concurrently using `poll(2)` (avoiding
+        /// pipe-buffer deadlocks), waits for the child to exit, and returns the captured [`Output`].
+        waitWithOutput :: fn(move self) -> Result(Output, IoError) {
+            c := self
+            if c.stdinFd >= 0i32 {
+                _ = unsafe { raw.close(c.stdinFd) }
+                c.stdinFd = -1i32
+            }
+            outBuf := Vec(u8).new()
+            errBuf := Vec(u8).new()
+
+            outFd := c.stdoutFd
+            errFd := c.stderrFd
+            c.stdoutFd = -1i32
+            c.stderrFd = -1i32
+
+            while outFd >= 0i32 || errFd >= 0i32 {
+                pfds: [2]raw.PollFd = [
+                    raw.PollFd.{ fd = outFd, events = raw.POLLIN, revents = 0i16 },
+                    raw.PollFd.{ fd = errFd, events = raw.POLLIN, revents = 0i16 },
+                ]
+                nready := unsafe { raw.poll(Ptr.of(pfds).cast(raw.PollFd), 2u32, -1i32) }
+                if nready < 0i32 {
+                    err := raw.errno()
+                    if err == raw.EINTR {
+                        continue
+                    }
+                    if outFd >= 0i32 { _ = unsafe { raw.close(outFd) } }
+                    if errFd >= 0i32 { _ = unsafe { raw.close(errFd) } }
+                    return .err(IoError.from(OsError.fromRaw(err)))
+                }
+                if outFd >= 0i32 && pfds[0].revents != 0i16 {
+                    got := readPipeChunk(outFd, inout outBuf)?
+                    if got == 0usize {
+                        _ = unsafe { raw.close(outFd) }
+                        outFd = -1i32
+                    }
+                }
+                if errFd >= 0i32 && pfds[1].revents != 0i16 {
+                    got := readPipeChunk(errFd, inout errBuf)?
+                    if got == 0usize {
+                        _ = unsafe { raw.close(errFd) }
+                        errFd = -1i32
+                    }
+                }
+            }
+
+            st := c.wait()?
+            return .ok(Output.{
+                status = st,
+                stdout = outBuf,
+                stderr = errBuf,
+            })
+        }
+    }
+
+    /// Builder for configuring and spawning a child process.
+    Command :: struct: ~Copy {
+        @private(file)
+        program: String,
+        @private(file)
+        argList: Vec(String),
+        @private(file)
+        envList: Vec(EnvEntry),
+        @private(file)
+        clearEnvFlag: bool,
+        @private(file)
+        cwd: Option(String),
+        @private(file)
+        stdinCfg: Stdio,
+        @private(file)
+        stdoutCfg: Stdio,
+        @private(file)
+        stderrCfg: Stdio,
+    }
+
+    extend Command {
+        /// Creates a new [`Command`] targeting executable [`program`] (searched in `PATH` if relative).
+        new :: fn(program: str) -> Self = Command.{
+            program = String.fromStr(program),
+            argList = Vec(String).new(),
+            envList = Vec(EnvEntry).new(),
+            clearEnvFlag = false,
+            cwd = .none,
+            stdinCfg = .inherit,
+            stdoutCfg = .inherit,
+            stderrCfg = .inherit,
+        }
+
+        /// Appends a single argument [`a`] to the command.
+        arg :: fn(inout self, a: str) {
+            self.argList.push(String.fromStr(a))
+        }
+
+        /// Appends all arguments in [`list`] to the command.
+        args :: fn(inout self, list: Slice(str)) {
+            i: usize = 0usize
+            while i < list.len() {
+                self.argList.push(String.fromStr(list[i]))
+                i += 1usize
+            }
+        }
+
+        /// Sets environment variable [`key`] to [`val`] for the child process.
+        env :: fn(inout self, key: str, val: str) {
+            self.envList.push(EnvEntry.{
+                key = String.fromStr(key),
+                val = .some(String.fromStr(val)),
+            })
+        }
+
+        /// Removes environment variable [`key`] from the child process's environment.
+        envRemove :: fn(inout self, key: str) {
+            self.envList.push(EnvEntry.{
+                key = String.fromStr(key),
+                val = .none,
+            })
+        }
+
+        /// Clears all inherited environment variables before applying any subsequent [`Command.env`] calls.
+        envClear :: fn(inout self) {
+            self.clearEnvFlag = true
+            self.envList.clear()
+        }
+
+        /// Sets the working directory for the child process.
+        currentDir :: fn(inout self, dir: str) {
+            self.cwd = .some(String.fromStr(dir))
+        }
+
+        /// Configures the child's standard input stream.
+        @inline
+        stdin :: fn(inout self, cfg: Stdio) {
+            self.stdinCfg = cfg
+        }
+
+        /// Configures the child's standard output stream.
+        @inline
+        stdout :: fn(inout self, cfg: Stdio) {
+            self.stdoutCfg = cfg
+        }
+
+        /// Configures the child's standard error stream.
+        @inline
+        stderr :: fn(inout self, cfg: Stdio) {
+            self.stderrCfg = cfg
+        }
+
+        @private(file)
+        spawnWithStdio :: fn(
+            in self,
+            inCfg: Stdio,
+            outCfg: Stdio,
+            errCfg: Stdio,
+        ) -> Result(Child, IoError) {
+            // 1. Pack `argv` into a single contiguous byte buffer + null-terminated pointer array.
+            argvArena := Vec(u8).withCapacity(self.program.len() +% 64usize)
+            argvOffs := Vec(usize).withCapacity(self.argList.len() +% 1usize)
+            progOff := appendCStr(inout argvArena, self.program.view())?
+            argvOffs.push(progOff)
+            ai: usize = 0usize
+            while ai < self.argList.len() {
+                off := appendCStr(inout argvArena, self.argList[ai].view())?
+                argvOffs.push(off)
+                ai += 1usize
+            }
+            argvPtrs := Vec(Ptr(u8)).withCapacity(argvOffs.len() +% 1usize)
+            argvBase := argvArena.asSlice().asPtr()
+            pi: usize = 0usize
+            while pi < argvOffs.len() {
+                argvPtrs.push(unsafe { argvBase.add(argvOffs[pi]) })
+                pi += 1usize
+            }
+            argvPtrs.push(nullPtr())
+
+            // 2. Build `envp` (zero allocations when inheriting parent `environ` unchanged).
+            envArena := Vec(u8).new()
+            envOffs := Vec(usize).new()
+            envPtrs := Vec(Ptr(u8)).new()
+            useCustomEnv := self.clearEnvFlag || self.envList.len() > 0usize
+            envpPtr := unsafe { Ptr(Ptr(u8)).fromAddr(0u64) }
+            if !useCustomEnv {
+                #if target().isApple() {
+                    envpPtr = unsafe { raw.nsGetEnviron().read() }
+                } else {
+                    envPtrs.push(nullPtr())
+                    envpPtr = envPtrs.asSlice().asPtr()
+                }
+            } else {
+                // Start from parent `environ` unless `envClear()` was called.
+                if !self.clearEnvFlag {
+                    #if target().isApple() {
+                        parentEnv := unsafe { raw.nsGetEnviron().read() }
+                        if parentEnv.addr() != 0u64 {
+                            ei: usize = 0usize
+                            while true {
+                                entryPtr := unsafe { parentEnv.add(ei).read() }
+                                if entryPtr.addr() == 0u64 {
+                                    break
+                                }
+                                elen := unsafe { cstrLen(entryPtr) }
+                                eslice := unsafe { Slice(u8).fromRaw(entryPtr, elen) }
+                                keySlice := match findByte(eslice, b'=') {
+                                    .some(eqIdx) => unsafe { eslice.sliceUnchecked(0usize, eqIdx) },
+                                    .none => eslice,
+                                }
+                                // Skip if overridden or removed by `self.envList`.
+                                overridden := false
+                                oi: usize = 0usize
+                                while oi < self.envList.len() {
+                                    if keySlice == self.envList[oi].key.view().asBytes() {
+                                        overridden = true
+                                        break
+                                    }
+                                    oi += 1usize
+                                }
+                                if !overridden {
+                                    off := envArena.len()
+                                    envArena.extendFromSlice(eslice)
+                                    envArena.push(0u8)
+                                    envOffs.push(off)
+                                }
+                                ei += 1usize
+                            }
+                        }
+                    }
+                }
+                // Apply explicit `env()` entries (last write for a given key wins).
+                oi: usize = 0usize
+                while oi < self.envList.len() {
+                    // Check if a later entry overrides the same key.
+                    shadowed := false
+                    later: usize = oi +% 1usize
+                    while later < self.envList.len() {
+                        if self.envList[later].key == self.envList[oi].key {
+                            shadowed = true
+                            break
+                        }
+                        later += 1usize
+                    }
+                    if !shadowed {
+                        if self.envList[oi].val is .some(v) {
+                            off := appendEnvPair(inout envArena, self.envList[oi].key.view(), v.view())?
+                            envOffs.push(off)
+                        }
+                    }
+                    oi += 1usize
+                }
+                envBase := envArena.asSlice().asPtr()
+                ep: usize = 0usize
+                while ep < envOffs.len() {
+                    envPtrs.push(unsafe { envBase.add(envOffs[ep]) })
+                    ep += 1usize
+                }
+                envPtrs.push(nullPtr())
+                envpPtr = envPtrs.asSlice().asPtr()
+            }
+
+            // 3. Prepare pipes & `posix_spawn_file_actions_t`.
+            actionsBuf: SpawnFileActionsBuf = _
+            actionsSl := unsafe { Slice(u8).fromRaw(Ptr.of(actionsBuf).cast(u8), 80usize) }
+            actionsPtr := rawBufPtr(out actionsSl)
+            rcInit := unsafe { raw.posixSpawnFileActionsInit(actionsPtr) }
+            if rcInit != 0i32 {
+                return .err(IoError.from(OsError.fromRaw(rcInit)))
+            }
+            defer _ = unsafe { raw.posixSpawnFileActionsDestroy(actionsPtr) }
+
+            attrBuf: SpawnAttrBuf = _
+            attrSl := unsafe { Slice(u8).fromRaw(Ptr.of(attrBuf).cast(u8), 384usize) }
+            attrPtr := rawBufPtr(out attrSl)
+            rcAttr := unsafe { raw.posixSpawnAttrInit(attrPtr) }
+            if rcAttr != 0i32 {
+                return .err(IoError.from(OsError.fromRaw(rcAttr)))
+            }
+            defer _ = unsafe { raw.posixSpawnAttrDestroy(attrPtr) }
+
+            parentIn: i32 = -1i32
+            childIn: i32 = -1i32
+            parentOut: i32 = -1i32
+            childOut: i32 = -1i32
+            parentErr: i32 = -1i32
+            childErr: i32 = -1i32
+
+            devNull: [10]u8 = [b'/', b'd', b'e', b'v', b'/', b'n', b'u', b'l', b'l', 0u8]
+            devNullPtr := Ptr.of(devNull).cast(u8)
+
+            if inCfg == .piped {
+                fds := os.pipe()?
+                childIn = fds.0.intoRaw()
+                parentIn = fds.1.intoRaw()
+                _ = unsafe { raw.posixSpawnFileActionsAddDup2(actionsPtr, childIn, raw.STDIN_FILENO) }
+                _ = unsafe { raw.posixSpawnFileActionsAddClose(actionsPtr, childIn) }
+                _ = unsafe { raw.posixSpawnFileActionsAddClose(actionsPtr, parentIn) }
+            } else if inCfg == .null {
+                _ = unsafe { raw.posixSpawnFileActionsAddOpen(actionsPtr, raw.STDIN_FILENO, devNullPtr, raw.O_RDONLY, 0u32) }
+            }
+
+            if outCfg == .piped {
+                fds := os.pipe()?
+                parentOut = fds.0.intoRaw()
+                childOut = fds.1.intoRaw()
+                _ = unsafe { raw.posixSpawnFileActionsAddDup2(actionsPtr, childOut, raw.STDOUT_FILENO) }
+                _ = unsafe { raw.posixSpawnFileActionsAddClose(actionsPtr, childOut) }
+                _ = unsafe { raw.posixSpawnFileActionsAddClose(actionsPtr, parentOut) }
+            } else if outCfg == .null {
+                _ = unsafe { raw.posixSpawnFileActionsAddOpen(actionsPtr, raw.STDOUT_FILENO, devNullPtr, raw.O_WRONLY, 0u32) }
+            }
+
+            if errCfg == .piped {
+                fds := os.pipe()?
+                parentErr = fds.0.intoRaw()
+                childErr = fds.1.intoRaw()
+                _ = unsafe { raw.posixSpawnFileActionsAddDup2(actionsPtr, childErr, raw.STDERR_FILENO) }
+                _ = unsafe { raw.posixSpawnFileActionsAddClose(actionsPtr, childErr) }
+                _ = unsafe { raw.posixSpawnFileActionsAddClose(actionsPtr, parentErr) }
+            } else if errCfg == .null {
+                _ = unsafe { raw.posixSpawnFileActionsAddOpen(actionsPtr, raw.STDERR_FILENO, devNullPtr, raw.O_WRONLY, 0u32) }
+            }
+
+            cwdBuf: [4096]u8 = _
+            if self.cwd is .some(dir) {
+                db := dir.view().asBytes()
+                if db.len() == 0 || db.len() >= 4096usize || findByte(db, 0u8) is .some(_) {
+                    if parentIn >= 0i32 { _ = unsafe { raw.close(parentIn) } }
+                    if childIn >= 0i32 { _ = unsafe { raw.close(childIn) } }
+                    if parentOut >= 0i32 { _ = unsafe { raw.close(parentOut) } }
+                    if childOut >= 0i32 { _ = unsafe { raw.close(childOut) } }
+                    if parentErr >= 0i32 { _ = unsafe { raw.close(parentErr) } }
+                    if childErr >= 0i32 { _ = unsafe { raw.close(childErr) } }
+                    return .err(IoError.from(OsError.invalidPath()))
+                }
+                cwdPtr := rawBufPtr(out cwdBuf)
+                unsafe { copyNonOverlapping(cwdPtr, db.asPtr(), db.len()) }
+                unsafe { cwdPtr.add(db.len()).write(0u8) }
+                _ = unsafe { raw.posixSpawnFileActionsAddChdir(actionsPtr, cwdPtr) }
+            }
+
+            // 4. Spawn!
+            pid: i32 = 0i32
+            spawnRc := unsafe {
+                raw.posixSpawnp(
+                    Ptr.of(pid),
+                    argvBase,
+                    actionsPtr,
+                    attrPtr,
+                    argvPtrs.asSlice().asPtr(),
+                    envpPtr,
+                )
+            }
+
+            // Always close child ends in the parent process immediately.
+            if childIn >= 0i32 { _ = unsafe { raw.close(childIn) } }
+            if childOut >= 0i32 { _ = unsafe { raw.close(childOut) } }
+            if childErr >= 0i32 { _ = unsafe { raw.close(childErr) } }
+
+            if spawnRc != 0i32 {
+                if parentIn >= 0i32 { _ = unsafe { raw.close(parentIn) } }
+                if parentOut >= 0i32 { _ = unsafe { raw.close(parentOut) } }
+                if parentErr >= 0i32 { _ = unsafe { raw.close(parentErr) } }
+                return .err(IoError.from(OsError.fromRaw(spawnRc)))
+            }
+
+            return .ok(Child.{
+                pidVal = pid,
+                stdinFd = parentIn,
+                stdoutFd = parentOut,
+                stderrFd = parentErr,
+                reaped = false,
+                cachedStatus = 0i32,
+            })
+        }
+
+        /// Spawns the configured child process and returns a [`Child`] handle.
+        spawn :: fn(in self) -> Result(Child, IoError) =
+            self.spawnWithStdio(self.stdinCfg, self.stdoutCfg, self.stderrCfg)
+
+        /// Executes the command, waits for it to finish, and returns its [`ExitStatus`].
+        status :: fn(in self) -> Result(ExitStatus, IoError) {
+            child := self.spawn()?
+            return child.wait()
+        }
+
+        /// Executes the command, captures its `stdout` and `stderr` concurrently via `poll(2)`,
+        /// waits for it to finish, and returns the collected [`Output`].
+        output :: fn(in self) -> Result(Output, IoError) {
+            inCfg := if self.stdinCfg == .inherit { Stdio.null } else { self.stdinCfg }
+            child := self.spawnWithStdio(inCfg, .piped, .piped)?
+            return child.waitWithOutput()
+        }
+    }
+}

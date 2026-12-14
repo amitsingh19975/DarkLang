@@ -632,6 +632,27 @@ impl<'a> Checker<'a> {
                 fits.retain(|(f, _, _)| generality(*f) == best);
             }
         }
+        // Prefer exact parameter type matches over implicit `View`/`Dyn` coercions
+        // (e.g. `String.eq(in String)` beats `String.eq(in str)` when comparing two `String`s).
+        if fits.len() > 1 && fits.iter().all(|(_, fit, _)| fit.result == fits[0].1.result) {
+            let coerced_count = |fit: &Fit, arranged: &Arranged<'_>| -> usize {
+                let slice: &[(NodeId, Val)] = match arranged {
+                    Arranged::Borrowed(s) => s,
+                    Arranged::Owned(s) => s.as_slice(),
+                    Arranged::Variadic { pre, .. } => pre.as_slice(),
+                };
+                fit.params
+                    .iter()
+                    .zip(slice.iter())
+                    .filter(|&(&pty, &(_, v))| matches!(v, Val::Typed(at) if at != pty))
+                    .count()
+            };
+            if let Some(best) = fits.iter().map(|(_, fit, arr)| coerced_count(fit, arr)).min()
+                && fits.iter().any(|(_, fit, arr)| coerced_count(fit, arr) != best)
+            {
+                fits.retain(|(_, fit, arr)| coerced_count(fit, arr) == best);
+            }
+        }
         if fits.len() > 1 {
             self.disambiguate_fits_by_mode(n, &mut fits);
         }
