@@ -90,3 +90,53 @@ fn keywords_and_types_get_their_own_colours() {
     assert!(has(&toks, "nope", Paint::Function), "{toks:?}");
     assert!(has(&toks, "Missing", Paint::Type), "{toks:?}");
 }
+
+#[test]
+fn interpolation_holes_are_coloured_as_code_not_string() {
+    let src = "main :: fn() {\n    x := missing(f\"n = {count(7)} done\")\n}\n";
+    let toks = line_tokens(src, "missing(f");
+    assert!(has(&toks, "missing", Paint::Function), "{toks:?}");
+    assert!(has(&toks, "count", Paint::Function), "{toks:?}");
+    assert!(has(&toks, "7", Paint::NumberLiteral), "{toks:?}");
+    assert!(
+        toks.iter().any(|(t, k)| *k == Paint::StringLiteral && t.contains("n = ")),
+        "{toks:?}"
+    );
+    assert!(
+        !toks.iter().any(|(t, k)| *k == Paint::StringLiteral && t.contains("count")),
+        "hole leaked into string: {toks:?}"
+    );
+    // `{{` is a literal brace, not a hole
+    let src = "main :: fn() {\n    x := missing(\"a {{b}} c\")\n}\n";
+    let toks = line_tokens(src, "missing(\"a");
+    assert!(
+        toks.iter().any(|(t, k)| *k == Paint::StringLiteral && t.contains("{{b}}")),
+        "{toks:?}"
+    );
+}
+
+#[test]
+fn a_string_that_began_on_an_earlier_line_is_continued() {
+    let src = "main :: fn() {\n    s := \"line one\ntwo\" + missing(1)\n}\n";
+    let diags = diagnostics(src);
+    let line = diags
+        .iter()
+        .flat_map(|d| d.lines())
+        .find(|l| l.token_kinds().any(|(t, _)| t.contains("missing")))
+        .expect("a diagnostic line with `missing`");
+    let toks: Vec<(String, Paint)> = line.token_kinds().map(|(t, k)| (t.to_owned(), k)).collect();
+    assert!(
+        toks.iter().any(|(t, k)| *k == Paint::StringLiteral && t.starts_with("two")),
+        "{toks:?}"
+    );
+    assert!(has(&toks, "missing", Paint::Function), "{toks:?}");
+}
+
+#[test]
+fn long_lines_are_still_coloured() {
+    let args = vec!["1"; 1500].join(", ");
+    let src = format!("main :: fn() {{\n    y := missing({args})\n}}\n");
+    let toks = line_tokens(&src, "missing(1, 1");
+    assert!(has(&toks, "missing", Paint::Function), "{:?}", &toks[..4.min(toks.len())]);
+    assert!(toks.iter().filter(|(_, k)| *k == Paint::NumberLiteral).count() >= 1000);
+}

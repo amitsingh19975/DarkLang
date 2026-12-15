@@ -693,8 +693,10 @@ impl<'a, K: TokenKind> LocationConverter for TokenDiagnosticConverter<'a, K> {
 
 /// Colours one source line (`line`, starting at absolute byte `abs`) from the buffer's lexed tokens and
 /// comment spans: comments and strings first (exact), then each remaining token by what the lexer made of it
-/// (keyword, type, function call, number, `@attribute`), everything else plain. Text is only ever sliced and
-/// re-emitted in order, so the rendered line is byte-identical to the plain one.
+/// (keyword, type, function call, number, `@attribute`), everything else plain. A string that began on an
+/// earlier line is continued, and the `{...}` holes of an interpolated string are coloured as code. Text is
+/// only ever sliced and re-emitted in order, so the rendered line is byte-identical to the plain one, and the
+/// work is linear in the line (a byte mask replaces span searches).
 fn paint_line<K: TokenKind>(
     buf: &TokenizedBuffer<K>,
     b: &mut LocationBuilder,
@@ -702,34 +704,101 @@ fn paint_line<K: TokenKind>(
     abs: usize,
 ) {
     use dark_lang_diagnostics::location::TokenKind as Paint;
-    // Generated or minified lines are not worth colouring (and the scan is quadratic in spans).
-    if line.len() > 2000 {
-        b.add_plain(line, abs);
-        return;
-    }
     let end = abs + line.len();
+    let bytes = line.as_bytes();
     let mut spans: Vec<(usize, usize, Paint)> = Vec::new();
+    let mut mask = vec![false; bytes.len()];
+
+    // `[a, c)` relative to the line, marked as taken.
+    fn take(mask: &mut [bool], a: usize, c: usize) {
+        let len = mask.len();
+        for m in &mut mask[a.min(c).min(len)..c.min(len)] {
+            *m = true;
+        }
+    }
+    // A string range `[a, c)` (relative): its text pieces are strings, its `{...}` holes are left for the
+    // token pass (`{{` is a literal brace).
+    fn add_string(
+        spans: &mut Vec<(usize, usize, Paint)>,
+        mask: &mut [bool],
+        bytes: &[u8],
+        abs: usize,
+        a: usize,
+        c: usize,
+    ) {
+        let mut push = |spans: &mut Vec<(usize, usize, Paint)>, s: usize, e: usize| {
+            if e > s {
+                take(mask, s, e);
+                spans.push((abs + s, abs + e, Paint::StringLiteral));
+            }
+        };
+        let (mut i, mut piece) = (a, a);
+        while i < c {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'{' if bytes.get(i + 1) == Some(&b'{') => i += 2,
+                b'{' => {
+                    let mut depth = 0usize;
+                    let mut j = i;
+                    let mut close = None;
+                    while j < c {
+                        match bytes[j] {
+                            b'{' => depth += 1,
+                            b'}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = Some(j);
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    match close {
+                        Some(j) => {
+                            push(spans, piece, i);
+                            piece = j + 1;
+                            i = j + 1;
+                        }
+                        None => i += 1,
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        push(spans, piece, c.min(bytes.len()));
+    }
 
     // 1. comments (the lexer keeps them out of the token stream)
     for c in &buf.comments {
         let (s, e) = (c.span.start(), c.span.end());
         if e > abs && s < end {
-            spans.push((s.max(abs), e.min(end), Paint::Comment));
+            let (s, e) = (s.max(abs), e.min(end));
+            take(&mut mask, s - abs, e - abs);
+            spans.push((s, e, Paint::Comment));
         }
     }
-    let covered = |spans: &[(usize, usize, Paint)], at: usize| spans.iter().any(|&(s, e, _)| at >= s && at < e);
 
-    // 2. string and character literals, scanned from the text of the line
-    let bytes = line.as_bytes();
+    // 2. a string that began on an earlier line runs into this one
     let mut i = 0;
+    if let Some(close) = open_string_end(buf, abs) {
+        let c = (close.min(end) - abs).min(bytes.len());
+        if !mask[..c.max(1).min(mask.len())].iter().any(|&m| m) {
+            add_string(&mut spans, &mut mask, bytes, abs, 0, c);
+        }
+        i = c;
+    }
+
+    // 3. string and character literals, scanned from the text of the line
     while i < bytes.len() {
-        let at = abs + i;
-        if covered(&spans, at) {
+        if mask[i] {
             i += 1;
             continue;
         }
         let q = bytes[i];
-        if q == b'"' || (q == b'\'' && i + 2 < bytes.len() && (bytes[i + 2] == b'\'' || bytes[i + 1] == b'\\')) {
+        let is_char = q == b'\'' && i + 2 < bytes.len() && (bytes[i + 2] == b'\'' || bytes[i + 1] == b'\\');
+        if q == b'"' || is_char {
             let mut j = i + 1;
             while j < bytes.len() {
                 match bytes[j] {
@@ -744,10 +813,13 @@ fn paint_line<K: TokenKind>(
             let j = j.min(bytes.len());
             // include a glued prefix (`f"..."`, `sql"..."`)
             let mut s = i;
-            while s > 0 && (bytes[s - 1].is_ascii_alphanumeric() || bytes[s - 1] == b'_') && q == b'"' {
+            while q == b'"' && s > 0 && !mask[s - 1] && (bytes[s - 1].is_ascii_alphanumeric() || bytes[s - 1] == b'_') {
                 s -= 1;
             }
-            if !covered(&spans, abs + s) || s == i {
+            if q == b'"' {
+                add_string(&mut spans, &mut mask, bytes, abs, s, j);
+            } else {
+                take(&mut mask, s, j);
                 spans.push((abs + s, abs + j, Paint::StringLiteral));
             }
             i = j;
@@ -756,7 +828,7 @@ fn paint_line<K: TokenKind>(
         }
     }
 
-    // 3. everything else from the token stream
+    // 4. everything else from the token stream
     let first = buf.token_infos.partition_point(|t| (t.offset as usize) < abs);
     for (idx, info) in buf.token_infos.iter().enumerate().skip(first) {
         let s = info.offset as usize;
@@ -764,7 +836,7 @@ fn paint_line<K: TokenKind>(
             break;
         }
         let k = &info.kind;
-        if k.is_file_start() || k.is_file_end() || k.is_marker() || covered(&spans, s) {
+        if k.is_file_start() || k.is_file_end() || k.is_marker() || mask[s - abs] {
             continue;
         }
         let tok = TokenIndex::new(idx as i32);
@@ -786,7 +858,7 @@ fn paint_line<K: TokenKind>(
             let text = buf.get_token_text(tok);
             let len = text.len();
             let after = line.get(s - abs + len..).unwrap_or("").trim_start();
-            let sigil = start > abs && matches!(bytes[s - abs - 1], b'@' | b'#');
+            let sigil = start > abs && matches!(bytes[s - abs - 1], b'@' | b'#') && !mask[s - abs - 1];
             let paint = if sigil {
                 start -= 1;
                 Paint::Attribute
@@ -809,7 +881,7 @@ fn paint_line<K: TokenKind>(
         }
     }
 
-    // 4. emit in order, filling the gaps with plain text
+    // 5. emit in order, filling the gaps with plain text
     spans.sort_by_key(|&(s, e, _)| (s, std::cmp::Reverse(e)));
     let mut cur = abs;
     for (s, e, paint) in spans {
@@ -821,12 +893,9 @@ fn paint_line<K: TokenKind>(
                 b.add_plain(t, cur);
             }
         }
-        match line.get(s - abs..e - abs) {
-            Some(t) => {
-                b.add_token(t, s, paint);
-                cur = e;
-            }
-            None => continue,
+        if let Some(t) = line.get(s - abs..e - abs) {
+            b.add_token(t, s, paint);
+            cur = e;
         }
     }
     if cur < end {
@@ -834,6 +903,55 @@ fn paint_line<K: TokenKind>(
             b.add_plain(t, cur);
         }
     }
+}
+
+/// If a string literal opened before byte `abs` is still open there, the absolute byte just past its closing
+/// quote (`usize::MAX` when it never closes): the line at `abs` then starts inside that string. Scans the
+/// source up to `abs` once, skipping comments and character literals.
+fn open_string_end<K>(buf: &TokenizedBuffer<K>, abs: usize) -> Option<usize> {
+    if abs == 0 || abs > (8 << 20) {
+        return None;
+    }
+    let text = buf.source.source().as_bytes();
+    let abs = abs.min(text.len());
+    let mut c = 0usize; // next comment to consider
+    let mut i = 0usize;
+    while i < abs {
+        while c < buf.comments.len() && buf.comments[c].span.end() <= i {
+            c += 1;
+        }
+        if let Some(cm) = buf.comments.get(c)
+            && cm.span.start() <= i
+        {
+            i = cm.span.end();
+            continue;
+        }
+        match text[i] {
+            b'\'' if i + 2 < text.len() && (text[i + 2] == b'\'' || text[i + 1] == b'\\') => {
+                let mut j = i + 1;
+                while j < text.len() && text[j] != b'\'' {
+                    j += if text[j] == b'\\' { 2 } else { 1 };
+                }
+                i = j + 1;
+            }
+            b'"' => {
+                let mut j = i + 1;
+                while j < text.len() {
+                    match text[j] {
+                        b'\\' => j += 2,
+                        b'"' => break,
+                        _ => j += 1,
+                    }
+                }
+                if j >= abs {
+                    return Some(if j < text.len() { j + 1 } else { usize::MAX });
+                }
+                i = j + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 fn is_primitive_type(w: &str) -> bool {
