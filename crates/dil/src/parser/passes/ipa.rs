@@ -53,18 +53,22 @@ impl Pass for IpaPass {
         let mut ed = cx.edit()?;
         let mut consts_propagated = 0u64;
         let mut dead_args_removed = 0u64;
+        let mut closures_specialized = 0u64;
         for _ in 0..4 {
+            let sp = specialize_closure_args(&mut ed, ctx);
             let cp = propagate_constants(&mut ed, ctx);
             let dae = eliminate_dead_args(&mut ed, ctx);
+            closures_specialized += sp;
             consts_propagated += cp;
             dead_args_removed += dae;
-            if cp == 0 && dae == 0 {
+            if sp == 0 && cp == 0 && dae == 0 {
                 break;
             }
         }
         drop(ed);
         cx.stat("ipa-consts-propagated", consts_propagated);
         cx.stat("ipa-dead-args-removed", dead_args_removed);
+        cx.stat("ipa-closures-specialized", closures_specialized);
         Ok(())
     }
 }
@@ -224,10 +228,11 @@ fn index_module(ctx: &Context, module: &Module) -> ModuleIndex {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum ConstKind {
     ArithConst { value: AttrId, ty: TypeId },
     FuncConst { value: AttrId, ty: TypeId },
+    FuncConstCast { value: AttrId, fn_ty: TypeId, ptr_ty: TypeId },
     LlvmZero { ty: TypeId },
     LlvmAddrOf { global_name: AttrId, ty: TypeId },
 }
@@ -252,6 +257,18 @@ fn classify_constant(ctx: &Context, module: &Module, v: ValueId) -> Option<Const
         };
         return matches!(ctx.get_attr(gid)?, AttrValue::SymbolRef(_, _))
             .then_some(ConstKind::LlvmAddrOf { global_name: gid, ty });
+    }
+    if name == "builtin.unrealized_conversion_cast" && data.operands.len() == 1 {
+        if let Some(ConstKind::FuncConst { value, ty: fn_ty }) =
+            classify_constant(ctx, module, data.operands[0].value)
+        {
+            return Some(ConstKind::FuncConstCast {
+                value,
+                fn_ty,
+                ptr_ty: ty,
+            });
+        }
+        return None;
     }
     let key = module.attr_key("value");
     let val_id = match ctx.get_attr(data.attrs)? {
@@ -293,6 +310,155 @@ fn enclosing_func(module: &Module, mut op: OpId) -> Option<OpId> {
         op = module.region(reg).parent;
     }
     None
+}
+
+fn materialize_const(ed: &mut Editor<'_>, ctx: &Context, place: Place, ck: ConstKind) -> ValueId {
+    match ck {
+        ConstKind::ArithConst { value, ty } => {
+            let op = ed.create_op_at(ctx, place, "arith.constant", &[], &[ty], &[("value", value)], &[]);
+            ed.module().op(op).results[0].0
+        }
+        ConstKind::FuncConst { value, ty } => {
+            let op = ed.create_op_at(ctx, place, "func.constant", &[], &[ty], &[("value", value)], &[]);
+            ed.module().op(op).results[0].0
+        }
+        ConstKind::FuncConstCast { value, fn_ty, ptr_ty } => {
+            let fop = ed.create_op_at(ctx, place, "func.constant", &[], &[fn_ty], &[("value", value)], &[]);
+            let fv = ed.module().op(fop).results[0].0;
+            let cop = ed.create_op_at(
+                ctx,
+                place,
+                "builtin.unrealized_conversion_cast",
+                &[fv],
+                &[ptr_ty],
+                &[],
+                &[],
+            );
+            ed.module().op(cop).results[0].0
+        }
+        ConstKind::LlvmZero { ty } => {
+            let op = ed.create_op_at(ctx, place, "llvm.mlir.zero", &[], &[ty], &[], &[]);
+            ed.module().op(op).results[0].0
+        }
+        ConstKind::LlvmAddrOf { global_name, ty } => {
+            let op = ed.create_op_at(
+                ctx,
+                place,
+                "llvm.mlir.addressof",
+                &[],
+                &[ty],
+                &[("global_name", global_name)],
+                &[],
+            );
+            ed.module().op(op).results[0].0
+        }
+    }
+}
+
+/// Clones small private higher-order functions that receive 2..=4 distinct constant closure
+/// pointers (`func.constant` or cast-to-`!llvm.ptr`) across call sites so `func.call_indirect`
+/// folds into direct `func.call` and enables subsequent inlining.
+fn specialize_closure_args(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
+    const MAX_BODY_OPS: usize = 140;
+    const MAX_CLONES_PER_FN: usize = 4;
+
+    let plan: Vec<(OpId, IdentifierId, usize, Vec<(ConstKind, Vec<OpId>)>)> = {
+        let m = ed.module();
+        let idx = index_module(ctx, m);
+        let mut out = Vec::new();
+        for (fop, sym, sig) in idx.eligible {
+            let calls = &idx.calls_by_sym[&sym];
+            if calls.len() < 2 {
+                continue;
+            }
+            // Skip recursive functions or large bodies.
+            if calls.iter().any(|&c| enclosing_func(m, c) == Some(fop)) {
+                continue;
+            }
+            if ops_under(m, fop).len() > MAX_BODY_OPS {
+                continue;
+            }
+            // Find the first parameter that receives 2..=MAX_CLONES_PER_FN distinct closure constants.
+            for i in 0..sig.inputs.len() {
+                let mut groups: Vec<(ConstKind, Vec<OpId>)> = Vec::new();
+                let mut all_closure_consts = true;
+                for &c in calls {
+                    let arg_v = m.op(c).operands[i].value;
+                    let Some(ck) = classify_constant(ctx, m, arg_v) else {
+                        all_closure_consts = false;
+                        break;
+                    };
+                    if !matches!(ck, ConstKind::FuncConst { .. } | ConstKind::FuncConstCast { .. }) {
+                        all_closure_consts = false;
+                        break;
+                    }
+                    if let Some((_, list)) = groups.iter_mut().find(|(k, _)| *k == ck) {
+                        list.push(c);
+                    } else {
+                        groups.push((ck, vec![c]));
+                    }
+                }
+                if all_closure_consts && groups.len() >= 2 && groups.len() <= MAX_CLONES_PER_FN {
+                    out.push((fop, sym, i, groups));
+                    break;
+                }
+            }
+        }
+        out
+    };
+
+    let mut specialized = 0u64;
+    for (fop, sym, param_idx, groups) in plan {
+        if !ed.module().ops.contains(fop) {
+            continue;
+        }
+        let base_name = ed.module().get_ident(sym).to_owned();
+        for (k, (ck, call_sites)) in groups.into_iter().enumerate() {
+            let clone_name = format!("{base_name}$clspec{k}");
+            let clone_sym = ed.module().intern_ident(&clone_name);
+            let clone_op = {
+                let (m, uses, _) = ed.parts();
+                let Some(cloned) = crate::parser::passes::specialize::copy_detached(
+                    m,
+                    ctx,
+                    fop,
+                    &crate::parser::ir::types::Bindings::default(),
+                ) else {
+                    continue;
+                };
+                m.op_mut(cloned).sym_name = clone_sym;
+                uses.add_tree(m, cloned);
+                m.insert_op_after(fop, cloned);
+                cloned
+            };
+            // Update `sym_name` attribute on the cloned `func.func`.
+            let name_str = ed.module().intern_string(&clone_name);
+            let name_attr = ctx.intern_attr(AttrValue::Str(name_str, TokenSpanIndex::INVALID));
+            ed.set_attr(ctx, clone_op, "sym_name", name_attr);
+            // Materialize the specialized closure constant in the clone's entry block.
+            let entry_blk = ed.module().region(ed.module().op(clone_op).regions[0]).blocks[0];
+            let arg_val = ed.module().block(entry_blk).args[param_idx];
+            let place = match ed.module().block(entry_blk).head {
+                h if h.is_valid() => Place::Before(h),
+                _ => Place::End(entry_blk),
+            };
+            let new_val = materialize_const(ed, ctx, place, ck);
+            ed.replace_all_uses(arg_val, new_val);
+
+            // Rewrite all matching call sites to target the specialized clone.
+            let callee_attr = ctx.intern_attr(AttrValue::SymbolRef(
+                smallvec::smallvec![clone_sym],
+                TokenSpanIndex::INVALID,
+            ));
+            for c in call_sites {
+                if ed.module().ops.contains(c) {
+                    ed.set_attr(ctx, c, "callee", callee_attr);
+                }
+            }
+            specialized += 1;
+        }
+    }
+    specialized
 }
 
 fn propagate_constants(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
@@ -353,29 +519,7 @@ fn propagate_constants(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                 h if h.is_valid() => Place::Before(h),
                 _ => Place::End(entry_blk),
             };
-            let new_op = match ck {
-                ConstKind::ArithConst { value, ty } => {
-                    ed.create_op_at(ctx, place, "arith.constant", &[], &[ty], &[("value", value)], &[])
-                }
-                ConstKind::FuncConst { value, ty } => {
-                    ed.create_op_at(ctx, place, "func.constant", &[], &[ty], &[("value", value)], &[])
-                }
-                ConstKind::LlvmZero { ty } => {
-                    ed.create_op_at(ctx, place, "llvm.mlir.zero", &[], &[ty], &[], &[])
-                }
-                ConstKind::LlvmAddrOf { global_name, ty } => {
-                    ed.create_op_at(
-                        ctx,
-                        place,
-                        "llvm.mlir.addressof",
-                        &[],
-                        &[ty],
-                        &[("global_name", global_name)],
-                        &[],
-                    )
-                }
-            };
-            let new_val = ed.module().op(new_op).results[0].0;
+            let new_val = materialize_const(ed, ctx, place, ck);
             ed.replace_all_uses(arg_val, new_val);
             count += 1;
         }

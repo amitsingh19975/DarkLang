@@ -388,7 +388,89 @@ fn elide_local_copies(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
                 let m = ed.module();
                 let mut found = None;
                 for op in ops_under(m, func) {
-                    if m.get_string(m.op(op).name) != "llvm.store" || m.op(op).operands.len() != 2 {
+                    let oname = m.get_string(m.op(op).name);
+                    if oname == "llvm.intr.memcpy" && m.op(op).operands.len() == 3 {
+                        let dst = m.op(op).operands[0].value;
+                        let tmp = m.op(op).operands[1].value;
+                        let len_val = m.op(op).operands[2].value;
+                        if tmp == dst {
+                            continue;
+                        }
+                        let ValueDef::OpResult { op: tmp_alloca } = m.value(tmp).def else {
+                            continue;
+                        };
+                        let Some(val_ty) = alloca_elem_type(ctx, m, tmp_alloca) else {
+                            continue;
+                        };
+                        if local_alloca_of(ctx, m, tmp, val_ty) != Some(tmp_alloca) {
+                            continue;
+                        }
+                        let Some(layout) = layout_for(Rules::of(&m.target), ctx, val_ty) else {
+                            continue;
+                        };
+                        // Verify memcpy byte length matches the exact alloca element size.
+                        let len_ok = matches!(
+                            m.value(len_val).def,
+                            ValueDef::OpResult { op: lop }
+                                if m.get_string(m.op(lop).name) == "arith.constant"
+                                    && matches!(
+                                        attr_of(ctx, m, lop, "value"),
+                                        Some(AttrValue::Typed { value, .. })
+                                            if matches!(ctx.get_attr(*value), Some(AttrValue::Int(id, _)) if m.get_int(*id) == Some(i128::from(layout.size)))
+                                    )
+                        );
+                        if !len_ok {
+                            continue;
+                        }
+                        let dst_ok = match m.value(dst).def {
+                            ValueDef::OpResult { op: dst_op } => {
+                                alloca_elem_type(ctx, m, dst_op) == Some(val_ty)
+                                    && m.op(dst_op).parent == m.op(tmp_alloca).parent
+                            }
+                            ValueDef::BlockArg { block, .. } => {
+                                m.op(func)
+                                    .regions
+                                    .first()
+                                    .and_then(|&r| m.region(r).blocks.first())
+                                    .copied()
+                                    == Some(block)
+                            }
+                            _ => false,
+                        };
+                        if !dst_ok {
+                            continue;
+                        }
+                        if let ValueDef::OpResult { op: dst_op } = m.value(dst).def {
+                            let blk = m.op(tmp_alloca).parent;
+                            let mut seen_dst = false;
+                            for bo in m.block_ops(blk) {
+                                if bo == dst_op {
+                                    seen_dst = true;
+                                    break;
+                                }
+                                if bo == tmp_alloca {
+                                    break;
+                                }
+                            }
+                            if !seen_dst {
+                                continue;
+                            }
+                        }
+                        let blk_pos: AHashMap<OpId, usize> = m
+                            .block_ops(m.op(op).parent)
+                            .enumerate()
+                            .map(|(i, bo)| (bo, i))
+                            .collect();
+                        if !dst_unused_before(ed, func, dst, op, &blk_pos) {
+                            continue;
+                        }
+                        if !tmp_dead_after(ed, func, tmp, op, op, &blk_pos) {
+                            continue;
+                        }
+                        found = Some((tmp_alloca, tmp, None, op, dst));
+                        break;
+                    }
+                    if oname != "llvm.store" || m.op(op).operands.len() != 2 {
                         continue;
                     }
                     let val = m.op(op).operands[0].value;
@@ -436,8 +518,7 @@ fn elide_local_copies(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
                     if !dst_ok {
                         continue;
                     }
-                    // Ensure `dst` dominates `tmp_alloca` (if both are ops in entry block, `dst` precedes `tmp_alloca`,
-                    // or we can hoist `dst` before `tmp_alloca` — keep it simple: require `dst` already dominates!).
+                    // Ensure `dst` dominates `tmp_alloca` (if both are ops in entry block, `dst` precedes `tmp_alloca`).
                     if let ValueDef::OpResult { op: dst_op } = m.value(dst).def {
                         let blk = m.op(tmp_alloca).parent;
                         let mut seen_dst = false;
@@ -468,7 +549,7 @@ fn elide_local_copies(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
                     if !tmp_dead_after(ed, func, tmp, load_op, op, &blk_pos) {
                         continue;
                     }
-                    found = Some((tmp_alloca, tmp, load_op, op, dst));
+                    found = Some((tmp_alloca, tmp, Some(load_op), op, dst));
                     break;
                 }
                 found
@@ -478,7 +559,9 @@ fn elide_local_copies(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
                 break;
             };
             ed.erase_op(store_op);
-            ed.erase_op(load_op);
+            if let Some(lop) = load_op {
+                ed.erase_op(lop);
+            }
             ed.replace_all_uses(tmp, dst);
             if ed.module().ops.contains(tmp_alloca) && ed.uses().uses_of(tmp).is_empty() {
                 ed.erase_op(tmp_alloca);
