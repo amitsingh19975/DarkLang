@@ -189,19 +189,8 @@ impl<'a> Desugarer<'a> {
             let source = if src == n { self.expr_raw(n)? } else { self.expr(src)? };
             return Ok(self.node(Kind::DynUpcast { source, sub_trait, super_trait, slot }, target_ty, n));
         }
-        if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) = self.side.dyn_op(n) {
-            // `x.asDyn(Tr)`: receiver `x` is the concrete source; otherwise `n` itself is.
-            let src = if self.tree.kind(n) == K::Call && self.tree.kind(self.tree.child(n, 0)) == K::Member {
-                let callee = self.tree.child(n, 0);
-                if self.ident(self.tree.child(callee, 1)).is_some_and(|id| self.s.stores.identifiers().get(id) == "asDyn") {
-                    self.tree.child(callee, 0)
-                } else {
-                    n
-                }
-            } else {
-                n
-            };
-            return self.desugar_make_dyn(n, src, concrete, trait_entity, target_ty, owned);
+        if matches!(self.side.dyn_op(n), Some(DynInfo::Coerce { .. })) {
+            return self.desugar_dyn_coerce_node(n);
         }
         if let Some(vc) = self.side.view_coerce(n).cloned()
             && !vc.mutable
@@ -2295,10 +2284,12 @@ impl<'a> Desugarer<'a> {
                         prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
                     } else if p_mode == Mode::Inout
-                        && let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
-                            self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
+                        && matches!(
+                            self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner)),
+                            Some(DynInfo::Coerce { .. })
+                        )
                     {
-                        let dyn_val = self.desugar_make_dyn(a, inner, concrete, trait_entity, target_ty, owned)?;
+                        let (dyn_val, target_ty) = self.desugar_inout_dyn_arg(a, inner)?;
                         let tmp = self.hidden(a, target_ty, true);
                         prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
@@ -3653,7 +3644,39 @@ impl<'a> Desugarer<'a> {
 
     // MARK: Dyn & Witness
 
+    /// Out-of-line helper for `inout` dynamic-coercion arguments to keep `args()`'s stack frame small.
+    #[inline(never)]
+    fn desugar_inout_dyn_arg(&mut self, a: NodeId, inner: NodeId) -> Result<(CoreId, TypeId), String> {
+        let Some(DynInfo::Coerce { concrete, trait_entity, target_ty, owned, deref }) =
+            self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner)).cloned()
+        else {
+            unreachable!("checked by caller");
+        };
+        let val = self.desugar_make_dyn(a, inner, concrete, trait_entity, target_ty, owned, deref.as_deref().unwrap_or(&[]))?;
+        Ok((val, target_ty))
+    }
+
+    /// Out-of-line helper for `DynInfo::Coerce` in [`expr`](Self::expr) to keep `expr`'s stack frame small.
+    #[inline(never)]
+    fn desugar_dyn_coerce_node(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let Some(DynInfo::Coerce { concrete, trait_entity, target_ty, owned, deref }) = self.side.dyn_op(n).cloned() else {
+            unreachable!("checked by caller");
+        };
+        let src = if self.tree.kind(n) == K::Call && self.tree.kind(self.tree.child(n, 0)) == K::Member {
+            let callee = self.tree.child(n, 0);
+            if self.ident(self.tree.child(callee, 1)).is_some_and(|id| self.s.stores.identifiers().get(id) == "asDyn") {
+                self.tree.child(callee, 0)
+            } else {
+                n
+            }
+        } else {
+            n
+        };
+        self.desugar_make_dyn(n, src, concrete, trait_entity, target_ty, owned, deref.as_deref().unwrap_or(&[]))
+    }
+
     /// Desugars a dynamic coercion (`x` -> `Dyn(Tr)` or custom `FromDyn` / `FromDynOwned` container).
+    #[allow(clippy::too_many_arguments)]
     fn desugar_make_dyn(
         &mut self,
         at: NodeId,
@@ -3662,10 +3685,14 @@ impl<'a> Desugarer<'a> {
         trait_entity: crate::ids::EntityId,
         target_ty: TypeId,
         owned: bool,
+        deref: &[crate::check::side::DerefAction],
     ) -> Result<CoreId, String> {
         let amp = self.s.common.amp;
         let inner = strip_ref(self.tree, self.tokens, amp, src);
-        let source = if !owned
+        let source = if !deref.is_empty() {
+            let derefed = self.apply_deref_steps_expr(inner, deref, at, inner == at)?;
+            DynSource::Place(Place { root: Root::Expr(derefed), fields: CoreRange::EMPTY, ty: concrete })
+        } else if !owned
             && let Some(place) = self.place(inner).ok().or_else(|| self.place_for_pinned(inner))
         {
             DynSource::Place(place)

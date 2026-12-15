@@ -1858,6 +1858,45 @@ bad :: fn() {
 ";
     let report = check_with_core(&[("main.dk", unres_opt)]);
     assert!(!report.is_empty(), "unresolvable `Option(_) = .none` must fail");
+
+    // 7. `Ptr(T).asDyn(Tr)` outside `unsafe` requires an `unsafe` block
+    let ptr_safe = "\
+use std.core.base
+use std.core.dyn.{ Dyn }
+use std.core.ptr.{ Ptr }
+
+Shape :: trait { area :: fn(self) -> i32 }
+Rect :: struct { w: i32 }
+extend Rect: Shape { area :: fn(self) -> i32 = self.w }
+bad :: fn(p: Ptr(Rect)) {
+    d := p.asDyn(Shape)
+    _ = d
+}
+";
+    let report = check_with_core(&[("main.dk", ptr_safe)]);
+    assert!(report.contains("unsafe"), "expected NeedsUnsafe for Ptr.asDyn outside unsafe:\n{report}");
+
+    // 8. Implicit `Ptr(T)` -> `Dyn(Tr)` is rejected with a clear hint to use `unsafe { ptr.asDyn(Tr) }`
+    let ptr_implicit = "\
+use std.core.base
+use std.core.dyn.{ Dyn }
+use std.core.ptr.{ Ptr }
+
+Shape :: trait { area :: fn(self) -> i32 }
+Rect :: struct { w: i32 }
+extend Rect: Shape { area :: fn(self) -> i32 = self.w }
+bad :: fn(p: Ptr(Rect)) {
+    unsafe {
+        d: Dyn(Shape) = p
+        _ = d
+    }
+}
+";
+    let report = check_with_core(&[("main.dk", ptr_implicit)]);
+    assert!(
+        report.contains("raw pointer") && report.contains("asDyn(Shape)"),
+        "expected raw-pointer hint for implicit Ptr -> Dyn:\n{report}"
+    );
 }
 
 #[test]

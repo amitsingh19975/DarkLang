@@ -142,9 +142,30 @@ impl<'a> Checker<'a> {
     }
 
     /// Attempts to coerce `concrete` at CST node `n` into `expected` via `FromDyn(Tr)` / `FromDynOwned(Tr)`.
-    /// Returns `Ok(true)` if `expected` is a dynamic container and coercion succeeded, `Ok(false)` if `expected`
-    /// is not a dynamic container.
+    /// Follows safe `Deref` chains (e.g. `Box(T) -> T -> Dyn(Tr)`) for borrowed dynamic containers.
     pub(super) fn fit_dyn(&mut self, n: NodeId, concrete: TypeId, expected: TypeId) -> Result<bool, Visit> {
+        self.fit_dyn_ex(n, concrete, expected, false, false)
+    }
+
+    /// Mutable (`inout`) variant of [`fit_dyn`](Self::fit_dyn): requires `Deref(.inout)` when dereferencing
+    /// smart pointers such as `Box(T)` into `inout Dyn(Tr)`.
+    pub(super) fn fit_dyn_mut(&mut self, n: NodeId, concrete: TypeId, expected: TypeId) -> Result<bool, Visit> {
+        self.fit_dyn_ex(n, concrete, expected, true, false)
+    }
+
+    /// Core dynamic coercion check.
+    ///
+    /// - `mutable`: require mutable deref (`DerefUseMode::Mut`) when walking `Deref` steps.
+    /// - `allow_unsafe_ptr`: allow `@unsafe deref` (e.g. `Ptr(T)`) for explicit `.asDyn(...)` calls
+    ///   (requiring an `unsafe` block at `n`).
+    pub(super) fn fit_dyn_ex(
+        &mut self,
+        n: NodeId,
+        concrete: TypeId,
+        expected: TypeId,
+        mutable: bool,
+        allow_unsafe_ptr: bool,
+    ) -> Result<bool, Visit> {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return Ok(false);
         }
@@ -182,29 +203,103 @@ impl<'a> Checker<'a> {
                 return Ok(true);
             }
         }
-        // Check `concrete` satisfies `Tr`
-        let ok = match self.satisfies(info.trait_entity, concrete)? {
-            Some(b) => b,
-            None => false,
-        };
-        if !ok {
-            let found = self.ty_name(concrete);
-            let tr_name = self.ty_name(info.trait_ty);
-            let exp_name = self.ty_name(expected);
-            let help = format!("`{found}` does not satisfy `{tr_name}` required by `{exp_name}`");
-            return self.problem(n, Problem::Mismatch { expected: exp_name, found }.help(help));
-        }
         let owned = info.from_borrowed.is_none();
-        self.side.set_dyn(
-            n,
-            DynInfo::Coerce {
-                concrete,
-                trait_entity: info.trait_entity,
-                target_ty: expected,
-                owned,
-            },
-        );
-        Ok(true)
+        // Check `concrete` satisfies `Tr` directly.
+        if self.satisfies(info.trait_entity, concrete)? == Some(true) {
+            self.side.set_dyn(
+                n,
+                DynInfo::Coerce {
+                    concrete,
+                    trait_entity: info.trait_entity,
+                    target_ty: expected,
+                    owned,
+                    deref: None,
+                },
+            );
+            return Ok(true);
+        }
+        // For borrowed dynamic containers (`FromDyn(Tr)`), follow `Deref` chains (e.g. `Box(T) -> T -> Dyn(Tr)`,
+        // or `unsafe { p.asDyn(Tr) }` for `Ptr(T) -> T -> Dyn(Tr)`).
+        if !owned {
+            return self.fit_dyn_via_deref(n, concrete, expected, &info, mutable, allow_unsafe_ptr);
+        }
+        let found = self.ty_name(concrete);
+        let tr_name = self.ty_name(info.trait_ty);
+        let exp_name = self.ty_name(expected);
+        let help = format!("`{found}` does not satisfy `{tr_name}` required by `{exp_name}`");
+        self.problem(n, Problem::Mismatch { expected: exp_name, found }.help(help))
+    }
+
+    #[inline(never)]
+    fn fit_dyn_via_deref(
+        &mut self,
+        n: NodeId,
+        concrete: TypeId,
+        expected: TypeId,
+        info: &crate::types::traits::DynContainerInfo,
+        mutable: bool,
+        allow_unsafe_ptr: bool,
+    ) -> Result<bool, Visit> {
+        let mut blocked_unsafe_target: Option<TypeId> = None;
+        let mut blocked_readonly_deref = false;
+        let mut cur = concrete;
+        let mut deref_steps = SmallVec::<[super::side::DerefAction; 2]>::new();
+        for _ in 0..super::DEREF_STEPS {
+            let Some(step) = self.deref_step(cur)? else { break };
+            if step.is_unsafe {
+                if !allow_unsafe_ptr {
+                    blocked_unsafe_target = Some(step.target);
+                    break;
+                }
+                if !self.in_unsafe(n) {
+                    return self.needs_unsafe(
+                        n,
+                        "converting a raw pointer to a dynamic trait object",
+                        "dereferencing a raw pointer for `.asDyn(...)` requires an `unsafe` block",
+                    );
+                }
+            }
+            if mutable && !step.can_mut {
+                blocked_readonly_deref = true;
+                break;
+            }
+            deref_steps.push(step.action(if mutable {
+                super::side::DerefUseMode::Mut
+            } else {
+                super::side::DerefUseMode::Read
+            }));
+            cur = step.target;
+            if self.satisfies(info.trait_entity, cur)? == Some(true) {
+                self.side.set_dyn(
+                    n,
+                    DynInfo::Coerce {
+                        concrete: cur,
+                        trait_entity: info.trait_entity,
+                        target_ty: expected,
+                        owned: false,
+                        deref: Some(deref_steps.into_boxed_slice()),
+                    },
+                );
+                return Ok(true);
+            }
+        }
+        let found = self.ty_name(concrete);
+        let tr_name = self.ty_name(info.trait_ty);
+        let exp_name = self.ty_name(expected);
+        let help = if let Some(inner_ty) = blocked_unsafe_target
+            && self.satisfies(info.trait_entity, inner_ty)? == Some(true)
+        {
+            format!(
+                "`{found}` is a raw pointer and cannot coerce to `{exp_name}` implicitly; use `unsafe {{ ptr.asDyn({tr_name}) }}`"
+            )
+        } else if blocked_readonly_deref {
+            format!(
+                "`{found}` only supports read-only `Deref`, not `Deref(.inout)` required for `inout {exp_name}`"
+            )
+        } else {
+            format!("`{found}` does not satisfy `{tr_name}` required by `{exp_name}`")
+        };
+        self.problem(n, Problem::Mismatch { expected: exp_name, found }.help(help))
     }
 
     /// True if `n` is a `K::Call` of the form `x.asDyn(...)`.
@@ -254,7 +349,7 @@ impl<'a> Checker<'a> {
                     self.side.set_dyn(n, DynInfo::Identity);
                     return Visit::Done(arg_ty);
                 }
-                return match self.fit_dyn(n, base_ty, arg_ty) {
+                return match self.fit_dyn_ex(n, base_ty, arg_ty, false, true) {
                     Ok(true) => Visit::Done(arg_ty),
                     Ok(false) => Visit::Error,
                     Err(v) => v,
@@ -313,7 +408,7 @@ impl<'a> Checker<'a> {
             self.side.set(cast, NodeState::Done, Some(expected));
             return Ok(());
         }
-        self.fit_dyn(cast, base_ty, expected)?;
+        self.fit_dyn_ex(cast, base_ty, expected, false, true)?;
         self.side.set(cast, NodeState::Done, Some(expected));
         Ok(())
     }
@@ -339,7 +434,7 @@ impl<'a> Checker<'a> {
             self.side.set(cast, NodeState::Done, Some(default_ty));
             return Ok(default_ty);
         }
-        self.fit_dyn(cast, base_ty, default_ty)?;
+        self.fit_dyn_ex(cast, base_ty, default_ty, false, true)?;
         self.side.set(cast, NodeState::Done, Some(default_ty));
         Ok(default_ty)
     }

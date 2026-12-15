@@ -716,7 +716,7 @@ impl<'a> FnCx<'a> {
                             slot
                         }
                     }
-                    Root::Expr(e) => self.expr_ptr(lw, b, source, e)?,
+                    Root::Expr(e) => self.expr_ptr_or_spill(lw, b, source, e)?,
                 };
                 if place.fields.is_empty() {
                     return Ok(base_ptr);

@@ -131,6 +131,9 @@ pub enum DynInfo {
         trait_entity: EntityId,
         target_ty: TypeId,
         owned: bool,
+        /// Leading `Deref` steps (e.g. `Box(T) -> T` or `unsafe { Ptr(T).asDyn(Tr) } -> T`) applied
+        /// to the source expression before constructing the borrowed dynamic container.
+        deref: Option<Box<[DerefAction]>>,
     },
     /// Covariant trait upcast from a `DynDispatch(Sub)` container (e.g. `Dyn(Sub)` or `OwnedDyn(Sub)`)
     /// to borrowed `Dyn(Super)` where `Sub` refines `Super` (`Sub :: trait : Super`).

@@ -1822,7 +1822,7 @@ impl<'a> Checker<'a> {
                 }
                 return Ok(());
             }
-            if mode == crate::types::header::Mode::Inout && self.fit_dyn(expr, t, expected)? {
+            if mode == crate::types::header::Mode::Inout && self.fit_dyn_mut(expr, t, expected)? {
                 return Ok(());
             }
             let (exp_name, found_name) = (self.ty_name(expected), self.ty_name(t));

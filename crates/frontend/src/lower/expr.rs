@@ -3443,12 +3443,37 @@ impl<'a> FnCx<'a> {
     }
 
     /// Computes the exact `!llvm.ptr` address of a place expression `id` with zero copying.
+    /// Computes a `!llvm.ptr` pointing to the place of expression `id` (never spills by-value calls).
     pub(super) fn expr_ptr(
         &mut self,
         lw: &mut Lowerer,
         b: &mut Builder,
         source: u32,
         id: CoreId,
+    ) -> Result<Value, String> {
+        self.expr_ptr_inner(lw, b, source, id, false)
+    }
+
+    /// Like [`expr_ptr`](Self::expr_ptr), but when a read-only `-> in T` projection call returns a
+    /// small `Copy` value in registers (`returns_ptr == false`, e.g. `Box.deref(in self)`), spills
+    /// the returned value into a temporary stack slot so borrowed `Dyn(Tr)` receives a valid `!llvm.ptr`.
+    pub(super) fn expr_ptr_or_spill(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+    ) -> Result<Value, String> {
+        self.expr_ptr_inner(lw, b, source, id, true)
+    }
+
+    fn expr_ptr_inner(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        allow_spill: bool,
     ) -> Result<Value, String> {
         let core = self.core;
         let node = core.node(id);
@@ -3636,6 +3661,14 @@ impl<'a> FnCx<'a> {
                 }
                 let (ret, returns_ptr) = self.call_raw(lw, b, source, id, *f, core.args(*args))?;
                 if !returns_ptr {
+                    if allow_spill
+                        && let Some(val) = ret
+                        && let Some(ty_ir) = self.ir(lw, at, node.ty)?
+                    {
+                        let slot = self.alloc_local_ptr(b, ty_ir)?;
+                        b.op("llvm.store").operand(val).operand(slot).build();
+                        return Ok(slot);
+                    }
                     return Err(self.not_yet(at, "taking address of a non-projection call"));
                 }
                 ret.ok_or_else(|| self.not_yet(at, "a projection call of no pointer value"))
@@ -3647,7 +3680,7 @@ impl<'a> FnCx<'a> {
                     }
                     self.lower(lw, b, source, st)?;
                 }
-                self.expr_ptr(lw, b, source, *v)
+                self.expr_ptr_inner(lw, b, source, *v, allow_spill)
             }
             Kind::Global(g) => self.global_addr(lw, b, at, *g),
             _ => Err(self.not_yet(at, "taking pointer address of a non-place expression")),

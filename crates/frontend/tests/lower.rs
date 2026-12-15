@@ -2202,6 +2202,77 @@ main :: fn() -> i64 {
 }
 
 #[test]
+fn dyn_from_box_and_ptr_executes_end_to_end() {
+    let src = "\
+use std.core.base
+use std.core.ops
+use std.core.dyn.{ Dyn }
+use std.core.ptr.{ Ptr }
+use std.box.{ Box }
+
+Shape :: trait {
+    area :: fn(self) -> i32
+    scale :: fn(inout self, k: i32)
+}
+
+Rect :: struct {
+    w: i32,
+    h: i32,
+}
+
+extend Rect: Shape {
+    area :: fn(self) -> i32 = self.w * self.h
+    scale :: fn(inout self, k: i32) {
+        self.w = self.w * k
+        self.h = self.h * k
+    }
+}
+
+takeShape :: fn(s: in Dyn(Shape)) -> i32 = s.area()
+scaleShape :: fn(s: inout Dyn(Shape), k: i32) { s.scale(k) }
+
+main :: fn() -> i32 {
+    // 1. Box(Rect) -> Dyn(Shape): implicit local, call arg, inout arg, and explicit .asDyn
+    b := Box.new(Rect.{ w = 3, h = 4 })
+    d1: Dyn(Shape) = b
+    if d1.area() != 12 { return 1 }
+    if takeShape(b) != 12 { return 2 }
+
+    // Mutate the boxed Rect in place via `inout Dyn(Shape)`
+    scaleShape(&b, 2)
+    if b.w != 6 || b.h != 8 { return 3 }
+
+    // Explicit `.asDyn(Shape)` and `.asDyn()` on Box
+    d2 := b.asDyn(Shape)
+    if d2.area() != 48 { return 4 }
+    d3: Dyn(Shape) = b.asDyn()
+    if d3.area() != 48 { return 5 }
+
+    // 2. Ptr(Rect) -> Dyn(Shape) via explicit `unsafe { p.asDyn(...) }`
+    p := b.asPtr()
+    dp1 := unsafe { p.asDyn(Shape) }
+    if dp1.area() != 48 { return 6 }
+    unsafe {
+        dp2: Dyn(Shape) = p.asDyn()
+        if dp2.area() != 48 { return 7 }
+        dp2.scale(2)
+    }
+    if b.w != 12 || b.h != 16 { return 8 }
+    if takeShape(b) != 192 { return 9 }
+
+    // 3. Ptr.of(stack_local) -> Dyn(Shape)
+    r := Rect.{ w = 5, h = 7 }
+    pr := Ptr.of(r)
+    dpr := unsafe { pr.asDyn(Shape) }
+    if dpr.area() != 35 { return 10 }
+
+    return 0
+}
+";
+    assert_eq!(run_with_std(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
 fn fast_local_bidirectional_inference_executes_end_to_end() {
     let src = "\
 use std.core.base
