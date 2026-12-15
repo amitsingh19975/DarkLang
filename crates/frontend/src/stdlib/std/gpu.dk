@@ -591,6 +591,33 @@ wait :: fn() {
     }
 }
 
+/// Begins a batched GPU command-buffer scope.
+///
+/// Subsequent `gpu.launch` calls on zero-copy [`Buf`] allocations encode into a single
+/// shared command encoder and submit together when [`endBatch`] is called, eliminating
+/// per-kernel host-GPU roundtrip latency.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// runBatched :: fn() {
+///     gpu.beginBatch()
+///     defer gpu.endBatch()
+/// }
+/// ```
+@inline
+beginBatch :: fn() {
+    rt.beginBatch()
+}
+
+/// Ends a batched GPU command-buffer scope, committing and waiting once for all queued launches.
+@inline
+endBatch :: fn() {
+    rt.endBatch()
+}
+
 // =============================================================================
 // GPU buffers
 // =============================================================================
@@ -1194,5 +1221,28 @@ mma :: fn.gpu(
 ) {
     #ir(%a = a.asPtr(), %b = b.asPtr(), %c = c.asPtr(), #m = m.to(i64), #n = n.to(i64), #k = k.to(i64)) -> () {
         gpu.mma %a, %b, %c {m = #m, n = #n, k = #k}
+    }
+}
+
+/// Hardware-accelerated 2D matrix multiply (`C[M, N] = A[M, K] * B[K, N]`) using
+/// Apple Metal 4 `MetalPerformancePrimitives` (`mpp::tensor_ops::matmul2d`).
+///
+/// Each threadgroup computes a `tileM x tileN` output tile using `simdGroups` SIMD-groups
+/// (dispatch with `blocks = ((N + tileN - 1) / tileN, (M + tileM - 1) / tileM, 1)` and
+/// `threads = (32 * simdGroups, 1, 1)`).
+@inline(.always)
+matmulMpp :: fn.gpu(
+    a: in Slice(f32),
+    b: in Slice(f32),
+    c: inout Slice(f32),
+    $m: usize,
+    $n: usize,
+    $k: usize,
+    $tileM: usize,
+    $tileN: usize,
+    $simdGroups: usize,
+) {
+    #ir(%a = a.asPtr(), %b = b.asPtr(), %c = c.asPtr(), #m = m.to(i64), #n = n.to(i64), #k = k.to(i64), #tm = tileM.to(i64), #tn = tileN.to(i64), #sg = simdGroups.to(i64)) -> () {
+        gpu.mma %a, %b, %c {m = #m, n = #n, k = #k, units = "mpp", tile_m = #tm, tile_n = #tn, simd_groups = #sg}
     }
 }

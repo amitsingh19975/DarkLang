@@ -994,7 +994,7 @@ fn clone_kernel_ops_for_cpu(
                 }
                 continue;
             }
-            "gpu.barrier" => {
+            "gpu.barrier" | "gpu.mma" => {
                 continue;
             }
             "gpu.all_reduce" | "gpu.subgroup_reduce" | "gpu.shuffle" => {

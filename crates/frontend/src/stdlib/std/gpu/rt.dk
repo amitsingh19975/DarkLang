@@ -129,14 +129,39 @@ using #if target().isApple() {
     @private(file)
     CACHE_CAP :: 64usize
 
-    /// Process-wide cached Metal device, default command queue, and pipeline state cache.
+    @private(file)
+    BUF_CACHE_CAP :: 256usize
+
+    /// Process-wide cached Metal device, default command queue, ObjC selectors,
+    /// pipeline state cache, zero-copy `MTLBuffer` cache, and active batch encoder.
     @private(file)
     @repr(c)
     MetalState :: struct {
         dev: Ptr(u8),
         queue: Ptr(u8),
+        selCmdBuf: Ptr(u8),
+        selEnc: Ptr(u8),
+        selSetPso: Ptr(u8),
+        selSetBytes: Ptr(u8),
+        selSetBuf: Ptr(u8),
+        selDispatch: Ptr(u8),
+        selEnd: Ptr(u8),
+        selCommit: Ptr(u8),
+        selWait: Ptr(u8),
+        selRelease: Ptr(u8),
+        selRetain: Ptr(u8),
+        selContents: Ptr(u8),
+        selNewBufBytes: Ptr(u8),
+        selNewBufNoCopy: Ptr(u8),
+        selNewBufLen: Ptr(u8),
+        batchCmdBuf: Ptr(u8),
+        batchEnc: Ptr(u8),
+        batchDepth: u32,
         cacheIds: [64]u64,
         cachePsos: [64]Ptr(u8),
+        bufPtrs: [256]u64,
+        bufLens: [256]usize,
+        bufMtls: [256]Ptr(u8),
     }
 
     /// In-flight asynchronous Metal command buffer and its retained buffer write-back list.
@@ -202,9 +227,128 @@ using #if target().isApple() {
         unsafe {
             st.dev = dev
             st.queue = queue
+            st.selCmdBuf = selRegisterName("commandBuffer\0".asBytes().asPtr())
+            st.selEnc = selRegisterName("computeCommandEncoder\0".asBytes().asPtr())
+            st.selSetPso = selRegisterName("setComputePipelineState:\0".asBytes().asPtr())
+            st.selSetBytes = selRegisterName("setBytes:length:atIndex:\0".asBytes().asPtr())
+            st.selSetBuf = selRegisterName("setBuffer:offset:atIndex:\0".asBytes().asPtr())
+            st.selDispatch = selRegisterName("dispatchThreadgroups:threadsPerThreadgroup:\0".asBytes().asPtr())
+            st.selEnd = selRegisterName("endEncoding\0".asBytes().asPtr())
+            st.selCommit = selRegisterName("commit\0".asBytes().asPtr())
+            st.selWait = selRegisterName("waitUntilCompleted\0".asBytes().asPtr())
+            st.selRelease = selRegisterName("release\0".asBytes().asPtr())
+            st.selRetain = selRegisterName("retain\0".asBytes().asPtr())
+            st.selContents = selRegisterName("contents\0".asBytes().asPtr())
+            st.selNewBufBytes = selRegisterName("newBufferWithBytes:length:options:\0".asBytes().asPtr())
+            st.selNewBufNoCopy = selRegisterName("newBufferWithBytesNoCopy:length:options:deallocator:\0".asBytes().asPtr())
+            st.selNewBufLen = selRegisterName("newBufferWithLength:options:\0".asBytes().asPtr())
             slot.write(st.addr())
         }
         return .some(st)
+    }
+
+    /// Looks up or creates a cached zero-copy `id<MTLBuffer>` for a 16 KB page-aligned allocation.
+    @private(file)
+    @contextless
+    getOrCreateCachedMtlBuf :: fn(st: Ptr(MetalState), ptr: Ptr(u8), alignedLen: usize) -> Ptr(u8) {
+        addr := ptr.addr()
+        nullPtr := unsafe { Ptr(u8).fromAddr(0u64) }
+        slot := ((addr >> 14u64) % BUF_CACHE_CAP.to(u64)).to(usize)
+        probe := 0usize
+        firstFree: usize = BUF_CACHE_CAP
+        while probe < BUF_CACHE_CAP {
+            idx := (slot + probe) % BUF_CACHE_CAP
+            p := unsafe { st.bufPtrs[idx] }
+            if p == addr {
+                if unsafe { st.bufLens[idx] } >= alignedLen {
+                    return unsafe { st.bufMtls[idx] }
+                }
+                // Buffer grew/reused with larger size: replace old wrapper.
+                oldMb := unsafe { st.bufMtls[idx] }
+                if oldMb.addr() != 0 {
+                    send := objcMsgSendPtr()
+                    send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
+                    send0Void(oldMb, unsafe { st.selRelease })
+                }
+                firstFree = idx
+                break
+            }
+            if p == 0u64 {
+                if firstFree == BUF_CACHE_CAP { firstFree = idx }
+                break
+            }
+            probe = probe + 1usize
+        }
+        send := objcMsgSendPtr()
+        sendNewBufNoCopy := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize, Ptr(u8)) -> Ptr(u8))
+        mb := sendNewBufNoCopy(unsafe { st.dev }, unsafe { st.selNewBufNoCopy }, ptr, alignedLen, 0usize, nullPtr)
+        if mb.addr() != 0 && firstFree < BUF_CACHE_CAP {
+            unsafe {
+                st.bufPtrs[firstFree] = addr
+                st.bufLens[firstFree] = alignedLen
+                st.bufMtls[firstFree] = mb
+            }
+        }
+        return mb
+    }
+
+    /// Evicts and releases any cached `id<MTLBuffer>` for `ptr` before freeing its backing memory.
+    @private(file)
+    @contextless
+    evictCachedMtlBuf :: fn(ptr: Ptr(u8)) {
+        slotVal := unsafe { rtStateSlot().read() }
+        if slotVal <= 1u64 { return }
+        st := unsafe { Ptr(MetalState).fromAddr(slotVal) }
+        // Flush any open batched command buffer before releasing/freeing backing memory
+        // (Dark's last-use drop can free a `gpu.Buf` before `endBatch()` is reached).
+        if unsafe { st.batchCmdBuf }.addr() != 0 {
+            flushMetalBatch(st)
+        }
+        addr := ptr.addr()
+        slot := ((addr >> 14u64) % BUF_CACHE_CAP.to(u64)).to(usize)
+        probe := 0usize
+        while probe < BUF_CACHE_CAP {
+            idx := (slot + probe) % BUF_CACHE_CAP
+            p := unsafe { st.bufPtrs[idx] }
+            if p == addr {
+                mb := unsafe { st.bufMtls[idx] }
+                unsafe {
+                    st.bufPtrs[idx] = 0u64
+                    st.bufLens[idx] = 0usize
+                    st.bufMtls[idx] = Ptr(u8).fromAddr(0u64)
+                }
+                if mb.addr() != 0 {
+                    send := objcMsgSendPtr()
+                    send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
+                    send0Void(mb, unsafe { st.selRelease })
+                }
+                return
+            }
+            if p == 0u64 { return }
+            probe = probe + 1usize
+        }
+    }
+
+    /// Flushes and waits for the currently open batched Metal command buffer, if any.
+    @private(file)
+    @contextless
+    flushMetalBatch :: fn(st: Ptr(MetalState)) {
+        cmdBuf := unsafe { st.batchCmdBuf }
+        enc := unsafe { st.batchEnc }
+        if cmdBuf.addr() == 0 { return }
+        nullPtr := unsafe { Ptr(u8).fromAddr(0u64) }
+        unsafe {
+            st.batchCmdBuf = nullPtr
+            st.batchEnc = nullPtr
+        }
+        send := objcMsgSendPtr()
+        send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
+        if enc.addr() != 0 {
+            send0Void(enc, unsafe { st.selEnd })
+        }
+        send0Void(cmdBuf, unsafe { st.selCommit })
+        send0Void(cmdBuf, unsafe { st.selWait })
+        send0Void(cmdBuf, unsafe { st.selRelease })
     }
 
     /// Looks up or compiles and caches the `MTLComputePipelineState` for [`art`].
@@ -259,8 +403,35 @@ using #if target().isApple() {
         } else {
             mslStr := send1(nsStrCls, selUtf8, mslPtr)
             if mslStr.addr() == 0 { return nullPtr }
+            // Check for `// metal4` header marker to enable MTLLanguageVersion4_0 (MPP).
+            compileOpts := if art.msl.len >= 9usize
+                && unsafe { mslPtr.add(0usize).read() } == 47u8 // '/'
+                && unsafe { mslPtr.add(1usize).read() } == 47u8 // '/'
+                && unsafe { mslPtr.add(8usize).read() } == 52u8 // '4'
+            {
+                optsCls := unsafe { objcGetClass("MTLCompileOptions\0".asBytes().asPtr()) }
+                if optsCls.addr() != 0 {
+                    selNew := unsafe { selRegisterName("new\0".asBytes().asPtr()) }
+                    selSetVer := unsafe { selRegisterName("setLanguageVersion:\0".asBytes().asPtr()) }
+                    opts := unsafe { objcMsgSend(optsCls, selNew) }
+                    if opts.addr() != 0 {
+                        send1UsizeVoid := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), usize) -> ())
+                        // MTLLanguageVersion4_0 = (4 << 16) + 0 = 262144
+                        send1UsizeVoid(opts, selSetVer, 262144usize)
+                    }
+                    opts
+                } else {
+                    nullPtr
+                }
+            } else {
+                nullPtr
+            }
             selNewLib := unsafe { selRegisterName("newLibraryWithSource:options:error:\0".asBytes().asPtr()) }
-            send3(dev, selNewLib, mslStr, nullPtr, Ptr.of(errSlot).cast(u8))
+            loaded := send3(dev, selNewLib, mslStr, compileOpts, Ptr.of(errSlot).cast(u8))
+            if compileOpts.addr() != 0 {
+                send0Void(compileOpts, selRelease)
+            }
+            loaded
         }
         if lib.addr() == 0 { return nullPtr }
 
@@ -364,71 +535,150 @@ using #if target().isApple() {
         send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
         send1Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8)) -> ())
         sendNewBufBytes := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> Ptr(u8))
-        sendNewBufNoCopy := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize, Ptr(u8)) -> Ptr(u8))
         sendNewBufLen := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), usize, usize) -> Ptr(u8))
+        sendSetBytes := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> ())
         sendSetBuf := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> ())
         sendDispatch := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(MTLSize), Ptr(MTLSize)) -> ())
-
-        selCmdBuf := unsafe { selRegisterName("commandBuffer\0".asBytes().asPtr()) }
-        cmdBuf := unsafe { objcMsgSend(queue, selCmdBuf) }
-        if cmdBuf.addr() == 0 { return .none }
-        selEnc := unsafe { selRegisterName("computeCommandEncoder\0".asBytes().asPtr()) }
-        enc := unsafe { objcMsgSend(cmdBuf, selEnc) }
-        selSetPso := unsafe { selRegisterName("setComputePipelineState:\0".asBytes().asPtr()) }
-        send1Void(enc, selSetPso, pso)
-
-        selNewBufBytes := unsafe { selRegisterName("newBufferWithBytes:length:options:\0".asBytes().asPtr()) }
-        selNewBufNoCopy := unsafe { selRegisterName("newBufferWithBytesNoCopy:length:options:deallocator:\0".asBytes().asPtr()) }
-        selNewBufLen := unsafe { selRegisterName("newBufferWithLength:options:\0".asBytes().asPtr()) }
-        selSetBuf := unsafe { selRegisterName("setBuffer:offset:atIndex:\0".asBytes().asPtr()) }
         nullPtr := unsafe { Ptr(u8).fromAddr(0u64) }
 
-        paramBuf := match cfg.gpuParams {
-            .some(pp) if cfg.gpuParamsLen > 0 => sendNewBufBytes(dev, selNewBufBytes, pp, cfg.gpuParamsLen, 0usize),
-            _ => sendNewBufLen(dev, selNewBufLen, 8usize, 0usize),
+        // Check whether all buffers are 16 KB page-aligned zero-copy `gpu.Buf` allocations.
+        allAligned := true
+        ci := 0usize
+        while ci < bufCount {
+            arg := unsafe { bufs.add(ci).read() }
+            if arg.bytes > 0 && (arg.ptr.addr() % 16384u64) != 0u64 {
+                allAligned = false
+                break
+            }
+            ci = ci + 1usize
         }
-        sendSetBuf(enc, selSetBuf, paramBuf, 0usize, 0usize)
+
+        // Fast path: zero-copy cached buffers + inline `setBytes` + optional batch encoder reuse.
+        if allAligned && !cfg.isAsync && cfg.gpuParamsLen <= 4096usize {
+            inBatch := unsafe { st.batchDepth } > 0u32 && cfg.stream <= 1i64
+            cmdBuf := if inBatch {
+                existing := unsafe { st.batchCmdBuf }
+                if existing.addr() != 0 {
+                    existing
+                } else {
+                    cb := unsafe { objcMsgSend(queue, st.selCmdBuf) }
+                    if cb.addr() == 0 { return .none }
+                    _ = unsafe { objcMsgSend(cb, st.selRetain) }
+                    e := unsafe { objcMsgSend(cb, st.selEnc) }
+                    unsafe {
+                        st.batchCmdBuf = cb
+                        st.batchEnc = e
+                    }
+                    cb
+                }
+            } else {
+                cb := unsafe { objcMsgSend(queue, unsafe { st.selCmdBuf }) }
+                if cb.addr() == 0 { return .none }
+                cb
+            }
+            enc := if inBatch {
+                unsafe { st.batchEnc }
+            } else {
+                unsafe { objcMsgSend(cmdBuf, st.selEnc) }
+            }
+            send1Void(enc, unsafe { st.selSetPso }, pso)
+
+            dummyParam := 0u64
+            match cfg.gpuParams {
+                .some(pp) if cfg.gpuParamsLen > 0 => sendSetBytes(enc, unsafe { st.selSetBytes }, pp, cfg.gpuParamsLen, 0usize),
+                _ => sendSetBytes(enc, unsafe { st.selSetBytes }, Ptr.of(dummyParam).cast(u8), 8usize, 0usize),
+            }
+
+            i := 0usize
+            while i < bufCount {
+                arg := unsafe { bufs.add(i).read() }
+                if arg.bytes > 0 {
+                    alignedLen := ((arg.bytes + 16383usize) / 16384usize) * 16384usize
+                    mb := getOrCreateCachedMtlBuf(st, arg.ptr, alignedLen)
+                    if mb.addr() == 0 {
+                        if inBatch { flushMetalBatch(st) }
+                        return .none
+                    }
+                    sendSetBuf(enc, unsafe { st.selSetBuf }, mb, 0usize, i + 1usize)
+                } else {
+                    sendSetBytes(enc, unsafe { st.selSetBytes }, Ptr.of(dummyParam).cast(u8), 8usize, i + 1usize)
+                }
+                i = i + 1usize
+            }
+
+            grid := MTLSize.{ w = cfg.grid[0], h = cfg.grid[1], d = cfg.grid[2] }
+            block := MTLSize.{ w = cfg.block[0], h = cfg.block[1], d = cfg.block[2] }
+            sendDispatch(enc, unsafe { st.selDispatch }, Ptr.of(grid), Ptr.of(block))
+
+            if !inBatch {
+                send0Void(enc, unsafe { st.selEnd })
+                send0Void(cmdBuf, unsafe { st.selCommit })
+                send0Void(cmdBuf, unsafe { st.selWait })
+            }
+            return .some(0i64)
+        }
+
+        // General path: unaligned buffers (copy-in/copy-out) or async launches.
+        if unsafe { st.batchCmdBuf }.addr() != 0 {
+            flushMetalBatch(st)
+        }
+
+        cmdBuf := unsafe { objcMsgSend(queue, st.selCmdBuf) }
+        if cmdBuf.addr() == 0 { return .none }
+        enc := unsafe { objcMsgSend(cmdBuf, st.selEnc) }
+        send1Void(enc, unsafe { st.selSetPso }, pso)
+
+        paramBuf := if cfg.gpuParamsLen <= 4096usize {
+            dummyParam := 0u64
+            match cfg.gpuParams {
+                .some(pp) if cfg.gpuParamsLen > 0 => sendSetBytes(enc, unsafe { st.selSetBytes }, pp, cfg.gpuParamsLen, 0usize),
+                _ => sendSetBytes(enc, unsafe { st.selSetBytes }, Ptr.of(dummyParam).cast(u8), 8usize, 0usize),
+            }
+            nullPtr
+        } else {
+            pb := match cfg.gpuParams {
+                .some(pp) => sendNewBufBytes(dev, unsafe { st.selNewBufBytes }, pp, cfg.gpuParamsLen, 0usize),
+                _ => sendNewBufLen(dev, unsafe { st.selNewBufLen }, 8usize, 0usize),
+            }
+            sendSetBuf(enc, unsafe { st.selSetBuf }, pb, 0usize, 0usize)
+            pb
+        }
 
         mtlBufBytes := if bufCount == 0 { 8usize } else { bufCount * 8usize }
         mtlBufs := rtAlloc(mtlBufBytes).cast(Ptr(u8))
+        sendNewBufNoCopy := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize, Ptr(u8)) -> Ptr(u8))
         i := 0usize
         while i < bufCount {
             arg := unsafe { bufs.add(i).read() }
             mb := if arg.bytes > 0 {
-                // Zero-copy on Apple Silicon unified memory when buffer is 16 KB page-aligned (`gpu.alloc`).
                 nc := if (arg.ptr.addr() % 16384u64) == 0u64 {
                     alignedLen := ((arg.bytes + 16383usize) / 16384usize) * 16384usize
-                    sendNewBufNoCopy(dev, selNewBufNoCopy, arg.ptr, alignedLen, 0usize, nullPtr)
+                    sendNewBufNoCopy(dev, unsafe { st.selNewBufNoCopy }, arg.ptr, alignedLen, 0usize, nullPtr)
                 } else {
                     nullPtr
                 }
                 if nc.addr() != 0 {
                     nc
                 } else {
-                    sendNewBufBytes(dev, selNewBufBytes, arg.ptr, arg.bytes, 0usize)
+                    sendNewBufBytes(dev, unsafe { st.selNewBufBytes }, arg.ptr, arg.bytes, 0usize)
                 }
             } else {
-                sendNewBufLen(dev, selNewBufLen, 8usize, 0usize)
+                sendNewBufLen(dev, unsafe { st.selNewBufLen }, 8usize, 0usize)
             }
             unsafe { mtlBufs.add(i).write(mb) }
-            sendSetBuf(enc, selSetBuf, mb, 0usize, i + 1usize)
+            sendSetBuf(enc, unsafe { st.selSetBuf }, mb, 0usize, i + 1usize)
             i = i + 1usize
         }
 
         grid := MTLSize.{ w = cfg.grid[0], h = cfg.grid[1], d = cfg.grid[2] }
         block := MTLSize.{ w = cfg.block[0], h = cfg.block[1], d = cfg.block[2] }
-        selDispatch := unsafe { selRegisterName("dispatchThreadgroups:threadsPerThreadgroup:\0".asBytes().asPtr()) }
-        sendDispatch(enc, selDispatch, Ptr.of(grid), Ptr.of(block))
+        sendDispatch(enc, unsafe { st.selDispatch }, Ptr.of(grid), Ptr.of(block))
 
-        selEnd := unsafe { selRegisterName("endEncoding\0".asBytes().asPtr()) }
-        selCommit := unsafe { selRegisterName("commit\0".asBytes().asPtr()) }
-        send0Void(enc, selEnd)
+        send0Void(enc, unsafe { st.selEnd })
 
         if cfg.isAsync {
-            // Retain `cmdBuf` and snapshot `bufs[0..bufCount]` so `waitOn(token)` can copy back later.
-            selRetain := unsafe { selRegisterName("retain\0".asBytes().asPtr()) }
-            _ = unsafe { objcMsgSend(cmdBuf, selRetain) }
-            send0Void(cmdBuf, selCommit)
+            _ = unsafe { objcMsgSend(cmdBuf, st.selRetain) }
+            send0Void(cmdBuf, unsafe { st.selCommit })
 
             argsBytes := if bufCount == 0 { sizeOf(BufArg) } else { bufCount * sizeOf(BufArg) }
             argsCopy := rtAlloc(argsBytes).cast(BufArg)
@@ -446,9 +696,8 @@ using #if target().isApple() {
             return .some(rec.addr().to(i64))
         }
 
-        selWait := unsafe { selRegisterName("waitUntilCompleted\0".asBytes().asPtr()) }
-        send0Void(cmdBuf, selCommit)
-        send0Void(cmdBuf, selWait)
+        send0Void(cmdBuf, unsafe { st.selCommit })
+        send0Void(cmdBuf, unsafe { st.selWait })
         finishMetalBuffers(paramBuf, mtlBufs, bufs, bufCount)
         return .some(0i64)
     }
@@ -899,6 +1148,7 @@ alloc :: fn(bytes: usize) -> Ptr(u8) {
 @contextless
 dealloc :: fn(ptr: Ptr(u8)) {
     #if target().isApple() && target().arch == .aarch64 {
+        evictCachedMtlBuf(ptr)
         buf := unsafe { Slice(u8).fromRaw(ptr, 0) }
         h := HeapAllocator.{}
         h.free(buf, unsafe { Align.fromLog2Unchecked(14u8) })
@@ -920,11 +1170,43 @@ memcpy :: fn(dst: Ptr(u8), src: Ptr(u8), bytes: usize) {
 // Streams & Synchronization
 // =============================================================================
 
+/// Begins a batched GPU command-buffer scope. Subsequent synchronous `gpu.launch` calls
+/// on zero-copy `gpu.Buf` allocations encode into a single shared command encoder until
+/// the matching [`endBatch`] commits and waits once.
+@contextless
+beginBatch :: fn() {
+    #if target().isApple() && target().arch == .aarch64 {
+        if metalState() is .some(st) {
+            unsafe { st.batchDepth = st.batchDepth + 1u32 }
+        }
+    }
+}
+
+/// Ends a batched GPU command-buffer scope, committing and waiting once when depth reaches 0.
+@contextless
+endBatch :: fn() {
+    #if target().isApple() && target().arch == .aarch64 {
+        if metalState() is .some(st) {
+            d := unsafe { st.batchDepth }
+            if d > 0u32 {
+                unsafe { st.batchDepth = d - 1u32 }
+                if d == 1u32 {
+                    flushMetalBatch(st)
+                }
+            }
+        }
+    }
+}
+
 /// Waits for all pending GPU launches to complete.
 @compiler(Gpu.rt.wait)
 @contextless
 wait :: fn() {
-    #if target().os == .linux || target().isWindows() {
+    #if target().isApple() && target().arch == .aarch64 {
+        if metalState() is .some(st) {
+            flushMetalBatch(st)
+        }
+    } else #if target().os == .linux || target().isWindows() {
         if cudaState() is .some(st) {
             p := unsafe { st.cuCtxSynchronize }
             if p.addr() != 0 {

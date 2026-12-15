@@ -186,6 +186,7 @@ struct Emitter<'a> {
     body: String,
     next: usize,
     multi: bool,
+    uses_mpp: bool,
     index: HashMap<BlockId, usize>,
     pad: String,
 }
@@ -224,11 +225,14 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         body: String::new(),
         next: 0,
         multi: blocks.len() > 1,
+        uses_mpp: false,
         index: blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect(),
         pad: "    ".into(),
     };
     if e.multi {
-        e.machine(&blocks)?;
+        if !e.try_structured(&blocks)? {
+            e.machine(&blocks)?;
+        }
     } else {
         e.block(blocks[0])?;
     }
@@ -237,7 +241,11 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         let _ = write!(args, ",\n    device uchar* b{i} [[buffer({})]]", i + 1);
     }
     args.push_str(",\n    uint3 tid3 [[thread_position_in_threadgroup]],\n    uint3 bid3 [[threadgroup_position_in_grid]],\n    uint lin [[thread_index_in_threadgroup]],\n    uint lane [[thread_index_in_simdgroup]]");
-    let mut source = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
+    let mut source = if e.uses_mpp {
+        String::from("// metal4\n#include <metal_stdlib>\n#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace metal;\nusing namespace mpp::tensor_ops;\n\n")
+    } else {
+        String::from("#include <metal_stdlib>\nusing namespace metal;\n\n")
+    };
     let _ = write!(source, "kernel void kernel_main(\n    {args}) {{\n{}{}{}}}\n", e.decls, e.prologue, e.body);
     let mut written = e.written;
     written.resize(e.used.len(), false);
@@ -302,11 +310,14 @@ pub fn emit_aot(
         body: String::new(),
         next: 0,
         multi: blocks.len() > 1,
+        uses_mpp: false,
         index: blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect(),
         pad: "    ".into(),
     };
     if e.multi {
-        e.machine(&blocks)?;
+        if !e.try_structured(&blocks)? {
+            e.machine(&blocks)?;
+        }
     } else {
         e.block(blocks[0])?;
     }
@@ -315,7 +326,11 @@ pub fn emit_aot(
         let _ = write!(args, ",\n    device uchar* b{i} [[buffer({})]]", i + 1);
     }
     args.push_str(",\n    uint3 tid3 [[thread_position_in_threadgroup]],\n    uint3 bid3 [[threadgroup_position_in_grid]],\n    uint3 tpg3 [[threads_per_threadgroup]],\n    uint3 gpg3 [[threadgroups_per_grid]],\n    uint lin [[thread_index_in_threadgroup]],\n    uint lane [[thread_index_in_simdgroup]]");
-    let mut source = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
+    let mut source = if e.uses_mpp {
+        String::from("// metal4\n#include <metal_stdlib>\n#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace metal;\nusing namespace mpp::tensor_ops;\n\n")
+    } else {
+        String::from("#include <metal_stdlib>\nusing namespace metal;\n\n")
+    };
     let _ = write!(source, "kernel void kernel_main(\n    {args}) {{\n{}{}{}}}\n", e.decls, e.prologue, e.body);
     let mut written = e.written;
     written.resize(e.used.len(), false);
@@ -526,6 +541,443 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// Attempts to emit a reducible CFG directly as structured `if`/`else`/`while (true)` loops
+    /// without a `pc` state-machine `switch`, enabling Metal's compiler to unroll and pipeline
+    /// inner loops. Returns `Ok(false)` (leaving emitter state clean) if the CFG is irreducible
+    /// or has multi-exit loops, so the caller falls back to `self.machine(blocks)`.
+    fn try_structured(&mut self, blocks: &[BlockId]) -> Result<bool, String> {
+        let n = blocks.len();
+        if n > 64 {
+            return Ok(false);
+        }
+        // 1. Build successor / predecessor lists.
+        let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, &b) in blocks.iter().enumerate() {
+            if let Some(term) = self.module.block_ops(b).last() {
+                for s in &self.module.op(term).successors {
+                    let Some(&ti) = self.index.get(&s.block) else {
+                        return Ok(false);
+                    };
+                    if !succs[i].contains(&ti) {
+                        succs[i].push(ti);
+                        preds[ti].push(i);
+                    }
+                }
+            }
+        }
+        // 2. Reachability from entry (0).
+        let mut reach = 1u64;
+        let mut stack = vec![0usize];
+        while let Some(u) = stack.pop() {
+            for &v in &succs[u] {
+                if (reach & (1u64 << v)) == 0 {
+                    reach |= 1u64 << v;
+                    stack.push(v);
+                }
+            }
+        }
+        // 3. Dominator bitsets (forward dataflow).
+        let all = reach;
+        let mut dom = vec![all; n];
+        dom[0] = 1u64;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for i in 1..n {
+                if (reach & (1u64 << i)) == 0 {
+                    continue;
+                }
+                let mut d = all;
+                for &p in &preds[i] {
+                    if (reach & (1u64 << p)) != 0 {
+                        d &= dom[p];
+                    }
+                }
+                d |= 1u64 << i;
+                if d != dom[i] {
+                    dom[i] = d;
+                    changed = true;
+                }
+            }
+        }
+        // 4. Identify loop headers (backedges u -> h where h dominates u) and verify reducibility.
+        let mut loop_body: Vec<u64> = vec![0u64; n];
+        let mut is_header = vec![false; n];
+        for u in 0..n {
+            if (reach & (1u64 << u)) == 0 {
+                continue;
+            }
+            for &v in &succs[u] {
+                if (dom[u] & (1u64 << v)) != 0 {
+                    // Natural backedge u -> v.
+                    is_header[v] = true;
+                    let mut body = (1u64 << v) | (1u64 << u);
+                    let mut work = vec![u];
+                    while let Some(w) = work.pop() {
+                        if w == v {
+                            continue;
+                        }
+                        for &p in &preds[w] {
+                            if (reach & (1u64 << p)) != 0 && (body & (1u64 << p)) == 0 {
+                                body |= 1u64 << p;
+                                work.push(p);
+                            }
+                        }
+                    }
+                    loop_body[v] |= body;
+                }
+            }
+        }
+        // Verify every edge entering a loop body targets the header (reducible).
+        for h in 0..n {
+            if !is_header[h] {
+                continue;
+            }
+            let body = loop_body[h];
+            for b in 0..n {
+                if b == h || (body & (1u64 << b)) == 0 {
+                    continue;
+                }
+                for &p in &preds[b] {
+                    if (reach & (1u64 << p)) != 0 && (body & (1u64 << p)) == 0 {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        // Find unique exit for each loop header (at most one exit target outside the loop body).
+        let mut loop_exit: Vec<Option<usize>> = vec![None; n];
+        for h in 0..n {
+            if !is_header[h] {
+                continue;
+            }
+            let body = loop_body[h];
+            let mut exits = Vec::new();
+            for b in 0..n {
+                if (body & (1u64 << b)) == 0 {
+                    continue;
+                }
+                for &s in &succs[b] {
+                    if (body & (1u64 << s)) == 0 && !exits.contains(&s) {
+                        exits.push(s);
+                    }
+                }
+            }
+            if exits.len() > 1 {
+                return Ok(false);
+            }
+            loop_exit[h] = exits.first().copied();
+            // Require header itself to be the conditional exit (standard `for`/`while` shape).
+            if let Some(ex) = loop_exit[h] {
+                if !succs[h].contains(&ex) {
+                    return Ok(false);
+                }
+            }
+        }
+        // 5. Post-dominators (on DAG with backedges removed) to find immediate merge blocks for `if`.
+        let mut pdom = vec![all; n];
+        let mut dag_exits = Vec::new();
+        for i in 0..n {
+            if (reach & (1u64 << i)) == 0 {
+                continue;
+            }
+            if succs[i].is_empty() {
+                pdom[i] = 1u64 << i;
+                dag_exits.push(i);
+            }
+        }
+        let mut pchanged = true;
+        while pchanged {
+            pchanged = false;
+            for i in 0..n {
+                if (reach & (1u64 << i)) == 0 || dag_exits.contains(&i) {
+                    continue;
+                }
+                let mut pd = all;
+                let mut any = false;
+                for &s in &succs[i] {
+                    if (dom[i] & (1u64 << s)) != 0 {
+                        continue; // skip backedge
+                    }
+                    pd &= pdom[s];
+                    any = true;
+                }
+                if !any {
+                    continue;
+                }
+                pd |= 1u64 << i;
+                if pd != pdom[i] {
+                    pdom[i] = pd;
+                    pchanged = true;
+                }
+            }
+        }
+        // Immediate post-dominator ipdom[i]: the strict post-dominator of i that is post-dominated by all others.
+        let mut ipdom: Vec<Option<usize>> = vec![None; n];
+        for i in 0..n {
+            let strict = pdom[i] & !(1u64 << i);
+            for cand in 0..n {
+                if (strict & (1u64 << cand)) != 0 && (pdom[cand] & strict) == strict {
+                    ipdom[i] = Some(cand);
+                    break;
+                }
+            }
+        }
+
+        // Snapshot emitter state so we can cleanly roll back on any unsupported edge.
+        let snap_values = self.values.clone();
+        let snap_swapped = self.swapped.clone();
+        let snap_used = self.used.clone();
+        let snap_written = self.written.clone();
+        let snap_params = self.params.clone();
+        let snap_param_values = self.param_values.clone();
+        let snap_prologue = self.prologue.clone();
+        let snap_decls = self.decls.clone();
+        let snap_body = self.body.clone();
+        let snap_next = self.next;
+        let snap_pad = self.pad.clone();
+
+        // Declare block arguments up front.
+        for &b in blocks {
+            let args: Vec<ValueId> = self.module.block(b).args.to_vec();
+            for a in args {
+                let ty = self.ty(self.module.value(a).ty)?;
+                let name = self.fresh();
+                let _ = writeln!(self.decls, "    {} {name};", ty.msl());
+                self.values.insert(a, Val::Scalar(name, ty));
+            }
+        }
+
+        let mut emitted = 0u64;
+        let ok = self.emit_structured_region(
+            blocks,
+            0,
+            None,
+            None,
+            &is_header,
+            &loop_exit,
+            &ipdom,
+            &mut emitted,
+            0,
+        )?;
+        if !ok {
+            self.values = snap_values;
+            self.swapped = snap_swapped;
+            self.used = snap_used;
+            self.written = snap_written;
+            self.params = snap_params;
+            self.param_values = snap_param_values;
+            self.prologue = snap_prologue;
+            self.decls = snap_decls;
+            self.body = snap_body;
+            self.next = snap_next;
+            self.pad = snap_pad;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn emit_edge_assigns(&mut self, op: OpId, succ_idx: usize) -> Result<(), String> {
+        let target = self.module.op(op).successors.get(succ_idx).ok_or("a branch with no target")?.clone();
+        let params: Vec<ValueId> = self.module.block(target.block).args.to_vec();
+        if params.len() != target.args.len() {
+            return Err("a branch with the wrong number of arguments".into());
+        }
+        if params.is_empty() {
+            return Ok(());
+        }
+        let mut temps = Vec::new();
+        for (u, p) in target.args.iter().zip(&params) {
+            let Val::Scalar(from, ty) = self.val(u.value)? else {
+                return Err("a pointer passed to a block".into());
+            };
+            let Some(Val::Scalar(to, _)) = self.values.get(p).cloned() else {
+                return Err("a block argument that is not a number".into());
+            };
+            let t = self.fresh();
+            self.line(format!("{} {t} = {from};", ty.msl()));
+            temps.push((to, t));
+        }
+        for (to, t) in temps {
+            self.line(format!("{to} = {t};"));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_structured_region(
+        &mut self,
+        blocks: &[BlockId],
+        mut cur: usize,
+        stop: Option<usize>,
+        loop_hdr: Option<usize>,
+        is_header: &[bool],
+        loop_exit: &[Option<usize>],
+        ipdom: &[Option<usize>],
+        emitted: &mut u64,
+        depth: usize,
+    ) -> Result<bool, String> {
+        if depth > 32 {
+            return Ok(false);
+        }
+        while Some(cur) != stop {
+            if (*emitted & (1u64 << cur)) != 0 {
+                return Ok(false);
+            }
+            *emitted |= 1u64 << cur;
+
+            // Natural loop header (when not already inside this header's body).
+            if is_header[cur] && loop_hdr != Some(cur) {
+                let exit = loop_exit[cur];
+                let hdr = cur;
+                self.line("while (true) {".into());
+                let saved_pad = self.pad.clone();
+                self.pad.push_str("    ");
+
+                let ops: Vec<OpId> = self.module.block_ops(blocks[hdr]).collect();
+                let Some((&term, body_ops)) = ops.split_last() else {
+                    return Ok(false);
+                };
+                for &op in body_ops {
+                    self.op(op)?;
+                }
+                match self.name_of(term) {
+                    "cf.cond_br" => {
+                        let (c, tc) = self.scalar(term, 0)?;
+                        if tc != Ty::Bool {
+                            return Err("cf.cond_br on something that is not a bool".into());
+                        }
+                        let t_blk = *self.index.get(&self.module.op(term).successors[0].block).ok_or("bad succ")?;
+                        let f_blk = *self.index.get(&self.module.op(term).successors[1].block).ok_or("bad succ")?;
+                        if Some(f_blk) == exit {
+                            self.line(format!("if (!({c})) {{"));
+                            self.pad.push_str("    ");
+                            self.emit_edge_assigns(term, 1)?;
+                            self.line("break;".into());
+                            self.pad.truncate(self.pad.len() - 4);
+                            self.line("}".into());
+                            self.emit_edge_assigns(term, 0)?;
+                            if t_blk != hdr
+                                && !self.emit_structured_region(blocks, t_blk, Some(hdr), Some(hdr), is_header, loop_exit, ipdom, emitted, depth + 1)?
+                            {
+                                return Ok(false);
+                            }
+                        } else if Some(t_blk) == exit {
+                            self.line(format!("if ({c}) {{"));
+                            self.pad.push_str("    ");
+                            self.emit_edge_assigns(term, 0)?;
+                            self.line("break;".into());
+                            self.pad.truncate(self.pad.len() - 4);
+                            self.line("}".into());
+                            self.emit_edge_assigns(term, 1)?;
+                            if f_blk != hdr
+                                && !self.emit_structured_region(blocks, f_blk, Some(hdr), Some(hdr), is_header, loop_exit, ipdom, emitted, depth + 1)?
+                            {
+                                return Ok(false);
+                            }
+                        } else {
+                            return Ok(false);
+                        }
+                    }
+                    "cf.br" => {
+                        let next = *self.index.get(&self.module.op(term).successors[0].block).ok_or("bad succ")?;
+                        self.emit_edge_assigns(term, 0)?;
+                        if next != hdr
+                            && !self.emit_structured_region(blocks, next, Some(hdr), Some(hdr), is_header, loop_exit, ipdom, emitted, depth + 1)?
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+
+                self.pad = saved_pad;
+                self.line("}".into());
+                match exit {
+                    Some(ex) => {
+                        cur = ex;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+
+            // Straight-line block or branch.
+            let ops: Vec<OpId> = self.module.block_ops(blocks[cur]).collect();
+            let Some((&term, body_ops)) = ops.split_last() else {
+                return Ok(false);
+            };
+            for &op in body_ops {
+                self.op(op)?;
+            }
+            match self.name_of(term) {
+                "gpu.terminator" | "cf.panic" => {
+                    self.line("return;".into());
+                    break;
+                }
+                "cf.br" => {
+                    let next = *self.index.get(&self.module.op(term).successors[0].block).ok_or("bad succ")?;
+                    self.emit_edge_assigns(term, 0)?;
+                    if Some(next) == loop_hdr {
+                        // Backedge to enclosing loop header: natural end of loop body.
+                        break;
+                    }
+                    if Some(next) == stop {
+                        break;
+                    }
+                    cur = next;
+                }
+                "cf.cond_br" => {
+                    let (c, tc) = self.scalar(term, 0)?;
+                    if tc != Ty::Bool {
+                        return Err("cf.cond_br on something that is not a bool".into());
+                    }
+                    let t_blk = *self.index.get(&self.module.op(term).successors[0].block).ok_or("bad succ")?;
+                    let f_blk = *self.index.get(&self.module.op(term).successors[1].block).ok_or("bad succ")?;
+                    let merge = ipdom[cur].or(stop);
+
+                    let t_has_body = Some(t_blk) != merge && Some(t_blk) != loop_hdr;
+                    let f_has_body = Some(f_blk) != merge && Some(f_blk) != loop_hdr;
+                    let t_has_args = !self.module.op(term).successors[0].args.is_empty();
+                    let f_has_args = !self.module.op(term).successors[1].args.is_empty();
+
+                    self.line(format!("if ({c}) {{"));
+                    self.pad.push_str("    ");
+                    self.emit_edge_assigns(term, 0)?;
+                    if t_has_body
+                        && !self.emit_structured_region(blocks, t_blk, merge, loop_hdr, is_header, loop_exit, ipdom, emitted, depth + 1)?
+                    {
+                        return Ok(false);
+                    }
+                    self.pad.truncate(self.pad.len() - 4);
+                    if f_has_body || f_has_args {
+                        self.line("} else {".into());
+                        self.pad.push_str("    ");
+                        self.emit_edge_assigns(term, 1)?;
+                        if f_has_body
+                            && !self.emit_structured_region(blocks, f_blk, merge, loop_hdr, is_header, loop_exit, ipdom, emitted, depth + 1)?
+                        {
+                            return Ok(false);
+                        }
+                        self.pad.truncate(self.pad.len() - 4);
+                    }
+                    self.line("}".into());
+                    let _ = t_has_args;
+                    match merge {
+                        Some(m) if Some(m) != stop && Some(m) != loop_hdr => cur = m,
+                        _ => break,
+                    }
+                }
+                _ => {
+                    self.op(term)?;
+                    break;
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// The blocks as a loop over a `switch` on the one to run.
     fn machine(&mut self, blocks: &[BlockId]) -> Result<(), String> {
         for &b in blocks {
@@ -613,13 +1065,39 @@ impl Emitter<'_> {
     }
 
     fn constant(&self, v: ValueId) -> Option<u64> {
+        self.constant_depth(v, 0)
+    }
+
+    fn constant_depth(&self, v: ValueId, depth: u32) -> Option<u64> {
+        if depth > 8 {
+            return None;
+        }
         let ValueDef::OpResult { op } = self.module.value(v).def else {
             return None;
         };
-        if self.name_of(op) != "arith.constant" {
-            return None;
+        let d = self.module.op(op);
+        match self.name_of(op) {
+            "arith.constant" => int_of(self.ctx, self.module, attr_of(self.ctx, self.module, op, "value")?)?.try_into().ok(),
+            "arith.index_cast" | "arith.index_castui" | "arith.extui" | "arith.extsi" | "arith.trunci" => {
+                self.constant_depth(d.operands.first()?.value, depth + 1)
+            }
+            "arith.muli" => {
+                let a = self.constant_depth(d.operands.first()?.value, depth + 1)?;
+                let b = self.constant_depth(d.operands.get(1)?.value, depth + 1)?;
+                a.checked_mul(b)
+            }
+            "arith.addi" => {
+                let a = self.constant_depth(d.operands.first()?.value, depth + 1)?;
+                let b = self.constant_depth(d.operands.get(1)?.value, depth + 1)?;
+                a.checked_add(b)
+            }
+            "arith.shli" => {
+                let a = self.constant_depth(d.operands.first()?.value, depth + 1)?;
+                let b = self.constant_depth(d.operands.get(1)?.value, depth + 1)?;
+                a.checked_shl(b.try_into().ok()?)
+            }
+            _ => None,
         }
-        int_of(self.ctx, self.module, attr_of(self.ctx, self.module, op, "value")?)?.try_into().ok()
     }
 
     fn mark_written(&mut self, slot: Option<usize>) {
@@ -1404,6 +1882,42 @@ impl Emitter<'_> {
         let (a, b, c) = (format!("(({} float*){ap})", asp.word()), format!("(({} float*){bp})", bsp.word()), format!("(({} float*){cp})", csp.word()));
         let p = self.pad.clone();
         let (i, j, t) = (self.fresh(), self.fresh(), self.fresh());
+        if attr_text(self.ctx, self.module, op, "units").as_deref() == Some("mpp") {
+            let tm = attr_of(self.ctx, self.module, op, "tile_m")
+                .and_then(|a| int_of(self.ctx, self.module, a))
+                .filter(|v| *v > 0)
+                .unwrap_or(64);
+            let tn = attr_of(self.ctx, self.module, op, "tile_n")
+                .and_then(|a| int_of(self.ctx, self.module, a))
+                .filter(|v| *v > 0)
+                .unwrap_or(32);
+            let sg = attr_of(self.ctx, self.module, op, "simd_groups")
+                .and_then(|a| int_of(self.ctx, self.module, a))
+                .filter(|v| *v > 0)
+                .unwrap_or(4);
+            self.uses_mpp = true;
+            let (ta, tb, tc, ma, mb, mc, mop) = (
+                self.fresh(),
+                self.fresh(),
+                self.fresh(),
+                self.fresh(),
+                self.fresh(),
+                self.fresh(),
+                self.fresh(),
+            );
+            self.line(format!(
+                "tensor<device float, dextents<int32_t, 2>, tensor_inline> {ta}((device float*){ap}, dextents<int32_t, 2>({k}, {m}));\n\
+                 {p}tensor<device float, dextents<int32_t, 2>, tensor_inline> {tb}((device float*){bp}, dextents<int32_t, 2>({n}, {k}));\n\
+                 {p}tensor<device float, dextents<int32_t, 2>, tensor_inline> {tc}((device float*){cp}, dextents<int32_t, 2>({n}, {m}));\n\
+                 {p}constexpr auto {mop}_desc = matmul2d_descriptor({tm}, {tn}, static_cast<int>(dynamic_extent), false, false, false, matmul2d_descriptor::mode::multiply);\n\
+                 {p}matmul2d<{mop}_desc, execution_simdgroups<{sg}>> {mop};\n\
+                 {p}auto {ma} = {ta}.slice(0, bid3.y * {tm});\n\
+                 {p}auto {mb} = {tb}.slice(bid3.x * {tn}, 0);\n\
+                 {p}auto {mc} = {tc}.slice(bid3.x * {tn}, bid3.y * {tm});\n\
+                 {p}{mop}.run({ma}, {mb}, {mc});"
+            ));
+            return Ok(());
+        }
         if attr_text(self.ctx, self.module, op, "units").as_deref() == Some("tensor") {
             if m % 8 != 0 || n % 8 != 0 || k % 8 != 0 || self.kernel.block != [32, 1, 1] {
                 return Err("tensor units on Metal: a tile of multiples of 8, by a block of one simdgroup (32 × 1 × 1 threads)".into());
