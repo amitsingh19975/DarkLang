@@ -3909,6 +3909,18 @@ impl<'a> Desugarer<'a> {
                                 cs.param_decls.push((pat, param_idx, pty));
                                 cs.param_decls.push((p, param_idx, pty));
                             }
+                            K::Insert => {
+                                if let Some(splices) = self.splices
+                                    && let Ok(idx) = splices.binary_search_by_key(&pat, |&(k, _)| k)
+                                    && let crate::check::side::SpliceValue::CallerNode { node: caller_pat, .. } =
+                                        splices[idx].1
+                                {
+                                    let cs = child.closure_state.as_mut().unwrap();
+                                    cs.param_decls.push((caller_pat, param_idx, pty));
+                                    cs.param_decls.push((pat, param_idx, pty));
+                                    cs.param_decls.push((p, param_idx, pty));
+                                }
+                            }
                             K::Wildcard => {}
                             _ => {
                                 let pv = child.node(Kind::Param(param_idx), pty, pat);

@@ -87,7 +87,7 @@ impl<'a> Checker<'a> {
             return Ok(());
         }
         match t.kind(p) {
-            K::Wildcard | K::PatBind => {}
+            K::Wildcard | K::PatBind | K::Insert => {}
             K::PatValue => {
                 let lit = t.child(p, 0);
                 let fits = self.pat_value_fits(p, lit, ty)?;
@@ -206,7 +206,7 @@ impl<'a> Checker<'a> {
     fn irrefutable(&self, p: NodeId) -> bool {
         let t = self.tree;
         match t.kind(p) {
-            K::Wildcard | K::PatBind => true,
+            K::Wildcard | K::PatBind | K::Insert => true,
             K::PatTuple => t.nodes(p).all(|e| self.irrefutable(e)),
             K::PatStruct => t.nodes(p).skip(1).all(|f| self.irrefutable(f)),
             K::PatField => {

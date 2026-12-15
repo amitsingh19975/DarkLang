@@ -158,7 +158,12 @@ impl<'a> FnCx<'a> {
                     };
                     fn_inputs.push(pt);
                 }
-                let ret_tys: SmallVec<[Ty; 1]> = match fh.result {
+                let effective_res = if fh.result_bound.is_some() {
+                    self.s.opaque_returns.get(&f).map(|r| *r)
+                } else {
+                    fh.result
+                };
+                let ret_tys: SmallVec<[Ty; 1]> = match effective_res {
                     Some(r) => match self.ir(lw, n, r)? {
                         Some(_) if super::types::result_mode_by_ptr(self.s, self.stages, fh, r, self.comptime_vm) => {
                             smallvec::smallvec![b.ptr()]

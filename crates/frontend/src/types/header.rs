@@ -1530,7 +1530,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                 } else {
                     Box::new([])
                 };
-                Some(f.s.types.intern(Type::SomeFn { owner: e, args: sf_args, closure: None, params: fp, result: fr }))
+                Some(f.s.types.intern(Type::SomeFn { owner: e, args: sf_args, closure: None, quote_id: 0, params: fp, result: fr }))
             } else {
                 Some(raw_res)
             }

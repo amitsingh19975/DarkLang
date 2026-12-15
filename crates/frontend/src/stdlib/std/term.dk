@@ -463,6 +463,233 @@ showCursor :: fn(w: inout Dyn(Writer), caps: Capabilities) {
     }
 }
 
+/// Switches the terminal to the alternate screen buffer (no-op if `!caps.isTty`).
+enterAltScreen :: fn(w: inout Dyn(Writer), caps: Capabilities) {
+    if caps.isTty {
+        w.writeStr("\x1b[?1049h")
+    }
+}
+
+/// Returns from the alternate screen buffer to the normal terminal screen (no-op if `!caps.isTty`).
+leaveAltScreen :: fn(w: inout Dyn(Writer), caps: Capabilities) {
+    if caps.isTty {
+        w.writeStr("\x1b[?1049l")
+    }
+}
+
+/// Clears the entire terminal screen and moves the cursor to row 1, column 1 (no-op if `!caps.isTty`).
+clearScreen :: fn(w: inout Dyn(Writer), caps: Capabilities) {
+    if caps.isTty {
+        w.writeStr("\x1b[2J\x1b[H")
+    }
+}
+
+/// Moves the terminal cursor to row 1, column 1 without clearing (no-op if `!caps.isTty`).
+moveHome :: fn(w: inout Dyn(Writer), caps: Capabilities) {
+    if caps.isTty {
+        w.writeStr("\x1b[H")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Interactive Raw Mode & Keyboard Input
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Decoded terminal keyboard event returned by [`pollKey`].
+Key :: enum {
+    /// Printable ASCII byte (e.g. `'q'`, `'j'`, `'k'`, `' '`).
+    char(u8),
+    /// Up arrow (`\x1b[A`).
+    up,
+    /// Down arrow (`\x1b[B`).
+    down,
+    /// Right arrow (`\x1b[C`).
+    right,
+    /// Left arrow (`\x1b[D`).
+    left,
+    /// Enter / Return (`\r` or `\n`).
+    enter,
+    /// Standalone Escape key (`\x1b`).
+    esc,
+    /// Tab key (`\t`).
+    tab,
+    /// Shift-Tab (`\x1b[Z`).
+    backTab,
+    /// Backspace / Delete (`0x7f` or `0x08`).
+    backspace,
+    /// Control-C (`0x03`).
+    ctrlC,
+    /// Unrecognized control byte or escape sequence.
+    other,
+}
+
+/// RAII guard that puts standard input into raw (unbuffered, no-echo) terminal mode and restores
+/// the previous terminal settings automatically when dropped.
+RawMode :: struct {
+    /// Whether raw mode was successfully activated and needs restoration.
+    active: bool,
+    /// Saved POSIX `struct termios` snapshot (128 bytes aligned to 8 bytes).
+    savedPosix: [16]u64,
+    /// Saved Windows console input mode flags.
+    savedWinMode: u32,
+}
+
+extend RawMode {
+    /// Enters raw mode on standard input if it is a TTY; returns an inactive guard otherwise.
+    enter :: fn() -> RawMode {
+        guard := RawMode.{
+            active = false,
+            savedPosix = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
+            savedWinMode = 0u32,
+        }
+        #if target().isUnix() && info().linkLibc {
+            stdinFd := BorrowedFd.stdin()
+            if !stdinFd.isTerminal() {
+                return guard
+            }
+            fd := stdinFd.raw()
+            savedPtr := Ptr.of(guard.savedPosix).cast(u8)
+            if unsafe { raw.tcgetattr(fd, savedPtr) } != 0i32 {
+                return guard
+            }
+            rawState := guard.savedPosix
+            rawPtr := Ptr.of(rawState).cast(u8)
+            unsafe {
+                raw.cfmakeraw(rawPtr)
+                if raw.tcsetattr(fd, raw.TCSANOW, rawPtr) == 0i32 {
+                    guard.active = true
+                }
+            }
+            return guard
+        } else #if target().isWindows() {
+            h := unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) }
+            mode: u32 = 0u32
+            if unsafe { raw.GetConsoleMode(h, Ptr.of(mode)) } != 0i32 {
+                guard.savedWinMode = mode
+                // Clear ENABLE_PROCESSED_INPUT (0x1) | ENABLE_LINE_INPUT (0x2) | ENABLE_ECHO_INPUT (0x4),
+                // enable ENABLE_VIRTUAL_TERMINAL_INPUT (0x200).
+                rawMode := (mode & ~0x7u32) | 0x200u32
+                if unsafe { raw.SetConsoleMode(h, rawMode) } != 0i32 {
+                    guard.active = true
+                }
+            }
+            return guard
+        } else {
+            return guard
+        }
+    }
+
+    /// Restores the saved terminal attributes immediately (idempotent).
+    restore :: fn(inout self) {
+        if !self.active {
+            return
+        }
+        self.active = false
+        #if target().isUnix() && info().linkLibc {
+            fd := BorrowedFd.stdin().raw()
+            savedPtr := Ptr.of(self.savedPosix).cast(u8)
+            unsafe {
+                _ = raw.tcsetattr(fd, raw.TCSANOW, savedPtr)
+            }
+        } else #if target().isWindows() {
+            h := unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) }
+            unsafe {
+                _ = raw.SetConsoleMode(h, self.savedWinMode)
+            }
+        }
+    }
+}
+
+extend RawMode: Drop {
+    drop :: fn(inout self) {
+        self.restore()
+    }
+}
+
+/// Polls standard input for a single [`Key`] event, waiting at most [`timeoutMs`] milliseconds.
+///
+/// Returns `.none` if no key arrives before the timeout expires or if stdin is not ready.
+pollKey :: fn(timeoutMs: i32) -> Option(Key) {
+    #if target().isUnix() && info().linkLibc {
+        fd := BorrowedFd.stdin().raw()
+        b := readStdinByte(fd, timeoutMs)
+        first := match b {
+            .some(v) => v,
+            .none => return .none,
+        }
+        if first == 0x03u8 {
+            return .some(.ctrlC)
+        }
+        if first == 0x0du8 || first == 0x0au8 {
+            return .some(.enter)
+        }
+        if first == 0x09u8 {
+            return .some(.tab)
+        }
+        if first == 0x7fu8 || first == 0x08u8 {
+            return .some(.backspace)
+        }
+        if first == 0x1bu8 {
+            // Check for an ANSI escape sequence (`\x1b[...`) with a short 10ms follow-up poll.
+            next := match readStdinByte(fd, 10i32) {
+                .some(v) => v,
+                .none => return .some(.esc),
+            }
+            if next == b'[' {
+                code := match readStdinByte(fd, 10i32) {
+                    .some(v) => v,
+                    .none => return .some(.esc),
+                }
+                if code == b'A' {
+                    return .some(.up)
+                }
+                if code == b'B' {
+                    return .some(.down)
+                }
+                if code == b'C' {
+                    return .some(.right)
+                }
+                if code == b'D' {
+                    return .some(.left)
+                }
+                if code == b'Z' {
+                    return .some(.backTab)
+                }
+                return .some(.other)
+            }
+            return .some(.other)
+        }
+        if first >= 0x20u8 && first < 0x7fu8 {
+            return .some(.char(first))
+        }
+        return .some(.other)
+    } else {
+        _ = timeoutMs
+        return .none
+    }
+}
+
+@private(file)
+readStdinByte :: fn(fd: i32, timeoutMs: i32) -> Option(u8) {
+    #if target().isUnix() && info().linkLibc {
+        pfd := raw.PollFd.{ fd = fd, events = raw.POLLIN, revents = 0i16 }
+        ready := unsafe { raw.poll(Ptr.of(pfd), 1u32, timeoutMs) }
+        if ready <= 0i32 {
+            return .none
+        }
+        buf: u8 = 0u8
+        n := unsafe { raw.read(fd, Ptr.of(buf), 1usize) }
+        if n == 1isize {
+            return .some(buf)
+        }
+        return .none
+    } else {
+        _ = fd
+        _ = timeoutMs
+        return .none
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Private Helpers
 // ---------------------------------------------------------------------------------------------------------------------

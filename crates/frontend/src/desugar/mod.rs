@@ -538,6 +538,15 @@ impl<'a> Desugarer<'a> {
                     ty,
                     addressable: false,
                 });
+                if let Some(caller) = self.quote_frames.first()
+                    && caller.scope != self.current_scope
+                {
+                    push_unique(OuterSource {
+                        key: OuterKey::Local(caller.scope, decl),
+                        ty,
+                        addressable: false,
+                    });
+                }
             }
             for &src in &cs.available_outer {
                 push_unique(src);

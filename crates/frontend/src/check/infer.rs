@@ -601,10 +601,10 @@ impl<'a> Checker<'a> {
                 let r = self.params_to_deferred(result, owner);
                 types.intern(Type::Fn { params: out, result: r, thin, contextless })
             }
-            Type::SomeFn { owner: sf_owner, args, closure, params, result } => {
+            Type::SomeFn { owner: sf_owner, args, closure, quote_id, params, result } => {
                 let out: Box<[TypeId]> = params.iter().map(|&p| self.params_to_deferred(p, owner)).collect();
                 let r = self.params_to_deferred(result, owner);
-                types.intern(Type::SomeFn { owner: sf_owner, args, closure, params: out, result: r })
+                types.intern(Type::SomeFn { owner: sf_owner, args, closure, quote_id, params: out, result: r })
             }
             _ => ty,
         }

@@ -1,15 +1,27 @@
-//! Declarative SwiftUI-like TUI dashboard built with `some View` and generic `FromBlock`.
+//! Interactive SwiftUI-like TUI dashboard built with `some View`, `FromBlock` (including
+//! `if/else` and `for ... in ...`), reactive state, and raw-mode keyboard input.
 //!
 //! Run with:
 //!   cd examples/tui && dark run
 
-use .ui.{ View, VStack, HStack, Panel, ForEach, Text, Badge, ProgressBar, Divider, render }
+use .ui.{
+    View,
+    Event,
+    VStack,
+    HStack,
+    Panel,
+    Text,
+    Badge,
+    ProgressBar,
+    Divider,
+    runApp,
+}
 term :: use std.term
 
 Service :: struct {
     name: str,
-    status: str,
-    color: term.Color,
+    healthy: bool,
+    selected: bool,
 }
 
 Metric :: struct {
@@ -18,58 +30,171 @@ Metric :: struct {
     color: term.Color,
 }
 
-headerPanel :: fn() -> some View =
+AppState :: struct {
+    selected: usize,
+    showAlerts: bool,
+    paused: bool,
+    tick: usize,
+    services: [4]Service,
+    metrics: [4]Metric,
+}
+
+headerPanel :: fn(paused: bool) -> some View =
     Panel(title = "Dark TUI  •  SwiftUI-style some View + FromBlock", accent = .cyan) {
-        Text("Zero-Vec static view tree compiled at comptime via FromBlock").bold()
-        Text("Supports some View, VStack, HStack, Panel, ForEach, if/else, modifiers").dim()
+        Text("Zero-Vec static view tree compiled at comptime via FromBlock (if/else + for-in)").bold()
+        if paused {
+            Text("Status: PAUSED  •  Press [Space/p] to resume live telemetry").fg(.yellow)
+        } else {
+            Text("Status: LIVE    •  Use [↑/↓ j/k] select, [Enter/r] toggle, [a] alerts, [q] quit").dim()
+        }
     }
 
-alertsSection :: fn(showAlerts: bool) -> some View =
+alertsSection :: fn(showAlerts: bool, degradedCount: usize) -> some View =
     VStack(spacing = 1) {
         if showAlerts {
             Divider(title = "Recent Events", color = .magenta)
             Panel(title = "Alerts", accent = .magenta, border = .light) {
-                notice := "cache-node p99 latency above 120ms"
-                Badge("WARN", notice, .yellow)
+                if degradedCount > 0usize {
+                    notice := "One or more services are in WARN state — press [Enter] to recover"
+                    Badge("WARN", notice, .yellow)
+                } else {
+                    Badge(" OK ", "All services healthy — zero active incidents", .green)
+                }
                 Badge("INFO", "zero-color async reactor running on 4 shards", .cyan)
             }
         }
     }
 
-main :: fn() {
-    services := [
-        Service.{ name = "api-gateway", status = "OK  ", color = .green },
-        Service.{ name = "worker-pool", status = "OK  ", color = .green },
-        Service.{ name = "cache-node", status = "WARN", color = .yellow },
-        Service.{ name = "search-idx", status = "OK  ", color = .green },
-    ]
+dashboardView :: fn(state: in AppState) -> some View {
+    degraded: usize = 0usize
+    i: usize = 0usize
+    while i < 4usize {
+        if !state.services[i].healthy {
+            degraded += 1usize
+        }
+        i += 1usize
+    }
 
-    metrics := [
-        Metric.{ label = "CPU", percent = 42, color = .green },
-        Metric.{ label = "Memory", percent = 71, color = .yellow },
-        Metric.{ label = "Disk", percent = 28, color = .cyan },
-        Metric.{ label = "Net IO", percent = 86, color = .red },
-    ]
-
-    root := VStack(spacing = 1) {
-        headerPanel()
+    return VStack(spacing = 1) {
+        headerPanel(state.paused)
 
         HStack(spacing = 2) {
             Panel(title = "Services", accent = .green) {
-                ForEach(services.asSlice()) { |svc|
-                    Badge(svc.status, svc.name, svc.color)
+                for svc in state.services.asSlice() {
+                    if svc.selected {
+                        if svc.healthy {
+                            Badge("> OK ", svc.name, .cyan)
+                        } else {
+                            Badge(">WARN", svc.name, .red, fgColor = .white)
+                        }
+                    } else {
+                        if svc.healthy {
+                            Badge("  OK ", svc.name, .green)
+                        } else {
+                            Badge(" WARN", svc.name, .yellow)
+                        }
+                    }
                 }
             }
 
             Panel(title = "Resources", accent = .yellow) {
-                ForEach(metrics.asSlice()) { |m|
+                for m in state.metrics.asSlice() {
                     ProgressBar(m.label, m.percent, color = m.color, barWidth = 14)
                 }
             }
         }
 
-        alertsSection(showAlerts = true)
+        alertsSection(state.showAlerts, degraded)
+    }
+}
+
+stepMetric :: fn(val: usize, delta: usize, lo: usize, hi: usize) -> usize {
+    span := hi - lo + 1usize
+    return lo + ((val - lo + delta) % span)
+}
+
+metricColor :: fn(pct: usize) -> term.Color {
+    if pct >= 80usize {
+        return .red
+    }
+    if pct >= 60usize {
+        return .yellow
+    }
+    if pct >= 40usize {
+        return .green
+    }
+    return .cyan
+}
+
+handleEvent :: fn(state: inout AppState, ev: Event) -> bool {
+    match ev {
+        .key(k) => match k {
+            .esc => return false,
+            .char(b) => {
+                if b == b'q' || b == b'Q' {
+                    return false
+                }
+                if b == b'j' {
+                    state.selected = (state.selected + 1usize) % 4usize
+                } else if b == b'k' {
+                    state.selected = (state.selected + 3usize) % 4usize
+                } else if b == b'a' {
+                    state.showAlerts = !state.showAlerts
+                } else if b == b'p' || b == b' ' {
+                    state.paused = !state.paused
+                } else if b == b'r' {
+                    state.services[state.selected].healthy = !state.services[state.selected].healthy
+                }
+            },
+            .down => state.selected = (state.selected + 1usize) % 4usize,
+            .up => state.selected = (state.selected + 3usize) % 4usize,
+            .enter => {
+                state.services[state.selected].healthy = !state.services[state.selected].healthy
+            },
+            _ => {},
+        },
+        .tick => {
+            if !state.paused {
+                state.tick += 1usize
+                state.metrics[0].percent = stepMetric(state.metrics[0].percent, 7usize, 22usize, 88usize)
+                state.metrics[1].percent = stepMetric(state.metrics[1].percent, 3usize, 48usize, 85usize)
+                state.metrics[2].percent = stepMetric(state.metrics[2].percent, 5usize, 18usize, 62usize)
+                state.metrics[3].percent = stepMetric(state.metrics[3].percent, 9usize, 30usize, 96usize)
+                j: usize = 0usize
+                while j < 4usize {
+                    state.metrics[j].color = metricColor(state.metrics[j].percent)
+                    j += 1usize
+                }
+            }
+        },
+    }
+    idx: usize = 0usize
+    while idx < 4usize {
+        state.services[idx].selected = idx == state.selected
+        idx += 1usize
+    }
+    return true
+}
+
+main :: fn() {
+    state := AppState.{
+        selected = 2usize,
+        showAlerts = true,
+        paused = false,
+        tick = 0usize,
+        services = [
+            Service.{ name = "api-gateway", healthy = true, selected = false },
+            Service.{ name = "worker-pool", healthy = true, selected = false },
+            Service.{ name = "cache-node", healthy = false, selected = true },
+            Service.{ name = "search-idx", healthy = true, selected = false },
+        ],
+        metrics = [
+            Metric.{ label = "CPU", percent = 42usize, color = .green },
+            Metric.{ label = "Memory", percent = 71usize, color = .yellow },
+            Metric.{ label = "Disk", percent = 28usize, color = .cyan },
+            Metric.{ label = "Net IO", percent = 86usize, color = .red },
+        ],
     }
 
-    render(root, width = 76)
+    runApp(&state, dashboardView, handleEvent, tickMs = 300i32, width = 76usize)
 }

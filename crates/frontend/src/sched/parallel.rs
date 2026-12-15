@@ -1095,6 +1095,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             instance: instance.clone(),
             walk: &mut walk,
             quote_splices: None,
+            quote_id: 0,
             outer_sides: SmallVec::new(),
             ct_locals: &[],
             callsite_scope: None,

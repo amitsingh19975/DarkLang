@@ -380,6 +380,10 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
+        let quote_id = {
+            static NEXT_QUOTE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+            NEXT_QUOTE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        };
         let keys = {
             let mut sub = Checker {
                 s: self.s,
@@ -398,6 +402,7 @@ impl<'a> Checker<'a> {
                 instance: None,
                 walk: &mut quote_walk,
                 quote_splices: Some(&checked_splices),
+                quote_id,
                 outer_sides: SmallVec::new(),
                 ct_locals: &[],
                 callsite_scope,
@@ -1077,6 +1082,7 @@ impl<'a> Checker<'a> {
                 instance: self.instance.clone(),
                 walk: &mut sub_walk,
                 quote_splices: self.quote_splices,
+                quote_id: self.quote_id,
                 outer_sides,
                 ct_locals: &all_ct,
                 callsite_scope: self.callsite_scope,

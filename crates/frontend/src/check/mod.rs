@@ -659,6 +659,9 @@ pub struct Checker<'a> {
     pub walk: &'a mut Walk,
     /// Active splice table while checking an expanded `#code { ... }` quote (`None` for ordinary bodies).
     pub(crate) quote_splices: Option<&'a [(NodeId, side::SpliceValue)]>,
+    /// Unique non-zero ID for the active `#code` quote expansion (0 outside quotes),
+    /// disambiguating multiple closures expanded from the same quote CST node.
+    pub(crate) quote_id: u32,
     /// Enclosing function/block `Side` tables when checking an unrolled `#match` / `#for` body in the same file.
     pub(crate) outer_sides: SmallVec<[&'a Side; 2]>,
     /// Compile-time variables bound by enclosing `#match` arms or `#for` clauses (`(name, value, ty)`).

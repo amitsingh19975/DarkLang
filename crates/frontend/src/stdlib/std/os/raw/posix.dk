@@ -1017,3 +1017,36 @@ sendto :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32, destAddr: Ptr(u8
 @noexit
 @extern(libc, name = "recvfrom", cc = .c)
 recvfrom :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32, srcAddr: Ptr(u8), addrlen: Ptr(u32)) -> isize
+
+// MARK: POSIX Terminal Control (`termios`)
+
+/// Apply terminal attribute changes immediately (`TCSANOW`).
+TCSANOW :: 0i32
+
+/// Reads the terminal attributes of [`fd`] into [`termios`] (`tcgetattr`).
+///
+/// > [!SAFETY]
+/// > [`termios`] must point to a writable buffer large enough and properly aligned for the
+/// > platform's `struct termios` (128 bytes aligned to 8 bytes is sufficient on all POSIX platforms).
+@unsafe
+@noexit
+@extern(libc, name = "tcgetattr", cc = .c)
+tcgetattr :: fn(fd: i32, termios: Ptr(u8)) -> i32
+
+/// Applies terminal attributes from [`termios`] to [`fd`] using [`optionalActions`] (`tcsetattr`).
+///
+/// > [!SAFETY]
+/// > [`termios`] must point to a valid initialized `struct termios` buffer.
+@unsafe
+@noexit
+@extern(libc, name = "tcsetattr", cc = .c)
+tcsetattr :: fn(fd: i32, optionalActions: i32, termios: Ptr(u8)) -> i32
+
+/// Configures [`termios`] for raw unbuffered terminal input/output (`cfmakeraw`).
+///
+/// > [!SAFETY]
+/// > [`termios`] must point to a valid initialized `struct termios` buffer.
+@unsafe
+@noexit
+@extern(libc, name = "cfmakeraw", cc = .c)
+cfmakeraw :: fn(termios: Ptr(u8))

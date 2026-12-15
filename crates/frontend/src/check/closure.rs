@@ -1754,7 +1754,20 @@ impl<'a> Checker<'a> {
             return Ok(None);
         }
         let params: Box<[TypeId]> = h.params.iter().map(|p| p.ty).collect();
-        let result = h.result.unwrap_or_else(|| self.unit());
+        let result = if h.result_bound.is_some() {
+            if let Some(ty) = self.s.opaque_returns.get(&f).map(|r| *r) {
+                ty
+            } else {
+                let key = self.stages.key(crate::units::UnitId::Entity(f), crate::units::EntityStage::Body);
+                let (done, failed) = self.stages.status(key);
+                if !done && !failed {
+                    return Err(Visit::Wait(key));
+                }
+                self.s.opaque_returns.get(&f).map(|r| *r).unwrap_or_else(|| self.s.types.error())
+            }
+        } else {
+            h.result.unwrap_or_else(|| self.unit())
+        };
         Ok(Some(self.s.types.intern(Type::Fn { params, result, thin: false, contextless: h.contextless })))
     }
 

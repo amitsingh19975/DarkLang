@@ -24,6 +24,19 @@ impl Parser<'_> {
     pub(super) fn pattern_one(&mut self) -> NodeId {
         let m = self.mark();
         match self.kind() {
+            Tok::Hash
+                if self.kind_at(self.pos + 1) == Tok::Identifier
+                    && self.word_at(self.pos + 1) == Some(self.w.insert)
+                    && self.kind_at(self.pos + 2) == Tok::LParen
+                    && self.glued(self.pos + 2) =>
+            {
+                self.bump();
+                self.bump();
+                self.within(true, |p| {
+                    p.expr();
+                });
+                self.finish(m, K::Insert)
+            }
             Tok::Identifier if self.at_word(self.w.wildcard) => self.leaf(K::Wildcard),
             Tok::Operator
                 if self.op_is(self.pos, self.w.amp)

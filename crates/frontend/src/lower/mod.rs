@@ -1073,7 +1073,7 @@ impl Lowerer {
         if let Some(cached) = self.some_fn_layouts.get(&ty) {
             return Ok(cached.clone());
         }
-        let crate::types::ty::Type::SomeFn { owner, args, closure, params, result } = s.types.get(ty).clone() else {
+        let crate::types::ty::Type::SomeFn { owner, args, closure, params, result, .. } = s.types.get(ty).clone() else {
             return Err("expected `some fn` type".to_owned());
         };
         let owner_inst = if args.is_empty() {
@@ -1121,22 +1121,28 @@ impl Lowerer {
             sym_prefix: &str,
             owner: EntityId,
             closure: Option<crate::syntax::NodeId>,
+            target_ty: TypeId,
+            exact_ty: bool,
         ) -> Option<(String, &'a crate::desugar::core::ClosureBody)> {
             for node in &core.nodes {
                 if let crate::desugar::core::Kind::MakeClosure { closure: idx, .. } = node.kind {
-                    let matches = match closure {
-                        Some(cl_node) => {
-                            node.at == cl_node
-                                || matches!(
-                                    s.types.get(node.ty),
-                                    crate::types::ty::Type::SomeFn { owner: o, closure: c, .. }
-                                    if *o == owner && *c == Some(cl_node)
-                                )
+                    let matches = if exact_ty {
+                        node.ty == target_ty
+                    } else {
+                        match closure {
+                            Some(cl_node) => {
+                                node.at == cl_node
+                                    || matches!(
+                                        s.types.get(node.ty),
+                                        crate::types::ty::Type::SomeFn { owner: o, closure: c, .. }
+                                        if *o == owner && *c == Some(cl_node)
+                                    )
+                            }
+                            None => matches!(
+                                s.types.get(node.ty),
+                                crate::types::ty::Type::SomeFn { owner: o, .. } if *o == owner
+                            ),
                         }
-                        None => matches!(
-                            s.types.get(node.ty),
-                            crate::types::ty::Type::SomeFn { owner: o, .. } if *o == owner
-                        ),
                     };
                     if matches {
                         return Some((format!("{sym_prefix}$cl{idx}"), &core.closures[idx as usize]));
@@ -1145,14 +1151,15 @@ impl Lowerer {
             }
             for (i, cl) in core.closures.iter().enumerate() {
                 let child_sym = format!("{sym_prefix}$cl{i}");
-                if let Some(found) = find_some_fn_closure(s, &cl.body, &child_sym, owner, closure) {
+                if let Some(found) = find_some_fn_closure(s, &cl.body, &child_sym, owner, closure, target_ty, exact_ty) {
                     return Some(found);
                 }
             }
             None
         }
 
-        let (cl_sym, cl) = find_some_fn_closure(s, owner_core, &owner_sym, owner, closure)
+        let (cl_sym, cl) = find_some_fn_closure(s, owner_core, &owner_sym, owner, closure, ty, true)
+            .or_else(|| find_some_fn_closure(s, owner_core, &owner_sym, owner, closure, ty, false))
             .or_else(|| {
                 (closure.is_none() && !owner_core.closures.is_empty())
                     .then(|| (format!("{owner_sym}$cl0"), &owner_core.closures[0]))

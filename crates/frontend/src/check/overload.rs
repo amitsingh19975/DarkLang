@@ -1342,6 +1342,7 @@ impl<'a> Checker<'a> {
                             owner: sf_owner,
                             args: sf_args,
                             closure: Some(inner_arg),
+                            quote_id: self.quote_id,
                             params: arg_params,
                             result: arg_result,
                         })
@@ -2091,6 +2092,7 @@ impl<'a> Checker<'a> {
                             owner: self.me,
                             args: Box::new([]),
                             closure: Some(inner),
+                            quote_id: self.quote_id,
                             params: fp,
                             result: fr,
                         });

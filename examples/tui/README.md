@@ -1,16 +1,23 @@
-# SwiftUI-like TUI Layout (`some View` + `FromBlock`)
+# Dark TUI Example (`some View` + `FromBlock` + Live Event Loop)
 
-Demonstrates implementing `std.core.literal.FromBlock` on a generic `ViewBox($C)` wrapper together with opaque `-> some View` return types to build a zero-`Vec`, statically typed SwiftUI-style declarative TUI DSL in Dark.
+A declarative, SwiftUI-inspired interactive TUI dashboard built in Dark using:
 
-## Highlights
-
-- **Zero-`Vec` static view tree**: `FromBlock` rewrites `{ ... }` blocks at compile time into nested `TupleView2` / `CondView` values — zero heap allocations and zero dynamic dispatch for the view hierarchy.
-- **Opaque `-> some View` components**: reusable components like `headerPanel() -> some View` and `alertsSection(showAlerts) -> some View` hide the concrete nested generic type while keeping full monomorphic specialization.
-- **2D TUI Layout Engine**: Renders `VStack`, multi-column `HStack`, bordered `Panel`, `ForEach`, `Badge`, `ProgressBar`, and `Divider` using `std.term`.
+- **Opaque return types (`-> some View`)** for zero-allocation composable components
+- **Generic `FromBlock` builders** (`VStack { ... }`, `HStack { ... }`, `Panel { ... }`) that rewrite blocks, `if`/`else`, local bindings, and `for x in items { ... }` loops at compile time into balanced static `TupleView2` / `CondView` / `ForEachView` trees (zero `Vec` boxing, zero dynamic dispatch)
+- **Interactive raw-mode event loop** (`std.term.RawMode`, `std.term.pollKey`, alternate screen, flicker-free rendering) with automatic single-frame fallback when stdout/stdin are non-interactive
 
 ## Run
 
-```bash
-cd examples/tui
-dark run
+```sh
+cd examples/tui && dark run
 ```
+
+## Keybindings (Interactive Terminal)
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` or `k` / `j` | Select service |
+| `Enter` or `r` | Toggle selected service status (`OK` / `WARN`) |
+| `a` | Toggle Alerts panel |
+| `Space` or `p` | Pause / resume live resource telemetry |
+| `q` / `Esc` / `Ctrl-C` | Quit and restore terminal |

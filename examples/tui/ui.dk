@@ -10,6 +10,7 @@ use std.core.literal.{ FromBlock }
 use std.core.str.{ str }
 use std.core.syntax.{ Code }
 use std.io.{ print }
+use std.os.fd.{ BorrowedFd }
 use std.string.{ String }
 term :: use std.term
 
@@ -617,6 +618,12 @@ buildStmt :: fn(stmt: Code) -> Code = match stmt.form() {
             },
         }
     },
+    .forIn(pat, iter, body) => {
+        b := buildBlock(body)
+        #code {
+            ForEach(#insert(iter), { |#insert(pat)| #insert(b) })
+        }
+    },
     _ => stmt,
 }
 
@@ -746,4 +753,89 @@ render :: fn(root: in $V, width: usize = 74usize) where View(V) {
     caps := term.stdoutCaps()
     rendered := renderToString(root, width = width, caps = caps)
     print(rendered.view())
+}
+
+// =================================================================================================
+// MARK: Reactive Live Event Loop
+// =================================================================================================
+
+/// Event delivered to a reactive TUI app's update handler.
+Event :: enum {
+    /// Decoded keyboard input event.
+    key(term.Key),
+    /// Periodic animation/refresh tick fired when no key arrives within `tickMs`.
+    tick,
+}
+
+/// Renders a single flicker-free frame in raw mode (`\x1b[H` + `\x1b[K` per line + `\x1b[J`).
+@private(file)
+renderFrame :: fn(root: in $V, width: usize, caps: term.Capabilities) where View(V) {
+    lines := Vec(String).new()
+    root.renderLines(&lines, width, caps)
+    buf := String.new()
+    term.moveHome(&buf, caps)
+    i: usize = 0usize
+    while i < lines.len() {
+        buf.pushStr(lines[i].view())
+        buf.pushStr("\x1b[K\r\n")
+        i += 1usize
+    }
+    buf.pushStr("\x1b[J")
+    print(buf.view())
+}
+
+/// Runs a reactive SwiftUI/Elm-style TUI application with raw-mode keyboard input and live ticks.
+///
+/// - When stdout/stdin are interactive TTYs: enters raw mode + alternate screen, hides the cursor,
+///   re-renders `view(state)` whenever `onEvent` processes a key or tick, and restores the terminal
+///   cleanly on exit (when `onEvent` returns `false` or on `Ctrl-C`).
+/// - When stdout or stdin is non-interactive (e.g. piped/CI): renders a single snapshot frame and returns.
+runApp :: fn(
+    state: inout $S,
+    view: fn(in S) -> $V,
+    onEvent: fn(inout S, Event) -> bool,
+    tickMs: i32 = 250i32,
+    width: usize = 76usize,
+) where View(V) {
+    caps := term.stdoutCaps()
+    interactive := caps.isTty && BorrowedFd.stdin().isTerminal()
+    if !interactive {
+        root := view(state)
+        rendered := renderToString(root, width = width, caps = caps)
+        print(rendered.view())
+        return
+    }
+
+    rawGuard := term.RawMode.enter()
+    enterSeq := String.new()
+    term.enterAltScreen(&enterSeq, caps)
+    term.hideCursor(&enterSeq, caps)
+    term.clearScreen(&enterSeq, caps)
+    print(enterSeq.view())
+
+    for {
+        termW := term.terminalSize(BorrowedFd.stdout()).cols.to(usize)
+        frameW := if termW >= 40usize && termW < width { termW } else { width }
+        root := view(state)
+        renderFrame(root, frameW, caps)
+
+        ev := match term.pollKey(tickMs) {
+            .some(k) => {
+                if k is .ctrlC {
+                    break
+                }
+                Event.key(k)
+            },
+            .none => Event.tick,
+        }
+        if !onEvent(&state, ev) {
+            break
+        }
+    }
+
+    leaveSeq := String.new()
+    term.showCursor(&leaveSeq, caps)
+    term.leaveAltScreen(&leaveSeq, caps)
+    print(leaveSeq.view())
+    rawGuard.restore()
 }
