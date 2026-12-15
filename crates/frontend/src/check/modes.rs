@@ -2709,7 +2709,9 @@ impl<'a> Checker<'a> {
                 .side
                 .ty(callee)
                 .is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. }));
+        let is_dyn_call = matches!(self.side.dyn_op(n), Some(crate::check::side::DynInfo::Call { .. }));
         let is_data_ctor = !callee_is_fn_val
+            && !is_dyn_call
             && self.side.ty(n).is_some_and(|ty| {
                 matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
                     if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))

@@ -1244,7 +1244,13 @@ fn desugar_parallel(s: &Session, stages: &Stages, t: &DesugarTask) -> TaskOut {
             Err(crate::desugar::Stop::Need(keys)) => return TaskOut::Step(Step::Wait(keys.into_iter().collect())),
             Err(crate::desugar::Stop::Fail(why)) => Err(why),
         },
-        _ => Err("not a checked function".to_owned()),
+        _ => Err(format!(
+            "not a checked function ({:?}, kind={:?}, has_side={}, has_hdr={})",
+            s.entities.get(e).name.map(|id| s.stores.identifiers().get(id).to_owned()),
+            entity.kind,
+            side.is_some(),
+            s.entities.header(e).is_some(),
+        )),
     };
     TaskOut::Desugar { entity: e, core }
 }

@@ -1151,6 +1151,12 @@ fn plan_devirtualization(
                 }
                 call_rewrites.push((op, callee_sym));
             } else {
+                let Some(&(res_val, _)) = module.op(op).results.first() else {
+                    continue;
+                };
+                if !matches!(ctx.get_type(module.value(res_val).ty), Some(Type::Index)) {
+                    continue;
+                }
                 if byte_off + pw > vt.bytes.len() {
                     continue;
                 }
@@ -2262,6 +2268,12 @@ fn plan_loop_versioning(
                         && module.op(inner).operands.first().is_some_and(|u| u.value == vt_val)
                         && trait_of(ctx, module, inner) == Some(tr.as_str())
                     {
+                        let Some(&(res_val, _)) = module.op(inner).results.first() else {
+                            continue 'cand;
+                        };
+                        if !matches!(ctx.get_type(module.value(res_val).ty), Some(Type::Index)) {
+                            continue 'cand;
+                        }
                         let Some(slot) = slot_of(ctx, module, inner) else {
                             continue 'cand;
                         };
@@ -2817,6 +2829,12 @@ fn plan_speculate_devirt(
                 continue;
             };
             if name == dyn_slot_name {
+                let Some(&(res_val, _)) = module.op(op).results.first() else {
+                    continue;
+                };
+                if !matches!(ctx.get_type(module.value(res_val).ty), Some(Type::Index)) {
+                    continue;
+                }
                 let mut entries = Vec::with_capacity(vt_indices.len());
                 let mut ok = true;
                 for &vi in vt_indices {

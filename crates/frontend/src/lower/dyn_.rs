@@ -807,14 +807,36 @@ impl<'a> FnCx<'a> {
         let vt_sym = lw.name(self.s, Instance { f: vt_fn, binders: Box::new([]), const_binders: Box::new([]), ext: vt_ext })?;
         lw.private_fns.insert(data_sym.clone());
         lw.private_fns.insert(vt_sym.clone());
-        let recv_val = self
-            .lower(lw, b, source, receiver)?
-            .ok_or_else(|| self.not_yet(at, "dynamic dispatch on zero-sized container"))?;
+        let fn_self_by_ptr = |fid: EntityId| -> bool {
+            matches!(
+                self.s.entities.header(fid),
+                Some(Header::Function(fh))
+                    if fh.params.iter().find(|p| matches!(p.kind, ParamKind::Run | ParamKind::Pack))
+                        .is_some_and(|p| super::types::param_mode_by_ptr(self.s, self.stages, fh, p.mode, recv_ty, self.comptime_vm))
+            )
+        };
+        let data_by_ptr = fn_self_by_ptr(data_fn);
+        let vt_by_ptr = fn_self_by_ptr(vt_fn);
+        let recv_ptr = if data_by_ptr || vt_by_ptr {
+            Some(self.lower_as_ptr(lw, b, source, at, receiver)?)
+        } else {
+            None
+        };
+        let recv_val = if !data_by_ptr || !vt_by_ptr {
+            Some(
+                self.lower(lw, b, source, receiver)?
+                    .ok_or_else(|| self.not_yet(at, "dynamic dispatch on zero-sized container"))?,
+            )
+        } else {
+            None
+        };
+        let data_arg = if data_by_ptr { recv_ptr.unwrap() } else { recv_val.unwrap() };
+        let vt_arg = if vt_by_ptr { recv_ptr.unwrap() } else { recv_val.unwrap() };
         let ptr_ty = b.ptr();
         self.locate(b, source, at);
         let data_ptr = b
             .op("func.call")
-            .operand(recv_val)
+            .operand(data_arg)
             .result(ptr_ty)
             .attr("callee", Attr::sym(data_sym))
             .build()
@@ -824,7 +846,7 @@ impl<'a> FnCx<'a> {
             .ok_or_else(|| self.not_yet(at, "`dynData` call"))?;
         let vt_ptr = b
             .op("func.call")
-            .operand(recv_val)
+            .operand(vt_arg)
             .result(ptr_ty)
             .attr("callee", Attr::sym(vt_sym))
             .build()
@@ -1289,15 +1311,28 @@ impl<'a> FnCx<'a> {
         vtable: CoreId,
         slot: u32,
     ) -> Result<Option<Value>, String> {
-        let vt_ty = self.concrete(self.core.node(vtable).ty);
-        let inner = match self.s.types.get(vt_ty) {
-            Type::Ptr { pointee } => *pointee,
-            _ => vt_ty,
-        };
+        let mut inner = self.concrete(self.core.node(vtable).ty);
+        loop {
+            match self.s.types.get(inner) {
+                Type::Ptr { pointee } => inner = *pointee,
+                Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.ptr => {
+                    if let Some(CtValue::Type(pointee)) = args.first() {
+                        inner = *pointee;
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
         let trait_entity = match self.s.types.get(inner) {
             Type::Nominal { args, .. } => args.first().and_then(|a| match a {
                 CtValue::Type(tr_ty) => match self.s.types.get(*tr_ty) {
-                    Type::Nominal { entity, .. } => Some(*entity),
+                    Type::Nominal { entity, .. }
+                        if self.s.entities.get(*entity).kind == crate::units::entity::EntityKind::Trait =>
+                    {
+                        Some(*entity)
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -1309,7 +1344,24 @@ impl<'a> FnCx<'a> {
             .ok_or_else(|| self.not_yet(at, "`VTable` pointer of no value"))?;
         if slot == 2 {
             // Load `Ptr(TypeInfo)` directly as `!llvm.ptr` to preserve pointer provenance.
+            // Emit `dyn.slot_word` when the trait entity is known so `compact-vtables` keeps
+            // slot 2 alive and remaps its index if earlier header slots are compacted.
             let ptr_ty = b.ptr();
+            if let Some(tr) = trait_entity {
+                let trait_key = self.trait_vtable_key(tr);
+                let info_ptr = b
+                    .op("dyn.slot_word")
+                    .operand(vt_ptr)
+                    .result(ptr_ty)
+                    .attr("trait", Attr::str(&trait_key))
+                    .attr("slot", Attr::Int(2.into()))
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "dyn.slot_word info"))?;
+                return Ok(Some(info_ptr));
+            }
             let slot_ptr = b
                 .op("llvm.getelementptr")
                 .operand(vt_ptr)

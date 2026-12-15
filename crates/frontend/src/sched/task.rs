@@ -1092,7 +1092,13 @@ impl DesugarTask {
                 Err(crate::desugar::Stop::Need(keys)) => return Step::Wait(keys.into_iter().collect()),
                 Err(crate::desugar::Stop::Fail(why)) => Err(why),
             },
-            _ => Err("not a checked function".to_owned()),
+            _ => Err(format!(
+                "not a checked function ({:?}, kind={:?}, has_side={}, has_hdr={})",
+                s.entities.get(e).name.map(|id| s.stores.identifiers().get(id).to_owned()),
+                entity.kind,
+                side.is_some(),
+                s.entities.header(e).is_some(),
+            )),
         };
         s.cores.insert(e, core);
         cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Desugared));

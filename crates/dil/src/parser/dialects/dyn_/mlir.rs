@@ -31,10 +31,33 @@ pub(super) fn convert(
             };
             let res_ty = result_type(module, op, 0).ok_or("dyn.slot_word missing result")?;
             let word_bits = if module.target.pointer_width() <= 32 { 32 } else { 64 };
-            let word_ty = ctx.intern_type(Type::Integer(word_bits));
             let word_bytes = (word_bits / 8) as i64;
             let i32_ty = ctx.intern_type(Type::Integer(32));
             let i64_ty = ctx.intern_type(Type::Integer(64));
+            if matches!(ctx.get_type(res_ty), Some(Type::Ptr)) {
+                let slot_ptr = emit.op(
+                    "llvm.getelementptr",
+                    &[vt],
+                    &[ptr_ty],
+                    vec![
+                        ("elem_type", MlirAttr::Type(ptr_ty)),
+                        ("rawConstantIndices", MlirAttr::DenseI32(vec![slot as i32])),
+                        ("noWrapFlags", MlirAttr::Int(3, Some(i32_ty))),
+                    ],
+                )[0];
+                let raw = emit.op(
+                    "llvm.load",
+                    &[slot_ptr],
+                    &[ptr_ty],
+                    vec![
+                        ("invariant", MlirAttr::Unit),
+                        ("alignment", MlirAttr::Int(word_bytes, Some(i64_ty))),
+                    ],
+                )[0];
+                emit.replace_with(&[raw]);
+                return Ok(true);
+            }
+            let word_ty = ctx.intern_type(Type::Integer(word_bits));
             let slot_ptr = emit.op(
                 "llvm.getelementptr",
                 &[vt],

@@ -25,11 +25,16 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
     match op_id {
         DynOp::SLOT_WORD => {
             let vt_addr = frame.operand(op, 0)?.int()? as u64 as usize;
-            let word_ty = frame
-                .ctx
-                .intern_type(Type::Integer(frame.module.target.pointer_width()));
+            let res_ty = frame.result_type(op, 0)?;
+            let load_ty = if matches!(frame.ctx.get_type(res_ty), Some(Type::Ptr)) {
+                res_ty
+            } else {
+                frame
+                    .ctx
+                    .intern_type(Type::Integer(frame.module.target.pointer_width()))
+            };
             // SAFETY: valid vtable address from the program's runtime data
-            let val = unsafe { memory::load(frame.module, frame.ctx, vt_addr + offset, word_ty)? };
+            let val = unsafe { memory::load(frame.module, frame.ctx, vt_addr + offset, load_ty)? };
             frame.set(op, 0, val)?;
             Ok(Some(Flow::Next))
         }

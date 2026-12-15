@@ -1,0 +1,7 @@
+//! Build file for the Swift-style `OwnedDyn` (SBO existential container) example.
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+}

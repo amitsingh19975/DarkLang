@@ -11,7 +11,7 @@ use std.core.base
 use std.core.mem.{ sizeOf, alignOf, isZst, forget, dropFn }
 use std.core.marker.{ Copy, Move }
 use std.core.reflection
-use std.core.dyn.{ Dyn }
+use std.core.dyn.{ Dyn, VTable, Witness, FromDynOwned, DynDispatch }
 use std.core.keypath.{ MemberPath }
 use std.core.result.{ Result }
 use std.core.view.{ View }
@@ -359,4 +359,216 @@ extend Any: View(AnyView) {
         data = self.rawDataPtr(),
         info = self.info,
     }
+}
+
+// =================================================================================================
+// MARK: OwnedDyn (Swift-style 3-word SBO Existential Container)
+// =================================================================================================
+
+/// Maximum byte size stored inline inside [`OwnedDyn`] (three pointer words = 24 bytes on 64-bit).
+@private(file)
+DYN_INLINE_SIZE :: sizeOf([3]usize)
+
+/// Maximum alignment stored inline inside [`OwnedDyn`] (pointer alignment = 8 bytes on 64-bit).
+@private(file)
+DYN_INLINE_ALIGN :: alignOf([3]usize)
+
+/// Three-word inline buffer or heap block pointer backing an [`OwnedDyn`].
+@private(file)
+OwnedDynStorage :: union {
+    inline: [3]usize,
+    heap: Ptr(u8),
+}
+
+/// Swift-style Small-Buffer-Optimized (SBO) owning existential container for trait `Tr`.
+///
+/// - Concrete values with `sizeOf(T) <= 3 * sizeOf(usize)` (24 bytes on 64-bit) and
+///   `alignOf(T) <= alignOf(usize)` are stored **inline** with zero heap allocation.
+/// - Larger or over-aligned values spill onto `context.allocator` (storing `[Dyn(Allocator) | pad | T]`).
+/// - Implements [`FromDynOwned`] and [`DynDispatch`], so any `T` implementing `Tr` coerces
+///   directly into `OwnedDyn(Tr)`, and trait methods/fields dispatch automatically (including
+///   in-place `inout` mutating methods).
+/// - Fixed size (32 bytes on 64-bit), so it can be stored in `Vec(OwnedDyn(Tr))`, struct fields,
+///   or returned from plain `fn(...)` and `fn.thin(...)` functions.
+/// - Runs `T`'s destructor and frees any spilled heap allocation automatically on `@drop`.
+OwnedDyn :: struct($Tr: type) {
+    /// Inline 3-word value buffer or pointer to a spilled `[Dyn(Allocator) | pad | T]` heap block.
+    @private(file)
+    storage: OwnedDynStorage,
+    /// Pointer to the concrete type's deduplicated static [`VTable`] for `Tr`.
+    @private(file)
+    vtable: Ptr(VTable(Tr)),
+    /// Optional erased destructor for the concrete type `T` (`.none` when trivial).
+    @private(file)
+    dropGlue: Option(fn.thin(_: Ptr(u8)) -> ()),
+}
+
+extend OwnedDyn($Tr) {
+    /// Returns `true` if the erased value lives inline inside the 3-word buffer (zero heap allocation).
+    @inline(.always)
+    isInline :: fn(in self) -> bool {
+        sz := self.vtable.size()
+        al := self.vtable.align()
+        return sz <= DYN_INLINE_SIZE && al <= DYN_INLINE_ALIGN
+    }
+
+    /// Returns `true` if the erased value spilled onto the heap.
+    @inline(.always)
+    isHeap :: fn(in self) -> bool {
+        sz := self.vtable.size()
+        al := self.vtable.align()
+        return sz > DYN_INLINE_SIZE || (sz > 0usize && al > DYN_INLINE_ALIGN)
+    }
+
+    /// Internal: resolves the pointer to the erased value (inline buffer, heap payload, or dangling ZST).
+    @inline(.always)
+    @private(file)
+    rawDataPtr :: fn(in self) -> Ptr(u8) {
+        sz := self.vtable.size()
+        if sz == 0usize {
+            return Ptr(u8).dangling()
+        }
+        al := self.vtable.align()
+        if sz <= DYN_INLINE_SIZE && al <= DYN_INLINE_ALIGN {
+            return Ptr.of(self.storage).cast(u8)
+        }
+        valAlign := unsafe { self.vtable.info().align }
+        return unsafe { self.storage.heap.add(heapValueOffset(valAlign)) }
+    }
+
+    /// Internal: frees the spilled heap block without running `T`'s destructor.
+    @inline
+    @private(file)
+    freeHeap :: fn(in self) {
+        if !self.isHeap() {
+            return
+        }
+        sz := self.vtable.size()
+        valAlign := unsafe { self.vtable.info().align }
+        valOff := heapValueOffset(valAlign)
+        totalSize := valOff + sz
+        blockAlign := heapBlockAlign(valAlign)
+        unsafe {
+            base := self.storage.heap
+            alloc := base.cast(Dyn(Allocator)).read()
+            buf := Slice(u8).fromRaw(base, totalSize)
+            alloc.free(buf, blockAlign)
+        }
+    }
+
+    /// Runs the erased value's destructor (if any) and frees any spilled heap allocation.
+    @inline
+    @drop
+    drop :: fn(move self) {
+        match self.dropGlue {
+            .some(glue) => {
+                unsafe { glue(self.rawDataPtr()) }
+            }
+            .none => {}
+        }
+        self.freeHeap()
+    }
+
+    /// Returns the pointer to the erased value's static [`TypeInfo`] record.
+    @inline(.always)
+    typeInfo :: fn(in self) -> Ptr(TypeInfo) = self.vtable.info()
+
+    /// Borrows this owned existential as a zero-cost non-owning [`Dyn`] fat pointer.
+    @inline(.always)
+    borrow :: fn(in self) -> Dyn(Tr) {
+        pair := [self.rawDataPtr(), self.vtable.cast(u8)]
+        return unsafe { Ptr.of(pair).cast(Dyn(Tr)).read() }
+    }
+
+    /// Returns `true` if the erased value has concrete type `T` (single pointer comparison).
+    @inline(.always)
+    is :: fn(in self, $T: type) -> bool = self.vtable.info() == Ptr.of(T.Info)
+
+    /// Downcasts `self` to a typed raw pointer `Ptr(T)` if its dynamic type is `T`, else `.none`.
+    @inline(.always)
+    asPtr :: fn(in self, $T: type) -> Option(Ptr(T)) {
+        if !self.is(T) { return .none }
+        return .some(self.rawDataPtr().cast(T))
+    }
+
+    /// Copies out the erased value as `T` if its dynamic type is `T` and `T` is `Copy`, else `.none`.
+    @inline(.always)
+    get :: fn(in self, $T: type) -> Option(T)
+    where Copy(T) {
+        if !self.is(T) { return .none }
+        return .some(unsafe { self.rawDataPtr().cast(T).read() })
+    }
+
+    /// Moves out the owned value as `T` if its dynamic type is `T`, returning `.err(self)` on mismatch.
+    @inline
+    take :: fn(move self, $T: type) -> Result(T, OwnedDyn(Tr))
+    where Move(T) {
+        if !self.is(T) {
+            return .err(self)
+        }
+        val := unsafe { self.rawDataPtr().cast(T).read() }
+        self.freeHeap()
+        forget(move self)
+        return .ok(val)
+    }
+}
+
+extend OwnedDyn($Tr): FromDynOwned(Tr) {
+    /// Moves [`value`] into an [`OwnedDyn`] container, storing values up to 24 bytes inline
+    /// and spilling larger or over-aligned values onto `context.allocator`.
+    @inline
+    fromDynOwned :: fn(value: move $T, $w: Witness(T, Tr)) -> Self {
+        vt := w.vtable()
+        d := dropFn(T)
+        if isZst(T) {
+            forget(move value)
+            return .{
+                storage = OwnedDynStorage.{ inline = [0usize, 0usize, 0usize] },
+                vtable = vt,
+                dropGlue = d,
+            }
+        }
+        if sizeOf(T) <= DYN_INLINE_SIZE && alignOf(T) <= DYN_INLINE_ALIGN {
+            stor := OwnedDynStorage.{ inline = [0usize, 0usize, 0usize] }
+            unsafe {
+                Ptr.of(stor).cast(T).write(move value)
+            }
+            return .{ storage = stor, vtable = vt, dropGlue = d }
+        }
+        valAlign := Align.of(T)
+        valOff := heapValueOffset(valAlign)
+        totalSize := valOff + sizeOf(T)
+        blockAlign := heapBlockAlign(valAlign)
+        alloc := context.allocator
+        bufOpt: Option(Slice(u8)) = alloc.alloc(totalSize, blockAlign)
+        match bufOpt {
+            .some(buf) => {
+                base := buf.asPtr()
+                unsafe {
+                    base.cast(Dyn(Allocator)).write(alloc)
+                    base.add(valOff).cast(T).write(move value)
+                }
+                return .{ storage = OwnedDynStorage.{ heap = base }, vtable = vt, dropGlue = d }
+            },
+            .none => panic("OwnedDyn heap spill allocation failed (out of memory)"),
+        }
+    }
+}
+
+extend OwnedDyn($Tr): DynDispatch(Tr) {
+    /// Returns the address of the erased value (inline buffer or heap payload).
+    ///
+    /// > [!SAFETY]
+    /// > The returned pointer is valid only while `self` remains alive and unmoved.
+    @inline(.always)
+    @unsafe
+    dynData :: fn(in self) -> Ptr(u8) = self.rawDataPtr()
+
+    /// Returns the concrete type's static [`VTable`] pointer.
+    ///
+    /// > [!SAFETY]
+    /// > The returned pointer must only be dispatched with the matching data pointer from this [`OwnedDyn`].
+    @inline(.always)
+    @unsafe
+    dynVTable :: fn(in self) -> Ptr(VTable(Tr)) = self.vtable
 }

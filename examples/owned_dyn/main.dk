@@ -1,0 +1,158 @@
+//! Swift-style Small-Buffer-Optimized (SBO) owning existential containers (`std.any.OwnedDyn`).
+//!
+//! Demonstrates:
+//! - Inline 24-byte SBO storage (`isInline() == true`, zero heap allocation)
+//! - Automatic heap spill for >24-byte types (`isHeap() == true`) with automatic `@drop`
+//! - Zero-sized types (`0B`, zero allocation)
+//! - In-place `inout self` mutating trait methods on both inline and spilled values
+//! - Heterogeneous `Vec(OwnedDyn(Shape))` and `fn.thin` factories returning erased types
+//! - Zero-cost borrowing as `Dyn(Shape)` via `.borrow()` and downcasting via `.is` / `.get` / `.take`
+//!
+//! Run with:
+//!   cd examples/owned_dyn && dark run
+
+use std.any.{ OwnedDyn }
+use std.collections.{ Vec }
+use std.core.assert.{ assert }
+use std.core.dyn.{ Dyn }
+use std.core.ptr.{ Ptr }
+use std.io.{ println }
+
+Shape :: trait {
+    label :: fn(in self) -> str
+    area :: fn(in self) -> i64
+    scale :: fn(inout self, factor: i64)
+}
+
+/// 16 bytes -> stored inline in `OwnedDyn`'s 24-byte SBO buffer (zero heap allocation).
+Rect :: struct {
+    w: i64,
+    h: i64,
+}
+
+extend Rect: Shape {
+    label :: fn(in self) -> str = "Rect"
+    area :: fn(in self) -> i64 = self.w * self.h
+    scale :: fn(inout self, factor: i64) {
+        self.w *= factor
+        self.h *= factor
+    }
+}
+
+/// 8 bytes -> stored inline in `OwnedDyn`'s 24-byte SBO buffer (zero heap allocation).
+Square :: struct {
+    side: i64,
+}
+
+extend Square: Shape {
+    label :: fn(in self) -> str = "Square"
+    area :: fn(in self) -> i64 = self.side * self.side
+    scale :: fn(inout self, factor: i64) {
+        self.side *= factor
+    }
+}
+
+/// 48 bytes -> exceeds 24-byte inline buffer, spills onto `context.allocator` and runs `@drop`.
+Mesh :: struct {
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    tris: i64,
+    dropCounter: Ptr(i64),
+}
+
+extend Mesh: Shape {
+    label :: fn(in self) -> str = "Mesh"
+    area :: fn(in self) -> i64 = (self.x1 - self.x0) * (self.y1 - self.y0) + self.tris
+    scale :: fn(inout self, factor: i64) {
+        self.x1 = self.x0 + (self.x1 - self.x0) * factor
+        self.y1 = self.y0 + (self.y1 - self.y0) * factor
+        self.tris *= factor
+    }
+}
+
+extend Mesh {
+    @drop
+    drop :: fn(move self) {
+        unsafe {
+            self.dropCounter.write(self.dropCounter.read() + 1i64)
+        }
+    }
+}
+
+/// 0 bytes -> ZST, zero heap allocation.
+UnitDot :: struct {}
+
+extend UnitDot: Shape {
+    label :: fn(in self) -> str = "UnitDot"
+    area :: fn(in self) -> i64 = 1i64
+    scale :: fn(inout self, factor: i64) {
+        _ = factor
+    }
+}
+
+/// Non-generic factory returning different concrete `Shape` types at runtime.
+makeShape :: fn(kind: i64, drops: Ptr(i64)) -> OwnedDyn(Shape) {
+    if kind == 0i64 {
+        return Rect.{ w = 3i64, h = 4i64 }
+    }
+    if kind == 1i64 {
+        return Square.{ side = 5i64 }
+    }
+    if kind == 2i64 {
+        return Mesh.{ x0 = 0i64, y0 = 0i64, x1 = 4i64, y1 = 5i64, tris = 10i64, dropCounter = drops }
+    }
+    return UnitDot.{}
+}
+
+/// Accepts any borrowed `Dyn(Shape)` (zero-cost view from `OwnedDyn.borrow()`).
+describe :: fn(s: Dyn(Shape)) -> i64 = s.area()
+
+main :: fn() {
+    drops: i64 = 0i64
+    dropPtr := Ptr.of(drops)
+
+    {
+        // Thin function pointer factory returning a uniform fixed-size `OwnedDyn(Shape)`
+        factory: fn.thin(i64, Ptr(i64)) -> OwnedDyn(Shape) = makeShape
+
+        // Heterogeneous collection of inline, heap-spilled, and ZST shapes
+        shapes := Vec(OwnedDyn(Shape)).new()
+        shapes.push(factory(0i64, dropPtr))
+        shapes.push(factory(1i64, dropPtr))
+        shapes.push(factory(2i64, dropPtr))
+        shapes.push(factory(3i64, dropPtr))
+
+        println("== Heterogeneous Vec(OwnedDyn(Shape)) ==")
+        i: usize = 0usize
+        while i < shapes.len() {
+            storage := if shapes[i].isHeap() { "heap  " } else { "inline" }
+            before := describe(shapes[i].borrow())
+            shapes[i].scale(2i64)
+            after := shapes[i].area()
+            println(f"  [{storage}] {shapes[i].label()}: area {before} -> {after}")
+            i += 1usize
+        }
+
+        assert(shapes[0].isInline() && shapes[0].area() == 48i64)
+        assert(shapes[1].isInline() && shapes[1].area() == 100i64)
+        assert(shapes[2].isHeap() && shapes[2].area() == 100i64)
+        assert(shapes[3].isInline() && shapes[3].area() == 1i64)
+
+        // Downcasting with `.is` / `.get` / `.take`
+        r: OwnedDyn(Shape) = Rect.{ w = 7i64, h = 6i64 }
+        assert(r.is(Rect))
+        match r.get(Rect) {
+            .some(v) => println(f"  downcast copy: Rect({v.w}x{v.h})"),
+            .none => assert(false),
+        }
+        match r.take(Rect) {
+            .ok(owned) => println(f"  downcast move: Rect({owned.w}x{owned.h})"),
+            .err(_) => assert(false),
+        }
+    }
+
+    assert(drops == 1i64)
+    println(f"== Verified spilled @drop ran {drops} time(s) ==")
+}

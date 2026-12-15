@@ -209,11 +209,11 @@ impl TypeVerify for DynDialect {
                     });
                 } else {
                     let res_ty = env.ty(data.results[0].0);
-                    if !matches!(env.ctx.get_type(res_ty.base()), Some(Type::Index)) {
+                    if !matches!(env.ctx.get_type(res_ty.base()), Some(Type::Index | Type::Ptr)) {
                         let found = env.show(res_ty);
                         out.push(Finding {
                             op,
-                            diag: ResultTypeMismatch::diag(0, "index", &found, name),
+                            diag: ResultTypeMismatch::diag(0, "index or !llvm.ptr", &found, name),
                         });
                     }
                 }

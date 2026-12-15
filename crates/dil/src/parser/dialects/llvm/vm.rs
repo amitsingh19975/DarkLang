@@ -83,9 +83,14 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         let dst = address(frame, op, 0)?;
         let src = address(frame, op, 1)?;
         let len = frame.operand(op, 2)?.int()? as u64 as usize;
-        if len > 0 && dst != src {
-            // SAFETY: caller's non-overlapping pointers in VM memory
-            unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) };
+        if len > 0 {
+            if frame.vm.heap().checking() {
+                frame.vm.heap().mark_init(dst, len);
+            }
+            if dst != src {
+                // SAFETY: caller's non-overlapping pointers in VM memory
+                unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) };
+            }
         }
         return Ok(Some(Flow::Next));
     }

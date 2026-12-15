@@ -466,7 +466,7 @@ impl<'a> Checker<'a> {
         loop {
             match t.kind(base) {
                 K::Paren => base = t.child(base, 0),
-                K::Member => base = t.child(base, 0),
+                K::Member | K::Index => base = t.child(base, 0),
                 K::Name => {
                     let Some(at) = t.token(base) else { return false };
                     let id = self.tokens.get_identifier(at);

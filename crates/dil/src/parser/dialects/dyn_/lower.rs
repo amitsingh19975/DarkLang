@@ -43,6 +43,10 @@ pub(crate) fn patterns(set: &mut PatternSet) {
         let [vt] = rw.operands::<1>(op)?;
         let slot = slot_of(rw.ctx(), rw.module(), op)?;
         let res_ty = rw.module().op(op).results.first().map(|&(v, _)| rw.module().value(v).ty)?;
+        if matches!(rw.ctx().get_type(res_ty), Some(Type::Ptr)) {
+            let slot_ptr = gep_slot(rw, op, vt, res_ty, slot)?;
+            return rw.replace_with(op, OpSpec::new("llvm.load").operand(slot_ptr).result(res_ty));
+        }
         let word_bits = if rw.module().target.pointer_width() <= 32 { 32 } else { 64 };
         let word_ty = rw.ctx().intern_type(Type::Integer(word_bits));
         let slot_ptr = gep_slot(rw, op, vt, word_ty, slot)?;
