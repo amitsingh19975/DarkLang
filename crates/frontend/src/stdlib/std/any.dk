@@ -572,3 +572,9 @@ extend OwnedDyn($Tr): DynDispatch(Tr) {
     @unsafe
     dynVTable :: fn(in self) -> Ptr(VTable(Tr)) = self.vtable
 }
+
+extend OwnedDyn($Tr): View(Dyn(Tr)) {
+    /// Borrows this owned dynamic container as a read-only (`in`) or mutable (`inout`) [`Dyn`] fat pointer.
+    @inline(.always)
+    asView :: fn($m self) -> Dyn(Tr) where m != .move = self.borrow()
+}

@@ -1934,7 +1934,14 @@ impl<'a> Desugarer<'a> {
                 _ => return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter")),
             },
             K::Index | K::Call | K::Postfix => {
-                let expr = self.expr(cur)?;
+                let expr = if cur == n
+                    && (self.side.view_coerce(cur).is_some()
+                        || matches!(self.side.dyn_op(cur), Some(crate::check::side::DynInfo::Coerce { .. })))
+                {
+                    self.expr_raw(cur)?
+                } else {
+                    self.expr(cur)?
+                };
                 let ty = self.ty_of(expr);
                 (Root::Expr(expr), ty)
             }
@@ -2087,7 +2094,14 @@ impl<'a> Desugarer<'a> {
                 _ => return None,
             },
             K::Index | K::Call | K::Postfix => {
-                let expr = self.expr(cur).ok()?;
+                let expr = if cur == n
+                    && (self.side.view_coerce(cur).is_some()
+                        || matches!(self.side.dyn_op(cur), Some(crate::check::side::DynInfo::Coerce { .. })))
+                {
+                    self.expr_raw(cur).ok()?
+                } else {
+                    self.expr(cur).ok()?
+                };
                 let ty = self.ty_of(expr);
                 (Root::Expr(expr), ty)
             }

@@ -491,7 +491,7 @@ impl<'a> Desugarer<'a> {
         Ok(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty })
     }
 
-    fn expr_raw(&mut self, n: NodeId) -> Result<CoreId, String> {
+    pub(super) fn expr_raw(&mut self, n: NodeId) -> Result<CoreId, String> {
         if let Some(exp) = self.side.expansion(n) {
             return self.desugar_expansion(n, exp);
         }

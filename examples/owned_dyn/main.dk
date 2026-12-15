@@ -106,8 +106,13 @@ makeShape :: fn(kind: i64, drops: Ptr(i64)) -> OwnedDyn(Shape) {
     return UnitDot.{}
 }
 
-/// Accepts any borrowed `Dyn(Shape)` (zero-cost view from `OwnedDyn.borrow()`).
+/// Accepts any borrowed `Dyn(Shape)` — `OwnedDyn(Shape)` coerces implicitly via `View(Dyn(Shape))`.
 describe :: fn(s: Dyn(Shape)) -> i64 = s.area()
+
+/// Mutates any borrowed `inout Dyn(Shape)` — `&shapes[i]` coerces implicitly via `View(Dyn(Shape))`.
+scaleBorrowed :: fn(s: inout Dyn(Shape), factor: i64) {
+    s.scale(factor)
+}
 
 main :: fn() {
     drops: i64 = 0i64
@@ -128,8 +133,8 @@ main :: fn() {
         i: usize = 0usize
         while i < shapes.len() {
             storage := if shapes[i].isHeap() { "heap  " } else { "inline" }
-            before := describe(shapes[i].borrow())
-            shapes[i].scale(2i64)
+            before := describe(shapes[i])
+            scaleBorrowed(&shapes[i], 2i64)
             after := shapes[i].area()
             println(f"  [{storage}] {shapes[i].label()}: area {before} -> {after}")
             i += 1usize

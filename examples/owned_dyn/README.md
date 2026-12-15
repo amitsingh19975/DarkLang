@@ -6,7 +6,7 @@ Demonstrates `std.any.OwnedDyn(Tr)` — a fixed-size owning dynamic trait contai
 - **Automatic heap spill (`> 24B`)**: `Mesh` (48B) spills onto `context.allocator` and runs its `@drop` destructor automatically when dropped.
 - **In-place mutation**: `inout self` trait methods (`scale`) mutate inline and spilled values directly in place.
 - **Heterogeneous collections & `fn.thin` factories**: `Vec(OwnedDyn(Shape))` and `fn.thin(i64, Ptr(i64)) -> OwnedDyn(Shape)`.
-- **Zero-cost borrowing & downcasting**: `.borrow() -> Dyn(Shape)`, `.is(T)`, `.get(T)`, and `.take(T)`.
+- **Zero-cost borrowing & downcasting**: implicit `View(Dyn(Shape))` coercion for `in`/`inout Dyn(Shape)` parameters, `.borrow() -> Dyn(Shape)`, `.is(T)`, `.get(T)`, and `.take(T)`.
 
 ## Run
 
