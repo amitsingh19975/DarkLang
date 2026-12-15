@@ -55,12 +55,21 @@ pub trait TokenSource: Send + Sync {
         let p = self.position(first, last)?;
         Some((p.file, p.line as u32 + 1, p.col as u32 + 1, p.line as u32 + 1, (p.col + p.len) as u32 + 1))
     }
+
+    /// The full source text of this file, when backed by an in-memory source buffer.
+    fn full_text(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
     fn name(&self) -> String {
         // the name the front end gave the source it lexed (a path)
         self.source().id().to_owned()
+    }
+
+    fn full_text(&self) -> Option<&str> {
+        Some(self.source().as_str())
     }
 
     fn span(&self, first: u32, last: u32, cx: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
@@ -283,6 +292,47 @@ pub fn position_of(
                 end_line,
                 end_col,
             } => file_position(module.get_string(*file), *line, *col, *end_line, *end_col),
+            Loc::Callsite { callee, caller } => {
+                go(ctx, module, *callee, depth + 1).or_else(|| go(ctx, module, *caller, depth + 1))
+            }
+            Loc::Fused { locs, .. } => locs.iter().find_map(|l| go(ctx, module, *l, depth + 1)),
+            Loc::Tagged { base, .. } => go(ctx, module, *base, depth + 1),
+            Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,
+        }
+    }
+    go(ctx, module, loc, 0)
+}
+
+/// Returns `(file_name, full_source_text)` for a front-end location (`Loc::Source` or `Loc::FileRange`),
+/// unwrapping call sites, fused locations, and tags.
+pub fn source_text_of(
+    ctx: &super::context::Context,
+    module: &super::module::Module,
+    loc: super::loc::LocId,
+) -> Option<(String, String)> {
+    use super::loc::Loc;
+    fn go(
+        ctx: &super::context::Context,
+        module: &super::module::Module,
+        loc: super::loc::LocId,
+        depth: usize,
+    ) -> Option<(String, String)> {
+        if !dark_lang_common::index::Index::is_valid(&loc) || depth > 8 {
+            return None;
+        }
+        match module.location(loc) {
+            Loc::Source { source, .. } => {
+                let src = ctx.extension::<SourceRegistry>().get(*source)?;
+                let name = src.name();
+                if let Some(text) = src.full_text() {
+                    return Some((name, text.to_owned()));
+                }
+                std::fs::read_to_string(&name).ok().map(|t| (name, t))
+            }
+            Loc::FileRange { file, .. } => {
+                let name = module.get_string(*file).to_owned();
+                std::fs::read_to_string(&name).ok().map(|t| (name, t))
+            }
             Loc::Callsite { callee, caller } => {
                 go(ctx, module, *callee, depth + 1).or_else(|| go(ctx, module, *caller, depth + 1))
             }

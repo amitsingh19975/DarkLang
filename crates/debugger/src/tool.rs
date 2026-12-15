@@ -393,6 +393,56 @@ pub fn run_built_with(
         println!("{}({:?}) = {:?}", job.function, job.args, result);
         return Ok(job.memory.finish(&vm)?);
     }
+    if job.mode == Mode::Debug {
+        let vm = Vm::new();
+        job.memory.apply(&vm);
+        vm.set_leak_report(false);
+        host_functions(&vm)?;
+        install_assembler(&vm, None);
+        // Load the in-memory `Built` directly so front-end `.dk` `SourceRegistry` / `Loc::Source`
+        // spans stay intact (serializing to DIL text would strip front-end source locations).
+        let text_for_jit = built.text();
+        vm.add_built_named(&built, &job.file)?;
+        drop(built);
+        let debugger = crate::Debugger::attach(&vm)?;
+        let is_dk = job.file.ends_with(".dk");
+        if is_dk {
+            debugger.set_source_is_ir(false);
+            debugger.set_view(crate::View::Source);
+        }
+        #[cfg(feature = "jit")]
+        {
+            let (engine, source, checked, level) = (
+                debugger.handle(),
+                text_for_jit.clone(),
+                job.memory.check,
+                job.level,
+            );
+            std::thread::spawn(move || {
+                match dark_lang_mlir::inspect::stages_checked(&source, level, checked) {
+                    Ok(stages) => engine.set_native_views(std::sync::Arc::new(Native(stages))),
+                    Err(why) => engine.say(format!(
+                        "no native views: {}",
+                        why.lines().next().unwrap_or("")
+                    )),
+                }
+            });
+        }
+        #[cfg(feature = "jit")]
+        debugger.set_differ(std::sync::Arc::new(Compare {
+            source: text_for_jit,
+            function: job.function.clone(),
+            args: job.args.clone(),
+            level: job.level,
+            ignore: job.ignore.clone(),
+        }));
+        let result = vm.call(&job.function, &job.args);
+        debugger.finish(match result {
+            Ok(v) => format!("{} = {v:?}", job.function),
+            Err(e) => format!("{} failed: {e}", job.function),
+        });
+        return Ok(());
+    }
     let text = built.text();
     drop(built);
     run_job_source(text, job)

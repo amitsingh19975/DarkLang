@@ -54,8 +54,10 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "c",
         "continue   run until a breakpoint or watchpoint",
     ),
-    ("step", "s", "step   run one op (into calls)"),
-    ("next", "n", "next   run one op, over calls"),
+    ("step", "s", "step   run one source line (or one op in IR view), into calls"),
+    ("stepi", "si", "stepi  run one IR op, into calls"),
+    ("next", "n", "next   run one source line (or one op in IR view), over calls"),
+    ("nexti", "ni", "nexti  run one IR op, over calls"),
     (
         "finish",
         "fin",
@@ -187,8 +189,33 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
         }
         "quit" => inner.quit = true,
         "continue" => inner.resume(Mode::Run)?,
-        "step" => inner.resume(Mode::Step)?,
+        "step" => {
+            if !inner.source_is_ir && inner.view == crate::view::View::Source {
+                let stop = need_stop(inner)?;
+                let f = &stop.frames[inner.frame.min(stop.frames.len() - 1)];
+                let from_line = f.unit.source_line(f.op);
+                let from_depth = stop.frames.len() - inner.frame.min(stop.frames.len() - 1);
+                inner.resume(Mode::StepLine {
+                    from_line,
+                    from_depth,
+                })?
+            } else {
+                inner.resume(Mode::Step)?
+            }
+        }
+        "stepi" => inner.resume(Mode::Step)?,
         "next" => {
+            let depth = depth(inner)?;
+            if !inner.source_is_ir && inner.view == crate::view::View::Source {
+                let stop = need_stop(inner)?;
+                let f = &stop.frames[inner.frame.min(stop.frames.len() - 1)];
+                let from_line = f.unit.source_line(f.op);
+                inner.resume(Mode::NextLine { depth, from_line })?
+            } else {
+                inner.resume(Mode::Next(depth))?
+            }
+        }
+        "nexti" => {
             let depth = depth(inner)?;
             inner.resume(Mode::Next(depth))?
         }
@@ -533,18 +560,41 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                     op: f.op,
                     line,
                 }
+            } else if let Some((file_part, line_part)) = spec.rsplit_once(':')
+                && let Ok(line_1based) = line_part.parse::<usize>()
+                && line_1based > 0
+            {
+                Target::SourceLine {
+                    file: file_part.trim().to_owned(),
+                    line: line_1based - 1,
+                }
             } else if let Ok(line) = spec.parse::<usize>() {
                 let stop = need_stop(inner)?;
                 let f = &stop.frames[inner.frame];
-                let listing = f.unit.listing(f.func);
-                let op = listing
-                    .get(line)
-                    .and_then(|l| l.op)
-                    .ok_or("that line is not an op")?;
-                Target::Op {
-                    function: f.function.clone(),
-                    op,
-                    line,
+                if !inner.source_is_ir && inner.view == crate::view::View::Source {
+                    if line == 0 {
+                        return Err("source lines are 1-based".into());
+                    }
+                    let file = f
+                        .unit
+                        .source_file_and_line(f.op)
+                        .map(|(file, _)| file)
+                        .unwrap_or_else(|| f.unit.name().to_owned());
+                    Target::SourceLine {
+                        file,
+                        line: line - 1,
+                    }
+                } else {
+                    let listing = f.unit.listing(f.func);
+                    let op = listing
+                        .get(line)
+                        .and_then(|l| l.op)
+                        .ok_or("that line is not an op")?;
+                    Target::Op {
+                        function: f.function.clone(),
+                        op,
+                        line,
+                    }
                 }
             } else {
                 Target::Function(spec.trim_start_matches('@').to_owned())
@@ -553,6 +603,7 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             let what = match &target {
                 Target::Function(f) => format!("function @{f}"),
                 Target::Op { function, line, .. } => format!("line {line} of @{function}"),
+                Target::SourceLine { file, line } => format!("{file}:{}", line + 1),
             };
             inner.breaks.push(Breakpoint {
                 id,
@@ -783,6 +834,7 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
                 let at = match &b.target {
                     Target::Function(f) => format!("@{f}"),
                     Target::Op { function, line, .. } => format!("@{function} line {line}"),
+                    Target::SourceLine { file, line } => format!("{file}:{}", line + 1),
                 };
                 lines.push(format!(
                     "{:>3}  {}  {}{}  {at}{}  hits {}",

@@ -2411,6 +2411,7 @@ impl Vm {
                         regs: &regs[base..base + code.slots],
                         unit: &unit,
                     };
+                    let dbg_unit = debug::DebugUnit(Arc::clone(&unit));
                     let event = debug::StepEvent {
                         depth: acts.len(),
                         function: &acts.last().expect("running").name,
@@ -2420,6 +2421,7 @@ impl Vm {
                         pc,
                         thread: debug::thread_key(),
                         regs: &live,
+                        unit: &dbg_unit,
                     };
                     if d.check(&event) {
                         {

@@ -110,6 +110,11 @@ impl Debugger {
         self.engine.with(|i| i.source_is_ir = yes);
     }
 
+    /// Sets the initial code pane view (e.g. `View::Source` for `.dk` front-end programs).
+    pub fn set_view(&self, view: View) {
+        self.engine.with(|i| i.view = view);
+    }
+
     /// A handle that other threads can use while the program runs (to add the native tabs when they are ready, or to write to the console).
     pub fn handle(&self) -> Handle {
         Handle(self.engine.clone())
@@ -1210,5 +1215,86 @@ mod tests {
         assert!(ev("1 +").is_err());
         assert!(ev("%zzz").is_err());
         assert!(ev("1 / 0").is_err());
+    }
+
+    #[test]
+    fn frontend_source_line_stepping_and_breakpoints() {
+        let dir = std::env::temp_dir().join(format!("dark_dbg_fe_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let dk_path = dir.join("demo.dk");
+        let dk_text = "add :: fn(a: i64, b: i64) -> i64 {\n    return a + b\n}\nmain :: fn() -> i64 {\n    x := add(10, 20)\n    return x + 1\n}\n";
+        std::fs::write(&dk_path, dk_text).unwrap();
+        let file = dk_path.to_string_lossy().replace('\\', "/");
+
+        let ir = format!(
+            "func.func private @\"add$42\"(%a: i64, %b: i64) -> i64 {{\n\
+               %s = arith.addi %a, %b : i64 loc(\"{file}\":2:12 to 2:17)\n\
+               func.return %s : i64 loc(\"{file}\":2:5 to 2:17)\n\
+             }}\n\
+             func.func @\"main$1\"() -> i64 {{\n\
+               %c10 = arith.constant 10 : i64 loc(\"{file}\":5:14 to 5:16)\n\
+               %c20 = arith.constant 20 : i64 loc(\"{file}\":5:18 to 5:20)\n\
+               %x = func.call @\"add$42\"(%c10, %c20) : (i64, i64) -> i64 loc(\"{file}\":5:10 to 5:21)\n\
+               %c1 = arith.constant 1 : i64 loc(\"{file}\":6:16 to 6:17)\n\
+               %r = arith.addi %x, %c1 : i64 loc(\"{file}\":6:12 to 6:17)\n\
+               func.return %r : i64 loc(\"{file}\":6:5 to 6:17)\n\
+             }}\n"
+        );
+
+        let vm = Vm::new();
+        vm.add_source_named(&ir, &file).unwrap();
+        let engine = Arc::new(Engine::new());
+        engine.with(|i| {
+            i.vm = Some(vm.clone());
+            i.source_is_ir = false;
+            i.view = crate::View::Source;
+        });
+        vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+
+        let run_vm = vm.clone();
+        let runner = std::thread::spawn(move || run_vm.call("main$1", &[]));
+
+        // Initial stop at entry of main$1 (0-based line 4 = 1-based line 5 in demo.dk)
+        wait_stopped(&engine);
+        {
+            let g = engine.lock();
+            let stop = g.last_stop.as_ref().unwrap();
+            let f = &stop.frames[0];
+            assert_eq!(f.unit.source_line(f.op), Some(4));
+            let (fname, ftext) = f.unit.source_text_for_op(f.func, f.op).expect("frontend .dk text");
+            assert!(fname.ends_with("demo.dk"));
+            assert!(ftext.contains("x := add(10, 20)"));
+        }
+
+        // `break add` (unmangled!) matches `add$42`, and `break demo.dk:6` (1-based!) matches 0-based line 5.
+        engine.exec("break add");
+        engine.exec("break demo.dk:6");
+        let before = engine.lock().stops;
+        engine.exec("continue");
+        while engine.lock().stops == before {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        {
+            let g = engine.lock();
+            let f = &g.last_stop.as_ref().unwrap().frames[0];
+            assert_eq!(f.function, "add$42");
+            assert_eq!(f.unit.source_line(f.op), Some(1));
+        }
+
+        let before = engine.lock().stops;
+        engine.exec("continue");
+        while engine.lock().stops == before {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        {
+            let g = engine.lock();
+            let f = &g.last_stop.as_ref().unwrap().frames[0];
+            assert_eq!(f.function, "main$1");
+            assert_eq!(f.unit.source_line(f.op), Some(5));
+        }
+
+        engine.exec("continue");
+        assert_eq!(runner.join().unwrap().unwrap(), Value::Int(31));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

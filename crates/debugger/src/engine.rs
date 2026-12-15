@@ -23,8 +23,18 @@ use crate::expr::{self, Scope};
 pub enum Mode {
     /// Before every op.
     Step,
+    /// Before the next op on a different source line (into calls).
+    StepLine {
+        from_line: Option<usize>,
+        from_depth: usize,
+    },
     /// Before the next op at this call depth or less (over calls).
     Next(usize),
+    /// Before the next op on a different source line at this call depth or less (over calls).
+    NextLine {
+        depth: usize,
+        from_line: Option<usize>,
+    },
     /// Before the next op in a caller of this depth.
     Finish(usize),
     /// Before the next op that is further on in the function than `(block, pc)` (so a loop's backward branch does not stop it), or the first one
@@ -45,6 +55,37 @@ pub enum Target {
         op: OpId,
         line: usize,
     },
+    /// A 0-based line in a front-end source file (`.dk`), matched by exact path or file-name suffix.
+    SourceLine {
+        file: String,
+        line: usize,
+    },
+}
+
+/// True if `mangled` (e.g. `foo$6064` or `push$1572$19`) matches user-written `want` (`foo` or `foo$6064`).
+pub fn function_matches(mangled: &str, want: &str) -> bool {
+    if mangled == want {
+        return true;
+    }
+    mangled
+        .strip_prefix(want)
+        .is_some_and(|rest| rest.starts_with('$'))
+}
+
+/// True if a full file path `actual` matches a user-written breakpoint file pattern `want`
+/// (exact match, or trailing path component match like `"main.dk"` matching `"/a/b/main.dk"`).
+pub fn file_matches(actual: &str, want: &str) -> bool {
+    if actual == want {
+        return true;
+    }
+    actual
+        .strip_suffix(want)
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/') || prefix.ends_with('\\'))
+}
+
+/// Demangles a front-end symbol name (`main$6066` -> `main`) for human-friendly display.
+pub fn demangle_function(name: &str) -> &str {
+    name.split('$').next().filter(|s| !s.is_empty()).unwrap_or(name)
 }
 
 pub struct Breakpoint {
@@ -96,6 +137,8 @@ pub struct ThreadInfo {
     /// The resume count when this thread was asked to join a stop (a resume since then means there is nothing to join).
     join_epoch: u64,
     last: Option<Arc<Stop>>,
+    /// Most recent front-end `(file, line)` observed on this thread, so `Target::SourceLine` fires once per line entry.
+    last_src_loc: Option<(String, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -408,6 +451,7 @@ fn register(inner: &mut Inner, me: u64) {
             reason: None,
             join_epoch: 0,
             last: None,
+            last_src_loc: None,
         },
     );
     inner.event(format!("thread {number} started"));
@@ -509,6 +553,12 @@ impl VmDebugger for Hook {
         }
 
         // breakpoints
+        let cur_src_loc = event.unit.source_file_and_line(event.op);
+        let entered_new_src_line = cur_src_loc.is_some()
+            && cur_src_loc != inner.threads[&me].last_src_loc;
+        if let Some(t) = inner.threads.get_mut(&me) {
+            t.last_src_loc = cur_src_loc.clone();
+        }
         if reason.is_none() {
             let mut hit = None;
             for (i, b) in inner.breaks.iter().enumerate() {
@@ -516,9 +566,17 @@ impl VmDebugger for Hook {
                     continue;
                 }
                 let here = match &b.target {
-                    Target::Function(f) => event.block == 0 && event.pc == 0 && f == event.function,
+                    Target::Function(f) => {
+                        event.block == 0 && event.pc == 0 && function_matches(event.function, f)
+                    }
                     Target::Op { function, op, .. } => {
                         *op == event.op && function == event.function
+                    }
+                    Target::SourceLine { file, line } => {
+                        entered_new_src_line
+                            && cur_src_loc
+                                .as_ref()
+                                .is_some_and(|(cf, cl)| *cl == *line && file_matches(cf, file))
                     }
                 };
                 if here {
@@ -569,9 +627,21 @@ impl VmDebugger for Hook {
 
         if reason.is_none() {
             let mode = inner.threads[&me].mode;
+            let cur_line = cur_src_loc.as_ref().map(|(_, l)| *l);
             let stop = match mode {
                 Mode::Step => true,
+                Mode::StepLine {
+                    from_line,
+                    from_depth,
+                } => {
+                    event.depth != from_depth
+                        || (cur_line.is_some() && cur_line != from_line)
+                }
                 Mode::Next(depth) => event.depth <= depth,
+                Mode::NextLine { depth, from_line } => {
+                    event.depth < depth
+                        || (event.depth == depth && cur_line.is_some() && cur_line != from_line)
+                }
                 Mode::Until { depth, block, pc } => {
                     event.depth < depth
                         || (event.depth == depth && (event.block, event.pc) > (block, pc))
@@ -581,7 +651,9 @@ impl VmDebugger for Hook {
             };
             if stop {
                 reason = Some(
-                    if matches!(mode, Mode::Step) && inner.threads[&me].reason.is_none() {
+                    if matches!(mode, Mode::Step | Mode::StepLine { .. })
+                        && inner.threads[&me].reason.is_none()
+                    {
                         "step".into()
                     } else {
                         "stepped".into()

@@ -29,6 +29,8 @@ pub struct StepEvent<'a> {
     pub thread: u64,
     /// The values of the running function, for conditions and watchpoints.
     pub regs: &'a dyn Registers,
+    /// The module unit of the running op, for front-end source file/line resolution.
+    pub unit: &'a DebugUnit,
 }
 
 /// Reads the values of the function that is about to run an op.
@@ -405,8 +407,55 @@ impl DebugUnit {
         self.module().buf.source().as_str()
     }
 
-    /// The line (0 based) of the source an op was written on; `None` for an op a pass made (it has no place in the source).
-    pub fn source_line(&self, op: OpId) -> Option<usize> {
+    /// Returns `(file_name, full_source_text)` for `op` in `func`: prefers the front end's
+    /// source file (`.dk`) via `Loc::Source` (or nearest front-end op in `func`), falling back
+    /// to the parsed `.dil` buffer text.
+    pub fn source_text_for_op(&self, func: OpId, op: OpId) -> Option<(String, String)> {
+        let (ctx, module) = (self.ctx(), self.module());
+        if let Some(found) = crate::parser::ir::source::source_text_of(ctx, module, module.op(op).loc) {
+            return Some(found);
+        }
+        if let Some(&region) = module.op(func).regions.first() {
+            let (mut before, mut after, mut seen) = (None, None, false);
+            'search: for &block in &module.region(region).blocks {
+                for o in module.block_ops(block) {
+                    if o == op {
+                        seen = true;
+                        continue;
+                    }
+                    if let Some(found) =
+                        crate::parser::ir::source::source_text_of(ctx, module, module.op(o).loc)
+                    {
+                        if seen {
+                            after = Some(found);
+                            break 'search;
+                        }
+                        before = Some(found);
+                    }
+                }
+            }
+            if let Some(found) = before.or(after) {
+                return Some(found);
+            }
+        }
+        let text = self.source_text();
+        if !text.is_empty() {
+            Some((self.name().to_owned(), text.to_owned()))
+        } else {
+            None
+        }
+    }
+
+    /// Returns `(file_name, line_0_based)` for `op`, preferring front-end `.dk` locations over `.dil` spans.
+    pub fn source_file_and_line(&self, op: OpId) -> Option<(String, usize)> {
+        if let Some(p) = self.front_end_position(op) {
+            return Some((p.file, p.line));
+        }
+        let line = self.dil_source_line(op)?;
+        Some((self.name().to_owned(), line))
+    }
+
+    fn dil_source_line(&self, op: OpId) -> Option<usize> {
         let module = self.module();
         let span_id = module.op(op).name_span;
         if !span_id.is_valid() {
@@ -420,6 +469,15 @@ impl DebugUnit {
             .buf
             .get_line_number_from_token_index(span.start_index());
         usize::try_from(n).ok()
+    }
+
+    /// The line (0 based) of the source an op was written on (front-end `.dk` line when available,
+    /// else parsed `.dil` line); `None` for an op a pass made with no source location.
+    pub fn source_line(&self, op: OpId) -> Option<usize> {
+        if let Some(p) = self.front_end_position(op) {
+            return Some(p.line);
+        }
+        self.dil_source_line(op)
     }
 
     /// The IR of a function line by line: a block header, then its ops. `op` is the op a line is, if it is one.

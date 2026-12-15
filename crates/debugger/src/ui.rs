@@ -432,6 +432,40 @@ fn toggle_breakpoint(engine: &Engine, line: usize) {
         let Some(stop) = inner.selected_stop() else { return };
         let Some(frame) = stop.frames.get(inner.frame) else { return };
         let listing = frame.unit.listing(frame.func);
+        // In source view on a front-end (`.dk`) program, toggle a source-line breakpoint directly.
+        if inner.view == View::Source && !inner.source_is_ir {
+            let file = frame
+                .unit
+                .source_file_and_line(frame.op)
+                .map(|(f, _)| f)
+                .unwrap_or_else(|| frame.unit.name().to_owned());
+            if let Some(i) = inner.breaks.iter().position(|b| {
+                matches!(
+                    &b.target,
+                    crate::engine::Target::SourceLine { file: bf, line: bl }
+                        if *bl == line && crate::engine::file_matches(&file, bf)
+                )
+            }) {
+                let id = inner.breaks.remove(i).id;
+                inner.say(format!("breakpoint {id} deleted"));
+            } else {
+                let id = inner.new_id();
+                inner.breaks.push(crate::engine::Breakpoint {
+                    id,
+                    target: crate::engine::Target::SourceLine {
+                        file: file.clone(),
+                        line,
+                    },
+                    enabled: true,
+                    temp: false,
+                    cond: None,
+                    hits: 0,
+                    ignore: 0,
+                });
+                inner.say(format!("breakpoint {id} at {file}:{}", line + 1));
+            }
+            return;
+        }
         // in the source view the line is a line of the source: the first op written on it
         let line = if inner.view == View::Source {
             match listing.iter().position(|l| l.op.is_some() && l.source == Some(line)) {
@@ -706,13 +740,40 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                     _ => None,
                 })
                 .collect();
-            let bp_source: Vec<usize> = ir
+            let cur_src_file = frame
+                .unit
+                .source_file_and_line(frame.op)
+                .map(|(f, _)| f)
+                .unwrap_or_else(|| frame.unit.name().to_owned());
+            let mut bp_source: Vec<usize> = ir
                 .iter()
                 .filter(|l| l.op.is_some_and(|o| bp_ops.contains(&o)))
                 .filter_map(|l| l.source)
                 .collect();
+            for b in &inner.breaks {
+                if b.enabled
+                    && let crate::engine::Target::SourceLine { file, line } = &b.target
+                    && crate::engine::file_matches(&cur_src_file, file)
+                    && !bp_source.contains(line)
+                {
+                    bp_source.push(*line);
+                }
+            }
             let source_lines = |frame_unit: &dark_lang_dil::vm::debug::DebugUnit| -> Vec<dark_lang_dil::vm::debug::Line> {
-                frame_unit.source_text().lines().enumerate().map(|(i, t)| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), body: false, source: Some(i) }).collect()
+                let text = frame_unit
+                    .source_text_for_op(frame.func, frame.op)
+                    .map(|(_, t)| t)
+                    .unwrap_or_else(|| frame_unit.source_text().to_owned());
+                text.lines()
+                    .enumerate()
+                    .map(|(i, t)| dark_lang_dil::vm::debug::Line {
+                        block: dark_lang_dil::parser::ir::ids::BlockId::INVALID,
+                        op: None,
+                        text: t.to_owned(),
+                        body: false,
+                        source: Some(i),
+                    })
+                    .collect()
             };
             let listing = match view {
                 View::Native(i) => {
@@ -1169,6 +1230,10 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                     crate::engine::Target::Op { function, line, .. } => {
                         format!("@{function}:{line}")
                     }
+                    crate::engine::Target::SourceLine { file, line } => {
+                        let short = file.rsplit('/').next().unwrap_or(file);
+                        format!("{short}:{}", line + 1)
+                    }
                 };
                 rows.push((
                     format!(
@@ -1196,11 +1261,16 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
         if let Some(stop) = &stop {
             for (i, f) in stop.frames.iter().enumerate().take(s_in.h) {
                 let y = s_in.y + i;
+                let fn_label = if inner.source_is_ir {
+                    format!("#{i} @{}", f.function)
+                } else {
+                    format!("#{i} {}", crate::engine::demangle_function(&f.function))
+                };
                 screen.put(
                     s_in.x,
                     y,
                     s_in.w,
-                    &format!("#{i} @{}", f.function),
+                    &fn_label,
                     if i == frame_index {
                         Style::CURRENT
                     } else {
