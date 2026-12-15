@@ -530,8 +530,12 @@ RawMode :: struct {
     active: bool,
     /// Saved POSIX `struct termios` snapshot (128 bytes aligned to 8 bytes).
     savedPosix: [16]u64,
-    /// Saved Windows console input mode flags.
+    /// Saved Windows console input mode flags (`STD_INPUT_HANDLE`).
     savedWinMode: u32,
+    /// Saved Windows console output mode flags (`STD_OUTPUT_HANDLE`).
+    savedWinOutMode: u32,
+    /// Whether `savedWinOutMode` was modified and needs restoration on Windows.
+    savedWinOutActive: bool,
 }
 
 extend RawMode {
@@ -541,6 +545,8 @@ extend RawMode {
             active = false,
             savedPosix = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
             savedWinMode = 0u32,
+            savedWinOutMode = 0u32,
+            savedWinOutActive = false,
         }
         #if target().isUnix() && info().linkLibc {
             stdinFd := BorrowedFd.stdin()
@@ -562,15 +568,25 @@ extend RawMode {
             }
             return guard
         } else #if target().isWindows() {
-            h := unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) }
-            mode: u32 = 0u32
-            if unsafe { raw.GetConsoleMode(h, Ptr.of(mode)) } != 0i32 {
-                guard.savedWinMode = mode
+            hIn := unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) }
+            inMode: u32 = 0u32
+            if unsafe { raw.GetConsoleMode(hIn, Ptr.of(inMode)) } != 0i32 {
+                guard.savedWinMode = inMode
                 // Clear ENABLE_PROCESSED_INPUT (0x1) | ENABLE_LINE_INPUT (0x2) | ENABLE_ECHO_INPUT (0x4),
                 // enable ENABLE_VIRTUAL_TERMINAL_INPUT (0x200).
-                rawMode := (mode & ~0x7u32) | 0x200u32
-                if unsafe { raw.SetConsoleMode(h, rawMode) } != 0i32 {
+                rawInMode := (inMode & ~0x7u32) | 0x200u32
+                if unsafe { raw.SetConsoleMode(hIn, rawInMode) } != 0i32 {
                     guard.active = true
+                }
+            }
+            hOut := unsafe { raw.GetStdHandle(raw.STD_OUTPUT_HANDLE) }
+            outMode: u32 = 0u32
+            if unsafe { raw.GetConsoleMode(hOut, Ptr.of(outMode)) } != 0i32 {
+                guard.savedWinOutMode = outMode
+                // Enable ENABLE_VIRTUAL_TERMINAL_PROCESSING (0x4) | DISABLE_NEWLINE_AUTO_RETURN (0x8).
+                rawOutMode := outMode | raw.ENABLE_VIRTUAL_TERMINAL_PROCESSING | 0x0008u32
+                if unsafe { raw.SetConsoleMode(hOut, rawOutMode) } != 0i32 {
+                    guard.savedWinOutActive = true
                 }
             }
             return guard
@@ -581,21 +597,37 @@ extend RawMode {
 
     /// Restores the saved terminal attributes immediately (idempotent).
     restore :: fn(inout self) {
-        if !self.active {
+        if !self.active && !self.savedWinOutActive {
             return
         }
+        wasActive := self.active
+        wasOutActive := self.savedWinOutActive
         self.active = false
+        self.savedWinOutActive = false
         #if target().isUnix() && info().linkLibc {
-            fd := BorrowedFd.stdin().raw()
-            savedPtr := Ptr.of(self.savedPosix).cast(u8)
-            unsafe {
-                _ = raw.tcsetattr(fd, raw.TCSANOW, savedPtr)
+            if wasActive {
+                fd := BorrowedFd.stdin().raw()
+                savedPtr := Ptr.of(self.savedPosix).cast(u8)
+                unsafe {
+                    _ = raw.tcsetattr(fd, raw.TCSANOW, savedPtr)
+                }
             }
         } else #if target().isWindows() {
-            h := unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) }
-            unsafe {
-                _ = raw.SetConsoleMode(h, self.savedWinMode)
+            if wasActive {
+                hIn := unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) }
+                unsafe {
+                    _ = raw.SetConsoleMode(hIn, self.savedWinMode)
+                }
             }
+            if wasOutActive {
+                hOut := unsafe { raw.GetStdHandle(raw.STD_OUTPUT_HANDLE) }
+                unsafe {
+                    _ = raw.SetConsoleMode(hOut, self.savedWinOutMode)
+                }
+            }
+        } else {
+            _ = wasActive
+            _ = wasOutActive
         }
     }
 }
@@ -608,70 +640,66 @@ extend RawMode: Drop {
 
 /// Polls standard input for a single [`Key`] event, waiting at most [`timeoutMs`] milliseconds.
 ///
+/// Works across POSIX (`poll` + `read`), Windows (`WaitForSingleObject` + `ReadFile` with
+/// `ENABLE_VIRTUAL_TERMINAL_INPUT`), and WASI (`poll_oneoff` + `fd_read`).
 /// Returns `.none` if no key arrives before the timeout expires or if stdin is not ready.
 pollKey :: fn(timeoutMs: i32) -> Option(Key) {
-    #if target().isUnix() && info().linkLibc {
-        fd := BorrowedFd.stdin().raw()
-        b := readStdinByte(fd, timeoutMs)
-        first := match b {
+    first := match readStdinByte(timeoutMs) {
+        .some(v) => v,
+        .none => return .none,
+    }
+    if first == 0x03u8 {
+        return .some(.ctrlC)
+    }
+    if first == 0x0du8 || first == 0x0au8 {
+        return .some(.enter)
+    }
+    if first == 0x09u8 {
+        return .some(.tab)
+    }
+    if first == 0x7fu8 || first == 0x08u8 {
+        return .some(.backspace)
+    }
+    if first == 0x1bu8 {
+        // Check for an ANSI CSI (`\x1b[...]`) or SS3 (`\x1bO...`) sequence with a short 10ms follow-up poll.
+        next := match readStdinByte(10i32) {
             .some(v) => v,
-            .none => return .none,
+            .none => return .some(.esc),
         }
-        if first == 0x03u8 {
-            return .some(.ctrlC)
-        }
-        if first == 0x0du8 || first == 0x0au8 {
-            return .some(.enter)
-        }
-        if first == 0x09u8 {
-            return .some(.tab)
-        }
-        if first == 0x7fu8 || first == 0x08u8 {
-            return .some(.backspace)
-        }
-        if first == 0x1bu8 {
-            // Check for an ANSI escape sequence (`\x1b[...`) with a short 10ms follow-up poll.
-            next := match readStdinByte(fd, 10i32) {
+        if next == b'[' || next == b'O' {
+            code := match readStdinByte(10i32) {
                 .some(v) => v,
                 .none => return .some(.esc),
             }
-            if next == b'[' {
-                code := match readStdinByte(fd, 10i32) {
-                    .some(v) => v,
-                    .none => return .some(.esc),
-                }
-                if code == b'A' {
-                    return .some(.up)
-                }
-                if code == b'B' {
-                    return .some(.down)
-                }
-                if code == b'C' {
-                    return .some(.right)
-                }
-                if code == b'D' {
-                    return .some(.left)
-                }
-                if code == b'Z' {
-                    return .some(.backTab)
-                }
-                return .some(.other)
+            if code == b'A' {
+                return .some(.up)
+            }
+            if code == b'B' {
+                return .some(.down)
+            }
+            if code == b'C' {
+                return .some(.right)
+            }
+            if code == b'D' {
+                return .some(.left)
+            }
+            if next == b'[' && code == b'Z' {
+                return .some(.backTab)
             }
             return .some(.other)
         }
-        if first >= 0x20u8 && first < 0x7fu8 {
-            return .some(.char(first))
-        }
         return .some(.other)
-    } else {
-        _ = timeoutMs
-        return .none
     }
+    if first >= 0x20u8 && first < 0x7fu8 {
+        return .some(.char(first))
+    }
+    return .some(.other)
 }
 
 @private(file)
-readStdinByte :: fn(fd: i32, timeoutMs: i32) -> Option(u8) {
+readStdinByte :: fn(timeoutMs: i32) -> Option(u8) {
     #if target().isUnix() && info().linkLibc {
+        fd := BorrowedFd.stdin().raw()
         pfd := raw.PollFd.{ fd = fd, events = raw.POLLIN, revents = 0i16 }
         ready := unsafe { raw.poll(Ptr.of(pfd), 1u32, timeoutMs) }
         if ready <= 0i32 {
@@ -683,8 +711,80 @@ readStdinByte :: fn(fd: i32, timeoutMs: i32) -> Option(u8) {
             return .some(buf)
         }
         return .none
+    } else #if target().isWindows() {
+        hIn := unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) }
+        waitMs: u32 = if timeoutMs < 0i32 { 0xFFFF_FFFFu32 } else { timeoutMs.to(u32, .wrap) }
+        res := unsafe { raw.WaitForSingleObject(hIn, waitMs) }
+        if res != 0u32 {
+            return .none
+        }
+        buf: u8 = 0u8
+        nread: u32 = 0u32
+        ok := unsafe { raw.ReadFile(hIn, Ptr.of(buf), 1u32, Ptr.of(nread), Ptr.null(u8)) }
+        if ok != 0i32 && nread == 1u32 {
+            return .some(buf)
+        }
+        return .none
+    } else #if target().os == .wasi {
+        fdSub := raw.Subscription.{
+            userdata = 1u64,
+            kind = raw.EVENTTYPE_FD_READ,
+            pad0 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+            arg0 = 0u32,
+            pad1 = 0u32,
+            timeout = 0u64,
+            precision = 0u64,
+            flags = 0u16,
+            pad2 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        }
+        evs := [
+            raw.Event.{ userdata = 0u64, error = 0u16, kind = 0u8, nbytes = 0u64, flags = 0u16 },
+            raw.Event.{ userdata = 0u64, error = 0u16, kind = 0u8, nbytes = 0u64, flags = 0u16 },
+        ]
+        nevents: usize = 0usize
+        rc: u16 = 0u16
+        if timeoutMs < 0i32 {
+            subs := [fdSub]
+            rc = unsafe { raw.pollOneoffMany(Ptr.of(subs).cast(raw.Subscription), Ptr.of(evs).cast(raw.Event), 1usize, Ptr.of(nevents)) }
+        } else {
+            ns := timeoutMs.to(u64, .wrap) * 1_000_000u64
+            clkSub := raw.Subscription.{
+                userdata = 2u64,
+                kind = raw.EVENTTYPE_CLOCK,
+                pad0 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+                arg0 = raw.CLOCKID_MONOTONIC,
+                pad1 = 0u32,
+                timeout = ns,
+                precision = 0u64,
+                flags = 0u16,
+                pad2 = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+            }
+            subs := [fdSub, clkSub]
+            rc = unsafe { raw.pollOneoffMany(Ptr.of(subs).cast(raw.Subscription), Ptr.of(evs).cast(raw.Event), 2usize, Ptr.of(nevents)) }
+        }
+        if rc != 0u16 || nevents == 0usize {
+            return .none
+        }
+        readable := false
+        i: usize = 0usize
+        while i < nevents {
+            if evs[i].userdata == 1u64 && evs[i].error == 0u16 {
+                readable = true
+            }
+            i += 1usize
+        }
+        if !readable {
+            return .none
+        }
+        buf: u8 = 0u8
+        iov := raw.Iovec.{ base = Ptr.of(buf), len = 1usize }
+        nread: usize = 0usize
+        rrc := unsafe { raw.fdRead(0i32, Ptr.of(iov), 1usize, Ptr.of(nread)) }
+        if rrc == 0u16 && nread == 1usize {
+            return .some(buf)
+        }
+        return .none
     } else {
-        _ = fd
         _ = timeoutMs
         return .none
     }
