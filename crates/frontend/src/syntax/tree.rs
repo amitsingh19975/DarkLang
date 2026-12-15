@@ -197,6 +197,8 @@ node_kinds! {
     PatField,
     /// `(a, b)`, `(x = a, y = b)` (`PatField` elements): the elements.
     PatTuple,
+    /// `[a, b, ...]`: fixed-size array destructuring pattern: the elements.
+    PatArray,
     /// `a | b`
     PatOr,
     /// A literal or a range of literals: (expr).

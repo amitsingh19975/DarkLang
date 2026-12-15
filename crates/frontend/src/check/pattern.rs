@@ -136,6 +136,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::PatTuple => self.tuple_pattern(p, ty)?,
+            K::PatArray => self.array_pattern(p, ty)?,
             K::PatStruct => self.struct_pattern(p, ty)?,
             _ => return Err(self.unchecked(p, "this pattern")),
         }
@@ -207,7 +208,7 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         match t.kind(p) {
             K::Wildcard | K::PatBind | K::Insert => true,
-            K::PatTuple => t.nodes(p).all(|e| self.irrefutable(e)),
+            K::PatTuple | K::PatArray => t.nodes(p).all(|e| self.irrefutable(e)),
             K::PatStruct => t.nodes(p).skip(1).all(|f| self.irrefutable(f)),
             K::PatField => {
                 let sub = t.child(p, 1);
@@ -248,6 +249,26 @@ impl<'a> Checker<'a> {
                 (sub, elems[i])
             };
             self.pattern(pat, elem)?;
+        }
+        Ok(())
+    }
+
+    /// `[a, b, c]` against a fixed-size array (`[N]T` / `FixedArray(T, N)`): a pattern for each element.
+    fn array_pattern(&mut self, p: NodeId, ty: TypeId) -> Result<(), Visit> {
+        let t = self.tree;
+        let subs: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
+        let Some((elem_ty, len)) = fixed_array_elem_and_len(self.s, ty) else {
+            let ty = self.ty_name(ty);
+            return self.problem(p, Problem::PatternMismatch(ty));
+        };
+        if subs.len() != len {
+            let shape = self.ty_name(ty);
+            let found = format!("{} element(s)", subs.len());
+            let help = format!("it is `{shape}`: a pattern for each element, `_` for one it ignores");
+            return self.problem(p, Problem::Mismatch { expected: shape, found }.help(help));
+        }
+        for &sub in &subs {
+            self.pattern(sub, elem_ty)?;
         }
         Ok(())
     }
@@ -463,6 +484,21 @@ impl<'a> Checker<'a> {
                         } else {
                             fields.push(self.lower_ex_pat(sub, ety));
                         }
+                    } else {
+                        fields.push(ExPat::Wild);
+                    }
+                }
+                ExPat::Tuple(fields)
+            }
+            K::PatArray => {
+                let Some((elem_ty, len)) = fixed_array_elem_and_len(self.s, ty) else {
+                    return ExPat::Other;
+                };
+                let sub_nodes: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
+                let mut fields = Vec::with_capacity(len);
+                for i in 0..len {
+                    if let Some(&sub) = sub_nodes.get(i) {
+                        fields.push(self.lower_ex_pat(sub, elem_ty));
                     } else {
                         fields.push(ExPat::Wild);
                     }
@@ -1354,6 +1390,20 @@ fn specialize_variant(rows: &[SmallVec<[ExPat; 4]>], target: u32, arity: usize) 
         }
     }
     out
+}
+
+fn fixed_array_elem_and_len(s: &crate::session::Session, ty: TypeId) -> Option<(TypeId, usize)> {
+    match s.types.get(ty) {
+        Type::Array { elem, len: CtValue::Int(n) } if *n >= 0 => Some((*elem, *n as usize)),
+        Type::Nominal { entity, args }
+            if Some(*entity) == s.well_known.fixed_array
+                && let [CtValue::Type(elem), CtValue::Int(n)] = args.as_ref()
+                && *n >= 0 =>
+        {
+            Some((*elem, *n as usize))
+        }
+        _ => None,
+    }
 }
 
 fn specialize_tuple(rows: &[SmallVec<[ExPat; 4]>], arity: usize) -> Vec<SmallVec<[ExPat; 4]>> {

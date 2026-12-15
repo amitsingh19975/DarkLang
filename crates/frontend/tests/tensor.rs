@@ -181,11 +181,11 @@ main :: fn() -> i32 {
     }
     // 12 * 3.0 = 36
 
-    // Fully dynamic 3D tensor `[?, ?, ?]f32`:
+    // Fully dynamic 3D tensor `[?, ?, ?]f32` using `[i, j, k]` array destructuring pattern:
     t2: [?, ?, ?]f32 = ([?, ?, ?]f32).filled(2.0, 3, 1, 5)
     gpu.run {
-        for c in t2.indices() {
-            t2[...c] = t2[...c] * 3.0
+        for [i, j, k] in t2.indices() {
+            t2[i, j, k] = t2[i, j, k] * 3.0
         }
     }
     // 15 * 6.0 = 90

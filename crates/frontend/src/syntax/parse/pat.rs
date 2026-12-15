@@ -131,6 +131,14 @@ impl Parser<'_> {
                 });
                 self.finish(m, K::PatTuple)
             }
+            Tok::LBracket => {
+                self.within(true, |p| {
+                    p.list(|p| {
+                        p.pattern();
+                    })
+                });
+                self.finish(m, K::PatArray)
+            }
             Tok::IntLiteral
             | Tok::RealLiteral
             | Tok::StringLiteral

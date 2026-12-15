@@ -69,6 +69,24 @@ impl<'a> Desugarer<'a> {
                 }
                 Ok(())
             }
+            K::PatArray => {
+                let elems: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
+                let elem_ty = match self.s.types.get(ty) {
+                    Type::Array { elem, .. } => *elem,
+                    Type::Nominal { entity, args }
+                        if Some(*entity) == self.s.well_known.fixed_array
+                            && let Some(crate::desugar::CtValue::Type(elem)) = args.first() =>
+                    {
+                        *elem
+                    }
+                    _ => return Err(self.not_yet(p, "an array pattern of a value that is no fixed array")),
+                };
+                for (i, &sub) in elems.iter().enumerate() {
+                    let v = self.node(Kind::ArrayElem { base: value, index: i as u64 }, elem_ty, sub);
+                    self.pattern(sub, v, elem_ty, out)?;
+                }
+                Ok(())
+            }
             K::PatStruct => {
                 for f in t.nodes(p).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
                     let name = self.ident(t.child(f, 0)).ok_or_else(|| self.not_yet(f, "a field pattern with no name"))?;

@@ -710,6 +710,19 @@ impl<'a> Folder<'a> {
                 }
                 Ok(true)
             }
+            K::PatArray => {
+                let CtValue::Array(elems) = val else { return Ok(false) };
+                let subs: SmallVec<[NodeId; 4]> = tree.nodes(pat).collect();
+                if subs.len() != elems.len() {
+                    return Ok(false);
+                }
+                for (&sp, ev) in subs.iter().zip(elems.iter()) {
+                    if !self.match_ct_pattern(env, sp, ev)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
             K::ImplicitMember | K::Member => {
                 let name = match tree.kind(pat) {
                     K::ImplicitMember => tree

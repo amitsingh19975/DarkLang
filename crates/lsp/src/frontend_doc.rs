@@ -2322,6 +2322,38 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn tensor_indices_pattern_rank_mismatch_reports_lsp_diagnostic() {
+        let src = "\
+gpu :: use std.gpu
+use std.core.iter.{ Shaped }
+
+main :: fn() {
+    t2: [?, ?, ?]f32 = ([?, ?, ?]f32).filled(2.0, 3, 1, 5)
+    gpu.run {
+        for [i, j] in t2.indices() {
+            _ = i + j
+        }
+    }
+    mat: [2, 3]i32 = ([2, 3]i32).filled(1)
+    for [a, b, c] in mat.indices() {
+        _ = a + b + c
+    }
+}
+";
+        let a = analyze(src);
+        assert!(
+            a.diagnostics.iter().any(|d| d.severity == Some(DiagnosticSeverity::ERROR) && d.range.start.line == 6),
+            "expected error on line 6 (`for [i, j] in t2.indices()` inside `gpu.run`): {:?}",
+            a.diagnostics
+        );
+        assert!(
+            a.diagnostics.iter().any(|d| d.severity == Some(DiagnosticSeverity::ERROR) && d.range.start.line == 11),
+            "expected error on line 11 (`for [a, b, c] in mat.indices()`): {:?}",
+            a.diagnostics
+        );
+    }
+
+    #[test]
     fn formatting_keeps_contextless_in_a_type() {
         let src = "take :: fn(f:   @contextless fn(i64)->i64) -> i64 = 1\n";
         let a = analyze(src);
