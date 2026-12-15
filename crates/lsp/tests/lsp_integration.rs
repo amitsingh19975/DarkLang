@@ -2309,3 +2309,40 @@ fn stdlib_build_workspace_has_zero_lsp_errors() {
 }
 
 
+
+#[test]
+fn dk_semantic_tokens_colour_interpolation_holes_as_code() {
+    let src = "main :: fn() {\n    count := 7\n    s := f\"n = {count} done\"\n}\n";
+    let a = dk_analyze("sem_interp.dk", src);
+    let toks = a.semantic_tokens();
+    // absolute (line, col, len, type) of every token
+    let (mut line, mut col) = (0u32, 0u32);
+    let mut found = Vec::new();
+    for t in &toks.data {
+        if t.delta_line > 0 {
+            line += t.delta_line;
+            col = t.delta_start;
+        } else {
+            col += t.delta_start;
+        }
+        found.push((line, col, t.length, t.token_type));
+    }
+    let row = 2u32; // `s := f"n = {count} done"`
+    let text = src.lines().nth(row as usize).unwrap();
+    let count_col = text.find("{count}").unwrap() as u32 + 1;
+    let on_row: Vec<_> = found.iter().filter(|t| t.0 == row).collect();
+    // `count` inside the hole is a variable (4), not covered by a string token (9)
+    assert!(
+        on_row.iter().any(|t| t.1 == count_col && t.2 == 5 && t.3 == 4),
+        "hole not coloured as a variable: {on_row:?}"
+    );
+    assert!(
+        !on_row.iter().any(|t| t.3 == 9 && t.1 <= count_col && count_col < t.1 + t.2),
+        "string token covers the hole: {on_row:?}"
+    );
+    // the text on both sides of the hole is still a string
+    let n_col = text.find("f\"n = ").unwrap() as u32;
+    assert!(on_row.iter().any(|t| t.3 == 9 && t.1 <= n_col + 2 && n_col + 2 < t.1 + t.2), "{on_row:?}");
+    let done_col = text.find(" done").unwrap() as u32 + 1;
+    assert!(on_row.iter().any(|t| t.3 == 9 && t.1 <= done_col && done_col < t.1 + t.2), "{on_row:?}");
+}

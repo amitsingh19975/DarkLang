@@ -2095,8 +2095,11 @@ impl DkAnalysis {
                         j += 1;
                     }
                     let end = if j < n { off_at(j) + 1 } else { text.len() };
-                    raw.push((start, end.min(text.len()), TT_STRING, 0));
-                    i = j;
+                    // the text pieces are strings; each `{...}` hole is code, whose own tokens the loop
+                    // goes on to classify (so `f"{count(7)}"` colours `count` and `7` as code)
+                    for (ps, pe) in string_pieces(text, start, end.min(text.len())) {
+                        raw.push((ps, pe, TT_STRING, 0));
+                    }
                 }
                 Tok::StringLiteral | Tok::CharLiteral => {
                     raw.push((start, scan_quoted_end(text, start), TT_STRING, 0));
@@ -2703,6 +2706,53 @@ fn is_primitive(w: &str) -> bool {
         Some(b'f') => matches!(&w[1..], "16" | "32" | "64" | "128"),
         _ => false,
     }
+}
+
+/// The string-text byte ranges of an interpolated string literal `text[start..end]`: everything except the
+/// `{...}` placeholder holes (`{{` is a literal brace). A string with no complete hole is one piece.
+fn string_pieces(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let b = text.as_bytes();
+    let end = end.min(b.len());
+    let mut out = Vec::new();
+    let (mut i, mut piece) = (start, start);
+    while i < end {
+        match b[i] {
+            b'\\' => i += 2,
+            b'{' if b.get(i + 1) == Some(&b'{') => i += 2,
+            b'{' => {
+                let (mut depth, mut j, mut close) = (0usize, i, None);
+                while j < end {
+                    match b[j] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = Some(j);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                match close {
+                    Some(j) => {
+                        if i > piece {
+                            out.push((piece, i));
+                        }
+                        piece = j + 1;
+                        i = j + 1;
+                    }
+                    None => i += 1,
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    if end > piece {
+        out.push((piece, end));
+    }
+    out
 }
 
 fn scan_quoted_end(text: &str, start: usize) -> usize {
