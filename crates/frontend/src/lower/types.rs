@@ -37,10 +37,39 @@ impl<'a> FnCx<'a> {
         if !self.inst.const_binders.is_empty() {
             t = crate::types::subst::subst_const(self.s, t, self.me, &self.inst.const_binders);
         }
-        match self.ext {
+        let t = match self.ext {
             Some(ext) if !self.inst.ext.is_empty() => crate::types::subst::subst(self.s, t, ext, &self.inst.ext),
             _ => t,
+        };
+        if let Type::Dependent { owner, node } = *self.s.types.get(t) {
+            let owner_file = self.s.entities.get(owner).file;
+            let mut env = self.fold_env_in(owner_file);
+            if let Some(Header::Record(rh)) = self.s.entities.header(owner)
+                && let Some(ext) = self.ext
+                && !self.inst.ext.is_empty()
+                && let Some(Header::Extension { target, .. }) = self.s.entities.header(ext)
+                && let Type::Nominal { entity: te, args: targs } = self.s.types.get(*target)
+                && *te == owner
+            {
+                for (p, a) in rh.params.iter().zip(targs.iter()) {
+                    let sub_a = match a {
+                        CtValue::Type(ty) => {
+                            CtValue::Type(crate::types::subst::subst(self.s, *ty, ext, &self.inst.ext))
+                        }
+                        CtValue::Param { owner: po, index } if *po == ext => {
+                            self.inst.ext.get(*index as usize).cloned().unwrap_or_else(|| a.clone())
+                        }
+                        other => other.clone(),
+                    };
+                    env.bind(p.name, sub_a);
+                }
+            }
+            let mut folder = Folder::new(self.s, self.stages);
+            if let Ok(resolved) = folder.ty(&env, node) {
+                return resolved;
+            }
         }
+        t
     }
 
     /// True when `ty` is a non-pinned, non-C-repr all-compile-time zero-sized struct erased at runtime.

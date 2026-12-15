@@ -3329,7 +3329,16 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         }
         let ty_node = tree.child(field, 2);
         let field_mode = mode(f, env.file, ty_node);
-        let ty = f.ty_or_error(&env, ty_node)?;
+        let ty = if is_generic {
+            match f.ty(&env, ty_node) {
+                Ok(t) => t,
+                Err(Stop::Generic) => f.s.types.intern(Type::Dependent { owner: e, node: ty_node }),
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                Err(_) => f.s.types.error(),
+            }
+        } else {
+            f.ty_or_error(&env, ty_node)?
+        };
         let attrs = tree.child(field, 0);
         let visibility = field_visibility(tree, tokens, attrs, f.s.common.private, f.s.common.file);
         let private = visibility != crate::comptime::value::CtVisibility::Public;

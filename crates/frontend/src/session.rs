@@ -594,7 +594,11 @@ impl Session {
         args: &[crate::comptime::value::CtValue],
         h: &'a crate::types::header::RecordHeader,
     ) -> Result<std::borrow::Cow<'a, [crate::types::header::Field]>, crate::comptime::fold::Stop> {
-        if h.splices.is_empty() {
+        let has_dependent = h
+            .fields
+            .iter()
+            .any(|f| matches!(self.types.get(f.ty), crate::types::ty::Type::Dependent { .. }));
+        if h.splices.is_empty() && !has_dependent {
             return Ok(std::borrow::Cow::Borrowed(&h.fields));
         }
         let key = (entity, args.to_vec().into_boxed_slice());

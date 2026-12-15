@@ -66,10 +66,13 @@ countElems :: fn($Dims: []isize, dynDims: []usize) -> usize {
     return total
 }
 
-/// A non-owning multi-dimensional view over contiguous row-major storage (`memref.view`).
+/// A non-owning multi-dimensional view over contiguous or strided storage (`memref.view`).
 ///
-/// `TensorView` does not own its backing memory and cannot outlive the `Tensor` or [`Slice`]
-/// it borrows from.
+/// `TensorView` does not own its backing memory and cannot outlive the `Tensor`, [`Slice`],
+/// `FixedArray`, or `Vec` it borrows from.
+///
+/// Supports both contiguous views (`t.asView()`, `arr.asTensorView()`, `mat[..64]`) and
+/// strided/stepped subviews (`mat[.., 1..3]`, `arr[..:2]`, `t4[.., ..4, 5.., 0..4:2]`).
 ///
 /// # Examples
 ///
@@ -79,11 +82,13 @@ countElems :: fn($Dims: []isize, dynDims: []usize) -> usize {
 /// assert(v.rank() == 2)
 /// assert(v[1, 2] == 6.0)
 /// ```
-@repr(transparent)
 TensorView :: struct($T: type, $Dims: []isize): ~Send {
-    /// Underlying N-D `memref<...xT>` descriptor.
+    /// Underlying N-D `memref<...xT>` descriptor (base pointer + dimension extents).
     @private(file)
     data: builtin.memref.make(T, Dims),
+    /// Per-axis element strides (row-major for contiguous views; arbitrary for strided subviews).
+    @private(file)
+    strides: [Dims.len()]usize,
 }
 
 extend TensorView($T, $Dims): Sync where Sync(T) {}
@@ -131,13 +136,39 @@ extend TensorView($T, $Dims) {
         }
     }
 
-    /// Returns a flat 1D row-major [`Slice`] over all elements of this view.
+    /// Returns the element stride along [`axis`] (`0 <= axis < rank`).
     @inline
-    asSlice :: fn(self) -> []T = unsafe {
-        Slice(T).fromRaw(self.asPtr(), self.len())
+    stride :: fn(self, axis: usize) -> usize {
+        R :: Dims.len()
+        assert(axis < R, "TensorView.stride: axis out of bounds")
+        return self.strides[axis]
     }
 
-    /// Wraps a raw pointer and only the dynamic (`?` / `-1`) dimension extents as a [`TensorView`] via `memref.view`.
+    /// Returns `true` if elements are laid out contiguously in row-major order.
+    @inline
+    isContiguous :: fn(self) -> bool {
+        R :: Dims.len()
+        expected: usize = 1
+        k: usize = R
+        while k > 0 {
+            k = k -% 1usize
+            d := self.dim(k)
+            if d > 1 && self.strides[k] != expected {
+                return false
+            }
+            expected = expected * d
+        }
+        return true
+    }
+
+    /// Returns a flat 1D row-major [`Slice`] over all elements (requires contiguous layout).
+    @inline
+    asSlice :: fn(self) -> []T {
+        assert(self.isContiguous(), "TensorView.asSlice: view is not contiguous")
+        return unsafe { Slice(T).fromRaw(self.asPtr(), self.len()) }
+    }
+
+    /// Wraps a raw pointer and only the dynamic (`?` / `-1`) dimension extents as a contiguous [`TensorView`].
     ///
     /// > [!SAFETY]
     /// > [`ptr`] must be valid and properly aligned for the resulting tensor shape
@@ -145,23 +176,44 @@ extend TensorView($T, $Dims) {
     @inline
     @unsafe
     fromRaw :: fn(ptr: Ptr(T), ...[dynCount(Dims)] dynDims: usize) -> Self {
-        dynSlice := dynDims.asSlice()
-        total := countElems(Dims, dynSlice)
-        nbytes := total * sizeOf(T)
-        bytes := Slice(u8).fromRaw(ptr.cast(u8), nbytes)
-        m := makeMemrefView(builtin.memref.make(T, Dims), bytes, 0, dynSlice)
-        return Self.{ data = m }
+        return Self.fromRawDyn(ptr, dynDims.asSlice())
     }
 
-    /// Wraps a raw pointer with a pre-extracted dynamic dimension slice via `memref.view`.
+    /// Wraps a raw pointer with a pre-extracted dynamic dimension slice as a contiguous [`TensorView`].
     @inline
     @unsafe
     fromRawDyn :: fn(ptr: Ptr(T), dynDims: []usize) -> Self from(ptr) {
+        R :: Dims.len()
         total := countElems(Dims, dynDims)
         nbytes := total * sizeOf(T)
         bytes := Slice(u8).fromRaw(ptr.cast(u8), nbytes)
         m := makeMemrefView(builtin.memref.make(T, Dims), bytes, 0, dynDims)
-        return Self.{ data = m }
+        res := zeroed(Self)
+        res.data = m
+        st: usize = 1
+        k: usize = R
+        while k > 0 {
+            k = k -% 1usize
+            d := res.dim(k)
+            res.strides[k] = st
+            st = st * d
+        }
+        return res
+    }
+
+    /// Wraps a raw pointer with dynamic dimension extents and explicit per-axis element strides.
+    @inline
+    @unsafe
+    fromRawStrided :: fn(ptr: Ptr(T), dynDims: []usize, strides: []usize) -> Self from(ptr) {
+        R :: Dims.len()
+        bytes := Slice(u8).fromRaw(ptr.cast(u8), 0)
+        m := makeMemrefView(builtin.memref.make(T, Dims), bytes, 0, dynDims)
+        res := zeroed(Self)
+        res.data = m
+        for k in 0usize..R {
+            res.strides[k] = strides[k]
+        }
+        return res
     }
 
     /// Views a flat row-major [`Slice`] as a [`TensorView`], taking only the dynamic (`?` / `-1`) dimensions.
@@ -230,6 +282,7 @@ extend TensorView($T, $Dims) {
         rhs: in TensorView($B, [$K2, $N]),
         dst: inout TensorView($U, [$M2, $N2]),
     ) {
+        assert(self.isContiguous() && rhs.isContiguous() && dst.isContiguous(), "TensorView.matmulSet: views must be contiguous")
         assert(self.dim(1) == rhs.dim(0), "TensorView.matmulSet: inner dimensions must match")
         assert(dst.dim(0) == self.dim(0) && dst.dim(1) == rhs.dim(1), "TensorView.matmulSet: destination shape mismatch")
         #if U.Info.kind == .float {
@@ -254,6 +307,7 @@ extend TensorView($T, $Dims) {
         rhs: in TensorView($B, [$K2, $N]),
         dst: inout TensorView($U, [$M2, $N2]),
     ) {
+        assert(self.isContiguous() && rhs.isContiguous() && dst.isContiguous(), "TensorView.matmulInto: views must be contiguous")
         assert(self.dim(1) == rhs.dim(0), "TensorView.matmulInto: inner dimensions must match")
         assert(dst.dim(0) == self.dim(0) && dst.dim(1) == rhs.dim(1), "TensorView.matmulInto: destination shape mismatch")
         #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [K2, N]), !C = builtin.memref.make(U, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
@@ -268,6 +322,7 @@ extend TensorView($T, $Dims) {
         x: in TensorView($B, [$K2]),
         dst: inout TensorView($U, [$M2]),
     ) {
+        assert(self.isContiguous() && x.isContiguous() && dst.isContiguous(), "TensorView.matvecInto: views must be contiguous")
         assert(self.dim(1) == x.dim(0), "TensorView.matvecInto: inner dimensions must match")
         assert(dst.dim(0) == self.dim(0), "TensorView.matvecInto: destination length mismatch")
         #ir(!A = builtin.memref.make(T, Dims), !X = builtin.memref.make(B, [K2]), !Y = builtin.memref.make(U, [M2]), %a = self.data, %x = x.data, %y = dst.data) -> () {
@@ -282,6 +337,7 @@ extend TensorView($T, $Dims) {
         rhs: in TensorView($B, [$B2, $K2, $N]),
         dst: inout TensorView($U, [$B3, $M2, $N2]),
     ) {
+        assert(self.isContiguous() && rhs.isContiguous() && dst.isContiguous(), "TensorView.batchMatmulInto: views must be contiguous")
         assert(self.dim(0) == rhs.dim(0) && self.dim(0) == dst.dim(0), "TensorView.batchMatmulInto: batch dimensions must match")
         assert(self.dim(2) == rhs.dim(1), "TensorView.batchMatmulInto: inner dimensions must match")
         assert(dst.dim(1) == self.dim(1) && dst.dim(2) == rhs.dim(2), "TensorView.batchMatmulInto: destination shape mismatch")
@@ -290,16 +346,18 @@ extend TensorView($T, $Dims) {
         }
     }
 
-    /// 1D dot product (`sum_i self[i] * other[i]`) for two 1D views of equal length.
+    /// 1D dot product (`sum_i self[i] * other[i]`) for two 1D views (works for both contiguous and strided views).
     @inline
     dot :: fn(in self, other: in TensorView(T, [$N2])) -> T where Copy(T) {
         n := self.dim(0)
         assert(n == other.dim(0), "TensorView.dot: length mismatch")
         acc := unsafe { zeroed(T) }
-        a := self.asSlice()
-        b := other.asSlice()
+        pa := self.asPtr()
+        pb := other.asPtr()
+        sa := self.strides[0]
+        sb := other.strides[0]
         for i in 0usize..n {
-            acc = acc + a[i] * b[i]
+            acc = acc + unsafe { pa.add(i * sa).* } * unsafe { pb.add(i * sb).* }
         }
         return acc
     }
@@ -469,177 +527,95 @@ extend TensorView($T, $Dims): Index {
     @inline
     index :: fn($m self, ...[Dims.len()] idx: usize) -> m T where m != .move {
         R :: Dims.len()
-        flat: usize = 0
+        off: usize = 0
         for k in 0usize..R {
             d := self.dim(k)
             assert(idx[k] < d, "TensorView index out of bounds")
-            flat = flat * d + idx[k]
-        }
-        return unsafe { self.asPtr().add(flat).* }
-    }
-}
-
-/// A non-owning strided multi-dimensional view produced by multi-axis or stepped slicing
-/// (e.g. `t[.., ..4]`, `t[.., ..4, 5.., 0..4:2]`, `arr[..:2]`).
-///
-/// Implements [`Shaped`], [`Index`], and [`MultiRangeIndex`] so elements can be read,
-/// mutated (`v[i, j] = x`), iterated (`for x in v`), re-sliced, or offloaded to GPU.
-StridedTensorView :: struct($T: type, $Rank: usize): ~Send {
-    @private(file)
-    base: Ptr(T),
-    @private(file)
-    dims: [Rank]usize,
-    @private(file)
-    strides: [Rank]usize,
-}
-
-extend StridedTensorView($T, $Rank): Sync where Sync(T) {}
-
-extend StridedTensorView($T, $Rank) {
-    /// Returns the compile-time rank.
-    @inline(.always)
-    rank :: fn(self) -> usize = Rank
-
-    /// Returns the extent along [`axis`].
-    @inline
-    dim :: fn(self, axis: usize) -> usize {
-        assert(axis < Rank, "StridedTensorView.dim: axis out of bounds")
-        return self.dims[axis]
-    }
-
-    /// Returns the element stride along [`axis`].
-    @inline
-    stride :: fn(self, axis: usize) -> usize {
-        assert(axis < Rank, "StridedTensorView.stride: axis out of bounds")
-        return self.strides[axis]
-    }
-
-    /// Returns the total number of elements (`d0 * d1 * ...`).
-    @inline
-    len :: fn(self) -> usize {
-        total: usize = 1
-        for k in 0usize..Rank {
-            total = total * self.dims[k]
-        }
-        return total
-    }
-
-    /// Returns `true` if this view contains zero elements.
-    @inline
-    isEmpty :: fn(self) -> bool = self.len() == 0
-
-    /// Returns `true` if elements are laid out contiguously in row-major order.
-    @inline
-    isContiguous :: fn(self) -> bool {
-        expected: usize = 1
-        k: usize = Rank
-        while k > 0 {
-            k = k -% 1usize
-            if self.dims[k] > 1 && self.strides[k] != expected {
-                return false
-            }
-            expected = expected * self.dims[k]
-        }
-        return true
-    }
-
-    /// Constructs a [`StridedTensorView`] from a raw pointer, dimensions slice, and element strides slice.
-    @inline
-    @unsafe
-    fromRawStrided :: fn(base: Ptr(T), dims: []usize, strides: []usize) -> Self {
-        res := unsafe { zeroed(Self) }
-        res.base = base
-        for k in 0usize..Rank {
-            res.dims[k] = dims[k]
-            res.strides[k] = strides[k]
-        }
-        return res
-    }
-
-    /// Slices every axis of this strided view with [`axes`] (`[.., ..4, 5.., 0..4:2]`).
-    @inline
-    slice :: fn(in self, ...[Rank] axes: AxisSlice) -> Self {
-        res := unsafe { zeroed(Self) }
-        offset: usize = 0
-        for k in 0usize..Rank {
-            ax := axes[k]
-            d := self.dims[k]
-            end := if ax.hasEnd { ax.end } else { d }
-            assert(ax.step > 0, "StridedTensorView.slice: step must be positive")
-            assert(ax.start <= end && end <= d, "StridedTensorView.slice: range out of bounds")
-            offset = offset + ax.start * self.strides[k]
-            span := end -% ax.start
-            res.dims[k] = if span == 0 { 0usize } else { (span -% 1usize) / ax.step +% 1usize }
-            res.strides[k] = self.strides[k] * ax.step
-        }
-        res.base = unsafe { self.base.add(offset) }
-        return res
-    }
-}
-
-extend StridedTensorView($T, $Rank): Shaped {
-    Rank :: Rank
-    @inline
-    shape :: fn(in self) -> [Rank]usize = self.dims
-}
-
-extend StridedTensorView($T, $Rank): Index {
-    Elem :: T
-    Rank :: Rank
-    @inline
-    index :: fn($m self, ...[Rank] idx: usize) -> m T where m != .move {
-        off: usize = 0
-        for k in 0usize..Rank {
-            assert(idx[k] < self.dims[k], "StridedTensorView index out of bounds")
             off = off + idx[k] * self.strides[k]
         }
-        return unsafe { self.base.add(off).* }
+        return unsafe { self.asPtr().add(off).* }
     }
 }
 
-extend StridedTensorView($T, $Rank): MultiRangeIndex {
-    StridedOutput :: StridedTensorView(T, Rank)
-    Axes :: Rank
+/// Multi-axis strided slicing returning unified [`TensorView`] (`[?, ...]`) for ranks 2, 3, and 4.
+extend TensorView($T, [$D0, $D1]): MultiRangeIndex {
+    StridedOutput :: TensorView(T, [DYN, DYN])
+    Axes :: 2
     @inline
-    sliceAxes :: fn(in self, ...[Rank] axes: AxisSlice) -> StridedTensorView(T, Rank) =
-        self.slice(...axes)
-}
-
-extend TensorView($T, $Dims) {
-    /// Converts this contiguous [`TensorView`] into a [`StridedTensorView`] with row-major strides.
-    @inline
-    asStridedView :: fn(self) -> StridedTensorView(T, Dims.len()) {
-        R :: Dims.len()
-        dims := unsafe { zeroed([R]usize) }
-        strides := unsafe { zeroed([R]usize) }
-        for k in 0usize..R {
-            dims[k] = self.dim(k)
+    sliceAxes :: fn(in self, a0: AxisSlice, a1: AxisSlice) -> TensorView(T, [DYN, DYN]) {
+        axes: [2]AxisSlice = [a0, a1]
+        outDims := unsafe { zeroed([2]usize) }
+        outStrides := unsafe { zeroed([2]usize) }
+        offset: usize = 0
+        for k in 0usize..2usize {
+            ax := axes[k]
+            d := self.dim(k)
+            end := if ax.hasEnd { ax.end } else { d }
+            assert(ax.step > 0, "TensorView.sliceAxes: step must be positive")
+            assert(ax.start <= end && end <= d, "TensorView.sliceAxes: range out of bounds")
+            offset = offset + ax.start * self.strides[k]
+            span := end -% ax.start
+            outDims[k] = if span == 0 { 0usize } else { (span -% 1usize) / ax.step +% 1usize }
+            outStrides[k] = self.strides[k] * ax.step
         }
-        st: usize = 1
-        k: usize = R
-        while k > 0 {
-            k = k -% 1usize
-            strides[k] = st
-            st = st * dims[k]
-        }
-        return unsafe { StridedTensorView(T, R).fromRawStrided(self.asPtr(), dims.asSlice(), strides.asSlice()) }
+        return unsafe { TensorView(T, [DYN, DYN]).fromRawStrided(self.asPtr().add(offset), outDims.asSlice(), outStrides.asSlice()) }
     }
 }
 
-extend TensorView($T, $Dims): MultiRangeIndex {
-    StridedOutput :: StridedTensorView(T, Dims.len())
-    Axes :: Dims.len()
+extend TensorView($T, [$D0, $D1, $D2]): MultiRangeIndex {
+    StridedOutput :: TensorView(T, [DYN, DYN, DYN])
+    Axes :: 3
     @inline
-    sliceAxes :: fn(in self, ...[Dims.len()] axes: AxisSlice) -> StridedTensorView(T, Dims.len()) =
-        self.asStridedView().slice(...axes)
+    sliceAxes :: fn(in self, a0: AxisSlice, a1: AxisSlice, a2: AxisSlice) -> TensorView(T, [DYN, DYN, DYN]) {
+        axes: [3]AxisSlice = [a0, a1, a2]
+        outDims := unsafe { zeroed([3]usize) }
+        outStrides := unsafe { zeroed([3]usize) }
+        offset: usize = 0
+        for k in 0usize..3usize {
+            ax := axes[k]
+            d := self.dim(k)
+            end := if ax.hasEnd { ax.end } else { d }
+            assert(ax.step > 0, "TensorView.sliceAxes: step must be positive")
+            assert(ax.start <= end && end <= d, "TensorView.sliceAxes: range out of bounds")
+            offset = offset + ax.start * self.strides[k]
+            span := end -% ax.start
+            outDims[k] = if span == 0 { 0usize } else { (span -% 1usize) / ax.step +% 1usize }
+            outStrides[k] = self.strides[k] * ax.step
+        }
+        return unsafe { TensorView(T, [DYN, DYN, DYN]).fromRawStrided(self.asPtr().add(offset), outDims.asSlice(), outStrides.asSlice()) }
+    }
 }
 
-/// 1D stepped slicing (`arr[..:2]`, `arr[1..6:2]`, `vec[..:2]`).
+extend TensorView($T, [$D0, $D1, $D2, $D3]): MultiRangeIndex {
+    StridedOutput :: TensorView(T, [DYN, DYN, DYN, DYN])
+    Axes :: 4
+    @inline
+    sliceAxes :: fn(in self, a0: AxisSlice, a1: AxisSlice, a2: AxisSlice, a3: AxisSlice) -> TensorView(T, [DYN, DYN, DYN, DYN]) {
+        axes: [4]AxisSlice = [a0, a1, a2, a3]
+        outDims := unsafe { zeroed([4]usize) }
+        outStrides := unsafe { zeroed([4]usize) }
+        offset: usize = 0
+        for k in 0usize..4usize {
+            ax := axes[k]
+            d := self.dim(k)
+            end := if ax.hasEnd { ax.end } else { d }
+            assert(ax.step > 0, "TensorView.sliceAxes: step must be positive")
+            assert(ax.start <= end && end <= d, "TensorView.sliceAxes: range out of bounds")
+            offset = offset + ax.start * self.strides[k]
+            span := end -% ax.start
+            outDims[k] = if span == 0 { 0usize } else { (span -% 1usize) / ax.step +% 1usize }
+            outStrides[k] = self.strides[k] * ax.step
+        }
+        return unsafe { TensorView(T, [DYN, DYN, DYN, DYN]).fromRawStrided(self.asPtr().add(offset), outDims.asSlice(), outStrides.asSlice()) }
+    }
+}
+
+/// 1D stepped slicing (`arr[..:2]`, `arr[1..6:2]`, `vec[..:2]`, `tv1d[..:2]`) returning unified `TensorView(T, [-1])`.
 StepRangeIndex :: trait {
-    /// Strided 1D view type returned by stepped slicing.
+    /// View type returned by 1D stepped slicing.
     StepOutput: type
 
-    /// Returns a zero-copy strided 1D view for [`ax`].
+    /// Returns a zero-copy 1D [`TensorView`] for [`ax`].
     sliceStep :: fn(in self, ax: AxisSlice) -> Self.StepOutput
 }
 
@@ -680,16 +656,32 @@ StepRangeIndex :: trait {
     r: Step(RangeToInclusive(usize), usize),
 ) -> item.Type.StepOutput = item.sliceStep(r)
 
-extend Slice($T): StepRangeIndex {
-    StepOutput :: StridedTensorView(T, 1)
+extend TensorView($T, [$D0]): StepRangeIndex {
+    StepOutput :: TensorView(T, [DYN])
     @inline
-    sliceStep :: fn(in self, ax: AxisSlice) -> StridedTensorView(T, 1) =
-        self.asTensorView().asStridedView().slice(ax)
+    sliceStep :: fn(in self, ax: AxisSlice) -> TensorView(T, [DYN]) {
+        d := self.dim(0)
+        end := if ax.hasEnd { ax.end } else { d }
+        assert(ax.step > 0, "TensorView.sliceStep: step must be positive")
+        assert(ax.start <= end && end <= d, "TensorView.sliceStep: range out of bounds")
+        span := end -% ax.start
+        outLen := if span == 0 { 0usize } else { (span -% 1usize) / ax.step +% 1usize }
+        outDims: [1]usize = [outLen]
+        outStrides: [1]usize = [self.strides[0] * ax.step]
+        return unsafe { TensorView(T, [DYN]).fromRawStrided(self.asPtr().add(ax.start * self.strides[0]), outDims.asSlice(), outStrides.asSlice()) }
+    }
+}
+
+extend Slice($T): StepRangeIndex {
+    StepOutput :: TensorView(T, [DYN])
+    @inline
+    sliceStep :: fn(in self, ax: AxisSlice) -> TensorView(T, [DYN]) =
+        self.asTensorView().sliceStep(ax)
 }
 
 extend FixedArray($T, $N): StepRangeIndex {
-    StepOutput :: StridedTensorView(T, 1)
+    StepOutput :: TensorView(T, [DYN])
     @inline
-    sliceStep :: fn(in self, ax: AxisSlice) -> StridedTensorView(T, 1) =
-        self.asSlice().asTensorView().asStridedView().slice(ax)
+    sliceStep :: fn(in self, ax: AxisSlice) -> TensorView(T, [DYN]) =
+        self.asSlice().asTensorView().sliceStep(ax)
 }

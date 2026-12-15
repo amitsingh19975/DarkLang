@@ -126,16 +126,44 @@ impl<'a> Folder<'a> {
         entity_file: FileId,
         rh: &crate::types::header::RecordHeader,
     ) -> Result<Vec<crate::types::header::Field>, Stop> {
-        if rh.splices.is_empty() {
+        let has_dependent = rh
+            .fields
+            .iter()
+            .any(|f| matches!(self.s.types.get(f.ty), Type::Dependent { .. }));
+        if rh.splices.is_empty() && !has_dependent {
             return Ok(rh.fields.clone());
         }
-        let mut out = Vec::with_capacity(rh.fields.len() + rh.splices.len() * 4);
         let mut inner = Env::new(entity_file);
         for (p, v) in rh.params.iter().zip(args.iter()) {
             inner.bind(p.name, v.clone());
         }
         let saved_generic = self.generic;
-        self.generic = args.is_empty() && !rh.params.is_empty();
+        self.generic = (args.is_empty() && !rh.params.is_empty())
+            || args.iter().any(|a| matches!(a, CtValue::Param { .. }));
+        if rh.splices.is_empty() {
+            let mut out = rh.fields.clone();
+            let saved_infer = self.allow_infer;
+            if self.generic {
+                self.allow_infer = true;
+            }
+            for field in &mut out {
+                if let Type::Dependent { node, .. } = *self.s.types.get(field.ty) {
+                    match self.ty(&inner, node) {
+                        Ok(resolved) => field.ty = resolved,
+                        Err(Stop::Generic) => {}
+                        Err(e) => {
+                            self.allow_infer = saved_infer;
+                            self.generic = saved_generic;
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            self.allow_infer = saved_infer;
+            self.generic = saved_generic;
+            return Ok(out);
+        }
+        let mut out = Vec::with_capacity(rh.fields.len() + rh.splices.len() * 4);
         // Rebuild in source declaration order: emit fields and expand splices in place.
         let mut field_i = 0usize;
         let mut splice_i = 0usize;
@@ -173,7 +201,18 @@ impl<'a> Folder<'a> {
                 }
                 K::Field | K::CtField | K::UsingField => {
                     if field_i < rh.fields.len() {
-                        out.push(rh.fields[field_i].clone());
+                        let mut field = rh.fields[field_i].clone();
+                        if let Type::Dependent { node, .. } = *self.s.types.get(field.ty) {
+                            match self.ty(&inner, node) {
+                                Ok(resolved) => field.ty = resolved,
+                                Err(Stop::Generic) => {}
+                                Err(e) => {
+                                    self.generic = saved_generic;
+                                    return Err(e);
+                                }
+                            }
+                        }
+                        out.push(field);
                         field_i += 1;
                     }
                 }

@@ -1705,6 +1705,15 @@ impl<'a> Folder<'a> {
                 }
                 return self.fail(env, n, Problem::NeedsVm);
             }
+            if matches!(base, CtValue::Param { .. }) {
+                return Err(Stop::Generic);
+            }
+            if let CtValue::Array(elems) = &base
+                && args.is_empty()
+                && self.s.stores.identifiers().get(method_name) == "len"
+            {
+                return Ok(CtValue::Int(elems.len() as i128));
+            }
             if let CtValue::Type(t) = base {
                 if let Some(v) = self.eval_schema_type_method(env, n, t, method_name, &args)? {
                     return Ok(v);
@@ -5247,7 +5256,14 @@ impl<'a> Folder<'a> {
         let tree = self.tree(env.file);
         let len_node = tree.child(n, 0);
         let elem_node = tree.child(n, 1);
-        let len_v = self.fold(env, len_node)?;
+        let len_v = match self.fold(env, len_node) {
+            Ok(v) => v,
+            Err(Stop::Generic) if self.allow_infer => CtValue::Param {
+                owner: EntityId::INVALID,
+                index: u16::MAX,
+            },
+            Err(e) => return Err(e),
+        };
         let len_v = match len_v {
             CtValue::Type(p) if matches!(self.s.types.get(p), Type::Param { .. }) => {
                 let Type::Param { owner, index } = *self.s.types.get(p) else {

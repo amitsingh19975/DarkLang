@@ -27,7 +27,7 @@ use std.core.mem.{ ZeroValid, sizeOf, zeroed, zeroBytes, copyNonOverlapping }
 use std.core.ptr.{ Ptr }
 use std.core.range.{ AxisSlice }
 use std.core.slice.{ Slice }
-use std.core.tensor.{ DYN, TensorView, StridedTensorView, dynCount, countElems, makeMemrefView }
+use std.core.tensor.{ DYN, TensorView, StepRangeIndex, dynCount, countElems, makeMemrefView }
 use std.core.view.{ View }
 
 /// An owning, heap-allocated multi-dimensional tensor backed by DIL N-D `memref<...xT>`
@@ -440,12 +440,34 @@ extend TensorView($T, $Dims) {
     toTensor :: fn(in self) -> Tensor(T, Dims) where Copy(T) = Tensor(T, Dims).fromView(self)
 }
 
-extend Tensor($T, $Dims): MultiRangeIndex {
-    StridedOutput :: StridedTensorView(T, Dims.len())
-    Axes :: Dims.len()
+extend Tensor($T, [$D0]): StepRangeIndex {
+    StepOutput :: TensorView(T, [DYN])
     @inline
-    sliceAxes :: fn(in self, ...[Dims.len()] axes: AxisSlice) -> StridedTensorView(T, Dims.len()) =
-        self.asView().asStridedView().slice(...axes)
+    sliceStep :: fn(in self, ax: AxisSlice) -> TensorView(T, [DYN]) = self.asView().sliceStep(ax)
+}
+
+extend Tensor($T, [$D0, $D1]): MultiRangeIndex {
+    StridedOutput :: TensorView(T, [DYN, DYN])
+    Axes :: 2
+    @inline
+    sliceAxes :: fn(in self, a0: AxisSlice, a1: AxisSlice) -> TensorView(T, [DYN, DYN]) =
+        self.asView().sliceAxes(a0, a1)
+}
+
+extend Tensor($T, [$D0, $D1, $D2]): MultiRangeIndex {
+    StridedOutput :: TensorView(T, [DYN, DYN, DYN])
+    Axes :: 3
+    @inline
+    sliceAxes :: fn(in self, a0: AxisSlice, a1: AxisSlice, a2: AxisSlice) -> TensorView(T, [DYN, DYN, DYN]) =
+        self.asView().sliceAxes(a0, a1, a2)
+}
+
+extend Tensor($T, [$D0, $D1, $D2, $D3]): MultiRangeIndex {
+    StridedOutput :: TensorView(T, [DYN, DYN, DYN, DYN])
+    Axes :: 4
+    @inline
+    sliceAxes :: fn(in self, a0: AxisSlice, a1: AxisSlice, a2: AxisSlice, a3: AxisSlice) -> TensorView(T, [DYN, DYN, DYN, DYN]) =
+        self.asView().sliceAxes(a0, a1, a2, a3)
 }
 
 extend Tensor($T, $Dims): Shaped {

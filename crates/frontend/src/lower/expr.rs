@@ -3811,7 +3811,11 @@ impl<'a> FnCx<'a> {
                 let mut ty = self.concrete(p.ty);
                 for &name in self.core.fields(p.fields) {
                     let (entity, h, args) = self.record(ty)?;
-                    let f = h.fields.iter().find(|f| f.name == name)?;
+                    let rec_fields = self
+                        .s
+                        .resolve_record_fields_cached(self.stages, entity, args, h)
+                        .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+                    let f = rec_fields.iter().find(|f| f.name == name)?;
                     ty = crate::types::subst::subst(self.s, f.ty, entity, args);
                 }
                 Some(ty)

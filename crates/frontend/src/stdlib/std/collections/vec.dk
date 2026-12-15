@@ -16,7 +16,7 @@ use std.core.ptr.{ Ptr }
 use std.core.range.{ Range, RangeInclusive, AxisSlice }
 use std.core.mem.{ Uninit, copy, copyNonOverlapping, sizeOf, isZst, forget, dropFn }
 use std.core.slice.{ Slice }
-use std.core.tensor.{ TensorView, StridedTensorView, StepRangeIndex, DYN }
+use std.core.tensor.{ TensorView, StepRangeIndex, DYN }
 use std.core.view.{ View }
 use std.allocator.{ Align, Allocator }
 
@@ -609,10 +609,10 @@ extend Vec($T): RangeIndex {
 }
 
 extend Vec($T): StepRangeIndex {
-    StepOutput :: StridedTensorView(T, 1)
+    StepOutput :: TensorView(T, [DYN])
     @inline
-    sliceStep :: fn(in self, ax: AxisSlice) -> StridedTensorView(T, 1) =
-        self.asSlice().asTensorView().asStridedView().slice(ax)
+    sliceStep :: fn(in self, ax: AxisSlice) -> TensorView(T, [DYN]) =
+        self.asSlice().asTensorView().sliceStep(ax)
 }
 
 extend Vec($T): View(Slice(T)) {
