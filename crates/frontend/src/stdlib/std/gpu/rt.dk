@@ -455,7 +455,8 @@ using #if target().isApple() {
 }
 
 // =============================================================================
-// Linux & Windows NVIDIA CUDA Driver Runtime Dispatch (`libcuda.so.1` / `nvcuda.dll`)
+// Linux & Windows NVIDIA CUDA / AMD ROCm HIP Runtime Dispatch
+// (`libcuda.so.1` / `nvcuda.dll`, fallback `libamdhip64.so` / `amdhip64.dll`)
 // =============================================================================
 
 using #if target().os == .linux || target().isWindows() {
@@ -475,7 +476,11 @@ using #if target().os == .linux || target().isWindows() {
 
         @private(file)
         @contextless
-        cudaOpenLib :: fn() -> Ptr(u8) = unsafe { dlopen("libcuda.so.1\0".asBytes().asPtr(), 1i32) }
+        openCudaLib :: fn() -> Ptr(u8) = unsafe { dlopen("libcuda.so.1\0".asBytes().asPtr(), 1i32) }
+
+        @private(file)
+        @contextless
+        openHipLib :: fn() -> Ptr(u8) = unsafe { dlopen("libamdhip64.so\0".asBytes().asPtr(), 1i32) }
 
         @private(file)
         @contextless
@@ -496,7 +501,11 @@ using #if target().os == .linux || target().isWindows() {
 
         @private(file)
         @contextless
-        cudaOpenLib :: fn() -> Ptr(u8) = unsafe { loadLibraryA("nvcuda.dll\0".asBytes().asPtr()) }
+        openCudaLib :: fn() -> Ptr(u8) = unsafe { loadLibraryA("nvcuda.dll\0".asBytes().asPtr()) }
+
+        @private(file)
+        @contextless
+        openHipLib :: fn() -> Ptr(u8) = unsafe { loadLibraryA("amdhip64.dll\0".asBytes().asPtr()) }
 
         @private(file)
         @contextless
@@ -513,6 +522,8 @@ using #if target().os == .linux || target().isWindows() {
         ctx: Ptr(u8),
         dev: i32,
         devCount: i32,
+        /// `false` for NVIDIA CUDA (`libcuda`), `true` for AMD ROCm HIP (`libamdhip64`).
+        isHip: bool,
         cuDeviceGet: Ptr(u8),
         cuDeviceGetName: Ptr(u8),
         cuDeviceGetAttribute: Ptr(u8),
@@ -551,66 +562,101 @@ using #if target().os == .linux || target().isWindows() {
         if existing != 0u64 {
             return .some(unsafe { Ptr(CudaState).fromAddr(existing) })
         }
-        lib := cudaOpenLib()
-        if lib.addr() == 0 {
-            unsafe { slot.write(1u64) }
-            return .none
+        // Try NVIDIA CUDA Driver API first, then AMD ROCm HIP Driver API.
+        cudaLib := openCudaLib()
+        if cudaLib.addr() != 0 {
+            pInit := cudaSym(cudaLib, "cuInit\0".asBytes().asPtr())
+            pCount := cudaSym(cudaLib, "cuDeviceGetCount\0".asBytes().asPtr())
+            pDevGet := cudaSym(cudaLib, "cuDeviceGet\0".asBytes().asPtr())
+            pCtxCreate := cudaSym(cudaLib, "cuCtxCreate_v2\0".asBytes().asPtr())
+            if pInit.addr() != 0 && pCount.addr() != 0 && pDevGet.addr() != 0 && pCtxCreate.addr() != 0 {
+                cuInit := pInit.cast(@contextless fn.thin(u32) -> i32)
+                count: i32 = 0
+                cuDeviceGetCount := pCount.cast(@contextless fn.thin(Ptr(i32)) -> i32)
+                dev: i32 = 0
+                cuDeviceGet := pDevGet.cast(@contextless fn.thin(Ptr(i32), i32) -> i32)
+                ctx := unsafe { Ptr(u8).fromAddr(0u64) }
+                cuCtxCreate := pCtxCreate.cast(@contextless fn.thin(Ptr(Ptr(u8)), u32, i32) -> i32)
+                if cuInit(0u32) == 0i32
+                    && cuDeviceGetCount(Ptr.of(count)) == 0i32
+                    && count > 0i32
+                    && cuDeviceGet(Ptr.of(dev), 0i32) == 0i32
+                    && cuCtxCreate(Ptr.of(ctx), 0u32, dev) == 0i32
+                {
+                    st := rtAlloc(sizeOf(CudaState)).cast(CudaState)
+                    unsafe {
+                        st.lib = cudaLib
+                        st.ctx = ctx
+                        st.dev = dev
+                        st.devCount = count
+                        st.isHip = false
+                        st.cuDeviceGet = pDevGet
+                        st.cuDeviceGetName = cudaSym(cudaLib, "cuDeviceGetName\0".asBytes().asPtr())
+                        st.cuDeviceGetAttribute = cudaSym(cudaLib, "cuDeviceGetAttribute\0".asBytes().asPtr())
+                        st.cuDeviceTotalMem = cudaSym(cudaLib, "cuDeviceTotalMem_v2\0".asBytes().asPtr())
+                        st.cuModuleLoadData = cudaSym(cudaLib, "cuModuleLoadData\0".asBytes().asPtr())
+                        st.cuModuleGetFunction = cudaSym(cudaLib, "cuModuleGetFunction\0".asBytes().asPtr())
+                        st.cuMemAlloc = cudaSym(cudaLib, "cuMemAlloc_v2\0".asBytes().asPtr())
+                        st.cuMemFree = cudaSym(cudaLib, "cuMemFree_v2\0".asBytes().asPtr())
+                        st.cuMemcpyHtoD = cudaSym(cudaLib, "cuMemcpyHtoD_v2\0".asBytes().asPtr())
+                        st.cuMemcpyDtoH = cudaSym(cudaLib, "cuMemcpyDtoH_v2\0".asBytes().asPtr())
+                        st.cuLaunchKernel = cudaSym(cudaLib, "cuLaunchKernel\0".asBytes().asPtr())
+                        st.cuCtxSynchronize = cudaSym(cudaLib, "cuCtxSynchronize\0".asBytes().asPtr())
+                        st.cuStreamCreate = cudaSym(cudaLib, "cuStreamCreate\0".asBytes().asPtr())
+                        st.cuStreamDestroy = cudaSym(cudaLib, "cuStreamDestroy_v2\0".asBytes().asPtr())
+                        st.cuStreamSynchronize = cudaSym(cudaLib, "cuStreamSynchronize\0".asBytes().asPtr())
+                        slot.write(st.addr())
+                    }
+                    return .some(st)
+                }
+            }
         }
-        pInit := cudaSym(lib, "cuInit\0".asBytes().asPtr())
-        pCount := cudaSym(lib, "cuDeviceGetCount\0".asBytes().asPtr())
-        pDevGet := cudaSym(lib, "cuDeviceGet\0".asBytes().asPtr())
-        pCtxCreate := cudaSym(lib, "cuCtxCreate_v2\0".asBytes().asPtr())
-        if pInit.addr() == 0 || pCount.addr() == 0 || pDevGet.addr() == 0 || pCtxCreate.addr() == 0 {
-            unsafe { slot.write(1u64) }
-            return .none
+        hipLib := openHipLib()
+        if hipLib.addr() != 0 {
+            pInit := cudaSym(hipLib, "hipInit\0".asBytes().asPtr())
+            pCount := cudaSym(hipLib, "hipGetDeviceCount\0".asBytes().asPtr())
+            pDevGet := cudaSym(hipLib, "hipDeviceGet\0".asBytes().asPtr())
+            if pInit.addr() != 0 && pCount.addr() != 0 && pDevGet.addr() != 0 {
+                hipInit := pInit.cast(@contextless fn.thin(u32) -> i32)
+                count: i32 = 0
+                hipGetCount := pCount.cast(@contextless fn.thin(Ptr(i32)) -> i32)
+                dev: i32 = 0
+                hipDevGet := pDevGet.cast(@contextless fn.thin(Ptr(i32), i32) -> i32)
+                if hipInit(0u32) == 0i32
+                    && hipGetCount(Ptr.of(count)) == 0i32
+                    && count > 0i32
+                    && hipDevGet(Ptr.of(dev), 0i32) == 0i32
+                {
+                    st := rtAlloc(sizeOf(CudaState)).cast(CudaState)
+                    unsafe {
+                        st.lib = hipLib
+                        st.ctx = Ptr(u8).fromAddr(0u64)
+                        st.dev = dev
+                        st.devCount = count
+                        st.isHip = true
+                        st.cuDeviceGet = pDevGet
+                        st.cuDeviceGetName = cudaSym(hipLib, "hipDeviceGetName\0".asBytes().asPtr())
+                        st.cuDeviceGetAttribute = cudaSym(hipLib, "hipDeviceGetAttribute\0".asBytes().asPtr())
+                        st.cuDeviceTotalMem = cudaSym(hipLib, "hipDeviceTotalMem\0".asBytes().asPtr())
+                        st.cuModuleLoadData = cudaSym(hipLib, "hipModuleLoadData\0".asBytes().asPtr())
+                        st.cuModuleGetFunction = cudaSym(hipLib, "hipModuleGetFunction\0".asBytes().asPtr())
+                        st.cuMemAlloc = cudaSym(hipLib, "hipMalloc\0".asBytes().asPtr())
+                        st.cuMemFree = cudaSym(hipLib, "hipFree\0".asBytes().asPtr())
+                        st.cuMemcpyHtoD = cudaSym(hipLib, "hipMemcpyHtoD\0".asBytes().asPtr())
+                        st.cuMemcpyDtoH = cudaSym(hipLib, "hipMemcpyDtoH\0".asBytes().asPtr())
+                        st.cuLaunchKernel = cudaSym(hipLib, "hipModuleLaunchKernel\0".asBytes().asPtr())
+                        st.cuCtxSynchronize = cudaSym(hipLib, "hipDeviceSynchronize\0".asBytes().asPtr())
+                        st.cuStreamCreate = cudaSym(hipLib, "hipStreamCreate\0".asBytes().asPtr())
+                        st.cuStreamDestroy = cudaSym(hipLib, "hipStreamDestroy\0".asBytes().asPtr())
+                        st.cuStreamSynchronize = cudaSym(hipLib, "hipStreamSynchronize\0".asBytes().asPtr())
+                        slot.write(st.addr())
+                    }
+                    return .some(st)
+                }
+            }
         }
-        cuInit := pInit.cast(@contextless fn.thin(u32) -> i32)
-        if cuInit(0u32) != 0i32 {
-            unsafe { slot.write(1u64) }
-            return .none
-        }
-        count: i32 = 0
-        cuDeviceGetCount := pCount.cast(@contextless fn.thin(Ptr(i32)) -> i32)
-        if cuDeviceGetCount(Ptr.of(count)) != 0i32 || count <= 0i32 {
-            unsafe { slot.write(1u64) }
-            return .none
-        }
-        dev: i32 = 0
-        cuDeviceGet := pDevGet.cast(@contextless fn.thin(Ptr(i32), i32) -> i32)
-        if cuDeviceGet(Ptr.of(dev), 0i32) != 0i32 {
-            unsafe { slot.write(1u64) }
-            return .none
-        }
-        ctx := unsafe { Ptr(u8).fromAddr(0u64) }
-        cuCtxCreate := pCtxCreate.cast(@contextless fn.thin(Ptr(Ptr(u8)), u32, i32) -> i32)
-        if cuCtxCreate(Ptr.of(ctx), 0u32, dev) != 0i32 {
-            unsafe { slot.write(1u64) }
-            return .none
-        }
-        st := rtAlloc(sizeOf(CudaState)).cast(CudaState)
-        unsafe {
-            st.lib = lib
-            st.ctx = ctx
-            st.dev = dev
-            st.devCount = count
-            st.cuDeviceGet = pDevGet
-            st.cuDeviceGetName = cudaSym(lib, "cuDeviceGetName\0".asBytes().asPtr())
-            st.cuDeviceGetAttribute = cudaSym(lib, "cuDeviceGetAttribute\0".asBytes().asPtr())
-            st.cuDeviceTotalMem = cudaSym(lib, "cuDeviceTotalMem_v2\0".asBytes().asPtr())
-            st.cuModuleLoadData = cudaSym(lib, "cuModuleLoadData\0".asBytes().asPtr())
-            st.cuModuleGetFunction = cudaSym(lib, "cuModuleGetFunction\0".asBytes().asPtr())
-            st.cuMemAlloc = cudaSym(lib, "cuMemAlloc_v2\0".asBytes().asPtr())
-            st.cuMemFree = cudaSym(lib, "cuMemFree_v2\0".asBytes().asPtr())
-            st.cuMemcpyHtoD = cudaSym(lib, "cuMemcpyHtoD_v2\0".asBytes().asPtr())
-            st.cuMemcpyDtoH = cudaSym(lib, "cuMemcpyDtoH_v2\0".asBytes().asPtr())
-            st.cuLaunchKernel = cudaSym(lib, "cuLaunchKernel\0".asBytes().asPtr())
-            st.cuCtxSynchronize = cudaSym(lib, "cuCtxSynchronize\0".asBytes().asPtr())
-            st.cuStreamCreate = cudaSym(lib, "cuStreamCreate\0".asBytes().asPtr())
-            st.cuStreamDestroy = cudaSym(lib, "cuStreamDestroy_v2\0".asBytes().asPtr())
-            st.cuStreamSynchronize = cudaSym(lib, "cuStreamSynchronize\0".asBytes().asPtr())
-            slot.write(st.addr())
-        }
-        return .some(st)
+        unsafe { slot.write(1u64) }
+        return .none
     }
 
     @private(file)
@@ -621,19 +667,23 @@ using #if target().os == .linux || target().isWindows() {
         bufs: Ptr(BufArg),
         bufCount: usize,
     ) -> Option(i64) {
-        if cfg.target == .cpu || cfg.target == .apple || cfg.target == .amd { return .none }
+        if cfg.target == .cpu || cfg.target == .apple { return .none }
         artPtr := match artifact {
             .some(p) => p,
             .none => return .none,
         }
         art := unsafe { artPtr.* }
-        if art.ptx.len == 0 { return .none }
-        ptxPtr := match art.ptx.ptr {
-            .some(p) => p,
-            .none => return .none,
-        }
         st := match cudaState() {
             .some(s) => s,
+            .none => return .none,
+        }
+        isHip := unsafe { st.isHip }
+        if isHip && cfg.target == .nvidia { return .none }
+        if !isHip && cfg.target == .amd { return .none }
+        codeBlob := if isHip { art.gcn } else { art.ptx }
+        if codeBlob.len == 0 { return .none }
+        ptxPtr := match codeBlob.ptr {
+            .some(p) => p,
             .none => return .none,
         }
         // Look up or load PTX module & kernel function.
@@ -1060,7 +1110,9 @@ deviceProp :: fn(index: usize, prop: i32) -> i64 {
         cuDevGet := unsafe { st.cuDeviceGet }.cast(@contextless fn.thin(Ptr(i32), i32) -> i32)
         if cuDevGet(Ptr.of(dev), index.to(i32)) != 0i32 { return 0i64 }
         cuAttr := unsafe { st.cuDeviceGetAttribute }.cast(@contextless fn.thin(Ptr(i32), i32, i32) -> i32)
-        if prop == 0 { return 2i64 } // DeviceBackend.cuda
+        if prop == 0 {
+            return if unsafe { st.isHip } { 3i64 } else { 2i64 } // DeviceBackend.hip / DeviceBackend.cuda
+        }
         if prop == 3 {
             mem: usize = 0
             cuMem := unsafe { st.cuDeviceTotalMem }.cast(@contextless fn.thin(Ptr(usize), i32) -> i32)
