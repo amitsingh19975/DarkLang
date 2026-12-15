@@ -69,4 +69,34 @@ main :: fn() {
     ba.batchMatmulInto(bb, &bc)
     // 128 * 0.05 * 0.04 = 0.256
     println(f"[4] linalg.batch_matmul 4x128^2: C[3,0,0]={bc[3, 0, 0]} (expected 0.256)")
+
+    // 5. Quantized INT8 matmul (i8 x i8 -> i32) via Metal 4 MPP hardware tensor op!
+    qa: [256, 256]i8 = ([256, 256]i8).filled(2i8)
+    qb: [256, 256]i8 = ([256, 256]i8).filled(3i8)
+    qc: [256, 256]i32 = ([256, 256]i32).zeros()
+    qa.matmulSet(qb, &qc) // warmup
+    swI8 := Stopwatch.start()
+    gpu.beginBatch()
+    for _ in 0usize..iters {
+        qa.matmulSet(qb, &qc)
+    }
+    gpu.endBatch()
+    usI8 := swI8.elapsed().asMicros() / iters.to(u128)
+    // 256 * 2 * 3 = 1536
+    println(f"[5] linalg.matmulSet i8->i32 256^2: {usI8} us/iter | C[0,0]={qc[0, 0]} (expected 1536)")
+
+    // 6. Integer i32 matmul (i32 x i32 -> i32) via Metal 16x16 tiled GPU kernel!
+    ia: [256, 256]i32 = ([256, 256]i32).filled(3i32)
+    ib: [256, 256]i32 = ([256, 256]i32).filled(4i32)
+    ic: [256, 256]i32 = ([256, 256]i32).zeros()
+    ia.matmulSet(ib, &ic) // warmup
+    swI32 := Stopwatch.start()
+    gpu.beginBatch()
+    for _ in 0usize..iters {
+        ia.matmulSet(ib, &ic)
+    }
+    gpu.endBatch()
+    usI32 := swI32.elapsed().asMicros() / iters.to(u128)
+    // 256 * 3 * 4 = 3072
+    println(f"[6] linalg.matmulSet i32 256^2:     {usI32} us/iter | C[0,0]={ic[0, 0]} (expected 3072)")
 }

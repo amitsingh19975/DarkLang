@@ -260,36 +260,45 @@ extend Tensor($T, $Dims) {
 
     /// Matrix multiplication overwriting `dst` (`dst = self * rhs`) via `linalg.fill(0)` + `linalg.matmul`.
     ///
-    /// On GPU targets, `linalg-to-gpu` fuses the zero-fill into `mode::multiply` (`beta = 0.0`),
-    /// avoiding reading `dst` from device memory before writing the result.
+    /// Supports both floating-point (`f32`, `f16`, `bf16`, `f64`) and integer (`i8`, `i16`, `i32`, `i64`)
+    /// tensors, including mixed-precision combinations (e.g. `i8 * i8 -> i32`, `f16 * f16 -> f32`).
+    /// On GPU targets, `linalg-to-gpu` fuses the zero-fill into `mode::multiply` (`beta = 0.0`).
     @inline
     matmulSet :: fn(
         in self,
-        rhs: in [$K2, $N]T,
-        dst: inout [$M2, $N2]T,
+        rhs: in [$K2, $N]$B,
+        dst: inout [$M2, $N2]$U,
     ) {
         assert(self.dim(1) == rhs.dim(0), "Tensor.matmulSet: inner dimensions must match")
         assert(dst.dim(0) == self.dim(0) && dst.dim(1) == rhs.dim(1), "Tensor.matmulSet: destination shape mismatch")
-        #ir(!E = T, !A = builtin.memref.make(T, Dims), !B = builtin.memref.make(T, [K2, N]), !C = builtin.memref.make(T, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
-            %z = arith.constant 0.0 : E
-            linalg.fill ins(%z : E) outs(%c : C)
-            linalg.matmul ins(%a, %b : A, B) outs(%c : C)
+        #if U.Info.kind == .float {
+            #ir(!E = U, !A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [K2, N]), !C = builtin.memref.make(U, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+                %z = arith.constant 0.0 : E
+                linalg.fill ins(%z : E) outs(%c : C)
+                linalg.matmul ins(%a, %b : A, B) outs(%c : C)
+            }
+        } else {
+            #ir(!E = U, !A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [K2, N]), !C = builtin.memref.make(U, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+                %z = arith.constant 0 : E
+                linalg.fill ins(%z : E) outs(%c : C)
+                linalg.matmul ins(%a, %b : A, B) outs(%c : C)
+            }
         }
     }
 
     /// Matrix multiplication accumulating into `dst` (`dst += self * rhs`) via `linalg.matmul`.
     ///
-    /// Automatically lowers to Apple Metal 4 `MetalPerformancePrimitives`, NVIDIA cuBLAS,
-    /// AMD rocBLAS, or CPU fallback depending on target and problem size.
+    /// Supports both floating-point and integer tensors, including mixed-precision outputs
+    /// (e.g. `i8 * i8 -> i32`, `f16 * f16 -> f32`).
     @inline
     matmulInto :: fn(
         in self,
-        rhs: in [$K2, $N]T,
-        dst: inout [$M2, $N2]T,
+        rhs: in [$K2, $N]$B,
+        dst: inout [$M2, $N2]$U,
     ) {
         assert(self.dim(1) == rhs.dim(0), "Tensor.matmulInto: inner dimensions must match")
         assert(dst.dim(0) == self.dim(0) && dst.dim(1) == rhs.dim(1), "Tensor.matmulInto: destination shape mismatch")
-        #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(T, [K2, N]), !C = builtin.memref.make(T, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+        #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [K2, N]), !C = builtin.memref.make(U, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
             linalg.matmul ins(%a, %b : A, B) outs(%c : C)
         }
     }
@@ -300,12 +309,12 @@ extend Tensor($T, $Dims) {
     @inline
     matvecInto :: fn(
         in self,
-        x: in Tensor(T, [$K2]),
-        dst: inout Tensor(T, [$M2]),
+        x: in Tensor($B, [$K2]),
+        dst: inout Tensor($U, [$M2]),
     ) {
         assert(self.dim(1) == x.dim(0), "Tensor.matvecInto: inner dimensions must match")
         assert(dst.dim(0) == self.dim(0), "Tensor.matvecInto: destination length mismatch")
-        #ir(!A = builtin.memref.make(T, Dims), !X = builtin.memref.make(T, [K2]), !Y = builtin.memref.make(T, [M2]), %a = self.data, %x = x.data, %y = dst.data) -> () {
+        #ir(!A = builtin.memref.make(T, Dims), !X = builtin.memref.make(B, [K2]), !Y = builtin.memref.make(U, [M2]), %a = self.data, %x = x.data, %y = dst.data) -> () {
             linalg.matvec ins(%a, %x : A, X) outs(%y : Y)
         }
     }
@@ -314,13 +323,13 @@ extend Tensor($T, $Dims) {
     @inline
     batchMatmulInto :: fn(
         in self,
-        rhs: in [$B2, $K2, $N]T,
-        dst: inout [$B3, $M2, $N2]T,
+        rhs: in [$B2, $K2, $N]$B,
+        dst: inout [$B3, $M2, $N2]$U,
     ) {
         assert(self.dim(0) == rhs.dim(0) && self.dim(0) == dst.dim(0), "Tensor.batchMatmulInto: batch dimensions must match")
         assert(self.dim(2) == rhs.dim(1), "Tensor.batchMatmulInto: inner dimensions must match")
         assert(dst.dim(1) == self.dim(1) && dst.dim(2) == rhs.dim(2), "Tensor.batchMatmulInto: destination shape mismatch")
-        #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(T, [B2, K2, N]), !C = builtin.memref.make(T, [B3, M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+        #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [B2, K2, N]), !C = builtin.memref.make(U, [B3, M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
             linalg.batch_matmul ins(%a, %b : A, B) outs(%c : C)
         }
     }

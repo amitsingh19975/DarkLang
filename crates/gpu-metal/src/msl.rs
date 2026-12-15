@@ -1128,7 +1128,7 @@ impl Emitter<'_> {
     /// Single-instruction Metal SIMD reduction across a 32-lane simdgroup when supported.
     fn simd_reduce(kind: &str, ty: Ty, v: &str) -> Option<String> {
         let is_float = matches!(ty, Ty::Float | Ty::Half);
-        let is_int = matches!(ty, Ty::Int(16) | Ty::Int(32));
+        let is_int = matches!(ty, Ty::Int(8) | Ty::Int(16) | Ty::Int(32));
         if !is_float && !is_int {
             return None;
         }
@@ -1936,7 +1936,88 @@ impl Emitter<'_> {
         let (cp, csp, cslot) = self.ptr(op, 2)?;
         self.mark_written(cslot);
         let p = self.pad.clone();
-        if attr_text(self.ctx, self.module, op, "units").as_deref() == Some("mpp") {
+        let units = attr_text(self.ctx, self.module, op, "units");
+        let msl_elem = |key: &str| match attr_text(self.ctx, self.module, op, key).as_deref() {
+            Some("f16") => "half",
+            Some("bf16") => "bfloat",
+            Some("i8") => "int8_t",
+            Some("u8") => "uint8_t",
+            Some("i16") => "int16_t",
+            Some("u16") => "uint16_t",
+            Some("i32") => "int32_t",
+            Some("u32") => "uint32_t",
+            Some("i64") => "int64_t",
+            Some("u64") => "uint64_t",
+            _ => "float",
+        };
+        // Tiled 16x16 shared-memory GEMM (`units = "tiled"`) supporting all integer and float dtypes
+        // (including i32/i16/i64/i8 homogeneous & mixed-precision matmuls not covered by MPP).
+        if units.as_deref() == Some("tiled") {
+            let n_ops = self.module.op(op).operands.len();
+            let (m_expr, n_expr, k_expr) = if n_ops >= 6 {
+                let (ms, _) = self.scalar(op, 3)?;
+                let (ns, _) = self.scalar(op, 4)?;
+                let (ks, _) = self.scalar(op, 5)?;
+                (format!("(uint)({ms})"), format!("(uint)({ns})"), format!("(uint)({ks})"))
+            } else {
+                let dim = |k: &str| {
+                    attr_of(self.ctx, self.module, op, k)
+                        .and_then(|a| int_of(self.ctx, self.module, a))
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| format!("gpu.mma tiled needs a positive {k}"))
+                };
+                (format!("{}u", dim("m")?), format!("{}u", dim("n")?), format!("{}u", dim("k")?))
+            };
+            let ta_ty = msl_elem("dtype_a");
+            let tb_ty = msl_elem("dtype_b");
+            let tc_ty = msl_elem("dtype_c");
+            let accum = attr_text(self.ctx, self.module, op, "mode").as_deref() == Some("accumulate");
+            let batched = attr_of(self.ctx, self.module, op, "batched")
+                .and_then(|a| int_of(self.ctx, self.module, a))
+                .is_some_and(|v| v != 0);
+            let n = self.next;
+            self.next += 1;
+            let _ = writeln!(self.decls, "    threadgroup {tc_ty} mma_ta{n}[16][16];");
+            let _ = writeln!(self.decls, "    threadgroup {tc_ty} mma_tb{n}[16][16];");
+            let (row, col, acc, t, kk, am, bn, ck) = (
+                self.fresh(), self.fresh(), self.fresh(), self.fresh(),
+                self.fresh(), self.fresh(), self.fresh(), self.fresh(),
+            );
+            let (a_base, b_base, c_base) = if batched {
+                (
+                    format!("((device {ta_ty}*){ap}) + (ulong)bid3.z * (ulong){am} * (ulong){ck}"),
+                    format!("((device {tb_ty}*){bp}) + (ulong)bid3.z * (ulong){ck} * (ulong){bn}"),
+                    format!("((device {tc_ty}*){cp}) + (ulong)bid3.z * (ulong){am} * (ulong){bn}"),
+                )
+            } else {
+                (
+                    format!("(device {ta_ty}*){ap}"),
+                    format!("(device {tb_ty}*){bp}"),
+                    format!("(device {tc_ty}*){cp}"),
+                )
+            };
+            let store = if accum {
+                format!("if ({row} < {am} && {col} < {bn}) {{ ({c_base})[(ulong){row} * {bn} + {col}] += {acc}; }}")
+            } else {
+                format!("if ({row} < {am} && {col} < {bn}) {{ ({c_base})[(ulong){row} * {bn} + {col}] = {acc}; }}")
+            };
+            self.line(format!(
+                "uint {am} = {m_expr}; uint {bn} = {n_expr}; uint {ck} = {k_expr};\n\
+                 {p}uint {row} = bid3.y * 16u + tid3.y;\n\
+                 {p}uint {col} = bid3.x * 16u + tid3.x;\n\
+                 {p}{tc_ty} {acc} = ({tc_ty})0;\n\
+                 {p}for (uint {t} = 0u; {t} < {ck}; {t} += 16u) {{\n\
+                 {p}    mma_ta{n}[tid3.y][tid3.x] = ({row} < {am} && ({t} + tid3.x) < {ck}) ? ({tc_ty})(({a_base})[(ulong){row} * {ck} + ({t} + tid3.x)]) : ({tc_ty})0;\n\
+                 {p}    mma_tb{n}[tid3.y][tid3.x] = (({t} + tid3.y) < {ck} && {col} < {bn}) ? ({tc_ty})(({b_base})[(ulong)({t} + tid3.y) * {bn} + {col}]) : ({tc_ty})0;\n\
+                 {p}    {TG_BARRIER}\n\
+                 {p}    for (uint {kk} = 0u; {kk} < 16u; {kk}++) {{ {acc} += mma_ta{n}[tid3.y][{kk}] * mma_tb{n}[{kk}][tid3.x]; }}\n\
+                 {p}    {TG_BARRIER}\n\
+                 {p}}}\n\
+                 {p}{store}"
+            ));
+            return Ok(());
+        }
+        if units.as_deref() == Some("mpp") {
             let n_ops = self.module.op(op).operands.len();
             let (m_expr, n_expr, k_expr) = if n_ops >= 6 {
                 let (ms, _) = self.scalar(op, 3)?;
@@ -1951,11 +2032,6 @@ impl Emitter<'_> {
                         .ok_or_else(|| format!("gpu.mma needs a positive {k}"))
                 };
                 (dim("m")?.to_string(), dim("n")?.to_string(), dim("k")?.to_string())
-            };
-            let msl_elem = |key: &str| match attr_text(self.ctx, self.module, op, key).as_deref() {
-                Some("f16") => "half",
-                Some("bf16") => "bfloat",
-                _ => "float",
             };
             let ta_ty = msl_elem("dtype_a");
             let tb_ty = msl_elem("dtype_b");
