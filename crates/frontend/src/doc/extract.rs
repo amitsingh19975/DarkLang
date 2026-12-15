@@ -76,6 +76,13 @@ fn collect_attached_outer_docs(
     .filter(|&a| tree.kind(a) == K::Attrs);
 
     if let Some(attrs) = attrs_slot {
+        // 0. Doc immediately before the node / `Attrs` block itself (covers grouped `@(a, b)` where
+        //    the first `Attr` child starts after `@(` rather than at `@`).
+        if let Some(idx) = adjacent_outer_doc_index(tokens, start)
+            && !out.contains(&idx)
+        {
+            out.push(idx);
+        }
         // 1. Doc before each individual attribute in `Attrs`.
         for a in tree.nodes(attrs) {
             if let Some(a_start) = node_start_offset(tokens, tree, a)

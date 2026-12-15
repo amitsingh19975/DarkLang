@@ -916,7 +916,7 @@ impl<'a> Desugarer<'a> {
                 let local = *self.errors.last().expect("checked");
                 Ok(self.node(Kind::Local(local), ty, n))
             }
-            K::Unsafe => self.block(t.child(n, 0)),
+            K::Unsafe | K::Scoped => self.block(t.child(n, 0)),
             K::Binary => self.binary(n),
             K::Call => self.call(n),
             K::Str => self.string(n),

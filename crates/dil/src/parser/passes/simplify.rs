@@ -539,6 +539,24 @@ fn shrink_single_field_alloca(
         return None;
     }
 
+    // When the field is never overwritten after `init_store_op`, forward `init_field` directly
+    // to every dominated load instead of materializing a 0-D `memref.alloca` (which for
+    // `!llvm.ptr` would also turn a raw pointer load into a read-only `{borrow}` memref load).
+    if field_stores.is_empty() {
+        for ld in field_loads {
+            let _ = rw.replace(ld, &[init_field]);
+        }
+        rw.erase(init_store_op);
+        return Some(());
+    }
+
+    // Do not turn a mutable `!llvm.ptr` slot into a 0-D `memref<!llvm.ptr>`: `verify-ownership`
+    // treats an unannotated `memref.load` of an ownable `!llvm.ptr` as a read-only `{borrow}`,
+    // whereas the original `llvm.load` from `llvm.alloca` permits writes through the loaded pointer.
+    if matches!(rw.ctx().get_type(field_ty), Some(Type::Ptr)) {
+        return None;
+    }
+
     let memref_ty = rw.ctx().intern_type(Type::Memref {
         elem: field_ty,
         dims: smallvec::SmallVec::new(),

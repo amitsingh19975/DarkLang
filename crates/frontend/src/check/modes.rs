@@ -2176,7 +2176,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            K::Unsafe => {
+            K::Unsafe | K::Scoped => {
                 let inner = t.child(n, 0);
                 if t.kind(inner) == K::Block {
                     let u_yields = self.side.ty(n).is_some_and(|ty| {
@@ -2185,6 +2185,9 @@ impl<'a> Checker<'a> {
                     self.mode_block(inner, u_yields, state, closures, linear);
                 } else {
                     self.mode_node(inner, state, closures, linear);
+                }
+                if t.kind(n) == K::Scoped {
+                    self.check_scoped_block_escape(n, inner);
                 }
             }
             K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread => {
@@ -2756,6 +2759,17 @@ impl<'a> Checker<'a> {
             }
             return;
         };
+
+        if h.scoped_params_mask != 0 {
+            let fn_name = self
+                .s
+                .entities
+                .get(f)
+                .name
+                .map(|id| self.s.stores.identifiers().get(id).to_string())
+                .unwrap_or_else(|| "scoped".to_string());
+            self.check_scoped_call_escape(n, h, &all_args, &fn_name);
+        }
 
         // Align arguments with `h.params` (matching positional + named args, including named variadic packs).
         let mut out_inits: SmallVec<[NodeId; 2]> = SmallVec::new();
@@ -4606,6 +4620,194 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// True if `ty` cannot safely escape a `scoped { ... }` block (or a function that runs a
+    /// closure parameter inside `scoped { ... }`) because it owns heap memory (non-`Copy`, e.g.
+    /// `Vec`, `String`, `Box`, `OwnedDyn`) or carries pointers/slices (`str`, `Slice`, `Ptr`,
+    /// `Dyn`, `AnyView`) that could dangle once the scope ends.
+    /// Uninstantiated generic type parameters (`Type::Param`) are deferred to concrete call sites.
+    fn escapes_scoped_ty(&self, ty: TypeId) -> bool {
+        if ty == self.s.types.unit() || ty == self.s.types.never() || ty == self.s.types.error() {
+            return false;
+        }
+        if matches!(self.s.types.get(ty), Type::Param { .. }) {
+            return false;
+        }
+        !self.is_copy_in_fn(ty) || crate::types::header::contains_memref_or_ptr(self.s, ty)
+    }
+
+    /// Enforces escape safety for a direct `scoped { ... }` block.
+    fn check_scoped_block_escape(&mut self, scoped_node: NodeId, inner: NodeId) {
+        if let Some(res_ty) = self.side.ty(scoped_node)
+            && self.escapes_scoped_ty(res_ty)
+        {
+            let ty_name = self.ty_name(res_ty);
+            let err = Problem::BadArgMode(format!(
+                "cannot return `{ty_name}` from `scoped` block: heap-allocated or pointer-bearing values cannot escape a `scoped` block"
+            ))
+            .help(
+                "values allocated inside a `scoped` block cannot outlive it; return a plain value type or copy into an outer allocator",
+            );
+            self.mode_error(scoped_node, err);
+        }
+        let span = self.tree.span(inner);
+        self.scan_scoped_body(inner, span.start_index(), span.end_index(), "scoped", true);
+    }
+
+    /// Enforces escape safety at a call to a function whose body runs one or more closure
+    /// parameters inside `scoped { ... }` (e.g. `usingTemp`, `tempScope`, or user `withArena`).
+    fn check_scoped_call_escape(
+        &mut self,
+        call_node: NodeId,
+        h: &crate::types::header::FnHeader,
+        all_args: &[NodeId],
+        fn_name: &str,
+    ) {
+        if let Some(res_ty) = self.side.ty(call_node)
+            && self.escapes_scoped_ty(res_ty)
+        {
+            let ty_name = self.ty_name(res_ty);
+            let err = Problem::BadArgMode(format!(
+                "cannot return `{ty_name}` from `{fn_name}`: heap-allocated or pointer-bearing values cannot escape a `scoped` block"
+            ))
+            .help(format!(
+                "allocations inside `{fn_name}` run in a `scoped` block and cannot outlive it; return a plain value type or copy into an outer allocator"
+            ));
+            self.mode_error(call_node, err);
+        }
+
+        let t = self.tree;
+        for (pos, &arg) in all_args.iter().enumerate() {
+            let param_idx = if t.kind(arg) == K::NamedArg {
+                t.token(t.child(arg, 0))
+                    .map(|tok| self.tokens.get_identifier(tok))
+                    .and_then(|name| h.params.iter().position(|p| p.name == name))
+            } else {
+                Some(pos)
+            };
+            let Some(pi) = param_idx else { continue };
+            if pi < 64 && (h.scoped_params_mask & (1u64 << pi)) != 0 {
+                let body = self.unwrap_call_arg(arg);
+                let body_span = self.tree.span(body);
+                self.scan_scoped_body(body, body_span.start_index(), body_span.end_index(), fn_name, false);
+            }
+        }
+    }
+
+    fn is_outer_decl(
+        &self,
+        decl: NodeId,
+        param_idx: Option<usize>,
+        body_start: dark_lang_common::lexer::token_buffer::TokenIndex,
+        body_end: dark_lang_common::lexer::token_buffer::TokenIndex,
+    ) -> bool {
+        if param_idx.is_some() {
+            return true;
+        }
+        let dspan = self.tree.span(decl);
+        dspan.start_index() < body_start || dspan.start_index() >= body_end
+    }
+
+    fn scan_scoped_body(
+        &mut self,
+        node: NodeId,
+        body_start: dark_lang_common::lexer::token_buffer::TokenIndex,
+        body_end: dark_lang_common::lexer::token_buffer::TokenIndex,
+        scope_name: &str,
+        check_returns: bool,
+    ) {
+        let t = self.tree;
+        match t.kind(node) {
+            K::Return if check_returns => {
+                if let Some(val) = t.nodes(node).next()
+                    && let Some(val_ty) = self.expr_type(val)
+                    && self.escapes_scoped_ty(val_ty)
+                    && !self.is_static_view_root(val)
+                {
+                    let val_is_outer = self.root_decl(val).is_some_and(|(rd, _, rpi)| {
+                        self.is_outer_decl(rd, rpi, body_start, body_end)
+                    });
+                    if !val_is_outer {
+                        let ty_name = self.ty_name(val_ty);
+                        let err = Problem::BadArgMode(format!(
+                            "cannot return `{ty_name}` from `{scope_name}` block: heap-allocated or pointer-bearing values cannot escape"
+                        ))
+                        .help(
+                            "values allocated inside a `scoped` block cannot outlive it; return a plain value type or copy into an outer allocator",
+                        );
+                        self.mode_error(node, err);
+                    }
+                }
+            }
+            K::Assign => {
+                let (lhs, rhs) = (t.child(node, 0), t.child(node, 1));
+                if let Some((decl, _, param_idx)) = self.root_decl(lhs)
+                    && self.is_outer_decl(decl, param_idx, body_start, body_end)
+                    && let Some(val_ty) = self.expr_type(rhs).or_else(|| self.expr_type(lhs))
+                    && self.escapes_scoped_ty(val_ty)
+                {
+                    let rhs_is_outer = self.root_decl(rhs).is_some_and(|(rd, _, rpi)| {
+                        self.is_outer_decl(rd, rpi, body_start, body_end)
+                            && !self.is_static_view_root(rhs)
+                    });
+                    if !rhs_is_outer && !self.is_static_view_root(rhs) {
+                        let name = self.decl_name(decl);
+                        let ty_name = self.ty_name(val_ty);
+                        let err = Problem::BadArgMode(format!(
+                            "cannot store `{ty_name}` into outer variable `{name}` inside `{scope_name}`"
+                        ))
+                        .help(format!(
+                            "allocations inside `{scope_name}` cannot escape into outer bindings"
+                        ));
+                        self.mode_error(node, err);
+                    }
+                }
+            }
+            K::Call => {
+                let callee = t.child(node, 0);
+                if t.kind(callee) == K::Member {
+                    let recv = t.child(callee, 0);
+                    if let Some((rdecl, _, rpi)) = self.root_decl(recv)
+                        && self.is_outer_decl(rdecl, rpi, body_start, body_end)
+                    {
+                        for a in t.nodes(node).skip(1) {
+                            let inner = self.unwrap_call_arg(a);
+                            if let Some(aty) = self.expr_type(inner)
+                                && self.escapes_scoped_ty(aty)
+                                && !self.is_static_view_root(inner)
+                            {
+                                let arg_is_outer = self.root_decl(inner).is_some_and(|(ad, _, api)| {
+                                    self.is_outer_decl(ad, api, body_start, body_end)
+                                });
+                                if !arg_is_outer {
+                                    let name = self.decl_name(rdecl);
+                                    let ty_name = self.ty_name(aty);
+                                    let err = Problem::BadArgMode(format!(
+                                        "cannot pass scoped `{ty_name}` into outer `{name}` inside `{scope_name}`"
+                                    ))
+                                    .help(format!(
+                                        "allocations inside `{scope_name}` cannot escape into outer containers"
+                                    ));
+                                    self.mode_error(a, err);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Do not treat `return` inside a nested closure as returning from the enclosing `scoped` block.
+            K::Closure => {
+                for child in t.nodes(node) {
+                    self.scan_scoped_body(child, body_start, body_end, scope_name, false);
+                }
+                return;
+            }
+            _ => {}
+        }
+        for child in t.nodes(node) {
+            self.scan_scoped_body(child, body_start, body_end, scope_name, check_returns);
+        }
+    }
+
     /// Checks whether any closure inside escaping expression `val_node` borrows stack state or escapes as a
     /// 16-byte borrowed `fn(...)` view (`E330`). Auto-promotes `@copy` `in`-captures on escaping closures.
     fn check_closure_escape(&mut self, val_node: NodeId, is_return: bool, closures: &ClosureTracker) {
@@ -5822,7 +6024,7 @@ impl<'a> LinearInstChecker<'a> {
                 }
             }
             K::Form => self.walk_form(n, state, linear),
-            K::Unsafe => {
+            K::Unsafe | K::Scoped => {
                 let inner = t.child(n, 0);
                 if t.kind(inner) == K::Block {
                     let u_yields = self.expr_ty(n).is_some_and(|ty| {

@@ -142,7 +142,7 @@ impl<'a> Checker<'a> {
                 return self.result() != self.unit();
             };
             match self.tree.kind(p) {
-                K::Paren | K::Unsafe => n = p,
+                K::Paren | K::Unsafe | K::Scoped => n = p,
                 K::Labeled => {
                     if self.loop_of_body_label(p).is_some() {
                         return false;

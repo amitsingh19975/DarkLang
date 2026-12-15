@@ -571,18 +571,18 @@ extend Context {
 /// the current scratch allocator; the previous `context.allocator` is restored automatically
 /// when this call returns.
 @inline
-usingTemp :: fn(body: fn() -> $R) -> R {
+usingTemp :: fn(body: inout fn() -> $R) -> R {
     context.allocator = context.tempAllocator
-    return body()
+    return scoped { body() }
 }
 
 /// Runs [`body`] with `context.allocator` redirected to `context.tempAllocator` and rewinds
 /// `context.tempAllocator` back to its saved [`ArenaMark`] when [`body`] returns.
 @inline
-tempScope :: fn(body: fn() -> $R) -> R {
+tempScope :: fn(body: inout fn() -> $R) -> R {
     saved := context.tempAllocator.mark()
     context.allocator = context.tempAllocator
-    res := body()
+    res := scoped { body() }
     context.tempAllocator.rewind(saved)
     return res
 }

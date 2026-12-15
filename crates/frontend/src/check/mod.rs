@@ -1139,7 +1139,7 @@ impl Walk {
                         structural_blocks.insert(stmt);
                     }
                 }
-                K::Unsafe | K::Defer => {
+                K::Unsafe | K::Scoped | K::Defer => {
                     let inner = tree.child(n, 0);
                     if tree.kind(inner) == K::Block {
                         structural_blocks.insert(inner);
@@ -1701,7 +1701,7 @@ impl Checker<'_> {
                 break;
             };
             let allowed = match self.tree.kind(p) {
-                K::Block | K::Unsafe | K::Discard | K::List | K::Var | K::Const => true,
+                K::Block | K::Unsafe | K::Scoped | K::Discard | K::List | K::Var | K::Const => true,
                 K::Form => matches!(
                     self.tree.builtin_form(p),
                     Some(BuiltinForm::CtIf | BuiltinForm::ElseIf | BuiltinForm::CtMatch)
@@ -1932,7 +1932,7 @@ impl<'a> Checker<'a> {
             K::Continue => self.continue_(n),
             K::Labeled => self.labeled(n),
             K::Defer => Visit::Done(self.unit()),
-            K::Unsafe => self.unsafe_(n),
+            K::Unsafe | K::Scoped => self.unsafe_(n),
             K::Is | K::NotIs => self.is(n),
             K::LetElse => self.let_else(n),
             K::ConstElse => self.check_const_else(n),

@@ -278,6 +278,9 @@ pub struct FnHeader {
     pub noexit: bool,
     /// `@unsafe`: function has safety preconditions; callers must be in an unsafe context, and the body itself is an unsafe context.
     pub is_unsafe: bool,
+    /// Bitmask of parameter indices called inside a `scoped { ... }` block in this function's body.
+    /// Callers passing closures in those slots are checked so heap/pointer values cannot escape the scope.
+    pub scoped_params_mask: u64,
     /// `@inline`, `@inline(always)`, `@inline(never)`, `@inline(hint)`: controls DIL/MLIR/LLVM inlining.
     pub inline: InlineMode,
     /// `@contextless`: is given no context, and needs one assigned before it can do what needs one.
@@ -1002,6 +1005,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             pure: false,
             noexit: false,
             is_unsafe: false,
+            scoped_params_mask: 0,
             inline: InlineMode::Default,
             cold: false,
             contextless: false,
@@ -1706,6 +1710,12 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             }
         }
     }
+    let body_node = tree.child(func, 4);
+    let scoped_params_mask = if tree.kind(body_node) != K::None {
+        scoped_params_in_body(tree, f.tokens(env.file), body_node, &params)
+    } else {
+        0
+    };
     Ok(Header::Function(FnHeader {
         params,
         packs,
@@ -1724,6 +1734,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         pure,
         noexit,
         is_unsafe,
+        scoped_params_mask,
         inline,
         cold,
         contextless,
@@ -1740,6 +1751,55 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         nested_bounds,
         ident_pattern: ident_parts.into_boxed_slice(),
     }))
+}
+
+/// Scans a function's CST `body` for `scoped { ... }` blocks and returns a bitmask of
+/// parameter indices whose names are invoked inside a `scoped { ... }` block.
+fn scoped_params_in_body(
+    tree: &crate::syntax::Tree,
+    toks: &crate::syntax::Tokens,
+    root: NodeId,
+    params: &[Param],
+) -> u64 {
+    fn walk(
+        tree: &crate::syntax::Tree,
+        toks: &crate::syntax::Tokens,
+        n: NodeId,
+        in_scoped: bool,
+        params: &[Param],
+        mask: &mut u64,
+    ) {
+        let k = tree.kind(n);
+        if k == K::Scoped {
+            for c in tree.nodes(n) {
+                walk(tree, toks, c, true, params, mask);
+            }
+            return;
+        }
+        if in_scoped && k == K::Call {
+            let callee = tree.child(n, 0);
+            if tree.kind(callee) == K::Name
+                && let Some(tok) = tree.token(callee)
+                && toks.get_kind(tok) == Tok::Identifier
+            {
+                let ident = toks.get_identifier(tok);
+                for (i, p) in params.iter().enumerate() {
+                    if i < 64 && p.name == ident {
+                        *mask |= 1u64 << i;
+                    }
+                }
+            }
+        }
+        for c in tree.nodes(n) {
+            walk(tree, toks, c, in_scoped, params, mask);
+        }
+    }
+    if params.is_empty() {
+        return 0;
+    }
+    let mut mask = 0u64;
+    walk(tree, toks, root, false, params, &mut mask);
+    mask
 }
 
 /// Finds the `K::Attr` node named `name` inside a declaration's `K::Attrs` node.
@@ -5754,6 +5814,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         pure: g.pure,
         noexit: g.noexit,
         is_unsafe: g.is_unsafe,
+        scoped_params_mask: g.scoped_params_mask,
         inline: g.inline,
         cold: g.cold,
         contextless: g.contextless,

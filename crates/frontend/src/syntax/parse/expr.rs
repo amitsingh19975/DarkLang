@@ -231,6 +231,12 @@ impl Parser<'_> {
                     self.block();
                     return self.finish(m, K::Unsafe);
                 }
+                if w == self.w.scoped && self.kind_at(i + 1) == Tok::LBrace {
+                    let m = self.mark();
+                    self.bump();
+                    self.block();
+                    return self.finish(m, K::Scoped);
+                }
                 if w == self.w.return_ {
                     let m = self.mark();
                     self.bump();

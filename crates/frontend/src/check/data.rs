@@ -650,7 +650,7 @@ impl<'a> Checker<'a> {
         let c = &self.s.common;
         while let Some(p) = self.parent(n) {
             match t.kind(p) {
-                K::Paren | K::Unsafe => n = p,
+                K::Paren | K::Unsafe | K::Scoped => n = p,
                 K::Member | K::Index if t.child(p, 0) == n => n = p,
                 K::Block if t.nodes(p).last() == Some(n) => n = p,
                 K::Assign => return t.child(p, 0) == n,
@@ -808,7 +808,7 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         while let Some(p) = self.parent(n) {
             match t.kind(p) {
-                K::Paren | K::Unsafe => n = p,
+                K::Paren | K::Unsafe | K::Scoped => n = p,
                 K::Return | K::ExprBody => return true,
                 K::Block => {
                     if t.nodes(p).last() == Some(n) {

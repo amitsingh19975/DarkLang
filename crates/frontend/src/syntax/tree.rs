@@ -140,6 +140,8 @@ node_kinds! {
     Capture,
     /// `unsafe { }`: (`Block`).
     Unsafe,
+    /// `scoped { }`: non-escaping allocation scope (`Block`).
+    Scoped,
     /// The `{ |err| ... }` of `a ?? { |err| ... }`, written as a closure and run as a block: the children of `Closure`.
     Handler,
     /// `move b`, `inout x` at a value, `in Allocator` as a type: the mode's token, then (expr).

@@ -71,7 +71,7 @@ impl Checker<'_> {
             K::Return | K::Break | K::Continue => false,
             K::Block => t.nodes(n).all(|c| self.completes(side, c)),
             // (`return x;` is its `return`, dropped)
-            K::Unsafe | K::Discard => t.nodes(n).all(|c| self.completes(side, c)),
+            K::Unsafe | K::Scoped | K::Discard => t.nodes(n).all(|c| self.completes(side, c)),
             // its `else` block leaves; the statement goes on when the value matches
             K::LetElse => self.completes(side, t.child(n, 1)),
             K::ConstElse => false,
