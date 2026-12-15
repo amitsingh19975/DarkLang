@@ -1396,8 +1396,31 @@ fn run_frontend(args: &Args) {
                         return None;
                     }
                 };
+                let extra = std::env::var("DARK_GPU_AOT_TARGETS").unwrap_or_default();
+                let want_ptx = extra.contains("ptx") || extra.contains("all") || !cfg!(target_os = "macos");
+                let want_gcn = extra.contains("gcn") || extra.contains("all");
+                let ptx = if want_ptx {
+                    "nvptx64-nvidia-cuda"
+                        .parse::<dark_lang_features::target::TargetSpec>()
+                        .ok()
+                        .and_then(|t| dark_lang_gpu_native::compile_aot(ctx, module, op, &t).ok())
+                        .map(|c| c.assembly)
+                } else {
+                    None
+                };
+                let gcn = if want_gcn {
+                    "amdgcn-amd-amdhsa"
+                        .parse::<dark_lang_features::target::TargetSpec>()
+                        .ok()
+                        .and_then(|t| dark_lang_gpu_native::compile_aot(ctx, module, op, &t).ok())
+                        .map(|c| c.assembly)
+                } else {
+                    None
+                };
                 Some(dark_lang_dil::parser::passes::AotMslArtifact {
                     source: s.source,
+                    ptx,
+                    gcn,
                     param_values: s.param_values,
                     param_sources: Vec::new(),
                     buffers: s.buffers,

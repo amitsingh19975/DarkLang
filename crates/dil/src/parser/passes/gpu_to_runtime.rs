@@ -46,9 +46,11 @@ pub enum AotParamSource {
     ConstI64(i64),
 }
 
-/// AOT-emitted Metal Shading Language artifact returned by the installed MSL emitter.
+/// AOT-emitted GPU kernel artifact returned by the installed AOT emitter (Metal MSL + optional PTX / AMDGCN).
 pub struct AotMslArtifact {
     pub source: String,
+    pub ptx: Option<String>,
+    pub gcn: Option<String>,
     pub param_values: Vec<ValueId>,
     /// Resolved param sources for the original module (populated by `precompute_aot_msl`;
     /// if empty, `param_values` are treated as `Direct`).
@@ -1694,12 +1696,8 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
             (slot, bc)
         };
 
-        // Build `KernelArtifact` descriptor (with embedded MSL global when emitted, else null).
+        // Build `KernelArtifact` descriptor (with embedded MSL / PTX / GCN globals when emitted, else null).
         let art_ptr = if let Some(msl) = &msl_art {
-            let msl_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_msl_{kernel_idx}"), &msl.source);
-            let msl_len = emit_index_const_before(ed, ctx, launch_op, msl.source.len() as i64);
-            let entry_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_entry_{kernel_idx}"), "kernel_main");
-            let entry_len = emit_index_const_before(ed, ctx, launch_op, 11);
             let null_p = {
                 let z = ed.create_op_before(ctx, launch_op, "llvm.mlir.zero", &[], &[ptr_ty], &[]);
                 ed.module().op(z).results[0].0
@@ -1709,27 +1707,58 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
                 let b = ed.create_op_before(ctx, launch_op, "struct.make", &[null_p, zero_len], &[blob_ty], &[]);
                 ed.module().op(b).results[0].0
             };
+            let entry_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_entry_{kernel_idx}"), "kernel_main");
+            let entry_len = emit_index_const_before(ed, ctx, launch_op, 11);
             let entry_blob = {
                 let b = ed.create_op_before(ctx, launch_op, "struct.make", &[entry_p, entry_len], &[blob_ty], &[]);
                 ed.module().op(b).results[0].0
             };
-            let msl_blob = {
+            let msl_blob = if !msl.source.is_empty() {
+                let msl_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_msl_{kernel_idx}"), &msl.source);
+                let msl_len = emit_index_const_before(ed, ctx, launch_op, msl.source.len() as i64);
                 let b = ed.create_op_before(ctx, launch_op, "struct.make", &[msl_p, msl_len], &[blob_ty], &[]);
                 ed.module().op(b).results[0].0
+            } else {
+                empty_blob
+            };
+            let ptx_blob = if let Some(ptx) = &msl.ptx {
+                let ptx_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_ptx_{kernel_idx}"), ptx);
+                let ptx_len = emit_index_const_before(ed, ctx, launch_op, ptx.len() as i64);
+                let b = ed.create_op_before(ctx, launch_op, "struct.make", &[ptx_p, ptx_len], &[blob_ty], &[]);
+                ed.module().op(b).results[0].0
+            } else {
+                empty_blob
+            };
+            let gcn_blob = if let Some(gcn) = &msl.gcn {
+                let gcn_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_gcn_{kernel_idx}"), gcn);
+                let gcn_len = emit_index_const_before(ed, ctx, launch_op, gcn.len() as i64);
+                let b = ed.create_op_before(ctx, launch_op, "struct.make", &[gcn_p, gcn_len], &[blob_ty], &[]);
+                ed.module().op(b).results[0].0
+            } else {
+                empty_blob
+            };
+            let hash_seed = if !msl.source.is_empty() {
+                msl.source.as_bytes()
+            } else if let Some(ptx) = &msl.ptx {
+                ptx.as_bytes()
+            } else if let Some(gcn) = &msl.gcn {
+                gcn.as_bytes()
+            } else {
+                b"kernel_main"
             };
             let kid = emit_int_const_at(
                 ed,
                 ctx,
                 Place::Before(launch_op),
                 i64_ty,
-                i128::from(fnv1a_64(msl.source.as_bytes()) as i64),
+                i128::from(fnv1a_64(hash_seed) as i64),
             );
             let false_v = emit_int_const_at(ed, ctx, Place::Before(launch_op), i1_ty, 0);
             let amk = ed.create_op_before(
                 ctx,
                 launch_op,
                 "struct.make",
-                &[kid, entry_blob, msl_blob, empty_blob, empty_blob, empty_blob, false_v],
+                &[kid, entry_blob, msl_blob, ptx_blob, gcn_blob, empty_blob, false_v],
                 &[art_ty],
                 &[],
             );

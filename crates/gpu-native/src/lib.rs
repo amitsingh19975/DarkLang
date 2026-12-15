@@ -93,6 +93,55 @@ pub fn compile(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Compiled, Str
     Ok(Compiled { arch, name: "kernel".into(), args, written, llvm, assembly, cpu })
 }
 
+/// AOT-compiles a `gpu.launch` op to NVIDIA PTX (`nvptx64-nvidia-cuda`) or AMD GCN
+/// (`amdgcn-amd-amdhsa`) assembly without needing runtime VM values.
+pub fn compile_aot(
+    ctx: &Context,
+    module: &Module,
+    launch_op: OpId,
+    target: &TargetSpec,
+) -> Result<Compiled, String> {
+    let d = module.op(launch_op);
+    if d.operands.len() < 6 {
+        return Err("a gpu.launch needs 6 grid/block operands".into());
+    }
+    let has_stream = d.operands.len() % 2 == 1;
+    let buf_end = d.operands.len() - usize::from(has_stream);
+    let mut buffers = Vec::new();
+    for pair in d.operands[6..buf_end].chunks(2) {
+        buffers.push(dark_lang_dil::vm::gpu::Buffer {
+            value: pair[0].value,
+            address: 0,
+            bytes: 0,
+        });
+    }
+    let dummy_lookup = |_: ValueId| -> Result<dark_lang_dil::vm::Value, String> {
+        Ok(dark_lang_dil::vm::Value::Int(0))
+    };
+    let kernel = Kernel {
+        ctx,
+        shared: std::sync::Arc::new(Context::new()),
+        module,
+        op: launch_op,
+        grid: [1, 1, 1],
+        block: [1, 1, 1],
+        buffers,
+        value: &dummy_lookup,
+    };
+    let arch = arch_of(&kernel, target)?;
+    let (llvm, args, written) = emit(&kernel, target, arch)?;
+    let cpu = {
+        let named = target.cpu.as_str();
+        if named.is_empty() || named == "generic" {
+            arch.default_cpu().to_owned()
+        } else {
+            named.to_owned()
+        }
+    };
+    let assembly = backend::assemble(&llvm, arch.triple(), &cpu)?;
+    Ok(Compiled { arch, name: "kernel".into(), args, written, llvm, assembly, cpu })
+}
+
 fn name_of(module: &Module, op: OpId) -> &'static str {
     module.get_string(module.op(op).name)
 }
@@ -151,6 +200,7 @@ fn attr_text(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<Stri
 fn int_of(ctx: &Context, module: &Module, a: &AttrValue) -> Option<i128> {
     match a {
         AttrValue::Int(id, _) => module.integer(*id)?.to_i128(),
+        AttrValue::Bool(b, _) => Some(i128::from(*b)),
         AttrValue::Typed { value, .. } => int_of(ctx, module, ctx.get_attr(*value)?),
         _ => None,
     }
@@ -510,7 +560,11 @@ impl Emitter<'_> {
         let name = name_of(self.module, op);
         let xyz = ["x", "y", "z"];
         match name {
-            "gpu.terminator" => self.body.push_str("  ret void\n"),
+            "gpu.terminator" | "cf.panic" => self.body.push_str("  ret void\n"),
+            "cf.assert" => {}
+            "llvm.mlir.addressof" => {
+                self.put(op, "inttoptr i64 0 to ptr".into());
+            }
             "gpu.barrier" => {
                 let intrinsic = match self.arch {
                     Arch::Nvptx => "llvm.nvvm.barrier0",
@@ -680,13 +734,13 @@ impl Emitter<'_> {
                 let (f, _) = self.operand(op, 2)?;
                 self.put(op, format!("select {} {c}, {} {t}, {} {f}", tc.ll(), ty.ll(), ty.ll()));
             }
-            "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui"
+            "arith.index_cast" | "arith.index_castui" | "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui"
             | "arith.extf" | "arith.truncf" => {
                 let (a, from) = self.operand(op, 0)?;
                 let to = self.result_ty(op)?;
                 let rhs = match (from.lane(), to.lane()) {
                     (Ty::Int(x), Ty::Int(y)) if x == y => format!("add {} {a}, 0", to.ll()),
-                    (Ty::Int(x), Ty::Int(y)) if x < y => format!("{} {} {a} to {}", if name == "arith.extui" { "zext" } else { "sext" }, from.ll(), to.ll()),
+                    (Ty::Int(x), Ty::Int(y)) if x < y => format!("{} {} {a} to {}", if matches!(name, "arith.extui" | "arith.index_castui") { "zext" } else { "sext" }, from.ll(), to.ll()),
                     (Ty::Int(_), Ty::Int(_)) => format!("trunc {} {a} to {}", from.ll(), to.ll()),
                     (Ty::Int(_), t) if t.is_float() => format!("{} {} {a} to {}", if name == "arith.uitofp" { "uitofp" } else { "sitofp" }, from.ll(), to.ll()),
                     (f, Ty::Int(_)) if f.is_float() => format!("{} {} {a} to {}", if name == "arith.fptoui" { "fptoui" } else { "fptosi" }, from.ll(), to.ll()),
