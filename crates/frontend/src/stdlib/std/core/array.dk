@@ -16,6 +16,7 @@ use .iter.{ Shaped }
 use .marker.{ Copy }
 use .option.{ Option }
 use .ptr.{ Ptr }
+use .range.{ Range, RangeInclusive }
 use .slice.{ Slice }
 use .view.{ View }
 
@@ -64,6 +65,11 @@ extend FixedArray($T, $N) {
         Slice(T).fromRaw(self.asPtr(), N)
     }
 
+    /// Returns a zero-copy [`Slice`] covering `[start, end)`, trapping if out of bounds.
+    @inline
+    subslice :: fn($m self, start: usize, end: usize) -> Slice(T) where m != .move =
+        self.asSlice().subslice(start, end)
+
     /// Returns a copy of the first element, or `.none` if `N == 0`.
     @inline(.always)
     first :: fn(in self) -> Option(T) where Copy(T) {
@@ -90,6 +96,14 @@ extend FixedArray($T, $N) {
         s := self.asSlice()
         s.fill(value)
     }
+}
+
+extend FixedArray($T, $N): RangeIndex {
+    Output :: Slice(T)
+    @inline(.always)
+    sliceLen :: fn(in self) -> usize = N
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> Slice(T) = self.asSlice().subslice(start, end)
 }
 
 extend FixedArray($T, $N): Index {

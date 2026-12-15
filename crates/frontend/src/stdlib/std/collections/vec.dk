@@ -8,13 +8,15 @@ use std.core.assert.{ assert, debugAssert, panic }
 use std.core.array.{ FixedArray }
 use std.core.cmp.{ PartialEq, Eq, PartialOrd }
 use std.core.dyn.{ Dyn }
-use std.core.index.{ Index }
+use std.core.index.{ Index, RangeIndex }
 use std.core.iter.{ Shaped }
 use std.core.marker.{ Clone, Copy, Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
+use std.core.range.{ Range, RangeInclusive }
 use std.core.mem.{ Uninit, copy, copyNonOverlapping, sizeOf, isZst, forget, dropFn }
 use std.core.slice.{ Slice }
+use std.core.tensor.{ TensorView, DYN }
 use std.core.view.{ View }
 use std.allocator.{ Align, Allocator }
 
@@ -584,6 +586,26 @@ extend Vec($T): Shaped {
     Rank :: 1
     @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) = [self.len]
+}
+
+extend Vec($T) {
+    /// Returns a zero-copy [`Slice`] covering `[start, end)`, trapping if out of bounds.
+    @inline
+    subslice :: fn($m self, start: usize, end: usize) -> []T where m != .move =
+        self.asSlice().subslice(start, end)
+
+    /// Borrows this vector as a zero-copy 1D [`TensorView`] (`TensorView(T, [-1])`).
+    @inline
+    asTensorView :: fn($m self) -> TensorView(T, [DYN]) where m != .move =
+        self.asSlice().asTensorView()
+}
+
+extend Vec($T): RangeIndex {
+    Output :: []T
+    @inline(.always)
+    sliceLen :: fn(in self) -> usize = self.len
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> []T = self.asSlice().subslice(start, end)
 }
 
 extend Vec($T): View(Slice(T)) {

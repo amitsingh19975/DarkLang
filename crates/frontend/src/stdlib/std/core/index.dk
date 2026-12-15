@@ -9,6 +9,7 @@
 
 use .base
 use .ops
+use .range.{ Range, RangeInclusive, RangeFull, RangeFrom, RangeTo, RangeToInclusive }
 use .trait.{ Access }
 
 /// Positional indexing by [`Index.Rank`] `usize` coordinates (`a[i]`, `a[i] = v`, `m[r, c]`, `m[...coords]`).
@@ -26,10 +27,73 @@ Index :: trait($mode: Access = .in) {
     index :: fn(mode self, ...[Self.Rank] i: usize) -> mode Self.Elem
 }
 
+/// Range slicing by `a..b`, `a..=b`, `..`, `..b`, `..=b`, and `a..` `usize` ranges.
+///
+/// Conforming types (such as `Slice`, `FixedArray`, `Vec`, `TensorView`, and `Tensor`)
+/// automatically support all six range subscript forms.
+RangeIndex :: trait {
+    /// Borrowed view type returned by slicing.
+    Output: type
+
+    /// Length along the sliced axis (used as the default upper bound for `..` and `a..`).
+    sliceLen :: fn(in self) -> usize
+
+    /// Returns a zero-copy view covering `[start, end)`.
+    sliceRange :: fn(in self, start: usize, end: usize) -> Self.Output
+}
+
 /// Subscript read operator (`item[i]` or `item[i, j]`) dispatching to [`Index.index`] with `.in`.
 @inline(.always)
-[] :: fn.op.subscript(item: in some Index, ...[item.Type.Rank] i: usize) -> in item.Type.Elem = item.index(...i)
+[] :: fn.op.subscript(
+    item: in some Index,
+    ...[item.Type.Rank] i: usize,
+) -> in item.Type.Elem = item.index(...i)
 
 /// Subscript mutable-place operator (`item[i] = v`, `&item[i]`) dispatching to [`Index.index`] with `.inout`.
 @inline(.always)
-[] :: fn.op.subscript(item: inout some Index(_), ...[item.Type.Rank] i: usize) -> inout item.Type.Elem = item.index(...i)
+[] :: fn.op.subscript(
+    item: inout some Index(_),
+    ...[item.Type.Rank] i: usize,
+) -> inout item.Type.Elem = item.index(...i)
+
+/// Half-open range subscript (`item[start..end]`) dispatching to [`RangeIndex.sliceRange`].
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some RangeIndex,
+    r: Range(usize),
+) -> item.Type.Output = item.sliceRange(r.start, r.end)
+
+/// Inclusive range subscript (`item[start..=end]`) dispatching to [`RangeIndex.sliceRange`].
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some RangeIndex,
+    r: RangeInclusive(usize),
+) -> item.Type.Output = item.sliceRange(r.start, r.end +% 1usize)
+
+/// Full-range subscript (`item[..]`) dispatching to [`RangeIndex.sliceRange`].
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some RangeIndex,
+    _: RangeFull,
+) -> item.Type.Output = item.sliceRange(0usize, item.sliceLen())
+
+/// Upper-bounded half-open range subscript (`item[..end]`) dispatching to [`RangeIndex.sliceRange`].
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some RangeIndex,
+    r: RangeTo(usize),
+) -> item.Type.Output = item.sliceRange(0usize, r.end)
+
+/// Upper-bounded inclusive range subscript (`item[..=end]`) dispatching to [`RangeIndex.sliceRange`].
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some RangeIndex,
+    r: RangeToInclusive(usize),
+) -> item.Type.Output = item.sliceRange(0usize, r.end +% 1usize)
+
+/// Lower-bounded range subscript (`item[start..]`) dispatching to [`RangeIndex.sliceRange`].
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some RangeIndex,
+    r: RangeFrom(usize),
+) -> item.Type.Output = item.sliceRange(r.start, item.sliceLen())

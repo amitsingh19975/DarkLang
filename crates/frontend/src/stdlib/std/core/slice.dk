@@ -19,7 +19,7 @@ use .marker.{ Copy, Send, Sync }
 mem :: use .mem
 use .option.{ Option }
 use .ptr.{ Ptr }
-use .range
+use .range.{ Range, RangeInclusive }
 use .result.{ Result }
 use .mem.{ sizeOf }
 
@@ -661,6 +661,13 @@ extend Slice($T) {
         return self.castLen(U, count)
     }
 
+    /// Returns a zero-copy sub-slice covering `[start, end)`, trapping if out of bounds.
+    @inline
+    subslice :: fn(self, start: usize, end: usize) -> Self {
+        assert(start <= end && end <= self.len(), "Slice.subslice: range out of bounds")
+        return unsafe { Self.fromRaw(self.asPtr().add(start), end -% start) }
+    }
+
     /// Reinterprets this slice as a slice of [`count`] elements of [`U`] with zero runtime division.
     ///
     /// > [!SAFETY]
@@ -674,6 +681,14 @@ extend Slice($T) {
             scf.yield %v : Out
         }
     }
+}
+
+extend Slice($T): RangeIndex {
+    Output :: Slice(T)
+    @inline
+    sliceLen :: fn(in self) -> usize = self.len()
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> Slice(T) = self.subslice(start, end)
 }
 
 extend Slice($T): Index {

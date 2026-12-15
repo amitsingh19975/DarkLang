@@ -96,6 +96,14 @@ main :: fn() {
             t2[i, j, k] = t2[i, j, k] * 3.0
         }
     }
+
+    // Zero-copy slicing (`RangeIndex`), 1D views from Array/Slice/Vec, and TensorView linalg:
+    topA := mA[0usize..64usize]        // TensorView(f32, [-1, 64])
+    topC := mC[0usize..64usize]        // TensorView(f32, [-1, 64])
+    topA.matmulSet(mB.asView(), &topC) // GPU-accelerated Metal 4 MPP on sliced sub-matrices
+    row0 := mA.sliceAt(0usize)         // 1D TensorView(f32, [64])
+    v1d := vec.asTensorView()          // 1D TensorView(f32, [-1]) from Vec / FixedArray / Slice
+    d := row0.dot(v1d)
 }
 ```
 
@@ -200,6 +208,7 @@ All examples live under [`examples/gpu/`](../examples/gpu/) and can be run direc
 - [`examples/gpu/saxpy_and_shared.dk`](../examples/gpu/saxpy_and_shared.dk) — `fn.gpu`, `gpu.launch`, shared memory, `gpu.barrier`, `allReduce`, `subgroupReduce`, `shuffle`.
 - [`examples/gpu/affine_and_3d_tensor.dk`](../examples/gpu/affine_and_3d_tensor.dk) — `gpu.run` loop fusion, 3D nested loops, `Shaped + Index` (`IndexedIterator`) tensors across shapes, and `gpu.all_reduce` scalar reductions.
 - [`examples/gpu/tensor_nd.dk`](../examples/gpu/tensor_nd.dk) — built-in `Tensor` (`[2, 3]f32`, `[?, 4]i32`, `[?, ?, ?]f32`), `TensorView` (`memref.view`), dynamic-only constructors, and `gpu.run` offload.
+- [`examples/gpu/slicing_and_views.dk`](../examples/gpu/slicing_and_views.dk) — range slicing (`..`, `..=`) on `FixedArray`, `Slice`, `Vec`, `Tensor`, and `TensorView`, 1D `asTensorView()`, `sliceAt`/`reshape2d`/`flatten`/`asDynView`/`toTensor`, and `TensorView` linear algebra (`matmulSet`, `matvecInto`, `dot`).
 - [`examples/gpu/async_streams.dk`](../examples/gpu/async_streams.dk) — multi-stream `gpu.launchAsync` with `gpu.Token`, `gpu.waitAll`, and `std.async.run`.
 
 ---

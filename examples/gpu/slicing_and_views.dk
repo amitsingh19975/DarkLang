@@ -1,0 +1,102 @@
+//! Slicing (`..`, `..=`), `Tensor` <-> `TensorView` interoperability,
+//! `FixedArray`/`Slice`/`Vec` -> 1D `TensorView` conversions, and `TensorView` linear algebra.
+//!
+//! Compile & run:
+//!   dark examples/gpu/slicing_and_views.dk --release -o /tmp/slicing_and_views && /tmp/slicing_and_views
+
+use std.collections.vec.{ Vec }
+use std.io.{ println }
+use std.tensor.{ Tensor }
+
+main :: fn() {
+    println("=== Slicing, TensorView Interop & Linear Algebra ===")
+
+    // 1. FixedArray, Slice, and Vec range slicing (`a..b`, `a..=b`, `..`, `..b`, `..=b`, `a..`)
+    arr: [6]i32 = [10, 20, 30, 40, 50, 60]
+    arrSub := arr[1usize..4usize]
+    arrInc := arr[1usize..=3usize]
+    assert(arrSub.len() == 3 && arrSub[0] == 20 && arrSub[2] == 40)
+    assert(arrInc == arrSub)
+    assert(arr[..].len() == 6 && arr[..][0] == 10 && arr[..][5] == 60)
+    assert(arr[..3usize].len() == 3 && arr[..3usize][2] == 30)
+    assert(arr[..=2usize] == arr[..3usize])
+    assert(arr[4usize..].len() == 2 && arr[4usize..][0] == 50 && arr[4usize..][1] == 60)
+
+    sl := arr.asSlice()
+    slSub := sl[2usize..5usize]
+    assert(slSub.len() == 3 && slSub[0] == 30 && slSub[2] == 50)
+    assert(sl[..2usize].len() == 2 && sl[3usize..].len() == 3 && sl[..].len() == 6)
+
+    vec := ([..]f32).new()
+    vec.push(1.0f32)
+    vec.push(2.0f32)
+    vec.push(3.0f32)
+    vec.push(4.0f32)
+    vecSub := vec[1usize..3usize]
+    assert(vecSub.len() == 2 && vecSub[0] == 2.0f32 && vecSub[1] == 3.0f32)
+    assert(vec[..2usize].len() == 2 && vec[2usize..].len() == 2 && vec[..].len() == 4)
+    println("[1] Array, Slice & Vec slicing (`a..b`, `a..=b`, `..`, `..b`, `..=b`, `a..`) OK")
+
+    // 2. Transitive `View` coercion: FixedArray/Slice/Vec -> 1D TensorView (no `.asTensorView()` needed!)
+    a1d: [4]f32 = [1.0, 2.0, 3.0, 4.0]
+    tvArr: TensorView(f32, [-1]) = a1d     // 2-hop: FixedArray -> Slice -> TensorView
+    tvVec: TensorView(f32, [-1]) = vec     // 2-hop: Vec -> Slice -> TensorView
+    tvSl: TensorView(f32, [-1]) = a1d[..]  // 1-hop: Slice -> TensorView
+    d := tvArr.dot(vec)                    // transitive View in generic method call!
+    assert(d == 30.0f32) // 1 + 4 + 9 + 16 = 30
+    assert(tvSl == tvVec)
+    println(f"[2] Transitive View (Array/Slice/Vec -> 1D TensorView): dot={d} (expected 30)")
+
+    // 3. Tensor <-> TensorView slicing (`..`, `..b`, `a..`), sliceAt, reshape, flatten, asDynView, toTensor
+    mat: [4, 3]f32 = ([4, 3]f32).zeros()
+    for r in 0usize..4usize {
+        for c in 0usize..3usize {
+            mat[r, c] = (r * 3 + c + 1).to(f32)
+        }
+    }
+    rows := mat[1usize..3usize] // rows 1 and 2 -> TensorView(f32, [-1, 3])
+    assert(rows.dim(0) == 2 && rows.dim(1) == 3)
+    assert(rows[0, 0] == 4.0f32 && rows[1, 2] == 9.0f32)
+    assert(mat[..2usize].dim(0) == 2 && mat[..2usize][1, 2] == 6.0f32)
+    assert(mat[2usize..].dim(0) == 2 && mat[2usize..][0, 0] == 7.0f32)
+    assert(mat[..].dim(0) == 4 && mat[..][3, 2] == 12.0f32)
+
+    rowsInc := mat[1usize..=2usize]
+    assert(rowsInc == rows)
+
+    row2 := mat.sliceAt(2usize) // 1D TensorView(f32, [3]) -> [7, 8, 9]
+    assert(row2.dim(0) == 3 && row2[0] == 7.0f32 && row2[2] == 9.0f32)
+
+    flat := mat.flatten()
+    assert(flat.len() == 12 && flat[11] == 12.0f32)
+
+    reshaped := mat.reshape2d(2usize, 6usize)
+    assert(reshaped.dim(0) == 2 && reshaped.dim(1) == 6 && reshaped[1, 5] == 12.0f32)
+
+    dynV := mat.asDynView()
+    assert(dynV.dim(0) == 4 && dynV.dim(1) == 3 && dynV[3, 2] == 12.0f32)
+
+    ownedRows := rows.toTensor()
+    assert(ownedRows.dim(0) == 2 && ownedRows.dim(1) == 3 && ownedRows[1, 2] == 9.0f32)
+    println("[3] Tensor/TensorView slicing, sliceAt, reshape, flatten, asDynView, toTensor OK")
+
+    // 4. TensorView linear algebra with implicit `View` coercion (no `.asView()` or `.asTensorView()` needed!)
+    mA: [128, 64]f32 = ([128, 64]f32).filled(0.5f32)
+    mB: [64, 64]f32 = ([64, 64]f32).filled(0.25f32)
+    mC: [128, 64]f32 = ([128, 64]f32).zeros()
+
+    // Multiply only the top half (rows ..64) via zero-copy sliced TensorViews + implicit `Tensor -> TensorView`!
+    topA := mA[..64usize]
+    topC := mC[..64usize]
+    topA.matmulSet(mB, &topC)
+    // 64 * 0.5 * 0.25 = 8.0 in top half, 0.0 in untouched bottom half
+    assert(mC[0, 0] == 8.0f32 && mC[63, 63] == 8.0f32 && mC[64, 0] == 0.0f32)
+
+    // matvecInto using Vec (`in`) and FixedArray (`inout`) via 2-hop transitive `View`!
+    mvMat: [4, 4]f32 = ([4, 4]f32).filled(2.0f32)
+    mvOut: [4]f32 = [0.0, 0.0, 0.0, 0.0]
+    mvMat.asView().matvecInto(vec, &mvOut)
+    // 2 * (1 + 2 + 3 + 4) = 20.0
+    assert(mvOut[0] == 20.0f32 && mvOut[3] == 20.0f32)
+    println(f"[4] TensorView matmulSet & matvecInto with transitive View OK: C[0,0]={mC[0, 0]}, y[0]={mvOut[0]}")
+}

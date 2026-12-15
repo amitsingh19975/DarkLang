@@ -1989,6 +1989,16 @@ impl<'a> Desugarer<'a> {
         if !matches!(self.tree.kind(root), K::Name | K::Index | K::Postfix) {
             return None;
         }
+        // Range-slicing subscripts (`xs[a..b]`, `xs[..]`) return a fresh view value by value
+        // rather than a borrowed element place; materialize them in a hidden local instead.
+        if self.tree.kind(root) == K::Index
+            && let Resolution::Entity(f) = self.side.res(root)
+            && let Some(Header::Function(h)) = self.s.entities.header(f)
+            && h.result_mode == Mode::Default
+            && h.result_mode_binder.is_none()
+        {
+            return None;
+        }
         let p = self.place_for_pinned(n)?;
         if let Root::Local(local) = p.root {
             self.locals[local.0 as usize].assigned = true;

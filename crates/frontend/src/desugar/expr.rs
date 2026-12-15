@@ -321,6 +321,34 @@ impl<'a> Desugarer<'a> {
         }
     }
 
+    fn apply_view_steps(
+        &mut self,
+        at: NodeId,
+        initial_place: Place,
+        steps: &[crate::check::side::ViewStep],
+        mutable: bool,
+        prelude: &mut SmallVec<[CoreId; 2]>,
+    ) -> CoreId {
+        let mut cur_place = initial_place;
+        let mut out_val = CoreId(0);
+        for (i, step) in steps.iter().enumerate() {
+            let args = if let Some(binder) = step.mode_binder {
+                self.push_args(&[Arg::Place(cur_place), Arg::ModeBind { binder, access: u8::from(mutable) }])
+            } else {
+                self.push_args(&[Arg::Place(cur_place)])
+            };
+            let call = self.node(Kind::Call { f: step.method, args }, step.target_ty, at);
+            if i + 1 < steps.len() {
+                let tmp = self.hidden(at, step.target_ty, true);
+                prelude.push(self.node(Kind::Let { local: tmp, value: call }, self.unit(), at));
+                cur_place = Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: step.target_ty };
+            } else {
+                out_val = call;
+            }
+        }
+        out_val
+    }
+
     fn desugar_view_coerce_val(
         &mut self,
         at: NodeId,
@@ -331,9 +359,9 @@ impl<'a> Desugarer<'a> {
     ) -> Result<CoreId, String> {
         if !vc.deref_steps.is_empty() {
             let derefed = self.apply_deref_steps(src, &vc.deref_steps, at, use_expr_raw, prelude)?;
-            let Some(view_m) = vc.method else {
+            if vc.view_steps.is_empty() {
                 return Ok(derefed);
-            };
+            }
             let cur_ty = self.ty_of(derefed);
             let returns_ptr = match &self.nodes[derefed.0 as usize].kind {
                 Kind::Deref(_) => true,
@@ -372,33 +400,19 @@ impl<'a> Desugarer<'a> {
                 prelude.push(self.node(Kind::Let { local: tmp, value: derefed }, self.unit(), at));
                 Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: cur_ty }
             };
-            let args = if let Some(binder) = vc.method_mode_binder {
-                self.push_args(&[Arg::Place(src_place), Arg::ModeBind { binder, access: u8::from(vc.mutable) }])
-            } else {
-                self.push_args(&[Arg::Place(src_place)])
-            };
-            return Ok(self.node(Kind::Call { f: view_m, args }, vc.target_ty, at));
+            return Ok(self.apply_view_steps(at, src_place, &vc.view_steps, vc.mutable, prelude));
         }
-        let view_m = vc.method.expect("view coerce without deref steps has view method");
-        if let Some(place) = self.place_for_view(src) {
-            let args = if let Some(binder) = vc.method_mode_binder {
-                self.push_args(&[Arg::Place(place), Arg::ModeBind { binder, access: u8::from(vc.mutable) }])
-            } else {
-                self.push_args(&[Arg::Place(place)])
-            };
-            return Ok(self.node(Kind::Call { f: view_m, args }, vc.target_ty, at));
-        }
-        let val = if use_expr_raw { self.expr_raw(src)? } else { self.expr(src)? };
-        let src_ty = self.ty(src)?;
-        let tmp = self.hidden(at, src_ty, true);
-        prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), at));
-        let place = Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: src_ty };
-        let args = if let Some(binder) = vc.method_mode_binder {
-            self.push_args(&[Arg::Place(place), Arg::ModeBind { binder, access: u8::from(vc.mutable) }])
+        debug_assert!(!vc.view_steps.is_empty(), "view coerce without deref steps has view steps");
+        let src_place = if let Some(place) = self.place_for_view(src) {
+            place
         } else {
-            self.push_args(&[Arg::Place(place)])
+            let val = if use_expr_raw { self.expr_raw(src)? } else { self.expr(src)? };
+            let src_ty = self.ty(src)?;
+            let tmp = self.hidden(at, src_ty, true);
+            prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), at));
+            Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: src_ty }
         };
-        Ok(self.node(Kind::Call { f: view_m, args }, vc.target_ty, at))
+        Ok(self.apply_view_steps(at, src_place, &vc.view_steps, vc.mutable, prelude))
     }
 
     /// Materializes a place for an `out []T` argument (supporting `Slice(Uninit(T)) -> Slice(T)` coercion
@@ -466,29 +480,19 @@ impl<'a> Desugarer<'a> {
             let derefed = self.apply_deref_steps(src, &vc.deref_steps, at, false, prelude)?;
             let cur_ty = self.ty_of(derefed);
             let deref_place = Place { root: Root::Expr(derefed), fields: CoreRange::EMPTY, ty: cur_ty };
-            let Some(view_m) = vc.method else {
+            if vc.view_steps.is_empty() {
                 // Pure safe `Deref(.inout)` coercion: pass the projected `inout Target` place directly (zero copies)!
                 return Ok(deref_place);
-            };
-            // Chained `Deref(.inout)* -> View(.inout)` (e.g. `&box_vec` -> `inout []T`):
-            let view_args = if let Some(binder) = vc.method_mode_binder {
-                self.push_args(&[Arg::Place(deref_place), Arg::ModeBind { binder, access: 1 }])
-            } else {
-                self.push_args(&[Arg::Place(deref_place)])
-            };
-            let view_val = self.node(Kind::Call { f: view_m, args: view_args }, vc.target_ty, at);
+            }
+            // Chained `Deref(.inout)* -> View(.inout)+` (e.g. `&box_vec` -> `inout TensorView`):
+            let view_val = self.apply_view_steps(at, deref_place, &vc.view_steps, true, prelude);
             let tmp = self.hidden(at, vc.target_ty, true);
             prelude.push(self.node(Kind::Let { local: tmp, value: view_val }, self.unit(), at));
             return Ok(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty });
         }
-        let view_m = vc.method.expect("View(.inout) coerce has view method");
+        debug_assert!(!vc.view_steps.is_empty(), "View(.inout) coerce has view steps");
         let src_place = self.place(src)?;
-        let view_args = if let Some(binder) = vc.method_mode_binder {
-            self.push_args(&[Arg::Place(src_place), Arg::ModeBind { binder, access: 1 }])
-        } else {
-            self.push_args(&[Arg::Place(src_place)])
-        };
-        let view_val = self.node(Kind::Call { f: view_m, args: view_args }, vc.target_ty, at);
+        let view_val = self.apply_view_steps(at, src_place, &vc.view_steps, true, prelude);
         let tmp = self.hidden(at, vc.target_ty, true);
         prelude.push(self.node(Kind::Let { local: tmp, value: view_val }, self.unit(), at));
         Ok(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty })

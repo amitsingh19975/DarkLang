@@ -51,6 +51,43 @@ RangeInclusive :: struct($T: type) {
     done: bool = false,
 }
 
+/// An unbounded full range `..` covering an entire collection or axis.
+RangeFull :: struct {}
+
+/// A half-open range `start..` with an inclusive lower bound and no upper bound.
+RangeFrom :: struct($T: type) {
+    /// Inclusive lower bound.
+    start: T,
+}
+
+/// A half-open range `..end` with an exclusive upper bound and no lower bound.
+RangeTo :: struct($T: type) {
+    /// Exclusive upper bound.
+    end: T,
+}
+
+/// An inclusive range `..=end` with an inclusive upper bound and no lower bound.
+RangeToInclusive :: struct($T: type) {
+    /// Inclusive upper bound.
+    end: T,
+}
+
+/// Constructs an unbounded [`RangeFull`] (`..`).
+@inline(.always)
+..:: fn.op.prefix() -> RangeFull = .{}
+
+/// Constructs a [`RangeTo`] (`..end`) with exclusive upper bound [`end`].
+@inline(.always)
+..:: fn.op.prefix(end: some Integer) -> RangeTo(Base(end.Type)) = .{ end = end }
+
+/// Constructs a [`RangeToInclusive`] (`..=end`) with inclusive upper bound [`end`].
+@inline(.always)
+..=:: fn.op.prefix(end: some Integer) -> RangeToInclusive(Base(end.Type)) = .{ end = end }
+
+/// Constructs a [`RangeFrom`] (`start..`) with inclusive lower bound [`start`].
+@inline(.always)
+..:: fn.op.postfix(start: some Integer) -> RangeFrom(Base(start.Type)) = .{ start = start }
+
 /// Constructs a half-open [`Range`] from [`a`] (inclusive) to [`b`] (exclusive).
 ///
 /// # Examples
@@ -73,7 +110,11 @@ RangeInclusive :: struct($T: type) {
 /// assert(r.end == 3)
 /// ```
 @inline(.always)
-..=:: fn.op(a: some Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = .{ start = a, end = b, done = false }
+..=:: fn.op(a: some Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = .{
+    start = a,
+    end = b,
+    done = false,
+}
 
 extend Range($T): Iterator, FastIterator where Integer(T) {
     /// Yields the next value in the range, or `.none` once [`Range.start`] reaches [`Range.end`].

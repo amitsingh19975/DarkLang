@@ -15,15 +15,18 @@
 
 builtin :: use @compiler(builtin)
 use.syntax .syntax
+use .array.{ FixedArray }
 use .assert.{ assert }
 use .base
-use .index.{ Index }
+use .cmp.{ PartialEq, Eq }
+use .index
 use .iter.{ Shaped }
 use .marker.{ Copy, Send, Sync }
 use .mem.{ sizeOf, zeroed, copyNonOverlapping }
 use .ptr.{ Ptr }
 use .range
 use .slice.{ Slice }
+use .view.{ View }
 
 /// Dynamic dimension sentinel (`-1`) in `Tensor(T, Dims)` and `TensorView(T, Dims)`.
 ///
@@ -194,6 +197,258 @@ extend TensorView($T, $Dims) {
             unsafe { copyNonOverlapping(self.asPtr(), src.asPtr(), n) }
         }
     }
+
+    /// Flattens this view into a contiguous 1D [`TensorView`] (`TensorView(T, [-1])`) with zero copy.
+    @inline
+    flatten :: fn(self) -> TensorView(T, [DYN]) {
+        return TensorView(T, [DYN]).fromSlice(self.asSlice(), self.len())
+    }
+
+    /// Reinterprets this contiguous view as a 2D [`TensorView`] (`[?, ?]`) with zero copy.
+    @inline
+    reshape2d :: fn(self, rows: usize, cols: usize) -> TensorView(T, [DYN, DYN]) {
+        assert(self.len() == rows * cols, "TensorView.reshape2d: element count mismatch")
+        dynBuf: [2]usize = [rows, cols]
+        return unsafe { TensorView(T, [DYN, DYN]).fromRawDyn(self.asPtr(), dynBuf.asSlice()) }
+    }
+
+    /// Reinterprets this contiguous view as a 3D [`TensorView`] (`[?, ?, ?]`) with zero copy.
+    @inline
+    reshape3d :: fn(self, d0: usize, d1: usize, d2: usize) -> TensorView(T, [DYN, DYN, DYN]) {
+        assert(self.len() == d0 * d1 * d2, "TensorView.reshape3d: element count mismatch")
+        dynBuf: [3]usize = [d0, d1, d2]
+        return unsafe { TensorView(T, [DYN, DYN, DYN]).fromRawDyn(self.asPtr(), dynBuf.asSlice()) }
+    }
+
+    /// Matrix multiplication overwriting `dst` (`dst = self * rhs`) via `linalg.fill(0)` + `linalg.matmul`.
+    ///
+    /// Supports both floating-point and integer views, including mixed-precision outputs
+    /// (e.g. `i8 * i8 -> i32`, `f16 * f16 -> f32`). On GPU targets, fuses into `mode::multiply`.
+    @inline
+    matmulSet :: fn(
+        in self,
+        rhs: in TensorView($B, [$K2, $N]),
+        dst: inout TensorView($U, [$M2, $N2]),
+    ) {
+        assert(self.dim(1) == rhs.dim(0), "TensorView.matmulSet: inner dimensions must match")
+        assert(dst.dim(0) == self.dim(0) && dst.dim(1) == rhs.dim(1), "TensorView.matmulSet: destination shape mismatch")
+        #if U.Info.kind == .float {
+            #ir(!E = U, !A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [K2, N]), !C = builtin.memref.make(U, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+                %z = arith.constant 0.0 : E
+                linalg.fill ins(%z : E) outs(%c : C)
+                linalg.matmul ins(%a, %b : A, B) outs(%c : C)
+            }
+        } else {
+            #ir(!E = U, !A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [K2, N]), !C = builtin.memref.make(U, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+                %z = arith.constant 0 : E
+                linalg.fill ins(%z : E) outs(%c : C)
+                linalg.matmul ins(%a, %b : A, B) outs(%c : C)
+            }
+        }
+    }
+
+    /// Matrix multiplication accumulating into `dst` (`dst += self * rhs`) via `linalg.matmul`.
+    @inline
+    matmulInto :: fn(
+        in self,
+        rhs: in TensorView($B, [$K2, $N]),
+        dst: inout TensorView($U, [$M2, $N2]),
+    ) {
+        assert(self.dim(1) == rhs.dim(0), "TensorView.matmulInto: inner dimensions must match")
+        assert(dst.dim(0) == self.dim(0) && dst.dim(1) == rhs.dim(1), "TensorView.matmulInto: destination shape mismatch")
+        #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [K2, N]), !C = builtin.memref.make(U, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+            linalg.matmul ins(%a, %b : A, B) outs(%c : C)
+        }
+    }
+
+    /// Matrix-vector multiplication accumulating into `dst` (`dst += self * x`) via `linalg.matvec`.
+    @inline
+    matvecInto :: fn(
+        in self,
+        x: in TensorView($B, [$K2]),
+        dst: inout TensorView($U, [$M2]),
+    ) {
+        assert(self.dim(1) == x.dim(0), "TensorView.matvecInto: inner dimensions must match")
+        assert(dst.dim(0) == self.dim(0), "TensorView.matvecInto: destination length mismatch")
+        #ir(!A = builtin.memref.make(T, Dims), !X = builtin.memref.make(B, [K2]), !Y = builtin.memref.make(U, [M2]), %a = self.data, %x = x.data, %y = dst.data) -> () {
+            linalg.matvec ins(%a, %x : A, X) outs(%y : Y)
+        }
+    }
+
+    /// Batched 3D matrix multiplication accumulating into `dst` (`dst[b] += self[b] * rhs[b]`) via `linalg.batch_matmul`.
+    @inline
+    batchMatmulInto :: fn(
+        in self,
+        rhs: in TensorView($B, [$B2, $K2, $N]),
+        dst: inout TensorView($U, [$B3, $M2, $N2]),
+    ) {
+        assert(self.dim(0) == rhs.dim(0) && self.dim(0) == dst.dim(0), "TensorView.batchMatmulInto: batch dimensions must match")
+        assert(self.dim(2) == rhs.dim(1), "TensorView.batchMatmulInto: inner dimensions must match")
+        assert(dst.dim(1) == self.dim(1) && dst.dim(2) == rhs.dim(2), "TensorView.batchMatmulInto: destination shape mismatch")
+        #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(B, [B2, K2, N]), !C = builtin.memref.make(U, [B3, M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+            linalg.batch_matmul ins(%a, %b : A, B) outs(%c : C)
+        }
+    }
+
+    /// 1D dot product (`sum_i self[i] * other[i]`) for two 1D views of equal length.
+    @inline
+    dot :: fn(in self, other: in TensorView(T, [$N2])) -> T where Copy(T) {
+        n := self.dim(0)
+        assert(n == other.dim(0), "TensorView.dot: length mismatch")
+        acc := unsafe { zeroed(T) }
+        a := self.asSlice()
+        b := other.asSlice()
+        for i in 0usize..n {
+            acc = acc + a[i] * b[i]
+        }
+        return acc
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Rank-specific zero-copy slicing (`subview`, `sliceAt`, `asDynView`, `RangeIndex`)
+// -----------------------------------------------------------------------------
+
+extend TensorView($T, [$D0]) {
+    /// Returns a zero-copy 1D sub-view covering `[start, end)`.
+    @inline
+    subview :: fn(self, start: usize, end: usize) -> TensorView(T, [DYN]) {
+        assert(start <= end && end <= self.dim(0), "TensorView.subview: range out of bounds")
+        dynBuf: [1]usize = [end -% start]
+        return unsafe { TensorView(T, [DYN]).fromRawDyn(self.asPtr().add(start), dynBuf.asSlice()) }
+    }
+
+    /// Erases the static dimension extent to dynamic (`?` / `-1`).
+    @inline
+    asDynView :: fn(self) -> TensorView(T, [DYN]) = self.flatten()
+}
+
+extend TensorView($T, [$D0]): RangeIndex {
+    Output :: TensorView(T, [DYN])
+    @inline
+    sliceLen :: fn(in self) -> usize = self.dim(0)
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> TensorView(T, [DYN]) = self.subview(start, end)
+}
+
+extend TensorView($T, [$D0, $D1]) {
+    /// Returns a zero-copy 2D sub-view slicing rows `[start, end)` (`[?, D1]`).
+    @inline
+    subview :: fn(self, start: usize, end: usize) -> TensorView(T, [DYN, D1]) {
+        Out :: TensorView(T, [DYN, D1])
+        assert(start <= end && end <= self.dim(0), "TensorView.subview: range out of bounds")
+        stride := self.dim(1)
+        dynBuf: [2]usize = [end -% start, stride]
+        return unsafe { Out.fromRawDyn(self.asPtr().add(start * stride), dynBuf.asSlice()) }
+    }
+
+    /// Returns a zero-copy 1D view of row [`idx`] (`[D1]`).
+    @inline
+    sliceAt :: fn(self, idx: usize) -> TensorView(T, [D1]) {
+        Out :: TensorView(T, [D1])
+        assert(idx < self.dim(0), "TensorView.sliceAt: index out of bounds")
+        stride := self.dim(1)
+        dynBuf: [1]usize = [stride]
+        return unsafe { Out.fromRawDyn(self.asPtr().add(idx * stride), dynBuf.asSlice()) }
+    }
+
+    /// Erases static dimensions to `[?, ?]`.
+    @inline
+    asDynView :: fn(self) -> TensorView(T, [DYN, DYN]) {
+        dynBuf: [2]usize = [self.dim(0), self.dim(1)]
+        return unsafe { TensorView(T, [DYN, DYN]).fromRawDyn(self.asPtr(), dynBuf.asSlice()) }
+    }
+}
+
+extend TensorView($T, [$D0, $D1]): RangeIndex {
+    Output :: TensorView(T, [DYN, D1])
+    @inline
+    sliceLen :: fn(in self) -> usize = self.dim(0)
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> TensorView(T, [DYN, D1]) = self.subview(start, end)
+}
+
+extend TensorView($T, [$D0, $D1, $D2]) {
+    /// Returns a zero-copy 3D sub-view slicing axis 0 over `[start, end)` (`[?, D1, D2]`).
+    @inline
+    subview :: fn(self, start: usize, end: usize) -> TensorView(T, [DYN, D1, D2]) {
+        Out :: TensorView(T, [DYN, D1, D2])
+        assert(start <= end && end <= self.dim(0), "TensorView.subview: range out of bounds")
+        d1 := self.dim(1)
+        d2 := self.dim(2)
+        stride := d1 * d2
+        dynBuf := unsafe { zeroed([3]usize) }
+        dynBuf[0] = end -% start
+        j: usize = 1
+        if D1 < 0 { dynBuf[j] = d1; j = j + 1 }
+        if D2 < 0 { dynBuf[j] = d2; j = j + 1 }
+        return unsafe { Out.fromRawDyn(self.asPtr().add(start * stride), dynBuf.asSlice()) }
+    }
+
+    /// Returns a zero-copy 2D view at index [`idx`] along axis 0 (`[D1, D2]`).
+    @inline
+    sliceAt :: fn(self, idx: usize) -> TensorView(T, [D1, D2]) {
+        Out :: TensorView(T, [D1, D2])
+        assert(idx < self.dim(0), "TensorView.sliceAt: index out of bounds")
+        d1 := self.dim(1)
+        d2 := self.dim(2)
+        stride := d1 * d2
+        dynBuf := unsafe { zeroed([2]usize) }
+        j: usize = 0
+        if D1 < 0 { dynBuf[j] = d1; j = j + 1 }
+        if D2 < 0 { dynBuf[j] = d2; j = j + 1 }
+        return unsafe { Out.fromRawDyn(self.asPtr().add(idx * stride), dynBuf.asSlice()) }
+    }
+
+    /// Erases static dimensions to `[?, ?, ?]`.
+    @inline
+    asDynView :: fn(self) -> TensorView(T, [DYN, DYN, DYN]) {
+        dynBuf: [3]usize = [self.dim(0), self.dim(1), self.dim(2)]
+        return unsafe { TensorView(T, [DYN, DYN, DYN]).fromRawDyn(self.asPtr(), dynBuf.asSlice()) }
+    }
+}
+
+extend TensorView($T, [$D0, $D1, $D2]): RangeIndex {
+    Output :: TensorView(T, [DYN, D1, D2])
+    @inline
+    sliceLen :: fn(in self) -> usize = self.dim(0)
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> TensorView(T, [DYN, D1, D2]) = self.subview(start, end)
+}
+
+extend TensorView($T, $Dims): PartialEq, Eq where PartialEq(T) {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool {
+        R :: Dims.len()
+        for k in 0usize..R {
+            if self.dim(k) != other.dim(k) {
+                return false
+            }
+        }
+        return self.asSlice() == other.asSlice()
+    }
+}
+
+extend Slice($T) {
+    /// Views this 1D [`Slice`] as a zero-copy 1D [`TensorView`] (`TensorView(T, [-1])`).
+    @inline
+    asTensorView :: fn(self) -> TensorView(T, [DYN]) = TensorView(T, [DYN]).fromSlice(self, self.len())
+}
+
+/// Implicit `View` coercion from [`Slice`] to 1D [`TensorView`] (`TensorView(T, [-1])`).
+///
+/// With transitive `View` coercion, any type implementing `View(Slice(T))` — such as
+/// [`FixedArray`] and `Vec` — automatically coerces to `TensorView(T, [-1])` for both
+/// `in` and `inout` parameters.
+extend Slice($T): View(TensorView(T, [DYN])) {
+    @inline
+    asView :: fn($m self) -> TensorView(T, [DYN]) where m != .move = self.asTensorView()
+}
+
+extend FixedArray($T, $N) {
+    /// Borrows this fixed array as a zero-copy 1D [`TensorView`] (`TensorView(T, [-1])`).
+    @inline
+    asTensorView :: fn($m self) -> TensorView(T, [DYN]) where m != .move = self.asSlice().asTensorView()
 }
 
 extend TensorView($T, $Dims): Shaped {

@@ -1816,10 +1816,43 @@ impl<'a> Checker<'a> {
                 };
             }
         }
-        let own = match self.overloads_of(raw_id, &types) {
+        let mut own = match self.overloads_of(raw_id, &types) {
             Ok(c) => c,
             Err(v) => return v,
         };
+        // Disambiguate operators that have both `fn.op.prefix` and `fn.op.postfix` overloads (e.g. `..X` vs `X..`).
+        if own.len() > 1 && matches!(t.kind(n), K::Prefix | K::Postfix) {
+            let want = if t.kind(n) == K::Prefix { "prefix" } else { "postfix" };
+            let mut filtered = SmallVec::<[_; 4]>::new();
+            for m in &own {
+                let ent = self.s.entities.get(m.f);
+                let et = self.s.sources.tree(ent.file);
+                let toks = self.s.sources.lexed(ent.file);
+                let fn_node = if et.kind(ent.node) == K::Const { et.child(ent.node, 3) } else { ent.node };
+                if et.kind(fn_node) == K::Fn {
+                    let var = et.child(fn_node, 0);
+                    let mut sub: Option<&str> = None;
+                    for c in et.nodes(var) {
+                        if let Some(tok) = et.token(c) {
+                            let txt = toks.get_token_text(tok);
+                            match txt.as_ref() {
+                                "prefix" => sub = Some("prefix"),
+                                "postfix" => sub = Some("postfix"),
+                                "infix" => sub = Some("infix"),
+                                _ => {}
+                            }
+                        }
+                    }
+                    if sub.is_some_and(|s| s != want) {
+                        continue;
+                    }
+                }
+                filtered.push(m.clone());
+            }
+            if !filtered.is_empty() {
+                own = filtered;
+            }
+        }
         // `a += b`: `a = a + b`, with `+` resolved for the operands and its result the place's type; an operator spelled
         // with a last `=` that has overloads of its own (`==`, `..=`) is itself
         let compound = own.is_empty() && {

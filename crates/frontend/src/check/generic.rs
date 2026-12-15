@@ -173,22 +173,27 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {
-                // Generalized `View(Target)` coercion in generic calls (e.g. `sum :: fn(xs: []$T)` called with `[3]i32` or `[..]i32`).
+                // Generalized transitive `View(Target)` coercion in generic calls (up to `MAX_VIEW_STEPS` hops,
+                // e.g. `sum :: fn(xs: []$T)` or `dot :: fn(xs: TensorView($T, [$N]))` called with `[3]i32` or `[..]i32`).
                 if self.holds_param_of(pattern, owner) && !self.is_open(ty) {
-                    if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, ty, false)) {
-                        for &(target_ty, _, _) in views {
-                            let mut trial = binders.clone();
-                            let mut trial_c = const_binders.clone();
-                            if self.bind_structural_with_consts(pattern, target_ty, owner, &mut trial, &mut trial_c) {
-                                *binders = trial;
-                                *const_binders = trial_c;
-                                return true;
-                            }
-                        }
-                    } else {
-                        let mut folder = Folder::new(self.s, self.stages);
-                        if let Ok(views) = crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, false) {
-                            for (target_ty, _, _) in views {
+                    let mut visited = SmallVec::<[TypeId; 8]>::new();
+                    visited.push(ty);
+                    let mut frontier = SmallVec::<[TypeId; 8]>::new();
+                    frontier.push(ty);
+                    for _ in 0..Self::MAX_VIEW_STEPS {
+                        let mut next = SmallVec::<[TypeId; 8]>::new();
+                        for cur_ty in frontier {
+                            let direct: SmallVec<[TypeId; 4]> =
+                                if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, cur_ty, false)) {
+                                    views.iter().map(|&(t, _, _)| t).collect()
+                                } else {
+                                    let mut folder = Folder::new(self.s, self.stages);
+                                    match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, cur_ty, false) {
+                                        Ok(views) => views.into_iter().map(|(t, _, _)| t).collect(),
+                                        Err(_) => continue,
+                                    }
+                                };
+                            for target_ty in direct {
                                 let mut trial = binders.clone();
                                 let mut trial_c = const_binders.clone();
                                 if self.bind_structural_with_consts(pattern, target_ty, owner, &mut trial, &mut trial_c) {
@@ -196,8 +201,16 @@ impl<'a> Checker<'a> {
                                     *const_binders = trial_c;
                                     return true;
                                 }
+                                if !visited.contains(&target_ty) {
+                                    visited.push(target_ty);
+                                    next.push(target_ty);
+                                }
                             }
                         }
+                        if next.is_empty() {
+                            break;
+                        }
+                        frontier = next;
                     }
                 }
                 !self.holds_param_of(pattern, owner) && pattern == ty

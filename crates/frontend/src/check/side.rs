@@ -208,17 +208,26 @@ pub struct DerefPlan {
     pub steps: smallvec::SmallVec<[DerefAction; 2]>,
 }
 
-/// Resolved implicit coercion (safe `Deref` chain, optional `View`, or both)
+/// One `asView` call step inside a resolved [`ViewCoerce`] chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewStep {
+    /// Concrete `asView` witness entity.
+    pub method: EntityId,
+    /// Synthetic `MODE_BINDERS + slot` index when `method` is mode-polymorphic (`$m`), else `None`.
+    pub mode_binder: Option<u16>,
+    /// Output type produced by this `asView` step.
+    pub target_ty: TypeId,
+}
+
+/// Resolved implicit coercion (safe `Deref` chain, transitive `View` chain up to 5 hops, or both)
 /// recorded by the checker on a coerced expression/argument node for desugaring.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewCoerce {
-    /// Leading safe `Deref` steps before the optional view call (empty for pure `View`).
+    /// Leading safe `Deref` steps before any view calls (empty for pure `View`).
     pub deref_steps: smallvec::SmallVec<[DerefAction; 2]>,
-    /// Concrete `asView` witness entity (`None` for pure safe `Deref` coercion).
-    pub method: Option<EntityId>,
-    /// Synthetic `MODE_BINDERS + slot` index when `method` is mode-polymorphic (`$m`), else `None`.
-    pub method_mode_binder: Option<u16>,
-    /// Target type after all deref + optional view steps.
+    /// Ordered `asView` steps after `deref_steps` (empty for pure safe `Deref`).
+    pub view_steps: smallvec::SmallVec<[ViewStep; 2]>,
+    /// Target type after all deref + view steps.
     pub target_ty: TypeId,
     /// True when coercing for an `inout` parameter via `Deref(.inout)` / `View(_, .inout)`.
     pub mutable: bool,

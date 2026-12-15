@@ -20,13 +20,14 @@ use std.core.base
 use std.core.compiler.{ target }
 gpuRt :: use std.gpu.rt
 use std.core.dyn.{ Dyn }
-use std.core.index.{ Index }
+use std.core.index.{ Index, RangeIndex }
 use std.core.iter.{ Shaped }
 use std.core.marker.{ Copy, Send, Sync }
 use std.core.mem.{ ZeroValid, sizeOf, zeroed, zeroBytes, copyNonOverlapping }
 use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
 use std.core.tensor.{ DYN, TensorView, dynCount, countElems, makeMemrefView }
+use std.core.view.{ View }
 
 /// An owning, heap-allocated multi-dimensional tensor backed by DIL N-D `memref<...xT>`
 /// and allocated through the ambient `context.allocator`.
@@ -220,21 +221,25 @@ extend Tensor($T, $Dims) {
         Slice(T).fromRaw(self.asPtr(), self.len())
     }
 
-    /// Borrows this tensor as a zero-copy non-owning [`TensorView`] (`memref.view`).
+    /// Flattens this tensor into a zero-copy 1D [`TensorView`] (`TensorView(T, [-1])`).
     @inline
-    asView :: fn($m self) -> TensorView(T, Dims) where m != .move {
-        R :: Dims.len()
-        dynBuf := unsafe { zeroed([R]usize) }
-        j: usize = 0
-        for k in 0usize..R {
-            if Dims[k] < 0 {
-                dynBuf[j] = self.dim(k)
-                j = j + 1
-            }
-        }
-        dynSlice := dynBuf.asSlice()
-        return unsafe { TensorView(T, Dims).fromRawDyn(self.asPtr(), dynSlice) }
-    }
+    flatten :: fn($m self) -> TensorView(T, [DYN]) where m != .move =
+        self.asView().flatten()
+
+    /// Reinterprets this tensor's contiguous buffer as a 2D [`TensorView`] (`[?, ?]`) with zero copy.
+    @inline
+    reshape2d :: fn($m self, rows: usize, cols: usize) -> TensorView(T, [DYN, DYN]) where m != .move =
+        self.asView().reshape2d(rows, cols)
+
+    /// Reinterprets this tensor's contiguous buffer as a 3D [`TensorView`] (`[?, ?, ?]`) with zero copy.
+    @inline
+    reshape3d :: fn($m self, d0: usize, d1: usize, d2: usize) -> TensorView(T, [DYN, DYN, DYN]) where m != .move =
+        self.asView().reshape3d(d0, d1, d2)
+
+    /// 1D dot product (`sum_i self[i] * other[i]`) against another 1D [`TensorView`].
+    @inline
+    dot :: fn(in self, other: in TensorView(T, [$N2])) -> T where Copy(T) =
+        self.asView().dot(other)
 
     /// Fills every element of this tensor with [`value`].
     @inline
@@ -350,6 +355,88 @@ extend Tensor($T, $Dims) {
             alloc.free(bytes, layout.1)
         }
     }
+}
+
+/// Implicit `View` coercion from [`Tensor`] to [`TensorView`] for both `in` and `inout` borrows.
+extend Tensor($T, $Dims): View(TensorView(T, Dims)) {
+    /// Borrows this tensor as a zero-copy non-owning [`TensorView`] (`memref.view`).
+    @inline
+    asView :: fn($m self) -> TensorView(T, Dims) where m != .move {
+        R :: Dims.len()
+        dynBuf := unsafe { zeroed([R]usize) }
+        j: usize = 0
+        for k in 0usize..R {
+            if Dims[k] < 0 {
+                dynBuf[j] = self.dim(k)
+                j = j + 1
+            }
+        }
+        dynSlice := dynBuf.asSlice()
+        return unsafe { TensorView(T, Dims).fromRawDyn(self.asPtr(), dynSlice) }
+    }
+}
+
+extend Tensor($T, [$D0]) {
+    @inline
+    subview :: fn($m self, start: usize, end: usize) -> TensorView(T, [DYN]) where m != .move =
+        self.asView().subview(start, end)
+    @inline
+    asDynView :: fn($m self) -> TensorView(T, [DYN]) where m != .move =
+        self.asView().asDynView()
+}
+
+extend Tensor($T, [$D0]): RangeIndex {
+    Output :: TensorView(T, [DYN])
+    @inline
+    sliceLen :: fn(in self) -> usize = self.dim(0)
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> TensorView(T, [DYN]) = self.asView().subview(start, end)
+}
+
+extend Tensor($T, [$D0, $D1]) {
+    @inline
+    subview :: fn($m self, start: usize, end: usize) -> TensorView(T, [DYN, D1]) where m != .move =
+        self.asView().subview(start, end)
+    @inline
+    sliceAt :: fn($m self, idx: usize) -> TensorView(T, [D1]) where m != .move =
+        self.asView().sliceAt(idx)
+    @inline
+    asDynView :: fn($m self) -> TensorView(T, [DYN, DYN]) where m != .move =
+        self.asView().asDynView()
+}
+
+extend Tensor($T, [$D0, $D1]): RangeIndex {
+    Output :: TensorView(T, [DYN, D1])
+    @inline
+    sliceLen :: fn(in self) -> usize = self.dim(0)
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> TensorView(T, [DYN, D1]) = self.asView().subview(start, end)
+}
+
+extend Tensor($T, [$D0, $D1, $D2]) {
+    @inline
+    subview :: fn($m self, start: usize, end: usize) -> TensorView(T, [DYN, D1, D2]) where m != .move =
+        self.asView().subview(start, end)
+    @inline
+    sliceAt :: fn($m self, idx: usize) -> TensorView(T, [D1, D2]) where m != .move =
+        self.asView().sliceAt(idx)
+    @inline
+    asDynView :: fn($m self) -> TensorView(T, [DYN, DYN, DYN]) where m != .move =
+        self.asView().asDynView()
+}
+
+extend Tensor($T, [$D0, $D1, $D2]): RangeIndex {
+    Output :: TensorView(T, [DYN, D1, D2])
+    @inline
+    sliceLen :: fn(in self) -> usize = self.dim(0)
+    @inline
+    sliceRange :: fn(in self, start: usize, end: usize) -> TensorView(T, [DYN, D1, D2]) = self.asView().subview(start, end)
+}
+
+extend TensorView($T, $Dims) {
+    /// Materializes a new heap-allocated owning [`Tensor`] by copying this view's elements.
+    @inline
+    toTensor :: fn(in self) -> Tensor(T, Dims) where Copy(T) = Tensor(T, Dims).fromView(self)
 }
 
 extend Tensor($T, $Dims): Shaped {

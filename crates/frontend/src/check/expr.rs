@@ -1056,23 +1056,52 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Fast candidate check: can `concrete` coerce to `expected` via `View`/`ViewMut`, safe `Deref`/`DerefMut`,
-    /// or a safe `Deref` chain followed by `View`/`ViewMut`?
+    /// Maximum number of transitive `View` hops (e.g. `Vec -> Slice -> TensorView`).
+    pub(super) const MAX_VIEW_STEPS: usize = 5;
+
+    /// Fast candidate check: can `concrete` coerce to `expected` via transitive `View`/`ViewMut`
+    /// (up to [`Self::MAX_VIEW_STEPS`] hops), safe `Deref`/`DerefMut`, or a safe `Deref` chain
+    /// followed by transitive `View`/`ViewMut`?
     pub(super) fn view_coerces_candidate(&self, concrete: TypeId, expected: TypeId, mutable: bool) -> bool {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return false;
         }
-        let has_view = |ty: TypeId| -> bool {
-            if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, ty, mutable)) {
-                return views.iter().any(|&(target, _, _)| target == expected);
+        let has_view_chain = |start: TypeId| -> bool {
+            let mut visited = SmallVec::<[TypeId; 8]>::new();
+            visited.push(start);
+            let mut frontier = SmallVec::<[TypeId; 8]>::new();
+            frontier.push(start);
+            for _ in 0..Self::MAX_VIEW_STEPS {
+                let mut next = SmallVec::<[TypeId; 8]>::new();
+                for cur_ty in frontier {
+                    let direct: SmallVec<[(TypeId, EntityId, Option<u16>); 4]> =
+                        if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, cur_ty, mutable)) {
+                            views.iter().copied().collect()
+                        } else {
+                            let mut folder = Folder::new(self.s, self.stages);
+                            match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, cur_ty, mutable) {
+                                Ok(views) => views.into_iter().collect(),
+                                Err(_) => continue,
+                            }
+                        };
+                    for (target, _, _) in direct {
+                        if target == expected {
+                            return true;
+                        }
+                        if !visited.contains(&target) {
+                            visited.push(target);
+                            next.push(target);
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
             }
-            let mut folder = Folder::new(self.s, self.stages);
-            match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, mutable) {
-                Ok(views) => views.iter().any(|&(target, _, _)| target == expected),
-                Err(_) => false,
-            }
+            false
         };
-        if has_view(concrete) {
+        if has_view_chain(concrete) {
             return true;
         }
         // Walk safe `Deref` / `DerefMut` chain (never `UnsafeDeref`!).
@@ -1089,15 +1118,15 @@ impl<'a> Checker<'a> {
                 break;
             }
             cur = step.target;
-            if cur == expected || has_view(cur) {
+            if cur == expected || has_view_chain(cur) {
                 return true;
             }
         }
         false
     }
 
-    /// Ensures any `View` / `ViewMut` and safe `Deref` / `DerefMut` extension headers matching `ty` are ready
-    /// and cached before overload matching.
+    /// Ensures any transitive `View` / `ViewMut` (up to [`Self::MAX_VIEW_STEPS`] hops) and safe
+    /// `Deref` / `DerefMut` extension headers matching `ty` are ready and cached before overload matching.
     pub(super) fn prewarm_view_headers(&mut self, ty: TypeId, mutable: bool) -> Result<(), Visit> {
         if self.is_open(ty)
             || ty == self.s.types.error()
@@ -1109,19 +1138,40 @@ impl<'a> Checker<'a> {
         let mut cur = ty;
         for step_idx in 0..=super::DEREF_STEPS {
             if self.s.well_known.view.is_some() {
-                let key = (self.walk.file, cur, mutable);
-                if !self.caches.view_coercions.contains_key(&key) {
-                    let res = {
-                        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-                        crate::types::traits::view_coercions_of(&mut folder, self.walk.file, cur, mutable)
-                    };
-                    match res {
-                        Ok(views) => {
-                            self.caches.view_coercions.insert(key, views);
+                let mut visited = SmallVec::<[TypeId; 8]>::new();
+                visited.push(cur);
+                let mut frontier = SmallVec::<[TypeId; 8]>::new();
+                frontier.push(cur);
+                for _ in 0..Self::MAX_VIEW_STEPS {
+                    let mut next = SmallVec::<[TypeId; 8]>::new();
+                    for vty in frontier {
+                        let key = (self.walk.file, vty, mutable);
+                        if !self.caches.view_coercions.contains_key(&key) {
+                            let res = {
+                                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                                crate::types::traits::view_coercions_of(&mut folder, self.walk.file, vty, mutable)
+                            };
+                            match res {
+                                Ok(views) => {
+                                    self.caches.view_coercions.insert(key, views);
+                                }
+                                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                                Err(_) => {}
+                            }
                         }
-                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
-                        Err(_) => {}
+                        if let Some(views) = self.caches.view_coercions.get(&key) {
+                            for &(target, _, _) in views {
+                                if !visited.contains(&target) {
+                                    visited.push(target);
+                                    next.push(target);
+                                }
+                            }
+                        }
                     }
+                    if next.is_empty() {
+                        break;
+                    }
+                    frontier = next;
                 }
             }
             if step_idx == super::DEREF_STEPS {
@@ -1136,21 +1186,17 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    fn lookup_direct_view(
+    fn direct_views_of(
         &mut self,
         concrete: TypeId,
-        expected: TypeId,
         mutable: bool,
-    ) -> Result<Option<(EntityId, Option<u16>)>, Visit> {
+    ) -> Result<SmallVec<[(TypeId, EntityId, Option<u16>); 4]>, Visit> {
         if self.s.well_known.view.is_none() {
-            return Ok(None);
+            return Ok(SmallVec::new());
         }
         let key = (self.walk.file, concrete, mutable);
         if let Some(views) = self.caches.view_coercions.get(&key) {
-            return Ok(views
-                .iter()
-                .find(|&&(target, _, _)| target == expected)
-                .map(|&(_, m, mb)| (m, mb)));
+            return Ok(views.iter().copied().collect());
         }
         let res = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
@@ -1158,20 +1204,59 @@ impl<'a> Checker<'a> {
         };
         match res {
             Ok(views) => {
-                let m = views
-                    .iter()
-                    .find(|&&(target, _, _)| target == expected)
-                    .map(|&(_, m, mb)| (m, mb));
+                let out: SmallVec<[(TypeId, EntityId, Option<u16>); 4]> = views.iter().copied().collect();
                 self.caches.view_coercions.insert(key, views);
-                Ok(m)
+                Ok(out)
             }
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
-            Err(_) => Ok(None),
+            Err(_) => Ok(SmallVec::new()),
         }
     }
 
-    /// Attempts to coerce `concrete` at CST node `record_at` to `expected` via `View`,
-    /// safe `Deref`, or a safe `Deref` chain followed by `View`.
+    /// Shortest-path BFS over `View` / `ViewMut` edges from `concrete` to `expected` (up to [`Self::MAX_VIEW_STEPS`] hops).
+    fn lookup_view_chain(
+        &mut self,
+        concrete: TypeId,
+        expected: TypeId,
+        mutable: bool,
+    ) -> Result<Option<SmallVec<[super::side::ViewStep; 2]>>, Visit> {
+        if self.s.well_known.view.is_none() {
+            return Ok(None);
+        }
+        let mut visited = SmallVec::<[TypeId; 8]>::new();
+        visited.push(concrete);
+        let mut frontier: Vec<(TypeId, SmallVec<[super::side::ViewStep; 2]>)> =
+            vec![(concrete, SmallVec::new())];
+        for _ in 0..Self::MAX_VIEW_STEPS {
+            let mut next = Vec::new();
+            for (cur_ty, path) in frontier {
+                let views = self.direct_views_of(cur_ty, mutable)?;
+                for (target, method, mode_binder) in views {
+                    let mut next_path = path.clone();
+                    next_path.push(super::side::ViewStep {
+                        method,
+                        mode_binder,
+                        target_ty: target,
+                    });
+                    if target == expected {
+                        return Ok(Some(next_path));
+                    }
+                    if !visited.contains(&target) {
+                        visited.push(target);
+                        next.push((target, next_path));
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        Ok(None)
+    }
+
+    /// Attempts to coerce `concrete` at CST node `record_at` to `expected` via transitive `View`,
+    /// safe `Deref`, or a safe `Deref` chain followed by transitive `View`.
     pub(super) fn fit_view(
         &mut self,
         record_at: NodeId,
@@ -1182,21 +1267,22 @@ impl<'a> Checker<'a> {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return Ok(false);
         }
-        if let Some((method, method_mode_binder)) = self.lookup_direct_view(concrete, expected, mutable)? {
-            self.header(method)?;
+        if let Some(view_steps) = self.lookup_view_chain(concrete, expected, mutable)? {
+            for step in &view_steps {
+                self.header(step.method)?;
+            }
             self.side.set_view_coerce(
                 record_at,
                 super::side::ViewCoerce {
                     deref_steps: SmallVec::new(),
-                    method: Some(method),
-                    method_mode_binder,
+                    view_steps,
                     target_ty: expected,
                     mutable,
                 },
             );
             return Ok(true);
         }
-        // Try safe `Deref` chain (and optional trailing `View`).
+        // Try safe `Deref` chain (and optional trailing transitive `View`).
         // `@unsafe deref` (`Ptr(T)`) never coerces implicitly at call sites.
         let mut cur = concrete;
         let mut deref_steps = SmallVec::<[super::side::DerefAction; 2]>::new();
@@ -1216,22 +1302,22 @@ impl<'a> Checker<'a> {
                     record_at,
                     super::side::ViewCoerce {
                         deref_steps,
-                        method: None,
-                        method_mode_binder: None,
+                        view_steps: SmallVec::new(),
                         target_ty: expected,
                         mutable,
                     },
                 );
                 return Ok(true);
             }
-            if let Some((method, method_mode_binder)) = self.lookup_direct_view(cur, expected, mutable)? {
-                self.header(method)?;
+            if let Some(view_steps) = self.lookup_view_chain(cur, expected, mutable)? {
+                for step in &view_steps {
+                    self.header(step.method)?;
+                }
                 self.side.set_view_coerce(
                     record_at,
                     super::side::ViewCoerce {
                         deref_steps,
-                        method: Some(method),
-                        method_mode_binder,
+                        view_steps,
                         target_ty: expected,
                         mutable,
                     },
@@ -3198,7 +3284,7 @@ impl<'a> Checker<'a> {
             }
             K::Prefix => {
                 let op = self.tokens.get_token_text(t.token(n)?);
-                let inner = self.const_int_expr(t.child(n, 0))?;
+                let inner = self.const_int_expr(t.nodes(n).next()?)?;
                 match op.as_ref() {
                     "-" => inner.checked_neg(),
                     "~" => Some(!inner),
