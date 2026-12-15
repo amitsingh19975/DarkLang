@@ -300,6 +300,8 @@ pub struct WellKnownBindings {
     pub gpu_launch_async: Vec<EntityId>,
     /// `@compiler(Gpu.run)`: GPU execution scope wrapper in `std.gpu`.
     pub gpu_run: Option<EntityId>,
+    /// `@compiler(Gpu.rt.*)`: AOT/JIT GPU runtime hooks in `std.gpu.rt`.
+    pub gpu_rt: Vec<EntityId>,
     /// `@compiler(Tensor.view)`: N-D `memref.view` builder in `std.core.tensor`.
     pub tensor_view: Option<EntityId>,
     pub meta: MetaBindings,
@@ -934,6 +936,22 @@ impl Session {
             "Uninit" => self.well_known.uninit = Some(id),
             "Uninit.asOutSlice" => self.well_known.uninit_as_out_slice = Some(id),
             "Gpu.run" => self.well_known.gpu_run = Some(id),
+            "Gpu.rt.launch"
+            | "Gpu.rt.alloc"
+            | "Gpu.rt.dealloc"
+            | "Gpu.rt.memcpy"
+            | "Gpu.rt.wait"
+            | "Gpu.rt.waitOn"
+            | "Gpu.rt.isReady"
+            | "Gpu.rt.createStream"
+            | "Gpu.rt.destroyStream"
+            | "Gpu.rt.deviceCount"
+            | "Gpu.rt.deviceProp"
+            | "Gpu.rt.deviceName" => {
+                if !self.well_known.gpu_rt.contains(&id) {
+                    self.well_known.gpu_rt.push(id);
+                }
+            }
             "Tensor.view" => self.well_known.tensor_view = Some(id),
             "Option" => self.well_known.option = Some(id),
             "Coroutine" => self.well_known.coroutine = Some(id),

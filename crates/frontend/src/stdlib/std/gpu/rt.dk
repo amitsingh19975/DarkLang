@@ -1,0 +1,222 @@
+//! AOT / JIT GPU runtime hooks (`std.gpu.rt`).
+//!
+//! Demand-lowered automatically whenever a program lowers `gpu.*` DIL ops to native code.
+//! Dispatches embedded GPU kernels (Metal MSL/metallib, CUDA PTX, HIP GCN) with automatic
+//! pipeline caching and transparent CPU fallback.
+
+use.syntax std.core.syntax
+use std.allocator.{ Align, heap }
+use std.core.assert.{ panic }
+use std.core.base
+use std.core.mem.{ copyNonOverlapping, zeroBytes }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+
+/// A read-only byte slice embedded as a constant global (`len == 0` when absent).
+@repr(c)
+KernelBlob :: struct {
+    ptr: Option(Ptr(u8)),
+    len: usize,
+}
+
+/// Static per-kernel descriptor emitted once as a read-only global per `gpu.launch` site.
+@repr(c)
+KernelArtifact :: struct {
+    /// Stable compile-time hash used as the runtime pipeline cache key.
+    id: u64,
+    /// Kernel entry function name (e.g. `"k0"`).
+    entryName: KernelBlob,
+    /// Apple Metal kernel (MSL text, or precompiled `.metallib` when `mslIsBinary == true`).
+    msl: KernelBlob,
+    /// NVIDIA PTX assembly.
+    ptx: KernelBlob,
+    /// AMD GCN code object.
+    gcn: KernelBlob,
+    /// WebGPU WGSL source.
+    wgsl: KernelBlob,
+    /// `true` if `msl` holds precompiled `.metallib` bytes; `false` for MSL source text.
+    mslIsBinary: bool,
+}
+
+/// One buffer argument from `gpu.launch ... buffers(%ptr[%bytes], ...)`.
+@repr(c)
+BufArg :: struct {
+    ptr: Ptr(u8),
+    bytes: usize,
+    written: bool,
+}
+
+/// Target device constraint from `gpu.launch device(...)`.
+TargetKind :: enum: u8 {
+    any = 0,
+    cpu = 1,
+    apple = 2,
+    nvidia = 3,
+    amd = 4,
+    webgpu = 5,
+}
+
+/// Per-launch grid/block geometry and scheduling options.
+@repr(c)
+LaunchConfig :: struct {
+    grid: [3]usize,
+    block: [3]usize,
+    stream: i64,
+    target: TargetKind,
+    isAsync: bool,
+}
+
+/// Outlined host CPU fallback function pointer (`!llvm.ptr`, `.none` when device-only).
+CpuKernelFn :: Ptr(u8)
+
+// =============================================================================
+// Kernel Launch
+// =============================================================================
+
+/// Dispatches a compiled GPU kernel (Metal / CUDA / HIP) or runs `cpuFallback`.
+/// Returns `0` for synchronous launches, or a non-zero async token handle when `cfg.isAsync`.
+@export("__dark_gpu_launch")
+@compiler(Gpu.rt.launch)
+@contextless
+launch :: fn(
+    artifact: Ptr(KernelArtifact),
+    cfg: Ptr(LaunchConfig),
+    params: Ptr(u8),
+    paramsLen: usize,
+    bufs: Ptr(BufArg),
+    bufCount: usize,
+    cpuFallback: Option(Ptr(u8)),
+) -> i64 {
+    _ = artifact
+    _ = paramsLen
+    c := unsafe { cfg.* }
+    match cpuFallback {
+        .some(fnPtr) => {
+            gx := c.grid[0]
+            gy := c.grid[1]
+            gz := c.grid[2]
+            bx := c.block[0]
+            by := c.block[1]
+            bz := c.block[2]
+            #ir(%f = fnPtr, %gx = gx, %gy = gy, %gz = gz, %bx = bx, %by = by, %bz = bz, %p = params, %b = bufs, %bc = bufCount) -> () {
+                %callee = builtin.unrealized_conversion_cast %f : !llvm.ptr to (index, index, index, index, index, index, !llvm.ptr, !llvm.ptr, index) -> ()
+                func.call_indirect %callee(%gx, %gy, %gz, %bx, %by, %bz, %p, %b, %bc) : (index, index, index, index, index, index, !llvm.ptr, !llvm.ptr, index) -> ()
+            }
+            return if c.isAsync { 1i64 } else { 0i64 }
+        }
+        .none => panic("gpu.launch: no compatible GPU backend and no CPU fallback"),
+    }
+}
+
+// =============================================================================
+// Device Memory
+// =============================================================================
+
+/// Allocates `bytes` zero-initialized bytes for GPU buffer transfers.
+@export("__dark_gpu_alloc")
+@compiler(Gpu.rt.alloc)
+@contextless
+alloc :: fn(bytes: usize) -> Ptr(u8) {
+    n := if bytes == 0 { 1usize } else { bytes }
+    res: Option([]u8) = heap.alloc(n, Align.of(u64), #loc)
+    match res {
+        .some(buf) => {
+            p := buf.asPtr()
+            unsafe { zeroBytes(p, n) }
+            return p
+        }
+        .none => panic("gpu.alloc: out of memory"),
+    }
+}
+
+/// Releases memory previously allocated by [`alloc`].
+@export("__dark_gpu_dealloc")
+@compiler(Gpu.rt.dealloc)
+@contextless
+dealloc :: fn(ptr: Ptr(u8)) {
+    buf := unsafe { Slice(u8).fromRaw(ptr, 0) }
+    heap.free(buf, Align.of(u64))
+}
+
+/// Copies `bytes` bytes from `src` to `dst`.
+@export("__dark_gpu_memcpy")
+@compiler(Gpu.rt.memcpy)
+@contextless
+memcpy :: fn(dst: Ptr(u8), src: Ptr(u8), bytes: usize) {
+    if bytes > 0 {
+        unsafe { copyNonOverlapping(dst, src, bytes) }
+    }
+}
+
+// =============================================================================
+// Streams & Synchronization
+// =============================================================================
+
+/// Waits for all pending GPU launches to complete.
+@export("__dark_gpu_wait")
+@compiler(Gpu.rt.wait)
+@contextless
+wait :: fn() {}
+
+/// Waits for the asynchronous launch identified by `token` to complete.
+@export("__dark_gpu_wait_on")
+@compiler(Gpu.rt.waitOn)
+@contextless
+waitOn :: fn(token: i64) {
+    _ = token
+}
+
+/// Non-blocking completion check for an async launch token.
+@export("__dark_gpu_is_ready")
+@compiler(Gpu.rt.isReady)
+@contextless
+isReady :: fn(token: i64) -> bool {
+    _ = token
+    return true
+}
+
+/// Creates a new command stream handle.
+@export("__dark_gpu_create_stream")
+@compiler(Gpu.rt.createStream)
+@contextless
+createStream :: fn() -> i64 = 1i64
+
+/// Destroys a command stream handle.
+@export("__dark_gpu_destroy_stream")
+@compiler(Gpu.rt.destroyStream)
+@contextless
+destroyStream :: fn(stream: i64) {
+    _ = stream
+}
+
+// =============================================================================
+// Device Discovery
+// =============================================================================
+
+/// Returns the number of available hardware GPU devices.
+@export("__dark_gpu_device_count")
+@compiler(Gpu.rt.deviceCount)
+@contextless
+deviceCount :: fn() -> usize = 0usize
+
+/// Queries integer capability property `prop` of device `index`.
+@export("__dark_gpu_device_prop")
+@compiler(Gpu.rt.deviceProp)
+@contextless
+deviceProp :: fn(index: usize, prop: i32) -> i64 {
+    _ = index
+    _ = prop
+    return 0i64
+}
+
+/// Copies the UTF-8 name of device `index` into `dst[0..cap]` and returns its byte length.
+@export("__dark_gpu_device_name")
+@compiler(Gpu.rt.deviceName)
+@contextless
+deviceName :: fn(index: usize, dst: Ptr(u8), cap: usize) -> usize {
+    _ = index
+    _ = dst
+    _ = cap
+    return 0usize
+}

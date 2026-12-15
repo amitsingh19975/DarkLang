@@ -70,6 +70,7 @@ mod pea;
 mod promote;
 mod purity;
 mod rls;
+mod gpu_to_runtime;
 mod shaped_schedule;
 mod simplify;
 mod simplify_cfg;
@@ -126,6 +127,7 @@ pub use pea::PeaPass;
 pub use promote::PromoteAllocsPass;
 pub use purity::{PurityPass, PurityVerifyPass, pure_function_names};
 pub use rls::RlsPass;
+pub use gpu_to_runtime::GpuToRuntimePass;
 pub use shaped_schedule::ShapedSchedulePass;
 pub use simplify::{simplify, simplify_instances, simplify_patterns};
 pub use simplify_cfg::SimplifyCfgPass;
@@ -303,6 +305,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("aos-to-soa", AosToSoaPass::default)
         .register("arena-promote", ArenaPromotePass::default)
         .register("niche-simd", NicheSimdPass::default)
+        .register("gpu-to-runtime", GpuToRuntimePass::default)
         .register("shaped-schedule", ShapedSchedulePass::default)
         .register("egraph", egraph::EGraphPass::default)
         .register("hoist-common", egraph::HoistPass::default)

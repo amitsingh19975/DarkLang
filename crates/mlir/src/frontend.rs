@@ -285,10 +285,23 @@ fn run_pipeline(
         World::Library => FOR_MLIR_LIBRARY,
         World::BesideVm => FOR_MLIR_BESIDE_VM,
     };
+    let has_gpu_rt = module
+        .region(module.op(module.root).regions[0])
+        .blocks
+        .first()
+        .is_some_and(|&blk| {
+            module.block_ops(blk).any(|op| {
+                let d = module.op(op);
+                module.get_string(d.name) == "func.func"
+                    && dark_lang_common::index::Index::is_valid(&d.sym_name)
+                    && module.get_ident(d.sym_name) == "__dark_gpu_launch"
+            })
+        });
+    let gpu_step = if has_gpu_rt { "gpu-to-runtime, " } else { "" };
     let spec = if check {
-        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, {for_mlir}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {gpu_step}check-accesses, {for_mlir}")
     } else {
-        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {for_mlir}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {gpu_step}{for_mlir}")
     };
     run_passes(&ctx, &mut module, &spec)?;
     Ok(Compiled { ctx, module })

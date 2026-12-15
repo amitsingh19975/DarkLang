@@ -47,6 +47,7 @@
 
 use.syntax std.core.syntax
 async :: use std.async
+rt :: use std.gpu.rt
 use std.core.assert.{ assert }
 use std.core.base
 use std.core.mem.{ sizeOf, zeroed }

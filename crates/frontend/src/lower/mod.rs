@@ -77,11 +77,19 @@ impl From<String> for LowerStop {
 /// `LowerStop::Need` pauses rather than discarded and re-lowered.
 pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
     let mut waves = 0usize;
-    let mut session = LowerSession::new(roots, false);
+    let orig_len = roots.len();
+    let mut all_roots = roots.to_vec();
+    for &rt in &fe.session.well_known.gpu_rt {
+        if !all_roots.contains(&rt) {
+            all_roots.push(rt);
+        }
+    }
+    let mut session = LowerSession::new(&all_roots, false);
     loop {
         let res = session.step(&fe.session, fe.sched.stages());
         match res {
-            Ok(p) => {
+            Ok(mut p) => {
+                p.roots.truncate(orig_len);
                 if crate::profile::is_enabled() {
                     crate::profile::record(
                         "fe.lower.fn",
