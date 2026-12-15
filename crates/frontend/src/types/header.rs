@@ -295,6 +295,8 @@ pub struct FnHeader {
     pub returns_code: bool,
     /// Names of nested type binders (`$U` in `f: fn(T.Elem) -> $U`), indexed at `NESTED_BINDERS + k`.
     pub nested_binders: Vec<IdentifierId>,
+    /// Trait/predicate bounds on nested `some Trait` binders inside `some fn(...)` parameters (`(param_index, pred, args)`).
+    pub nested_bounds: Vec<(u16, EntityId, Box<[CtValue]>)>,
     /// Pattern segments for `fn.ident(...)` declarations; empty for all other functions.
     pub ident_pattern: Box<[IdentPart]>,
 }
@@ -956,6 +958,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             has_code_params: false,
             returns_code: false,
             nested_binders: Vec::new(),
+            nested_bounds: Vec::new(),
             ident_pattern: Box::new([]),
         })),
         EntityKind::Trait => super::traits::sugar(f, e, &env, tree.child(n, 3)),
@@ -1008,6 +1011,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     // binders written inside a parameter's type (`t: Tag($T)`): the function's parameters after its own, solved from
     // the argument's type at each call (section 19)
     let mut nested: Vec<IdentifierId> = Vec::new();
+    let mut nested_bounds: Vec<(u16, EntityId, Box<[CtValue]>)> = Vec::new();
     let mut mode_binders: SmallVec<[IdentifierId; 1]> = SmallVec::new();
     let mut seen_variadic = false;
     let is_ident_fn = f.s.entities.get(e).kind == EntityKind::Function(Flavour::Ident);
@@ -1215,7 +1219,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     } else if tree.kind(ty_node) != K::Name
                         && tree.kind(ty_node) != K::Binder
                         && tree.kind(ty_node) != K::SomeType
-                        && holds_binder(tree, ty_node)
+                        && (holds_binder(tree, ty_node) || holds_nested_some(tree, ty_node))
                     {
                         // bound before the type is read, so a later part may name an earlier `$T` (`Pair($T, T)`)
                         collect_binders(f, env.file, ty_node, &mut nested);
@@ -1225,11 +1229,14 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         }
                         f.binders = Some((e, std::mem::take(&mut nested)));
                         f.binder_base = NESTED_BINDERS;
+                        f.allow_nested_some = true;
                         f.generic = true;
                         let folded = f.ty(&env, ty_node);
                         f.generic = false;
+                        f.allow_nested_some = false;
                         f.binder_base = 0;
                         nested = f.binders.take().map(|(_, names)| names).unwrap_or_default();
+                        nested_bounds.extend(f.nested_bounds.drain(..));
                         match folded {
                             Ok(t) => (t, None, Box::<[CtValue]>::default(), None),
                             Err(Stop::Generic) => (f.s.types.intern(Type::Dependent { owner: e, node: ty_node }), None, Box::<[CtValue]>::default(), None),
@@ -1244,18 +1251,21 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             Mode::In => Some(0),
                             _ => None,
                         };
-                        // `some fn(T) -> $U`: the binders the signature introduces, as in a plain function type
+                        // `some fn(T) -> $U` / `some fn(T) -> some PartialEq`: binders introduced by the signature
                         let in_some_fn = tree.kind(ty_node) == K::SomeType
                             && tree.kind(tree.child(ty_node, 0)) == K::FnType
-                            && holds_binder(tree, ty_node);
+                            && (holds_binder(tree, ty_node) || holds_nested_some(tree, tree.child(ty_node, 0)));
                         if in_some_fn {
                             f.binders = Some((e, std::mem::take(&mut nested)));
                             f.binder_base = NESTED_BINDERS;
+                            f.allow_nested_some = true;
                         }
                         let res = param_type(f, &mut env, e, index, kind, ty_node);
                         if in_some_fn {
+                            f.allow_nested_some = false;
                             f.binder_base = 0;
                             nested = f.binders.take().map(|(_, names)| names).unwrap_or_default();
+                            nested_bounds.extend(f.nested_bounds.drain(..));
                             collect_binders(f, env.file, ty_node, &mut nested);
                             for (k, &b) in nested.iter().enumerate() {
                                 let index = NESTED_BINDERS + k as u16;
@@ -1670,6 +1680,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         has_code_params,
         returns_code,
         nested_binders: nested,
+        nested_bounds,
         ident_pattern: ident_parts.into_boxed_slice(),
     }))
 }
@@ -2361,6 +2372,10 @@ fn resolve_mode_spec(
 /// Whether the type written at `n` holds a binder (`Tag($T)`).
 fn holds_binder(tree: &crate::syntax::Tree, n: NodeId) -> bool {
     matches!(tree.kind(n), K::Binder | K::BakeBinder) || tree.nodes(n).any(|c| holds_binder(tree, c))
+}
+
+fn holds_nested_some(tree: &crate::syntax::Tree, n: NodeId) -> bool {
+    tree.kind(n) == K::SomeType || tree.nodes(n).any(|c| holds_nested_some(tree, c))
 }
 
 /// Collects all `K::Binder` / `K::BakeBinder` names inside `n` in source order so even when
@@ -5695,6 +5710,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         has_code_params: g.has_code_params,
         returns_code: g.returns_code,
         nested_binders: g.nested_binders.clone(),
+        nested_bounds: g.nested_bounds.clone(),
         ident_pattern: Box::new([]),
     }))
 }

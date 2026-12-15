@@ -2052,6 +2052,63 @@ impl<'a> Checker<'a> {
                 Err(_) => return Ok((None, clean)),
             }
         }
+        // Check trait/predicate bounds on nested `some Trait` binders inside `some fn(...)` parameters.
+        for &(binder_idx, pred, ref bound_args) in &h.nested_bounds {
+            let Some(t) = binders.get(binder_idx as usize).copied().flatten() else {
+                return Ok((None, true));
+            };
+            if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
+                match self.satisfies_args(pred, t, bound_args)? {
+                    Some(true) => {}
+                    Some(false) => return Ok((None, true)),
+                    None => {
+                        if !self.has_fact(pred, t)? {
+                            sure = false;
+                        }
+                    }
+                }
+                continue;
+            }
+            let memo_key = (pred, smallvec::smallvec![CtValue::Type(t)]);
+            if let Some(cached) = self.caches.memo.get(&memo_key) {
+                if matches!(cached, CtValue::Bool(true)) {
+                    continue;
+                }
+                return Ok((None, true));
+            }
+            let (applied, clean) = {
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = true;
+                let res = folder.apply(&env, entity.node, pred, &[CtValue::Type(t)]);
+                (res, folder.problems.is_empty())
+            };
+            match applied {
+                Ok(CtValue::Bool(true)) => {
+                    if clean {
+                        self.caches.memo.insert(memo_key, CtValue::Bool(true));
+                    }
+                }
+                Ok(CtValue::Bool(false)) => {
+                    if clean {
+                        self.caches.memo.insert(memo_key, CtValue::Bool(false));
+                    }
+                    return Ok((None, true));
+                }
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(Stop::Generic) => {
+                    if !self.has_fact(pred, t)? {
+                        sure = false;
+                    }
+                }
+                Ok(v) => {
+                    if clean {
+                        self.caches.memo.insert(memo_key, v);
+                    }
+                    return Ok((None, clean));
+                }
+                Err(_) => return Ok((None, clean)),
+            }
+        }
         let mut folder = Folder::new(self.s, self.stages);
         folder.generic = true;
 
@@ -2883,6 +2940,64 @@ impl<'a> Checker<'a> {
             match applied {
                 Ok(v @ CtValue::Bool(true)) => {
                     self.caches.memo.insert(memo_key, v);
+                }
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(Stop::Generic) => {
+                    if !self.has_fact(pred, t)? {
+                        sure = false;
+                    }
+                }
+                Ok(v) => {
+                    if clean {
+                        self.caches.memo.insert(memo_key, v);
+                    }
+                    return Ok(None);
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+
+        // Check trait/predicate bounds on nested `some Trait` binders inside `some fn(...)` parameters.
+        for &(binder_idx, pred, ref bound_args) in &h.nested_bounds {
+            let Some(t) = binders.get(binder_idx as usize).copied().flatten() else {
+                return Ok(None);
+            };
+            if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
+                match self.satisfies_args(pred, t, bound_args)? {
+                    Some(true) => {}
+                    Some(false) => return Ok(None),
+                    None => {
+                        if !self.has_fact(pred, t)? {
+                            sure = false;
+                        }
+                    }
+                }
+                continue;
+            }
+            let memo_key = (pred, smallvec::smallvec![CtValue::Type(t)]);
+            if let Some(cached) = self.caches.memo.get(&memo_key) {
+                if matches!(cached, CtValue::Bool(true)) {
+                    continue;
+                }
+                return Ok(None);
+            }
+            let (applied, clean) = {
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = true;
+                let res = folder.apply(&env, entity.node, pred, &[CtValue::Type(t)]);
+                (res, folder.problems.is_empty())
+            };
+            match applied {
+                Ok(CtValue::Bool(true)) => {
+                    if clean {
+                        self.caches.memo.insert(memo_key, CtValue::Bool(true));
+                    }
+                }
+                Ok(CtValue::Bool(false)) => {
+                    if clean {
+                        self.caches.memo.insert(memo_key, CtValue::Bool(false));
+                    }
+                    return Ok(None);
                 }
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
                 Err(Stop::Generic) => {

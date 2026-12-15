@@ -607,6 +607,10 @@ impl<'a> Checker<'a> {
                     facts.push((b, bound_ty));
                 }
             }
+            for &(idx, pred, _) in &self.header.nested_bounds {
+                let bound_ty = self.s.types.intern(Type::Param { owner: self.me, index: idx });
+                facts.push((pred, bound_ty));
+            }
             let owner_file = self.s.entities.get(self.me).file;
             for &w in &self.header.where_ {
                 self.facts_in(owner_file, w, &mut facts)?;

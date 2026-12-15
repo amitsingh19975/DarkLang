@@ -268,6 +268,12 @@ pub struct Folder<'a> {
     pub binders: Option<(EntityId, Vec<IdentifierId>)>,
     /// The first index the binders get (a function's binders nested in its parameters' types come after its parameters).
     pub binder_base: u16,
+    /// True while folding a `some fn(...)` parameter signature where nested `some Trait` is allowed.
+    pub allow_nested_some: bool,
+    /// True while folding inside a `fn.thin(...)` signature (for clear diagnostics on disallowed `some Trait`).
+    in_thin_fn: bool,
+    /// Trait/predicate bounds collected from nested `some Trait` inside `some fn(...)` parameters.
+    pub nested_bounds: Vec<(u16, EntityId, Box<[CtValue]>)>,
     /// `(ty, name)` currently being inferred by `traits::inferred_assoc_of` (guards against cyclic self-references).
     pub(crate) inferring_assocs: SmallVec<[(TypeId, IdentifierId); 4]>,
     pub(crate) checking_exts: SmallVec<[(EntityId, TypeId); 4]>,
@@ -309,6 +315,9 @@ impl<'a> Folder<'a> {
             allow_infer: false,
             binders: None,
             binder_base: 0,
+            allow_nested_some: false,
+            in_thin_fn: false,
+            nested_bounds: Vec::new(),
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
             checking_auto_traits: SmallVec::new(),
@@ -341,6 +350,9 @@ impl<'a> Folder<'a> {
             allow_infer: false,
             binders: None,
             binder_base: 0,
+            allow_nested_some: false,
+            in_thin_fn: false,
+            nested_bounds: Vec::new(),
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
             checking_auto_traits: SmallVec::new(),
@@ -632,6 +644,68 @@ impl<'a> Folder<'a> {
                     Some(v) => Ok(v.clone()),
                     None => self.fail(env, n, Problem::NeedsVm),
                 }
+            }
+            K::SomeType if self.allow_nested_some && self.binders.is_some() => {
+                let inner = tree.child(n, 0);
+                let inner_val = self.fold(env, inner)?;
+                let bound_opt = match &inner_val {
+                    CtValue::Type(t) => match self.s.types.get(*t).clone() {
+                        Type::Nominal { entity, args }
+                            if crate::types::traits::is_trait(self.s.entities.get(entity).kind) =>
+                        {
+                            Some((entity, args))
+                        }
+                        _ => None,
+                    },
+                    CtValue::Function(ent)
+                        if matches!(self.s.entities.get(*ent).kind, EntityKind::Function(_)) =>
+                    {
+                        Some((*ent, Box::<[CtValue]>::default()))
+                    }
+                    _ => None,
+                };
+                let Some((pred, pred_args)) = bound_opt else {
+                    return self.fail(
+                        env,
+                        n,
+                        Problem::BadArguments {
+                            what: "`some` here requires a trait or type predicate".into(),
+                        },
+                    );
+                };
+                let name = self
+                    .s
+                    .stores
+                    .identifiers()
+                    .intern(&format!("__some_{}", dark_lang_common::index::Index::index(&n)));
+                let (owner, names) = self.binders.as_mut().expect("binders");
+                let pos = match names.iter().position(|&b| b == name) {
+                    Some(i) => i,
+                    None => {
+                        names.push(name);
+                        names.len() - 1
+                    }
+                };
+                let owner = *owner;
+                let index = self.binder_base + pos as u16;
+                if !self
+                    .nested_bounds
+                    .iter()
+                    .any(|(idx, p, _)| *idx == index && *p == pred)
+                {
+                    self.nested_bounds.push((index, pred, pred_args));
+                }
+                Ok(CtValue::Type(
+                    self.s.types.intern(Type::Param { owner, index }),
+                ))
+            }
+            K::SomeType => {
+                let what = if self.in_thin_fn {
+                    "`some` trait type is not allowed inside `fn.thin`; use a concrete type or `$U where Trait(U)`"
+                } else {
+                    "`some` trait type is only allowed in function parameters or return types; use a concrete type, `$U where Trait(U)`, or `Box(Dyn(Trait))`"
+                };
+                self.fail(env, n, Problem::BadArguments { what: what.into() })
             }
             K::Within => self.fold_within(env, n),
             K::ArrayType => self.fold_array_type(env, n),
@@ -5031,12 +5105,22 @@ impl<'a> Folder<'a> {
         contextless: bool,
     ) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
+        let prev_allow = self.allow_nested_some;
+        let prev_thin = self.in_thin_fn;
+        if thin {
+            self.allow_nested_some = false;
+            self.in_thin_fn = true;
+        }
         let mut params = Vec::new();
         for p in tree.nodes(tree.child(n, params_slot)) {
             if tree.kind(p) != K::Param {
+                self.allow_nested_some = prev_allow;
+                self.in_thin_fn = prev_thin;
                 return self.fail(env, p, Problem::NotAType);
             }
             let Some(ty) = tree.nodes(p).nth(3) else {
+                self.allow_nested_some = prev_allow;
+                self.in_thin_fn = prev_thin;
                 return self.fail(env, p, Problem::NotAType);
             };
             let ty = if tree.kind(ty) != K::None {
@@ -5045,18 +5129,36 @@ impl<'a> Folder<'a> {
                 // In `K::Fn` parsed as an expression (`fn(Writer, i32)`), an unnamed param type sits in slot 2 (`name`).
                 let name = tree.child(p, 2);
                 if tree.kind(name) == K::None {
+                    self.allow_nested_some = prev_allow;
+                    self.in_thin_fn = prev_thin;
                     return self.fail(env, p, Problem::NotAType);
                 }
                 name
             };
-            params.push(self.ty(env, ty)?);
+            match self.ty(env, ty) {
+                Ok(t) => params.push(t),
+                Err(e) => {
+                    self.allow_nested_some = prev_allow;
+                    self.in_thin_fn = prev_thin;
+                    return Err(e);
+                }
+            }
         }
         let result = tree.child(n, result_slot);
         let result = if tree.kind(result) == K::None {
             self.s.types.unit()
         } else {
-            self.ty(env, result)?
+            match self.ty(env, result) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.allow_nested_some = prev_allow;
+                    self.in_thin_fn = prev_thin;
+                    return Err(e);
+                }
+            }
         };
+        self.allow_nested_some = prev_allow;
+        self.in_thin_fn = prev_thin;
         if params.len() <= 1
             && !contextless
             && let Some(caches) = self.caches.as_deref_mut()
