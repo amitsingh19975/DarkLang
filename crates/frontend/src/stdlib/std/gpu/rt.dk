@@ -80,10 +80,23 @@ CpuKernelFn :: @contextless fn.thin(usize, usize, usize, usize, usize, usize, Pt
 
 using #if target().isApple() {
     @private(file)
+    libc :: @library("c")
+
+    @private(file)
     objc :: @library("objc")
 
     @private(file)
     metal :: @library("framework:Metal")
+
+    @private(file)
+    @unsafe
+    @extern(libc, name = "dispatch_data_create", cc = .c)
+    dispatchDataCreate :: fn(buf: Ptr(u8), size: usize, queue: Ptr(u8), destructor: Ptr(u8)) -> Ptr(u8)
+
+    @private(file)
+    @unsafe
+    @extern(libc, name = "dispatch_release", cc = .c)
+    dispatchRelease :: fn(obj: Ptr(u8))
 
     @private(file)
     @unsafe
@@ -232,14 +245,23 @@ using #if target().isApple() {
         if nsStrCls.addr() == 0 { return nullPtr }
         selUtf8 := unsafe { selRegisterName("stringWithUTF8String:\0".asBytes().asPtr()) }
         selRelease := unsafe { selRegisterName("release\0".asBytes().asPtr()) }
-        mslStr := send1(nsStrCls, selUtf8, mslPtr)
         entryStr := send1(nsStrCls, selUtf8, entryPtr)
-        if mslStr.addr() == 0 || entryStr.addr() == 0 { return nullPtr }
-
+        if entryStr.addr() == 0 { return nullPtr }
         errSlot := nullPtr
         dev := unsafe { st.dev }
-        selNewLib := unsafe { selRegisterName("newLibraryWithSource:options:error:\0".asBytes().asPtr()) }
-        lib := send3(dev, selNewLib, mslStr, nullPtr, Ptr.of(errSlot).cast(u8))
+        lib := if art.mslIsBinary {
+            data := unsafe { dispatchDataCreate(mslPtr, art.msl.len, nullPtr, nullPtr) }
+            if data.addr() == 0 { return nullPtr }
+            selNewLibData := unsafe { selRegisterName("newLibraryWithData:error:\0".asBytes().asPtr()) }
+            loaded := send2(dev, selNewLibData, data, Ptr.of(errSlot).cast(u8))
+            unsafe { dispatchRelease(data) }
+            loaded
+        } else {
+            mslStr := send1(nsStrCls, selUtf8, mslPtr)
+            if mslStr.addr() == 0 { return nullPtr }
+            selNewLib := unsafe { selRegisterName("newLibraryWithSource:options:error:\0".asBytes().asPtr()) }
+            send3(dev, selNewLib, mslStr, nullPtr, Ptr.of(errSlot).cast(u8))
+        }
         if lib.addr() == 0 { return nullPtr }
 
         selNewFn := unsafe { selRegisterName("newFunctionWithName:\0".asBytes().asPtr()) }
@@ -322,7 +344,7 @@ using #if target().isApple() {
             .none => return .none,
         }
         art := unsafe { artPtr.* }
-        if art.msl.len == 0 || art.mslIsBinary { return .none }
+        if art.msl.len == 0 { return .none }
         st := match metalState() {
             .some(s) => s,
             .none => return .none,

@@ -201,3 +201,21 @@ All examples live under [`examples/gpu/`](../examples/gpu/) and can be run direc
 - [`examples/gpu/affine_and_3d_tensor.dk`](../examples/gpu/affine_and_3d_tensor.dk) — `gpu.run` loop fusion, 3D nested loops, `Shaped + Index` (`IndexedIterator`) tensors across shapes, and `gpu.all_reduce` scalar reductions.
 - [`examples/gpu/tensor_nd.dk`](../examples/gpu/tensor_nd.dk) — built-in `Tensor` (`[2, 3]f32`, `[?, 4]i32`, `[?, ?, ?]f32`), `TensorView` (`memref.view`), dynamic-only constructors, and `gpu.run` offload.
 - [`examples/gpu/async_streams.dk`](../examples/gpu/async_streams.dk) — multi-stream `gpu.launchAsync` with `gpu.Token`, `gpu.waitAll`, and `std.async.run`.
+
+---
+
+## AOT Compilation & Native GPU Dispatch
+
+Standalone native executables compiled with `dark <file.dk> -o <exe>` run GPU code natively without requiring LLVM to emit Apple AIR:
+
+1. **Compile-time kernel lowering (`gpu-to-runtime`)**:
+   - Runs right after `shaped-schedule` so both explicit `gpu.launch` blocks and auto-offloaded `gpu.run` loops are lowered to calls against `std.gpu.rt` (`@compiler(Gpu.rt.*)`).
+   - Embeds compiled GPU shader payloads as read-only globals inside each launch's `KernelArtifact`:
+     - **Apple Metal**: Metal Shading Language (`@__dark_gpu_msl_*`), or precompiled binary `.metallib` (`@__dark_gpu_metallib_*`, `mslIsBinary = true`) when `DARK_GPU_METALLIB=1` is set on macOS with Xcode's `xcrun metal` / `xcrun metallib`.
+     - **NVIDIA / AMD**: PTX (`@__dark_gpu_ptx_*`) and AMDGCN (`@__dark_gpu_gcn_*`) emitted via LLVM's NVPTX/AMDGPU backends (enabled automatically for PTX on non-macOS hosts, or controlled via `DARK_GPU_AOT_TARGETS=ptx|gcn|all`).
+   - Outlines a host CPU fallback function (`@__dark_gpu_cpu_k*`) so binaries still execute cleanly when no hardware GPU is available.
+2. **Runtime dispatch (`std.gpu.rt`)**:
+   - On macOS, links `Metal.framework` and `libobjc` via `@library("framework:Metal")` and `@library("objc")` and dispatches via `Ptr.cast(@contextless fn.thin(...))`.
+   - Lazily caches `MTLDevice`, default `MTLCommandQueue`, and a 64-entry `artifact.id -> MTLComputePipelineState` table.
+   - Maps `gpu.createStream()` / `gpu.destroyStream()` to real `MTLCommandQueue`s and `gpu.launchAsync` / `gpu.isReady` / `gpu.waitOn` to non-blocking `MTLCommandBuffer` tokens.
+

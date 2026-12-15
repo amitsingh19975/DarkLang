@@ -46,9 +46,11 @@ pub enum AotParamSource {
     ConstI64(i64),
 }
 
-/// AOT-emitted GPU kernel artifact returned by the installed AOT emitter (Metal MSL + optional PTX / AMDGCN).
+/// AOT-emitted GPU kernel artifact returned by the installed AOT emitter (Metal MSL / `.metallib` + optional PTX / AMDGCN).
 pub struct AotMslArtifact {
     pub source: String,
+    /// Precompiled Apple `.metallib` binary bytes (when present, embedded with `mslIsBinary = true`).
+    pub msl_binary: Option<Vec<u8>>,
     pub ptx: Option<String>,
     pub gcn: Option<String>,
     pub param_values: Vec<ValueId>,
@@ -126,20 +128,17 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Emits a read-only null-terminated byte string global `@name` and returns its `!llvm.ptr` address.
-fn emit_cstring_global(
+/// Emits a read-only raw byte array global `@name` and returns its `!llvm.ptr` address.
+fn emit_bytes_global(
     ed: &mut Editor<'_>,
     ctx: &Context,
     root_blk: BlockId,
     before: OpId,
     global_name: &str,
-    text: &str,
+    bytes: Vec<u8>,
 ) -> ValueId {
     let i8_ty = ctx.intern_type(Type::Integer(8));
     let ptr_ty = ctx.intern_type(Type::Ptr);
-    let mut bytes = Vec::with_capacity(text.len() + 1);
-    bytes.extend_from_slice(text.as_bytes());
-    bytes.push(0u8);
     let len = bytes.len() as u64;
     let arr_ty = ctx.intern_type(Type::Array {
         elem: i8_ty,
@@ -194,6 +193,21 @@ fn emit_cstring_global(
         &[("global_name", gsym_attr)],
     );
     ed.module().op(aop).results[0].0
+}
+
+/// Emits a read-only null-terminated byte string global `@name` and returns its `!llvm.ptr` address.
+fn emit_cstring_global(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    root_blk: BlockId,
+    before: OpId,
+    global_name: &str,
+    text: &str,
+) -> ValueId {
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.push(0u8);
+    emit_bytes_global(ed, ctx, root_blk, before, global_name, bytes)
 }
 
 /// Converts a scalar SSA value into an `i64` holding its raw 8-byte slot bits for Metal's `params` buffer.
@@ -1713,13 +1727,18 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
                 let b = ed.create_op_before(ctx, launch_op, "struct.make", &[entry_p, entry_len], &[blob_ty], &[]);
                 ed.module().op(b).results[0].0
             };
-            let msl_blob = if !msl.source.is_empty() {
+            let (msl_blob, msl_is_bin) = if let Some(bin) = &msl.msl_binary {
+                let msl_p = emit_bytes_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_metallib_{kernel_idx}"), bin.clone());
+                let msl_len = emit_index_const_before(ed, ctx, launch_op, bin.len() as i64);
+                let b = ed.create_op_before(ctx, launch_op, "struct.make", &[msl_p, msl_len], &[blob_ty], &[]);
+                (ed.module().op(b).results[0].0, 1i128)
+            } else if !msl.source.is_empty() {
                 let msl_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_msl_{kernel_idx}"), &msl.source);
                 let msl_len = emit_index_const_before(ed, ctx, launch_op, msl.source.len() as i64);
                 let b = ed.create_op_before(ctx, launch_op, "struct.make", &[msl_p, msl_len], &[blob_ty], &[]);
-                ed.module().op(b).results[0].0
+                (ed.module().op(b).results[0].0, 0i128)
             } else {
-                empty_blob
+                (empty_blob, 0i128)
             };
             let ptx_blob = if let Some(ptx) = &msl.ptx {
                 let ptx_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_ptx_{kernel_idx}"), ptx);
@@ -1753,12 +1772,12 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
                 i64_ty,
                 i128::from(fnv1a_64(hash_seed) as i64),
             );
-            let false_v = emit_int_const_at(ed, ctx, Place::Before(launch_op), i1_ty, 0);
+            let is_bin_v = emit_int_const_at(ed, ctx, Place::Before(launch_op), i1_ty, msl_is_bin);
             let amk = ed.create_op_before(
                 ctx,
                 launch_op,
                 "struct.make",
-                &[kid, entry_blob, msl_blob, ptx_blob, gcn_blob, empty_blob, false_v],
+                &[kid, entry_blob, msl_blob, ptx_blob, gcn_blob, empty_blob, is_bin_v],
                 &[art_ty],
                 &[],
             );

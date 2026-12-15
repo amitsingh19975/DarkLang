@@ -543,6 +543,48 @@ fn run_function(args: &Args, function: &str) -> ! {
     }
 }
 
+fn precompile_metallib(msl: &str) -> Option<Vec<u8>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tag = format!("{}_{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+    let air = std::env::temp_dir().join(format!("dark_gpu_{tag}.air"));
+    let lib = std::env::temp_dir().join(format!("dark_gpu_{tag}.metallib"));
+
+    let mut child = Command::new("xcrun")
+        .args(["metal", "-x", "metal", "-O2", "-c", "-", "-o"])
+        .arg(&air)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(msl.as_bytes());
+    }
+    let ok_air = child.wait().ok().is_some_and(|s| s.success());
+    if !ok_air {
+        let _ = std::fs::remove_file(&air);
+        return None;
+    }
+    let ok_lib = Command::new("xcrun")
+        .args(["metallib"])
+        .arg(&air)
+        .arg("-o")
+        .arg(&lib)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()
+        .is_some_and(|s| s.success());
+    let _ = std::fs::remove_file(&air);
+    let bytes = if ok_lib { std::fs::read(&lib).ok() } else { None };
+    let _ = std::fs::remove_file(&lib);
+    bytes
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some(dark_lang_dil::vm::isolate::WORKER_ARG) {
         #[cfg(feature = "run")]
@@ -1417,8 +1459,16 @@ fn run_frontend(args: &Args) {
                 } else {
                     None
                 };
+                let msl_binary = if cfg!(target_os = "macos")
+                    && std::env::var("DARK_GPU_METALLIB").as_deref() == Ok("1")
+                {
+                    precompile_metallib(&s.source)
+                } else {
+                    None
+                };
                 Some(dark_lang_dil::parser::passes::AotMslArtifact {
                     source: s.source,
+                    msl_binary,
                     ptx,
                     gcn,
                     param_values: s.param_values,
