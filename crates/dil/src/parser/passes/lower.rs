@@ -252,6 +252,7 @@ impl Pass for VerifyLoweredPass {
                                 | LlvmOp::UNREACHABLE
                                 | LlvmOp::INTR_ASSUME
                                 | LlvmOp::INTR_PREFETCH
+                                | LlvmOp::INTR_MEMCPY
                                 | LlvmOp::LOAD
                                 | LlvmOp::STORE
                                 | LlvmOp::GEP
@@ -282,6 +283,7 @@ impl Pass for VerifyLoweredPass {
                 let dialect = name.split('.').next().unwrap_or(name);
                 if FINAL.contains(&dialect)
                     || name.starts_with("asm.")
+                    || name == "llvm.intr.memcpy"
                     || PARALLEL.contains(&name)
                     || (name.starts_with("target.")
                         && super::target_eval::inside_launch(module, op))

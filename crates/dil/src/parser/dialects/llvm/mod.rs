@@ -493,7 +493,7 @@ impl IrDialect for LlvmDialect {
         frame: &mut crate::vm::VmFrame<'_>,
         op: crate::parser::ir::ids::OpId,
     ) -> Result<Option<crate::vm::Flow>, String> {
-        if memory::handles(frame.op_name()) {
+        if memory::handles(frame.op_name()) || frame.op_name() == "llvm.intr.memcpy" {
             return vm::exec(frame, op);
         }
         match frame.op_id() {

@@ -13,7 +13,7 @@ use super::{
 use crate::parser::ir::{
     context::Context,
     ids::TypeId,
-    layout::{bit_offsets, bit_size, field_offsets, layout_of},
+    layout::{bit_offsets, bit_size, field_offsets_cached, layout_of},
     module::Module,
     types::{FloatKind, StructLayout, Type, VecDim},
 };
@@ -256,12 +256,12 @@ pub unsafe fn load(
         return unpack(module, ctx, ty, get_uint(&bytes[..size], NATIVE_LITTLE));
     }
     if let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() {
-        let offsets = field_offsets(module, ctx, ty).ok_or("an aggregate with no layout")?;
+        let offsets = field_offsets_cached(module, ctx, ty).ok_or("an aggregate with no layout")?;
         // SAFETY: as above
         return Ok(Value::Struct(Arc::new(
             fields
                 .iter()
-                .zip(offsets)
+                .zip(offsets.iter().copied())
                 .map(|(f, at)| unsafe { load(module, ctx, address + at as usize, f.ty) })
                 .collect::<Result<_, _>>()?,
         )));
@@ -304,7 +304,7 @@ fn unpack(module: &Module, ctx: &Context, ty: TypeId, bits: u128) -> Result<Valu
         let offsets = bit_offsets(module, ctx, ty).ok_or("a packed struct with no layout")?;
         let items = fields
             .iter()
-            .zip(offsets)
+            .zip(offsets.iter().copied())
             .map(|(f, at)| {
                 let width = bit_size(module, ctx, f.ty).ok_or("a packed field with no size")?;
                 let mask = if width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
@@ -332,7 +332,7 @@ fn pack(module: &Module, ctx: &Context, ty: TypeId, value: &Value) -> Result<u12
         };
         let offsets = bit_offsets(module, ctx, ty).ok_or("a packed struct with no layout")?;
         let mut out = 0u128;
-        for ((f, at), item) in fields.iter().zip(offsets).zip(items.iter()) {
+        for ((f, at), item) in fields.iter().zip(offsets.iter().copied()).zip(items.iter()) {
             let width = bit_size(module, ctx, f.ty).ok_or("a packed field with no size")?;
             let mask = if width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
             out |= (pack(module, ctx, f.ty, item)? & mask) << at;
@@ -400,8 +400,8 @@ pub unsafe fn store(
         let Value::Struct(items) = value else {
             return Err("a struct type holds a struct value".into());
         };
-        let offsets = field_offsets(module, ctx, ty).ok_or("an aggregate with no layout")?;
-        for ((f, at), item) in fields.iter().zip(offsets).zip(items.iter()) {
+        let offsets = field_offsets_cached(module, ctx, ty).ok_or("an aggregate with no layout")?;
+        for ((f, at), item) in fields.iter().zip(offsets.iter().copied()).zip(items.iter()) {
             // SAFETY: as above
             unsafe { store(module, ctx, address + at as usize, f.ty, item)? };
         }

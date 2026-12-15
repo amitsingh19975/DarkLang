@@ -79,6 +79,16 @@ pub(super) fn gep_offset(
 use super::LlvmOp;
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
+    if frame.op_name() == "llvm.intr.memcpy" {
+        let dst = address(frame, op, 0)?;
+        let src = address(frame, op, 1)?;
+        let len = frame.operand(op, 2)?.int()? as u64 as usize;
+        if len > 0 && dst != src {
+            // SAFETY: caller's non-overlapping pointers in VM memory
+            unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) };
+        }
+        return Ok(Some(Flow::Next));
+    }
     let value = match frame.op_id() {
         LlvmOp::LOAD => {
             let ty = frame.result_type(op, 0)?;
@@ -140,6 +150,16 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         }
         LlvmOp::ATOMICRMW => return atomic_rmw(frame, op).map(|()| Some(Flow::Next)),
         LlvmOp::CMPXCHG => return atomic_cas(frame, op).map(|()| Some(Flow::Next)),
+        LlvmOp::INTR_MEMCPY => {
+            let dst = address(frame, op, 0)?;
+            let src = address(frame, op, 1)?;
+            let len = frame.operand(op, 2)?.int()? as u64 as usize;
+            if len > 0 && dst != src {
+                // SAFETY: caller's non-overlapping pointers in VM memory
+                unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) };
+            }
+            return Ok(Some(Flow::Next));
+        }
         // a definition: its data went into the runtime when the source was added
         LlvmOp::MLIR_GLOBAL | LlvmOp::INTR_PREFETCH => return Ok(Some(Flow::Next)),
         _ => return Ok(None),

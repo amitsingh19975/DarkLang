@@ -47,7 +47,7 @@ use crate::{
 };
 
 use super::vm::{int_of, raw_indices};
-use crate::parser::ir::layout::field_offsets;
+use crate::parser::ir::layout::field_offsets_cached;
 use crate::parser::ir::types::StructLayout;
 
 const fn one(name: &'static str, constraint: Constraint, ty: TypeRule) -> OperandSpec {
@@ -1105,7 +1105,7 @@ impl InitBuilder<'_> {
         // each field of a struct is where LLVM puts it
         if let Some(Type::Struct { layout, .. }) = self.ctx.get_type(ty.base()) {
             if !layout.contains(StructLayout::PACKED) {
-                let ours = field_offsets(self.module, self.ctx, ty)?;
+                let ours = field_offsets_cached(self.module, self.ctx, ty)?;
                 for (place, i) in self.order(ty)?.into_iter().enumerate() {
                     if self.llvm_offset(lowered, place)? as u64 != ours[i] {
                         return None;
@@ -1237,7 +1237,7 @@ impl InitBuilder<'_> {
                 self.integer(lowered, bits, at)
             }
             Type::Struct { fields, .. } => {
-                let offsets = field_offsets(self.module, self.ctx, ty)?;
+                let offsets = field_offsets_cached(self.module, self.ctx, ty)?;
                 let mut acc = self.emit.op("llvm.mlir.undef", &[], &[lowered], vec![])[0];
                 for (place, i) in self.order(ty)?.into_iter().enumerate() {
                     let part = self.value(fields[i].ty, at + *offsets.get(i)? as usize)?;

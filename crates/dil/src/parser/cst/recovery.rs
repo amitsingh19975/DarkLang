@@ -48,7 +48,7 @@ impl TokenSet {
 
 /// How deeply recursive rules (expressions, types, attribute values) may nest before parsing
 /// gives up with an error. Keeps hostile input from overflowing the stack.
-pub const MAX_NESTING: u32 = 128;
+pub const MAX_NESTING: u32 = 512;
 
 impl Parser<'_, '_, '_> {
     /// Run `f` with `set` added to the ambient recovery set.

@@ -4,12 +4,21 @@
 //! fields by decreasing alignment first, `packed` makes it one integer of its fields' bits. Sizes are in
 //! bytes, for the module's target.
 
+use std::sync::Arc;
+
+use dark_lang_adt::map::ConcurrentMap;
+
 use super::{
     context::Context,
     ids::TypeId,
     module::Module,
     types::{FloatKind, StructLayout, Type, VecDim},
 };
+
+#[derive(Default)]
+struct LayoutCache {
+    layouts: ConcurrentMap<(u32, u64, TypeId), Option<(TypeLayout, Option<Arc<[u64]>>)>>,
+}
 
 /// How much room a type takes and how it must be aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,22 +48,58 @@ fn round_up(n: u64, align: u64) -> u64 {
 /// The layout of `ty`, or none for a type with no size known here (a function type, a scalable vector or one
 /// whose size is not a power of two, a type that is unresolved, a generic parameter).
 pub fn layout_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<TypeLayout> {
+    layout_and_offsets_for(rules, ctx, ty).map(|(l, _)| l)
+}
+
+fn layout_and_offsets_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<(TypeLayout, Option<Arc<[u64]>>)> {
+    let base = ty.base();
     let word = u64::from(rules.pointer_width / 8);
-    let scalar = |n: u64| Some(TypeLayout { size: n, align: n.min(rules.max_align) });
-    match ctx.get_type(ty.base())?.clone() {
-        Type::Mxi8 => scalar(1),
-        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => {
-            scalar(u64::from(n.div_ceil(8).next_power_of_two()))
+    let scalar = |n: u64| Some((TypeLayout { size: n, align: n.min(rules.max_align) }, None));
+    // Fast path for non-aggregate primitives: zero cache lookup, zero clone, zero allocation.
+    match ctx.get_type(base)? {
+        Type::Mxi8 => return scalar(1),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(n) => {
+            return scalar(u64::from(n.div_ceil(8).next_power_of_two()));
         }
-        // wider than any native integer: its bytes, padded to and aligned as an `i128` (what LLVM does for an integer larger than the
-        // largest it has a rule for)
-        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if n > 128 => Some(TypeLayout {
-            size: round_up(u64::from(n).div_ceil(8), 16.min(rules.max_align)),
-            align: 16.min(rules.max_align),
-        }),
-        // a fixed vector is its lanes one after the other, aligned to its whole size, which LLVM only does when that
-        // size is a power of two (it pads any other to the next one, and a front end gets that wrong silently)
-        Type::Vector { elem, dims } => {
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if *n > 128 => {
+            return Some((
+                TypeLayout {
+                    size: round_up(u64::from(*n).div_ceil(8), 16.min(rules.max_align)),
+                    align: 16.min(rules.max_align),
+                },
+                None,
+            ));
+        }
+        Type::Float(FloatKind::F16 | FloatKind::BF16) => return scalar(2),
+        Type::Float(FloatKind::F32) => return scalar(4),
+        Type::Float(FloatKind::F64) => return scalar(8),
+        Type::Float(FloatKind::F128) => return scalar(16),
+        Type::Float(k) if k.format().is_some() => return scalar(u64::from(k.storage_bytes())),
+        Type::Index | Type::Ptr => return scalar(word),
+        Type::Memref { dims, .. } => {
+            return Some((
+                TypeLayout {
+                    size: word * (3 + 2 * dims.len() as u64),
+                    align: word,
+                },
+                None,
+            ));
+        }
+        Type::Unranked { memref: true, .. } => {
+            return Some((TypeLayout { size: word * 2, align: word }, None));
+        }
+        Type::Vector { .. } | Type::Complex(_) | Type::Array { .. } | Type::Struct { .. } => {}
+        _ => return None,
+    }
+
+    let cache = ctx.extension::<LayoutCache>();
+    let key = (rules.pointer_width, rules.max_align, base);
+    if let Some(hit) = cache.layouts.get(&key) {
+        return hit.clone();
+    }
+
+    let computed = match ctx.get_type(base)?.clone() {
+        Type::Vector { elem, dims } => (|| {
             let lane = layout_for(rules, ctx, elem)?;
             let mut lanes = 1u64;
             for d in &dims {
@@ -64,53 +109,46 @@ pub fn layout_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<TypeLayout>
                 }
             }
             let size = lane.size.checked_mul(lanes)?;
-            // (SystemZ aligns a 16-byte vector to 8, LLVM's `v128:64`; a larger one keeps its size)
             let align = if size == 16 { size.min(rules.max_align) } else { size };
-            size.is_power_of_two().then_some(TypeLayout { size, align })
-        }
-        Type::Float(FloatKind::F16 | FloatKind::BF16) => scalar(2),
-        Type::Float(FloatKind::F32) => scalar(4),
-        Type::Float(FloatKind::F64) => scalar(8),
-        Type::Float(FloatKind::F128) => scalar(16),
-        // the small floats: a byte (or the four of an f32 for tf32)
-        Type::Float(k) if k.format().is_some() => scalar(u64::from(k.storage_bytes())),
-        // a complex number: the real part and the imaginary part, one after the other
-        Type::Complex(inner) => {
-            let l = layout_for(rules, ctx, inner)?;
-            Some(TypeLayout { size: 2 * l.size, align: l.align })
-        }
-        Type::Index | Type::Ptr => scalar(word),
-        // a memref in memory is its descriptor: two addresses, the offset, and a size and a stride a dimension
-        Type::Memref { dims, .. } => Some(TypeLayout {
-            size: word * (3 + 2 * dims.len() as u64),
-            align: word,
-        }),
-        Type::Array { elem, len } => {
+            size.is_power_of_two().then_some((TypeLayout { size, align }, None))
+        })(),
+        Type::Complex(inner) => layout_for(rules, ctx, inner)
+            .map(|l| (TypeLayout { size: 2 * l.size, align: l.align }, None)),
+        Type::Array { elem, len } => (|| {
             let l = layout_for(rules, ctx, elem)?;
-            Some(TypeLayout {
-                size: l.size.checked_mul(len.value()?)?,
-                align: l.align,
-            })
-        }
-        Type::Unranked { memref: true, .. } => Some(TypeLayout {
-            size: word * 2,
-            align: word,
-        }),
-        // a packed struct is one integer of as many bits as it holds (see `bit_size_for`)
-        Type::Struct { layout, .. } if layout.contains(StructLayout::PACKED) => match bit_size_for(rules, ctx, ty)? {
-            0 => Some(TypeLayout { size: 0, align: 1 }),
-            bits @ 1..=128 => scalar(bits.div_ceil(8).next_power_of_two()),
-            _ => None,
-        },
-        Type::Struct { fields, layout } => {
+            Some((
+                TypeLayout {
+                    size: l.size.checked_mul(len.value()?)?,
+                    align: l.align,
+                },
+                None,
+            ))
+        })(),
+        Type::Struct { fields, layout } if layout.contains(StructLayout::PACKED) => (|| {
+            let l = match bit_size_for(rules, ctx, base)? {
+                0 => TypeLayout { size: 0, align: 1 },
+                bits @ 1..=128 => {
+                    let n = bits.div_ceil(8).next_power_of_two();
+                    TypeLayout { size: n, align: n.min(rules.max_align) }
+                }
+                _ => return None,
+            };
+            let offsets: Arc<[u64]> = Arc::from(vec![0u64; fields.len()]);
+            Some((l, Some(offsets)))
+        })(),
+        Type::Struct { fields, layout } => (|| {
             let layouts = fields
                 .iter()
                 .map(|f| layout_for(rules, ctx, f.ty))
                 .collect::<Option<Vec<_>>>()?;
-            Some(struct_layout(&layouts, &byte_order(&layouts, layout)).0)
-        }
+            let (tl, offs) = struct_layout(&layouts, &byte_order(&layouts, layout));
+            Some((tl, Some(Arc::from(offs))))
+        })(),
         _ => None,
-    }
+    };
+
+    cache.layouts.insert(key, computed.clone());
+    computed
 }
 
 /// The order the fields of a struct of `layouts` are placed in, by position: as written, or (`reorder`) the most aligned first.
@@ -219,22 +257,15 @@ pub fn bit_offsets_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<Vec<u6
     Some(out)
 }
 
+/// Cached byte offset slice for each field of struct `ty`, by position (zero heap allocation on hit).
+pub fn field_offsets_cached(module: &Module, ctx: &Context, ty: TypeId) -> Option<Arc<[u64]>> {
+    layout_and_offsets_for(Rules::of(&module.target), ctx, ty)?.1
+}
+
 /// The byte offset of each field of the struct `ty`, by position, or none when the type is not a struct or a field has no known size. The
 /// fields of a packed struct are bits of one integer, at no byte offset (see [`bit_offsets_for`]).
 pub fn field_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
-    let rules = Rules::of(&module.target);
-    let Type::Struct { fields, layout } = ctx.get_type(ty.base())?.clone() else {
-        return None;
-    };
-    if layout.contains(StructLayout::PACKED) {
-        bit_size_for(rules, ctx, ty)?;
-        return Some(vec![0; fields.len()]);
-    }
-    let layouts = fields
-        .iter()
-        .map(|f| layout_for(rules, ctx, f.ty))
-        .collect::<Option<Vec<_>>>()?;
-    Some(struct_layout(&layouts, &byte_order(&layouts, layout)).1)
+    field_offsets_cached(module, ctx, ty).map(|s| s.to_vec())
 }
 
 /// [`layout_for`] for the module's target.

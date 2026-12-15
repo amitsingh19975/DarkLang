@@ -63,10 +63,11 @@ impl Pass for RlsPass {
         let mut ed = cx.edit()?;
 
         let mut copies_elided = elide_local_copies(&mut ed, ctx, target);
-        let sret_converted = convert_large_returns_to_sret(&mut ed, ctx, target);
+        let (sret_converted, sret_out_ptrs) = convert_large_returns_to_sret(&mut ed, ctx, target);
         if sret_converted > 0 {
             copies_elided += elide_local_copies(&mut ed, ctx, target);
         }
+        copies_elided += decompose_large_struct_stores(&mut ed, ctx, target, &sret_out_ptrs);
 
         cx.stat("rls_copies_elided", copies_elided);
         cx.stat("rls_sret_functions", sret_converted);
@@ -544,7 +545,7 @@ fn address_taken_symbols(ctx: &Context, module: &Module, root: OpId) -> AHashSet
 }
 
 /// Interprocedural SRET + NRVO + multi-hop destination forwarding for internal large-return helpers.
-fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
+fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> (u64, AHashSet<ValueId>) {
     let root = ed.module().root;
     let rules = Rules::of(&ed.module().target);
     let ptr_ty = ctx.intern_type(Type::Ptr);
@@ -608,7 +609,7 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
     };
 
     if candidates.is_empty() {
-        return 0;
+        return (0, AHashSet::new());
     }
 
     // Order callers before callees? Actually: if we rewrite ALL function bodies FIRST (turning
@@ -616,6 +617,7 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
     // sites, then when `wrapBig`'s body already has `%r = func.call @makeBig; llvm.store %r, %__rls_out`,
     // rewriting `@makeBig`'s call site automatically forwards `%__rls_out` straight into `@makeBig`!
     let mut converted = 0u64;
+    let mut sret_out_ptrs = AHashSet::new();
 
     // Phase A: Rewrite every candidate function's signature & `func.return`s (with NRVO!).
     for &(fop, _, ref sig, ret_ty) in &candidates {
@@ -624,6 +626,7 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
         }
         let entry = ed.module().region(ed.module().op(fop).regions[0]).blocks[0];
         let out_ptr = ed.add_block_arg(entry, ptr_ty);
+        sret_out_ptrs.insert(out_ptr);
 
         // Update `function_type` attribute: append `!llvm.ptr` input, clear outputs.
         let mut new_inputs = sig.inputs.clone();
@@ -874,7 +877,284 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
         }
     }
 
-    converted
+    (converted, sret_out_ptrs)
+}
+
+/// Decomposes stores of large `struct.make` aggregates (`size > 32`) into field-by-field GEP + stores,
+/// and lowers large single-use `llvm.load` → `llvm.store` copies (`size > 32`) into `llvm.intr.memcpy`.
+fn decompose_large_struct_stores(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    target: OpId,
+    sret_out_ptrs: &AHashSet<ValueId>,
+) -> u64 {
+    let rules = Rules::of(&ed.module().target);
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    let i8_ty = ctx.intern_type(Type::Integer(8));
+    let i64_ty = ctx.intern_type(Type::Integer(64));
+    let mut total = 0u64;
+
+    for _round in 0..8 {
+        let mut changed = 0u64;
+
+        // 1. Decompose `llvm.store %s, %dst` where `%s = struct.make %f0, ...` (single use, non-packed, size > 32)
+        //    and `dst` is not read before `store_op` in this block (e.g. SRET out-ptr or fresh alloca).
+        let store_plans: Vec<(OpId, OpId, ValueId, Vec<(ValueId, u64)>)> = {
+            let m = ed.module();
+            let store_name = m.intern_string("llvm.store");
+            let make_name = m.intern_string("struct.make");
+            let mut plans = Vec::new();
+            for op in ops_under(m, target) {
+                if m.op(op).name != store_name || m.op(op).operands.len() != 2 {
+                    continue;
+                }
+                let val = m.op(op).operands[0].value;
+                let dst = m.op(op).operands[1].value;
+                let crate::parser::ir::value::ValueDef::OpResult { op: make_op, .. } = m.value(val).def else {
+                    continue;
+                };
+                if m.op(make_op).name != make_name || ed.uses().uses_of(val).len() != 1 {
+                    continue;
+                }
+                let sty = m.value(val).ty;
+                let Some(Type::Struct { fields, layout }) = ctx.get_type(sty.base()) else { continue };
+                if layout.contains(crate::parser::ir::types::StructLayout::PACKED)
+                    || fields.len() != m.op(make_op).operands.len()
+                {
+                    continue;
+                }
+                let Some(tl) = layout_for(rules, ctx, sty) else { continue };
+                if tl.size <= 32 {
+                    continue;
+                }
+                // Ensure `dst` is not read before `op` (so writing fields directly into `dst` cannot clobber a source).
+                let blk = m.op(op).parent;
+                let mut seen_store = false;
+                let mut dst_used_before = false;
+                for bo in m.block_ops(blk) {
+                    if bo == op {
+                        seen_store = true;
+                        break;
+                    }
+                    if m.op(bo).operands.iter().any(|u| u.value == dst) {
+                        dst_used_before = true;
+                        break;
+                    }
+                }
+                if !seen_store || dst_used_before {
+                    continue;
+                }
+                let Some(offsets) = crate::parser::ir::layout::field_offsets_cached(m, ctx, sty) else {
+                    continue;
+                };
+                let field_ops: Vec<(ValueId, u64)> = m
+                    .op(make_op)
+                    .operands
+                    .iter()
+                    .zip(offsets.iter().copied())
+                    .map(|(u, off)| (u.value, off))
+                    .collect();
+                plans.push((op, make_op, dst, field_ops));
+            }
+            plans
+        };
+
+        for (store_op, make_op, dst, field_ops) in store_plans {
+            if !ed.module().ops.contains(store_op) || !ed.module().ops.contains(make_op) {
+                continue;
+            }
+            for (fval, off) in field_ops {
+                let fptr = if off == 0 {
+                    dst
+                } else {
+                    let sp = crate::parser::ir::loc::TokenSpanIndex::INVALID;
+                    let elem_attr = ctx.intern_attr(AttrValue::Type(i8_ty, sp));
+                    let idx_int = ed.module().intern_int(i128::from(off));
+                    let idx_attr = ctx.intern_attr(AttrValue::List(vec![AttrValue::Int(idx_int, sp)], sp));
+                    let inbounds_attr = ctx.intern_attr(AttrValue::Unit(sp));
+                    let gep = ed.create_op_before(
+                        ctx,
+                        store_op,
+                        "llvm.getelementptr",
+                        &[dst],
+                        &[ptr_ty],
+                        &[
+                            ("elem_type", elem_attr),
+                            ("inbounds", inbounds_attr),
+                            ("rawConstantIndices", idx_attr),
+                        ],
+                    );
+                    ed.module().op(gep).results[0].0
+                };
+                ed.create_op_before(ctx, store_op, "llvm.store", &[fval, fptr], &[], &[]);
+            }
+            ed.erase_op(store_op);
+            if ed.module().ops.contains(make_op) {
+                ed.erase_op(make_op);
+            }
+            changed += 1;
+        }
+
+        // 2. Replace `llvm.store (llvm.load %src), %dst` of large type (`size > 32`) with `llvm.intr.memcpy`.
+        let copy_plans: Vec<(OpId, OpId, ValueId, ValueId, u64)> = {
+            let m = ed.module();
+            let store_name = m.intern_string("llvm.store");
+            let load_name = m.intern_string("llvm.load");
+            let mut plans = Vec::new();
+            for op in ops_under(m, target) {
+                if m.op(op).name != store_name || m.op(op).operands.len() != 2 {
+                    continue;
+                }
+                let val = m.op(op).operands[0].value;
+                let dst = m.op(op).operands[1].value;
+                let crate::parser::ir::value::ValueDef::OpResult { op: load_op, .. } = m.value(val).def else {
+                    continue;
+                };
+                if m.op(load_op).name != load_name
+                    || m.op(load_op).operands.len() != 1
+                    || m.op(load_op).parent != m.op(op).parent
+                    || ed.uses().uses_of(val).len() != 1
+                {
+                    continue;
+                }
+                let ty = m.value(val).ty;
+                let Some(tl) = layout_for(rules, ctx, ty) else { continue };
+                let src = m.op(load_op).operands[0].value;
+                if tl.size <= 32 || !no_intervening_writes_may_alias(m, sret_out_ptrs, load_op, op, src, dst) {
+                    continue;
+                }
+                plans.push((op, load_op, dst, src, tl.size));
+            }
+            plans
+        };
+
+        for (store_op, load_op, dst, src, size) in copy_plans {
+            if !ed.module().ops.contains(store_op) || !ed.module().ops.contains(load_op) {
+                continue;
+            }
+            if dst != src {
+                let sp = crate::parser::ir::loc::TokenSpanIndex::INVALID;
+                let sz_int = ed.module().intern_int(i128::from(size));
+                let sz_raw = ctx.intern_attr(AttrValue::Int(sz_int, sp));
+                let sz_attr = ctx.intern_attr(AttrValue::Typed { value: sz_raw, ty: i64_ty, span: sp });
+                let c_op = ed.create_op_before(ctx, store_op, "arith.constant", &[], &[i64_ty], &[("value", sz_attr)]);
+                let len_val = ed.module().op(c_op).results[0].0;
+                let vol_attr = ctx.intern_attr(AttrValue::Bool(false, sp));
+                ed.create_op_before(
+                    ctx,
+                    store_op,
+                    "llvm.intr.memcpy",
+                    &[dst, src, len_val],
+                    &[],
+                    &[("isVolatile", vol_attr)],
+                );
+            }
+            ed.erase_op(store_op);
+            if ed.module().ops.contains(load_op) {
+                ed.erase_op(load_op);
+            }
+            changed += 1;
+        }
+
+        total += changed;
+        if changed == 0 {
+            break;
+        }
+    }
+    total
+}
+
+/// Strips `llvm.getelementptr` chains back to the root base pointer value.
+fn ptr_base(m: &Module, mut v: ValueId) -> ValueId {
+    for _ in 0..8 {
+        if let crate::parser::ir::value::ValueDef::OpResult { op, .. } = m.value(v).def
+            && m.get_string(m.op(op).name) == "llvm.getelementptr"
+            && let Some(u) = m.op(op).operands.first()
+        {
+            v = u.value;
+            continue;
+        }
+        break;
+    }
+    v
+}
+
+/// True when `a` and `b` have provably disjoint root base pointers:
+/// two distinct `llvm.alloca`s, an `llvm.alloca` vs a block argument, or two distinct block arguments
+/// where one is a fresh `noalias writeonly` SRET out-pointer created by RLS.
+fn disjoint_bases(m: &Module, sret_out_ptrs: &AHashSet<ValueId>, a: ValueId, b: ValueId) -> bool {
+    let ba = ptr_base(m, a);
+    let bb = ptr_base(m, b);
+    if ba == bb {
+        return false;
+    }
+    let is_alloca = |v: ValueId| {
+        matches!(m.value(v).def, crate::parser::ir::value::ValueDef::OpResult { op, .. } if m.get_string(m.op(op).name) == "llvm.alloca")
+    };
+    let is_arg = |v: ValueId| matches!(m.value(v).def, crate::parser::ir::value::ValueDef::BlockArg { .. });
+    if (is_alloca(ba) && (is_alloca(bb) || is_arg(bb))) || (is_alloca(bb) && is_arg(ba)) {
+        return true;
+    }
+    if is_arg(ba) && is_arg(bb) && (sret_out_ptrs.contains(&ba) || sret_out_ptrs.contains(&bb)) {
+        return true;
+    }
+    false
+}
+
+/// Like `no_intervening_writes`, but ignores stores/memcpys whose destination base pointer is provably
+/// disjoint from `src` (e.g. sibling field stores into an SRET `noalias` out-pointer or fresh alloca).
+fn no_intervening_writes_may_alias(
+    m: &Module,
+    sret_out_ptrs: &AHashSet<ValueId>,
+    from: OpId,
+    to: OpId,
+    src: ValueId,
+    _dst: ValueId,
+) -> bool {
+    let blk = m.op(from).parent;
+    if m.op(to).parent != blk {
+        return false;
+    }
+    let mut active = false;
+    for op in m.block_ops(blk) {
+        if op == from {
+            active = true;
+            continue;
+        }
+        if op == to {
+            return true;
+        }
+        if !active {
+            continue;
+        }
+        let name = m.get_string(m.op(op).name);
+        match name {
+            "llvm.store" if m.op(op).operands.len() == 2 => {
+                let wdst = m.op(op).operands[1].value;
+                if !disjoint_bases(m, sret_out_ptrs, wdst, src) {
+                    return false;
+                }
+            }
+            "llvm.intr.memcpy" | "llvm.intr.memcpy.inline" if m.op(op).operands.len() >= 2 => {
+                let wdst = m.op(op).operands[0].value;
+                if !disjoint_bases(m, sret_out_ptrs, wdst, src) {
+                    return false;
+                }
+            }
+            "llvm.load"
+            | "llvm.getelementptr"
+            | "llvm.alloca"
+            | "arith.constant"
+            | "struct.make"
+            | "struct.extract"
+            | "memref.from_ptr"
+            | "memref.as_ptr"
+            | "memref.dim"
+            | "ub.poison" => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn find_enclosing_func_entry(module: &Module, mut op: OpId) -> Option<BlockId> {

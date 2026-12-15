@@ -41,6 +41,8 @@ fn slow_op(
                     | "llvm.inttoptr"
                     | "llvm.atomicrmw"
                     | "llvm.mlir.addressof"
+                    | "llvm.intr.memcpy"
+                    | "llvm.intr.memcpy.inline"
             )
             || name.starts_with("vector.")
             || name.starts_with("union.")

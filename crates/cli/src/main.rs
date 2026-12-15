@@ -1423,6 +1423,16 @@ fn run_frontend(args: &Args) {
             {
                 std::process::exit(1);
             }
+        } else if !args.dump_ir {
+            // Run fast O(N) Result Location Semantics (SRET + copy elision) even in debug/dev runs so
+            // large nested structs (e.g. SwiftUI-style `some View` trees) never copy multi-KB aggregates by value.
+            let mut pipeline = Pipeline::new(dark_lang_dil::parser::pass::PassTarget::Module);
+            pipeline.add(dark_lang_dil::parser::passes::RlsPass);
+            let mut manager = PassManager::new();
+            manager.set_pipeline(pipeline);
+            let codes = dark_lang_diagnostics::code_registry();
+            let err_consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);
+            let _ = manager.run(&lowered.built.ctx, &mut lowered.built.module, &err_consumer, &codes);
         }
         if args.dump_ir {
             println!("{}", lowered.built.text());

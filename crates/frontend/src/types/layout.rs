@@ -476,7 +476,7 @@ impl<'a> Sizer<'a> {
     /// `!Sized` structs and single-data enums containing scalable SIMD vectors (while still rejecting
     /// `@repr(c)`, `@repr(packed)`, unions, and multi-payload enums with scalable fields).
     pub fn ir_instance(&self, e: EntityId, args: &[CtValue]) -> Result<IrType, SizeStop> {
-        if self.depth.get() > 64 {
+        if self.depth.get() > 256 {
             return Err(SizeStop::Unsized(Unsized::Error, None));
         }
         self.depth.set(self.depth.get() + 1);
@@ -1271,7 +1271,7 @@ impl<'a> Sizer<'a> {
     /// Rust-style niche optimization + `reorder` / flattened variant layouts by default, or fixed
     /// C layout for `@repr(c)`.
     pub fn enum_layout(&self, e: EntityId, args: &[CtValue]) -> Result<EnumLayout, SizeStop> {
-        if self.depth.get() > 64 {
+        if self.depth.get() > 256 {
             return Err(SizeStop::Unsized(Unsized::Error, None));
         }
         let header = match self.s.entities.header(e) {
@@ -1589,7 +1589,7 @@ impl<'a> Sizer<'a> {
     /// single-field `@repr(packed)` structs (e.g. `TypeRef`), enums (unit, tagged, and already-niched),
     /// `@repr(transparent)` wrappers, structs, and tuples.
     pub fn niche_of(&self, ty: TypeId) -> Result<Option<Niche>, SizeStop> {
-        if self.depth.get() > 64 {
+        if self.depth.get() > 256 {
             return Ok(None);
         }
         match self.s.types.get(ty).clone() {
@@ -2169,7 +2169,7 @@ impl<'a> Sizer<'a> {
     /// Returns `Ok(Some(size))` if `ty` has zero padding bytes, `Ok(None)` if it has padding.
     /// Returning the already-computed byte size eliminates `O(2^D)` repeated `type_layout` calls.
     fn no_padding_sized(&self, ty: TypeId) -> Result<Option<u64>, SizeStop> {
-        if self.depth.get() > 64 {
+        if self.depth.get() > 256 {
             return Ok(None);
         }
         self.depth.set(self.depth.get() + 1);
@@ -2311,7 +2311,7 @@ impl<'a> Sizer<'a> {
     /// Returns `Ok(Some(size))` if every bit pattern is valid for `ty`, `Ok(None)` otherwise.
     /// Returning the already-computed byte size eliminates `O(2^D)` repeated `type_layout` calls.
     fn all_bits_valid_sized(&self, ty: TypeId) -> Result<Option<u64>, SizeStop> {
-        if self.depth.get() > 64 {
+        if self.depth.get() > 256 {
             return Ok(None);
         }
         self.depth.set(self.depth.get() + 1);
@@ -2462,7 +2462,7 @@ impl<'a> Sizer<'a> {
     /// Returns `true` iff the all-zero byte pattern (`0u8` repeated `sizeOf(ty)` times) is a valid
     /// value of `ty`.
     pub fn zero_valid(&self, ty: TypeId) -> Result<bool, SizeStop> {
-        if self.depth.get() > 64 {
+        if self.depth.get() > 256 {
             return Ok(false);
         }
         self.depth.set(self.depth.get() + 1);

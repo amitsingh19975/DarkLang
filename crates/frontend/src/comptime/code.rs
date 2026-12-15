@@ -79,21 +79,29 @@ pub(crate) fn code_span_tokens_in(
 }
 
 /// Returns the child `Slice(Code)` fragments of `code` (`Code.nodes()` / `Code.statements()`).
+/// Unwraps `K::Discard` (semicolon-terminated expression statements like `Text("a");`) so
+/// `FromBlock` and syntax macros receive the underlying expression cleanly.
 pub(crate) fn code_nodes_in(s: &crate::session::Session, code: &CtCode) -> CtValue {
     let items: Box<[CtValue]> = match code {
         CtCode::Empty => Box::new([]),
-        CtCode::Node { file, node } => s
-            .sources
-            .tree(*file)
-            .nodes(*node)
-            .map(|c| CtValue::Code(Box::new(CtCode::Node { file: *file, node: c })))
-            .collect(),
-        CtCode::Quote { file, body, .. } => s
-            .sources
-            .tree(*file)
-            .nodes(*body)
-            .map(|c| CtValue::Code(Box::new(CtCode::Node { file: *file, node: c })))
-            .collect(),
+        CtCode::Node { file, node } => {
+            let tree = s.sources.tree(*file);
+            tree.nodes(*node)
+                .map(|c| {
+                    let c = if tree.kind(c) == K::Discard { tree.child(c, 0) } else { c };
+                    CtValue::Code(Box::new(CtCode::Node { file: *file, node: c }))
+                })
+                .collect()
+        }
+        CtCode::Quote { file, body, .. } => {
+            let tree = s.sources.tree(*file);
+            tree.nodes(*body)
+                .map(|c| {
+                    let c = if tree.kind(c) == K::Discard { tree.child(c, 0) } else { c };
+                    CtValue::Code(Box::new(CtCode::Node { file: *file, node: c }))
+                })
+                .collect()
+        }
     };
     CtValue::Array(items.into())
 }

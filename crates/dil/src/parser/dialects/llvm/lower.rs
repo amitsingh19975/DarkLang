@@ -118,7 +118,7 @@ pub fn lowered() -> &'static [&'static str] {
         names.extend([
             "llvm.bitcast", "llvm.icmp", "llvm.fcmp", "llvm.freeze", "llvm.mlir.constant", "llvm.mlir.zero", "llvm.extractvalue", "llvm.insertvalue", "llvm.mlir.undef", "llvm.mlir.poison", "llvm.extractelement", "llvm.insertelement",
             "llvm.shufflevector", "llvm.fence", "llvm.br",
-            "llvm.cond_br", "llvm.switch", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memcpy", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
+            "llvm.cond_br", "llvm.switch", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
             "llvm.intr.lifetime.end", "llvm.intr.ctlz", "llvm.intr.cttz", "llvm.intr.memcpy.inline", "llvm.intr.memset.inline", "llvm.intr.smulh", "llvm.intr.umulh",
             "llvm.intr.lrint", "llvm.intr.llrint", "llvm.intr.lround", "llvm.intr.llround", "llvm.intr.ucmp", "llvm.intr.scmp", "llvm.intr.fshl", "llvm.intr.fshr", "llvm.intr.trap",
             "llvm.intr.debugtrap", "llvm.intr.ubsantrap", "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label",
@@ -457,22 +457,7 @@ pub(super) fn byte_attr(rw: &Rw, ty: TypeId) -> crate::parser::ir::ids::AttrId {
 }
 
 pub fn more_patterns(set: &mut PatternSet) {
-    for name in ["llvm.intr.memcpy", "llvm.intr.memcpy.inline"] {
-        set.on(name).named("llvm-to-core").run(|rw, op| {
-            let [dst, src, len] = rw.operands::<3>(op)?;
-            let i8t = rw.ctx().intern_type(Type::Integer(8));
-            let ptr = rw.module().value(dst).ty;
-            let elem = byte_attr(rw, i8t);
-            byte_loop(rw, op, len, |rw, block, iv| {
-                let from = at_end(rw, block, OpSpec::new("llvm.getelementptr").operands(&[src, iv]).result(ptr).attr("elem_type", elem).attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module())));
-                let to = at_end(rw, block, OpSpec::new("llvm.getelementptr").operands(&[dst, iv]).result(ptr).attr("elem_type", elem).attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module())));
-                let byte = at_end(rw, block, OpSpec::new("llvm.load").operand(from).result(i8t));
-                rw.create_at_end(block, OpSpec::new("llvm.store").operands(&[byte, to]));
-                Some(())
-            })?;
-            rw.erase(op)
-        });
-    }
+    // `llvm.intr.memcpy` / `llvm.intr.memcpy.inline` are executed natively in `llvm::vm` (zero byte-loop overhead).
     for name in ["llvm.intr.memset", "llvm.intr.memset.inline"] {
         set.on(name).named("llvm-to-core").run(|rw, op| {
             let [dst, value, len] = rw.operands::<3>(op)?;
