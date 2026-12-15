@@ -492,6 +492,7 @@ main :: fn() -> i32 {
     .expect("gpu_run normal for");
     assert_eq!(val, Value::Int(80));
     assert!(ir.contains("gpu.launch"), "expected gpu.launch in IR:\n{ir}");
+    assert!(ir.contains("buffers("), "expected buffers(...) on auto-scheduled gpu.launch:\n{ir}");
 }
 
 #[test]
@@ -535,7 +536,12 @@ main :: fn() -> i32 {
     )
     .expect("gpu_run chained helpers");
     assert_eq!(val, Value::Int(68));
-    assert!(ir.contains("gpu.launch"), "expected gpu.launch in IR:\n{ir}");
+    assert_eq!(
+        ir.matches("gpu.launch").count(),
+        1,
+        "expected chained helpers to fuse into a single gpu.launch:\n{ir}"
+    );
+    assert!(ir.contains("buffers("), "expected buffers(...) on fused gpu.launch:\n{ir}");
 }
 
 #[test]
@@ -627,4 +633,28 @@ main :: fn() -> i32 {
         !ir.contains("gpu.launch"),
         "loop-carried dependence must NOT be offloaded to gpu.launch:\n{ir}"
     );
+}
+
+#[test]
+fn gpu_run_offloads_1d_scalar_reduction_via_all_reduce() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+main :: fn() -> i32 {
+    data: [8]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    xs := data.asSlice()
+    total: f32 = 10.0
+    gpu.run {
+        for i in 0usize..xs.len() {
+            total = total + xs[i]
+        }
+    }
+    // 10 + (1+2+...+8) = 46
+    return total.to(i32)
+}
+",
+    )
+    .expect("gpu_run 1d reduction");
+    assert_eq!(val, Value::Int(46));
+    assert!(ir.contains("gpu.launch"), "expected gpu.launch in IR:\n{ir}");
+    assert!(ir.contains("gpu.all_reduce"), "expected gpu.all_reduce in IR:\n{ir}");
 }
