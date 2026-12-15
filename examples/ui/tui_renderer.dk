@@ -1,0 +1,367 @@
+//! Terminal `Renderer` backend for `ui.dk` built on `std.term`.
+//!
+//! Projects the renderer-agnostic `f32` `UiTree` onto a 2D character cell grid, draws borders,
+//! styled text, badges, progress bars, and dividers, and flushes ANSI output to stdout.
+
+use std.io.{ print }
+use std.os.fd.{ BorrowedFd }
+term :: use std.term
+
+use .ui.{
+    Rect,
+    Color,
+    TextStyle,
+    UiNode,
+    UiTree,
+    UiSession,
+    Renderer,
+    composeAndRender,
+}
+
+@private(file)
+toTermColor :: fn(c: Color) -> term.Color = match c {
+    .default => .default,
+    .black => .black,
+    .red => .red,
+    .green => .green,
+    .yellow => .yellow,
+    .blue => .blue,
+    .magenta => .magenta,
+    .cyan => .cyan,
+    .white => .white,
+    .brightBlack => .brightBlack,
+    .brightCyan => .brightCyan,
+    .brightGreen => .brightGreen,
+    .brightYellow => .brightYellow,
+    .brightWhite => .brightWhite,
+}
+
+@private(file)
+toTermStyle :: fn(s: TextStyle) -> term.Style {
+    st := term.Style.plain()
+    st.fg = toTermColor(s.fg)
+    st.bg = toTermColor(s.bg)
+    st.bold = s.bold
+    st.dim = s.dim
+    return st
+}
+
+@private(file)
+Cell :: struct {
+    ch: char,
+    style: TextStyle,
+}
+
+@private(file)
+Canvas :: struct {
+    cols: usize,
+    rows: usize,
+    cells: Vec(Cell),
+}
+
+extend Canvas {
+    new :: fn(cols: usize, rows: usize) -> Canvas {
+        total := cols * rows
+        cells := Vec(Cell).withCapacity(total)
+        i := 0usize
+        while i < total {
+            cells.push(.{ ch = ' ', style = TextStyle.plain() })
+            i += 1usize
+        }
+        return .{ cols = cols, rows = rows, cells = cells }
+    }
+
+    put :: fn(inout self, x: usize, y: usize, ch: char, style: TextStyle) {
+        if x >= self.cols || y >= self.rows {
+            return
+        }
+        self.cells[y * self.cols + x] = .{ ch = ch, style = style }
+    }
+
+    putStr :: fn(inout self, x: usize, y: usize, maxW: usize, s: str, style: TextStyle) {
+        if y >= self.rows || maxW == 0usize {
+            return
+        }
+        col := 0usize
+        for ch in s.chars() {
+            if col >= maxW || x + col >= self.cols {
+                break
+            }
+            self.put(x + col, y, ch, style)
+            col += 1usize
+        }
+    }
+
+    drawBox :: fn(inout self, x: usize, y: usize, w: usize, h: usize, title: str, accent: Color, unicode: bool) {
+        if w < 2usize || h < 2usize {
+            return
+        }
+        borderStyle := TextStyle.{ fg = accent, bg = .default, bold = false, dim = false }
+        titleStyle := TextStyle.{ fg = accent, bg = .default, bold = true, dim = false }
+        tl := if unicode { '╭' } else { '+' }
+        tr := if unicode { '╮' } else { '+' }
+        bl := if unicode { '╰' } else { '+' }
+        br := if unicode { '╯' } else { '+' }
+        hz := if unicode { '─' } else { '-' }
+        vt := if unicode { '│' } else { '|' }
+
+        self.put(x, y, tl, borderStyle)
+        self.put(x + w - 1usize, y, tr, borderStyle)
+        self.put(x, y + h - 1usize, bl, borderStyle)
+        self.put(x + w - 1usize, y + h - 1usize, br, borderStyle)
+
+        cx := 1usize
+        while cx + 1usize < w {
+            self.put(x + cx, y, hz, borderStyle)
+            self.put(x + cx, y + h - 1usize, hz, borderStyle)
+            cx += 1usize
+        }
+
+        cy := 1usize
+        while cy + 1usize < h {
+            self.put(x, y + cy, vt, borderStyle)
+            self.put(x + w - 1usize, y + cy, vt, borderStyle)
+            cy += 1usize
+        }
+
+        titleCols := term.visibleWidth(title)
+        if titleCols > 0usize && w > 4usize {
+            self.put(x + 2usize, y, ' ', titleStyle)
+            maxTitle := w - 5usize
+            self.putStr(x + 3usize, y, maxTitle, title, titleStyle)
+            endX := x + 3usize + (if titleCols < maxTitle { titleCols } else { maxTitle })
+            if endX < x + w - 1usize {
+                self.put(endX, y, ' ', titleStyle)
+            }
+        }
+    }
+}
+
+@private(file)
+toUsize :: fn(v: f32) -> usize {
+    if v <= 0.0 {
+        return 0usize
+    }
+    return v.to(usize)
+}
+
+@private(file)
+paintNode :: fn(inout canvas: Canvas, in tree: UiTree, idx: usize, unicode: bool) {
+    r := tree.nodes[idx].rect
+    x := toUsize(r.x)
+    y := toUsize(r.y)
+    w := toUsize(r.w)
+    h := toUsize(r.h)
+
+    match tree.nodes[idx].kind {
+        .vstack | .hstack => {
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                paintNode(&canvas, tree, c, unicode)
+                cur = tree.nodes[c].nextSibling
+            }
+        },
+        .panel => {
+            canvas.drawBox(x, y, w, h, tree.nodes[idx].label.view(), tree.nodes[idx].accent, unicode)
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                paintNode(&canvas, tree, c, unicode)
+                cur = tree.nodes[c].nextSibling
+            }
+        },
+        .text => {
+            canvas.putStr(x, y, w, tree.nodes[idx].label.view(), tree.nodes[idx].style)
+        },
+        .badge => {
+            tag := tree.nodes[idx].label.view()
+            msg := tree.nodes[idx].secondary.view()
+            tagStyle := TextStyle.{ fg = .black, bg = tree.nodes[idx].accent, bold = true, dim = false }
+            msgStyle := TextStyle.{ fg = .default, bg = .default, bold = false, dim = false }
+            canvas.put(x, y, ' ', tagStyle)
+            canvas.putStr(x + 1usize, y, w, tag, tagStyle)
+            afterTag := x + 1usize + tag.len()
+            canvas.put(afterTag, y, ' ', tagStyle)
+            if afterTag + 2usize < x + w {
+                canvas.putStr(afterTag + 2usize, y, x + w - (afterTag + 2usize), msg, msgStyle)
+            }
+        },
+        .progress => {
+            label := tree.nodes[idx].label.view()
+            ratio := tree.nodes[idx].ratio
+            accent := tree.nodes[idx].accent
+            labelStyle := TextStyle.{ fg = .default, bg = .default, bold = true, dim = false }
+            canvas.putStr(x, y, w, label, labelStyle)
+            barStart := x + label.len() + 2usize
+            if barStart + 10usize < x + w {
+                avail := (x + w) - barStart - 6usize
+                barW := if avail > 24usize { 24usize } else { avail }
+                filled := (ratio * barW.to(f32)).to(usize)
+                fillCh := if unicode { '█' } else { '#' }
+                emptyCh := if unicode { '░' } else { '-' }
+                fillStyle := TextStyle.{ fg = accent, bg = .default, bold = false, dim = false }
+                emptyStyle := TextStyle.{ fg = .brightBlack, bg = .default, bold = false, dim = true }
+                bi := 0usize
+                while bi < barW {
+                    if bi < filled {
+                        canvas.put(barStart + bi, y, fillCh, fillStyle)
+                    } else {
+                        canvas.put(barStart + bi, y, emptyCh, emptyStyle)
+                    }
+                    bi += 1usize
+                }
+                pct := (ratio * 100.0).to(usize)
+                pctText := f" {pct}%"
+                canvas.putStr(barStart + barW, y, 6usize, pctText.view(), TextStyle.{ fg = accent, bg = .default, bold = true, dim = false })
+            }
+        },
+        .divider => {
+            title := tree.nodes[idx].label.view()
+            hz := if unicode { '─' } else { '-' }
+            lineStyle := TextStyle.{ fg = tree.nodes[idx].accent, bg = .default, bold = false, dim = true }
+            cx := 0usize
+            while cx < w {
+                canvas.put(x + cx, y, hz, lineStyle)
+                cx += 1usize
+            }
+            if title.len() > 0usize && w > 6usize {
+                canvas.put(x + 2usize, y, ' ', lineStyle)
+                canvas.putStr(x + 3usize, y, w - 5usize, title, TextStyle.{ fg = tree.nodes[idx].accent, bg = .default, bold = true, dim = false })
+                endX := x + 3usize + title.len()
+                if endX < x + w {
+                    canvas.put(endX, y, ' ', lineStyle)
+                }
+            }
+        },
+        .spacer => {},
+    }
+}
+
+/// Terminal renderer implementing [`Renderer`] via `std.term`.
+TuiRenderer :: struct {
+    caps: term.Capabilities,
+    liveMode: bool,
+}
+
+extend TuiRenderer {
+    new :: fn(liveMode: bool) -> TuiRenderer = .{
+        caps = term.stdoutCaps(),
+        liveMode = liveMode,
+    }
+}
+
+extend TuiRenderer: Renderer {
+    render :: fn(inout self, in tree: UiTree, viewport: Rect) {
+        cols := toUsize(viewport.w)
+        rows := toUsize(viewport.h)
+        if cols == 0usize || rows == 0usize {
+            return
+        }
+        canvas := Canvas.new(cols, rows)
+        if tree.root is .some(r) {
+            paintNode(&canvas, tree, r, self.caps.unicode)
+        }
+
+        buf := String.new()
+        if self.liveMode {
+            term.moveHome(&buf, self.caps)
+        }
+
+        row := 0usize
+        while row < rows {
+            col := 0usize
+            while col < cols {
+                cell := canvas.cells[row * cols + col]
+                run := String.new()
+                run.push(cell.ch)
+                next := col + 1usize
+                while next < cols {
+                    nc := canvas.cells[row * cols + next]
+                    if nc.style.fg != cell.style.fg
+                        || nc.style.bg != cell.style.bg
+                        || nc.style.bold != cell.style.bold
+                        || nc.style.dim != cell.style.dim
+                    {
+                        break
+                    }
+                    run.push(nc.ch)
+                    next += 1usize
+                }
+                term.writeStyled(&buf, run.view(), toTermStyle(cell.style), self.caps.color)
+                col = next
+            }
+            if self.liveMode {
+                buf.pushStr("\x1b[K\r\n")
+            } else {
+                buf.push('\n')
+            }
+            row += 1usize
+        }
+        if self.liveMode {
+            buf.pushStr("\x1b[J")
+        }
+        print(buf.view())
+    }
+}
+
+/// Event delivered to the interactive TUI loop.
+TuiEvent :: enum {
+    key(term.Key),
+    tick,
+}
+
+/// Runs a reactive emitter+signals app with [`TuiRenderer`].
+/// - Interactive TTY: enters raw mode + alt screen, only recomposes when `session.isDirty()`.
+/// - Non-interactive (CI/piped): renders a single snapshot frame and exits cleanly.
+runTui :: fn(
+    inout session: UiSession,
+    buildUi: inout fn(),
+    onEvent: inout fn(TuiEvent) -> bool,
+    width: f32 = 76.0,
+    height: f32 = 20.0,
+    tickMs: i32 = 250i32,
+) {
+    caps := term.stdoutCaps()
+    interactive := caps.isTty && BorrowedFd.stdin().isTerminal()
+    if !interactive {
+        renderer := TuiRenderer.new(liveMode = false)
+        composeAndRender(&session, &renderer, Rect.new(0.0, 0.0, width, height), buildUi)
+        return
+    }
+
+    rawGuard := term.RawMode.enter()
+    enterSeq := String.new()
+    term.enterAltScreen(&enterSeq, caps)
+    term.hideCursor(&enterSeq, caps)
+    term.clearScreen(&enterSeq, caps)
+    print(enterSeq.view())
+
+    renderer := TuiRenderer.new(liveMode = true)
+    for {
+        if session.isDirty() {
+            ts := term.terminalSize(BorrowedFd.stdout())
+            fw := ts.cols.to(f32)
+            fh := ts.rows.to(f32)
+            vpW := if fw >= 40.0 && fw < width { fw } else { width }
+            vpH := if fh >= 12.0 && fh < height { fh } else { height }
+            composeAndRender(&session, &renderer, Rect.new(0.0, 0.0, vpW, vpH), buildUi)
+        }
+        ev := match term.pollKey(tickMs) {
+            .some(k) => {
+                if k is .ctrlC {
+                    break
+                }
+                TuiEvent.key(k)
+            },
+            .none => TuiEvent.tick,
+        }
+        if !onEvent(ev) {
+            break
+        }
+    }
+
+    leaveSeq := String.new()
+    term.showCursor(&leaveSeq, caps)
+    term.leaveAltScreen(&leaveSeq, caps)
+    print(leaveSeq.view())
+    rawGuard.restore()
+}

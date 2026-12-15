@@ -4769,12 +4769,34 @@ impl<'a> Checker<'a> {
                     if let Some((rdecl, _, rpi)) = self.root_decl(recv)
                         && self.is_outer_decl(rdecl, rpi, body_start, body_end)
                     {
-                        for a in t.nodes(node).skip(1) {
+                        let call_res = match self.side.res(node) {
+                            Resolution::None => self.side.res(callee),
+                            r => r,
+                        };
+                        let callee_params = match call_res {
+                            Resolution::Entity(f) => match self.s.entities.header(f) {
+                                Some(Header::Function(h)) => Some(&h.params),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        for (arg_idx, a) in t.nodes(node).skip(1).enumerate() {
                             let inner = self.unwrap_call_arg(a);
                             if let Some(aty) = self.expr_type(inner)
                                 && self.escapes_scoped_ty(aty)
                                 && !self.is_static_view_root(inner)
                             {
+                                // Passing a non-Copy value by explicit `in` borrow to an outer receiver
+                                // (e.g. `renderer.render(tree, viewport)` where `in tree: UiTree`) cannot
+                                // transfer or copy ownership of `tree` into the receiver.
+                                let borrowed_non_copy = !self.is_copy_in_fn(aty)
+                                    && callee_params.is_some_and(|ps| {
+                                        ps.get(arg_idx + 1)
+                                            .is_some_and(|p| p.mode == crate::types::header::Mode::In)
+                                    });
+                                if borrowed_non_copy {
+                                    continue;
+                                }
                                 let arg_is_outer = self.root_decl(inner).is_some_and(|(ad, _, api)| {
                                     self.is_outer_decl(ad, api, body_start, body_end)
                                 });

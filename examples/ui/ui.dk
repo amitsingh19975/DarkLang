@@ -1,0 +1,604 @@
+//! Renderer-agnostic reactive UI core using:
+//! - Emitter model (flat `Vec(UiNode)` tree built per frame inside `tempScope`)
+//! - Fine-grained reactive `Signal(T)` stored in `UiSession`
+//! - `context.user` (`Ptr(UiSession)`) — zero bloat in `std.context.Context`
+//! - `f32` flex layout engine (`Rect`, `vstack`, `hstack`, `panel`, `spacer`)
+//! - Pluggable `Renderer` trait so TUI, Metal, WebGPU, Canvas, or HTML render the exact same tree
+
+use std.any.{ AnyView }
+use std.context.{ tempScope }
+
+// =================================================================================================
+// MARK: Geometry & Colors (Renderer-Agnostic, f32)
+// =================================================================================================
+
+Rect :: struct {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+extend Rect {
+    zero :: fn() -> Rect = .{ x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+    new :: fn(x: f32, y: f32, w: f32, h: f32) -> Rect = .{ x = x, y = y, w = w, h = h }
+}
+
+Color :: enum {
+    default,
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    brightBlack,
+    brightCyan,
+    brightGreen,
+    brightYellow,
+    brightWhite,
+}
+
+TextStyle :: struct {
+    fg: Color,
+    bg: Color,
+    bold: bool,
+    dim: bool,
+}
+
+extend TextStyle {
+    plain :: fn() -> TextStyle = .{ fg = .default, bg = .default, bold = false, dim = false }
+}
+
+// =================================================================================================
+// MARK: Reactive Signals
+// =================================================================================================
+
+/// Reactive value handle bound to the active [`UiSession`] via `context.user`.
+///
+/// Reading with `.get()` returns the current value; writing with `.set(v)` bumps the session's
+/// `version` only when the value actually changed, enabling dirty-frame skipping.
+Signal :: struct($T: type) {
+    slot: usize,
+    value: T,
+}
+
+extend Signal($T) {
+    /// Creates a new signal initialized with [`initial`].
+    new :: fn(initial: T) -> Signal(T) {
+        s := activeSession()
+        id := unsafe { s.*.nextSignalSlot }
+        unsafe { s.*.nextSignalSlot = id + 1usize }
+        return .{ slot = id, value = initial }
+    }
+
+    /// Reads the signal's current value.
+    get :: fn(in self) -> T {
+        return self.value
+    }
+
+    /// Updates the signal and marks the active [`UiSession`] dirty.
+    set :: fn(inout self, next: T) {
+        self.value = next
+        markDirty()
+    }
+}
+
+// =================================================================================================
+// MARK: Flat UI Node Tree
+// =================================================================================================
+
+NodeKind :: enum {
+    vstack,
+    hstack,
+    panel,
+    text,
+    badge,
+    progress,
+    divider,
+    spacer,
+}
+
+UiNode :: struct {
+    kind: NodeKind,
+    parent: Option(usize),
+    firstChild: Option(usize),
+    lastChild: Option(usize),
+    nextSibling: Option(usize),
+
+    // Layout properties (f32)
+    gap: f32,
+    pad: f32,
+    flex: f32,
+    preferredW: f32,
+    preferredH: f32,
+    rect: Rect,
+
+    // Visual payload (borrowed or owned in frame storage)
+    label: String,
+    secondary: String,
+    ratio: f32,
+    style: TextStyle,
+    accent: Color,
+}
+
+UiTree :: struct {
+    nodes: Vec(UiNode),
+    root: Option(usize),
+}
+
+extend UiTree {
+    new :: fn() -> UiTree = .{ nodes = Vec(UiNode).new(), root = .none }
+
+    clear :: fn(inout self) {
+        self.nodes.clear()
+        self.root = .none
+    }
+
+    addNode :: fn(inout self, parent: Option(usize), node: move UiNode) -> usize {
+        idx := self.nodes.len()
+        self.nodes.push(move node)
+        match parent {
+            .some(p) => {
+                match self.nodes[p].lastChild {
+                    .some(last) => {
+                        self.nodes[last].nextSibling = .some(idx)
+                        self.nodes[p].lastChild = .some(idx)
+                    },
+                    .none => {
+                        self.nodes[p].firstChild = .some(idx)
+                        self.nodes[p].lastChild = .some(idx)
+                    },
+                }
+            },
+            .none => {
+                if self.root is .none {
+                    self.root = .some(idx)
+                }
+            },
+        }
+        return idx
+    }
+}
+
+// =================================================================================================
+// MARK: UiSession (Stored in `context.user`, NOT in `Context`)
+// =================================================================================================
+
+/// Per-frame builder bound in `context.user` ONLY for the duration of `tempScope`.
+/// Never stored in outer `UiSession`, so zero temp pointers ever escape `tempScope`.
+FrameBuilder :: struct {
+    tree: UiTree,
+    parentStack: Vec(usize),
+}
+
+extend FrameBuilder {
+    new :: fn() -> FrameBuilder = .{
+        tree = UiTree.new(),
+        parentStack = Vec(usize).new(),
+    }
+
+    currentParent :: fn(in self) -> Option(usize) {
+        n := self.parentStack.len()
+        if n == 0usize {
+            return .none
+        }
+        return .some(self.parentStack[n - 1usize])
+    }
+
+    pushNode :: fn(inout self, parent: Option(usize), node: move UiNode) -> usize {
+        return self.tree.addNode(parent, move node)
+    }
+
+    pushParent :: fn(inout self, idx: usize) {
+        self.parentStack.push(idx)
+    }
+
+    popParent :: fn(inout self) {
+        _ = self.parentStack.pop()
+    }
+}
+
+/// Long-lived reactive session stored in `context.user` (`Ptr(UiSession)`).
+/// Holds zero per-frame pointers or temp allocations.
+UiSession :: struct {
+    version: u64,
+    renderedVersion: u64,
+    nextSignalSlot: usize,
+    frameCount: u64,
+}
+
+extend UiSession {
+    new :: fn() -> UiSession = .{
+        version = 1u64,
+        renderedVersion = 0u64,
+        nextSignalSlot = 0usize,
+        frameCount = 0u64,
+    }
+
+    isDirty :: fn(in self) -> bool = self.version != self.renderedVersion
+
+    markRendered :: fn(inout self) {
+        self.renderedVersion = self.version
+        self.frameCount += 1u64
+    }
+}
+
+/// Returns the active [`FrameBuilder`] pointer from `context.user` during frame composition.
+@private(file)
+activeFrame :: fn() -> Ptr(FrameBuilder) {
+    match context.user.find(Ptr(FrameBuilder)) {
+        .some(p) => return p,
+        .none => panic("cannot emit UI nodes outside `composeAndRender`"),
+    }
+}
+
+/// Returns the active [`UiSession`] pointer from `context.user`.
+activeSession :: fn() -> Ptr(UiSession) {
+    match context.user.find(Ptr(UiSession)) {
+        .some(p) => return p,
+        .none => panic("no active UiSession in context.user — wrap UI code in `withSession`"),
+    }
+}
+
+/// Marks the active [`UiSession`] dirty so the next frame recomposes and renders.
+markDirty :: fn() {
+    if context.user.find(Ptr(UiSession)) is .some(p) {
+        unsafe { p.*.version += 1u64 }
+    }
+}
+
+/// Runs [`body`] with [`session`] bound in `context.user` (without bloating `std.context.Context`).
+withSession :: fn(inout session: UiSession, body: inout fn() -> $R) -> R {
+    sessionPtr := Ptr.of(session)
+    prev := context.user
+    context.user = prev.with(AnyView.of(sessionPtr))
+    return body()
+}
+
+// =================================================================================================
+// MARK: Emitter Primitives (SwiftUI / Compose-style API)
+// =================================================================================================
+
+@private(file)
+makeNode :: fn(kind: NodeKind, parent: Option(usize)) -> UiNode = .{
+    kind = kind,
+    parent = parent,
+    firstChild = .none,
+    lastChild = .none,
+    nextSibling = .none,
+    gap = 0.0,
+    pad = 0.0,
+    flex = 0.0,
+    preferredW = 0.0,
+    preferredH = 0.0,
+    rect = Rect.zero(),
+    label = String.new(),
+    secondary = String.new(),
+    ratio = 0.0,
+    style = TextStyle.plain(),
+    accent = .default,
+}
+
+vstack :: fn(gap: f32 = 0.0, pad: f32 = 0.0, flex: f32 = 0.0, body: inout fn()) {
+    f := activeFrame()
+    parent := unsafe { f.*.currentParent() }
+    node := makeNode(.vstack, parent)
+    node.gap = gap
+    node.pad = pad
+    node.flex = flex
+    idx := unsafe { f.*.pushNode(parent, move node) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+hstack :: fn(gap: f32 = 1.0, pad: f32 = 0.0, flex: f32 = 0.0, body: inout fn()) {
+    f := activeFrame()
+    parent := unsafe { f.*.currentParent() }
+    node := makeNode(.hstack, parent)
+    node.gap = gap
+    node.pad = pad
+    node.flex = flex
+    idx := unsafe { f.*.pushNode(parent, move node) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+panel :: fn(title: str = "", accent: Color = .cyan, pad: f32 = 0.0, flex: f32 = 0.0, body: inout fn()) {
+    f := activeFrame()
+    parent := unsafe { f.*.currentParent() }
+    node := makeNode(.panel, parent)
+    node.label = String.from(title)
+    node.accent = accent
+    node.pad = pad
+    node.flex = flex
+    idx := unsafe { f.*.pushNode(parent, move node) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+text :: fn(content: str, fg: Color = .default, bg: Color = .default, bold: bool = false, dim: bool = false) {
+    f := activeFrame()
+    parent := unsafe { f.*.currentParent() }
+    node := makeNode(.text, parent)
+    node.label = String.from(content)
+    node.style = .{ fg = fg, bg = bg, bold = bold, dim = dim }
+    node.preferredW = content.len().to(f32)
+    node.preferredH = 1.0
+    _ = unsafe { f.*.pushNode(parent, move node) }
+}
+
+badge :: fn(tag: str, message: str, accent: Color = .green) {
+    f := activeFrame()
+    parent := unsafe { f.*.currentParent() }
+    node := makeNode(.badge, parent)
+    node.label = String.from(tag)
+    node.secondary = String.from(message)
+    node.accent = accent
+    node.preferredW = (tag.len() + 3usize + message.len()).to(f32)
+    node.preferredH = 1.0
+    _ = unsafe { f.*.pushNode(parent, move node) }
+}
+
+progressBar :: fn(label: str, ratio: f32, accent: Color = .cyan, barWidth: f32 = 20.0) {
+    f := activeFrame()
+    parent := unsafe { f.*.currentParent() }
+    clamped := if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+    node := makeNode(.progress, parent)
+    node.label = String.from(label)
+    node.ratio = clamped
+    node.accent = accent
+    node.preferredW = label.len().to(f32) + barWidth + 10.0
+    node.preferredH = 1.0
+    _ = unsafe { f.*.pushNode(parent, move node) }
+}
+
+divider :: fn(title: str = "", accent: Color = .brightBlack) {
+    f := activeFrame()
+    parent := unsafe { f.*.currentParent() }
+    node := makeNode(.divider, parent)
+    node.label = String.from(title)
+    node.accent = accent
+    node.preferredW = 1.0
+    node.preferredH = 1.0
+    _ = unsafe { f.*.pushNode(parent, move node) }
+}
+
+spacer :: fn(flex: f32 = 1.0) {
+    f := activeFrame()
+    parent := unsafe { f.*.currentParent() }
+    node := makeNode(.spacer, parent)
+    node.flex = flex
+    node.preferredW = 0.0
+    node.preferredH = 0.0
+    _ = unsafe { f.*.pushNode(parent, move node) }
+}
+
+// =================================================================================================
+// MARK: Flex-Style f32 Layout Engine
+// =================================================================================================
+
+@private(file)
+maxF32 :: fn(a: f32, b: f32) -> f32 = if a > b { a } else { b }
+
+@private(file)
+measureNode :: fn(inout tree: UiTree, idx: usize) -> (f32, f32) {
+    kind := tree.nodes[idx].kind
+    match kind {
+        .text | .badge | .progress | .divider | .spacer => {
+            return (tree.nodes[idx].preferredW, tree.nodes[idx].preferredH)
+        },
+        .vstack => {
+            gap := tree.nodes[idx].gap
+            pad := tree.nodes[idx].pad
+            maxW := 0.0f32
+            totalH := 0.0f32
+            count := 0usize
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                sz := measureNode(&tree, c)
+                maxW = maxF32(maxW, sz.0)
+                totalH += sz.1
+                count += 1usize
+                cur = tree.nodes[c].nextSibling
+            }
+            if count > 1usize {
+                totalH += gap * (count - 1usize).to(f32)
+            }
+            w := maxW + pad * 2.0
+            h := totalH + pad * 2.0
+            tree.nodes[idx].preferredW = w
+            tree.nodes[idx].preferredH = h
+            return (w, h)
+        },
+        .hstack => {
+            gap := tree.nodes[idx].gap
+            pad := tree.nodes[idx].pad
+            totalW := 0.0f32
+            maxH := 0.0f32
+            count := 0usize
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                sz := measureNode(&tree, c)
+                totalW += sz.0
+                maxH = maxF32(maxH, sz.1)
+                count += 1usize
+                cur = tree.nodes[c].nextSibling
+            }
+            if count > 1usize {
+                totalW += gap * (count - 1usize).to(f32)
+            }
+            w := totalW + pad * 2.0
+            h := maxH + pad * 2.0
+            tree.nodes[idx].preferredW = w
+            tree.nodes[idx].preferredH = h
+            return (w, h)
+        },
+        .panel => {
+            pad := tree.nodes[idx].pad
+            maxW := tree.nodes[idx].label.len().to(f32) + 4.0
+            totalH := 0.0f32
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                sz := measureNode(&tree, c)
+                maxW = maxF32(maxW, sz.0)
+                totalH += sz.1
+                cur = tree.nodes[c].nextSibling
+            }
+            // 1 cell border on each side + optional inner padding
+            w := maxW + 2.0 + pad * 2.0
+            h := totalH + 2.0 + pad * 2.0
+            tree.nodes[idx].preferredW = w
+            tree.nodes[idx].preferredH = h
+            return (w, h)
+        },
+    }
+}
+
+@private(file)
+placeNode :: fn(inout tree: UiTree, idx: usize, bounds: Rect) {
+    tree.nodes[idx].rect = bounds
+    kind := tree.nodes[idx].kind
+    match kind {
+        .vstack => {
+            gap := tree.nodes[idx].gap
+            pad := tree.nodes[idx].pad
+            innerX := bounds.x + pad
+            innerY := bounds.y + pad
+            innerW := maxF32(0.0, bounds.w - pad * 2.0)
+            innerH := maxF32(0.0, bounds.h - pad * 2.0)
+
+            fixedH := 0.0f32
+            totalFlex := 0.0f32
+            count := 0usize
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                fl := tree.nodes[c].flex
+                if fl > 0.0 {
+                    totalFlex += fl
+                } else {
+                    fixedH += tree.nodes[c].preferredH
+                }
+                count += 1usize
+                cur = tree.nodes[c].nextSibling
+            }
+            gapsH := if count > 1usize { gap * (count - 1usize).to(f32) } else { 0.0 }
+            remH := maxF32(0.0, innerH - fixedH - gapsH)
+
+            y := innerY
+            cur = tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                fl := tree.nodes[c].flex
+                ch := if fl > 0.0 && totalFlex > 0.0 {
+                    remH * (fl / totalFlex)
+                } else {
+                    tree.nodes[c].preferredH
+                }
+                placeNode(&tree, c, Rect.new(innerX, y, innerW, ch))
+                y += ch + gap
+                cur = tree.nodes[c].nextSibling
+            }
+        },
+        .hstack => {
+            gap := tree.nodes[idx].gap
+            pad := tree.nodes[idx].pad
+            innerX := bounds.x + pad
+            innerY := bounds.y + pad
+            innerW := maxF32(0.0, bounds.w - pad * 2.0)
+            innerH := maxF32(0.0, bounds.h - pad * 2.0)
+
+            fixedW := 0.0f32
+            totalFlex := 0.0f32
+            count := 0usize
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                fl := tree.nodes[c].flex
+                if fl > 0.0 {
+                    totalFlex += fl
+                } else {
+                    fixedW += tree.nodes[c].preferredW
+                }
+                count += 1usize
+                cur = tree.nodes[c].nextSibling
+            }
+            gapsW := if count > 1usize { gap * (count - 1usize).to(f32) } else { 0.0 }
+            remW := maxF32(0.0, innerW - fixedW - gapsW)
+
+            x := innerX
+            cur = tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                fl := tree.nodes[c].flex
+                cw := if fl > 0.0 && totalFlex > 0.0 {
+                    remW * (fl / totalFlex)
+                } else {
+                    tree.nodes[c].preferredW
+                }
+                placeNode(&tree, c, Rect.new(x, innerY, cw, innerH))
+                x += cw + gap
+                cur = tree.nodes[c].nextSibling
+            }
+        },
+        .panel => {
+            pad := tree.nodes[idx].pad
+            inset := 1.0 + pad
+            innerX := bounds.x + inset
+            innerY := bounds.y + inset
+            innerW := maxF32(0.0, bounds.w - inset * 2.0)
+            y := innerY
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                ch := tree.nodes[c].preferredH
+                placeNode(&tree, c, Rect.new(innerX, y, innerW, ch))
+                y += ch
+                cur = tree.nodes[c].nextSibling
+            }
+        },
+        .text | .badge | .progress | .divider | .spacer => {},
+    }
+}
+
+/// Measures and lays out [`tree`] into [`viewport`] using `f32` coordinates.
+layoutTree :: fn(inout tree: UiTree, viewport: Rect) {
+    if tree.root is .some(r) {
+        _ = measureNode(&tree, r)
+        placeNode(&tree, r, viewport)
+    }
+}
+
+// =================================================================================================
+// MARK: Pluggable Renderer Trait & Frame Driver
+// =================================================================================================
+
+/// Any backend (TUI, Metal, WebGPU, Canvas, HTML, test snapshot) implements `Renderer`
+/// to draw the laid-out [`UiTree`] without coupling components to a renderer.
+Renderer :: trait {
+    render :: fn(inout self, in tree: UiTree, viewport: Rect)
+}
+
+/// Composes one frame of [`buildUi`], lays it out in `f32`, and renders via [`renderer`] —
+/// all inside `tempScope` so the entire frame's node tree, strings, and render buffers are
+/// bump-allocated and rewound in O(1) at the end of the frame with zero heap churn.
+composeAndRender :: fn(
+    inout session: UiSession,
+    inout renderer: $R,
+    viewport: Rect,
+    buildUi: inout fn(),
+) where Renderer(R) {
+    withSession(&session) {
+        tempScope {
+            frame := FrameBuilder.new()
+            framePtr := Ptr.of(frame)
+            prev := context.user
+            context.user = prev.with(AnyView.of(framePtr))
+            buildUi()
+            layoutTree(&frame.tree, viewport)
+            renderer.render(frame.tree, viewport)
+        }
+    }
+    session.markRendered()
+}

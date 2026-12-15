@@ -84,14 +84,53 @@ pub(super) fn convert(
     if crate::vm::emu::convert(ctx, module, op, emit)? {
         return Ok(true);
     }
+    let op_name = module.get_string(module.op(op).name);
     // MLIR has no `arith.scaleb`: x · 2ᵉ is the intrinsic `ldexp`
-    if module.get_string(module.op(op).name) == "arith.scaleb" {
+    if op_name == "arith.scaleb" {
         use crate::parser::ir::mlir::{operands_of, result_type};
         let operands = operands_of(module, op);
         let ty = result_type(module, op, 0).ok_or("no result")?;
         let made = emit.op("llvm.intr.ldexp", &operands, &[ty], vec![]);
         emit.replace_with(&made);
         return Ok(true);
+    }
+    // MLIR `arith.uitofp` / `arith.sitofp` / `arith.fptoui` / `arith.fptosi` require a
+    // signless fixed-width integer, not `index`. Bridge `index` through pointer-width int.
+    if matches!(op_name, "arith.uitofp" | "arith.sitofp") {
+        use crate::parser::ir::{
+            mlir::{operands_of, result_type},
+            types::Type,
+        };
+        let src_val = module.op(op).operands.first().map(|u| u.value);
+        if let Some(sv) = src_val
+            && matches!(ctx.get_type(module.value(sv).ty.base()), Some(Type::Index))
+        {
+            let operands = operands_of(module, op);
+            let dst_ty = result_type(module, op, 0).ok_or("no result")?;
+            let int_ty = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+            let idx_cast = if op_name == "arith.uitofp" { "arith.index_castui" } else { "arith.index_cast" };
+            let as_int = emit.op(idx_cast, &operands, &[int_ty], vec![]);
+            let made = emit.op(op_name, &as_int, &[dst_ty], vec![]);
+            emit.replace_with(&made);
+            return Ok(true);
+        }
+    }
+    if matches!(op_name, "arith.fptoui" | "arith.fptosi") {
+        use crate::parser::ir::{
+            mlir::{operands_of, result_type},
+            types::Type,
+        };
+        if let Some(dst_ty) = result_type(module, op, 0)
+            && matches!(ctx.get_type(dst_ty.base()), Some(Type::Index))
+        {
+            let operands = operands_of(module, op);
+            let int_ty = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+            let as_int = emit.op(op_name, &operands, &[int_ty], vec![]);
+            let idx_cast = if op_name == "arith.fptoui" { "arith.index_castui" } else { "arith.index_cast" };
+            let made = emit.op(idx_cast, &as_int, &[dst_ty], vec![]);
+            emit.replace_with(&made);
+            return Ok(true);
+        }
     }
     Ok(false)
 }

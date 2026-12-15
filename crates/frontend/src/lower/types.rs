@@ -480,11 +480,27 @@ impl<'a> FnCx<'a> {
             if self.param_by_ptr(i as u16) {
                 any = true;
                 let eff_mode = self.inst_param_mode(p);
+                let pty_opt = self.solve(p.ty, i).ok();
+                let is_str = pty_opt.is_some_and(|pty| {
+                    self.s.well_known.default_string.is_some_and(|ds| {
+                        matches!(
+                            self.s.entities.header(ds),
+                            Some(Header::Constant(crate::comptime::value::CtValue::Type(t))) if *t == pty
+                        ) || matches!(
+                            self.s.types.get(pty),
+                            crate::types::ty::Type::Nominal { entity, .. } if *entity == ds
+                        )
+                    })
+                });
                 let attr_name = if eff_mode == Mode::Out
-                    && self.solve(p.ty, i).is_ok_and(|pty| crate::check::Checker::is_slice_ty(self.s, pty))
+                    && pty_opt.is_some_and(|pty| crate::check::Checker::is_slice_ty(self.s, pty))
                 {
                     // `dst: out []T` passes an initialized slice header `(ptr, len)` whose *elements* are uninitialized.
                     "mut"
+                } else if eff_mode == Mode::Move && is_str {
+                    // `str` is an immutable UTF-8 view (`memref<?xi8>`): generic `move $T` instantiated
+                    // with `str` (e.g. `From(str).from(value: move str)`) still only reads the slice.
+                    "borrow"
                 } else {
                     mode_attr(eff_mode)
                 };
@@ -516,11 +532,27 @@ impl<'a> FnCx<'a> {
                 // `func/mlir.rs` forward its verified hints onto the unpacked aligned-pointer argument.
                 any = true;
                 let eff_mode = self.inst_param_mode(p);
+                let pty_opt = self.solve(p.ty, i).ok();
+                let is_str = pty_opt.is_some_and(|pty| {
+                    self.s.well_known.default_string.is_some_and(|ds| {
+                        matches!(
+                            self.s.entities.header(ds),
+                            Some(Header::Constant(crate::comptime::value::CtValue::Type(t))) if *t == pty
+                        ) || matches!(
+                            self.s.types.get(pty),
+                            crate::types::ty::Type::Nominal { entity, .. } if *entity == ds
+                        )
+                    })
+                });
                 let attr_name = if eff_mode == Mode::Out
-                    && self.solve(p.ty, i).is_ok_and(|pty| crate::check::Checker::is_slice_ty(self.s, pty))
+                    && pty_opt.is_some_and(|pty| crate::check::Checker::is_slice_ty(self.s, pty))
                 {
                     // `dst: out []T` passes an initialized slice header `(ptr, len)` whose *elements* are uninitialized.
                     "mut"
+                } else if eff_mode == Mode::Move && is_str {
+                    // `str` is an immutable UTF-8 view (`memref<?xi8>`): generic `move $T` instantiated
+                    // with `str` (e.g. `From(str).from(value: move str)`) still only reads the slice.
+                    "borrow"
                 } else {
                     mode_attr(eff_mode)
                 };

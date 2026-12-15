@@ -1,0 +1,113 @@
+//! Reactive Emitter + Signals UI demo (renderer-agnostic components + TuiRenderer).
+//!
+//! Highlights:
+//! - `UiSession` lives in `context.user` (`Ptr(UiSession)`) — zero bloat in `std.context.Context`
+//! - Per-frame `UiTree` + strings + render canvas live inside `tempScope` (O(1) rewind per frame)
+//! - Fine-grained `Signal(T)` triggers recomposition only when state changes
+//! - Components emit pure `f32` layout nodes; `TuiRenderer` implements `Renderer` on top of `std.term`
+//!
+//! Run with:
+//!   cd examples/ui && dark run
+
+use std.context.{ dropDefaultTempAllocator }
+use .ui.{
+    UiSession,
+    Signal,
+    withSession,
+    vstack,
+    hstack,
+    panel,
+    text,
+    badge,
+    progressBar,
+    divider,
+    spacer,
+}
+use .tui_renderer.{ TuiEvent, runTui }
+
+main :: fn() {
+    session := UiSession.new()
+
+    // Create reactive signals bound to `session` via `context.user`
+    count := withSession(&session) { Signal(i64).new(42i64) }
+    cpu := withSession(&session) { Signal(f32).new(0.64f32) }
+    mem := withSession(&session) { Signal(f32).new(0.38f32) }
+    paused := withSession(&session) { Signal(bool).new(false) }
+
+    runTui(
+        &session,
+        buildUi = {
+            c := count.get()
+            cpuVal := cpu.get()
+            memVal := mem.get()
+            isPaused := paused.get()
+
+            vstack(gap = 1.0) {
+                panel(title = "Dark UI  •  Emitter + Signals + context.user + tempScope", accent = .cyan) {
+                    text("Renderer-agnostic f32 layout tree; zero bloat in std.context.Context", bold = true)
+                    if isPaused {
+                        text("PAUSED  •  Press [Space] to resume, [+/-] counter, [q] quit", fg = .yellow)
+                    } else {
+                        text("LIVE    •  Press [+/-] counter, [Space] pause, [q] quit", dim = true)
+                    }
+                }
+
+                hstack(gap = 2.0) {
+                    panel(title = "Reactive Signals", accent = .green, flex = 1.0) {
+                        counterMsg := f"counter = {c}"
+                        badge("SIGNAL", counterMsg.view(), accent = .green)
+                        badge("FRAME ", "tempScope rewound in O(1)", accent = .cyan)
+                        text("Only dirty frames recompose", dim = true)
+                    }
+
+                    panel(title = "Telemetry (f32)", accent = .magenta, flex = 1.0) {
+                        progressBar("CPU", cpuVal, accent = .cyan)
+                        progressBar("MEM", memVal, accent = .yellow)
+                        progressBar("TMP", 0.12f32, accent = .green)
+                    }
+                }
+
+                divider(title = "Pluggable Renderer", accent = .brightBlack)
+                hstack(gap = 1.0) {
+                    badge("BACKEND", "TuiRenderer (std.term)", accent = .yellow)
+                    spacer()
+                    text("Swap Metal / WebGPU via `Renderer`", dim = true)
+                }
+            }
+        },
+        onEvent = { |ev|
+            match ev {
+                .key(k) => match k {
+                    .char('q') | .char('Q') | .esc => return false,
+                    .char('+') | .char('=') | .up => {
+                        withSession(&session) {
+                            count.set(count.get() + 1i64)
+                        }
+                    },
+                    .char('-') | .down => {
+                        withSession(&session) {
+                            count.set(count.get() - 1i64)
+                        }
+                    },
+                    .char(' ') => {
+                        withSession(&session) {
+                            paused.set(!paused.get())
+                        }
+                    },
+                    _ => {},
+                },
+                .tick => {
+                    if !paused.get() {
+                        withSession(&session) {
+                            nextCpu := cpu.get() + 0.03f32
+                            cpu.set(if nextCpu > 0.95f32 { 0.25f32 } else { nextCpu })
+                        }
+                    }
+                },
+            }
+            return true
+        },
+    )
+
+    dropDefaultTempAllocator()
+}
