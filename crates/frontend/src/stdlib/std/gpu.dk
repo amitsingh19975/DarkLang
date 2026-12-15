@@ -1,0 +1,952 @@
+//! GPU compute kernels, device discovery, memory buffers, and synchronization.
+//!
+//! Normal Dark functions (`fn`) are portable and run identically on CPU and GPU.
+//! GPU-only functions that call device intrinsics ([`threadId`], [`globalId`],
+//! [`shared`], [`barrier`], [`allReduce`], [`subgroupReduce`], [`shuffle`], [`mma`])
+//! are declared with `fn.gpu`. Calling a `fn.gpu` function outside `fn.gpu` or
+//! [`launch`] is a compile-time error (`E362`).
+//!
+//! # Examples
+//!
+//! Launching a 1D kernel that calls both a `fn.gpu` kernel and a portable `fn` helper:
+//!
+//! ```dark check
+//! gpu :: use std.gpu
+//!
+//! fmaStep :: fn(a: f32, x: f32, y: f32) -> f32 = a * x + y
+//!
+//! saxpy :: fn.gpu(a: f32, x: in []f32, y: inout []f32) {
+//!     i := gpu.globalId(.x)
+//!     if i < y.len() {
+//!         y[i] = fmaStep(a, x[i], y[i])
+//!     }
+//! }
+//!
+//! runSaxpy :: fn(a: f32, x: in []f32, y: inout []f32) {
+//!     threads: usize = 64
+//!     blocks := (y.len() + threads - 1) / threads
+//!     gpu.launch(blocks = blocks, threads = threads) {
+//!         saxpy(a, x, &y)
+//!     }
+//! }
+//! ```
+//!
+//! Querying available GPU hardware at runtime:
+//!
+//! ```dark check
+//! gpu :: use std.gpu
+//!
+//! hasMetalMma :: fn() -> bool {
+//!     if gpu.defaultDevice() is .some(dev) {
+//!         info := dev.info()
+//!         return info.backend == .metal && info.hasMma
+//!     }
+//!     return false
+//! }
+//! ```
+
+use.syntax std.core.syntax
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.mem.{ sizeOf, zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.string.{ String }
+
+// =============================================================================
+// Device discovery & capabilities
+// =============================================================================
+
+/// Execution backend reported by a GPU [`Device`].
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// isAppleGpu :: fn(info: in gpu.DeviceInfo) -> bool = info.backend == .metal
+/// ```
+Backend :: enum {
+    /// Backend is unspecified or CPU fallback.
+    unknown,
+    /// Apple Metal (`air64`).
+    metal,
+    /// NVIDIA CUDA (`nvptx64`).
+    cuda,
+    /// Khronos Vulkan / SPIR-V.
+    vulkan,
+    /// AMD ROCm (`amdgcn`).
+    rocm,
+    /// WebGPU (`wgpu`).
+    webgpu,
+}
+
+extend Backend: PartialEq {
+    eq :: fn(in self, other: in Self) -> bool = match (self, other) {
+        (.unknown, .unknown) => true,
+        (.metal, .metal) => true,
+        (.cuda, .cuda) => true,
+        (.vulkan, .vulkan) => true,
+        (.rocm, .rocm) => true,
+        (.webgpu, .webgpu) => true,
+        _ => false,
+    }
+}
+
+extend Backend: Eq {}
+
+/// Hardware category of a GPU [`Device`].
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// isDiscrete :: fn(info: in gpu.DeviceInfo) -> bool = info.kind == .discrete
+/// ```
+DeviceKind :: enum {
+    /// Device kind could not be determined.
+    unknown,
+    /// Dedicated discrete GPU with separate VRAM.
+    discrete,
+    /// Integrated GPU sharing system memory with the CPU.
+    integrated,
+    /// Software / CPU-emulated compute device.
+    cpu,
+    /// Virtualized GPU device.
+    virtual,
+}
+
+extend DeviceKind: PartialEq {
+    eq :: fn(in self, other: in Self) -> bool = match (self, other) {
+        (.unknown, .unknown) => true,
+        (.discrete, .discrete) => true,
+        (.integrated, .integrated) => true,
+        (.cpu, .cpu) => true,
+        (.virtual, .virtual) => true,
+        _ => false,
+    }
+}
+
+extend DeviceKind: Eq {}
+
+/// Handle to an available GPU device registered with the runtime.
+///
+/// Obtain a handle via [`defaultDevice`] or [`device`], then call [`Device.info`]
+/// to inspect its capabilities.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// maxThreads :: fn() -> u32 {
+///     return match gpu.defaultDevice() {
+///         .some(dev) => dev.info().maxThreadsPerBlock,
+///         .none => 1,
+///     }
+/// }
+/// ```
+Device :: struct {
+    /// Zero-based device index.
+    id: u32,
+}
+
+/// Capabilities and identity of a GPU [`Device`], returned by [`Device.info`].
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// supportsUnifiedF16 :: fn(info: in gpu.DeviceInfo) -> bool =
+///     info.unifiedMemory && info.hasF16
+/// ```
+DeviceInfo :: struct {
+    /// Zero-based runtime device index.
+    id: u32,
+    /// Human-readable device name (for example `"Apple M4 Max"`).
+    name: String,
+    /// Execution backend powering this device.
+    backend: Backend,
+    /// Hardware category (`discrete`, `integrated`, `cpu`, `virtual`).
+    kind: DeviceKind,
+    /// `true` when host and device share unified physical memory.
+    unifiedMemory: bool,
+    /// Total device memory in bytes (`0` if unknown).
+    totalMemory: u64,
+    /// Maximum total threads allowed in a single block.
+    maxThreadsPerBlock: u32,
+    /// Maximum threads per block along `(x, y, z)`.
+    maxBlockDim: (u32, u32, u32),
+    /// Maximum blocks per grid along `(x, y, z)`.
+    maxGridDim: (u32, u32, u32),
+    /// Maximum block-shared memory per block in bytes.
+    sharedMemPerBlock: u32,
+    /// Hardware subgroup / warp / wavefront width in threads.
+    subgroupSize: u32,
+    /// Number of compute units / streaming multiprocessors.
+    computeUnits: u32,
+    /// `true` if native `f16` arithmetic is supported.
+    hasF16: bool,
+    /// `true` if native `f64` arithmetic is supported.
+    hasF64: bool,
+    /// `true` if hardware matrix multiply-accumulate (`mma`) is supported.
+    hasMma: bool,
+}
+
+@private(file)
+@inline(.always)
+devicePropRaw :: fn(idx: usize, $prop: str) -> i64 {
+    return #ir(%i = idx, #p = prop) -> i64 {
+        %v = gpu.device_prop %i {prop = #p} : i64
+        scf.yield %v : i64
+    }
+}
+
+@private(file)
+@inline(.always)
+deviceNameRaw :: fn(idx: usize, buf: Ptr(u8), cap: usize) -> usize {
+    return #ir(%i = idx, %b = buf, %c = cap) -> usize {
+        %n = gpu.device_name %i, %b, %c
+        scf.yield %n : index
+    }
+}
+
+/// Returns the number of GPU devices available to the runtime.
+///
+/// Returns `0` when no hardware GPU is registered and kernels run on the CPU fallback.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// count :: fn() -> u32 = gpu.deviceCount()
+/// ```
+@inline
+deviceCount :: fn() -> u32 {
+    n: usize = #ir() -> usize {
+        %c = gpu.device_count
+        scf.yield %c : index
+    }
+    return n.to(u32)
+}
+
+/// Returns `true` when at least one hardware GPU device is available.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// shouldOffload :: fn(n: usize) -> bool = gpu.available() && n >= 4096
+/// ```
+@inline
+available :: fn() -> bool = deviceCount() > 0
+
+/// Returns the GPU [`Device`] at zero-based index `id`, or `.none` if out of range.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// secondGpu :: fn() -> bool = gpu.device(1) is .some(_)
+/// ```
+@inline
+device :: fn(id: u32) -> Option(Device) {
+    if id < deviceCount() {
+        return .some(.{ id = id })
+    }
+    return .none
+}
+
+/// Returns the default (first) GPU [`Device`], or `.none` when running on CPU fallback only.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// subgroupWidth :: fn() -> u32 {
+///     if gpu.defaultDevice() is .some(dev) {
+///         return dev.info().subgroupSize
+///     }
+///     return 1
+/// }
+/// ```
+@inline
+defaultDevice :: fn() -> Option(Device) = device(0)
+
+extend Device {
+    /// Queries static capabilities and metadata for this GPU device.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// gpu :: use std.gpu
+    ///
+    /// pickBlockSize :: fn(dev: in gpu.Device) -> usize {
+    ///     info := dev.info()
+    ///     return if info.maxThreadsPerBlock >= 256 { 256 } else { info.maxThreadsPerBlock.to(usize) }
+    /// }
+    /// ```
+    info :: fn(in self) -> DeviceInfo {
+        idx := self.id.to(usize)
+        backend := match devicePropRaw(idx, "backend") {
+            1 => Backend.metal,
+            2 => Backend.cuda,
+            3 => Backend.vulkan,
+            4 => Backend.rocm,
+            5 => Backend.webgpu,
+            _ => Backend.unknown,
+        }
+        kind := match devicePropRaw(idx, "kind") {
+            1 => DeviceKind.discrete,
+            2 => DeviceKind.integrated,
+            3 => DeviceKind.cpu,
+            4 => DeviceKind.virtual,
+            _ => DeviceKind.unknown,
+        }
+        buf: [256]u8 = unsafe { zeroed([256]u8) }
+        total := deviceNameRaw(idx, buf.asPtr(), 256)
+        n := if total < 256 { total } else { 256 }
+        name := unsafe { String.fromBytesUnchecked(buf.asSlice().sliceUnchecked(0, n)) }
+        return .{
+            id = self.id,
+            name = name,
+            backend = backend,
+            kind = kind,
+            unifiedMemory = devicePropRaw(idx, "unified_memory") != 0,
+            totalMemory = devicePropRaw(idx, "total_memory").to(u64),
+            maxThreadsPerBlock = devicePropRaw(idx, "max_threads_per_block").to(u32),
+            maxBlockDim = (
+                devicePropRaw(idx, "max_block_dim_x").to(u32),
+                devicePropRaw(idx, "max_block_dim_y").to(u32),
+                devicePropRaw(idx, "max_block_dim_z").to(u32),
+            ),
+            maxGridDim = (
+                devicePropRaw(idx, "max_grid_dim_x").to(u32),
+                devicePropRaw(idx, "max_grid_dim_y").to(u32),
+                devicePropRaw(idx, "max_grid_dim_z").to(u32),
+            ),
+            sharedMemPerBlock = devicePropRaw(idx, "shared_mem_per_block").to(u32),
+            subgroupSize = devicePropRaw(idx, "subgroup_size").to(u32),
+            computeUnits = devicePropRaw(idx, "compute_units").to(u32),
+            hasF16 = devicePropRaw(idx, "has_f16") != 0,
+            hasF64 = devicePropRaw(idx, "has_f64") != 0,
+            hasMma = devicePropRaw(idx, "has_mma") != 0,
+        }
+    }
+}
+
+// =============================================================================
+// Streams & synchronization
+// =============================================================================
+
+/// An ordered execution stream for GPU kernel launches.
+///
+/// Launches queued on the same stream execute in submission order. The stream
+/// handle is destroyed automatically when dropped.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// scaleOnStream :: fn(xs: inout []f32) {
+///     stream := gpu.Stream.new()
+///     gpu.launch(blocks = 1, threads = xs.len(), stream = stream) {
+///         i := gpu.globalId(.x)
+///         if i < xs.len() {
+///             xs[i] = xs[i] * 2.0
+///         }
+///     }
+///     stream.wait()
+/// }
+/// ```
+Stream :: struct {
+    @private(file)
+    handle: i64,
+}
+
+extend Stream {
+    /// Creates a new GPU execution stream.
+    @inline
+    new :: fn() -> Self {
+        h: i64 = #ir() -> i64 {
+            %s = gpu.create_stream : i64
+            scf.yield %s : i64
+        }
+        return .{ handle = h }
+    }
+
+    /// Blocks until all launches queued on this stream have completed.
+    @inline
+    wait :: fn(in self) {
+        wait()
+    }
+
+    /// Destroys the underlying stream handle.
+    @drop
+    @inline
+    drop :: fn(move self) {
+        #ir(%s = self.handle) -> () {
+            gpu.destroy_stream %s : i64
+        }
+    }
+}
+
+/// Blocks until every prior GPU launch has finished.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// syncAll :: fn() {
+///     gpu.wait()
+/// }
+/// ```
+@inline
+wait :: fn() {
+    #ir() -> () {
+        gpu.wait
+    }
+}
+
+// =============================================================================
+// GPU buffers
+// =============================================================================
+
+/// Owned buffer allocated for GPU kernel access.
+///
+/// Backing memory is allocated with `gpu.alloc` (or `.none` for zero-length
+/// buffers) and freed automatically via `gpu.dealloc` when dropped.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// addOne :: fn(host: in []i32, dst: inout []i32) {
+///     dev := gpu.Buf(i32).fromSlice(host)
+///     s := dev.asSlice()
+///     gpu.launch(blocks = 1, threads = dev.len()) {
+///         i := gpu.globalId(.x)
+///         if i < s.len() {
+///             s[i] = s[i] + 1
+///         }
+///     }
+///     dev.download(&dst)
+/// }
+/// ```
+Buf :: struct($T: type) {
+    @private(file)
+    ptr: Option(Ptr(T)),
+    @private(file)
+    len: usize,
+}
+
+extend Buf($T) {
+    /// Allocates a zero-initialized GPU buffer for `len` elements of `T`.
+    @inline
+    alloc :: fn(len: usize) -> Self {
+        bytes := len * sizeOf(T)
+        if bytes == 0 {
+            return .{ ptr = .none, len = len }
+        }
+        p: Ptr(T) = #ir(%b = bytes) -> Ptr(T) {
+            %p = gpu.alloc %b
+            scf.yield %p : !llvm.ptr
+        }
+        return .{ ptr = .some(p), len = len }
+    }
+
+    /// Allocates a GPU buffer of `src.len()` elements and copies `src` into it.
+    @inline
+    fromSlice :: fn(src: in Slice(T)) -> Self {
+        buf := Self.alloc(src.len())
+        buf.upload(src)
+        return buf
+    }
+
+    /// Returns the number of elements in this buffer.
+    @inline
+    len :: fn(in self) -> usize = self.len
+
+    /// Returns `true` if this buffer has length `0`.
+    @inline
+    isEmpty :: fn(in self) -> bool = self.len == 0
+
+    /// Returns the raw pointer to the buffer's first element, or a dangling pointer when empty.
+    @inline
+    asPtr :: fn(in self) -> Ptr(T) = match self.ptr {
+        .some(p) => p,
+        .none => Ptr(T).dangling(),
+    }
+
+    /// Borrows this buffer as a typed [`Slice`] for kernel access.
+    @inline
+    asSlice :: fn(in self) -> Slice(T) = match self.ptr {
+        .some(p) => unsafe { Slice(T).fromRaw(p, self.len) },
+        .none => Slice(T).empty(),
+    }
+
+    /// Copies elements from `src` into this GPU buffer (lengths must match).
+    @inline
+    upload :: fn(inout self, src: in Slice(T)) {
+        assert(src.len() == self.len, "gpu.Buf.upload: length mismatch")
+        if self.ptr is .some(dst) {
+            bytes := self.len * sizeOf(T)
+            #ir(%dst = dst, %src = src.asPtr(), %b = bytes) -> () {
+                gpu.memcpy %dst, %src, %b
+            }
+        }
+    }
+
+    /// Copies elements from this GPU buffer into `dst` (lengths must match).
+    @inline
+    download :: fn(in self, dst: inout Slice(T)) {
+        assert(dst.len() == self.len, "gpu.Buf.download: length mismatch")
+        if self.ptr is .some(src) {
+            bytes := self.len * sizeOf(T)
+            #ir(%dst = dst.asPtr(), %src = src, %b = bytes) -> () {
+                gpu.memcpy %dst, %src, %b
+            }
+        }
+    }
+
+    /// Frees the underlying GPU allocation when non-empty.
+    @drop
+    @inline
+    drop :: fn(move self) {
+        if self.ptr is .some(p) {
+            #ir(%p = p) -> () {
+                gpu.dealloc %p
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Kernel launching & GPU execution scope
+// =============================================================================
+
+/// Launches a 1D grid of `blocks` thread-blocks, each with `threads` threads.
+///
+/// The trailing closure executes once per thread. Both `gpu.*` device intrinsics
+/// and `fn.gpu` functions may be called inside the closure body.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// zeroOut :: fn(xs: inout []f32) {
+///     gpu.launch(blocks = 1, threads = xs.len()) {
+///         i := gpu.globalId(.x)
+///         if i < xs.len() {
+///             xs[i] = 0.0
+///         }
+///     }
+/// }
+/// ```
+@compiler(Gpu.launch)
+launch :: fn(blocks: usize, threads: usize, body: move fn()) {
+    body()
+}
+
+/// Launches a 3D grid of `blocks = (gx, gy, gz)` thread-blocks, each with
+/// `threads = (bx, by, bz)` threads.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// fill2D :: fn(buf: inout []i32, w: usize, h: usize) {
+///     gpu.launch(blocks = ((w + 7) / 8, (h + 7) / 8, 1), threads = (8, 8, 1)) {
+///         x := gpu.globalId(.x)
+///         y := gpu.globalId(.y)
+///         if x < w && y < h {
+///             buf[y * w + x] = (x + y).to(i32)
+///         }
+///     }
+/// }
+/// ```
+@compiler(Gpu.launch)
+launch :: fn(blocks: (usize, usize, usize), threads: (usize, usize, usize), body: move fn()) {
+    body()
+}
+
+/// Launches a 1D grid on a specific [`Stream`].
+@compiler(Gpu.launch)
+launch :: fn(blocks: usize, threads: usize, stream: in Stream, body: move fn()) {
+    body()
+}
+
+/// Launches a 3D grid on a specific [`Stream`].
+@compiler(Gpu.launch)
+launch :: fn(blocks: (usize, usize, usize), threads: (usize, usize, usize), stream: in Stream, body: move fn()) {
+    body()
+}
+
+/// Runs a host scope of GPU work and waits for all launched kernels to complete.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// doubleBuf :: fn(buf: in gpu.Buf(i32)) {
+///     gpu.run {
+///         s := buf.asSlice()
+///         gpu.launch(blocks = 1, threads = s.len()) {
+///             i := gpu.globalId(.x)
+///             if i < s.len() {
+///                 s[i] = s[i] * 2
+///             }
+///         }
+///     }
+/// }
+/// ```
+@inline
+run :: fn(body: move fn()) {
+    body()
+    wait()
+}
+
+// =============================================================================
+// Device intrinsics (`fn.gpu`: callable only inside `fn.gpu` or `gpu.launch`)
+// =============================================================================
+
+/// Returns the thread index within the current block along axis `.x`, `.y`, or `.z`.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// localIndex :: fn.gpu() -> usize = gpu.threadId(.x)
+/// ```
+@inline(.always)
+threadId :: fn.gpu(.x) -> usize = #ir() -> usize {
+    %v = gpu.thread_id {dim = "x"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+threadId :: fn.gpu(.y) -> usize = #ir() -> usize {
+    %v = gpu.thread_id {dim = "y"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+threadId :: fn.gpu(.z) -> usize = #ir() -> usize {
+    %v = gpu.thread_id {dim = "z"}
+    scf.yield %v : index
+}
+
+/// Returns the block index within the grid along axis `.x`, `.y`, or `.z`.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// blockIndex :: fn.gpu() -> usize = gpu.blockId(.x)
+/// ```
+@inline(.always)
+blockId :: fn.gpu(.x) -> usize = #ir() -> usize {
+    %v = gpu.block_id {dim = "x"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+blockId :: fn.gpu(.y) -> usize = #ir() -> usize {
+    %v = gpu.block_id {dim = "y"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+blockId :: fn.gpu(.z) -> usize = #ir() -> usize {
+    %v = gpu.block_id {dim = "z"}
+    scf.yield %v : index
+}
+
+/// Returns the number of threads per block along axis `.x`, `.y`, or `.z`.
+@inline(.always)
+blockDim :: fn.gpu(.x) -> usize = #ir() -> usize {
+    %v = gpu.block_dim {dim = "x"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+blockDim :: fn.gpu(.y) -> usize = #ir() -> usize {
+    %v = gpu.block_dim {dim = "y"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+blockDim :: fn.gpu(.z) -> usize = #ir() -> usize {
+    %v = gpu.block_dim {dim = "z"}
+    scf.yield %v : index
+}
+
+/// Returns the number of blocks in the grid along axis `.x`, `.y`, or `.z`.
+@inline(.always)
+gridDim :: fn.gpu(.x) -> usize = #ir() -> usize {
+    %v = gpu.grid_dim {dim = "x"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+gridDim :: fn.gpu(.y) -> usize = #ir() -> usize {
+    %v = gpu.grid_dim {dim = "y"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+gridDim :: fn.gpu(.z) -> usize = #ir() -> usize {
+    %v = gpu.grid_dim {dim = "z"}
+    scf.yield %v : index
+}
+
+/// Returns the global thread index (`blockId * blockDim + threadId`) along axis `.x`, `.y`, or `.z`.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// writeIds :: fn.gpu(dst: inout []usize) {
+///     i := gpu.globalId(.x)
+///     if i < dst.len() {
+///         dst[i] = i
+///     }
+/// }
+/// ```
+@inline(.always)
+globalId :: fn.gpu(.x) -> usize = #ir() -> usize {
+    %v = gpu.global_id {dim = "x"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+globalId :: fn.gpu(.y) -> usize = #ir() -> usize {
+    %v = gpu.global_id {dim = "y"}
+    scf.yield %v : index
+}
+
+@inline(.always)
+globalId :: fn.gpu(.z) -> usize = #ir() -> usize {
+    %v = gpu.global_id {dim = "z"}
+    scf.yield %v : index
+}
+
+/// Allocates zero-initialized block-shared memory for `count` elements of `T`.
+///
+/// All threads in the same block receive the same backing storage. Use [`barrier`]
+/// to synchronize reads and writes between threads.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// reverseBlock :: fn.gpu(data: inout []i32) {
+///     n := gpu.blockDim(.x)
+///     t := gpu.threadId(.x)
+///     tile := gpu.shared(i32, n)
+///     tile[t] = data[t]
+///     gpu.barrier()
+///     data[t] = tile[n - 1 - t]
+/// }
+/// ```
+@inline(.always)
+shared :: fn.gpu($T: type, count: usize) -> Slice(T) {
+    bytes := count * sizeOf(T)
+    p: Ptr(T) = #ir(%b = bytes) -> Ptr(T) {
+        %p = gpu.shared %b
+        scf.yield %p : !llvm.ptr
+    }
+    return unsafe { Slice(T).fromRaw(p, count) }
+}
+
+/// Synchronizes all threads in the current block.
+///
+/// Every thread in the block must reach the barrier before any thread proceeds.
+@inline(.always)
+barrier :: fn.gpu() {
+    #ir() -> () {
+        gpu.barrier
+    }
+}
+
+/// Block-wide reduction across all threads in the current block.
+///
+/// Supported operations: `.add`, `.mul`, `.min`, `.max`, `.and`, `.or`, `.xor`.
+/// Every thread in the block must reach this call.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// blockSum :: fn.gpu(v: f32) -> f32 = gpu.allReduce(v, .add)
+/// ```
+@inline(.always)
+allReduce :: fn.gpu(v: $T, .add) -> T = #ir(!T = T, %v = v) -> T {
+    %r = gpu.all_reduce %v {op = "add"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+allReduce :: fn.gpu(v: $T, .mul) -> T = #ir(!T = T, %v = v) -> T {
+    %r = gpu.all_reduce %v {op = "mul"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+allReduce :: fn.gpu(v: $T, .min) -> T = #ir(!T = T, %v = v) -> T {
+    %r = gpu.all_reduce %v {op = "min"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+allReduce :: fn.gpu(v: $T, .max) -> T = #ir(!T = T, %v = v) -> T {
+    %r = gpu.all_reduce %v {op = "max"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+allReduce :: fn.gpu(v: $T, .and) -> T = #ir(!T = T, %v = v) -> T {
+    %r = gpu.all_reduce %v {op = "and"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+allReduce :: fn.gpu(v: $T, .or) -> T = #ir(!T = T, %v = v) -> T {
+    %r = gpu.all_reduce %v {op = "or"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+allReduce :: fn.gpu(v: $T, .xor) -> T = #ir(!T = T, %v = v) -> T {
+    %r = gpu.all_reduce %v {op = "xor"} : T
+    scf.yield %r : T
+}
+
+/// Subgroup (warp/wavefront) reduction across `width` threads (`width` must be a power of two).
+///
+/// Supported operations: `.add`, `.mul`, `.min`, `.max`, `.and`, `.or`, `.xor`.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// warpSum :: fn.gpu(v: f32) -> f32 = gpu.subgroupReduce(v, 32, .add)
+/// ```
+@inline(.always)
+subgroupReduce :: fn.gpu(v: $T, width: usize, .add) -> T = #ir(!T = T, %v = v, %w = width) -> T {
+    %r = gpu.subgroup_reduce %v, %w {op = "add"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+subgroupReduce :: fn.gpu(v: $T, width: usize, .mul) -> T = #ir(!T = T, %v = v, %w = width) -> T {
+    %r = gpu.subgroup_reduce %v, %w {op = "mul"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+subgroupReduce :: fn.gpu(v: $T, width: usize, .min) -> T = #ir(!T = T, %v = v, %w = width) -> T {
+    %r = gpu.subgroup_reduce %v, %w {op = "min"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+subgroupReduce :: fn.gpu(v: $T, width: usize, .max) -> T = #ir(!T = T, %v = v, %w = width) -> T {
+    %r = gpu.subgroup_reduce %v, %w {op = "max"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+subgroupReduce :: fn.gpu(v: $T, width: usize, .and) -> T = #ir(!T = T, %v = v, %w = width) -> T {
+    %r = gpu.subgroup_reduce %v, %w {op = "and"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+subgroupReduce :: fn.gpu(v: $T, width: usize, .or) -> T = #ir(!T = T, %v = v, %w = width) -> T {
+    %r = gpu.subgroup_reduce %v, %w {op = "or"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+subgroupReduce :: fn.gpu(v: $T, width: usize, .xor) -> T = #ir(!T = T, %v = v, %w = width) -> T {
+    %r = gpu.subgroup_reduce %v, %w {op = "xor"} : T
+    scf.yield %r : T
+}
+
+/// Exchanges a value with another lane in the current subgroup of `width` threads.
+///
+/// Supported modes: `.idx` (absolute lane), `.up` (`lane - offset`),
+/// `.down` (`lane + offset`), and `.xor` (`lane ^ offset`).
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// butterflyPair :: fn.gpu(v: f32) -> f32 = v + gpu.shuffle(v, 1, 32, .xor)
+/// ```
+@inline(.always)
+shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .idx) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
+    %r = gpu.shuffle %v, %o, %w {mode = "idx"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .up) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
+    %r = gpu.shuffle %v, %o, %w {mode = "up"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .down) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
+    %r = gpu.shuffle %v, %o, %w {mode = "down"} : T
+    scf.yield %r : T
+}
+
+@inline(.always)
+shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .xor) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
+    %r = gpu.shuffle %v, %o, %w {mode = "xor"} : T
+    scf.yield %r : T
+}
+
+/// Cooperative block matrix multiply-accumulate: `C += A * B` on row-major `f32` tiles.
+///
+/// `a` has shape `m x k`, `b` has shape `k x n`, and `c` has shape `m x n`.
+/// All threads in the block participate and synchronize before and after the tile product.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// tileMatmul :: fn.gpu(a: in []f32, b: in []f32, c: inout []f32) {
+///     gpu.mma(a, b, &c, 16, 16, 16)
+/// }
+/// ```
+@inline(.always)
+mma :: fn.gpu(a: in Slice(f32), b: in Slice(f32), c: inout Slice(f32), $m: usize, $n: usize, $k: usize) {
+    #ir(%a = a.asPtr(), %b = b.asPtr(), %c = c.asPtr(), #m = m.to(i64), #n = n.to(i64), #k = k.to(i64)) -> () {
+        gpu.mma %a, %b, %c {m = #m, n = #n, k = #k}
+    }
+}

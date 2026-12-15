@@ -16,12 +16,12 @@ impl Checker<'_> {
     pub(super) fn check_missing_return(&mut self) {
         let entity = *self.s.entities.get(self.me);
         let plain = match entity.kind {
-            EntityKind::Function(f) => f == Flavour::Plain,
+            EntityKind::Function(f) => matches!(f, Flavour::Plain | Flavour::Gpu),
             EntityKind::Instance => self
                 .s
                 .entities
                 .instance_of(self.me)
-                .is_some_and(|of| matches!(self.s.entities.get(of.f).kind, EntityKind::Function(Flavour::Plain))),
+                .is_some_and(|of| matches!(self.s.entities.get(of.f).kind, EntityKind::Function(Flavour::Plain | Flavour::Gpu))),
             _ => false,
         };
         if !plain || self.s.entities.is_computed(self.me) {

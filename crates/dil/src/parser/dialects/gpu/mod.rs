@@ -230,6 +230,43 @@ static BARRIER: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%n = gpu.device_count`: number of available GPU devices registered with the runtime.
+static DEVICE_COUNT: OpSpec = OpSpec {
+    name: "gpu.device_count",
+    operands: &[],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Index, constraint: Constraint::Any }],
+    format: "attr-dict",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%v = gpu.device_prop %idx {prop = "max_threads_per_block"} : i64`: query a numeric/boolean property of GPU device `%idx`.
+static DEVICE_PROP: OpSpec = OpSpec {
+    name: "gpu.device_prop",
+    operands: &[OperandSpec { name: "device", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index }],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Free, constraint: Constraint::Any }],
+    format: "$device attr-dict : type($out)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%len = gpu.device_name %idx, %buf, %cap`: writes up to `%cap` UTF-8 bytes of device `%idx`'s name into `%buf` and returns the full byte length.
+static DEVICE_NAME: OpSpec = OpSpec {
+    name: "gpu.device_name",
+    operands: &[
+        OperandSpec { name: "device", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index },
+        OperandSpec { name: "buf", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
+        OperandSpec { name: "cap", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index },
+    ],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Index, constraint: Constraint::Any }],
+    format: "$device, $buf, $cap attr-dict",
+    flags: OpFlags::MAY_STORE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
 static TERMINATOR: OpSpec = OpSpec {
     name: "gpu.terminator",
     operands: &[],
@@ -241,7 +278,11 @@ static TERMINATOR: OpSpec = OpSpec {
 };
 
 fn find(name: &str) -> Option<&'static OpSpec> {
-    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SUBGROUP_REDUCE, &MMA, &SHUFFLE, &ALLOC, &DEALLOC, &MEMCPY, &CREATE_STREAM, &DESTROY_STREAM, &WAIT, &WAIT_ON, &BARRIER, &TERMINATOR]
+    [
+        &THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SUBGROUP_REDUCE, &MMA, &SHUFFLE,
+        &ALLOC, &DEALLOC, &MEMCPY, &CREATE_STREAM, &DESTROY_STREAM, &WAIT, &WAIT_ON, &BARRIER,
+        &DEVICE_COUNT, &DEVICE_PROP, &DEVICE_NAME, &TERMINATOR,
+    ]
         .into_iter()
         .find(|s| s.name == name)
 }
@@ -270,6 +311,9 @@ crate::define_dialect_ops!(
         WAIT => "wait",
         WAIT_ON => "wait_on",
         BARRIER => "barrier",
+        DEVICE_COUNT => "device_count",
+        DEVICE_PROP => "device_prop",
+        DEVICE_NAME => "device_name",
         TERMINATOR => "terminator",
     }
 );
@@ -366,6 +410,9 @@ impl IrDialect for GpuDialect {
             "gpu.wait",
             "gpu.wait_on",
             "gpu.barrier",
+            "gpu.device_count",
+            "gpu.device_prop",
+            "gpu.device_name",
             "gpu.terminator",
         ]
     }

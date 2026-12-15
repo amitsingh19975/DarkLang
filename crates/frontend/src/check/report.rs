@@ -14,7 +14,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues,
     ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
-    ContinueBlock, DeferEscape, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, IrAttribute, MissingReturn, IrSpread, NoFallback, HandlerName, ErrorName, RunReadsLocal, NoContextHere,
+    ContinueBlock, DeferEscape, GpuOnly, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, IrAttribute, MissingReturn, IrSpread, NoFallback, HandlerName, ErrorName, RunReadsLocal, NoContextHere,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
@@ -577,6 +577,9 @@ fn checked_report<'e>(
         Problem::NoContextHere(name) => emitter
             .error(at, NoContextHere::diag(&name))
             .help(diag_msg!("call it from a Dark function, or give this one the " code("dark") " convention")),
+        Problem::GpuOnly(name) => emitter
+            .error(at, GpuOnly::diag(&name))
+            .help(diag_msg!("call it inside a " code("fn.gpu") " function or a " code("gpu.launch { ... }") " block")),
         Problem::RunReadsLocal(name) => {
             let mut b = attach(
                 emitter.error(at, RunReadsLocal::diag(&name)),

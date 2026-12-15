@@ -344,6 +344,8 @@ pub enum Problem {
     RunReadsLocal(String),
     /// A C function calls an `fn.ir` that takes the context.
     NoContextHere(String),
+    /// A `fn.gpu` function is called outside a GPU context (`fn.gpu` or `gpu.launch`).
+    GpuOnly(String),
     /// A run-time value (named) given to a `$` parameter.
     NotCompileTime(String),
     /// An `#ir`'s `..set` that isn't a set of attributes, and why.
@@ -606,6 +608,10 @@ pub struct Walk {
     structural_blocks: dark_lang_adt::map::FastSet<NodeId>,
     /// True when this walk is checking one iteration of a `#for` loop (permits `#continue` / `#break`).
     pub(super) in_ct_for: bool,
+    /// Closure / block nodes that are kernel bodies of `@compiler(Gpu.launch)` calls (allows `fn.gpu` calls).
+    pub(super) gpu_closures: dark_lang_adt::map::FastSet<NodeId>,
+    /// `fn.gpu` calls inside an unresolved closure argument of an outer call, verified once the body finishes.
+    pub(super) pending_gpu_checks: SmallVec<[(NodeId, EntityId); 4]>,
     /// Compile-time `#continue` / `#break` hit during this `#for` iteration walk.
     pub(super) ct_loop_exit: Option<CtLoopExit>,
     /// Cached base `Env` (extension, params, nested/mode binders) built once per body/instance and shared with `#for` sub-walks.
@@ -717,6 +723,8 @@ impl Walk {
             evaluated_code: FastMap::default(),
             structural_blocks: dark_lang_adt::map::FastSet::default(),
             in_ct_for: false,
+            gpu_closures: dark_lang_adt::map::FastSet::default(),
+            pending_gpu_checks: SmallVec::new(),
             ct_loop_exit: None,
             base_env: None,
             active_from_block: None,
@@ -778,6 +786,8 @@ impl Walk {
         self.ct_const_decls.clear();
         self.evaluated_code.clear();
         self.in_ct_for = false;
+        self.gpu_closures.clear();
+        self.pending_gpu_checks.clear();
         self.ct_loop_exit = None;
         self.base_env = None;
         self.active_from_block = None;
@@ -910,6 +920,8 @@ impl Walk {
         self.ct_const_decls.clear();
         self.evaluated_code.clear();
         self.in_ct_for = false;
+        self.gpu_closures.clear();
+        self.pending_gpu_checks.clear();
         self.ct_loop_exit = None;
         self.base_env = None;
         self.active_from_block = None;
@@ -1614,10 +1626,13 @@ impl Walk {
             // what moved may let it go on now
             if c.walk.deferred.is_empty() || (!progressed && !keys.is_empty()) {
                 if c.walk.is_done() && c.walk.problems.is_empty() {
-                    if let Err(wait_keys) = crate::profile::span("fe.check.modes", || c.check_modes()) {
-                        return wait_keys;
+                    c.check_pending_gpu_calls();
+                    if c.walk.problems.is_empty() {
+                        if let Err(wait_keys) = crate::profile::span("fe.check.modes", || c.check_modes()) {
+                            return wait_keys;
+                        }
+                        c.check_missing_return();
                     }
-                    c.check_missing_return();
                 }
                 return keys;
             }

@@ -1,0 +1,448 @@
+//! End-to-end tests for `fn.gpu`, `std.gpu`, `gpu.launch`, device intrinsics,
+//! `gpu.Buf`, `gpu.Stream`, and GPU device discovery/info.
+
+use std::sync::Arc;
+
+use dark_lang_diagnostics::consumer::StringConsumer;
+use dark_lang_dil::vm::gpu::{Device, DeviceBackend, DeviceInfo, DeviceKind, Kernel};
+use dark_lang_dil::vm::{Value, Vm};
+use dark_lang_features::target::TargetSpec;
+use dark_lang_frontend::ids::EntityId;
+use dark_lang_frontend::lower::lower;
+use dark_lang_frontend::sched::Outcome;
+use dark_lang_frontend::session::Frontend;
+use dark_lang_frontend::units::entity::EntityKind;
+use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
+use dark_lang_frontend::workspace::Workspace;
+
+fn build_with_std(src: &str) -> (Frontend, Arc<StringConsumer>, EntityId) {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    fe.allow_project_code();
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    fe.add_dir(
+        std_pkg,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+    )
+    .expect("the std library");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", format!("use std.core.base\ngpu :: use std.gpu\n{src}"));
+    assert!(matches!(
+        fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]),
+        Outcome::Done
+    ));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity
+                    .name
+                    .is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("a main");
+    (fe, consumer, main)
+}
+
+fn run_gpu_with(src: &str, setup_vm: impl FnOnce(&Vm)) -> Result<Value, String> {
+    let (mut fe, consumer, main) = build_with_std(src);
+    let lowered = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    let lowered = match lowered {
+        Ok(p) => p,
+        Err(e) => return Err(format!("{e}\n{report}")),
+    };
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+    let main_sym = lowered.roots[0].1.clone();
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    setup_vm(&vm);
+    vm.add_built(&lowered.built).map_err(|e| format!("loads: {e}"))?;
+    vm.call(&main_sym, &[])
+}
+
+fn run_gpu(src: &str) -> Result<Value, String> {
+    run_gpu_with(src, |_| {})
+}
+
+fn check_diagnostics(src: &str) -> String {
+    let (mut fe, consumer, main) = build_with_std(src);
+    let _ = fe.run(&[fe.key(UnitId::Entity(main), EntityStage::Body)]);
+    consumer.take()
+}
+
+#[test]
+fn gpu_launch_1d_saxpy_with_plain_helper() {
+    let got = run_gpu(
+        "
+fmaStep :: fn(a: f32, x: f32, y: f32) -> f32 = a * x + y
+
+saxpy :: fn.gpu(a: f32, x: in []f32, y: inout []f32) {
+    i := gpu.globalId(.x)
+    if i < y.len() {
+        y[i] = fmaStep(a, x[i], y[i])
+    }
+}
+
+main :: fn() -> i32 {
+    x: [8]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    y: [8]f32 = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0]
+    xs := x.asSlice()
+    ys := y.asSlice()
+    gpu.launch(blocks = 2, threads = 4) {
+        saxpy(2.0, xs, &ys)
+    }
+    // sum of (2*i + 10*i) for i=1..=8 = 12 * 36 = 432
+    total: f32 = 0.0
+    for v in y {
+        total = total + v
+    }
+    return total.to(i32)
+}
+",
+    );
+    assert_eq!(got, Ok(Value::Int(432)));
+}
+
+#[test]
+fn gpu_launch_3d_coordinates() {
+    let got = run_gpu(
+        "
+use std.core.mem.{ zeroed }
+
+main :: fn() -> i32 {
+    res: [32]i32 = unsafe { zeroed([32]i32) }
+    s := res.asSlice()
+    // 2x2x1 blocks of 4x2x1 threads => 8x4 = 32 global threads
+    gpu.launch(blocks = (2, 2, 1), threads = (4, 2, 1)) {
+        gx := gpu.globalId(.x)
+        gy := gpu.globalId(.y)
+        w := gpu.gridDim(.x) * gpu.blockDim(.x)
+        idx := gy * w + gx
+        s[idx] = (gpu.blockId(.x) * 100 + gpu.blockId(.y) * 10 + gpu.threadId(.x) + gpu.threadId(.y)).to(i32)
+    }
+    // Check a few coordinates:
+    // (gx=0, gy=0): bx=0, by=0, tx=0, ty=0 => 0
+    // (gx=5, gy=3): bx=1, by=1, tx=1, ty=1 => 112
+    // idx = 3 * 8 + 5 = 29
+    return res[29]
+}
+",
+    );
+    assert_eq!(got, Ok(Value::Int(112)));
+}
+
+#[test]
+fn gpu_shared_memory_and_barrier() {
+    let got = run_gpu(
+        "
+reverseBlock :: fn.gpu(data: inout []i32) {
+    n := gpu.blockDim(.x)
+    t := gpu.threadId(.x)
+    tile := gpu.shared(i32, n)
+    tile[t] = data[t]
+    gpu.barrier()
+    data[t] = tile[n - 1 - t]
+}
+
+main :: fn() -> i32 {
+    buf: [8]i32 = [1, 2, 3, 4, 5, 6, 7, 8]
+    s := buf.asSlice()
+    gpu.launch(blocks = 1, threads = 8) {
+        reverseBlock(&s)
+    }
+    // reversed: [8, 7, 6, 5, 4, 3, 2, 1] -> 8*10 + 1 = 81
+    return buf[0] * 10 + buf[7]
+}
+",
+    );
+    assert_eq!(got, Ok(Value::Int(81)));
+}
+
+#[test]
+fn gpu_all_reduce_subgroup_reduce_and_shuffle() {
+    let got = run_gpu(
+        "
+main :: fn() -> i32 {
+    res: [3]i32 = [0, 0, 0]
+    s := res.asSlice()
+    gpu.launch(blocks = 1, threads = 8) {
+        t := gpu.threadId(.x).to(i32) + 1
+        total := gpu.allReduce(t, .add)
+        sub := gpu.subgroupReduce(t, 4, .add)
+        partner := gpu.shuffle(t, 1, 4, .xor)
+        if gpu.threadId(.x) == 0 {
+            s[0] = total     // 1+2+...+8 = 36
+            s[1] = sub       // 1+2+3+4 = 10
+            s[2] = partner   // thread 0 xor 1 = thread 1 => 2
+        }
+    }
+    return res[0] * 1000 + res[1] * 10 + res[2]
+}
+",
+    );
+    assert_eq!(got, Ok(Value::Int(36102)));
+}
+
+#[test]
+fn gpu_mma_4x4() {
+    let got = run_gpu(
+        "
+main :: fn() -> i32 {
+    // A = 2*I, B = all 3s, C = all 1s => C += A*B => every entry becomes 1 + 6 = 7
+    a: [16]f32 = [
+        2.0, 0.0, 0.0, 0.0,
+        0.0, 2.0, 0.0, 0.0,
+        0.0, 0.0, 2.0, 0.0,
+        0.0, 0.0, 0.0, 2.0,
+    ]
+    b: [16]f32 = [
+        3.0, 3.0, 3.0, 3.0,
+        3.0, 3.0, 3.0, 3.0,
+        3.0, 3.0, 3.0, 3.0,
+        3.0, 3.0, 3.0, 3.0,
+    ]
+    c: [16]f32 = [
+        1.0, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 1.0,
+    ]
+    sa := a.asSlice()
+    sb := b.asSlice()
+    sc := c.asSlice()
+    gpu.launch(blocks = 1, threads = 4) {
+        gpu.mma(sa, sb, &sc, 4, 4, 4)
+    }
+    sum: f32 = 0.0
+    for v in c {
+        sum = sum + v
+    }
+    return sum.to(i32)
+}
+",
+    );
+    assert_eq!(got, Ok(Value::Int(112)));
+}
+
+#[test]
+fn gpu_buf_stream_and_run() {
+    let got = run_gpu(
+        "
+main :: fn() -> i32 {
+    host: [4]i32 = [10, 20, 30, 40]
+    dev := gpu.Buf(i32).fromSlice(host.asSlice())
+    stream := gpu.Stream.new()
+    gpu.run {
+        s := dev.asSlice()
+        gpu.launch(blocks = 1, threads = 4, stream = stream) {
+            i := gpu.globalId(.x)
+            s[i] = s[i] + 5
+        }
+    }
+    res: [4]i32 = [0, 0, 0, 0]
+    dst := res.asSlice()
+    dev.download(&dst)
+    return res[0] + res[1] + res[2] + res[3]
+}
+",
+    );
+    assert_eq!(got, Ok(Value::Int(120)));
+}
+
+struct MockAppleGpu;
+
+impl Device for MockAppleGpu {
+    fn target(&self) -> Option<TargetSpec> {
+        "air64-apple-macosx".parse().ok()
+    }
+
+    fn run(&self, _kernel: &Kernel<'_>) -> Result<bool, String> {
+        // Decline execution so VM falls back to CPU for kernel runs.
+        Ok(false)
+    }
+
+    fn info(&self) -> DeviceInfo {
+        DeviceInfo {
+            name: String::from("Apple M4 Max"),
+            backend: DeviceBackend::Metal,
+            kind: DeviceKind::Integrated,
+            unified_memory: true,
+            total_memory: 128 * 1024 * 1024 * 1024,
+            max_threads_per_block: 1024,
+            max_block_dim: [1024, 1024, 64],
+            max_grid_dim: [65535, 65535, 65535],
+            shared_mem_per_block: 32768,
+            subgroup_size: 32,
+            compute_units: 40,
+            has_f16: true,
+            has_f64: false,
+            has_mma: true,
+        }
+    }
+}
+
+#[test]
+fn gpu_device_query_without_and_with_device() {
+    let none = run_gpu(
+        "
+main :: fn() -> i32 {
+    if gpu.available() {
+        return -1
+    }
+    return gpu.deviceCount().to(i32)
+}
+",
+    );
+    assert_eq!(none, Ok(Value::Int(0)));
+
+    let with_mock = run_gpu_with(
+        "
+main :: fn() -> i32 {
+    if !gpu.available() || gpu.deviceCount() != 1 {
+        return -1
+    }
+    dev := match gpu.defaultDevice() {
+        .some(d) => d,
+        .none => return -2,
+    }
+    info := dev.info()
+    if info.name.view() != \"Apple M4 Max\" {
+        return -3
+    }
+    if info.backend != .metal || info.kind != .integrated {
+        return -4
+    }
+    if !info.unifiedMemory || !info.hasF16 || info.hasF64 || !info.hasMma {
+        return -5
+    }
+    if info.maxThreadsPerBlock != 1024 || info.subgroupSize != 32 || info.computeUnits != 40 {
+        return -6
+    }
+    if info.maxBlockDim.0 != 1024 || info.maxBlockDim.2 != 64 || info.sharedMemPerBlock != 32768 {
+        return -7
+    }
+    return 1
+}
+",
+        |vm| vm.add_gpu_device(Arc::new(MockAppleGpu)),
+    );
+    assert_eq!(with_mock, Ok(Value::Int(1)));
+}
+
+#[test]
+fn calling_gpu_intrinsic_from_cpu_fn_is_rejected() {
+    let report = check_diagnostics(
+        "
+main :: fn() -> usize {
+    return gpu.threadId(.x)
+}
+",
+    );
+    assert!(
+        report.contains("E362") && report.contains("fn.gpu"),
+        "expected E362 GpuOnly diagnostic, got:\n{report}"
+    );
+}
+
+#[test]
+fn calling_user_fn_gpu_from_cpu_fn_is_rejected() {
+    let report = check_diagnostics(
+        "
+helper :: fn.gpu() -> usize = gpu.globalId(.x)
+
+main :: fn() -> usize {
+    return helper()
+}
+",
+    );
+    assert!(
+        report.contains("E362") && report.contains("helper"),
+        "expected E362 GpuOnly diagnostic, got:\n{report}"
+    );
+}
+
+#[test]
+fn calling_fn_gpu_in_launch_dimensions_is_rejected() {
+    let report = check_diagnostics(
+        "
+bad :: fn.gpu() -> usize = gpu.globalId(.x)
+
+main :: fn() {
+    gpu.launch(blocks = bad(), threads = 4) {
+        gpu.barrier()
+    }
+}
+",
+    );
+    assert!(
+        report.contains("E362") && report.contains("bad"),
+        "expected E362 GpuOnly diagnostic for blocks arg, got:\n{report}"
+    );
+}
+
+#[test]
+fn std_gpu_doc_examples_check() {
+    let gpu_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/std/gpu.dk");
+    let src = std::fs::read_to_string(&gpu_path).expect("read std/gpu.dk");
+
+    // Extract every ```dark check ... ``` fenced block from doc comments in std/gpu.dk.
+    let mut examples: Vec<(usize, String)> = Vec::new();
+    let mut in_block = false;
+    let mut start_line = 0usize;
+    let mut buf = String::new();
+    for (idx, line) in src.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let doc = trimmed
+            .strip_prefix("///")
+            .or_else(|| trimmed.strip_prefix("//!"));
+        let Some(doc) = doc else {
+            in_block = false;
+            continue;
+        };
+        let doc = doc.strip_prefix(' ').unwrap_or(doc);
+        if !in_block {
+            if doc.starts_with("```dark") {
+                in_block = true;
+                start_line = idx + 1;
+                buf.clear();
+            }
+        } else if doc.starts_with("```") {
+            examples.push((start_line, std::mem::take(&mut buf)));
+            in_block = false;
+        } else {
+            buf.push_str(doc);
+            buf.push('\n');
+        }
+    }
+
+    assert!(
+        examples.len() >= 15,
+        "expected >= 15 doc examples in std/gpu.dk, found {}",
+        examples.len()
+    );
+
+    for (line, body) in examples {
+        // Strip leading `gpu :: use std.gpu` since `build_with_std` already imports it.
+        let body = body.replace("gpu :: use std.gpu\n", "");
+        let wrapped = format!("{body}\nmain :: fn() {{}}\n");
+        let (mut fe, consumer, _main) = build_with_std(&wrapped);
+        let app_file = fe.session.entities.get(_main).file;
+        let app_fns: Vec<_> = (0..fe.session.entities.len())
+            .map(|i| EntityId::new(i as i32))
+            .filter(|&e| {
+                let ent = fe.session.entities.get(e);
+                ent.file == app_file && matches!(ent.kind, EntityKind::Function(_))
+            })
+            .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
+            .collect();
+        let _ = fe.run(&app_fns);
+        let report = consumer.take();
+        assert!(
+            report.is_empty(),
+            "doc example at std/gpu.dk:{line} failed to check:\n{body}\n--- diagnostics ---\n{report}"
+        );
+    }
+}

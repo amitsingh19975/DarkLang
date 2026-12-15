@@ -294,6 +294,8 @@ pub struct WellKnownBindings {
     pub fmt_debug_fields: Option<EntityId>,
     pub uninit: Option<EntityId>,
     pub uninit_as_out_slice: Option<EntityId>,
+    /// `@compiler(Gpu.launch)`: kernel launch overloads in `std.gpu`.
+    pub gpu_launch: Vec<EntityId>,
     pub meta: MetaBindings,
     pub build: BuildBindings,
     pub schema: SchemaBindings,
@@ -875,6 +877,13 @@ impl Session {
     }
 
     pub(crate) fn register_binding(&mut self, path: String, id: EntityId) {
+        if path == "Gpu.launch" {
+            if !self.well_known.gpu_launch.contains(&id) {
+                self.well_known.gpu_launch.push(id);
+            }
+            self.bindings.entry(path).or_insert(id);
+            return;
+        }
         if self.bindings.contains_key(&path) {
             return;
         }

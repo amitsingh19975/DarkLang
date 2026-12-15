@@ -1035,6 +1035,8 @@ impl Declarer<'_> {
         };
         if id == self.common.ir {
             Flavour::Ir
+        } else if id == self.common.gpu {
+            Flavour::Gpu
         } else if id == self.common.syntax {
             Flavour::Syntax
         } else if id == self.common.op {

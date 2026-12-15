@@ -274,7 +274,7 @@ impl ParallelDriver for Session {
                 let ent = self.entities.get(t.entity);
                 match ent.kind {
                     EntityKind::Function(
-                        Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix,
+                        Flavour::Plain | Flavour::Gpu | Flavour::Op | Flavour::Suffix | Flavour::Prefix,
                     ) => {
                         let tree = self.sources.tree(ent.file);
                         let func = tree.child(ent.node, 3);
@@ -989,7 +989,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
     let body = if comptime {
         Some(entity.node)
     } else {
-        matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
+        matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Gpu | Flavour::Op | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
             .then(|| tree.child(func, 4))
             .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
     };

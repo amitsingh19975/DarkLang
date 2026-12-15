@@ -864,7 +864,7 @@ impl CheckTask {
         } else if let Some(of) = &run_of {
             of.run
         } else {
-            matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
+            matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Gpu | Flavour::Op | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
                 .then(|| tree.child(func, 4))
                 .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
         };

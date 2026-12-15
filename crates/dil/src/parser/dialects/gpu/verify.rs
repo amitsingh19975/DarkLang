@@ -31,6 +31,28 @@ impl crate::parser::verify::DialectVerify for GpuDialect {
             let (key, allowed): (&str, &[&str]) = match name {
                 "gpu.all_reduce" | "gpu.subgroup_reduce" => ("op", &["add", "mul", "min", "max", "and", "or", "xor"]),
                 "gpu.shuffle" => ("mode", &["idx", "up", "down", "xor"]),
+                "gpu.device_prop" => (
+                    "prop",
+                    &[
+                        "backend",
+                        "kind",
+                        "unified_memory",
+                        "total_memory",
+                        "max_threads_per_block",
+                        "max_block_dim_x",
+                        "max_block_dim_y",
+                        "max_block_dim_z",
+                        "max_grid_dim_x",
+                        "max_grid_dim_y",
+                        "max_grid_dim_z",
+                        "shared_mem_per_block",
+                        "subgroup_size",
+                        "compute_units",
+                        "has_f16",
+                        "has_f64",
+                        "has_mma",
+                    ],
+                ),
                 _ => ("", &[]),
             };
             if !key.is_empty() {

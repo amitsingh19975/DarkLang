@@ -63,6 +63,8 @@ pub enum Flavour {
     Prefix,
     /// `fn.ident`: a patterned identifier resolver (`signedInt :: fn.ident("i", $bits: usize) -> type = SInt(bits)`).
     Ident,
+    /// `fn.gpu`: a GPU-only function that may call `gpu.*` device intrinsics and other `fn.gpu` functions.
+    Gpu,
 }
 
 /// What an import names, as far as its path says without looking into the module.

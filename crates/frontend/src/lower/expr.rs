@@ -2294,6 +2294,224 @@ impl<'a> FnCx<'a> {
         Ok(ret)
     }
 
+    /// Lowers `@compiler(Gpu.launch)` calls to a DIL `gpu.launch` operation:
+    /// `gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) [buffers(...)] [stream(%s)] { <call body>; gpu.terminator }`.
+    #[inline(never)]
+    fn lower_gpu_launch(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        at: NodeId,
+        args: &[Arg],
+    ) -> Result<(), String> {
+        let idx_ty = b.index();
+        let ptr_ty = b.ptr();
+        let c1 = b.const_index(1);
+        let lower_dim3 = |cx: &mut Self, lw: &mut Lowerer, b: &mut Builder, arg: &Arg| -> Result<[Value; 3], String> {
+            let Arg::Value(cid) = arg else {
+                return Err(cx.not_yet(at, "non-value grid/block dimension in `gpu.launch`"));
+            };
+            let v = cx
+                .lower(lw, b, source, *cid)?
+                .ok_or_else(|| cx.not_yet(at, "zero-sized grid/block dimension in `gpu.launch`"))?;
+            if v.ty() == idx_ty {
+                Ok([v, c1, c1])
+            } else {
+                let mut dims = [c1; 3];
+                for (i, d) in dims.iter_mut().enumerate() {
+                    *d = b
+                        .op("struct.extract")
+                        .operand(v)
+                        .result(idx_ty)
+                        .attr("field", Attr::str(TUPLE_FIELDS[i]))
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| cx.not_yet(at, "extracting 3D dimension in `gpu.launch`"))?;
+                }
+                Ok(dims)
+            }
+        };
+        if args.len() < 3 || args.len() > 4 {
+            return Err(self.not_yet(at, "`gpu.launch` expects 3 or 4 arguments"));
+        }
+        let grid = lower_dim3(self, lw, b, &args[0])?;
+        let block = lower_dim3(self, lw, b, &args[1])?;
+        let (stream_arg, body_arg) = if args.len() == 4 {
+            (Some(&args[2]), &args[3])
+        } else {
+            (None, &args[2])
+        };
+        let stream_val = match stream_arg {
+            None => None,
+            Some(Arg::Place(p)) => {
+                let p_ptr = self.place_ptr(lw, b, source, at, p)?;
+                let i64_ty = b.i64();
+                let handle = b
+                    .op("llvm.load")
+                    .operand(p_ptr)
+                    .result(i64_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "loading `gpu.Stream` handle"))?;
+                Some(handle)
+            }
+            Some(Arg::Value(cid)) => {
+                let v = self
+                    .lower(lw, b, source, *cid)?
+                    .ok_or_else(|| self.not_yet(at, "zero-sized `gpu.Stream`"))?;
+                let i64_ty = b.i64();
+                if v.ty() == i64_ty {
+                    Some(v)
+                } else {
+                    let handle = b
+                        .op("struct.extract")
+                        .operand(v)
+                        .result(i64_ty)
+                        .attr("field", Attr::str("handle"))
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "extracting `gpu.Stream` handle"))?;
+                    Some(handle)
+                }
+            }
+            Some(_) => None,
+        };
+        let Arg::Value(body_cid) = *body_arg else {
+            return Err(self.not_yet(at, "`gpu.launch` body must be a closure value"));
+        };
+
+        // Collect captured `Slice(T)` buffers (`ptr`, `bytes`) so hardware GPU backends can stage them.
+        let mut buffers: SmallVec<[Value; 8]> = SmallVec::new();
+        let direct_closure: Option<u32> = match self.core.node(body_cid).kind {
+            Kind::MakeClosure { closure, captures } => {
+                let caps = self.core.args(captures);
+                for cap in caps {
+                    let Some(raw_ty) = self.arg_ty(cap) else { continue };
+                    let cap_ty = self.concrete(raw_ty);
+                    if !matches!(self.s.types.get(cap_ty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.slice) {
+                        continue;
+                    }
+                    let slice_val = match cap {
+                        Arg::Place(p) => {
+                            let ptr = self.place_ptr(lw, b, source, at, p)?;
+                            let Some(ir_ty) = self.ir(lw, at, cap_ty)? else { continue };
+                            b.op("llvm.load").operand(ptr).result(ir_ty).build().iter().next().copied()
+                        }
+                        Arg::Value(cid) => self.lower(lw, b, source, *cid)?,
+                        _ => continue,
+                    };
+                    let Some(sv) = slice_val else { continue };
+                    let elem_size = match self.s.types.get(cap_ty) {
+                        Type::Nominal { args, .. } => match args.first() {
+                            Some(CtValue::Type(et)) => self.sizer_self().type_layout(*et).map(|l| l.size as i64).unwrap_or(1),
+                            _ => 1,
+                        },
+                        _ => 1,
+                    };
+                    let Some(base_ptr) = b.op("memref.as_ptr").operand(sv).result(ptr_ty).build().iter().next().copied() else {
+                        continue;
+                    };
+                    let c0 = b.const_index(0);
+                    let Some(len) = b.op("memref.dim").operand(sv).operand(c0).result(idx_ty).build().iter().next().copied() else {
+                        continue;
+                    };
+                    let elem_c = b.const_index(elem_size);
+                    let Some(bytes) = b.op("arith.muli").operand(len).operand(elem_c).result(idx_ty).build().iter().next().copied() else {
+                        continue;
+                    };
+                    buffers.push(base_ptr);
+                    buffers.push(bytes);
+                }
+                let cl = &self.core.closures[closure as usize];
+                if cl.is_thin { None } else { Some(closure) }
+            }
+            _ => None,
+        };
+
+        let closure_val = self
+            .lower(lw, b, source, body_cid)?
+            .ok_or_else(|| self.not_yet(at, "zero-sized `gpu.launch` closure"))?;
+        let env_ptr = if closure_val.ty() == ptr_ty {
+            None
+        } else {
+            b.op("struct.extract")
+                .operand(closure_val)
+                .result(ptr_ty)
+                .attr("field", Attr::str("1"))
+                .build()
+                .iter()
+                .next()
+                .copied()
+        };
+        let raw_fn_ptr = if direct_closure.is_some() {
+            None
+        } else if closure_val.ty() == ptr_ty {
+            Some(closure_val)
+        } else {
+            b.op("struct.extract")
+                .operand(closure_val)
+                .result(ptr_ty)
+                .attr("field", Attr::str("0"))
+                .build()
+                .iter()
+                .next()
+                .copied()
+        };
+
+        let mut operands: SmallVec<[Value; 16]> = SmallVec::with_capacity(6 + buffers.len() + 1);
+        operands.extend_from_slice(&grid);
+        operands.extend_from_slice(&block);
+        operands.extend_from_slice(&buffers);
+        if let Some(s) = stream_val {
+            operands.push(s);
+        }
+
+        let direct_sym = direct_closure.map(|c| format!("{}$cl{c}", self.sym_name));
+        let indirect_fn_ty = if direct_sym.is_none() {
+            let inputs: SmallVec<[Ty; 1]> = env_ptr.into_iter().map(|_| ptr_ty).collect();
+            Some(self.fn_ir_type(&inputs, &[]))
+        } else {
+            None
+        };
+
+        self.locate_core(b, source, id, at);
+        let mut op = b.op("gpu.launch").operands(&operands);
+        op.with_region(dark_lang_dil::parser::ir::op::RegionKind::SsaCfg, &[], |b, _| {
+            if let Some(sym) = &direct_sym {
+                let mut call = b.op("func.call").attr("callee", Attr::sym(sym));
+                if let Some(env) = env_ptr {
+                    call = call.operand(env);
+                }
+                call.build();
+            } else if let (Some(raw_fn), Some(fn_ty)) = (raw_fn_ptr, indirect_fn_ty) {
+                if let Some(&fn_val) = b
+                    .op("builtin.unrealized_conversion_cast")
+                    .operand(raw_fn)
+                    .result(fn_ty)
+                    .build()
+                    .first()
+                {
+                    let mut call = b.op("func.call_indirect").operand(fn_val);
+                    if let Some(env) = env_ptr {
+                        call = call.operand(env);
+                    }
+                    call.build();
+                }
+            }
+            b.op("gpu.terminator").build();
+        });
+        op.build();
+        Ok(())
+    }
+
     /// Lowers a call to `f`, returning `(raw_result, callee_returns_ptr)`.
     /// When `callee_returns_ptr` is true, `raw_result` is the `!llvm.ptr` returned by the projection callee.
     fn call_raw(
@@ -2307,6 +2525,10 @@ impl<'a> FnCx<'a> {
     ) -> Result<(Option<Value>, bool), String> {
         let core = self.core;
         let at = core.node(id).at;
+        if self.s.well_known.gpu_launch.contains(&f) {
+            self.lower_gpu_launch(lw, b, source, id, at, args)?;
+            return Ok((None, false));
+        }
         if self.s.well_known.context_set == Some(f)
             && let [Arg::Value(context)] = args
         {

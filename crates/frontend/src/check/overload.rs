@@ -2340,6 +2340,12 @@ impl<'a> Checker<'a> {
                         let inner_ty = self.side.ty(self.tree.child(node, 0));
                         self.side.set(node, NodeState::Done, inner_ty);
                     } else if !matches!(v, Val::Typed(t) if t == ty) {
+                        if self.s.well_known.gpu_launch.contains(&f)
+                            && matches!(self.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. })
+                        {
+                            let inner = self.unwrap_closure(node);
+                            self.walk.gpu_closures.insert(inner);
+                        }
                         self.fit_call_arg_with_mode(node, v, ty, mode)?;
                     }
                     let is_receiver = has_implicit_receiver && i == 0;

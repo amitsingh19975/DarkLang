@@ -127,6 +127,58 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             return Ok(Some(Flow::Next));
         }
         GpuOp::DESTROY_STREAM | GpuOp::WAIT | GpuOp::WAIT_ON => return Ok(Some(Flow::Next)),
+        GpuOp::DEVICE_COUNT => {
+            frame.set(op, 0, Value::Int(frame.vm.gpu_device_count() as i64))?;
+            return Ok(Some(Flow::Next));
+        }
+        GpuOp::DEVICE_PROP => {
+            let idx = usize::try_from(frame.operand(op, 0)?.int()?).map_err(|_| "negative gpu device index")?;
+            let prop = frame.attr_name(op, "prop").ok_or("gpu.device_prop has no prop")?;
+            let val = match frame.vm.gpu_device_info(idx) {
+                None => 0i64,
+                Some(info) => match prop.as_str() {
+                    "backend" => info.backend as u8 as i64,
+                    "kind" => info.kind as u8 as i64,
+                    "unified_memory" => i64::from(info.unified_memory),
+                    "total_memory" => info.total_memory as i64,
+                    "max_threads_per_block" => i64::from(info.max_threads_per_block),
+                    "max_block_dim_x" => i64::from(info.max_block_dim[0]),
+                    "max_block_dim_y" => i64::from(info.max_block_dim[1]),
+                    "max_block_dim_z" => i64::from(info.max_block_dim[2]),
+                    "max_grid_dim_x" => i64::from(info.max_grid_dim[0]),
+                    "max_grid_dim_y" => i64::from(info.max_grid_dim[1]),
+                    "max_grid_dim_z" => i64::from(info.max_grid_dim[2]),
+                    "shared_mem_per_block" => i64::from(info.shared_mem_per_block),
+                    "subgroup_size" => i64::from(info.subgroup_size),
+                    "compute_units" => i64::from(info.compute_units),
+                    "has_f16" => i64::from(info.has_f16),
+                    "has_f64" => i64::from(info.has_f64),
+                    "has_mma" => i64::from(info.has_mma),
+                    other => return Err(format!("unknown gpu.device_prop `{other}`")),
+                },
+            };
+            frame.set(op, 0, Value::Int(val))?;
+            return Ok(Some(Flow::Next));
+        }
+        GpuOp::DEVICE_NAME => {
+            let idx = usize::try_from(frame.operand(op, 0)?.int()?).map_err(|_| "negative gpu device index")?;
+            let buf = frame.operand(op, 1)?.int()? as usize as *mut u8;
+            let cap = usize::try_from(frame.operand(op, 2)?.int()?).map_err(|_| "negative buffer capacity")?;
+            let len = match frame.vm.gpu_device_info(idx) {
+                None => 0usize,
+                Some(info) => {
+                    let bytes = info.name.as_bytes();
+                    let n = bytes.len().min(cap);
+                    if !buf.is_null() && n > 0 {
+                        // SAFETY: caller provides a writable buffer of at least `cap` bytes.
+                        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n) };
+                    }
+                    bytes.len()
+                }
+            };
+            frame.set(op, 0, Value::Int(len as i64))?;
+            return Ok(Some(Flow::Next));
+        }
         GpuOp::TERMINATOR => return Ok(Some(Flow::Return(None))),
         GpuOp::THREAD_ID | GpuOp::BLOCK_ID | GpuOp::BLOCK_DIM | GpuOp::GRID_DIM | GpuOp::GLOBAL_ID => {}
         _ => return Ok(None),

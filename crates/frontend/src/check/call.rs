@@ -286,7 +286,14 @@ impl<'a> Checker<'a> {
                 })
             };
             match arg {
-                Some((node, val)) => match self.fit_call_arg_with_mode(node, val, p.ty, p.mode) {
+                Some((node, val)) => {
+                    if self.s.well_known.gpu_launch.contains(&f)
+                        && matches!(self.s.types.get(p.ty), Type::Fn { .. } | Type::SomeFn { .. })
+                    {
+                        let inner = self.unwrap_closure(node);
+                        self.walk.gpu_closures.insert(inner);
+                    }
+                    match self.fit_call_arg_with_mode(node, val, p.ty, p.mode) {
                     Ok(()) => {
                         if let Err(v) = self.check_call_arg_mode(n, node, p.mode, p.ty, false) {
                             match v {
@@ -298,7 +305,8 @@ impl<'a> Checker<'a> {
                     // a wait (a header not made yet) or a node not checked yet: resumed, not failed
                     Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return v,
                     Err(_) => failed = true,
-                },
+                    }
+                }
                 None if p.default.is_some() || p.default_val.is_some() => {}
                 None => {
                     let what = format!("an argument for `{}`", self.s.stores.identifiers().get(p.name));

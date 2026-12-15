@@ -1109,7 +1109,7 @@ pub fn callable_as_method(f: &mut Folder<'_>, from: crate::ids::FileId, ty: Type
     candidates.retain(|&e| {
         let entity = s.entities.get(e);
         if matches!(entity.kind, EntityKind::Import(Import::Module(_)))
-            || !matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Ir))
+            || !matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Gpu | Flavour::Ir))
             || entity.owner.is_some()
         {
             return false;

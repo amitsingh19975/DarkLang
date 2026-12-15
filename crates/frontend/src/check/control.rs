@@ -66,8 +66,77 @@ impl<'a> Checker<'a> {
         false
     }
 
+    /// Whether `n` is inside a GPU context: a `fn.gpu` body (or generic instance of one), or the
+    /// kernel closure argument of a `@compiler(Gpu.launch)` call.
+    pub(super) fn in_gpu_context(&mut self, n: NodeId) -> bool {
+        use crate::units::entity::{EntityKind, Flavour};
+        let is_gpu_fn = match self.s.entities.get(self.me).kind {
+            EntityKind::Function(Flavour::Gpu) => true,
+            EntityKind::Instance => self
+                .s
+                .entities
+                .instance_of(self.me)
+                .is_some_and(|of| self.s.entities.get(of.f).kind == EntityKind::Function(Flavour::Gpu)),
+            _ => false,
+        };
+        if is_gpu_fn {
+            return true;
+        }
+        if self.walk.gpu_closures.is_empty() {
+            return false;
+        }
+        let mut at = n;
+        while let Some(p) = self.parent(at) {
+            if self.walk.gpu_closures.contains(&p) {
+                return true;
+            }
+            at = p;
+        }
+        false
+    }
+
+    /// Whether `n` is inside a closure/block argument of an enclosing `Call` that hasn't finished resolving yet.
+    /// Used to defer `fn.gpu` context checks until outer `gpu.launch(...) { ... }` calls register their closure body.
+    fn in_unresolved_call_closure(&mut self, n: NodeId) -> bool {
+        let mut at = n;
+        while let Some(p) = self.parent(at) {
+            if self.tree.kind(p) == K::Call
+                && self.side.state(p) != super::side::NodeState::Done
+                && (matches!(self.tree.kind(at), K::Block | K::Closure | K::MoveClosure)
+                    || (self.tree.kind(at) == K::NamedArg
+                        && self.tree.nodes(at).nth(1).is_some_and(|v| {
+                            matches!(self.tree.kind(v), K::Block | K::Closure | K::MoveClosure)
+                        })))
+            {
+                return true;
+            }
+            at = p;
+        }
+        false
+    }
+
+    /// Re-verifies deferred `fn.gpu` calls after all enclosing calls (including `gpu.launch`) have resolved.
+    pub(super) fn check_pending_gpu_calls(&mut self) {
+        if self.walk.pending_gpu_checks.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.walk.pending_gpu_checks);
+        for (call, f) in pending {
+            if !self.in_gpu_context(call) {
+                let name = self
+                    .s
+                    .entities
+                    .get(f)
+                    .name
+                    .map(|id| self.s.stores.identifiers().get(id).to_string())
+                    .unwrap_or_else(|| "function".to_string());
+                self.report(call, super::Problem::GpuOnly(name));
+            }
+        }
+    }
+
     /// What calling `f` asks of the caller: an `@unsafe` one needs an `unsafe { ... }` block or an enclosing `@unsafe`
-    /// function, and an `fn.ir` that takes the context can't be called where there is none.
+    /// function, a `fn.gpu` one needs a GPU context, and an `fn.ir` that takes the context can't be called where there is none.
     pub(super) fn check_callee(&mut self, call: NodeId, f: crate::ids::EntityId) -> Result<(), Visit> {
         // a C function has no context, so it has none to hand over, one it builds itself included
         if self.header.export.as_ref().is_some_and(|e| e.cc != "dark")
@@ -75,6 +144,32 @@ impl<'a> Checker<'a> {
         {
             let name = self.s.entities.get(f).name.map(|id| self.s.stores.identifiers().get(id).to_string());
             return self.problem(call, super::Problem::NoContextHere(name.unwrap_or_default()));
+        }
+        let is_gpu = {
+            use crate::units::entity::{EntityKind, Flavour};
+            match self.s.entities.get(f).kind {
+                EntityKind::Function(Flavour::Gpu) => true,
+                EntityKind::Instance => self
+                    .s
+                    .entities
+                    .instance_of(f)
+                    .is_some_and(|of| self.s.entities.get(of.f).kind == EntityKind::Function(Flavour::Gpu)),
+                _ => false,
+            }
+        };
+        if is_gpu && !self.in_gpu_context(call) {
+            if self.in_unresolved_call_closure(call) {
+                self.walk.pending_gpu_checks.push((call, f));
+            } else {
+                let name = self
+                    .s
+                    .entities
+                    .get(f)
+                    .name
+                    .map(|id| self.s.stores.identifiers().get(id).to_string())
+                    .unwrap_or_else(|| "function".to_string());
+                return self.problem(call, super::Problem::GpuOnly(name));
+            }
         }
         let is_unsafe = match self.s.entities.header(f) {
             Some(crate::types::header::Header::Function(h)) => h.is_unsafe,

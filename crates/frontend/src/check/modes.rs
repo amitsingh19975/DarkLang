@@ -2823,8 +2823,12 @@ impl<'a> Checker<'a> {
                 }) {
                     pos_idx += 1;
                 }
-                let p = h.params.get(pos_idx);
-                if p.is_some_and(|p| p.variadic.is_none() || named_v_pos.is_some()) {
+                let is_trailing_block = arg_i + 1 == all_args.len()
+                    && matches!(t.kind(inner), K::Block | K::Closure | K::MoveClosure)
+                    && pos_idx + 1 < h.params.len()
+                    && all_args[..arg_i].iter().any(|&prev| t.kind(prev) == K::NamedArg);
+                let p = if is_trailing_block { h.params.last() } else { h.params.get(pos_idx) };
+                if !is_trailing_block && p.is_some_and(|p| p.variadic.is_none() || named_v_pos.is_some()) {
                     pos_idx += 1;
                 }
                 (p, inner)
@@ -4169,7 +4173,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let mut pos_idx = 0usize;
-                for &a in &all_args {
+                for (arg_i, &a) in all_args.iter().enumerate() {
                     let (mode, inner) = if let Some(h) = fn_header {
                         if t.kind(a) == K::NamedArg {
                             let pname = t
@@ -4184,11 +4188,16 @@ impl<'a> Checker<'a> {
                             while h.params.get(pos_idx).is_some_and(|p| matches!(p.kind, ParamKind::Const | ParamKind::Bake)) {
                                 pos_idx += 1;
                             }
-                            let p = h.params.get(pos_idx);
-                            if p.is_some_and(|p| p.variadic.is_none()) {
+                            let unwrapped = self.unwrap_call_arg(a);
+                            let is_trailing_block = arg_i + 1 == all_args.len()
+                                && matches!(t.kind(unwrapped), K::Block | K::Closure | K::MoveClosure)
+                                && pos_idx + 1 < h.params.len()
+                                && all_args[..arg_i].iter().any(|&prev| t.kind(prev) == K::NamedArg);
+                            let p = if is_trailing_block { h.params.last() } else { h.params.get(pos_idx) };
+                            if !is_trailing_block && p.is_some_and(|p| p.variadic.is_none()) {
                                 pos_idx += 1;
                             }
-                            (p.map_or(Mode::Default, |p| p.mode), self.unwrap_call_arg(a))
+                            (p.map_or(Mode::Default, |p| p.mode), unwrapped)
                         }
                     } else {
                         (Mode::Default, self.unwrap_call_arg(a))

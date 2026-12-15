@@ -301,6 +301,69 @@ impl<'a> Kernel<'a> {
     }
 }
 
+/// Backend identifier reported by [`DeviceInfo::backend`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DeviceBackend {
+    Unknown = 0,
+    Metal = 1,
+    Cuda = 2,
+    Vulkan = 3,
+    Rocm = 4,
+    WebGpu = 5,
+}
+
+/// Physical/logical device kind reported by [`DeviceInfo::kind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DeviceKind {
+    Unknown = 0,
+    Discrete = 1,
+    Integrated = 2,
+    Cpu = 3,
+    Virtual = 4,
+}
+
+/// Static capabilities and identity of a GPU [`Device`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub name: String,
+    pub backend: DeviceBackend,
+    pub kind: DeviceKind,
+    pub unified_memory: bool,
+    pub total_memory: u64,
+    pub max_threads_per_block: u32,
+    pub max_block_dim: [u32; 3],
+    pub max_grid_dim: [u32; 3],
+    pub shared_mem_per_block: u32,
+    pub subgroup_size: u32,
+    pub compute_units: u32,
+    pub has_f16: bool,
+    pub has_f64: bool,
+    pub has_mma: bool,
+}
+
+impl Default for DeviceInfo {
+    fn default() -> Self {
+        Self {
+            name: String::from("GPU"),
+            backend: DeviceBackend::Unknown,
+            kind: DeviceKind::Unknown,
+            unified_memory: false,
+            total_memory: 0,
+            max_threads_per_block: 256,
+            max_block_dim: [256, 256, 64],
+            max_grid_dim: [65535, 65535, 65535],
+            shared_mem_per_block: 16384,
+            subgroup_size: 32,
+            compute_units: 1,
+            has_f16: false,
+            has_f64: false,
+            has_mma: false,
+        }
+    }
+}
+
 /// A GPU the VM can run kernels on, installed by the host ([`Vm::add_gpu_device`]): the one with `dark-lang-webgpu` is `wgpu`'s.
 pub trait Device: Send + Sync {
     /// The target of the device, as a `target.if` is answered against it and a launch names it (`air64-apple-macosx`, `nvptx64-nvidia-cuda:sm_90`).
@@ -309,12 +372,57 @@ pub trait Device: Send + Sync {
     /// Runs the kernel and returns when it has finished. `Ok(false)`: the device cannot take this kernel (an op it has no form for, a size it
     /// does not have), so nothing ran; an error is a kernel that failed.
     fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String>;
+    /// Capabilities and descriptive metadata for this device.
+    fn info(&self) -> DeviceInfo {
+        let mut info = DeviceInfo::default();
+        if let Some(target) = self.target() {
+            let triple = target.triple.to_string();
+            info.name = triple.clone();
+            if triple.starts_with("air") || triple.contains("apple") {
+                info.backend = DeviceBackend::Metal;
+                info.kind = DeviceKind::Integrated;
+                info.unified_memory = true;
+            } else if triple.starts_with("nvptx") || triple.contains("cuda") {
+                info.backend = DeviceBackend::Cuda;
+                info.kind = DeviceKind::Discrete;
+            } else if triple.starts_with("amdgcn") || triple.contains("amdhsa") {
+                info.backend = DeviceBackend::Rocm;
+                info.kind = DeviceKind::Discrete;
+            } else if triple.starts_with("spirv") || triple.contains("vulkan") {
+                info.backend = DeviceBackend::Vulkan;
+            }
+        }
+        info
+    }
 }
 
 impl Vm {
     /// Adds a GPU kernels can run on. Devices are tried in the order they were added, before the CPU.
     pub fn add_gpu_device(&self, device: Arc<dyn Device>) {
         self.inner.gpus.write().expect("not poisoned").push(device);
+    }
+
+    /// Number of available GPU devices registered on this VM.
+    pub fn gpu_device_count(&self) -> usize {
+        self.inner
+            .gpus
+            .read()
+            .expect("not poisoned")
+            .iter()
+            .filter(|d| d.target().is_some())
+            .count()
+    }
+
+    /// Capabilities of the `idx`-th available GPU device registered on this VM.
+    pub fn gpu_device_info(&self, idx: usize) -> Option<DeviceInfo> {
+        self.inner
+            .gpus
+            .read()
+            .expect("not poisoned")
+            .iter()
+            .filter(|d| d.target().is_some())
+            .nth(idx)
+            .map(|d| d.info())
     }
 }
 
@@ -371,18 +479,57 @@ fn wanted(frame: &VmFrame<'_>, op: OpId) -> Result<Option<(String, TargetSpec)>,
     }
 }
 
-fn has_barrier(module: &Module, region: RegionId) -> bool {
+fn has_barrier(
+    vm: &Vm,
+    ctx: &Context,
+    module: &Module,
+    region: RegionId,
+    visited: &mut std::collections::HashSet<String>,
+) -> bool {
+    use crate::parser::ir::attr::AttrValue;
     module.region(region).blocks.iter().any(|&b| {
         module.block_ops(b).any(|op| {
-            matches!(
-                module.op(op).op_id,
+            let data = module.op(op);
+            if matches!(
+                data.op_id,
                 crate::parser::ir::dialect::op_id::GpuOp::BARRIER
                     | crate::parser::ir::dialect::op_id::GpuOp::ALL_REDUCE
                     | crate::parser::ir::dialect::op_id::GpuOp::SUBGROUP_REDUCE
                     | crate::parser::ir::dialect::op_id::GpuOp::SHUFFLE
                     | crate::parser::ir::dialect::op_id::GpuOp::MMA
-            )
-                || module.op(op).regions.iter().any(|&r| has_barrier(module, r))
+            ) {
+                return true;
+            }
+            if data.regions.iter().any(|&r| has_barrier(vm, ctx, module, r, visited)) {
+                return true;
+            }
+            let name = module.get_string(data.name);
+            if name == "func.call_indirect" {
+                return true;
+            }
+            if name == "func.call"
+                && let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs)
+            {
+                let key = module.attr_key("callee");
+                let callee = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
+                    Some(AttrValue::SymbolRef(path, _)) => path.last().map(|id| module.get_ident(*id)),
+                    Some(AttrValue::Str(id, _)) => Some(module.get_string(*id)),
+                    _ => None,
+                });
+                if let Some(callee) = callee
+                    && visited.insert(callee.to_owned())
+                {
+                    let found = vm.inner.functions.get(callee).map(|r| r.value().clone());
+                    if let Some(callable) = found
+                        && let super::Callable::Ir { unit, op: fn_op, .. } = callable.as_ref()
+                        && let Some(&body) = unit.module.op(*fn_op).regions.first()
+                        && has_barrier(vm, &unit.ctx, &unit.module, body, visited)
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
         })
     })
 }
@@ -473,7 +620,7 @@ impl VmFrame<'_> {
     fn launch_cpu(&self, op: OpId, device: Arc<TargetSpec>, grid: [i64; 3], block: [i64; 3]) -> Result<(), String> {
         let body = self.region_code(op, 0)?;
         let region = *self.module.op(op).regions.first().ok_or("a gpu.launch with no body")?;
-        let together = has_barrier(self.module, region);
+        let together = has_barrier(self.vm, self.ctx, self.module, region, &mut std::collections::HashSet::new());
         let seed: Vec<super::Value> = self.regs.to_vec();
         let threads = (block[0] * block[1] * block[2]) as usize;
         let blocks = grid[0] * grid[1] * grid[2];
