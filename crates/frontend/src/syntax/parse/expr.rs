@@ -737,6 +737,7 @@ impl Parser<'_> {
             return self.finish(m, K::VecType);
         }
         let mut dict = false;
+        let mut has_dyn = false;
         let mut count = 0usize;
         self.within(true, |p| {
             if p.at(Tok::Colon) {
@@ -747,6 +748,15 @@ impl Parser<'_> {
             p.list(|p| {
                 count += 1;
                 let em = p.mark();
+                if p.at(Tok::Operator)
+                    && p.t.get_token_text(p.tok(p.pos)) == "?"
+                    && (p.pos + 1 >= p.end || p.kind_at(p.pos + 1) == Tok::Comma)
+                {
+                    p.bump();
+                    p.finish(em, K::DynDim);
+                    has_dyn = true;
+                    return;
+                }
                 p.expr();
                 if p.eat(Tok::Colon) {
                     p.expr();
@@ -755,9 +765,13 @@ impl Parser<'_> {
                 }
             })
         });
-        if !dict && count == 1 && self.starts_type_after_bracket(self.pos) {
+        if !dict && count == 1 && !has_dyn && self.starts_type_after_bracket(self.pos) {
             self.bracket_elem_ty();
             return self.finish(m, K::ArrayType);
+        }
+        if !dict && count >= 1 && (count > 1 || has_dyn) && self.starts_type_after_bracket(self.pos) {
+            self.bracket_elem_ty();
+            return self.finish(m, K::TensorType);
         }
         self.finish(m, if dict { K::Dict } else { K::Array })
     }

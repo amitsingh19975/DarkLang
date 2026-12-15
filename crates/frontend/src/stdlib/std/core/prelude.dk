@@ -25,5 +25,6 @@ use .result
 use .simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes }
 use .slice.{ Slice }
 use .str.{ str, Utf8Error }
+use .tensor.{ TensorView, DYN }
 use .trait.{ Access, Safety }
 use .view.{ View }

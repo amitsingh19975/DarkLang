@@ -213,6 +213,10 @@ node_kinds! {
     SliceType,
     /// `[..]T`: growable vector type desugaring to `Vec(T)`: (elem_ty).
     VecType,
+    /// `[d0, d1, ...]T` / `[?]T`: tensor type desugaring to `Tensor(T, [d0, d1, ...])`: (dim_0, ..., dim_k, elem_ty).
+    TensorType,
+    /// `?`: dynamic dimension marker (`-1`) inside a `TensorType` (`[4, ?]f32`).
+    DynDim,
     /// `$T`: (`Name`). Its bound is the parameter's type (`$T: Integer`) or a `where`.
     Binder,
     /// `$$n`: a parameter baked when its argument is known (section 19).

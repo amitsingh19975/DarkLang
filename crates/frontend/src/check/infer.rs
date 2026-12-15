@@ -39,7 +39,10 @@ impl<'a> Checker<'a> {
                 _ => false,
             }),
             Type::Ptr { pointee } => self.has_placeholder(*pointee),
-            Type::MemRef { elem } => self.has_placeholder(*elem),
+            Type::MemRef { elem, dims } => {
+                self.has_placeholder(*elem)
+                    || matches!(dims, Some(CtValue::Type(t)) if self.has_placeholder(*t))
+            }
             Type::Array { elem, len } => {
                 self.has_placeholder(*elem) || matches!(len, CtValue::Type(t) if self.has_placeholder(*t))
             }
@@ -83,9 +86,15 @@ impl<'a> Checker<'a> {
                 let filled = self.fill_placeholders(p, a)?;
                 Some(types.intern(Type::Ptr { pointee: filled }))
             }
-            (Type::MemRef { elem: p }, Type::MemRef { elem: a }) => {
+            (Type::MemRef { elem: p, dims: dp }, Type::MemRef { elem: a, dims: da }) => {
                 let filled = self.fill_placeholders(p, a)?;
-                Some(types.intern(Type::MemRef { elem: filled }))
+                let dims = match (&dp, &da) {
+                    (None, None) => None,
+                    (Some(CtValue::Type(pt)), Some(_)) if *pt == def => da,
+                    (Some(p), Some(act)) if p == act => da,
+                    _ => return None,
+                };
+                Some(types.intern(Type::MemRef { elem: filled, dims }))
             }
             (Type::Array { elem: pe, len: pl }, Type::Array { elem: ae, len: al }) => {
                 let elem = self.fill_placeholders(pe, ae)?;
@@ -580,9 +589,13 @@ impl<'a> Checker<'a> {
                 let p = self.params_to_deferred(pointee, owner);
                 types.intern(Type::Ptr { pointee: p })
             }
-            Type::MemRef { elem } => {
+            Type::MemRef { elem, dims } => {
                 let e = self.params_to_deferred(elem, owner);
-                types.intern(Type::MemRef { elem: e })
+                let d = dims.map(|v| match v {
+                    CtValue::Param { owner: o, .. } if o == owner => CtValue::Type(def),
+                    other => other,
+                });
+                types.intern(Type::MemRef { elem: e, dims: d })
             }
             Type::Array { elem, len } => {
                 let e = self.params_to_deferred(elem, owner);

@@ -1,0 +1,73 @@
+//! Multi-dimensional `Tensor` (owning via `context.allocator`) and `TensorView` (`memref.view`):
+//! - Comma type sugar: `[2, 3]i32`, `[?, 4]i32`, `[?, ?, ?]f32`, `[?]i32` (`?` = `DYN` = `-1`)
+//! - Dynamic-only constructors (`zeros`, `filled`, `fromSlice`)
+//! - Zero-copy `TensorView` via `asView()` and `TensorView.fromSlice(...)`
+//! - Seamless 3D GPU offload with `for inout v in t` and `for c in t.indices()` inside `gpu.run`
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/gpu/tensor_nd.dk --run main
+
+gpu :: use std.gpu
+use std.core.iter.{ Shaped }
+use std.io.{ println }
+
+main :: fn() -> i32 {
+    // 1. Static 2D tensor `[2, 3]i32` (0 dynamic dim arguments):
+    mat: [2, 3]i32 = .filled(2)
+    mat[0, 1] = 10
+    mat[1, 2] = 20
+    for inout v in mat {
+        v = v + 1
+    }
+    matSum: i32 = 0
+    for v in mat {
+        matSum = matSum + v
+    }
+    println(f"Static [2, 3]i32 sum = {matSum} (expected 44)")
+
+    // 2. Dynamic 2D tensor `[?, 4]i32` (takes ONLY the 1 dynamic dim `rows`):
+    rows: usize = 2
+    dynMat: [?, 4]i32 = ([?, 4]i32).filled(3, rows)
+    for c in dynMat.indices() {
+        dynMat[...c] = dynMat[...c] + c[0].to(i32) + c[1].to(i32)
+    }
+    dynSum: i32 = 0
+    for v in dynMat {
+        dynSum = dynSum + v
+    }
+    println(f"Dynamic [?, 4]i32 (rows=2) sum = {dynSum} (expected 40)")
+
+    // 3. Zero-copy `TensorView` (`memref.view`) and owning clone via `Tensor.fromView`:
+    raw: [6]i32 = [1, 2, 3, 4, 5, 6]
+    view := TensorView(i32, [2, 3]).fromSlice(raw.asSlice())
+    owned := Tensor(i32, [2, 3]).fromView(view)
+    owned[1, 0] = 40
+    for inout x in owned {
+        x = x * 2
+    }
+    borrowed := owned.asView()
+    viewSum: i32 = 0
+    for x in borrowed {
+        viewSum = viewSum + x
+    }
+    println(f"TensorView -> owned doubled sum = {viewSum} (expected 114), raw[3] = {raw[3]} (expected 4)")
+
+    // 4. Static & dynamic 3D tensors offloaded to GPU inside `gpu.run`:
+    t1: [2, 2, 3]f32 = ([2, 2, 3]f32).filled(1.0)
+    gpu.run {
+        for inout v in t1 {
+            v = v * 2.0 + 1.0
+        }
+    }
+    t2: [?, ?, ?]f32 = ([?, ?, ?]f32).filled(2.0, 3, 1, 5)
+    gpu.run {
+        for c in t2.indices() {
+            t2[...c] = t2[...c] * 3.0
+        }
+    }
+    gpuSum: f32 = 0.0
+    for v in t1 { gpuSum = gpuSum + v }
+    for v in t2 { gpuSum = gpuSum + v }
+    println(f"GPU 3D static [2,2,3] + dynamic [3,1,5] sum = {gpuSum} (expected 126)")
+    return 0
+}

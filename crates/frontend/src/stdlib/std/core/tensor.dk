@@ -1,0 +1,225 @@
+//! Non-owning multi-dimensional tensor views ([`TensorView`]) and shape helpers.
+//!
+//! Backed directly by DIL's native N-D `memref` primitive (`builtin.memref.make(T, Dims)`),
+//! where each entry in `Dims: []isize` is either a compile-time static extent (`>= 0`) or
+//! [`DYN`] (`-1`) for a runtime-sized dimension:
+//!
+//! - `[2, 3]f32` desugars to `Tensor(f32, [2, 3])` (`memref<2x3xf32>`).
+//! - `[?, 4]f32` desugars to `Tensor(f32, [-1, 4])` (`memref<?x4xf32>`).
+//! - `[2, ?, 4]f32` desugars to `Tensor(f32, [2, -1, 4])` (`memref<2x?x4xf32>`).
+//!
+//! [`TensorView`] is a zero-copy `@repr(transparent)` view (`memref.view`) implementing
+//! [`Shaped`] and [`Index`], automatically unlocking `for v in v`, `for inout v in v`,
+//! `for c in v.indices()`, and seamless 1D/2D/3D GPU offload inside `gpu.run { ... }`.
+//! For an owning heap-allocated tensor (allocated through `context.allocator`), see `std.tensor.Tensor`.
+
+builtin :: use @compiler(builtin)
+use.syntax .syntax
+use .assert.{ assert }
+use .base
+use .index.{ Index }
+use .iter.{ Shaped }
+use .marker.{ Copy, Send, Sync }
+use .mem.{ sizeOf, zeroed, copyNonOverlapping }
+use .ptr.{ Ptr }
+use .range
+use .slice.{ Slice }
+
+/// Dynamic dimension sentinel (`-1`) in `Tensor(T, Dims)` and `TensorView(T, Dims)`.
+///
+/// Equivalent to `?` in tensor type sugar (`[?, 4]f32` == `Tensor(f32, [DYN, 4])`).
+DYN: isize : -1
+
+/// Returns the number of dynamic (`-1` / `?`) dimensions in [`Dims`] at compile time.
+@inline(.always)
+dynCount :: fn($Dims: []isize) -> usize {
+    c: usize = 0
+    for k in 0usize..Dims.len() {
+        if Dims[k] < 0 {
+            c = c + 1
+        }
+    }
+    return c
+}
+
+/// Compiler-lowered `memref.view %bytes[%shift][%dyn0, ...] : memref<?xi8> to M`.
+@compiler(Tensor.view)
+makeMemrefView :: fn($M: type, bytes: []u8, shift: usize, dynDims: []usize) -> M
+
+/// Computes the total element count from static entries in [`Dims`] and runtime [`dynDims`].
+@inline
+countElems :: fn($Dims: []isize, dynDims: []usize) -> usize {
+    total: usize = 1
+    j: usize = 0
+    for k in 0usize..Dims.len() {
+        spec := Dims[k]
+        if spec < 0 {
+            total = total * dynDims[j]
+            j = j + 1
+        } else {
+            total = total * spec.to(usize, .wrap)
+        }
+    }
+    return total
+}
+
+/// A non-owning multi-dimensional view over contiguous row-major storage (`memref.view`).
+///
+/// `TensorView` does not own its backing memory and cannot outlive the `Tensor` or [`Slice`]
+/// it borrows from.
+///
+/// # Examples
+///
+/// ```dark check
+/// raw: [6]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+/// v := TensorView(f32, [2, 3]).fromSlice(raw.asSlice())
+/// assert(v.rank() == 2)
+/// assert(v[1, 2] == 6.0)
+/// ```
+@repr(transparent)
+TensorView :: struct($T: type, $Dims: []isize): ~Send {
+    /// Underlying N-D `memref<...xT>` descriptor.
+    @private(file)
+    data: builtin.memref.make(T, Dims),
+}
+
+extend TensorView($T, $Dims): Sync where Sync(T) {}
+
+extend TensorView($T, $Dims) {
+    /// Returns the compile-time rank (number of dimensions).
+    @inline(.always)
+    rank :: fn(self) -> usize {
+        R :: Dims.len()
+        return R
+    }
+
+    /// Returns the extent along [`axis`] (`0 <= axis < rank`).
+    @inline
+    dim :: fn(self, axis: usize) -> usize {
+        R :: Dims.len()
+        assert(axis < R, "TensorView.dim: axis out of bounds")
+        return #ir(!M = builtin.memref.make(T, Dims), %m = self.data, %a = axis) {
+            %n = memref.dim %m, %a : M
+            scf.yield %n : index
+        }
+    }
+
+    /// Returns the total number of elements (`d0 * d1 * ...`).
+    @inline
+    len :: fn(self) -> usize {
+        R :: Dims.len()
+        total: usize = 1
+        for k in 0usize..R {
+            total = total * self.dim(k)
+        }
+        return total
+    }
+
+    /// Returns `true` if this view contains zero elements.
+    @inline
+    isEmpty :: fn(self) -> bool = self.len() == 0
+
+    /// Returns the raw base pointer to the first element.
+    @inline
+    asPtr :: fn(self) -> Ptr(T) {
+        return #ir(!M = builtin.memref.make(T, Dims), %m = self.data) {
+            %p = memref.as_ptr %m : M
+            scf.yield %p : !llvm.ptr
+        }
+    }
+
+    /// Returns a flat 1D row-major [`Slice`] over all elements of this view.
+    @inline
+    asSlice :: fn(self) -> []T = unsafe {
+        Slice(T).fromRaw(self.asPtr(), self.len())
+    }
+
+    /// Wraps a raw pointer and only the dynamic (`?` / `-1`) dimension extents as a [`TensorView`] via `memref.view`.
+    ///
+    /// > [!SAFETY]
+    /// > [`ptr`] must be valid and properly aligned for the resulting tensor shape
+    /// > for the entire lifetime of the returned view.
+    @inline
+    @unsafe
+    fromRaw :: fn(ptr: Ptr(T), ...[dynCount(Dims)] dynDims: usize) -> Self {
+        dynSlice := dynDims.asSlice()
+        total := countElems(Dims, dynSlice)
+        nbytes := total * sizeOf(T)
+        bytes := Slice(u8).fromRaw(ptr.cast(u8), nbytes)
+        m := makeMemrefView(builtin.memref.make(T, Dims), bytes, 0, dynSlice)
+        return Self.{ data = m }
+    }
+
+    /// Wraps a raw pointer with a pre-extracted dynamic dimension slice via `memref.view`.
+    @inline
+    @unsafe
+    fromRawDyn :: fn(ptr: Ptr(T), dynDims: []usize) -> Self from(ptr) {
+        total := countElems(Dims, dynDims)
+        nbytes := total * sizeOf(T)
+        bytes := Slice(u8).fromRaw(ptr.cast(u8), nbytes)
+        m := makeMemrefView(builtin.memref.make(T, Dims), bytes, 0, dynDims)
+        return Self.{ data = m }
+    }
+
+    /// Views a flat row-major [`Slice`] as a [`TensorView`], taking only the dynamic (`?` / `-1`) dimensions.
+    ///
+    /// - Static `[2, 3]`: `TensorView(f32, [2, 3]).fromSlice(s)`
+    /// - Dynamic `[?, 4]`: `TensorView(f32, [-1, 4]).fromSlice(s, rows)`
+    @inline
+    fromSlice :: fn(src: []T, ...[dynCount(Dims)] dynDims: usize) -> Self {
+        dynSlice := dynDims.asSlice()
+        total := countElems(Dims, dynSlice)
+        assert(src.len() == total, "TensorView.fromSlice: slice length does not match tensor shape")
+        return unsafe { Self.fromRawDyn(src.asPtr(), dynSlice) }
+    }
+
+    /// Fills every element in this view with [`value`].
+    @inline
+    fill :: fn(inout self, value: T) where Copy(T) {
+        s := self.asSlice()
+        for i in 0usize..s.len() {
+            s[i] = value
+        }
+    }
+
+    /// Copies all elements from [`src`] into this view (shapes must match).
+    @inline
+    copyFrom :: fn(inout self, src: TensorView(T, Dims)) where Copy(T) {
+        R :: Dims.len()
+        for k in 0usize..R {
+            assert(self.dim(k) == src.dim(k), "TensorView.copyFrom: shape mismatch")
+        }
+        n := self.len()
+        if n > 0 {
+            unsafe { copyNonOverlapping(self.asPtr(), src.asPtr(), n) }
+        }
+    }
+}
+
+extend TensorView($T, $Dims): Shaped {
+    Rank :: Dims.len()
+    shape :: fn(in self) -> [Dims.len()]usize {
+        R :: Dims.len()
+        res := unsafe { zeroed([R]usize) }
+        for k in 0usize..R {
+            res[k] = self.dim(k)
+        }
+        return res
+    }
+}
+
+extend TensorView($T, $Dims): Index {
+    Elem :: T
+    Rank :: Dims.len()
+    @inline
+    index :: fn($m self, ...[Dims.len()] idx: usize) -> m T where m != .move {
+        R :: Dims.len()
+        flat: usize = 0
+        for k in 0usize..R {
+            d := self.dim(k)
+            assert(idx[k] < d, "TensorView index out of bounds")
+            flat = flat * d + idx[k]
+        }
+        return unsafe { self.asPtr().add(flat).* }
+    }
+}

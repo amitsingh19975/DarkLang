@@ -707,6 +707,7 @@ impl<'a> Folder<'a> {
             K::Within => self.fold_within(env, n),
             K::ArrayType => self.fold_array_type(env, n),
             K::SliceType => self.fold_slice_type(env, n),
+            K::TensorType => self.fold_tensor_type(env, n),
             K::VecType => self.fold_vec_type(env, n),
             K::Dict => self.fold_dict_type(env, n),
             K::Binary => self.binary(env, n),
@@ -4184,7 +4185,7 @@ impl<'a> Folder<'a> {
                 Ok(matches!(len, CtValue::Int(_)) && self.is_vm_runtime_type(elem, depth + 1)?)
             }
             Type::Ptr { pointee } => self.is_vm_runtime_type(pointee, depth + 1),
-            Type::MemRef { elem } => self.is_vm_runtime_type(elem, depth + 1),
+            Type::MemRef { elem, .. } => self.is_vm_runtime_type(elem, depth + 1),
             Type::Fn { .. } => Ok(true),
             Type::Nominal { entity, args } => {
                 if self.s.types.has_param(ty) {
@@ -4342,10 +4343,33 @@ impl<'a> Folder<'a> {
                             );
                         }
                         Ok(CtValue::Type(
-                            self.s.types.intern(Type::MemRef { elem: *t }),
+                            self.s.types.intern(Type::MemRef { elem: *t, dims: None }),
                         ))
                     }
-                    _ => self.bad(env, n, "memref.make(a type)"),
+                    [CtValue::Type(t), dims @ (CtValue::Param { .. } | CtValue::Array(_))] => {
+                        if crate::types::layout::type_contains_scalable(self.s, *t) {
+                            return self.bad(
+                                env,
+                                n,
+                                "a sized element type (scalable SIMD vectors cannot be stored in a Tensor; use a fixed width like `Simd(T, .fixed(N))`)",
+                            );
+                        }
+                        if let CtValue::Array(elems) = dims {
+                            if elems.is_empty() {
+                                return self.bad(env, n, "a non-empty shape array (rank >= 1)");
+                            }
+                            for e in elems.iter() {
+                                match e {
+                                    CtValue::Int(d) if *d >= -1 => {}
+                                    _ => return self.bad(env, n, "dimension sizes >= 0 or -1 for dynamic"),
+                                }
+                            }
+                        }
+                        Ok(CtValue::Type(
+                            self.s.types.intern(Type::MemRef { elem: *t, dims: Some(dims.clone()) }),
+                        ))
+                    }
+                    _ => self.bad(env, n, "memref.make(a type) or memref.make(a type, dims)"),
                 };
             }
             if ns == c.array
@@ -5292,6 +5316,49 @@ impl<'a> Folder<'a> {
             return Err(self.wait_declared(vec_file));
         };
         let ids = scope.get(self.s.common.vec_type);
+        Ok((ids.len() == 1).then(|| ids[0]))
+    }
+
+    /// `[d0, d1, ...]T` / `[?]T` -> `Tensor(T, [d0, d1, ...])` (`?` maps to `-1`).
+    fn fold_tensor_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        self.ensure_trusted_declared()?;
+        let children: SmallVec<[NodeId; 8]> = self.tree(env.file).nodes(n).collect();
+        if children.len() < 2 {
+            return self.bad(env, n, "tensor dimensions and element type");
+        }
+        let elem_ty = self.ty(env, *children.last().unwrap())?;
+        let mut dims: Vec<CtValue> = Vec::with_capacity(children.len() - 1);
+        for &dim_node in &children[..children.len() - 1] {
+            if self.tree(env.file).kind(dim_node) == K::DynDim {
+                dims.push(CtValue::Int(-1));
+            } else {
+                match self.fold(env, dim_node)? {
+                    CtValue::Int(d) if d >= -1 => dims.push(CtValue::Int(d)),
+                    _ => return self.bad(env, dim_node, "a dimension size >= 0 or `?`"),
+                }
+            }
+        }
+        let Some(entity) = self.resolve_tensor_entity()? else {
+            return self.bad(env, n, "`Tensor` in `std.core.tensor`");
+        };
+        Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
+            entity,
+            args: Box::new([CtValue::Type(elem_ty), CtValue::Array(std::sync::Arc::from(dims))]),
+        })))
+    }
+
+    fn resolve_tensor_entity(&self) -> Result<Option<EntityId>, Stop> {
+        let Some(std_pkg) = self.s.sources.package_named("std") else {
+            return Ok(None);
+        };
+        let Some(tensor_file) = self.s.sources.module(std_pkg, "tensor") else {
+            return Ok(None);
+        };
+        let Some(scope) = self.s.sources.get(tensor_file).scope.get() else {
+            return Err(self.wait_declared(tensor_file));
+        };
+        let sym = self.s.stores.identifiers().intern("Tensor");
+        let ids = scope.get(sym);
         Ok((ids.len() == 1).then(|| ids[0]))
     }
 

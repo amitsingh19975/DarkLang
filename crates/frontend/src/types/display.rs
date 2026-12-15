@@ -94,7 +94,25 @@ pub fn name(s: &Session, t: TypeId) -> String {
             format!("array({}, {len})", name(s, *elem))
         }
         Type::Ptr { pointee } => format!("ptr({})", name(s, *pointee)),
-        Type::MemRef { elem } => format!("memref({})", name(s, *elem)),
+        Type::MemRef { elem, dims } => match dims {
+            None => format!("memref({})", name(s, *elem)),
+            Some(CtValue::Array(elems)) => {
+                let ds: Vec<String> = elems
+                    .iter()
+                    .map(|e| match e {
+                        CtValue::Int(-1) => "?".into(),
+                        CtValue::Int(n) => n.to_string(),
+                        _ => "?".into(),
+                    })
+                    .collect();
+                format!("memref({}, [{}])", name(s, *elem), ds.join(", "))
+            }
+            Some(CtValue::Param { owner, index }) => {
+                let p = name(s, s.types.intern(Type::Param { owner: *owner, index: *index }));
+                format!("memref({}, {p})", name(s, *elem))
+            }
+            Some(_) => format!("memref({}, ?)", name(s, *elem)),
+        },
         Type::Fn { params, result, thin, contextless } => {
             let kw = match (*thin, *contextless) {
                 (true, true) => "@contextless fn.thin",

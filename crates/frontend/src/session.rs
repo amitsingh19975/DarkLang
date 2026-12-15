@@ -300,6 +300,8 @@ pub struct WellKnownBindings {
     pub gpu_launch_async: Vec<EntityId>,
     /// `@compiler(Gpu.run)`: GPU execution scope wrapper in `std.gpu`.
     pub gpu_run: Option<EntityId>,
+    /// `@compiler(Tensor.view)`: N-D `memref.view` builder in `std.core.tensor`.
+    pub tensor_view: Option<EntityId>,
     pub meta: MetaBindings,
     pub build: BuildBindings,
     pub schema: SchemaBindings,
@@ -932,6 +934,7 @@ impl Session {
             "Uninit" => self.well_known.uninit = Some(id),
             "Uninit.asOutSlice" => self.well_known.uninit_as_out_slice = Some(id),
             "Gpu.run" => self.well_known.gpu_run = Some(id),
+            "Tensor.view" => self.well_known.tensor_view = Some(id),
             "Option" => self.well_known.option = Some(id),
             "Coroutine" => self.well_known.coroutine = Some(id),
             "Result" => self.well_known.result = Some(id),

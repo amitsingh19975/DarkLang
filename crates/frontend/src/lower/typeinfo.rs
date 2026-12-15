@@ -253,7 +253,7 @@ where
             let p = make_ti_ptr(pointee)?;
             Ok(variant_of("pointer", p))
         }
-        Type::MemRef { elem } => {
+        Type::MemRef { elem, .. } => {
             let e = make_ti_ptr(elem)?;
             Ok(variant_of("slice", e))
         }

@@ -1209,22 +1209,41 @@ fn is_gpu_safe_pure_op(name: &str) -> bool {
         )
 }
 
+/// Identifies a loop-invariant memory buffer or struct field root so that struct-field accesses
+/// (e.g. `self.dims[1]` with `derefs = 0`) never falsely alias dereferenced buffers stored in a
+/// struct field (e.g. `self.data[idx]` with `derefs = 1, field_attr = Some(gep_attrs)`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct MemRoot {
+    base: ValueId,
+    derefs: u8,
+    field_attr: Option<crate::parser::ir::ids::AttrId>,
+}
+
 /// Traces a memref or pointer value back to its loop-invariant root (stripping `memref.as_ptr`,
 /// `llvm.getelementptr`, `scf.execute_region` yields, and loads of invariant descriptor slots).
-fn trace_mem_root(module: &Module, mut v: ValueId, loop_op: OpId) -> Option<ValueId> {
+fn trace_mem_root(module: &Module, mut v: ValueId, loop_op: OpId) -> Option<MemRoot> {
+    let mut derefs = 0u8;
+    let mut field_attr = None;
     for _ in 0..12 {
         match module.value(v).def {
             ValueDef::OpResult { op, .. } if is_defined_inside(module, v, loop_op) => {
                 let d = module.op(op);
                 match module.get_string(d.name) {
-                    "memref.as_ptr" | "llvm.getelementptr" => {
+                    "memref.as_ptr" => {
+                        v = d.operands.first()?.value;
+                    }
+                    "llvm.getelementptr" => {
+                        if field_attr.is_none() && d.operands.len() == 1 {
+                            field_attr = Some(d.attrs);
+                        }
                         v = d.operands.first()?.value;
                     }
                     "llvm.load" => {
-                        // Loading a memref descriptor from an invariant env/alloca pointer.
+                        // Loading a memref descriptor or pointer from an invariant env/alloca slot.
+                        derefs = derefs.saturating_add(1);
                         let src = d.operands.first()?.value;
                         if !is_defined_inside(module, src, loop_op) {
-                            return Some(src);
+                            return Some(MemRoot { base: src, derefs, field_attr });
                         }
                         v = src;
                     }
@@ -1244,7 +1263,7 @@ fn trace_mem_root(module: &Module, mut v: ValueId, loop_op: OpId) -> Option<Valu
                     _ => return None,
                 }
             }
-            _ => return Some(v),
+            _ => return Some(MemRoot { base: v, derefs, field_attr }),
         }
     }
     None
@@ -1252,7 +1271,7 @@ fn trace_mem_root(module: &Module, mut v: ValueId, loop_op: OpId) -> Option<Valu
 
 /// Traces a `llvm.store` / `llvm.load` target pointer to `(mem_root, index_val)` if it is an
 /// indexed element access (`gep(as_ptr(mem), idx)`), possibly wrapped in `scf.execute_region`.
-fn trace_gep_access(module: &Module, mut ptr: ValueId, loop_op: OpId) -> Option<(ValueId, ValueId)> {
+fn trace_gep_access(module: &Module, mut ptr: ValueId, loop_op: OpId) -> Option<(MemRoot, ValueId)> {
     for _ in 0..8 {
         if let ValueDef::OpResult { op, .. } = module.value(ptr).def {
             let d = module.op(op);
@@ -1359,8 +1378,8 @@ fn match_gpu_1d_affine_kernel(ctx: &Context, module: &Module, loop_op: OpId) -> 
 
     // Collect all written memrefs/pointers and verify every store uses `iv` as its sole index,
     // and any load from a written root also uses `iv` (no loop-carried dependence).
-    let mut written_roots: Vec<ValueId> = Vec::new();
-    let mut loads: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut written_roots: Vec<MemRoot> = Vec::new();
+    let mut loads: Vec<(MemRoot, ValueId)> = Vec::new();
     for &op in &nested {
         let d = module.op(op);
         let name = module.get_string(d.name);
@@ -1579,6 +1598,7 @@ fn lower_dynamic_1d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu1DK
 struct Gpu2DKernel {
     outer_op: OpId,
     pre_inner_ops: Vec<OpId>,
+    private_allocas: Vec<OpId>,
     lb0: BoundExpr,
     ub0: BoundExpr,
     lb1: BoundExpr,
@@ -1668,8 +1688,9 @@ fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
     }
 
     // Check every op is GPU-safe and any written memref/pointer is not read at a different index.
-    let mut written: AHashMap<ValueId, Vec<ValueId>> = AHashMap::new();
-    let mut loads: Vec<(ValueId, Vec<ValueId>)> = Vec::new();
+    let mut written: AHashMap<MemRoot, Vec<ValueId>> = AHashMap::new();
+    let mut loads: Vec<(MemRoot, Vec<ValueId>)> = Vec::new();
+    let mut private_allocas: Vec<OpId> = Vec::new();
     for &op in &nested {
         let d = module.op(op);
         let name = module.get_string(d.name);
@@ -1691,7 +1712,21 @@ fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
                 if d.operands.len() != 2 {
                     return None;
                 }
-                let (root, idx) = trace_gep_access(module, d.operands[1].value, outer_op)?;
+                let dst = d.operands[1].value;
+                if let Some(alloca_op) = thread_private_alloca(module, dst, outer_op) {
+                    if !private_allocas.contains(&alloca_op) {
+                        private_allocas.push(alloca_op);
+                    }
+                    if let ValueDef::OpResult { op: gep_op } = module.value(dst).def
+                        && module.get_string(module.op(gep_op).name) == "llvm.getelementptr"
+                        && !op_is_inside(module, gep_op, outer_op)
+                        && !private_allocas.contains(&gep_op)
+                    {
+                        private_allocas.push(gep_op);
+                    }
+                    continue;
+                }
+                let (root, idx) = trace_gep_access(module, dst, outer_op)?;
                 let idxs = vec![idx];
                 if let Some(prev) = written.get(&root)
                     && prev != &idxs
@@ -1713,9 +1748,15 @@ fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
                     return None;
                 }
                 let ptr = d.operands[0].value;
+                if let Some(alloca_op) = thread_private_alloca(module, ptr, outer_op) {
+                    if !private_allocas.contains(&alloca_op) {
+                        private_allocas.push(alloca_op);
+                    }
+                    continue;
+                }
                 if let Some((root, idx)) = trace_gep_access(module, ptr, outer_op) {
                     loads.push((root, vec![idx]));
-                } else if is_defined_inside(module, ptr, outer_op) {
+                } else if trace_mem_root(module, ptr, outer_op).is_none() && is_defined_inside(module, ptr, outer_op) {
                     return None;
                 }
             }
@@ -1733,7 +1774,7 @@ fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
             return None;
         }
     }
-    Some(Gpu2DKernel { outer_op, pre_inner_ops, lb0, ub0, lb1, ub1, iv0, iv1, body_ops })
+    Some(Gpu2DKernel { outer_op, pre_inner_ops, private_allocas, lb0, ub0, lb1, ub1, iv0, iv1, body_ops })
 }
 
 fn lower_2d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu2DKernel) {
@@ -1829,6 +1870,7 @@ fn lower_2d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu2DKernel) {
     let mut remap: AHashMap<ValueId, ValueId> = pre_remap;
     remap.insert(k.iv0, i_val);
     remap.insert(k.iv1, j_val);
+    clone_kernel_body_ops(ed, ctx, &k.private_allocas, iblk, &mut remap);
     clone_kernel_body_ops(ed, ctx, &k.body_ops, iblk, &mut remap);
 
     ed.create_op_at(ctx, Place::End(iblk), "cf.br", &[], &[], &[], &[(done_blk, &[])]);
@@ -1994,11 +2036,11 @@ fn collect_gpu_buffers(
     let mut nested = Vec::new();
     collect_nested_ops(ed.module(), body_ops, &mut nested);
 
-    // Track distinct `(source_val, is_ptr_slot, memref_ty)` entries.
-    let mut entries: Vec<(ValueId, bool, TypeId)> = Vec::new();
+    // Track distinct `(source_val, field_gep_op, is_ptr_slot, memref_ty)` entries.
+    let mut entries: Vec<(ValueId, Option<OpId>, bool, TypeId)> = Vec::new();
     {
         let m = ed.module();
-        let mut seen: Vec<ValueId> = Vec::new();
+        let mut seen: Vec<(ValueId, Option<crate::parser::ir::ids::AttrId>)> = Vec::new();
         for &op in &nested {
             let d = m.op(op);
             let name = m.get_string(d.name);
@@ -2013,18 +2055,31 @@ fn collect_gpu_buffers(
                 continue;
             }
             if !is_defined_inside(m, mv, loop_op) {
-                if !seen.contains(&mv) {
-                    seen.push(mv);
-                    entries.push((mv, false, mty));
+                if !seen.contains(&(mv, None)) {
+                    seen.push((mv, None));
+                    entries.push((mv, None, false, mty));
                 }
             } else if let ValueDef::OpResult { op: def_op } = m.value(mv).def
                 && m.get_string(m.op(def_op).name) == "llvm.load"
                 && let Some(slot) = m.op(def_op).operands.first().map(|u| u.value)
-                && !is_defined_inside(m, slot, loop_op)
-                && !seen.contains(&slot)
             {
-                seen.push(slot);
-                entries.push((slot, true, mty));
+                if !is_defined_inside(m, slot, loop_op) {
+                    if !seen.contains(&(slot, None)) {
+                        seen.push((slot, None));
+                        entries.push((slot, None, true, mty));
+                    }
+                } else if let ValueDef::OpResult { op: gep_op } = m.value(slot).def
+                    && m.get_string(m.op(gep_op).name) == "llvm.getelementptr"
+                    && m.op(gep_op).operands.len() == 1
+                    && let Some(base) = m.op(gep_op).operands.first().map(|u| u.value)
+                    && !is_defined_inside(m, base, loop_op)
+                {
+                    let key = (base, Some(m.op(gep_op).attrs));
+                    if !seen.contains(&key) {
+                        seen.push(key);
+                        entries.push((base, Some(gep_op), true, mty));
+                    }
+                }
             }
         }
     }
@@ -2032,17 +2087,34 @@ fn collect_gpu_buffers(
     let ptr_ty = ctx.intern_type(Type::Ptr);
     let idx_ty = ctx.intern_type(Type::Index);
     let mut out = Vec::with_capacity(entries.len() * 2);
-    for (src, is_slot, mty) in entries {
+    for (src, field_gep_op, is_slot, mty) in entries {
         let Some(Type::Memref { elem, dims, .. }) = ctx.get_type(mty.base()).cloned() else {
             continue;
         };
         let Some(elem_bytes) = scalar_type_bytes(ctx, elem) else {
             continue;
         };
-        let mem_val = if is_slot {
-            emit_before_val(ed, ctx, before, "llvm.load", &[src], mty, &[])
+        let slot_val = if let Some(gep_op) = field_gep_op {
+            let attrs: Vec<(String, crate::parser::ir::ids::AttrId)> = {
+                let m = ed.module();
+                let mut v = Vec::new();
+                if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(m.op(gep_op).attrs) {
+                    for &(ak, av) in items {
+                        v.push((m.get_string(ak).to_owned(), av));
+                    }
+                }
+                v
+            };
+            let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
+                attrs.iter().map(|(ak, av)| (ak.as_str(), *av)).collect();
+            emit_before_val(ed, ctx, before, "llvm.getelementptr", &[src], ptr_ty, &attr_refs)
         } else {
             src
+        };
+        let mem_val = if is_slot {
+            emit_before_val(ed, ctx, before, "llvm.load", &[slot_val], mty, &[])
+        } else {
+            slot_val
         };
         let base_ptr = emit_before_val(ed, ctx, before, "memref.as_ptr", &[mem_val], ptr_ty, &[]);
         let mut total_elems: Option<ValueId> = None;
@@ -2531,9 +2603,72 @@ fn lower_1d_reduction_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu1DReduct
     ed.erase_op(k.loop_op);
 }
 
+/// Returns the root `llvm.alloca` op if `ptr` is a direct or constant-GEP offset into an
+/// `llvm.alloca` that is ONLY ever used inside `loop_op` (safe to privatize per GPU thread).
+fn thread_private_alloca(module: &Module, mut ptr: ValueId, loop_op: OpId) -> Option<OpId> {
+    for _ in 0..4 {
+        let ValueDef::OpResult { op } = module.value(ptr).def else { return None };
+        let d = module.op(op);
+        match module.get_string(d.name) {
+            "llvm.getelementptr" => {
+                ptr = d.operands.first()?.value;
+            }
+            "llvm.alloca" => {
+                let v = d.results.first()?.0;
+                let mut stack = vec![v];
+                let mut seen = Vec::new();
+                while let Some(cur) = stack.pop() {
+                    if seen.contains(&cur) {
+                        continue;
+                    }
+                    seen.push(cur);
+                    for (oid, odata) in module.ops.iter() {
+                        if !odata.parent.is_valid() {
+                            continue;
+                        }
+                        if odata.operands.iter().any(|u| u.value == cur) && !op_is_inside(module, oid, loop_op) {
+                            if module.get_string(odata.name) == "llvm.getelementptr"
+                                && let Some(&(rv, _)) = odata.results.first()
+                            {
+                                stack.push(rv);
+                                continue;
+                            }
+                            return None;
+                        }
+                    }
+                }
+                return Some(op);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn op_is_inside(module: &Module, op: OpId, ancestor: OpId) -> bool {
+    let mut blk = module.op(op).parent;
+    while blk.is_valid() {
+        let reg = module.block(blk).parent;
+        if !reg.is_valid() {
+            break;
+        }
+        let owner = module.region(reg).parent;
+        if owner == ancestor {
+            return true;
+        }
+        if !owner.is_valid() {
+            break;
+        }
+        blk = module.op(owner).parent;
+    }
+    false
+}
+
 struct Gpu3DKernel {
     outer_op: OpId,
     pre_ops: Vec<OpId>,
+    /// Loop-private `llvm.alloca`s (and their outer GEPs) cloned inside each GPU thread's region.
+    private_allocas: Vec<OpId>,
     lb0: BoundExpr,
     ub0: BoundExpr,
     lb1: BoundExpr,
@@ -2661,8 +2796,9 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
         return None;
     }
 
-    let mut written: AHashMap<ValueId, Vec<ValueId>> = AHashMap::new();
-    let mut loads: Vec<(ValueId, Vec<ValueId>)> = Vec::new();
+    let mut written: AHashMap<MemRoot, Vec<ValueId>> = AHashMap::new();
+    let mut loads: Vec<(MemRoot, Vec<ValueId>)> = Vec::new();
+    let mut private_allocas: Vec<OpId> = Vec::new();
     for &op in &nested {
         let d = module.op(op);
         let name = module.get_string(d.name);
@@ -2684,7 +2820,21 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
                 if d.operands.len() != 2 {
                     return None;
                 }
-                let (root, idx) = trace_gep_access(module, d.operands[1].value, outer_op)?;
+                let dst = d.operands[1].value;
+                if let Some(alloca_op) = thread_private_alloca(module, dst, outer_op) {
+                    if !private_allocas.contains(&alloca_op) {
+                        private_allocas.push(alloca_op);
+                    }
+                    if let ValueDef::OpResult { op: gep_op } = module.value(dst).def
+                        && module.get_string(module.op(gep_op).name) == "llvm.getelementptr"
+                        && !op_is_inside(module, gep_op, outer_op)
+                        && !private_allocas.contains(&gep_op)
+                    {
+                        private_allocas.push(gep_op);
+                    }
+                    continue;
+                }
+                let (root, idx) = trace_gep_access(module, dst, outer_op)?;
                 let idxs = vec![idx];
                 if let Some(prev) = written.get(&root)
                     && prev != &idxs
@@ -2706,9 +2856,15 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
                     return None;
                 }
                 let ptr = d.operands[0].value;
+                if let Some(alloca_op) = thread_private_alloca(module, ptr, outer_op) {
+                    if !private_allocas.contains(&alloca_op) {
+                        private_allocas.push(alloca_op);
+                    }
+                    continue;
+                }
                 if let Some((root, idx)) = trace_gep_access(module, ptr, outer_op) {
                     loads.push((root, vec![idx]));
-                } else if is_defined_inside(module, ptr, outer_op) {
+                } else if trace_mem_root(module, ptr, outer_op).is_none() && is_defined_inside(module, ptr, outer_op) {
                     return None;
                 }
             }
@@ -2729,6 +2885,7 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
     Some(Gpu3DKernel {
         outer_op,
         pre_ops,
+        private_allocas,
         lb0,
         ub0,
         lb1,
@@ -2852,6 +3009,9 @@ fn lower_3d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu3DKernel) {
     remap.insert(k.iv0, z_val);
     remap.insert(k.iv1, y_val);
     remap.insert(k.iv2, x_val);
+    if !k.private_allocas.is_empty() {
+        clone_kernel_body_ops(ed, ctx, &k.private_allocas, iblk, &mut remap);
+    }
     clone_kernel_body_ops(ed, ctx, &k.body_ops, iblk, &mut remap);
 
     ed.create_op_at(ctx, Place::End(iblk), "cf.br", &[], &[], &[], &[(done_blk, &[])]);

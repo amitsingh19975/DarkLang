@@ -770,3 +770,168 @@ main :: fn() -> i32 {
     );
     assert_eq!(got, Ok(Value::Int(124)));
 }
+
+#[test]
+fn gpu_run_shaped_indexed_iterator_3d_tensor_multiple_shapes() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+use std.core.iter.{ Shaped }
+use std.core.index.{ Index }
+
+Tensor3 :: struct {
+    dims: [3]usize,
+    data: []f32,
+}
+
+extend Tensor3: Index {
+    Elem :: f32
+    Rank :: 3
+    index :: fn($m self, ...[3] i: usize) -> m f32 where m != .move {
+        stride0 := self.dims[1] * self.dims[2]
+        return self.data[i[0] * stride0 + i[1] * self.dims[2] + i[2]]
+    }
+}
+
+extend Tensor3: Shaped {
+    Rank :: 3
+    shape :: fn(in self) -> [3]usize = self.dims
+}
+
+scaleAndSum :: fn(dims: [3]usize, raw: inout []f32) -> i32 {
+    t := Tensor3.{ dims = dims, data = raw }
+    // 1. Mutable `for inout v in t` via `Shaped + Index` (`IndexedIterator`) on GPU
+    gpu.run {
+        for inout v in t {
+            v = v * 2.0 + 1.0
+        }
+    }
+    // 2. Coordinate iteration `for c in t.indices()` with variadic splat `...c` on GPU
+    gpu.run {
+        for c in t.indices() {
+            t[...c] = t[...c] + 1.0
+        }
+    }
+    total: f32 = 0.0
+    for v in t {
+        total = total + v
+    }
+    return total.to(i32)
+}
+
+main :: fn() -> i32 {
+    // Shape [2, 2, 3] = 12 elements (each starts at 1.0 -> *2+1 = 3.0 -> +1 = 4.0 => 48)
+    d1: [12]f32 = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    s1 := d1.asSlice()
+    r1 := scaleAndSum([2, 2, 3], &s1)
+
+    // Shape [3, 1, 5] = 15 elements (each 2.0 -> *2+1 = 5.0 -> +1 = 6.0 => 90)
+    d2: [15]f32 = [
+        2.0, 2.0, 2.0, 2.0, 2.0,
+        2.0, 2.0, 2.0, 2.0, 2.0,
+        2.0, 2.0, 2.0, 2.0, 2.0,
+    ]
+    s2 := d2.asSlice()
+    r2 := scaleAndSum([3, 1, 5], &s2)
+
+    // Shape [1, 4, 2] = 8 elements (each 3.0 -> *2+1 = 7.0 -> +1 = 8.0 => 64)
+    d3: [8]f32 = [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0]
+    s3 := d3.asSlice()
+    r3 := scaleAndSum([1, 4, 2], &s3)
+
+    // Singleton shape [1, 1, 1] = 1 element (4.0 -> *2+1 = 9.0 -> +1 = 10.0 => 10)
+    d4: [1]f32 = [4.0]
+    s4 := d4.asSlice()
+    r4 := scaleAndSum([1, 1, 1], &s4)
+
+    // Empty / zero-trip shapes [0, 3, 4] and [2, 0, 5] => 0 each (no out-of-bounds or launch crash)
+    sEmpty := d4.asSlice().slice(0, 0)
+    r5 := scaleAndSum([0, 3, 4], &sEmpty)
+    r6 := scaleAndSum([2, 0, 5], &sEmpty)
+
+    // 48 + 90 + 64 + 10 + 0 + 0 = 212
+    return r1 + r2 + r3 + r4 + r5 + r6
+}
+",
+    )
+    .expect("3D Tensor Shaped+IndexedIterator on GPU");
+    assert_eq!(val, Value::Int(212));
+    assert!(
+        ir.contains("gpu.launch")
+            && ir.contains("dim = \"x\"")
+            && ir.contains("dim = \"y\"")
+            && ir.contains("dim = \"z\""),
+        "expected 3D gpu.launch from Shaped+IndexedIterator in IR:\n{ir}"
+    );
+}
+
+#[test]
+fn gpu_run_shaped_indexed_iterator_2d_matrix_multiple_shapes() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+use std.core.iter.{ Shaped }
+use std.core.index.{ Index }
+
+Matrix :: struct {
+    dims: [2]usize,
+    data: []f32,
+}
+
+extend Matrix: Index {
+    Elem :: f32
+    Rank :: 2
+    index :: fn($m self, ...[2] i: usize) -> m f32 where m != .move {
+        return self.data[i[0] * self.dims[1] + i[1]]
+    }
+}
+
+extend Matrix: Shaped {
+    Rank :: 2
+    shape :: fn(in self) -> [2]usize = self.dims
+}
+
+transformAndSum :: fn(dims: [2]usize, raw: inout []f32) -> i32 {
+    m := Matrix.{ dims = dims, data = raw }
+    gpu.run {
+        for inout v in m {
+            v = v * 3.0
+        }
+    }
+    gpu.run {
+        for c in m.indices() {
+            m[...c] = m[...c] + 2.0
+        }
+    }
+    total: f32 = 0.0
+    for v in m {
+        total = total + v
+    }
+    return total.to(i32)
+}
+
+main :: fn() -> i32 {
+    // [3, 5] = 15 elems of 1.0 -> *3+2 = 5.0 => 75
+    d1: [15]f32 = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    s1 := d1.asSlice()
+    r1 := transformAndSum([3, 5], &s1)
+
+    // [4, 1] = 4 elems of 2.0 -> *3+2 = 8.0 => 32
+    d2: [4]f32 = [2.0, 2.0, 2.0, 2.0]
+    s2 := d2.asSlice()
+    r2 := transformAndSum([4, 1], &s2)
+
+    // [0, 3] = 0 elems => 0
+    sEmpty := d2.asSlice().slice(0, 0)
+    r3 := transformAndSum([0, 3], &sEmpty)
+
+    // 75 + 32 + 0 = 107
+    return r1 + r2 + r3
+}
+",
+    )
+    .expect("2D Matrix Shaped+IndexedIterator on GPU");
+    assert_eq!(val, Value::Int(107));
+    assert!(
+        ir.contains("gpu.launch") && ir.contains("dim = \"x\"") && ir.contains("dim = \"y\""),
+        "expected 2D gpu.launch from Shaped+IndexedIterator in IR:\n{ir}"
+    );
+}

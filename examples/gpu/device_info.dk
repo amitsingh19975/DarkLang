@@ -1,0 +1,29 @@
+//! Querying available GPU devices and inspecting their capabilities at runtime.
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/gpu/device_info.dk --run main
+
+gpu :: use std.gpu
+use std.io.{ println }
+
+main :: fn() -> i32 {
+    count := gpu.deviceCount()
+    println(f"GPU devices available: {count}")
+    if !gpu.available() {
+        println("Running on CPU fallback (no hardware GPU registered).")
+        return 0
+    }
+    for i in 0u32..count {
+        if gpu.device(i) is .some(dev) {
+            info := dev.info()
+            println(f"[{info.id}] {info.name.view()}")
+            println(f"    unifiedMemory:      {info.unifiedMemory}")
+            println(f"    totalMemory:        {info.totalMemory} bytes")
+            println(f"    maxThreadsPerBlock: {info.maxThreadsPerBlock}")
+            println(f"    sharedMemPerBlock:  {info.sharedMemPerBlock} bytes")
+            println(f"    subgroupSize:       {info.subgroupSize}")
+            println(f"    hasF16 / F64 / MMA: {info.hasF16} / {info.hasF64} / {info.hasMma}")
+        }
+    }
+    return 0
+}

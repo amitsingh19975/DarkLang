@@ -1066,8 +1066,9 @@ fn shape_takes(s: &crate::session::Session, param: TypeId, ty: TypeId) -> bool {
     }
     match (s.types.get(param), s.types.get(ty)) {
         (Type::Param { .. } | Type::Deferred | Type::Dependent { .. }, _) => true,
-        (Type::Ptr { pointee: a }, Type::Ptr { pointee: b }) | (Type::MemRef { elem: a }, Type::MemRef { elem: b }) => {
-            shape_takes(s, *a, *b)
+        (Type::Ptr { pointee: a }, Type::Ptr { pointee: b }) => shape_takes(s, *a, *b),
+        (Type::MemRef { elem: a, dims: da }, Type::MemRef { elem: b, dims: db }) => {
+            (da.is_none() == db.is_none()) && shape_takes(s, *a, *b)
         }
         (Type::Array { elem: a, .. }, Type::Array { elem: b, .. }) => shape_takes(s, *a, *b),
         (Type::Nominal { entity: a, args: given }, Type::Nominal { entity: b, args }) => {
@@ -2313,27 +2314,59 @@ fn assoc_matches_type(f: &mut Folder<'_>, r: &Requirement, t: TypeId, val: &CtVa
 }
 
 /// Evaluates an explicit associated member `m` (with extension arguments `args`) to its `CtValue`, if it is a constant/type.
-fn explicit_assoc_value(f: &mut Folder<'_>, m: EntityId, args: &[CtValue]) -> Result<Option<CtValue>, Stop> {
+fn explicit_assoc_value(
+    f: &mut Folder<'_>,
+    m: EntityId,
+    t: TypeId,
+    args: &[CtValue],
+) -> Result<Option<CtValue>, Stop> {
     let s = f.s;
-    let Header::Constant(v) = f.header(m)? else { return Ok(None) };
-    let v = v.clone();
     let ext = s.entities.get(m).owner;
-    Ok(Some(match (v, ext) {
-        (CtValue::Param { owner, index }, Some(x)) if owner == x => {
-            args.get(index as usize).cloned().unwrap_or(CtValue::Param { owner, index })
-        }
-        (CtValue::Type(mt), Some(x)) if !args.is_empty() => {
-            if let Type::Param { owner, index } = *s.types.get(mt)
-                && owner == x
-                && let Some(arg) = args.get(index as usize)
-            {
-                arg.clone()
-            } else {
-                CtValue::Type(crate::types::subst::subst(s, mt, x, args))
+    match f.header(m)? {
+        Header::Constant(CtValue::Type(mt)) if *mt == s.types.deferred() => {
+            if let Some(x) = ext && !args.is_empty() {
+                return match f.eval_ext_constant_typed(m, x, t, args) {
+                    Ok((val, _)) => Ok(Some(val)),
+                    Err(Stop::Generic | Stop::Failed) => Ok(None),
+                    Err(wait) => Err(wait),
+                };
             }
+            Ok(None)
         }
-        (other, _) => other,
-    }))
+        Header::Constant(v) => {
+            let v = v.clone();
+            Ok(Some(match (v, ext) {
+                (CtValue::Param { owner, index }, Some(x)) if owner == x => {
+                    args.get(index as usize).cloned().unwrap_or(CtValue::Param { owner, index })
+                }
+                (CtValue::Type(mt), Some(x)) if !args.is_empty() => {
+                    if let Type::Param { owner, index } = *s.types.get(mt)
+                        && owner == x
+                        && let Some(arg) = args.get(index as usize)
+                    {
+                        arg.clone()
+                    } else {
+                        CtValue::Type(crate::types::subst::subst(s, mt, x, args))
+                    }
+                }
+                (other, _) => other,
+            }))
+        }
+        Header::None => {
+            if let Some(x) = ext
+                && matches!(s.entities.get(m).kind, EntityKind::Constant)
+                && !args.is_empty()
+            {
+                return match f.eval_ext_constant_typed(m, x, t, args) {
+                    Ok((val, _)) => Ok(Some(val)),
+                    Err(Stop::Generic | Stop::Failed) => Ok(None),
+                    Err(wait) => Err(wait),
+                };
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Returns `true` if `sub` is `want` or refines `want` via its `supers` chain.
@@ -2478,7 +2511,7 @@ fn ty_matches_pattern(s: &crate::session::Session, actual: TypeId, pattern: Type
             ae.iter().zip(pe.iter()).all(|(&a, &p)| ty_matches_pattern(s, a, p))
         }
         (Type::Ptr { pointee: a }, Type::Ptr { pointee: p })
-        | (Type::MemRef { elem: a }, Type::MemRef { elem: p }) => ty_matches_pattern(s, *a, *p),
+        | (Type::MemRef { elem: a, .. }, Type::MemRef { elem: p, .. }) => ty_matches_pattern(s, *a, *p),
         _ => false,
     }
 }
@@ -2880,7 +2913,7 @@ pub fn assoc_of_trait(
                 if m_name != name {
                     continue;
                 }
-                if let Some(val) = explicit_assoc_value(f, m, args)?
+                if let Some(val) = explicit_assoc_value(f, m, t, args)?
                     && assoc_matches_type(f, req, t, &val)?
                 {
                     match &explicit {
@@ -3287,7 +3320,7 @@ fn satisfies_trait_inner(
                 for &(m_name, m) in *members {
                     if m_name == r.name {
                         any_named = true;
-                        match explicit_assoc_value(f, m, args)? {
+                        match explicit_assoc_value(f, m, t, args)? {
                             Some(val) if assoc_matches_type(f, r, t, &val)? => {
                                 explicit_ok = true;
                                 inferred.record(r.name, val);
@@ -3473,7 +3506,7 @@ pub fn lacks(
                 let mut ok = false;
                 let mut bad_entity: Option<EntityId> = None;
                 for &(m, ext_idx) in &found {
-                    match explicit_assoc_value(f, m, &exts[ext_idx].0)? {
+                    match explicit_assoc_value(f, m, t, &exts[ext_idx].0)? {
                         Some(val) if assoc_matches_type(f, r, t, &val)? => {
                             ok = true;
                             inferred.record(r.name, val);
@@ -4449,7 +4482,7 @@ fn mentions_type(s: &crate::session::Session, ty: TypeId, needle: TypeId) -> boo
     }
     match s.types.get(ty) {
         Type::Ptr { pointee } => mentions_type(s, *pointee, needle),
-        Type::MemRef { elem } => mentions_type(s, *elem, needle),
+        Type::MemRef { elem, .. } => mentions_type(s, *elem, needle),
         Type::Array { elem, .. } => mentions_type(s, *elem, needle),
         Type::Tuple { elems, .. } => elems.iter().any(|&e| mentions_type(s, e, needle)),
         Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => {

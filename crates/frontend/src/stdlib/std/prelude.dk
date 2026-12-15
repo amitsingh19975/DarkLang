@@ -11,3 +11,4 @@ use .any.{ Any, AnyView }
 use .allocator.{ Allocator, Align, HeapAllocator }
 use .context.{ Context, context }
 use .io.{ Stdout }
+use .tensor.{ Tensor }

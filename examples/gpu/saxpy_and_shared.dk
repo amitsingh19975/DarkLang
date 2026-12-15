@@ -1,0 +1,69 @@
+//! Explicit GPU kernels with `fn.gpu`, portable `fn` helpers, `gpu.shared`,
+//! `gpu.barrier`, and block/subgroup reductions.
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/gpu/saxpy_and_shared.dk --run main
+
+gpu :: use std.gpu
+use std.io.{ println }
+
+/// Regular `fn` — portable across both CPU and GPU kernels.
+fmaStep :: fn(a: f32, x: f32, y: f32) -> f32 = a * x + y
+
+/// `fn.gpu` — GPU-only kernel that may call `gpu.*` device intrinsics.
+saxpy :: fn.gpu(a: f32, x: in []f32, y: inout []f32) {
+    i := gpu.globalId(.x)
+    if i < y.len() {
+        y[i] = fmaStep(a, x[i], y[i])
+    }
+}
+
+/// Reverses a block of elements in-place using block-shared memory and a barrier.
+reverseBlock :: fn.gpu(data: inout []i32) {
+    n := gpu.blockDim(.x)
+    t := gpu.threadId(.x)
+    tile := gpu.shared(i32, n)
+    tile[t] = data[t]
+    gpu.barrier()
+    data[t] = tile[n - 1 - t]
+}
+
+main :: fn() -> i32 {
+    x: [8]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    y: [8]f32 = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0]
+    xs := x.asSlice()
+    ys := y.asSlice()
+
+    gpu.launch(blocks = 2, threads = 4) {
+        saxpy(2.0, xs, &ys)
+    }
+
+    saxpySum: f32 = 0.0
+    for v in y {
+        saxpySum = saxpySum + v
+    }
+    println(f"SAXPY sum = {saxpySum} (expected 432)")
+
+    vals: [8]i32 = [1, 2, 3, 4, 5, 6, 7, 8]
+    vs := vals.asSlice()
+    gpu.launch(blocks = 1, threads = 8) {
+        reverseBlock(&vs)
+    }
+    println(f"Reversed first={vals[0]}, last={vals[7]} (expected 8, 1)")
+
+    stats: [3]i32 = [0, 0, 0]
+    ss := stats.asSlice()
+    gpu.launch(blocks = 1, threads = 8) {
+        t := gpu.threadId(.x).to(i32) + 1
+        total := gpu.allReduce(t, .add)
+        sub := gpu.subgroupReduce(t, 4, .add)
+        partner := gpu.shuffle(t, 1, 4, .xor)
+        if gpu.threadId(.x) == 0 {
+            ss[0] = total
+            ss[1] = sub
+            ss[2] = partner
+        }
+    }
+    println(f"allReduce={stats[0]}, subgroupReduce={stats[1]}, shuffle={stats[2]}")
+    return 0
+}

@@ -220,6 +220,7 @@ fn child_is_type_slot(parent: K, node_idx: usize) -> bool {
         | K::SomeType
         | K::ArrayType
         | K::SliceType
+        | K::TensorType
         | K::VecType
         | K::Binder
         | K::BakeBinder

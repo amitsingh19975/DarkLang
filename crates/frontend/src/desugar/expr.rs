@@ -516,7 +516,7 @@ impl<'a> Desugarer<'a> {
                     None => Ok(self.node(Kind::BigInt(n), ty, n)),
                 }
             }
-            K::Within | K::ArrayType | K::SliceType | K::VecType => {
+            K::Within | K::ArrayType | K::SliceType | K::VecType | K::TensorType => {
                 Ok(self.node(Kind::Fold { file: self.file, node: n }, self.s.types.type_type(), n))
             }
             K::Quote => {

@@ -561,7 +561,7 @@ impl DkAnalysis {
                 Some(*entity)
             }
             Type::Ptr { pointee } => self.type_entity(*pointee, depth + 1),
-            Type::MemRef { elem } => self.type_entity(*elem, depth + 1),
+            Type::MemRef { elem, .. } => self.type_entity(*elem, depth + 1),
             Type::Array { elem, .. } => self.type_entity(*elem, depth + 1),
             Type::Within { base, .. } => self.type_entity(*base, depth + 1),
             _ => None,

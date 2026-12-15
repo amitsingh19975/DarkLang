@@ -526,7 +526,7 @@ impl<'a> Checker<'a> {
             return self.problem(indices[0], Problem::IndexOutOfBounds { index: k, len }.help(help));
         }
         let elem = match self.s.types.get(ty) {
-            Type::Array { elem, .. } | Type::MemRef { elem } => Some(*elem),
+            Type::Array { elem, .. } | Type::MemRef { elem, .. } => Some(*elem),
             _ => None,
         };
         if let Some(elem) = elem {
@@ -612,7 +612,7 @@ impl<'a> Checker<'a> {
                 cur = step.target;
                 if matches!(self.s.types.get(cur), Type::Array { .. } | Type::MemRef { .. }) {
                     let elem = match self.s.types.get(cur) {
-                        Type::Array { elem, .. } | Type::MemRef { elem } => *elem,
+                        Type::Array { elem, .. } | Type::MemRef { elem, .. } => *elem,
                         _ => unreachable!(),
                     };
                     if indices.len() != 1 {

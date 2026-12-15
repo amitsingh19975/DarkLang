@@ -375,7 +375,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
             if crate::types::layout::type_contains_scalable(s, elem) {
                 return Err("scalable SIMD vectors cannot be stored in a Slice".to_owned());
             }
-            let ty = s.types.intern(Type::MemRef { elem });
+            let ty = s.types.intern(Type::MemRef { elem, dims: None });
             Ok(type_val(s, ty))
         })
     });

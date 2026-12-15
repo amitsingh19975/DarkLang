@@ -49,8 +49,10 @@ pub enum Type {
     Array { elem: TypeId, len: CtValue },
     /// `builtin.ptr.make(T)`: a raw, non-null address of a `T`, with no ownership (what the library's `Ptr(T)` holds).
     Ptr { pointee: TypeId },
-    /// `builtin.memref.make(T)`: a contiguous 1D dynamic `memref<?xT>` buffer view (what the library's `Slice(T)` holds).
-    MemRef { elem: TypeId },
+    /// `builtin.memref.make(T)` (1D dynamic `memref<?xT>`) or `builtin.memref.make(T, Dims)` (N-D `memref<...xT>`).
+    /// `dims = None` is 1D dynamic (`Slice(T)`); `dims = Some(d)` holds a `CtValue::Array` of `isize` (`-1` = dynamic `?`, `>= 0` = fixed)
+    /// or `CtValue::Param` inside generic `Tensor($T, $Dims)`.
+    MemRef { elem: TypeId, dims: Option<CtValue> },
     /// `fn(A, B) -> R` (`thin: false`, 16B `{ fn_ptr, env_ptr }`) or `fn.thin(A, B) -> R` (`thin: true`, 8B `!llvm.ptr`).
     Fn { params: Box<[TypeId]>, result: TypeId, thin: bool, contextless: bool },
     /// `some fn(A, B) -> R`: concrete value-closure opaque return/parameter type owned by `owner`.
@@ -146,7 +148,7 @@ impl TypeTable {
             Type::Dependent { .. } | Type::Deferred => FLAG_IS_OPEN,
             Type::Nominal { args, .. } => args.iter().fold(0u8, |acc, a| acc | ct_flags(a)),
             Type::Ptr { pointee } => self.flags_of(*pointee),
-            Type::MemRef { elem } => self.flags_of(*elem),
+            Type::MemRef { elem, dims } => self.flags_of(*elem) | dims.as_ref().map_or(0, ct_flags),
             Type::Array { elem, len } => self.flags_of(*elem) | ct_flags(len),
             Type::Within { base, lo, hi } => self.flags_of(*base) | ct_flags(lo) | ct_flags(hi),
             Type::Tuple { elems, .. } => elems.iter().fold(0u8, |acc, &e| acc | self.flags_of(e)),

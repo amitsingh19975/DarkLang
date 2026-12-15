@@ -831,7 +831,7 @@ impl<'a> Reader<'a> {
                     offset,
                 }))
             }
-            (Type::MemRef { elem }, _) => {
+            (Type::MemRef { elem, .. }, _) => {
                 let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a memref descriptor"))?;
                 self.read_slice(elem, ptr, len)
             }
@@ -2007,7 +2007,7 @@ impl<'a> Writer<'a> {
                     Err(_) => Err(cant("its type's record isn't ready")),
                 }
             }
-            (Type::MemRef { elem }, _) => match v {
+            (Type::MemRef { elem, .. }, _) => match v {
                 CtValue::Bytes(bs) if is_byte(self.s, elem) => self.write_bytes_memref(bs),
                 CtValue::Array(items) => {
                     let eir = self.ir_type(elem)?;

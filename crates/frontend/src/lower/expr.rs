@@ -2294,6 +2294,81 @@ impl<'a> FnCx<'a> {
         Ok(ret)
     }
 
+    /// Lowers `@compiler(Tensor.view)`: emits `memref.view %bytes[%shift][%d0, ...] : memref<?xi8> to M`
+    /// where `M` is an N-D `memref<...xT>` with any mix of static and dynamic (`?`) dimensions.
+    #[inline(never)]
+    fn lower_tensor_view(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        at: NodeId,
+        args: &[Arg],
+    ) -> Result<Option<Value>, String> {
+        // Signature: `makeMemrefView :: fn($M: type, bytes: []u8, shift: usize, dynDims: []usize) -> M`
+        let (bytes_cid, shift_cid, dims_cid) = match args {
+            [Arg::Value(b), Arg::Value(s), Arg::Value(d)] => (*b, *s, *d),
+            [_, Arg::Value(b), Arg::Value(s), Arg::Value(d)] => (*b, *s, *d),
+            _ => return Err(self.not_yet(at, "`Tensor.view` expects `(M, bytes, shift, dynDims)`")),
+        };
+        let Some(bytes_val) = self.lower(lw, b, source, bytes_cid)? else {
+            return Err(self.not_yet(at, "`Tensor.view` zero-sized bytes"));
+        };
+        let Some(shift_val) = self.lower(lw, b, source, shift_cid)? else {
+            return Err(self.not_yet(at, "`Tensor.view` zero-sized shift"));
+        };
+        let Some(dims_val) = self.lower(lw, b, source, dims_cid)? else {
+            return Err(self.not_yet(at, "`Tensor.view` zero-sized dynDims"));
+        };
+        let res_ty = self.core.node(id).ty;
+        let Some(res_ir) = self.ir(lw, at, res_ty)? else {
+            return Ok(None);
+        };
+        let dyn_count = match self.s.types.get(res_ty) {
+            Type::MemRef { dims: None, .. } => 1,
+            Type::MemRef { dims: Some(CtValue::Array(elems)), .. } => {
+                elems.iter().filter(|e| matches!(e, CtValue::Int(-1))).count()
+            }
+            _ => return Err(self.not_yet(at, "`Tensor.view` result must be a memref type")),
+        };
+        self.locate_core(b, source, id, at);
+        let idx_ty = b.index();
+        let mut dyn_vals = Vec::with_capacity(dyn_count);
+        for j in 0..dyn_count {
+            let cj = b.const_index(j as i64);
+            let dv = b
+                .op("memref.load")
+                .operand(dims_val)
+                .operand(cj)
+                .result(idx_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "`Tensor.view` memref.load"))?;
+            dyn_vals.push(dv);
+        }
+        let mut op = b
+            .op("memref.view")
+            .operand(bytes_val)
+            .operand(shift_val)
+            .result(res_ir);
+        for dv in dyn_vals {
+            op = op.operand(dv);
+        }
+        let shift_attr = Attr::list(vec![Attr::unit()]);
+        let sizes_attr = Attr::list(vec![Attr::unit(); dyn_count]);
+        let res = op
+            .attr("static_byte_shift", shift_attr)
+            .attr("static_sizes", sizes_attr)
+            .build()
+            .iter()
+            .next()
+            .copied();
+        Ok(res)
+    }
+
     /// Lowers `@compiler(Gpu.run)`: marks its closure `schedule = "gpu"`, calls it directly, and emits `gpu.wait`.
     #[inline(never)]
     fn lower_gpu_run(
@@ -2632,6 +2707,10 @@ impl<'a> FnCx<'a> {
         if self.s.well_known.gpu_run == Some(f) {
             self.lower_gpu_run(lw, b, source, id, at, args)?;
             return Ok((None, false));
+        }
+        if self.s.well_known.tensor_view == Some(f) {
+            let res = self.lower_tensor_view(lw, b, source, id, at, args)?;
+            return Ok((res, false));
         }
         if self.s.well_known.context_set == Some(f)
             && let [Arg::Value(context)] = args
@@ -3653,7 +3732,7 @@ impl<'a> FnCx<'a> {
             (Type::Ptr { pointee: p }, Type::Ptr { pointee: a }) => {
                 self.bind_param_types(*p, *a, owner, binders, const_binders)
             }
-            (Type::MemRef { elem: p }, Type::MemRef { elem: a }) => {
+            (Type::MemRef { elem: p, .. }, Type::MemRef { elem: a, .. }) => {
                 self.bind_param_types(*p, *a, owner, binders, const_binders)
             }
             (Type::Array { elem: p, len: pl }, Type::Array { elem: a, len: al }) => {

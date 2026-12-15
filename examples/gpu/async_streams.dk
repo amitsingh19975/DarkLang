@@ -1,0 +1,47 @@
+//! Asynchronous multi-stream GPU launches integrated with `std.async`.
+//!
+//! Inside `async.run { ... }`, `tok.wait()` and `gpu.waitAll(...)` cooperatively
+//! suspend the coroutine while the GPU executes, with zero `.await` syntax.
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/gpu/async_streams.dk --run main
+
+async :: use std.async
+gpu :: use std.gpu
+use std.io.{ println }
+
+main :: fn() -> i32 {
+    sum := async.run {
+        host: [8]i32 = [1, 2, 3, 4, 10, 20, 30, 40]
+        buf := gpu.Buf(i32).fromSlice(host.asSlice())
+        left := buf.slice(0, 4)
+        right := buf.slice(4, 8)
+
+        s1 := gpu.Stream.new()
+        s2 := gpu.Stream.new()
+
+        t1 := gpu.launchAsync(blocks = 1, threads = 4, stream = s1) {
+            i := gpu.globalId(.x)
+            left[i] = left[i] * 2
+        }
+        t2 := gpu.launchAsync(blocks = 1, threads = 4, stream = s2) {
+            i := gpu.globalId(.x)
+            right[i] = right[i] + 1
+        }
+
+        toks: [2]gpu.Token = [t1, t2]
+        gpu.waitAll(toks.asSlice())
+
+        res: [8]i32 = [0, 0, 0, 0, 0, 0, 0, 0]
+        dst := res.asSlice()
+        buf.download(&dst)
+
+        total: i32 = 0
+        for v in res {
+            total = total + v
+        }
+        return total
+    }
+    println(f"Async multi-stream total = {sum} (expected 124)")
+    return 0
+}

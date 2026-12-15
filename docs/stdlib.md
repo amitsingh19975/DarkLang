@@ -105,8 +105,21 @@ Zero-color async runtime: normal functions suspend automatically when called ins
 - **`std.rand`**: `OsRng`, `SplitMix64`, `Xoshiro256PlusPlus`, Lemire unbiased range sampling, and Fisher-Yates shuffle.
 - **`std.net`**: `Ipv4Addr`, `Ipv6Addr`, `IpAddr`, `SocketAddr`, `TcpListener`, `TcpStream`, `UdpSocket` (zero-color async-ready).
 - **`std.http`**: Freestanding zero-color HTTP/1.1 client and server (`Request`, `Response`, `Status`, `Headers`, `Server`, `Client`) with keep-alive and chunked transfer encoding.
+- **`std.tensor` & `std.core.tensor`**: Native N-D `memref`-backed [`Tensor`](../crates/frontend/src/stdlib/std/tensor.dk) (owning via `context.allocator`, RAII `@drop`) and [`TensorView`](../crates/frontend/src/stdlib/std/core/tensor.dk) (zero-copy `memref.view`), with `[2, 3]f32` / `[?, 4]i32` / `[?, ?, ?]f32` type sugar (`?` = `DYN` = `-1`), dynamic-only constructors (`zeros`, `filled`, `fromSlice`), and `Shaped + Index` iteration & GPU offload.
 - **`std.json`**: Freestanding SIMD-accelerated (`NativeSimd(u8)`) JSON library:
   - `json.validate(input)` — zero-allocation SIMD RFC 8259 validator (~1.36 GB/s at `-O3`).
   - `json.Document.parse(input)` — flat SIMD Tape DOM with O(1) subtree skip pointers and zero-copy strings (~1.12 GB/s at `-O3`).
   - `json.parse(input)` / `Value.toJson()` / `Value.toJsonPretty()` — mutable DOM with SIMD bulk-copy string escaping.
   - `json.stringify(x)` / `json.stringifyAny(AnyView.of(x))` / `json.writeAny` — zero-boilerplate reflection serialization for arbitrary structs, slices, fixed arrays, tuples, and primitives.
+
+---
+
+## GPU Programming (`std.gpu`)
+
+Seamless CPU ↔ GPU execution with zero extra syntax for portable code, plus explicit kernel control when needed — see [`docs/gpu.md`](gpu.md) and [`examples/gpu/`](../examples/gpu/).
+
+- **`fn.gpu`**: GPU-only function flavour with compile-time context checking (`E362`).
+- **`gpu.run { ... }`**: Seamless affine offload for normal `for` loops, `for.parallel`, `Shaped + Index` (`IndexedIterator`) 2D/3D tensors across arbitrary shapes, cross-function loop fusion, and scalar reductions via `gpu.all_reduce`.
+- **`gpu.launch` / `gpu.launchAsync`**: Explicit grid/block launches with `gpu.shared`, `gpu.barrier`, `gpu.allReduce`, `gpu.subgroupReduce`, `gpu.shuffle`, and `gpu.mma`.
+- **Memory, Streams & `std.async`**: Typed `gpu.Buf($T)` with `slice`, `gpu.Stream`, and `gpu.Token` (`isReady`, `waitOn`, `waitAll`) that cooperatively yield inside `std.async.run`.
+- **Device Discovery**: `gpu.available()`, `gpu.deviceCount()`, `gpu.defaultDevice()`, `dev.info()` across Metal, CUDA, HIP, WebGPU, and CPU fallback.

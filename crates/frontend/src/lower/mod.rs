@@ -678,12 +678,6 @@ fn gpu_schedule(built: &mut Built, consumer: &Arc<dyn Consumer>) -> Result<(), S
                 if let Some(&fop) = func_ops.get(&name)
                     && !built.module.op(fop).regions.is_empty()
                 {
-                    let has_loop = dark_lang_dil::parser::ir::walk::ops_under(&built.module, fop).into_iter().any(|op| {
-                        matches!(built.module.get_string(built.module.op(op).name), "affine.for" | "scf.for" | "scf.parallel")
-                    });
-                    if !has_loop {
-                        continue;
-                    }
                     if let Some(AttrValue::Dict(items, span)) = built.ctx.get_attr(built.module.op(fop).attrs) {
                         if items.iter().any(|(k, _)| *k == ai_key || *k == ni_key) {
                             continue;

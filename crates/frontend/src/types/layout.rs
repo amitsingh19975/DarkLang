@@ -354,7 +354,7 @@ fn type_contains_scalable_depth(s: &Session, ty: TypeId, depth: u32) -> bool {
         Type::Int { scalable: true, .. }
         | Type::Float { scalable: true, .. }
         | Type::Mask { scalable: true, .. } => true,
-        Type::Within { base, .. } | Type::Array { elem: base, .. } | Type::MemRef { elem: base } => {
+        Type::Within { base, .. } | Type::Array { elem: base, .. } | Type::MemRef { elem: base, .. } => {
             type_contains_scalable_depth(s, base, depth + 1)
         }
         Type::Tuple { elems, .. } => {
@@ -716,8 +716,23 @@ impl<'a> Sizer<'a> {
             Type::Unit | Type::Never => self.tuple(&[]),
             // a raw pointer is an address; a function/closure value is `{ fn_ptr, env_ptr }` (16 B, 2 registers)
             Type::Ptr { .. } => ctx.intern_type(Ir::Ptr),
-            Type::MemRef { elem } => {
-                let elem = if self.memref_elem_is_cyclic(*elem)? {
+            Type::MemRef { elem, dims } => {
+                let ir_dims = match dims {
+                    None => smallvec![Dim::Dynamic],
+                    Some(CtValue::Array(elems)) => {
+                        let mut out = SmallVec::with_capacity(elems.len());
+                        for e in elems.iter() {
+                            match e {
+                                CtValue::Int(-1) => out.push(Dim::Dynamic),
+                                CtValue::Int(n) if *n >= 0 => out.push(Dim::Fixed(*n as u64)),
+                                _ => return Err(SizeStop::Unsized(Unsized::Generic, None)),
+                            }
+                        }
+                        out
+                    }
+                    Some(_) => return Err(SizeStop::Unsized(Unsized::Generic, None)),
+                };
+                let elem = if dims.is_none() && self.memref_elem_is_cyclic(*elem)? {
                     // Recursive `memref<?xSelf>` (e.g. `View` containing `Vec(View)` or `[]View`):
                     // break the structural DIL type cycle by erasing the descriptor element type to `i8`.
                     // A 1D dynamic `memref<?xT>` lowers to an element-independent `{ ptr, len }` descriptor,
@@ -732,7 +747,7 @@ impl<'a> Sizer<'a> {
                 };
                 ctx.intern_type(Ir::Memref {
                     elem,
-                    dims: smallvec![Dim::Dynamic],
+                    dims: ir_dims,
                     attrs: dark_lang_dil::parser::ir::ids::AttrId::INVALID,
                 })
             }
@@ -860,7 +875,7 @@ impl<'a> Sizer<'a> {
                     }
                     stack.push(*base);
                 }
-                Type::MemRef { elem: inner } => {
+                Type::MemRef { elem: inner, .. } => {
                     if *inner == elem {
                         return Ok(true);
                     }
@@ -1612,7 +1627,7 @@ impl<'a> Sizer<'a> {
                     count,
                 }))
             }
-            Type::MemRef { elem } => {
+            Type::MemRef { elem, .. } => {
                 // Every valid `memref<?xT>` / `Slice(T)` (including `Slice(T).empty()`, which uses `Ptr(T).dangling()`)
                 // has an aligned non-null base pointer, never taking addresses in `0..alignOf(T)`.
                 let align = self.min_guaranteed_align(elem, &mut SmallVec::new())?;

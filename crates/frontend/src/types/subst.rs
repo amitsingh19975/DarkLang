@@ -24,7 +24,10 @@ fn holds_param_of_slow(s: &Session, t: TypeId, owner: EntityId) -> bool {
             _ => false,
         }),
         Type::Ptr { pointee } => holds_param_of(s, *pointee, owner),
-        Type::MemRef { elem } => holds_param_of(s, *elem, owner),
+        Type::MemRef { elem, dims } => {
+            holds_param_of(s, *elem, owner)
+                || dims.as_ref().is_some_and(|d| matches!(d, CtValue::Param { owner: o, .. } if *o == owner))
+        }
         Type::Array { elem, len } => {
             holds_param_of(s, *elem, owner) || matches!(len, CtValue::Param { owner: o, .. } if *o == owner)
         }
@@ -106,9 +109,14 @@ fn subst_const_slow(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, Ct
             let next = subst_const(s, *pointee, owner, consts);
             if next == *pointee { ty } else { types.intern(Type::Ptr { pointee: next }) }
         }
-        Type::MemRef { elem } => {
-            let next = subst_const(s, *elem, owner, consts);
-            if next == *elem { ty } else { types.intern(Type::MemRef { elem: next }) }
+        Type::MemRef { elem, dims } => {
+            let next_elem = subst_const(s, *elem, owner, consts);
+            let next_dims = dims.as_ref().map(arg);
+            if next_elem == *elem && next_dims == *dims {
+                ty
+            } else {
+                types.intern(Type::MemRef { elem: next_elem, dims: next_dims })
+            }
         }
         Type::Array { elem, len } => {
             let next_elem = subst_const(s, *elem, owner, consts);
@@ -223,7 +231,7 @@ fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> Typ
                 let next = match a {
                     CtValue::Type(t) => match types.get(*t) {
                         Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
-                            Some(v @ (CtValue::Int(_) | CtValue::Bool(_) | CtValue::Variant { .. })) => v.clone(),
+                            Some(v) if !matches!(v, CtValue::Type(_)) => v.clone(),
                             _ => arg(a),
                         },
                         _ => arg(a),
@@ -244,9 +252,23 @@ fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> Typ
             let next = subst(s, *pointee, owner, args);
             if next == *pointee { ty } else { types.intern(Type::Ptr { pointee: next }) }
         }
-        Type::MemRef { elem } => {
-            let next = subst(s, *elem, owner, args);
-            if next == *elem { ty } else { types.intern(Type::MemRef { elem: next }) }
+        Type::MemRef { elem, dims } => {
+            let next_elem = subst(s, *elem, owner, args);
+            let next_dims = dims.as_ref().map(|d| match d {
+                CtValue::Type(t) => match types.get(*t) {
+                    Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
+                        Some(v) if !matches!(v, CtValue::Type(_)) => v.clone(),
+                        _ => arg(d),
+                    },
+                    _ => arg(d),
+                },
+                other => arg(other),
+            });
+            if next_elem == *elem && next_dims == *dims {
+                ty
+            } else {
+                types.intern(Type::MemRef { elem: next_elem, dims: next_dims })
+            }
         }
         Type::Array { elem, len } => {
             let next_elem = subst(s, *elem, owner, args);
@@ -386,7 +408,14 @@ pub fn unify_over(
             })
         }
         (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => unify_over(s, *p, *t, bind),
-        (Type::MemRef { elem: p }, Type::MemRef { elem: t }) => unify_over(s, *p, *t, bind),
+        (Type::MemRef { elem: p, dims: dp }, Type::MemRef { elem: t, dims: dt }) => {
+            let dims_ok = match (dp, dt) {
+                (None, None) => true,
+                (Some(a), Some(b)) => value(a, b, bind),
+                _ => false,
+            };
+            dims_ok && unify_over(s, *p, *t, bind)
+        }
         (Type::Array { elem: p, len: a }, Type::Array { elem: t, len: b }) => {
             value(a, b, bind) && unify_over(s, *p, *t, bind)
         }

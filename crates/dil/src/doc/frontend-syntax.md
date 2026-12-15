@@ -185,8 +185,8 @@ S :: struct { a: i3, b: i5 }
   |---|---|---|
   | `X(...)` | generic parameters of a type or function (strictly parameters, matching `fn(...)`) | `struct($T: type, $N: usize)`, `enum($T: type, $E: type)`, `struct.opaque($T: type = ())` |
   | `enum: T` | an enum's explicit backing discriminant integer type (matching `trait: Super`) | `enum: u8`, `enum: u2`, `enum($T: type): u8` |
-  | `X.name` | a variant of the construct (its grammar or kind differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.opaque`, `struct.comptime`, `enum.comptime`; a part: `for.reduce` |
-  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@align(N)`, `@align(.cacheline)`, `@align(.page)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
+  | `X.name` | a variant of the construct (its grammar or kind differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `fn.gpu`, `for.parallel`, `struct.opaque`, `struct.comptime`, `enum.comptime`; a part: `for.reduce` |
+  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@align(N)`, `@align(.cacheline)`, `@align(.page)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@noexit`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
   | `#X`, `#[ ]` | compile time: a construct (a run, a quote, a splice), functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#run fib(30)`, `#code { x + 1 }`, `#insert(e)`, `#loc`, `#known(p)`, `price#p` (a capture); `#[flags]` (section 40) |
 
   Inside `X(...)` every item is a generic parameter (`$T: type`, `$N: usize`), matching `fn(...)`; memory layout and ABI choices live on `@repr(...)` (e.g. `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`), and an enum's backing integer type is written with `:` (`enum: u8`, `enum($T: type): u8`).
@@ -571,8 +571,14 @@ step :: fn(n: Code) -> Code                                    // a builtin: no 
   may be named like a form's leading word (`for`): forms are active only where their module is imported, and the
   compiler tree files import only what they need.
 - Flavours are declared in the compiler tree (section 11). The plain function is the family root,
-  `fn :: @fn.flavour(...)`; `fn.syntax`, `fn.ir` and `fn.op` are members of it, and a flavour is a path
+  `fn :: @fn.flavour(...)`; `fn.syntax`, `fn.ir`, `fn.op`, and `fn.gpu` (section 52) are members of it, and a flavour is a path
   (`fn.op.prefix`, `fn.op.postfix` are sub-flavours of `fn.op`).
+- **Value patterns in function parameters.** A function parameter may match a compile-time literal or enum variant directly in the
+  signature (BEAM/Erlang-style): `f :: fn(a: i32, 3) -> i32`, `f :: fn(a: i32, "hello") -> str`, or
+  `to :: fn(self, $T: type, .wrap) -> T`. Overloads with value patterns dispatch on the compile-time argument value and may return
+  different types per overload (for example, `x.to(u8, .try) -> Result(u8, RangeError)` vs `x.to(u8, .wrap) -> u8`).
+- **`@noexit`** marks a function (including `@extern` declarations like `abort` / `exit`) that never returns control to its caller,
+  allowing reachability and definite-initialization analysis to treat calls to it as diverging.
 
 ## 8. Inline IR
 
@@ -1760,6 +1766,7 @@ c3 := circle.asDyn(CustomDyn(Shape))                       // explicit container
 
 - **Universal `_` type placeholders.** Any local annotation or ascription (`o: Option(_) = .some(42)`, `p: Pair(_, i64) = .{ first = true, second = 2 }`, `a: FixedArray(i64, _) = [1, 2, 3]`, `kp: KeyPath(Point, _) = \.x`, `d: Dyn(_) = r.asDyn(Shape)`, `e.(Option(_))`) may write `_` in type/const-arg slots to infer those parameters bidirectionally from the value.
 - **Default container (`@compiler(Dyn.default)`).** `Dyn` itself is an ordinary library struct with no special compiler attribute; `DefaultDynType :: Dyn` carries `@compiler(Dyn.default)` (just like `Literal.default.string` / `Literal.default.int`) solely to supply the default container when `x.asDyn(Tr)` has no expected type from context.
+- **Coercion from `Box(T)` and `Ptr(T)`.** Both `Box(T)` and `Ptr(T)` convert directly to `Dyn(Tr)` (via `.asDyn(Tr)` or implicit coercion at call sites where `Dyn(Tr)` is expected) whenever `T` satisfies `Tr`, borrowing the pointee's address directly with zero extra indirection or allocation.
 
 - **Compile-time witness (`Witness($T, $Tr)`).** When concrete `T` satisfies `Tr`, the compiler passes a compile-time `Witness(T, Tr)` to the container's constructor, using typed key paths (section 47) rather than strings:
   - `w.vtable()` -> `Ptr(VTable(Tr))` (deduplicated constant vtable global for `(T, Tr)`)
@@ -2181,12 +2188,15 @@ The code is `crates/frontend/src/stdlib/core/base.dk` (`ops.dk` declares the ope
   `MIN / -1` (any lane). The shift amount is the unsigned counterpart of the same width and lanes and must be below the
   width, else trap; `<<%` masks it. `>>` is arithmetic for `SInt` and logical for `UInt`. Rotates, `popcount`,
   `leadingZeros`, `trailingZeros`, `byteSwap` and `reverseBits` are functions over the IR's intrinsics.
-- **Conversions (proposed).** None implicit, and no mixed-signedness operators. `x.to(T)` (lossless only), `x.tryTo(T)`
-  (`Option(T)`), `x.wrapTo(T)`, `x.satTo(T)`, and `x.bitsAs(T)` for a same-width reinterpretation. Float conversions follow.
-  There is no cast operator. The two conversions that can't lose a value are methods of their types, so they chain with no
-  parentheses: a pointer's `p.cast(T)` (a `Ptr(U)` as a `Ptr(T)`, the same address; making it is safe, using it is not, section 27) and an
-  enum's `e.tag()` (section 39). `p.cast(T).write(x)` reads left to right where an infix `as` needed `(p as *T).write(x)`.
-  A width that may not fit is a method that says what happens: `(bits - 1).wrapTo(T)` keeps the low bits.
+- **Conversions (built).** None implicit, and no mixed-signedness operators. Value conversions are unified under `From` and the
+  `.to(...)` method (with value-pattern overloads, section 7):
+  - `x.to(T)` — lossless / infallible conversion (delegates to `From(Self)` on `T`).
+  - `x.to(T, .try)` — checked conversion returning `Result(T, RangeError)`.
+  - `x.to(T, .wrap)` — wrapping / truncating conversion (`(bits - 1).to(T, .wrap)` keeps the low bits).
+  - `x.to(T, .clamp)` — saturating conversion clamped to `[T.min, T.max]`.
+  - `x.to(T, .bits)` — same-width bitwise reinterpretation (`f32` ↔ `u32`, etc.).
+  There is no cast operator. Pointers keep `p.cast(T)` (a `Ptr(U)` as a `Ptr(T)`, the same address; making it is safe, using it is not,
+  section 27) and enums keep `e.tag()` (section 39). `p.cast(T).write(x)` reads left to right where an infix `as` needed `(p as *T).write(x)`.
 - **Literals (proposed).** An integer literal is an arbitrary-precision comptime value that takes the type its context
   asks for if it fits (an error otherwise); with no context it defaults to `i32`, late. A string's prefix is a name glued to it, the same way: a type makes the string that type through its `fromString` (`Path"/tmp"`), and a function declared `fn.prefix` is given it (`sql :: fn.prefix(text: str) -> Query`, then `sql"select 1"`; an interpolated string `re"a{x}"` becomes the parameter's type as any interpolation does). Any other name is E314. A suffix is a name glued to the literal: a type fixes the literal's type (`5u8`, `2.5f32`), and a function declared `fn.suffix` is given the literal (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`; its one parameter's type is the literal's). Any other name is E311. An exponent needs a `.` (`1.0e3`): `1e3` reads as the suffix `e3`. A
   prefix `-` on a literal folds into it (`-128i8` is valid). `v + 1` broadcasts through a mixed-operand overload.
@@ -3269,14 +3279,31 @@ storage of a fixed array (section 26).
 FixedArray(T, N)      fixed array (N a comptime value)       FixedArray(i32, 3)
 Slice(T)              slice: a borrowed view                  (section 26)
 Array(T)              growable array: owns heap memory
-Tensor(T, [2, 3])     tensor of those dimensions              Tensor(i32, [10, 10, 10, 10])
-Map(K, V)             dictionary                              Map(str, i32)
-Tensor :: struct($T: type, $Dims: Slice(isize)) { ... }
+Tensor(T, [2, 3])     tensor of those dimensions (`[2, 3]T`)   Tensor(i32, [10, 10, 10, 10])
+Tensor(T, [-1, 4])    dynamic leading dimension (`[?, 4]T`)    Tensor(f32, [DYN, 4])
+TensorView(T, Dims)   non-owning N-D `memref.view`             TensorView(f32, [2, 3])
+Map(K, V)             dictionary                               Map(str, i32)
+Tensor :: struct($T: type, $Dims: []isize) { ... }
 ```
 
-- Array and tensor are separate types. `Tensor($T, $Dims)` takes the shape as a comptime array, so a function over any rank is an ordinary
-  generic and needs no variadic pack: `fn(t: Tensor($T, $S)) -> UInt { return S.len() }`. A dimension is a number, or the dynamic marker
-  (open, section 30 item 27). A bad shape is rejected where the type is built, by a `where` on the struct (section 35).
+- Array and tensor are separate types. `Tensor($T, $Dims)` (`std.tensor`, re-exported in `std.prelude`) is an **owning** heap tensor
+  allocated through `context.allocator` (RAII `@drop`), backed directly by DIL's native N-D `builtin.memref.make(T, Dims)` (`memref<...xT>`).
+  `TensorView($T, $Dims)` (`std.core.tensor`, re-exported in `std.core.prelude`) is a non-owning `@repr(transparent)` view (`memref.view`, `~Send`).
+- **Dynamic dimensions & type sugar**: `Dims` is `[]isize` where `>= 0` is a static extent and `-1` (`DYN`) is a dynamic `?` dimension.
+  Multi-dimensional comma syntax `[d0, d1, ...]T` (and `[?]T`) desugars directly to `Tensor(T, [d0, d1, ...])` with `?` mapping to `-1`:
+  - `[4]T` → `FixedArray(T, 4)` (unchanged)
+  - `[]T` → `Slice(T)` (unchanged)
+  - `[2, 3]f32` → `Tensor(f32, [2, 3])` (`memref<2x3xf32>`)
+  - `[?, 4]f32` → `Tensor(f32, [-1, 4])` (`memref<?x4xf32>`)
+  - `[?, ?, ?]f32` → `Tensor(f32, [-1, -1, -1])` (`memref<?x?x?xf32>`)
+  - `[?]i32` → `Tensor(i32, [-1])` (`memref<?xi32>`)
+- **Dynamic-only constructors**: `zeros`, `filled`, and `fromSlice` take **only** the dynamic (`?` / `-1`) dimension extents via
+  `...[dynCount(Dims)] dynDims: usize` — static dimensions are never repeated:
+  - `([2, 3]f32).zeros()`, `([2, 3]f32).filled(1.0)`, `([2, 3]f32).fromSlice(s)` (0 dim args)
+  - `([?, 4]f32).filled(1.0, rows)` (1 dim arg)
+  - `([?, ?, ?]f32).zeros(d, h, w)` (3 dim args)
+- Both `Tensor` and `TensorView` implement `Shaped` and `Index` (`Rank :: Dims.len()`), unlocking `t[i, j]`, `for v in t`, `for inout v in t`,
+  `for c in t.indices()`, and seamless 1D/2D/3D GPU offload inside `gpu.run { ... }`.
 - `FixedArray(FixedArray(T, 4), 3)` is an array of arrays, a different type from `Tensor(T, [3, 4])` (the same row-major storage, explicit
   conversions).
 
@@ -3871,10 +3898,12 @@ for.parallel row in t.rows() with fast { ... }               // a named options 
       schedule:       Schedule = .adaptive,  // .adaptive (work stealing), .static (even blocks), .dynamic (chunks as workers free up)
       workers:        Option(u32)     = .none,      // the most workers this loop uses; none: the whole pool
       $deterministic: bool     = false,      // reductions combine in a tree whose shape depends only on the iteration count
-      $device:        Device   = .cpu,       // .gpu: lower to a kernel for the build's device
   }
   ```
-- A `$` field is known at compile time (section 19): `unroll`, `vectorize`, `deterministic` and `target` shape the code, so their values are
+- `for.parallel` is **device-agnostic**: there is no `device` option on the loop itself. Execution placement is decided by the calling
+  context — on CPU it dispatches to the runtime's work-stealing pool; inside `gpu.run { ... }` (section 52) it lowers to a `gpu.launch`
+  kernel so the same algorithm runs on CPU or GPU without rewriting.
+- A `$` field is known at compile time (section 19): `unroll`, `vectorize` and `deterministic` shape the code, so their values are
   literals or constants. `grain`, `schedule` and `workers` may be run-time values, so one literal can mix both (`grain = cfg.batch, vectorize = 8`).
 - The workers come from the runtime's global work-stealing pool, one worker per core; an inner `for.parallel` runs its pieces as more tasks of
   the same pool. Choosing the pool (an executor in the context) waits for the async design.
@@ -4861,3 +4890,45 @@ extend ViewBuilder: FromBlock {
 - **`std.net` & `std.http`**: `Ipv4Addr`, `Ipv6Addr`, `IpAddr`, `SocketAddr`, `TcpListener`, `TcpStream`, `UdpSocket`, and zero-color HTTP/1.1 client/server with keep-alive, chunked transfer encoding, and typed `Status` constants.
 - **`std.json`**: Freestanding SIMD-accelerated (`NativeSimd(u8)`) JSON validator (`json.validate`), flat zero-copy SIMD Tape (`json.Document` / `DocView`), mutable DOM (`Value`, `JsonArray`, `JsonObject`, `parse`, `toJson`, `toJsonPretty`), and zero-boilerplate `AnyView` reflection serialization (`stringify`, `stringifyAny`, `writeAny`).
 - **Recursive `[]Self` / `Vec(Self)` support**: cyclic `Type::MemRef { elem }` descriptors erase their DIL element type to `i8` while keeping `llvm.getelementptr[T]` element-scaled indexing and slicing, allowing arbitrary recursive structs and enums containing `[]Self` or `Vec(Self)` (ASTs, UI view trees, DOMs) while `Vec(T)` remains backed by `buf: []T`.
+
+## 52. GPU Programming (`fn.gpu` and `std.gpu`)
+
+Dark's GPU model prioritizes **seamless CPU ↔ GPU portability**: ordinary functions, slices, `for` loops, `for.parallel`, and multi-dimensional `Shaped + Index` (`IndexedIterator`) tensors run identically on CPU and automatically offload to GPU inside `gpu.run { ... }`, while `fn.gpu` and `gpu.launch` provide explicit kernel control when needed.
+
+### Portable `fn` vs `fn.gpu`
+
+- Ordinary `fn` functions are portable and may be called from both CPU code and GPU kernels (`gpu.launch`, `gpu.launchAsync`, `gpu.run`, `fn.gpu`).
+- `fn.gpu` declares a GPU-only function that may invoke device intrinsics (`gpu.threadId`, `gpu.blockId`, `gpu.blockDim`, `gpu.gridDim`, `gpu.globalId`, `gpu.shared`, `gpu.barrier`, `gpu.allReduce`, `gpu.subgroupReduce`, `gpu.shuffle`, `gpu.mma`). Calling a `fn.gpu` function outside a GPU launch or another `fn.gpu` is a compile-time error (`E362`).
+
+### Seamless Affine Offload (`gpu.run`)
+
+```dark
+gpu :: use std.gpu
+
+// Same procedural helpers run on CPU or fuse into a single GPU kernel inside `gpu.run`:
+gpu.run {
+    scale(&xs, 3.0)
+    addBias(&xs, 1.0)
+}
+
+// Idiomatic `Shaped + Index` 2D/3D tensors offload to 2D/3D `gpu.launch` for any runtime shape:
+gpu.run {
+    for inout v in tensor3 { v = v * 2.0 + 1.0 }
+}
+gpu.run {
+    for c in tensor3.indices() { tensor3[...c] = tensor3[...c] + 1.0 }
+}
+```
+
+- `gpu.run { ... }` (`@compiler(Gpu.run)`) tags the lowered closure with `schedule = "gpu"` and runs DIL's `gpu_schedule` pass pipeline:
+  - Inlines direct callees (including `Index.index` and procedural helpers), fuses adjacent 1D loops on matching domains into a single `gpu.launch`, and attaches `buffers(%ptr[%bytes], ...)` automatically.
+  - Offloads 1D, 2D, and 3D `affine.for` / `scf.for` / `scf.parallel` loop nests (with thread-private coordinate alloca privatization and safe zero-trip guards for empty shapes) to 1D/2D/3D `gpu.launch` grids.
+  - Offloads 1D scalar reductions (`+`, `*`, `min`, `max`) via `gpu.all_reduce`, while keeping loops with loop-carried memory dependencies sequential.
+
+### Explicit Kernels, Memory, `std.async`, and Device Discovery
+
+- **Explicit launches**: `gpu.launch(blocks = ..., threads = ..., stream = ...) { ... }` and `gpu.launchAsync(...) -> gpu.Token` (accepting 1D `usize` or 3D `[3]usize` grid/block dimensions and Swift-style trailing kernel blocks).
+- **Device memory**: `gpu.Buf($T)` (backed by `Option(Ptr(T))` with RAII `Drop`), `dev.upload` / `dev.download`, and zero-copy `buf.slice(start, count)` sub-views.
+- **Streams & `std.async` integration**: `gpu.Stream.new()`, `tok.isReady()`, `gpu.waitOn(tok)`, and `gpu.waitAll(toks)` — inside `std.async.run`, `waitOn` cooperatively yields (`async.yieldNow()`) while `!tok.isReady()`, and blocks synchronously outside an async runtime.
+- **Device discovery**: `gpu.available()`, `gpu.deviceCount()`, `gpu.device(i)`, `gpu.defaultDevice()`, and `dev.info()` returning `DeviceInfo` (`name`, `backend`, `kind`, `memoryBytes`, `computeUnits`, `maxThreadsPerBlock`, `subgroupSize`, `sharedMemoryBytes`, `hasF16`, `hasF64`, `hasTensorCores`, `unifiedMemory`) across Metal (`crates/gpu-metal`), CUDA/HIP (`crates/gpu-native`), WebGPU (`crates/webgpu`), and CPU fallback.
+- See [`docs/gpu.md`](../../../../docs/gpu.md), [`crates/dil/src/doc/gpu.md`](gpu.md), and [`examples/gpu/`](../../../../examples/gpu/).
