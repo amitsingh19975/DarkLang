@@ -438,7 +438,12 @@ impl Emitter<'_> {
                 return Err(format!("{} is used before it is made", self.name_of(op)));
             }
         }
-        if let Some(at) = self.kernel.buffers.iter().position(|b| b.value == v) {
+        if let Some(at) = self
+            .kernel
+            .buffers
+            .iter()
+            .position(|b| b.value == v || (self.aot && same_host_ptr(self.ctx, self.module, b.value, v, 0)))
+        {
             let slot = match self.used.iter().position(|&u| u == at) {
                 Some(slot) => slot,
                 None => {
@@ -1416,6 +1421,37 @@ impl Emitter<'_> {
             mn = m * n
         ));
         Ok(())
+    }
+}
+
+fn same_host_ptr(ctx: &Context, module: &Module, a: ValueId, b: ValueId, depth: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    if depth >= 6 {
+        return false;
+    }
+    let (ValueDef::OpResult { op: oa }, ValueDef::OpResult { op: ob }) = (module.value(a).def, module.value(b).def) else {
+        return false;
+    };
+    let (da, db) = (module.op(oa), module.op(ob));
+    let na = module.get_string(da.name);
+    if na != module.get_string(db.name) || da.operands.len() != db.operands.len() {
+        return false;
+    }
+    match na {
+        "llvm.load" => {
+            da.operands.first().zip(db.operands.first()).is_some_and(|(xa, xb)| same_host_ptr(ctx, module, xa.value, xb.value, depth + 1))
+        }
+        "struct.extract" => {
+            attr_text(ctx, module, oa, "field") == attr_text(ctx, module, ob, "field")
+                && da.operands.first().zip(db.operands.first()).is_some_and(|(xa, xb)| same_host_ptr(ctx, module, xa.value, xb.value, depth + 1))
+        }
+        "llvm.getelementptr" => {
+            da.attrs == db.attrs
+                && da.operands.iter().zip(&db.operands).all(|(xa, xb)| same_host_ptr(ctx, module, xa.value, xb.value, depth + 1))
+        }
+        _ => false,
     }
 }
 

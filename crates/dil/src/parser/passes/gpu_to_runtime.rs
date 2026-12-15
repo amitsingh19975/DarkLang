@@ -31,6 +31,17 @@ pub enum AotParamSource {
     Direct(ValueId),
     /// `memref.dim %memref, dim` reconstructed from a lowered `struct.extract %memref, sizes` + `array.extract`.
     MemRefDim { memref: ValueId, dim: usize },
+    /// `llvm.load %ptr : !llvm.ptr -> ty` (for a read-only host env/alloca scalar hoisted out of `gpu.launch`).
+    LoadScalar { ptr: ValueId, ty: TypeId },
+    /// `llvm.load %ptr -> memref_ty` followed by `memref.dim ..., dim` (for a host env/frame holding a memref).
+    LoadMemRefDim {
+        /// Base pointer in `orig` (e.g. `%env` or coroutine frame `%a6810`).
+        base: ValueId,
+        /// Optional byte offset chain `gep` + `load !llvm.ptr` before loading the memref descriptor.
+        deref_offsets: Vec<Option<i64>>,
+        memref_ty: TypeId,
+        dim: usize,
+    },
     /// A constant 64-bit value materialized in the lowered clone.
     ConstI64(i64),
 }
@@ -532,8 +543,21 @@ impl Pass for HoistGpuExtractsPass {
             if !ed.module().ops.contains(launch_op) {
                 continue;
             }
-            for _ in 0..8 {
+            // Collect buffer pointers listed in `gpu.launch ... buffers(...)` so we never hoist
+            // loads from actual GPU buffers (only host closure envs, coroutine frames, and scalar allocas).
+            let buf_ptrs: ahash::AHashSet<ValueId> = {
+                let ops = &ed.module().op(launch_op).operands;
+                let has_stream = ops.len() % 2 == 1;
+                let buf_end = ops.len().saturating_sub(usize::from(has_stream));
+                if ops.len() >= 6 {
+                    ops[6..buf_end].chunks(2).map(|p| p[0].value).collect()
+                } else {
+                    ahash::AHashSet::new()
+                }
+            };
+            for _ in 0..12 {
                 let mut inside_vals = ahash::AHashSet::new();
+                let mut stored_ptrs = ahash::AHashSet::new();
                 let mut candidates = Vec::new();
                 let mut stack = Vec::new();
                 for &reg in &ed.module().op(launch_op).regions {
@@ -548,7 +572,10 @@ impl Pass for HoistGpuExtractsPass {
                         inside_vals.insert(v);
                     }
                     let name = ed.module().get_string(d.name);
-                    if matches!(name, "struct.extract" | "array.extract") {
+                    if name == "llvm.store" && d.operands.len() >= 2 {
+                        stored_ptrs.insert(d.operands[1].value);
+                    }
+                    if matches!(name, "struct.extract" | "array.extract" | "llvm.getelementptr" | "llvm.load") {
                         candidates.push(op);
                     }
                     for &reg in &d.regions {
@@ -563,13 +590,22 @@ impl Pass for HoistGpuExtractsPass {
                     if !ed.module().ops.contains(op) {
                         continue;
                     }
-                    let all_outside = ed
-                        .module()
-                        .op(op)
-                        .operands
-                        .iter()
-                        .all(|u| !inside_vals.contains(&u.value));
-                    if !all_outside {
+                    let (op_name, all_outside, load_safe) = {
+                        let m = ed.module();
+                        let d = m.op(op);
+                        let nm = m.get_string(d.name);
+                        let outside = d.operands.iter().all(|u| !inside_vals.contains(&u.value));
+                        let safe = if nm == "llvm.load" {
+                            d.operands.first().is_some_and(|u| {
+                                !buf_ptrs.contains(&u.value) && !stored_ptrs.contains(&u.value)
+                            })
+                        } else {
+                            true
+                        };
+                        (nm.to_owned(), outside, safe)
+                    };
+                    let _ = op_name;
+                    if !all_outside || !load_safe {
                         continue;
                     }
                     let (name, operands, res_tys, orig_res, attrs, loc) = {
@@ -1486,6 +1522,51 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
                                 launch_op,
                                 "memref.dim",
                                 &[memref, dc],
+                                &[idx_ty],
+                                &[],
+                            );
+                            let dv = ed.module().op(dop).results[0].0;
+                            pack_scalar_to_i64(ed, ctx, launch_op, dv)
+                        }
+                        AotParamSource::LoadScalar { ptr, ty } => {
+                            let lop = ed.create_op_before(
+                                ctx,
+                                launch_op,
+                                "llvm.load",
+                                &[ptr],
+                                &[ty],
+                                &[],
+                            );
+                            let lv = ed.module().op(lop).results[0].0;
+                            pack_scalar_to_i64(ed, ctx, launch_op, lv)
+                        }
+                        AotParamSource::LoadMemRefDim { base, deref_offsets, memref_ty, dim } => {
+                            let mut cur = base;
+                            let i8_ty_attr = ctx.intern_attr(AttrValue::Type(i8_ty, TokenSpanIndex::INVALID));
+                            for off in deref_offsets {
+                                if let Some(byte_off) = off {
+                                    let oc = emit_int_const_at(ed, ctx, Place::Before(launch_op), i64_ty, i128::from(byte_off));
+                                    let gep = ed.create_op_before(
+                                        ctx,
+                                        launch_op,
+                                        "llvm.getelementptr",
+                                        &[cur, oc],
+                                        &[ptr_ty],
+                                        &[("elem_type", i8_ty_attr)],
+                                    );
+                                    cur = ed.module().op(gep).results[0].0;
+                                }
+                                let lp = ed.create_op_before(ctx, launch_op, "llvm.load", &[cur], &[ptr_ty], &[]);
+                                cur = ed.module().op(lp).results[0].0;
+                            }
+                            let lm = ed.create_op_before(ctx, launch_op, "llvm.load", &[cur], &[memref_ty], &[]);
+                            let mv = ed.module().op(lm).results[0].0;
+                            let dc = emit_index_const_before(ed, ctx, launch_op, dim as i64);
+                            let dop = ed.create_op_before(
+                                ctx,
+                                launch_op,
+                                "memref.dim",
+                                &[mv, dc],
                                 &[idx_ty],
                                 &[],
                             );

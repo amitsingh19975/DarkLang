@@ -484,6 +484,83 @@ fn resolve_aot_param(
             {
                 return Some(AotParamSource::MemRefDim { memref, dim: dim_idx });
             }
+            // Check if `memref` was loaded via `llvm.load` from a pointer/gep chain rooted in `orig`.
+            if let ValueDef::OpResult { op: load_op } = gpu_mod.value(memref).def
+                && gpu_mod.get_string(gpu_mod.op(load_op).name) == "llvm.load"
+            {
+                let mut cur_ptr = gpu_mod.op(load_op).operands.first()?.value;
+                let mut deref_offsets_rev: Vec<Option<i64>> = Vec::new();
+                for _ in 0..4 {
+                    if (cur_ptr.index() as usize) < orig.values.len() {
+                        deref_offsets_rev.reverse();
+                        // Reconstruct the 1D dynamic memref type `memref<?xi8>` (only `sizes[dim]` is read by `memref.dim`,
+                        // and `sizes` sits at the same struct offset for any 1D memref of the same rank).
+                        let rank = match ctx.get_type(gpu_mod.value(arr_val).ty.base()) {
+                            Some(Type::Array { len: dark_lang_dil::parser::ir::types::Dim::Fixed(n), .. }) => *n as usize,
+                            _ => 1,
+                        };
+                        let i8_ty = ctx.intern_type(Type::Integer(8));
+                        let dims = std::iter::repeat_n(
+                            dark_lang_dil::parser::ir::types::Dim::Dynamic,
+                            rank,
+                        )
+                        .collect();
+                        let memref_ty = ctx.intern_type(Type::Memref {
+                            elem: i8_ty,
+                            dims,
+                            attrs: dark_lang_dil::parser::ir::ids::AttrId::INVALID,
+                        });
+                        return Some(AotParamSource::LoadMemRefDim {
+                            base: cur_ptr,
+                            deref_offsets: deref_offsets_rev,
+                            memref_ty,
+                            dim: dim_idx,
+                        });
+                    }
+                    let ValueDef::OpResult { op: p_op } = gpu_mod.value(cur_ptr).def else {
+                        break;
+                    };
+                    let pd = gpu_mod.op(p_op);
+                    if gpu_mod.get_string(pd.name) == "llvm.load" {
+                        let inner = pd.operands.first()?.value;
+                        if let ValueDef::OpResult { op: g_op } = gpu_mod.value(inner).def
+                            && gpu_mod.get_string(gpu_mod.op(g_op).name) == "llvm.getelementptr"
+                        {
+                            let gd = gpu_mod.op(g_op);
+                            let byte_off = match ctx.get_attr(gd.attrs) {
+                                Some(AttrValue::Dict(items, _)) => items.iter().find_map(|&(k, v)| {
+                                    if gpu_mod.get_string(k) == "rawConstantIndices" {
+                                        if let Some(AttrValue::DenseArray { values, .. }) = ctx.get_attr(v) {
+                                            if let Some(AttrValue::Int(id, _)) = values.first() {
+                                                return gpu_mod.get_int(*id).map(|n| n as i64);
+                                            }
+                                        }
+                                    }
+                                    None
+                                }),
+                                _ => None,
+                            };
+                            if let Some(off) = byte_off {
+                                deref_offsets_rev.push(Some(off));
+                                cur_ptr = gd.operands.first()?.value;
+                                continue;
+                            }
+                        }
+                        deref_offsets_rev.push(None);
+                        cur_ptr = inner;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            None
+        }
+        "llvm.load" => {
+            let ptr = d.operands.first()?.value;
+            let ty = gpu_mod.value(pv).ty;
+            if (ptr.index() as usize) < orig.values.len() {
+                return Some(AotParamSource::LoadScalar { ptr, ty });
+            }
             None
         }
         _ => None,

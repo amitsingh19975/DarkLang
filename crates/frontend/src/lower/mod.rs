@@ -572,6 +572,22 @@ impl LowerSession {
             }
             op.build();
         }
+        if !s.well_known.gpu_rt.is_empty() {
+            let state_arr = Ty::from_ir(s.vm.context().intern_type(
+                dark_lang_dil::parser::ir::types::Type::Array {
+                    elem: i8.ir(),
+                    len: dark_lang_dil::parser::ir::types::Dim::Fixed(8),
+                },
+            ));
+            let state_tensor = b.tensor(&[8], i8);
+            b.op("llvm.mlir.global")
+                .symbol("__dark_gpu_rt_state")
+                .attr("global_type", Attr::ty(state_arr))
+                .attr("value", Attr::DenseInts(state_tensor, vec![0; 8]))
+                .attr("alignment", Attr::TypedInt(8i64.into(), i64_ty))
+                .attr("linkage", Attr::str("internal"))
+                .build();
+        }
         // a program that reads the context has it passed along; the entry points start with the default one
         if context.is_some() {
             let ptr = b.ptr();

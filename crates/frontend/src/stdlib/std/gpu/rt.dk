@@ -1,8 +1,8 @@
 //! AOT / JIT GPU runtime hooks (`std.gpu.rt`).
 //!
 //! Demand-lowered automatically whenever a program lowers `gpu.*` DIL ops to native code.
-//! Dispatches embedded GPU kernels (Metal MSL/metallib, CUDA PTX, HIP GCN) with automatic
-//! CPU fallback.
+//! Dispatches embedded GPU kernels (Metal MSL/metallib, CUDA PTX, HIP GCN) with cached
+//! device/queue/pipeline state, real async command-buffer tokens, and automatic CPU fallback.
 
 use.syntax std.core.syntax
 use std.allocator.{ Align, HeapAllocator }
@@ -10,7 +10,7 @@ use std.core.assert.{ panic }
 use std.core.base
 use std.core.compiler.{ target }
 use std.core.cstr.{ cstrLen }
-use std.core.mem.{ copyNonOverlapping, zeroBytes }
+use std.core.mem.{ copyNonOverlapping, sizeOf, zeroBytes }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
@@ -114,6 +114,40 @@ using #if target().isApple() {
     }
 
     @private(file)
+    CACHE_CAP :: 64usize
+
+    /// Process-wide cached Metal device, default command queue, and pipeline state cache.
+    @private(file)
+    @repr(c)
+    MetalState :: struct {
+        dev: Ptr(u8),
+        queue: Ptr(u8),
+        cacheIds: [64]u64,
+        cachePsos: [64]Ptr(u8),
+    }
+
+    /// In-flight asynchronous Metal command buffer and its retained buffer write-back list.
+    @private(file)
+    @repr(c)
+    AsyncLaunch :: struct {
+        cmdBuf: Ptr(u8),
+        paramBuf: Ptr(u8),
+        mtlBufs: Ptr(Ptr(u8)),
+        bufArgs: Ptr(BufArg),
+        bufCount: usize,
+    }
+
+    @private(file)
+    @inline(.never)
+    @contextless
+    rtStateSlot :: fn() -> Ptr(u64) {
+        return #ir() -> Ptr(u64) {
+            %p = llvm.mlir.addressof @"__dark_gpu_rt_state" : !llvm.ptr
+            scf.yield %p : !llvm.ptr
+        }
+    }
+
+    @private(file)
     @inline(.never)
     @contextless
     objcMsgSendPtr :: fn() -> Ptr(u8) {
@@ -126,6 +160,154 @@ using #if target().isApple() {
         }
     }
 
+    /// Lazily initializes and returns the cached [`MetalState`], or `.none` if Metal is unavailable.
+    @private(file)
+    @contextless
+    metalState :: fn() -> Option(Ptr(MetalState)) {
+        slot := rtStateSlot()
+        existing := unsafe { slot.read() }
+        if existing == 1u64 {
+            // Sentinel: already probed and no Metal device is available.
+            return .none
+        }
+        if existing != 0u64 {
+            return .some(unsafe { Ptr(MetalState).fromAddr(existing) })
+        }
+        dev := unsafe { mtlCreateSystemDefaultDevice() }
+        if dev.addr() == 0 {
+            unsafe { slot.write(1u64) }
+            return .none
+        }
+        selNewQ := unsafe { selRegisterName("newCommandQueue\0".asBytes().asPtr()) }
+        queue := unsafe { objcMsgSend(dev, selNewQ) }
+        if queue.addr() == 0 {
+            unsafe { slot.write(1u64) }
+            return .none
+        }
+        raw := alloc(sizeOf(MetalState))
+        st := raw.cast(MetalState)
+        unsafe {
+            st.dev = dev
+            st.queue = queue
+            slot.write(st.addr())
+        }
+        return .some(st)
+    }
+
+    /// Looks up or compiles and caches the `MTLComputePipelineState` for [`art`].
+    @private(file)
+    @contextless
+    getOrCompilePipeline :: fn(st: Ptr(MetalState), art: KernelArtifact) -> Ptr(u8) {
+        nullPtr := unsafe { Ptr(u8).fromAddr(0u64) }
+        if art.id != 0u64 {
+            slot := (art.id % CACHE_CAP.to(u64)).to(usize)
+            probe := 0usize
+            while probe < CACHE_CAP {
+                idx := (slot + probe) % CACHE_CAP
+                cachedId := unsafe { st.cacheIds[idx] }
+                if cachedId == art.id {
+                    return unsafe { st.cachePsos[idx] }
+                }
+                if cachedId == 0u64 { break }
+                probe = probe + 1usize
+            }
+        }
+
+        mslPtr := match art.msl.ptr {
+            .some(p) => p,
+            .none => return nullPtr,
+        }
+        entryPtr := match art.entryName.ptr {
+            .some(p) => p,
+            .none => return nullPtr,
+        }
+
+        send := objcMsgSendPtr()
+        send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
+        send1 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
+        send2 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
+        send3 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
+
+        nsStrCls := unsafe { objcGetClass("NSString\0".asBytes().asPtr()) }
+        if nsStrCls.addr() == 0 { return nullPtr }
+        selUtf8 := unsafe { selRegisterName("stringWithUTF8String:\0".asBytes().asPtr()) }
+        selRelease := unsafe { selRegisterName("release\0".asBytes().asPtr()) }
+        mslStr := send1(nsStrCls, selUtf8, mslPtr)
+        entryStr := send1(nsStrCls, selUtf8, entryPtr)
+        if mslStr.addr() == 0 || entryStr.addr() == 0 { return nullPtr }
+
+        errSlot := nullPtr
+        dev := unsafe { st.dev }
+        selNewLib := unsafe { selRegisterName("newLibraryWithSource:options:error:\0".asBytes().asPtr()) }
+        lib := send3(dev, selNewLib, mslStr, nullPtr, Ptr.of(errSlot).cast(u8))
+        if lib.addr() == 0 { return nullPtr }
+
+        selNewFn := unsafe { selRegisterName("newFunctionWithName:\0".asBytes().asPtr()) }
+        funcObj := send1(lib, selNewFn, entryStr)
+        if funcObj.addr() == 0 {
+            send0Void(lib, selRelease)
+            return nullPtr
+        }
+
+        selNewPso := unsafe { selRegisterName("newComputePipelineStateWithFunction:error:\0".asBytes().asPtr()) }
+        pso := send2(dev, selNewPso, funcObj, Ptr.of(errSlot).cast(u8))
+        send0Void(funcObj, selRelease)
+        send0Void(lib, selRelease)
+        if pso.addr() == 0 { return nullPtr }
+
+        if art.id != 0u64 {
+            slot := (art.id % CACHE_CAP.to(u64)).to(usize)
+            probe := 0usize
+            while probe < CACHE_CAP {
+                idx := (slot + probe) % CACHE_CAP
+                cachedId := unsafe { st.cacheIds[idx] }
+                if cachedId == 0u64 || cachedId == art.id {
+                    unsafe {
+                        st.cacheIds[idx] = art.id
+                        st.cachePsos[idx] = pso
+                    }
+                    break
+                }
+                probe = probe + 1usize
+            }
+        }
+        return pso
+    }
+
+    @private(file)
+    @contextless
+    finishMetalBuffers :: fn(
+        paramBuf: Ptr(u8),
+        mtlBufs: Ptr(Ptr(u8)),
+        bufArgs: Ptr(BufArg),
+        bufCount: usize,
+    ) {
+        send := objcMsgSendPtr()
+        send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
+        selContents := unsafe { selRegisterName("contents\0".asBytes().asPtr()) }
+        selRelease := unsafe { selRegisterName("release\0".asBytes().asPtr()) }
+        j := 0usize
+        while j < bufCount {
+            arg := unsafe { bufArgs.add(j).read() }
+            mb := unsafe { mtlBufs.add(j).read() }
+            if arg.written && arg.bytes > 0 && mb.addr() != 0 {
+                src := unsafe { objcMsgSend(mb, selContents) }
+                if src.addr() != 0 {
+                    unsafe { copyNonOverlapping(arg.ptr, src, arg.bytes) }
+                }
+            }
+            if mb.addr() != 0 {
+                send0Void(mb, selRelease)
+            }
+            j = j + 1usize
+        }
+        dealloc(mtlBufs.cast(u8))
+        if paramBuf.addr() != 0 { send0Void(paramBuf, selRelease) }
+    }
+
+    /// Dispatches a kernel on Apple Metal. Returns `.some(token)` on success (where `token == 0`
+    /// for synchronous launches and `token > 1` is an `AsyncLaunch` pointer for async launches),
+    /// or `.none` to fall back to CPU.
     @private(file)
     @contextless
     metalLaunch :: fn(
@@ -133,76 +315,39 @@ using #if target().isApple() {
         cfg: LaunchConfig,
         bufs: Ptr(BufArg),
         bufCount: usize,
-    ) -> bool {
-        if cfg.target == .cpu { return false }
+    ) -> Option(i64) {
+        if cfg.target == .cpu { return .none }
         artPtr := match artifact {
             .some(p) => p,
-            .none => return false,
+            .none => return .none,
         }
         art := unsafe { artPtr.* }
-        if art.msl.len == 0 || art.mslIsBinary { return false }
-        mslPtr := match art.msl.ptr {
-            .some(p) => p,
-            .none => return false,
+        if art.msl.len == 0 || art.mslIsBinary { return .none }
+        st := match metalState() {
+            .some(s) => s,
+            .none => return .none,
         }
-        entryPtr := match art.entryName.ptr {
-            .some(p) => p,
-            .none => return false,
+        pso := getOrCompilePipeline(st, art)
+        if pso.addr() == 0 { return .none }
+
+        dev := unsafe { st.dev }
+        queue := if cfg.stream > 1i64 {
+            unsafe { Ptr(u8).fromAddr(cfg.stream.to(u64)) }
+        } else {
+            unsafe { st.queue }
         }
-        dev := unsafe { mtlCreateSystemDefaultDevice() }
-        if dev.addr() == 0 { return false }
 
         send := objcMsgSendPtr()
         send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
-        send1 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
         send1Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8)) -> ())
-        send2 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
-        send3 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
         sendNewBufBytes := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> Ptr(u8))
         sendNewBufLen := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), usize, usize) -> Ptr(u8))
         sendSetBuf := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> ())
         sendDispatch := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(MTLSize), Ptr(MTLSize)) -> ())
 
-        nullPtr := unsafe { Ptr(u8).fromAddr(0u64) }
-        nsStrCls := unsafe { objcGetClass("NSString\0".asBytes().asPtr()) }
-        if nsStrCls.addr() == 0 { return false }
-        selUtf8 := unsafe { selRegisterName("stringWithUTF8String:\0".asBytes().asPtr()) }
-        selRelease := unsafe { selRegisterName("release\0".asBytes().asPtr()) }
-        mslStr := send1(nsStrCls, selUtf8, mslPtr)
-        entryStr := send1(nsStrCls, selUtf8, entryPtr)
-        if mslStr.addr() == 0 || entryStr.addr() == 0 { return false }
-
-        errSlot := nullPtr
-        selNewLib := unsafe { selRegisterName("newLibraryWithSource:options:error:\0".asBytes().asPtr()) }
-        lib := send3(dev, selNewLib, mslStr, nullPtr, Ptr.of(errSlot).cast(u8))
-        if lib.addr() == 0 { return false }
-
-        selNewFn := unsafe { selRegisterName("newFunctionWithName:\0".asBytes().asPtr()) }
-        funcObj := send1(lib, selNewFn, entryStr)
-        if funcObj.addr() == 0 {
-            send0Void(lib, selRelease)
-            return false
-        }
-
-        selNewPso := unsafe { selRegisterName("newComputePipelineStateWithFunction:error:\0".asBytes().asPtr()) }
-        pso := send2(dev, selNewPso, funcObj, Ptr.of(errSlot).cast(u8))
-        if pso.addr() == 0 {
-            send0Void(funcObj, selRelease)
-            send0Void(lib, selRelease)
-            return false
-        }
-
-        selNewQ := unsafe { selRegisterName("newCommandQueue\0".asBytes().asPtr()) }
-        queue := unsafe { objcMsgSend(dev, selNewQ) }
-        if queue.addr() == 0 {
-            send0Void(pso, selRelease)
-            send0Void(funcObj, selRelease)
-            send0Void(lib, selRelease)
-            return false
-        }
-
         selCmdBuf := unsafe { selRegisterName("commandBuffer\0".asBytes().asPtr()) }
         cmdBuf := unsafe { objcMsgSend(queue, selCmdBuf) }
+        if cmdBuf.addr() == 0 { return .none }
         selEnc := unsafe { selRegisterName("computeCommandEncoder\0".asBytes().asPtr()) }
         enc := unsafe { objcMsgSend(cmdBuf, selEnc) }
         selSetPso := unsafe { selRegisterName("setComputePipelineState:\0".asBytes().asPtr()) }
@@ -218,10 +363,8 @@ using #if target().isApple() {
         }
         sendSetBuf(enc, selSetBuf, paramBuf, 0usize, 0usize)
 
-        // Allocate temporary table of MTLBuffer handles for `bufs[0..bufCount]`.
         mtlBufBytes := if bufCount == 0 { 8usize } else { bufCount * 8usize }
-        mtlBufRaw := alloc(mtlBufBytes)
-        mtlBufs := mtlBufRaw.cast(Ptr(u8))
+        mtlBufs := alloc(mtlBufBytes).cast(Ptr(u8))
         i := 0usize
         while i < bufCount {
             arg := unsafe { bufs.add(i).read() }
@@ -242,36 +385,35 @@ using #if target().isApple() {
 
         selEnd := unsafe { selRegisterName("endEncoding\0".asBytes().asPtr()) }
         selCommit := unsafe { selRegisterName("commit\0".asBytes().asPtr()) }
-        selWait := unsafe { selRegisterName("waitUntilCompleted\0".asBytes().asPtr()) }
-        selContents := unsafe { selRegisterName("contents\0".asBytes().asPtr()) }
-
         send0Void(enc, selEnd)
-        send0Void(cmdBuf, selCommit)
-        send0Void(cmdBuf, selWait)
 
-        j := 0usize
-        while j < bufCount {
-            arg := unsafe { bufs.add(j).read() }
-            mb := unsafe { mtlBufs.add(j).read() }
-            if arg.written && arg.bytes > 0 && mb.addr() != 0 {
-                src := unsafe { objcMsgSend(mb, selContents) }
-                if src.addr() != 0 {
-                    unsafe { copyNonOverlapping(arg.ptr, src, arg.bytes) }
-                }
+        if cfg.isAsync {
+            // Retain `cmdBuf` and snapshot `bufs[0..bufCount]` so `waitOn(token)` can copy back later.
+            selRetain := unsafe { selRegisterName("retain\0".asBytes().asPtr()) }
+            _ = unsafe { objcMsgSend(cmdBuf, selRetain) }
+            send0Void(cmdBuf, selCommit)
+
+            argsBytes := if bufCount == 0 { sizeOf(BufArg) } else { bufCount * sizeOf(BufArg) }
+            argsCopy := alloc(argsBytes).cast(BufArg)
+            if bufCount > 0 {
+                unsafe { copyNonOverlapping(argsCopy.cast(u8), bufs.cast(u8), bufCount * sizeOf(BufArg)) }
             }
-            if mb.addr() != 0 {
-                send0Void(mb, selRelease)
+            rec := alloc(sizeOf(AsyncLaunch)).cast(AsyncLaunch)
+            unsafe {
+                rec.cmdBuf = cmdBuf
+                rec.paramBuf = paramBuf
+                rec.mtlBufs = mtlBufs
+                rec.bufArgs = argsCopy
+                rec.bufCount = bufCount
             }
-            j = j + 1usize
+            return .some(rec.addr().to(i64))
         }
 
-        dealloc(mtlBufRaw)
-        if paramBuf.addr() != 0 { send0Void(paramBuf, selRelease) }
-        send0Void(queue, selRelease)
-        send0Void(pso, selRelease)
-        send0Void(funcObj, selRelease)
-        send0Void(lib, selRelease)
-        return true
+        selWait := unsafe { selRegisterName("waitUntilCompleted\0".asBytes().asPtr()) }
+        send0Void(cmdBuf, selCommit)
+        send0Void(cmdBuf, selWait)
+        finishMetalBuffers(paramBuf, mtlBufs, bufs, bufCount)
+        return .some(0i64)
     }
 }
 
@@ -295,8 +437,8 @@ launch :: fn(
     _ = paramsLen
     c := unsafe { cfg.* }
     #if target().isApple() && target().arch == .aarch64 {
-        if metalLaunch(artifact, c, bufs, bufCount) {
-            return if c.isAsync { 1i64 } else { 0i64 }
+        if metalLaunch(artifact, c, bufs, bufCount) is .some(tok) {
+            return tok
         }
     } else {
         _ = artifact
@@ -363,27 +505,76 @@ wait :: fn() {}
 @compiler(Gpu.rt.waitOn)
 @contextless
 waitOn :: fn(token: i64) {
-    _ = token
+    #if target().isApple() && target().arch == .aarch64 {
+        if token <= 1i64 { return }
+        rec := unsafe { Ptr(AsyncLaunch).fromAddr(token.to(u64)) }
+        cmdBuf := unsafe { rec.cmdBuf }
+        send := objcMsgSendPtr()
+        send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
+        selWait := unsafe { selRegisterName("waitUntilCompleted\0".asBytes().asPtr()) }
+        selRelease := unsafe { selRegisterName("release\0".asBytes().asPtr()) }
+        send0Void(cmdBuf, selWait)
+        finishMetalBuffers(unsafe { rec.paramBuf }, unsafe { rec.mtlBufs }, unsafe { rec.bufArgs }, unsafe { rec.bufCount })
+        send0Void(cmdBuf, selRelease)
+        dealloc(unsafe { rec.bufArgs }.cast(u8))
+        dealloc(rec.cast(u8))
+    } else {
+        _ = token
+    }
 }
 
 /// Non-blocking completion check for an async launch token.
 @compiler(Gpu.rt.isReady)
 @contextless
 isReady :: fn(token: i64) -> bool {
-    _ = token
-    return true
+    #if target().isApple() && target().arch == .aarch64 {
+        if token <= 1i64 { return true }
+        rec := unsafe { Ptr(AsyncLaunch).fromAddr(token.to(u64)) }
+        cmdBuf := unsafe { rec.cmdBuf }
+        send := objcMsgSendPtr()
+        send0U64 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> u64)
+        selStatus := unsafe { selRegisterName("status\0".asBytes().asPtr()) }
+        // MTLCommandBufferStatusCompleted == 4, MTLCommandBufferStatusError == 5
+        return send0U64(cmdBuf, selStatus) >= 4u64
+    } else {
+        _ = token
+        return true
+    }
 }
 
-/// Creates a new command stream handle.
+/// Creates a new command stream handle (`MTLCommandQueue` on Apple Metal).
 @compiler(Gpu.rt.createStream)
 @contextless
-createStream :: fn() -> i64 = 1i64
+createStream :: fn() -> i64 {
+    #if target().isApple() && target().arch == .aarch64 {
+        if metalState() is .some(st) {
+            selNewQ := unsafe { selRegisterName("newCommandQueue\0".asBytes().asPtr()) }
+            q := unsafe { objcMsgSend(unsafe { st.dev }, selNewQ) }
+            if q.addr() > 1u64 {
+                return q.addr().to(i64)
+            }
+        }
+        return 1i64
+    } else {
+        return 1i64
+    }
+}
 
 /// Destroys a command stream handle.
 @compiler(Gpu.rt.destroyStream)
 @contextless
 destroyStream :: fn(stream: i64) {
-    _ = stream
+    #if target().isApple() && target().arch == .aarch64 {
+        if stream > 1i64 {
+            q := unsafe { Ptr(u8).fromAddr(stream.to(u64)) }
+            send := objcMsgSendPtr()
+            send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
+            selRelease := unsafe { selRegisterName("release\0".asBytes().asPtr()) }
+            send0Void(q, selRelease)
+        }
+    } else {
+        _ = stream
+    }
 }
 
 // =============================================================================
@@ -395,8 +586,10 @@ destroyStream :: fn(stream: i64) {
 @contextless
 deviceCount :: fn() -> usize {
     #if target().isApple() {
-        dev := unsafe { mtlCreateSystemDefaultDevice() }
-        return if dev.addr() != 0 { 1usize } else { 0usize }
+        return match metalState() {
+            .some(_) => 1usize,
+            .none => 0usize,
+        }
     } else {
         return 0usize
     }
@@ -408,8 +601,11 @@ deviceCount :: fn() -> usize {
 deviceProp :: fn(index: usize, prop: i32) -> i64 {
     #if target().isApple() {
         if index != 0 { return 0i64 }
-        dev := unsafe { mtlCreateSystemDefaultDevice() }
-        if dev.addr() == 0 { return 0i64 }
+        st := match metalState() {
+            .some(s) => s,
+            .none => return 0i64,
+        }
+        dev := unsafe { st.dev }
         send := objcMsgSendPtr()
         send0Bool := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> u8)
         send0U64 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> u64)
@@ -458,8 +654,11 @@ deviceProp :: fn(index: usize, prop: i32) -> i64 {
 deviceName :: fn(index: usize, dst: Ptr(u8), cap: usize) -> usize {
     #if target().isApple() {
         if index != 0 || cap == 0 { return 0usize }
-        dev := unsafe { mtlCreateSystemDefaultDevice() }
-        if dev.addr() == 0 { return 0usize }
+        st := match metalState() {
+            .some(s) => s,
+            .none => return 0usize,
+        }
+        dev := unsafe { st.dev }
         selName := unsafe { selRegisterName("name\0".asBytes().asPtr()) }
         nsName := unsafe { objcMsgSend(dev, selName) }
         if nsName.addr() == 0 { return 0usize }
