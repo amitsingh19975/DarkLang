@@ -1,0 +1,335 @@
+//! GPU Performance Benchmark: GEMV, GEMM (naive & tiled shared-mem), 3D Tensor Product,
+//! and an LLM Transformer Decoder Block (RMSNorm + Linear Projections + SwiGLU + Softmax).
+//!
+//! Compile & run natively on Apple Silicon Metal:
+//!   dark examples/gpu/bench_kernels.dk --opt 3 -o /tmp/bench_gpu && /tmp/bench_gpu
+
+gpu :: use std.gpu
+use std.io.{ println }
+use std.time.{ Stopwatch }
+
+// =============================================================================
+// 1. Matrix x Vector (GEMV): y[row] = sum_{k=0..cols} A[row * cols + k] * x[k]
+// =============================================================================
+
+gemvKernel :: fn.gpu(a: in []f32, x: in []f32, y: inout []f32, cols: usize) {
+    row := gpu.globalId(.x)
+    if row < y.len() {
+        acc: f32 = 0.0
+        base := row * cols
+        for k in 0usize..cols {
+            acc = acc + a[base + k] * x[k]
+        }
+        y[row] = acc
+    }
+}
+
+gemvCpu :: fn(a: in []f32, x: in []f32, y: inout []f32, rows: usize, cols: usize) {
+    for r in 0usize..rows {
+        acc: f32 = 0.0
+        base := r * cols
+        for k in 0usize..cols {
+            acc = acc + a[base + k] * x[k]
+        }
+        y[r] = acc
+    }
+}
+
+// =============================================================================
+// 2. Matrix x Matrix (GEMM): C[r, c] = sum_k A[r, k] * B[k, c]
+//    Both naive global-memory and 16x16 shared-memory tiled kernels.
+// =============================================================================
+
+gemmNaiveKernel :: fn.gpu(a: in []f32, b: in []f32, c: inout []f32, n: usize) {
+    col := gpu.globalId(.x)
+    row := gpu.globalId(.y)
+    if row < n && col < n {
+        acc: f32 = 0.0
+        rowBase := row * n
+        for k in 0usize..n {
+            acc = acc + a[rowBase + k] * b[k * n + col]
+        }
+        c[rowBase + col] = acc
+    }
+}
+
+gemmTiledKernel :: fn.gpu(a: in []f32, b: in []f32, c: inout []f32, n: usize) {
+    tx := gpu.threadId(.x)
+    ty := gpu.threadId(.y)
+    col := gpu.blockId(.x) * 16usize + tx
+    row := gpu.blockId(.y) * 16usize + ty
+
+    tileA := gpu.shared(f32, 256usize)
+    tileB := gpu.shared(f32, 256usize)
+
+    acc: f32 = 0.0
+    numTiles := n / 16usize
+    for t in 0usize..numTiles {
+        aCol := t * 16usize + tx
+        bRow := t * 16usize + ty
+        tileA[ty * 16usize + tx] = a[row * n + aCol]
+        tileB[ty * 16usize + tx] = b[bRow * n + col]
+        gpu.barrier()
+
+        for k in 0usize..16usize {
+            acc = acc + tileA[ty * 16usize + k] * tileB[k * 16usize + tx]
+        }
+        gpu.barrier()
+    }
+    if row < n && col < n {
+        c[row * n + col] = acc
+    }
+}
+
+gemmCpu :: fn(a: in []f32, b: in []f32, c: inout []f32, n: usize) {
+    for r in 0usize..n {
+        rowBase := r * n
+        for col in 0usize..n {
+            acc: f32 = 0.0
+            for k in 0usize..n {
+                acc = acc + a[rowBase + k] * b[k * n + col]
+            }
+            c[rowBase + col] = acc
+        }
+    }
+}
+
+// =============================================================================
+// 3. 3D Tensor Product: T[i, j, k] = a[i] * b[j] + c[k]
+// =============================================================================
+
+tensorProdKernel :: fn.gpu(
+    a: in []f32,
+    b: in []f32,
+    c: in []f32,
+    dst: inout []f32,
+    d1: usize,
+    d2: usize,
+) {
+    k := gpu.globalId(.x)
+    j := gpu.globalId(.y)
+    i := gpu.globalId(.z)
+    if i < a.len() && j < d1 && k < d2 {
+        dst[(i * d1 + j) * d2 + k] = a[i] * b[j] + c[k]
+    }
+}
+
+// =============================================================================
+// 4. LLM Decoder Layer Kernels (RMSNorm, SwiGLU, Softmax)
+// =============================================================================
+
+/// RMSNorm over a 512-dim hidden vector (2 elements per thread across 256 threads).
+rmsNormKernel :: fn.gpu(x: in []f32, weight: in []f32, dst: inout []f32) {
+    tid := gpu.threadId(.x)
+    n := x.len()
+    v0 := x[tid]
+    v1 := x[tid + 256usize]
+    sq := v0 * v0 + v1 * v1
+    totalSq := gpu.allReduce(sq, .add)
+    invRms := (totalSq / n.to(f32) + 0.00001f32).rsqrt()
+    dst[tid] = v0 * invRms * weight[tid]
+    dst[tid + 256usize] = v1 * invRms * weight[tid + 256usize]
+}
+
+/// Fused SwiGLU activation: dst[i] = (gate[i] / (1 + exp(-gate[i]))) * up[i].
+swigluKernel :: fn.gpu(gate: in []f32, up: in []f32, dst: inout []f32) {
+    i := gpu.globalId(.x)
+    if i < dst.len() {
+        g := gate[i]
+        silu := g / (1.0f32 + (-g).exp())
+        dst[i] = silu * up[i]
+    }
+}
+
+/// Attention Softmax over 256 sequence positions (1 thread per position, `gpu.allReduce`).
+softmaxKernel :: fn.gpu(logits: in []f32, probs: inout []f32) {
+    tid := gpu.threadId(.x)
+    v := logits[tid]
+    maxVal := gpu.allReduce(v, .max)
+    e := (v - maxVal).exp()
+    sumVal := gpu.allReduce(e, .add)
+    probs[tid] = e / sumVal
+}
+
+// =============================================================================
+// Benchmark Harness
+// =============================================================================
+
+main :: fn() {
+    println("=== Dark GPU Performance Benchmark ===")
+    if gpu.defaultDevice() is .some(dev) {
+        info := dev.info()
+        println(f"Device: {info.name} (unified={info.unifiedMemory}, shared={info.sharedMemPerBlock}B)")
+    } else {
+        println("Device: CPU fallback (no hardware GPU)")
+    }
+
+    // --- 1. GEMV: 1024 x 1024 ---
+    rows: usize = 1024
+    cols: usize = 1024
+    bufA := gpu.Buf(f32).alloc(rows * cols)
+    bufX := gpu.Buf(f32).alloc(cols)
+    bufY := gpu.Buf(f32).alloc(rows)
+    bufYCpu := gpu.Buf(f32).alloc(rows)
+    sa := bufA.asSlice()
+    sx := bufX.asSlice()
+    sy := bufY.asSlice()
+    syCpu := bufYCpu.asSlice()
+    for i in 0usize..cols {
+        sx[i] = 1.0f32
+    }
+    for i in 0usize..(rows * cols) {
+        sa[i] = 0.001f32
+    }
+
+    // Warm up GPU pipeline cache
+    gpu.launch(blocks = rows / 256usize, threads = 256) { gemvKernel(sa, sx, &sy, cols) }
+
+    swCpu := Stopwatch.start()
+    itersGemv: usize = 20
+    for _ in 0usize..itersGemv {
+        gemvCpu(sa, sx, &syCpu, rows, cols)
+    }
+    cpuGemvUs := swCpu.elapsed().asMicros() / itersGemv.to(u128)
+
+    swGpu := Stopwatch.start()
+    for _ in 0usize..itersGemv {
+        gpu.launch(blocks = rows / 256usize, threads = 256) { gemvKernel(sa, sx, &sy, cols) }
+    }
+    gpuGemvUs := swGpu.elapsed().asMicros() / itersGemv.to(u128)
+    println(f"[1] GEMV 1024x1024: CPU={cpuGemvUs} us | GPU={gpuGemvUs} us | y[0]={sy[0]} (cpu={syCpu[0]})")
+
+    // --- 2. GEMM: 256 x 256 (CPU vs GPU Naive vs GPU Tiled Shared-Mem) ---
+    n: usize = 256
+    mA := gpu.Buf(f32).alloc(n * n)
+    mB := gpu.Buf(f32).alloc(n * n)
+    mCNaive := gpu.Buf(f32).alloc(n * n)
+    mCTiled := gpu.Buf(f32).alloc(n * n)
+    mCCpu := gpu.Buf(f32).alloc(n * n)
+    sma := mA.asSlice()
+    smb := mB.asSlice()
+    smcNaive := mCNaive.asSlice()
+    smcTiled := mCTiled.asSlice()
+    smcCpu := mCCpu.asSlice()
+    for i in 0usize..(n * n) {
+        sma[i] = 0.01f32
+        smb[i] = 0.02f32
+    }
+
+    swGemmCpu := Stopwatch.start()
+    gemmCpu(sma, smb, &smcCpu, n)
+    cpuGemmUs := swGemmCpu.elapsed().asMicros()
+
+    // Warm up both GEMM kernels
+    g2 := (n / 16usize, n / 16usize, 1usize)
+    b2 := (16usize, 16usize, 1usize)
+    gpu.launch(blocks = g2, threads = b2) { gemmNaiveKernel(sma, smb, &smcNaive, n) }
+    gpu.launch(blocks = g2, threads = b2) { gemmTiledKernel(sma, smb, &smcTiled, n) }
+
+    itersGemm: usize = 10
+    swNaive := Stopwatch.start()
+    for _ in 0usize..itersGemm {
+        gpu.launch(blocks = g2, threads = b2) { gemmNaiveKernel(sma, smb, &smcNaive, n) }
+    }
+    gpuNaiveUs := swNaive.elapsed().asMicros() / itersGemm.to(u128)
+
+    swTiled := Stopwatch.start()
+    for _ in 0usize..itersGemm {
+        gpu.launch(blocks = g2, threads = b2) { gemmTiledKernel(sma, smb, &smcTiled, n) }
+    }
+    gpuTiledUs := swTiled.elapsed().asMicros() / itersGemm.to(u128)
+    println(f"[2] GEMM 256x256:   CPU={cpuGemmUs} us | GPU-naive={gpuNaiveUs} us | GPU-tiled={gpuTiledUs} us | C[0]={smcTiled[0]} (cpu={smcCpu[0]})")
+
+    // --- 3. 3D Tensor Product: 64 x 64 x 64 ---
+    d0: usize = 64
+    d1: usize = 64
+    d2: usize = 64
+    tA := gpu.Buf(f32).alloc(d0)
+    tB := gpu.Buf(f32).alloc(d1)
+    tC := gpu.Buf(f32).alloc(d2)
+    tOut := gpu.Buf(f32).alloc(d0 * d1 * d2)
+    sta := tA.asSlice()
+    stb := tB.asSlice()
+    stc := tC.asSlice()
+    stOut := tOut.asSlice()
+    for i in 0usize..64usize {
+        sta[i] = 2.0f32
+        stb[i] = 3.0f32
+        stc[i] = 1.0f32
+    }
+    g3 := (d2 / 8usize, d1 / 8usize, d0 / 4usize)
+    b3 := (8usize, 8usize, 4usize)
+    gpu.launch(blocks = g3, threads = b3) { tensorProdKernel(sta, stb, stc, &stOut, d1, d2) }
+
+    swT3 := Stopwatch.start()
+    for _ in 0usize..20usize {
+        gpu.launch(blocks = g3, threads = b3) { tensorProdKernel(sta, stb, stc, &stOut, d1, d2) }
+    }
+    gpuT3Us := swT3.elapsed().asMicros() / 20u128
+    println(f"[3] Tensor 64x64x64: GPU={gpuT3Us} us | T[0]={stOut[0]} (expected 7)")
+
+    // --- 4. LLM Decoder Step (d=512, d_ff=2048, seq=256) ---
+    dModel: usize = 512
+    dFf: usize = 2048
+    seqLen: usize = 256
+
+    xBuf := gpu.Buf(f32).alloc(dModel)
+    wNormBuf := gpu.Buf(f32).alloc(dModel)
+    normOutBuf := gpu.Buf(f32).alloc(dModel)
+    wGateBuf := gpu.Buf(f32).alloc(dFf * dModel)
+    wUpBuf := gpu.Buf(f32).alloc(dFf * dModel)
+    wDownBuf := gpu.Buf(f32).alloc(dModel * dFf)
+    gateBuf := gpu.Buf(f32).alloc(dFf)
+    upBuf := gpu.Buf(f32).alloc(dFf)
+    ffnMidBuf := gpu.Buf(f32).alloc(dFf)
+    ffnOutBuf := gpu.Buf(f32).alloc(dModel)
+    logitsBuf := gpu.Buf(f32).alloc(seqLen)
+    probsBuf := gpu.Buf(f32).alloc(seqLen)
+
+    sxLlm := xBuf.asSlice()
+    swNorm := wNormBuf.asSlice()
+    snormOut := normOutBuf.asSlice()
+    swGate := wGateBuf.asSlice()
+    swUp := wUpBuf.asSlice()
+    swDown := wDownBuf.asSlice()
+    sgate := gateBuf.asSlice()
+    sup := upBuf.asSlice()
+    sffnMid := ffnMidBuf.asSlice()
+    sffnOut := ffnOutBuf.asSlice()
+    slogits := logitsBuf.asSlice()
+    sprobs := probsBuf.asSlice()
+
+    for i in 0usize..dModel {
+        sxLlm[i] = 1.0f32
+        swNorm[i] = 1.0f32
+    }
+    for i in 0usize..(dFf * dModel) {
+        swGate[i] = 0.002f32
+        swUp[i] = 0.002f32
+        swDown[i] = 0.001f32
+    }
+    for i in 0usize..seqLen {
+        slogits[i] = 0.0f32
+    }
+
+    // Warm up all LLM decoder kernels
+    gpu.launch(blocks = 1, threads = 256) { rmsNormKernel(sxLlm, swNorm, &snormOut) }
+    gpu.launch(blocks = 1, threads = 256) { softmaxKernel(slogits, &sprobs) }
+    gpu.launch(blocks = dFf / 256usize, threads = 256) { gemvKernel(swGate, snormOut, &sgate, dModel) }
+    gpu.launch(blocks = dFf / 256usize, threads = 256) { gemvKernel(swUp, snormOut, &sup, dModel) }
+    gpu.launch(blocks = dFf / 256usize, threads = 256) { swigluKernel(sgate, sup, &sffnMid) }
+    gpu.launch(blocks = dModel / 256usize, threads = 256) { gemvKernel(swDown, sffnMid, &sffnOut, dFf) }
+
+    swLlm := Stopwatch.start()
+    itersLlm: usize = 20
+    for _ in 0usize..itersLlm {
+        gpu.launch(blocks = 1, threads = 256) { rmsNormKernel(sxLlm, swNorm, &snormOut) }
+        gpu.launch(blocks = 1, threads = 256) { softmaxKernel(slogits, &sprobs) }
+        gpu.launch(blocks = dFf / 256usize, threads = 256) { gemvKernel(swGate, snormOut, &sgate, dModel) }
+        gpu.launch(blocks = dFf / 256usize, threads = 256) { gemvKernel(swUp, snormOut, &sup, dModel) }
+        gpu.launch(blocks = dFf / 256usize, threads = 256) { swigluKernel(sgate, sup, &sffnMid) }
+        gpu.launch(blocks = dModel / 256usize, threads = 256) { gemvKernel(swDown, sffnMid, &sffnOut, dFf) }
+    }
+    llmUs := swLlm.elapsed().asMicros() / itersLlm.to(u128)
+    println(f"[4] LLM Decoder Layer (d=512, ff=2048, seq=256): GPU={llmUs} us/layer | prob[0]={sprobs[0]} | out[0]={sffnOut[0]}")
+}

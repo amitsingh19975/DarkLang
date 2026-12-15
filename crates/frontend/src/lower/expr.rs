@@ -1323,7 +1323,7 @@ impl<'a> FnCx<'a> {
                             b.rename(v, self.s.stores.identifiers().get(id));
                         }
                         self.slots[local.0 as usize] = Slot::Value(v);
-                        if self.top && !self.core.local(*local).assigned {
+                        if self.top && self.entry_block == Some(b.current_block()) && !self.core.local(*local).assigned {
                             self.top_locals.insert(*local);
                         }
                     }

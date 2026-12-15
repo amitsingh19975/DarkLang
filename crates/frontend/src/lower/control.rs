@@ -494,13 +494,14 @@ impl<'a> FnCx<'a> {
         let var_ir = self.ir(lw, at, var_ty)?.ok_or_else(|| self.not_yet(at, "a counter of no run-time value"))?;
         let index = b.index();
         let step = i64::try_from(c.step).ok().filter(|s| *s > 0).ok_or_else(|| self.not_yet(at, "a loop counting by other than a positive step"))?;
-        let affine = (self.top || self.affine_depth > 0)
-            && self.affine_operand(c.start, false)
-            && self.affine_operand(c.end, c.inclusive);
+        let in_entry = self.top && self.entry_block == Some(b.current_block());
+        let affine = (in_entry || self.affine_depth > 0)
+            && self.affine_operand(c.start, false, in_entry)
+            && self.affine_operand(c.end, c.inclusive, in_entry);
         // the bounds as `index`, read once before the loop (hoisted to `affine_preheader` when
         // computing a top-level invariant bound of a nested `affine.for` so it stays a valid symbol).
-        let hoist_start = affine && !self.top && self.is_top_invariant(c.start);
-        let hoist_end = affine && !self.top && self.is_top_invariant(c.end);
+        let hoist_start = affine && !in_entry && self.is_top_invariant(c.start);
+        let hoist_end = affine && !in_entry && self.is_top_invariant(c.end);
         let start = if hoist_start && let Some(pre) = self.affine_preheader {
             b.in_before_tail(pre, |b| self.bound(lw, b, source, c.start, signed))?
         } else {
@@ -520,7 +521,7 @@ impl<'a> FnCx<'a> {
                             let one = b.const_index(1);
                             Bound::Value(b.addi(v, one))
                         })
-                    } else if affine && !self.top {
+                    } else if affine && !in_entry {
                         // `v` is an enclosing `affine.for` IV (a valid dimension): compute `v + 1`
                         // with `affine.apply` so it remains a legal affine bound inside the nest.
                         let plus_one = b.affine_map(1, 0, |e| {
@@ -1156,8 +1157,8 @@ impl<'a> FnCx<'a> {
     /// the loop, so it is a valid symbol. Inside an affine loop: a constant, any top-level invariant expression (hoisted
     /// into `affine_preheader` as a valid symbol), or an enclosing affine loop's counter (a valid dimension, using
     /// `affine.apply (d0) -> (d0 + 1)` when inclusive).
-    fn affine_operand(&self, id: CoreId, _plus_one: bool) -> bool {
-        if self.top {
+    fn affine_operand(&self, id: CoreId, _plus_one: bool, in_entry: bool) -> bool {
+        if in_entry {
             return true;
         }
         if self.affine_preheader.is_some() && self.is_top_invariant(id) {

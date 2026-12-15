@@ -595,6 +595,9 @@ impl Pass for HoistGpuExtractsPass {
                     if matches!(name, "struct.extract" | "array.extract" | "llvm.getelementptr" | "llvm.load") {
                         candidates.push(op);
                     }
+                    if name == "cf.assert" {
+                        candidates.push(op);
+                    }
                     for &reg in &d.regions {
                         for &blk in &ed.module().region(reg).blocks {
                             inside_vals.extend(ed.module().block(blk).args.iter().copied());
@@ -605,6 +608,11 @@ impl Pass for HoistGpuExtractsPass {
                 let mut hoisted = false;
                 for op in candidates {
                     if !ed.module().ops.contains(op) {
+                        continue;
+                    }
+                    if ed.module().get_string(ed.module().op(op).name) == "cf.assert" {
+                        ed.erase_op(op);
+                        hoisted = true;
                         continue;
                     }
                     let (op_name, all_outside, load_safe) = {
@@ -695,7 +703,7 @@ fn inline_calls_in_launch(
     if funcs.is_empty() {
         return;
     }
-    let limit = if all_defined { 64 } else { 16 };
+    let limit = if all_defined { 512 } else { 16 };
     for _ in 0..limit {
         // Find one `func.call` inside `launch_op` targeting a `funcs` callee.
         let mut found: Option<(OpId, OpId)> = None;
@@ -1000,8 +1008,61 @@ fn clone_kernel_ops_for_cpu(
                 ed.create_op_at(ctx, Place::End(dst_blk), "scf.yield", &[], &[], &[], &[]);
                 continue;
             }
+            "affine.yield" => {
+                ed.create_op_at(ctx, Place::End(dst_blk), "scf.yield", &operands, &[], &[], &[]);
+                continue;
+            }
             _ => {}
         }
+        // Lower `affine.for` to `scf.for` inside the CPU fallback `scf.for` nest so dynamic
+        // bounds computed inside the thread loop remain valid in MLIR (which forbids non-entry
+        // CFG values as `affine.for` dimension/symbol operands).
+        let (name, operands, attrs) = if name == "affine.for" {
+            let (lb_const, ub_const, step_const) = {
+                let int_attr = |key: &str| -> Option<i64> {
+                    let (_, av) = attrs.iter().find(|(k, _)| k == key)?;
+                    match ctx.get_attr(*av)? {
+                        AttrValue::Int(id, _) => ed.module().get_int(*id).map(|n| n as i64),
+                        AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+                            AttrValue::Int(id, _) => ed.module().get_int(*id).map(|n| n as i64),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                };
+                (
+                    int_attr("lower_bound"),
+                    int_attr("upper_bound"),
+                    int_attr("step").unwrap_or(1),
+                )
+            };
+            let mut op_idx = 0usize;
+            let lb = match lb_const {
+                Some(n) => emit_index_const_end(ed, ctx, dst_blk, n),
+                None => {
+                    let v = operands[op_idx];
+                    op_idx += 1;
+                    v
+                }
+            };
+            let ub = match ub_const {
+                Some(n) => emit_index_const_end(ed, ctx, dst_blk, n),
+                None => {
+                    let v = operands[op_idx];
+                    op_idx += 1;
+                    v
+                }
+            };
+            let step = emit_index_const_end(ed, ctx, dst_blk, step_const);
+            let mut scf_ops = Vec::with_capacity(3 + operands.len().saturating_sub(op_idx));
+            scf_ops.push(lb);
+            scf_ops.push(ub);
+            scf_ops.push(step);
+            scf_ops.extend_from_slice(&operands[op_idx..]);
+            ("scf.for".to_owned(), scf_ops, Vec::new())
+        } else {
+            (name, operands, attrs)
+        };
         let attr_refs: Vec<(&str, AttrId)> = attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         let succ_refs: Vec<(BlockId, &[ValueId])> = orig_succs.iter().map(|(b, a)| (*b, a.as_slice())).collect();
         let nop = ed.create_op_at(ctx, Place::End(dst_blk), &name, &operands, &res_tys, &attr_refs, &succ_refs);
