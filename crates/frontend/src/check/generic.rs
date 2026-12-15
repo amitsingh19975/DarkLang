@@ -30,6 +30,63 @@ impl<'a> Checker<'a> {
         owner: EntityId,
         binders: &mut SmallVec<[Option<TypeId>; 4]>,
     ) -> bool {
+        let mut consts: SmallVec<[(u16, CtValue); 4]> = SmallVec::new();
+        self.bind_structural_with_consts(pattern, ty, owner, binders, &mut consts)
+    }
+
+    fn bind_ct_structural(
+        &self,
+        p: &CtValue,
+        t: &CtValue,
+        owner: EntityId,
+        binders: &mut SmallVec<[Option<TypeId>; 4]>,
+        const_binders: &mut SmallVec<[(u16, CtValue); 4]>,
+    ) -> bool {
+        let record_const = |index: u16, val: &CtValue, cb: &mut SmallVec<[(u16, CtValue); 4]>| -> bool {
+            if let Some((_, existing)) = cb.iter().find(|&&(i, _)| i == index) {
+                existing == val
+            } else {
+                cb.push((index, val.clone()));
+                true
+            }
+        };
+        match (p, t) {
+            (CtValue::Param { owner: o, index }, act) if *o == owner => {
+                record_const(*index, act, const_binders)
+            }
+            (CtValue::Type(pt), CtValue::Type(tt)) => {
+                self.bind_structural_with_consts(*pt, *tt, owner, binders, const_binders)
+            }
+            (CtValue::Type(pt), act) => match self.s.types.get(*pt) {
+                Type::Param { owner: o, index } if *o == owner => {
+                    record_const(*index, act, const_binders)
+                }
+                _ => false,
+            },
+            (CtValue::Array(pa), CtValue::Array(ta)) if pa.len() == ta.len() => {
+                pa.iter()
+                    .zip(ta.iter())
+                    .all(|(pe, te)| self.bind_ct_structural(pe, te, owner, binders, const_binders))
+            }
+            (CtValue::Tuple(pa), CtValue::Tuple(ta)) if pa.len() == ta.len() => {
+                pa.iter()
+                    .zip(ta.iter())
+                    .all(|(pe, te)| self.bind_ct_structural(pe, te, owner, binders, const_binders))
+            }
+            _ => p == t,
+        }
+    }
+
+    /// Like [`Self::bind_structural`], also binding compile-time value parameters (`$D`, `[$M, $N]`)
+    /// found inside nominal/memref/array type arguments into `const_binders`.
+    pub(super) fn bind_structural_with_consts(
+        &self,
+        pattern: TypeId,
+        ty: TypeId,
+        owner: EntityId,
+        binders: &mut SmallVec<[Option<TypeId>; 4]>,
+        const_binders: &mut SmallVec<[(u16, CtValue); 4]>,
+    ) -> bool {
         if pattern == ty || ty == self.s.types.deferred() {
             return true;
         }
@@ -49,32 +106,45 @@ impl<'a> Checker<'a> {
                 }
             }
             (Type::Nominal { entity: a, args: pa }, Type::Nominal { entity: b, args: ta }) if a == b && pa.len() == ta.len() => {
-                pa.iter().zip(ta.iter()).all(|(p, t)| match (p, t) {
-                    (CtValue::Type(p), CtValue::Type(t)) => self.bind_structural(*p, *t, owner, binders),
-                    (p, t) => p == t,
-                })
+                pa.iter()
+                    .zip(ta.iter())
+                    .all(|(p, t)| self.bind_ct_structural(p, t, owner, binders, const_binders))
             }
-            (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => self.bind_structural(*p, *t, owner, binders),
-            (Type::MemRef { elem: p, dims: dp }, Type::MemRef { elem: t, dims: dt }) if dp == dt => {
-                self.bind_structural(*p, *t, owner, binders)
+            (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => {
+                self.bind_structural_with_consts(*p, *t, owner, binders, const_binders)
             }
-            (Type::Array { elem: p, len: a }, Type::Array { elem: t, len: b }) if a == b => {
-                self.bind_structural(*p, *t, owner, binders)
+            (Type::MemRef { elem: p, dims: dp }, Type::MemRef { elem: t, dims: dt }) => {
+                let dims_ok = match (dp, dt) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => self.bind_ct_structural(a, b, owner, binders, const_binders),
+                    _ => false,
+                };
+                dims_ok && self.bind_structural_with_consts(*p, *t, owner, binders, const_binders)
+            }
+            (Type::Array { elem: p, len: a }, Type::Array { elem: t, len: b }) => {
+                self.bind_ct_structural(a, b, owner, binders, const_binders)
+                    && self.bind_structural_with_consts(*p, *t, owner, binders, const_binders)
             }
             (Type::Tuple { elems: pe, names: pn }, Type::Tuple { elems: te, names: tn }) if pn == tn && pe.len() == te.len() => {
-                pe.iter().zip(te.iter()).all(|(&p, &t)| self.bind_structural(p, t, owner, binders))
+                pe.iter()
+                    .zip(te.iter())
+                    .all(|(&p, &t)| self.bind_structural_with_consts(p, t, owner, binders, const_binders))
             }
             (Type::Fn { params: pp, result: pr, thin: _, contextless: pc }, Type::Fn { params: tp, result: tr, thin: _, contextless: tc })
                 if pc == tc && pp.len() == tp.len() =>
             {
-                pp.iter().zip(tp.iter()).all(|(&p, &t)| self.bind_structural(p, t, owner, binders))
-                    && self.bind_structural(*pr, *tr, owner, binders)
+                pp.iter()
+                    .zip(tp.iter())
+                    .all(|(&p, &t)| self.bind_structural_with_consts(p, t, owner, binders, const_binders))
+                    && self.bind_structural_with_consts(*pr, *tr, owner, binders, const_binders)
             }
             (Type::Fn { params: pp, result: pr, thin: false, contextless: false }, Type::SomeFn { params: tp, result: tr, .. })
                 if pp.len() == tp.len() =>
             {
-                pp.iter().zip(tp.iter()).all(|(&p, &t)| self.bind_structural(p, t, owner, binders))
-                    && self.bind_structural(*pr, *tr, owner, binders)
+                pp.iter()
+                    .zip(tp.iter())
+                    .all(|(&p, &t)| self.bind_structural_with_consts(p, t, owner, binders, const_binders))
+                    && self.bind_structural_with_consts(*pr, *tr, owner, binders, const_binders)
             }
             // `KeyPath(Root, Value)` coerces to `FieldPath(Root)` in generic calls (`Omit(User, \.id)`)
             (
@@ -86,7 +156,7 @@ impl<'a> Checker<'a> {
                 && ta.len() == 2 =>
             {
                 if let (CtValue::Type(pr), CtValue::Type(tr)) = (&pa[0], &ta[0]) {
-                    self.bind_structural(*pr, *tr, owner, binders)
+                    self.bind_structural_with_consts(*pr, *tr, owner, binders, const_binders)
                 } else {
                     false
                 }
@@ -96,8 +166,8 @@ impl<'a> Checker<'a> {
                 if pp.len() == 1 && Some(*entity) == self.s.well_known.key_path && args.len() == 2 =>
             {
                 if let (CtValue::Type(r), CtValue::Type(v)) = (&args[0], &args[1]) {
-                    self.bind_structural(pp[0], *r, owner, binders)
-                        && self.bind_structural(*pr, *v, owner, binders)
+                    self.bind_structural_with_consts(pp[0], *r, owner, binders, const_binders)
+                        && self.bind_structural_with_consts(*pr, *v, owner, binders, const_binders)
                 } else {
                     false
                 }
@@ -108,8 +178,10 @@ impl<'a> Checker<'a> {
                     if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, ty, false)) {
                         for &(target_ty, _, _) in views {
                             let mut trial = binders.clone();
-                            if self.bind_structural(pattern, target_ty, owner, &mut trial) {
+                            let mut trial_c = const_binders.clone();
+                            if self.bind_structural_with_consts(pattern, target_ty, owner, &mut trial, &mut trial_c) {
                                 *binders = trial;
+                                *const_binders = trial_c;
                                 return true;
                             }
                         }
@@ -118,8 +190,10 @@ impl<'a> Checker<'a> {
                         if let Ok(views) = crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, false) {
                             for (target_ty, _, _) in views {
                                 let mut trial = binders.clone();
-                                if self.bind_structural(pattern, target_ty, owner, &mut trial) {
+                                let mut trial_c = const_binders.clone();
+                                if self.bind_structural_with_consts(pattern, target_ty, owner, &mut trial, &mut trial_c) {
                                     *binders = trial;
+                                    *const_binders = trial_c;
                                     return true;
                                 }
                             }

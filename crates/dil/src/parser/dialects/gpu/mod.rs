@@ -111,6 +111,7 @@ static MMA: OpSpec = OpSpec {
         OperandSpec { name: "a", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
         OperandSpec { name: "b", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
         OperandSpec { name: "c", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
+        OperandSpec { name: "dims", arity: Arity::Variadic, constraint: Constraint::Index, ty: TypeRule::Index },
     ],
     results: &[],
     format: "$a, $b, $c attr-dict",

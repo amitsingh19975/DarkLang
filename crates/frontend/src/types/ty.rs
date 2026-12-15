@@ -137,26 +137,32 @@ impl TypeTable {
         table
     }
 
-    fn compute_flags(&self, ty: &Type) -> u8 {
-        let ct_flags = |a: &CtValue| match a {
+    fn ct_flags(&self, a: &CtValue) -> u8 {
+        match a {
             CtValue::Type(t) => self.flags_of(*t),
             CtValue::Param { .. } => FLAG_HAS_PARAM | FLAG_IS_OPEN,
+            CtValue::Array(elems) | CtValue::Tuple(elems) => {
+                elems.iter().fold(0u8, |acc, e| acc | self.ct_flags(e))
+            }
             _ => 0,
-        };
+        }
+    }
+
+    fn compute_flags(&self, ty: &Type) -> u8 {
         match ty {
             Type::Param { .. } => FLAG_HAS_PARAM | FLAG_IS_OPEN,
             Type::Dependent { .. } | Type::Deferred => FLAG_IS_OPEN,
-            Type::Nominal { args, .. } => args.iter().fold(0u8, |acc, a| acc | ct_flags(a)),
+            Type::Nominal { args, .. } => args.iter().fold(0u8, |acc, a| acc | self.ct_flags(a)),
             Type::Ptr { pointee } => self.flags_of(*pointee),
-            Type::MemRef { elem, dims } => self.flags_of(*elem) | dims.as_ref().map_or(0, ct_flags),
-            Type::Array { elem, len } => self.flags_of(*elem) | ct_flags(len),
-            Type::Within { base, lo, hi } => self.flags_of(*base) | ct_flags(lo) | ct_flags(hi),
+            Type::MemRef { elem, dims } => self.flags_of(*elem) | dims.as_ref().map_or(0, |d| self.ct_flags(d)),
+            Type::Array { elem, len } => self.flags_of(*elem) | self.ct_flags(len),
+            Type::Within { base, lo, hi } => self.flags_of(*base) | self.ct_flags(lo) | self.ct_flags(hi),
             Type::Tuple { elems, .. } => elems.iter().fold(0u8, |acc, &e| acc | self.flags_of(e)),
             Type::Fn { params, result, .. } => {
                 params.iter().fold(self.flags_of(*result), |acc, &p| acc | self.flags_of(p))
             }
             Type::SomeFn { args, params, result, .. } => {
-                let f = args.iter().fold(self.flags_of(*result), |acc, a| acc | ct_flags(a));
+                let f = args.iter().fold(self.flags_of(*result), |acc, a| acc | self.ct_flags(a));
                 params.iter().fold(f, |acc, &p| acc | self.flags_of(p))
             }
             _ => 0,

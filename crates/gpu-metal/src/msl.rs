@@ -1870,19 +1870,40 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// `gpu.mma`: loops of the threads' own, or with `units = "tensor"` the simdgroup's 8×8 matrices (any tile of multiples of 8, by a block of one
-    /// simdgroup: 32 threads).
+    /// `gpu.mma`: loops of the threads' own, `units = "tensor"` (`simdgroup_float8x8`), or
+    /// `units = "mpp"` (Apple Metal 4 `MetalPerformancePrimitives` `mpp::tensor_ops::matmul2d`,
+    /// supporting static or dynamic `(M, N, K)`, `f32`/`f16`/`bf16`, `multiply`/`accumulate`,
+    /// 3D batched grids, and an optional fused `cooperative_tensor` epilogue region).
     fn mma(&mut self, op: OpId) -> Result<(), String> {
-        let dim = |k: &str| attr_of(self.ctx, self.module, op, k).and_then(|a| int_of(self.ctx, self.module, a)).filter(|n| *n > 0).ok_or_else(|| format!("gpu.mma needs a positive {k}"));
-        let (m, n, k) = (dim("m")?, dim("n")?, dim("k")?);
         let (ap, asp, _) = self.ptr(op, 0)?;
         let (bp, bsp, _) = self.ptr(op, 1)?;
         let (cp, csp, cslot) = self.ptr(op, 2)?;
         self.mark_written(cslot);
-        let (a, b, c) = (format!("(({} float*){ap})", asp.word()), format!("(({} float*){bp})", bsp.word()), format!("(({} float*){cp})", csp.word()));
         let p = self.pad.clone();
-        let (i, j, t) = (self.fresh(), self.fresh(), self.fresh());
         if attr_text(self.ctx, self.module, op, "units").as_deref() == Some("mpp") {
+            let n_ops = self.module.op(op).operands.len();
+            let (m_expr, n_expr, k_expr) = if n_ops >= 6 {
+                let (ms, _) = self.scalar(op, 3)?;
+                let (ns, _) = self.scalar(op, 4)?;
+                let (ks, _) = self.scalar(op, 5)?;
+                (format!("(int)({ms})"), format!("(int)({ns})"), format!("(int)({ks})"))
+            } else {
+                let dim = |k: &str| {
+                    attr_of(self.ctx, self.module, op, k)
+                        .and_then(|a| int_of(self.ctx, self.module, a))
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| format!("gpu.mma needs a positive {k}"))
+                };
+                (dim("m")?.to_string(), dim("n")?.to_string(), dim("k")?.to_string())
+            };
+            let msl_elem = |key: &str| match attr_text(self.ctx, self.module, op, key).as_deref() {
+                Some("f16") => "half",
+                Some("bf16") => "bfloat",
+                _ => "float",
+            };
+            let ta_ty = msl_elem("dtype_a");
+            let tb_ty = msl_elem("dtype_b");
+            let tc_ty = msl_elem("dtype_c");
             let tm = attr_of(self.ctx, self.module, op, "tile_m")
                 .and_then(|a| int_of(self.ctx, self.module, a))
                 .filter(|v| *v > 0)
@@ -1895,6 +1916,21 @@ impl Emitter<'_> {
                 .and_then(|a| int_of(self.ctx, self.module, a))
                 .filter(|v| *v > 0)
                 .unwrap_or(4);
+            let trans_a = attr_of(self.ctx, self.module, op, "trans_a")
+                .and_then(|a| int_of(self.ctx, self.module, a))
+                .is_some_and(|v| v != 0);
+            let trans_b = attr_of(self.ctx, self.module, op, "trans_b")
+                .and_then(|a| int_of(self.ctx, self.module, a))
+                .is_some_and(|v| v != 0);
+            let accum = attr_text(self.ctx, self.module, op, "mode").as_deref() == Some("accumulate");
+            let batched = attr_of(self.ctx, self.module, op, "batched")
+                .and_then(|a| int_of(self.ctx, self.module, a))
+                .is_some_and(|v| v != 0);
+            let mode_str = if accum {
+                "matmul2d_descriptor::mode::multiply_accumulate"
+            } else {
+                "matmul2d_descriptor::mode::multiply"
+            };
             self.uses_mpp = true;
             let (ta, tb, tc, ma, mb, mc, mop) = (
                 self.fresh(),
@@ -1905,19 +1941,74 @@ impl Emitter<'_> {
                 self.fresh(),
                 self.fresh(),
             );
+            let (a_ptr, b_ptr, c_ptr) = if batched {
+                (
+                    format!("((device {ta_ty}*){ap}) + (ulong)bid3.z * (ulong)({m_expr}) * (ulong)({k_expr})"),
+                    format!("((device {tb_ty}*){bp}) + (ulong)bid3.z * (ulong)({k_expr}) * (ulong)({n_expr})"),
+                    format!("((device {tc_ty}*){cp}) + (ulong)bid3.z * (ulong)({m_expr}) * (ulong)({n_expr})"),
+                )
+            } else {
+                (
+                    format!("(device {ta_ty}*){ap}"),
+                    format!("(device {tb_ty}*){bp}"),
+                    format!("(device {tc_ty}*){cp}"),
+                )
+            };
             self.line(format!(
-                "tensor<device float, dextents<int32_t, 2>, tensor_inline> {ta}((device float*){ap}, dextents<int32_t, 2>({k}, {m}));\n\
-                 {p}tensor<device float, dextents<int32_t, 2>, tensor_inline> {tb}((device float*){bp}, dextents<int32_t, 2>({n}, {k}));\n\
-                 {p}tensor<device float, dextents<int32_t, 2>, tensor_inline> {tc}((device float*){cp}, dextents<int32_t, 2>({n}, {m}));\n\
-                 {p}constexpr auto {mop}_desc = matmul2d_descriptor({tm}, {tn}, static_cast<int>(dynamic_extent), false, false, false, matmul2d_descriptor::mode::multiply);\n\
+                "tensor<device {ta_ty}, dextents<int32_t, 2>, tensor_inline> {ta}({a_ptr}, dextents<int32_t, 2>({k_expr}, {m_expr}));\n\
+                 {p}tensor<device {tb_ty}, dextents<int32_t, 2>, tensor_inline> {tb}({b_ptr}, dextents<int32_t, 2>({n_expr}, {k_expr}));\n\
+                 {p}tensor<device {tc_ty}, dextents<int32_t, 2>, tensor_inline> {tc}({c_ptr}, dextents<int32_t, 2>({n_expr}, {m_expr}));\n\
+                 {p}constexpr auto {mop}_desc = matmul2d_descriptor({tm}, {tn}, static_cast<int>(dynamic_extent), {trans_a}, {trans_b}, false, {mode_str});\n\
                  {p}matmul2d<{mop}_desc, execution_simdgroups<{sg}>> {mop};\n\
                  {p}auto {ma} = {ta}.slice(0, bid3.y * {tm});\n\
                  {p}auto {mb} = {tb}.slice(bid3.x * {tn}, 0);\n\
-                 {p}auto {mc} = {tc}.slice(bid3.x * {tn}, bid3.y * {tm});\n\
-                 {p}{mop}.run({ma}, {mb}, {mc});"
+                 {p}auto {mc} = {tc}.slice(bid3.x * {tn}, bid3.y * {tm});"
             ));
+            // Optional fused epilogue region -> in-register `cooperative_tensor` loop!
+            if let Some(&epi_reg) = self.module.op(op).regions.first()
+                && let Some(&epi_blk) = self.module.region(epi_reg).blocks.first()
+                && let Some(&arg_v) = self.module.block(epi_blk).args.first()
+            {
+                let ct = self.fresh();
+                let ci = self.fresh();
+                let elem = self.fresh();
+                let elem_ty = self.ty(self.module.value(arg_v).ty)?;
+                self.line(format!(
+                    "auto {ct} = {mop}.get_destination_cooperative_tensor<decltype({ma}), decltype({mb}), {tc_ty}>();\n\
+                     {p}{mop}.run({ma}, {mb}, {ct});\n\
+                     {p}#pragma clang loop unroll(full)\n\
+                     {p}for (unsigned short {ci} = 0; {ci} < {ct}.get_capacity(); ++{ci}) {{\n\
+                     {p}    if ({ct}.is_valid_element({ci})) {{"
+                ));
+                let saved_pad = self.pad.clone();
+                self.pad.push_str("        ");
+                let _ = writeln!(self.decls, "    {} {elem};", elem_ty.msl());
+                self.line(format!("{elem} = {ct}[{ci}];"));
+                self.values.insert(arg_v, Val::Scalar(elem, elem_ty));
+                let ops: Vec<OpId> = self.module.block_ops(epi_blk).collect();
+                for eop in ops {
+                    match self.name_of(eop) {
+                        "scf.yield" | "gpu.terminator" | "linalg.yield" => {
+                            if let Some(u) = self.module.op(eop).operands.first() {
+                                if let Val::Scalar(out_s, _) = self.val(u.value)? {
+                                    self.line(format!("{ct}[{ci}] = {out_s};"));
+                                }
+                            }
+                        }
+                        _ => self.op(eop)?,
+                    }
+                }
+                self.pad = saved_pad;
+                self.line(format!("    }}\n{p}}}\n{p}{ct}.store({mc});"));
+            } else {
+                self.line(format!("{mop}.run({ma}, {mb}, {mc});"));
+            }
             return Ok(());
         }
+        let dim = |k: &str| attr_of(self.ctx, self.module, op, k).and_then(|a| int_of(self.ctx, self.module, a)).filter(|n| *n > 0).ok_or_else(|| format!("gpu.mma needs a positive {k}"));
+        let (m, n, k) = (dim("m")?, dim("n")?, dim("k")?);
+        let (a, b, c) = (format!("(({} float*){ap})", asp.word()), format!("(({} float*){bp})", bsp.word()), format!("(({} float*){cp})", csp.word()));
+        let (i, j, t) = (self.fresh(), self.fresh(), self.fresh());
         if attr_text(self.ctx, self.module, op, "units").as_deref() == Some("tensor") {
             if m % 8 != 0 || n % 8 != 0 || k % 8 != 0 || self.kernel.block != [32, 1, 1] {
                 return Err("tensor units on Metal: a tile of multiples of 8, by a block of one simdgroup (32 × 1 × 1 threads)".into());

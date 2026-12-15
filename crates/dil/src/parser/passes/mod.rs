@@ -71,6 +71,7 @@ mod promote;
 mod purity;
 mod rls;
 mod gpu_to_runtime;
+mod linalg_to_gpu;
 mod shaped_schedule;
 mod simplify;
 mod simplify_cfg;
@@ -113,6 +114,7 @@ pub use gvn::GvnPass;
 pub use inline::InlinePass;
 pub use ipa::IpaPass;
 pub use licm::LicmPass;
+pub use linalg_to_gpu::LinalgToGpuPass;
 pub use loop_raise::LoopRaisePass;
 pub use lower::{LowerPass, VerifyLoweredPass};
 pub use legalize_gpu_vectors::LegalizeGpuVectorsPass;
@@ -309,6 +311,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("arena-promote", ArenaPromotePass::default)
         .register("niche-simd", NicheSimdPass::default)
         .register("gpu-to-runtime", GpuToRuntimePass::default)
+        .register("linalg-to-gpu", LinalgToGpuPass::default)
         .register("inline-gpu-launches", InlineGpuLaunchesPass::default)
         .register("hoist-gpu-extracts", HoistGpuExtractsPass::default)
         .register("shaped-schedule", ShapedSchedulePass::default)

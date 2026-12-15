@@ -3040,6 +3040,14 @@ impl<'a> Checker<'a> {
         }
         for (k, &b) in self.header.nested_binders.iter().enumerate() {
             let idx = crate::types::header::NESTED_BINDERS + k as u16;
+            if let Some(val) = self
+                .instance
+                .as_ref()
+                .and_then(|of| of.const_binders.iter().find(|&&(i, _)| i == idx).map(|(_, v)| v.clone()))
+            {
+                env.bind(b, val);
+                continue;
+            }
             let t = match self
                 .instance
                 .as_ref()

@@ -947,7 +947,10 @@ impl Session {
             | "Gpu.rt.destroyStream"
             | "Gpu.rt.deviceCount"
             | "Gpu.rt.deviceProp"
-            | "Gpu.rt.deviceName") => {
+            | "Gpu.rt.deviceName"
+            | "Gpu.rt.gemm"
+            | "Gpu.rt.gemv"
+            | "Gpu.rt.gemmBatched") => {
                 let sym = match hook {
                     "Gpu.rt.launch" => "__dark_gpu_launch",
                     "Gpu.rt.alloc" => "__dark_gpu_alloc",
@@ -961,6 +964,9 @@ impl Session {
                     "Gpu.rt.deviceCount" => "__dark_gpu_device_count",
                     "Gpu.rt.deviceProp" => "__dark_gpu_device_prop",
                     "Gpu.rt.deviceName" => "__dark_gpu_device_name",
+                    "Gpu.rt.gemm" => "__dark_gpu_gemm",
+                    "Gpu.rt.gemv" => "__dark_gpu_gemv",
+                    "Gpu.rt.gemmBatched" => "__dark_gpu_gemm_batched",
                     _ => unreachable!(),
                 };
                 if !self.well_known.gpu_rt.iter().any(|&(e, _)| e == id) {

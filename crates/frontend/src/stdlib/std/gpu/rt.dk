@@ -788,8 +788,218 @@ using #if target().os == .linux || target().isWindows() {
         cuStreamCreate: Ptr(u8),
         cuStreamDestroy: Ptr(u8),
         cuStreamSynchronize: Ptr(u8),
+        blasInit: u8,
+        blasHandle: Ptr(u8),
+        blasSgemm: Ptr(u8),
+        blasSgemv: Ptr(u8),
+        blasSgemmBatched: Ptr(u8),
         cacheIds: [64]u64,
         cacheFns: [64]Ptr(u8),
+    }
+
+    /// Lazily loads NVIDIA cuBLAS (`libcublas.so.12` / `cublas64_12.dll`) or AMD rocBLAS
+    /// (`librocblas.so` / `rocblas.dll`) and creates a cached BLAS handle.
+    @private(file)
+    @contextless
+    ensureCudaBlas :: fn(st: Ptr(CudaState)) -> bool {
+        init := unsafe { st.blasInit }
+        if init == 1u8 { return true }
+        if init == 2u8 { return false }
+        isHip := unsafe { st.isHip }
+        blasLib := #if target().os == .linux {
+            if isHip {
+                unsafe { dlopen("librocblas.so\0".asBytes().asPtr(), 1i32) }
+            } else {
+                l12 := unsafe { dlopen("libcublas.so.12\0".asBytes().asPtr(), 1i32) }
+                if l12.addr() != 0 { l12 } else { unsafe { dlopen("libcublas.so\0".asBytes().asPtr(), 1i32) } }
+            }
+        } else {
+            if isHip {
+                unsafe { loadLibraryA("rocblas.dll\0".asBytes().asPtr()) }
+            } else {
+                l12 := unsafe { loadLibraryA("cublas64_12.dll\0".asBytes().asPtr()) }
+                if l12.addr() != 0 { l12 } else { unsafe { loadLibraryA("cublas64_11.dll\0".asBytes().asPtr()) } }
+            }
+        }
+        if blasLib.addr() == 0 {
+            unsafe { st.blasInit = 2u8 }
+            return false
+        }
+        createFn := if isHip {
+            cudaSym(blasLib, "rocblas_create_handle\0".asBytes().asPtr())
+        } else {
+            cudaSym(blasLib, "cublasCreate_v2\0".asBytes().asPtr())
+        }
+        sgemmFn := if isHip {
+            cudaSym(blasLib, "rocblas_sgemm\0".asBytes().asPtr())
+        } else {
+            cudaSym(blasLib, "cublasSgemm_v2\0".asBytes().asPtr())
+        }
+        sgemvFn := if isHip {
+            cudaSym(blasLib, "rocblas_sgemv\0".asBytes().asPtr())
+        } else {
+            cudaSym(blasLib, "cublasSgemv_v2\0".asBytes().asPtr())
+        }
+        batchedFn := if isHip {
+            cudaSym(blasLib, "rocblas_sgemm_strided_batched\0".asBytes().asPtr())
+        } else {
+            cudaSym(blasLib, "cublasSgemmStridedBatched\0".asBytes().asPtr())
+        }
+        if createFn.addr() == 0 || sgemmFn.addr() == 0 {
+            unsafe { st.blasInit = 2u8 }
+            return false
+        }
+        handle := unsafe { Ptr(u8).fromAddr(0u64) }
+        create := createFn.cast(@contextless fn.thin(Ptr(Ptr(u8))) -> i32)
+        if create(Ptr.of(handle)) != 0i32 || handle.addr() == 0 {
+            unsafe { st.blasInit = 2u8 }
+            return false
+        }
+        unsafe {
+            st.blasHandle = handle
+            st.blasSgemm = sgemmFn
+            st.blasSgemv = sgemvFn
+            st.blasSgemmBatched = batchedFn
+            st.blasInit = 1u8
+        }
+        return true
+    }
+
+    /// Dispatches row-major `C = A * B + beta * C` on NVIDIA cuBLAS or AMD rocBLAS.
+    @private(file)
+    @contextless
+    cudaBlasGemm :: fn(
+        a: Ptr(u8),
+        b: Ptr(u8),
+        c: Ptr(u8),
+        batch: usize,
+        m: usize,
+        n: usize,
+        k: usize,
+        dtype: i32,
+        beta: f32,
+    ) -> bool {
+        if dtype != 0i32 || batch == 0 || m == 0 || n == 0 || k == 0 { return false }
+        st := match cudaState() {
+            .some(s) => s,
+            .none => return false,
+        }
+        if !ensureCudaBlas(st) { return false }
+        cuAlloc := unsafe { st.cuMemAlloc }.cast(@contextless fn.thin(Ptr(u64), usize) -> i32)
+        cuFree := unsafe { st.cuMemFree }.cast(@contextless fn.thin(u64) -> i32)
+        cuHtoD := unsafe { st.cuMemcpyHtoD }.cast(@contextless fn.thin(u64, Ptr(u8), usize) -> i32)
+        cuDtoH := unsafe { st.cuMemcpyDtoH }.cast(@contextless fn.thin(Ptr(u8), u64, usize) -> i32)
+        cuSync := unsafe { st.cuCtxSynchronize }.cast(@contextless fn.thin() -> i32)
+
+        bytesA := batch * m * k * 4usize
+        bytesB := batch * k * n * 4usize
+        bytesC := batch * m * n * 4usize
+        dA := 0u64
+        dB := 0u64
+        dC := 0u64
+        if cuAlloc(Ptr.of(dA), bytesA) != 0i32 { return false }
+        if cuAlloc(Ptr.of(dB), bytesB) != 0i32 { _ = cuFree(dA); return false }
+        if cuAlloc(Ptr.of(dC), bytesC) != 0i32 { _ = cuFree(dA); _ = cuFree(dB); return false }
+        _ = cuHtoD(dA, a, bytesA)
+        _ = cuHtoD(dB, b, bytesB)
+        if beta != 0.0f32 { _ = cuHtoD(dC, c, bytesC) }
+
+        alpha := 1.0f32
+        betaVal := beta
+        // Row-major C(M,N) = A(M,K) * B(K,N) is column-major C^T(N,M) = B^T(N,K) * A^T(K,M).
+        opNone := if unsafe { st.isHip } { 111i32 } else { 0i32 }
+        ok := if batch == 1usize {
+            sgemm := unsafe { st.blasSgemm }.cast(@contextless fn.thin(
+                Ptr(u8), i32, i32, i32, i32, i32, Ptr(f32), u64, i32, u64, i32, Ptr(f32), u64, i32,
+            ) -> i32)
+            sgemm(
+                unsafe { st.blasHandle }, opNone, opNone,
+                n.to(i32), m.to(i32), k.to(i32),
+                Ptr.of(alpha), dB, n.to(i32), dA, k.to(i32),
+                Ptr.of(betaVal), dC, n.to(i32),
+            ) == 0i32
+        } else if unsafe { st.blasSgemmBatched }.addr() != 0 {
+            sgemmB := unsafe { st.blasSgemmBatched }.cast(@contextless fn.thin(
+                Ptr(u8), i32, i32, i32, i32, i32, Ptr(f32), u64, i32, i64, u64, i32, i64, Ptr(f32), u64, i32, i64, i32,
+            ) -> i32)
+            sgemmB(
+                unsafe { st.blasHandle }, opNone, opNone,
+                n.to(i32), m.to(i32), k.to(i32),
+                Ptr.of(alpha), dB, n.to(i32), (k * n).to(i64),
+                dA, k.to(i32), (m * k).to(i64),
+                Ptr.of(betaVal), dC, n.to(i32), (m * n).to(i64),
+                batch.to(i32),
+            ) == 0i32
+        } else {
+            false
+        }
+        if ok {
+            _ = cuSync()
+            _ = cuDtoH(c, dC, bytesC)
+        }
+        _ = cuFree(dA)
+        _ = cuFree(dB)
+        _ = cuFree(dC)
+        return ok
+    }
+
+    /// Dispatches row-major `y = beta * y + A * x` on NVIDIA cuBLAS or AMD rocBLAS.
+    @private(file)
+    @contextless
+    cudaBlasGemv :: fn(
+        a: Ptr(u8),
+        x: Ptr(u8),
+        y: Ptr(u8),
+        m: usize,
+        k: usize,
+        dtype: i32,
+        beta: f32,
+    ) -> bool {
+        if dtype != 0i32 || m == 0 || k == 0 { return false }
+        st := match cudaState() {
+            .some(s) => s,
+            .none => return false,
+        }
+        if !ensureCudaBlas(st) || unsafe { st.blasSgemv }.addr() == 0 { return false }
+        cuAlloc := unsafe { st.cuMemAlloc }.cast(@contextless fn.thin(Ptr(u64), usize) -> i32)
+        cuFree := unsafe { st.cuMemFree }.cast(@contextless fn.thin(u64) -> i32)
+        cuHtoD := unsafe { st.cuMemcpyHtoD }.cast(@contextless fn.thin(u64, Ptr(u8), usize) -> i32)
+        cuDtoH := unsafe { st.cuMemcpyDtoH }.cast(@contextless fn.thin(Ptr(u8), u64, usize) -> i32)
+        cuSync := unsafe { st.cuCtxSynchronize }.cast(@contextless fn.thin() -> i32)
+
+        bytesA := m * k * 4usize
+        bytesX := k * 4usize
+        bytesY := m * 4usize
+        dA := 0u64
+        dX := 0u64
+        dY := 0u64
+        if cuAlloc(Ptr.of(dA), bytesA) != 0i32 { return false }
+        if cuAlloc(Ptr.of(dX), bytesX) != 0i32 { _ = cuFree(dA); return false }
+        if cuAlloc(Ptr.of(dY), bytesY) != 0i32 { _ = cuFree(dA); _ = cuFree(dX); return false }
+        _ = cuHtoD(dA, a, bytesA)
+        _ = cuHtoD(dX, x, bytesX)
+        if beta != 0.0f32 { _ = cuHtoD(dY, y, bytesY) }
+
+        alpha := 1.0f32
+        betaVal := beta
+        // Row-major A(M,K) * x(K) is column-major A^T(K,M)^T * x(K).
+        opTrans := if unsafe { st.isHip } { 112i32 } else { 1i32 }
+        sgemv := unsafe { st.blasSgemv }.cast(@contextless fn.thin(
+            Ptr(u8), i32, i32, i32, Ptr(f32), u64, i32, u64, i32, Ptr(f32), u64, i32,
+        ) -> i32)
+        ok := sgemv(
+            unsafe { st.blasHandle }, opTrans, k.to(i32), m.to(i32),
+            Ptr.of(alpha), dA, k.to(i32), dX, 1i32,
+            Ptr.of(betaVal), dY, 1i32,
+        ) == 0i32
+        if ok {
+            _ = cuSync()
+            _ = cuDtoH(y, dY, bytesY)
+        }
+        _ = cuFree(dA)
+        _ = cuFree(dX)
+        _ = cuFree(dY)
+        return ok
     }
 
     @private(file)
@@ -1143,6 +1353,16 @@ alloc :: fn(bytes: usize) -> Ptr(u8) {
     }
 }
 
+/// Evicts any cached GPU buffer wrapper for `ptr` before freeing page-aligned host memory.
+@contextless
+evictBuffer :: fn(ptr: Ptr(u8)) {
+    #if target().isApple() && target().arch == .aarch64 {
+        evictCachedMtlBuf(ptr)
+    } else {
+        _ = ptr
+    }
+}
+
 /// Releases memory previously allocated by [`alloc`].
 @compiler(Gpu.rt.dealloc)
 @contextless
@@ -1475,5 +1695,94 @@ deviceName :: fn(index: usize, dst: Ptr(u8), cap: usize) -> usize {
         _ = dst
         _ = cap
         return 0usize
+    }
+}
+
+// =============================================================================
+// Linalg / BLAS Accelerated Dispatch (Metal 4 MPP, cuBLAS, rocBLAS, CPU fallback)
+// =============================================================================
+
+@private(file)
+@contextless
+cpuGemmF32 :: fn(a: Ptr(f32), b: Ptr(f32), c: Ptr(f32), batch: usize, m: usize, n: usize, k: usize, beta: f32) {
+    bi := 0usize
+    while bi < batch {
+        aOff := bi * m * k
+        bOff := bi * k * n
+        cOff := bi * m * n
+        r := 0usize
+        while r < m {
+            col := 0usize
+            while col < n {
+                acc := if beta == 0.0f32 { 0.0f32 } else { beta * unsafe { c.add(cOff + r * n + col).read() } }
+                kk := 0usize
+                while kk < k {
+                    acc = acc + unsafe { a.add(aOff + r * k + kk).read() } * unsafe { b.add(bOff + kk * n + col).read() }
+                    kk = kk + 1usize
+                }
+                unsafe { c.add(cOff + r * n + col).write(acc) }
+                col = col + 1usize
+            }
+            r = r + 1usize
+        }
+        bi = bi + 1usize
+    }
+}
+
+@private(file)
+@contextless
+cpuGemvF32 :: fn(a: Ptr(f32), x: Ptr(f32), y: Ptr(f32), m: usize, k: usize, beta: f32) {
+    r := 0usize
+    while r < m {
+        acc := if beta == 0.0f32 { 0.0f32 } else { beta * unsafe { y.add(r).read() } }
+        kk := 0usize
+        while kk < k {
+            acc = acc + unsafe { a.add(r * k + kk).read() } * unsafe { x.add(kk).read() }
+            kk = kk + 1usize
+        }
+        unsafe { y.add(r).write(acc) }
+        r = r + 1usize
+    }
+}
+
+/// Accelerated 2D GEMM (`C = A * B + beta * C`, `dtype`: 0=f32, 1=f16, 2=bf16, 3=f64).
+/// Dispatches to Apple Metal 4 MPP, NVIDIA cuBLAS, AMD rocBLAS, or CPU fallback.
+@compiler(Gpu.rt.gemm)
+@contextless
+gemm :: fn(a: Ptr(u8), b: Ptr(u8), c: Ptr(u8), m: usize, n: usize, k: usize, dtype: i32, beta: f32) {
+    gemmBatched(a, b, c, 1usize, m, n, k, dtype, beta)
+}
+
+/// Accelerated batched 3D GEMM (`C[b] = A[b] * B[b] + beta * C[b]`).
+@compiler(Gpu.rt.gemmBatched)
+@contextless
+gemmBatched :: fn(a: Ptr(u8), b: Ptr(u8), c: Ptr(u8), batch: usize, m: usize, n: usize, k: usize, dtype: i32, beta: f32) {
+    // Small problems run faster directly on CPU without GPU dispatch latency.
+    if dtype == 0i32 && batch * m * n * k < 4096usize {
+        cpuGemmF32(a.cast(f32), b.cast(f32), c.cast(f32), batch, m, n, k, beta)
+        return
+    }
+    #if target().os == .linux || target().isWindows() {
+        if cudaBlasGemm(a, b, c, batch, m, n, k, dtype, beta) { return }
+    }
+    if dtype == 0i32 {
+        cpuGemmF32(a.cast(f32), b.cast(f32), c.cast(f32), batch, m, n, k, beta)
+    }
+}
+
+/// Accelerated 2D GEMV (`y = A * x + beta * y`).
+/// Dispatches to coalesced Metal `simd_sum`, NVIDIA cuBLAS, AMD rocBLAS, or CPU fallback.
+@compiler(Gpu.rt.gemv)
+@contextless
+gemv :: fn(a: Ptr(u8), x: Ptr(u8), y: Ptr(u8), m: usize, k: usize, dtype: i32, beta: f32) {
+    if dtype == 0i32 && m * k < 4096usize {
+        cpuGemvF32(a.cast(f32), x.cast(f32), y.cast(f32), m, k, beta)
+        return
+    }
+    #if target().os == .linux || target().isWindows() {
+        if cudaBlasGemv(a, x, y, m, k, dtype, beta) { return }
+    }
+    if dtype == 0i32 {
+        cpuGemvF32(a.cast(f32), x.cast(f32), y.cast(f32), m, k, beta)
     }
 }

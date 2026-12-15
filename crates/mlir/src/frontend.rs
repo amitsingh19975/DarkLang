@@ -299,9 +299,9 @@ fn run_pipeline(
         });
     if has_gpu_rt && let Some((before_sched, after_sched)) = for_mlir.split_once("shaped-schedule, ") {
         let part1 = if check {
-            format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, {before_sched}shaped-schedule")
+            format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, {before_sched}shaped-schedule, linalg-to-gpu")
         } else {
-            format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {before_sched}shaped-schedule")
+            format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {before_sched}shaped-schedule, linalg-to-gpu")
         };
         run_passes(&ctx, &mut module, &part1)?;
         precompute_aot_msl(&ctx, &mut module);
@@ -350,7 +350,7 @@ fn precompute_aot_msl(ctx: &Arc<Context>, module: &mut dark_lang_dil::parser::ir
         module.op_mut(op).attrs = new_dict;
     }
     let mut gpu_mod = module.clone();
-    let vm_lower = "inline-gpu-launches, lower-gen, lower-control-vm, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, hoist-gpu-extracts, strip-ownership, gvn, simplify, simplify-cfg, hoist-gpu-extracts, gvn";
+    let vm_lower = "inline-gpu-launches, lower-gen, licm, lower-control-vm, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, hoist-gpu-extracts, strip-ownership, gvn, simplify, simplify-cfg, hoist-gpu-extracts, gvn";
     if run_passes(ctx, &mut gpu_mod, vm_lower).is_err() {
         return;
     }

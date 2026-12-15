@@ -1,0 +1,60 @@
+//! Linalg Dialect -> GPU Accelerated BLAS / Metal 4 MPP Example.
+//!
+//! Demonstrates `Tensor.matmulInto` (`linalg.matmul`), `Tensor.matvecInto` (`linalg.matvec`),
+//! and `Tensor.batchMatmulInto` (`linalg.batch_matmul`) automatically lowering to:
+//! - Apple Silicon: Metal 4 `MetalPerformancePrimitives` (`mpp::tensor_ops::matmul2d`) + `simd_sum` GEMV
+//! - NVIDIA GPUs:   cuBLAS (`libcublas.so.12` / `cublas64_12.dll`)
+//! - AMD GPUs:      rocBLAS (`librocblas.so` / `rocblas.dll`)
+//! - CPU fallback:  scalar loop
+//!
+//! Compile & run:
+//!   dark examples/gpu/linalg_gpu.dk --release -o /tmp/linalg_gpu && /tmp/linalg_gpu
+
+gpu :: use std.gpu
+use std.io.{ println }
+use std.tensor.{ Tensor }
+use std.time.{ Stopwatch }
+
+main :: fn() {
+    println("=== Dark Linalg -> GPU (Metal 4 MPP / cuBLAS / rocBLAS) ===")
+
+    // 1. linalg.matmul: 256 x 256 (static dims)
+    a256: [256, 256]f32 = ([256, 256]f32).filled(0.01f32)
+    b256: [256, 256]f32 = ([256, 256]f32).filled(0.02f32)
+    c256: [256, 256]f32 = ([256, 256]f32).zeros()
+    a256.matmulInto(b256, &c256) // warmup (expected: 256 * 0.01 * 0.02 = 0.0512)
+    println(f"[1] linalg.matmul 256x256:       C[0,0]={c256[0, 0]} (expected 0.0512)")
+
+    // 2. linalg.matmul: 1024 x 1024 (dynamic dims `[?, ?]f32`)
+    n: usize = 1024
+    a1024: [?, ?]f32 = ([?, ?]f32).filled(0.01f32, n, n)
+    b1024: [?, ?]f32 = ([?, ?]f32).filled(0.02f32, n, n)
+    c1024: [?, ?]f32 = ([?, ?]f32).zeros(n, n)
+    a1024.matmulInto(b1024, &c1024) // warmup
+    c1024.fill(0.0f32)
+    sw := Stopwatch.start()
+    iters: usize = 10
+    gpu.beginBatch()
+    for _ in 0usize..iters {
+        a1024.matmulInto(b1024, &c1024)
+    }
+    gpu.endBatch()
+    us1024 := sw.elapsed().asMicros() / iters.to(u128)
+    // Accumulated 10 times: 10 * (1024 * 0.01 * 0.02) = 2.048
+    println(f"[2] linalg.matmul 1024x1024:     {us1024} us/iter | C[0,0]={c1024[0, 0]} (expected 2.048)")
+
+    // 3. linalg.matvec: 1024 x 1024
+    mvA: [1024, 1024]f32 = ([1024, 1024]f32).filled(0.001f32)
+    mvX := Tensor(f32, [1024]).filled(1.0f32)
+    mvY := Tensor(f32, [1024]).zeros()
+    mvA.matvecInto(mvX, &mvY)
+    println(f"[3] linalg.matvec 1024x1024:     y[0]={mvY[0]} (expected 1.024)")
+
+    // 4. linalg.batch_matmul: 4 x 128 x 128
+    ba: [4, 128, 128]f32 = ([4, 128, 128]f32).filled(0.05f32)
+    bb: [4, 128, 128]f32 = ([4, 128, 128]f32).filled(0.04f32)
+    bc: [4, 128, 128]f32 = ([4, 128, 128]f32).zeros()
+    ba.batchMatmulInto(bb, &bc)
+    // 128 * 0.05 * 0.04 = 0.256
+    println(f"[4] linalg.batch_matmul 4x128^2: C[3,0,0]={bc[3, 0, 0]} (expected 0.256)")
+}

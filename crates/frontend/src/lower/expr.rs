@@ -3683,6 +3683,47 @@ impl<'a> FnCx<'a> {
         folder.ty(&env, node).unwrap_or(raw_ty)
     }
 
+    fn bind_param_ct(
+        &self,
+        p: &CtValue,
+        act: &CtValue,
+        owner: crate::ids::EntityId,
+        binders: &mut SmallVec<[Option<TypeId>; 4]>,
+        const_binders: &mut SmallVec<[(u16, CtValue); 2]>,
+    ) -> bool {
+        let mut record = |index: u16, val: &CtValue| -> bool {
+            if !const_binders.iter().any(|&(i, _)| i == index) {
+                const_binders.push((index, val.clone()));
+            }
+            true
+        };
+        match (p, act) {
+            (CtValue::Param { owner: o, index }, act) if *o == owner => record(*index, act),
+            (CtValue::Type(pt), CtValue::Type(at)) => {
+                self.bind_param_types(*pt, *at, owner, binders, const_binders)
+            }
+            (CtValue::Type(pt), act) => match self.s.types.get(*pt) {
+                Type::Param { owner: o, index } if *o == owner => record(*index, act),
+                _ => false,
+            },
+            (CtValue::Array(pa), CtValue::Array(aa)) if pa.len() == aa.len() => {
+                let mut bound = false;
+                for (pe, ae) in pa.iter().zip(aa.iter()) {
+                    bound |= self.bind_param_ct(pe, ae, owner, binders, const_binders);
+                }
+                bound
+            }
+            (CtValue::Tuple(pa), CtValue::Tuple(aa)) if pa.len() == aa.len() => {
+                let mut bound = false;
+                for (pe, ae) in pa.iter().zip(aa.iter()) {
+                    bound |= self.bind_param_ct(pe, ae, owner, binders, const_binders);
+                }
+                bound
+            }
+            _ => false,
+        }
+    }
+
     /// Structurally extracts concrete types for `owner`'s `Type::Param` binders by matching `pattern` against `actual`.
     /// Returns true if any binder belonging to `owner` was bound.
     fn bind_param_types(
@@ -3717,23 +3758,19 @@ impl<'a> FnCx<'a> {
             {
                 let mut bound = false;
                 for (p, act) in pa.iter().zip(aa.iter()) {
-                    match (p, act) {
-                        (CtValue::Type(pt), CtValue::Type(at)) => {
-                            bound |= self.bind_param_types(*pt, *at, owner, binders, const_binders);
-                        }
-                        (CtValue::Param { owner: o, index }, act) if *o == owner => {
-                            bound |= bind_const(*index, act, const_binders);
-                        }
-                        _ => {}
-                    }
+                    bound |= self.bind_param_ct(p, act, owner, binders, const_binders);
                 }
                 bound
             }
             (Type::Ptr { pointee: p }, Type::Ptr { pointee: a }) => {
                 self.bind_param_types(*p, *a, owner, binders, const_binders)
             }
-            (Type::MemRef { elem: p, .. }, Type::MemRef { elem: a, .. }) => {
-                self.bind_param_types(*p, *a, owner, binders, const_binders)
+            (Type::MemRef { elem: p, dims: dp }, Type::MemRef { elem: a, dims: da }) => {
+                let mut bound = self.bind_param_types(*p, *a, owner, binders, const_binders);
+                if let (Some(p_ct), Some(a_ct)) = (dp, da) {
+                    bound |= self.bind_param_ct(p_ct, a_ct, owner, binders, const_binders);
+                }
+                bound
             }
             (Type::Array { elem: p, len: pl }, Type::Array { elem: a, len: al }) => {
                 let mut bound = self.bind_param_types(*p, *a, owner, binders, const_binders);

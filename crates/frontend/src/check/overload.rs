@@ -1277,6 +1277,7 @@ impl<'a> Checker<'a> {
 
         // Phase 1: bind generic parameters from typed arguments; a binder only literals reach is left for phase 2.
         let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
+        let mut const_binders: SmallVec<[(u16, CtValue); 4]> = SmallVec::new();
         let mut literal_only: SmallVec<[usize; 2]> = SmallVec::new();
         // If an expected return type was pushed top-down (`o: Option(i64) = makeNone()`, `x: i64 = 1 + 2`), pre-bind return generics from it.
         if let (Some(exp), Some(res_pat)) = (expected_ret, h.result) {
@@ -1287,7 +1288,9 @@ impl<'a> Checker<'a> {
                 }
                 None => res_pat,
             };
-            if self.holds_param_of(res_pat, f) && !self.bind_structural(res_pat, exp, f, &mut binders) {
+            if self.holds_param_of(res_pat, f)
+                && !self.bind_structural_with_consts(res_pat, exp, f, &mut binders, &mut const_binders)
+            {
                 return Ok(None);
             }
         }
@@ -1386,7 +1389,7 @@ impl<'a> Checker<'a> {
                         } else {
                             t
                         };
-                        if !self.bind_structural(p_ty, t_eff, f, &mut binders) {
+                        if !self.bind_structural_with_consts(p_ty, t_eff, f, &mut binders, &mut const_binders) {
                             let mut bound = false;
                             let mutable = matches!(
                                 p.mode,
@@ -1396,7 +1399,7 @@ impl<'a> Checker<'a> {
                                 && let Some(views) = self.caches.view_coercions.get(&(self.walk.file, t, mutable)).cloned()
                             {
                                 for (vt, _, _) in views {
-                                    if self.bind_structural(p_ty, vt, f, &mut binders) {
+                                    if self.bind_structural_with_consts(p_ty, vt, f, &mut binders, &mut const_binders) {
                                         bound = true;
                                         break;
                                     }
@@ -1488,7 +1491,7 @@ impl<'a> Checker<'a> {
         }
         let mode_access = self.infer_call_mode_access(call, h, args);
         if literal_only.is_empty() {
-            return self.fit_with(call, f, h, args, binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match);
+            return self.fit_with(call, f, h, args, binders, &const_binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match);
         }
 
         // Phase 2: a literal's binder takes an expected return type (or its type args) first when pushed top-down
@@ -1533,7 +1536,7 @@ impl<'a> Checker<'a> {
                 b[i] = Some(t);
             }
             if let Some(fit) =
-                self.fit_with(call, f, h, args, b, inst_idx, mode_access, any_open, ignore_int_range, sig_match.as_deref_mut())?
+                self.fit_with(call, f, h, args, b, &const_binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match.as_deref_mut())?
             {
                 return Ok(Some(fit));
             }
@@ -1584,6 +1587,7 @@ impl<'a> Checker<'a> {
                     h,
                     args,
                     b,
+                    &const_binders,
                     inst_idx,
                     mode_access,
                     any_open,
@@ -1709,6 +1713,7 @@ impl<'a> Checker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn fit_with(
         &mut self,
         call: NodeId,
@@ -1716,6 +1721,7 @@ impl<'a> Checker<'a> {
         h: &'a FnHeader,
         args: &[(NodeId, Val)],
         binders: SmallVec<[Option<TypeId>; 4]>,
+        const_binders: &[(u16, CtValue)],
         inst_idx: Option<usize>,
         mode_access: Option<(u16, super::side::ModeSource)>,
         any_open: bool,
@@ -1723,7 +1729,7 @@ impl<'a> Checker<'a> {
         sig_match: Option<&mut bool>,
     ) -> Result<Option<Fit>, Visit> {
         let given = binders.clone();
-        let fit = self.fit_types(call, f, h, args, binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match)?;
+        let fit = self.fit_types(call, f, h, args, binders, const_binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match)?;
         let Some(mut fit) = fit else { return Ok(None) };
         Ok(self.value_clauses(f, h, args, &given, inst_idx, &mut fit)?.then_some(fit))
     }
@@ -1737,6 +1743,7 @@ impl<'a> Checker<'a> {
         h: &'a FnHeader,
         args: &[(NodeId, Val)],
         binders: SmallVec<[Option<TypeId>; 4]>,
+        const_binders: &[(u16, CtValue)],
         inst_idx: Option<usize>,
         mode_access: Option<(u16, super::side::ModeSource)>,
         any_open: bool,
@@ -1765,8 +1772,8 @@ impl<'a> Checker<'a> {
                             )
                     }
             });
-        let fit = if mode_access.is_some() || has_closure_or_fn_for_where {
-            let (solved, _) = self.instantiate_candidate(f, h, &binders, inst_idx, mode_access, Some(args))?;
+        let fit = if mode_access.is_some() || has_closure_or_fn_for_where || !const_binders.is_empty() {
+            let (solved, _) = self.instantiate_candidate(f, h, &binders, const_binders, inst_idx, mode_access, Some(args))?;
             match solved {
                 Some(fit) => fit,
                 None => return Ok(None),
@@ -1826,7 +1833,7 @@ impl<'a> Checker<'a> {
                     None => return Ok(None),
                 }
             }
-            let (solved, clean) = self.instantiate_candidate(f, h, &key.3, Some(idx), None, Some(args))?;
+            let (solved, clean) = self.instantiate_candidate(f, h, &key.3, &[], Some(idx), None, Some(args))?;
             if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
                 self.caches.inst_candidates.insert(key, solved.clone());
             }
@@ -1888,7 +1895,7 @@ impl<'a> Checker<'a> {
                     None => return Ok(None),
                 }
             }
-            let (solved, clean) = self.instantiate_candidate(f, h, &key.1, None, None, Some(args))?;
+            let (solved, clean) = self.instantiate_candidate(f, h, &key.1, &[], None, None, Some(args))?;
             if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
                 self.caches.candidates.insert(key, solved.clone());
             }
@@ -1947,11 +1954,13 @@ impl<'a> Checker<'a> {
     /// Evaluates bounds, parameter types, `where` clause, and result type for `(f, binders)`.
     /// Returns `(Option<Fit>, cacheable)` where `cacheable` is true when no folder problems were emitted. In a generic
     /// body, what a binder of the body decides and its bounds don't makes the fit unsure (section 19).
+    #[allow(clippy::too_many_arguments)]
     fn instantiate_candidate(
         &mut self,
         f: EntityId,
         h: &'a FnHeader,
         binders: &[Option<TypeId>],
+        const_binders: &[(u16, CtValue)],
         inst_idx: Option<usize>,
         mode_access: Option<(u16, super::side::ModeSource)>,
         call_args: Option<&[(NodeId, Val)]>,
@@ -1971,8 +1980,10 @@ impl<'a> Checker<'a> {
             }
         }
         for (k, &b) in h.nested_binders.iter().enumerate() {
-            let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;
-            if let Some(Some(t)) = binders.get(idx) {
+            let idx = crate::types::header::NESTED_BINDERS + k as u16;
+            if let Some((_, val)) = const_binders.iter().find(|&&(i, _)| i == idx) {
+                env.bind(b, val.clone());
+            } else if let Some(Some(t)) = binders.get(idx as usize) {
                 env.bind(b, CtValue::Type(*t));
             }
         }
@@ -2123,7 +2134,7 @@ impl<'a> Checker<'a> {
         // Solve each parameter type in order (dependent types see earlier parameters).
         let mut params = SmallVec::<[TypeId; 4]>::new();
         for p in &h.params {
-            let ty = match self.solve(&mut folder, &env, f, p.ty, binders, &mut sure)? {
+            let ty = match self.solve(&mut folder, &env, f, p.ty, binders, const_binders, &mut sure)? {
                 Some(t) => subst_inst(self, t),
                 None => return Ok((None, folder.problems.is_empty())),
             };
@@ -2207,7 +2218,7 @@ impl<'a> Checker<'a> {
         }
 
         let result = match h.result {
-            Some(r) => match self.solve(&mut folder, &env, f, r, binders, &mut sure)? {
+            Some(r) => match self.solve(&mut folder, &env, f, r, binders, const_binders, &mut sure)? {
                 Some(t) => subst_inst(self, t),
                 None => return Ok((None, folder.problems.is_empty())),
             },
@@ -3041,7 +3052,7 @@ impl<'a> Checker<'a> {
 
         for (i, p) in h.params.iter().enumerate() {
             if i == v_idx {
-                let elem_ty = match self.solve(&mut folder, &env, f, variadic.elem(), binders, &mut sure)? {
+                let elem_ty = match self.solve(&mut folder, &env, f, variadic.elem(), binders, const_binders, &mut sure)? {
                     Some(t) => subst_all(self, t),
                     None => return Ok(None),
                 };
@@ -3083,7 +3094,7 @@ impl<'a> Checker<'a> {
                 resolved_container = container_ty;
                 params.push(container_ty);
             } else {
-                let ty = match self.solve(&mut folder, &env, f, p.ty, binders, &mut sure)? {
+                let ty = match self.solve(&mut folder, &env, f, p.ty, binders, const_binders, &mut sure)? {
                     Some(t) => subst_all(self, t),
                     None => return Ok(None),
                 };
@@ -3124,7 +3135,7 @@ impl<'a> Checker<'a> {
         let result = match h.result {
             Some(r) => {
                 let r = crate::types::subst::subst_const(self.s, r, f, const_binders);
-                match self.solve(&mut folder, &env, f, r, binders, &mut sure)? {
+                match self.solve(&mut folder, &env, f, r, binders, const_binders, &mut sure)? {
                     Some(t) => subst_all(self, t),
                     None => return Ok(None),
                 }
@@ -3252,6 +3263,7 @@ impl<'a> Checker<'a> {
     /// A signature's type for one call: a binder's value, a dependent type folded, a type holding binders with them
     /// put in (`Tag(T)`), or itself. What a binder of the calling body decides is `Deferred` (and `sure` is cleared).
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn solve(
         &self,
         folder: &mut Folder<'_>,
@@ -3259,6 +3271,7 @@ impl<'a> Checker<'a> {
         f: EntityId,
         ty: TypeId,
         binders: &[Option<TypeId>],
+        const_binders: &[(u16, CtValue)],
         sure: &mut bool,
     ) -> Result<Option<TypeId>, Visit> {
         match *self.s.types.get(ty) {
@@ -3279,7 +3292,10 @@ impl<'a> Checker<'a> {
                         None => CtValue::Type(self.s.types.intern(Type::Param { owner: f, index: i as u16 })),
                     })
                     .collect();
-                let sub = self.subst(ty, f, &args);
+                let mut sub = self.subst(ty, f, &args);
+                if !const_binders.is_empty() {
+                    sub = crate::types::subst::subst_const(self.s, sub, f, const_binders);
+                }
                 if self.holds_param_of(sub, f) {
                     return Ok(None);
                 }

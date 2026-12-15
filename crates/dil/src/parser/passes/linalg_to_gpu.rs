@@ -1,0 +1,505 @@
+//! Lowering pass (`linalg-to-gpu`) that converts bufferized `linalg.matmul`,
+//! `linalg.matvec`, and `linalg.batch_matmul` ops into calls to the runtime BLAS /
+//! Metal 4 MPP dispatch hooks (`@__dark_gpu_gemm`, `@__dark_gpu_gemv`,
+//! `@__dark_gpu_gemm_batched`) implemented in `std.gpu.rt`:
+//! - Apple Silicon (macOS 26+): Metal 4 `MetalPerformancePrimitives` (`mpp::tensor_ops::matmul2d`)
+//!   + coalesced SIMD-group `simd_sum` GEMV
+//! - NVIDIA GPUs: cuBLAS (`libcublas.so.12` / `cublas64_12.dll`)
+//! - AMD GPUs: rocBLAS (`librocblas.so` / `rocblas.dll`)
+//! - CPU fallback: Apple Accelerate `cblas_sgemm`/`cblas_sgemv` (AMX) or scalar loop.
+
+use dark_lang_common::index::Index;
+use smallvec::SmallVec;
+
+use crate::parser::{
+    ir::{
+        attr::AttrValue,
+        context::Context,
+        ids::{BlockId, OpId, TypeId, ValueId},
+        loc::TokenSpanIndex,
+        module::Module,
+        types::{Dim, FloatKind, Type, TypeSig},
+    },
+    pass::{Editor, Pass, PassCx, PassResult, Place},
+};
+
+#[derive(Default)]
+pub struct LinalgToGpuPass;
+
+impl Pass for LinalgToGpuPass {
+    fn name(&self) -> &'static str {
+        "linalg-to-gpu"
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, _target: OpId) -> PassResult {
+        let ctx = cx.ctx;
+        let mut ed = cx.edit()?;
+        let lowered = run_linalg_to_gpu(&mut ed, ctx);
+        cx.stat("linalg_ops_lowered_to_gpu", lowered);
+        Ok(())
+    }
+}
+
+/// Element dtype code passed to `@__dark_gpu_gemm*`:
+/// 0 = f32, 1 = f16, 2 = bf16, 3 = f64.
+fn float_dtype_code(ctx: &Context, elem: TypeId) -> Option<i64> {
+    match ctx.get_type(elem.base())? {
+        Type::Float(FloatKind::F32) => Some(0),
+        Type::Float(FloatKind::F16) => Some(1),
+        Type::Float(FloatKind::BF16) => Some(2),
+        Type::Float(FloatKind::F64) => Some(3),
+        _ => None,
+    }
+}
+
+/// Returns `(elem_ty, dims)` if `v` is a contiguous (non-strided) `memref<...xT>`.
+fn contiguous_memref(ctx: &Context, m: &Module, v: ValueId) -> Option<(TypeId, Vec<Dim>)> {
+    let ty = m.value(v).ty;
+    match ctx.get_type(ty.base())? {
+        Type::Memref { elem, dims, attrs } if !attrs.is_valid() => {
+            Some((*elem, dims.to_vec()))
+        }
+        _ => None,
+    }
+}
+
+fn ensure_decl(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    root_blk: BlockId,
+    name: &str,
+    inputs: &[TypeId],
+    outputs: &[TypeId],
+) {
+    let exists = ed.module().block_ops(root_blk).any(|op| {
+        let d = ed.module().op(op);
+        ed.module().get_string(d.name) == "func.func"
+            && d.sym_name.is_valid()
+            && ed.module().get_ident(d.sym_name) == name
+    });
+    if exists {
+        return;
+    }
+    let vis = ed.module().intern_string("private");
+    let vis_attr = ctx.intern_attr(AttrValue::Str(vis, TokenSpanIndex::INVALID));
+    let fty = ctx.intern_type(Type::Func(TypeSig {
+        inputs: SmallVec::from_slice(inputs),
+        outputs: SmallVec::from_slice(outputs),
+    }));
+    let fty_attr = ctx.intern_attr(AttrValue::Type(fty, TokenSpanIndex::INVALID));
+    let op = ed.create_op_at(
+        ctx,
+        Place::End(root_blk),
+        "func.func",
+        &[],
+        &[],
+        &[("sym_visibility", vis_attr), ("function_type", fty_attr)],
+        &[],
+    );
+    ed.set_sym_name(ctx, op, name);
+}
+
+fn emit_const_int(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    place: Place,
+    ty: TypeId,
+    val: i64,
+) -> ValueId {
+    let id = ed.module().intern_int(i128::from(val));
+    let inner = ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let typed = ctx.intern_attr(AttrValue::Typed {
+        value: inner,
+        ty,
+        span: TokenSpanIndex::INVALID,
+    });
+    let op = ed.create_op_at(ctx, place, "arith.constant", &[], &[ty], &[("value", typed)], &[]);
+    ed.module().op(op).results[0].0
+}
+
+fn emit_const_f32_one(ed: &mut Editor<'_>, ctx: &Context, place: Place) -> ValueId {
+    let i32_ty = ctx.intern_type(Type::Integer(32));
+    let f32_ty = ctx.intern_type(Type::Float(FloatKind::F32));
+    let one = emit_const_int(ed, ctx, place, i32_ty, 1);
+    let op = ed.create_op_at(ctx, place, "arith.sitofp", &[one], &[f32_ty], &[], &[]);
+    ed.module().op(op).results[0].0
+}
+
+fn emit_memref_ptr(ed: &mut Editor<'_>, ctx: &Context, before: OpId, mr: ValueId) -> ValueId {
+    let idx_ty = ctx.intern_type(Type::Index);
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    let i64_ty = ctx.intern_type(Type::Integer(64));
+    let ext = ed.create_op_at(
+        ctx,
+        Place::Before(before),
+        "memref.extract_aligned_pointer_as_index",
+        &[mr],
+        &[idx_ty],
+        &[],
+        &[],
+    );
+    let addr_idx = ed.module().op(ext).results[0].0;
+    let cast = ed.create_op_at(
+        ctx,
+        Place::Before(before),
+        "arith.index_cast",
+        &[addr_idx],
+        &[i64_ty],
+        &[],
+        &[],
+    );
+    let addr_i64 = ed.module().op(cast).results[0].0;
+    let ptr_op = ed.create_op_at(
+        ctx,
+        Place::Before(before),
+        "llvm.inttoptr",
+        &[addr_i64],
+        &[ptr_ty],
+        &[],
+        &[],
+    );
+    ed.module().op(ptr_op).results[0].0
+}
+
+fn emit_dim_index(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    before: OpId,
+    mr: ValueId,
+    dim: Dim,
+    axis: i64,
+) -> ValueId {
+    let idx_ty = ctx.intern_type(Type::Index);
+    match dim {
+        Dim::Fixed(n) => emit_const_int(ed, ctx, Place::Before(before), idx_ty, n as i64),
+        Dim::Dynamic | Dim::Param(_) => {
+            let ax = emit_const_int(ed, ctx, Place::Before(before), idx_ty, axis);
+            let op = ed.create_op_at(
+                ctx,
+                Place::Before(before),
+                "memref.dim",
+                &[mr, ax],
+                &[idx_ty],
+                &[],
+                &[],
+            );
+            ed.module().op(op).results[0].0
+        }
+    }
+}
+
+fn emit_call(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    place: Place,
+    callee: &str,
+    operands: &[ValueId],
+) {
+    let sym = ed.module().intern_ident(callee);
+    let callee_attr = ctx.intern_attr(AttrValue::SymbolRef(SmallVec::from_elem(sym, 1), TokenSpanIndex::INVALID));
+    ed.create_op_at(
+        ctx,
+        place,
+        "func.call",
+        operands,
+        &[],
+        &[("callee", callee_attr)],
+        &[],
+    );
+}
+
+fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
+    let root_blk = ed.module().region(ed.module().op(ed.module().root).regions[0]).blocks[0];
+    let idx_ty = ctx.intern_type(Type::Index);
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    let i32_ty = ctx.intern_type(Type::Integer(32));
+    let f32_ty = ctx.intern_type(Type::Float(FloatKind::F32));
+
+    let candidates: Vec<(OpId, String)> = ed
+        .module()
+        .ops
+        .iter()
+        .filter_map(|(id, d)| {
+            if !d.parent.is_valid() || !d.results.is_empty() || d.operands.len() != 3 {
+                return None;
+            }
+            let name = ed.module().get_string(d.name);
+            if matches!(name, "linalg.matmul" | "linalg.matvec" | "linalg.batch_matmul") {
+                Some((id, name.to_owned()))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return 0;
+    }
+
+    let mut lowered = 0u64;
+    let mut need_gemm = false;
+    let mut need_gemv = false;
+    let mut need_batched = false;
+    let use_metal_launch = cfg!(target_os = "macos");
+
+    let str_attr = |ed: &mut Editor<'_>, s: &str| {
+        let id = ed.module().intern_string(s);
+        ctx.intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID))
+    };
+    let int_attr = |ed: &mut Editor<'_>, v: i64| {
+        let id = ed.module().intern_int(i128::from(v));
+        ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID))
+    };
+    let dtype_str = |code: i64| match code {
+        1 => "f16",
+        2 => "bf16",
+        _ => "f32",
+    };
+
+    for (op, name) in candidates {
+        let (a, b, c, loc) = {
+            let d = ed.module().op(op);
+            (d.operands[0].value, d.operands[1].value, d.operands[2].value, d.loc)
+        };
+        let Some((ea, da)) = contiguous_memref(ctx, ed.module(), a) else { continue };
+        let Some((eb, db)) = contiguous_memref(ctx, ed.module(), b) else { continue };
+        let Some((ec, dc)) = contiguous_memref(ctx, ed.module(), c) else { continue };
+        if ea != eb || ea != ec {
+            continue;
+        }
+        let Some(dtype) = float_dtype_code(ctx, ea) else { continue };
+        let elem_bytes: i64 = match dtype {
+            1 | 2 => 2,
+            3 => 8,
+            _ => 4,
+        };
+        ed.set_loc(loc);
+
+        match name.as_str() {
+            "linalg.matmul" if da.len() == 2 && db.len() == 2 && dc.len() == 2 => {
+                // Leave tiny static matmuls (< 4096 MACs) for scalar/SIMD CPU lowering.
+                if let (Dim::Fixed(ms), Dim::Fixed(ks), Dim::Fixed(ns)) = (da[0], da[1], db[1]) {
+                    if ms.saturating_mul(ks).saturating_mul(ns) < 4096 {
+                        continue;
+                    }
+                }
+                let pa = emit_memref_ptr(ed, ctx, op, a);
+                let pb = emit_memref_ptr(ed, ctx, op, b);
+                let pc = emit_memref_ptr(ed, ctx, op, c);
+                let m = emit_dim_index(ed, ctx, op, a, da[0], 0);
+                let k = emit_dim_index(ed, ctx, op, a, da[1], 1);
+                let n = emit_dim_index(ed, ctx, op, b, db[1], 1);
+                if use_metal_launch && dtype <= 2 {
+                    // Composable Metal 4 MPP `gpu.launch` + `gpu.mma { units = "mpp", mode = "accumulate" }`
+                    let c1 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 1);
+                    let c31 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 31);
+                    let c32 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 32);
+                    let c63 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 63);
+                    let c64 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 64);
+                    let c128 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 128);
+                    let ceb = emit_const_int(ed, ctx, Place::Before(op), idx_ty, elem_bytes);
+                    let n31 = ed.create_op_at(ctx, Place::Before(op), "arith.addi", &[n, c31], &[idx_ty], &[], &[]);
+                    let gx_op = ed.create_op_at(ctx, Place::Before(op), "arith.divui", &[ed.module().op(n31).results[0].0, c32], &[idx_ty], &[], &[]);
+                    let m63 = ed.create_op_at(ctx, Place::Before(op), "arith.addi", &[m, c63], &[idx_ty], &[], &[]);
+                    let gy_op = ed.create_op_at(ctx, Place::Before(op), "arith.divui", &[ed.module().op(m63).results[0].0, c64], &[idx_ty], &[], &[]);
+                    let gx = ed.module().op(gx_op).results[0].0;
+                    let gy = ed.module().op(gy_op).results[0].0;
+                    let mk = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[m, k], &[idx_ty], &[], &[]);
+                    let ba_op = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(mk).results[0].0, ceb], &[idx_ty], &[], &[]);
+                    let kn = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[k, n], &[idx_ty], &[], &[]);
+                    let bb_op = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(kn).results[0].0, ceb], &[idx_ty], &[], &[]);
+                    let mn = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[m, n], &[idx_ty], &[], &[]);
+                    let bc_op = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(mn).results[0].0, ceb], &[idx_ty], &[], &[]);
+                    let bytes_a = ed.module().op(ba_op).results[0].0;
+                    let bytes_b = ed.module().op(bb_op).results[0].0;
+                    let bytes_c = ed.module().op(bc_op).results[0].0;
+                    let launch = ed.create_op_at(
+                        ctx,
+                        Place::Before(op),
+                        "gpu.launch",
+                        &[gx, gy, c1, c128, c1, c1, pa, bytes_a, pb, bytes_b, pc, bytes_c],
+                        &[],
+                        &[],
+                        &[],
+                    );
+                    let (_, lblk) = ed.create_region(launch, crate::parser::ir::op::RegionKind::SsaCfg, &[]);
+                    let u_mpp = str_attr(ed, "mpp");
+                    let m_acc = str_attr(ed, "accumulate");
+                    let dt_s = str_attr(ed, dtype_str(dtype));
+                    let tm = int_attr(ed, 64);
+                    let tn = int_attr(ed, 32);
+                    let sg = int_attr(ed, 4);
+                    ed.create_op_at(
+                        ctx,
+                        Place::End(lblk),
+                        "gpu.mma",
+                        &[pa, pb, pc, m, n, k],
+                        &[],
+                        &[
+                            ("units", u_mpp),
+                            ("mode", m_acc),
+                            ("dtype_a", dt_s),
+                            ("dtype_b", dt_s),
+                            ("dtype_c", dt_s),
+                            ("tile_m", tm),
+                            ("tile_n", tn),
+                            ("simd_groups", sg),
+                        ],
+                        &[],
+                    );
+                    ed.create_op_at(ctx, Place::End(lblk), "gpu.terminator", &[], &[], &[], &[]);
+                } else {
+                    let dt = emit_const_int(ed, ctx, Place::Before(op), i32_ty, dtype);
+                    let beta = emit_const_f32_one(ed, ctx, Place::Before(op));
+                    emit_call(ed, ctx, Place::Before(op), "__dark_gpu_gemm", &[pa, pb, pc, m, n, k, dt, beta]);
+                    need_gemm = true;
+                }
+                ed.erase_op(op);
+                lowered += 1;
+            }
+            "linalg.matvec" if !use_metal_launch && da.len() == 2 && db.len() == 1 && dc.len() == 1 => {
+                if let (Dim::Fixed(ms), Dim::Fixed(ks)) = (da[0], da[1]) {
+                    if ms.saturating_mul(ks) < 4096 {
+                        continue;
+                    }
+                }
+                let pa = emit_memref_ptr(ed, ctx, op, a);
+                let px = emit_memref_ptr(ed, ctx, op, b);
+                let py = emit_memref_ptr(ed, ctx, op, c);
+                let m = emit_dim_index(ed, ctx, op, a, da[0], 0);
+                let k = emit_dim_index(ed, ctx, op, a, da[1], 1);
+                let dt = emit_const_int(ed, ctx, Place::Before(op), i32_ty, dtype);
+                let beta = emit_const_f32_one(ed, ctx, Place::Before(op));
+                emit_call(ed, ctx, Place::Before(op), "__dark_gpu_gemv", &[pa, px, py, m, k, dt, beta]);
+                need_gemv = true;
+                ed.erase_op(op);
+                lowered += 1;
+            }
+            "linalg.batch_matmul" if da.len() == 3 && db.len() == 3 && dc.len() == 3 => {
+                if let (Dim::Fixed(bs), Dim::Fixed(ms), Dim::Fixed(ks), Dim::Fixed(ns)) = (da[0], da[1], da[2], db[2]) {
+                    if bs.saturating_mul(ms).saturating_mul(ks).saturating_mul(ns) < 4096 {
+                        continue;
+                    }
+                }
+                let pa = emit_memref_ptr(ed, ctx, op, a);
+                let pb = emit_memref_ptr(ed, ctx, op, b);
+                let pc = emit_memref_ptr(ed, ctx, op, c);
+                let batch = emit_dim_index(ed, ctx, op, a, da[0], 0);
+                let m = emit_dim_index(ed, ctx, op, a, da[1], 1);
+                let k = emit_dim_index(ed, ctx, op, a, da[2], 2);
+                let n = emit_dim_index(ed, ctx, op, b, db[2], 2);
+                if use_metal_launch && dtype <= 2 {
+                    let c1 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 1);
+                    let c31 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 31);
+                    let c32 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 32);
+                    let c63 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 63);
+                    let c64 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 64);
+                    let c128 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 128);
+                    let ceb = emit_const_int(ed, ctx, Place::Before(op), idx_ty, elem_bytes);
+                    let n31 = ed.create_op_at(ctx, Place::Before(op), "arith.addi", &[n, c31], &[idx_ty], &[], &[]);
+                    let gx_op = ed.create_op_at(ctx, Place::Before(op), "arith.divui", &[ed.module().op(n31).results[0].0, c32], &[idx_ty], &[], &[]);
+                    let m63 = ed.create_op_at(ctx, Place::Before(op), "arith.addi", &[m, c63], &[idx_ty], &[], &[]);
+                    let gy_op = ed.create_op_at(ctx, Place::Before(op), "arith.divui", &[ed.module().op(m63).results[0].0, c64], &[idx_ty], &[], &[]);
+                    let gx = ed.module().op(gx_op).results[0].0;
+                    let gy = ed.module().op(gy_op).results[0].0;
+                    let bmk = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[batch, m], &[idx_ty], &[], &[]);
+                    let mk = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(bmk).results[0].0, k], &[idx_ty], &[], &[]);
+                    let ba_op = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(mk).results[0].0, ceb], &[idx_ty], &[], &[]);
+                    let bkn = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[batch, k], &[idx_ty], &[], &[]);
+                    let kn = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(bkn).results[0].0, n], &[idx_ty], &[], &[]);
+                    let bb_op = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(kn).results[0].0, ceb], &[idx_ty], &[], &[]);
+                    let bmn = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[batch, m], &[idx_ty], &[], &[]);
+                    let mn = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(bmn).results[0].0, n], &[idx_ty], &[], &[]);
+                    let bc_op = ed.create_op_at(ctx, Place::Before(op), "arith.muli", &[ed.module().op(mn).results[0].0, ceb], &[idx_ty], &[], &[]);
+                    let bytes_a = ed.module().op(ba_op).results[0].0;
+                    let bytes_b = ed.module().op(bb_op).results[0].0;
+                    let bytes_c = ed.module().op(bc_op).results[0].0;
+                    let launch = ed.create_op_at(
+                        ctx,
+                        Place::Before(op),
+                        "gpu.launch",
+                        &[gx, gy, batch, c128, c1, c1, pa, bytes_a, pb, bytes_b, pc, bytes_c],
+                        &[],
+                        &[],
+                        &[],
+                    );
+                    let (_, lblk) = ed.create_region(launch, crate::parser::ir::op::RegionKind::SsaCfg, &[]);
+                    let u_mpp = str_attr(ed, "mpp");
+                    let m_acc = str_attr(ed, "accumulate");
+                    let dt_s = str_attr(ed, dtype_str(dtype));
+                    let tm = int_attr(ed, 64);
+                    let tn = int_attr(ed, 32);
+                    let sg = int_attr(ed, 4);
+                    let bat = int_attr(ed, 1);
+                    ed.create_op_at(
+                        ctx,
+                        Place::End(lblk),
+                        "gpu.mma",
+                        &[pa, pb, pc, m, n, k],
+                        &[],
+                        &[
+                            ("units", u_mpp),
+                            ("mode", m_acc),
+                            ("dtype_a", dt_s),
+                            ("dtype_b", dt_s),
+                            ("dtype_c", dt_s),
+                            ("tile_m", tm),
+                            ("tile_n", tn),
+                            ("simd_groups", sg),
+                            ("batched", bat),
+                        ],
+                        &[],
+                    );
+                    ed.create_op_at(ctx, Place::End(lblk), "gpu.terminator", &[], &[], &[], &[]);
+                } else {
+                    let dt = emit_const_int(ed, ctx, Place::Before(op), i32_ty, dtype);
+                    let beta = emit_const_f32_one(ed, ctx, Place::Before(op));
+                    emit_call(
+                        ed,
+                        ctx,
+                        Place::Before(op),
+                        "__dark_gpu_gemm_batched",
+                        &[pa, pb, pc, batch, m, n, k, dt, beta],
+                    );
+                    need_batched = true;
+                }
+                ed.erase_op(op);
+                lowered += 1;
+            }
+            _ => {}
+        }
+    }
+
+    if need_gemm {
+        ensure_decl(
+            ed,
+            ctx,
+            root_blk,
+            "__dark_gpu_gemm",
+            &[ptr_ty, ptr_ty, ptr_ty, idx_ty, idx_ty, idx_ty, i32_ty, f32_ty],
+            &[],
+        );
+    }
+    if need_gemv {
+        ensure_decl(
+            ed,
+            ctx,
+            root_blk,
+            "__dark_gpu_gemv",
+            &[ptr_ty, ptr_ty, ptr_ty, idx_ty, idx_ty, i32_ty, f32_ty],
+            &[],
+        );
+    }
+    if need_batched {
+        ensure_decl(
+            ed,
+            ctx,
+            root_blk,
+            "__dark_gpu_gemm_batched",
+            &[ptr_ty, ptr_ty, ptr_ty, idx_ty, idx_ty, idx_ty, idx_ty, i32_ty, f32_ty],
+            &[],
+        );
+    }
+
+    lowered
+}

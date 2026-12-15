@@ -5334,6 +5334,12 @@ impl<'a> Folder<'a> {
             } else {
                 match self.fold(env, dim_node)? {
                     CtValue::Int(d) if d >= -1 => dims.push(CtValue::Int(d)),
+                    v @ CtValue::Param { .. } => dims.push(v),
+                    CtValue::Type(t) if matches!(self.s.types.get(t), Type::Param { .. }) => {
+                        if let Type::Param { owner, index } = *self.s.types.get(t) {
+                            dims.push(CtValue::Param { owner, index });
+                        }
+                    }
                     _ => return self.bad(env, dim_node, "a dimension size >= 0 or `?`"),
                 }
             }

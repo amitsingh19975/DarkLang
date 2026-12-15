@@ -15,37 +15,41 @@ pub fn holds_param_of(s: &Session, t: TypeId, owner: EntityId) -> bool {
     holds_param_of_slow(s, t, owner)
 }
 
+fn ct_holds_param_of(s: &Session, a: &CtValue, owner: EntityId) -> bool {
+    match a {
+        CtValue::Type(t) => holds_param_of(s, *t, owner),
+        CtValue::Param { owner: o, .. } => *o == owner,
+        CtValue::Array(elems) | CtValue::Tuple(elems) => {
+            elems.iter().any(|e| ct_holds_param_of(s, e, owner))
+        }
+        _ => false,
+    }
+}
+
 fn holds_param_of_slow(s: &Session, t: TypeId, owner: EntityId) -> bool {
     match s.types.get(t) {
         Type::Param { owner: o, .. } => *o == owner,
-        Type::Nominal { args, .. } => args.iter().any(|a| match a {
-            CtValue::Type(t) => holds_param_of(s, *t, owner),
-            CtValue::Param { owner: o, .. } => *o == owner,
-            _ => false,
-        }),
+        Type::Nominal { args, .. } => args.iter().any(|a| ct_holds_param_of(s, a, owner)),
         Type::Ptr { pointee } => holds_param_of(s, *pointee, owner),
         Type::MemRef { elem, dims } => {
             holds_param_of(s, *elem, owner)
-                || dims.as_ref().is_some_and(|d| matches!(d, CtValue::Param { owner: o, .. } if *o == owner))
+                || dims.as_ref().is_some_and(|d| ct_holds_param_of(s, d, owner))
         }
         Type::Array { elem, len } => {
-            holds_param_of(s, *elem, owner) || matches!(len, CtValue::Param { owner: o, .. } if *o == owner)
+            holds_param_of(s, *elem, owner) || ct_holds_param_of(s, len, owner)
         }
         Type::Within { base, lo, hi } => {
             holds_param_of(s, *base, owner)
-                || matches!(lo, CtValue::Param { owner: o, .. } if *o == owner)
-                || matches!(hi, CtValue::Param { owner: o, .. } if *o == owner)
+                || ct_holds_param_of(s, lo, owner)
+                || ct_holds_param_of(s, hi, owner)
         }
         Type::Tuple { elems, .. } => elems.iter().any(|&e| holds_param_of(s, e, owner)),
         Type::Fn { params, result, .. } => {
             params.iter().any(|&p| holds_param_of(s, p, owner)) || holds_param_of(s, *result, owner)
         }
         Type::SomeFn { args, params, result, .. } => {
-            args.iter().any(|a| match a {
-                CtValue::Type(t) => holds_param_of(s, *t, owner),
-                CtValue::Param { owner: o, .. } => *o == owner,
-                _ => false,
-            }) || params.iter().any(|&p| holds_param_of(s, p, owner))
+            args.iter().any(|a| ct_holds_param_of(s, a, owner))
+                || params.iter().any(|&p| holds_param_of(s, p, owner))
                 || holds_param_of(s, *result, owner)
         }
         _ => false,
@@ -71,14 +75,48 @@ pub fn subst_const(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, CtV
     subst_const_slow(s, ty, owner, consts)
 }
 
+fn subst_ct_const(s: &Session, c: &CtValue, owner: EntityId, consts: &[(u16, CtValue)]) -> CtValue {
+    let lookup = |index: u16| consts.iter().find(|&&(i, _)| i == index).map(|(_, v)| v.clone());
+    match c {
+        CtValue::Type(t) => match s.types.get(*t) {
+            Type::Param { owner: o, index } if *o == owner => {
+                lookup(*index).unwrap_or_else(|| CtValue::Type(subst_const(s, *t, owner, consts)))
+            }
+            _ => CtValue::Type(subst_const(s, *t, owner, consts)),
+        },
+        CtValue::Param { owner: o, index } if *o == owner => lookup(*index).unwrap_or_else(|| c.clone()),
+        CtValue::Array(elems) => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(elems.len());
+            for e in elems.iter() {
+                let next = subst_ct_const(s, e, owner, consts);
+                if next != *e {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            if changed { CtValue::Array(std::sync::Arc::from(out)) } else { c.clone() }
+        }
+        CtValue::Tuple(elems) => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(elems.len());
+            for e in elems.iter() {
+                let next = subst_ct_const(s, e, owner, consts);
+                if next != *e {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            if changed { CtValue::Tuple(std::sync::Arc::from(out)) } else { c.clone() }
+        }
+        other => other.clone(),
+    }
+}
+
 fn subst_const_slow(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, CtValue)]) -> TypeId {
     let types = &s.types;
     let lookup = |index: u16| consts.iter().find(|&&(i, _)| i == index).map(|(_, v)| v.clone());
-    let arg = |c: &CtValue| match c {
-        CtValue::Type(t) => CtValue::Type(subst_const(s, *t, owner, consts)),
-        CtValue::Param { owner: o, index } if *o == owner => lookup(*index).unwrap_or_else(|| c.clone()),
-        other => other.clone(),
-    };
+    let arg = |c: &CtValue| subst_ct_const(s, c, owner, consts);
     match types.get(ty) {
         Type::Param { owner: o, index } if *o == owner => match lookup(*index) {
             Some(CtValue::Type(t)) => t,
@@ -210,15 +248,49 @@ fn subst_const_slow(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, Ct
     }
 }
 
-fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> TypeId {
-    let types = &s.types;
-    let arg = |c: &CtValue| match c {
-        CtValue::Type(t) => CtValue::Type(subst(s, *t, owner, args)),
+fn subst_ct_val(s: &Session, c: &CtValue, owner: EntityId, args: &[CtValue]) -> CtValue {
+    match c {
+        CtValue::Type(t) => match s.types.get(*t) {
+            Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
+                Some(v) if !matches!(v, CtValue::Type(_)) => v.clone(),
+                _ => CtValue::Type(subst(s, *t, owner, args)),
+            },
+            _ => CtValue::Type(subst(s, *t, owner, args)),
+        },
         CtValue::Param { owner: o, index } if *o == owner => {
             args.get(*index as usize).cloned().unwrap_or_else(|| c.clone())
         }
+        CtValue::Array(elems) => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(elems.len());
+            for e in elems.iter() {
+                let next = subst_ct_val(s, e, owner, args);
+                if next != *e {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            if changed { CtValue::Array(std::sync::Arc::from(out)) } else { c.clone() }
+        }
+        CtValue::Tuple(elems) => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(elems.len());
+            for e in elems.iter() {
+                let next = subst_ct_val(s, e, owner, args);
+                if next != *e {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            if changed { CtValue::Tuple(std::sync::Arc::from(out)) } else { c.clone() }
+        }
         other => other.clone(),
-    };
+    }
+}
+
+fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> TypeId {
+    let types = &s.types;
+    let arg = |c: &CtValue| subst_ct_val(s, c, owner, args);
     match types.get(ty) {
         Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
             Some(CtValue::Type(t)) => *t,
@@ -372,6 +444,29 @@ pub fn unify(s: &Session, pattern: TypeId, ty: TypeId, owner: EntityId, binds: &
 
 /// [`unify`] for any set of binders: `bind` takes one of the pattern's, and answers whether its value agrees, or `None`
 /// for a parameter that is not the pattern's to bind.
+fn unify_ct(
+    s: &Session,
+    p: &CtValue,
+    t: &CtValue,
+    bind: &mut dyn FnMut(EntityId, u16, CtValue) -> Option<bool>,
+) -> bool {
+    match (p, t) {
+        (CtValue::Param { owner, index }, _) => bind(*owner, *index, t.clone()).unwrap_or(p == t),
+        (CtValue::Type(pt), CtValue::Type(tt)) => unify_over(s, *pt, *tt, bind),
+        (CtValue::Type(pt), t) => match s.types.get(*pt) {
+            Type::Param { owner, index } => bind(*owner, *index, t.clone()).unwrap_or(false),
+            _ => false,
+        },
+        (CtValue::Array(pa), CtValue::Array(ta)) if pa.len() == ta.len() => {
+            pa.iter().zip(ta.iter()).all(|(pe, te)| unify_ct(s, pe, te, bind))
+        }
+        (CtValue::Tuple(pa), CtValue::Tuple(ta)) if pa.len() == ta.len() => {
+            pa.iter().zip(ta.iter()).all(|(pe, te)| unify_ct(s, pe, te, bind))
+        }
+        _ => p == t,
+    }
+}
+
 pub fn unify_over(
     s: &Session,
     pattern: TypeId,
@@ -383,9 +478,8 @@ pub fn unify_over(
     }
     let types = &s.types;
     // a part of the pattern that is a parameter takes the part of `ty` in its place; anything else is the same
-    let value = |p: &CtValue, t: &CtValue, bind: &mut dyn FnMut(EntityId, u16, CtValue) -> Option<bool>| match p {
-        CtValue::Param { owner, index } => bind(*owner, *index, t.clone()).unwrap_or(p == t),
-        p => p == t,
+    let value = |p: &CtValue, t: &CtValue, bind: &mut dyn FnMut(EntityId, u16, CtValue) -> Option<bool>| {
+        unify_ct(s, p, t, bind)
     };
     if let Type::Param { owner, index } = types.get(pattern)
         && let Some(agrees) = bind(*owner, *index, CtValue::Type(ty))

@@ -17,6 +17,8 @@ use std.allocator.{ Align, Allocator }
 use std.context.{ context }
 use std.core.assert.{ assert, panic }
 use std.core.base
+use std.core.compiler.{ target }
+gpuRt :: use std.gpu.rt
 use std.core.dyn.{ Dyn }
 use std.core.index.{ Index }
 use std.core.iter.{ Shaped }
@@ -54,6 +56,20 @@ extend Tensor($T, $Dims): Send where Send(T) {}
 extend Tensor($T, $Dims): Sync where Sync(T) {}
 
 extend Tensor($T, $Dims) {
+    /// Returns `(allocBytes, align)` — 16 KB page-aligned on Apple Silicon for tensors >= 16 KB
+    /// so Metal GPU kernels share them zero-copy on unified memory.
+    @private(file)
+    @inline
+    tensorAllocLayout :: fn(nbytes: usize) -> (usize, Align) {
+        #if target().isApple() && target().arch == .aarch64 {
+            if nbytes >= 16384usize {
+                padded := ((nbytes + 16383usize) / 16384usize) * 16384usize
+                return (padded, unsafe { Align.fromLog2Unchecked(14u8) })
+            }
+        }
+        return (nbytes, Align.of(T))
+    }
+
     /// Allocates a zero-initialized tensor through `context.allocator`, taking only the dynamic (`?`) dimensions.
     @inline
     zeros :: fn(...[dynCount(Dims)] dynDims: usize) -> Self where ZeroValid(T) {
@@ -64,7 +80,8 @@ extend Tensor($T, $Dims) {
         bytes := if nbytes == 0 {
             Slice(u8).empty()
         } else {
-            match alloc.alloc(nbytes, Align.of(T), #loc) {
+            layout := Self.tensorAllocLayout(nbytes)
+            match alloc.alloc(layout.0, layout.1, #loc) {
                 .some(b) => {
                     unsafe { zeroBytes(b.asPtr(), b.len()) }
                     b
@@ -86,7 +103,8 @@ extend Tensor($T, $Dims) {
         bytes := if nbytes == 0 {
             Slice(u8).empty()
         } else {
-            match alloc.alloc(nbytes, Align.of(T), #loc) {
+            layout := Self.tensorAllocLayout(nbytes)
+            match alloc.alloc(layout.0, layout.1, #loc) {
                 .some(b) => b,
                 .none => panic("Tensor allocation failed (out of memory)"),
             }
@@ -108,7 +126,8 @@ extend Tensor($T, $Dims) {
         bytes := if nbytes == 0 {
             Slice(u8).empty()
         } else {
-            match alloc.alloc(nbytes, Align.of(T), #loc) {
+            layout := Self.tensorAllocLayout(nbytes)
+            match alloc.alloc(layout.0, layout.1, #loc) {
                 .some(b) => b,
                 .none => panic("Tensor allocation failed (out of memory)"),
             }
@@ -239,14 +258,68 @@ extend Tensor($T, $Dims) {
         }
     }
 
+    /// Matrix multiplication accumulating into `dst` (`dst += self * rhs`) via `linalg.matmul`.
+    ///
+    /// Automatically lowers to Apple Metal 4 `MetalPerformancePrimitives`, NVIDIA cuBLAS,
+    /// AMD rocBLAS, or CPU fallback depending on target and problem size.
+    @inline
+    matmulInto :: fn(
+        in self,
+        rhs: in [$K2, $N]T,
+        dst: inout [$M2, $N2]T,
+    ) {
+        assert(self.dim(1) == rhs.dim(0), "Tensor.matmulInto: inner dimensions must match")
+        assert(dst.dim(0) == self.dim(0) && dst.dim(1) == rhs.dim(1), "Tensor.matmulInto: destination shape mismatch")
+        #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(T, [K2, N]), !C = builtin.memref.make(T, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+            linalg.matmul ins(%a, %b : A, B) outs(%c : C)
+        }
+    }
+
+    /// Matrix-vector multiplication accumulating into `dst` (`dst += self * x`) via `linalg.matvec`.
+    ///
+    /// Automatically lowers to coalesced Metal `simd_sum`, NVIDIA cuBLAS, AMD rocBLAS, or CPU fallback.
+    @inline
+    matvecInto :: fn(
+        in self,
+        x: in Tensor(T, [$K2]),
+        dst: inout Tensor(T, [$M2]),
+    ) {
+        assert(self.dim(1) == x.dim(0), "Tensor.matvecInto: inner dimensions must match")
+        assert(dst.dim(0) == self.dim(0), "Tensor.matvecInto: destination length mismatch")
+        #ir(!A = builtin.memref.make(T, Dims), !X = builtin.memref.make(T, [K2]), !Y = builtin.memref.make(T, [M2]), %a = self.data, %x = x.data, %y = dst.data) -> () {
+            linalg.matvec ins(%a, %x : A, X) outs(%y : Y)
+        }
+    }
+
+    /// Batched 3D matrix multiplication accumulating into `dst` (`dst[b] += self[b] * rhs[b]`) via `linalg.batch_matmul`.
+    @inline
+    batchMatmulInto :: fn(
+        in self,
+        rhs: in [$B2, $K2, $N]T,
+        dst: inout [$B3, $M2, $N2]T,
+    ) {
+        assert(self.dim(0) == rhs.dim(0) && self.dim(0) == dst.dim(0), "Tensor.batchMatmulInto: batch dimensions must match")
+        assert(self.dim(2) == rhs.dim(1), "Tensor.batchMatmulInto: inner dimensions must match")
+        assert(dst.dim(1) == self.dim(1) && dst.dim(2) == rhs.dim(2), "Tensor.batchMatmulInto: destination shape mismatch")
+        #ir(!A = builtin.memref.make(T, Dims), !B = builtin.memref.make(T, [B2, K2, N]), !C = builtin.memref.make(T, [B3, M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+            linalg.batch_matmul ins(%a, %b : A, B) outs(%c : C)
+        }
+    }
+
     /// Releases the heap-allocated backing buffer back to `self.alloc` when dropped.
     @drop
     drop :: fn(move self) {
         nbytes := self.len() * sizeOf(T)
         if nbytes > 0 {
+            #if target().isApple() && target().arch == .aarch64 {
+                if nbytes >= 16384usize {
+                    gpuRt.evictBuffer(self.asPtr().cast(u8))
+                }
+            }
+            layout := Self.tensorAllocLayout(nbytes)
             alloc := self.alloc
-            bytes := unsafe { Slice(u8).fromRaw(self.asPtr().cast(u8), nbytes) }
-            alloc.free(bytes, Align.of(T))
+            bytes := unsafe { Slice(u8).fromRaw(self.asPtr().cast(u8), layout.0) }
+            alloc.free(bytes, layout.1)
         }
     }
 }

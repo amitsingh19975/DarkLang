@@ -731,8 +731,10 @@ impl<'a> FnCx<'a> {
             crate::types::header::bind_trait_params(&folder, &mut env, ext);
         }
         for (k, &b) in self.h.nested_binders.iter().enumerate() {
-            let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;
-            if let Some(Some(t)) = self.inst.binders.get(idx) {
+            let idx = crate::types::header::NESTED_BINDERS + k as u16;
+            if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(bi, _)| bi == idx) {
+                env.bind(b, v.clone());
+            } else if let Some(Some(t)) = self.inst.binders.get(idx as usize) {
                 env.bind(b, CtValue::Type(*t));
             }
         }
@@ -945,8 +947,10 @@ impl<'a> FnCx<'a> {
             }
         }
         for (k, &b) in self.h.nested_binders.iter().enumerate() {
-            let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;
-            if let Some(Some(t)) = self.inst.binders.get(idx) {
+            let idx = crate::types::header::NESTED_BINDERS + k as u16;
+            if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(bi, _)| bi == idx) {
+                env.bind(b, v.clone());
+            } else if let Some(Some(t)) = self.inst.binders.get(idx as usize) {
                 env.bind(b, CtValue::Type(*t));
             }
         }

@@ -70,7 +70,7 @@ impl crate::parser::verify::DialectVerify for GpuDialect {
                     }
                 }
             }
-            if name == "gpu.mma" {
+            if name == "gpu.mma" && module.op(op).operands.len() == 3 {
                 for key in ["m", "n", "k"] {
                     let k = module.attr_key(key);
                     let value = match cx.ctx().get_attr(module.op(op).attrs) {
