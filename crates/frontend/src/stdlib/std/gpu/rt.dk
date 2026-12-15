@@ -197,7 +197,7 @@ using #if target().isApple() {
             unsafe { slot.write(1u64) }
             return .none
         }
-        raw := alloc(sizeOf(MetalState))
+        raw := rtAlloc(sizeOf(MetalState))
         st := raw.cast(MetalState)
         unsafe {
             st.dev = dev
@@ -314,7 +314,8 @@ using #if target().isApple() {
             mb := unsafe { mtlBufs.add(j).read() }
             if arg.written && arg.bytes > 0 && mb.addr() != 0 {
                 src := unsafe { objcMsgSend(mb, selContents) }
-                if src.addr() != 0 {
+                // Skip copy-back for zero-copy unified-memory buffers (`src == arg.ptr`).
+                if src.addr() != 0 && src.addr() != arg.ptr.addr() {
                     unsafe { copyNonOverlapping(arg.ptr, src, arg.bytes) }
                 }
             }
@@ -323,7 +324,7 @@ using #if target().isApple() {
             }
             j = j + 1usize
         }
-        dealloc(mtlBufs.cast(u8))
+        rtDealloc(mtlBufs.cast(u8))
         if paramBuf.addr() != 0 { send0Void(paramBuf, selRelease) }
     }
 
@@ -363,6 +364,7 @@ using #if target().isApple() {
         send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
         send1Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8)) -> ())
         sendNewBufBytes := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> Ptr(u8))
+        sendNewBufNoCopy := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize, Ptr(u8)) -> Ptr(u8))
         sendNewBufLen := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), usize, usize) -> Ptr(u8))
         sendSetBuf := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> ())
         sendDispatch := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(MTLSize), Ptr(MTLSize)) -> ())
@@ -376,8 +378,10 @@ using #if target().isApple() {
         send1Void(enc, selSetPso, pso)
 
         selNewBufBytes := unsafe { selRegisterName("newBufferWithBytes:length:options:\0".asBytes().asPtr()) }
+        selNewBufNoCopy := unsafe { selRegisterName("newBufferWithBytesNoCopy:length:options:deallocator:\0".asBytes().asPtr()) }
         selNewBufLen := unsafe { selRegisterName("newBufferWithLength:options:\0".asBytes().asPtr()) }
         selSetBuf := unsafe { selRegisterName("setBuffer:offset:atIndex:\0".asBytes().asPtr()) }
+        nullPtr := unsafe { Ptr(u8).fromAddr(0u64) }
 
         paramBuf := match cfg.gpuParams {
             .some(pp) if cfg.gpuParamsLen > 0 => sendNewBufBytes(dev, selNewBufBytes, pp, cfg.gpuParamsLen, 0usize),
@@ -386,12 +390,23 @@ using #if target().isApple() {
         sendSetBuf(enc, selSetBuf, paramBuf, 0usize, 0usize)
 
         mtlBufBytes := if bufCount == 0 { 8usize } else { bufCount * 8usize }
-        mtlBufs := alloc(mtlBufBytes).cast(Ptr(u8))
+        mtlBufs := rtAlloc(mtlBufBytes).cast(Ptr(u8))
         i := 0usize
         while i < bufCount {
             arg := unsafe { bufs.add(i).read() }
             mb := if arg.bytes > 0 {
-                sendNewBufBytes(dev, selNewBufBytes, arg.ptr, arg.bytes, 0usize)
+                // Zero-copy on Apple Silicon unified memory when buffer is 16 KB page-aligned (`gpu.alloc`).
+                nc := if (arg.ptr.addr() % 16384u64) == 0u64 {
+                    alignedLen := ((arg.bytes + 16383usize) / 16384usize) * 16384usize
+                    sendNewBufNoCopy(dev, selNewBufNoCopy, arg.ptr, alignedLen, 0usize, nullPtr)
+                } else {
+                    nullPtr
+                }
+                if nc.addr() != 0 {
+                    nc
+                } else {
+                    sendNewBufBytes(dev, selNewBufBytes, arg.ptr, arg.bytes, 0usize)
+                }
             } else {
                 sendNewBufLen(dev, selNewBufLen, 8usize, 0usize)
             }
@@ -416,11 +431,11 @@ using #if target().isApple() {
             send0Void(cmdBuf, selCommit)
 
             argsBytes := if bufCount == 0 { sizeOf(BufArg) } else { bufCount * sizeOf(BufArg) }
-            argsCopy := alloc(argsBytes).cast(BufArg)
+            argsCopy := rtAlloc(argsBytes).cast(BufArg)
             if bufCount > 0 {
                 unsafe { copyNonOverlapping(argsCopy.cast(u8), bufs.cast(u8), bufCount * sizeOf(BufArg)) }
             }
-            rec := alloc(sizeOf(AsyncLaunch)).cast(AsyncLaunch)
+            rec := rtAlloc(sizeOf(AsyncLaunch)).cast(AsyncLaunch)
             unsafe {
                 rec.cmdBuf = cmdBuf
                 rec.paramBuf = paramBuf
@@ -436,6 +451,259 @@ using #if target().isApple() {
         send0Void(cmdBuf, selWait)
         finishMetalBuffers(paramBuf, mtlBufs, bufs, bufCount)
         return .some(0i64)
+    }
+}
+
+// =============================================================================
+// Linux NVIDIA CUDA Driver Runtime Dispatch (`libcuda.so.1`, optional at runtime)
+// =============================================================================
+
+using #if target().os == .linux {
+    @private(file)
+    libc :: @library("c")
+
+    @private(file)
+    @unsafe
+    @extern(libc, name = "dlopen", cc = .c)
+    dlopen :: fn(path: Ptr(u8), mode: i32) -> Ptr(u8)
+
+    @private(file)
+    @unsafe
+    @extern(libc, name = "dlsym", cc = .c)
+    dlsym :: fn(handle: Ptr(u8), sym: Ptr(u8)) -> Ptr(u8)
+
+    @private(file)
+    CUDA_CACHE_CAP :: 64usize
+
+    @private(file)
+    @repr(c)
+    CudaState :: struct {
+        lib: Ptr(u8),
+        ctx: Ptr(u8),
+        dev: i32,
+        devCount: i32,
+        cuDeviceGet: Ptr(u8),
+        cuDeviceGetName: Ptr(u8),
+        cuDeviceGetAttribute: Ptr(u8),
+        cuDeviceTotalMem: Ptr(u8),
+        cuModuleLoadData: Ptr(u8),
+        cuModuleGetFunction: Ptr(u8),
+        cuMemAlloc: Ptr(u8),
+        cuMemFree: Ptr(u8),
+        cuMemcpyHtoD: Ptr(u8),
+        cuMemcpyDtoH: Ptr(u8),
+        cuLaunchKernel: Ptr(u8),
+        cuCtxSynchronize: Ptr(u8),
+        cacheIds: [64]u64,
+        cacheFns: [64]Ptr(u8),
+    }
+
+    @private(file)
+    @inline(.never)
+    @contextless
+    cudaStateSlot :: fn() -> Ptr(u64) {
+        return #ir() -> Ptr(u64) {
+            %p = llvm.mlir.addressof @"__dark_gpu_rt_state" : !llvm.ptr
+            scf.yield %p : !llvm.ptr
+        }
+    }
+
+    @private(file)
+    @contextless
+    cudaState :: fn() -> Option(Ptr(CudaState)) {
+        slot := cudaStateSlot()
+        existing := unsafe { slot.read() }
+        if existing == 1u64 { return .none }
+        if existing != 0u64 {
+            return .some(unsafe { Ptr(CudaState).fromAddr(existing) })
+        }
+        lib := unsafe { dlopen("libcuda.so.1\0".asBytes().asPtr(), 1i32) }
+        if lib.addr() == 0 {
+            unsafe { slot.write(1u64) }
+            return .none
+        }
+        pInit := unsafe { dlsym(lib, "cuInit\0".asBytes().asPtr()) }
+        pCount := unsafe { dlsym(lib, "cuDeviceGetCount\0".asBytes().asPtr()) }
+        pDevGet := unsafe { dlsym(lib, "cuDeviceGet\0".asBytes().asPtr()) }
+        pCtxCreate := unsafe { dlsym(lib, "cuCtxCreate_v2\0".asBytes().asPtr()) }
+        if pInit.addr() == 0 || pCount.addr() == 0 || pDevGet.addr() == 0 || pCtxCreate.addr() == 0 {
+            unsafe { slot.write(1u64) }
+            return .none
+        }
+        cuInit := pInit.cast(@contextless fn.thin(u32) -> i32)
+        if cuInit(0u32) != 0i32 {
+            unsafe { slot.write(1u64) }
+            return .none
+        }
+        count: i32 = 0
+        cuDeviceGetCount := pCount.cast(@contextless fn.thin(Ptr(i32)) -> i32)
+        if cuDeviceGetCount(Ptr.of(count)) != 0i32 || count <= 0i32 {
+            unsafe { slot.write(1u64) }
+            return .none
+        }
+        dev: i32 = 0
+        cuDeviceGet := pDevGet.cast(@contextless fn.thin(Ptr(i32), i32) -> i32)
+        if cuDeviceGet(Ptr.of(dev), 0i32) != 0i32 {
+            unsafe { slot.write(1u64) }
+            return .none
+        }
+        ctx := unsafe { Ptr(u8).fromAddr(0u64) }
+        cuCtxCreate := pCtxCreate.cast(@contextless fn.thin(Ptr(Ptr(u8)), u32, i32) -> i32)
+        if cuCtxCreate(Ptr.of(ctx), 0u32, dev) != 0i32 {
+            unsafe { slot.write(1u64) }
+            return .none
+        }
+        st := rtAlloc(sizeOf(CudaState)).cast(CudaState)
+        unsafe {
+            st.lib = lib
+            st.ctx = ctx
+            st.dev = dev
+            st.devCount = count
+            st.cuDeviceGet = pDevGet
+            st.cuDeviceGetName = dlsym(lib, "cuDeviceGetName\0".asBytes().asPtr())
+            st.cuDeviceGetAttribute = dlsym(lib, "cuDeviceGetAttribute\0".asBytes().asPtr())
+            st.cuDeviceTotalMem = dlsym(lib, "cuDeviceTotalMem_v2\0".asBytes().asPtr())
+            st.cuModuleLoadData = dlsym(lib, "cuModuleLoadData\0".asBytes().asPtr())
+            st.cuModuleGetFunction = dlsym(lib, "cuModuleGetFunction\0".asBytes().asPtr())
+            st.cuMemAlloc = dlsym(lib, "cuMemAlloc_v2\0".asBytes().asPtr())
+            st.cuMemFree = dlsym(lib, "cuMemFree_v2\0".asBytes().asPtr())
+            st.cuMemcpyHtoD = dlsym(lib, "cuMemcpyHtoD_v2\0".asBytes().asPtr())
+            st.cuMemcpyDtoH = dlsym(lib, "cuMemcpyDtoH_v2\0".asBytes().asPtr())
+            st.cuLaunchKernel = dlsym(lib, "cuLaunchKernel\0".asBytes().asPtr())
+            st.cuCtxSynchronize = dlsym(lib, "cuCtxSynchronize\0".asBytes().asPtr())
+            slot.write(st.addr())
+        }
+        return .some(st)
+    }
+
+    @private(file)
+    @contextless
+    cudaLaunch :: fn(
+        artifact: Option(Ptr(KernelArtifact)),
+        cfg: LaunchConfig,
+        bufs: Ptr(BufArg),
+        bufCount: usize,
+    ) -> Option(i64) {
+        if cfg.target == .cpu || cfg.target == .apple || cfg.target == .amd { return .none }
+        artPtr := match artifact {
+            .some(p) => p,
+            .none => return .none,
+        }
+        art := unsafe { artPtr.* }
+        if art.ptx.len == 0 { return .none }
+        ptxPtr := match art.ptx.ptr {
+            .some(p) => p,
+            .none => return .none,
+        }
+        st := match cudaState() {
+            .some(s) => s,
+            .none => return .none,
+        }
+        // Look up or load PTX module & kernel function.
+        nullPtr := unsafe { Ptr(u8).fromAddr(0u64) }
+        fnHandle := nullPtr
+        if art.id != 0u64 {
+            slot := (art.id % CUDA_CACHE_CAP.to(u64)).to(usize)
+            probe := 0usize
+            while probe < CUDA_CACHE_CAP {
+                idx := (slot + probe) % CUDA_CACHE_CAP
+                cid := unsafe { st.cacheIds[idx] }
+                if cid == art.id {
+                    fnHandle = unsafe { st.cacheFns[idx] }
+                    break
+                }
+                if cid == 0u64 { break }
+                probe = probe + 1usize
+            }
+        }
+        if fnHandle.addr() == 0 {
+            mod := nullPtr
+            cuModLoad := unsafe { st.cuModuleLoadData }.cast(@contextless fn.thin(Ptr(Ptr(u8)), Ptr(u8)) -> i32)
+            if cuModLoad(Ptr.of(mod), ptxPtr) != 0i32 { return .none }
+            cuGetFn := unsafe { st.cuModuleGetFunction }.cast(@contextless fn.thin(Ptr(Ptr(u8)), Ptr(u8), Ptr(u8)) -> i32)
+            if cuGetFn(Ptr.of(fnHandle), mod, "kernel\0".asBytes().asPtr()) != 0i32 { return .none }
+            if art.id != 0u64 {
+                slot := (art.id % CUDA_CACHE_CAP.to(u64)).to(usize)
+                probe := 0usize
+                while probe < CUDA_CACHE_CAP {
+                    idx := (slot + probe) % CUDA_CACHE_CAP
+                    cid := unsafe { st.cacheIds[idx] }
+                    if cid == 0u64 || cid == art.id {
+                        unsafe {
+                            st.cacheIds[idx] = art.id
+                            st.cacheFns[idx] = fnHandle
+                        }
+                        break
+                    }
+                    probe = probe + 1usize
+                }
+            }
+        }
+
+        cuMemAlloc := unsafe { st.cuMemAlloc }.cast(@contextless fn.thin(Ptr(u64), usize) -> i32)
+        cuMemFree := unsafe { st.cuMemFree }.cast(@contextless fn.thin(u64) -> i32)
+        cuHtoD := unsafe { st.cuMemcpyHtoD }.cast(@contextless fn.thin(u64, Ptr(u8), usize) -> i32)
+        cuDtoH := unsafe { st.cuMemcpyDtoH }.cast(@contextless fn.thin(Ptr(u8), u64, usize) -> i32)
+        cuLaunch := unsafe { st.cuLaunchKernel }.cast(@contextless fn.thin(Ptr(u8), u32, u32, u32, u32, u32, u32, u32, Ptr(u8), Ptr(Ptr(u8)), Ptr(Ptr(u8))) -> i32)
+        cuSync := unsafe { st.cuCtxSynchronize }.cast(@contextless fn.thin() -> i32)
+
+        devPtrs := rtAlloc(if bufCount == 0 { 8usize } else { bufCount * 8usize }).cast(u64)
+        paramCount := cfg.gpuParamsLen / 8usize
+        totalArgs := bufCount + paramCount
+        argPtrs := rtAlloc(if totalArgs == 0 { 8usize } else { totalArgs * 8usize }).cast(Ptr(u8))
+        i := 0usize
+        while i < bufCount {
+            arg := unsafe { bufs.add(i).read() }
+            dptr: u64 = 0
+            n := if arg.bytes == 0 { 8usize } else { arg.bytes }
+            if cuMemAlloc(Ptr.of(dptr), n) != 0i32 {
+                rtDealloc(argPtrs.cast(u8))
+                rtDealloc(devPtrs.cast(u8))
+                return .none
+            }
+            if arg.bytes > 0 {
+                _ = cuHtoD(dptr, arg.ptr, arg.bytes)
+            }
+            unsafe {
+                devPtrs.add(i).write(dptr)
+                argPtrs.add(i).write(devPtrs.add(i).cast(u8))
+            }
+            i = i + 1usize
+        }
+        if cfg.gpuParams is .some(pp) {
+            p := 0usize
+            while p < paramCount {
+                unsafe { argPtrs.add(bufCount + p).write(pp.add(p * 8usize)) }
+                p = p + 1usize
+            }
+        }
+
+        rc := cuLaunch(
+            fnHandle,
+            cfg.grid[0].to(u32), cfg.grid[1].to(u32), cfg.grid[2].to(u32),
+            cfg.block[0].to(u32), cfg.block[1].to(u32), cfg.block[2].to(u32),
+            0u32,
+            nullPtr,
+            argPtrs,
+            unsafe { Ptr(Ptr(u8)).fromAddr(0u64) },
+        )
+        if rc == 0i32 {
+            _ = cuSync()
+        }
+        j := 0usize
+        while j < bufCount {
+            arg := unsafe { bufs.add(j).read() }
+            dptr := unsafe { devPtrs.add(j).read() }
+            if rc == 0i32 && arg.written && arg.bytes > 0 {
+                _ = cuDtoH(arg.ptr, dptr, arg.bytes)
+            }
+            _ = cuMemFree(dptr)
+            j = j + 1usize
+        }
+        rtDealloc(argPtrs.cast(u8))
+        rtDealloc(devPtrs.cast(u8))
+        if rc != 0i32 { return .none }
+        return .some(if cfg.isAsync { 1i64 } else { 0i64 })
     }
 }
 
@@ -462,6 +730,10 @@ launch :: fn(
         if metalLaunch(artifact, c, bufs, bufCount) is .some(tok) {
             return tok
         }
+    } else #if target().os == .linux {
+        if cudaLaunch(artifact, c, bufs, bufCount) is .some(tok) {
+            return tok
+        }
     } else {
         _ = artifact
     }
@@ -476,13 +748,12 @@ launch :: fn(
 }
 
 // =============================================================================
-// Device Memory
+// Internal & Device Memory
 // =============================================================================
 
-/// Allocates `bytes` zero-initialized bytes for GPU buffer transfers.
-@compiler(Gpu.rt.alloc)
+@private(file)
 @contextless
-alloc :: fn(bytes: usize) -> Ptr(u8) {
+rtAlloc :: fn(bytes: usize) -> Ptr(u8) {
     n := if bytes == 0 { 1usize } else { bytes }
     h := HeapAllocator.{}
     res: Option([]u8) = h.alloc(n, Align.of(u64), #loc)
@@ -492,7 +763,37 @@ alloc :: fn(bytes: usize) -> Ptr(u8) {
             unsafe { zeroBytes(p, n) }
             return p
         }
-        .none => panic("gpu.alloc: out of memory"),
+        .none => panic("gpu.rt: out of memory"),
+    }
+}
+
+@private(file)
+@contextless
+rtDealloc :: fn(ptr: Ptr(u8)) {
+    buf := unsafe { Slice(u8).fromRaw(ptr, 0) }
+    h := HeapAllocator.{}
+    h.free(buf, Align.of(u64))
+}
+
+/// Allocates `bytes` zero-initialized bytes for GPU buffer transfers.
+/// On Apple Silicon, allocates 16 KB page-aligned & page-padded memory for zero-copy Metal sharing.
+@compiler(Gpu.rt.alloc)
+@contextless
+alloc :: fn(bytes: usize) -> Ptr(u8) {
+    #if target().isApple() && target().arch == .aarch64 {
+        n := if bytes == 0 { 16384usize } else { ((bytes + 16383usize) / 16384usize) * 16384usize }
+        h := HeapAllocator.{}
+        res: Option([]u8) = h.alloc(n, unsafe { Align.fromLog2Unchecked(14u8) }, #loc)
+        match res {
+            .some(buf) => {
+                p := buf.asPtr()
+                unsafe { zeroBytes(p, n) }
+                return p
+            }
+            .none => panic("gpu.alloc: out of memory"),
+        }
+    } else {
+        return rtAlloc(bytes)
     }
 }
 
@@ -500,9 +801,13 @@ alloc :: fn(bytes: usize) -> Ptr(u8) {
 @compiler(Gpu.rt.dealloc)
 @contextless
 dealloc :: fn(ptr: Ptr(u8)) {
-    buf := unsafe { Slice(u8).fromRaw(ptr, 0) }
-    h := HeapAllocator.{}
-    h.free(buf, Align.of(u64))
+    #if target().isApple() && target().arch == .aarch64 {
+        buf := unsafe { Slice(u8).fromRaw(ptr, 0) }
+        h := HeapAllocator.{}
+        h.free(buf, unsafe { Align.fromLog2Unchecked(14u8) })
+    } else {
+        rtDealloc(ptr)
+    }
 }
 
 /// Copies `bytes` bytes from `src` to `dst`.
@@ -538,8 +843,8 @@ waitOn :: fn(token: i64) {
         send0Void(cmdBuf, selWait)
         finishMetalBuffers(unsafe { rec.paramBuf }, unsafe { rec.mtlBufs }, unsafe { rec.bufArgs }, unsafe { rec.bufCount })
         send0Void(cmdBuf, selRelease)
-        dealloc(unsafe { rec.bufArgs }.cast(u8))
-        dealloc(rec.cast(u8))
+        rtDealloc(unsafe { rec.bufArgs }.cast(u8))
+        rtDealloc(rec.cast(u8))
     } else {
         _ = token
     }
@@ -610,6 +915,11 @@ deviceCount :: fn() -> usize {
     #if target().isApple() {
         return match metalState() {
             .some(_) => 1usize,
+            .none => 0usize,
+        }
+    } else #if target().os == .linux {
+        return match cudaState() {
+            .some(st) => unsafe { st.devCount }.to(usize),
             .none => 0usize,
         }
     } else {
