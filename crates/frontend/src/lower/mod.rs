@@ -1548,7 +1548,11 @@ impl Lowerer {
             Some(Err(e))
                 if h.extern_.is_none()
                     // an `fn.ir` has no body to check, so nothing may have made its file's side
-                    && tree.kind(tree.child(tree.child(entity.node, 3), 4)) != K::IrBody
+                    && tree
+                        .nodes(entity.node)
+                        .nth(3)
+                        .and_then(|n| tree.nodes(n).nth(4))
+                        .is_none_or(|n| tree.kind(n) != K::IrBody)
                     && !(self.reuse && crate::comptime::host::is_vm_compiler_binding(s, inst.f))
                     && !(self.reuse && s.vm.made().is_some_and(|vm| vm.has_function(name))) =>
             {

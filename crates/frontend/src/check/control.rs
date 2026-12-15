@@ -135,6 +135,165 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Validates that `fn.gpu` functions and `gpu.launch` kernel bodies only use GPU-supported
+    /// scalar/vector types (power-of-two integers up to 64 bits, `f16`/`bf16`/`f32`, non-scalable vectors).
+    pub(super) fn check_gpu_types(&mut self) {
+        use crate::units::entity::{EntityKind, Flavour};
+
+        let is_gpu_fn = match self.s.entities.get(self.me).kind {
+            EntityKind::Function(Flavour::Gpu) => true,
+            EntityKind::Instance => self
+                .s
+                .entities
+                .instance_of(self.me)
+                .is_some_and(|of| self.s.entities.get(of.f).kind == EntityKind::Function(Flavour::Gpu)),
+            _ => false,
+        };
+        if is_gpu_fn {
+            let mut reported = dark_lang_adt::map::FastSet::default();
+            let fn_node = self.s.entities.get(self.me).node;
+            let params_node = if self.tree.kind(fn_node) == K::Fn {
+                self.tree.nodes(fn_node).nth(1)
+            } else {
+                None
+            };
+            // Check parameter and return types in the `fn.gpu` signature first.
+            for (idx, p) in self.header.params.iter().enumerate() {
+                if let Some((ty_name, reason, help)) = self.find_unsupported_gpu_type(p.ty, 0) {
+                    if reported.insert(ty_name.clone()) {
+                        let at = params_node
+                            .and_then(|pn| self.tree.nodes(pn).nth(idx))
+                            .unwrap_or(fn_node);
+                        self.report(at, super::Problem::GpuUnsupportedType { ty: ty_name, reason, help });
+                    }
+                }
+            }
+            if let Some(res_ty) = self.header.result
+                && let Some((ty_name, reason, help)) = self.find_unsupported_gpu_type(res_ty, 0)
+            {
+                if reported.insert(ty_name.clone()) {
+                    let at = if self.tree.kind(fn_node) == K::Fn {
+                        self.tree
+                            .nodes(fn_node)
+                            .nth(2)
+                            .filter(|&n| self.tree.kind(n) != K::None)
+                            .unwrap_or(fn_node)
+                    } else {
+                        fn_node
+                    };
+                    self.report(at, super::Problem::GpuUnsupportedType { ty: ty_name, reason, help });
+                }
+            }
+            if self.tree.kind(fn_node) == K::Fn
+                && let Some(body) = self.tree.nodes(fn_node).nth(3)
+                && self.tree.kind(body) != K::None
+            {
+                self.check_gpu_subtree_types(body, &mut reported);
+            }
+        }
+        if !self.walk.gpu_closures.is_empty() {
+            let closures: Vec<NodeId> = self.walk.gpu_closures.iter().copied().collect();
+            for cl in closures {
+                let mut reported = dark_lang_adt::map::FastSet::default();
+                self.check_gpu_subtree_types(cl, &mut reported);
+            }
+        }
+    }
+
+    fn check_gpu_subtree_types(
+        &mut self,
+        root: NodeId,
+        reported: &mut dark_lang_adt::map::FastSet<String>,
+    ) {
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            if let Some(ty) = self.side.try_ty(n)
+                && let Some((ty_name, reason, help)) = self.find_unsupported_gpu_type(ty, 0)
+                && reported.insert(ty_name.clone())
+            {
+                self.report(n, super::Problem::GpuUnsupportedType { ty: ty_name, reason, help });
+            }
+            // Push children in reverse so we report the earliest source location first.
+            let children: Vec<NodeId> = self.tree.nodes(n).collect();
+            for c in children.into_iter().rev() {
+                stack.push(c);
+            }
+        }
+    }
+
+    fn find_unsupported_gpu_type(
+        &self,
+        ty: crate::ids::TypeId,
+        depth: u8,
+    ) -> Option<(String, &'static str, &'static str)> {
+        use crate::types::ty::{FloatFormat, Type};
+        if depth > 8 {
+            return None;
+        }
+        let triple = self.s.build.target.triple.to_string();
+        let is_metal = triple.contains("apple") || triple.contains("darwin") || triple.contains("macos");
+        let is_webgpu = triple.contains("wasm") || triple.contains("wasi");
+        match self.s.types.get(ty) {
+            Type::Int { scalable: true, .. } => Some((
+                crate::types::display::name(self.s, ty),
+                "scalable SIMD integer vectors are not supported on GPU",
+                "use a fixed-lane vector (2 to 4 lanes) or scalar integer type inside `fn.gpu` / `gpu.launch` kernels",
+            )),
+            Type::Int { bits, .. } if *bits > 64 => Some((
+                crate::types::display::name(self.s, ty),
+                "integers wider than 64 bits are not supported on GPU",
+                "use a standard integer width up to 64 bits (`i8`, `i16`, `i32`, `i64` / `u8`..`u64`) inside `fn.gpu` / `gpu.launch` kernels",
+            )),
+            Type::Int { bits: 64, .. } if is_webgpu => Some((
+                crate::types::display::name(self.s, ty),
+                "64-bit integers are not supported on WebGPU",
+                "use `i32`/`u32` or guard with `#if gpu.supports(i64) { ... } else { ... }`",
+            )),
+            Type::Int { bits, .. } if !matches!(*bits, 1 | 8 | 16 | 32 | 64) => Some((
+                crate::types::display::name(self.s, ty),
+                "non-power-of-two integer widths are not natively supported on GPU",
+                "widen to a standard GPU integer width (`i8`, `i16`, `i32`, or `i64` / `u8`..`u64`) inside `fn.gpu` / `gpu.launch` kernels",
+            )),
+            Type::Float { scalable: true, .. } => Some((
+                crate::types::display::name(self.s, ty),
+                "scalable SIMD float vectors are not supported on GPU",
+                "use a fixed-lane float vector (2 to 4 lanes) or scalar `f32`/`f16`/`bf16` inside `fn.gpu` / `gpu.launch` kernels",
+            )),
+            Type::Float { format: FloatFormat::F128, .. } => Some((
+                crate::types::display::name(self.s, ty),
+                "128-bit floats (`f128`) are not supported on GPU",
+                "use `f32`, `f16`, or `bf16` inside `fn.gpu` / `gpu.launch` kernels",
+            )),
+            Type::Float { format: FloatFormat::F64, .. } if is_metal || is_webgpu => Some((
+                crate::types::display::name(self.s, ty),
+                "64-bit floats (`f64`) are not supported on Apple Metal or WebGPU",
+                "use `f32`/`f16`, or guard with `#if gpu.supports(f64) { ... } else { ... }`",
+            )),
+            Type::Float { format: FloatFormat::BF16, .. } if is_webgpu => Some((
+                crate::types::display::name(self.s, ty),
+                "bfloat16 (`bf16`) is not supported on WebGPU",
+                "use `f32`/`f16`, or guard with `#if gpu.supports(bf16) { ... } else { ... }`",
+            )),
+            Type::Mask { scalable: true, .. } => Some((
+                crate::types::display::name(self.s, ty),
+                "scalable SIMD masks are not supported on GPU",
+                "use a fixed-lane mask or `bool` inside `fn.gpu` / `gpu.launch` kernels",
+            )),
+            Type::Ptr { pointee } => self.find_unsupported_gpu_type(*pointee, depth + 1),
+            Type::MemRef { elem, .. } | Type::Array { elem, .. } => self.find_unsupported_gpu_type(*elem, depth + 1),
+            Type::Within { base, .. } => self.find_unsupported_gpu_type(*base, depth + 1),
+            Type::Tuple { elems, .. } => elems.iter().find_map(|&e| self.find_unsupported_gpu_type(e, depth + 1)),
+            Type::Nominal { args, .. } => args.iter().find_map(|a| {
+                if let crate::comptime::value::CtValue::Type(t) = a {
+                    self.find_unsupported_gpu_type(*t, depth + 1)
+                } else {
+                    None
+                }
+            }),
+            _ => None,
+        }
+    }
+
     /// What calling `f` asks of the caller: an `@unsafe` one needs an `unsafe { ... }` block or an enclosing `@unsafe`
     /// function, a `fn.gpu` one needs a GPU context, and an `fn.ir` that takes the context can't be called where there is none.
     pub(super) fn check_callee(&mut self, call: NodeId, f: crate::ids::EntityId) -> Result<(), Visit> {

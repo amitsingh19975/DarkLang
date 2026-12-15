@@ -1070,6 +1070,13 @@ impl Side {
     }
 
     #[inline(always)]
+    pub fn try_ty(&self, n: NodeId) -> Option<TypeId> {
+        let idx = n.index().checked_sub(self.base)?;
+        let t = *self.ty.get(idx)?;
+        t.is_valid().then_some(t)
+    }
+
+    #[inline(always)]
     pub fn res(&self, n: NodeId) -> Resolution {
         self.res[self.slot(n)].unpack()
     }

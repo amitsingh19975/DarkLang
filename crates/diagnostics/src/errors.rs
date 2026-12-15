@@ -1223,6 +1223,10 @@ pub mod diganostic_error {
             msg: [code(name) " is a " code("fn.gpu") " function and can only be called inside a GPU context"]
             , class: User
         };
+        GpuUnsupportedType("E363", ty: &str, reason: &str) {
+            msg: [code(ty) " is not supported in GPU code (" val(reason) ")"]
+            , class: User
+        };
         NoContextYet("E357", what: &str) {
             msg: [val(what) " needs the context, and there is none here: assign " code("context") " first"]
             , class: User

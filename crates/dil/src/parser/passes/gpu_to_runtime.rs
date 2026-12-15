@@ -53,6 +53,7 @@ pub struct AotMslArtifact {
     pub msl_binary: Option<Vec<u8>>,
     pub ptx: Option<String>,
     pub gcn: Option<String>,
+    pub wgsl: Option<String>,
     pub param_values: Vec<ValueId>,
     /// Resolved param sources for the original module (populated by `precompute_aot_msl`;
     /// if empty, `param_values` are treated as `Direct`).
@@ -1756,6 +1757,14 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
             } else {
                 empty_blob
             };
+            let wgsl_blob = if let Some(wgsl) = &msl.wgsl {
+                let wgsl_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_wgsl_{kernel_idx}"), wgsl);
+                let wgsl_len = emit_index_const_before(ed, ctx, launch_op, wgsl.len() as i64);
+                let b = ed.create_op_before(ctx, launch_op, "struct.make", &[wgsl_p, wgsl_len], &[blob_ty], &[]);
+                ed.module().op(b).results[0].0
+            } else {
+                empty_blob
+            };
             let hash_seed = if !msl.source.is_empty() {
                 msl.source.as_bytes()
             } else if let Some(ptx) = &msl.ptx {
@@ -1777,7 +1786,7 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
                 ctx,
                 launch_op,
                 "struct.make",
-                &[kid, entry_blob, msl_blob, ptx_blob, gcn_blob, empty_blob, is_bin_v],
+                &[kid, entry_blob, msl_blob, ptx_blob, gcn_blob, wgsl_blob, is_bin_v],
                 &[art_ty],
                 &[],
             );

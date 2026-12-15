@@ -136,6 +136,7 @@ struct Emitter<'a> {
     module: &'a Module,
     kernel: &'a Kernel<'a>,
     target: &'a TargetSpec,
+    aot: bool,
     values: HashMap<ValueId, Val>,
     /// The flag of a `cmpxchg` (its result is `{old, swapped}`: the value stands for `old`).
     swapped: HashMap<ValueId, Val>,
@@ -158,7 +159,46 @@ struct Emitter<'a> {
     decls: String,
 }
 
+/// AOT-emits a WebGPU WGSL compute shader directly from a `gpu.launch` op without runtime VM values.
+pub fn emit_aot(
+    ctx: &Context,
+    module: &Module,
+    launch_op: OpId,
+    target: &TargetSpec,
+) -> Result<Shader, String> {
+    let d = module.op(launch_op);
+    if d.operands.len() < 6 {
+        return Err("a gpu.launch needs 6 grid/block operands".into());
+    }
+    let has_stream = d.operands.len() % 2 == 1;
+    let buf_end = d.operands.len() - usize::from(has_stream);
+    let mut buffers = Vec::new();
+    for pair in d.operands[6..buf_end].chunks(2) {
+        buffers.push(dark_lang_dil::vm::gpu::Buffer {
+            value: pair[0].value,
+            address: 0,
+            bytes: 0,
+        });
+    }
+    let dummy_lookup = |_: ValueId| -> Result<Value, String> { Ok(Value::Int(0)) };
+    let kernel = Kernel {
+        ctx,
+        shared: std::sync::Arc::new(Context::new()),
+        module,
+        op: launch_op,
+        grid: [1, 1, 1],
+        block: [1, 1, 1],
+        buffers,
+        value: &dummy_lookup,
+    };
+    emit_impl(&kernel, target, true)
+}
+
 pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> {
+    emit_impl(kernel, target, false)
+}
+
+fn emit_impl(kernel: &Kernel<'_>, target: &TargetSpec, aot: bool) -> Result<Shader, String> {
     // vectors of more than 4 lanes are cut first (`legalize-gpu-vectors`, on a copy)
     let legal = dark_lang_dil::vm::gpu::legalize_vectors(kernel, 4)?;
     let owned;
@@ -181,6 +221,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         module,
         kernel,
         target,
+        aot,
         values: HashMap::new(),
         swapped: HashMap::new(),
         used: Vec::new(),
@@ -310,6 +351,7 @@ impl Emitter<'_> {
                     _ => Err("a vector of a type WGSL has no vector form for (i32, index, f32, i1)".into()),
                 }
             }
+            Some(Type::Integer(64)) if self.aot => Ok(Ty::U32),
             _ => Err("a type WGSL has no form for (only i32, index, f16, f32 and i1 do)".into()),
         }
     }
@@ -767,7 +809,7 @@ impl Emitter<'_> {
                 let b = self.jump(op, 1, "                ")?;
                 let _ = write!(self.body, "            if {c} {{\n{a}            }} else {{\n{b}            }}\n            continue;\n");
             }
-            "gpu.terminator" => self.body.push_str("            return;\n"),
+            "gpu.terminator" | "cf.panic" => self.body.push_str("            return;\n"),
             _ => self.op(op)?,
         }
         Ok(())
@@ -819,7 +861,11 @@ impl Emitter<'_> {
         let name = self.name(op);
         let xyz = ["x", "y", "z"];
         match name {
-            "gpu.terminator" => {}
+            "gpu.terminator" | "cf.panic" | "cf.assert" => {}
+            "llvm.mlir.addressof" => {
+                let r = self.module.op(op).results[0].0;
+                self.values.insert(r, Val::Scalar("0u".into(), Ty::U32));
+            }
             "gpu.barrier" => self.body.push_str("    workgroupBarrier();\n"),
             "gpu.thread_id" => {
                 let d = self.dim(op)?;
@@ -1095,6 +1141,15 @@ impl Emitter<'_> {
             "vector.shuffle" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let (b, tb) = self.scalar(op, 1)?;
+                if ta == Ty::Bool && tb == Ty::Bool && matches!(name, "arith.andi" | "arith.ori" | "arith.xori") {
+                    let expr = match name {
+                        "arith.andi" => format!("({a} && {b})"),
+                        "arith.ori" => format!("({a} || {b})"),
+                        _ => format!("({a} != {b})"),
+                    };
+                    self.result(op, expr, Ty::Bool);
+                    return Ok(());
+                }
                 let to = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
                 let mask = dark_lang_dil::vm::gpu::int_list(self.ctx, self.module, op, "mask").ok_or("a shuffle with no mask")?;
                 if ta.lane() != tb.lane() {
@@ -1153,6 +1208,15 @@ impl Emitter<'_> {
             | "arith.remsi" | "arith.remui" | "arith.shli" | "arith.shrsi" | "arith.shrui" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let (b, tb) = self.scalar(op, 1)?;
+                if ta == Ty::Bool && tb == Ty::Bool && matches!(name, "arith.andi" | "arith.ori" | "arith.xori") {
+                    let expr = match name {
+                        "arith.andi" => format!("({a} && {b})"),
+                        "arith.ori" => format!("({a} || {b})"),
+                        _ => format!("({a} != {b})"),
+                    };
+                    self.result(op, expr, Ty::Bool);
+                    return Ok(());
+                }
                 if let Ty::Small(n) = ta {
                     if ta != tb {
                         return Err(format!("{name} on a type WGSL has no form for"));
@@ -1282,7 +1346,7 @@ impl Emitter<'_> {
                 let (f, _) = self.scalar(op, 2)?;
                 self.result(op, format!("select({f}, {t}, {c})"), tt);
             }
-            "arith.index_cast" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui" | "arith.extf" | "arith.truncf" | "arith.extsi" | "arith.extui" | "arith.trunci" => {
+            "arith.index_cast" | "arith.index_castui" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui" | "arith.extf" | "arith.truncf" | "arith.extsi" | "arith.extui" | "arith.trunci" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let out = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
                 // sub-word integers and bfloat16 have their own conversions
@@ -1580,6 +1644,7 @@ impl Emitter<'_> {
     fn int_of(&self, a: &AttrValue) -> Option<i64> {
         match a {
             AttrValue::Int(id, _) => self.module.integer(*id)?.to_i64(),
+            AttrValue::Bool(b, _) => Some(i64::from(*b)),
             AttrValue::Typed { value, .. } => self.int_of(self.ctx.get_attr(*value)?),
             _ => None,
         }

@@ -50,6 +50,7 @@ async :: use std.async
 rt :: use std.gpu.rt
 use std.core.assert.{ assert }
 use std.core.base
+compiler :: use std.core.compiler
 use std.core.mem.{ sizeOf, zeroed }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -83,6 +84,108 @@ Backend :: enum {
     /// WebGPU (`wgpu`).
     webgpu,
 }
+
+extend Backend {
+    /// Returns `true` when scalar/vector type `T` is supported by this GPU backend.
+    ///
+    /// Evaluates at compile time inside `#if` and at runtime on dynamic [`Backend`] values.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// gpu :: use std.gpu
+    ///
+    /// m: gpu.Backend = .metal
+    /// c: gpu.Backend = .cuda
+    /// w: gpu.Backend = .webgpu
+    /// assert(m.supports(i64))
+    /// assert(!m.supports(f64))
+    /// assert(c.supports(f64))
+    /// assert(!w.supports(i64))
+    /// assert(!c.supports(i128))
+    /// ```
+    @inline
+    supports :: fn(in self, $T: type) -> bool {
+        info := T.Info
+        if info.flags.scalable { return false }
+        return match info.kind {
+            .int => {
+                bits := info.bits
+                if bits == 1 || bits == 8 || bits == 16 || bits == 32 {
+                    true
+                } else if bits == 64 {
+                    match self {
+                        .webgpu => false,
+                        _ => true,
+                    }
+                } else {
+                    false
+                }
+            }
+            .float => match info.format {
+                .f32 => true,
+                .f16 => true,
+                .bf16 => match self {
+                    .webgpu => false,
+                    _ => true,
+                },
+                .f64 => match self {
+                    .cuda | .rocm | .vulkan | .unknown => true,
+                    _ => false,
+                },
+                .f128 => false,
+            },
+            .mask | .unit => true,
+            _ => true,
+        }
+    }
+}
+
+/// Returns the active compile-time GPU [`Backend`] for the current build target.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// #if gpu.target().supports(i64) {
+///     _ = 1i64
+/// }
+/// ```
+@inline
+target :: fn() -> Backend {
+    t := compiler.target()
+    return match t.os {
+        .macos | .ios | .tvos | .watchos | .visionos => .metal,
+        .wasi => .webgpu,
+        .linux | .android | .windows => .cuda,
+        _ => match t.arch {
+            .wasm32 | .wasm64 => .webgpu,
+            _ => .unknown,
+        },
+    }
+}
+
+/// Compile-time shorthand for [`target().supports(T)`](Backend.supports).
+///
+/// Use inside `#if` to branch on GPU scalar/vector support without triggering `E363`
+/// in inactive branches.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// pickFloat :: fn.gpu(x: f32) -> f32 {
+///     #if gpu.supports(f64) {
+///         return (x.to(f64) * 2.0).to(f32)
+///     } else {
+///         return x * 2.0
+///     }
+/// }
+/// ```
+@inline
+supports :: fn($T: type) -> bool = target().supports(T)
 
 /// Hardware category of a GPU [`Device`].
 ///
@@ -169,6 +272,26 @@ DeviceInfo :: struct {
     hasF64: bool,
     /// `true` if hardware matrix multiply-accumulate (`mma`) is supported.
     hasMma: bool,
+}
+
+extend DeviceInfo {
+    /// Returns `true` when this runtime GPU device supports scalar/vector type `T`.
+    ///
+    /// Combines the device's [`Backend.supports`] matrix with hardware flags (`hasF16`, `hasF64`).
+    @inline
+    supports :: fn(in self, $T: type) -> bool {
+        if !self.backend.supports(T) { return false }
+        info := T.Info
+        if info.kind == .float {
+            return match info.format {
+                .f16 | .bf16 => self.hasF16,
+                .f64 => self.hasF64,
+                .f32 => true,
+                .f128 => false,
+            }
+        }
+        return true
+    }
 }
 
 @private(file)

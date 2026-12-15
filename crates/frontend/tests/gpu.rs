@@ -354,6 +354,89 @@ main :: fn() -> i32 {
 }
 
 #[test]
+fn gpu_rejects_int_wider_than_64_bits_and_float_wider_than_32_bits() {
+    let diag_i128 = check_diagnostics(
+        r#"
+gpu :: use std.gpu
+
+k :: fn.gpu(xs: inout []i128) {
+    i := gpu.globalId(.x)
+    if i < xs.len() { xs[i] = xs[i] + 1 }
+}
+
+main :: fn() -> i64 {
+    a: [4]i128 = [1, 2, 3, 4]
+    gpu.launch(blocks = 1, threads = 4) { k(&a) }
+    return 0
+}
+"#,
+    );
+    assert!(diag_i128.contains("E363"), "expected E363 for i128 in GPU code, got:\n{diag_i128}");
+    assert!(diag_i128.contains("i128"), "expected i128 in diagnostic, got:\n{diag_i128}");
+
+    let diag_f64 = check_diagnostics(
+        r#"
+gpu :: use std.gpu
+
+k :: fn.gpu(xs: inout []f64) {
+    i := gpu.globalId(.x)
+    if i < xs.len() { xs[i] = xs[i] + 1.0 }
+}
+
+main :: fn() -> i64 {
+    b: [4]f64 = [1.0, 2.0, 3.0, 4.0]
+    gpu.launch(blocks = 1, threads = 4) { k(&b) }
+    return 0
+}
+"#,
+    );
+    assert!(diag_f64.contains("E363"), "expected E363 for f64 in GPU code, got:\n{diag_f64}");
+    assert!(diag_f64.contains("f64"), "expected f64 in diagnostic, got:\n{diag_f64}");
+}
+
+#[test]
+fn gpu_supports_comptime_if_guards_f64_without_error() {
+    let val = run_gpu(
+        r#"
+use std.core.assert.{ assert }
+
+scale :: fn.gpu(xs: inout []f32) {
+    i := gpu.globalId(.x)
+    if i < xs.len() {
+        #if gpu.supports(f64) {
+            xs[i] = (xs[i].to(f64) * 3.0).to(f32)
+        } else {
+            xs[i] = xs[i] * 3.0
+        }
+    }
+}
+
+main :: fn() -> i64 {
+    #run {
+        m: gpu.Backend = .metal
+        c: gpu.Backend = .cuda
+        r: gpu.Backend = .rocm
+        w: gpu.Backend = .webgpu
+        assert(m.supports(i64))
+        assert(!m.supports(f64))
+        assert(c.supports(f64))
+        assert(r.supports(f64))
+        assert(!w.supports(i64))
+        assert(!c.supports(i128))
+        assert(!gpu.supports(i128))
+        assert(gpu.target().supports(f32))
+    }
+    a: [4]f32 = [1.0, 2.0, 3.0, 4.0]
+    gpu.launch(blocks = 1, threads = 4) { scale(&a) }
+    return (a[0] + a[1] + a[2] + a[3]).to(i64)
+}
+"#,
+    )
+    .expect("gpu.supports #if guard should compile and run");
+    assert_eq!(val, Value::Int(30));
+}
+
+#[test]
 fn calling_gpu_intrinsic_from_cpu_fn_is_rejected() {
     let report = check_diagnostics(
         "

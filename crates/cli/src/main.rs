@@ -1441,6 +1441,7 @@ fn run_frontend(args: &Args) {
                 let extra = std::env::var("DARK_GPU_AOT_TARGETS").unwrap_or_default();
                 let want_ptx = extra.contains("ptx") || extra.contains("all") || !cfg!(target_os = "macos");
                 let want_gcn = extra.contains("gcn") || extra.contains("all");
+                let want_wgsl = extra.contains("wgsl") || extra.contains("all");
                 let ptx = if want_ptx {
                     "nvptx64-nvidia-cuda"
                         .parse::<dark_lang_features::target::TargetSpec>()
@@ -1459,6 +1460,19 @@ fn run_frontend(args: &Args) {
                 } else {
                     None
                 };
+                let wgsl = if want_wgsl {
+                    match dark_lang_webgpu::wgsl::emit_aot(ctx, module, op, target) {
+                        Ok(w) => Some(w.source),
+                        Err(e) => {
+                            if std::env::var_os("DARK_GPU_DEBUG").is_some() {
+                                eprintln!("[gpu-aot] WGSL emit failed: {e}");
+                            }
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let msl_binary = if cfg!(target_os = "macos")
                     && std::env::var("DARK_GPU_METALLIB").as_deref() == Ok("1")
                 {
@@ -1471,6 +1485,7 @@ fn run_frontend(args: &Args) {
                     msl_binary,
                     ptx,
                     gcn,
+                    wgsl,
                     param_values: s.param_values,
                     param_sources: Vec::new(),
                     buffers: s.buffers,

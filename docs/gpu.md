@@ -212,7 +212,7 @@ Standalone native executables compiled with `dark <file.dk> -o <exe>` run GPU co
    - Runs right after `shaped-schedule` so both explicit `gpu.launch` blocks and auto-offloaded `gpu.run` loops are lowered to calls against `std.gpu.rt` (`@compiler(Gpu.rt.*)`).
    - Embeds compiled GPU shader payloads as read-only globals inside each launch's `KernelArtifact`:
      - **Apple Metal**: Metal Shading Language (`@__dark_gpu_msl_*`), or precompiled binary `.metallib` (`@__dark_gpu_metallib_*`, `mslIsBinary = true`) when `DARK_GPU_METALLIB=1` is set on macOS with Xcode's `xcrun metal` / `xcrun metallib`.
-     - **NVIDIA / AMD**: PTX (`@__dark_gpu_ptx_*`) and AMDGCN (`@__dark_gpu_gcn_*`) emitted via LLVM's NVPTX/AMDGPU backends (enabled automatically for PTX on non-macOS hosts, or controlled via `DARK_GPU_AOT_TARGETS=ptx|gcn|all`).
+     - **NVIDIA / AMD / WebGPU**: PTX (`@__dark_gpu_ptx_*`), AMDGCN (`@__dark_gpu_gcn_*`), and WGSL (`@__dark_gpu_wgsl_*`) emitted at AOT time (PTX enabled automatically on non-macOS hosts, or controlled via `DARK_GPU_AOT_TARGETS=ptx|gcn|wgsl|all`).
    - Outlines a host CPU fallback function (`@__dark_gpu_cpu_k*`) so binaries still execute cleanly when no hardware GPU is available.
 2. **Runtime dispatch (`std.gpu.rt`)**:
    - **macOS (Apple Metal)**: links `Metal.framework` and `libobjc` via `@library("framework:Metal")` and `@library("objc")` and dispatches via `Ptr.cast(@contextless fn.thin(...))`.
@@ -220,4 +220,23 @@ Standalone native executables compiled with `dark <file.dk> -o <exe>` run GPU co
      - Allocates `gpu.Buf` (`gpu.alloc`) with 16 KB page alignment on Apple Silicon so Metal binds it zero-copy via `newBufferWithBytesNoCopy` (skipping both copy-in and copy-out).
      - Maps `gpu.createStream()` / `gpu.destroyStream()` to real `MTLCommandQueue`s and `gpu.launchAsync` / `gpu.isReady` / `gpu.waitOn` to non-blocking `MTLCommandBuffer` tokens.
    - **Linux / Windows (NVIDIA CUDA & AMD ROCm HIP)**: loads `libcuda.so.1` / `nvcuda.dll` (falling back to `libamdhip64.so` / `amdhip64.dll` for AMD GPUs, then CPU fallback if no GPU driver is present), caches the device context and a 64-entry `artifact.id -> function` table, dispatches embedded `@__dark_gpu_ptx_*` / `@__dark_gpu_gcn_*` kernels via `cuLaunchKernel` / `hipModuleLaunchKernel`, and supports `gpu.deviceCount` / `gpu.devices` / `gpu.createStream` / `gpu.destroyStream`.
+
+### Querying GPU Scalar Support (`#if gpu.supports(T)`)
+
+Use `gpu.supports(T)` (shorthand for `gpu.target().supports(T)`), `gpu.Backend.supports(T)`, or runtime `dev.info().supports(T)` to write portable kernels across backends without triggering `E363` (`GpuUnsupportedType`):
+
+```dark
+gpu :: use std.gpu
+
+accumulate :: fn.gpu(xs: inout []f32) {
+    i := gpu.globalId(.x)
+    if i < xs.len() {
+        #if gpu.supports(f64) {
+            xs[i] = (xs[i].to(f64) * 3.0).to(f32)
+        } else {
+            xs[i] = xs[i] * 3.0
+        }
+    }
+}
+```
 

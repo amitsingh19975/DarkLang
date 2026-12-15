@@ -17,6 +17,7 @@ dark-lang-dil = { path = "../dil/" }
 dark-lang-frontend = { path = "../frontend/" }
 dark-lang-gpu-metal = { path = "../gpu-metal/" }
 dark-lang-gpu-native = { path = "../gpu-native/" }
+dark-lang-webgpu = { path = "../webgpu/" }
 dark-lang-clang-import = { path = "../clang-import/" }
 clap.workspace = true
 dark-lang-debugger = { path = "../debugger/", optional = true }

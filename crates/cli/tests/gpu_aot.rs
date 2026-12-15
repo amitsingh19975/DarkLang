@@ -102,4 +102,5 @@ fn gpu_aot_embeds_msl_ptx_and_gcn() {
     assert!(ir.contains("kernel void kernel_main"), "missing MSL kernel_main body");
     assert!(ir.contains("@__dark_gpu_ptx_0"), "missing embedded NVIDIA PTX global");
     assert!(ir.contains("@__dark_gpu_gcn_0"), "missing embedded AMD GCN global");
+    assert!(ir.contains("@__dark_gpu_wgsl_0"), "missing embedded WebGPU WGSL global");
 }

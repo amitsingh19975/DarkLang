@@ -346,6 +346,8 @@ pub enum Problem {
     NoContextHere(String),
     /// A `fn.gpu` function is called outside a GPU context (`fn.gpu` or `gpu.launch`).
     GpuOnly(String),
+    /// An unsupported scalar/vector type is used inside GPU code (`fn.gpu` / `gpu.launch`).
+    GpuUnsupportedType { ty: String, reason: &'static str, help: &'static str },
     /// A run-time value (named) given to a `$` parameter.
     NotCompileTime(String),
     /// An `#ir`'s `..set` that isn't a set of attributes, and why.
@@ -1627,6 +1629,7 @@ impl Walk {
             if c.walk.deferred.is_empty() || (!progressed && !keys.is_empty()) {
                 if c.walk.is_done() && c.walk.problems.is_empty() {
                     c.check_pending_gpu_calls();
+                    c.check_gpu_types();
                     if c.walk.problems.is_empty() {
                         if let Err(wait_keys) = crate::profile::span("fe.check.modes", || c.check_modes()) {
                             return wait_keys;
