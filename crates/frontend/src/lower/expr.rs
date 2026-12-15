@@ -2385,7 +2385,8 @@ impl<'a> FnCx<'a> {
         id: CoreId,
         at: NodeId,
         args: &[Arg],
-    ) -> Result<(), String> {
+        is_async: bool,
+    ) -> Result<Option<Value>, String> {
         let idx_ty = b.index();
         let ptr_ty = b.ptr();
         let c1 = b.const_index(1);
@@ -2562,8 +2563,12 @@ impl<'a> FnCx<'a> {
             None
         };
 
+        let i64_ty = b.i64();
         self.locate_core(b, source, id, at);
         let mut op = b.op("gpu.launch").operands(&operands);
+        if is_async {
+            op = op.result(i64_ty);
+        }
         op.with_region(dark_lang_dil::parser::ir::op::RegionKind::SsaCfg, &[], |b, _| {
             if let Some(sym) = &direct_sym {
                 let mut call = b.op("func.call").attr("callee", Attr::sym(sym));
@@ -2588,8 +2593,22 @@ impl<'a> FnCx<'a> {
             }
             b.op("gpu.terminator").build();
         });
-        op.build();
-        Ok(())
+        let results = op.build();
+        if is_async {
+            let tok_i64 = results
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "`gpu.launchAsync` token result"))?;
+            let tok_ty = self.concrete(self.core.node(id).ty);
+            if let Some(ir_ty) = self.ir(lw, at, tok_ty)?
+                && ir_ty != tok_i64.ty()
+            {
+                return Ok(Some(b.struct_make(ir_ty, &[tok_i64])));
+            }
+            return Ok(Some(tok_i64));
+        }
+        Ok(None)
     }
 
     /// Lowers a call to `f`, returning `(raw_result, callee_returns_ptr)`.
@@ -2606,8 +2625,9 @@ impl<'a> FnCx<'a> {
         let core = self.core;
         let at = core.node(id).at;
         if self.s.well_known.gpu_launch.contains(&f) {
-            self.lower_gpu_launch(lw, b, source, id, at, args)?;
-            return Ok((None, false));
+            let is_async = self.s.well_known.gpu_launch_async.contains(&f);
+            let res = self.lower_gpu_launch(lw, b, source, id, at, args, is_async)?;
+            return Ok((res, false));
         }
         if self.s.well_known.gpu_run == Some(f) {
             self.lower_gpu_run(lw, b, source, id, at, args)?;

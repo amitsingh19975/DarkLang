@@ -220,6 +220,17 @@ static WAIT_ON: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%ready = gpu.is_ready %t`: non-blocking completion poll for an async launch token (`i1`).
+static IS_READY: OpSpec = OpSpec {
+    name: "gpu.is_ready",
+    operands: &[OperandSpec { name: "token", arity: Arity::One, constraint: Constraint::Any, ty: TypeRule::Free }],
+    results: &[ResultSpec { name: "out", ty: TypeRule::I1, constraint: Constraint::Any }],
+    format: "$token attr-dict : type($token)",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 static BARRIER: OpSpec = OpSpec {
     name: "gpu.barrier",
     operands: &[],
@@ -280,7 +291,7 @@ static TERMINATOR: OpSpec = OpSpec {
 fn find(name: &str) -> Option<&'static OpSpec> {
     [
         &THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SUBGROUP_REDUCE, &MMA, &SHUFFLE,
-        &ALLOC, &DEALLOC, &MEMCPY, &CREATE_STREAM, &DESTROY_STREAM, &WAIT, &WAIT_ON, &BARRIER,
+        &ALLOC, &DEALLOC, &MEMCPY, &CREATE_STREAM, &DESTROY_STREAM, &WAIT, &WAIT_ON, &IS_READY, &BARRIER,
         &DEVICE_COUNT, &DEVICE_PROP, &DEVICE_NAME, &TERMINATOR,
     ]
         .into_iter()
@@ -310,6 +321,7 @@ crate::define_dialect_ops!(
         DESTROY_STREAM => "destroy_stream",
         WAIT => "wait",
         WAIT_ON => "wait_on",
+        IS_READY => "is_ready",
         BARRIER => "barrier",
         DEVICE_COUNT => "device_count",
         DEVICE_PROP => "device_prop",
@@ -409,6 +421,7 @@ impl IrDialect for GpuDialect {
             "gpu.destroy_stream",
             "gpu.wait",
             "gpu.wait_on",
+            "gpu.is_ready",
             "gpu.barrier",
             "gpu.device_count",
             "gpu.device_prop",

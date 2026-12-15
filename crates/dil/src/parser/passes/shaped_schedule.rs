@@ -2531,6 +2531,334 @@ fn lower_1d_reduction_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu1DReduct
     ed.erase_op(k.loop_op);
 }
 
+struct Gpu3DKernel {
+    outer_op: OpId,
+    pre_ops: Vec<OpId>,
+    lb0: BoundExpr,
+    ub0: BoundExpr,
+    lb1: BoundExpr,
+    ub1: BoundExpr,
+    lb2: BoundExpr,
+    ub2: BoundExpr,
+    iv0: ValueId,
+    iv1: ValueId,
+    iv2: ValueId,
+    body_ops: Vec<OpId>,
+}
+
+/// Extracts `(lb, ub, expected_yield)` from either `affine.for` (step 1) or unit-step `scf.for`
+/// with no loop results.
+fn loop_bounds_any(ctx: &Context, module: &Module, op: OpId) -> Option<(BoundExpr, BoundExpr, &'static str)> {
+    let name = module.get_string(module.op(op).name);
+    if name == "affine.for" {
+        let (lb, ub, _) = affine_for_bounds(ctx, module, op)?;
+        Some((lb, ub, "affine.yield"))
+    } else if name == "scf.for" {
+        let d = module.op(op);
+        if !d.results.is_empty() || d.operands.len() != 3 {
+            return None;
+        }
+        let step = d.operands[2].value;
+        let step_is_one = match module.value(step).def {
+            ValueDef::OpResult { op: sop, .. } if module.get_string(module.op(sop).name) == "arith.constant" => {
+                int_attr_i64(ctx, module, sop, "value") == Some(1)
+            }
+            _ => false,
+        };
+        if !step_is_one {
+            return None;
+        }
+        Some((BoundExpr::Val(d.operands[0].value), BoundExpr::Val(d.operands[1].value), "scf.yield"))
+    } else {
+        None
+    }
+}
+
+/// Matches a perfectly nested 3D loop (`z` outer, `y` middle, `x` inner; `affine.for` or unit-step
+/// `scf.for`) whose inner body writes each `(z, y, x)` element independently, for 3D `gpu.launch`.
+fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) -> Option<Gpu3DKernel> {
+    let (lb0, ub0, _) = affine_for_bounds(ctx, module, outer_op)?;
+    let oreg = *module.op(outer_op).regions.first()?;
+    if module.region(oreg).blocks.len() != 1 {
+        return None;
+    }
+    let oblk = module.region(oreg).blocks[0];
+    let iv0 = *module.block(oblk).args.first()?;
+    let oops: Vec<OpId> = module.block_ops(oblk).collect();
+    if oops.len() < 2 || module.get_string(module.op(*oops.last()?).name) != "affine.yield" {
+        return None;
+    }
+    let mid_op = oops[oops.len() - 2];
+    let mut pre_ops = oops[..oops.len() - 2].to_vec();
+    for &pop in &pre_ops {
+        let pd = module.op(pop);
+        if !pd.regions.is_empty() {
+            return None;
+        }
+        let pname = module.get_string(pd.name);
+        if pname != "llvm.load" && !is_gpu_safe_pure_op(pname) {
+            return None;
+        }
+        if pd.operands.iter().any(|u| u.value == iv0 || is_defined_inside(module, u.value, outer_op)) {
+            return None;
+        }
+    }
+    let (lb1, ub1, mid_yield) = loop_bounds_any(ctx, module, mid_op)?;
+    let mreg = *module.op(mid_op).regions.first()?;
+    if module.region(mreg).blocks.len() != 1 {
+        return None;
+    }
+    let mblk = module.region(mreg).blocks[0];
+    let iv1 = *module.block(mblk).args.first()?;
+    let mops: Vec<OpId> = module.block_ops(mblk).collect();
+    if mops.len() < 2 || module.get_string(module.op(*mops.last()?).name) != mid_yield {
+        return None;
+    }
+    let inner_op = mops[mops.len() - 2];
+    for &pop in &mops[..mops.len() - 2] {
+        let pd = module.op(pop);
+        if !pd.regions.is_empty() {
+            return None;
+        }
+        let pname = module.get_string(pd.name);
+        if pname != "llvm.load" && !is_gpu_safe_pure_op(pname) {
+            return None;
+        }
+        if pd.operands.iter().any(|u| {
+            u.value == iv0
+                || u.value == iv1
+                || (is_defined_inside(module, u.value, outer_op)
+                    && !matches!(module.value(u.value).def, ValueDef::OpResult { op, .. } if pre_ops.contains(&op)))
+        }) {
+            return None;
+        }
+        pre_ops.push(pop);
+    }
+    let (lb2, ub2, inner_yield) = loop_bounds_any(ctx, module, inner_op)?;
+    let is_hoistable = |b: BoundExpr| match b {
+        BoundExpr::Const(_) => true,
+        BoundExpr::Val(v) => {
+            !is_defined_inside(module, v, outer_op)
+                || matches!(module.value(v).def, ValueDef::OpResult { op, .. } if pre_ops.contains(&op))
+        }
+    };
+    if !is_hoistable(lb1) || !is_hoistable(ub1) || !is_hoistable(lb2) || !is_hoistable(ub2) {
+        return None;
+    }
+    let ireg = *module.op(inner_op).regions.first()?;
+    if module.region(ireg).blocks.len() != 1 {
+        return None;
+    }
+    let iblk = module.region(ireg).blocks[0];
+    let iv2 = *module.block(iblk).args.first()?;
+    let iops: Vec<OpId> = module.block_ops(iblk).collect();
+    if iops.len() < 2 || module.get_string(module.op(*iops.last()?).name) != inner_yield {
+        return None;
+    }
+    let body_ops = iops[..iops.len() - 1].to_vec();
+    let mut nested = Vec::new();
+    if !collect_nested_ops(module, &body_ops, &mut nested) {
+        return None;
+    }
+
+    let mut written: AHashMap<ValueId, Vec<ValueId>> = AHashMap::new();
+    let mut loads: Vec<(ValueId, Vec<ValueId>)> = Vec::new();
+    for &op in &nested {
+        let d = module.op(op);
+        let name = module.get_string(d.name);
+        match name {
+            "affine.store" | "memref.store" => {
+                if d.operands.len() < 3 {
+                    return None;
+                }
+                let root = trace_mem_root(module, d.operands[1].value, outer_op)?;
+                let idxs: Vec<ValueId> = d.operands[2..].iter().map(|u| strip_index_cast(module, u.value)).collect();
+                if let Some(prev) = written.get(&root)
+                    && prev != &idxs
+                {
+                    return None;
+                }
+                written.insert(root, idxs);
+            }
+            "llvm.store" => {
+                if d.operands.len() != 2 {
+                    return None;
+                }
+                let (root, idx) = trace_gep_access(module, d.operands[1].value, outer_op)?;
+                let idxs = vec![idx];
+                if let Some(prev) = written.get(&root)
+                    && prev != &idxs
+                {
+                    return None;
+                }
+                written.insert(root, idxs);
+            }
+            "affine.load" | "memref.load" => {
+                if d.operands.len() < 2 {
+                    return None;
+                }
+                let root = trace_mem_root(module, d.operands[0].value, outer_op)?;
+                let idxs: Vec<ValueId> = d.operands[1..].iter().map(|u| strip_index_cast(module, u.value)).collect();
+                loads.push((root, idxs));
+            }
+            "llvm.load" => {
+                if d.operands.len() != 1 {
+                    return None;
+                }
+                let ptr = d.operands[0].value;
+                if let Some((root, idx)) = trace_gep_access(module, ptr, outer_op) {
+                    loads.push((root, vec![idx]));
+                } else if is_defined_inside(module, ptr, outer_op) {
+                    return None;
+                }
+            }
+            other if is_gpu_safe_pure_op(other) => {}
+            _ => return None,
+        }
+    }
+    if written.is_empty() {
+        return None;
+    }
+    for (root, idxs) in loads {
+        if let Some(widxs) = written.get(&root)
+            && widxs != &idxs
+        {
+            return None;
+        }
+    }
+    Some(Gpu3DKernel {
+        outer_op,
+        pre_ops,
+        lb0,
+        ub0,
+        lb1,
+        ub1,
+        lb2,
+        ub2,
+        iv0,
+        iv1,
+        iv2,
+        body_ops,
+    })
+}
+
+fn lower_3d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu3DKernel) {
+    let loc = ed.module().op(k.outer_op).loc;
+    ed.set_loc(loc);
+
+    let idx_ty = ctx.intern_type(Type::Index);
+    let i1_ty = ctx.intern_type(Type::Integer(1));
+    let mut pre_remap: AHashMap<ValueId, ValueId> = AHashMap::new();
+    for &pop in &k.pre_ops {
+        let (pname, poperands, pres_tys, porig_res, pattrs, ploc) = {
+            let m = ed.module();
+            let d = m.op(pop);
+            let name = m.get_string(d.name).to_owned();
+            let operands: Vec<ValueId> = d.operands.iter().map(|u| pre_remap.get(&u.value).copied().unwrap_or(u.value)).collect();
+            let res_tys: Vec<TypeId> = d.results.iter().map(|&(v, _)| m.value(v).ty).collect();
+            let orig_res: Vec<ValueId> = d.results.iter().map(|&(v, _)| v).collect();
+            let mut attrs = Vec::new();
+            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                for &(ak, av) in items {
+                    attrs.push((m.get_string(ak).to_owned(), av));
+                }
+            }
+            (name, operands, res_tys, orig_res, attrs, d.loc)
+        };
+        ed.set_loc(ploc);
+        let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> = pattrs.iter().map(|(ak, av)| (ak.as_str(), *av)).collect();
+        let nop = ed.create_op_before(ctx, k.outer_op, &pname, &poperands, &pres_tys, &attr_refs);
+        let nres: Vec<ValueId> = ed.module().op(nop).results.iter().map(|&(v, _)| v).collect();
+        for (o, n) in porig_res.into_iter().zip(nres.into_iter()) {
+            pre_remap.insert(o, n);
+        }
+    }
+    ed.set_loc(loc);
+    let remap_bound = |b: BoundExpr| match b {
+        BoundExpr::Const(n) => BoundExpr::Const(n),
+        BoundExpr::Val(v) => BoundExpr::Val(pre_remap.get(&v).copied().unwrap_or(v)),
+    };
+    let lb0 = remap_bound(k.lb0).materialize(ed, ctx, k.outer_op);
+    let ub0 = remap_bound(k.ub0).materialize(ed, ctx, k.outer_op);
+    let lb1 = remap_bound(k.lb1).materialize(ed, ctx, k.outer_op);
+    let ub1 = remap_bound(k.ub1).materialize(ed, ctx, k.outer_op);
+    let lb2 = remap_bound(k.lb2).materialize(ed, ctx, k.outer_op);
+    let ub2 = remap_bound(k.ub2).materialize(ed, ctx, k.outer_op);
+    let c1 = emit_index_const_before(ed, ctx, k.outer_op, 1);
+    let c4 = emit_index_const_before(ed, ctx, k.outer_op, 4);
+    let c8 = emit_index_const_before(ed, ctx, k.outer_op, 8);
+
+    let ugt = ed.module().intern_string("ugt");
+    let ugt_attr = ctx.intern_attr(AttrValue::Str(ugt, TokenSpanIndex::INVALID));
+    let h0 = emit_before_val(ed, ctx, k.outer_op, "arith.cmpi", &[ub0, lb0], i1_ty, &[("predicate", ugt_attr)]);
+    let h1 = emit_before_val(ed, ctx, k.outer_op, "arith.cmpi", &[ub1, lb1], i1_ty, &[("predicate", ugt_attr)]);
+    let h2 = emit_before_val(ed, ctx, k.outer_op, "arith.cmpi", &[ub2, lb2], i1_ty, &[("predicate", ugt_attr)]);
+    let h01 = emit_before_val(ed, ctx, k.outer_op, "arith.andi", &[h0, h1], i1_ty, &[]);
+    let has_work = emit_before_val(ed, ctx, k.outer_op, "arith.andi", &[h01, h2], i1_ty, &[]);
+
+    let raw_z = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[ub0, lb0], idx_ty, &[]);
+    let raw_y = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[ub1, lb1], idx_ty, &[]);
+    let raw_x = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[ub2, lb2], idx_ty, &[]);
+    let trip_z = emit_before_val(ed, ctx, k.outer_op, "arith.select", &[has_work, raw_z, c1], idx_ty, &[]);
+    let trip_y = emit_before_val(ed, ctx, k.outer_op, "arith.select", &[has_work, raw_y, c1], idx_ty, &[]);
+    let trip_x = emit_before_val(ed, ctx, k.outer_op, "arith.select", &[has_work, raw_x, c1], idx_ty, &[]);
+    let bz = emit_before_val(ed, ctx, k.outer_op, "arith.minui", &[trip_z, c4], idx_ty, &[]);
+    let by = emit_before_val(ed, ctx, k.outer_op, "arith.minui", &[trip_y, c8], idx_ty, &[]);
+    let bx = emit_before_val(ed, ctx, k.outer_op, "arith.minui", &[trip_x, c8], idx_ty, &[]);
+    let bz_m1 = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[bz, c1], idx_ty, &[]);
+    let by_m1 = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[by, c1], idx_ty, &[]);
+    let bx_m1 = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[bx, c1], idx_ty, &[]);
+    let num_z = emit_before_val(ed, ctx, k.outer_op, "arith.addi", &[trip_z, bz_m1], idx_ty, &[]);
+    let num_y = emit_before_val(ed, ctx, k.outer_op, "arith.addi", &[trip_y, by_m1], idx_ty, &[]);
+    let num_x = emit_before_val(ed, ctx, k.outer_op, "arith.addi", &[trip_x, bx_m1], idx_ty, &[]);
+    let gz = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_z, bz], idx_ty, &[]);
+    let gy = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_y, by], idx_ty, &[]);
+    let gx = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_x, bx], idx_ty, &[]);
+
+    let buffers = collect_gpu_buffers(ed, ctx, k.outer_op, k.outer_op, &k.body_ops);
+    let mut launch_ops = vec![gx, gy, gz, bx, by, bz];
+    launch_ops.extend_from_slice(&buffers);
+    let launch = ed.create_op_before(ctx, k.outer_op, "gpu.launch", &launch_ops, &[], &[]);
+    let (_, lblk) = ed.create_region(launch, RegionKind::SsaCfg, &[]);
+
+    let dx = ed.module().intern_string("x");
+    let dy = ed.module().intern_string("y");
+    let dz = ed.module().intern_string("z");
+    let dx_attr = ctx.intern_attr(AttrValue::Str(dx, TokenSpanIndex::INVALID));
+    let dy_attr = ctx.intern_attr(AttrValue::Str(dy, TokenSpanIndex::INVALID));
+    let dz_attr = ctx.intern_attr(AttrValue::Str(dz, TokenSpanIndex::INVALID));
+    let gid_x = emit_at_val(ed, ctx, lblk, "gpu.global_id", &[], idx_ty, &[("dim", dx_attr)]);
+    let gid_y = emit_at_val(ed, ctx, lblk, "gpu.global_id", &[], idx_ty, &[("dim", dy_attr)]);
+    let gid_z = emit_at_val(ed, ctx, lblk, "gpu.global_id", &[], idx_ty, &[("dim", dz_attr)]);
+    let z_val = emit_at_val(ed, ctx, lblk, "arith.addi", &[lb0, gid_z], idx_ty, &[]);
+    let y_val = emit_at_val(ed, ctx, lblk, "arith.addi", &[lb1, gid_y], idx_ty, &[]);
+    let x_val = emit_at_val(ed, ctx, lblk, "arith.addi", &[lb2, gid_x], idx_ty, &[]);
+
+    let ult = ed.module().intern_string("ult");
+    let ult_attr = ctx.intern_attr(AttrValue::Str(ult, TokenSpanIndex::INVALID));
+    let ok_z = emit_at_val(ed, ctx, lblk, "arith.cmpi", &[z_val, ub0], i1_ty, &[("predicate", ult_attr)]);
+    let ok_y = emit_at_val(ed, ctx, lblk, "arith.cmpi", &[y_val, ub1], i1_ty, &[("predicate", ult_attr)]);
+    let ok_x = emit_at_val(ed, ctx, lblk, "arith.cmpi", &[x_val, ub2], i1_ty, &[("predicate", ult_attr)]);
+    let ok_zy = emit_at_val(ed, ctx, lblk, "arith.andi", &[ok_z, ok_y], i1_ty, &[]);
+    let ok_zyx = emit_at_val(ed, ctx, lblk, "arith.andi", &[ok_zy, ok_x], i1_ty, &[]);
+    let inb = emit_at_val(ed, ctx, lblk, "arith.andi", &[has_work, ok_zyx], i1_ty, &[]);
+
+    let lreg = ed.module().block(lblk).parent;
+    let iblk = ed.create_block(lreg, Some(lblk), &[]);
+    let done_blk = ed.create_block(lreg, Some(iblk), &[]);
+    ed.create_op_at(ctx, Place::End(lblk), "cf.cond_br", &[inb], &[], &[], &[(iblk, &[]), (done_blk, &[])]);
+
+    let mut remap: AHashMap<ValueId, ValueId> = pre_remap;
+    remap.insert(k.iv0, z_val);
+    remap.insert(k.iv1, y_val);
+    remap.insert(k.iv2, x_val);
+    clone_kernel_body_ops(ed, ctx, &k.body_ops, iblk, &mut remap);
+
+    ed.create_op_at(ctx, Place::End(iblk), "cf.br", &[], &[], &[], &[(done_blk, &[])]);
+    ed.create_op_at(ctx, Place::End(done_blk), "gpu.terminator", &[], &[], &[], &[]);
+    ed.erase_op(k.outer_op);
+}
+
 fn schedule_func_nests(
     ed: &mut Editor<'_>,
     ctx: &Context,
@@ -2576,6 +2904,11 @@ fn schedule_func_nests(
             continue;
         }
         if explicit_gpu {
+            if let Some(k3d) = match_gpu_3d_affine_kernel(ctx, ed.module(), loop_op) {
+                lower_3d_kernel_to_gpu(ed, ctx, &k3d);
+                gpu_launches += 1;
+                continue;
+            }
             if let Some(k2d) = match_gpu_2d_affine_kernel(ctx, ed.module(), loop_op) {
                 lower_2d_kernel_to_gpu(ed, ctx, &k2d);
                 gpu_launches += 1;

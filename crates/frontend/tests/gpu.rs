@@ -658,3 +658,115 @@ main :: fn() -> i32 {
     assert!(ir.contains("gpu.launch"), "expected gpu.launch in IR:\n{ir}");
     assert!(ir.contains("gpu.all_reduce"), "expected gpu.all_reduce in IR:\n{ir}");
 }
+
+#[test]
+fn gpu_run_offloads_3d_tensor_iter_for_loop() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+main :: fn() -> i32 {
+    // 3D tensor of shape [2, 3, 4] (24 elements)
+    d: usize = 2
+    h: usize = 3
+    w: usize = 4
+    a: [24]f32 = [
+        1.0, 2.0, 3.0, 4.0,   5.0, 6.0, 7.0, 8.0,   9.0, 10.0, 11.0, 12.0,
+        1.0, 2.0, 3.0, 4.0,   5.0, 6.0, 7.0, 8.0,   9.0, 10.0, 11.0, 12.0,
+    ]
+    b: [24]f32 = [
+        1.0, 1.0, 1.0, 1.0,   1.0, 1.0, 1.0, 1.0,   1.0, 1.0, 1.0, 1.0,
+        2.0, 2.0, 2.0, 2.0,   2.0, 2.0, 2.0, 2.0,   2.0, 2.0, 2.0, 2.0,
+    ]
+    res: [24]f32 = [
+        0.0, 0.0, 0.0, 0.0,   0.0, 0.0, 0.0, 0.0,   0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,   0.0, 0.0, 0.0, 0.0,   0.0, 0.0, 0.0, 0.0,
+    ]
+    sa := a.asSlice()
+    sb := b.asSlice()
+    sr := res.asSlice()
+    gpu.run {
+        for z in 0usize..d {
+            for y in 0usize..h {
+                for x in 0usize..w {
+                    idx := (z * h + y) * w + x
+                    sr[idx] = sa[idx] * 2.0 + sb[idx]
+                }
+            }
+        }
+    }
+    // sum(a) = 2 * 78 = 156; 2 * sum(a) = 312; sum(b) = 12*1 + 12*2 = 36 => 348
+    total: f32 = 0.0
+    for v in res { total = total + v }
+    return total.to(i32)
+}
+",
+    )
+    .expect("gpu_run 3d tensor iter for loop");
+    assert_eq!(val, Value::Int(348));
+    assert!(
+        ir.contains("gpu.launch")
+            && ir.contains("dim = \"x\"")
+            && ir.contains("dim = \"y\"")
+            && ir.contains("dim = \"z\"")
+            && ir.contains("buffers("),
+        "expected 3D gpu.launch with x/y/z dims and buffers(...) in IR:\n{ir}"
+    );
+}
+
+#[test]
+fn gpu_launch_async_token_and_buf_slice() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+main :: fn() -> i32 {
+    host: [6]i32 = [1, 2, 3, 4, 5, 6]
+    dev := gpu.Buf(i32).fromSlice(host.asSlice())
+    sub := dev.slice(1, 5)
+    tok := gpu.launchAsync(blocks = 1, threads = 4) {
+        i := gpu.globalId(.x)
+        sub[i] = sub[i] * 10
+    }
+    tok.wait()
+    res: [6]i32 = [0, 0, 0, 0, 0, 0]
+    dst := res.asSlice()
+    dev.download(&dst)
+    // [1, 20, 30, 40, 50, 6] => sum = 147
+    return res[0] + res[1] + res[2] + res[3] + res[4] + res[5]
+}
+",
+    )
+    .expect("gpu_launch_async");
+    assert_eq!(val, Value::Int(147));
+    assert!(ir.contains("gpu.launch") && ir.contains("gpu.wait_on"), "expected async gpu.launch + gpu.wait_on:\n{ir}");
+}
+
+#[test]
+fn gpu_launch_async_integrates_with_std_async_run() {
+    let got = run_gpu(
+        "
+async :: use std.async
+
+main :: fn() -> i32 {
+    return async.run {
+        a: [4]i32 = [1, 2, 3, 4]
+        b: [4]i32 = [10, 20, 30, 40]
+        sa := a.asSlice()
+        sb := b.asSlice()
+        s1 := gpu.Stream.new()
+        s2 := gpu.Stream.new()
+        t1 := gpu.launchAsync(blocks = 1, threads = 4, stream = s1) {
+            i := gpu.globalId(.x)
+            sa[i] = sa[i] * 2
+        }
+        t2 := gpu.launchAsync(blocks = 1, threads = 4, stream = s2) {
+            i := gpu.globalId(.x)
+            sb[i] = sb[i] + 1
+        }
+        toks: [2]gpu.Token = [t1, t2]
+        gpu.waitAll(toks.asSlice())
+        // sum(a) = 2+4+6+8 = 20; sum(b) = 11+21+31+41 = 104 => 124
+        return a[0] + a[1] + a[2] + a[3] + b[0] + b[1] + b[2] + b[3]
+    }
+}
+",
+    );
+    assert_eq!(got, Ok(Value::Int(124)));
+}

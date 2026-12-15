@@ -127,6 +127,11 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             return Ok(Some(Flow::Next));
         }
         GpuOp::DESTROY_STREAM | GpuOp::WAIT | GpuOp::WAIT_ON => return Ok(Some(Flow::Next)),
+        GpuOp::IS_READY => {
+            // Synchronous / already-completed launches report ready immediately.
+            frame.set(op, 0, Value::Int(1))?;
+            return Ok(Some(Flow::Next));
+        }
         GpuOp::DEVICE_COUNT => {
             frame.set(op, 0, Value::Int(frame.vm.gpu_device_count() as i64))?;
             return Ok(Some(Flow::Next));

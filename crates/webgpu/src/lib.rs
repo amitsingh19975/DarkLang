@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use dark_lang_dil::vm::{
     Vm,
-    gpu::{Device, Kernel},
+    gpu::{Device, DeviceBackend, DeviceInfo, DeviceKind, Kernel},
 };
 use dark_lang_features::target::TargetSpec;
 
@@ -32,6 +32,7 @@ struct Gpu {
     has_f16: bool,
     /// The device has cooperative matrices (the matrix units: simdgroup matrices on Apple, cooperative matrices on Vulkan).
     has_coop: bool,
+    device_info: DeviceInfo,
     pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
 }
 
@@ -74,7 +75,43 @@ fn probe() -> Option<Gpu> {
     }))
     .ok()?;
     let target: TargetSpec = target_of(info.backend).parse().ok()?;
-    Some(Gpu { device, queue, target, limits, subgroup_min, has_f16, has_coop, pipelines: Mutex::new(HashMap::new()) })
+    let backend = match info.backend {
+        wgpu::Backend::Metal => DeviceBackend::Metal,
+        wgpu::Backend::Vulkan => DeviceBackend::Vulkan,
+        _ => DeviceBackend::WebGpu,
+    };
+    let kind = match info.device_type {
+        wgpu::DeviceType::DiscreteGpu => DeviceKind::Discrete,
+        wgpu::DeviceType::IntegratedGpu => DeviceKind::Integrated,
+        wgpu::DeviceType::VirtualGpu => DeviceKind::Virtual,
+        wgpu::DeviceType::Cpu => DeviceKind::Cpu,
+        _ => DeviceKind::Unknown,
+    };
+    let device_info = DeviceInfo {
+        name: info.name,
+        backend,
+        kind,
+        unified_memory: kind == DeviceKind::Integrated,
+        total_memory: limits.max_buffer_size,
+        max_threads_per_block: limits.max_compute_invocations_per_workgroup,
+        max_block_dim: [
+            limits.max_compute_workgroup_size_x,
+            limits.max_compute_workgroup_size_y,
+            limits.max_compute_workgroup_size_z,
+        ],
+        max_grid_dim: [
+            limits.max_compute_workgroups_per_dimension,
+            limits.max_compute_workgroups_per_dimension,
+            limits.max_compute_workgroups_per_dimension,
+        ],
+        shared_mem_per_block: limits.max_compute_workgroup_storage_size,
+        subgroup_size: subgroup_min.unwrap_or(32),
+        compute_units: 1,
+        has_f16,
+        has_f64: false,
+        has_mma: has_coop,
+    };
+    Some(Gpu { device, queue, target, limits, subgroup_min, has_f16, has_coop, device_info, pipelines: Mutex::new(HashMap::new()) })
 }
 
 impl WebGpu {
@@ -93,6 +130,10 @@ impl Device for WebGpu {
             return Ok(false);
         };
         gpu.run(kernel)
+    }
+
+    fn info(&self) -> DeviceInfo {
+        self.gpu().map(|g| g.device_info.clone()).unwrap_or_default()
     }
 }
 

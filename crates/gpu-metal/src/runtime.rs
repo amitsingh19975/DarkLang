@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
 
-use dark_lang_dil::vm::gpu::{Device, Kernel};
+use dark_lang_dil::vm::gpu::{Device, DeviceBackend, DeviceInfo, DeviceKind, Kernel};
 use dark_lang_features::target::TargetSpec;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -63,6 +63,34 @@ impl Device for Metal {
         match self.gpu() {
             Some(gpu) => gpu.run(kernel),
             None => Ok(false),
+        }
+    }
+
+    fn info(&self) -> DeviceInfo {
+        let Some(gpu) = self.gpu() else {
+            return DeviceInfo::default();
+        };
+        let d = &gpu.device;
+        let unified = d.hasUnifiedMemory();
+        let max_tg = d.maxThreadsPerThreadgroup();
+        let max_x = (max_tg.width as u32).max(1);
+        let max_y = (max_tg.height as u32).max(1);
+        let max_z = (max_tg.depth as u32).max(1);
+        DeviceInfo {
+            name: d.name().to_string(),
+            backend: DeviceBackend::Metal,
+            kind: if unified { DeviceKind::Integrated } else { DeviceKind::Discrete },
+            unified_memory: unified,
+            total_memory: d.recommendedMaxWorkingSetSize(),
+            max_threads_per_block: max_x,
+            max_block_dim: [max_x, max_y, max_z],
+            max_grid_dim: [u32::MAX, u32::MAX, u32::MAX],
+            shared_mem_per_block: d.maxThreadgroupMemoryLength() as u32,
+            subgroup_size: 32,
+            compute_units: 1,
+            has_f16: true,
+            has_f64: false,
+            has_mma: true,
         }
     }
 }

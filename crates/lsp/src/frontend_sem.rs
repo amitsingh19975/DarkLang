@@ -2564,6 +2564,7 @@ fn keyword_flavour_items(recv: &str) -> Option<Vec<CompletionItem>> {
     let kw = &recv[start..];
     let entries: &[(&str, &str, &str)] = match kw {
         "fn" => &[
+            ("gpu", "GPU-only function (`fn.gpu(...)`)", "Declares a GPU-only function callable inside `fn.gpu` or `gpu.launch` that may call `gpu.*` device intrinsics."),
             ("op", "Operator function (`+ :: fn.op(...)`)", "Declares an infix or prefix operator overload."),
             ("trait", "Compile-time trait function (`Name :: fn.trait(...)`)", "Declares a procedural trait registering requirements via `Requires($T)`."),
             ("ident", "Identifier resolver (`fn.ident`)", "Declares a compile-time custom identifier resolver."),

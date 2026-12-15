@@ -46,6 +46,7 @@
 //! ```
 
 use.syntax std.core.syntax
+async :: use std.async
 use std.core.assert.{ assert }
 use std.core.base
 use std.core.mem.{ sizeOf, zeroed }
@@ -372,6 +373,82 @@ extend Stream {
     }
 }
 
+/// Completion token returned by [`launchAsync`] and awaited via [`Token.wait`] or [`waitOn`].
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// launchAndWait :: fn(xs: inout []f32) {
+///     tok := gpu.launchAsync(blocks = 1, threads = xs.len()) {
+///         i := gpu.globalId(.x)
+///         if i < xs.len() {
+///             xs[i] = xs[i] + 1.0
+///         }
+///     }
+///     tok.wait()
+/// }
+/// ```
+Token :: struct {
+    @private(file)
+    raw: i64,
+}
+
+extend Token {
+    /// Non-blocking check returning `true` if the associated GPU launch has completed.
+    @inline
+    isReady :: fn(in self) -> bool {
+        return #ir(%t = self.raw) -> bool {
+            %r = gpu.is_ready %t : i64
+            scf.yield %r : i1
+        }
+    }
+
+    /// Waits until the launch associated with this token has completed.
+    ///
+    /// Inside `std.async.run` / `std.async.scope`, yields cooperatively to other
+    /// async tasks while the GPU kernel is still running; outside an async runtime,
+    /// blocks directly via `gpu.wait_on`.
+    @inline
+    wait :: fn(in self) {
+        waitOn(self)
+    }
+}
+
+/// Waits until the asynchronous GPU launch identified by `token` has completed.
+///
+/// Cooperatively suspends the current coroutine when running inside `std.async.run`.
+///
+/// # Examples
+///
+/// ```dark check
+/// gpu :: use std.gpu
+///
+/// awaitToken :: fn(tok: in gpu.Token) {
+///     gpu.waitOn(tok)
+/// }
+/// ```
+@inline
+waitOn :: fn(token: in Token) {
+    if async.isActive() {
+        while !token.isReady() {
+            async.yieldNow()
+        }
+    }
+    #ir(%t = token.raw) -> () {
+        gpu.wait_on %t
+    }
+}
+
+/// Waits until every GPU launch in `tokens` has completed (cooperatively inside `std.async.run`).
+@inline
+waitAll :: fn(tokens: in Slice(Token)) {
+    for i in 0usize..tokens.len() {
+        waitOn(tokens[i])
+    }
+}
+
 /// Blocks until every prior GPU launch has finished.
 ///
 /// # Examples
@@ -467,6 +544,10 @@ extend Buf($T) {
         .some(p) => unsafe { Slice(T).fromRaw(p, self.len) },
         .none => Slice(T).empty(),
     }
+
+    /// Borrows a sub-range `[start, end)` of this buffer as a typed [`Slice`].
+    @inline
+    slice :: fn(in self, start: usize, end: usize) -> Slice(T) = self.asSlice().slice(start, end)
 
     /// Copies elements from `src` into this GPU buffer (lengths must match).
     @inline
@@ -570,6 +651,39 @@ launch :: fn(
     body: move fn(),
 ) {
     body()
+}
+
+/// Launches a 1D grid asynchronously and returns a [`Token`] for [`waitOn`].
+@compiler(Gpu.launchAsync)
+launchAsync :: fn(blocks: usize, threads: usize, body: move fn()) -> Token {
+    body()
+    return .{ raw = 0 }
+}
+
+/// Launches a 3D grid asynchronously and returns a [`Token`] for [`waitOn`].
+@compiler(Gpu.launchAsync)
+launchAsync :: fn(blocks: (usize, usize, usize), threads: (usize, usize, usize), body: move fn()) -> Token {
+    body()
+    return .{ raw = 0 }
+}
+
+/// Launches a 1D grid asynchronously on a [`Stream`] and returns a [`Token`].
+@compiler(Gpu.launchAsync)
+launchAsync :: fn(blocks: usize, threads: usize, stream: in Stream, body: move fn()) -> Token {
+    body()
+    return .{ raw = 0 }
+}
+
+/// Launches a 3D grid asynchronously on a [`Stream`] and returns a [`Token`].
+@compiler(Gpu.launchAsync)
+launchAsync :: fn(
+    blocks: (usize, usize, usize),
+    threads: (usize, usize, usize),
+    stream: in Stream,
+    body: move fn(),
+) -> Token {
+    body()
+    return .{ raw = 0 }
 }
 
 /// Runs a host scope of GPU work and waits for all launched kernels to complete.

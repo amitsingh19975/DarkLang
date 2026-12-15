@@ -296,6 +296,8 @@ pub struct WellKnownBindings {
     pub uninit_as_out_slice: Option<EntityId>,
     /// `@compiler(Gpu.launch)`: kernel launch overloads in `std.gpu`.
     pub gpu_launch: Vec<EntityId>,
+    /// `@compiler(Gpu.launchAsync)`: async kernel launch overloads returning `gpu.Token`.
+    pub gpu_launch_async: Vec<EntityId>,
     /// `@compiler(Gpu.run)`: GPU execution scope wrapper in `std.gpu`.
     pub gpu_run: Option<EntityId>,
     pub meta: MetaBindings,
@@ -880,6 +882,16 @@ impl Session {
 
     pub(crate) fn register_binding(&mut self, path: String, id: EntityId) {
         if path == "Gpu.launch" {
+            if !self.well_known.gpu_launch.contains(&id) {
+                self.well_known.gpu_launch.push(id);
+            }
+            self.bindings.entry(path).or_insert(id);
+            return;
+        }
+        if path == "Gpu.launchAsync" {
+            if !self.well_known.gpu_launch_async.contains(&id) {
+                self.well_known.gpu_launch_async.push(id);
+            }
             if !self.well_known.gpu_launch.contains(&id) {
                 self.well_known.gpu_launch.push(id);
             }

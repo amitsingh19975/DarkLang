@@ -293,7 +293,13 @@ impl DkAnalysis {
                 let ent = *frontend.session.entities.get(eid);
                 if ent.file != file
                     && ent.owner.is_none()
-                    && matches!(ent.kind, EntityKind::Function(dark_lang_frontend::units::entity::Flavour::Plain))
+                    && matches!(
+                        ent.kind,
+                        EntityKind::Function(
+                            dark_lang_frontend::units::entity::Flavour::Plain
+                                | dark_lang_frontend::units::entity::Flavour::Gpu
+                        )
+                    )
                     && visible.contains(&ent.file)
                 {
                     header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));

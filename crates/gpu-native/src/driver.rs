@@ -249,6 +249,29 @@ impl Device for Cuda {
         ptx.push(0);
         gpu.api.run(kernel, &compiled, &ptx)
     }
+
+    fn info(&self) -> dark_lang_dil::vm::gpu::DeviceInfo {
+        let name = self
+            .gpu()
+            .map(|g| format!("NVIDIA CUDA ({})", g.target.cpu))
+            .unwrap_or_else(|| String::from("NVIDIA CUDA"));
+        dark_lang_dil::vm::gpu::DeviceInfo {
+            name,
+            backend: dark_lang_dil::vm::gpu::DeviceBackend::Cuda,
+            kind: dark_lang_dil::vm::gpu::DeviceKind::Discrete,
+            unified_memory: false,
+            total_memory: 0,
+            max_threads_per_block: 1024,
+            max_block_dim: [1024, 1024, 64],
+            max_grid_dim: [u32::MAX, 65535, 65535],
+            shared_mem_per_block: 49152,
+            subgroup_size: 32,
+            compute_units: 1,
+            has_f16: true,
+            has_f64: true,
+            has_mma: true,
+        }
+    }
 }
 
 // ── HIP ──────────────────────────────────────────────────────────────────────
@@ -338,6 +361,29 @@ impl Device for Hip {
         }
         let image = link(&crate::object(&compiled, &compiled.cpu)?)?;
         gpu.api.run(kernel, &compiled, &image)
+    }
+
+    fn info(&self) -> dark_lang_dil::vm::gpu::DeviceInfo {
+        let name = self
+            .gpu()
+            .map(|g| format!("AMD ROCm ({})", g.target.cpu))
+            .unwrap_or_else(|| String::from("AMD ROCm"));
+        dark_lang_dil::vm::gpu::DeviceInfo {
+            name,
+            backend: dark_lang_dil::vm::gpu::DeviceBackend::Rocm,
+            kind: dark_lang_dil::vm::gpu::DeviceKind::Discrete,
+            unified_memory: false,
+            total_memory: 0,
+            max_threads_per_block: 1024,
+            max_block_dim: [1024, 1024, 64],
+            max_grid_dim: [u32::MAX, 65535, 65535],
+            shared_mem_per_block: 65536,
+            subgroup_size: 64,
+            compute_units: 1,
+            has_f16: true,
+            has_f64: true,
+            has_mma: true,
+        }
     }
 }
 
