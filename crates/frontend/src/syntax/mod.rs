@@ -1,4 +1,5 @@
 pub mod forms;
+pub mod highlight;
 pub mod lex;
 pub mod ops;
 pub mod parse;

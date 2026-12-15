@@ -79,6 +79,9 @@ pub(super) fn gep_offset(
 use super::LlvmOp;
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
+    if frame.op_name() == "llvm.intr.debugtrap" {
+        return Ok(Some(Flow::Next));
+    }
     if frame.op_name() == "llvm.intr.memcpy" {
         let dst = address(frame, op, 0)?;
         let src = address(frame, op, 1)?;

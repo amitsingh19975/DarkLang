@@ -632,9 +632,18 @@ impl<'a> Desugarer<'a> {
         }
     }
 
+    fn local_ident(&self, decl: NodeId) -> Option<IdentifierId> {
+        let id = match self.tree.kind(decl) {
+            K::Var | K::Const => self.ident(self.tree.child(decl, 1)),
+            _ => self.ident(decl),
+        };
+        id.filter(|&i| i != self.s.common.wildcard)
+    }
+
     pub(super) fn local(&mut self, decl: NodeId, ty: TypeId) -> LocalId {
         let at = self.expansion_at.unwrap_or(decl);
-        self.locals.push(Local { ty, assigned: false, at });
+        let name = self.local_ident(decl);
+        self.locals.push(Local { ty, assigned: false, at, name });
         let id = LocalId(self.locals.len() as u32 - 1);
         self.local_of.push((self.current_scope, decl, id));
         id
@@ -643,7 +652,7 @@ impl<'a> Desugarer<'a> {
     /// A local nothing names (a `match`'s subject, an iterator).
     pub(super) fn hidden(&mut self, at: NodeId, ty: TypeId, assigned: bool) -> LocalId {
         let at = self.expansion_at.unwrap_or(at);
-        self.locals.push(Local { ty, assigned, at });
+        self.locals.push(Local { ty, assigned, at, name: None });
         LocalId(self.locals.len() as u32 - 1)
     }
 

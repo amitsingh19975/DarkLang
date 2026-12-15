@@ -1,6 +1,6 @@
 //! Built-in composable build plugins (`std.build.plugin`).
 //!
-//! Each standard Dark CLI subcommand (`build`, `run`, `check`, `test`, `doc`) is an ordinary
+//! Each standard Dark CLI subcommand (`build`, `run`, `check`, `test`, `doc`, `fmt`, `debug`) is an ordinary
 //! [`Plugin`] that registers its command and parses its own `std.cli` options (embedding shared
 //! [`BuildFlags`] via `using base: BuildFlags = .{}` where appropriate).
 //!
@@ -25,8 +25,9 @@ use std.core.str.{ str }
 cli :: use std.cli
 use std.build.workspace.{
     Workspace, Plugin, CommandContext, BuildFlags, Artifact, FmtOptions, DocFormat, DocOptions, TestOptions,
-    Job, runTestSuite, runBinary, fail, findArtifact, resolveOutPath, unknownArtifactMessage,
+    Job, Command, projectRoot, runTestSuite, runBinary, fail, findArtifact, resolveOutPath, unknownArtifactMessage,
 }
+use std.path.{ Path }
 use std.collections.{ Vec }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -439,4 +440,105 @@ extend FmtPlugin: Plugin {
         w: inout Workspace,
         ctx: CommandContext,
     ) -> i32 = runFmtCommand(&w, ctx, self)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `debug` Plugin
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// CLI options for `dark debug`.
+DebugCmdFlags :: struct {
+    /// Start a Debug Adapter Protocol (DAP) JSON-RPC server over stdin/stdout (for Neovim/VS Code/Zed).
+    dap: bool = false,
+    /// Enable VM memory safety checking (`--check-memory`).
+    checkMemory: bool = false,
+    /// Entry function to debug (defaults to `main`).
+    function: Option(str) = .none,
+    /// Target executable name or `.dk` file to debug.
+    #[cli.pos]
+    name: Option(str) = .none,
+}
+
+/// Built-in plugin providing the `dark debug` subcommand (interactive TUI or `--dap` server).
+///
+/// Defaults can be configured directly in `build.dk`:
+/// `w.plugin(b.DebugPlugin.{ checkMemory = true })`.
+DebugPlugin :: struct {
+    /// Start in DAP server mode by default when `--dap` is not passed on the command line.
+    dap: bool = false,
+    /// Enable VM memory safety checking by default.
+    checkMemory: bool = false,
+    /// Default entry function to debug.
+    entryFunction: str = "main",
+}
+
+/// Ready-to-use `debug` plugin instance (`w.plugin(b.plugin.debug)`).
+debug :: DebugPlugin.{}
+
+@private
+runDebugCommand :: fn(w: inout Workspace, ctx: CommandContext, defaults: DebugPlugin) -> i32 {
+    flags := cli.parse(DebugCmdFlags, ctx.args, .{
+        name = "dark debug",
+        about = "Debug a Dark project interactively or over DAP (--dap)",
+    }) ?? { |err| return cli.report(err) }
+
+    if !w.ensureDefaultArtifact() {
+        return 1
+    }
+
+    root := Path.new(projectRoot())
+    entryPath := match flags.name {
+        .some(n) if n.endsWith(".dk") => root.join(Path.new(n)),
+        _ => {
+            targetName := match flags.name {
+                .some(n) => n,
+                .none => if !w.chosen.isEmpty() {
+                    w.chosen
+                } else if w.artifacts.len() == 1 {
+                    w.artifacts[0].name
+                } else {
+                    fail("multiple executables declared; pass a name to `dark debug <name>` or set `w.defaultRun(...)`")
+                    return 1
+                },
+            }
+            idx := findArtifact(w.artifacts.asSlice(), targetName) ?? {
+                msg := unknownArtifactMessage(targetName, w.artifacts.asSlice())
+                fail(msg.view())
+                return 1
+            }
+            art := w.artifacts[idx]
+            baseDir := root.join(Path.new(art.rootDir))
+            baseDir.join(Path.new(art.entry))
+        },
+    }
+
+    useDap := flags.dap || defaults.dap
+    useCheckMem := flags.checkMemory || defaults.checkMemory
+    fnName := flags.function.unwrapOr(defaults.entryFunction)
+
+    cmd := Command.new()
+    cmd.arg(entryPath.asStr())
+    cmd.arg(if useDap { "--dap" } else { "--debug" })
+    cmd.arg("--run")
+    cmd.arg(fnName)
+    cmd.arg("--sources")
+    cmd.arg(projectRoot())
+    if useCheckMem {
+        cmd.arg("--check-memory")
+    }
+    for i in 0..ctx.runArgs.len() {
+        cmd.arg("--arg")
+        cmd.arg(ctx.runArgs[i])
+    }
+    return cmd.exec("@dark")
+}
+
+extend DebugPlugin: Plugin {
+    command :: fn(in self) -> Option(str) = .some("debug")
+    about :: fn(in self) -> str = "Debug a Dark project interactively or over DAP (--dap)"
+    run :: fn(
+        in self,
+        w: inout Workspace,
+        ctx: CommandContext,
+    ) -> i32 = runDebugCommand(&w, ctx, self)
 }

@@ -5,8 +5,10 @@ edition = "2024"
 
 [dependencies]
 dark-lang-dil = { path = "../dil/" }
+dark-lang-frontend = { path = "../frontend/" }
 crossterm = "0.28"
 libc.workspace = true
+serde_json = "1"
 dark-lang-mlir = { path = "../mlir/", optional = true }
 dark-lang-common = { path = "../common/" }
 dark-lang-webgpu = { path = "../webgpu/", optional = true }

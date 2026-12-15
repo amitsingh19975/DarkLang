@@ -186,6 +186,8 @@ pub enum Mode {
     Run,
     /// The terminal debugger.
     Debug,
+    /// Debug Adapter Protocol (DAP) server over stdin/stdout (`--dap`).
+    Dap,
     /// The VM against the JIT, printed (`--diff`).
     Diff,
     /// Run in the JIT with its code visible to `lldb`/`gdb` (`--native`).
@@ -393,6 +395,29 @@ pub fn run_built_with(
         println!("{}({:?}) = {:?}", job.function, job.args, result);
         return Ok(job.memory.finish(&vm)?);
     }
+    if job.mode == Mode::Dap {
+        let vm = std::sync::Arc::new(Vm::new());
+        job.memory.apply(&vm);
+        vm.set_leak_report(false);
+        host_functions(&vm)?;
+        install_assembler(&vm, None);
+        vm.add_built_named(&built, &job.file)?;
+        drop(built);
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let mut reader = stdin.lock();
+        let mut writer = stdout.lock();
+        let is_dk = job.file.ends_with(".dk");
+        let _ = crate::dap::serve_vm(
+            vm,
+            job.function,
+            job.args,
+            is_dk,
+            &mut reader,
+            &mut writer,
+        )?;
+        return Ok(());
+    }
     if job.mode == Mode::Debug {
         let vm = Vm::new();
         job.memory.apply(&vm);
@@ -506,6 +531,20 @@ fn run_job_source(source: String, job: Job) -> Result<(), Failure> {
         })?;
         println!("{function}({values:?}) = {result:?}");
         return Ok(memory.finish(&vm)?);
+    }
+    if mode == Mode::Dap {
+        let vm = std::sync::Arc::new(Vm::new());
+        memory.apply(&vm);
+        vm.set_leak_report(false);
+        host_functions(&vm)?;
+        install_assembler(&vm, None);
+        vm.add_source_named(&source, &file)?;
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let mut reader = stdin.lock();
+        let mut writer = stdout.lock();
+        let _ = crate::dap::serve_vm(vm, function, values, false, &mut reader, &mut writer)?;
+        return Ok(());
     }
     if mode == Mode::Native {
         #[cfg(feature = "jit")]

@@ -288,6 +288,10 @@ struct Args {
     #[arg(long, default_value_t = false, requires = "run")]
     debug: bool,
 
+    /// With `--run`: run a Debug Adapter Protocol (DAP) server over stdin/stdout (for Neovim/VS Code/Zed).
+    #[arg(long, default_value_t = false, requires = "run", conflicts_with_all = ["debug", "diff", "native"])]
+    dap: bool,
+
     /// With `--run`: run the function in the VM and in the JIT and report the first value on which they differ.
     #[arg(
         long,
@@ -482,6 +486,8 @@ fn run_function(args: &Args, function: &str) -> ! {
         Mode::Native
     } else if args.diff {
         Mode::Diff
+    } else if args.dap {
+        Mode::Dap
     } else if args.debug {
         Mode::Debug
     } else {
@@ -574,6 +580,7 @@ fn main() {
              \x20 check [TARGET]    Typecheck without emitting binaries or running project code\n\
              \x20 doc [OPTIONS]     Generate, check, or run documentation tests\n\
              \x20 fmt [OPTIONS]     Format Dark source files (`--check`, `--diff`, `--stdout`)\n\
+             \x20 debug [TARGET]    Debug a project interactively or over DAP (`--dap`)\n\
              \x20 test [OPTIONS]    Run project tests\n\
              \x20 <custom>          Any custom command defined in build.dk\n\
              \n\
@@ -607,44 +614,7 @@ fn main() {
         return;
     }
 
-    // `dark debug <file.dk|file.dil> [fn] [flags...]` launches the interactive debugger directly.
-    let mut args = if words.first().map(String::as_str) == Some("debug") {
-        let rest = &words[1..];
-        if rest.is_empty() {
-            eprintln!("usage: dark debug <file.dk|file.dil> [function] [--arg VAL ...] [--check-memory]");
-            std::process::exit(2);
-        }
-        let mut argv: Vec<String> = vec!["dark".to_owned(), "--debug".to_owned()];
-        let mut has_run = rest.iter().any(|w| w == "--run" || w.starts_with("--run="));
-        let mut file_seen = false;
-        let mut i = 0usize;
-        while i < rest.len() {
-            let w = &rest[i];
-            if !file_seen && !w.starts_with('-') {
-                file_seen = true;
-                argv.push(w.clone());
-                // Optional positional function name immediately after the file.
-                if !has_run
-                    && let Some(next) = rest.get(i + 1)
-                    && !next.starts_with('-')
-                {
-                    argv.push("--run".to_owned());
-                    argv.push(next.clone());
-                    has_run = true;
-                    i += 2;
-                    continue;
-                }
-            } else {
-                argv.push(w.clone());
-            }
-            i += 1;
-        }
-        if !has_run {
-            argv.push("--run".to_owned());
-            argv.push("main".to_owned());
-        }
-        Args::parse_from(argv)
-    } else if words.first().map(String::as_str) == Some("dil") {
+    let mut args = if words.first().map(String::as_str) == Some("dil") {
         let dil_argv = std::iter::once("dark dil".to_owned()).chain(words.into_iter().skip(1));
         Args::parse_from(dil_argv)
     } else if let Some(first) = words.first().map(String::as_str) {
@@ -1484,6 +1454,7 @@ fn run_frontend(args: &Args) {
             let use_runner = !args.no_jit
                 || args.native
                 || args.diff
+                || args.dap
                 || args.debug
                 || args.jit_eager
                 || args.check_memory;
@@ -1493,6 +1464,8 @@ fn run_frontend(args: &Args) {
                     Mode::Native
                 } else if args.diff {
                     Mode::Diff
+                } else if args.dap {
+                    Mode::Dap
                 } else if args.debug {
                     Mode::Debug
                 } else {

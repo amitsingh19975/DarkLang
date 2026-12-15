@@ -1,6 +1,6 @@
 //! Runtime and compile-time assertions, unrecoverable panics, and unreachable hints.
 //!
-//! [`assert`], [`debugAssert`], [`panic`], and [`unreachable`] attach source locations ([`Loc`])
+//! [`assert`], [`debugAssert`], [`panic`], [`unreachable`], and [`breakpoint`] attach source locations ([`Loc`])
 //! and optional diagnostic [`Label`]s so failures highlight the exact failing sub-expressions.
 
 use .syntax.{ Code }
@@ -272,5 +272,29 @@ unreachable :: fn(
         panic(msg, at = at)
     } else {
         builtin.unreachable()
+    }
+}
+
+/// Pauses execution in an attached debugger (Dark TUI, DAP, or native `lldb`/`gdb`).
+///
+/// Emits `llvm.intr.debugtrap`:
+/// - Under `dark debug` (TUI or `--dap`), stops immediately at the call site.
+/// - In the VM without a debugger attached, acts as a no-op.
+/// - In native / JIT builds, emits the platform debug trap instruction (`int3` / `brk`).
+///
+/// # Examples
+///
+/// ```dark check
+/// inspect :: fn(x: i64) -> i64 {
+///     if x < 0 {
+///         breakpoint()
+///     }
+///     return x
+/// }
+/// ```
+@inline(.always)
+breakpoint :: fn() {
+    #ir {
+        "llvm.intr.debugtrap"() : () -> ()
     }
 }

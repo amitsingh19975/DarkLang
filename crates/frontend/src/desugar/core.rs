@@ -290,6 +290,8 @@ pub struct Local {
     pub assigned: bool,
     /// Where it is declared.
     pub at: NodeId,
+    /// Source identifier for user-declared locals (used to name IR slots/values for debugging).
+    pub name: Option<IdentifierId>,
 }
 
 pub struct Node {

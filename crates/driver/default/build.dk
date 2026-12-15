@@ -1,4 +1,4 @@
-//! The default build program behind `dark build`, `dark run`, `dark check`, `dark test`, and `dark doc`.
+//! The default build program behind `dark build`, `dark run`, `dark check`, `dark test`, `dark doc`, `dark fmt`, and `dark debug`.
 
 use std.path.{ Path }
 b :: use std.build
@@ -19,4 +19,5 @@ build :: fn(w: inout b.Workspace) {
     w.plugin(b.plugin.test)
     w.plugin(b.plugin.doc)
     w.plugin(b.plugin.fmt)
+    w.plugin(b.plugin.debug)
 }

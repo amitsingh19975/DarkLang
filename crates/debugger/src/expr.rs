@@ -309,7 +309,9 @@ impl Parser<'_> {
                     .map(|v| (v, None))
                     .ok_or_else(|| "no such value in the history".to_owned())
             }
-            Tok::Word(w) => Err(format!("unknown word `{w}` (values are written %name)")),
+            Tok::Word(w) => (self.scope.lookup)(&w)
+                .map(|v| (v, None))
+                .ok_or_else(|| format!("unknown variable `{w}` in this frame")),
             Tok::Op(o) => match o.as_str() {
                 "-" => {
                     let (v, _) = self.unary()?;

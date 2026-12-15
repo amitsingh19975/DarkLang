@@ -64,6 +64,36 @@ impl Style {
         bg: Color::Reset,
         bold: false,
     };
+    pub const SYN_KEYWORD: Style = Style {
+        fg: Color::Magenta,
+        bg: Color::Reset,
+        bold: true,
+    };
+    pub const SYN_TYPE: Style = Style {
+        fg: Color::Cyan,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const SYN_STRING: Style = Style {
+        fg: Color::Green,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const SYN_NUMBER: Style = Style {
+        fg: Color::Yellow,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const SYN_ATTR: Style = Style {
+        fg: Color::Blue,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const INLINE_VAL: Style = Style {
+        fg: Color::DarkCyan,
+        bg: Color::Reset,
+        bold: false,
+    };
     pub const INPUT: Style = Style {
         fg: Color::Cyan,
         bg: Color::Reset,

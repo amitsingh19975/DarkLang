@@ -284,6 +284,7 @@ impl Pass for VerifyLoweredPass {
                 if FINAL.contains(&dialect)
                     || name.starts_with("asm.")
                     || name == "llvm.intr.memcpy"
+                    || name == "llvm.intr.debugtrap"
                     || PARALLEL.contains(&name)
                     || (name.starts_with("target.")
                         && super::target_eval::inside_launch(module, op))

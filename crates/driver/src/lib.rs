@@ -1640,7 +1640,12 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
     let (state, base) = (asked.clone(), root.clone());
     vm.add_host_function("__dark_build_command_exec", move |args| {
         let id = vm_handle_id(args.first().ok_or("missing command")?)?;
-        let path = base.join(vm_str(args.get(1).ok_or("missing path")?)?);
+        let raw_path = vm_str(args.get(1).ok_or("missing path")?)?;
+        let path = if raw_path == "@dark" {
+            std::env::current_exe().map_err(|e| format!("can't locate dark binary: {e}"))?
+        } else {
+            base.join(&raw_path)
+        };
         let program_args = state
             .lock()
             .expect("not poisoned")

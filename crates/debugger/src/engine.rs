@@ -27,6 +27,8 @@ pub enum Mode {
     StepLine {
         from_line: Option<usize>,
         from_depth: usize,
+        /// When true, skips entering deeper `std/` frames (e.g. operators/core helpers).
+        skip_stdlib: bool,
     },
     /// Before the next op at this call depth or less (over calls).
     Next(usize),
@@ -88,6 +90,15 @@ pub fn demangle_function(name: &str) -> &str {
     name.split('$').next().filter(|s| !s.is_empty()).unwrap_or(name)
 }
 
+/// True if `path` points to a Dark standard library module (`std/...` or `.../stdlib/std/...`).
+pub fn is_stdlib_file(path: &str) -> bool {
+    let norm = path.replace('\\', "/");
+    norm.starts_with("std/")
+        || norm.starts_with("core/")
+        || norm.contains("/stdlib/std/")
+        || norm.contains("/std/core/")
+}
+
 pub struct Breakpoint {
     pub id: usize,
     pub target: Target,
@@ -133,7 +144,7 @@ pub struct ThreadInfo {
     pub status: Status,
     pub mode: Mode,
     resume: Option<(Vec<Edit>, Mode)>,
-    reason: Option<String>,
+    pub reason: Option<String>,
     /// The resume count when this thread was asked to join a stop (a resume since then means there is nothing to join).
     join_epoch: u64,
     last: Option<Arc<Stop>>,
@@ -141,7 +152,7 @@ pub struct ThreadInfo {
     last_src_loc: Option<(String, usize)>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Input,
     Output,
@@ -330,7 +341,13 @@ impl Inner {
 
     pub fn scope_value(&self, name: &str) -> Option<Value> {
         let stop = self.selected_stop()?;
-        stop.frames.get(self.frame)?.named(name).cloned()
+        let frame = stop.frames.get(self.frame)?;
+        if !self.source_is_ir {
+            if let Some((val, _)) = crate::pretty::lookup_dark(frame, name) {
+                return Some(val);
+            }
+        }
+        frame.named(name).cloned()
     }
 
     /// Evaluates an expression in the selected frame.
@@ -552,6 +569,17 @@ impl VmDebugger for Hook {
             }
         }
 
+        // programmatic `breakpoint()` (`llvm.intr.debugtrap`)
+        if reason.is_none()
+            && event
+                .unit
+                .module()
+                .get_string(event.unit.module().op(event.op).name)
+                == "llvm.intr.debugtrap"
+        {
+            reason = Some(format!("breakpoint (debugtrap) in @{}", event.function));
+        }
+
         // breakpoints
         let cur_src_loc = event.unit.source_file_and_line(event.op);
         let entered_new_src_line = cur_src_loc.is_some()
@@ -633,9 +661,18 @@ impl VmDebugger for Hook {
                 Mode::StepLine {
                     from_line,
                     from_depth,
+                    skip_stdlib,
                 } => {
-                    event.depth != from_depth
-                        || (cur_line.is_some() && cur_line != from_line)
+                    let in_stdlib = skip_stdlib
+                        && cur_src_loc
+                            .as_ref()
+                            .is_some_and(|(f, _)| is_stdlib_file(f));
+                    if in_stdlib && event.depth > from_depth {
+                        false
+                    } else {
+                        event.depth != from_depth
+                            || (cur_line.is_some() && cur_line != from_line)
+                    }
                 }
                 Mode::Next(depth) => event.depth <= depth,
                 Mode::NextLine { depth, from_line } => {

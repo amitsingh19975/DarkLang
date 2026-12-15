@@ -352,7 +352,7 @@ impl<'a> Desugarer<'a> {
             let ret_tmp = match ret_kind {
                 ReturnKind::Valued(rty) => {
                     let lid = LocalId(self.locals.len() as u32);
-                    self.locals.push(Local { ty: rty, assigned: true, at: n });
+                    self.locals.push(Local { ty: rty, assigned: true, at: n, name: None });
                     Some((lid, rty))
                 }
                 ReturnKind::None | ReturnKind::Void => None,
@@ -655,7 +655,7 @@ impl<'a> Desugarer<'a> {
             ReturnKind::Void => OutlinedReturn::Void,
             ReturnKind::Valued(rty) => {
                 let lid = LocalId(self.locals.len() as u32);
-                self.locals.push(Local { ty: rty, assigned: true, at: n });
+                self.locals.push(Local { ty: rty, assigned: true, at: n, name: None });
                 OutlinedReturn::Valued { local: lid, ty: rty }
             }
         };
@@ -1492,6 +1492,7 @@ impl<'a> Desugarer<'a> {
                 ty: lty,
                 assigned: self.locals[orig_l.0 as usize].assigned,
                 at: self.locals[orig_l.0 as usize].at,
+                name: self.locals[orig_l.0 as usize].name,
             });
         }
         let mut loop_map: FastMap<LoopId, LoopId> = FastMap::default();

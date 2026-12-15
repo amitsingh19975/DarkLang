@@ -274,7 +274,7 @@ impl<'a> DropPass<'a> {
     #[inline]
     fn hidden_temp(&mut self, at: NodeId, ty: TypeId) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
-        self.body.locals.push(super::core::Local { ty, assigned: false, at });
+        self.body.locals.push(super::core::Local { ty, assigned: false, at, name: None });
         self.local_to_idx.push(u32::MAX);
         self.local_deps.push(TargetSet::empty(self.n));
         id

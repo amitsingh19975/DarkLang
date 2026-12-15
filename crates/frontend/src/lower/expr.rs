@@ -398,11 +398,15 @@ impl<'a> FnCx<'a> {
                             Some(dark_lang_dil::parser::ir::types::Type::Ptr)
                         )
                     }));
+            let local_name = local.name.map(|id| self.s.stores.identifiers().get(id));
             let slot = match (use_ptr_slot, need[i], ir_ty) {
                 (true, _, Some(ty)) => {
                     let i64_ty = b.i64();
                     let one = *one_i64.get_or_insert_with(|| b.const_int(i64_ty, 1));
                     let ptr_ty = b.ptr();
+                    if let Some(name) = local_name {
+                        b.named(name);
+                    }
                     let mut alloca = b
                         .op("llvm.alloca")
                         .operand(one)
@@ -422,6 +426,9 @@ impl<'a> FnCx<'a> {
                 (false, true, Some(ty)) => {
                     self.has_mem_slots = true;
                     let m = b.memref::<i64>(&[], ty);
+                    if let Some(name) = local_name {
+                        b.named(name);
+                    }
                     Slot::Mem(b.alloca(m, &[]))
                 }
                 _ => Slot::None,
@@ -1310,6 +1317,11 @@ impl<'a> FnCx<'a> {
                         b.op("llvm.store").operand(v).operand(p).build();
                     }
                     (_, Some(v)) => {
+                        if let Some(id) = self.core.local(*local).name
+                            && b.value_name(v).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+                        {
+                            b.rename(v, self.s.stores.identifiers().get(id));
+                        }
                         self.slots[local.0 as usize] = Slot::Value(v);
                         if self.top && !self.core.local(*local).assigned {
                             self.top_locals.insert(*local);

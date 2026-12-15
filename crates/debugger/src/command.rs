@@ -54,7 +54,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "c",
         "continue   run until a breakpoint or watchpoint",
     ),
-    ("step", "s", "step   run one source line (or one op in IR view), into calls"),
+    ("step", "s", "step [all]   run one source line (skips stdlib; 'step all' enters stdlib)"),
     ("stepi", "si", "stepi  run one IR op, into calls"),
     ("next", "n", "next   run one source line (or one op in IR view), over calls"),
     ("nexti", "ni", "nexti  run one IR op, over calls"),
@@ -195,9 +195,11 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 let f = &stop.frames[inner.frame.min(stop.frames.len() - 1)];
                 let from_line = f.unit.source_line(f.op);
                 let from_depth = stop.frames.len() - inner.frame.min(stop.frames.len() - 1);
+                let skip_stdlib = !rest.trim().eq_ignore_ascii_case("all");
                 inner.resume(Mode::StepLine {
                     from_line,
                     from_depth,
+                    skip_stdlib,
                 })?
             } else {
                 inner.resume(Mode::Step)?
@@ -499,8 +501,32 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
         }
         "info" => info(inner, rest)?,
         "print" | "output" => {
-            let value = inner.eval(rest)?;
-            let text = format_value(&value, fmt.and_then(|f| f.chars().last()));
+            let trimmed = rest.trim();
+            let (value, text) = if fmt.is_none()
+                && !inner.source_is_ir
+                && !trimmed.is_empty()
+                && trimmed
+                    .strip_prefix('%')
+                    .unwrap_or(trimmed)
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_')
+                && let Some(stop) = inner.selected_stop()
+                && let Some(frame) = stop.frames.get(inner.frame)
+                && let Some((v, ty)) = crate::pretty::lookup_dark(frame, trimmed)
+            {
+                let text = crate::pretty::format_typed(
+                    frame.unit.module(),
+                    frame.unit.ctx(),
+                    ty,
+                    &v,
+                    0,
+                );
+                (v, text)
+            } else {
+                let value = inner.eval(rest)?;
+                let text = format_value(&value, fmt.and_then(|f| f.chars().last()));
+                (value, text)
+            };
             if name == "print" {
                 inner.history.push(value);
                 let n = inner.history.len();
@@ -888,13 +914,9 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
         "locals" | "args" | "regs" | "registers" => {
             let stop = need_stop(inner)?;
             let f = &stop.frames[inner.frame];
-            for (v, val) in &f.values {
-                inner.say(format!(
-                    "{} : {} = {}",
-                    f.unit.value_name(*v),
-                    f.unit.value_type(*v),
-                    format_value(val, None)
-                ));
+            let entries = crate::pretty::frame_locals(f, !inner.source_is_ir);
+            for entry in entries {
+                inner.say(format!("{} : {} = {}", entry.name, entry.ty_str, entry.formatted));
             }
         }
         "frame" => {

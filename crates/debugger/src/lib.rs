@@ -13,10 +13,12 @@
 //! debugged too. See `docs/debugger.md`.
 
 mod command;
+pub mod dap;
 mod editor;
 mod engine;
 mod expr;
 mod memory;
+pub mod pretty;
 mod screen;
 pub mod tool;
 mod ui;
@@ -1296,5 +1298,364 @@ mod tests {
         engine.exec("continue");
         assert_eq!(runner.join().unwrap().unwrap(), Value::Int(31));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dark_cst_highlighter_classifies_custom_types_keywords_comments_and_attrs() {
+        use crate::pretty::{HighlightKind, highlight_lines};
+        let src = r#"// greeting helper
+@inline
+Point :: struct { x: CustomScalar, y: i64 }
+greet :: fn(p: Point, flag: bool) -> CustomResult {
+    msg := "hello"
+    n := 42
+    return p
+}
+"#;
+        let lines = highlight_lines(src);
+        assert_eq!(lines.len(), 9);
+        // Line 0: comment
+        assert!(lines[0].iter().any(|&(_, _, k)| k == HighlightKind::Comment));
+        // Line 1: @inline attribute
+        assert!(lines[1].iter().any(|&(_, _, k)| k == HighlightKind::Attr));
+        // Line 2: `struct` keyword + `CustomScalar` and `i64` classified as Type from CST!
+        let line2 = src.lines().nth(2).unwrap();
+        let has_span = |line_idx: usize, line_str: &str, needle: &str, want: HighlightKind| {
+            lines[line_idx]
+                .iter()
+                .any(|&(s, e, k)| k == want && &line_str[s..e] == needle)
+        };
+        assert!(has_span(2, line2, "struct", HighlightKind::Keyword));
+        assert!(has_span(2, line2, "CustomScalar", HighlightKind::Type));
+        assert!(has_span(2, line2, "i64", HighlightKind::Type));
+        // Line 3: `fn` keyword + `Point`, `bool`, `CustomResult` all classified as Type from CST!
+        let line3 = src.lines().nth(3).unwrap();
+        assert!(has_span(3, line3, "fn", HighlightKind::Keyword));
+        assert!(has_span(3, line3, "Point", HighlightKind::Type));
+        assert!(has_span(3, line3, "bool", HighlightKind::Type));
+        assert!(has_span(3, line3, "CustomResult", HighlightKind::Type));
+        // Line 4: string literal
+        let line4 = src.lines().nth(4).unwrap();
+        assert!(has_span(4, line4, "\"hello\"", HighlightKind::String));
+        // Line 5: number literal
+        let line5 = src.lines().nth(5).unwrap();
+        assert!(has_span(5, line5, "42", HighlightKind::Number));
+        // Line 6: return keyword
+        let line6 = src.lines().nth(6).unwrap();
+        assert!(has_span(6, line6, "return", HighlightKind::Keyword));
+    }
+
+    #[test]
+    fn dark_locals_deref_alloca_and_print_bare_names() {
+        let ir = r#"
+func.func private @write_slot(%p: !llvm.ptr, %v: i64) {
+  llvm.store %v, %p : i64, !llvm.ptr
+  func.return
+}
+func.func @"main$1"() -> i64 {
+  %c1 = arith.constant 1 : i64
+  %total = llvm.alloca %c1 x i64 : (i64) -> !llvm.ptr
+  %ten = arith.constant 10 : i64
+  func.call @write_slot(%total, %ten) : (!llvm.ptr, i64) -> ()
+  %twenty = arith.constant 20 : i64
+  func.call @write_slot(%total, %twenty) : (!llvm.ptr, i64) -> ()
+  %res = llvm.load %total : !llvm.ptr -> i64
+  func.return %res : i64
+}
+"#;
+        let vm = Vm::new();
+        vm.add_source_named(ir, "demo.dk").unwrap();
+        let engine = Arc::new(Engine::new());
+        engine.with(|i| {
+            i.vm = Some(vm.clone());
+            i.source_is_ir = false;
+            i.view = crate::View::Ir;
+        });
+        vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+        let run_vm = vm.clone();
+        let runner = std::thread::spawn(move || run_vm.call("main$1", &[]));
+
+        wait_stopped(&engine);
+        // Step over ops in main$1 until we are right before the second `@write_slot(%total, %twenty)`
+        for _ in 0..10 {
+            let g = engine.lock();
+            let op_text = g
+                .last_stop
+                .as_ref()
+                .map(|s| {
+                    let f = &s.frames[0];
+                    f.unit
+                        .listing(f.func)
+                        .iter()
+                        .find(|l| l.op == Some(f.op))
+                        .map(|l| l.text.clone())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            drop(g);
+            if op_text.contains("%twenty") && op_text.contains("write_slot") {
+                break;
+            }
+            let before = engine.lock().stops;
+            engine.exec("nexti");
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while engine.lock().stops == before && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(engine.lock().stops > before, "nexti did not advance (last op: {op_text})");
+        }
+        // `print total` (bare name, no `%`) auto-dereferences the `llvm.alloca` slot!
+        engine.exec("print total");
+        {
+            let g = engine.lock();
+            assert!(
+                g.console.iter().any(|(line, _)| line.contains("$1 = 10")),
+                "expected `$1 = 10`, got {:?}",
+                g.console
+            );
+        }
+        // Step over `@write_slot(%total, %twenty)` so `%total` now holds 20.
+        let before = engine.lock().stops;
+        engine.exec("nexti");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while engine.lock().stops == before && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        engine.exec("print total + 5");
+        {
+            let g = engine.lock();
+            assert!(
+                g.console.iter().any(|(line, _)| line.contains("$2 = 25")),
+                "expected `$2 = 25`, got {:?}",
+                g.console
+            );
+        }
+        engine.exec("continue");
+        assert_eq!(runner.join().unwrap().unwrap(), Value::Int(20));
+    }
+
+    #[test]
+    fn smart_step_skips_stdlib_frames_unless_step_all() {
+        let dir = std::env::temp_dir().join(format!("dark_dbg_smart_step_{}", std::process::id()));
+        let std_dir = dir.join("stdlib/std/core");
+        let _ = std::fs::create_dir_all(&std_dir);
+        let user_path = dir.join("app.dk");
+        let std_path = std_dir.join("int.dk");
+        std::fs::write(&user_path, "main :: fn() -> i64 {\n  x := add(1, 2)\n  return x\n}\n").unwrap();
+        std::fs::write(&std_path, "add :: fn(a: i64, b: i64) -> i64 {\n  return a + b\n}\n").unwrap();
+        let ufile = user_path.to_string_lossy().replace('\\', "/");
+        let sfile = std_path.to_string_lossy().replace('\\', "/");
+
+        let ir = format!(
+            r#"
+func.func @std_add(%a: i64, %b: i64) -> i64 {{
+  %s = arith.addi %a, %b : i64 loc("{sfile}":2:3 to 2:15)
+  func.return %s : i64 loc("{sfile}":2:3 to 2:15)
+}}
+func.func @"main$1"() -> i64 {{
+  %c1 = arith.constant 1 : i64 loc("{ufile}":2:3 to 2:17)
+  %c2 = arith.constant 2 : i64 loc("{ufile}":2:3 to 2:17)
+  %x = func.call @std_add(%c1, %c2) : (i64, i64) -> i64 loc("{ufile}":2:3 to 2:17)
+  func.return %x : i64 loc("{ufile}":3:3 to 3:11)
+}}
+"#
+        );
+
+        // 1. Default `step` skips `std/core/int.dk` and lands directly on line 3 of `app.dk` (0-based line 2).
+        {
+            let vm = Vm::new();
+            vm.add_source_named(&ir, &ufile).unwrap();
+            let engine = Arc::new(Engine::new());
+            engine.with(|i| {
+                i.vm = Some(vm.clone());
+                i.source_is_ir = false;
+                i.view = crate::View::Source;
+            });
+            vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+            let run_vm = vm.clone();
+            let runner = std::thread::spawn(move || run_vm.call("main$1", &[]));
+            wait_stopped(&engine);
+            let before = engine.lock().stops;
+            engine.exec("step");
+            while engine.lock().stops == before {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            {
+                let g = engine.lock();
+                let f = &g.last_stop.as_ref().unwrap().frames[0];
+                assert_eq!(f.function, "main$1", "smart step should skip std/core/int.dk");
+                assert_eq!(f.unit.source_line(f.op), Some(2));
+            }
+            engine.exec("continue");
+            assert_eq!(runner.join().unwrap().unwrap(), Value::Int(3));
+        }
+
+        // 2. `step all` enters `std/core/int.dk`.
+        {
+            let vm = Vm::new();
+            vm.add_source_named(&ir, &ufile).unwrap();
+            let engine = Arc::new(Engine::new());
+            engine.with(|i| {
+                i.vm = Some(vm.clone());
+                i.source_is_ir = false;
+                i.view = crate::View::Source;
+            });
+            vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+            let run_vm = vm.clone();
+            let runner = std::thread::spawn(move || run_vm.call("main$1", &[]));
+            wait_stopped(&engine);
+            let before = engine.lock().stops;
+            engine.exec("step all");
+            while engine.lock().stops == before {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            {
+                let g = engine.lock();
+                let f = &g.last_stop.as_ref().unwrap().frames[0];
+                assert_eq!(f.function, "std_add", "step all should enter std/core/int.dk");
+            }
+            engine.exec("continue");
+            assert_eq!(runner.join().unwrap().unwrap(), Value::Int(3));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dap_server_handles_full_session() {
+        use std::io::Cursor;
+        let dir = std::env::temp_dir().join(format!("dark_dbg_dap_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let dk_path = dir.join("dap_demo.dk");
+        std::fs::write(&dk_path, "main :: fn() -> i64 {\n  x := 10\n  y := x + 32\n  return y\n}\n").unwrap();
+        let file = dk_path.to_string_lossy().replace('\\', "/");
+
+        let ir = format!(
+            r#"
+func.func @"main$1"() -> i64 {{
+  %x = arith.constant 10 : i64 loc("{file}":2:3 to 2:10)
+  %c32 = arith.constant 32 : i64 loc("{file}":3:3 to 3:14)
+  %y = arith.addi %x, %c32 : i64 loc("{file}":3:3 to 3:14)
+  func.return %y : i64 loc("{file}":4:3 to 4:11)
+}}
+"#
+        );
+
+        let vm = Arc::new(Vm::new());
+        vm.add_source_named(&ir, &file).unwrap();
+
+        let mut req_buf = Vec::new();
+        let mut push_req = |seq: u64, cmd: &str, args: serde_json::Value| {
+            crate::dap::write_message(
+                &mut req_buf,
+                &serde_json::json!({
+                    "seq": seq,
+                    "type": "request",
+                    "command": cmd,
+                    "arguments": args,
+                }),
+            )
+            .unwrap();
+        };
+        push_req(1, "initialize", serde_json::json!({}));
+        push_req(2, "launch", serde_json::json!({}));
+        push_req(
+            3,
+            "setBreakpoints",
+            serde_json::json!({
+                "source": { "path": file },
+                "breakpoints": [{ "line": 4 }],
+            }),
+        );
+        push_req(4, "configurationDone", serde_json::json!({}));
+        push_req(5, "continue", serde_json::json!({}));
+        push_req(6, "stackTrace", serde_json::json!({ "threadId": 1 }));
+        push_req(7, "variables", serde_json::json!({ "variablesReference": 1 }));
+        push_req(8, "evaluate", serde_json::json!({ "expression": "y", "frameId": 0 }));
+        push_req(9, "continue", serde_json::json!({}));
+        push_req(10, "disconnect", serde_json::json!({}));
+
+        let mut reader = Cursor::new(req_buf);
+        let mut resp_buf = Vec::new();
+        let res = crate::dap::serve_vm(
+            vm,
+            "main$1".into(),
+            vec![],
+            true,
+            &mut reader,
+            &mut resp_buf,
+        )
+        .unwrap();
+        assert_eq!(res.unwrap(), Value::Int(42));
+
+        // Parse all emitted DAP messages and verify stackTrace, variables, evaluate, and terminated.
+        let mut out_reader = Cursor::new(resp_buf);
+        let mut msgs = Vec::new();
+        while let Some(m) = crate::dap::read_message(&mut out_reader).unwrap() {
+            msgs.push(m);
+        }
+        assert!(msgs.iter().any(|m| m["event"] == "initialized"));
+        assert!(msgs.iter().any(|m| m["command"] == "stackTrace"
+            && m["body"]["stackFrames"][0]["name"] == "main"
+            && m["body"]["stackFrames"][0]["line"] == 4));
+        assert!(
+            msgs.iter().any(|m| m["command"] == "variables"
+                && m["body"]["variables"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["name"] == "y" && v["value"] == "42")),
+            "variables response mismatch; msgs = {msgs:#?}"
+        );
+        assert!(msgs.iter().any(|m| m["command"] == "evaluate"
+            && m["body"]["result"] == "42"));
+        assert!(msgs.iter().any(|m| m["event"] == "terminated"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn programmatic_debugtrap_stops_debugger_and_continues() {
+        let ir = r#"
+func.func @main() -> i64 {
+  %a = arith.constant 10 : i64
+  "llvm.intr.debugtrap"() : () -> ()
+  %b = arith.constant 32 : i64
+  %s = arith.addi %a, %b : i64
+  func.return %s : i64
+}
+"#;
+        // Without a debugger attached, `llvm.intr.debugtrap` is a clean no-op in the VM.
+        {
+            let vm = Vm::new();
+            vm.add_source(ir).unwrap();
+            assert_eq!(vm.call("main", &[]).unwrap(), Value::Int(42));
+        }
+
+        // With a debugger attached, `continue` stops automatically at `llvm.intr.debugtrap`.
+        let vm = Vm::new();
+        vm.add_source(ir).unwrap();
+        let engine = Arc::new(Engine::new());
+        engine.with(|i| i.vm = Some(vm.clone()));
+        vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+        let run_vm = vm.clone();
+        let runner = std::thread::spawn(move || run_vm.call("main", &[]));
+
+        wait_stopped(&engine);
+        let before = engine.lock().stops;
+        engine.exec("continue");
+        while engine.lock().stops == before {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        {
+            let g = engine.lock();
+            assert!(
+                g.console.iter().any(|(line, _)| line.contains("debugtrap")),
+                "expected debugtrap stop message in console, got {:?}",
+                g.console
+            );
+        }
+        engine.exec("continue");
+        assert_eq!(runner.join().unwrap().unwrap(), Value::Int(42));
     }
 }

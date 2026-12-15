@@ -66,6 +66,8 @@ struct Ui {
     version: u64,
     /// What the terminal shows now (the screen is drawn as a difference from it).
     front: Vec<(char, crate::screen::Style)>,
+    /// Cached CST-based syntax highlight spans per line for the currently displayed `.dk` file.
+    highlight_cache: Option<(String, Vec<Vec<(usize, usize, crate::pretty::HighlightKind)>>)>,
 }
 
 #[derive(Default)]
@@ -122,6 +124,7 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
         shown: None,
         version: 0,
         front: Vec::new(),
+        highlight_cache: None,
     };
     let mut dirty = true;
     let mut diff_running = false;
@@ -745,6 +748,40 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 .source_file_and_line(frame.op)
                 .map(|(f, _)| f)
                 .unwrap_or_else(|| frame.unit.name().to_owned());
+            if !inner.source_is_ir && (source_view || split) {
+                let short_file = cur_src_file
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(&cur_src_file);
+                let header = match cur_src {
+                    Some(line) => format!(" {short_file}:{} ", line + 1),
+                    None => format!(" {short_file} "),
+                };
+                if code_r.w > header.len() + 6 {
+                    let hx = code_r.x + code_r.w - header.len() - 2;
+                    screen.put(hx, code_r.y, header.len(), &header, Style::DIM);
+                }
+            }
+            let dark_locals = if !inner.source_is_ir && (source_view || split) {
+                crate::pretty::frame_locals(frame, true)
+            } else {
+                Vec::new()
+            };
+            if !inner.source_is_ir && (source_view || split) {
+                let needs_rehighlight = ui
+                    .highlight_cache
+                    .as_ref()
+                    .is_none_or(|(f, _)| f != &cur_src_file);
+                if needs_rehighlight {
+                    let src_text = frame
+                        .unit
+                        .source_text_for_op(frame.func, frame.op)
+                        .map(|(_, t)| t)
+                        .unwrap_or_else(|| frame.unit.source_text().to_owned());
+                    let spans = crate::pretty::highlight_lines(&src_text);
+                    ui.highlight_cache = Some((cur_src_file.clone(), spans));
+                }
+            }
             let mut bp_source: Vec<usize> = ir
                 .iter()
                 .filter(|l| l.op.is_some_and(|o| bp_ops.contains(&o)))
@@ -881,27 +918,36 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                     let y = code_in.y + row;
                     let here = Some(i) == cur_src;
                     let bp = bp_source.contains(&i);
-                    screen.put(
-                        code_in.x,
-                        y,
-                        code_in.w,
-                        &format!(
-                            "{:>4} {} {} {}",
-                            i + 1,
-                            if bp { '●' } else { ' ' },
-                            if here { '▶' } else { ' ' },
-                            line.text
-                        ),
-                        Style::PLAIN,
+                    let gutter = format!(
+                        "{:>4} {} {} ",
+                        i + 1,
+                        if bp { '●' } else { ' ' },
+                        if here { '▶' } else { ' ' },
                     );
-                    if here {
-                        screen.paint(
-                            code_in.x + 7,
-                            y,
-                            code_in.w.saturating_sub(7),
-                            if running { Style::DIM } else { Style::CURRENT },
-                        );
-                    }
+                    screen.put(code_in.x, y, 9.min(code_in.w), &gutter, Style::DIM);
+                    let line_spans: &[(usize, usize, crate::pretty::HighlightKind)] = ui
+                        .highlight_cache
+                        .as_ref()
+                        .and_then(|(_, v)| v.get(i))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let overlay = if here {
+                        crate::pretty::inline_values_for_line(&line.text, line_spans, &dark_locals)
+                    } else {
+                        None
+                    };
+                    draw_dark_source_line(
+                        &mut screen,
+                        code_in.x + 9,
+                        y,
+                        code_in.w.saturating_sub(9),
+                        &line.text,
+                        line_spans,
+                        here,
+                        false,
+                        running,
+                        overlay.as_deref(),
+                    );
                     if bp {
                         screen.put(code_in.x + 5, y, 1, "●", Style::BREAK);
                     }
@@ -948,30 +994,64 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 } else {
                     i.to_string()
                 };
-                let text = format!(
-                    "{number:>4} {} {marker} {}",
-                    if bp { '●' } else { ' ' },
-                    line.text
-                );
-                let style = if line.op.is_none() && !native_view && !source_view {
-                    Style::BLOCK
-                } else {
-                    Style::PLAIN
-                };
-                screen.put(pane.x, y, pane.w, &text, style);
-                if i == ui.cursor {
-                    screen.paint(pane.x, y, pane.w, Style::CURSOR);
-                }
-                if is_current {
-                    screen.paint(
-                        pane.x + 7,
-                        y,
-                        pane.w.saturating_sub(7),
-                        if running { Style::DIM } else { Style::CURRENT },
+                if source_view && !inner.source_is_ir {
+                    let gutter = format!(
+                        "{number:>4} {} {marker} ",
+                        if bp { '●' } else { ' ' },
                     );
-                }
-                if bp {
-                    screen.put(pane.x + 5, y, 1, "●", Style::BREAK);
+                    screen.put(pane.x, y, 9.min(pane.w), &gutter, Style::DIM);
+                    let line_spans: &[(usize, usize, crate::pretty::HighlightKind)] = ui
+                        .highlight_cache
+                        .as_ref()
+                        .and_then(|(_, v)| v.get(i))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let overlay = if is_current {
+                        crate::pretty::inline_values_for_line(&line.text, line_spans, &dark_locals)
+                    } else {
+                        None
+                    };
+                    draw_dark_source_line(
+                        &mut screen,
+                        pane.x + 9,
+                        y,
+                        pane.w.saturating_sub(9),
+                        &line.text,
+                        line_spans,
+                        is_current,
+                        i == ui.cursor,
+                        running,
+                        overlay.as_deref(),
+                    );
+                    if bp {
+                        screen.put(pane.x + 5, y, 1, "●", Style::BREAK);
+                    }
+                } else {
+                    let text = format!(
+                        "{number:>4} {} {marker} {}",
+                        if bp { '●' } else { ' ' },
+                        line.text
+                    );
+                    let style = if line.op.is_none() && !native_view && !source_view {
+                        Style::BLOCK
+                    } else {
+                        Style::PLAIN
+                    };
+                    screen.put(pane.x, y, pane.w, &text, style);
+                    if i == ui.cursor {
+                        screen.paint(pane.x, y, pane.w, Style::CURSOR);
+                    }
+                    if is_current {
+                        screen.paint(
+                            pane.x + 7,
+                            y,
+                            pane.w.saturating_sub(7),
+                            if running { Style::DIM } else { Style::CURRENT },
+                        );
+                    }
+                    if bp {
+                        screen.put(pane.x + 5, y, 1, "●", Style::BREAK);
+                    }
                 }
                 ui.hits.push((
                     Rect {
@@ -1135,7 +1215,8 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
             h: threads_h,
         };
 
-        let v_in = screen.frame(values_r, "values", false);
+        let v_title = if inner.source_is_ir { "values" } else { "locals" };
+        let v_in = screen.frame(values_r, v_title, false);
         ui.regions.values = v_in;
         if let Some(stop) = &stop {
             let frame = &stop.frames[frame_index];
@@ -1152,29 +1233,29 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 .as_ref()
                 .and_then(|p| p.frames.get(frame_index))
                 .filter(|p| p.function == frame.function);
+            let entries = crate::pretty::frame_locals(frame, !inner.source_is_ir);
+            let prev_entries = prev_frame.map(|pf| crate::pretty::frame_locals(pf, !inner.source_is_ir));
             ui.values_scroll = ui
                 .values_scroll
-                .min(frame.values.len().saturating_sub(v_in.h));
-            for (row, (id, val)) in frame
-                .values
+                .min(entries.len().saturating_sub(v_in.h));
+            for (row, entry) in entries
                 .iter()
                 .skip(ui.values_scroll)
                 .take(v_in.h)
                 .enumerate()
             {
-                let changed = prev_frame.is_some_and(|p| {
-                    p.values
-                        .iter()
-                        .find(|(pid, _)| pid == id)
-                        .is_some_and(|(_, pv)| pv != val)
+                let changed = prev_entries.as_ref().is_some_and(|pe| {
+                    pe.iter()
+                        .find(|p| p.id == entry.id)
+                        .is_some_and(|p| p.value != entry.value)
                 });
-                let used = operands.contains(id);
+                let used = operands.contains(&entry.id);
                 let text = format!(
                     "{}{} : {} = {}",
                     if used { '▸' } else { ' ' },
-                    frame.unit.value_name(*id),
-                    frame.unit.value_type(*id),
-                    format_value(val, None)
+                    entry.name,
+                    entry.ty_str,
+                    entry.formatted
                 );
                 screen.put(
                     v_in.x,
@@ -1365,4 +1446,80 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
     }
     queue!(out, EndSynchronizedUpdate)?;
     out.flush()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dark_source_line(
+    screen: &mut Screen,
+    x: usize,
+    y: usize,
+    w: usize,
+    text: &str,
+    spans: &[(usize, usize, crate::pretty::HighlightKind)],
+    is_current: bool,
+    is_cursor: bool,
+    running: bool,
+    overlay: Option<&str>,
+) {
+    if w == 0 {
+        return;
+    }
+    if is_current {
+        let style = if running { Style::DIM } else { Style::CURRENT };
+        screen.put(x, y, w, text, style);
+        let col = text.chars().count();
+        if let Some(ov) = overlay
+            && col < w
+        {
+            screen.put(x + col, y, w - col, ov, Style::INLINE_VAL);
+        }
+        return;
+    }
+
+    let bg = if is_cursor {
+        Style::CURSOR.bg
+    } else {
+        Style::PLAIN.bg
+    };
+    let mut plain = Style::PLAIN;
+    plain.bg = bg;
+    if is_cursor {
+        screen.paint(x, y, w, Style::CURSOR);
+    }
+    let mut col = 0usize;
+    let mut pos = 0usize;
+    let len = text.len();
+    for &(s, e, kind) in spans {
+        let s = s.min(len);
+        let e = e.min(len);
+        if s >= e || e <= pos {
+            continue;
+        }
+        let s = s.max(pos);
+        if s > pos && col < w {
+            let gap = &text[pos..s];
+            screen.put(x + col, y, w - col, gap, plain);
+            col += gap.chars().count();
+        }
+        if col >= w {
+            break;
+        }
+        let slice = &text[s..e];
+        let mut style = match kind {
+            crate::pretty::HighlightKind::Plain => Style::PLAIN,
+            crate::pretty::HighlightKind::Keyword => Style::SYN_KEYWORD,
+            crate::pretty::HighlightKind::Type => Style::SYN_TYPE,
+            crate::pretty::HighlightKind::String => Style::SYN_STRING,
+            crate::pretty::HighlightKind::Number => Style::SYN_NUMBER,
+            crate::pretty::HighlightKind::Comment => Style::DIM,
+            crate::pretty::HighlightKind::Attr => Style::SYN_ATTR,
+        };
+        style.bg = bg;
+        screen.put(x + col, y, w - col, slice, style);
+        col += slice.chars().count();
+        pos = e;
+    }
+    if pos < len && col < w {
+        screen.put(x + col, y, w - col, &text[pos..], plain);
+    }
 }

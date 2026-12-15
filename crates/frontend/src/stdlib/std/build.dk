@@ -47,10 +47,11 @@ use.export std.build.plugin.{
     TestPlugin,
     DocPlugin,
     FmtPlugin,
+    DebugPlugin,
 }
 
 /// Namespace holding the built-in composable build plugins (`b.plugin.build`, `b.plugin.run`,
-/// `b.plugin.check`, `b.plugin.test`, `b.plugin.doc`, `b.plugin.fmt`).
+/// `b.plugin.check`, `b.plugin.test`, `b.plugin.doc`, `b.plugin.fmt`, `b.plugin.debug`).
 Plugins :: struct {
     build: BuildPlugin = .{},
     run: RunPlugin = .{},
@@ -58,6 +59,7 @@ Plugins :: struct {
     test: TestPlugin = .{},
     doc: DocPlugin = .{},
     fmt: FmtPlugin = .{},
+    debug: DebugPlugin = .{},
 }
 
 /// Ready-to-use built-in plugins (`w.plugin(b.plugin.build)`, `w.plugin(b.plugin.doc)`, …).
@@ -73,7 +75,7 @@ Runner :: struct {
     status: i32,
 }
 
-/// Registers default package discovery and all standard built-in plugins (`build`, `run`, `check`, `test`, `doc`).
+/// Registers default package discovery and all standard built-in plugins (`build`, `run`, `check`, `test`, `doc`, `fmt`, `debug`).
 ///
 /// A project's `build.dk` can call `std.build.default(&w)` as a shorthand, or selectively install
 /// individual plugins via `w.plugin(b.plugin.build)`, `w.plugin(b.plugin.test)`, etc.
@@ -85,6 +87,7 @@ default :: fn(w: inout Workspace) {
     w.plugin(plugin.test)
     w.plugin(plugin.doc)
     w.plugin(plugin.fmt)
+    w.plugin(plugin.debug)
 }
 
 /// Passively pre-scans universal profile flags (`--release`, `--mode`, `--target`) and any positional
@@ -116,7 +119,7 @@ prescanProfileFlags :: fn(w: inout Workspace, words: []str) {
             || arg == "--opt" || arg == "--safety" || arg == "--fast-math" || arg == "--lib"
             || arg == "--lto" || arg == "--cpu" || arg == "--code-model" || arg == "--reloc-model"
             || arg == "--frame-pointer" || arg == "--debug-info" || arg == "--inline-threshold"
-            || arg == "--linker" || arg == "--format" || arg == "--out-dir")
+            || arg == "--linker" || arg == "--format" || arg == "--out-dir" || arg == "--function")
         && i + 1 < words.len()
         {
             i += 1

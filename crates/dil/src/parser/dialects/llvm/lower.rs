@@ -121,7 +121,7 @@ pub fn lowered() -> &'static [&'static str] {
             "llvm.cond_br", "llvm.switch", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
             "llvm.intr.lifetime.end", "llvm.intr.ctlz", "llvm.intr.cttz", "llvm.intr.memcpy.inline", "llvm.intr.memset.inline", "llvm.intr.smulh", "llvm.intr.umulh",
             "llvm.intr.lrint", "llvm.intr.llrint", "llvm.intr.lround", "llvm.intr.llround", "llvm.intr.ucmp", "llvm.intr.scmp", "llvm.intr.fshl", "llvm.intr.fshr", "llvm.intr.trap",
-            "llvm.intr.debugtrap", "llvm.intr.ubsantrap", "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label",
+            "llvm.intr.ubsantrap", "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label",
             "llvm.intr.experimental.noalias.scope.decl", "llvm.intr.arithmetic.fence",
         ]);
         names.extend(super::intrinsics::NAMES.iter().copied());
@@ -545,7 +545,7 @@ pub fn more_patterns(set: &mut PatternSet) {
             rw.replace_with(op, OpSpec::new("arith.ori").operands(&[hi, lo]).result(ty))
         });
     }
-    for name in ["llvm.intr.trap", "llvm.intr.debugtrap", "llvm.intr.ubsantrap"] {
+    for name in ["llvm.intr.trap", "llvm.intr.ubsantrap"] {
         set.on(name).named("llvm-to-core").run(|rw, op| rw.replace_with(op, OpSpec::new("llvm.unreachable")));
     }
     for name in [
