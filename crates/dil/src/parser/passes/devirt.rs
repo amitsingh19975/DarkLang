@@ -90,7 +90,7 @@ impl Pass for DevirtualizePass {
         let mut folded_words = 0u64;
         let mut ed = cx.edit()?;
 
-        for (op, value) in rewrites_word {
+        for (op, rewrite) in rewrites_word {
             if !ed.module().ops.contains(op) {
                 continue;
             }
@@ -99,22 +99,40 @@ impl Pass for DevirtualizePass {
             };
             let res_ty = ed.module().value(res_val).ty;
             let loc = ed.module().op(op).loc;
-            let int_id = ed.module().intern_int(i128::from(value));
-            let val_attr = ctx.intern_attr(AttrValue::Typed {
-                value: ctx.intern_attr(AttrValue::Int(int_id, TokenSpanIndex::INVALID)),
-                ty: res_ty,
-                span: TokenSpanIndex::INVALID,
-            });
             ed.set_loc(loc);
-            let cst = ed.create_op_before(
-                ctx,
-                op,
-                "arith.constant",
-                &[],
-                &[res_ty],
-                &[("value", val_attr)],
-            );
-            let new_val = ed.module().op(cst).results[0].0;
+            let replacement = match rewrite {
+                SlotWordRewrite::Int(value) => {
+                    let int_id = ed.module().intern_int(i128::from(value));
+                    let val_attr = ctx.intern_attr(AttrValue::Typed {
+                        value: ctx.intern_attr(AttrValue::Int(int_id, TokenSpanIndex::INVALID)),
+                        ty: res_ty,
+                        span: TokenSpanIndex::INVALID,
+                    });
+                    ed.create_op_before(
+                        ctx,
+                        op,
+                        "arith.constant",
+                        &[],
+                        &[res_ty],
+                        &[("value", val_attr)],
+                    )
+                }
+                SlotWordRewrite::Symbol(sym) => {
+                    let sym_attr = ctx.intern_attr(AttrValue::SymbolRef(
+                        smallvec::smallvec![sym],
+                        TokenSpanIndex::INVALID,
+                    ));
+                    ed.create_op_before(
+                        ctx,
+                        op,
+                        "llvm.mlir.addressof",
+                        &[],
+                        &[res_ty],
+                        &[("global_name", sym_attr)],
+                    )
+                }
+            };
+            let new_val = ed.module().op(replacement).results[0].0;
             ed.replace_all_uses(res_val, new_val);
             ed.erase_op(op);
             folded_words += 1;
@@ -1037,11 +1055,16 @@ fn callee_matches_dyn_call(
     true
 }
 
+enum SlotWordRewrite {
+    Int(u64),
+    Symbol(IdentifierId),
+}
+
 fn plan_devirtualization(
     module: &Module,
     ctx: &Context,
     closed_world: bool,
-) -> (Vec<(OpId, IdentifierId)>, Vec<(OpId, u64)>) {
+) -> (Vec<(OpId, IdentifierId)>, Vec<(OpId, SlotWordRewrite)>) {
     let dyn_call_name = module.intern_string("dyn.call");
     let dyn_slot_name = module.intern_string("dyn.slot_word");
     let func_name = module.intern_string("func.func");
@@ -1154,23 +1177,39 @@ fn plan_devirtualization(
                 let Some(&(res_val, _)) = module.op(op).results.first() else {
                     continue;
                 };
-                if !matches!(ctx.get_type(module.value(res_val).ty), Some(Type::Index)) {
-                    continue;
-                }
-                if byte_off + pw > vt.bytes.len() {
-                    continue;
-                }
-                // Do not fold a slot that holds a runtime relocation address.
-                let has_reloc = vt
-                    .relocs
-                    .iter()
-                    .any(|(off, _, _)| *off < byte_off + pw && byte_off < *off + pw);
-                if has_reloc {
-                    continue;
-                }
-                let word = crate::vm::memory::get_uint(&vt.bytes[byte_off..byte_off + pw], le);
-                if let Ok(val) = u64::try_from(word) {
-                    word_rewrites.push((op, val));
+                match ctx.get_type(module.value(res_val).ty) {
+                    Some(Type::Index) => {
+                        if byte_off + pw > vt.bytes.len() {
+                            continue;
+                        }
+                        // Do not fold a slot that holds a runtime relocation address as an integer.
+                        let has_reloc = vt
+                            .relocs
+                            .iter()
+                            .any(|(off, _, _)| *off < byte_off + pw && byte_off < *off + pw);
+                        if has_reloc {
+                            continue;
+                        }
+                        let word = crate::vm::memory::get_uint(&vt.bytes[byte_off..byte_off + pw], le);
+                        if let Ok(val) = u64::try_from(word) {
+                            word_rewrites.push((op, SlotWordRewrite::Int(val)));
+                        }
+                    }
+                    Some(Type::Ptr) => {
+                        // Super-trait vtable pointer slot: fold to `llvm.mlir.addressof @super_vt`
+                        // when the relocation target is a zero-addend global symbol.
+                        let Some((_, target_name, addend)) =
+                            vt.relocs.iter().find(|(off, _, _)| *off == byte_off)
+                        else {
+                            continue;
+                        };
+                        if *addend != 0 {
+                            continue;
+                        }
+                        let sym = module.intern_ident(target_name);
+                        word_rewrites.push((op, SlotWordRewrite::Symbol(sym)));
+                    }
+                    _ => continue,
                 }
             }
         }

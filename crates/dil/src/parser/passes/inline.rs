@@ -63,6 +63,9 @@ const CONSTANT_ARG_BONUS: i64 = 10;
 /// Bonus when EVERY argument of a pure call is a compile-time constant (enables comptime folding!).
 const ALL_CONST_PURE_BONUS: i64 = 600;
 const HOT_LOOP_BONUS: i64 = 150;
+/// Bonus when a call passes a known closure/function pointer (enables indirect-call elimination
+/// and inlining of higher-order wrappers such as `vstack`/`hstack`/`map`/`withArena`).
+const CLOSURE_ARG_BONUS: i64 = 450;
 /// Penalty against inlining `@cold` helpers into non-cold callers.
 const COLD_CALLEE_PENALTY: i64 = 500;
 const HINT_THRESHOLD: i64 = 325;
@@ -246,8 +249,11 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
     if eligible.is_empty() {
         return Vec::new();
     }
-    // those that call none of the others: they go first, and the rest in a later round
-    let candidates: AHashMap<IdentifierId, OpId> = eligible
+    // Bottom-up first: try leaf eligible functions (those calling no other eligible functions)
+    // so callees are inlined into callers before callers are inlined further up. If no leaf
+    // call passes `worth_it`, fall back to all non-recursive eligible functions so a declined
+    // callee never blocks `@inline` or closure-receiving callers from inlining.
+    let leaves: AHashMap<IdentifierId, OpId> = eligible
         .iter()
         .filter(|&(name, _)| {
             edges
@@ -256,8 +262,6 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
         })
         .map(|(&name, &id)| (name, id))
         .collect();
-    let m = Matchers::new(module, ctx);
-    let _ = m;
     // how many calls name each function, for the last-call bonus
     let mut calls_to: AHashMap<OpId, usize> = AHashMap::new();
     for (id, op) in module.ops.iter() {
@@ -279,70 +283,77 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
                 .then_some(op.sym_name)
         })
         .collect();
-    let mut costs: AHashMap<OpId, i64> = AHashMap::new();
-    let mut cfg_loop_blocks: AHashMap<OpId, ahash::AHashSet<BlockId>> = AHashMap::new();
-    ops_under(module, target)
-        .into_iter()
-        .filter(|&o| module.op(o).name == call)
-        .filter_map(|o| {
-            let callee =
-                callee_of(module, ctx, o).and_then(|name| candidates.get(&name).copied())?;
-            let (owner, structured_loop) = enclosing_func(module, o)?;
-            if owner == callee {
-                return None;
-            }
-            // the call must agree with the function it names
-            let Some(AttrValue::Type(ty, _)) = m_attr(module, ctx, callee, "function_type") else {
-                return None;
-            };
-            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else {
-                return None;
-            };
-            let data = module.op(o);
-            let same = data.operands.len() == sig.inputs.len()
-                && data.results.len() == sig.outputs.len()
-                && data
-                    .operands
-                    .iter()
-                    .zip(&sig.inputs)
-                    .all(|(u, t)| module.value(u.value).ty == *t)
-                && data
-                    .results
-                    .iter()
-                    .zip(&sig.outputs)
-                    .all(|((v, _), t)| module.value(*v).ty == *t);
-            if !same {
-                return None;
-            }
-            let in_loop = structured_loop || {
-                let block = module.op(o).parent;
-                let region = module.block(block).parent;
-                if module.region(region).parent == owner {
-                    cfg_loop_blocks
-                        .entry(owner)
-                        .or_insert_with(|| find_cfg_loop_blocks(module, owner))
-                        .contains(&block)
-                } else {
-                    false
+    let pick_from = |pool: &AHashMap<IdentifierId, OpId>| -> Vec<(OpId, OpId)> {
+        let mut costs: AHashMap<OpId, i64> = AHashMap::new();
+        let mut cfg_loop_blocks: AHashMap<OpId, ahash::AHashSet<BlockId>> = AHashMap::new();
+        ops_under(module, target)
+            .into_iter()
+            .filter(|&o| module.op(o).name == call)
+            .filter_map(|o| {
+                let callee =
+                    callee_of(module, ctx, o).and_then(|name| pool.get(&name).copied())?;
+                let (owner, structured_loop) = enclosing_func(module, o)?;
+                if owner == callee {
+                    return None;
                 }
-            };
-            let wanted = has_key(module, ctx, callee, force)
-                || has_key(module, ctx, callee, force_always)
-                || worth_it(
-                    module,
-                    ctx,
-                    o,
-                    callee,
-                    owner,
-                    threshold,
-                    calls_to.get(&callee).copied().unwrap_or(0),
-                    in_loop,
-                    &cold_fns,
-                    &mut costs,
-                );
-            wanted.then_some((o, callee))
-        })
-        .collect()
+                // the call must agree with the function it names
+                let Some(AttrValue::Type(ty, _)) = m_attr(module, ctx, callee, "function_type") else {
+                    return None;
+                };
+                let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else {
+                    return None;
+                };
+                let data = module.op(o);
+                let same = data.operands.len() == sig.inputs.len()
+                    && data.results.len() == sig.outputs.len()
+                    && data
+                        .operands
+                        .iter()
+                        .zip(&sig.inputs)
+                        .all(|(u, t)| module.value(u.value).ty == *t)
+                    && data
+                        .results
+                        .iter()
+                        .zip(&sig.outputs)
+                        .all(|((v, _), t)| module.value(*v).ty == *t);
+                if !same {
+                    return None;
+                }
+                let in_loop = structured_loop || {
+                    let block = module.op(o).parent;
+                    let region = module.block(block).parent;
+                    if module.region(region).parent == owner {
+                        cfg_loop_blocks
+                            .entry(owner)
+                            .or_insert_with(|| find_cfg_loop_blocks(module, owner))
+                            .contains(&block)
+                    } else {
+                        false
+                    }
+                };
+                let wanted = has_key(module, ctx, callee, force)
+                    || has_key(module, ctx, callee, force_always)
+                    || worth_it(
+                        module,
+                        ctx,
+                        o,
+                        callee,
+                        owner,
+                        threshold,
+                        calls_to.get(&callee).copied().unwrap_or(0),
+                        in_loop,
+                        &cold_fns,
+                        &mut costs,
+                    );
+                wanted.then_some((o, callee))
+            })
+            .collect()
+    };
+    let chosen = pick_from(&leaves);
+    if !chosen.is_empty() || leaves.len() == eligible.len() {
+        return chosen;
+    }
+    pick_from(&eligible)
 }
 
 /// Walks upward from `op` to its enclosing `func.func`, returning `(func_op, inside_structured_loop)`.
@@ -517,12 +528,18 @@ fn worth_it(
         bonus += HOT_LOOP_BONUS;
     }
     let mut const_args = 0usize;
+    let mut has_known_closure = false;
     let total_args = module.op(call).operands.len();
     for used in &module.op(call).operands {
         if m.defined_by(used.value, "arith.constant").is_some() {
             bonus += CONSTANT_ARG_BONUS;
             const_args += 1;
+        } else if !has_known_closure && is_known_closure_arg(module, call, used.value) {
+            has_known_closure = true;
         }
+    }
+    if has_known_closure && !size_constrained && !is_cold_callee {
+        bonus += CLOSURE_ARG_BONUS;
     }
     // Auto-comptime promotion: a pure call with ALL constant arguments folds away after inlining!
     let is_pure_call = module.op(call).flags.contains(crate::parser::ir::flags::OpFlags::PURE)
@@ -555,6 +572,56 @@ fn has_key(
     key: dark_lang_common::value_store::StringLiteralId,
 ) -> bool {
     matches!(ctx.get_attr(module.op(op).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
+}
+
+fn is_func_const_value(module: &Module, v: ValueId) -> bool {
+    let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(v).def else {
+        return false;
+    };
+    match module.get_string(module.op(op).name) {
+        "func.constant" => true,
+        "builtin.unrealized_conversion_cast" => module
+            .op(op)
+            .operands
+            .first()
+            .is_some_and(|u| is_func_const_value(module, u.value)),
+        "struct.make" => module
+            .op(op)
+            .operands
+            .first()
+            .is_some_and(|u| is_func_const_value(module, u.value)),
+        _ => false,
+    }
+}
+
+/// True if `val` is a compile-time-known function/closure argument (a `func.constant`, a
+/// `struct.make` closure fat pointer wrapping `func.constant`, or a stack `llvm.alloca`
+/// storing such a closure right before `call` for `inout fn(...)`).
+fn is_known_closure_arg(module: &Module, call: OpId, val: ValueId) -> bool {
+    if is_func_const_value(module, val) {
+        return true;
+    }
+    let crate::parser::ir::value::ValueDef::OpResult { op: def_op } = module.value(val).def else {
+        return false;
+    };
+    if module.get_string(module.op(def_op).name) != "llvm.alloca" {
+        return false;
+    }
+    // Walk backwards from `call` in the same block (up to 16 ops) for a store into `val`.
+    let mut cur = module.op(call).prev;
+    let mut steps = 0usize;
+    while cur.is_valid() && steps < 16 {
+        let data = module.op(cur);
+        if module.get_string(data.name) == "llvm.store"
+            && data.operands.len() == 2
+            && data.operands[1].value == val
+        {
+            return is_func_const_value(module, data.operands[0].value);
+        }
+        cur = data.prev;
+        steps += 1;
+    }
+    false
 }
 
 fn callee_of(module: &Module, ctx: &Context, call: OpId) -> Option<IdentifierId> {
