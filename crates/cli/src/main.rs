@@ -1380,6 +1380,30 @@ fn run_frontend(args: &Args) {
                 link_args: args.link_args.clone(),
                 ..AotOptions::default()
             };
+            dark_lang_dil::parser::passes::install_msl_emitter(|ctx, module, op, target| {
+                let s = match dark_lang_gpu_metal::msl::emit_aot(ctx, module, op, target) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        if let Ok(lvl) = std::env::var("DARK_GPU_DEBUG") {
+                            eprintln!("[gpu-aot] MSL emit failed: {e}");
+                            if lvl == "2" {
+                                let mut buf = String::new();
+                                let mut w = dark_lang_dil::parser::ir::dumper::Writer::new(&mut buf);
+                                let _ = w.write_op(ctx, module, op);
+                                eprintln!("{buf}");
+                            }
+                        }
+                        return None;
+                    }
+                };
+                Some(dark_lang_dil::parser::passes::AotMslArtifact {
+                    source: s.source,
+                    param_values: s.param_values,
+                    param_sources: Vec::new(),
+                    buffers: s.buffers,
+                    written: s.written,
+                })
+            });
             let program_ir = Program::Built(lowered.built);
             if let Err(e) = compile_aot(&program_ir, &aot_opts) {
                 eprintln!("error: AOT compilation failed:\n{e}");

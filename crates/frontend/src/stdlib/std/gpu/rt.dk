@@ -2,12 +2,14 @@
 //!
 //! Demand-lowered automatically whenever a program lowers `gpu.*` DIL ops to native code.
 //! Dispatches embedded GPU kernels (Metal MSL/metallib, CUDA PTX, HIP GCN) with automatic
-//! pipeline caching and transparent CPU fallback.
+//! CPU fallback.
 
 use.syntax std.core.syntax
-use std.allocator.{ Align, heap }
+use std.allocator.{ Align, HeapAllocator }
 use std.core.assert.{ panic }
 use std.core.base
+use std.core.compiler.{ target }
+use std.core.cstr.{ cstrLen }
 use std.core.mem.{ copyNonOverlapping, zeroBytes }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -25,7 +27,7 @@ KernelBlob :: struct {
 KernelArtifact :: struct {
     /// Stable compile-time hash used as the runtime pipeline cache key.
     id: u64,
-    /// Kernel entry function name (e.g. `"k0"`).
+    /// Kernel entry function name (e.g. `"kernel_main"`).
     entryName: KernelBlob,
     /// Apple Metal kernel (MSL text, or precompiled `.metallib` when `mslIsBinary == true`).
     msl: KernelBlob,
@@ -63,12 +65,215 @@ LaunchConfig :: struct {
     grid: [3]usize,
     block: [3]usize,
     stream: i64,
+    gpuParams: Option(Ptr(u8)),
+    gpuParamsLen: usize,
     target: TargetKind,
     isAsync: bool,
 }
 
 /// Outlined host CPU fallback function pointer (`!llvm.ptr`, `.none` when device-only).
-CpuKernelFn :: Ptr(u8)
+CpuKernelFn :: @contextless fn.thin(usize, usize, usize, usize, usize, usize, Ptr(u8), Ptr(BufArg), usize) -> ()
+
+// =============================================================================
+// macOS Apple Metal Native Dispatch (`@library("framework:Metal")` + `@library("objc")`)
+// =============================================================================
+
+using #if target().isApple() {
+    @private(file)
+    objc :: @library("objc")
+
+    @private(file)
+    metal :: @library("framework:Metal")
+
+    @private(file)
+    @unsafe
+    @extern(metal, name = "MTLCreateSystemDefaultDevice", cc = .c)
+    mtlCreateSystemDefaultDevice :: fn() -> Ptr(u8)
+
+    @private(file)
+    @unsafe
+    @extern(objc, name = "objc_getClass", cc = .c)
+    objcGetClass :: fn(name: Ptr(u8)) -> Ptr(u8)
+
+    @private(file)
+    @unsafe
+    @extern(objc, name = "sel_registerName", cc = .c)
+    selRegisterName :: fn(name: Ptr(u8)) -> Ptr(u8)
+
+    @private(file)
+    @unsafe
+    @extern(objc, name = "objc_msgSend", cc = .c)
+    objcMsgSend :: fn(obj: Ptr(u8), sel: Ptr(u8)) -> Ptr(u8)
+
+    @private(file)
+    @repr(c)
+    MTLSize :: struct {
+        w: usize,
+        h: usize,
+        d: usize,
+    }
+
+    @private(file)
+    @inline(.never)
+    @contextless
+    objcMsgSendPtr :: fn() -> Ptr(u8) {
+        return #ir() -> Ptr(u8) {
+            %f = func.constant @objc_msgSend : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+            %p = builtin.unrealized_conversion_cast %f : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr to !llvm.ptr
+            %a = llvm.ptrtoint %p : !llvm.ptr to i64
+            %q = llvm.inttoptr %a : i64 to !llvm.ptr
+            scf.yield %q : !llvm.ptr
+        }
+    }
+
+    @private(file)
+    @contextless
+    metalLaunch :: fn(
+        artifact: Option(Ptr(KernelArtifact)),
+        cfg: LaunchConfig,
+        bufs: Ptr(BufArg),
+        bufCount: usize,
+    ) -> bool {
+        if cfg.target == .cpu { return false }
+        artPtr := match artifact {
+            .some(p) => p,
+            .none => return false,
+        }
+        art := unsafe { artPtr.* }
+        if art.msl.len == 0 || art.mslIsBinary { return false }
+        mslPtr := match art.msl.ptr {
+            .some(p) => p,
+            .none => return false,
+        }
+        entryPtr := match art.entryName.ptr {
+            .some(p) => p,
+            .none => return false,
+        }
+        dev := unsafe { mtlCreateSystemDefaultDevice() }
+        if dev.addr() == 0 { return false }
+
+        send := objcMsgSendPtr()
+        send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
+        send1 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
+        send1Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8)) -> ())
+        send2 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
+        send3 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8), Ptr(u8)) -> Ptr(u8))
+        sendNewBufBytes := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> Ptr(u8))
+        sendNewBufLen := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), usize, usize) -> Ptr(u8))
+        sendSetBuf := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(u8), usize, usize) -> ())
+        sendDispatch := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8), Ptr(MTLSize), Ptr(MTLSize)) -> ())
+
+        nullPtr := unsafe { Ptr(u8).fromAddr(0u64) }
+        nsStrCls := unsafe { objcGetClass("NSString\0".asBytes().asPtr()) }
+        if nsStrCls.addr() == 0 { return false }
+        selUtf8 := unsafe { selRegisterName("stringWithUTF8String:\0".asBytes().asPtr()) }
+        selRelease := unsafe { selRegisterName("release\0".asBytes().asPtr()) }
+        mslStr := send1(nsStrCls, selUtf8, mslPtr)
+        entryStr := send1(nsStrCls, selUtf8, entryPtr)
+        if mslStr.addr() == 0 || entryStr.addr() == 0 { return false }
+
+        errSlot := nullPtr
+        selNewLib := unsafe { selRegisterName("newLibraryWithSource:options:error:\0".asBytes().asPtr()) }
+        lib := send3(dev, selNewLib, mslStr, nullPtr, Ptr.of(errSlot).cast(u8))
+        if lib.addr() == 0 { return false }
+
+        selNewFn := unsafe { selRegisterName("newFunctionWithName:\0".asBytes().asPtr()) }
+        funcObj := send1(lib, selNewFn, entryStr)
+        if funcObj.addr() == 0 {
+            send0Void(lib, selRelease)
+            return false
+        }
+
+        selNewPso := unsafe { selRegisterName("newComputePipelineStateWithFunction:error:\0".asBytes().asPtr()) }
+        pso := send2(dev, selNewPso, funcObj, Ptr.of(errSlot).cast(u8))
+        if pso.addr() == 0 {
+            send0Void(funcObj, selRelease)
+            send0Void(lib, selRelease)
+            return false
+        }
+
+        selNewQ := unsafe { selRegisterName("newCommandQueue\0".asBytes().asPtr()) }
+        queue := unsafe { objcMsgSend(dev, selNewQ) }
+        if queue.addr() == 0 {
+            send0Void(pso, selRelease)
+            send0Void(funcObj, selRelease)
+            send0Void(lib, selRelease)
+            return false
+        }
+
+        selCmdBuf := unsafe { selRegisterName("commandBuffer\0".asBytes().asPtr()) }
+        cmdBuf := unsafe { objcMsgSend(queue, selCmdBuf) }
+        selEnc := unsafe { selRegisterName("computeCommandEncoder\0".asBytes().asPtr()) }
+        enc := unsafe { objcMsgSend(cmdBuf, selEnc) }
+        selSetPso := unsafe { selRegisterName("setComputePipelineState:\0".asBytes().asPtr()) }
+        send1Void(enc, selSetPso, pso)
+
+        selNewBufBytes := unsafe { selRegisterName("newBufferWithBytes:length:options:\0".asBytes().asPtr()) }
+        selNewBufLen := unsafe { selRegisterName("newBufferWithLength:options:\0".asBytes().asPtr()) }
+        selSetBuf := unsafe { selRegisterName("setBuffer:offset:atIndex:\0".asBytes().asPtr()) }
+
+        paramBuf := match cfg.gpuParams {
+            .some(pp) if cfg.gpuParamsLen > 0 => sendNewBufBytes(dev, selNewBufBytes, pp, cfg.gpuParamsLen, 0usize),
+            _ => sendNewBufLen(dev, selNewBufLen, 8usize, 0usize),
+        }
+        sendSetBuf(enc, selSetBuf, paramBuf, 0usize, 0usize)
+
+        // Allocate temporary table of MTLBuffer handles for `bufs[0..bufCount]`.
+        mtlBufBytes := if bufCount == 0 { 8usize } else { bufCount * 8usize }
+        mtlBufRaw := alloc(mtlBufBytes)
+        mtlBufs := mtlBufRaw.cast(Ptr(u8))
+        i := 0usize
+        while i < bufCount {
+            arg := unsafe { bufs.add(i).read() }
+            mb := if arg.bytes > 0 {
+                sendNewBufBytes(dev, selNewBufBytes, arg.ptr, arg.bytes, 0usize)
+            } else {
+                sendNewBufLen(dev, selNewBufLen, 8usize, 0usize)
+            }
+            unsafe { mtlBufs.add(i).write(mb) }
+            sendSetBuf(enc, selSetBuf, mb, 0usize, i + 1usize)
+            i = i + 1usize
+        }
+
+        grid := MTLSize.{ w = cfg.grid[0], h = cfg.grid[1], d = cfg.grid[2] }
+        block := MTLSize.{ w = cfg.block[0], h = cfg.block[1], d = cfg.block[2] }
+        selDispatch := unsafe { selRegisterName("dispatchThreadgroups:threadsPerThreadgroup:\0".asBytes().asPtr()) }
+        sendDispatch(enc, selDispatch, Ptr.of(grid), Ptr.of(block))
+
+        selEnd := unsafe { selRegisterName("endEncoding\0".asBytes().asPtr()) }
+        selCommit := unsafe { selRegisterName("commit\0".asBytes().asPtr()) }
+        selWait := unsafe { selRegisterName("waitUntilCompleted\0".asBytes().asPtr()) }
+        selContents := unsafe { selRegisterName("contents\0".asBytes().asPtr()) }
+
+        send0Void(enc, selEnd)
+        send0Void(cmdBuf, selCommit)
+        send0Void(cmdBuf, selWait)
+
+        j := 0usize
+        while j < bufCount {
+            arg := unsafe { bufs.add(j).read() }
+            mb := unsafe { mtlBufs.add(j).read() }
+            if arg.written && arg.bytes > 0 && mb.addr() != 0 {
+                src := unsafe { objcMsgSend(mb, selContents) }
+                if src.addr() != 0 {
+                    unsafe { copyNonOverlapping(arg.ptr, src, arg.bytes) }
+                }
+            }
+            if mb.addr() != 0 {
+                send0Void(mb, selRelease)
+            }
+            j = j + 1usize
+        }
+
+        dealloc(mtlBufRaw)
+        if paramBuf.addr() != 0 { send0Void(paramBuf, selRelease) }
+        send0Void(queue, selRelease)
+        send0Void(pso, selRelease)
+        send0Void(funcObj, selRelease)
+        send0Void(lib, selRelease)
+        return true
+    }
+}
 
 // =============================================================================
 // Kernel Launch
@@ -76,11 +281,10 @@ CpuKernelFn :: Ptr(u8)
 
 /// Dispatches a compiled GPU kernel (Metal / CUDA / HIP) or runs `cpuFallback`.
 /// Returns `0` for synchronous launches, or a non-zero async token handle when `cfg.isAsync`.
-@export("__dark_gpu_launch")
 @compiler(Gpu.rt.launch)
 @contextless
 launch :: fn(
-    artifact: Ptr(KernelArtifact),
+    artifact: Option(Ptr(KernelArtifact)),
     cfg: Ptr(LaunchConfig),
     params: Ptr(u8),
     paramsLen: usize,
@@ -88,21 +292,19 @@ launch :: fn(
     bufCount: usize,
     cpuFallback: Option(Ptr(u8)),
 ) -> i64 {
-    _ = artifact
     _ = paramsLen
     c := unsafe { cfg.* }
+    #if target().isApple() && target().arch == .aarch64 {
+        if metalLaunch(artifact, c, bufs, bufCount) {
+            return if c.isAsync { 1i64 } else { 0i64 }
+        }
+    } else {
+        _ = artifact
+    }
     match cpuFallback {
         .some(fnPtr) => {
-            gx := c.grid[0]
-            gy := c.grid[1]
-            gz := c.grid[2]
-            bx := c.block[0]
-            by := c.block[1]
-            bz := c.block[2]
-            #ir(%f = fnPtr, %gx = gx, %gy = gy, %gz = gz, %bx = bx, %by = by, %bz = bz, %p = params, %b = bufs, %bc = bufCount) -> () {
-                %callee = builtin.unrealized_conversion_cast %f : !llvm.ptr to (index, index, index, index, index, index, !llvm.ptr, !llvm.ptr, index) -> ()
-                func.call_indirect %callee(%gx, %gy, %gz, %bx, %by, %bz, %p, %b, %bc) : (index, index, index, index, index, index, !llvm.ptr, !llvm.ptr, index) -> ()
-            }
+            callee := fnPtr.cast(CpuKernelFn)
+            callee(c.grid[0], c.grid[1], c.grid[2], c.block[0], c.block[1], c.block[2], params, bufs, bufCount)
             return if c.isAsync { 1i64 } else { 0i64 }
         }
         .none => panic("gpu.launch: no compatible GPU backend and no CPU fallback"),
@@ -114,12 +316,12 @@ launch :: fn(
 // =============================================================================
 
 /// Allocates `bytes` zero-initialized bytes for GPU buffer transfers.
-@export("__dark_gpu_alloc")
 @compiler(Gpu.rt.alloc)
 @contextless
 alloc :: fn(bytes: usize) -> Ptr(u8) {
     n := if bytes == 0 { 1usize } else { bytes }
-    res: Option([]u8) = heap.alloc(n, Align.of(u64), #loc)
+    h := HeapAllocator.{}
+    res: Option([]u8) = h.alloc(n, Align.of(u64), #loc)
     match res {
         .some(buf) => {
             p := buf.asPtr()
@@ -131,16 +333,15 @@ alloc :: fn(bytes: usize) -> Ptr(u8) {
 }
 
 /// Releases memory previously allocated by [`alloc`].
-@export("__dark_gpu_dealloc")
 @compiler(Gpu.rt.dealloc)
 @contextless
 dealloc :: fn(ptr: Ptr(u8)) {
     buf := unsafe { Slice(u8).fromRaw(ptr, 0) }
-    heap.free(buf, Align.of(u64))
+    h := HeapAllocator.{}
+    h.free(buf, Align.of(u64))
 }
 
 /// Copies `bytes` bytes from `src` to `dst`.
-@export("__dark_gpu_memcpy")
 @compiler(Gpu.rt.memcpy)
 @contextless
 memcpy :: fn(dst: Ptr(u8), src: Ptr(u8), bytes: usize) {
@@ -154,13 +355,11 @@ memcpy :: fn(dst: Ptr(u8), src: Ptr(u8), bytes: usize) {
 // =============================================================================
 
 /// Waits for all pending GPU launches to complete.
-@export("__dark_gpu_wait")
 @compiler(Gpu.rt.wait)
 @contextless
 wait :: fn() {}
 
 /// Waits for the asynchronous launch identified by `token` to complete.
-@export("__dark_gpu_wait_on")
 @compiler(Gpu.rt.waitOn)
 @contextless
 waitOn :: fn(token: i64) {
@@ -168,7 +367,6 @@ waitOn :: fn(token: i64) {
 }
 
 /// Non-blocking completion check for an async launch token.
-@export("__dark_gpu_is_ready")
 @compiler(Gpu.rt.isReady)
 @contextless
 isReady :: fn(token: i64) -> bool {
@@ -177,13 +375,11 @@ isReady :: fn(token: i64) -> bool {
 }
 
 /// Creates a new command stream handle.
-@export("__dark_gpu_create_stream")
 @compiler(Gpu.rt.createStream)
 @contextless
 createStream :: fn() -> i64 = 1i64
 
 /// Destroys a command stream handle.
-@export("__dark_gpu_destroy_stream")
 @compiler(Gpu.rt.destroyStream)
 @contextless
 destroyStream :: fn(stream: i64) {
@@ -195,28 +391,91 @@ destroyStream :: fn(stream: i64) {
 // =============================================================================
 
 /// Returns the number of available hardware GPU devices.
-@export("__dark_gpu_device_count")
 @compiler(Gpu.rt.deviceCount)
 @contextless
-deviceCount :: fn() -> usize = 0usize
+deviceCount :: fn() -> usize {
+    #if target().isApple() {
+        dev := unsafe { mtlCreateSystemDefaultDevice() }
+        return if dev.addr() != 0 { 1usize } else { 0usize }
+    } else {
+        return 0usize
+    }
+}
 
 /// Queries integer capability property `prop` of device `index`.
-@export("__dark_gpu_device_prop")
 @compiler(Gpu.rt.deviceProp)
 @contextless
 deviceProp :: fn(index: usize, prop: i32) -> i64 {
-    _ = index
-    _ = prop
-    return 0i64
+    #if target().isApple() {
+        if index != 0 { return 0i64 }
+        dev := unsafe { mtlCreateSystemDefaultDevice() }
+        if dev.addr() == 0 { return 0i64 }
+        send := objcMsgSendPtr()
+        send0Bool := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> u8)
+        send0U64 := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> u64)
+        return match prop {
+            0 => 1i64, // DeviceBackend.metal
+            1 => {
+                selU := unsafe { selRegisterName("hasUnifiedMemory\0".asBytes().asPtr()) }
+                if send0Bool(dev, selU) != 0u8 { 1i64 } else { 2i64 }
+            }
+            2 => {
+                selU := unsafe { selRegisterName("hasUnifiedMemory\0".asBytes().asPtr()) }
+                if send0Bool(dev, selU) != 0u8 { 1i64 } else { 0i64 }
+            }
+            3 => {
+                selM := unsafe { selRegisterName("recommendedMaxWorkingSetSize\0".asBytes().asPtr()) }
+                send0U64(dev, selM).to(i64)
+            }
+            4 => 1024i64, // max_threads_per_block
+            5 => 1024i64, // max_block_dim_x
+            6 => 1024i64, // max_block_dim_y
+            7 => 1024i64, // max_block_dim_z
+            8 => 2147483647i64, // max_grid_dim_x
+            9 => 65535i64,      // max_grid_dim_y
+            10 => 65535i64,     // max_grid_dim_z
+            11 => {
+                selS := unsafe { selRegisterName("maxThreadgroupMemoryLength\0".asBytes().asPtr()) }
+                send0U64(dev, selS).to(i64)
+            }
+            12 => 32i64, // subgroup_size (Metal SIMD group size)
+            13 => 0i64,  // compute_units
+            14 => 1i64,  // has_f16
+            15 => 0i64,  // has_f64 (Metal has no f64)
+            16 => 1i64,  // has_mma (simdgroup_matrix)
+            _ => 0i64,
+        }
+    } else {
+        _ = index
+        _ = prop
+        return 0i64
+    }
 }
 
 /// Copies the UTF-8 name of device `index` into `dst[0..cap]` and returns its byte length.
-@export("__dark_gpu_device_name")
 @compiler(Gpu.rt.deviceName)
 @contextless
 deviceName :: fn(index: usize, dst: Ptr(u8), cap: usize) -> usize {
-    _ = index
-    _ = dst
-    _ = cap
-    return 0usize
+    #if target().isApple() {
+        if index != 0 || cap == 0 { return 0usize }
+        dev := unsafe { mtlCreateSystemDefaultDevice() }
+        if dev.addr() == 0 { return 0usize }
+        selName := unsafe { selRegisterName("name\0".asBytes().asPtr()) }
+        nsName := unsafe { objcMsgSend(dev, selName) }
+        if nsName.addr() == 0 { return 0usize }
+        selUtf8 := unsafe { selRegisterName("UTF8String\0".asBytes().asPtr()) }
+        cstr := unsafe { objcMsgSend(nsName, selUtf8) }
+        if cstr.addr() == 0 { return 0usize }
+        len := unsafe { cstrLen(cstr) }
+        n := if len < cap { len } else { cap }
+        if n > 0 {
+            unsafe { copyNonOverlapping(dst, cstr, n) }
+        }
+        return n
+    } else {
+        _ = index
+        _ = dst
+        _ = cap
+        return 0usize
+    }
 }

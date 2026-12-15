@@ -5,6 +5,7 @@
 //! are represented as `Option(Ptr(T))`.
 
 builtin :: use @compiler(builtin)
+use .assert.{ assert }
 use .base
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
 use .deref.{ Deref }
@@ -60,9 +61,22 @@ extend Ptr($T) {
 
     /// Reinterprets this pointer as a pointer to `U`.
     @inline
-    cast :: fn(self, $U: type) -> Ptr(U) {
-        return #ir(%p = self.raw) {
-            scf.yield %p : !llvm.ptr
+    /// Reinterprets this pointer as a pointer to [`U`], or directly as [`U`] when [`U`] is a
+    /// thin function pointer type (`fn.thin(...)` / `@contextless fn.thin(...)`).
+    @inline(.always)
+    cast :: fn(self, $U: type) -> #if U.Info.kind == .function { U } else { Ptr(U) } {
+        #if U.Info.kind == .function {
+            #run assert(
+                U.Info.size == Ptr(u8).Info.size,
+                "Ptr.cast to a function type requires a thin function pointer (`fn.thin(...)`)",
+            )
+            return #ir(%p = self.raw) {
+                scf.yield %p : !llvm.ptr
+            }
+        } else {
+            return #ir(%p = self.raw) {
+                scf.yield %p : !llvm.ptr
+            }
         }
     }
 

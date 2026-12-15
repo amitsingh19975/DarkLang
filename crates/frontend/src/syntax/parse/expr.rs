@@ -203,6 +203,12 @@ impl Parser<'_> {
             Tok::Identifier => {
                 let w = self.word_at(i).expect("an identifier");
                 if w == self.w.fn_ {
+                    if self.kind_at(i + 1) == Tok::Dot
+                        && self.glued(i + 1)
+                        && self.word_at(i + 2) == Some(self.w.thin)
+                    {
+                        return self.ty();
+                    }
                     return self.fn_();
                 }
                 if w == self.w.struct_ {
@@ -326,6 +332,15 @@ impl Parser<'_> {
             }
             Tok::Backslash => self.keypath(),
             Tok::At => {
+                if self.kind_at(i + 1) == Tok::Identifier
+                    && self.t.get_identifier(self.tok(i + 1)) == self.w.contextless
+                    && self.word_at(i + 2) == Some(self.w.fn_)
+                    && self.kind_at(i + 3) == Tok::Dot
+                    && self.glued(i + 3)
+                    && self.word_at(i + 4) == Some(self.w.thin)
+                {
+                    return self.ty();
+                }
                 let m = self.mark();
                 let count = self.value_attrs();
                 if let Some(w) = self.word_at(self.pos)

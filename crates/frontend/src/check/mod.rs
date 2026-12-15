@@ -980,7 +980,7 @@ impl Walk {
                 K::Ascribe => skip_subtree(tree, side, tree.child(n, 1)),
                 // `T within lo..=hi`, `[N]T`, `[]T`, `[..]T` used in expression position (e.g. `([..]i32).new()`,
                 // `(u32 within 1..=10).newUnchecked(5)`): folded as types by `visit`, not evaluated as runtime values.
-                K::Within | K::ArrayType | K::SliceType | K::VecType | K::TensorType => {
+                K::Within | K::ArrayType | K::SliceType | K::VecType | K::TensorType | K::FnType => {
                     for c in tree.nodes(n) {
                         skip_subtree(tree, side, c);
                     }
@@ -1955,7 +1955,7 @@ impl<'a> Checker<'a> {
             K::Suffixed => self.suffixed(n),
             K::Prefixed => self.prefixed(n),
             K::Ascribe => self.ascribe(n),
-            K::Within | K::ArrayType | K::SliceType | K::VecType | K::TensorType => match self.fold_type(n) {
+            K::Within | K::ArrayType | K::SliceType | K::VecType | K::TensorType | K::FnType => match self.fold_type(n) {
                 Ok(_) => Visit::Done(self.s.types.type_type()),
                 Err(v) => v,
             },

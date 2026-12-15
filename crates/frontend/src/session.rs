@@ -300,8 +300,8 @@ pub struct WellKnownBindings {
     pub gpu_launch_async: Vec<EntityId>,
     /// `@compiler(Gpu.run)`: GPU execution scope wrapper in `std.gpu`.
     pub gpu_run: Option<EntityId>,
-    /// `@compiler(Gpu.rt.*)`: AOT/JIT GPU runtime hooks in `std.gpu.rt`.
-    pub gpu_rt: Vec<EntityId>,
+    /// `@compiler(Gpu.rt.*)`: AOT/JIT GPU runtime hooks in `std.gpu.rt` (`(entity, runtime_symbol)`).
+    pub gpu_rt: Vec<(EntityId, &'static str)>,
     /// `@compiler(Tensor.view)`: N-D `memref.view` builder in `std.core.tensor`.
     pub tensor_view: Option<EntityId>,
     pub meta: MetaBindings,
@@ -936,7 +936,7 @@ impl Session {
             "Uninit" => self.well_known.uninit = Some(id),
             "Uninit.asOutSlice" => self.well_known.uninit_as_out_slice = Some(id),
             "Gpu.run" => self.well_known.gpu_run = Some(id),
-            "Gpu.rt.launch"
+            hook @ ("Gpu.rt.launch"
             | "Gpu.rt.alloc"
             | "Gpu.rt.dealloc"
             | "Gpu.rt.memcpy"
@@ -947,9 +947,24 @@ impl Session {
             | "Gpu.rt.destroyStream"
             | "Gpu.rt.deviceCount"
             | "Gpu.rt.deviceProp"
-            | "Gpu.rt.deviceName" => {
-                if !self.well_known.gpu_rt.contains(&id) {
-                    self.well_known.gpu_rt.push(id);
+            | "Gpu.rt.deviceName") => {
+                let sym = match hook {
+                    "Gpu.rt.launch" => "__dark_gpu_launch",
+                    "Gpu.rt.alloc" => "__dark_gpu_alloc",
+                    "Gpu.rt.dealloc" => "__dark_gpu_dealloc",
+                    "Gpu.rt.memcpy" => "__dark_gpu_memcpy",
+                    "Gpu.rt.wait" => "__dark_gpu_wait",
+                    "Gpu.rt.waitOn" => "__dark_gpu_wait_on",
+                    "Gpu.rt.isReady" => "__dark_gpu_is_ready",
+                    "Gpu.rt.createStream" => "__dark_gpu_create_stream",
+                    "Gpu.rt.destroyStream" => "__dark_gpu_destroy_stream",
+                    "Gpu.rt.deviceCount" => "__dark_gpu_device_count",
+                    "Gpu.rt.deviceProp" => "__dark_gpu_device_prop",
+                    "Gpu.rt.deviceName" => "__dark_gpu_device_name",
+                    _ => unreachable!(),
+                };
+                if !self.well_known.gpu_rt.iter().any(|&(e, _)| e == id) {
+                    self.well_known.gpu_rt.push((id, sym));
                 }
             }
             "Tensor.view" => self.well_known.tensor_view = Some(id),

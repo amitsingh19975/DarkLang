@@ -79,7 +79,7 @@ pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
     let mut waves = 0usize;
     let orig_len = roots.len();
     let mut all_roots = roots.to_vec();
-    for &rt in &fe.session.well_known.gpu_rt {
+    for &(rt, _) in &fe.session.well_known.gpu_rt {
         if !all_roots.contains(&rt) {
             all_roots.push(rt);
         }
@@ -1472,6 +1472,11 @@ impl Lowerer {
             self.exported.insert(symbol.clone(), inst.f);
             self.push_instance(inst, symbol.clone());
             return Ok(symbol.clone());
+        }
+        if let Some(&(_, sym)) = s.well_known.gpu_rt.iter().find(|&&(id, _)| id == inst.f) {
+            let symbol = sym.to_owned();
+            self.push_instance(inst, symbol.clone());
+            return Ok(symbol);
         }
         let entity = s.entities.get(inst.f);
         let base: String = entity

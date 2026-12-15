@@ -6,19 +6,214 @@
 //! (`dark <file> -o <exe>`) and ORC JIT, even on platforms where LLVM cannot emit GPU bitcode
 //! directly (such as Apple Silicon / Metal AIR).
 
+use std::cell::RefCell;
+use std::sync::OnceLock;
+
 use ahash::AHashMap;
 use dark_lang_common::index::Index;
+use dark_lang_features::target::TargetSpec;
 use smallvec::SmallVec;
 
-use crate::parser::ir::attr::AttrValue;
+use crate::parser::ir::attr::{AttrValue, DenseData, ElemKind};
 use crate::parser::ir::context::Context;
 use crate::parser::ir::ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId};
 use crate::parser::ir::loc::TokenSpanIndex;
 use crate::parser::ir::module::Module;
 use crate::parser::ir::op::RegionKind;
-use crate::parser::ir::types::{Dim, Field, StructLayout, Type, TypeSig};
+use crate::parser::ir::types::{Dim, Field, FloatKind, StructLayout, Type, TypeSig};
 use crate::parser::ir::value::ValueDef;
 use crate::parser::pass::{Editor, Pass, PassCx, PassResult, Place};
+
+/// How to materialize a captured Metal `params` slot in the original (pre-VM-lowered) module.
+#[derive(Clone, Debug)]
+pub enum AotParamSource {
+    /// A scalar `ValueId` that already exists in the original `module`.
+    Direct(ValueId),
+    /// `memref.dim %memref, dim` reconstructed from a lowered `struct.extract %memref, sizes` + `array.extract`.
+    MemRefDim { memref: ValueId, dim: usize },
+    /// A constant 64-bit value materialized in the lowered clone.
+    ConstI64(i64),
+}
+
+/// AOT-emitted Metal Shading Language artifact returned by the installed MSL emitter.
+pub struct AotMslArtifact {
+    pub source: String,
+    pub param_values: Vec<ValueId>,
+    /// Resolved param sources for the original module (populated by `precompute_aot_msl`;
+    /// if empty, `param_values` are treated as `Direct`).
+    pub param_sources: Vec<AotParamSource>,
+    pub buffers: Vec<usize>,
+    pub written: Vec<bool>,
+}
+
+type MslEmitterFn = fn(&Context, &Module, OpId, &TargetSpec) -> Option<AotMslArtifact>;
+
+static MSL_EMITTER: OnceLock<MslEmitterFn> = OnceLock::new();
+
+thread_local! {
+    static PRECOMPUTED_MSL: RefCell<std::collections::HashMap<u64, AotMslArtifact>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Registers the AOT Metal Shading Language emitter (e.g. `dark_lang_gpu_metal::msl::emit_aot`).
+pub fn install_msl_emitter(f: MslEmitterFn) {
+    let _ = MSL_EMITTER.set(f);
+}
+
+/// Returns whether an AOT MSL emitter has been registered.
+pub fn has_msl_emitter() -> bool {
+    MSL_EMITTER.get().is_some()
+}
+
+/// Invokes the registered AOT MSL emitter on a single `gpu.launch` op.
+pub fn call_msl_emitter(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    target: &TargetSpec,
+) -> Option<AotMslArtifact> {
+    MSL_EMITTER.get().and_then(|emit| emit(ctx, module, op, target))
+}
+
+/// Installs precomputed MSL artifacts keyed by each `gpu.launch`'s `gpu_aot_id` attribute.
+pub fn set_precomputed_msl(map: std::collections::HashMap<u64, AotMslArtifact>) {
+    PRECOMPUTED_MSL.with(|cell| *cell.borrow_mut() = map);
+}
+
+fn take_precomputed_msl(id: u64) -> Option<AotMslArtifact> {
+    PRECOMPUTED_MSL.with(|cell| cell.borrow_mut().remove(&id))
+}
+
+fn attr_int(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<i128> {
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    for &(k, v) in items {
+        if module.get_string(k) == key {
+            match ctx.get_attr(v)? {
+                AttrValue::Int(id, _) => return module.get_int(*id),
+                AttrValue::Typed { value, .. } => {
+                    if let Some(AttrValue::Int(id, _)) = ctx.get_attr(*value) {
+                        return module.get_int(*id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Emits a read-only null-terminated byte string global `@name` and returns its `!llvm.ptr` address.
+fn emit_cstring_global(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    root_blk: BlockId,
+    before: OpId,
+    global_name: &str,
+    text: &str,
+) -> ValueId {
+    let i8_ty = ctx.intern_type(Type::Integer(8));
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.push(0u8);
+    let len = bytes.len() as u64;
+    let arr_ty = ctx.intern_type(Type::Array {
+        elem: i8_ty,
+        len: Dim::Fixed(len),
+    });
+    let tensor_ty = ctx.intern_type(Type::Tensor {
+        elem: i8_ty,
+        dims: SmallVec::from_slice(&[Dim::Fixed(len)]),
+        attrs: AttrId::INVALID,
+    });
+    let blob = ctx.intern_blob(bytes);
+    let val_attr = ctx.intern_attr(AttrValue::Dense {
+        data: DenseData::Packed {
+            kind: ElemKind::Int,
+            bits: 8,
+            count: len,
+            blob,
+        },
+        ty: tensor_ty,
+        span: TokenSpanIndex::INVALID,
+    });
+    let ty_attr = ctx.intern_attr(AttrValue::Type(arr_ty, TokenSpanIndex::INVALID));
+    let link_sid = ed.module().intern_string("private");
+    let link_attr = ctx.intern_attr(AttrValue::Str(link_sid, TokenSpanIndex::INVALID));
+    let const_attr = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+    let gop = ed.create_op_at(
+        ctx,
+        Place::End(root_blk),
+        "llvm.mlir.global",
+        &[],
+        &[],
+        &[
+            ("global_type", ty_attr),
+            ("value", val_attr),
+            ("linkage", link_attr),
+            ("constant", const_attr),
+        ],
+        &[],
+    );
+    ed.set_sym_name(ctx, gop, global_name);
+    let gsym = ed.module().intern_ident(global_name);
+    let gsym_attr = ctx.intern_attr(AttrValue::SymbolRef(
+        SmallVec::from_elem(gsym, 1),
+        TokenSpanIndex::INVALID,
+    ));
+    let aop = ed.create_op_before(
+        ctx,
+        before,
+        "llvm.mlir.addressof",
+        &[],
+        &[ptr_ty],
+        &[("global_name", gsym_attr)],
+    );
+    ed.module().op(aop).results[0].0
+}
+
+/// Converts a scalar SSA value into an `i64` holding its raw 8-byte slot bits for Metal's `params` buffer.
+fn pack_scalar_to_i64(ed: &mut Editor<'_>, ctx: &Context, before: OpId, v: ValueId) -> ValueId {
+    let i64_ty = ctx.intern_type(Type::Integer(64));
+    let ty = ed.module().value(v).ty;
+    match ctx.get_type(ty.base()) {
+        Some(Type::Integer(64)) => v,
+        Some(Type::Integer(b)) if *b < 64 => {
+            let op = ed.create_op_before(ctx, before, "arith.extui", &[v], &[i64_ty], &[]);
+            ed.module().op(op).results[0].0
+        }
+        Some(Type::Index) => {
+            let op = ed.create_op_before(ctx, before, "arith.index_castui", &[v], &[i64_ty], &[]);
+            ed.module().op(op).results[0].0
+        }
+        Some(Type::Float(FloatKind::F32)) => {
+            let i32_ty = ctx.intern_type(Type::Integer(32));
+            let bc = ed.create_op_before(ctx, before, "arith.bitcast", &[v], &[i32_ty], &[]);
+            let bcv = ed.module().op(bc).results[0].0;
+            let ex = ed.create_op_before(ctx, before, "arith.extui", &[bcv], &[i64_ty], &[]);
+            ed.module().op(ex).results[0].0
+        }
+        Some(Type::Float(FloatKind::F16 | FloatKind::BF16)) => {
+            let i16_ty = ctx.intern_type(Type::Integer(16));
+            let bc = ed.create_op_before(ctx, before, "arith.bitcast", &[v], &[i16_ty], &[]);
+            let bcv = ed.module().op(bc).results[0].0;
+            let ex = ed.create_op_before(ctx, before, "arith.extui", &[bcv], &[i64_ty], &[]);
+            ed.module().op(ex).results[0].0
+        }
+        _ => emit_int_const_at(ed, ctx, Place::Before(before), i64_ty, 0),
+    }
+}
 
 /// Lowers `gpu.*` DIL ops to stdlib AOT/JIT runtime hook calls (`@__dark_gpu_*`) and
 /// outlined host CPU fallback functions.
@@ -282,15 +477,174 @@ fn collect_transitive_gpu_funcs(
     gpu_funcs
 }
 
+/// Pass that transitively inlines all defined `func.call`s inside `gpu.launch` bodies
+/// (used when precomputing AOT MSL kernels on a cloned VM-lowered module).
+#[derive(Default)]
+pub struct InlineGpuLaunchesPass;
+
+impl Pass for InlineGpuLaunchesPass {
+    fn name(&self) -> &'static str {
+        "inline-gpu-launches"
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, _target: OpId) -> PassResult {
+        let ctx = cx.ctx;
+        let mut ed = cx.edit()?;
+        let root_blk = ed.module().region(ed.module().op(ed.module().root).regions[0]).blocks[0];
+        let launches: Vec<OpId> = ed
+            .module()
+            .ops
+            .iter()
+            .filter(|(_, d)| d.parent.is_valid() && ed.module().get_string(d.name) == "gpu.launch")
+            .map(|(id, _)| id)
+            .collect();
+        for launch_op in launches {
+            if ed.module().ops.contains(launch_op) {
+                inline_calls_in_launch(&mut ed, ctx, root_blk, launch_op, true);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Pass that hoists pure `struct.extract` / `array.extract` ops out of `gpu.launch` bodies
+/// when their operand is defined outside the launch, so `gvn` / `simplify` can merge them
+/// with the launch's `buffers(...)` pointers and fold static sizes.
+#[derive(Default)]
+pub struct HoistGpuExtractsPass;
+
+impl Pass for HoistGpuExtractsPass {
+    fn name(&self) -> &'static str {
+        "hoist-gpu-extracts"
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, _target: OpId) -> PassResult {
+        let ctx = cx.ctx;
+        let mut ed = cx.edit()?;
+        let launches: Vec<OpId> = ed
+            .module()
+            .ops
+            .iter()
+            .filter(|(_, d)| d.parent.is_valid() && ed.module().get_string(d.name) == "gpu.launch")
+            .map(|(id, _)| id)
+            .collect();
+        for launch_op in launches {
+            if !ed.module().ops.contains(launch_op) {
+                continue;
+            }
+            for _ in 0..8 {
+                let mut inside_vals = ahash::AHashSet::new();
+                let mut candidates = Vec::new();
+                let mut stack = Vec::new();
+                for &reg in &ed.module().op(launch_op).regions {
+                    for &blk in &ed.module().region(reg).blocks {
+                        inside_vals.extend(ed.module().block(blk).args.iter().copied());
+                        stack.extend(ed.module().block_ops(blk));
+                    }
+                }
+                while let Some(op) = stack.pop() {
+                    let d = ed.module().op(op);
+                    for &(v, _) in &d.results {
+                        inside_vals.insert(v);
+                    }
+                    let name = ed.module().get_string(d.name);
+                    if matches!(name, "struct.extract" | "array.extract") {
+                        candidates.push(op);
+                    }
+                    for &reg in &d.regions {
+                        for &blk in &ed.module().region(reg).blocks {
+                            inside_vals.extend(ed.module().block(blk).args.iter().copied());
+                            stack.extend(ed.module().block_ops(blk));
+                        }
+                    }
+                }
+                let mut hoisted = false;
+                for op in candidates {
+                    if !ed.module().ops.contains(op) {
+                        continue;
+                    }
+                    let all_outside = ed
+                        .module()
+                        .op(op)
+                        .operands
+                        .iter()
+                        .all(|u| !inside_vals.contains(&u.value));
+                    if !all_outside {
+                        continue;
+                    }
+                    let (name, operands, res_tys, orig_res, attrs, loc) = {
+                        let m = ed.module();
+                        let d = m.op(op);
+                        let name = m.get_string(d.name).to_owned();
+                        let ops: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
+                        let rtys: Vec<TypeId> = d.results.iter().map(|&(v, _)| m.value(v).ty).collect();
+                        let ores: Vec<ValueId> = d.results.iter().map(|&(v, _)| v).collect();
+                        let mut a = Vec::new();
+                        if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                            for &(k, v) in items {
+                                a.push((m.get_string(k).to_owned(), v));
+                            }
+                        }
+                        (name, ops, rtys, ores, a, d.loc)
+                    };
+                    ed.set_loc(loc);
+                    let attr_refs: Vec<(&str, AttrId)> = attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                    let nop = ed.create_op_before(ctx, launch_op, &name, &operands, &res_tys, &attr_refs);
+                    let nres: Vec<ValueId> = ed.module().op(nop).results.iter().map(|&(v, _)| v).collect();
+                    for (o, n) in orig_res.into_iter().zip(nres.into_iter()) {
+                        ed.replace_all_uses(o, n);
+                    }
+                    ed.erase_op(op);
+                    hoisted = true;
+                }
+                if !hoisted {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Inlines any direct `func.call` inside `launch_op` whose callee directly or transitively
 /// contains `gpu.*` ops (such as `fn.gpu` helpers and trailing `gpu.launch` closures).
 fn inline_gpu_helper_calls(ed: &mut Editor<'_>, ctx: &Context, root_blk: BlockId, launch_op: OpId) {
-    let gpu_funcs = collect_transitive_gpu_funcs(ctx, ed.module(), root_blk);
-    if gpu_funcs.is_empty() {
+    inline_calls_in_launch(ed, ctx, root_blk, launch_op, false);
+}
+
+fn inline_calls_in_launch(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    root_blk: BlockId,
+    launch_op: OpId,
+    all_defined: bool,
+) {
+    let funcs: AHashMap<String, OpId> = if all_defined {
+        let mut map = AHashMap::new();
+        for op in ed.module().block_ops(root_blk) {
+            let d = ed.module().op(op);
+            if ed.module().get_string(d.name) != "func.func" || !d.sym_name.is_valid() {
+                continue;
+            }
+            if d.regions.is_empty() || ed.module().region(d.regions[0]).blocks.is_empty() {
+                continue;
+            }
+            let name = ed.module().get_ident(d.sym_name).to_owned();
+            if name.starts_with("panic$") || name.starts_with("__dark_") {
+                continue;
+            }
+            map.insert(name, op);
+        }
+        map
+    } else {
+        collect_transitive_gpu_funcs(ctx, ed.module(), root_blk)
+    };
+    if funcs.is_empty() {
         return;
     }
-    for _ in 0..16 {
-        // Find one `func.call` inside `launch_op` targeting a `gpu_funcs` callee.
+    let limit = if all_defined { 64 } else { 16 };
+    for _ in 0..limit {
+        // Find one `func.call` inside `launch_op` targeting a `funcs` callee.
         let mut found: Option<(OpId, OpId)> = None;
         let mut stack: Vec<OpId> = Vec::new();
         for &reg in &ed.module().op(launch_op).regions {
@@ -302,7 +656,7 @@ fn inline_gpu_helper_calls(ed: &mut Editor<'_>, ctx: &Context, root_blk: BlockId
             let d = ed.module().op(op);
             if ed.module().get_string(d.name) == "func.call"
                 && let Some(callee) = string_attr(ctx, ed.module(), op, "callee")
-                && let Some(&callee_op) = gpu_funcs.get(&callee)
+                && let Some(&callee_op) = funcs.get(&callee)
             {
                 found = Some((op, callee_op));
                 break;
@@ -580,6 +934,13 @@ fn clone_kernel_ops_for_cpu(
                 continue;
             }
             "gpu.barrier" => {
+                continue;
+            }
+            "gpu.all_reduce" | "gpu.subgroup_reduce" | "gpu.shuffle" => {
+                // Single-lane fallback when an inner collective appears outside the 2-phase block path.
+                if let (Some(&o), Some(&src)) = (orig_res.first(), operands.first()) {
+                    vmap.insert(o, src);
+                }
                 continue;
             }
             "gpu.terminator" => {
@@ -976,8 +1337,28 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
         .map(|(id, _)| id)
         .collect();
 
+    // Layout for `KernelBlob` and `KernelArtifact`:
+    let blob_ty = ctx.intern_type(Type::Struct {
+        fields: SmallVec::from_slice(&[
+            Field { name: ed.module().intern_string("ptr"), ty: ptr_ty },
+            Field { name: ed.module().intern_string("len"), ty: idx_ty },
+        ]),
+        layout: StructLayout::empty(),
+    });
+    let art_ty = ctx.intern_type(Type::Struct {
+        fields: SmallVec::from_slice(&[
+            Field { name: ed.module().intern_string("id"), ty: i64_ty },
+            Field { name: ed.module().intern_string("entryName"), ty: blob_ty },
+            Field { name: ed.module().intern_string("msl"), ty: blob_ty },
+            Field { name: ed.module().intern_string("ptx"), ty: blob_ty },
+            Field { name: ed.module().intern_string("gcn"), ty: blob_ty },
+            Field { name: ed.module().intern_string("wgsl"), ty: blob_ty },
+            Field { name: ed.module().intern_string("mslIsBinary"), ty: i1_ty },
+        ]),
+        layout: StructLayout::empty(),
+    });
     // Layout for `LaunchConfig`:
-    //   @repr(c) struct { grid: [3]usize, block: [3]usize, stream: i64, target: u8, isAsync: bool }
+    //   @repr(c) struct { grid: [3]usize, block: [3]usize, stream: i64, gpuParams: Option(Ptr(u8)), gpuParamsLen: usize, target: u8, isAsync: bool }
     let arr3_idx = ctx.intern_type(Type::Array {
         elem: idx_ty,
         len: Dim::Fixed(3),
@@ -987,6 +1368,8 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
             Field { name: ed.module().intern_string("grid"), ty: arr3_idx },
             Field { name: ed.module().intern_string("block"), ty: arr3_idx },
             Field { name: ed.module().intern_string("stream"), ty: i64_ty },
+            Field { name: ed.module().intern_string("gpuParams"), ty: ptr_ty },
+            Field { name: ed.module().intern_string("gpuParamsLen"), ty: idx_ty },
             Field { name: ed.module().intern_string("target"), ty: i8_ty },
             Field { name: ed.module().intern_string("isAsync"), ty: i1_ty },
         ]),
@@ -1070,6 +1453,77 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
             (slot, sz, Some(sty))
         };
 
+        // Try emitting an AOT Metal Shading Language kernel before outlining/erasing `launch_op`.
+        let precomputed = attr_int(ctx, ed.module(), launch_op, "gpu_aot_id")
+            .and_then(|id| take_precomputed_msl(id as u64));
+        let msl_art = precomputed.or_else(|| {
+            MSL_EMITTER.get().and_then(|emit| {
+                let target = "air64-apple-macosx".parse::<TargetSpec>().ok()?;
+                emit(ctx, ed.module(), launch_op, &target)
+            })
+        });
+
+        // Pack Metal's 8-byte-slot `constant uchar* params` buffer if MSL was emitted.
+        let (gpu_params_ptr, gpu_params_len) = match &msl_art {
+            Some(msl) if !msl.param_sources.is_empty() || !msl.param_values.is_empty() => {
+                let sources: Vec<AotParamSource> = if !msl.param_sources.is_empty() {
+                    msl.param_sources.clone()
+                } else {
+                    msl.param_values.iter().copied().map(AotParamSource::Direct).collect()
+                };
+                let n = sources.len();
+                let mut slots = Vec::with_capacity(n);
+                for src in sources {
+                    let slot_val = match src {
+                        AotParamSource::Direct(pv) => pack_scalar_to_i64(ed, ctx, launch_op, pv),
+                        AotParamSource::ConstI64(c) => {
+                            emit_int_const_at(ed, ctx, Place::Before(launch_op), i64_ty, i128::from(c))
+                        }
+                        AotParamSource::MemRefDim { memref, dim } => {
+                            let dc = emit_index_const_before(ed, ctx, launch_op, dim as i64);
+                            let dop = ed.create_op_before(
+                                ctx,
+                                launch_op,
+                                "memref.dim",
+                                &[memref, dc],
+                                &[idx_ty],
+                                &[],
+                            );
+                            let dv = ed.module().op(dop).results[0].0;
+                            pack_scalar_to_i64(ed, ctx, launch_op, dv)
+                        }
+                    };
+                    slots.push(slot_val);
+                }
+                let arr_ty = ctx.intern_type(Type::Array {
+                    elem: i64_ty,
+                    len: Dim::Fixed(n as u64),
+                });
+                let amk = ed.create_op_before(ctx, launch_op, "array.make", &slots, &[arr_ty], &[]);
+                let av = ed.module().op(amk).results[0].0;
+                let one = emit_int_const_at(ed, ctx, Place::Before(launch_op), i32_ty, 1);
+                let aty_attr = ctx.intern_attr(AttrValue::Type(arr_ty, TokenSpanIndex::INVALID));
+                let slot_op = ed.create_op_before(
+                    ctx,
+                    launch_op,
+                    "llvm.alloca",
+                    &[one],
+                    &[ptr_ty],
+                    &[("elem_type", aty_attr)],
+                );
+                let slot = ed.module().op(slot_op).results[0].0;
+                ed.create_op_before(ctx, launch_op, "llvm.store", &[av, slot], &[], &[]);
+                let plen = emit_index_const_before(ed, ctx, launch_op, (n * 8) as i64);
+                (slot, plen)
+            }
+            _ => {
+                let z = ed.create_op_before(ctx, launch_op, "llvm.mlir.zero", &[], &[ptr_ty], &[]);
+                let zp = ed.module().op(z).results[0].0;
+                let plen = emit_index_const_before(ed, ctx, launch_op, 0);
+                (zp, plen)
+            }
+        };
+
         // Outline CPU fallback function.
         let cpu_fn_name = outline_cpu_fallback(
             ed,
@@ -1098,7 +1552,7 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
             ctx,
             launch_op,
             "struct.make",
-            &[grid_v, blk_v, stream_val, tgt_v, async_v],
+            &[grid_v, blk_v, stream_val, gpu_params_ptr, gpu_params_len, tgt_v, async_v],
             &[cfg_ty],
             &[],
         );
@@ -1116,8 +1570,13 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
         let cfg_ptr = ed.module().op(cfg_slot_op).results[0].0;
         ed.create_op_before(ctx, launch_op, "llvm.store", &[cfg_v, cfg_ptr], &[], &[]);
 
-        // Build `BufArg` array on stack if `buffers(...)` were provided.
-        let buf_count = (buf_end - 6) / 2;
+        // Build `BufArg` array on stack (in MSL binding order if MSL was emitted, else launch order).
+        let raw_buf_count = (buf_end - 6) / 2;
+        let bound_bufs: Vec<(usize, bool)> = match &msl_art {
+            Some(msl) => msl.buffers.iter().copied().zip(msl.written.iter().copied()).collect(),
+            None => (0..raw_buf_count).map(|i| (i, true)).collect(),
+        };
+        let buf_count = bound_bufs.len();
         let (bufs_ptr, buf_count_v) = if buf_count == 0 {
             let z = ed.create_op_before(ctx, launch_op, "llvm.mlir.zero", &[], &[ptr_ty], &[]);
             let zp = ed.module().op(z).results[0].0;
@@ -1128,12 +1587,12 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
                 elem: buf_arg_ty,
                 len: Dim::Fixed(buf_count as u64),
             });
-            let true_v = emit_int_const_at(ed, ctx, Place::Before(launch_op), i1_ty, 1);
             let mut elems = Vec::with_capacity(buf_count);
-            for i in 0..buf_count {
-                let bp = operands[6 + 2 * i];
-                let bb = operands[6 + 2 * i + 1];
-                let mk = ed.create_op_before(ctx, launch_op, "struct.make", &[bp, bb, true_v], &[buf_arg_ty], &[]);
+            for &(bi, is_written) in &bound_bufs {
+                let bp = operands[6 + 2 * bi];
+                let bb = operands[6 + 2 * bi + 1];
+                let wr = emit_int_const_at(ed, ctx, Place::Before(launch_op), i1_ty, i128::from(is_written));
+                let mk = ed.create_op_before(ctx, launch_op, "struct.make", &[bp, bb, wr], &[buf_arg_ty], &[]);
                 elems.push(ed.module().op(mk).results[0].0);
             }
             let amk = ed.create_op_before(ctx, launch_op, "array.make", &elems, &[arr_ty], &[]);
@@ -1154,9 +1613,63 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
             (slot, bc)
         };
 
-        // Null artifact pointer for Phase 1 CPU fallback (populated with MSL/PTX global in Phase 2).
-        let art_zero = ed.create_op_before(ctx, launch_op, "llvm.mlir.zero", &[], &[ptr_ty], &[]);
-        let art_ptr = ed.module().op(art_zero).results[0].0;
+        // Build `KernelArtifact` descriptor (with embedded MSL global when emitted, else null).
+        let art_ptr = if let Some(msl) = &msl_art {
+            let msl_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_msl_{kernel_idx}"), &msl.source);
+            let msl_len = emit_index_const_before(ed, ctx, launch_op, msl.source.len() as i64);
+            let entry_p = emit_cstring_global(ed, ctx, root_blk, launch_op, &format!("__dark_gpu_entry_{kernel_idx}"), "kernel_main");
+            let entry_len = emit_index_const_before(ed, ctx, launch_op, 11);
+            let null_p = {
+                let z = ed.create_op_before(ctx, launch_op, "llvm.mlir.zero", &[], &[ptr_ty], &[]);
+                ed.module().op(z).results[0].0
+            };
+            let zero_len = emit_index_const_before(ed, ctx, launch_op, 0);
+            let empty_blob = {
+                let b = ed.create_op_before(ctx, launch_op, "struct.make", &[null_p, zero_len], &[blob_ty], &[]);
+                ed.module().op(b).results[0].0
+            };
+            let entry_blob = {
+                let b = ed.create_op_before(ctx, launch_op, "struct.make", &[entry_p, entry_len], &[blob_ty], &[]);
+                ed.module().op(b).results[0].0
+            };
+            let msl_blob = {
+                let b = ed.create_op_before(ctx, launch_op, "struct.make", &[msl_p, msl_len], &[blob_ty], &[]);
+                ed.module().op(b).results[0].0
+            };
+            let kid = emit_int_const_at(
+                ed,
+                ctx,
+                Place::Before(launch_op),
+                i64_ty,
+                i128::from(fnv1a_64(msl.source.as_bytes()) as i64),
+            );
+            let false_v = emit_int_const_at(ed, ctx, Place::Before(launch_op), i1_ty, 0);
+            let amk = ed.create_op_before(
+                ctx,
+                launch_op,
+                "struct.make",
+                &[kid, entry_blob, msl_blob, empty_blob, empty_blob, empty_blob, false_v],
+                &[art_ty],
+                &[],
+            );
+            let av = ed.module().op(amk).results[0].0;
+            let one = emit_int_const_at(ed, ctx, Place::Before(launch_op), i32_ty, 1);
+            let aty_attr = ctx.intern_attr(AttrValue::Type(art_ty, TokenSpanIndex::INVALID));
+            let slot_op = ed.create_op_before(
+                ctx,
+                launch_op,
+                "llvm.alloca",
+                &[one],
+                &[ptr_ty],
+                &[("elem_type", aty_attr)],
+            );
+            let slot = ed.module().op(slot_op).results[0].0;
+            ed.create_op_before(ctx, launch_op, "llvm.store", &[av, slot], &[], &[]);
+            slot
+        } else {
+            let art_zero = ed.create_op_before(ctx, launch_op, "llvm.mlir.zero", &[], &[ptr_ty], &[]);
+            ed.module().op(art_zero).results[0].0
+        };
 
         // Address of outlined CPU fallback function via `func.constant` + `unrealized_conversion_cast` to `!llvm.ptr`.
         let cpu_fn_inputs = [idx_ty, idx_ty, idx_ty, idx_ty, idx_ty, idx_ty, ptr_ty, ptr_ty, idx_ty];

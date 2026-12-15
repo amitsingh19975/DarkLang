@@ -297,14 +297,197 @@ fn run_pipeline(
                     && module.get_ident(d.sym_name) == "__dark_gpu_launch"
             })
         });
-    let gpu_step = if has_gpu_rt { "gpu-to-runtime, " } else { "" };
+    if has_gpu_rt && let Some((before_sched, after_sched)) = for_mlir.split_once("shaped-schedule, ") {
+        let part1 = if check {
+            format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, {before_sched}shaped-schedule")
+        } else {
+            format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {before_sched}shaped-schedule")
+        };
+        run_passes(&ctx, &mut module, &part1)?;
+        precompute_aot_msl(&ctx, &mut module);
+        let part2 = format!("gpu-to-runtime, {after_sched}");
+        run_passes(&ctx, &mut module, &part2)?;
+        return Ok(Compiled { ctx, module });
+    }
     let spec = if check {
-        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {gpu_step}check-accesses, {for_mlir}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, {for_mlir}")
     } else {
-        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {gpu_step}{for_mlir}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {for_mlir}")
     };
     run_passes(&ctx, &mut module, &spec)?;
     Ok(Compiled { ctx, module })
+}
+
+/// Clones `module`, runs the VM lowering pipeline on the clone so `gpu.launch` bodies are in the
+/// canonical lowered form `gpu-metal::msl` expects (inlined helpers, mem2reg, sroa, raw pointers),
+/// emits AOT MSL for each `gpu.launch`, and hands the artifacts to `gpu-to-runtime`.
+fn precompute_aot_msl(ctx: &Arc<Context>, module: &mut dark_lang_dil::parser::ir::module::Module) {
+    use dark_lang_dil::parser::ir::attr::AttrValue;
+    use dark_lang_dil::parser::ir::loc::TokenSpanIndex;
+    use dark_lang_dil::parser::passes::{call_msl_emitter, has_msl_emitter, set_precomputed_msl};
+
+    if !has_msl_emitter() {
+        return;
+    }
+    let launches: Vec<dark_lang_dil::parser::ir::ids::OpId> = module
+        .ops
+        .iter()
+        .filter_map(|(id, op)| (module.get_string(op.name) == "gpu.launch").then_some(id))
+        .collect();
+    if launches.is_empty() {
+        return;
+    }
+    let key = module.intern_string("gpu_aot_id");
+    for (idx, &op) in launches.iter().enumerate() {
+        let iv = module.intern_int(idx as i128);
+        let attr = ctx.intern_attr(AttrValue::Int(iv, TokenSpanIndex::INVALID));
+        let mut items = match ctx.get_attr(module.op(op).attrs) {
+            Some(AttrValue::Dict(existing, _)) => existing.clone(),
+            _ => Vec::new(),
+        };
+        items.push((key, attr));
+        let new_dict = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
+        module.op_mut(op).attrs = new_dict;
+    }
+    let mut gpu_mod = module.clone();
+    let vm_lower = "inline-gpu-launches, lower-gen, lower-control-vm, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, hoist-gpu-extracts, strip-ownership, gvn, simplify, simplify-cfg, hoist-gpu-extracts, gvn";
+    if run_passes(ctx, &mut gpu_mod, vm_lower).is_err() {
+        return;
+    }
+    let Ok(metal_target) = "air64-apple-macosx".parse::<dark_lang_features::target::TargetSpec>() else {
+        return;
+    };
+    let mut map = std::collections::HashMap::new();
+    for (op_id, op_data) in gpu_mod.ops.iter() {
+        if gpu_mod.get_string(op_data.name) != "gpu.launch" {
+            continue;
+        }
+        let aot_id = match ctx.get_attr(op_data.attrs) {
+            Some(AttrValue::Dict(items, _)) => items.iter().find_map(|&(k, v)| {
+                if gpu_mod.get_string(k) == "gpu_aot_id" {
+                    if let Some(AttrValue::Int(id, _)) = ctx.get_attr(v) {
+                        return gpu_mod.get_int(*id).map(|n| n as u64);
+                    }
+                }
+                None
+            }),
+            _ => None,
+        };
+        let Some(id) = aot_id else { continue };
+        if let Some(mut art) = call_msl_emitter(ctx, &gpu_mod, op_id, &metal_target) {
+            let mut resolved = Vec::with_capacity(art.param_values.len());
+            let mut all_ok = true;
+            for &pv in &art.param_values {
+                if let Some(src) = resolve_aot_param(ctx, module, &gpu_mod, pv) {
+                    resolved.push(src);
+                } else {
+                    if std::env::var_os("DARK_GPU_DEBUG").is_some() {
+                        if let dark_lang_dil::parser::ir::value::ValueDef::OpResult { op } = gpu_mod.value(pv).def {
+                            let mut buf = String::new();
+                            let _ = dark_lang_dil::parser::ir::dumper::Writer::new(&mut buf)
+                                .write_op(ctx, &gpu_mod, op);
+                            eprintln!("[gpu-aot] unresolved param for kernel {id}: {buf}");
+                        } else {
+                            eprintln!("[gpu-aot] unresolved block-arg param for kernel {id}: {pv:?}");
+                        }
+                    }
+                    all_ok = false;
+                    break;
+                }
+            }
+            if all_ok {
+                art.param_sources = resolved;
+                map.insert(id, art);
+            }
+        }
+    }
+    set_precomputed_msl(map);
+}
+
+fn resolve_aot_param(
+    ctx: &Context,
+    orig: &dark_lang_dil::parser::ir::module::Module,
+    gpu_mod: &dark_lang_dil::parser::ir::module::Module,
+    pv: dark_lang_dil::parser::ir::ids::ValueId,
+) -> Option<dark_lang_dil::parser::passes::AotParamSource> {
+    use dark_lang_adt::arena::ArenaKey;
+    use dark_lang_dil::parser::ir::attr::AttrValue;
+    use dark_lang_dil::parser::ir::types::Type;
+    use dark_lang_dil::parser::ir::value::ValueDef;
+    use dark_lang_dil::parser::passes::AotParamSource;
+
+    if (pv.index() as usize) < orig.values.len() {
+        return Some(AotParamSource::Direct(pv));
+    }
+    let ValueDef::OpResult { op } = gpu_mod.value(pv).def else {
+        return None;
+    };
+    let d = gpu_mod.op(op);
+    match gpu_mod.get_string(d.name) {
+        "arith.constant" => {
+            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                for &(k, v) in items {
+                    if gpu_mod.get_string(k) == "value" {
+                        let iv = match ctx.get_attr(v) {
+                            Some(AttrValue::Int(id, _)) => gpu_mod.get_int(*id),
+                            Some(AttrValue::Typed { value, .. }) => match ctx.get_attr(*value) {
+                                Some(AttrValue::Int(id, _)) => gpu_mod.get_int(*id),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(n) = iv {
+                            return Some(AotParamSource::ConstI64(n as i64));
+                        }
+                    }
+                }
+            }
+            None
+        }
+        "array.extract" => {
+            let arr_val = d.operands.first()?.value;
+            let dim_idx = match ctx.get_attr(d.attrs) {
+                Some(AttrValue::Dict(items, _)) => items.iter().find_map(|&(k, v)| {
+                    let key = gpu_mod.get_string(k);
+                    if key == "field" || key == "index" {
+                        match ctx.get_attr(v) {
+                            Some(AttrValue::Int(id, _)) => gpu_mod.get_int(*id).map(|n| n as usize),
+                            Some(AttrValue::Str(s, _)) => gpu_mod.get_string(*s).parse::<usize>().ok(),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                }),
+                _ => None,
+            }?;
+            let ValueDef::OpResult { op: arr_op } = gpu_mod.value(arr_val).def else {
+                return None;
+            };
+            let ad = gpu_mod.op(arr_op);
+            if gpu_mod.get_string(ad.name) != "struct.extract" {
+                return None;
+            }
+            let field_is_sizes = match ctx.get_attr(ad.attrs) {
+                Some(AttrValue::Dict(items, _)) => items.iter().any(|&(k, v)| {
+                    gpu_mod.get_string(k) == "field"
+                        && matches!(ctx.get_attr(v), Some(AttrValue::Str(s, _)) if gpu_mod.get_string(*s) == "sizes")
+                }),
+                _ => false,
+            };
+            if !field_is_sizes {
+                return None;
+            }
+            let memref = ad.operands.first()?.value;
+            if (memref.index() as usize) < orig.values.len()
+                && matches!(ctx.get_type(orig.value(memref).ty.base()), Some(Type::Memref { .. }))
+            {
+                return Some(AotParamSource::MemRefDim { memref, dim: dim_idx });
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Both lowerings of one program: the MLIR module for the JIT, built from the IR as it is, and the IR lowered in place for the VM afterwards.

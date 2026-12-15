@@ -35,6 +35,17 @@ pub struct Shader {
     pub written: Vec<bool>,
 }
 
+/// An AOT-compiled Metal kernel with dynamic grid/block sizes and symbolic captured-scalar slots.
+pub struct AotShader {
+    pub source: String,
+    /// Captured scalar `ValueId`s in exact 8-byte slot order (`params + slot * 8`, binding 0).
+    pub param_values: Vec<ValueId>,
+    /// The `buffers` of the launch the body uses, in binding order (binding 1, 2, …), as indices into `launch`'s buffers.
+    pub buffers: Vec<usize>,
+    /// For each of `buffers`: whether the body stores to it.
+    pub written: Vec<bool>,
+}
+
 /// The element of a vector.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Sc {
@@ -168,6 +179,8 @@ struct Emitter<'a> {
     used: Vec<usize>,
     written: Vec<bool>,
     params: Vec<u64>,
+    param_values: Vec<ValueId>,
+    aot: bool,
     prologue: String,
     decls: String,
     body: String,
@@ -204,6 +217,8 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         used: Vec::new(),
         written: Vec::new(),
         params: Vec::new(),
+        param_values: Vec::new(),
+        aot: false,
         prologue: String::new(),
         decls: String::new(),
         body: String::new(),
@@ -229,6 +244,89 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
     Ok(Shader { source, params: e.params, buffers: e.used, written })
 }
 
+/// Emits an AOT Metal Shading Language kernel directly from a `gpu.launch` op without needing
+/// runtime VM values (uses `threads_per_threadgroup` / `threadgroups_per_grid` for dynamic
+/// grid/block dimensions and records captured scalar `ValueId`s in 8-byte `params` slot order).
+pub fn emit_aot(
+    ctx: &Context,
+    module: &Module,
+    launch_op: OpId,
+    target: &TargetSpec,
+) -> Result<AotShader, String> {
+    let d = module.op(launch_op);
+    if d.operands.len() < 6 {
+        return Err("a gpu.launch needs 6 grid/block operands".into());
+    }
+    let has_stream = d.operands.len() % 2 == 1;
+    let buf_end = d.operands.len() - usize::from(has_stream);
+    let mut buffers = Vec::new();
+    for pair in d.operands[6..buf_end].chunks(2) {
+        buffers.push(dark_lang_dil::vm::gpu::Buffer {
+            value: pair[0].value,
+            address: 0,
+            bytes: 0,
+        });
+    }
+    let dummy_lookup = |_: ValueId| -> Result<Value, String> { Ok(Value::Int(0)) };
+    let kernel = Kernel {
+        ctx,
+        shared: std::sync::Arc::new(Context::new()),
+        module,
+        op: launch_op,
+        grid: [1, 1, 1],
+        block: [1, 1, 1],
+        buffers,
+        value: &dummy_lookup,
+    };
+    let kernel = &kernel;
+    let module = kernel.module;
+    let region = *module.op(kernel.op).regions.first().ok_or("a launch with no body")?;
+    let blocks: Vec<BlockId> = module.region(region).blocks.to_vec();
+    if blocks.is_empty() {
+        return Err("a kernel with no body".into());
+    }
+    let mut e = Emitter {
+        ctx: kernel.ctx,
+        module,
+        kernel,
+        target,
+        values: HashMap::new(),
+        swapped: HashMap::new(),
+        used: Vec::new(),
+        written: Vec::new(),
+        params: Vec::new(),
+        param_values: Vec::new(),
+        aot: true,
+        prologue: String::new(),
+        decls: String::new(),
+        body: String::new(),
+        next: 0,
+        multi: blocks.len() > 1,
+        index: blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect(),
+        pad: "    ".into(),
+    };
+    if e.multi {
+        e.machine(&blocks)?;
+    } else {
+        e.block(blocks[0])?;
+    }
+    let mut args = String::from("constant uchar* params [[buffer(0)]]");
+    for i in 0..e.used.len() {
+        let _ = write!(args, ",\n    device uchar* b{i} [[buffer({})]]", i + 1);
+    }
+    args.push_str(",\n    uint3 tid3 [[thread_position_in_threadgroup]],\n    uint3 bid3 [[threadgroup_position_in_grid]],\n    uint3 tpg3 [[threads_per_threadgroup]],\n    uint3 gpg3 [[threadgroups_per_grid]],\n    uint lin [[thread_index_in_threadgroup]],\n    uint lane [[thread_index_in_simdgroup]]");
+    let mut source = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
+    let _ = write!(source, "kernel void kernel_main(\n    {args}) {{\n{}{}{}}}\n", e.decls, e.prologue, e.body);
+    let mut written = e.written;
+    written.resize(e.used.len(), false);
+    Ok(AotShader {
+        source,
+        param_values: e.param_values,
+        buffers: e.used,
+        written,
+    })
+}
+
 fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
     let key = module.attr_key(key);
     match ctx.get_attr(module.op(op).attrs)? {
@@ -248,6 +346,7 @@ fn attr_text(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<Stri
 fn int_of(ctx: &Context, module: &Module, a: &AttrValue) -> Option<i128> {
     match a {
         AttrValue::Int(id, _) => module.integer(*id)?.to_i128(),
+        AttrValue::Bool(b, _) => Some(i128::from(*b)),
         AttrValue::Typed { value, .. } => int_of(ctx, module, ctx.get_attr(*value)?),
         _ => None,
     }
@@ -356,17 +455,24 @@ impl Emitter<'_> {
             return Err("a pointer the launch does not list in buffers(…)".into());
         }
         let ty = self.ty(ty)?;
-        let bits: u64 = match ((self.kernel.value)(v)?, ty) {
-            (Value::Int(n), Ty::Int(b)) if b < 64 => (n as u64) & ((1u64 << b) - 1),
-            (Value::Int(n), Ty::Int(_)) => n as u64,
-            (Value::Int(n), Ty::Bool) => (n & 1) as u64,
-            (Value::Float(x), Ty::Float) => u64::from((x as f32).to_bits()),
-            (Value::Float(x), Ty::Half) => u64::from(half::f16::from_f64(x).to_bits()),
-            (Value::Float(x), Ty::Brain) => u64::from(half::bf16::from_f64(x).to_bits()),
-            _ => return Err("a captured value of a kind Metal has no form for".into()),
+        let bits: u64 = if self.aot {
+            0
+        } else {
+            match ((self.kernel.value)(v)?, ty) {
+                (Value::Int(n), Ty::Int(b)) if b < 64 => (n as u64) & ((1u64 << b) - 1),
+                (Value::Int(n), Ty::Int(_)) => n as u64,
+                (Value::Int(n), Ty::Bool) => (n & 1) as u64,
+                (Value::Float(x), Ty::Float) => u64::from((x as f32).to_bits()),
+                (Value::Float(x), Ty::Half) => u64::from(half::f16::from_f64(x).to_bits()),
+                (Value::Float(x), Ty::Brain) => u64::from(half::bf16::from_f64(x).to_bits()),
+                _ => return Err("a captured value of a kind Metal has no form for".into()),
+            }
         };
         let slot = self.params.len();
         self.params.push(bits);
+        if self.aot {
+            self.param_values.push(v);
+        }
         let name = self.fresh();
         let read = match ty {
             Ty::Half | Ty::Brain | Ty::Float => format!("as_type<{}>(*((constant {}*)(params + {})))", ty.msl(), unsigned_of(ty), slot * 8),
@@ -486,7 +592,7 @@ impl Emitter<'_> {
                 let b = self.jump(op, 1)?;
                 let _ = write!(self.body, "            if ({c}) {{\n{a}            }} else {{\n{b}            }}\n            continue;\n");
             }
-            "gpu.terminator" => self.body.push_str("            return;\n"),
+            "gpu.terminator" | "cf.panic" => self.body.push_str("            return;\n"),
             _ => self.op(op)?,
         }
         Ok(())
@@ -569,18 +675,33 @@ impl Emitter<'_> {
             }
             "gpu.global_id" => {
                 let d = self.dim(op)?;
-                self.result(op, format!("(ulong)bid3.{0} * {1}ul + (ulong)tid3.{0}", xyz[d], self.kernel.block[d]), Ty::Int(64));
+                if self.aot {
+                    self.result(op, format!("(ulong)bid3.{0} * (ulong)tpg3.{0} + (ulong)tid3.{0}", xyz[d]), Ty::Int(64));
+                } else {
+                    self.result(op, format!("(ulong)bid3.{0} * {1}ul + (ulong)tid3.{0}", xyz[d], self.kernel.block[d]), Ty::Int(64));
+                }
             }
             "gpu.block_dim" => {
                 let d = self.dim(op)?;
-                self.result(op, format!("{}ul", self.kernel.block[d]), Ty::Int(64));
+                if self.aot {
+                    self.result(op, format!("(ulong)tpg3.{}", xyz[d]), Ty::Int(64));
+                } else {
+                    self.result(op, format!("{}ul", self.kernel.block[d]), Ty::Int(64));
+                }
             }
             "gpu.grid_dim" => {
                 let d = self.dim(op)?;
-                self.result(op, format!("{}ul", self.kernel.grid[d]), Ty::Int(64));
+                if self.aot {
+                    self.result(op, format!("(ulong)gpg3.{}", xyz[d]), Ty::Int(64));
+                } else {
+                    self.result(op, format!("{}ul", self.kernel.grid[d]), Ty::Int(64));
+                }
             }
             "gpu.shared" => {
-                let bytes = self.constant(self.module.op(op).operands[0].value).ok_or("a gpu.shared whose size is not a constant")?;
+                let bytes = self
+                    .constant(self.module.op(op).operands[0].value)
+                    .or_else(|| self.aot.then_some(4096))
+                    .ok_or("a gpu.shared whose size is not a constant")?;
                 let n = self.next;
                 self.next += 1;
                 let _ = writeln!(self.decls, "    threadgroup uchar shared{n}[{}] __attribute__((aligned(16)));", bytes.max(1));
@@ -638,6 +759,15 @@ impl Emitter<'_> {
             | "arith.remui" | "arith.shli" | "arith.shrsi" | "arith.shrui" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let (b, tb) = self.scalar(op, 1)?;
+                if ta == Ty::Bool && tb == Ty::Bool && matches!(name, "arith.andi" | "arith.ori" | "arith.xori") {
+                    let expr = match name {
+                        "arith.andi" => format!("({a} && {b})"),
+                        "arith.ori" => format!("({a} || {b})"),
+                        _ => format!("({a} != {b})"),
+                    };
+                    self.result(op, expr, Ty::Bool);
+                    return Ok(());
+                }
                 let (Ty::Int(_), true) = (ta.lane(), ta == tb) else {
                     return Err(format!("{name} on a type Metal has no form for"));
                 };
@@ -733,7 +863,7 @@ impl Emitter<'_> {
                 let expr = if tc.lanes() > 1 { format!("metal::select({f}, {t}, {c})") } else { format!("({c} ? {t} : {f})") };
                 self.result(op, expr, tt);
             }
-            "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui"
+            "arith.index_cast" | "arith.index_castui" | "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui"
             | "arith.extf" | "arith.truncf" => {
                 let (a, from) = self.scalar(op, 0)?;
                 let to = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
@@ -744,7 +874,9 @@ impl Emitter<'_> {
                 let (tm, ts, fs) = (to.msl(), to.signed(), from.signed());
                 let expr = match (name, fl, tl) {
                     ("arith.index_cast" | "arith.extsi", Ty::Int(_), Ty::Int(_)) => format!("{tm}({ts}({fs}({a})))"),
-                    ("arith.extui" | "arith.trunci", Ty::Int(_), Ty::Int(_)) => format!("{tm}({a})"),
+                    ("arith.index_castui" | "arith.extui" | "arith.trunci", Ty::Int(_), Ty::Int(_)) => format!("{tm}({a})"),
+                    ("arith.extui", Ty::Bool, Ty::Int(_)) => format!("{tm}({a} ? 1 : 0)"),
+                    ("arith.trunci", Ty::Int(_), Ty::Bool) => format!("(({a} & 1) != 0)"),
                     ("arith.sitofp", Ty::Int(_), t) if t.is_float() => format!("{tm}({fs}({a}))"),
                     ("arith.uitofp", Ty::Int(_), t) if t.is_float() => format!("{tm}({a})"),
                     ("arith.fptosi", f, Ty::Int(_)) if f.is_float() => format!("{tm}({ts}({a}))"),
@@ -875,14 +1007,19 @@ impl Emitter<'_> {
             "gpu.all_reduce" => {
                 let (v, ty) = self.scalar(op, 0)?;
                 let kind = attr_text(self.ctx, self.module, op, "op").ok_or("gpu.all_reduce has no op")?;
-                let threads: i64 = self.kernel.block.iter().product();
+                let (buf_cap, count_expr) = if self.aot {
+                    (1024i64, "(tpg3.x * tpg3.y * tpg3.z)".to_owned())
+                } else {
+                    let threads: i64 = self.kernel.block.iter().product();
+                    (threads, format!("{threads}"))
+                };
                 let n = self.next;
                 self.next += 1;
-                let _ = writeln!(self.decls, "    threadgroup {} reduce{n}[{threads}];", ty.msl());
+                let _ = writeln!(self.decls, "    threadgroup {} reduce{n}[{buf_cap}];", ty.msl());
                 let acc = self.fresh();
                 let _ = writeln!(self.decls, "    {} {acc};", ty.msl());
                 let i = self.fresh();
-                self.line(format!("reduce{n}[lin] = {v};\n{p}{BARRIER}\n{p}{acc} = reduce{n}[0];\n{p}for (uint {i} = 1; {i} < {threads}; {i}++) {{ {acc} = {}; }}\n{p}{BARRIER}", Self::combine(&kind, ty, &acc, &format!("reduce{n}[{i}]"))?, p = self.pad));
+                self.line(format!("reduce{n}[lin] = {v};\n{p}{BARRIER}\n{p}{acc} = reduce{n}[0];\n{p}for (uint {i} = 1; {i} < {count_expr}; {i}++) {{ {acc} = {}; }}\n{p}{BARRIER}", Self::combine(&kind, ty, &acc, &format!("reduce{n}[{i}]"))?, p = self.pad));
                 let r = self.module.op(op).results[0].0;
                 self.values.insert(r, Val::Scalar(acc, ty));
             }
@@ -1005,10 +1142,248 @@ impl Emitter<'_> {
                 let lanes: Vec<String> = (0..to.lanes()).map(|i| format!("((ulong){i}ul < (ulong){n})")).collect();
                 self.result(op, format!("{}({})", to.msl(), lanes.join(", ")), to);
             }
+            "arith.addui_extended" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                let t = ta.msl();
+                let sum = self.fresh();
+                let ov = self.fresh();
+                let _ = writeln!(self.decls, "    {t} {sum}; bool {ov};");
+                self.line(format!("{sum} = ({t})({a} + {b}); {ov} = ({sum} < {a});"));
+                let res = &self.module.op(op).results;
+                self.values.insert(res[0].0, Val::Scalar(sum, ta));
+                self.values.insert(res[1].0, Val::Scalar(ov, Ty::Bool));
+            }
+            "arith.mului_extended" | "arith.mulsi_extended" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                let t = ta.msl();
+                let s = ta.signed();
+                let lo = self.fresh();
+                let hi = self.fresh();
+                let _ = writeln!(self.decls, "    {t} {lo}; {t} {hi};");
+                if name == "arith.mului_extended" {
+                    self.line(format!("{lo} = ({t})({a} * {b}); {hi} = ({t})metal::mulhi({a}, {b});"));
+                } else {
+                    self.line(format!("{lo} = ({t})({s}({a}) * {s}({b})); {hi} = ({t})metal::mulhi({s}({a}), {s}({b}));"));
+                }
+                let res = &self.module.op(op).results;
+                self.values.insert(res[0].0, Val::Scalar(lo, ta));
+                self.values.insert(res[1].0, Val::Scalar(hi, ta));
+            }
+            "cf.assert" => {}
+            "llvm.mlir.addressof" => {
+                let r = self.module.op(op).results[0].0;
+                self.values.insert(r, Val::Ptr("((device uchar*)0)".into(), Space::Device, None));
+            }
+            "scf.execute_region" => self.scf_execute_region(op)?,
+            "scf.if" => self.scf_if(op)?,
+            "scf.for" => self.scf_for(op)?,
             "gpu.mma" => self.mma(op)?,
             "gpu.alloc" | "gpu.dealloc" | "gpu.memcpy" | "gpu.wait" | "gpu.wait_on" | "gpu.launch" => return Err(format!("{name} is not for inside a kernel")),
             other => return Err(format!("{other} has no Metal form")),
         }
+        Ok(())
+    }
+
+    fn emit_scf_block(&mut self, block: BlockId, yield_targets: &[(String, Ty)]) -> Result<(), String> {
+        for inner in self.module.block_ops(block) {
+            match self.name_of(inner) {
+                "scf.yield" => {
+                    let ops = &self.module.op(inner).operands;
+                    for (i, (target, _)) in yield_targets.iter().enumerate() {
+                        if let Some(u) = ops.get(i) {
+                            let (v, _) = self.scalar_val(u.value)?;
+                            self.line(format!("{target} = {v};"));
+                        }
+                    }
+                }
+                _ => self.op(inner)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn scalar_val(&mut self, v: ValueId) -> Result<(String, Ty), String> {
+        match self.val(v)? {
+            Val::Scalar(s, t) => Ok((s, t)),
+            Val::Ptr(..) => Err("a pointer where a scalar is expected".into()),
+        }
+    }
+
+    fn declare_op_results(&mut self, op: OpId) -> Result<Vec<(String, Ty)>, String> {
+        let mut res = Vec::new();
+        for &(v, _) in &self.module.op(op).results {
+            let ty = self.ty(self.module.value(v).ty)?;
+            let name = self.fresh();
+            let _ = writeln!(self.decls, "    {} {name};", ty.msl());
+            self.values.insert(v, Val::Scalar(name.clone(), ty));
+            res.push((name, ty));
+        }
+        Ok(res)
+    }
+
+    fn scf_execute_region(&mut self, op: OpId) -> Result<(), String> {
+        let res = self.declare_op_results(op)?;
+        let Some(&region) = self.module.op(op).regions.first() else {
+            return Ok(());
+        };
+        let blocks = self.module.region(region).blocks.to_vec();
+        if blocks.len() == 1 {
+            self.emit_scf_block(blocks[0], &res)?;
+            return Ok(());
+        }
+        // Multi-block execute_region: use a local pc switch loop.
+        let mut local_index = HashMap::new();
+        let mut local_args: HashMap<BlockId, Vec<(String, Ty)>> = HashMap::new();
+        for (i, &b) in blocks.iter().enumerate() {
+            local_index.insert(b, i);
+            let mut vars = Vec::new();
+            for &a in &self.module.block(b).args {
+                let ty = self.ty(self.module.value(a).ty)?;
+                let name = self.fresh();
+                let _ = writeln!(self.decls, "    {} {name};", ty.msl());
+                self.values.insert(a, Val::Scalar(name.clone(), ty));
+                vars.push((name, ty));
+            }
+            local_args.insert(b, vars);
+        }
+        let pc = self.fresh();
+        let done = self.fresh();
+        let _ = writeln!(self.decls, "    uint {pc}; bool {done};");
+        self.line(format!("{pc} = 0; {done} = false;"));
+        self.line(format!("while (!{done}) {{ switch ({pc}) {{"));
+        let saved_pad = self.pad.clone();
+        self.pad = format!("{saved_pad}        ");
+        for (i, &b) in blocks.iter().enumerate() {
+            let _ = writeln!(self.body, "{saved_pad}    case {i}: {{");
+            for inner in self.module.block_ops(b) {
+                match self.name_of(inner) {
+                    "scf.yield" => {
+                        let ops = &self.module.op(inner).operands;
+                        for (j, (target, _)) in res.iter().enumerate() {
+                            if let Some(u) = ops.get(j) {
+                                let (v, _) = self.scalar_val(u.value)?;
+                                self.line(format!("{target} = {v};"));
+                            }
+                        }
+                        self.line(format!("{done} = true; break;"));
+                    }
+                    "cf.br" => {
+                        let s = &self.module.op(inner).successors[0];
+                        let target_pc = *local_index.get(&s.block).ok_or("cf.br outside execute_region")?;
+                        let mut temps = Vec::new();
+                        for (arg_u, (to, ty)) in s.args.iter().zip(&local_args[&s.block]) {
+                            let (v, _) = self.scalar_val(arg_u.value)?;
+                            let t = self.fresh();
+                            self.line(format!("{} {t} = {v};", ty.msl()));
+                            temps.push((to.clone(), t));
+                        }
+                        for (to, t) in temps {
+                            self.line(format!("{to} = {t};"));
+                        }
+                        self.line(format!("{pc} = {target_pc}; break;"));
+                    }
+                    "cf.cond_br" => {
+                        let (c, tc) = self.scalar(inner, 0)?;
+                        if tc != Ty::Bool {
+                            return Err("cf.cond_br on something that is not a bool".into());
+                        }
+                        let succs = self.module.op(inner).successors.clone();
+                        self.line(format!("if ({c}) {{"));
+                        for (branch_idx, s) in succs.iter().enumerate().take(2) {
+                            if branch_idx == 1 {
+                                self.line("} else {".into());
+                            }
+                            let target_pc = *local_index.get(&s.block).ok_or("cf.cond_br outside execute_region")?;
+                            let mut temps = Vec::new();
+                            for (arg_u, (to, ty)) in s.args.iter().zip(&local_args[&s.block]) {
+                                let (v, _) = self.scalar_val(arg_u.value)?;
+                                let t = self.fresh();
+                                self.line(format!("{} {t} = {v};", ty.msl()));
+                                temps.push((to.clone(), t));
+                            }
+                            for (to, t) in temps {
+                                self.line(format!("{to} = {t};"));
+                            }
+                            self.line(format!("{pc} = {target_pc};"));
+                        }
+                        self.line("} break;".into());
+                    }
+                    _ => self.op(inner)?,
+                }
+            }
+            let _ = writeln!(self.body, "{saved_pad}    }}");
+        }
+        self.pad = saved_pad;
+        self.line("} }".into());
+        Ok(())
+    }
+
+    fn scf_if(&mut self, op: OpId) -> Result<(), String> {
+        let (cond, tc) = self.scalar(op, 0)?;
+        if tc != Ty::Bool {
+            return Err("scf.if on something that is not a bool".into());
+        }
+        let res = self.declare_op_results(op)?;
+        let regions = self.module.op(op).regions.clone();
+        self.line(format!("if ({cond}) {{"));
+        let saved_pad = self.pad.clone();
+        self.pad = format!("{saved_pad}    ");
+        if let Some(&then_r) = regions.first() {
+            if let Some(&blk) = self.module.region(then_r).blocks.first() {
+                self.emit_scf_block(blk, &res)?;
+            }
+        }
+        if let Some(&else_r) = regions.get(1) {
+            if let Some(&blk) = self.module.region(else_r).blocks.first() {
+                self.pad = saved_pad.clone();
+                self.line("} else {".into());
+                self.pad = format!("{saved_pad}    ");
+                self.emit_scf_block(blk, &res)?;
+            }
+        }
+        self.pad = saved_pad;
+        self.line("}".into());
+        Ok(())
+    }
+
+    fn scf_for(&mut self, op: OpId) -> Result<(), String> {
+        let (lb, ty) = self.scalar(op, 0)?;
+        let (ub, _) = self.scalar(op, 1)?;
+        let (step, _) = self.scalar(op, 2)?;
+        let res = self.declare_op_results(op)?;
+        let d_ops = self.module.op(op).operands.clone();
+        for (i, (target, _)) in res.iter().enumerate() {
+            if let Some(u) = d_ops.get(3 + i) {
+                let (init, _) = self.scalar_val(u.value)?;
+                self.line(format!("{target} = {init};"));
+            }
+        }
+        let Some(&region) = self.module.op(op).regions.first() else {
+            return Ok(());
+        };
+        let Some(&blk) = self.module.region(region).blocks.first() else {
+            return Ok(());
+        };
+        let blk_args = self.module.block(blk).args.clone();
+        let iv_name = self.fresh();
+        let _ = writeln!(self.decls, "    {} {iv_name};", ty.msl());
+        if let Some(&iv_val) = blk_args.first() {
+            self.values.insert(iv_val, Val::Scalar(iv_name.clone(), ty));
+        }
+        for (i, &arg_val) in blk_args.iter().skip(1).enumerate() {
+            if let Some((target, rty)) = res.get(i) {
+                self.values.insert(arg_val, Val::Scalar(target.clone(), *rty));
+            }
+        }
+        let s = ty.signed();
+        self.line(format!("for ({iv_name} = {lb}; {s}({iv_name}) < {s}({ub}); {iv_name} = ({})({iv_name} + {step})) {{", ty.msl()));
+        let saved_pad = self.pad.clone();
+        self.pad = format!("{saved_pad}    ");
+        self.emit_scf_block(blk, &res)?;
+        self.pad = saved_pad;
+        self.line("}".into());
         Ok(())
     }
 
