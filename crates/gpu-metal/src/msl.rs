@@ -384,6 +384,7 @@ fn real_of(ctx: &Context, module: &Module, a: &AttrValue) -> Option<f64> {
 }
 
 const BARRIER: &str = "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);";
+const TG_BARRIER: &str = "threadgroup_barrier(mem_flags::mem_threadgroup);";
 
 impl Emitter<'_> {
     fn name_of(&self, op: OpId) -> &'static str {
@@ -1124,6 +1125,28 @@ impl Emitter<'_> {
         Ok(u64::from(t.bits() / 8) * u64::from(t.lanes()))
     }
 
+    /// Single-instruction Metal SIMD reduction across a 32-lane simdgroup when supported.
+    fn simd_reduce(kind: &str, ty: Ty, v: &str) -> Option<String> {
+        let is_float = matches!(ty, Ty::Float | Ty::Half);
+        let is_int = matches!(ty, Ty::Int(16) | Ty::Int(32));
+        if !is_float && !is_int {
+            return None;
+        }
+        let t = ty.msl();
+        match kind {
+            "add" => Some(format!("simd_sum({v})")),
+            "mul" => Some(format!("simd_product({v})")),
+            "min" if is_float => Some(format!("simd_min({v})")),
+            "max" if is_float => Some(format!("simd_max({v})")),
+            "min" => Some(format!("({t})simd_min(({s})({v}))", s = ty.signed())),
+            "max" => Some(format!("({t})simd_max(({s})({v}))", s = ty.signed())),
+            "and" if is_int => Some(format!("simd_and({v})")),
+            "or" if is_int => Some(format!("simd_or({v})")),
+            "xor" if is_int => Some(format!("simd_xor({v})")),
+            _ => None,
+        }
+    }
+
     /// The expression that combines `a` and `b` with `kind`.
     fn combine(kind: &str, ty: Ty, a: &str, b: &str) -> Result<String, String> {
         let t = ty.msl();
@@ -1490,19 +1513,48 @@ impl Emitter<'_> {
             "gpu.all_reduce" => {
                 let (v, ty) = self.scalar(op, 0)?;
                 let kind = attr_text(self.ctx, self.module, op, "op").ok_or("gpu.all_reduce has no op")?;
-                let (buf_cap, count_expr) = if self.aot {
-                    (1024i64, "(tpg3.x * tpg3.y * tpg3.z)".to_owned())
-                } else {
-                    let threads: i64 = self.kernel.block.iter().product();
-                    (threads, format!("{threads}"))
-                };
-                let n = self.next;
-                self.next += 1;
-                let _ = writeln!(self.decls, "    threadgroup {} reduce{n}[{buf_cap}];", ty.msl());
                 let acc = self.fresh();
                 let _ = writeln!(self.decls, "    {} {acc};", ty.msl());
-                let i = self.fresh();
-                self.line(format!("reduce{n}[lin] = {v};\n{p}{BARRIER}\n{p}{acc} = reduce{n}[0];\n{p}for (uint {i} = 1; {i} < {count_expr}; {i}++) {{ {acc} = {}; }}\n{p}{BARRIER}", Self::combine(&kind, ty, &acc, &format!("reduce{n}[{i}]"))?, p = self.pad));
+                if let Some(sg_expr) = Self::simd_reduce(&kind, ty, &v) {
+                    if !self.aot && self.kernel.block.iter().product::<i64>() <= 32 {
+                        // Single simdgroup: one hardware instruction, zero threadgroup memory.
+                        self.line(format!("{acc} = {sg_expr};"));
+                    } else {
+                        // Two-step reduction: hardware simd_* per 32-lane simdgroup -> partials[32] (128B) -> combine <= 32 partials.
+                        let n = self.next;
+                        self.next += 1;
+                        let nsg_expr = if self.aot {
+                            "(((tpg3.x * tpg3.y * tpg3.z) + 31u) >> 5)".to_owned()
+                        } else {
+                            let threads: i64 = self.kernel.block.iter().product();
+                            format!("{}u", (threads + 31) / 32)
+                        };
+                        let _ = writeln!(self.decls, "    threadgroup {} reduce{n}[32];", ty.msl());
+                        let i = self.fresh();
+                        let comb = Self::combine(&kind, ty, &acc, &format!("reduce{n}[{i}]"))?;
+                        self.line(format!(
+                            "{acc} = {sg_expr};\n\
+                             {p}if (lane == 0u) {{ reduce{n}[lin >> 5] = {acc}; }}\n\
+                             {p}{TG_BARRIER}\n\
+                             {p}{acc} = reduce{n}[0];\n\
+                             {p}for (uint {i} = 1u; {i} < {nsg_expr}; {i}++) {{ {acc} = {comb}; }}\n\
+                             {p}{TG_BARRIER}",
+                            p = self.pad
+                        ));
+                    }
+                } else {
+                    let (buf_cap, count_expr) = if self.aot {
+                        (1024i64, "(tpg3.x * tpg3.y * tpg3.z)".to_owned())
+                    } else {
+                        let threads: i64 = self.kernel.block.iter().product();
+                        (threads, format!("{threads}"))
+                    };
+                    let n = self.next;
+                    self.next += 1;
+                    let _ = writeln!(self.decls, "    threadgroup {} reduce{n}[{buf_cap}];", ty.msl());
+                    let i = self.fresh();
+                    self.line(format!("reduce{n}[lin] = {v};\n{p}{TG_BARRIER}\n{p}{acc} = reduce{n}[0];\n{p}for (uint {i} = 1; {i} < {count_expr}; {i}++) {{ {acc} = {}; }}\n{p}{TG_BARRIER}", Self::combine(&kind, ty, &acc, &format!("reduce{n}[{i}]"))?, p = self.pad));
+                }
                 let r = self.module.op(op).results[0].0;
                 self.values.insert(r, Val::Scalar(acc, ty));
             }
@@ -1512,15 +1564,19 @@ impl Emitter<'_> {
                 let kind = attr_text(self.ctx, self.module, op, "op").ok_or("gpu.subgroup_reduce has no op")?;
                 let acc = self.fresh();
                 let _ = writeln!(self.decls, "    {} {acc};", ty.msl());
-                self.line(format!("{acc} = {v};"));
-                let mut stride = 1u64;
-                while stride < width {
-                    let (other, lo, hi) = (self.fresh(), self.fresh(), self.fresh());
-                    let _ = writeln!(self.decls, "    {t} {other}; {t} {lo}; {t} {hi};", t = ty.msl());
-                    let ord = format!("((lane & {stride}) == 0)");
-                    let combined = Self::combine(&kind, ty, &lo, &hi)?;
-                    self.line(format!("{other} = simd_shuffle_xor({acc}, (ushort){stride});\n{p}{lo} = {ord} ? {acc} : {other};\n{p}{hi} = {ord} ? {other} : {acc};\n{p}{acc} = {combined};", p = self.pad));
-                    stride *= 2;
+                if width == 32 && let Some(sg_expr) = Self::simd_reduce(&kind, ty, &v) {
+                    self.line(format!("{acc} = {sg_expr};"));
+                } else {
+                    self.line(format!("{acc} = {v};"));
+                    let mut stride = 1u64;
+                    while stride < width {
+                        let (other, lo, hi) = (self.fresh(), self.fresh(), self.fresh());
+                        let _ = writeln!(self.decls, "    {t} {other}; {t} {lo}; {t} {hi};", t = ty.msl());
+                        let ord = format!("((lane & {stride}) == 0)");
+                        let combined = Self::combine(&kind, ty, &lo, &hi)?;
+                        self.line(format!("{other} = simd_shuffle_xor({acc}, (ushort){stride});\n{p}{lo} = {ord} ? {acc} : {other};\n{p}{hi} = {ord} ? {other} : {acc};\n{p}{acc} = {combined};", p = self.pad));
+                        stride *= 2;
+                    }
                 }
                 let r = self.module.op(op).results[0].0;
                 self.values.insert(r, Val::Scalar(acc, ty));
@@ -1959,10 +2015,7 @@ impl Emitter<'_> {
                  {p}tensor<device {tb_ty}, dextents<int32_t, 2>, tensor_inline> {tb}({b_ptr}, dextents<int32_t, 2>({n_expr}, {k_expr}));\n\
                  {p}tensor<device {tc_ty}, dextents<int32_t, 2>, tensor_inline> {tc}({c_ptr}, dextents<int32_t, 2>({n_expr}, {m_expr}));\n\
                  {p}constexpr auto {mop}_desc = matmul2d_descriptor({tm}, {tn}, static_cast<int>(dynamic_extent), {trans_a}, {trans_b}, false, {mode_str});\n\
-                 {p}matmul2d<{mop}_desc, execution_simdgroups<{sg}>> {mop};\n\
-                 {p}auto {ma} = {ta}.slice(0, bid3.y * {tm});\n\
-                 {p}auto {mb} = {tb}.slice(bid3.x * {tn}, 0);\n\
-                 {p}auto {mc} = {tc}.slice(bid3.x * {tn}, bid3.y * {tm});"
+                 {p}matmul2d<{mop}_desc, execution_simdgroups<{sg}>> {mop};"
             ));
             // Optional fused epilogue region -> in-register `cooperative_tensor` loop!
             if let Some(&epi_reg) = self.module.op(op).regions.first()
@@ -1974,7 +2027,10 @@ impl Emitter<'_> {
                 let elem = self.fresh();
                 let elem_ty = self.ty(self.module.value(arg_v).ty)?;
                 self.line(format!(
-                    "auto {ct} = {mop}.get_destination_cooperative_tensor<decltype({ma}), decltype({mb}), {tc_ty}>();\n\
+                    "auto {ma} = {ta}.slice(0, bid3.y * {tm});\n\
+                     {p}auto {mb} = {tb}.slice(bid3.x * {tn}, 0);\n\
+                     {p}auto {mc} = {tc}.slice(bid3.x * {tn}, bid3.y * {tm});\n\
+                     {p}auto {ct} = {mop}.get_destination_cooperative_tensor<decltype({ma}), decltype({mb}), {tc_ty}>();\n\
                      {p}{mop}.run({ma}, {mb}, {ct});\n\
                      {p}#pragma clang loop unroll(full)\n\
                      {p}for (unsigned short {ci} = 0; {ci} < {ct}.get_capacity(); ++{ci}) {{\n\
@@ -2000,8 +2056,28 @@ impl Emitter<'_> {
                 }
                 self.pad = saved_pad;
                 self.line(format!("    }}\n{p}}}\n{p}{ct}.store({mc});"));
+            } else if !trans_a && !trans_b {
+                // Interior-tile fast path via static-extent `slice<E0, E1>` skips per-tile bounds checking.
+                self.line(format!(
+                    "if ((uint)(bid3.y * {tm} + ({tm} - 1)) < (uint)({m_expr}) && (uint)(bid3.x * {tn} + ({tn} - 1)) < (uint)({n_expr})) {{\n\
+                     {p}    auto {ma} = {ta}.slice<dynamic_extent, {tm}>(0, bid3.y * {tm});\n\
+                     {p}    auto {mb} = {tb}.slice<{tn}, dynamic_extent>(bid3.x * {tn}, 0);\n\
+                     {p}    auto {mc} = {tc}.slice<{tn}, {tm}>(bid3.x * {tn}, bid3.y * {tm});\n\
+                     {p}    {mop}.run({ma}, {mb}, {mc});\n\
+                     {p}}} else {{\n\
+                     {p}    auto {ma} = {ta}.slice(0, bid3.y * {tm});\n\
+                     {p}    auto {mb} = {tb}.slice(bid3.x * {tn}, 0);\n\
+                     {p}    auto {mc} = {tc}.slice(bid3.x * {tn}, bid3.y * {tm});\n\
+                     {p}    {mop}.run({ma}, {mb}, {mc});\n\
+                     {p}}}"
+                ));
             } else {
-                self.line(format!("{mop}.run({ma}, {mb}, {mc});"));
+                self.line(format!(
+                    "auto {ma} = {ta}.slice(0, bid3.y * {tm});\n\
+                     {p}auto {mb} = {tb}.slice(bid3.x * {tn}, 0);\n\
+                     {p}auto {mc} = {tc}.slice(bid3.x * {tn}, bid3.y * {tm});\n\
+                     {p}{mop}.run({ma}, {mb}, {mc});"
+                ));
             }
             return Ok(());
         }

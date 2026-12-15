@@ -117,12 +117,97 @@ fn emit_const_int(
     ed.module().op(op).results[0].0
 }
 
+fn emit_const_f32_zero(ed: &mut Editor<'_>, ctx: &Context, place: Place) -> ValueId {
+    let i32_ty = ctx.intern_type(Type::Integer(32));
+    let f32_ty = ctx.intern_type(Type::Float(FloatKind::F32));
+    let zero = emit_const_int(ed, ctx, place, i32_ty, 0);
+    let op = ed.create_op_at(ctx, place, "arith.sitofp", &[zero], &[f32_ty], &[], &[]);
+    ed.module().op(op).results[0].0
+}
+
 fn emit_const_f32_one(ed: &mut Editor<'_>, ctx: &Context, place: Place) -> ValueId {
     let i32_ty = ctx.intern_type(Type::Integer(32));
     let f32_ty = ctx.intern_type(Type::Float(FloatKind::F32));
     let one = emit_const_int(ed, ctx, place, i32_ty, 1);
     let op = ed.create_op_at(ctx, place, "arith.sitofp", &[one], &[f32_ty], &[], &[]);
     ed.module().op(op).results[0].0
+}
+
+fn attr_is_zero(ctx: &Context, m: &Module, a: &AttrValue) -> bool {
+    match a {
+        AttrValue::Int(id, _) => m.integer(*id).and_then(|v| v.to_i128()) == Some(0),
+        AttrValue::Real(id, _) => {
+            m.real(*id).is_some_and(|r| {
+                if r.is_decimal {
+                    r.to_string().parse::<f64>().ok() == Some(0.0)
+                } else {
+                    r.mantissa.to_f64() == 0.0
+                }
+            })
+        }
+        AttrValue::Typed { value, .. } => ctx.get_attr(*value).is_some_and(|inner| attr_is_zero(ctx, m, inner)),
+        _ => false,
+    }
+}
+
+fn is_zero_const(ctx: &Context, m: &Module, v: ValueId) -> bool {
+    let crate::parser::ir::value::ValueDef::OpResult { op } = m.value(v).def else {
+        return false;
+    };
+    let d = m.op(op);
+    match m.get_string(d.name) {
+        "arith.constant" => match ctx.get_attr(d.attrs) {
+            Some(AttrValue::Dict(items, _)) => items.iter().any(|&(k, a)| {
+                m.get_string(k) == "value" && ctx.get_attr(a).is_some_and(|av| attr_is_zero(ctx, m, av))
+            }),
+            _ => false,
+        },
+        "arith.sitofp" | "arith.uitofp" | "arith.extf" | "arith.truncf" => {
+            d.operands.first().is_some_and(|u| is_zero_const(ctx, m, u.value))
+        }
+        _ => false,
+    }
+}
+
+/// If `op` is immediately preceded in its block (ignoring pure index/cast/const ops)
+/// by `linalg.fill ins(%zero) outs(%dst)`, returns that fill op so it can be fused
+/// into `mode = "multiply"` / `beta = 0.0` (avoiding reading `dst` from memory).
+fn find_preceding_zero_fill(ctx: &Context, m: &Module, op: OpId, dst: ValueId) -> Option<OpId> {
+    let parent = m.op(op).parent;
+    if !parent.is_valid() {
+        return None;
+    }
+    let mut prev_ops: Vec<OpId> = Vec::new();
+    for cur in m.block_ops(parent) {
+        if cur == op {
+            break;
+        }
+        prev_ops.push(cur);
+    }
+    for prev in prev_ops.into_iter().rev() {
+        let d = m.op(prev);
+        let name = m.get_string(d.name);
+        if name == "linalg.fill" && d.operands.len() == 2 && d.operands[1].value == dst {
+            return is_zero_const(ctx, m, d.operands[0].value).then_some(prev);
+        }
+        // Any op that touches `dst` or has memory side effects blocks fusion.
+        if d.operands.iter().any(|u| u.value == dst) {
+            return None;
+        }
+        let pure = name.starts_with("arith.")
+            || matches!(
+                name,
+                "memref.dim"
+                    | "memref.extract_aligned_pointer_as_index"
+                    | "llvm.inttoptr"
+                    | "llvm.ptrtoint"
+                    | "builtin.unrealized_conversion_cast"
+            );
+        if !pure {
+            return None;
+        }
+    }
+    None
 }
 
 fn emit_memref_ptr(ed: &mut Editor<'_>, ctx: &Context, before: OpId, mr: ValueId) -> ValueId {
@@ -283,6 +368,7 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                         continue;
                     }
                 }
+                let zero_fill = find_preceding_zero_fill(ctx, ed.module(), op, c);
                 let pa = emit_memref_ptr(ed, ctx, op, a);
                 let pb = emit_memref_ptr(ed, ctx, op, b);
                 let pc = emit_memref_ptr(ed, ctx, op, c);
@@ -290,7 +376,7 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                 let k = emit_dim_index(ed, ctx, op, a, da[1], 1);
                 let n = emit_dim_index(ed, ctx, op, b, db[1], 1);
                 if use_metal_launch && dtype <= 2 {
-                    // Composable Metal 4 MPP `gpu.launch` + `gpu.mma { units = "mpp", mode = "accumulate" }`
+                    // Composable Metal 4 MPP `gpu.launch` + `gpu.mma { units = "mpp" }`
                     let c1 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 1);
                     let c31 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 31);
                     let c32 = emit_const_int(ed, ctx, Place::Before(op), idx_ty, 32);
@@ -324,7 +410,7 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                     );
                     let (_, lblk) = ed.create_region(launch, crate::parser::ir::op::RegionKind::SsaCfg, &[]);
                     let u_mpp = str_attr(ed, "mpp");
-                    let m_acc = str_attr(ed, "accumulate");
+                    let m_mode = str_attr(ed, if zero_fill.is_some() { "multiply" } else { "accumulate" });
                     let dt_s = str_attr(ed, dtype_str(dtype));
                     let tm = int_attr(ed, 64);
                     let tn = int_attr(ed, 32);
@@ -337,7 +423,7 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                         &[],
                         &[
                             ("units", u_mpp),
-                            ("mode", m_acc),
+                            ("mode", m_mode),
                             ("dtype_a", dt_s),
                             ("dtype_b", dt_s),
                             ("dtype_c", dt_s),
@@ -350,9 +436,16 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                     ed.create_op_at(ctx, Place::End(lblk), "gpu.terminator", &[], &[], &[], &[]);
                 } else {
                     let dt = emit_const_int(ed, ctx, Place::Before(op), i32_ty, dtype);
-                    let beta = emit_const_f32_one(ed, ctx, Place::Before(op));
+                    let beta = if zero_fill.is_some() {
+                        emit_const_f32_zero(ed, ctx, Place::Before(op))
+                    } else {
+                        emit_const_f32_one(ed, ctx, Place::Before(op))
+                    };
                     emit_call(ed, ctx, Place::Before(op), "__dark_gpu_gemm", &[pa, pb, pc, m, n, k, dt, beta]);
                     need_gemm = true;
+                }
+                if let Some(fop) = zero_fill {
+                    ed.erase_op(fop);
                 }
                 ed.erase_op(op);
                 lowered += 1;
@@ -381,6 +474,7 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                         continue;
                     }
                 }
+                let zero_fill = find_preceding_zero_fill(ctx, ed.module(), op, c);
                 let pa = emit_memref_ptr(ed, ctx, op, a);
                 let pb = emit_memref_ptr(ed, ctx, op, b);
                 let pc = emit_memref_ptr(ed, ctx, op, c);
@@ -425,7 +519,7 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                     );
                     let (_, lblk) = ed.create_region(launch, crate::parser::ir::op::RegionKind::SsaCfg, &[]);
                     let u_mpp = str_attr(ed, "mpp");
-                    let m_acc = str_attr(ed, "accumulate");
+                    let m_mode = str_attr(ed, if zero_fill.is_some() { "multiply" } else { "accumulate" });
                     let dt_s = str_attr(ed, dtype_str(dtype));
                     let tm = int_attr(ed, 64);
                     let tn = int_attr(ed, 32);
@@ -439,7 +533,7 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                         &[],
                         &[
                             ("units", u_mpp),
-                            ("mode", m_acc),
+                            ("mode", m_mode),
                             ("dtype_a", dt_s),
                             ("dtype_b", dt_s),
                             ("dtype_c", dt_s),
@@ -453,7 +547,11 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                     ed.create_op_at(ctx, Place::End(lblk), "gpu.terminator", &[], &[], &[], &[]);
                 } else {
                     let dt = emit_const_int(ed, ctx, Place::Before(op), i32_ty, dtype);
-                    let beta = emit_const_f32_one(ed, ctx, Place::Before(op));
+                    let beta = if zero_fill.is_some() {
+                        emit_const_f32_zero(ed, ctx, Place::Before(op))
+                    } else {
+                        emit_const_f32_one(ed, ctx, Place::Before(op))
+                    };
                     emit_call(
                         ed,
                         ctx,
@@ -462,6 +560,9 @@ fn run_linalg_to_gpu(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                         &[pa, pb, pc, batch, m, n, k, dt, beta],
                     );
                     need_batched = true;
+                }
+                if let Some(fop) = zero_fill {
+                    ed.erase_op(fop);
                 }
                 ed.erase_op(op);
                 lowered += 1;

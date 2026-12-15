@@ -51,6 +51,7 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
     let scf = has.scf || has.affine || has.vector || has.memref_realloc || has.math;
     let manager = PassManager::new(context);
     if canonicalize {
+        manager.add_pass(pass::transform::create_sccp());
         if has.memref {
             manager
                 .nested_under("func.func")
@@ -58,8 +59,13 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
         }
         if has.affine {
             let f = manager.nested_under("func.func");
-            // not `affine-loop-invariant-code-motion`: with a branch in the loop body (`??`) it lifts an instruction out and
-            // leaves what it reads inside. The loop-invariant code motion below runs on these loops once they are `scf`.
+            // Simplify affine maps/bounds, normalize to 0-based unit step, fuse producer-consumer
+            // nests, then scalar-replace load-after-store pairs into SSA registers.
+            // (Not `affine-loop-invariant-code-motion`: with a branch in the loop body it can lift
+            // an instruction out while leaving what it reads inside; SCF LICM handles that below.)
+            f.add_pass(pass::affine::create_simplify_affine_structures());
+            f.add_pass(pass::affine::create_affine_loop_normalize());
+            f.add_pass(pass::affine::create_affine_loop_fusion());
             f.add_pass(pass::affine::create_affine_scalar_replacement());
         }
         manager.add_pass(pass::transform::create_canonicalizer());
@@ -84,7 +90,10 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
     if scf {
         if canonicalize {
             let f = manager.nested_under("func.func");
+            f.add_pass(pass::scf::create_scf_for_loop_range_folding());
+            f.add_pass(pass::scf::create_scf_for_loop_canonicalization());
             f.add_pass(pass::transform::create_loop_invariant_code_motion());
+            f.add_pass(pass::transform::create_loop_invariant_subset_hoisting());
             f.add_pass(pass::scf::create_scf_for_loop_peeling());
             // `scf-for-loop-peeling` introduces `affine.min`/`affine.apply` for peeled bounds.
             manager.add_pass(pass::conversion::create_lower_affine());

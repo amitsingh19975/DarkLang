@@ -25,23 +25,35 @@ main :: fn() {
     a256.matmulInto(b256, &c256) // warmup (expected: 256 * 0.01 * 0.02 = 0.0512)
     println(f"[1] linalg.matmul 256x256:       C[0,0]={c256[0, 0]} (expected 0.0512)")
 
-    // 2. linalg.matmul: 1024 x 1024 (dynamic dims `[?, ?]f32`)
+    // 2. linalg.matmul (fused zero-fill -> mode::multiply): 1024 x 1024 (dynamic dims `[?, ?]f32`)
     n: usize = 1024
     a1024: [?, ?]f32 = ([?, ?]f32).filled(0.01f32, n, n)
     b1024: [?, ?]f32 = ([?, ?]f32).filled(0.02f32, n, n)
     c1024: [?, ?]f32 = ([?, ?]f32).zeros(n, n)
-    a1024.matmulInto(b1024, &c1024) // warmup
-    c1024.fill(0.0f32)
+    a1024.matmulSet(b1024, &c1024) // warmup
     sw := Stopwatch.start()
     iters: usize = 10
+    gpu.beginBatch()
+    for _ in 0usize..iters {
+        a1024.matmulSet(b1024, &c1024)
+    }
+    gpu.endBatch()
+    us1024 := sw.elapsed().asMicros() / iters.to(u128)
+    // 1024 * 0.01 * 0.02 = 0.2048
+    println(f"[2] linalg.matmulSet 1024x1024:  {us1024} us/iter | C[0,0]={c1024[0, 0]} (expected 0.2048)")
+
+    // 2b. linalg.matmul (accumulate mode::multiply_accumulate): 1024 x 1024
+    a1024.matmulInto(b1024, &c1024) // warmup accumulate PSO
+    c1024.fill(0.0f32)
+    swAcc := Stopwatch.start()
     gpu.beginBatch()
     for _ in 0usize..iters {
         a1024.matmulInto(b1024, &c1024)
     }
     gpu.endBatch()
-    us1024 := sw.elapsed().asMicros() / iters.to(u128)
-    // Accumulated 10 times: 10 * (1024 * 0.01 * 0.02) = 2.048
-    println(f"[2] linalg.matmul 1024x1024:     {us1024} us/iter | C[0,0]={c1024[0, 0]} (expected 2.048)")
+    us1024Acc := swAcc.elapsed().asMicros() / iters.to(u128)
+    // Accumulated 10 times: 10 * 0.2048 = 2.048
+    println(f"[2b] linalg.matmulInto 1024x1024:{us1024Acc} us/iter | C[0,0]={c1024[0, 0]} (expected 2.048)")
 
     // 3. linalg.matvec: 1024 x 1024
     mvA: [1024, 1024]f32 = ([1024, 1024]f32).filled(0.001f32)

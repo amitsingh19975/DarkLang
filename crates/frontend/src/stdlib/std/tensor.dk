@@ -258,6 +258,25 @@ extend Tensor($T, $Dims) {
         }
     }
 
+    /// Matrix multiplication overwriting `dst` (`dst = self * rhs`) via `linalg.fill(0)` + `linalg.matmul`.
+    ///
+    /// On GPU targets, `linalg-to-gpu` fuses the zero-fill into `mode::multiply` (`beta = 0.0`),
+    /// avoiding reading `dst` from device memory before writing the result.
+    @inline
+    matmulSet :: fn(
+        in self,
+        rhs: in [$K2, $N]T,
+        dst: inout [$M2, $N2]T,
+    ) {
+        assert(self.dim(1) == rhs.dim(0), "Tensor.matmulSet: inner dimensions must match")
+        assert(dst.dim(0) == self.dim(0) && dst.dim(1) == rhs.dim(1), "Tensor.matmulSet: destination shape mismatch")
+        #ir(!E = T, !A = builtin.memref.make(T, Dims), !B = builtin.memref.make(T, [K2, N]), !C = builtin.memref.make(T, [M2, N2]), %a = self.data, %b = rhs.data, %c = dst.data) -> () {
+            %z = arith.constant 0.0 : E
+            linalg.fill ins(%z : E) outs(%c : C)
+            linalg.matmul ins(%a, %b : A, B) outs(%c : C)
+        }
+    }
+
     /// Matrix multiplication accumulating into `dst` (`dst += self * rhs`) via `linalg.matmul`.
     ///
     /// Automatically lowers to Apple Metal 4 `MetalPerformancePrimitives`, NVIDIA cuBLAS,

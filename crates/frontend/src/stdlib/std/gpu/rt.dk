@@ -156,6 +156,7 @@ using #if target().isApple() {
         selNewBufLen: Ptr(u8),
         batchCmdBuf: Ptr(u8),
         batchEnc: Ptr(u8),
+        batchPso: Ptr(u8),
         batchDepth: u32,
         cacheIds: [64]u64,
         cachePsos: [64]Ptr(u8),
@@ -340,6 +341,7 @@ using #if target().isApple() {
         unsafe {
             st.batchCmdBuf = nullPtr
             st.batchEnc = nullPtr
+            st.batchPso = nullPtr
         }
         send := objcMsgSendPtr()
         send0Void := send.cast(@contextless fn.thin(Ptr(u8), Ptr(u8)) -> ())
@@ -581,7 +583,12 @@ using #if target().isApple() {
             } else {
                 unsafe { objcMsgSend(cmdBuf, st.selEnc) }
             }
-            send1Void(enc, unsafe { st.selSetPso }, pso)
+            if !inBatch || pso.addr() != unsafe { st.batchPso }.addr() {
+                send1Void(enc, unsafe { st.selSetPso }, pso)
+                if inBatch {
+                    unsafe { st.batchPso = pso }
+                }
+            }
 
             dummyParam := 0u64
             match cfg.gpuParams {
