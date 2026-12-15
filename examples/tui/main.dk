@@ -1,4 +1,4 @@
-//! Declarative SwiftUI-like TUI dashboard built with `FromBlock`.
+//! Declarative SwiftUI-like TUI dashboard built with `some View` and generic `FromBlock`.
 //!
 //! Run with:
 //!   cd examples/tui && dark run
@@ -18,27 +18,14 @@ Metric :: struct {
     color: term.Color,
 }
 
-dashboard :: fn(services: []Service, metrics: []Metric, showAlerts: bool) -> View =
+headerPanel :: fn() -> some View =
+    Panel(title = "Dark TUI  •  SwiftUI-style some View + FromBlock", accent = .cyan) {
+        Text("Zero-Vec static view tree compiled at comptime via FromBlock").bold()
+        Text("Supports some View, VStack, HStack, Panel, ForEach, if/else, modifiers").dim()
+    }
+
+alertsSection :: fn(showAlerts: bool) -> some View =
     VStack(spacing = 1) {
-        Panel(title = "Dark TUI  •  SwiftUI-style FromBlock Layout", accent = .cyan) {
-            Text("Declarative layout tree compiled at comptime via FromBlock").bold()
-            Text("Supports VStack, HStack, Panel, if/else, for loops, and fluent modifiers").dim()
-        }
-
-        HStack(spacing = 2) {
-            Panel(title = "Services", accent = .green) {
-                ForEach(services) { |svc|
-                    Badge(svc.status, svc.name, svc.color)
-                }
-            }
-
-            Panel(title = "Resources", accent = .yellow) {
-                ForEach(metrics) { |m|
-                    ProgressBar(m.label, m.percent, color = m.color, barWidth = 14)
-                }
-            }
-        }
-
         if showAlerts {
             Divider(title = "Recent Events", color = .magenta)
             Panel(title = "Alerts", accent = .magenta, border = .light) {
@@ -64,6 +51,25 @@ main :: fn() {
         Metric.{ label = "Net IO", percent = 86, color = .red },
     ]
 
-    root := dashboard(services.asSlice(), metrics.asSlice(), showAlerts = true)
+    root := VStack(spacing = 1) {
+        headerPanel()
+
+        HStack(spacing = 2) {
+            Panel(title = "Services", accent = .green) {
+                ForEach(services.asSlice()) { |svc|
+                    Badge(svc.status, svc.name, svc.color)
+                }
+            }
+
+            Panel(title = "Resources", accent = .yellow) {
+                ForEach(metrics.asSlice()) { |m|
+                    ProgressBar(m.label, m.percent, color = m.color, barWidth = 14)
+                }
+            }
+        }
+
+        alertsSection(showAlerts = true)
+    }
+
     render(root, width = 76)
 }

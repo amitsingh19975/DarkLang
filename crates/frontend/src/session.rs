@@ -430,6 +430,8 @@ pub struct Session {
     pub layout_caches: crate::types::layout::LayoutCaches,
     /// Captured-variable metadata per `(owner_entity, Option<closure_node>)` for `Type::SomeFn` layout and `Send`/`Sync`.
     pub closure_captures: dark_lang_adt::map::ConcurrentMap<(EntityId, Option<crate::syntax::NodeId>), Arc<[ClosureCaptureMeta]>>,
+    /// Concrete inferred return type for functions declared with opaque `-> some Trait`.
+    pub opaque_returns: dark_lang_adt::map::ConcurrentMap<EntityId, crate::ids::TypeId>,
     /// The places a compile-time problem was reported at: each is reported once.
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Deduplication hashes for user-emitted compile-time `Diag`s (so retries never duplicate
@@ -517,6 +519,7 @@ impl Session {
             member_meta_ct: dark_lang_adt::map::ConcurrentMap::default(),
             layout_caches: crate::types::layout::LayoutCaches::default(),
             closure_captures: dark_lang_adt::map::ConcurrentMap::default(),
+            opaque_returns: dark_lang_adt::map::ConcurrentMap::default(),
             reported: FastSet::default(),
             reported_custom: FastSet::default(),
             rules,
@@ -845,6 +848,21 @@ impl Session {
         }
         let Some(crate::comptime::value::CtValue::Type(to)) = args.first() else { return false };
         matches!(self.types.get(*to), Type::Nominal { entity, .. } if Some(*entity) == self.well_known.context)
+    }
+
+    /// Effective return type of function `f`: its written return type, its inferred `-> some Trait` return type,
+    /// or `()` when omitted.
+    #[inline]
+    pub fn fn_result(&self, f: EntityId, h: &crate::types::header::FnHeader) -> crate::ids::TypeId {
+        h.result
+            .or_else(|| {
+                if h.result_bound.is_some() {
+                    self.opaque_returns.get(&f).map(|r| *r)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| self.types.unit())
     }
 
     /// The type `Context`, and `Ptr(Context)`.

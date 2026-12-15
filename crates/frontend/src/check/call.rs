@@ -329,6 +329,19 @@ impl<'a> Checker<'a> {
         if let Err(v) = self.check_callee(n, f) {
             return v;
         }
+        if h.result_bound.is_some() {
+            if let Some(ty) = self.s.opaque_returns.get(&f).map(|r| *r) {
+                return Visit::Done(ty);
+            }
+            let key = self.stages.key(crate::units::UnitId::Entity(f), crate::units::EntityStage::Body);
+            let (done, failed) = self.stages.status(key);
+            if !done && !failed {
+                return Visit::Wait(key);
+            }
+            return Visit::Done(
+                self.s.opaque_returns.get(&f).map(|r| *r).unwrap_or_else(|| self.s.types.error()),
+            );
+        }
         Visit::Done(h.result.unwrap_or_else(|| self.unit()))
     }
 

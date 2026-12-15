@@ -1842,8 +1842,23 @@ impl<'a> Checker<'a> {
                     // Inline `fn(p) = expr`: the enclosing `K::Fn` checks `expr` against its own return type.
                     return Visit::Done(self.unit());
                 }
-                let result = self.result();
                 let value = t.child(n, 0);
+                if self.header.result_bound.is_some() {
+                    return match self.check_opaque_return(value) {
+                        Ok(result) => {
+                            if !matches!(
+                                self.header.result_mode,
+                                crate::types::header::Mode::In | crate::types::header::Mode::Inout
+                            ) && let Err(v) = self.check_not_pinned_move(value, result)
+                            {
+                                return v;
+                            }
+                            Visit::Done(self.unit())
+                        }
+                        Err(v) => v,
+                    };
+                }
+                let result = self.result();
                 match self.expect(value, result) {
                     Ok(()) => {
                         if !matches!(self.header.result_mode, crate::types::header::Mode::In | crate::types::header::Mode::Inout)
@@ -2157,7 +2172,43 @@ impl<'a> Checker<'a> {
 
     #[inline(always)]
     pub(super) fn result(&self) -> TypeId {
-        self.header.result.unwrap_or_else(|| self.unit())
+        self.s.fn_result(self.me, self.header)
+    }
+
+    /// Infers/checks a return expression against an opaque `-> some Trait` return bound and publishes
+    /// the concrete return type onto `Session::opaque_returns`.
+    pub(super) fn check_opaque_return(&mut self, value: NodeId) -> Result<TypeId, Visit> {
+        let Some((tr, ref tr_args)) = self.header.result_bound else {
+            return Ok(self.result());
+        };
+        let tr_args = tr_args.clone();
+        if let Some(known) = self.s.opaque_returns.get(&self.me).map(|r| *r) {
+            self.expect(value, known)?;
+            return Ok(known);
+        }
+        let v = self.value(value)?;
+        let ty = self.settle(value, v)?;
+        if ty != self.never() && ty != self.s.types.error() {
+            let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+            match crate::types::traits::satisfies_trait_args(&mut folder, self.walk.file, tr, &tr_args, ty) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let expected = self
+                        .s
+                        .entities
+                        .get(tr)
+                        .name
+                        .map(|id| self.s.stores.identifiers().get(id))
+                        .unwrap_or("trait");
+                    let found = self.ty_name(ty);
+                    return self.problem(value, Problem::Mismatch { expected: format!("some {expected}"), found });
+                }
+                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(_) => return Err(Visit::Error),
+            }
+        }
+        self.s.opaque_returns.insert(self.me, ty);
+        Ok(ty)
     }
 
     #[inline(always)]

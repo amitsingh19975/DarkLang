@@ -135,10 +135,7 @@ extend Slice($T) {
     @unsafe
     sliceUnchecked :: fn(in self, start: usize, end: usize) -> Self {
         count := end -% start
-        return #ir(!M = Self, %m = self.raw, %off = start, %n = count) {
-            %v = memref.subview %m[%off][%n][1] : M to M
-            scf.yield %v : M
-        }
+        return unsafe { Self.fromRaw(self.asPtr().add(start), count) }
     }
 
     /// Returns a borrowed reference to element [`i`] without bounds checking.
@@ -156,9 +153,9 @@ extend Slice($T) {
     /// > value at slot [`i`] does not leak.
     @inline
     @unsafe
-    writeUninit :: fn(inout self, i: usize, value: T) {
+    writeUninit :: fn(inout self, i: usize, value: move T) {
         assert(i < self.len(), "index out of bounds")
-        unsafe { self.writeUninitUnchecked(i, value) }
+        unsafe { self.writeUninitUnchecked(i, move value) }
     }
 
     /// Writes [`value`] directly into slot [`i`] without bounds checking or dropping prior contents.
@@ -167,10 +164,8 @@ extend Slice($T) {
     /// > Caller must guarantee `i < self.len()` and that any prior value at slot [`i`] does not leak.
     @inline
     @unsafe
-    writeUninitUnchecked :: fn(inout self, i: usize, value: T) {
-        #ir(!M = Self, %m = self.raw, %idx = i, %v = value) -> () {
-            memref.store %v, %m[%idx] : M
-        }
+    writeUninitUnchecked :: fn(inout self, i: usize, value: move T) {
+        unsafe { self.asPtr().add(i).write(move value) }
     }
 
     /// Copies all elements from non-overlapping slice [`src`] into `self` in bulk (`memref.copy`).

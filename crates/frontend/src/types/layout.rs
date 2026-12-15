@@ -717,10 +717,19 @@ impl<'a> Sizer<'a> {
             // a raw pointer is an address; a function/closure value is `{ fn_ptr, env_ptr }` (16 B, 2 registers)
             Type::Ptr { .. } => ctx.intern_type(Ir::Ptr),
             Type::MemRef { elem } => {
-                let elem = self.ir(*elem)?;
-                if dark_lang_dil::parser::passes::has_scalable(ctx, elem) {
-                    return Err(SizeStop::Unsized(Unsized::Scalable, None));
-                }
+                let elem = if self.memref_elem_is_cyclic(*elem)? {
+                    // Recursive `memref<?xSelf>` (e.g. `View` containing `Vec(View)` or `[]View`):
+                    // break the structural DIL type cycle by erasing the descriptor element type to `i8`.
+                    // A 1D dynamic `memref<?xT>` lowers to an element-independent `{ ptr, len }` descriptor,
+                    // and indexing/slicing scales via `elem_ir` (`llvm.getelementptr[T]`).
+                    ctx.intern_type(Ir::Integer(8))
+                } else {
+                    let e = self.ir(*elem)?;
+                    if dark_lang_dil::parser::passes::has_scalable(ctx, e) {
+                        return Err(SizeStop::Unsized(Unsized::Scalable, None));
+                    }
+                    e
+                };
                 ctx.intern_type(Ir::Memref {
                     elem,
                     dims: smallvec![Dim::Dynamic],
@@ -818,6 +827,110 @@ impl<'a> Sizer<'a> {
         };
         self.s.layout_caches.insert_ir(ty, mode, ir);
         Ok(ir)
+    }
+
+    /// Returns `true` when `elem` transitively reaches itself through structural fields/variants/memrefs
+    /// (e.g. `View` containing `Vec(View)` or `Node` containing `[]Node`), meaning `Ir::Memref { elem }`
+    /// would form an infinite structural DIL type if lowered with `elem`'s full IR type.
+    #[inline]
+    fn memref_elem_is_cyclic(&self, elem: TypeId) -> Result<bool, SizeStop> {
+        if !matches!(
+            self.s.types.get(elem),
+            Type::Nominal { .. } | Type::Tuple { .. } | Type::Array { .. } | Type::MemRef { .. } | Type::Within { .. }
+        ) {
+            return Ok(false);
+        }
+        self.memref_elem_is_cyclic_slow(elem)
+    }
+
+    #[inline(never)]
+    fn memref_elem_is_cyclic_slow(&self, elem: TypeId) -> Result<bool, SizeStop> {
+        let mut seen = Vec::with_capacity(8);
+        let mut stack = Vec::with_capacity(8);
+        stack.push(elem);
+        while let Some(cur) = stack.pop() {
+            if seen.len() >= 32 || seen.contains(&cur) {
+                continue;
+            }
+            seen.push(cur);
+            match self.s.types.get(cur) {
+                Type::Within { base, .. } | Type::Array { elem: base, .. } => {
+                    if *base == elem {
+                        return Ok(true);
+                    }
+                    stack.push(*base);
+                }
+                Type::MemRef { elem: inner } => {
+                    if *inner == elem {
+                        return Ok(true);
+                    }
+                    stack.push(*inner);
+                }
+                Type::Tuple { elems, .. } => {
+                    for &e in elems.iter() {
+                        if e == elem {
+                            return Ok(true);
+                        }
+                        stack.push(e);
+                    }
+                }
+                Type::Nominal { entity, args } => {
+                    let entity = *entity;
+                    if Some(entity) == self.s.well_known.ptr
+                        || Some(entity) == self.s.well_known.default_string
+                        || Some(entity) == self.s.well_known.key_path
+                        || Some(entity) == self.s.well_known.field_path
+                        || Some(entity) == self.s.well_known.case_path
+                    {
+                        continue;
+                    }
+                    let header = match self.s.entities.header(entity) {
+                        Some(h) => h,
+                        None if self.eager => {
+                            let key = self.stages.key(UnitId::Entity(entity), EntityStage::Header);
+                            if self.stages.failed(key) {
+                                continue;
+                            }
+                            return Err(SizeStop::Wait(key));
+                        }
+                        None => continue,
+                    };
+                    let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, args);
+                    match header {
+                        Header::Constant(CtValue::Type(t)) => {
+                            let t = sub(*t);
+                            if t == elem {
+                                return Ok(true);
+                            }
+                            stack.push(t);
+                        }
+                        Header::Record(h) => {
+                            for f in h.fields.iter().filter(|f| !f.compile_time) {
+                                let fty = sub(f.ty);
+                                if fty == elem {
+                                    return Ok(true);
+                                }
+                                stack.push(fty);
+                            }
+                        }
+                        Header::Enum(h) => {
+                            for v in &h.variants {
+                                for p in &v.payload {
+                                    let pty = sub(*p);
+                                    if pty == elem {
+                                        return Ok(true);
+                                    }
+                                    stack.push(pty);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
     }
 
     fn lanes(&self, elem: IrType, lanes: u32, scalable: bool) -> IrType {

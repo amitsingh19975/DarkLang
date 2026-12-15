@@ -2630,6 +2630,19 @@ impl<'a> Checker<'a> {
                 Err(v) => v,
             };
         }
+        if owner.is_none() && self.header.result_bound.is_some() && self.tree.kind(value) != K::None {
+            return match self.check_opaque_return(value) {
+                Ok(res_ty) => {
+                    if !allow_pinned_return
+                        && let Err(v) = self.check_not_pinned_move(value, res_ty)
+                    {
+                        return v;
+                    }
+                    Visit::Done(self.never())
+                }
+                Err(v) => v,
+            };
+        }
         match self.expect(value, result) {
             Ok(()) => {
                 if !allow_pinned_return

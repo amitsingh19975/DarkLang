@@ -33,6 +33,46 @@ pub(super) fn tuple_field_name(index: u32) -> Cow<'static, str> {
 }
 
 impl<'a> FnCx<'a> {
+    /// Loads element `idx` of type `elem_ir` from a cyclic `memref<?xi8>` descriptor via `memref.as_ptr` +
+    /// `llvm.getelementptr[elem_ir]` + `llvm.load`. Outlined to keep `lower_inner`'s stack frame small.
+    #[inline(never)]
+    fn lower_erased_memref_load(
+        &self,
+        b: &mut Builder,
+        at: NodeId,
+        ty: TypeId,
+        memref_val: Value,
+        idx: Value,
+        elem_ir: Ty,
+    ) -> Result<Option<Value>, String> {
+        let ptr_ty = b.ptr();
+        let base_ptr = b
+            .op("memref.as_ptr")
+            .operand(memref_val)
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "memref.as_ptr"))?;
+        let i64_ty = b.i64();
+        let idx_i64 = b.index_cast(idx, i64_ty);
+        let elem_ptr = b
+            .op("llvm.getelementptr")
+            .operand(base_ptr)
+            .operand(idx_i64)
+            .result(ptr_ty)
+            .attr("elem_type", Attr::ty(elem_ir))
+            .attr("inbounds", Attr::unit())
+            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "llvm.getelementptr"))?;
+        let out = b.op("llvm.load").operand(elem_ptr).result(elem_ir).build();
+        Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)))
+    }
     /// Whether a function's body is one `#ir` snippet: `= #ir { … }` or `{ return #ir { … } }`.
     pub(super) fn is_ir_only(&self, body: NodeId) -> bool {
         ir_only(self.tree, body)
@@ -41,6 +81,9 @@ impl<'a> FnCx<'a> {
     /// The ops made from here on point at `n` in the source.
     #[inline]
     pub(super) fn locate(&mut self, b: &mut Builder, source: u32, n: NodeId) {
+        if !n.is_valid() || n.index() >= self.tree.len() {
+            return;
+        }
         if self.last_loc == n && self.last_exp_loc.is_none() {
             return;
         }
@@ -62,6 +105,9 @@ impl<'a> FnCx<'a> {
             }
             self.last_loc = at;
             self.last_exp_loc = Some(exp);
+            if !at.is_valid() || at.index() >= self.tree.len() {
+                return;
+            }
             let span = self.tree.span(at);
             let caller = b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32);
             let exp_loc = b.loc_range(self.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col);
@@ -955,6 +1001,13 @@ impl<'a> FnCx<'a> {
                         b.index_castui(idx_val, b.index())
                     };
                     self.locate(b, source, at);
+                    let memref_elem_matches = matches!(
+                        self.s.vm.context().get_type(memref_val.ty().ir().base()),
+                        Some(dark_lang_dil::parser::ir::types::Type::Memref { elem, .. }) if *elem == elem_ir.ir()
+                    );
+                    if !memref_elem_matches {
+                        return self.lower_erased_memref_load(b, at, ty, memref_val, idx, elem_ir);
+                    }
                     let out = b
                         .op("memref.load")
                         .operand(memref_val)

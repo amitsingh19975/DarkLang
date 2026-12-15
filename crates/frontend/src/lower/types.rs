@@ -751,7 +751,14 @@ impl<'a> FnCx<'a> {
     /// The result's IR type (none for `()`). Returns `!llvm.ptr` for `-> inout T` and large/`@pinned` `-> in T`.
     pub(super) fn result_type(&self, lw: &mut Lowerer) -> Result<Option<Ty>, String> {
         let at = self.tree.child(self.s.entities.get(self.me).node, 3);
-        match self.h.result {
+        let res_opt = self.h.result.or_else(|| {
+            if self.h.result_bound.is_some() {
+                self.s.opaque_returns.get(&self.me).map(|r| *r)
+            } else {
+                None
+            }
+        });
+        match res_opt {
             Some(r) => {
                 let ty = self.solve(r, self.h.params.len())?;
                 let ir = self.ir(lw, at, ty)?;

@@ -239,8 +239,10 @@ pub struct FnHeader {
     pub packs: Vec<ParamPack>,
     /// The parameters an unnamed `..schema` expanded to, by position.
     pub spread: SmallVec<[u16; 4]>,
-    /// None when none is written (the unit type).
+    /// None when none is written (the unit type) or when `result_bound` is set (`-> some Trait`).
     pub result: Option<TypeId>,
+    /// For `-> some Trait` / `-> some Trait(args...)`: the trait bound that the inferred return type must satisfy.
+    pub result_bound: Option<(EntityId, Box<[CtValue]>)>,
     /// `-> in T`, `-> inout T`: a projection, a place in what the function borrows from (section 26).
     pub result_mode: Mode,
     /// When `result_mode` is polymorphic (`-> m T` or `-> $m T`), the slot index into `FnHeader::mode_binders`.
@@ -928,6 +930,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             packs: Vec::new(),
             spread: SmallVec::new(),
             result: None,
+            result_bound: None,
             result_mode: Mode::Default,
             result_mode_binder: None,
             mode_binders: SmallVec::new(),
@@ -1448,12 +1451,36 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let env_file = env.file;
     let (result_mode, result_mode_binder) =
         resolve_mode_spec(f, &mut env, env_file, result_node, e, &mut mode_binders, true);
+    let mut result_bound: Option<(EntityId, Box<[CtValue]>)> = None;
     let result = match Some(result_node).filter(|&r| tree.kind(r) != K::None && !syntax) {
         // `-> in T`, `-> inout Writer`: a projection; its mode is the borrow's, its type `T`
         // `-> some fn(A) -> R`: concrete value-closure opaque return type (`Type::SomeFn`)
+        // `-> some Trait`: opaque return type inferred from the body and checked against `Trait`
         Some(r) => {
             let r_ty = if tree.kind(r) == K::WithMode { tree.child(r, 0) } else { r };
             let is_some_fn = tree.kind(r_ty) == K::SomeType && tree.kind(tree.child(r_ty, 0)) == K::FnType;
+            let is_some_trait = tree.kind(r_ty) == K::SomeType && !is_some_fn;
+            if is_some_trait {
+                let inner = tree.child(r_ty, 0);
+                let trait_ty = signature_type(f, &env, e, inner)?;
+                match f.s.types.get(trait_ty).clone() {
+                    Type::Nominal { entity, args } if super::traits::is_trait(f.s.entities.get(entity).kind) => {
+                        result_bound = Some((entity, args));
+                    }
+                    Type::Error => {}
+                    _ => {
+                        let at = tree.span(inner).start_index();
+                        let ty = super::display::name(f.s, trait_ty);
+                        f.problems.push(Located {
+                            file: env.file,
+                            at,
+                            node: Some(r_ty),
+                            problem: Problem::SomeNeedsBound { ty },
+                        });
+                    }
+                }
+                None
+            } else {
             let fold_node = if is_some_fn { tree.child(r_ty, 0) } else { r_ty };
             let raw_res = if holds_binder(tree, fold_node) {
                 f.binders = Some((e, std::mem::take(&mut nested)));
@@ -1506,6 +1533,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                 Some(f.s.types.intern(Type::SomeFn { owner: e, args: sf_args, closure: None, params: fp, result: fr }))
             } else {
                 Some(raw_res)
+            }
             }
         }
         None => None,
@@ -1616,6 +1644,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         packs,
         spread,
         result,
+        result_bound,
         result_mode,
         result_mode_binder,
         mode_binders,
@@ -5640,6 +5669,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         packs: g.packs.clone(),
         spread: g.spread.clone(),
         result,
+        result_bound: g.result_bound.clone(),
         result_mode,
         result_mode_binder: None,
         mode_binders: SmallVec::new(),

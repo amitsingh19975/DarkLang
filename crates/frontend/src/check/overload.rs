@@ -1430,6 +1430,26 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                    Val::Block(b) => {
+                        if let Some(hook_f) = self.from_block_hook(p_ty)?
+                            && self.walk.active_from_block != Some(hook_f)
+                        {
+                            let prev = self.walk.active_from_block;
+                            self.walk.active_from_block = Some(hook_f);
+                            let visit = self.expand_code_call(b, hook_f, &[b], false);
+                            self.walk.active_from_block = prev;
+                            match visit {
+                                Visit::Done(expanded_ty) => {
+                                    self.side.set(b, NodeState::Done, Some(expanded_ty));
+                                    if !self.bind_structural(p_ty, expanded_ty, f, &mut binders) {
+                                        return Ok(None);
+                                    }
+                                }
+                                v @ (Visit::Wait(_) | Visit::Blocked) => return Err(v),
+                                _ => return Ok(None),
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }

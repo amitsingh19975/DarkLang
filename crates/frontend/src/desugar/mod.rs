@@ -160,7 +160,8 @@ fn run(
         }
     };
     // a unit function's last expression may have a value, which nothing takes
-    let root = if !comptime && h.result.is_none_or(|r| r == s.types.unit()) && tree.kind(body_node) == K::Block {
+    let eff_result = s.fn_result(e, h);
+    let root = if !comptime && eff_result == s.types.unit() && tree.kind(body_node) == K::Block {
         d.discard(root, body_node)
     } else {
         root

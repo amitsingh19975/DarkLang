@@ -1,12 +1,12 @@
-//! SwiftUI-like declarative TUI layout DSL powered by `FromBlock`.
+//! SwiftUI-like declarative TUI layout DSL powered by `some View` and generic `FromBlock`.
 //!
-//! Implementing `FromBlock` on `ViewBuilder` turns any `{ ... }` block passed to
-//! `VStack`, `HStack`, or `Panel` into a compile-time view tree builder that supports
-//! nested containers, `if`/`else`, `for` loops, and local bindings.
+//! Instead of boxing child views into a heap-allocated `Vec(View)`, `FromBlock` rewrites
+//! `{ ... }` blocks at compile time into statically typed `TupleView2` / `CondView` trees
+//! (just like SwiftUI's `@ViewBuilder` + `some View`), so the entire UI hierarchy lives
+//! inline with zero heap allocations and zero dynamic dispatch.
 
 use std.collections.{ Vec }
 use std.core.literal.{ FromBlock }
-use std.core.option.{ Option }
 use std.core.str.{ str }
 use std.core.syntax.{ Code }
 use std.io.{ print }
@@ -14,278 +14,39 @@ use std.string.{ String }
 term :: use std.term
 
 // =================================================================================================
-// MARK: View Model
+// MARK: View Trait
 // =================================================================================================
 
-ViewKind :: enum: u8 {
-    text,
-    badge,
-    progress,
-    divider,
-    spacer,
-    vstack,
-    hstack,
-    panel,
-}
+/// Protocol implemented by all statically typed TUI views.
+View :: trait {
+    /// Renders this view's lines at `width`, appending them to `lines`.
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities)
 
-/// Declarative TUI node supporting fluent styling modifiers and nested layout containers.
-View :: struct {
-    kind: ViewKind,
-    text: String,
-    secondary: String,
-    style: term.Style,
-    border: term.Border,
-    spacing: usize,
-    percent: usize,
-    barWidth: usize,
-    children: Vec(View),
-}
+    /// Renders this view inside a `VStack`, inserting `spacing` blank lines between sibling items.
+    renderVStackItem :: fn(
+        in self,
+        lines: inout Vec(String),
+        width: usize,
+        spacing: usize,
+        isFirst: inout bool,
+        caps: term.Capabilities,
+    )
 
-extend View {
-    /// Marks text as bold.
-    bold :: fn(move self) -> View {
-        v := self
-        v.style.bold = true
-        return v
-    }
+    /// Number of direct columns contributed when placed inside an `HStack`.
+    hstackCount :: fn(in self) -> usize
 
-    /// Marks text as dim.
-    dim :: fn(move self) -> View {
-        v := self
-        v.style.dim = true
-        return v
-    }
-
-    /// Sets the foreground color.
-    fg :: fn(move self, color: term.Color) -> View {
-        v := self
-        v.style.fg = color
-        return v
-    }
-
-    /// Sets the background color.
-    bg :: fn(move self, color: term.Color) -> View {
-        v := self
-        v.style.bg = color
-        return v
-    }
-
-    /// Sets the border style on a `Panel` or `Divider`.
-    borderStyle :: fn(move self, b: term.Border) -> View {
-        v := self
-        v.border = b
-        return v
-    }
+    /// Renders each direct column into `cols` using `colWidths[colIdx]`.
+    renderHStackCols :: fn(
+        in self,
+        cols: inout Vec(Vec(String)),
+        colWidths: []usize,
+        colIdx: inout usize,
+        caps: term.Capabilities,
+    )
 }
 
 // =================================================================================================
-// MARK: SwiftUI-like `FromBlock` ViewBuilder
-// =================================================================================================
-
-/// Compile-time block builder collecting child `View`s inside `{ ... }` blocks.
-ViewBuilder :: struct {
-    children: Vec(View),
-}
-
-extend ViewBuilder {
-    new :: fn() -> ViewBuilder = .{ children = Vec(View).new() }
-
-    with :: fn(move self, view: move View) -> ViewBuilder {
-        vb := self
-        vb.children.push(move view)
-        return vb
-    }
-
-    append :: fn(move self, other: move ViewBuilder) -> ViewBuilder {
-        vb := self
-        o := other
-        vb.children.append(&o.children)
-        return vb
-    }
-
-    intoViews :: fn(move self) -> Vec(View) = self.children
-}
-
-@private(file)
-rewriteBuilderStmts :: fn(stmts: []Code, idx: usize, acc: Code) -> Code {
-    if idx >= stmts.len() {
-        return acc
-    }
-    stmt := stmts[idx]
-    nextIdx := idx + 1usize
-    return match stmt.form() {
-        .decl(_) => {
-            rest := rewriteBuilderStmts(stmts, nextIdx, acc)
-            #code {
-                {
-                    #insert(stmt)
-                    #insert(rest)
-                }
-            }
-        },
-        .ifElse(cond, thenBlock, elseOpt) => {
-            t := rewriteBuilderBlock(thenBlock)
-            branch := match elseOpt {
-                .some(elseBlock) => {
-                    e := rewriteBuilderBlock(elseBlock)
-                    #code {
-                        if #insert(cond) { #insert(t) } else { #insert(e) }
-                    }
-                },
-                .none => #code {
-                    if #insert(cond) { #insert(t) } else { ViewBuilder.new() }
-                },
-            }
-            rewriteBuilderStmts(stmts, nextIdx, #code { #insert(acc).append(#insert(branch)) })
-        },
-        _ => rewriteBuilderStmts(stmts, nextIdx, #code { #insert(acc).with(#insert(stmt)) }),
-    }
-}
-
-@private(file)
-rewriteBuilderBlock :: fn(block: Code) -> Code =
-    rewriteBuilderStmts(block.statements(), 0usize, #code { ViewBuilder.new() })
-
-extend ViewBuilder: FromBlock {
-    fromBlock :: fn(block: Code) -> Code = rewriteBuilderBlock(block)
-}
-
-// =================================================================================================
-// MARK: Declarative View Constructors
-// =================================================================================================
-
-/// Styled text line.
-Text :: fn(content: str) -> View = .{
-    kind = .text,
-    text = String.fromStr(content),
-    secondary = String.new(),
-    style = .{},
-    border = .light,
-    spacing = 0usize,
-    percent = 0usize,
-    barWidth = 0usize,
-    children = Vec(View).new(),
-}
-
-/// Colored status pill (`[ OK ]`) followed by an optional label.
-Badge :: fn(tag: str, label: str, bgColor: term.Color, fgColor: term.Color = .black) -> View = .{
-    kind = .badge,
-    text = String.fromStr(tag),
-    secondary = String.fromStr(label),
-    style = .{ fg = fgColor, bg = bgColor, bold = true },
-    border = .light,
-    spacing = 0usize,
-    percent = 0usize,
-    barWidth = 0usize,
-    children = Vec(View).new(),
-}
-
-/// Horizontal progress bar (`label  ████████░░░░  67%`).
-ProgressBar :: fn(label: str, percent: usize, color: term.Color = .green, barWidth: usize = 16usize) -> View = .{
-    kind = .progress,
-    text = String.fromStr(label),
-    secondary = String.new(),
-    style = .{ fg = color },
-    border = .light,
-    spacing = 0usize,
-    percent = percent,
-    barWidth = barWidth,
-    children = Vec(View).new(),
-}
-
-/// Horizontal rule with an optional centered/leading title.
-Divider :: fn(title: str = "", color: term.Color = .brightBlack) -> View = .{
-    kind = .divider,
-    text = String.fromStr(title),
-    secondary = String.new(),
-    style = .{ fg = color },
-    border = .light,
-    spacing = 0usize,
-    percent = 0usize,
-    barWidth = 0usize,
-    children = Vec(View).new(),
-}
-
-/// Blank vertical spacer line.
-Spacer :: fn(lines: usize = 1usize) -> View = .{
-    kind = .spacer,
-    text = String.new(),
-    secondary = String.new(),
-    style = .{},
-    border = .light,
-    spacing = lines,
-    percent = 0usize,
-    barWidth = 0usize,
-    children = Vec(View).new(),
-}
-
-/// Repeats a view for each element of a slice (SwiftUI-style `ForEach`).
-ForEach :: fn(items: []$T, body: some fn(in T) -> View) -> View {
-    children := Vec(View).new()
-    i: usize = 0usize
-    while i < items.len() {
-        children.push(body(items[i]))
-        i += 1usize
-    }
-    return .{
-        kind = .vstack,
-        text = String.new(),
-        secondary = String.new(),
-        style = .{},
-        border = .light,
-        spacing = 0usize,
-        percent = 0usize,
-        barWidth = 0usize,
-        children = children,
-    }
-}
-
-/// Vertical stack laying out child views top-to-bottom.
-VStack :: fn(spacing: usize = 0usize, content: move ViewBuilder) -> View = .{
-    kind = .vstack,
-    text = String.new(),
-    secondary = String.new(),
-    style = .{},
-    border = .light,
-    spacing = spacing,
-    percent = 0usize,
-    barWidth = 0usize,
-    children = content.intoViews(),
-}
-
-/// Horizontal stack laying out child views side-by-side in equal columns.
-HStack :: fn(spacing: usize = 2usize, content: move ViewBuilder) -> View = .{
-    kind = .hstack,
-    text = String.new(),
-    secondary = String.new(),
-    style = .{},
-    border = .light,
-    spacing = spacing,
-    percent = 0usize,
-    barWidth = 0usize,
-    children = content.intoViews(),
-}
-
-/// Bordered box container with an optional styled title.
-Panel :: fn(
-    title: str = "",
-    accent: term.Color = .cyan,
-    border: term.Border = .rounded,
-    content: move ViewBuilder,
-) -> View = .{
-    kind = .panel,
-    text = String.fromStr(title),
-    secondary = String.new(),
-    style = .{ fg = accent, bold = true },
-    border = border,
-    spacing = 0usize,
-    percent = 0usize,
-    barWidth = 0usize,
-    children = content.intoViews(),
-}
-
-// =================================================================================================
-// MARK: 2D TUI Layout & Renderer
+// MARK: Formatting Helpers
 // =================================================================================================
 
 @private(file)
@@ -323,222 +84,653 @@ padLine :: fn(line: str, targetWidth: usize) -> String {
 }
 
 @private(file)
-renderViewLines :: fn(v: in View, width: usize, caps: term.Capabilities) -> Vec(String) {
-    lines := Vec(String).new()
-    level := caps.color
-    match v.kind {
-        .text => {
-            s := String.new()
-            appendStyled(&s, v.text.view(), v.style, level)
-            lines.push(s)
-        },
-        .badge => {
-            s := String.new()
-            tag := String.new()
-            tag.push(' ')
-            tag.pushStr(v.text.view())
-            tag.push(' ')
-            appendStyled(&s, tag.view(), v.style, level)
-            if v.secondary.len() > 0usize {
-                s.push(' ')
-                s.pushStr(v.secondary.view())
-            }
-            lines.push(s)
-        },
-        .progress => {
-            pct := if v.percent > 100usize { 100usize } else { v.percent }
-            barW := v.barWidth
-            filled := (pct * barW) / 100usize
-            empty := barW - filled
-            fillCh := if caps.unicode { "█" } else { "#" }
-            emptyCh := if caps.unicode { "░" } else { "-" }
-
-            s := String.new()
-            lbl := v.text.view()
-            s.pushStr(lbl)
-            if lbl.len() < 8usize {
-                appendSpaces(&s, 8usize - lbl.len())
-            } else {
-                s.push(' ')
-            }
-
-            barFilled := String.new()
-            appendRepeat(&barFilled, fillCh, filled)
-            appendStyled(&s, barFilled.view(), v.style, level)
-
-            barEmpty := String.new()
-            appendRepeat(&barEmpty, emptyCh, empty)
-            appendStyled(&s, barEmpty.view(), .{ fg = .brightBlack }, level)
-
-            s.push(' ')
-            pctStr := f"{pct}%"
-            if pct < 10usize {
-                s.pushStr("  ")
-            } else if pct < 100usize {
-                s.push(' ')
-            }
-            appendStyled(&s, pctStr.view(), .{ bold = true }, level)
-            lines.push(s)
-        },
-        .divider => {
-            chars := term.borderChars(v.border, caps.unicode)
-            s := String.new()
-            if v.text.len() == 0usize {
-                rule := String.new()
-                appendRepeat(&rule, chars.horizontal, width)
-                appendStyled(&s, rule.view(), v.style, level)
-            } else {
-                title := v.text.view()
-                titleW := term.visibleWidth(title) + 2usize
-                leftW: usize = 2usize
-                rightW := if width > leftW + titleW { width - leftW - titleW } else { 2usize }
-                leftRule := String.new()
-                appendRepeat(&leftRule, chars.horizontal, leftW)
-                rightRule := String.new()
-                appendRepeat(&rightRule, chars.horizontal, rightW)
-                appendStyled(&s, leftRule.view(), v.style, level)
-                s.push(' ')
-                appendStyled(&s, title, .{ fg = v.style.fg, bold = true }, level)
-                s.push(' ')
-                appendStyled(&s, rightRule.view(), v.style, level)
-            }
-            lines.push(s)
-        },
-        .spacer => {
-            i: usize = 0usize
-            while i < v.spacing {
-                lines.push(String.new())
-                i += 1usize
-            }
-        },
-        .vstack => {
-            i: usize = 0usize
-            while i < v.children.len() {
-                if i > 0usize {
-                    g: usize = 0usize
-                    while g < v.spacing {
-                        lines.push(String.new())
-                        g += 1usize
-                    }
-                }
-                childLines := renderViewLines(v.children[i], width, caps)
-                j: usize = 0usize
-                while j < childLines.len() {
-                    lines.push(String.fromStr(childLines[j].view()))
-                    j += 1usize
-                }
-                i += 1usize
-            }
-        },
-        .hstack => {
-            n := v.children.len()
-            if n == 0usize {
-                return lines
-            }
-            totalGap := v.spacing * (n - 1usize)
-            avail := if width > totalGap { width - totalGap } else { n }
-            baseCol := avail / n
-            extra := avail % n
-
-            cols := Vec(Vec(String)).new()
-            colWidths := Vec(usize).new()
-            maxRows: usize = 0usize
-            i: usize = 0usize
-            while i < n {
-                cw := baseCol + if i < extra { 1usize } else { 0usize }
-                colWidths.push(cw)
-                cl := renderViewLines(v.children[i], cw, caps)
-                if cl.len() > maxRows {
-                    maxRows = cl.len()
-                }
-                cols.push(cl)
-                i += 1usize
-            }
-
-            row: usize = 0usize
-            while row < maxRows {
-                line := String.new()
-                c: usize = 0usize
-                while c < n {
-                    if c > 0usize {
-                        appendSpaces(&line, v.spacing)
-                    }
-                    cw := colWidths[c]
-                    if row < cols[c].len() {
-                        padded := padLine(cols[c][row].view(), cw)
-                        line.pushStr(padded.view())
-                    } else {
-                        appendSpaces(&line, cw)
-                    }
-                    c += 1usize
-                }
-                lines.push(line)
-                row += 1usize
-            }
-        },
-        .panel => {
-            chars := term.borderChars(v.border, caps.unicode)
-            borderSt := term.Style.{ fg = v.style.fg }
-            innerW := if width > 4usize { width - 4usize } else { 4usize }
-
-            // Top border with optional title
-            top := String.new()
-            appendStyled(&top, chars.topLeft, borderSt, level)
-            if v.text.len() > 0usize {
-                title := v.text.view()
-                titleW := term.visibleWidth(title)
-                appendStyled(&top, chars.horizontal, borderSt, level)
-                top.push(' ')
-                appendStyled(&top, title, v.style, level)
-                top.push(' ')
-                used := 3usize + titleW
-                rem := if innerW + 2usize > used { innerW + 2usize - used } else { 1usize }
-                tail := String.new()
-                appendRepeat(&tail, chars.horizontal, rem)
-                appendStyled(&top, tail.view(), borderSt, level)
-            } else {
-                bar := String.new()
-                appendRepeat(&bar, chars.horizontal, innerW + 2usize)
-                appendStyled(&top, bar.view(), borderSt, level)
-            }
-            appendStyled(&top, chars.topRight, borderSt, level)
-            lines.push(top)
-
-            // Body lines
-            i: usize = 0usize
-            while i < v.children.len() {
-                childLines := renderViewLines(v.children[i], innerW, caps)
-                j: usize = 0usize
-                while j < childLines.len() {
-                    row := String.new()
-                    appendStyled(&row, chars.vertical, borderSt, level)
-                    row.push(' ')
-                    padded := padLine(childLines[j].view(), innerW)
-                    row.pushStr(padded.view())
-                    row.push(' ')
-                    appendStyled(&row, chars.vertical, borderSt, level)
-                    lines.push(row)
-                    j += 1usize
-                }
-                i += 1usize
-            }
-
-            // Bottom border
-            bot := String.new()
-            appendStyled(&bot, chars.bottomLeft, borderSt, level)
-            bar := String.new()
-            appendRepeat(&bar, chars.horizontal, innerW + 2usize)
-            appendStyled(&bot, bar.view(), borderSt, level)
-            appendStyled(&bot, chars.bottomRight, borderSt, level)
-            lines.push(bot)
-        },
+renderSingleVStackItem :: fn(
+    v: in $V,
+    lines: inout Vec(String),
+    width: usize,
+    spacing: usize,
+    isFirst: inout bool,
+    caps: term.Capabilities,
+) where View(V) {
+    if !isFirst {
+        g: usize = 0usize
+        while g < spacing {
+            lines.push(String.new())
+            g += 1usize
+        }
     }
-    return lines
+    isFirst = false
+    v.renderLines(&lines, width, caps)
 }
 
-/// Renders a declarative `View` tree into a ready-to-print `String`.
-renderToString :: fn(root: in View, width: usize = 74usize, caps: term.Capabilities = term.stdoutCaps()) -> String {
-    lines := renderViewLines(root, width, caps)
+@private(file)
+renderSingleHStackCol :: fn(
+    v: in $V,
+    cols: inout Vec(Vec(String)),
+    colWidths: []usize,
+    colIdx: inout usize,
+    caps: term.Capabilities,
+) where View(V) {
+    cw := colWidths[colIdx]
+    colIdx += 1usize
+    cl := Vec(String).new()
+    v.renderLines(&cl, cw, caps)
+    cols.push(cl)
+}
+
+// =================================================================================================
+// MARK: Static Zero-Heap View Types
+// =================================================================================================
+
+/// Empty view contributing zero lines and zero columns.
+EmptyView :: struct {}
+
+extend EmptyView: View {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {}
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {}
+    hstackCount :: fn(in self) -> usize = 0usize
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {}
+}
+
+/// Static pair of two sibling views (built automatically by `FromBlock`).
+TupleView2 :: struct($A: type, $B: type) {
+    a: A,
+    b: B,
+}
+
+extend TupleView2($A, $B): View where View(A) && View(B) {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        self.a.renderLines(&lines, width, caps)
+        self.b.renderLines(&lines, width, caps)
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        self.a.renderVStackItem(&lines, width, spacing, &isFirst, caps)
+        self.b.renderVStackItem(&lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = self.a.hstackCount() + self.b.hstackCount()
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        self.a.renderHStackCols(&cols, colWidths, &colIdx, caps)
+        self.b.renderHStackCols(&cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Static conditional view for `if` / `else` inside `FromBlock` builders.
+CondView :: enum($A: type, $B: type) {
+    first(A),
+    second(B),
+}
+
+extend CondView($A, $B): View where View(A) && View(B) {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        match self {
+            .first(a) => a.renderLines(&lines, width, caps),
+            .second(b) => b.renderLines(&lines, width, caps),
+        }
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        match self {
+            .first(a) => a.renderVStackItem(&lines, width, spacing, &isFirst, caps),
+            .second(b) => b.renderVStackItem(&lines, width, spacing, &isFirst, caps),
+        }
+    }
+
+    hstackCount :: fn(in self) -> usize = match self {
+        .first(a) => a.hstackCount(),
+        .second(b) => b.hstackCount(),
+    }
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        match self {
+            .first(a) => a.renderHStackCols(&cols, colWidths, &colIdx, caps),
+            .second(b) => b.renderHStackCols(&cols, colWidths, &colIdx, caps),
+        }
+    }
+}
+
+/// Styled text line with fluent modifiers (`.bold()`, `.dim()`, `.fg(...)`, `.bg(...)`).
+TextView :: struct {
+    text: str,
+    style: term.Style,
+}
+
+extend TextView {
+    bold :: fn(move self) -> TextView {
+        v := self
+        v.style.bold = true
+        return v
+    }
+
+    dim :: fn(move self) -> TextView {
+        v := self
+        v.style.dim = true
+        return v
+    }
+
+    fg :: fn(move self, color: term.Color) -> TextView {
+        v := self
+        v.style.fg = color
+        return v
+    }
+
+    bg :: fn(move self, color: term.Color) -> TextView {
+        v := self
+        v.style.bg = color
+        return v
+    }
+}
+
+extend TextView: View {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        s := String.new()
+        appendStyled(&s, self.text, self.style, caps.color)
+        lines.push(s)
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Colored status pill (`[ OK ]`) followed by an optional label.
+BadgeView :: struct {
+    tag: str,
+    label: str,
+    style: term.Style,
+}
+
+extend BadgeView: View {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        s := String.new()
+        tagBuf := String.new()
+        tagBuf.push(' ')
+        tagBuf.pushStr(self.tag)
+        tagBuf.push(' ')
+        appendStyled(&s, tagBuf.view(), self.style, caps.color)
+        if self.label.len() > 0usize {
+            s.push(' ')
+            s.pushStr(self.label)
+        }
+        lines.push(s)
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Horizontal progress bar (`label  ████████░░░░  67%`).
+ProgressBarView :: struct {
+    label: str,
+    percent: usize,
+    barWidth: usize,
+    style: term.Style,
+}
+
+extend ProgressBarView: View {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        pct := if self.percent > 100usize { 100usize } else { self.percent }
+        barW := self.barWidth
+        filled := (pct * barW) / 100usize
+        empty := barW - filled
+        fillCh := if caps.unicode { "█" } else { "#" }
+        emptyCh := if caps.unicode { "░" } else { "-" }
+
+        s := String.new()
+        s.pushStr(self.label)
+        if self.label.len() < 8usize {
+            appendSpaces(&s, 8usize - self.label.len())
+        } else {
+            s.push(' ')
+        }
+
+        barFilled := String.new()
+        appendRepeat(&barFilled, fillCh, filled)
+        appendStyled(&s, barFilled.view(), self.style, caps.color)
+
+        barEmpty := String.new()
+        appendRepeat(&barEmpty, emptyCh, empty)
+        appendStyled(&s, barEmpty.view(), .{ fg = .brightBlack }, caps.color)
+
+        s.push(' ')
+        pctStr := f"{pct}%"
+        if pct < 10usize {
+            s.pushStr("  ")
+        } else if pct < 100usize {
+            s.push(' ')
+        }
+        appendStyled(&s, pctStr.view(), .{ bold = true }, caps.color)
+        lines.push(s)
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Horizontal rule with an optional title.
+DividerView :: struct {
+    title: str,
+    style: term.Style,
+    border: term.Border,
+}
+
+extend DividerView: View {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        chars := term.borderChars(self.border, caps.unicode)
+        s := String.new()
+        if self.title.len() == 0usize {
+            rule := String.new()
+            appendRepeat(&rule, chars.horizontal, width)
+            appendStyled(&s, rule.view(), self.style, caps.color)
+        } else {
+            titleW := term.visibleWidth(self.title) + 2usize
+            leftW: usize = 2usize
+            rightW := if width > leftW + titleW { width - leftW - titleW } else { 2usize }
+            leftRule := String.new()
+            appendRepeat(&leftRule, chars.horizontal, leftW)
+            rightRule := String.new()
+            appendRepeat(&rightRule, chars.horizontal, rightW)
+            appendStyled(&s, leftRule.view(), self.style, caps.color)
+            s.push(' ')
+            appendStyled(&s, self.title, .{ fg = self.style.fg, bold = true }, caps.color)
+            s.push(' ')
+            appendStyled(&s, rightRule.view(), self.style, caps.color)
+        }
+        lines.push(s)
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Blank vertical spacer.
+SpacerView :: struct {
+    lines: usize,
+}
+
+extend SpacerView: View {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        i: usize = 0usize
+        while i < self.lines {
+            lines.push(String.new())
+            i += 1usize
+        }
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Dynamic loop view rendering `body(&item)` for each element of `items`.
+ForEachView :: struct($T: type, $V: type) {
+    items: []T,
+    body: fn(in T) -> V,
+}
+
+extend ForEachView($T, $V): View where View(V) {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        i: usize = 0usize
+        while i < self.items.len() {
+            v := (self.body)(self.items[i])
+            v.renderLines(&lines, width, caps)
+            i += 1usize
+        }
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Vertical stack laying out child views top-to-bottom.
+VStackView :: struct($C: type) {
+    spacing: usize,
+    content: C,
+}
+
+extend VStackView($C): View where View(C) {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        isFirst := true
+        self.content.renderVStackItem(&lines, width, self.spacing, &isFirst, caps)
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Horizontal stack laying out child views side-by-side in equal columns.
+HStackView :: struct($C: type) {
+    spacing: usize,
+    content: C,
+}
+
+extend HStackView($C): View where View(C) {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        n := self.content.hstackCount()
+        if n == 0usize {
+            return
+        }
+        totalGap := self.spacing * (n - 1usize)
+        avail := if width > totalGap { width - totalGap } else { n }
+        baseCol := avail / n
+        extra := avail % n
+
+        colWidths := Vec(usize).withCapacity(n)
+        i: usize = 0usize
+        while i < n {
+            colWidths.push(baseCol + if i < extra { 1usize } else { 0usize })
+            i += 1usize
+        }
+
+        cols := Vec(Vec(String)).withCapacity(n)
+        colIdx: usize = 0usize
+        self.content.renderHStackCols(&cols, colWidths.asSlice(), &colIdx, caps)
+
+        maxRows: usize = 0usize
+        c: usize = 0usize
+        while c < cols.len() {
+            if cols[c].len() > maxRows {
+                maxRows = cols[c].len()
+            }
+            c += 1usize
+        }
+
+        row: usize = 0usize
+        while row < maxRows {
+            line := String.new()
+            col: usize = 0usize
+            while col < cols.len() {
+                if col > 0usize {
+                    appendSpaces(&line, self.spacing)
+                }
+                cw := colWidths[col]
+                if row < cols[col].len() {
+                    padded := padLine(cols[col][row].view(), cw)
+                    line.pushStr(padded.view())
+                } else {
+                    appendSpaces(&line, cw)
+                }
+                col += 1usize
+            }
+            lines.push(line)
+            row += 1usize
+        }
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+/// Bordered box container with an optional styled title.
+PanelView :: struct($C: type) {
+    title: str,
+    style: term.Style,
+    border: term.Border,
+    content: C,
+}
+
+extend PanelView($C): View where View(C) {
+    renderLines :: fn(in self, lines: inout Vec(String), width: usize, caps: term.Capabilities) {
+        chars := term.borderChars(self.border, caps.unicode)
+        borderSt := term.Style.{ fg = self.style.fg }
+        innerW := if width > 4usize { width - 4usize } else { 4usize }
+
+        top := String.new()
+        appendStyled(&top, chars.topLeft, borderSt, caps.color)
+        if self.title.len() > 0usize {
+            titleW := term.visibleWidth(self.title)
+            appendStyled(&top, chars.horizontal, borderSt, caps.color)
+            top.push(' ')
+            appendStyled(&top, self.title, self.style, caps.color)
+            top.push(' ')
+            used := 3usize + titleW
+            rem := if innerW + 2usize > used { innerW + 2usize - used } else { 1usize }
+            tail := String.new()
+            appendRepeat(&tail, chars.horizontal, rem)
+            appendStyled(&top, tail.view(), borderSt, caps.color)
+        } else {
+            bar := String.new()
+            appendRepeat(&bar, chars.horizontal, innerW + 2usize)
+            appendStyled(&top, bar.view(), borderSt, caps.color)
+        }
+        appendStyled(&top, chars.topRight, borderSt, caps.color)
+        lines.push(top)
+
+        childLines := Vec(String).new()
+        self.content.renderLines(&childLines, innerW, caps)
+        j: usize = 0usize
+        while j < childLines.len() {
+            row := String.new()
+            appendStyled(&row, chars.vertical, borderSt, caps.color)
+            row.push(' ')
+            padded := padLine(childLines[j].view(), innerW)
+            row.pushStr(padded.view())
+            row.push(' ')
+            appendStyled(&row, chars.vertical, borderSt, caps.color)
+            lines.push(row)
+            j += 1usize
+        }
+
+        bot := String.new()
+        appendStyled(&bot, chars.bottomLeft, borderSt, caps.color)
+        bar := String.new()
+        appendRepeat(&bar, chars.horizontal, innerW + 2usize)
+        appendStyled(&bot, bar.view(), borderSt, caps.color)
+        appendStyled(&bot, chars.bottomRight, borderSt, caps.color)
+        lines.push(bot)
+    }
+
+    renderVStackItem :: fn(in self, lines: inout Vec(String), width: usize, spacing: usize, isFirst: inout bool, caps: term.Capabilities) {
+        renderSingleVStackItem(self, &lines, width, spacing, &isFirst, caps)
+    }
+
+    hstackCount :: fn(in self) -> usize = 1usize
+
+    renderHStackCols :: fn(in self, cols: inout Vec(Vec(String)), colWidths: []usize, colIdx: inout usize, caps: term.Capabilities) {
+        renderSingleHStackCol(self, &cols, colWidths, &colIdx, caps)
+    }
+}
+
+// =================================================================================================
+// MARK: Generic Static `FromBlock` ViewBuilder (Zero Vec!)
+// =================================================================================================
+
+/// Compile-time block wrapper capturing a statically typed nested view tree `C`.
+ViewBox :: struct($C: type) {
+    body: C,
+}
+
+boxView :: fn(body: move $T) -> ViewBox(T) = .{ body = body }
+pairView :: fn(a: move $A, b: move $B) -> TupleView2(A, B) from(a, b) = .{ a = a, b = b }
+condView :: fn(cond: bool, onTrue: some fn() -> $A, onFalse: some fn() -> $B) -> CondView(A, B) from(onTrue, onFalse) =
+    if cond { CondView(A, B).first(onTrue()) } else { CondView(A, B).second(onFalse()) }
+
+@private(file)
+buildStmt :: fn(stmt: Code) -> Code = match stmt.form() {
+    .ifElse(cond, thenBlock, elseOpt) => {
+        t := buildBlock(thenBlock)
+        match elseOpt {
+            .some(elseBlock) => {
+                e := buildBlock(elseBlock)
+                #code {
+                    condView(#insert(cond), { #insert(t) }, { #insert(e) })
+                }
+            },
+            .none => #code {
+                condView(#insert(cond), { #insert(t) }, { EmptyView.{} })
+            },
+        }
+    },
+    _ => stmt,
+}
+
+/// Builds a balanced binary tree of `TupleView2` nodes (`O(log N)` type nesting depth instead of `O(N)`),
+/// keeping local `decl` statements scoped over all subsequent sibling views.
+@private(file)
+buildRange :: fn(stmts: []Code, lo: usize, hi: usize) -> Code {
+    if lo >= hi {
+        return #code { EmptyView.{} }
+    }
+    // Scope any local declaration (`x := ...`) over the remaining statements in `[lo..hi)`.
+    i := lo
+    while i < hi {
+        if stmts[i].form() is .decl(_) {
+            if i == lo {
+                decl := stmts[lo]
+                rest := buildRange(stmts, lo + 1usize, hi)
+                return #code {
+                    {
+                        #insert(decl)
+                        #insert(rest)
+                    }
+                }
+            }
+            left := buildRange(stmts, lo, i)
+            right := buildRange(stmts, i, hi)
+            return #code { pairView(#insert(left), #insert(right)) }
+        }
+        i += 1usize
+    }
+    if lo + 1usize == hi {
+        return buildStmt(stmts[lo])
+    }
+    mid := lo + (hi - lo) / 2usize
+    left := buildRange(stmts, lo, mid)
+    right := buildRange(stmts, mid, hi)
+    return #code { pairView(#insert(left), #insert(right)) }
+}
+
+@private(file)
+buildBlock :: fn(block: Code) -> Code {
+    stmts := block.statements()
+    return buildRange(stmts, 0usize, stmts.len())
+}
+
+extend ViewBox($C): FromBlock {
+    fromBlock :: fn(block: Code) -> Code {
+        body := buildBlock(block)
+        return #code { boxView(#insert(body)) }
+    }
+}
+
+// =================================================================================================
+// MARK: Declarative View Constructors
+// =================================================================================================
+
+Text :: fn(content: str) -> TextView = .{ text = content, style = .{} }
+
+Badge :: fn(tag: str, label: str, bgColor: term.Color, fgColor: term.Color = .black) -> BadgeView from(tag, label) = .{
+    tag = tag,
+    label = label,
+    style = .{ fg = fgColor, bg = bgColor, bold = true },
+}
+
+ProgressBar :: fn(label: str, percent: usize, color: term.Color = .green, barWidth: usize = 16usize) -> ProgressBarView = .{
+    label = label,
+    percent = percent,
+    barWidth = barWidth,
+    style = .{ fg = color },
+}
+
+Divider :: fn(title: str = "", color: term.Color = .brightBlack) -> DividerView = .{
+    title = title,
+    style = .{ fg = color },
+    border = .light,
+}
+
+Spacer :: fn(lines: usize = 1usize) -> SpacerView = .{ lines = lines }
+
+ForEach :: fn(items: []$T, body: fn(in T) -> $V) -> ForEachView(T, V) from(items, body) = .{
+    items = items,
+    body = body,
+}
+
+VStack :: fn(spacing: usize = 0usize, content: move ViewBox($C)) -> VStackView(C) = .{
+    spacing = spacing,
+    content = content.body,
+}
+
+HStack :: fn(spacing: usize = 2usize, content: move ViewBox($C)) -> HStackView(C) = .{
+    spacing = spacing,
+    content = content.body,
+}
+
+Panel :: fn(
+    title: str = "",
+    accent: term.Color = .cyan,
+    border: term.Border = .rounded,
+    content: move ViewBox($C),
+) -> PanelView(C) from(title, content) = .{
+    title = title,
+    style = .{ fg = accent, bold = true },
+    border = border,
+    content = content.body,
+}
+
+// =================================================================================================
+// MARK: Rendering Entry Points
+// =================================================================================================
+
+/// Renders any static `View` tree into a ready-to-print `String`.
+renderToString :: fn(root: in $V, width: usize = 74usize, caps: term.Capabilities = term.stdoutCaps()) -> String where View(V) {
+    lines := Vec(String).new()
+    root.renderLines(&lines, width, caps)
     buf := String.new()
     i: usize = 0usize
     while i < lines.len() {
@@ -549,8 +741,8 @@ renderToString :: fn(root: in View, width: usize = 74usize, caps: term.Capabilit
     return buf
 }
 
-/// Renders a declarative `View` tree directly to standard output.
-render :: fn(root: in View, width: usize = 74usize) {
+/// Renders any static `View` tree directly to standard output.
+render :: fn(root: in $V, width: usize = 74usize) where View(V) {
     caps := term.stdoutCaps()
     rendered := renderToString(root, width = width, caps = caps)
     print(rendered.view())

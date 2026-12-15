@@ -1529,7 +1529,7 @@ impl Lowerer {
                     .zip(&params)
                     .filter_map(|((i, p), t)| t.map(|_| (fx.concrete(p.ty), fx.param_by_ptr(i as u16))))
                     .collect();
-                let dark_ret = h.result.map(|t| fx.concrete(t)).unwrap_or_else(|| s.types.unit());
+                let dark_ret = fx.concrete(s.fn_result(inst.f, h));
                 crate::comptime::host::ensure_compiler_binding_registered(
                     s,
                     name,
@@ -1565,7 +1565,7 @@ impl Lowerer {
                 .filter_map(|(p, t)| t.map(|_| fx.concrete(p.ty)))
                 .collect();
             let dil_params: smallvec::SmallVec<[Ty; 4]> = args.iter().map(|(_, t)| *t).collect();
-            let dark_ret = h.result.map(|t| fx.concrete(t)).unwrap_or_else(|| s.types.unit());
+            let dark_ret = fx.concrete(s.fn_result(inst.f, h));
             self.fn_sigs.insert(
                 inst.clone(),
                 FnSigInfo {

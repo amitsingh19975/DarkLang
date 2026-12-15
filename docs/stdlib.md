@@ -52,7 +52,7 @@ See the full working TUI dashboard in [`examples/tui`](../examples/tui/README.md
 ### `Send`, `Sync`, and Recursive `Vec(Self)`
 
 - `Send` and `Sync` are structural auto-traits checked across structs, enums, slices, views (views are `Sync` and `!Send` with borrow exclusivity), and capturing closures (`fn(...)` and `some fn(...)`).
-- `Vec(T)` stores `(ptr: Ptr(T), cap: usize, len: usize, alloc: Dyn(Allocator))`, so recursive tree/DOM/AST types containing `Vec(Self)` work natively without manual indirection.
+- Recursive tree/DOM/AST structs and enums containing `[]Self` or `Vec(Self)` lower natively (cyclic `memref<?xSelf>` descriptors erase their element type to `i8` in DIL while scaling indexing/slicing by `elem_ir`).
 
 ---
 

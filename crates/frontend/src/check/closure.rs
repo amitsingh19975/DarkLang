@@ -1521,7 +1521,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Resolves `ty`'s `FromBlock.fromBlock(block: Code) -> Code` hook, if any.
-    fn from_block_hook(&mut self, ty: TypeId) -> Result<Option<crate::ids::EntityId>, Visit> {
+    pub(super) fn from_block_hook(&mut self, ty: TypeId) -> Result<Option<crate::ids::EntityId>, Visit> {
         let hooks = self.methods(ty, self.s.common.from_block)?;
         for hook in hooks {
             let Header::Function(h) = self.header(hook.f)? else {

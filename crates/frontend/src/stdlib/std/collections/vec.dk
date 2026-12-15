@@ -22,14 +22,11 @@ use std.allocator.{ Align, Allocator }
 ///
 /// Type shorthand: `[..]T`.
 @compiler(Vec)
-@invariant(self.len <= self.cap)
+@invariant(self.len <= self.buf.len())
 Vec :: struct($T: type) {
-    /// Raw pointer to the backing allocation (dangling when `cap == 0` or `T` is a ZST).
+    /// Backing capacity buffer (`self.buf.len()` is the allocated capacity in elements).
     @private(file)
-    ptr: Ptr(T),
-    /// Allocated capacity in elements.
-    @private(file)
-    cap: usize,
+    buf: []T,
     /// Number of initialized elements currently stored.
     @private(file)
     len: usize,
@@ -48,17 +45,11 @@ extend Vec($T) {
     new :: fn() -> Self
     where !T.Info.flags.explicitDrop && Move(T) {
         return .{
-            ptr = Ptr(T).dangling(),
-            cap = 0,
+            buf = Slice(T).empty(),
             len = 0,
             alloc = context.allocator,
         }
     }
-
-    /// Raw capacity buffer as a [`Slice`] (internal helper).
-    @private(file)
-    @inline(.always)
-    bufSlice :: fn(in self) -> []T = unsafe { Slice(T).fromRaw(self.ptr, self.cap) }
 
     /// Creates an empty [`Vec`] bound to `context.allocator` with space for at least [`cap`] elements.
     @inline
@@ -81,7 +72,7 @@ extend Vec($T) {
         #if isZst(T) {
             return ~0
         }
-        return self.cap
+        return self.buf.len()
     }
 
     /// Returns `true` if this vector contains zero elements.
@@ -97,7 +88,7 @@ extend Vec($T) {
         if self.len == 0 {
             return .none
         }
-        return .some(unsafe { self.ptr.read() })
+        return .some(unsafe { self.buf.getUnchecked(0) })
     }
 
     /// Returns the last element, or `.none` if this vector is empty.
@@ -106,12 +97,12 @@ extend Vec($T) {
         if self.len == 0 {
             return .none
         }
-        return .some(unsafe { self.ptr.add(self.len -% 1).read() })
+        return .some(unsafe { self.buf.getUnchecked(self.len -% 1) })
     }
 
     /// Returns a raw pointer to the backing buffer.
     @inline
-    asPtr :: fn(in self) -> Ptr(T) = self.ptr
+    asPtr :: fn(in self) -> Ptr(T) = self.buf.asPtr()
 
     /// Borrows all initialized elements as a contiguous [`Slice`].
     @inline
@@ -119,20 +110,20 @@ extend Vec($T) {
         #if isZst(T) {
             return unsafe { Slice(T).fromRaw(Ptr(T).dangling(), self.len) }
         }
-        return unsafe { Slice(T).fromRaw(self.ptr, self.len) }
+        return unsafe { self.buf.sliceUnchecked(0, self.len) }
     }
 
     /// Returns the remaining uninitialized spare capacity as a slice of uninitialized slots
     /// suitable for passing directly to an `out []T` parameter (e.g. `r.read(out spare)`).
     @inline
     spareCapacity :: fn(inout self) -> Slice(Uninit(T)) {
-        if isZst(T) || self.len >= self.cap {
+        if isZst(T) || self.len >= self.buf.len() {
             return Slice(Uninit(T)).empty()
         }
         return unsafe {
             Slice(Uninit(T)).fromRaw(
-                self.ptr.add(self.len).cast(Uninit(T)),
-                self.cap -% self.len,
+                self.buf.asPtr().add(self.len).cast(Uninit(T)),
+                self.buf.len() -% self.len,
             )
         }
     }
@@ -146,7 +137,7 @@ extend Vec($T) {
     @inline
     @unsafe
     setLen :: fn(inout self, newLen: usize) {
-        assert(isZst(T) || newLen <= self.cap, "Vec.setLen exceeds capacity")
+        assert(isZst(T) || newLen <= self.buf.len(), "Vec.setLen exceeds capacity")
         self.len = newLen
     }
 
@@ -159,7 +150,7 @@ extend Vec($T) {
         }
         self.reserve(n)
         if !isZst(T) {
-            unsafe { copyNonOverlapping(self.ptr.add(self.len), src.asPtr(), n) }
+            unsafe { copyNonOverlapping(self.buf.asPtr().add(self.len), src.asPtr(), n) }
         }
         self.len = self.len +% n
     }
@@ -183,7 +174,7 @@ extend Vec($T) {
                     i := newLen
                     while i < self.len {
                         unsafe {
-                            p := #if isZst(T) { Ptr(T).dangling() } else { self.ptr.add(i) }
+                            p := #if isZst(T) { Ptr(T).dangling() } else { self.buf.asPtr().add(i) }
                             glue(p.cast(u8))
                         }
                         i = i +% 1
@@ -201,7 +192,7 @@ extend Vec($T) {
         if i >= self.len {
             return .none
         }
-        return .some(unsafe { self.ptr.add(i).read() })
+        return .some(unsafe { self.buf.getUnchecked(i) })
     }
 
     /// Inserts [`value`] at position [`idx`], shifting all elements at and after [`idx`] right by one.
@@ -214,16 +205,20 @@ extend Vec($T) {
             self.len = self.len +% 1
             return
         }
-        if self.len == self.cap {
+        if self.len == self.buf.len() {
             self.grow()
         }
         tail := self.len -% idx
         if tail > 0 {
             unsafe {
-                copy(self.ptr.add(idx +% 1), self.ptr.add(idx), tail)
+                copy(self.buf.asPtr().add(idx +% 1), self.buf.asPtr().add(idx), tail)
             }
         }
-        unsafe { self.ptr.add(idx).write(move value) }
+        #if T.Info.flags.needsDrop {
+            unsafe { self.buf.asPtr().add(idx).write(move value) }
+        } else {
+            unsafe { self.buf.writeUninitUnchecked(idx, value) }
+        }
         self.len = self.len +% 1
     }
 
@@ -232,11 +227,11 @@ extend Vec($T) {
     /// Traps if `idx >= self.len()`.
     remove :: fn(inout self, idx: usize) -> T {
         assert(idx < self.len, "Vec.remove index out of bounds")
-        val := unsafe { self.ptr.add(idx).read() }
+        val := unsafe { self.buf.asPtr().add(idx).read() }
         tail := self.len -% idx -% 1
         if !isZst(T) && tail > 0 {
             unsafe {
-                copy(self.ptr.add(idx), self.ptr.add(idx +% 1), tail)
+                copy(self.buf.asPtr().add(idx), self.buf.asPtr().add(idx +% 1), tail)
             }
         }
         self.len = self.len -% 1
@@ -250,10 +245,10 @@ extend Vec($T) {
     swapRemove :: fn(inout self, idx: usize) -> T {
         assert(idx < self.len, "Vec.swapRemove index out of bounds")
         lastIdx := self.len -% 1
-        val := unsafe { self.ptr.add(idx).read() }
+        val := unsafe { self.buf.asPtr().add(idx).read() }
         if !isZst(T) && idx != lastIdx {
             unsafe {
-                copyNonOverlapping(self.ptr.add(idx), self.ptr.add(lastIdx), 1)
+                copyNonOverlapping(self.buf.asPtr().add(idx), self.buf.asPtr().add(lastIdx), 1)
             }
         }
         self.len = lastIdx
@@ -272,7 +267,7 @@ extend Vec($T) {
         extra := newLen -% self.len
         self.reserve(extra)
         if !isZst(T) {
-            tail := unsafe { Slice(T).fromRaw(self.ptr.add(self.len), extra) }
+            tail := unsafe { self.buf.sliceUnchecked(self.len, newLen) }
             tail.fill(value)
         }
         self.len = newLen
@@ -286,7 +281,7 @@ extend Vec($T) {
         }
         self.reserve(n)
         if !isZst(T) {
-            unsafe { copyNonOverlapping(self.ptr.add(self.len), other.ptr, n) }
+            unsafe { copyNonOverlapping(self.buf.asPtr().add(self.len), other.buf.asPtr(), n) }
         }
         self.len = self.len +% n
         other.len = 0
@@ -301,7 +296,7 @@ extend Vec($T) {
         n := self.len -% at
         res := Self.withCapacity(n)
         if !isZst(T) && n > 0 {
-            unsafe { copyNonOverlapping(res.ptr, self.ptr.add(at), n) }
+            unsafe { copyNonOverlapping(res.buf.asPtr(), self.buf.asPtr().add(at), n) }
         }
         res.len = n
         self.len = at
@@ -313,23 +308,21 @@ extend Vec($T) {
         #if isZst(T) {
             return
         }
-        if self.len == self.cap {
+        if self.len == self.buf.len() {
             return
         }
         if self.len == 0 {
-            if self.cap > 0 {
+            if self.buf.len() > 0 {
                 alloc := self.alloc
-                alloc.free(unsafe { self.bufSlice().asBytes() }, Align.of(T))
-                self.ptr = Ptr(T).dangling()
-                self.cap = 0
+                alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
+                self.buf = Slice(T).empty()
             }
             return
         }
         newBytes := self.len * sizeOf(T)
-        res := self.alloc.resize(unsafe { self.bufSlice().asBytes() }, newBytes, Align.of(T), #loc)
+        res := self.alloc.resize(unsafe { self.buf.asBytes() }, newBytes, Align.of(T), #loc)
         if res.1 {
-            self.ptr = res.0.asPtr().cast(T)
-            self.cap = self.len
+            self.buf = unsafe { res.0.castLen(T, self.len) }
         }
     }
 
@@ -365,13 +358,13 @@ extend Vec($T) {
         readIdx: usize = 0
         writeIdx: usize = 0
         while readIdx < self.len {
-            keep := pred(unsafe { self.ptr.add(readIdx).* })
+            keep := pred(unsafe { self.buf.getUnchecked(readIdx) })
             if keep {
                 if writeIdx != readIdx && !isZst(T) {
                     unsafe {
                         copyNonOverlapping(
-                            self.ptr.add(writeIdx),
-                            self.ptr.add(readIdx),
+                            self.buf.asPtr().add(writeIdx),
+                            self.buf.asPtr().add(readIdx),
                             1,
                         )
                     }
@@ -385,7 +378,7 @@ extend Vec($T) {
                                 p := #if isZst(T) {
                                     Ptr(T).dangling()
                                 } else {
-                                    self.ptr.add(readIdx)
+                                    self.buf.asPtr().add(readIdx)
                                 }
                                 glue(p.cast(u8))
                             }
@@ -409,13 +402,13 @@ extend Vec($T) {
         writeIdx: usize = 1
         readIdx: usize = 1
         while readIdx < self.len {
-            same := unsafe { self.ptr.add(readIdx).* } == unsafe { self.ptr.add(writeIdx -% 1).* }
+            same := unsafe { self.buf.getUnchecked(readIdx) } == unsafe { self.buf.getUnchecked(writeIdx -% 1) }
             if !same {
                 if writeIdx != readIdx && !isZst(T) {
                     unsafe {
                         copyNonOverlapping(
-                            self.ptr.add(writeIdx),
-                            self.ptr.add(readIdx),
+                            self.buf.asPtr().add(writeIdx),
+                            self.buf.asPtr().add(readIdx),
                             1,
                         )
                     }
@@ -429,7 +422,7 @@ extend Vec($T) {
                                 p := #if isZst(T) {
                                     Ptr(T).dangling()
                                 } else {
-                                    self.ptr.add(readIdx)
+                                    self.buf.asPtr().add(readIdx)
                                 }
                                 glue(p.cast(u8))
                             }
@@ -450,7 +443,7 @@ extend Vec($T) {
             return
         }
         needed := self.len + additional
-        if needed > self.cap {
+        if needed > self.buf.len() {
             self.growTo(needed)
         }
     }
@@ -465,26 +458,22 @@ extend Vec($T) {
         }
         elemSize :: sizeOf(T)
         align :: Align.of(T)
-        oldCap := self.cap
+        oldCap := self.buf.len()
         doubled := if oldCap == 0 { 4 } else { oldCap * 2 }
         newCap := if minCap > doubled { minCap } else { doubled }
         newBytes := newCap * elemSize
 
         if oldCap == 0 {
             match self.alloc.alloc(newBytes, align, #loc) {
-                .some(bytes) => {
-                    self.ptr = bytes.asPtr().cast(T)
-                    self.cap = newCap
-                },
+                .some(bytes) => { self.buf = unsafe { bytes.castLen(T, newCap) } },
                 .none => panic("Vec allocation failed (out of memory)"),
             }
         } else {
-            res := self.alloc.resize(unsafe { self.bufSlice().asBytes() }, newBytes, align, #loc)
+            res := self.alloc.resize(unsafe { self.buf.asBytes() }, newBytes, align, #loc)
             if !res.1 {
                 panic("Vec resize failed (out of memory)")
             }
-            self.ptr = res.0.asPtr().cast(T)
-            self.cap = newCap
+            self.buf = unsafe { res.0.castLen(T, newCap) }
         }
     }
 
@@ -504,10 +493,14 @@ extend Vec($T) {
             self.len += 1
             return
         }
-        if self.len == self.cap {
+        if self.len == self.buf.len() {
             self.grow()
         }
-        unsafe { self.ptr.add(self.len).write(move value) }
+        #if T.Info.flags.needsDrop {
+            unsafe { self.buf.asPtr().add(self.len).write(move value) }
+        } else {
+            unsafe { self.buf.writeUninitUnchecked(self.len, value) }
+        }
         self.len += 1
     }
 
@@ -518,7 +511,7 @@ extend Vec($T) {
             return .none
         }
         self.len = self.len -% 1
-        return .some(unsafe { self.ptr.add(self.len).read() })
+        return .some(unsafe { self.buf.getUnchecked(self.len) })
     }
 
     /// Constructs a [`Vec`] initialized with the elements of [`slice`].
@@ -546,8 +539,7 @@ extend Vec($T) {
         }
         buf.copyFrom(slice)
         return .{
-            ptr = buf.asPtr(),
-            cap = n,
+            buf = buf,
             len = n,
             alloc = alloc,
         }
@@ -563,7 +555,7 @@ extend Vec($T) {
                     i: usize = 0
                     while i < self.len {
                         unsafe {
-                            p := #if isZst(T) { Ptr(T).dangling() } else { self.ptr.add(i) }
+                            p := #if isZst(T) { Ptr(T).dangling() } else { self.buf.asPtr().add(i) }
                             glue(p.cast(u8))
                         }
                         i = i +% 1
@@ -572,9 +564,9 @@ extend Vec($T) {
                 .none => {}
             }
         }
-        if sizeOf(T) > 0 && self.cap > 0 {
+        if sizeOf(T) > 0 && self.buf.len() > 0 {
             alloc := self.alloc
-            alloc.free(unsafe { self.bufSlice().asBytes() }, Align.of(T))
+            alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
         }
     }
 }
@@ -584,7 +576,7 @@ extend Vec($T): Index {
     @inline
     index :: fn($m self, i: usize) -> m T where m != .move {
         debugAssert(i < self.len, "Vec index out of bounds")
-        return unsafe { self.ptr.add(i).* }
+        return unsafe { self.buf.getUnchecked(i) }
     }
 }
 
