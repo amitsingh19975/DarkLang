@@ -1244,7 +1244,7 @@ impl<'a> Desugarer<'a> {
                         InlineParam::Place(p) => match p.root {
                             Root::Local(l) => Some(DropTarget::Local(l)),
                             Root::Param(pi) => Some(DropTarget::Param(pi)),
-                            Root::Expr(_) => None,
+                            Root::Global(_) | Root::Expr(_) => None,
                         },
                     }
                 } else {
@@ -1512,6 +1512,10 @@ impl<'a> Desugarer<'a> {
         }
         match t.kind(n) {
             K::Var => {
+                if self.side.static_local(n).is_some() {
+                    // Function-local `@static` / `@threadLocal`: initialized in static `.data`/`.tbss`, no stack local.
+                    return Ok(self.node(Kind::Unit, unit, n));
+                }
                 let name = t.child(n, 1);
                 let value = t.child(n, 3);
                 if t.kind(name) == K::Name && self.ident(name) == Some(self.s.common.wildcard) {
@@ -1843,7 +1847,9 @@ impl<'a> Desugarer<'a> {
             match self.tree.kind(cur) {
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
-                    if self.tree.kind(decl) == K::ParamSplice
+                    if let Some(sl) = self.side.static_local(decl) {
+                        (Root::Global(crate::desugar::core::GlobalRef::Local { file: self.file, node: decl }), sl.ty)
+                    } else if self.tree.kind(decl) == K::ParamSplice
                         && !fields.is_empty()
                         && let Some(pack) = self.h.packs.iter().find(|pk| pk.decl == decl)
                     {
@@ -1931,6 +1937,10 @@ impl<'a> Desugarer<'a> {
                         return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter"));
                     }
                 }
+                Resolution::Entity(e) if matches!(self.header(e), Some(Header::Variable(_))) => {
+                    let Some(Header::Variable(vh)) = self.header(e) else { unreachable!() };
+                    (Root::Global(crate::desugar::core::GlobalRef::Entity(e)), vh.ty)
+                }
                 _ => return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter")),
             },
             K::Index | K::Call | K::Postfix => {
@@ -2009,7 +2019,9 @@ impl<'a> Desugarer<'a> {
             match self.tree.kind(cur) {
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
-                    if self.tree.kind(decl) == K::ParamSplice
+                    if let Some(sl) = self.side.static_local(decl) {
+                        (Root::Global(crate::desugar::core::GlobalRef::Local { file: self.file, node: decl }), sl.ty)
+                    } else if self.tree.kind(decl) == K::ParamSplice
                         && !fields.is_empty()
                         && let Some(pack) = self.h.packs.iter().find(|pk| pk.decl == decl)
                     {
@@ -2091,6 +2103,10 @@ impl<'a> Desugarer<'a> {
                         return None;
                     }
                 }
+                Resolution::Entity(e) if matches!(self.header(e), Some(Header::Variable(_))) => {
+                    let Some(Header::Variable(vh)) = self.header(e) else { unreachable!() };
+                    (Root::Global(crate::desugar::core::GlobalRef::Entity(e)), vh.ty)
+                }
                 _ => return None,
             },
             K::Index | K::Call | K::Postfix => {
@@ -2119,6 +2135,7 @@ impl<'a> Desugarer<'a> {
         let mut v = match place.root {
             Root::Local(l) => self.node(Kind::Local(l), place.ty, at),
             Root::Param(i) => self.node(Kind::Param(i), place.ty, at),
+            Root::Global(g) => self.node(Kind::Global(g), place.ty, at),
             Root::Expr(e) => e,
         };
         let mut ty = place.ty;

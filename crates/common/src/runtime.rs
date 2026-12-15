@@ -15,7 +15,9 @@ use dark_lang_adt::{
     map::{AppendVec, ConcurrentEntry, ConcurrentMap},
 };
 use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DataId(pub u32);
@@ -85,6 +87,24 @@ struct Data {
     len: usize,
     kind: DataKind,
     mutable: bool,
+    thread_local: bool,
+}
+
+static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Per-OS-thread storage for `thread_local` runtime globals, keyed by `(runtime_id, data_id)`.
+    /// Dropped automatically when the OS thread exits.
+    static TLS_SLOTS: RefCell<HashMap<(u64, u32), Block>> = RefCell::new(HashMap::new());
+}
+
+/// C ABI helper called by ORC JIT code to resolve a `thread_local` global's address on the current thread.
+///
+/// # Safety
+/// `rt` must be a valid pointer to a live [`Runtime`] containing `DataId(id)`.
+pub unsafe extern "C" fn dark_runtime_tls_addr(rt: usize, id: u32) -> usize {
+    let runtime = unsafe { &*(rt as *const Runtime) };
+    runtime.data_address(DataId(id)).unwrap_or(0)
 }
 
 struct Func {
@@ -123,14 +143,27 @@ pub struct PendingReloc {
     pub width: usize,
 }
 
-#[derive(Default)]
 pub struct Runtime {
+    id: u64,
     pending: AtomicStack<PendingReloc>,
     data: AppendVec<Data>,
     funcs: AppendVec<(Box<str>, Func)>,
     names: ConcurrentMap<Box<str>, Symbol>,
     /// Symbols that are neither data nor entry cells: C function pointers of host functions, for native code to call.
     extra: ConcurrentMap<Box<str>, usize>,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self {
+            id: NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed),
+            pending: AtomicStack::default(),
+            data: AppendVec::default(),
+            funcs: AppendVec::default(),
+            names: ConcurrentMap::default(),
+            extra: ConcurrentMap::default(),
+        }
+    }
 }
 
 impl Runtime {
@@ -160,6 +193,7 @@ impl Runtime {
         len: usize,
         kind: DataKind,
         mutable: bool,
+        thread_local: bool,
     ) -> Result<DataId, String> {
         // the name is claimed under the map's shard lock, so two threads cannot publish the same name
         match self.names.entry(name.into()) {
@@ -170,6 +204,7 @@ impl Runtime {
                     len,
                     kind,
                     mutable,
+                    thread_local,
                 }) as u32);
                 slot.insert(Symbol::Data(id));
                 Ok(id)
@@ -181,7 +216,7 @@ impl Runtime {
     pub fn add_data(&self, name: &str, bytes: &[u8], align: usize) -> Result<DataId, String> {
         let block = Block::new(bytes.len(), align)?;
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), block.ptr, bytes.len()) };
-        self.add(name, block, bytes.len(), DataKind::Bytes, false)
+        self.add(name, block, bytes.len(), DataKind::Bytes, false, false)
     }
 
     /// Publishes a read-only dense array (`count` elements of `elem_size` bytes, aligned to the element).
@@ -207,22 +242,75 @@ impl Runtime {
             bytes.len(),
             DataKind::Dense { elem_size, count },
             false,
+            false,
         )
     }
 
     /// Publishes zeroed, writable memory (a global). Who writes it and when is up to the program.
     pub fn add_zeroed(&self, name: &str, size: usize, align: usize) -> Result<DataId, String> {
         let block = Block::new(size, align)?;
-        self.add(name, block, size, DataKind::Bytes, true)
+        self.add(name, block, size, DataKind::Bytes, true, false)
+    }
+
+    /// Publishes a thread-local global template initialized to `bytes`. Each OS thread gets its own
+    /// lazily initialized copy via [`Runtime::data_address`], freed automatically on thread exit.
+    pub fn add_thread_local(&self, name: &str, bytes: &[u8], align: usize) -> Result<DataId, String> {
+        let block = Block::new(bytes.len(), align)?;
+        if !bytes.is_empty() {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), block.ptr, bytes.len()) };
+        }
+        self.add(name, block, bytes.len(), DataKind::Bytes, true, true)
     }
 
     fn datum(&self, id: DataId) -> Option<&Data> {
         self.data.get(id.0 as usize)
     }
 
-    /// The fixed address of the data.
-    pub fn data_address(&self, id: DataId) -> Option<usize> {
+    /// Whether `id` is a `thread_local` global.
+    pub fn is_thread_local(&self, id: DataId) -> bool {
+        self.datum(id).is_some_and(|d| d.thread_local)
+    }
+
+    /// The fixed address of the template block (identical to `data_address` for non-TLS globals;
+    /// for TLS globals, returns the template bytes used for initial relocation patching).
+    pub fn template_address(&self, id: DataId) -> Option<usize> {
         self.datum(id).map(|d| d.block.ptr as usize)
+    }
+
+    /// The fixed address of the data (or the current thread's private copy for `thread_local` globals).
+    pub fn data_address(&self, id: DataId) -> Option<usize> {
+        let d = self.datum(id)?;
+        if !d.thread_local {
+            return Some(d.block.ptr as usize);
+        }
+        let key = (self.id, id.0);
+        TLS_SLOTS.with(|slots| {
+            let mut map = slots.borrow_mut();
+            if let Some(block) = map.get(&key) {
+                return Some(block.ptr as usize);
+            }
+            let block = Block::new(d.len, d.block.layout.align()).ok()?;
+            if d.len > 0 {
+                // SAFETY: `d.block` holds `d.len` initialized template bytes; `block` is freshly allocated.
+                unsafe { std::ptr::copy_nonoverlapping(d.block.ptr, block.ptr, d.len) };
+            }
+            let addr = block.ptr as usize;
+            map.insert(key, block);
+            Some(addr)
+        })
+    }
+
+    /// Lists all `thread_local` globals registered in this runtime: `(symbol_name, data_id)`.
+    pub fn tls_exports(&self) -> Vec<(String, DataId)> {
+        let mut out = Vec::new();
+        for e in self.names.iter() {
+            if let Symbol::Data(d) = *e.value()
+                && self.is_thread_local(d)
+            {
+                out.push((e.key().to_string(), d));
+            }
+        }
+        out
     }
 
     /// The bytes of read-only data (writable data has no shared view).
@@ -255,7 +343,25 @@ impl Runtime {
                 }
             }
         }
-        false
+        TLS_SLOTS.with(|slots| {
+            let map = slots.borrow();
+            for (&(rt_id, data_idx), block) in map.iter() {
+                if rt_id != self.id {
+                    continue;
+                }
+                let Some(d) = self.data.get(data_idx as usize) else {
+                    continue;
+                };
+                let start = block.ptr as usize;
+                let Some(block_end) = start.checked_add(d.len) else {
+                    continue;
+                };
+                if address >= start && end <= block_end {
+                    return true;
+                }
+            }
+            false
+        })
     }
 
     /// Declares a function (or finds it). Its entry is empty until the VM or the JIT sets one.
@@ -390,7 +496,9 @@ impl Runtime {
         for (id, name) in self.names.iter().map(|e| (*e.value(), e.key().to_string())) {
             match id {
                 Symbol::Data(d) => {
-                    if let Some(address) = self.data_address(d) {
+                    if !self.is_thread_local(d)
+                        && let Some(address) = self.data_address(d)
+                    {
                         out.push(Export { name, address });
                     }
                 }

@@ -184,7 +184,9 @@ pub(super) fn define(
         return Ok(());
     }
     let data = super::memory::global_data(ctx, module, op)?;
-    if data.constant {
+    if data.thread_local {
+        runtime.add_thread_local(&data.name, &data.bytes, data.align)?;
+    } else if data.constant {
         runtime.add_data(&data.name, &data.bytes, data.align)?;
     } else {
         let id = runtime.add_zeroed(&data.name, data.bytes.len(), data.align)?;
@@ -220,7 +222,7 @@ pub(super) fn relocate(
     let Some(Symbol::Data(id)) = runtime.lookup(name) else {
         return Err(format!("the global `{name}` has no data to relocate"));
     };
-    let base = runtime.data_address(id).ok_or("no address")?;
+    let base = runtime.template_address(id).ok_or("no address")?;
     let width = module.target.pointer_width() as usize / 8;
     for r in relocs {
         match resolve(&r.symbol) {

@@ -455,6 +455,9 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
                 if w == "constant" {
                     let unit = cx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
                     cx.set_attr("constant", unit);
+                } else if w == "thread_local" {
+                    let unit = cx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+                    cx.set_attr("thread_local", unit);
                 } else {
                     let attr = cx.str_attr(&w);
                     cx.set_attr("linkage", attr);
@@ -756,6 +759,9 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
             };
             Some((|| {
                 write!(w, "llvm.mlir.global {linkage} ")?;
+                if attr(ctx, module, op, "thread_local").is_some() {
+                    w.write_str("thread_local ")?;
+                }
                 if attr(ctx, module, op, "constant").is_some() {
                     w.write_str("constant ")?;
                 }
@@ -769,7 +775,7 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
                     ctx,
                     module,
                     op.attrs,
-                    &["sym_name", "value", "global_type", "constant", "linkage"],
+                    &["sym_name", "value", "global_type", "constant", "thread_local", "linkage"],
                     " ",
                 )?;
                 w.write_str(" : ")?;
@@ -858,6 +864,14 @@ pub(crate) fn global_data(
     };
     let constant = attr(ctx, module, data, "constant").is_some();
     let mut out = data_of(module, ctx, name, size, attr(ctx, module, data, "value"), constant)?;
+    out.thread_local = attr(ctx, module, data, "thread_local").is_some();
+    if let Some(a) = attr(ctx, module, data, "alignment").and_then(|v| super::vm::int_of(ctx, module, v))
+        && let Ok(align) = usize::try_from(a)
+        && align.is_power_of_two()
+        && align > out.align
+    {
+        out.align = align;
+    }
     out.relocs = relocations(ctx, module, op)?.into_iter().map(|r| (r.offset, r.symbol, r.addend)).collect();
     Ok(out)
 }
@@ -948,6 +962,7 @@ pub(crate) fn data_of(
         bytes,
         align,
         constant,
+        thread_local: false,
         relocs: Vec::new(),
     })
 }
@@ -1507,7 +1522,7 @@ pub(super) fn mlir_convert(
             let data = global_data(ctx, module, op)?;
             // ...and says what a constant holds, when it can, so that LLVM reads it: a load from the table with a known index is the function it names, and the
             // call through it is a call of that function (devirtualized, inlined). `available_externally` is a definition that is not emitted: the address is the runtime's
-            if data.constant {
+            if data.constant && !data.thread_local {
                 if let Some((array, body)) = global_initializer(ctx, module, op, &data).filter(|_| !data.relocs.is_empty() && told(ctx, module, &data.name)) {
                     let attrs = vec![
                         ("sym_name", MlirAttr::Str(data.name.clone())),
@@ -1522,7 +1537,7 @@ pub(super) fn mlir_convert(
             }
             let byte = ctx.intern_type(Type::Integer(8));
             // a constant table of plain data is told too (its bytes), so a load of an element at a known index is a number to LLVM, and a `switch`-like lookup folds
-            if data.constant && data.relocs.is_empty() && !data.bytes.is_empty() && data.bytes.len() <= TOLD_LIMIT && told(ctx, module, &data.name) {
+            if data.constant && !data.thread_local && data.relocs.is_empty() && !data.bytes.is_empty() && data.bytes.len() <= TOLD_LIMIT && told(ctx, module, &data.name) {
                 let bytes = ctx.intern_type(Type::Array { elem: byte, len: crate::parser::ir::types::Dim::Fixed(data.bytes.len() as u64) });
                 let attrs = vec![
                     ("sym_name", MlirAttr::Str(data.name.clone())),
@@ -1542,6 +1557,9 @@ pub(super) fn mlir_convert(
             ];
             if data.constant {
                 attrs.push(("constant", MlirAttr::Unit));
+            }
+            if data.thread_local {
+                attrs.push(("thread_local_", MlirAttr::Unit));
             }
             emit.data.push(data);
             emit.declare(GLOBAL, &[], attrs, 1);

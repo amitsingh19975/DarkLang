@@ -1192,7 +1192,12 @@ impl<'a> Checker<'a> {
                             return Ok(ty);
                         }
                         match self.header(ids[0])? {
-                            Header::Variable(Some(ty)) => Ok(*ty),
+                            Header::Variable(vh) => {
+                                let ty = vh.ty;
+                                self.side.resolve(n, Resolution::Entity(ids[0]));
+                                self.side.set(n, NodeState::Done, Some(ty));
+                                Ok(ty)
+                            }
                             _ => self.unchecked_val(n, "a global whose type its value gives"),
                         }
                     }

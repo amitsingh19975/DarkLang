@@ -169,7 +169,7 @@ pub struct LowerSession {
     vm_epoch: u64,
     named_roots: Vec<(EntityId, String)>,
     builder: Option<Builder>,
-    lw: Option<Lowerer>,
+    lw: Option<Box<Lowerer>>,
     deferred: VecDeque<usize>,
     fns_lowered: usize,
     resets: usize,
@@ -225,7 +225,7 @@ impl LowerSession {
             let ctx = s.vm.context().clone();
             let b = Builder::with_context(ctx);
             let module = s.vm.loaded().modules.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            let mut lw = Lowerer {
+            let mut lw = Box::new(Lowerer {
                 reuse: self.reuse,
                 module,
                 instances: Vec::new(),
@@ -236,6 +236,7 @@ impl LowerSession {
                 strings: FastMap::default(),
                 locs: loc::Locs::default(),
                 globals: Vec::new(),
+                static_globals: FastMap::default(),
                 const_globals: FastMap::default(),
                 outlined_helpers: FastMap::default(),
                 arenas: FastMap::default(),
@@ -265,7 +266,7 @@ impl LowerSession {
                 next_capture: 0,
                 need: Vec::new(),
                 unchecked: Vec::new(),
-            };
+            });
             let mut named_roots = Vec::with_capacity(self.roots.len());
             for &r in &self.roots {
                 let inst = if s.entities.get(r).kind == EntityKind::Instance
@@ -529,8 +530,13 @@ impl LowerSession {
                 .op("llvm.mlir.global")
                 .symbol(&g.name)
                 .attr("global_type", Attr::ty(array))
-                .attr("constant", Attr::unit())
                 .attr("value", Attr::DenseInts(tensor, data));
+            if g.constant {
+                op = op.attr("constant", Attr::unit());
+            }
+            if g.thread_local {
+                op = op.attr("thread_local", Attr::unit());
+            }
             if g.align > 1 {
                 op = op.attr("alignment", Attr::TypedInt(i64::from(g.align).into(), i64_ty));
             }
@@ -754,6 +760,8 @@ pub(super) struct ConstGlobal {
     pub(super) bytes: Vec<u8>,
     pub(super) align: u32,
     pub(super) relocs: Vec<(u32, String, i64)>,
+    pub(super) constant: bool,
+    pub(super) thread_local: bool,
     /// When `Some`, marks this constant global as a `private` trait vtable for devirtualization & compaction.
     pub(super) vtable_trait: Option<String>,
 }
@@ -904,6 +912,8 @@ pub(super) struct Lowerer {
     pub(super) locs: loc::Locs,
     /// Relocatable constant blobs (pointer arenas and non-byte constant slices), emitted at the module's level.
     pub(super) globals: Vec<ConstGlobal>,
+    /// Deduplication map for mutable `@static` / `@threadLocal` globals (`GlobalRef -> sym`).
+    pub(super) static_globals: FastMap<crate::desugar::core::GlobalRef, String>,
     /// Deduplication map for read-only constant aggregate globals (`(bytes, align, relocs) -> sym`).
     pub(super) const_globals: FastMap<(Vec<u8>, u32, Vec<(u32, String, i64)>), String>,
     /// Deduplication map for concrete outlined `#for` helpers shared across monomorphizations.
@@ -990,6 +1000,8 @@ impl Lowerer {
             bytes: arena.bytes.to_vec(),
             align: arena.align,
             relocs,
+            constant: true,
+            thread_local: false,
             vtable_trait: None,
         });
         self.arenas.insert(arena.clone(), name.clone());
@@ -999,7 +1011,7 @@ impl Lowerer {
     /// Adds a custom relocatable constant global blob and returns its symbol name.
     pub(super) fn add_global(&mut self, bytes: Vec<u8>, align: u32, relocs: Vec<(u32, String, i64)>) -> String {
         let name = format!("ct${}${}", self.module, self.globals.len());
-        self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs, vtable_trait: None });
+        self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs, constant: true, thread_local: false, vtable_trait: None });
         name
     }
 
@@ -1020,6 +1032,8 @@ impl Lowerer {
             bytes: key.0.clone(),
             align: key.1,
             relocs: key.2.clone(),
+            constant: true,
+            thread_local: false,
             vtable_trait: None,
         });
         self.const_globals.insert(key, name.clone());
@@ -1040,7 +1054,7 @@ impl Lowerer {
             existing.relocs = relocs;
             return;
         }
-        self.globals.push(ConstGlobal { name, bytes, align, relocs, vtable_trait: None });
+        self.globals.push(ConstGlobal { name, bytes, align, relocs, constant: true, thread_local: false, vtable_trait: None });
     }
 
     /// Adds a `private` constant trait vtable global tagged with `vtable_trait` and returns its symbol name.
@@ -1057,8 +1071,38 @@ impl Lowerer {
             bytes,
             align,
             relocs,
+            constant: true,
+            thread_local: false,
             vtable_trait: Some(trait_key),
         });
+        name
+    }
+
+    /// Registers a mutable `@static` or `@threadLocal` global for `gref` and returns its symbol name.
+    pub(super) fn add_static_global(
+        &mut self,
+        gref: crate::desugar::core::GlobalRef,
+        base_name: &str,
+        bytes: Vec<u8>,
+        align: u32,
+        relocs: Vec<(u32, String, i64)>,
+        thread_local: bool,
+    ) -> String {
+        if let Some(existing) = self.static_globals.get(&gref) {
+            return existing.clone();
+        }
+        let prefix = if thread_local { "tls" } else { "static" };
+        let name = format!("{prefix}${base_name}${}${}", self.module, self.globals.len());
+        self.globals.push(ConstGlobal {
+            name: name.clone(),
+            bytes,
+            align,
+            relocs,
+            constant: false,
+            thread_local,
+            vtable_trait: None,
+        });
+        self.static_globals.insert(gref, name.clone());
         name
     }
 

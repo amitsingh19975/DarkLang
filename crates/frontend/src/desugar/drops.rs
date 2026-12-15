@@ -363,6 +363,7 @@ impl<'a> DropPass<'a> {
                     self.add_param_uses(*p, out);
                 }
             }
+            Kind::Global(_) => {}
             Kind::AddrOf(inner) => {
                 self.collect_any_target_refs(*inner, out);
             }
@@ -533,6 +534,7 @@ impl<'a> DropPass<'a> {
         match p.root {
             Root::Local(l) => self.add_local_uses(l, out),
             Root::Param(idx) => self.add_param_uses(idx, out),
+            Root::Global(_) => {}
             Root::Expr(e) => self.collect_any_target_refs(e, out),
         }
     }
@@ -605,7 +607,7 @@ impl<'a> DropPass<'a> {
                                         }
                                     }
                                 }
-                                Root::Param(_) | Root::Expr(_) => {
+                                Root::Param(_) | Root::Global(_) | Root::Expr(_) => {
                                     if self.pinned.union_with(&srcs) {
                                         changed = true;
                                     }
@@ -672,7 +674,7 @@ impl<'a> DropPass<'a> {
                                                 }
                                             }
                                         }
-                                        Root::Param(_) | Root::Expr(_) => {
+                                        Root::Param(_) | Root::Global(_) | Root::Expr(_) => {
                                             let mut filtered = all_srcs.clone();
                                             if let Root::Param(pi) = p.root
                                                 && let Some(self_idx) = self.param_idx(pi)
@@ -704,6 +706,7 @@ impl<'a> DropPass<'a> {
         match &self.body.node(id).kind {
             Kind::Local(l) => self.add_local_uses(*l, uses),
             Kind::Param(p) => self.add_param_uses(*p, uses),
+            Kind::Global(_) => {}
             Kind::MarkMoved(t) => {
                 self.add_target_uses(*t, uses);
                 if let Some(idx) = self.target_idx(*t) {
@@ -735,7 +738,7 @@ impl<'a> DropPass<'a> {
                     let t = match place.root {
                         Root::Local(l) => Some(DropTarget::Local(l)),
                         Root::Param(p) => Some(DropTarget::Param(p)),
-                        Root::Expr(_) => None,
+                        Root::Global(_) | Root::Expr(_) => None,
                     };
                     if let Some(t) = t
                         && let Some(idx) = self.target_idx(t)
@@ -997,6 +1000,7 @@ impl<'a> DropPass<'a> {
         match p.root {
             Root::Local(l) => self.add_local_uses(l, uses),
             Root::Param(idx) => self.add_param_uses(idx, uses),
+            Root::Global(_) => {}
             Root::Expr(e) => self.collect_uses_and_moves(e, uses, moves, has_cf),
         }
     }
@@ -1501,6 +1505,7 @@ impl<'a> DropPass<'a> {
             | Kind::CtInterp(_)
             | Kind::Bytes(_)
             | Kind::Local(_)
+            | Kind::Global(_)
             | Kind::Param(_)
             | Kind::SliceFromArray { array: None, .. }
             | Kind::KeyPathOffset(_)
@@ -2043,7 +2048,7 @@ impl<'a> DropPass<'a> {
                             let target_opt = match place.root {
                                 Root::Local(l) => Some(DropTarget::Local(l)),
                                 Root::Param(p) => Some(DropTarget::Param(p)),
-                                Root::Expr(_) => None,
+                                Root::Global(_) | Root::Expr(_) => None,
                             };
                             let owned_idx = target_opt.and_then(|t| self.target_idx(t));
 

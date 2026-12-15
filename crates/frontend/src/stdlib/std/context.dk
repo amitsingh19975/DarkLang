@@ -209,6 +209,11 @@ runPanicHandler :: fn(message: str, at: Loc) {
 Context :: struct {
     /// Active memory allocator borrowed for allocations made under this context.
     allocator: Dyn(Allocator),
+    /// Scratch/temporary allocator for short-lived frame or scope allocations.
+    ///
+    /// Defaults to [`heap`]; override with [`std.arena.tempAllocator`] (per-thread bump arena)
+    /// or a local [`std.arena.Arena`] / [`std.arena.FixedBufferArena`].
+    tempAllocator: Dyn(Allocator),
     /// The program's own values: see [`UserData`].
     user: UserData,
     /// Where log messages go: see [`Logger`].
@@ -249,6 +254,7 @@ extend Context {
     default :: fn() -> Self {
         return .{
             allocator = heap.asDyn(Allocator),
+            tempAllocator = heap.asDyn(Allocator),
             user = .{ value = .none, next = .none },
             logger = .{ write = writeLog, level = .info },
             panicHandler = ignorePanic,
@@ -256,6 +262,17 @@ extend Context {
         }
     }
 
+}
+
+/// Runs [`body`] with `context.allocator` temporarily redirected to `context.tempAllocator`.
+///
+/// Any container or helper allocating via `context.allocator` inside [`body`] allocates from
+/// the current scratch allocator; the previous `context.allocator` is restored automatically
+/// when this call returns.
+@inline
+usingTemp :: fn(body: fn() -> $R) -> R {
+    context.allocator = context.tempAllocator
+    return body()
 }
 
 /// The current context: the one the running function was given, or the block's own after an assignment.

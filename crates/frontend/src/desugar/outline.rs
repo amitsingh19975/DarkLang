@@ -969,6 +969,7 @@ impl<'a> Desugarer<'a> {
                 }
                 true
             }
+            Root::Global(_) => false,
             Root::Expr(e) => self.prescan_arm(e, st),
         }
     }
@@ -1470,6 +1471,7 @@ impl<'a> Desugarer<'a> {
                 ops.push(CanonOp::PlaceRootExpr);
                 self.canonicalize_node(e, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
+            Root::Global(_) => return None,
         }
         for &f in fields {
             ops.push(CanonOp::PlaceField(f));
@@ -2109,6 +2111,7 @@ impl<'a> Desugarer<'a> {
             Root::Param(p) => {
                 (Root::Param(find_slot(ctx.tpl, SlotSource::OuterParam(p))?), place.ty)
             }
+            Root::Global(g) => (Root::Global(g), place.ty),
             Root::Expr(e) => {
                 let ce = self.clone_arm_into_child(e, ctx)?;
                 (Root::Expr(ce), place.ty)

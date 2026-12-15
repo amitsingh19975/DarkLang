@@ -588,12 +588,11 @@ impl<'a> Checker<'a> {
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
-                Header::Variable(Some(t)) => {
-                    let t = *t;
+                Header::Variable(vh) => {
+                    let t = vh.ty;
                     self.side.set(n, NodeState::Done, Some(t));
                     Ok(Val::Typed(t))
                 }
-                Header::Variable(None) => self.unchecked_val(n, "a global whose type its value gives"),
                 // A top-level constant initialized by `#run e`: its type is the `#run` expression's checked type.
                 Header::Constant(_) => {
                     if let Some(ty) = self.s.entities.const_type(e) {
@@ -2452,6 +2451,12 @@ impl<'a> Checker<'a> {
             || t.kind(value) == K::Hole
             || (t.kind(value) == K::Name
                 && t.token(value).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard));
+        let attrs = t.child(n, 0);
+        let is_thread_local = t.kind(attrs) == K::Attrs
+            && t.attr(self.tokens, attrs, self.s.common.thread_local).is_some();
+        let is_static = is_thread_local
+            || (t.kind(attrs) == K::Attrs
+                && t.attr(self.tokens, attrs, self.s.common.static_).is_some());
         if is_uninit_val {
             if ty.is_none() && t.kind(value) != K::None {
                 return self.report(
@@ -2473,6 +2478,16 @@ impl<'a> Checker<'a> {
             let resolved = ty.unwrap_or_else(|| self.s.types.error());
             if t.kind(value) != K::None {
                 self.side.set(value, NodeState::Done, Some(resolved));
+            }
+            if is_static {
+                self.side.set_static_local(
+                    n,
+                    crate::check::side::StaticLocalInfo {
+                        ty: resolved,
+                        init: None,
+                        thread_local: is_thread_local,
+                    },
+                );
             }
             return Visit::Done(resolved);
         }
@@ -2500,11 +2515,54 @@ impl<'a> Checker<'a> {
                 Err(v) => return v,
             },
         };
+        if is_static {
+            return self.check_static_local(n, value, resolved, is_thread_local);
+        }
         if !is_wildcard
             && let Err(v) = self.check_not_pinned_move(value, resolved)
         {
             return v;
         }
+        Visit::Done(resolved)
+    }
+
+    #[inline(never)]
+    fn check_static_local(
+        &mut self,
+        n: NodeId,
+        value: NodeId,
+        resolved: TypeId,
+        is_thread_local: bool,
+    ) -> Visit {
+        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+        let env = crate::comptime::fold::Env::new(self.walk.file);
+        let folded = match folder.fold_constant(&env, value) {
+            Ok(v) => {
+                let v = if matches!(v, CtValue::Record(_)) && resolved != self.s.types.error() {
+                    crate::types::tags::completed(&mut folder, v.clone(), resolved, 0).unwrap_or(v)
+                } else {
+                    v
+                };
+                Some(v)
+            }
+            Err(crate::comptime::fold::Stop::Wait(k)) => return Visit::Wait(k),
+            Err(_) => {
+                return self.report(
+                    value,
+                    Problem::BadArgMode(
+                        "`@static` / `@threadLocal` initializer must be a compile-time constant".into(),
+                    ),
+                );
+            }
+        };
+        self.side.set_static_local(
+            n,
+            crate::check::side::StaticLocalInfo {
+                ty: resolved,
+                init: folded,
+                thread_local: is_thread_local,
+            },
+        );
         Visit::Done(resolved)
     }
 

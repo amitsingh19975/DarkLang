@@ -337,11 +337,22 @@ pub struct Place {
     pub ty: TypeId,
 }
 
+/// Reference to a mutable `@static` or `@threadLocal` global variable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GlobalRef {
+    /// Module-level `@static` / `@threadLocal` entity (`EntityKind::Variable`).
+    Entity(EntityId),
+    /// Function-local `@static` / `@threadLocal` declared at CST node `node` in `file`.
+    Local { file: FileId, node: NodeId },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
     Local(LocalId),
     /// An `inout` or `out` parameter (a pointer slot the caller passed).
     Param(u16),
+    /// A `@static` or `@threadLocal` global variable.
+    Global(GlobalRef),
     /// A place computed by an expression: an `-> inout T` call (`m[r, c]`, `s.writer()`),
     /// a pointer dereference (`p.*`), or raw array element indexing (`self.raw[i]`).
     Expr(CoreId),
@@ -447,6 +458,7 @@ pub enum Kind {
     Bytes(Arc<[u8]>),
     Local(LocalId),
     Param(u16),
+    Global(GlobalRef),
     /// The function `f` called with `args`; its instance comes from the arguments' types and `Arg::Type`s.
     Call { f: EntityId, args: CoreRange },
     /// A struct of its fields in declaration order (a `()` field is a `Unit`).

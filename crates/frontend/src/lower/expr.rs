@@ -567,6 +567,23 @@ impl<'a> FnCx<'a> {
         self.locate_core(b, source, id, at);
         match &node.kind {
             Kind::Unit => Ok(None),
+            Kind::Global(g) => {
+                let cty = self.concrete(ty);
+                let Some(elem_ir) = self.ir(lw, at, cty)? else {
+                    return Ok(None);
+                };
+                let ptr = self.global_addr(lw, b, at, *g)?;
+                let loaded = b
+                    .op("llvm.load")
+                    .operand(ptr)
+                    .result(elem_ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "global load"))?;
+                Ok(Some(loaded))
+            }
             Kind::Int(v) => Ok(self.ir(lw, at, ty)?.map(|t| match self.s.types.get(self.concrete(ty)) {
                 Type::Float { .. } => b.const_float(t, *v as f64),
                 _ => b.const_int(t, *v),
@@ -1323,6 +1340,7 @@ impl<'a> FnCx<'a> {
                                 !self.param_is_out(p)
                             }
                         }
+                        Root::Global(_) => true,
                         Root::Expr(e) => self.expr_is_initialized_place(e),
                     };
                 // Result Location Semantics (RLS): write aggregates directly into non-aliasing
@@ -1345,7 +1363,7 @@ impl<'a> FnCx<'a> {
                         match place.root {
                             Root::Local(l) => self.set_drop_flag(b, DropTarget::Local(l), true),
                             Root::Param(p) => self.set_drop_flag(b, DropTarget::Param(p), true),
-                            Root::Expr(_) => {}
+                            Root::Global(_) | Root::Expr(_) => {}
                         }
                     }
                     return Ok(None);
@@ -1378,7 +1396,7 @@ impl<'a> FnCx<'a> {
                     match place.root {
                         Root::Local(l) => self.set_drop_flag(b, DropTarget::Local(l), true),
                         Root::Param(p) => self.set_drop_flag(b, DropTarget::Param(p), true),
-                        Root::Expr(_) => {}
+                        Root::Global(_) | Root::Expr(_) => {}
                     }
                 }
                 Ok(None)
@@ -3615,6 +3633,7 @@ impl<'a> FnCx<'a> {
                 }
                 self.expr_ptr(lw, b, source, *v)
             }
+            Kind::Global(g) => self.global_addr(lw, b, at, *g),
             _ => Err(self.not_yet(at, "taking pointer address of a non-place expression")),
         }
     }
@@ -3691,7 +3710,7 @@ impl<'a> FnCx<'a> {
         let target = match place.root {
             Root::Local(l) => (Some(l), None),
             Root::Param(i) => (None, Some(i)),
-            Root::Expr(_) => return true,
+            Root::Global(_) | Root::Expr(_) => return true,
         };
         fn scan(core: &crate::desugar::core::Body, id: CoreId, target: (Option<LocalId>, Option<u16>), depth: u8) -> bool {
             if depth > 32 {
@@ -4033,6 +4052,7 @@ impl<'a> FnCx<'a> {
                     slot
                 }
             }
+            Root::Global(g) => self.global_addr(lw, b, at, g)?,
             Root::Expr(e) => self.expr_ptr(lw, b, source, e)?,
         };
         if p.fields.is_empty() {
@@ -4048,9 +4068,79 @@ impl<'a> FnCx<'a> {
     fn place_is_ptr(&self, p: &Place) -> bool {
         match p.root {
             Root::Param(i) => self.param_by_ptr(i),
-            Root::Expr(_) => true,
+            Root::Global(_) | Root::Expr(_) => true,
             Root::Local(l) => matches!(self.slots[l.0 as usize], Slot::Ptr(..)),
         }
+    }
+
+    /// Ensures the `@static` / `@threadLocal` global `gref` is registered in `lw` and emits
+    /// `llvm.mlir.addressof @sym : !llvm.ptr`.
+    #[inline(never)]
+    pub(super) fn global_addr(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        gref: crate::desugar::core::GlobalRef,
+    ) -> Result<Value, String> {
+        let sym = if let Some(existing) = lw.static_globals.get(&gref) {
+            existing.clone()
+        } else {
+            let (ty, init, thread_local, base_name) = match gref {
+                crate::desugar::core::GlobalRef::Entity(e) => {
+                    let Some(Header::Variable(vh)) = self.s.entities.header(e) else {
+                        return Err(self.not_yet(at, "unresolved `@static` global"));
+                    };
+                    let name = self
+                        .s
+                        .entities
+                        .get(e)
+                        .name
+                        .map_or_else(|| "global".to_owned(), |id| self.s.stores.identifiers().get(id).to_owned());
+                    (vh.ty, vh.init.clone(), vh.thread_local, name)
+                }
+                crate::desugar::core::GlobalRef::Local { file, node } => {
+                    use dark_lang_common::index::Index;
+                    let Some(sl) = self
+                        .s
+                        .instance_sides
+                        .get(&self.me)
+                        .and_then(|sd| sd.static_local(node))
+                        .or_else(|| self.s.sides.get(&file).and_then(|sd| sd.static_local(node)))
+                    else {
+                        return Err(self.not_yet(at, "unresolved local `@static`"));
+                    };
+                    let name = format!("local_{}", node.index());
+                    (sl.ty, sl.init.clone(), sl.thread_local, name)
+                }
+            };
+            let cty = self.concrete(ty);
+            let (size, align) = if let Some(ir_ty) = self.ir(lw, at, cty)? {
+                let ctx = self.s.vm.context();
+                if let Some(layout) = dark_lang_dil::parser::ir::layout::layout_for(self.s.rules, ctx, ir_ty.ir()) {
+                    (layout.size.max(1) as usize, layout.align.max(1) as u32)
+                } else {
+                    (1, 1)
+                }
+            } else {
+                (1, 1)
+            };
+            let mut bytes = vec![0u8; size];
+            let mut relocs = Vec::new();
+            if let Some(v) = &init {
+                self.serialize_ct_into_bytes(lw, at, &mut bytes, &mut relocs, 0, cty, v)?;
+            }
+            lw.add_static_global(gref, &base_name, bytes, align, relocs, thread_local)
+        };
+        let ptr_ty = b.ptr();
+        b.op("llvm.mlir.addressof")
+            .attr("global_name", Attr::sym(&sym))
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "global addressof"))
     }
 
     /// Writes `v` to the place: direct in-place `llvm.store` (with field GEP) for pointer-backed places,

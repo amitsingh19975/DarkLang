@@ -1532,6 +1532,34 @@ impl Native {
                     self.registered.push(address);
                 }
             }
+            // Patch any runtime global relocations pointing at newly JIT-compiled functions
+            // (replacing VM-only `ir_fn_tags` placeholders for struct-returning functions with
+            // real native code addresses so JIT `call_indirect` calls native code directly).
+            if let Ok(statics) = build::static_data(&self.context, &self.compiled) {
+                for d in &statics {
+                    if d.relocs.is_empty() {
+                        continue;
+                    }
+                    if let Some(dark_lang_common::runtime::Symbol::Data(id)) = runtime.lookup(&d.name)
+                        && let Some(base) = runtime.template_address(id)
+                    {
+                        for (off, sym, addend) in &d.relocs {
+                            if closure.iter().any(|f| f == sym)
+                                && let Ok(native_addr) = self.orc.lookup(sym)
+                            {
+                                let val = (native_addr as i64).wrapping_add(*addend) as u64;
+                                unsafe {
+                                    std::ptr::copy_nonoverlapping(
+                                        val.to_ne_bytes().as_ptr(),
+                                        (base + *off) as *mut u8,
+                                        std::mem::size_of::<usize>(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if self.level > QUICK_LEVEL {
                 if let Some(spec) = speculation {
                     if let Some(dark_lang_common::runtime::Symbol::Func(id)) = runtime.lookup(name) {

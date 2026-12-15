@@ -26,8 +26,9 @@ pub enum Header {
     /// the extension's parameter 0), the binders' names, its folded conformed traits (`extend T: A, FromDyn(Tr)`), and
     /// its `where`, folded for each type it is matched with.
     Extension { target: TypeId, binders: Vec<IdentifierId>, where_: Option<NodeId>, traits: Vec<TypeId> },
-    /// A global's written type (`x: T = v`); none when its value gives it (`x := v`), which the checker infers.
-    Variable(Option<TypeId>),
+    /// A module-level `@static` / `@threadLocal` variable: its concrete type, compile-time initial value
+    /// (`None` for `= _`, i.e. zero-initialized), and whether it is thread-local.
+    Variable(VariableHeader),
     /// `libc :: @library("c")`: the name the platform finds it by (`c`, `m`) or its path.
     Library(String),
     /// `Ord :: trait: Eq, Hash { ... }`: what it asks of a type, with what the traits it refines ask.
@@ -37,6 +38,14 @@ pub enum Header {
 }
 
 pub use super::traits::{Condition, Requirement, ReqKind, TraitHeader};
+
+/// Header of a module-level `@static` / `@threadLocal` variable.
+#[derive(Debug, Clone)]
+pub struct VariableHeader {
+    pub ty: TypeId,
+    pub init: Option<CtValue>,
+    pub thread_local: bool,
+}
 
 /// A generic declaration's `$` parameter: `$T: type`, `$T: Integer`, `$T: type where Copy(T)`, `$N: usize`.
 #[derive(Debug)]
@@ -868,11 +877,59 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             Ok(Header::Constant(value))
         }
         EntityKind::Variable => {
-            let ty = match slot(2) {
+            let tokens = f.tokens(env.file);
+            let attrs = tree.child(n, 0);
+            let thread_local = tree.kind(attrs) == K::Attrs
+                && tree.attr(tokens, attrs, f.s.common.thread_local).is_some();
+            let ann_ty = match slot(2) {
                 Some(t) => Some(f.ty_or_error(&env, t)?),
                 None => None,
             };
-            Ok(Header::Variable(ty))
+            let rhs = tree.child(n, 3);
+            let is_uninit = tree.kind(rhs) == K::None
+                || (tree.kind(rhs) == K::Name
+                    && tree.token(rhs).is_some_and(|tok| tokens.get_identifier(tok) == f.s.common.wildcard));
+            let (ty, init) = if is_uninit {
+                let ty = match ann_ty {
+                    Some(t) => t,
+                    None => f.s.types.error(),
+                };
+                (ty, None)
+            } else {
+                let folded = f.fold_constant(&env, rhs);
+                let const_ty = f.last_expr_ty;
+                let mut value = match folded {
+                    Err(Stop::Failed) => {
+                        return Ok(Header::Variable(VariableHeader {
+                            ty: ann_ty.unwrap_or_else(|| f.s.types.error()),
+                            init: None,
+                            thread_local,
+                        }));
+                    }
+                    Err(Stop::Generic) => {
+                        return Ok(Header::Variable(VariableHeader {
+                            ty: ann_ty.unwrap_or_else(|| f.s.types.deferred()),
+                            init: None,
+                            thread_local,
+                        }));
+                    }
+                    other => other?,
+                };
+                let inferred_ty = if let Some(t) = ann_ty {
+                    t
+                } else if let Some(t) = const_ty {
+                    t
+                } else if let Some(t) = element_type(f, &env, rhs, &value)? {
+                    t
+                } else {
+                    f.s.types.error()
+                };
+                if matches!(value, CtValue::Record(_)) && inferred_ty != f.s.types.error() {
+                    value = super::tags::completed(f, value, inferred_ty, 0)?;
+                }
+                (inferred_ty, Some(value))
+            };
+            Ok(Header::Variable(VariableHeader { ty, init, thread_local }))
         }
         // `fn.trait`: its body run over `Requires`, a trait's header (section 20)
         EntityKind::Function(Flavour::Trait) => super::traits::builder(f, e, &env, tree.child(n, 3)),

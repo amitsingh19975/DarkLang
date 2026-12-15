@@ -618,6 +618,11 @@ impl<'a> FnCx<'a> {
                                 Some(p)
                             }
                         }),
+                        Root::Global(g) => {
+                            let addr = self.global_addr(lw, b, at, g)?;
+                            let elem_ir = self.ir(lw, at, concrete)?;
+                            elem_ir.and_then(|t| b.op("llvm.load").operand(addr).result(t).build().iter().next().copied())
+                        }
                         Root::Expr(e) => self.lower(lw, b, source, e)?,
                     },
                 };
@@ -670,6 +675,7 @@ impl<'a> FnCx<'a> {
         match dyn_source {
             DynSource::Place(place) => {
                 let base_ptr = match place.root {
+                    Root::Global(g) => self.global_addr(lw, b, at, g)?,
                     Root::Local(l) => match self.slots[l.0 as usize] {
                         Slot::Ptr(p, _) => p,
                         Slot::Mem(m) => {

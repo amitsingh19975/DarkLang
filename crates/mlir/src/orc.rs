@@ -325,6 +325,112 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
 
 /// Every function keeps a frame pointer so native stacks can be walked by the heap report and debugger backtraces.
 /// Skips `naked` functions, which must have no prologue or epilogue.
+/// Rewrites references to external `thread_local` globals in a JIT LLVM module into calls to
+/// `@__dark_jit_tls_addr(i64 runtime_ptr, i32 data_id) -> ptr` so JIT and VM tiers share exact
+/// per-thread storage addresses in [`dark_lang_common::runtime::Runtime`].
+unsafe fn lower_jit_thread_locals(
+    context: LLVMContextRef,
+    ir: LLVMModuleRef,
+    tls_globals: &std::sync::Mutex<std::collections::HashMap<String, (usize, u32)>>,
+) {
+    use llvm_sys::core::{
+        LLVMAddFunction, LLVMBuildCall2, LLVMConstInt, LLVMCreateBuilderInContext,
+        LLVMDeleteGlobal, LLVMDisposeBuilder, LLVMFunctionType, LLVMGetEntryBasicBlock,
+        LLVMGetFirstBasicBlock, LLVMGetFirstFunction, LLVMGetFirstGlobal,
+        LLVMGetFirstInstruction, LLVMGetNamedFunction, LLVMGetNextBasicBlock,
+        LLVMGetNextFunction, LLVMGetNextGlobal, LLVMGetNextInstruction, LLVMGetNumOperands,
+        LLVMGetOperand, LLVMGetValueName2, LLVMInt32TypeInContext, LLVMInt64TypeInContext,
+        LLVMIsDeclaration, LLVMIsThreadLocal, LLVMPointerTypeInContext,
+        LLVMPositionBuilderBefore, LLVMSetOperand,
+    };
+    let map = tls_globals.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if map.is_empty() {
+        return;
+    }
+    unsafe {
+        let mut to_rewrite: Vec<(llvm_sys::prelude::LLVMValueRef, usize, u32)> = Vec::new();
+        let mut g = LLVMGetFirstGlobal(ir);
+        while !g.is_null() {
+            let next = LLVMGetNextGlobal(g);
+            if LLVMIsThreadLocal(g) != 0 {
+                let mut len = 0usize;
+                let ptr = LLVMGetValueName2(g, &mut len);
+                if !ptr.is_null() && len > 0 {
+                    let name = std::str::from_utf8(std::slice::from_raw_parts(ptr as *const u8, len)).unwrap_or("");
+                    if let Some(&(rt_ptr, data_id)) = map.get(name) {
+                        to_rewrite.push((g, rt_ptr, data_id));
+                    }
+                }
+            }
+            g = next;
+        }
+        if to_rewrite.is_empty() {
+            return;
+        }
+        let i64_ty = LLVMInt64TypeInContext(context);
+        let i32_ty = LLVMInt32TypeInContext(context);
+        let ptr_ty = LLVMPointerTypeInContext(context, 0);
+        let mut param_tys = [i64_ty, i32_ty];
+        let fn_ty = LLVMFunctionType(ptr_ty, param_tys.as_mut_ptr(), 2, 0);
+        let helper_name = c"__dark_jit_tls_addr";
+        let mut helper = LLVMGetNamedFunction(ir, helper_name.as_ptr());
+        if helper.is_null() {
+            helper = LLVMAddFunction(ir, helper_name.as_ptr(), fn_ty);
+        }
+        let builder = LLVMCreateBuilderInContext(context);
+
+        let mut func = LLVMGetFirstFunction(ir);
+        while !func.is_null() {
+            if LLVMIsDeclaration(func) == 0 {
+                let entry_bb = LLVMGetEntryBasicBlock(func);
+                let first_inst = LLVMGetFirstInstruction(entry_bb);
+                let mut cached_calls: Vec<Option<llvm_sys::prelude::LLVMValueRef>> = vec![None; to_rewrite.len()];
+                let mut bb = LLVMGetFirstBasicBlock(func);
+                while !bb.is_null() {
+                    let mut inst = LLVMGetFirstInstruction(bb);
+                    while !inst.is_null() {
+                        let n_ops = LLVMGetNumOperands(inst);
+                        for i in 0..n_ops {
+                            let op = LLVMGetOperand(inst, i as u32);
+                            if let Some(idx) = to_rewrite.iter().position(|&(gv, _, _)| gv == op) {
+                                let call_val = if let Some(c) = cached_calls[idx] {
+                                    c
+                                } else {
+                                    let (_, rt_ptr, data_id) = to_rewrite[idx];
+                                    LLVMPositionBuilderBefore(builder, first_inst);
+                                    let mut args = [
+                                        LLVMConstInt(i64_ty, rt_ptr as u64, 0),
+                                        LLVMConstInt(i32_ty, u64::from(data_id), 0),
+                                    ];
+                                    let c = LLVMBuildCall2(
+                                        builder,
+                                        fn_ty,
+                                        helper,
+                                        args.as_mut_ptr(),
+                                        2,
+                                        c"tls".as_ptr(),
+                                    );
+                                    cached_calls[idx] = Some(c);
+                                    c
+                                };
+                                LLVMSetOperand(inst, i as u32, call_val);
+                            }
+                        }
+                        inst = LLVMGetNextInstruction(inst);
+                    }
+                    bb = LLVMGetNextBasicBlock(bb);
+                }
+            }
+            func = LLVMGetNextFunction(func);
+        }
+
+        LLVMDisposeBuilder(builder);
+        for (gv, _, _) in to_rewrite {
+            LLVMDeleteGlobal(gv);
+        }
+    }
+}
+
 pub(crate) unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
     use llvm_sys::core::{
         LLVMAddAttributeAtIndex, LLVMCreateStringAttribute, LLVMGetEnumAttributeAtIndex,
@@ -968,6 +1074,9 @@ pub struct OrcJit {
     /// LLVM bitcode (`.bc`) helper modules registered via [`OrcJit::add_bitcode`], merged into
     /// optimized JIT modules before `LLVMRunPasses` for cross-language inlining.
     bitcode_paths: std::sync::Mutex<Vec<String>>,
+    /// `thread_local` runtime globals mapped to `(runtime_ptr, data_id)` so JIT code shares exact
+    /// per-thread addresses with the VM via `__dark_jit_tls_addr`.
+    tls_globals: std::sync::Mutex<std::collections::HashMap<String, (usize, u32)>>,
 }
 
 /// Parses each `.bc` file in `bc_paths` and links it into `dest` via `LLVMLinkModules2` (only when
@@ -1218,6 +1327,7 @@ impl OrcJit {
                 sinks: Default::default(),
                 link_hook: Default::default(),
                 bitcode_paths: Default::default(),
+                tls_globals: Default::default(),
             })
         }
     }
@@ -1247,6 +1357,7 @@ impl OrcJit {
             // its default is to print it and end the process)
             self.watch(context);
             keep_frame_pointers(context, ir);
+            lower_jit_thread_locals(context, ir, &self.tls_globals);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
 
@@ -1370,6 +1481,7 @@ impl OrcJit {
             // (what LLVM reports as an error while it compiles is returned by `lookup`)
             self.watch(context);
             keep_frame_pointers(context, ir);
+            lower_jit_thread_locals(context, ir, &self.tls_globals);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
 
@@ -1660,6 +1772,20 @@ impl OrcJit {
     /// bytes and the same cells. Call it before adding a module that refers to symbols added since the last call; symbols
     /// already published are skipped. Returns how many were defined now.
     pub fn publish(&self, runtime: &dark_lang_common::runtime::Runtime) -> Result<usize, String> {
+        let tls = runtime.tls_exports();
+        if !tls.is_empty() {
+            let rt_ptr = runtime as *const dark_lang_common::runtime::Runtime as usize;
+            {
+                let mut map = self.tls_globals.lock().unwrap_or_else(|e| e.into_inner());
+                for (name, id) in tls {
+                    map.insert(name, (rt_ptr, id.0));
+                }
+            }
+            self.define(
+                "__dark_jit_tls_addr",
+                dark_lang_common::runtime::dark_runtime_tls_addr as *const () as usize,
+            )?;
+        }
         self.define_all(&runtime.exports())
     }
 
@@ -1674,7 +1800,7 @@ impl OrcJit {
         let Some(Symbol::Data(id)) = runtime.lookup(name) else {
             return Err(format!("`{name}` is not data of the runtime"));
         };
-        let base = runtime.data_address(id).ok_or_else(|| format!("`{name}` has no address"))?;
+        let base = runtime.template_address(id).ok_or_else(|| format!("`{name}` has no address"))?;
         for (offset, symbol, addend) in relocs {
             let target = match runtime.lookup(symbol) {
                 Some(Symbol::Data(other)) => runtime.data_address(other).ok_or_else(|| format!("`{symbol}` has no address"))?,

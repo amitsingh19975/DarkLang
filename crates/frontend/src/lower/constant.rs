@@ -639,6 +639,19 @@ impl<'a> FnCx<'a> {
                 relocs.push((at as u32, name.to_string(), *offset));
                 Ok(())
             }
+            (Type::Fn { thin: true, .. }, CtValue::Function(f)) => {
+                let sym = lw.name(
+                    self.s,
+                    super::Instance {
+                        f: *f,
+                        binders: Box::new([]),
+                        const_binders: Box::new([]),
+                        ext: Box::new([]),
+                    },
+                )?;
+                relocs.push((at as u32, sym, 0));
+                Ok(())
+            }
             (Type::Tuple { elems, .. }, CtValue::Tuple(values)) => {
                 let offsets = struct_field_offsets(self.s, ir_ty.ir())?;
                 for ((&et, ev), &off) in elems.iter().zip(values.iter()).zip(offsets.iter()) {

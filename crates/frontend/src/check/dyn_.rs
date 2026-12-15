@@ -470,7 +470,12 @@ impl<'a> Checker<'a> {
                 K::Name => {
                     let Some(at) = t.token(base) else { return false };
                     let id = self.tokens.get_identifier(at);
-                    let Some(decl) = t.local(id, base) else { return false };
+                    let Some(decl) = t.local(id, base) else {
+                        return matches!(
+                            self.side.res(base),
+                            Resolution::Entity(e) if self.s.entities.get(e).kind == crate::units::entity::EntityKind::Variable
+                        );
+                    };
                     return match t.kind(decl) {
                         K::Var => true,
                         K::Param | K::VariadicParam => {

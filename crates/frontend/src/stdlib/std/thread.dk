@@ -11,7 +11,7 @@
 //! assert(handle.join() == 42)
 //! ```
 
-use std.allocator.{ Align, Allocator }
+use std.allocator.{ Align, Allocator, heap }
 use std.collections.vec.{ Vec }
 use std.context.{ Context, context }
 use std.core.assert.{ panic }
@@ -19,11 +19,13 @@ use std.core.base
 use std.core.compiler.{ target, info }
 use std.core.dyn.{ Dyn }
 use std.core.loc.{ Loc }
-use std.core.marker.{ Move, Send, Sync }
-use std.core.mem.{ Uninit, sizeOf, forget }
+use std.core.marker.{ Copy, Move, Send, Sync }
+use std.core.mem.{ Uninit, sizeOf, forget, dropFn }
+use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
 use std.core.time.{ Duration }
+use std.core.atomic.{ Atomic }
 raw :: use std.os.raw
 time :: use std.time
 
@@ -139,6 +141,7 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type) {
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal(a)
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
+            cleanupThreadLocals()
             return unsafe { Ptr(u8).fromAddr(0u64) }
         }
         tid: usize = 0usize
@@ -163,6 +166,7 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type) {
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal(a)
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
+            cleanupThreadLocals()
             return 0u32
         }
         h := unsafe {
@@ -213,6 +217,7 @@ where Move(R) {
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
+            cleanupThreadLocals()
             return unsafe { Ptr(u8).fromAddr(0u64) }
         }
         tid: usize = 0usize
@@ -236,6 +241,7 @@ where Move(R) {
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
+            cleanupThreadLocals()
             return 0u32
         }
         h := unsafe {
@@ -340,5 +346,155 @@ currentId :: fn() -> usize {
         return unsafe { raw.pthreadSelf() }
     } else {
         return 0usize
+    }
+}
+
+// =================================================================================================
+// MARK: ThreadLocal (Lazy per-thread storage with automatic @drop on thread exit)
+// =================================================================================================
+
+@private(file)
+TlsEntry :: struct {
+    key: usize,
+    dataPtr: Ptr(u8),
+    dataSize: usize,
+    dataAlign: Align,
+    dropGlue: Option(fn.thin(_: Ptr(u8)) -> ()),
+    next: Option(Ptr(TlsEntry)),
+}
+
+// Per-thread head of the initialized ThreadLocal linked list.
+@(private(file), threadLocal)
+tlsHead: usize = 0usize
+
+/// Runs `@drop` and frees every [`ThreadLocal`] value initialized on the calling thread.
+///
+/// Called automatically when any thread spawned via [`spawn`] / [`spawnWith`] / [`Scope.spawn`]
+/// exits. May also be called explicitly on the main thread before process exit.
+cleanupThreadLocals :: fn() {
+    headAddr := tlsHead
+    tlsHead = 0usize
+    h := heap.asDyn(Allocator)
+    while headAddr != 0usize {
+        entryPtr := unsafe { Ptr(TlsEntry).fromAddr(headAddr.to(u64)) }
+        entry := unsafe { entryPtr.read() }
+        if entry.dropGlue is .some(dropFnPtr) {
+            dropFnPtr(entry.dataPtr)
+        }
+        if entry.dataSize > 0usize {
+            unsafe {
+                buf := Slice(u8).fromRaw(entry.dataPtr, entry.dataSize)
+                h.free(move buf, entry.dataAlign)
+            }
+        }
+        unsafe {
+            ebuf := Slice(u8).fromRaw(entryPtr.cast(u8), sizeOf(TlsEntry))
+            h.free(move ebuf, Align.of(TlsEntry))
+        }
+        headAddr = match entry.next {
+            .some(n) => n.addr().to(usize),
+            .none => 0usize,
+        }
+    }
+}
+
+/// Thread-local storage cell with lazy per-thread initialization and automatic `@drop` cleanup
+/// when a thread exits.
+///
+/// Built on top of `@threadLocal` storage for fast access, while supporting arbitrary runtime
+/// initializers and types with `@drop` destructors (such as [`std.arena.Arena`] or `Vec`).
+/// Marked `: ~Move` so its memory address serves as a stable, collision-free per-instance key
+/// for `@static` declarations.
+ThreadLocal :: struct($T: type): ~Move {
+    @private(file)
+    init: fn.thin() -> T,
+}
+
+extend ThreadLocal($T): Sync {}
+
+extend ThreadLocal($T) {
+    /// Creates a [`ThreadLocal`] with lazy initializer [`init`], usable in `@static` declarations
+    /// or pinned locals.
+    new :: fn(init: fn.thin() -> T) -> Self {
+        return .{ init = init }
+    }
+
+    /// Returns a pointer to the current thread's instance of `T`, lazily initializing it on first access.
+    getPtr :: fn(in self) -> Ptr(T) {
+        k := Ptr.of(self).addr().to(usize)
+        cur := tlsHead
+        while cur != 0usize {
+            entryPtr := unsafe { Ptr(TlsEntry).fromAddr(cur.to(u64)) }
+            entry := unsafe { entryPtr.read() }
+            if entry.key == k {
+                return entry.dataPtr.cast(T)
+            }
+            cur = match entry.next {
+                .some(n) => n.addr().to(usize),
+                .none => 0usize,
+            }
+        }
+        // Lazily initialize on this thread using `heap` so TLS values outlive any scoped arena.
+        val := (self.init)()
+        h := heap.asDyn(Allocator)
+        sz := sizeOf(T)
+        al := Align.of(T)
+        dataPtr := if sz == 0usize {
+            forget(move val)
+            Ptr(T).dangling().cast(u8)
+        } else {
+            bufOpt: Option([]u8) = h.alloc(sz, al)
+            buf := match bufOpt {
+                .some(b) => b,
+                .none => panic("ThreadLocal allocation failed (out of memory)"),
+            }
+            p := buf.asPtr()
+            unsafe { p.cast(T).write(move val) }
+            p
+        }
+        ebufOpt: Option([]u8) = h.alloc(sizeOf(TlsEntry), Align.of(TlsEntry))
+        ebuf := match ebufOpt {
+            .some(b) => b,
+            .none => panic("ThreadLocal entry allocation failed (out of memory)"),
+        }
+        entryPtr := ebuf.asPtr().cast(TlsEntry)
+        prev := if tlsHead == 0usize {
+            Option(Ptr(TlsEntry)).none
+        } else {
+            Option(Ptr(TlsEntry)).some(unsafe { Ptr(TlsEntry).fromAddr(tlsHead.to(u64)) })
+        }
+        unsafe {
+            entryPtr.write(TlsEntry.{
+                key = k,
+                dataPtr = dataPtr,
+                dataSize = sz,
+                dataAlign = al,
+                dropGlue = dropFn(T),
+                next = prev,
+            })
+        }
+        tlsHead = entryPtr.addr().to(usize)
+        return dataPtr.cast(T)
+    }
+
+    /// Borrows this thread's value mutably and passes it to [`f`], returning `f`'s result.
+    @inline
+    with :: fn(in self, f: fn(inout T) -> $R) -> R {
+        p := self.getPtr()
+        return unsafe { f(inout p.*) }
+    }
+
+    /// Returns a copy of this thread's value (for `Copy` types).
+    @inline
+    get :: fn(in self) -> T where Copy(T) {
+        p := self.getPtr()
+        return unsafe { p.read() }
+    }
+
+    /// Replaces this thread's value with [`value`], dropping any previous value.
+    @inline
+    set :: fn(in self, value: move T) {
+        p := self.getPtr()
+        unsafe { p.* = value }
     }
 }

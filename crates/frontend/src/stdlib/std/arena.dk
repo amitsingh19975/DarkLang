@@ -1,0 +1,477 @@
+//! Fast bump/scratch arena allocators ([`Arena`] and [`FixedBufferArena`]) plus a lazy
+//! thread-local scratch arena ([`tempAllocator`], [`tempMark`], [`tempRewind`], [`tempReset`],
+//! [`tempScope`]) backed by [`std.thread.ThreadLocal`].
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! use std.arena.{ tempAllocator, tempScope, tempReset }
+//!
+//! context.tempAllocator = tempAllocator()
+//! sum := tempScope {
+//!     v := Vec(i64).new()
+//!     v.push(10i64)
+//!     v.push(32i64)
+//!     v[0] + v[1]
+//! }
+//! tempReset()
+//! ```
+
+use std.core.dyn.{ Dyn }
+use std.core.loc.{ Loc }
+use std.core.mem.{ Align, copyNonOverlapping }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.allocator.{ Allocator, heap }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.thread.{ ThreadLocal }
+
+/// Default chunk size in bytes for newly allocated [`Arena`] chunks (4 KiB).
+DEFAULT_CHUNK_SIZE: usize : 4096usize
+
+/// Minimum backing chunk alignment so common scalar and pointer alignments fit without extra padding.
+@private(file)
+MIN_CHUNK_ALIGN: usize : 16usize
+
+/// Saved cursor position inside an [`Arena`] or [`FixedBufferArena`], used with `rewind`.
+ArenaMark :: struct {
+    /// Index of the active chunk at the time the mark was taken (0 for [`FixedBufferArena`]).
+    chunk: usize,
+    /// Byte offset inside that chunk at the time the mark was taken.
+    used: usize,
+}
+
+/// One contiguous backing slab owned by an [`Arena`].
+@private(file)
+ArenaChunk :: struct {
+    ptr: Ptr(u8),
+    cap: usize,
+    used: usize,
+    align: Align,
+}
+
+/// Computes the aligned start offset inside a chunk at [`baseAddr`] starting from [`used`],
+/// returning `.none` if the request does not fit in [`cap`] bytes or overflows.
+@private(file)
+@inline
+alignedOffset :: fn(baseAddr: usize, used: usize, cap: usize, size: usize, align: Align) -> Option(usize) {
+    curAddr := baseAddr +% used
+    alignedAddr := match align.alignUpChecked(curAddr) {
+        .some(a) => a,
+        .none => return .none,
+    }
+    start := alignedAddr -% baseAddr
+    if size > cap -% start {
+        return .none
+    }
+    return .some(start)
+}
+
+/// Growing bump/scratch allocator backed by another [`Allocator`].
+///
+/// Allocations bump a pointer in O(1); `free` is a no-op (or rewinds the cursor when freeing the
+/// most recent allocation), `reset` rewinds all chunks in O(1) while retaining backing memory for
+/// reuse across frames, and `@drop` releases every backing chunk back to the backing allocator.
+Arena :: struct {
+    @private(file)
+    backing: Dyn(Allocator),
+    @private(file)
+    chunks: Vec(ArenaChunk),
+    @private(file)
+    cur: usize,
+    @private(file)
+    defaultChunkSize: usize,
+}
+
+extend Arena {
+    /// Creates a new [`Arena`] backed by the current `context.allocator`.
+    new :: fn(chunkSize: usize = DEFAULT_CHUNK_SIZE) -> Self {
+        return Self.withBacking(context.allocator, chunkSize)
+    }
+
+    /// Creates a new [`Arena`] backed by an explicit [`backing`] allocator.
+    withBacking :: fn(backing: Dyn(Allocator), chunkSize: usize = DEFAULT_CHUNK_SIZE) -> Self {
+        actualChunk := if chunkSize == 0usize { DEFAULT_CHUNK_SIZE } else { chunkSize }
+        context.allocator = backing
+        chunks := Vec(ArenaChunk).new()
+        return .{
+            backing = backing,
+            chunks = chunks,
+            cur = 0usize,
+            defaultChunkSize = actualChunk,
+        }
+    }
+
+    /// Saves the arena's current position so temporary allocations can be rolled back with [`Arena.rewind`].
+    @inline
+    mark :: fn(in self) -> ArenaMark {
+        if self.chunks.isEmpty() {
+            return .{ chunk = 0usize, used = 0usize }
+        }
+        return .{ chunk = self.cur, used = self.chunks[self.cur].used }
+    }
+
+    /// Rewinds the arena back to a previously saved [`ArenaMark`], retaining allocated chunks for reuse.
+    rewind :: fn(inout self, saved: ArenaMark) {
+        if self.chunks.isEmpty() {
+            self.cur = 0usize
+            return
+        }
+        target := if saved.chunk < self.chunks.len() { saved.chunk } else { self.chunks.len() -% 1usize }
+        i := target +% 1usize
+        while i < self.chunks.len() {
+            self.chunks[i].used = 0usize
+            i += 1usize
+        }
+        self.cur = target
+        self.chunks[target].used = if saved.used <= self.chunks[target].cap { saved.used } else { self.chunks[target].cap }
+    }
+
+    /// Resets the arena to empty in O(1) while retaining allocated backing chunks for zero-syscall reuse.
+    reset :: fn(inout self) {
+        i: usize = 0usize
+        while i < self.chunks.len() {
+            self.chunks[i].used = 0usize
+            i += 1usize
+        }
+        self.cur = 0usize
+    }
+
+    /// Returns the total number of bytes currently allocated across all chunks.
+    usedBytes :: fn(in self) -> usize {
+        total: usize = 0usize
+        i: usize = 0usize
+        while i < self.chunks.len() {
+            total += self.chunks[i].used
+            i += 1usize
+        }
+        return total
+    }
+
+    /// Returns the total backing capacity in bytes across all retained chunks.
+    capacityBytes :: fn(in self) -> usize {
+        total: usize = 0usize
+        i: usize = 0usize
+        while i < self.chunks.len() {
+            total += self.chunks[i].cap
+            i += 1usize
+        }
+        return total
+    }
+
+    /// Allocates a new backing chunk large enough for `(size, align)` and appends it to `self.chunks`.
+    @private(file)
+    growChunk :: fn(inout self, size: usize, align: Align, at: Loc) -> bool {
+        minAlign := Align.fromBytes(MIN_CHUNK_ALIGN).unwrapOr(Align.one())
+        chunkAlign := align.max(minAlign)
+        need := if size > self.defaultChunkSize { size } else { self.defaultChunkSize }
+        // Grow chunk size geometrically up to 1 MiB to amortize backing allocations.
+        if !self.chunks.isEmpty() {
+            lastCap := self.chunks[self.chunks.len() -% 1usize].cap
+            doubled := if lastCap <= 524288usize { lastCap *% 2usize } else { lastCap }
+            if doubled > need {
+                need = doubled
+            }
+        }
+        bufOpt: Option([]u8) = self.backing.alloc(need, chunkAlign, at)
+        match bufOpt {
+            .some(buf) => {
+                self.chunks.push(ArenaChunk.{
+                    ptr = buf.asPtr(),
+                    cap = buf.len(),
+                    used = 0usize,
+                    align = chunkAlign,
+                })
+                self.cur = self.chunks.len() -% 1usize
+                return true
+            },
+            .none => return false,
+        }
+    }
+
+    /// Releases every backing chunk back to `self.backing`.
+    @drop
+    drop :: fn(move self) {
+        backing := self.backing
+        i: usize = 0usize
+        while i < self.chunks.len() {
+            c := self.chunks[i]
+            unsafe {
+                buf := Slice(u8).fromRaw(c.ptr, c.cap)
+                backing.free(move buf, c.align)
+            }
+            i += 1usize
+        }
+    }
+}
+
+extend Arena: Allocator {
+    /// Bumps the active chunk cursor to allocate [`size`] bytes aligned to [`align`].
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        if size == 0usize {
+            return .some(unsafe { Slice(u8).fromRaw(Ptr(u8).dangling(), 0usize) })
+        }
+        // Try the current chunk and any previously retained chunks after `reset`/`rewind`.
+        while self.cur < self.chunks.len() {
+            c := self.chunks[self.cur]
+            if alignedOffset(c.ptr.addr().to(usize), c.used, c.cap, size, align) is .some(start) {
+                self.chunks[self.cur].used = start +% size
+                return .some(unsafe { Slice(u8).fromRaw(c.ptr.add(start), size) })
+            }
+            if self.cur +% 1usize < self.chunks.len() {
+                self.cur += 1usize
+            } else {
+                break
+            }
+        }
+        if !self.growChunk(size, align, at) {
+            return .none
+        }
+        c := self.chunks[self.cur]
+        if alignedOffset(c.ptr.addr().to(usize), c.used, c.cap, size, align) is .some(start) {
+            self.chunks[self.cur].used = start +% size
+            return .some(unsafe { Slice(u8).fromRaw(c.ptr.add(start), size) })
+        }
+        return .none
+    }
+
+    /// Resizes [`buf`] in place when it is the most recent allocation in the active chunk,
+    /// otherwise allocates a fresh block and copies the prefix.
+    resize :: fn(
+        inout self,
+        buf: move []u8,
+        newSize: usize,
+        align: Align,
+        at: Loc = #loc,
+    ) -> move ([]u8, bool) {
+        oldLen := buf.len()
+        if newSize == 0usize {
+            self.free(move buf, align)
+            return (unsafe { Slice(u8).fromRaw(Ptr(u8).dangling(), 0usize) }, true)
+        }
+        // Fast path: in-place grow/shrink if `buf` sits at the top of the current chunk.
+        if !self.chunks.isEmpty() {
+            c := self.chunks[self.cur]
+            baseAddr := c.ptr.addr().to(usize)
+            bufAddr := buf.asPtr().addr().to(usize)
+            if bufAddr >= baseAddr && bufAddr <= baseAddr +% c.used {
+                start := bufAddr -% baseAddr
+                if start +% oldLen == c.used && newSize <= c.cap -% start {
+                    self.chunks[self.cur].used = start +% newSize
+                    return (unsafe { Slice(u8).fromRaw(c.ptr.add(start), newSize) }, true)
+                }
+            }
+        }
+        if newSize <= oldLen {
+            return (unsafe { Slice(u8).fromRaw(buf.asPtr(), newSize) }, true)
+        }
+        newOpt: Option([]u8) = self.alloc(newSize, align, at)
+        match newOpt {
+            .some(dst) => {
+                if oldLen > 0usize {
+                    unsafe {
+                        copyNonOverlapping(dst.asPtr(), buf.asPtr(), oldLen)
+                    }
+                }
+                return (dst, true)
+            },
+            .none => return (buf, false),
+        }
+    }
+
+    /// Rewinds the active chunk cursor if [`buf`] was the most recent allocation; otherwise a no-op.
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        _ = align
+        if buf.len() == 0usize || self.chunks.isEmpty() {
+            return
+        }
+        c := self.chunks[self.cur]
+        baseAddr := c.ptr.addr().to(usize)
+        bufAddr := buf.asPtr().addr().to(usize)
+        if bufAddr >= baseAddr && bufAddr <= baseAddr +% c.used {
+            start := bufAddr -% baseAddr
+            if start +% buf.len() == c.used {
+                self.chunks[self.cur].used = start
+            }
+        }
+    }
+}
+
+/// Zero-heap bump allocator over a caller-provided byte slice (e.g., a stack `[4096]u8` buffer).
+///
+/// Returns `.none` once the buffer is full; never allocates from the OS or backing heap.
+FixedBufferArena :: struct {
+    @private(file)
+    ptr: Ptr(u8),
+    @private(file)
+    cap: usize,
+    @private(file)
+    used: usize,
+}
+
+extend FixedBufferArena {
+    /// Creates a [`FixedBufferArena`] over [`buf`].
+    ///
+    /// > [!SAFETY]
+    /// > The memory backing [`buf`] must outlive this arena and any allocations made from it.
+    @unsafe
+    new :: fn(buf: Slice(u8)) -> Self {
+        return .{
+            ptr = buf.asPtr(),
+            cap = buf.len(),
+            used = 0usize,
+        }
+    }
+
+    /// Saves the current cursor position for a later [`FixedBufferArena.rewind`].
+    @inline
+    mark :: fn(in self) -> ArenaMark = .{ chunk = 0usize, used = self.used }
+
+    /// Rewinds the cursor back to [`saved`].
+    @inline
+    rewind :: fn(inout self, saved: ArenaMark) {
+        self.used = if saved.used <= self.cap { saved.used } else { self.cap }
+    }
+
+    /// Resets the cursor to 0 in O(1).
+    @inline
+    reset :: fn(inout self) {
+        self.used = 0usize
+    }
+
+    /// Returns the number of bytes currently allocated from this buffer.
+    @inline
+    usedBytes :: fn(in self) -> usize = self.used
+
+    /// Returns the total capacity of the backing buffer in bytes.
+    @inline
+    capacityBytes :: fn(in self) -> usize = self.cap
+}
+
+extend FixedBufferArena: Allocator {
+    /// Bumps the cursor to allocate [`size`] bytes aligned to [`align`], returning `.none` if full.
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        _ = at
+        if size == 0usize {
+            return .some(unsafe { Slice(u8).fromRaw(Ptr(u8).dangling(), 0usize) })
+        }
+        if alignedOffset(self.ptr.addr().to(usize), self.used, self.cap, size, align) is .some(start) {
+            self.used = start +% size
+            return .some(unsafe { Slice(u8).fromRaw(self.ptr.add(start), size) })
+        }
+        return .none
+    }
+
+    /// Resizes [`buf`] in place when it is the most recent allocation, else copies into a new bump slice.
+    resize :: fn(
+        inout self,
+        buf: move []u8,
+        newSize: usize,
+        align: Align,
+        at: Loc = #loc,
+    ) -> move ([]u8, bool) {
+        oldLen := buf.len()
+        if newSize == 0usize {
+            self.free(move buf, align)
+            return (unsafe { Slice(u8).fromRaw(Ptr(u8).dangling(), 0usize) }, true)
+        }
+        baseAddr := self.ptr.addr().to(usize)
+        bufAddr := buf.asPtr().addr().to(usize)
+        if bufAddr >= baseAddr && bufAddr <= baseAddr +% self.used {
+            start := bufAddr -% baseAddr
+            if start +% oldLen == self.used && newSize <= self.cap -% start {
+                self.used = start +% newSize
+                return (unsafe { Slice(u8).fromRaw(self.ptr.add(start), newSize) }, true)
+            }
+        }
+        if newSize <= oldLen {
+            return (unsafe { Slice(u8).fromRaw(buf.asPtr(), newSize) }, true)
+        }
+        newOpt: Option([]u8) = self.alloc(newSize, align, at)
+        match newOpt {
+            .some(dst) => {
+                if oldLen > 0usize {
+                    unsafe {
+                        copyNonOverlapping(dst.asPtr(), buf.asPtr(), oldLen)
+                    }
+                }
+                return (dst, true)
+            },
+            .none => return (buf, false),
+        }
+    }
+
+    /// Rewinds the cursor if [`buf`] was the most recent allocation; otherwise a no-op.
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        _ = align
+        if buf.len() == 0usize {
+            return
+        }
+        baseAddr := self.ptr.addr().to(usize)
+        bufAddr := buf.asPtr().addr().to(usize)
+        if bufAddr >= baseAddr && bufAddr <= baseAddr +% self.used {
+            start := bufAddr -% baseAddr
+            if start +% buf.len() == self.used {
+                self.used = start
+            }
+        }
+    }
+}
+
+// =================================================================================================
+// MARK: Per-Thread Default Scratch Arena (ThreadLocal(Arena))
+// =================================================================================================
+
+@private(file)
+newDefaultTempArena :: fn() -> Arena = Arena.withBacking(heap.asDyn(Allocator), DEFAULT_CHUNK_SIZE)
+
+@(private(file), static)
+defaultTempArena: ThreadLocal(Arena) = ThreadLocal(Arena).new(newDefaultTempArena)
+
+/// Returns a borrowed `Dyn(Allocator)` backed by the calling thread's default scratch [`Arena`].
+///
+/// The arena is lazily initialized on first use per thread and automatically `@drop`ped when a
+/// thread spawned via [`std.thread.spawn`] exits.
+tempAllocator :: fn() -> Dyn(Allocator) {
+    p := defaultTempArena.getPtr()
+    return unsafe { p.*.asDyn(Allocator) }
+}
+
+/// Saves the current cursor of the calling thread's default scratch [`Arena`].
+tempMark :: fn() -> ArenaMark {
+    p := defaultTempArena.getPtr()
+    return unsafe { p.*.mark() }
+}
+
+/// Rewinds the calling thread's default scratch [`Arena`] back to [`saved`].
+tempRewind :: fn(saved: ArenaMark) {
+    p := defaultTempArena.getPtr()
+    unsafe { p.*.rewind(saved) }
+}
+
+/// Resets the calling thread's default scratch [`Arena`] in O(1), retaining chunks for reuse.
+tempReset :: fn() {
+    p := defaultTempArena.getPtr()
+    unsafe { p.*.reset() }
+}
+
+/// Returns the number of bytes currently allocated in the calling thread's default scratch [`Arena`].
+tempUsedBytes :: fn() -> usize {
+    p := defaultTempArena.getPtr()
+    return unsafe { p.*.usedBytes() }
+}
+
+/// Runs [`body`] with `context.allocator` and `context.tempAllocator` backed by the calling
+/// thread's default scratch [`Arena`], automatically rewinding to the saved [`ArenaMark`] on return.
+@inline
+tempScope :: fn(body: fn() -> $R) -> R {
+    saved := tempMark()
+    ta := tempAllocator()
+    context.tempAllocator = ta
+    context.allocator = ta
+    res := body()
+    tempRewind(saved)
+    return res
+}

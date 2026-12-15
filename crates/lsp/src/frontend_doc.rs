@@ -1204,9 +1204,9 @@ impl DkAnalysis {
                         md.push_str(&format!("\n\nType alias: `{}`", ty_display::name(session, *tid)));
                     }
                 }
-                Header::Variable(Some(tid)) => {
-                    if !matches!(session.types.get(*tid), Type::Error) {
-                        md.push_str(&format!("\n\nType: `{}`", ty_display::name(session, *tid)));
+                Header::Variable(vh) => {
+                    if !matches!(session.types.get(vh.ty), Type::Error) {
+                        md.push_str(&format!("\n\nType: `{}`", ty_display::name(session, vh.ty)));
                     }
                 }
                 _ => {}

@@ -539,6 +539,9 @@ unsafe fn materialize_static_data(
             let def = LLVMAddGlobal(ir, init_ty, tmp_name.as_ptr());
             LLVMSetInitializer(def, init_val);
             LLVMSetGlobalConstant(def, i32::from(item.constant));
+            if item.thread_local {
+                llvm_sys::core::LLVMSetThreadLocal(def, 1);
+            }
             if item.align > 0 {
                 LLVMSetAlignment(def, item.align as u32);
             }

@@ -958,7 +958,9 @@ impl<'a> Desugarer<'a> {
         let ty = self.ty(n)?;
         match self.side.res(n) {
             Resolution::Local(decl) => {
-                if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
+                if let Some(sl) = self.side.static_local(decl) {
+                    Ok(self.node(Kind::Global(super::core::GlobalRef::Local { file: self.file, node: decl }), sl.ty, n))
+                } else if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
                     let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem_ty });
                     let p = self.node(Kind::Local(ptr_local), ptr_ty, n);
                     Ok(self.node(Kind::Deref(p), elem_ty, n))
@@ -995,6 +997,7 @@ impl<'a> Desugarer<'a> {
                             let mut cur = match p.root {
                                 Root::Local(l) => self.node(Kind::Local(l), p.ty, n),
                                 Root::Param(pi) => self.node(Kind::Param(pi), p.ty, n),
+                                Root::Global(g) => self.node(Kind::Global(g), p.ty, n),
                                 Root::Expr(e) => e,
                             };
                             let mut cur_ty = p.ty;
@@ -1043,6 +1046,9 @@ impl<'a> Desugarer<'a> {
                 }
                 Some(Header::Function(h)) if !h.has_generic_params => {
                     Ok(self.node(Kind::Const(CtValue::Function(e)), ty, n))
+                }
+                Some(Header::Variable(vh)) => {
+                    Ok(self.node(Kind::Global(super::core::GlobalRef::Entity(e)), vh.ty, n))
                 }
                 _ => Err(self.not_yet(n, "a global, or a constant that isn't a value, read as a value")),
             },
@@ -1797,6 +1803,7 @@ impl<'a> Desugarer<'a> {
                     let mut cur = match place.root {
                         Root::Local(l) => self.node(Kind::Local(l), place.ty, inner),
                         Root::Param(i) => self.node(Kind::Param(i), place.ty, inner),
+                        Root::Global(g) => self.node(Kind::Global(g), place.ty, inner),
                         Root::Expr(e) => e,
                     };
                     let mut cur_ty = place.ty;
@@ -1860,6 +1867,7 @@ impl<'a> Desugarer<'a> {
                 let mut cur = match place.root {
                     Root::Local(l) => self.node(Kind::Local(l), place.ty, inner),
                     Root::Param(i) => self.node(Kind::Param(i), place.ty, inner),
+                    Root::Global(g) => self.node(Kind::Global(g), place.ty, inner),
                     Root::Expr(e) => e,
                 };
                 let mut cur_ty = place.ty;

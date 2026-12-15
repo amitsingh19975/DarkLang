@@ -1250,7 +1250,11 @@ impl<'a> Checker<'a> {
                 _ => break,
             }
         }
-        if self.side.view_coerce(expr).is_some() || self.side.view_coerce(inner).is_some() {
+        if self.side.view_coerce(expr).is_some()
+            || self.side.view_coerce(inner).is_some()
+            || matches!(self.side.dyn_op(expr), Some(crate::check::side::DynInfo::Coerce { owned: false, .. }))
+            || matches!(self.side.dyn_op(inner), Some(crate::check::side::DynInfo::Coerce { owned: false, .. }))
+        {
             return;
         }
         let Some(ty) = self.expr_type(inner) else {
@@ -2709,9 +2713,16 @@ impl<'a> Checker<'a> {
                 .side
                 .ty(callee)
                 .is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. }));
-        let is_dyn_call = matches!(self.side.dyn_op(n), Some(crate::check::side::DynInfo::Call { .. }));
+        let is_dyn_non_move = matches!(
+            self.side.dyn_op(n),
+            Some(
+                crate::check::side::DynInfo::Call { .. }
+                    | crate::check::side::DynInfo::Identity
+                    | crate::check::side::DynInfo::Coerce { owned: false, .. }
+            )
+        );
         let is_data_ctor = !callee_is_fn_val
-            && !is_dyn_call
+            && !is_dyn_non_move
             && self.side.ty(n).is_some_and(|ty| {
                 matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
                     if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))
@@ -5441,8 +5452,12 @@ impl<'a> LinearInstChecker<'a> {
                 _ => break,
             }
         }
-        if (self.side.contains(expr) && self.side.view_coerce(expr).is_some())
-            || (self.side.contains(inner) && self.side.view_coerce(inner).is_some())
+        if (self.side.contains(expr)
+            && (self.side.view_coerce(expr).is_some()
+                || matches!(self.side.dyn_op(expr), Some(crate::check::side::DynInfo::Coerce { owned: false, .. }))))
+            || (self.side.contains(inner)
+                && (self.side.view_coerce(inner).is_some()
+                    || matches!(self.side.dyn_op(inner), Some(crate::check::side::DynInfo::Coerce { owned: false, .. }))))
         {
             return;
         }

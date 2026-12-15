@@ -2039,7 +2039,7 @@ impl Vm {
                     let Some(dark_lang_common::runtime::Symbol::Data(id)) = runtime.lookup(&p.data) else {
                         return Err(format!("`{}` has no data to relocate", p.data));
                     };
-                    let base = runtime.data_address(id).ok_or("no address")?;
+                    let base = runtime.template_address(id).ok_or("no address")?;
                     crate::parser::dialects::llvm::vm::write_address(base + p.offset, (address as i64).wrapping_add(p.addend) as u64, p.width);
                 }
                 Err(e) if e.starts_with(crate::parser::ir::dialect::dialect::UNDEFINED_SYMBOL) => runtime.defer_relocation(p),

@@ -150,6 +150,14 @@ pub enum DynInfo {
     },
 }
 
+/// Checked function-local `@static` / `@threadLocal` variable declaration info.
+#[derive(Clone, Debug)]
+pub struct StaticLocalInfo {
+    pub ty: TypeId,
+    pub init: Option<CtValue>,
+    pub thread_local: bool,
+}
+
 /// How a mode-polymorphic call binds its `$m` mode binder (`MODE_BINDERS + slot`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModeSource {
@@ -383,6 +391,7 @@ pub struct Side {
     /// Resolved dynamic-dispatch coercions, virtual method calls, and virtual field reads.
     pub dyn_ops: Vec<(NodeId, DynInfo)>,
     dyn_ops_sorted: bool,
+    pub static_locals: Vec<(NodeId, StaticLocalInfo)>,
     /// Resolved implicit `View` / `ViewMut` (and safe `Deref` / `DerefMut`) coercions.
     pub view_coerces: Vec<(NodeId, ViewCoerce)>,
     view_coerces_sorted: bool,
@@ -456,6 +465,7 @@ impl Side {
             keypaths_sorted: true,
             dyn_ops: Vec::new(),
             dyn_ops_sorted: true,
+            static_locals: Vec::new(),
             view_coerces: Vec::new(),
             view_coerces_sorted: true,
             deref_plans: Vec::new(),
@@ -500,6 +510,7 @@ impl Side {
         self.keypaths_sorted = true;
         self.dyn_ops.clear();
         self.dyn_ops_sorted = true;
+        self.static_locals.clear();
         self.view_coerces.clear();
         self.view_coerces_sorted = true;
         self.deref_plans.clear();
@@ -644,6 +655,18 @@ impl Side {
             }
         }
         self.dyn_ops.push((n, info));
+    }
+
+    pub fn set_static_local(&mut self, n: NodeId, info: StaticLocalInfo) {
+        if let Some(slot) = self.static_locals.iter_mut().find(|(k, _)| *k == n) {
+            slot.1 = info;
+            return;
+        }
+        self.static_locals.push((n, info));
+    }
+
+    pub fn static_local(&self, n: NodeId) -> Option<&StaticLocalInfo> {
+        self.static_locals.iter().find(|(k, _)| *k == n).map(|(_, v)| v)
     }
 
     /// Appends a batch of `(NodeId, DynInfo)` entries from a completed body.
@@ -837,6 +860,11 @@ impl Side {
         if !self.dyn_ops.is_empty() {
             dst.extend_dyn_ops(self.dyn_ops.drain(..));
             self.dyn_ops_sorted = true;
+        }
+        if !self.static_locals.is_empty() {
+            for (k, v) in self.static_locals.drain(..) {
+                dst.set_static_local(k, v);
+            }
         }
         if !self.view_coerces.is_empty() {
             dst.extend_view_coerces(self.view_coerces.drain(..));

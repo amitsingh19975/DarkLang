@@ -254,6 +254,21 @@ impl Parser<'_> {
                 break;
             }
             if self.at(Tok::At) {
+                if self.kind_at(self.pos + 1) == Tok::LParen && self.glued(self.pos + 1) {
+                    self.bump(); // `@`
+                    self.within(true, |p| {
+                        p.list(|p| {
+                            let am = p.mark();
+                            p.path();
+                            if p.at(Tok::LParen) && p.glued(p.pos) {
+                                p.within(true, |p| p.list(|p| p.arg()));
+                            }
+                            p.finish(am, K::Attr);
+                            n += 1;
+                        });
+                    });
+                    continue;
+                }
                 let am = self.mark();
                 self.bump();
                 self.path();

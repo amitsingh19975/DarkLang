@@ -1822,6 +1822,7 @@ impl<'a> Checker<'a> {
                 Ok(_) => Visit::Soft,
                 Err(v) => v,
             },
+            K::Attrs | K::Attr => Visit::Done(self.unit()),
             K::Var => self.var(n),
             K::Const => self.local_const(n),
             // a call of `.circle(r)`: the enum it is given decides it
