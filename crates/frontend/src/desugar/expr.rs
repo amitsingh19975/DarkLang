@@ -175,6 +175,20 @@ impl<'a> Desugarer<'a> {
                 return self.expr(src);
             }
         }
+        if let Some(&DynInfo::Upcast { sub_trait, super_trait, slot, target_ty }) = self.side.dyn_op(n) {
+            let src = if self.tree.kind(n) == K::Call && self.tree.kind(self.tree.child(n, 0)) == K::Member {
+                let callee = self.tree.child(n, 0);
+                if self.ident(self.tree.child(callee, 1)).is_some_and(|id| self.s.stores.identifiers().get(id) == "asDyn") {
+                    self.tree.child(callee, 0)
+                } else {
+                    n
+                }
+            } else {
+                n
+            };
+            let source = if src == n { self.expr_raw(n)? } else { self.expr(src)? };
+            return Ok(self.node(Kind::DynUpcast { source, sub_trait, super_trait, slot }, target_ty, n));
+        }
         if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) = self.side.dyn_op(n) {
             // `x.asDyn(Tr)`: receiver `x` is the concrete source; otherwise `n` itself is.
             let src = if self.tree.kind(n) == K::Call && self.tree.kind(self.tree.child(n, 0)) == K::Member {
@@ -2271,6 +2285,15 @@ impl<'a> Desugarer<'a> {
                     } else if p_mode == Mode::Out && crate::check::Checker::is_slice_ty(self.s, p.ty) {
                         let place = self.desugar_out_slice_place(a, inner, p.ty, arg_ty, &mut prelude)?;
                         out.push(Arg::Place(place));
+                    } else if p_mode == Mode::Inout
+                        && let Some(&DynInfo::Upcast { sub_trait, super_trait, slot, target_ty }) =
+                            self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
+                    {
+                        let src_val = self.expr_raw(inner)?;
+                        let dyn_val = self.node(Kind::DynUpcast { source: src_val, sub_trait, super_trait, slot }, target_ty, a);
+                        let tmp = self.hidden(a, target_ty, true);
+                        prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
                     } else if p_mode == Mode::Inout
                         && let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
                             self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))

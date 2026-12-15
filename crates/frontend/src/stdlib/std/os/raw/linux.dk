@@ -338,3 +338,6 @@ epollWait :: fn(epfd: i32, events: Ptr(EpollEvent), maxevents: i32, timeoutMs: i
 @noexit
 @extern(libc, name = "getrandom", cc = .c)
 getrandom :: fn(buf: Ptr(u8), buflen: usize, flags: u32) -> isize
+
+/// `mmap` flag: anonymous memory not backed by a file (`MAP_ANONYMOUS` on Linux/Android).
+MAP_ANON :: 0x0020i32

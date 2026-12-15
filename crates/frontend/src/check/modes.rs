@@ -1252,8 +1252,14 @@ impl<'a> Checker<'a> {
         }
         if self.side.view_coerce(expr).is_some()
             || self.side.view_coerce(inner).is_some()
-            || matches!(self.side.dyn_op(expr), Some(crate::check::side::DynInfo::Coerce { owned: false, .. }))
-            || matches!(self.side.dyn_op(inner), Some(crate::check::side::DynInfo::Coerce { owned: false, .. }))
+            || matches!(
+                self.side.dyn_op(expr),
+                Some(crate::check::side::DynInfo::Coerce { owned: false, .. } | crate::check::side::DynInfo::Upcast { .. })
+            )
+            || matches!(
+                self.side.dyn_op(inner),
+                Some(crate::check::side::DynInfo::Coerce { owned: false, .. } | crate::check::side::DynInfo::Upcast { .. })
+            )
         {
             return;
         }
@@ -2719,6 +2725,7 @@ impl<'a> Checker<'a> {
                 crate::check::side::DynInfo::Call { .. }
                     | crate::check::side::DynInfo::Identity
                     | crate::check::side::DynInfo::Coerce { owned: false, .. }
+                    | crate::check::side::DynInfo::Upcast { .. }
             )
         );
         let is_data_ctor = !callee_is_fn_val
@@ -5454,10 +5461,16 @@ impl<'a> LinearInstChecker<'a> {
         }
         if (self.side.contains(expr)
             && (self.side.view_coerce(expr).is_some()
-                || matches!(self.side.dyn_op(expr), Some(crate::check::side::DynInfo::Coerce { owned: false, .. }))))
+                || matches!(
+                    self.side.dyn_op(expr),
+                    Some(crate::check::side::DynInfo::Coerce { owned: false, .. } | crate::check::side::DynInfo::Upcast { .. })
+                )))
             || (self.side.contains(inner)
                 && (self.side.view_coerce(inner).is_some()
-                    || matches!(self.side.dyn_op(inner), Some(crate::check::side::DynInfo::Coerce { owned: false, .. }))))
+                    || matches!(
+                        self.side.dyn_op(inner),
+                        Some(crate::check::side::DynInfo::Coerce { owned: false, .. } | crate::check::side::DynInfo::Upcast { .. })
+                    )))
         {
             return;
         }

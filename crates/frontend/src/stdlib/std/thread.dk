@@ -13,7 +13,7 @@
 
 use std.allocator.{ Align, Allocator, heap }
 use std.collections.vec.{ Vec }
-use std.context.{ Context, context }
+use std.context.{ Context, context, dropDefaultTempAllocator }
 use std.core.assert.{ panic }
 use std.core.base
 use std.core.compiler.{ target, info }
@@ -396,6 +396,7 @@ cleanupThreadLocals :: fn() {
             .none => 0usize,
         }
     }
+    dropDefaultTempAllocator()
 }
 
 /// Thread-local storage cell with lazy per-thread initialization and automatic `@drop` cleanup

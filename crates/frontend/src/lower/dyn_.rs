@@ -480,9 +480,9 @@ impl<'a> FnCx<'a> {
             Err(_) => return Err(self.not_yet(at, "sizing concrete type for vtable")),
         };
         let pw = (self.s.build.target.pointer_width() / 8) as usize;
-        let total_words = crate::types::traits::VTABLE_HEADER_WORDS as usize + layout.methods.len() + layout.fields.len();
+        let total_words = layout.word_count() as usize;
         let mut bytes = vec![0u8; total_words * pw];
-        let mut relocs = Vec::with_capacity(1 + layout.methods.len());
+        let mut relocs = Vec::with_capacity(1 + layout.methods.len() + layout.supers.len());
 
         let write_word = |buf: &mut [u8], slot: u32, val: u64| {
             let off = slot as usize * pw;
@@ -509,6 +509,10 @@ impl<'a> FnCx<'a> {
                 Err(_) => return Err(self.not_yet(at, "computing trait field byte offset for vtable")),
             };
             write_word(&mut bytes, vf.slot, off);
+        }
+        for vs in &layout.supers {
+            let super_vt_sym = self.intern_vtable(lw, at, concrete, vs.trait_entity)?;
+            relocs.push((vs.slot * pw as u32, super_vt_sym, 0));
         }
         let trait_key = self.trait_vtable_key(trait_entity);
         let sym = lw.add_vtable_global(trait_key, bytes, pw as u32, relocs);
@@ -1393,6 +1397,58 @@ impl<'a> FnCx<'a> {
         }
         let val = self.load_vtable_word(b, at, vt_ptr, trait_entity, slot)?;
         Ok(Some(val))
+    }
+
+    /// Lowers `Kind::DynUpcast`: extracts `(data_ptr, sub_vt_ptr)` via `DynDispatch`, loads the
+    /// supertrait vtable pointer from `sub_vt_ptr[slot]` via `dyn.slot_word : !llvm.ptr`, and
+    /// constructs the target `Dyn(Super)` fat pointer `{ data, vtable }`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_dyn_upcast(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        src_node: CoreId,
+        sub_trait: EntityId,
+        slot: u32,
+        target_ty: TypeId,
+    ) -> Result<Option<Value>, String> {
+        let (data_ptr, sub_vt_ptr, _) = self.call_dyn_dispatch_hooks(lw, b, source, at, src_node)?;
+        let ptr_ty = b.ptr();
+        let trait_key = self.trait_vtable_key(sub_trait);
+        let super_vt_ptr = b
+            .op("dyn.slot_word")
+            .operand(sub_vt_ptr)
+            .result(ptr_ty)
+            .attr("trait", Attr::str(&trait_key))
+            .attr("slot", Attr::Int(i64::from(slot).into()))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "dyn.slot_word supertrait vtable"))?;
+        let target_ir = self
+            .ir(lw, at, target_ty)?
+            .ok_or_else(|| self.not_yet(at, "Dyn(Super) upcast target type"))?;
+        // Match `Dyn(Super)` field order (`data`, `vtable`).
+        let vals = if let Some((_, h, _)) = self.record(target_ty) {
+            let mut ordered = SmallVec::<[Value; 2]>::new();
+            for f in &h.fields {
+                if f.compile_time {
+                    continue;
+                }
+                if self.s.stores.identifiers().get(f.name) == "vtable" {
+                    ordered.push(super_vt_ptr);
+                } else {
+                    ordered.push(data_ptr);
+                }
+            }
+            ordered
+        } else {
+            smallvec::smallvec![data_ptr, super_vt_ptr]
+        };
+        Ok(Some(b.struct_make(target_ir, &vals)))
     }
 }
 

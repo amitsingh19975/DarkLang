@@ -4233,18 +4233,27 @@ pub struct VTableField {
 /// Fixed word header at the start of every vtable: `[size: usize, align: usize, info: Ptr(TypeInfo)]`.
 pub const VTABLE_HEADER_WORDS: u32 = 3;
 
+/// One supertrait vtable pointer slot in a subtrait's vtable (enabling O(1) covariant upcasting
+/// `Dyn(Sub) -> Dyn(Super)` for single, multiple, and transitive trait refinement `C : B : A`).
+#[derive(Clone, Copy, Debug)]
+pub struct VTableSuper {
+    pub trait_entity: EntityId,
+    pub slot: u32,
+}
+
 /// Deterministic vtable layout for an object-safe trait `Tr`.
 #[derive(Clone, Debug)]
 pub struct VTableLayout {
     pub trait_entity: EntityId,
     pub methods: Vec<VTableMethod>,
     pub fields: Vec<VTableField>,
+    pub supers: Vec<VTableSuper>,
 }
 
 impl VTableLayout {
-    /// Total number of pointer-sized words in this vtable (`2 + methods + fields`).
+    /// Total number of pointer-sized words in this vtable (`header + methods + fields + supers`).
     pub fn word_count(&self) -> u32 {
-        VTABLE_HEADER_WORDS + self.methods.len() as u32 + self.fields.len() as u32
+        VTABLE_HEADER_WORDS + self.methods.len() as u32 + self.fields.len() as u32 + self.supers.len() as u32
     }
 }
 
@@ -4400,7 +4409,38 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
         vt_fields.push(VTableField { name: fname, slot, ty: fty });
     }
 
-    Ok(Ok(VTableLayout { trait_entity: tr, methods, fields: vt_fields }))
+    // Collect all transitive object-safe supertraits for covariant `Dyn(Sub) -> Dyn(Super)` upcasting.
+    let mut super_queue: Vec<EntityId> = match f.header(tr)? {
+        Header::Trait(th) => th.supers.clone(),
+        _ => Vec::new(),
+    };
+    let mut seen_supers: Vec<EntityId> = vec![tr];
+    let mut vt_supers = Vec::new();
+    let mut qi = 0usize;
+    while qi < super_queue.len() {
+        let sup = super_queue[qi];
+        qi += 1;
+        if seen_supers.contains(&sup) {
+            continue;
+        }
+        seen_supers.push(sup);
+        if let Header::Trait(sh) = f.header(sup)? {
+            for &next_sup in &sh.supers {
+                if !seen_supers.contains(&next_sup) && !super_queue.contains(&next_sup) {
+                    super_queue.push(next_sup);
+                }
+            }
+            if matches!(vtable_layout(f, sup)?, Ok(_)) {
+                let slot = VTABLE_HEADER_WORDS
+                    + methods.len() as u32
+                    + vt_fields.len() as u32
+                    + vt_supers.len() as u32;
+                vt_supers.push(VTableSuper { trait_entity: sup, slot });
+            }
+        }
+    }
+
+    Ok(Ok(VTableLayout { trait_entity: tr, methods, fields: vt_fields, supers: vt_supers }))
 }
 
 fn mentions_type(s: &crate::session::Session, ty: TypeId, needle: TypeId) -> bool {

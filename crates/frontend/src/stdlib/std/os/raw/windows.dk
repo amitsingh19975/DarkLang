@@ -358,3 +358,36 @@ WsaPollFd :: struct {
 @noexit
 @extern(ws2Lib, name = "WSAPoll", cc = .c)
 WSAPoll :: fn(fdArray: Ptr(WsaPollFd), fds: u32, timeout: i32) -> i32
+
+/// `VirtualAlloc` flag: commit physical backing storage (`MEM_COMMIT`).
+MEM_COMMIT :: 0x1000u32
+
+/// `VirtualAlloc` flag: reserve virtual address range without committing physical pages (`MEM_RESERVE`).
+MEM_RESERVE :: 0x2000u32
+
+/// `VirtualFree` flag: release an entire reserved region (`MEM_RELEASE`).
+MEM_RELEASE :: 0x8000u32
+
+/// `VirtualAlloc` page protection: no access (`PAGE_NOACCESS`).
+PAGE_NOACCESS :: 0x01u32
+
+/// `VirtualAlloc` page protection: readable and writable (`PAGE_READWRITE`).
+PAGE_READWRITE :: 0x04u32
+
+/// Reserves or commits a region of virtual pages (`VirtualAlloc`), returning `0` on failure.
+///
+/// > [!SAFETY]
+/// > Caller must release reserved regions with [`VirtualFree`] and respect page protections.
+@unsafe
+@noexit
+@extern(kernel32, name = "VirtualAlloc", cc = .c)
+VirtualAlloc :: fn(addr: usize, size: usize, allocType: u32, protect: u32) -> usize
+
+/// Releases or decommits a region of virtual pages (`VirtualFree`).
+///
+/// > [!SAFETY]
+/// > [`addr`] must be a base address returned by [`VirtualAlloc`] with no live references remaining.
+@unsafe
+@noexit
+@extern(kernel32, name = "VirtualFree", cc = .c)
+VirtualFree :: fn(addr: usize, size: usize, freeType: u32) -> i32

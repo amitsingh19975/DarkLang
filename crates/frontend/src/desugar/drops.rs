@@ -503,6 +503,7 @@ impl<'a> DropPass<'a> {
             | Kind::WitnessFieldOffset { .. }
             | Kind::WitnessLayout { .. }
             | Kind::VTableMeta { .. }
+            | Kind::DynUpcast { .. }
             | Kind::MemberDropThunk { .. }
             | Kind::DropFn { .. }
             | Kind::Ir { .. }
@@ -891,6 +892,7 @@ impl<'a> DropPass<'a> {
             | Kind::Not(e)
             | Kind::DynField { receiver: e, .. }
             | Kind::VTableMeta { vtable: e, .. }
+            | Kind::DynUpcast { source: e, .. }
             | Kind::IntAssume(e)
             | Kind::IntBase(e)
             | Kind::IntHolds { val: e, .. } => {
@@ -1423,6 +1425,12 @@ impl<'a> DropPass<'a> {
                 let v2 = self.process_subexpr(vtable, keep_live);
                 if v2 != vtable {
                     self.body.nodes[id.0 as usize].kind = Kind::VTableMeta { vtable: v2, slot };
+                }
+            }
+            Kind::DynUpcast { source, sub_trait, super_trait, slot } => {
+                let s2 = self.process_subexpr(source, keep_live);
+                if s2 != source {
+                    self.body.nodes[id.0 as usize].kind = Kind::DynUpcast { source: s2, sub_trait, super_trait, slot };
                 }
             }
             Kind::Panic { msg: Some(m) } => {

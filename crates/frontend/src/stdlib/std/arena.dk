@@ -23,10 +23,9 @@ use std.core.mem.{ Align, copyNonOverlapping }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
-use std.allocator.{ Allocator, heap }
+use std.allocator.{ Allocator }
 use std.collections.vec.{ Vec }
-use std.context.{ context }
-use std.thread.{ ThreadLocal }
+use std.context.{ ArenaMark, TempAllocator, context, defaultTemp, tempScope }
 
 /// Default chunk size in bytes for newly allocated [`Arena`] chunks (4 KiB).
 DEFAULT_CHUNK_SIZE: usize : 4096usize
@@ -34,14 +33,6 @@ DEFAULT_CHUNK_SIZE: usize : 4096usize
 /// Minimum backing chunk alignment so common scalar and pointer alignments fit without extra padding.
 @private(file)
 MIN_CHUNK_ALIGN: usize : 16usize
-
-/// Saved cursor position inside an [`Arena`] or [`FixedBufferArena`], used with `rewind`.
-ArenaMark :: struct {
-    /// Index of the active chunk at the time the mark was taken (0 for [`FixedBufferArena`]).
-    chunk: usize,
-    /// Byte offset inside that chunk at the time the mark was taken.
-    used: usize,
-}
 
 /// One contiguous backing slab owned by an [`Arena`].
 @private(file)
@@ -299,6 +290,8 @@ extend Arena: Allocator {
     }
 }
 
+extend Arena: TempAllocator {}
+
 /// Zero-heap bump allocator over a caller-provided byte slice (e.g., a stack `[4096]u8` buffer).
 ///
 /// Returns `.none` once the buffer is full; never allocates from the OS or backing heap.
@@ -420,58 +413,30 @@ extend FixedBufferArena: Allocator {
     }
 }
 
+extend FixedBufferArena: TempAllocator {}
+
 // =================================================================================================
-// MARK: Per-Thread Default Scratch Arena (ThreadLocal(Arena))
+// MARK: Per-Thread Default Scratch Arena Helpers
 // =================================================================================================
 
-@private(file)
-newDefaultTempArena :: fn() -> Arena = Arena.withBacking(heap.asDyn(Allocator), DEFAULT_CHUNK_SIZE)
-
-@(private(file), static)
-defaultTempArena: ThreadLocal(Arena) = ThreadLocal(Arena).new(newDefaultTempArena)
-
-/// Returns a borrowed `Dyn(Allocator)` backed by the calling thread's default scratch [`Arena`].
+/// Returns a borrowed `Dyn(TempAllocator)` backed by the calling thread's default bump scratch arena.
 ///
-/// The arena is lazily initialized on first use per thread and automatically `@drop`ped when a
-/// thread spawned via [`std.thread.spawn`] exits.
-tempAllocator :: fn() -> Dyn(Allocator) {
-    p := defaultTempArena.getPtr()
-    return unsafe { p.*.asDyn(Allocator) }
-}
-
-/// Saves the current cursor of the calling thread's default scratch [`Arena`].
-tempMark :: fn() -> ArenaMark {
-    p := defaultTempArena.getPtr()
-    return unsafe { p.*.mark() }
-}
-
-/// Rewinds the calling thread's default scratch [`Arena`] back to [`saved`].
-tempRewind :: fn(saved: ArenaMark) {
-    p := defaultTempArena.getPtr()
-    unsafe { p.*.rewind(saved) }
-}
-
-/// Resets the calling thread's default scratch [`Arena`] in O(1), retaining chunks for reuse.
-tempReset :: fn() {
-    p := defaultTempArena.getPtr()
-    unsafe { p.*.reset() }
-}
-
-/// Returns the number of bytes currently allocated in the calling thread's default scratch [`Arena`].
-tempUsedBytes :: fn() -> usize {
-    p := defaultTempArena.getPtr()
-    return unsafe { p.*.usedBytes() }
-}
-
-/// Runs [`body`] with `context.allocator` and `context.tempAllocator` backed by the calling
-/// thread's default scratch [`Arena`], automatically rewinding to the saved [`ArenaMark`] on return.
+/// This is the same allocator installed in `Context.default().tempAllocator`.
 @inline
-tempScope :: fn(body: fn() -> $R) -> R {
-    saved := tempMark()
-    ta := tempAllocator()
-    context.tempAllocator = ta
-    context.allocator = ta
-    res := body()
-    tempRewind(saved)
-    return res
+tempAllocator :: fn() -> Dyn(TempAllocator) = defaultTemp.asDyn(TempAllocator)
+
+/// Saves the current cursor of `context.tempAllocator`.
+@inline
+tempMark :: fn() -> ArenaMark = context.tempAllocator.mark()
+
+/// Rewinds `context.tempAllocator` back to [`saved`].
+@inline
+tempRewind :: fn(saved: ArenaMark) {
+    context.tempAllocator.rewind(saved)
+}
+
+/// Resets `context.tempAllocator` in O(1), retaining chunks for reuse.
+@inline
+tempReset :: fn() {
+    context.tempAllocator.reset()
 }

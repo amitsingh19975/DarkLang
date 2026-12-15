@@ -290,3 +290,6 @@ kevent :: fn(
 @noexit
 @extern(libc, name = "arc4random_buf", cc = .c)
 arc4randomBuf :: fn(buf: Ptr(u8), nbytes: usize)
+
+/// `mmap` flag: anonymous memory not backed by a file (`MAP_ANON` on BSD).
+MAP_ANON :: 0x1000i32

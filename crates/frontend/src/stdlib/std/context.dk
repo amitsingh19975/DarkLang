@@ -47,10 +47,310 @@ use std.core.ptr.{ Ptr }
 use std.core.option.{ Option }
 use std.core.fmt.{ Text }
 use std.core.loc.{ Loc }
+use std.core.compiler.{ target, info }
+use std.core.mem.{ Align, copyNonOverlapping }
+use std.core.slice.{ Slice }
 use std.io.{ stderrWriter }
 use std.any.{ AnyView }
-use .allocator.{ Allocator }
+use .allocator.{ Allocator, HeapAllocator }
 use std.allocator.{ heap }
+raw :: use std.os.raw
+
+/// Saved cursor position inside a [`TempAllocator`] (such as [`std.arena.Arena`] or
+/// [`std.arena.FixedBufferArena`]), used with [`TempAllocator.rewind`].
+ArenaMark :: struct {
+    /// Index of the active chunk at the time the mark was taken (`0` for single-buffer arenas).
+    chunk: usize,
+    /// Byte offset inside that chunk at the time the mark was taken.
+    used: usize,
+}
+
+/// Scratch/temporary allocator trait refining [`Allocator`] with O(1) scope checkpoints
+/// (`mark`, `rewind`) and bulk reset (`reset`).
+///
+/// Because `TempAllocator` refines `Allocator`, any `Dyn(TempAllocator)` (such as
+/// `context.tempAllocator`) covariantly upcasts to `Dyn(Allocator)`.
+TempAllocator :: trait: Allocator {
+    /// Saves the allocator's current cursor so temporary allocations can be rolled back with `rewind`.
+    mark :: fn(in self) -> ArenaMark
+    /// Rewinds temporary allocations back to [`saved`].
+    rewind :: fn(inout self, saved: ArenaMark)
+    /// Resets all temporary allocations in O(1), retaining backing memory when supported.
+    reset :: fn(inout self)
+}
+
+extend HeapAllocator: TempAllocator {
+    @inline(.always)
+    mark :: fn(in self) -> ArenaMark {
+        _ = self
+        return .{ chunk = 0usize, used = 0usize }
+    }
+
+    @inline(.always)
+    rewind :: fn(inout self, saved: ArenaMark) {
+        _ = (self, saved)
+    }
+
+    @inline(.always)
+    reset :: fn(inout self) {
+        _ = self
+    }
+}
+
+// =================================================================================================
+// MARK: Thread-Local Virtual Reserve-and-Commit Scratch Arena (Context.default().tempAllocator)
+// =================================================================================================
+
+/// Virtual address space reserved per thread on first use (64 MiB — zero physical RAM until committed).
+@private(file)
+DEFAULT_TEMP_RESERVE: usize : 67108864usize
+
+/// Page-aligned commit step (64 KiB — a multiple of both 4 KiB and 16 KiB OS page sizes).
+@private(file)
+DEFAULT_TEMP_COMMIT_STEP: usize : 65536usize
+
+@(private(file), threadLocal)
+tlsTempBase: usize = 0usize
+
+@(private(file), threadLocal)
+tlsTempCommitted: usize = 0usize
+
+@(private(file), threadLocal)
+tlsTempUsed: usize = 0usize
+
+@private(file)
+@inline
+tempAlignUp :: fn(val: usize, step: usize) -> usize {
+    mask := step -% 1usize
+    return (val +% mask) & ~mask
+}
+
+@private(file)
+tempEnsureCommitted :: fn(needed: usize, at: Loc) -> bool {
+    #if target().isUnix() && info().linkLibc {
+        _ = at
+        if needed > DEFAULT_TEMP_RESERVE {
+            return false
+        }
+        if tlsTempBase == 0usize {
+            addr := unsafe {
+                raw.mmap(0usize, DEFAULT_TEMP_RESERVE, raw.PROT_NONE, raw.MAP_PRIVATE | raw.MAP_ANON, -1i32, 0i64)
+            }
+            if addr == usize.MAX || addr == 0usize {
+                return false
+            }
+            tlsTempBase = addr
+            tlsTempCommitted = 0usize
+            tlsTempUsed = 0usize
+        }
+        if needed <= tlsTempCommitted {
+            return true
+        }
+        targetCommit := tempAlignUp(needed, DEFAULT_TEMP_COMMIT_STEP)
+        if targetCommit > DEFAULT_TEMP_RESERVE {
+            targetCommit = DEFAULT_TEMP_RESERVE
+        }
+        delta := targetCommit -% tlsTempCommitted
+        rc := unsafe {
+            raw.mprotect(tlsTempBase +% tlsTempCommitted, delta, raw.PROT_READ | raw.PROT_WRITE)
+        }
+        if rc != 0i32 {
+            return false
+        }
+        tlsTempCommitted = targetCommit
+        return true
+    } else #if target().isWindows() {
+        _ = at
+        if needed > DEFAULT_TEMP_RESERVE {
+            return false
+        }
+        if tlsTempBase == 0usize {
+            addr := unsafe {
+                raw.VirtualAlloc(0usize, DEFAULT_TEMP_RESERVE, raw.MEM_RESERVE, raw.PAGE_NOACCESS)
+            }
+            if addr == 0usize {
+                return false
+            }
+            tlsTempBase = addr
+            tlsTempCommitted = 0usize
+            tlsTempUsed = 0usize
+        }
+        if needed <= tlsTempCommitted {
+            return true
+        }
+        targetCommit := tempAlignUp(needed, DEFAULT_TEMP_COMMIT_STEP)
+        if targetCommit > DEFAULT_TEMP_RESERVE {
+            targetCommit = DEFAULT_TEMP_RESERVE
+        }
+        delta := targetCommit -% tlsTempCommitted
+        res := unsafe {
+            raw.VirtualAlloc(tlsTempBase +% tlsTempCommitted, delta, raw.MEM_COMMIT, raw.PAGE_READWRITE)
+        }
+        if res == 0usize {
+            return false
+        }
+        tlsTempCommitted = targetCommit
+        return true
+    } else {
+        // Fallback for targets without OS virtual memory (e.g. WASI): single heap slab.
+        if needed <= tlsTempCommitted {
+            return true
+        }
+        if tlsTempBase != 0usize {
+            return false
+        }
+        cap := if needed > DEFAULT_TEMP_COMMIT_STEP { tempAlignUp(needed, DEFAULT_TEMP_COMMIT_STEP) } else { DEFAULT_TEMP_COMMIT_STEP }
+        h := heap.asDyn(Allocator)
+        bufOpt: Option([]u8) = h.alloc(cap, Align.fromBytes(16usize).unwrapOr(Align.one()), at)
+        match bufOpt {
+            .some(b) => {
+                tlsTempBase = b.asPtr().addr().to(usize)
+                tlsTempCommitted = b.len()
+                tlsTempUsed = 0usize
+                return true
+            },
+            .none => return false,
+        }
+    }
+}
+
+/// Releases the calling thread's reserved/committed virtual scratch arena back to the OS.
+///
+/// Called automatically when any thread spawned via `std.thread.spawn` exits.
+dropDefaultTempAllocator :: fn() {
+    base := tlsTempBase
+    committed := tlsTempCommitted
+    tlsTempBase = 0usize
+    tlsTempCommitted = 0usize
+    tlsTempUsed = 0usize
+    if base == 0usize {
+        return
+    }
+    #if target().isUnix() && info().linkLibc {
+        _ = committed
+        _ = unsafe { raw.munmap(base, DEFAULT_TEMP_RESERVE) }
+    } else #if target().isWindows() {
+        _ = committed
+        _ = unsafe { raw.VirtualFree(base, 0usize, raw.MEM_RELEASE) }
+    } else {
+        h := heap.asDyn(Allocator)
+        unsafe {
+            buf := Slice(u8).fromRaw(Ptr(u8).fromAddr(base.to(u64)), committed)
+            h.free(move buf, Align.fromBytes(16usize).unwrapOr(Align.one()))
+        }
+    }
+}
+
+/// Zero-sized handle to the calling thread's lazily reserved OS virtual-memory bump scratch arena.
+///
+/// Reserves virtual address space on first use with zero physical RAM cost (`mmap(PROT_NONE)` on
+/// POSIX, `VirtualAlloc(MEM_RESERVE)` on Windows) and commits 64 KiB pages on demand as memory
+/// is bumped. Used as `Context.default().tempAllocator`.
+DefaultTempAllocator :: struct {}
+
+extend DefaultTempAllocator: Allocator {
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        _ = self
+        if size == 0usize {
+            return .some(unsafe { Slice(u8).fromRaw(Ptr(u8).dangling(), 0usize) })
+        }
+        start := match align.alignUpChecked(tlsTempUsed) {
+            .some(s) => s,
+            .none => return .none,
+        }
+        if size > usize.MAX -% start {
+            return .none
+        }
+        end := start +% size
+        if end > tlsTempCommitted {
+            if !tempEnsureCommitted(end, at) {
+                return .none
+            }
+        }
+        tlsTempUsed = end
+        ptr := unsafe { Ptr(u8).fromAddr((tlsTempBase +% start).to(u64)) }
+        return .some(unsafe { Slice(u8).fromRaw(ptr, size) })
+    }
+
+    resize :: fn(
+        inout self,
+        buf: move []u8,
+        newSize: usize,
+        align: Align,
+        at: Loc = #loc,
+    ) -> move ([]u8, bool) {
+        oldLen := buf.len()
+        if newSize == 0usize {
+            self.free(move buf, align)
+            return (unsafe { Slice(u8).fromRaw(Ptr(u8).dangling(), 0usize) }, true)
+        }
+        if tlsTempBase != 0usize {
+            bufAddr := buf.asPtr().addr().to(usize)
+            if bufAddr >= tlsTempBase && bufAddr <= tlsTempBase +% tlsTempUsed {
+                start := bufAddr -% tlsTempBase
+                if start +% oldLen == tlsTempUsed {
+                    if newSize <= usize.MAX -% start {
+                        newEnd := start +% newSize
+                        if newEnd <= tlsTempCommitted || tempEnsureCommitted(newEnd, at) {
+                            tlsTempUsed = newEnd
+                            return (unsafe { Slice(u8).fromRaw(buf.asPtr(), newSize) }, true)
+                        }
+                    }
+                }
+            }
+        }
+        if newSize <= oldLen {
+            return (unsafe { Slice(u8).fromRaw(buf.asPtr(), newSize) }, true)
+        }
+        newOpt: Option([]u8) = self.alloc(newSize, align, at)
+        match newOpt {
+            .some(dst) => {
+                if oldLen > 0usize {
+                    unsafe { copyNonOverlapping(dst.asPtr(), buf.asPtr(), oldLen) }
+                }
+                return (dst, true)
+            },
+            .none => return (buf, false),
+        }
+    }
+
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        _ = (self, align)
+        if buf.len() == 0usize || tlsTempBase == 0usize {
+            return
+        }
+        bufAddr := buf.asPtr().addr().to(usize)
+        if bufAddr >= tlsTempBase && bufAddr <= tlsTempBase +% tlsTempUsed {
+            start := bufAddr -% tlsTempBase
+            if start +% buf.len() == tlsTempUsed {
+                tlsTempUsed = start
+            }
+        }
+    }
+}
+
+extend DefaultTempAllocator: TempAllocator {
+    @inline(.always)
+    mark :: fn(in self) -> ArenaMark {
+        _ = self
+        return .{ chunk = 0usize, used = tlsTempUsed }
+    }
+
+    @inline(.always)
+    rewind :: fn(inout self, saved: ArenaMark) {
+        _ = self
+        tlsTempUsed = if saved.used <= tlsTempCommitted { saved.used } else { tlsTempCommitted }
+    }
+
+    @inline(.always)
+    reset :: fn(inout self) {
+        _ = self
+        tlsTempUsed = 0usize
+    }
+}
+
+/// Immortal zero-sized [`DefaultTempAllocator`] instance backing `Context.default().tempAllocator`.
+defaultTemp :: DefaultTempAllocator.{}
 
 /// The program's own values that ride along with the context: a chain of views, newest first, each link a local of the
 /// block that added it, so it takes no heap and ends with that block.
@@ -212,8 +512,9 @@ Context :: struct {
     /// Scratch/temporary allocator for short-lived frame or scope allocations.
     ///
     /// Defaults to [`heap`]; override with [`std.arena.tempAllocator`] (per-thread bump arena)
-    /// or a local [`std.arena.Arena`] / [`std.arena.FixedBufferArena`].
-    tempAllocator: Dyn(Allocator),
+    /// or a local [`std.arena.Arena`] / [`std.arena.FixedBufferArena`]. Covariantly upcasts to
+    /// `Dyn(Allocator)` (e.g. `context.allocator = context.tempAllocator`).
+    tempAllocator: Dyn(TempAllocator),
     /// The program's own values: see [`UserData`].
     user: UserData,
     /// Where log messages go: see [`Logger`].
@@ -254,7 +555,7 @@ extend Context {
     default :: fn() -> Self {
         return .{
             allocator = heap.asDyn(Allocator),
-            tempAllocator = heap.asDyn(Allocator),
+            tempAllocator = defaultTemp.asDyn(TempAllocator),
             user = .{ value = .none, next = .none },
             logger = .{ write = writeLog, level = .info },
             panicHandler = ignorePanic,
@@ -273,6 +574,17 @@ extend Context {
 usingTemp :: fn(body: fn() -> $R) -> R {
     context.allocator = context.tempAllocator
     return body()
+}
+
+/// Runs [`body`] with `context.allocator` redirected to `context.tempAllocator` and rewinds
+/// `context.tempAllocator` back to its saved [`ArenaMark`] when [`body`] returns.
+@inline
+tempScope :: fn(body: fn() -> $R) -> R {
+    saved := context.tempAllocator.mark()
+    context.allocator = context.tempAllocator
+    res := body()
+    context.tempAllocator.rewind(saved)
+    return res
 }
 
 /// The current context: the one the running function was given, or the block's own after an assignment.

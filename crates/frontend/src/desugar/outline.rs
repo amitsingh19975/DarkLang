@@ -831,6 +831,7 @@ impl<'a> Desugarer<'a> {
             | Kind::ArrayElem { base: value, .. }
             | Kind::DynField { receiver: value, .. }
             | Kind::VTableMeta { vtable: value, .. }
+            | Kind::DynUpcast { source: value, .. }
             | Kind::IntHolds { val: value, .. } => self.prescan_arm(*value, st),
             Kind::SliceFromArray { array, .. } => array.is_none_or(|a| self.prescan_arm(a, st)),
             Kind::KeyPathGet { base, kp } => self.prescan_arm(*base, st) && self.prescan_arm(*kp, st),
@@ -1261,6 +1262,7 @@ impl<'a> Desugarer<'a> {
                 ops.push(CanonOp::VTableMeta(*slot, ty));
                 self.canonicalize_node(*vtable, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
+            Kind::DynUpcast { .. } => return None,
             Kind::IntHolds { ty_node, val } => {
                 ops.push(CanonOp::IntHolds(*ty_node, ty));
                 self.canonicalize_node(*val, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
@@ -1898,6 +1900,12 @@ impl<'a> Desugarer<'a> {
             Kind::VTableMeta { vtable, slot } => {
                 Kind::VTableMeta { vtable: self.clone_arm_into_child(*vtable, ctx)?, slot: *slot }
             }
+            Kind::DynUpcast { source, sub_trait, super_trait, slot } => Kind::DynUpcast {
+                source: self.clone_arm_into_child(*source, ctx)?,
+                sub_trait: *sub_trait,
+                super_trait: *super_trait,
+                slot: *slot,
+            },
             Kind::IntHolds { ty_node, val } => {
                 Kind::IntHolds { ty_node: *ty_node, val: self.clone_arm_into_child(*val, ctx)? }
             }

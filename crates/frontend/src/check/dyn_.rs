@@ -154,6 +154,34 @@ impl<'a> Checker<'a> {
         };
         // Check object safety of `Tr`
         let _ = self.require_vtable_layout(n, info.trait_entity)?;
+        // Covariant trait upcasting: if `expected` is borrowed `Dyn(Super)` and `concrete` is a
+        // `DynDispatch(Sub)` container where `Sub` refines `Super` (`B :: trait : A`), upcast via
+        // the supertrait vtable pointer slot in `VTable(Sub)`.
+        let is_default_borrowed_dyn = info.from_borrowed.is_some()
+            && matches!(
+                self.s.types.get(expected),
+                Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.dyn_ty
+            );
+        if is_default_borrowed_dyn
+            && let Some(src_info) = self.dyn_container_info_cached(concrete)?
+            && src_info.dyn_data.is_some()
+            && src_info.dyn_vtable.is_some()
+            && src_info.trait_entity != info.trait_entity
+        {
+            let sub_layout = self.require_vtable_layout(n, src_info.trait_entity)?;
+            if let Some(vs) = sub_layout.supers.iter().find(|s| s.trait_entity == info.trait_entity) {
+                self.side.set_dyn(
+                    n,
+                    DynInfo::Upcast {
+                        sub_trait: src_info.trait_entity,
+                        super_trait: info.trait_entity,
+                        slot: vs.slot,
+                        target_ty: expected,
+                    },
+                );
+                return Ok(true);
+            }
+        }
         // Check `concrete` satisfies `Tr`
         let ok = match self.satisfies(info.trait_entity, concrete)? {
             Some(b) => b,
@@ -461,7 +489,7 @@ impl<'a> Checker<'a> {
     }
 
     /// True if `base` is a mutable place (a local `Var`, an `inout`/`out` parameter, or field of one).
-    fn is_mutable_dyn_receiver(&self, mut base: NodeId) -> bool {
+    fn is_mutable_dyn_receiver(&mut self, mut base: NodeId) -> bool {
         let t = self.tree;
         loop {
             match t.kind(base) {
@@ -471,10 +499,19 @@ impl<'a> Checker<'a> {
                     let Some(at) = t.token(base) else { return false };
                     let id = self.tokens.get_identifier(at);
                     let Some(decl) = t.local(id, base) else {
-                        return matches!(
+                        if matches!(
                             self.side.res(base),
                             Resolution::Entity(e) if self.s.entities.get(e).kind == crate::units::entity::EntityKind::Variable
-                        );
+                        ) {
+                            return true;
+                        }
+                        if let crate::names::scope::Lookup::Found(ids) = self.lookup_module(id)
+                            && ids.len() == 1
+                            && self.s.entities.get(ids[0]).kind == crate::units::entity::EntityKind::Variable
+                        {
+                            return true;
+                        }
+                        return false;
                     };
                     return match t.kind(decl) {
                         K::Var => true,

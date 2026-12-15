@@ -810,6 +810,7 @@ impl<'a> FnCx<'a> {
                 | Kind::IntHolds { val: base, .. }
                 | Kind::DynField { receiver: base, .. }
                 | Kind::VTableMeta { vtable: base, .. }
+                | Kind::DynUpcast { source: base, .. }
                 | Kind::Union { value: base, .. } => {
                     scan(fx, *base, in_nested_cf, candidates, forbidden);
                 }

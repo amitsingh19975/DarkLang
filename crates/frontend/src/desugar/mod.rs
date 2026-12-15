@@ -1946,7 +1946,10 @@ impl<'a> Desugarer<'a> {
             K::Index | K::Call | K::Postfix => {
                 let expr = if cur == n
                     && (self.side.view_coerce(cur).is_some()
-                        || matches!(self.side.dyn_op(cur), Some(crate::check::side::DynInfo::Coerce { .. })))
+                        || matches!(
+                            self.side.dyn_op(cur),
+                            Some(crate::check::side::DynInfo::Coerce { .. } | crate::check::side::DynInfo::Upcast { .. })
+                        ))
                 {
                     self.expr_raw(cur)?
                 } else {
@@ -2112,7 +2115,10 @@ impl<'a> Desugarer<'a> {
             K::Index | K::Call | K::Postfix => {
                 let expr = if cur == n
                     && (self.side.view_coerce(cur).is_some()
-                        || matches!(self.side.dyn_op(cur), Some(crate::check::side::DynInfo::Coerce { .. })))
+                        || matches!(
+                            self.side.dyn_op(cur),
+                            Some(crate::check::side::DynInfo::Coerce { .. } | crate::check::side::DynInfo::Upcast { .. })
+                        ))
                 {
                     self.expr_raw(cur).ok()?
                 } else {

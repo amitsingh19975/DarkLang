@@ -1600,6 +1600,10 @@ impl<'a> FnCx<'a> {
             }
             Kind::WitnessLayout { concrete, align } => self.lower_witness_layout(lw, b, at, *concrete, *align),
             Kind::VTableMeta { vtable, slot } => self.lower_vtable_meta(lw, b, source, at, *vtable, *slot),
+            Kind::DynUpcast { source: src, sub_trait, slot, .. } => {
+                let cty = self.concrete(ty);
+                self.lower_dyn_upcast(lw, b, source, at, *src, *sub_trait, *slot, cty)
+            }
             Kind::MemberDropThunk { drop_node } => self.lower_member_drop_thunk(lw, b, at, *drop_node),
             Kind::DropFn { ty_node } => self.lower_drop_fn(lw, b, at, *ty_node),
             Kind::Unreachable => {

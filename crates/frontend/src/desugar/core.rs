@@ -497,6 +497,8 @@ pub enum Kind {
     KeyPathSet { place: Place, kp: CoreId, value: CoreId },
     /// Dynamic coercion of a concrete value into a container conforming to `FromDyn(Tr)` / `FromDynOwned(Tr)`.
     MakeDyn { source: DynSource, concrete: TypeId, trait_entity: EntityId, owned: bool },
+    /// Covariant trait upcast from a `DynDispatch(Sub)` container to borrowed `Dyn(Super)`.
+    DynUpcast { source: CoreId, sub_trait: EntityId, super_trait: EntityId, slot: u32 },
     /// Virtual method dispatch through a container conforming to `DynDispatch(Tr)`.
     DynCall { receiver: CoreId, trait_entity: EntityId, slot: u32, args: CoreRange },
     /// Virtual field read through a container conforming to `DynDispatch(Tr)`.

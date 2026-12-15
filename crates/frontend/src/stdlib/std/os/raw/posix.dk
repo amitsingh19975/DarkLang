@@ -1050,3 +1050,42 @@ tcsetattr :: fn(fd: i32, optionalActions: i32, termios: Ptr(u8)) -> i32
 @noexit
 @extern(libc, name = "cfmakeraw", cc = .c)
 cfmakeraw :: fn(termios: Ptr(u8))
+
+/// `mmap` / `mprotect` page protection: no access (`PROT_NONE`).
+PROT_NONE :: 0i32
+
+/// `mmap` / `mprotect` page protection: readable (`PROT_READ`).
+PROT_READ :: 1i32
+
+/// `mmap` / `mprotect` page protection: writable (`PROT_WRITE`).
+PROT_WRITE :: 2i32
+
+/// `mmap` flag: private copy-on-write mapping (`MAP_PRIVATE`).
+MAP_PRIVATE :: 2i32
+
+/// Maps virtual memory pages from the OS (`mmap`), returning `usize.MAX` (`MAP_FAILED`) on error.
+///
+/// > [!SAFETY]
+/// > Caller must respect the requested protection flags and release the mapping with [`munmap`].
+@unsafe
+@noexit
+@extern(libc, name = "mmap", cc = .c)
+mmap :: fn(addr: usize, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize
+
+/// Changes page protection flags on [`len`] bytes starting at [`addr`] (`mprotect`).
+///
+/// > [!SAFETY]
+/// > [`addr`] must be page-aligned and point into a valid OS mapping of at least [`len`] bytes.
+@unsafe
+@noexit
+@extern(libc, name = "mprotect", cc = .c)
+mprotect :: fn(addr: usize, len: usize, prot: i32) -> i32
+
+/// Releases [`len`] bytes of mapped virtual memory starting at [`addr`] (`munmap`).
+///
+/// > [!SAFETY]
+/// > [`addr`] must be a valid mapping returned by [`mmap`] and no live references may remain.
+@unsafe
+@noexit
+@extern(libc, name = "munmap", cc = .c)
+munmap :: fn(addr: usize, len: usize) -> i32

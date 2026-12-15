@@ -132,6 +132,14 @@ pub enum DynInfo {
         target_ty: TypeId,
         owned: bool,
     },
+    /// Covariant trait upcast from a `DynDispatch(Sub)` container (e.g. `Dyn(Sub)` or `OwnedDyn(Sub)`)
+    /// to borrowed `Dyn(Super)` where `Sub` refines `Super` (`Sub :: trait : Super`).
+    Upcast {
+        sub_trait: EntityId,
+        super_trait: EntityId,
+        slot: u32,
+        target_ty: TypeId,
+    },
     /// No-op `.asDyn(...)` on a receiver that already has the target dynamic container type (`d: Dyn(Tr) = d.asDyn()`).
     Identity,
     /// Virtual method call `d.foo(args...)` on a `DynDispatch(Tr)` container.
