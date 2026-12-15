@@ -1192,6 +1192,8 @@ struct Builder<'c, 'm> {
     func_entry: Option<MlirBlock>,
     /// Next insertion index at the start of `func_entry` so consecutive `in_entry` ops stay in emission order.
     func_entry_pos: usize,
+    /// Memoized DIL `TypeId` → `MlirType` conversions (avoids re-walking deeply nested structs).
+    ty_cache: std::cell::RefCell<FastMap<TypeId, Type<'c>>>,
 }
 
 type Fix<'c> = Vec<(String, Attribute<'c>)>;
@@ -1253,6 +1255,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             partial: false,
             func_entry: None,
             func_entry_pos: 0,
+            ty_cache: std::cell::RefCell::new(FastMap::default()),
         }
     }
 
@@ -1301,8 +1304,19 @@ impl<'c, 'm> Builder<'c, 'm> {
 
     // ── types ───────────────────────────────────────────────────────────────────────────────────────────────────
     fn ty(&self, id: TypeId) -> Result<Type<'c>, String> {
+        if let Some(&cached) = self.ty_cache.borrow().get(&id) {
+            return Ok(cached);
+        }
+        let orig_id = id;
         // the types are the IR's own: the dialects write them as MLIR does (`ptr` is `ptr`)
         let id = self.types.convert(id);
+        if id != orig_id {
+            let cached = self.ty_cache.borrow().get(&id).copied();
+            if let Some(cached) = cached {
+                self.ty_cache.borrow_mut().insert(orig_id, cached);
+                return Ok(cached);
+            }
+        }
         let Some(ty) = self.dil.get_type(id.base()).cloned() else {
             return Err("a type that is not there".into());
         };
@@ -1315,7 +1329,7 @@ impl<'c, 'm> Builder<'c, 'm> {
                 Dim::Param(_) => Ok(i64::MIN),
             }
         };
-        Ok(match ty {
+        let result: Type<'c> = match ty {
             DilType::Integer(n) => IntegerType::new(self.ctx, n).into(),
             DilType::Float(FloatKind::F16) => Type::float16(self.ctx),
             // LLVM's SystemZ backend cannot select the rounding to bf16 (`fp_to_bf16`) and its failure ends the process, so there a function with
@@ -1474,7 +1488,13 @@ impl<'c, 'm> Builder<'c, 'm> {
                 crate::gen_dialect::array(self.ctx, length, self.ty(elem)?)
             }
             other => return Err(format!("the type {other:?}")),
-        })
+        };
+        let mut cache = self.ty_cache.borrow_mut();
+        cache.insert(orig_id, result);
+        if id != orig_id {
+            cache.insert(id, result);
+        }
+        Ok(result)
     }
 
     /// The element type of a shaped type.

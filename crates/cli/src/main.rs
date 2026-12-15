@@ -1424,10 +1424,11 @@ fn run_frontend(args: &Args) {
                 std::process::exit(1);
             }
         } else if !args.dump_ir {
-            // Run fast O(N) Result Location Semantics (SRET + copy elision) even in debug/dev runs so
-            // large nested structs (e.g. SwiftUI-style `some View` trees) never copy multi-KB aggregates by value.
+            // Run fast O(N) Result Location Semantics + symbol DCE even in debug/dev runs so
+            // large nested structs never copy multi-KB aggregates by value.
             let mut pipeline = Pipeline::new(dark_lang_dil::parser::pass::PassTarget::Module);
             pipeline.add(dark_lang_dil::parser::passes::RlsPass);
+            pipeline.add(dark_lang_dil::parser::passes::SymbolDcePass::default());
             let mut manager = PassManager::new();
             manager.set_pipeline(pipeline);
             let codes = dark_lang_diagnostics::code_registry();
@@ -1448,7 +1449,7 @@ fn run_frontend(args: &Args) {
                 || args.jit_eager
                 || args.check_memory;
             if use_runner {
-                use dark_lang_debugger::tool::{Job, Mode, PanicFormat, parse_value, run_source_with};
+                use dark_lang_debugger::tool::{Job, Mode, PanicFormat, parse_value, run_built_with};
                 let mode = if args.native {
                     Mode::Native
                 } else if args.diff {
@@ -1477,15 +1478,14 @@ fn run_frontend(args: &Args) {
                     PanicArg::Short => PanicFormat::Short,
                 };
                 let level = if args.release { args.opt.max(3) } else { args.opt };
-                // the runner reads the program from text, which names the front end's sources by number
+                // hand down the front end's source/span mappers for diagnostics and stack traces
                 lowered.built.ctx.extension::<dark_lang_dil::parser::ir::source::SourceRegistry>().hand_down();
                 lowered.built.ctx.extension::<dark_lang_dil::parser::report::MapperSlot>().hand_down();
-                let text = lowered.built.text();
                 let entry = lowered.roots.swap_remove(0).1;
-                drop(lowered);
+                let built = lowered.built;
                 release_front_end(fe);
-                let result = run_source_with(
-                    text,
+                let result = run_built_with(
+                    built,
                     Job {
                         file: args.input.clone(),
                         imports: args.imports.clone(),

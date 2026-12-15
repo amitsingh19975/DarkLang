@@ -66,6 +66,8 @@ pub struct Writer<'a> {
     output: &'a mut dyn fmt::Write,
     indent: usize,
     options: DumpOptions,
+    type_aliases: std::collections::HashMap<TypeId, usize>,
+    expanding_alias: Option<TypeId>,
 }
 
 impl<'a> Writer<'a> {
@@ -83,6 +85,8 @@ impl<'a> Writer<'a> {
             output,
             indent: 0,
             options,
+            type_aliases: std::collections::HashMap::new(),
+            expanding_alias: None,
         }
     }
 
@@ -110,12 +114,159 @@ impl<'a> Writer<'a> {
     }
 
     pub fn write_module(&mut self, ctx: &Context, module: &Module) -> fmt::Result {
+        if !self.options.mlir {
+            self.emit_structural_type_aliases(ctx, module)?;
+        }
         self.write_capture_tables(module)?;
         for op in module.block_ops(module.module_block()) {
             self.write_top_level_op(ctx, module, op)?;
             self.output.write_char('\n')?;
         }
 
+        Ok(())
+    }
+
+    /// Hoists large repeated structural `struct<...>` types into top-level `!sN = struct<...>`
+    /// aliases so deeply nested generic/opaque types don't blow up DIL text size exponentially.
+    fn emit_structural_type_aliases(&mut self, ctx: &Context, module: &Module) -> fmt::Result {
+        use std::collections::{HashMap, HashSet};
+
+        fn collect_attr_types(ctx: &Context, attr: AttrId, counts: &mut HashMap<TypeId, usize>) {
+            let Some(val) = ctx.get_attr(attr) else { return };
+            collect_attr_value_types(ctx, val, counts);
+        }
+        fn collect_attr_value_types(ctx: &Context, val: &AttrValue, counts: &mut HashMap<TypeId, usize>) {
+            match val {
+                AttrValue::Type(ty, _) => {
+                    *counts.entry(*ty).or_insert(0) += 1;
+                }
+                AttrValue::Typed { value, ty, .. } => {
+                    *counts.entry(*ty).or_insert(0) += 1;
+                    collect_attr_types(ctx, *value, counts);
+                }
+                AttrValue::List(items, _) => {
+                    for item in items {
+                        collect_attr_value_types(ctx, item, counts);
+                    }
+                }
+                AttrValue::Dict(items, _) => {
+                    for &(_, v) in items {
+                        collect_attr_types(ctx, v, counts);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut roots: HashMap<TypeId, usize> = HashMap::new();
+        for (_, v) in module.values.iter() {
+            *roots.entry(v.ty).or_insert(0) += 1;
+        }
+        for (_, op) in module.ops.iter() {
+            if op.attrs.is_valid() {
+                collect_attr_types(ctx, op.attrs, &mut roots);
+            }
+        }
+
+        // Compute structural node count for each referenced type (memoized, capped).
+        fn complexity(ctx: &Context, id: TypeId, memo: &mut HashMap<TypeId, usize>, depth: usize) -> usize {
+            if let Some(&c) = memo.get(&id) {
+                return c;
+            }
+            if depth > 128 {
+                return 1000;
+            }
+            let c = match ctx.get_type(id) {
+                Some(Type::Struct { fields, .. }) => {
+                    let mut sum = 1usize;
+                    for f in fields {
+                        sum = sum.saturating_add(complexity(ctx, f.ty, memo, depth + 1)).min(1000);
+                    }
+                    sum
+                }
+                Some(Type::Array { elem, .. } | Type::Vector { elem, .. } | Type::Memref { elem, .. } | Type::Tensor { elem, .. }) => {
+                    1usize.saturating_add(complexity(ctx, *elem, memo, depth + 1)).min(1000)
+                }
+                Some(Type::Func(sig)) => {
+                    let mut sum = 1usize;
+                    for &t in sig.inputs.iter().chain(sig.outputs.iter()) {
+                        sum = sum.saturating_add(complexity(ctx, t, memo, depth + 1)).min(1000);
+                    }
+                    sum
+                }
+                _ => 1,
+            };
+            memo.insert(id, c);
+            c
+        }
+
+        // Count total occurrences of every struct sub-type across all roots.
+        let mut memo: HashMap<TypeId, usize> = HashMap::new();
+        let mut struct_counts: HashMap<TypeId, usize> = HashMap::new();
+        let mut order: Vec<TypeId> = Vec::new();
+        let mut visited: HashSet<TypeId> = HashSet::new();
+
+        fn visit_postorder(
+            ctx: &Context,
+            id: TypeId,
+            weight: usize,
+            memo: &mut HashMap<TypeId, usize>,
+            struct_counts: &mut HashMap<TypeId, usize>,
+            visited: &mut HashSet<TypeId>,
+            order: &mut Vec<TypeId>,
+        ) {
+            if let Some(Type::Struct { .. }) = ctx.get_type(id) {
+                *struct_counts.entry(id).or_insert(0) += weight;
+            }
+            if !visited.insert(id) {
+                return;
+            }
+            match ctx.get_type(id) {
+                Some(Type::Struct { fields, .. }) => {
+                    for f in fields {
+                        visit_postorder(ctx, f.ty, 1, memo, struct_counts, visited, order);
+                    }
+                    let _ = complexity(ctx, id, memo, 0);
+                    order.push(id);
+                }
+                Some(Type::Array { elem, .. } | Type::Vector { elem, .. } | Type::Memref { elem, .. } | Type::Tensor { elem, .. }) => {
+                    visit_postorder(ctx, *elem, 1, memo, struct_counts, visited, order);
+                }
+                Some(Type::Func(sig)) => {
+                    for &t in sig.inputs.iter().chain(sig.outputs.iter()) {
+                        visit_postorder(ctx, t, 1, memo, struct_counts, visited, order);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut root_list: Vec<(TypeId, usize)> = roots.into_iter().collect();
+        root_list.sort_by_key(|(id, _)| id.value());
+        for (id, weight) in root_list {
+            visit_postorder(ctx, id, weight, &mut memo, &mut struct_counts, &mut visited, &mut order);
+        }
+
+        let mut emitted = Vec::new();
+        for id in order {
+            let c = memo.get(&id).copied().unwrap_or(1);
+            let cnt = struct_counts.get(&id).copied().unwrap_or(0);
+            // Only alias large nested structs (>= 16 nodes repeated, or >= 32 nodes anywhere)
+            // so small structs stay inline and readable.
+            if (c >= 16 && cnt >= 2) || c >= 32 {
+                let idx = emitted.len();
+                self.type_aliases.insert(id, idx);
+                emitted.push((id, idx));
+            }
+        }
+
+        for (id, idx) in emitted {
+            write!(self.output, "!s{idx} = ")?;
+            self.expanding_alias = Some(id);
+            self.write_type(ctx, module, id)?;
+            self.expanding_alias = None;
+            self.output.write_char('\n')?;
+        }
         Ok(())
     }
 
@@ -873,6 +1024,11 @@ impl<'a> Writer<'a> {
     }
 
     pub fn write_type(&mut self, ctx: &Context, module: &Module, id: TypeId) -> fmt::Result {
+        if self.expanding_alias != Some(id)
+            && let Some(&idx) = self.type_aliases.get(&id)
+        {
+            return write!(self.output, "!s{idx}");
+        }
         let Some(ty) = ctx.get_type(id) else {
             return write!(self.output, "<invalid type {}>", id.value());
         };

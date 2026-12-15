@@ -1578,29 +1578,64 @@ impl Tiering {
         // Always install the native guard so `exit`, `_exit`, `abort`, `cf.panic`, and memory checks
         // trap cleanly back to the VM call instead of terminating the host compiler process.
         crate::guard::install();
-        // Compile once here to discover functions and hand the result straight to the worker.
-        let probe = program.compile_beside_vm(policy.check)?;
-        let mut functions = Vec::new();
-        let mut forced = Vec::new();
-        for op in probe.module.block_ops(probe.module.module_block()) {
-            let data = probe.module.op(op);
-            // a function of any dialect that has a type of one (`func.func`, and `wasmssa.func` or `spirv.func`, which are lowered to it)
-            let defined = ir_attr(&probe.ctx, &probe.module, op, "function_type").is_some()
-                && data
-                    .regions
-                    .iter()
-                    .any(|&r| !probe.module.region(r).blocks.is_empty());
-            if !defined {
-                continue;
+        // Discover defined functions cheaply without running the full 25-pass MLIR pipeline on startup.
+        // Only fall back to eager `compile_beside_vm` when the module has nested `builtin.module` ops
+        // that require `flatten-modules` to discover top-level symbol names.
+        let scan_module = |ctx: &dark_lang_dil::parser::ir::context::Context,
+                           module: &dark_lang_dil::parser::ir::module::Module|
+         -> Result<(Vec<(String, FuncId)>, Vec<FuncId>), String> {
+            let mut functions = Vec::new();
+            let mut forced = Vec::new();
+            for op in module.block_ops(module.module_block()) {
+                let data = module.op(op);
+                let defined = ir_attr(ctx, module, op, "function_type").is_some()
+                    && data
+                        .regions
+                        .iter()
+                        .any(|&r| !module.region(r).blocks.is_empty());
+                if !defined {
+                    continue;
+                }
+                let name = module.get_ident(data.sym_name).to_owned();
+                let id = runtime.declare_function(&name)?;
+                if ir_attr(ctx, module, op, "force-jit").is_some() {
+                    forced.push(id);
+                }
+                functions.push((name, id));
             }
-            let name = probe.module.get_ident(data.sym_name).to_owned();
-            let id = runtime.declare_function(&name)?;
-            if ir_attr(&probe.ctx, &probe.module, op, "force-jit").is_some() {
-                forced.push(id);
+            Ok((functions, forced))
+        };
+        let has_nested_modules = |module: &dark_lang_dil::parser::ir::module::Module| -> bool {
+            module.block_ops(module.module_block()).any(|op| {
+                matches!(
+                    module.get_string(module.op(op).name),
+                    "builtin.module" | "module"
+                )
+            })
+        };
+        let (functions, forced, precompiled) = match &program {
+            crate::frontend::Program::Built(built) if !has_nested_modules(&built.module) => {
+                let (functions, forced) = scan_module(&built.ctx, &built.module)?;
+                (functions, forced, None)
             }
-            functions.push((name, id));
-        }
-        let precompiled = Some(probe);
+            crate::frontend::Program::Text(text) => {
+                let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
+                let module = dark_lang_dil::vm::parse_module(&ctx, text, "<input>")?;
+                if !has_nested_modules(&module) {
+                    let (functions, forced) = scan_module(&ctx, &module)?;
+                    (functions, forced, None)
+                } else {
+                    let probe = program.compile_beside_vm(policy.check)?;
+                    let (functions, forced) = scan_module(&probe.ctx, &probe.module)?;
+                    (functions, forced, Some(probe))
+                }
+            }
+            _ => {
+                let probe = program.compile_beside_vm(policy.check)?;
+                let (functions, forced) = scan_module(&probe.ctx, &probe.module)?;
+                (functions, forced, Some(probe))
+            }
+        };
 
         static ONCE: std::sync::Once = std::sync::Once::new();
         // SAFETY: `wait_for_the_jit` is a plain function that takes no locks the process holds
@@ -1986,14 +2021,15 @@ fn worker(
     profiles: Arc<Profiles>,
     precompiled: Option<crate::frontend::Compiled>,
 ) {
-    // built as soon as the thread starts, while the VM runs the program: the first request finds the JIT ready (a failure to build fails every request the same way)
-    let mut native: Result<Native, String> =
-        build_native(jit, &source, level, check, precompiled);
+    // Initialize MLIR/ORC lazily on the first actual JIT request so programs whose functions stay
+    // cold in the VM pay zero MLIR/LLVM compilation overhead.
+    let mut precompiled = precompiled;
+    let mut native: Option<Result<Native, String>> = None;
     let mut queue = Queue::default();
     let mut counted = 0usize;
     loop {
         // the functions to be made again are work too: whoever waits for the JIT to be idle waits for them
-        if let Ok(native) = native.as_ref() {
+        if let Some(Ok(native)) = native.as_ref() {
             if native.upgrades_queued > counted {
                 *shared.pending.lock().expect("not poisoned") += native.upgrades_queued - counted;
                 counted = native.upgrades_queued;
@@ -2002,7 +2038,7 @@ fn worker(
         // everything asked for so far is ranked, and the hottest is compiled next; when nothing is waiting,
         // immediately process any queued background upgrades or sleep until a new request arrives.
         if queue.is_empty() {
-            let has_upgrades = native.as_ref().is_ok_and(|n| {
+            let has_upgrades = native.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|n| {
                 !n.upgrades.is_empty()
                     || !n.spec_upgrades.is_empty()
                     || !n.osr_upgrades.is_empty()
@@ -2012,7 +2048,7 @@ fn worker(
                 match requests.try_recv() {
                     Ok(asked) => queue.push(asked.priority, asked.request),
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        if let Ok(native) = native.as_mut() {
+                        if let Some(Ok(native)) = native.as_mut() {
                             let Some(_busy) = Compiling::start() else { break };
                             native.upgrade(&runtime, &shared);
                         }
@@ -2020,11 +2056,17 @@ fn worker(
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                 }
+            } else if native.is_none() {
+                // Nothing compiled yet: block cleanly until the first request or shutdown.
+                match requests.recv() {
+                    Ok(asked) => queue.push(asked.priority, asked.request),
+                    Err(_) => break,
+                }
             } else {
                 match requests.recv_timeout(Duration::from_millis(50)) {
                     Ok(asked) => queue.push(asked.priority, asked.request),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        if let Ok(native) = native.as_mut() {
+                        if let Some(Ok(native)) = native.as_mut() {
                             let Some(_busy) = Compiling::start() else { break };
                             native.review(&runtime, &shared);
                         }
@@ -2034,13 +2076,19 @@ fn worker(
                 }
             }
         }
-        while let Ok(asked) = requests.try_recv() {
-            queue.push(asked.priority, asked.request);
+        loop {
+            match requests.try_recv() {
+                Ok(asked) => queue.push(asked.priority, asked.request),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+            }
         }
         let Some(request) = queue.pop(&runtime) else {
             continue;
         };
         let Some(_busy) = Compiling::start() else { break };
+        let native_ref = native
+            .get_or_insert_with(|| build_native(jit.clone(), &source, level, check, precompiled.take()));
         let id = match request {
             Request::Func(id) => {
                 // built without its rare blocks already: that is the native code it has
@@ -2051,7 +2099,7 @@ fn worker(
                 id
             }
             Request::Deopt(job) => {
-                if let Ok(native) = native.as_mut() {
+                if let Ok(native) = native_ref.as_mut() {
                     if let Ok((id, positions)) = native.compile_deopt(&runtime, &job) {
                         shared.deopted.insert(id, positions);
                     }
@@ -2061,7 +2109,7 @@ fn worker(
             }
             Request::Osr(job) => {
                 let key = (job.function.clone(), job.header);
-                let state = match native.as_mut() {
+                let state = match native_ref.as_mut() {
                     Err(why) => OsrState::Failed(why.clone()),
                     Ok(native) => match native.prepare_osr(&job) {
                         Err(why) => OsrState::Failed(why),
@@ -2100,7 +2148,7 @@ fn worker(
                 continue;
             }
         };
-        let outcome = match native.as_mut() {
+        let outcome = match native_ref.as_mut() {
             Err(why) => Outcome::Failed(why.clone()),
             Ok(native) => match names.get(&id) {
                 None => Outcome::Failed("not a function of the program".into()),
@@ -2119,7 +2167,7 @@ fn worker(
             },
         };
         // (the functions this one's module made are work before the request is done: a waiter must not see the JIT idle in between)
-        if let Ok(native) = native.as_ref() {
+        if let Ok(native) = native_ref.as_ref() {
             if native.upgrades_queued > counted {
                 *shared.pending.lock().expect("not poisoned") += native.upgrades_queued - counted;
                 counted = native.upgrades_queued;

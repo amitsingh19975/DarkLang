@@ -352,6 +352,52 @@ pub fn run_source_with(source: String, job: Job, format: PanicFormat) -> Result<
     run_job_source(source, job)
 }
 
+/// Runs a pre-built in-memory DIL module directly through the VM / tiered JIT runner without
+/// serializing to text and re-parsing. Falls back to text only for `--native`, `--diff`, and `--debug`.
+pub fn run_built_with(
+    built: dark_lang_dil::builder::Built,
+    job: Job,
+    format: PanicFormat,
+) -> Result<(), Failure> {
+    SHORT_PANIC.store(
+        format == PanicFormat::Short,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    if job.mode == Mode::Run {
+        let has_gpu_launch = built
+            .module
+            .ops
+            .iter()
+            .any(|(_, op)| built.module.get_string(op.name) == "gpu.launch");
+        #[cfg(feature = "jit")]
+        if job.tier && !has_gpu_launch {
+            return run_tiered_built(
+                &job.file,
+                built,
+                &job.function,
+                &job.args,
+                job.level,
+                job.eager,
+                job.memory,
+            );
+        }
+        let vm = Vm::new();
+        job.memory.apply(&vm);
+        host_functions(&vm)?;
+        install_assembler(&vm, None);
+        vm.add_built_named(&built, &job.file)?;
+        let result = vm.call_traced(&job.function, &job.args).map_err(|e| {
+            vm.set_leak_report(false);
+            stopped(&vm, &e)
+        })?;
+        println!("{}({:?}) = {:?}", job.function, job.args, result);
+        return Ok(job.memory.finish(&vm)?);
+    }
+    let text = built.text();
+    drop(built);
+    run_job_source(text, job)
+}
+
 /// The program of `file` with the modules it imports (`--import ALIAS=PATH`) made part of it, as one source: what every way of running a program here takes.
 fn unit_source(file: &str, source: &str, imports: &[String]) -> Result<String, String> {
     use dark_lang_dil::parser::ir::{context::Context, dilm::import_module, dumper::Writer};
@@ -644,6 +690,51 @@ fn native_run(
         println!("(Enter to run again, q to quit)");
     }
     Ok(())
+}
+
+/// `Mode::Run` with the JIT on a pre-built in-memory DIL module (no text serialization or re-parse).
+#[cfg(feature = "jit")]
+fn run_tiered_built(
+    file: &str,
+    built: dark_lang_dil::builder::Built,
+    function: &str,
+    args: &[Value],
+    level: u8,
+    eager: bool,
+    memory: MemoryMode,
+) -> Result<(), Failure> {
+    use std::sync::Arc;
+    let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    memory.apply(&vm);
+    host_functions(&vm)?;
+    install_assembler(&vm, None);
+    vm.add_built_named(&built, file)?;
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(
+        runtime,
+        &built,
+        dark_lang_mlir::tier::Policy {
+            level,
+            check: memory.check,
+            ..Default::default()
+        },
+    )?);
+    drop(built);
+    if eager {
+        for (_, id) in tiering.functions().to_vec() {
+            tiering.request(id);
+        }
+        tiering.wait_idle(std::time::Duration::from_secs(120));
+    }
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    let result = vm.call_traced(function, args).map_err(|e| {
+        vm.set_leak_report(false);
+        stopped(&vm, &e)
+    })?;
+    println!("{function}({args:?}) = {result:?}");
+    Ok(memory.finish(&vm)?)
 }
 
 /// `Mode::Run` with the JIT: functions that are called a lot and loops that run a lot move into native code while the program runs.
