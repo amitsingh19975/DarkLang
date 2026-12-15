@@ -9,8 +9,9 @@
 
 use .base
 use .ops
-use .range.{ Range, RangeInclusive, RangeFull, RangeFrom, RangeTo, RangeToInclusive }
+use .range.{ Range, RangeInclusive, RangeFull, RangeFrom, RangeTo, RangeToInclusive, Step, AxisSlice }
 use .trait.{ Access }
+use .view.{ View }
 
 /// Positional indexing by [`Index.Rank`] `usize` coordinates (`a[i]`, `a[i] = v`, `m[r, c]`, `m[...coords]`).
 ///
@@ -40,6 +41,17 @@ RangeIndex :: trait {
 
     /// Returns a zero-copy view covering `[start, end)`.
     sliceRange :: fn(in self, start: usize, end: usize) -> Self.Output
+}
+
+/// Multi-axis strided slicing (`t[.., ..4]`, `t[.., ..4, 5.., 0..4:2]`) for tensors of rank >= 2.
+MultiRangeIndex :: trait {
+    /// Strided view type returned by multi-axis slicing.
+    StridedOutput: type
+    /// Number of axes sliced (matches the tensor's rank, >= 2).
+    Axes: usize
+
+    /// Returns a zero-copy strided view covering the given per-axis [`AxisSlice`] specs.
+    sliceAxes :: fn(in self, ...[Self.Axes] axes: AxisSlice) -> Self.StridedOutput
 }
 
 /// Subscript read operator (`item[i]` or `item[i, j]`) dispatching to [`Index.index`] with `.in`.
@@ -97,3 +109,10 @@ RangeIndex :: trait {
     item: in some RangeIndex,
     r: RangeFrom(usize),
 ) -> item.Type.Output = item.sliceRange(r.start, item.sliceLen())
+
+/// Multi-axis strided range subscript (`t[.., ..4]`, `t[.., ..4, 5.., 0..4:2]`).
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some MultiRangeIndex,
+    ...[item.Type.Axes] axes: AxisSlice,
+) -> item.Type.StridedOutput = item.sliceAxes(...axes)

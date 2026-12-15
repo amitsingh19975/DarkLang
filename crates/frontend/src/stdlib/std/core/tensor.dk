@@ -478,3 +478,218 @@ extend TensorView($T, $Dims): Index {
         return unsafe { self.asPtr().add(flat).* }
     }
 }
+
+/// A non-owning strided multi-dimensional view produced by multi-axis or stepped slicing
+/// (e.g. `t[.., ..4]`, `t[.., ..4, 5.., 0..4:2]`, `arr[..:2]`).
+///
+/// Implements [`Shaped`], [`Index`], and [`MultiRangeIndex`] so elements can be read,
+/// mutated (`v[i, j] = x`), iterated (`for x in v`), re-sliced, or offloaded to GPU.
+StridedTensorView :: struct($T: type, $Rank: usize): ~Send {
+    @private(file)
+    base: Ptr(T),
+    @private(file)
+    dims: [Rank]usize,
+    @private(file)
+    strides: [Rank]usize,
+}
+
+extend StridedTensorView($T, $Rank): Sync where Sync(T) {}
+
+extend StridedTensorView($T, $Rank) {
+    /// Returns the compile-time rank.
+    @inline(.always)
+    rank :: fn(self) -> usize = Rank
+
+    /// Returns the extent along [`axis`].
+    @inline
+    dim :: fn(self, axis: usize) -> usize {
+        assert(axis < Rank, "StridedTensorView.dim: axis out of bounds")
+        return self.dims[axis]
+    }
+
+    /// Returns the element stride along [`axis`].
+    @inline
+    stride :: fn(self, axis: usize) -> usize {
+        assert(axis < Rank, "StridedTensorView.stride: axis out of bounds")
+        return self.strides[axis]
+    }
+
+    /// Returns the total number of elements (`d0 * d1 * ...`).
+    @inline
+    len :: fn(self) -> usize {
+        total: usize = 1
+        for k in 0usize..Rank {
+            total = total * self.dims[k]
+        }
+        return total
+    }
+
+    /// Returns `true` if this view contains zero elements.
+    @inline
+    isEmpty :: fn(self) -> bool = self.len() == 0
+
+    /// Returns `true` if elements are laid out contiguously in row-major order.
+    @inline
+    isContiguous :: fn(self) -> bool {
+        expected: usize = 1
+        k: usize = Rank
+        while k > 0 {
+            k = k -% 1usize
+            if self.dims[k] > 1 && self.strides[k] != expected {
+                return false
+            }
+            expected = expected * self.dims[k]
+        }
+        return true
+    }
+
+    /// Constructs a [`StridedTensorView`] from a raw pointer, dimensions slice, and element strides slice.
+    @inline
+    @unsafe
+    fromRawStrided :: fn(base: Ptr(T), dims: []usize, strides: []usize) -> Self {
+        res := unsafe { zeroed(Self) }
+        res.base = base
+        for k in 0usize..Rank {
+            res.dims[k] = dims[k]
+            res.strides[k] = strides[k]
+        }
+        return res
+    }
+
+    /// Slices every axis of this strided view with [`axes`] (`[.., ..4, 5.., 0..4:2]`).
+    @inline
+    slice :: fn(in self, ...[Rank] axes: AxisSlice) -> Self {
+        res := unsafe { zeroed(Self) }
+        offset: usize = 0
+        for k in 0usize..Rank {
+            ax := axes[k]
+            d := self.dims[k]
+            end := if ax.hasEnd { ax.end } else { d }
+            assert(ax.step > 0, "StridedTensorView.slice: step must be positive")
+            assert(ax.start <= end && end <= d, "StridedTensorView.slice: range out of bounds")
+            offset = offset + ax.start * self.strides[k]
+            span := end -% ax.start
+            res.dims[k] = if span == 0 { 0usize } else { (span -% 1usize) / ax.step +% 1usize }
+            res.strides[k] = self.strides[k] * ax.step
+        }
+        res.base = unsafe { self.base.add(offset) }
+        return res
+    }
+}
+
+extend StridedTensorView($T, $Rank): Shaped {
+    Rank :: Rank
+    @inline
+    shape :: fn(in self) -> [Rank]usize = self.dims
+}
+
+extend StridedTensorView($T, $Rank): Index {
+    Elem :: T
+    Rank :: Rank
+    @inline
+    index :: fn($m self, ...[Rank] idx: usize) -> m T where m != .move {
+        off: usize = 0
+        for k in 0usize..Rank {
+            assert(idx[k] < self.dims[k], "StridedTensorView index out of bounds")
+            off = off + idx[k] * self.strides[k]
+        }
+        return unsafe { self.base.add(off).* }
+    }
+}
+
+extend StridedTensorView($T, $Rank): MultiRangeIndex {
+    StridedOutput :: StridedTensorView(T, Rank)
+    Axes :: Rank
+    @inline
+    sliceAxes :: fn(in self, ...[Rank] axes: AxisSlice) -> StridedTensorView(T, Rank) =
+        self.slice(...axes)
+}
+
+extend TensorView($T, $Dims) {
+    /// Converts this contiguous [`TensorView`] into a [`StridedTensorView`] with row-major strides.
+    @inline
+    asStridedView :: fn(self) -> StridedTensorView(T, Dims.len()) {
+        R :: Dims.len()
+        dims := unsafe { zeroed([R]usize) }
+        strides := unsafe { zeroed([R]usize) }
+        for k in 0usize..R {
+            dims[k] = self.dim(k)
+        }
+        st: usize = 1
+        k: usize = R
+        while k > 0 {
+            k = k -% 1usize
+            strides[k] = st
+            st = st * dims[k]
+        }
+        return unsafe { StridedTensorView(T, R).fromRawStrided(self.asPtr(), dims.asSlice(), strides.asSlice()) }
+    }
+}
+
+extend TensorView($T, $Dims): MultiRangeIndex {
+    StridedOutput :: StridedTensorView(T, Dims.len())
+    Axes :: Dims.len()
+    @inline
+    sliceAxes :: fn(in self, ...[Dims.len()] axes: AxisSlice) -> StridedTensorView(T, Dims.len()) =
+        self.asStridedView().slice(...axes)
+}
+
+/// 1D stepped slicing (`arr[..:2]`, `arr[1..6:2]`, `vec[..:2]`).
+StepRangeIndex :: trait {
+    /// Strided 1D view type returned by stepped slicing.
+    StepOutput: type
+
+    /// Returns a zero-copy strided 1D view for [`ax`].
+    sliceStep :: fn(in self, ax: AxisSlice) -> Self.StepOutput
+}
+
+/// 1D stepped range subscript (`xs[..:2]`, `xs[1..6:2]`, `xs[..4:2]`, `xs[2..:2]`).
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some StepRangeIndex,
+    r: Step(Range(usize), usize),
+) -> item.Type.StepOutput = item.sliceStep(r)
+
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some StepRangeIndex,
+    r: Step(RangeInclusive(usize), usize),
+) -> item.Type.StepOutput = item.sliceStep(r)
+
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some StepRangeIndex,
+    r: Step(RangeFull, usize),
+) -> item.Type.StepOutput = item.sliceStep(r)
+
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some StepRangeIndex,
+    r: Step(RangeFrom(usize), usize),
+) -> item.Type.StepOutput = item.sliceStep(r)
+
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some StepRangeIndex,
+    r: Step(RangeTo(usize), usize),
+) -> item.Type.StepOutput = item.sliceStep(r)
+
+@inline(.always)
+[] :: fn.op.subscript(
+    item: in some StepRangeIndex,
+    r: Step(RangeToInclusive(usize), usize),
+) -> item.Type.StepOutput = item.sliceStep(r)
+
+extend Slice($T): StepRangeIndex {
+    StepOutput :: StridedTensorView(T, 1)
+    @inline
+    sliceStep :: fn(in self, ax: AxisSlice) -> StridedTensorView(T, 1) =
+        self.asTensorView().asStridedView().slice(ax)
+}
+
+extend FixedArray($T, $N): StepRangeIndex {
+    StepOutput :: StridedTensorView(T, 1)
+    @inline
+    sliceStep :: fn(in self, ax: AxisSlice) -> StridedTensorView(T, 1) =
+        self.asSlice().asTensorView().asStridedView().slice(ax)
+}

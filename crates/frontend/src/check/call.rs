@@ -1660,7 +1660,11 @@ impl<'a> Checker<'a> {
     pub(super) fn operator(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         let at = t.token(n).expect("an operator");
-        let raw_id = self.tokens.get_identifier(at);
+        let raw_id = if self.tokens.get_token_text(at).as_ref() == ":" {
+            self.s.stores.identifiers().intern("step")
+        } else {
+            self.tokens.get_identifier(at)
+        };
         if t.kind(n) == K::Binary && raw_id == self.s.common.coalesce {
             return self.coalesce(n);
         }

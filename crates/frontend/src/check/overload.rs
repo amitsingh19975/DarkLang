@@ -2698,6 +2698,19 @@ impl<'a> Checker<'a> {
         };
 
         let elem_pat = variadic.elem();
+        // Prewarm `View` extension headers for concrete variadic pack elements (e.g. `Step(Range, usize) -> AxisSlice`).
+        for item in &pack_items {
+            if let PackItem::Elem(Val::Typed(t)) = item
+                && *t != elem_pat
+                && !matches!(self.s.types.get(elem_pat), Type::Param { .. })
+            {
+                let mutable = matches!(
+                    h.params[v_idx].mode,
+                    crate::types::header::Mode::Inout | crate::types::header::Mode::Out
+                );
+                self.prewarm_view_headers(*t, mutable)?;
+            }
+        }
         for literals_pass in [false, true] {
             for (i, &(_, v)) in pre.iter().enumerate() {
                 if h.params[i].kind == ParamKind::Run
@@ -3143,27 +3156,28 @@ impl<'a> Checker<'a> {
             None => self.unit(),
         };
 
-        // Check every argument actually fits its solved type
-        let arg_fits = |c: &Self, v: Val, ty: TypeId| {
+        // Check every argument actually fits its solved type (including implicit `View` coercions).
+        let arg_fits = |c: &Self, v: Val, ty: TypeId, mode: crate::types::header::Mode| {
             if ignore_int_range {
                 c.fits_ignoring_int_range(v, ty)
             } else {
-                c.fits(v, ty)
+                c.fits_for_mode(v, ty, mode)
             }
         };
         for (i, &(_, v)) in pre.iter().enumerate() {
-            if h.params[i].value_match.is_none() && !arg_fits(self, v, params[i]) {
+            if h.params[i].value_match.is_none() && !arg_fits(self, v, params[i], h.params[i].mode) {
                 return Ok(None);
             }
         }
+        let v_mode = h.params[v_idx].mode;
         for item in pack_items {
             let ok = match item {
-                PackItem::Elem(v) => arg_fits(self, *v, resolved_elem),
+                PackItem::Elem(v) => arg_fits(self, *v, resolved_elem, v_mode),
                 PackItem::FixedSpread { elem_ty } | PackItem::SliceSpread { elem_ty } => {
                     *elem_ty == resolved_elem || self.is_open(*elem_ty) || self.is_open(resolved_elem)
                 }
                 PackItem::SoftArraySpread { elems } => {
-                    elems.iter().all(|&(_, v)| arg_fits(self, v, resolved_elem))
+                    elems.iter().all(|&(_, v)| arg_fits(self, v, resolved_elem, v_mode))
                 }
             };
             if !ok {
@@ -3171,7 +3185,8 @@ impl<'a> Checker<'a> {
             }
         }
         for (off, &(_, v)) in post.iter().enumerate() {
-            if h.params[v_idx + 1 + off].value_match.is_none() && !arg_fits(self, v, params[v_idx + 1 + off]) {
+            let i = v_idx + 1 + off;
+            if h.params[i].value_match.is_none() && !arg_fits(self, v, params[i], h.params[i].mode) {
                 return Ok(None);
             }
         }

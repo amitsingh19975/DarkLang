@@ -1,5 +1,6 @@
-//! Slicing (`..`, `..=`), `Tensor` <-> `TensorView` interoperability,
-//! `FixedArray`/`Slice`/`Vec` -> 1D `TensorView` conversions, and `TensorView` linear algebra.
+//! Slicing (`..`, `..=`, `..`, `..b`, `a..`, `a..b:step`), `Tensor` <-> `TensorView` interoperability,
+//! `FixedArray`/`Slice`/`Vec` -> 1D `TensorView` via transitive `View`, `TensorView` linear algebra,
+//! and multi-axis strided subviews (`t[.., ..4, 5.., 0..4:2]`).
 //!
 //! Compile & run:
 //!   dark examples/gpu/slicing_and_views.dk --release -o /tmp/slicing_and_views && /tmp/slicing_and_views
@@ -99,4 +100,36 @@ main :: fn() {
     // 2 * (1 + 2 + 3 + 4) = 20.0
     assert(mvOut[0] == 20.0f32 && mvOut[3] == 20.0f32)
     println(f"[4] TensorView matmulSet & matvecInto with transitive View OK: C[0,0]={mC[0, 0]}, y[0]={mvOut[0]}")
+
+    // 5. Stepped ranges (`0..10:2`, `..:2`) and multi-axis strided tensor subviews (`t[.., ..4, 5.., 0..4:2]`)
+    stepSum: usize = 0
+    for i in 0usize..10usize:2usize {
+        stepSum = stepSum + i // 0 + 2 + 4 + 6 + 8 = 20
+    }
+    assert(stepSum == 20usize)
+
+    // 1D stepped slice on FixedArray
+    evens := arr[..:2usize] // [10, 30, 50]
+    assert(evens.dim(0) == 3 && evens[0] == 10 && evens[1] == 30 && evens[2] == 50)
+    odds := arr[1usize..6usize:2usize] // [20, 40, 60]
+    assert(odds.dim(0) == 3 && odds[0] == 20 && odds[2] == 60)
+
+    // 2D multi-axis strided subview: `mat` is 4x3 (values 1..=12)
+    // Columns 1..3 across all rows -> 4x2: [[2,3],[5,6],[8,9],[11,12]]
+    sub2d := mat[.., 1usize..3usize]
+    assert(sub2d.dim(0) == 4 && sub2d.dim(1) == 2 && !sub2d.isContiguous())
+    assert(sub2d[0, 0] == 2.0f32 && sub2d[3, 1] == 12.0f32)
+
+    // Stepped 2D subview: every 2nd row, columns 0..3:2 -> 2x2: [[1,3],[7,9]]
+    stepped2d := mat[..:2usize, 0usize..3usize:2usize]
+    assert(stepped2d.dim(0) == 2 && stepped2d.dim(1) == 2)
+    assert(stepped2d[0, 0] == 1.0f32 && stepped2d[0, 1] == 3.0f32 && stepped2d[1, 0] == 7.0f32 && stepped2d[1, 1] == 9.0f32)
+
+    // 4D tensor subview: `[.., ..4, 5.., 0..4:2]`
+    t4: [2, 6, 8, 6]i32 = ([2, 6, 8, 6]i32).zeros()
+    t4[1, 3, 5, 2] = 42i32
+    sub4d := t4[.., ..4usize, 5usize.., 0usize..4usize:2usize]
+    assert(sub4d.dim(0) == 2 && sub4d.dim(1) == 4 && sub4d.dim(2) == 3 && sub4d.dim(3) == 2)
+    assert(sub4d[1, 3, 0, 1] == 42i32)
+    println(f"[5] Stepped ranges (`a..b:step`) & 4D subview `[.., ..4, 5.., 0..4:2]` OK: sub4d[1,3,0,1]={sub4d[1, 3, 0, 1]}")
 }

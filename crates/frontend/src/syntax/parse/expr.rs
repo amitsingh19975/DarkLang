@@ -127,6 +127,21 @@ impl Parser<'_> {
         }
     }
 
+    /// True when `n` is a range expression (`a..b`, `a..=b`, `..`, `..b`, `..=b`, `a..`).
+    fn is_range_node(&self, n: NodeId) -> bool {
+        matches!(self.kind_of(n), K::Binary | K::Prefix | K::Postfix)
+            && self
+                .b
+                .cst()
+                .children_of(n)
+                .iter()
+                .find_map(|c| match c {
+                    dark_lang_common::cst::CstChild::Token(t) => Some(t),
+                    dark_lang_common::cst::CstChild::Node(_) => None,
+                })
+                .is_some_and(|at| self.is_range_op(at.index()))
+    }
+
     /// A trailing closure goes after a name or member (`xs.sort { ... }`).
     fn takes_trailing_closure(&self, e: NodeId) -> bool {
         matches!(self.kind_of(e), K::Name | K::Member)
@@ -1335,6 +1350,10 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                 (p.fixity(i) == Fixity::Postfix && p.info(i).postfix)
                     .then(|| Postfix::new(POSTFIX, 1).node(K::Postfix))
             }
+            // `a..b:step`, `..:step`, `..b:step`, `a..:step`, `a..=b:step`: range step syntax
+            Tok::Colon if p.is_range_node(lhs) && p.starts_expr(i + 1) => {
+                Some(Postfix::new(super::RANGE - 1, 1).node(K::Binary))
+            }
             // `e#name`: glued on both sides
             Tok::Hash if p.glued(i) && p.glued(i + 1) && p.kind_at(i + 1) == Tok::Identifier => {
                 Some(Postfix::new(POSTFIX, 1).node(K::Capture))
@@ -1396,6 +1415,9 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             }
             Tok::Identifier => {
                 p.labeled_or_brace_expr();
+            }
+            Tok::Colon => {
+                pratt::expr_bp(p, self, super::RANGE);
             }
             Tok::Hash => {
                 p.name("a capture name");

@@ -20,13 +20,14 @@ use std.core.base
 use std.core.compiler.{ target }
 gpuRt :: use std.gpu.rt
 use std.core.dyn.{ Dyn }
-use std.core.index.{ Index, RangeIndex }
+use std.core.index.{ Index, RangeIndex, MultiRangeIndex }
 use std.core.iter.{ Shaped }
 use std.core.marker.{ Copy, Send, Sync }
 use std.core.mem.{ ZeroValid, sizeOf, zeroed, zeroBytes, copyNonOverlapping }
 use std.core.ptr.{ Ptr }
+use std.core.range.{ AxisSlice }
 use std.core.slice.{ Slice }
-use std.core.tensor.{ DYN, TensorView, dynCount, countElems, makeMemrefView }
+use std.core.tensor.{ DYN, TensorView, StridedTensorView, dynCount, countElems, makeMemrefView }
 use std.core.view.{ View }
 
 /// An owning, heap-allocated multi-dimensional tensor backed by DIL N-D `memref<...xT>`
@@ -437,6 +438,14 @@ extend TensorView($T, $Dims) {
     /// Materializes a new heap-allocated owning [`Tensor`] by copying this view's elements.
     @inline
     toTensor :: fn(in self) -> Tensor(T, Dims) where Copy(T) = Tensor(T, Dims).fromView(self)
+}
+
+extend Tensor($T, $Dims): MultiRangeIndex {
+    StridedOutput :: StridedTensorView(T, Dims.len())
+    Axes :: Dims.len()
+    @inline
+    sliceAxes :: fn(in self, ...[Dims.len()] axes: AxisSlice) -> StridedTensorView(T, Dims.len()) =
+        self.asView().asStridedView().slice(...axes)
 }
 
 extend Tensor($T, $Dims): Shaped {

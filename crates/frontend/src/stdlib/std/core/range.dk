@@ -3,9 +3,11 @@
 //! Created by the `..` and `..=` operators. Both range types act as their own iterators
 //! for `for i in 0..n` and `for i in 0..=n` loops.
 
+use .assert.{ assert }
 use .base
 use .iter.{ Iterator, FastIterator }
 use .option
+use .view.{ View }
 use.syntax .syntax
 
 /// A half-open range `start..end` yielding values `x` where `start <= x < end`.
@@ -70,6 +72,205 @@ RangeTo :: struct($T: type) {
 RangeToInclusive :: struct($T: type) {
     /// Inclusive upper bound.
     end: T,
+}
+
+/// Wraps any range (`..`, `a..b`, `a..=b`, `..b`, `..=b`, `a..`) with a positive step size (`r:step` or `r.step(step)`).
+Step :: struct($R: type, $T: type) {
+    range: R,
+    step: T,
+}
+
+/// Normalized single-axis slice descriptor (`start..end:step`, where `hasEnd == false` means open upper bound).
+///
+/// All range types (`..`, `a..b`, `a..=b`, `..b`, `..=b`, `a..`, and `Step(R, usize)`)
+/// implement `View(AxisSlice)`, enabling uniform multi-axis tensor slicing (`t[.., ..4, 5.., 0..4:2]`).
+AxisSlice :: struct {
+    start: usize,
+    hasEnd: bool,
+    end: usize,
+    step: usize,
+}
+
+extend Range($T) where Integer(T) {
+    /// Attaches a positive step size (`a..b:step` or `(a..b).step(step)`).
+    @inline(.always)
+    step :: fn(self, by: T) -> Step(Self, T) {
+        assert(by > 0, "range step must be positive")
+        return .{ range = self, step = by }
+    }
+}
+
+extend RangeInclusive($T) where Integer(T) {
+    /// Attaches a positive step size (`a..=b:step` or `(a..=b).step(step)`).
+    @inline(.always)
+    step :: fn(self, by: T) -> Step(Self, T) {
+        assert(by > 0, "range step must be positive")
+        return .{ range = self, step = by }
+    }
+}
+
+extend RangeFull {
+    /// Attaches a positive step size (`..:step` or `(..).step(step)`).
+    @inline(.always)
+    step :: fn(self, by: some Integer) -> Step(RangeFull, Base(by.Type)) {
+        assert(by > 0, "range step must be positive")
+        return .{ range = self, step = by }
+    }
+}
+
+extend RangeFrom($T) where Integer(T) {
+    /// Attaches a positive step size (`a..:step` or `(a..).step(step)`).
+    @inline(.always)
+    step :: fn(self, by: T) -> Step(Self, T) {
+        assert(by > 0, "range step must be positive")
+        return .{ range = self, step = by }
+    }
+}
+
+extend RangeTo($T) where Integer(T) {
+    /// Attaches a positive step size (`..b:step` or `(..b).step(step)`).
+    @inline(.always)
+    step :: fn(self, by: T) -> Step(Self, T) {
+        assert(by > 0, "range step must be positive")
+        return .{ range = self, step = by }
+    }
+}
+
+extend RangeToInclusive($T) where Integer(T) {
+    /// Attaches a positive step size (`..=b:step` or `(..=b).step(step)`).
+    @inline(.always)
+    step :: fn(self, by: T) -> Step(Self, T) {
+        assert(by > 0, "range step must be positive")
+        return .{ range = self, step = by }
+    }
+}
+
+extend Step(Range($T), T): Iterator, FastIterator where Integer(T) {
+    @inline(.always)
+    next :: fn(inout self) -> Option(T) {
+        if self.range.start < self.range.end {
+            v := self.range.start
+            rem := self.range.end -% v
+            if rem <= self.step {
+                self.range.start = self.range.end
+            } else {
+                self.range.start = v +% self.step
+            }
+            return .some(v)
+        }
+        return .none
+    }
+
+    @inline(.always)
+    internalFold :: fn(in self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc {
+        acc := init
+        i := self.range.start
+        end := self.range.end
+        st := self.step
+        while i < end {
+            acc = f(acc, i)
+            if end -% i <= st {
+                break
+            }
+            i = i +% st
+        }
+        return acc
+    }
+}
+
+extend Step(RangeInclusive($T), T): Iterator, FastIterator where Integer(T) {
+    @inline(.always)
+    next :: fn(inout self) -> Option(T) {
+        if self.range.done || self.range.start > self.range.end {
+            return .none
+        }
+        v := self.range.start
+        if self.range.end -% v < self.step {
+            self.range.done = true
+        } else {
+            self.range.start = v +% self.step
+        }
+        return .some(v)
+    }
+
+    @inline(.always)
+    internalFold :: fn(in self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc {
+        if self.range.done || self.range.start > self.range.end {
+            return init
+        }
+        acc := init
+        i := self.range.start
+        end := self.range.end
+        st := self.step
+        while true {
+            acc = f(acc, i)
+            if end -% i < st {
+                break
+            }
+            i = i +% st
+        }
+        return acc
+    }
+}
+
+extend Range(usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = self.start, hasEnd = true, end = self.end, step = 1usize }
+}
+
+extend RangeInclusive(usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = self.start, hasEnd = true, end = self.end +% 1usize, step = 1usize }
+}
+
+extend RangeFull: View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = 0usize, hasEnd = false, end = 0usize, step = 1usize }
+}
+
+extend RangeFrom(usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = self.start, hasEnd = false, end = 0usize, step = 1usize }
+}
+
+extend RangeTo(usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = 0usize, hasEnd = true, end = self.end, step = 1usize }
+}
+
+extend RangeToInclusive(usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = 0usize, hasEnd = true, end = self.end +% 1usize, step = 1usize }
+}
+
+extend Step(Range(usize), usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = self.range.start, hasEnd = true, end = self.range.end, step = self.step }
+}
+
+extend Step(RangeInclusive(usize), usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = self.range.start, hasEnd = true, end = self.range.end +% 1usize, step = self.step }
+}
+
+extend Step(RangeFull, usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = 0usize, hasEnd = false, end = 0usize, step = self.step }
+}
+
+extend Step(RangeFrom(usize), usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = self.range.start, hasEnd = false, end = 0usize, step = self.step }
+}
+
+extend Step(RangeTo(usize), usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = 0usize, hasEnd = true, end = self.range.end, step = self.step }
+}
+
+extend Step(RangeToInclusive(usize), usize): View(AxisSlice) {
+    @inline(.always)
+    asView :: fn(in self) -> AxisSlice = .{ start = 0usize, hasEnd = true, end = self.range.end +% 1usize, step = self.step }
 }
 
 /// Constructs an unbounded [`RangeFull`] (`..`).

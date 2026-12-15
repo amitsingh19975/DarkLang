@@ -1989,9 +1989,9 @@ impl<'a> Desugarer<'a> {
         if !matches!(self.tree.kind(root), K::Name | K::Index | K::Postfix) {
             return None;
         }
-        // Range-slicing subscripts (`xs[a..b]`, `xs[..]`) return a fresh view value by value
-        // rather than a borrowed element place; materialize them in a hidden local instead.
-        if self.tree.kind(root) == K::Index
+        // Range-slicing subscripts (`xs[a..b]`, `xs[..]`) and postfix range ops (`5..`) return a fresh
+        // value by value rather than a borrowed place; materialize them in a hidden local instead.
+        if matches!(self.tree.kind(root), K::Index | K::Postfix)
             && let Resolution::Entity(f) = self.side.res(root)
             && let Some(Header::Function(h)) = self.s.entities.header(f)
             && h.result_mode == Mode::Default
