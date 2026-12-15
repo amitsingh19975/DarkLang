@@ -42,8 +42,6 @@ use crate::parser::{
 const CPU_TILE_MIN_ELEMENTS: i64 = 1024;
 /// Minimum problem extent before automatically offloading to `gpu.launch` on GPU targets.
 const GPU_AUTO_MIN_ELEMENTS: i64 = 4096;
-/// Minimum problem extent when `schedule = "gpu"` is explicitly requested on a function.
-const GPU_EXPLICIT_MIN_ELEMENTS: i64 = 32;
 
 #[derive(Clone, Copy, Default)]
 pub struct ShapedSchedulePass;
@@ -62,26 +60,28 @@ impl Pass for ShapedSchedulePass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        // Fast check: only run when the module contains `affine.for` or `scf.for`.
-        let (has_affine, has_scf_for) = {
+        // Fast check: only run when the module contains `affine.for`, `scf.for`, or `scf.parallel`.
+        let (has_affine, has_scf_for, has_scf_parallel) = {
             let m = cx.module();
             let mut af = false;
             let mut sf = false;
+            let mut sp = false;
             for (id, op) in m.ops.iter() {
                 if op.parent.is_valid() || id == m.root {
                     match m.get_string(op.name) {
                         "affine.for" => af = true,
                         "scf.for" => sf = true,
+                        "scf.parallel" => sp = true,
                         _ => {}
                     }
-                    if af && sf {
+                    if af && sf && sp {
                         break;
                     }
                 }
             }
-            (af, sf)
+            (af, sf, sp)
         };
-        if !has_affine && !has_scf_for {
+        if !has_affine && !has_scf_for && !has_scf_parallel {
             return Ok(());
         }
 
@@ -1134,6 +1134,825 @@ fn vectorize_scf_1d_reductions(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -
     count
 }
 
+#[derive(Clone, Copy)]
+enum BoundExpr {
+    Const(i64),
+    Val(ValueId),
+}
+
+impl BoundExpr {
+    fn materialize(self, ed: &mut Editor<'_>, ctx: &Context, before: OpId) -> ValueId {
+        match self {
+            BoundExpr::Const(n) => emit_index_const_before(ed, ctx, before, n),
+            BoundExpr::Val(v) => v,
+        }
+    }
+}
+
+/// Extracts `(lb, ub, step)` from a static- or dynamic-bound `affine.for` with no loop results.
+fn affine_for_bounds(ctx: &Context, module: &Module, op: OpId) -> Option<(BoundExpr, BoundExpr, i64)> {
+    let d = module.op(op);
+    if module.get_string(d.name) != "affine.for" || !d.results.is_empty() {
+        return None;
+    }
+    let step = int_attr_i64(ctx, module, op, "step").unwrap_or(1);
+    if step != 1 {
+        return None;
+    }
+    let lb_static = int_attr_i64(ctx, module, op, "lower_bound");
+    let ub_static = int_attr_i64(ctx, module, op, "upper_bound");
+    let mut op_idx = 0usize;
+    let lb = match lb_static {
+        Some(n) => BoundExpr::Const(n),
+        None => {
+            let v = d.operands.get(op_idx)?.value;
+            op_idx += 1;
+            BoundExpr::Val(v)
+        }
+    };
+    let ub = match ub_static {
+        Some(n) => BoundExpr::Const(n),
+        None => {
+            let v = d.operands.get(op_idx)?.value;
+            BoundExpr::Val(v)
+        }
+    };
+    Some((lb, ub, step))
+}
+
+fn is_gpu_safe_pure_op(name: &str) -> bool {
+    name.starts_with("arith.")
+        || name.starts_with("math.")
+        || name.starts_with("llvm.intr.")
+        || matches!(
+            name,
+            "memref.dim"
+                | "memref.as_ptr"
+                | "index.castu"
+                | "index.casts"
+                | "index.add"
+                | "index.sub"
+                | "index.mul"
+                | "llvm.mlir.addressof"
+                | "llvm.getelementptr"
+                | "llvm.extractvalue"
+                | "struct.extract"
+                | "cf.cond_br"
+                | "cf.br"
+                | "cf.panic"
+                | "cf.assert"
+                | "scf.yield"
+                | "scf.execute_region"
+        )
+}
+
+/// Traces a memref or pointer value back to its loop-invariant root (stripping `memref.as_ptr`,
+/// `llvm.getelementptr`, `scf.execute_region` yields, and loads of invariant descriptor slots).
+fn trace_mem_root(module: &Module, mut v: ValueId, loop_op: OpId) -> Option<ValueId> {
+    for _ in 0..12 {
+        match module.value(v).def {
+            ValueDef::OpResult { op, .. } if is_defined_inside(module, v, loop_op) => {
+                let d = module.op(op);
+                match module.get_string(d.name) {
+                    "memref.as_ptr" | "llvm.getelementptr" => {
+                        v = d.operands.first()?.value;
+                    }
+                    "llvm.load" => {
+                        // Loading a memref descriptor from an invariant env/alloca pointer.
+                        let src = d.operands.first()?.value;
+                        if !is_defined_inside(module, src, loop_op) {
+                            return Some(src);
+                        }
+                        v = src;
+                    }
+                    "scf.execute_region" => {
+                        // Trace through the region's `scf.yield` operand.
+                        let reg = *d.regions.first()?;
+                        let mut yielded = None;
+                        for &blk in &module.region(reg).blocks {
+                            for bop in module.block_ops(blk) {
+                                if module.get_string(module.op(bop).name) == "scf.yield" {
+                                    yielded = module.op(bop).operands.first().map(|u| u.value);
+                                }
+                            }
+                        }
+                        v = yielded?;
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return Some(v),
+        }
+    }
+    None
+}
+
+/// Traces a `llvm.store` / `llvm.load` target pointer to `(mem_root, index_val)` if it is an
+/// indexed element access (`gep(as_ptr(mem), idx)`), possibly wrapped in `scf.execute_region`.
+fn trace_gep_access(module: &Module, mut ptr: ValueId, loop_op: OpId) -> Option<(ValueId, ValueId)> {
+    for _ in 0..8 {
+        if let ValueDef::OpResult { op, .. } = module.value(ptr).def {
+            let d = module.op(op);
+            match module.get_string(d.name) {
+                "scf.execute_region" => {
+                    let reg = *d.regions.first()?;
+                    let mut yielded = None;
+                    for &blk in &module.region(reg).blocks {
+                        for bop in module.block_ops(blk) {
+                            if module.get_string(module.op(bop).name) == "scf.yield" {
+                                yielded = module.op(bop).operands.first().map(|u| u.value);
+                            }
+                        }
+                    }
+                    ptr = yielded?;
+                }
+                "llvm.getelementptr" if d.operands.len() == 2 => {
+                    let root = trace_mem_root(module, d.operands[0].value, loop_op)?;
+                    let idx = strip_index_cast(module, d.operands[1].value);
+                    return Some((root, idx));
+                }
+                _ => return None,
+            }
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+/// Strips `arith.index_castui` / `arith.index_cast` / `index.castu` / `index.casts` to recover the
+/// underlying `index` value.
+fn strip_index_cast(module: &Module, mut v: ValueId) -> ValueId {
+    for _ in 0..4 {
+        if let ValueDef::OpResult { op, .. } = module.value(v).def {
+            let d = module.op(op);
+            if matches!(
+                module.get_string(d.name),
+                "arith.index_castui" | "arith.index_cast" | "index.castu" | "index.casts"
+            ) && let Some(u) = d.operands.first()
+            {
+                v = u.value;
+                continue;
+            }
+        }
+        break;
+    }
+    v
+}
+
+/// Collects all ops recursively inside `ops` (descending into `scf.execute_region` only).
+fn collect_nested_ops(module: &Module, ops: &[OpId], out: &mut Vec<OpId>) -> bool {
+    for &op in ops {
+        let d = module.op(op);
+        out.push(op);
+        if !d.regions.is_empty() {
+            if module.get_string(d.name) != "scf.execute_region" {
+                return false;
+            }
+            for &reg in &d.regions {
+                for &blk in &module.region(reg).blocks {
+                    let bops: Vec<OpId> = module.block_ops(blk).collect();
+                    if !collect_nested_ops(module, &bops, out) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+struct Gpu1DKernel {
+    loop_op: OpId,
+    lb: BoundExpr,
+    ub: BoundExpr,
+    iv: ValueId,
+    body_ops: Vec<OpId>,
+}
+
+/// Matches a 1D `affine.for` (static or dynamic bounds) whose body has no loop-carried memory
+/// dependencies and can safely execute in parallel on GPU.
+fn match_gpu_1d_affine_kernel(ctx: &Context, module: &Module, loop_op: OpId) -> Option<Gpu1DKernel> {
+    let (lb, ub, _) = affine_for_bounds(ctx, module, loop_op)?;
+    let reg = *module.op(loop_op).regions.first()?;
+    if module.region(reg).blocks.len() != 1 {
+        return None;
+    }
+    let body = module.region(reg).blocks[0];
+    let iv = *module.block(body).args.first()?;
+    let all_ops: Vec<OpId> = module.block_ops(body).collect();
+    if all_ops.len() < 2 {
+        return None;
+    }
+    if module.get_string(module.op(*all_ops.last()?).name) != "affine.yield" {
+        return None;
+    }
+    let body_ops = all_ops[..all_ops.len() - 1].to_vec();
+
+    let mut nested = Vec::new();
+    if !collect_nested_ops(module, &body_ops, &mut nested) {
+        return None;
+    }
+
+    // Collect all written memrefs/pointers and verify every store uses `iv` as its sole index,
+    // and any load from a written root also uses `iv` (no loop-carried dependence).
+    let mut written_roots: Vec<ValueId> = Vec::new();
+    let mut loads: Vec<(ValueId, ValueId)> = Vec::new();
+    for &op in &nested {
+        let d = module.op(op);
+        let name = module.get_string(d.name);
+        match name {
+            "affine.store" | "memref.store" => {
+                if d.operands.len() != 3 {
+                    return None;
+                }
+                let root = trace_mem_root(module, d.operands[1].value, loop_op)?;
+                let idx = strip_index_cast(module, d.operands[2].value);
+                if idx != iv {
+                    return None;
+                }
+                if name == "affine.store"
+                    && is_identity_1d_affine_access(ctx, module, op, iv, true).is_none()
+                {
+                    return None;
+                }
+                if !written_roots.contains(&root) {
+                    written_roots.push(root);
+                }
+            }
+            "llvm.store" => {
+                if d.operands.len() != 2 {
+                    return None;
+                }
+                let (root, idx) = trace_gep_access(module, d.operands[1].value, loop_op)?;
+                if idx != iv {
+                    return None;
+                }
+                if !written_roots.contains(&root) {
+                    written_roots.push(root);
+                }
+            }
+            "affine.load" | "memref.load" => {
+                if d.operands.len() != 2 {
+                    return None;
+                }
+                let root = trace_mem_root(module, d.operands[0].value, loop_op)?;
+                let idx = strip_index_cast(module, d.operands[1].value);
+                if name == "affine.load"
+                    && is_identity_1d_affine_access(ctx, module, op, iv, false).is_none()
+                {
+                    return None;
+                }
+                loads.push((root, idx));
+            }
+            "llvm.load" => {
+                if d.operands.len() != 1 {
+                    return None;
+                }
+                let ptr = d.operands[0].value;
+                if let Some((root, idx)) = trace_gep_access(module, ptr, loop_op) {
+                    loads.push((root, idx));
+                } else if is_defined_inside(module, ptr, loop_op) {
+                    return None;
+                }
+                // Loading an invariant descriptor (e.g. `llvm.load %env -> memref<?xf32>`) is read-only.
+            }
+            other if is_gpu_safe_pure_op(other) => {}
+            _ => return None,
+        }
+    }
+    if written_roots.is_empty() {
+        return None;
+    }
+    for (root, idx) in loads {
+        if written_roots.contains(&root) && idx != iv {
+            return None;
+        }
+    }
+    Some(Gpu1DKernel { loop_op, lb, ub, iv, body_ops })
+}
+
+/// Matches a 1D `scf.parallel` (from `for.parallel`) with unit step and no reductions for GPU offload.
+fn match_gpu_1d_scf_parallel(_ctx: &Context, module: &Module, loop_op: OpId) -> Option<Gpu1DKernel> {
+    let d = module.op(loop_op);
+    if module.get_string(d.name) != "scf.parallel" || !d.results.is_empty() || d.operands.len() != 3 {
+        return None;
+    }
+    let lb = d.operands[0].value;
+    let ub = d.operands[1].value;
+    let step = d.operands[2].value;
+    // Require unit step (`arith.constant 1 : index`).
+    let step_is_one = match module.value(step).def {
+        ValueDef::OpResult { op: sop, .. } if module.get_string(module.op(sop).name) == "arith.constant" => {
+            int_attr_i64(_ctx, module, sop, "value") == Some(1)
+        }
+        _ => false,
+    };
+    if !step_is_one {
+        return None;
+    }
+    let reg = *d.regions.first()?;
+    if module.region(reg).blocks.len() != 1 {
+        return None;
+    }
+    let body = module.region(reg).blocks[0];
+    let iv = *module.block(body).args.first()?;
+    let all_ops: Vec<OpId> = module.block_ops(body).collect();
+    if all_ops.len() < 2 {
+        return None;
+    }
+    if !matches!(module.get_string(module.op(*all_ops.last()?).name), "scf.yield" | "scf.reduce") {
+        return None;
+    }
+    let body_ops = all_ops[..all_ops.len() - 1].to_vec();
+    let mut nested = Vec::new();
+    if !collect_nested_ops(module, &body_ops, &mut nested) {
+        return None;
+    }
+    for &op in &nested {
+        let od = module.op(op);
+        let name = module.get_string(od.name);
+        if !matches!(
+            name,
+            "memref.load" | "memref.store" | "affine.load" | "affine.store" | "llvm.load" | "llvm.store"
+        ) && !is_gpu_safe_pure_op(name)
+        {
+            return None;
+        }
+    }
+    Some(Gpu1DKernel {
+        loop_op,
+        lb: BoundExpr::Val(lb),
+        ub: BoundExpr::Val(ub),
+        iv,
+        body_ops,
+    })
+}
+
+fn emit_before_val(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    before: OpId,
+    name: &str,
+    operands: &[ValueId],
+    res_ty: TypeId,
+    attrs: &[(&str, crate::parser::ir::ids::AttrId)],
+) -> ValueId {
+    let op = ed.create_op_before(ctx, before, name, operands, &[res_ty], attrs);
+    ed.module().op(op).results[0].0
+}
+
+fn emit_at_val(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    blk: crate::parser::ir::ids::BlockId,
+    name: &str,
+    operands: &[ValueId],
+    res_ty: TypeId,
+    attrs: &[(&str, crate::parser::ir::ids::AttrId)],
+) -> ValueId {
+    let op = ed.create_op_at(ctx, Place::End(blk), name, operands, &[res_ty], attrs, &[]);
+    ed.module().op(op).results[0].0
+}
+
+fn lower_dynamic_1d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu1DKernel) {
+    let loc = ed.module().op(k.loop_op).loc;
+    ed.set_loc(loc);
+
+    let idx_ty = ctx.intern_type(Type::Index);
+    let i1_ty = ctx.intern_type(Type::Integer(1));
+    let lb_val = k.lb.materialize(ed, ctx, k.loop_op);
+    let ub_val = k.ub.materialize(ed, ctx, k.loop_op);
+    let c1 = emit_index_const_before(ed, ctx, k.loop_op, 1);
+    let c256 = emit_index_const_before(ed, ctx, k.loop_op, 256);
+
+    let ugt = ed.module().intern_string("ugt");
+    let ugt_attr = ctx.intern_attr(AttrValue::Str(ugt, TokenSpanIndex::INVALID));
+    let has_work = emit_before_val(ed, ctx, k.loop_op, "arith.cmpi", &[ub_val, lb_val], i1_ty, &[("predicate", ugt_attr)]);
+    let raw_trip = emit_before_val(ed, ctx, k.loop_op, "arith.subi", &[ub_val, lb_val], idx_ty, &[]);
+    let trip = emit_before_val(ed, ctx, k.loop_op, "arith.select", &[has_work, raw_trip, c1], idx_ty, &[]);
+    let bx = emit_before_val(ed, ctx, k.loop_op, "arith.minui", &[trip, c256], idx_ty, &[]);
+    let bx_m1 = emit_before_val(ed, ctx, k.loop_op, "arith.subi", &[bx, c1], idx_ty, &[]);
+    let num = emit_before_val(ed, ctx, k.loop_op, "arith.addi", &[trip, bx_m1], idx_ty, &[]);
+    let gx = emit_before_val(ed, ctx, k.loop_op, "arith.divui", &[num, bx], idx_ty, &[]);
+
+    let launch = ed.create_op_before(
+        ctx,
+        k.loop_op,
+        "gpu.launch",
+        &[gx, c1, c1, bx, c1, c1],
+        &[],
+        &[],
+    );
+    let (_, lblk) = ed.create_region(launch, RegionKind::SsaCfg, &[]);
+
+    let dim_x = ed.module().intern_string("x");
+    let dim_attr = ctx.intern_attr(AttrValue::Str(dim_x, TokenSpanIndex::INVALID));
+    let gid = emit_at_val(ed, ctx, lblk, "gpu.global_id", &[], idx_ty, &[("dim", dim_attr)]);
+    let iv_val = emit_at_val(ed, ctx, lblk, "arith.addi", &[lb_val, gid], idx_ty, &[]);
+
+    let ult = ed.module().intern_string("ult");
+    let ult_attr = ctx.intern_attr(AttrValue::Str(ult, TokenSpanIndex::INVALID));
+    let lt_ub = emit_at_val(ed, ctx, lblk, "arith.cmpi", &[iv_val, ub_val], i1_ty, &[("predicate", ult_attr)]);
+    let inb = emit_at_val(ed, ctx, lblk, "arith.andi", &[has_work, lt_ub], i1_ty, &[]);
+
+    let lreg = ed.module().block(lblk).parent;
+    let iblk = ed.create_block(lreg, Some(lblk), &[]);
+    let done_blk = ed.create_block(lreg, Some(iblk), &[]);
+    ed.create_op_at(ctx, Place::End(lblk), "cf.cond_br", &[inb], &[], &[], &[(iblk, &[]), (done_blk, &[])]);
+
+    let mut remap: AHashMap<ValueId, ValueId> = AHashMap::new();
+    remap.insert(k.iv, iv_val);
+    clone_kernel_body_ops(ed, ctx, &k.body_ops, iblk, &mut remap);
+
+    ed.create_op_at(ctx, Place::End(iblk), "cf.br", &[], &[], &[], &[(done_blk, &[])]);
+    ed.create_op_at(ctx, Place::End(done_blk), "gpu.terminator", &[], &[], &[], &[]);
+    ed.erase_op(k.loop_op);
+}
+
+struct Gpu2DKernel {
+    outer_op: OpId,
+    pre_inner_ops: Vec<OpId>,
+    lb0: BoundExpr,
+    ub0: BoundExpr,
+    lb1: BoundExpr,
+    ub1: BoundExpr,
+    iv0: ValueId,
+    iv1: ValueId,
+    body_ops: Vec<OpId>,
+}
+
+/// Matches a perfectly nested 2D loop (`affine.for` outer, `affine.for` or unit-step `scf.for` inner,
+/// with optional loop-invariant `llvm.load`s between outer and inner) whose inner body writes each
+/// `(i, j)` element independently.
+fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) -> Option<Gpu2DKernel> {
+    let (lb0, ub0, _) = affine_for_bounds(ctx, module, outer_op)?;
+    let oreg = *module.op(outer_op).regions.first()?;
+    if module.region(oreg).blocks.len() != 1 {
+        return None;
+    }
+    let oblk = module.region(oreg).blocks[0];
+    let iv0 = *module.block(oblk).args.first()?;
+    let oops: Vec<OpId> = module.block_ops(oblk).collect();
+    if oops.len() < 2 || module.get_string(module.op(*oops.last()?).name) != "affine.yield" {
+        return None;
+    }
+    let inner_op = oops[oops.len() - 2];
+    let pre_inner_ops = oops[..oops.len() - 2].to_vec();
+    for &pop in &pre_inner_ops {
+        let pd = module.op(pop);
+        if !pd.regions.is_empty() {
+            return None;
+        }
+        let pname = module.get_string(pd.name);
+        if pname != "llvm.load" && !is_gpu_safe_pure_op(pname) {
+            return None;
+        }
+        if pd.operands.iter().any(|u| u.value == iv0 || is_defined_inside(module, u.value, outer_op)) {
+            return None;
+        }
+    }
+    let inner_name = module.get_string(module.op(inner_op).name);
+    let (lb1, ub1, expected_yield) = if inner_name == "affine.for" {
+        let (lb1, ub1, _) = affine_for_bounds(ctx, module, inner_op)?;
+        (lb1, ub1, "affine.yield")
+    } else if inner_name == "scf.for" {
+        let id = module.op(inner_op);
+        if !id.results.is_empty() || id.operands.len() != 3 {
+            return None;
+        }
+        let step = id.operands[2].value;
+        let step_is_one = match module.value(step).def {
+            ValueDef::OpResult { op: sop, .. } if module.get_string(module.op(sop).name) == "arith.constant" => {
+                int_attr_i64(ctx, module, sop, "value") == Some(1)
+            }
+            _ => false,
+        };
+        if !step_is_one {
+            return None;
+        }
+        (BoundExpr::Val(id.operands[0].value), BoundExpr::Val(id.operands[1].value), "scf.yield")
+    } else {
+        return None;
+    };
+    let is_hoistable_bound = |b: BoundExpr| match b {
+        BoundExpr::Const(_) => true,
+        BoundExpr::Val(v) => {
+            !is_defined_inside(module, v, outer_op)
+                || matches!(module.value(v).def, ValueDef::OpResult { op, .. } if pre_inner_ops.contains(&op))
+        }
+    };
+    if !is_hoistable_bound(lb1) || !is_hoistable_bound(ub1) {
+        return None;
+    }
+    let ireg = *module.op(inner_op).regions.first()?;
+    if module.region(ireg).blocks.len() != 1 {
+        return None;
+    }
+    let iblk = module.region(ireg).blocks[0];
+    let iv1 = *module.block(iblk).args.first()?;
+    let iops: Vec<OpId> = module.block_ops(iblk).collect();
+    if iops.len() < 2 || module.get_string(module.op(*iops.last()?).name) != expected_yield {
+        return None;
+    }
+    let body_ops = iops[..iops.len() - 1].to_vec();
+    let mut nested = Vec::new();
+    if !collect_nested_ops(module, &body_ops, &mut nested) {
+        return None;
+    }
+
+    // Check every op is GPU-safe and any written memref/pointer is not read at a different index.
+    let mut written: AHashMap<ValueId, Vec<ValueId>> = AHashMap::new();
+    let mut loads: Vec<(ValueId, Vec<ValueId>)> = Vec::new();
+    for &op in &nested {
+        let d = module.op(op);
+        let name = module.get_string(d.name);
+        match name {
+            "affine.store" | "memref.store" => {
+                if d.operands.len() < 3 {
+                    return None;
+                }
+                let root = trace_mem_root(module, d.operands[1].value, outer_op)?;
+                let idxs: Vec<ValueId> = d.operands[2..].iter().map(|u| strip_index_cast(module, u.value)).collect();
+                if let Some(prev) = written.get(&root)
+                    && prev != &idxs
+                {
+                    return None;
+                }
+                written.insert(root, idxs);
+            }
+            "llvm.store" => {
+                if d.operands.len() != 2 {
+                    return None;
+                }
+                let (root, idx) = trace_gep_access(module, d.operands[1].value, outer_op)?;
+                let idxs = vec![idx];
+                if let Some(prev) = written.get(&root)
+                    && prev != &idxs
+                {
+                    return None;
+                }
+                written.insert(root, idxs);
+            }
+            "affine.load" | "memref.load" => {
+                if d.operands.len() < 2 {
+                    return None;
+                }
+                let root = trace_mem_root(module, d.operands[0].value, outer_op)?;
+                let idxs: Vec<ValueId> = d.operands[1..].iter().map(|u| strip_index_cast(module, u.value)).collect();
+                loads.push((root, idxs));
+            }
+            "llvm.load" => {
+                if d.operands.len() != 1 {
+                    return None;
+                }
+                let ptr = d.operands[0].value;
+                if let Some((root, idx)) = trace_gep_access(module, ptr, outer_op) {
+                    loads.push((root, vec![idx]));
+                } else if is_defined_inside(module, ptr, outer_op) {
+                    return None;
+                }
+            }
+            other if is_gpu_safe_pure_op(other) => {}
+            _ => return None,
+        }
+    }
+    if written.is_empty() {
+        return None;
+    }
+    for (root, idxs) in loads {
+        if let Some(widxs) = written.get(&root)
+            && widxs != &idxs
+        {
+            return None;
+        }
+    }
+    Some(Gpu2DKernel { outer_op, pre_inner_ops, lb0, ub0, lb1, ub1, iv0, iv1, body_ops })
+}
+
+fn lower_2d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu2DKernel) {
+    let loc = ed.module().op(k.outer_op).loc;
+    ed.set_loc(loc);
+
+    let idx_ty = ctx.intern_type(Type::Index);
+    let i1_ty = ctx.intern_type(Type::Integer(1));
+    // Hoist any invariant pre-inner ops (e.g. loading inner bound `w`) right before `outer_op`.
+    let mut pre_remap: AHashMap<ValueId, ValueId> = AHashMap::new();
+    for &pop in &k.pre_inner_ops {
+        let (pname, poperands, pres_tys, porig_res, pattrs, ploc) = {
+            let m = ed.module();
+            let d = m.op(pop);
+            let name = m.get_string(d.name).to_owned();
+            let operands: Vec<ValueId> = d.operands.iter().map(|u| pre_remap.get(&u.value).copied().unwrap_or(u.value)).collect();
+            let res_tys: Vec<TypeId> = d.results.iter().map(|&(v, _)| m.value(v).ty).collect();
+            let orig_res: Vec<ValueId> = d.results.iter().map(|&(v, _)| v).collect();
+            let mut attrs = Vec::new();
+            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                for &(ak, av) in items {
+                    attrs.push((m.get_string(ak).to_owned(), av));
+                }
+            }
+            (name, operands, res_tys, orig_res, attrs, d.loc)
+        };
+        ed.set_loc(ploc);
+        let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> = pattrs.iter().map(|(ak, av)| (ak.as_str(), *av)).collect();
+        let nop = ed.create_op_before(ctx, k.outer_op, &pname, &poperands, &pres_tys, &attr_refs);
+        let nres: Vec<ValueId> = ed.module().op(nop).results.iter().map(|&(v, _)| v).collect();
+        for (o, n) in porig_res.into_iter().zip(nres.into_iter()) {
+            pre_remap.insert(o, n);
+        }
+    }
+    ed.set_loc(loc);
+    let remap_bound = |b: BoundExpr| match b {
+        BoundExpr::Const(n) => BoundExpr::Const(n),
+        BoundExpr::Val(v) => BoundExpr::Val(pre_remap.get(&v).copied().unwrap_or(v)),
+    };
+    let lb0 = remap_bound(k.lb0).materialize(ed, ctx, k.outer_op);
+    let ub0 = remap_bound(k.ub0).materialize(ed, ctx, k.outer_op);
+    let lb1 = remap_bound(k.lb1).materialize(ed, ctx, k.outer_op);
+    let ub1 = remap_bound(k.ub1).materialize(ed, ctx, k.outer_op);
+    let c1 = emit_index_const_before(ed, ctx, k.outer_op, 1);
+    let c16 = emit_index_const_before(ed, ctx, k.outer_op, 16);
+
+    let ugt = ed.module().intern_string("ugt");
+    let ugt_attr = ctx.intern_attr(AttrValue::Str(ugt, TokenSpanIndex::INVALID));
+    let h0 = emit_before_val(ed, ctx, k.outer_op, "arith.cmpi", &[ub0, lb0], i1_ty, &[("predicate", ugt_attr)]);
+    let h1 = emit_before_val(ed, ctx, k.outer_op, "arith.cmpi", &[ub1, lb1], i1_ty, &[("predicate", ugt_attr)]);
+    let has_work = emit_before_val(ed, ctx, k.outer_op, "arith.andi", &[h0, h1], i1_ty, &[]);
+
+    let raw_y = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[ub0, lb0], idx_ty, &[]);
+    let raw_x = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[ub1, lb1], idx_ty, &[]);
+    let trip_y = emit_before_val(ed, ctx, k.outer_op, "arith.select", &[has_work, raw_y, c1], idx_ty, &[]);
+    let trip_x = emit_before_val(ed, ctx, k.outer_op, "arith.select", &[has_work, raw_x, c1], idx_ty, &[]);
+    let by = emit_before_val(ed, ctx, k.outer_op, "arith.minui", &[trip_y, c16], idx_ty, &[]);
+    let bx = emit_before_val(ed, ctx, k.outer_op, "arith.minui", &[trip_x, c16], idx_ty, &[]);
+    let by_m1 = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[by, c1], idx_ty, &[]);
+    let bx_m1 = emit_before_val(ed, ctx, k.outer_op, "arith.subi", &[bx, c1], idx_ty, &[]);
+    let num_y = emit_before_val(ed, ctx, k.outer_op, "arith.addi", &[trip_y, by_m1], idx_ty, &[]);
+    let num_x = emit_before_val(ed, ctx, k.outer_op, "arith.addi", &[trip_x, bx_m1], idx_ty, &[]);
+    let gy = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_y, by], idx_ty, &[]);
+    let gx = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_x, bx], idx_ty, &[]);
+
+    let launch = ed.create_op_before(ctx, k.outer_op, "gpu.launch", &[gx, gy, c1, bx, by, c1], &[], &[]);
+    let (_, lblk) = ed.create_region(launch, RegionKind::SsaCfg, &[]);
+
+    let dx = ed.module().intern_string("x");
+    let dy = ed.module().intern_string("y");
+    let dx_attr = ctx.intern_attr(AttrValue::Str(dx, TokenSpanIndex::INVALID));
+    let dy_attr = ctx.intern_attr(AttrValue::Str(dy, TokenSpanIndex::INVALID));
+    let gid_x = emit_at_val(ed, ctx, lblk, "gpu.global_id", &[], idx_ty, &[("dim", dx_attr)]);
+    let gid_y = emit_at_val(ed, ctx, lblk, "gpu.global_id", &[], idx_ty, &[("dim", dy_attr)]);
+    let i_val = emit_at_val(ed, ctx, lblk, "arith.addi", &[lb0, gid_y], idx_ty, &[]);
+    let j_val = emit_at_val(ed, ctx, lblk, "arith.addi", &[lb1, gid_x], idx_ty, &[]);
+
+    let ult = ed.module().intern_string("ult");
+    let ult_attr = ctx.intern_attr(AttrValue::Str(ult, TokenSpanIndex::INVALID));
+    let ok_i = emit_at_val(ed, ctx, lblk, "arith.cmpi", &[i_val, ub0], i1_ty, &[("predicate", ult_attr)]);
+    let ok_j = emit_at_val(ed, ctx, lblk, "arith.cmpi", &[j_val, ub1], i1_ty, &[("predicate", ult_attr)]);
+    let ok_ij = emit_at_val(ed, ctx, lblk, "arith.andi", &[ok_i, ok_j], i1_ty, &[]);
+    let inb = emit_at_val(ed, ctx, lblk, "arith.andi", &[has_work, ok_ij], i1_ty, &[]);
+
+    let lreg = ed.module().block(lblk).parent;
+    let iblk = ed.create_block(lreg, Some(lblk), &[]);
+    let done_blk = ed.create_block(lreg, Some(iblk), &[]);
+    ed.create_op_at(ctx, Place::End(lblk), "cf.cond_br", &[inb], &[], &[], &[(iblk, &[]), (done_blk, &[])]);
+
+    let mut remap: AHashMap<ValueId, ValueId> = pre_remap;
+    remap.insert(k.iv0, i_val);
+    remap.insert(k.iv1, j_val);
+    clone_kernel_body_ops(ed, ctx, &k.body_ops, iblk, &mut remap);
+
+    ed.create_op_at(ctx, Place::End(iblk), "cf.br", &[], &[], &[], &[(done_blk, &[])]);
+    ed.create_op_at(ctx, Place::End(done_blk), "gpu.terminator", &[], &[], &[], &[]);
+    ed.erase_op(k.outer_op);
+}
+
+fn clone_kernel_body_ops(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    body_ops: &[OpId],
+    dst_blk: crate::parser::ir::ids::BlockId,
+    remap: &mut AHashMap<ValueId, ValueId>,
+) {
+    clone_ops_with_blocks(ed, ctx, body_ops, dst_blk, remap, &AHashMap::new());
+}
+
+fn clone_ops_with_blocks(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    body_ops: &[OpId],
+    dst_blk: crate::parser::ir::ids::BlockId,
+    remap: &mut AHashMap<ValueId, ValueId>,
+    block_map: &AHashMap<crate::parser::ir::ids::BlockId, crate::parser::ir::ids::BlockId>,
+) {
+    for &bop in body_ops {
+        let (name, operands, res_tys, orig_res, attrs, orig_regions, orig_succs, orig_loc) = {
+            let m = ed.module();
+            let d = m.op(bop);
+            let name = m.get_string(d.name).to_owned();
+            let operands: Vec<ValueId> = d
+                .operands
+                .iter()
+                .map(|u| remap.get(&u.value).copied().unwrap_or(u.value))
+                .collect();
+            let res_tys: Vec<TypeId> = d.results.iter().map(|&(v, _)| m.value(v).ty).collect();
+            let orig_res: Vec<ValueId> = d.results.iter().map(|&(v, _)| v).collect();
+            let mut attrs = Vec::new();
+            if name != "affine.load" && name != "affine.store"
+                && let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs)
+            {
+                for &(ak, av) in items {
+                    attrs.push((m.get_string(ak).to_owned(), av));
+                }
+            }
+            let orig_regions: Vec<crate::parser::ir::ids::RegionId> = d.regions.to_vec();
+            let orig_succs: Vec<(crate::parser::ir::ids::BlockId, Vec<ValueId>)> = d
+                .successors
+                .iter()
+                .map(|s| {
+                    let target = block_map.get(&s.block).copied().unwrap_or(s.block);
+                    let args = s
+                        .args
+                        .iter()
+                        .map(|u| remap.get(&u.value).copied().unwrap_or(u.value))
+                        .collect();
+                    (target, args)
+                })
+                .collect();
+            (name, operands, res_tys, orig_res, attrs, orig_regions, orig_succs, d.loc)
+        };
+        ed.set_loc(orig_loc);
+        let target_name = match name.as_str() {
+            "affine.load" => "memref.load",
+            "affine.store" => "memref.store",
+            other => other,
+        };
+        let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
+            attrs.iter().map(|(ak, av)| (ak.as_str(), *av)).collect();
+        let succ_refs: Vec<(crate::parser::ir::ids::BlockId, &[ValueId])> = orig_succs
+            .iter()
+            .map(|(b, args)| (*b, args.as_slice()))
+            .collect();
+        let new_op = ed.create_op_at(
+            ctx,
+            Place::End(dst_blk),
+            target_name,
+            &operands,
+            &res_tys,
+            &attr_refs,
+            &succ_refs,
+        );
+        let new_res: Vec<ValueId> = ed.module().op(new_op).results.iter().map(|&(v, _)| v).collect();
+        for (o, n) in orig_res.into_iter().zip(new_res.into_iter()) {
+            remap.insert(o, n);
+        }
+        for orig_reg in orig_regions {
+            let (kind, orig_blocks) = {
+                let m = ed.module();
+                let r = m.region(orig_reg);
+                (r.kind, r.blocks.clone())
+            };
+            if orig_blocks.is_empty() {
+                continue;
+            }
+            let entry_arg_tys: Vec<TypeId> = {
+                let m = ed.module();
+                m.block(orig_blocks[0]).args.iter().map(|&v| m.value(v).ty).collect()
+            };
+            let (new_reg, new_entry) = ed.create_region(new_op, kind, &entry_arg_tys);
+            let mut inner_bmap = block_map.clone();
+            inner_bmap.insert(orig_blocks[0], new_entry);
+            {
+                let orig_args: Vec<ValueId> = ed.module().block(orig_blocks[0]).args.to_vec();
+                let new_args: Vec<ValueId> = ed.module().block(new_entry).args.to_vec();
+                for (o, n) in orig_args.into_iter().zip(new_args.into_iter()) {
+                    remap.insert(o, n);
+                }
+            }
+            let mut prev_blk = new_entry;
+            for &ob in &orig_blocks[1..] {
+                let arg_tys: Vec<TypeId> = {
+                    let m = ed.module();
+                    m.block(ob).args.iter().map(|&v| m.value(v).ty).collect()
+                };
+                let nb = ed.create_block(new_reg, Some(prev_blk), &arg_tys);
+                inner_bmap.insert(ob, nb);
+                let orig_args: Vec<ValueId> = ed.module().block(ob).args.to_vec();
+                let new_args: Vec<ValueId> = ed.module().block(nb).args.to_vec();
+                for (o, n) in orig_args.into_iter().zip(new_args.into_iter()) {
+                    remap.insert(o, n);
+                }
+                prev_blk = nb;
+            }
+            for &ob in &orig_blocks {
+                let nb = inner_bmap[&ob];
+                let bops: Vec<OpId> = ed.module().block_ops(ob).collect();
+                clone_ops_with_blocks(ed, ctx, &bops, nb, remap, &inner_bmap);
+            }
+        }
+    }
+}
+
 fn schedule_func_nests(
     ed: &mut Editor<'_>,
     ctx: &Context,
@@ -1153,7 +1972,8 @@ fn schedule_func_nests(
         let mut out = Vec::new();
         for &blk in &m.region(reg).blocks {
             for op in m.block_ops(blk) {
-                if m.get_string(m.op(op).name) == "affine.for" {
+                let name = m.get_string(m.op(op).name);
+                if name == "affine.for" || (explicit_gpu && name == "scf.parallel") {
                     out.push(op);
                 }
             }
@@ -1165,6 +1985,21 @@ fn schedule_func_nests(
         if !ed.module().ops.contains(loop_op) {
             continue;
         }
+        let op_name = ed.module().get_string(ed.module().op(loop_op).name).to_owned();
+        if explicit_gpu && op_name == "scf.parallel" {
+            if let Some(par) = match_gpu_1d_scf_parallel(ctx, ed.module(), loop_op) {
+                lower_dynamic_1d_kernel_to_gpu(ed, ctx, &par);
+                gpu_launches += 1;
+            }
+            continue;
+        }
+        if explicit_gpu {
+            if let Some(k2d) = match_gpu_2d_affine_kernel(ctx, ed.module(), loop_op) {
+                lower_2d_kernel_to_gpu(ed, ctx, &k2d);
+                gpu_launches += 1;
+                continue;
+            }
+        }
         if let Some(ext) = nested_2d_extent(ctx, ed.module(), loop_op) {
             if ext >= CPU_TILE_MIN_ELEMENTS {
                 has_big_2d = true;
@@ -1173,7 +2008,7 @@ fn schedule_func_nests(
         }
         if let Some(kernel) = match_parallel_1d_kernel(ctx, ed.module(), loop_op) {
             let gpu_min = if explicit_gpu {
-                GPU_EXPLICIT_MIN_ELEMENTS
+                1
             } else {
                 GPU_AUTO_MIN_ELEMENTS
             };
@@ -1185,6 +2020,13 @@ fn schedule_func_nests(
             {
                 lower_1d_kernel_to_cpu_simd(ed, ctx, &kernel, w);
                 simd_loops += 1;
+            }
+            continue;
+        }
+        if explicit_gpu {
+            if let Some(dyn_k) = match_gpu_1d_affine_kernel(ctx, ed.module(), loop_op) {
+                lower_dynamic_1d_kernel_to_gpu(ed, ctx, &dyn_k);
+                gpu_launches += 1;
             }
         }
     }

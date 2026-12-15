@@ -48,7 +48,6 @@
 use.syntax std.core.syntax
 use std.core.assert.{ assert }
 use std.core.base
-use std.core.cmp.{ PartialEq, Eq }
 use std.core.mem.{ sizeOf, zeroed }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -83,20 +82,6 @@ Backend :: enum {
     webgpu,
 }
 
-extend Backend: PartialEq {
-    eq :: fn(in self, other: in Self) -> bool = match (self, other) {
-        (.unknown, .unknown) => true,
-        (.metal, .metal) => true,
-        (.cuda, .cuda) => true,
-        (.vulkan, .vulkan) => true,
-        (.rocm, .rocm) => true,
-        (.webgpu, .webgpu) => true,
-        _ => false,
-    }
-}
-
-extend Backend: Eq {}
-
 /// Hardware category of a GPU [`Device`].
 ///
 /// # Examples
@@ -118,19 +103,6 @@ DeviceKind :: enum {
     /// Virtualized GPU device.
     virtual,
 }
-
-extend DeviceKind: PartialEq {
-    eq :: fn(in self, other: in Self) -> bool = match (self, other) {
-        (.unknown, .unknown) => true,
-        (.discrete, .discrete) => true,
-        (.integrated, .integrated) => true,
-        (.cpu, .cpu) => true,
-        (.virtual, .virtual) => true,
-        _ => false,
-    }
-}
-
-extend DeviceKind: Eq {}
 
 /// Handle to an available GPU device registered with the runtime.
 ///
@@ -591,11 +563,20 @@ launch :: fn(blocks: usize, threads: usize, stream: in Stream, body: move fn()) 
 
 /// Launches a 3D grid on a specific [`Stream`].
 @compiler(Gpu.launch)
-launch :: fn(blocks: (usize, usize, usize), threads: (usize, usize, usize), stream: in Stream, body: move fn()) {
+launch :: fn(
+    blocks: (usize, usize, usize),
+    threads: (usize, usize, usize),
+    stream: in Stream,
+    body: move fn(),
+) {
     body()
 }
 
 /// Runs a host scope of GPU work and waits for all launched kernels to complete.
+///
+/// Inside `gpu.run { ... }`, parallel `for` / `IndexIterator` / `for.parallel`
+/// affine loops and chains of helper calls are automatically fused and scheduled
+/// as GPU kernels (`gpu.launch`).
 ///
 /// # Examples
 ///
@@ -614,7 +595,7 @@ launch :: fn(blocks: (usize, usize, usize), threads: (usize, usize, usize), stre
 ///     }
 /// }
 /// ```
-@inline
+@compiler(Gpu.run)
 run :: fn(body: move fn()) {
     body()
     wait()
@@ -907,25 +888,45 @@ subgroupReduce :: fn.gpu(v: $T, width: usize, .xor) -> T = #ir(!T = T, %v = v, %
 /// butterflyPair :: fn.gpu(v: f32) -> f32 = v + gpu.shuffle(v, 1, 32, .xor)
 /// ```
 @inline(.always)
-shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .idx) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
+shuffle :: fn.gpu(
+    v: $T,
+    offset: usize,
+    width: usize,
+    .idx,
+) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
     %r = gpu.shuffle %v, %o, %w {mode = "idx"} : T
     scf.yield %r : T
 }
 
 @inline(.always)
-shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .up) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
+shuffle :: fn.gpu(
+    v: $T,
+    offset: usize,
+    width: usize,
+    .up,
+) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
     %r = gpu.shuffle %v, %o, %w {mode = "up"} : T
     scf.yield %r : T
 }
 
 @inline(.always)
-shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .down) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
+shuffle :: fn.gpu(
+    v: $T,
+    offset: usize,
+    width: usize,
+    .down,
+) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
     %r = gpu.shuffle %v, %o, %w {mode = "down"} : T
     scf.yield %r : T
 }
 
 @inline(.always)
-shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .xor) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
+shuffle :: fn.gpu(
+    v: $T,
+    offset: usize,
+    width: usize,
+    .xor,
+) -> T = #ir(!T = T, %v = v, %o = offset, %w = width) -> T {
     %r = gpu.shuffle %v, %o, %w {mode = "xor"} : T
     scf.yield %r : T
 }
@@ -945,7 +946,14 @@ shuffle :: fn.gpu(v: $T, offset: usize, width: usize, .xor) -> T = #ir(!T = T, %
 /// }
 /// ```
 @inline(.always)
-mma :: fn.gpu(a: in Slice(f32), b: in Slice(f32), c: inout Slice(f32), $m: usize, $n: usize, $k: usize) {
+mma :: fn.gpu(
+    a: in Slice(f32),
+    b: in Slice(f32),
+    c: inout Slice(f32),
+    $m: usize,
+    $n: usize,
+    $k: usize,
+) {
     #ir(%a = a.asPtr(), %b = b.asPtr(), %c = c.asPtr(), #m = m.to(i64), #n = n.to(i64), #k = k.to(i64)) -> () {
         gpu.mma %a, %b, %c {m = #m, n = #n, k = #k}
     }

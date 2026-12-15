@@ -161,13 +161,12 @@ pub struct LoopHints {
     pub unroll: Option<u32>,
     pub vectorize: Option<u32>,
     pub deterministic: bool,
-    pub gpu: bool,
 }
 
 impl LoopHints {
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.unroll.is_none() && self.vectorize.is_none() && !self.deterministic && !self.gpu
+        self.unroll.is_none() && self.vectorize.is_none() && !self.deterministic
     }
 }
 

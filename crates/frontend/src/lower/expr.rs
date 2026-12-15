@@ -2294,6 +2294,86 @@ impl<'a> FnCx<'a> {
         Ok(ret)
     }
 
+    /// Lowers `@compiler(Gpu.run)`: marks its closure `schedule = "gpu"`, calls it directly, and emits `gpu.wait`.
+    #[inline(never)]
+    fn lower_gpu_run(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        at: NodeId,
+        args: &[Arg],
+    ) -> Result<(), String> {
+        let [Arg::Value(body_cid)] = args else {
+            return Err(self.not_yet(at, "`gpu.run` expects a closure argument"));
+        };
+        let ptr_ty = b.ptr();
+        let direct_closure = match self.core.node(*body_cid).kind {
+            Kind::MakeClosure { closure, .. } => {
+                let cl = &self.core.closures[closure as usize];
+                if cl.is_thin { None } else { Some(closure) }
+            }
+            _ => None,
+        };
+        let closure_val = self
+            .lower(lw, b, source, *body_cid)?
+            .ok_or_else(|| self.not_yet(at, "zero-sized `gpu.run` closure"))?;
+        let env_ptr = if closure_val.ty() == ptr_ty {
+            None
+        } else {
+            b.op("struct.extract")
+                .operand(closure_val)
+                .result(ptr_ty)
+                .attr("field", Attr::str("1"))
+                .build()
+                .iter()
+                .next()
+                .copied()
+        };
+        self.locate_core(b, source, id, at);
+        if let Some(cl_idx) = direct_closure {
+            let sym = format!("{}$cl{cl_idx}", self.sym_name);
+            lw.gpu_run_closures.insert(sym.clone());
+            let mut call = b.op("func.call").attr("callee", Attr::sym(&sym));
+            if let Some(env) = env_ptr {
+                call = call.operand(env);
+            }
+            call.build();
+        } else {
+            let raw_fn = if closure_val.ty() == ptr_ty {
+                closure_val
+            } else {
+                b.op("struct.extract")
+                    .operand(closure_val)
+                    .result(ptr_ty)
+                    .attr("field", Attr::str("0"))
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "extracting `gpu.run` closure fn ptr"))?
+            };
+            let inputs: SmallVec<[Ty; 1]> = env_ptr.into_iter().map(|_| ptr_ty).collect();
+            let fn_ty = self.fn_ir_type(&inputs, &[]);
+            if let Some(&fn_val) = b
+                .op("builtin.unrealized_conversion_cast")
+                .operand(raw_fn)
+                .result(fn_ty)
+                .build()
+                .first()
+            {
+                let mut call = b.op("func.call_indirect").operand(fn_val);
+                if let Some(env) = env_ptr {
+                    call = call.operand(env);
+                }
+                call.build();
+            }
+        }
+        b.op("gpu.wait").build();
+        Ok(())
+    }
+
     /// Lowers `@compiler(Gpu.launch)` calls to a DIL `gpu.launch` operation:
     /// `gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) [buffers(...)] [stream(%s)] { <call body>; gpu.terminator }`.
     #[inline(never)]
@@ -2527,6 +2607,10 @@ impl<'a> FnCx<'a> {
         let at = core.node(id).at;
         if self.s.well_known.gpu_launch.contains(&f) {
             self.lower_gpu_launch(lw, b, source, id, at, args)?;
+            return Ok((None, false));
+        }
+        if self.s.well_known.gpu_run == Some(f) {
+            self.lower_gpu_run(lw, b, source, id, at, args)?;
             return Ok((None, false));
         }
         if self.s.well_known.context_set == Some(f)

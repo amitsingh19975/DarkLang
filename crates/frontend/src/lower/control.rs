@@ -869,8 +869,8 @@ impl<'a> FnCx<'a> {
         candidates
     }
 
-    /// Stamps compile-time loop hint attributes (`dark.unroll`, `dark.vectorize`, `dark.deterministic`,
-    /// `dark.device`) onto the most recently emitted loop op.
+    /// Stamps compile-time loop hint attributes (`dark.unroll`, `dark.vectorize`, `dark.deterministic`)
+    /// onto the most recently emitted loop op.
     pub(super) fn stamp_loop_hints(&self, b: &mut Builder, hints: LoopHints) {
         if let Some(u) = hints.unroll {
             b.set_last_op_attr("dark.unroll", Attr::int(i64::from(u)));
@@ -880,9 +880,6 @@ impl<'a> FnCx<'a> {
         }
         if hints.deterministic {
             b.set_last_op_attr("dark.deterministic", Attr::bool(true));
-        }
-        if hints.gpu {
-            b.set_last_op_attr("dark.device", Attr::str("gpu"));
         }
     }
 
@@ -962,9 +959,6 @@ impl<'a> FnCx<'a> {
         }
         if pl.hints.deterministic {
             attrs.push(("dark.deterministic", Attr::bool(true)));
-        }
-        if pl.hints.gpu {
-            attrs.push(("dark.device", Attr::str("gpu")));
         }
 
         let saved_flags = (self.single_block, self.top);

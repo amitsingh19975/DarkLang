@@ -67,6 +67,27 @@ fn run_gpu(src: &str) -> Result<Value, String> {
     run_gpu_with(src, |_| {})
 }
 
+fn lower_and_run_gpu(src: &str) -> Result<(Value, String), String> {
+    let (mut fe, consumer, main) = build_with_std(src);
+    let lowered = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    let lowered = match lowered {
+        Ok(p) => p,
+        Err(e) => return Err(format!("{e}\n{report}")),
+    };
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+    let mut ir = String::new();
+    dark_lang_dil::parser::ir::dumper::Writer::new(&mut ir)
+        .write_module(&lowered.built.ctx, &lowered.built.module)
+        .unwrap();
+    let main_sym = lowered.roots[0].1.clone();
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).map_err(|e| format!("loads: {e}"))?;
+    let val = vm.call(&main_sym, &[])?;
+    Ok((val, ir))
+}
+
 fn check_diagnostics(src: &str) -> String {
     let (mut fe, consumer, main) = build_with_std(src);
     let _ = fe.run(&[fe.key(UnitId::Entity(main), EntityStage::Body)]);
@@ -445,4 +466,165 @@ fn std_gpu_doc_examples_check() {
             "doc example at std/gpu.dk:{line} failed to check:\n{body}\n--- diagnostics ---\n{report}"
         );
     }
+}
+
+#[test]
+fn gpu_run_offloads_normal_for_loop_with_dynamic_slice_len() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+main :: fn() -> i32 {
+    data: [8]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    xs := data.asSlice()
+    gpu.run {
+        for i in 0usize..xs.len() {
+            xs[i] = xs[i] * 2.0 + 1.0
+        }
+    }
+    // sum of (2*i + 1) for i=1..=8 = 72 + 8 = 80
+    total: f32 = 0.0
+    for v in data {
+        total = total + v
+    }
+    return total.to(i32)
+}
+",
+    )
+    .expect("gpu_run normal for");
+    assert_eq!(val, Value::Int(80));
+    assert!(ir.contains("gpu.launch"), "expected gpu.launch in IR:\n{ir}");
+}
+
+#[test]
+fn gpu_run_fuses_chained_procedural_helpers() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+scale :: fn(xs: inout []f32, k: f32) {
+    for i in 0usize..xs.len() {
+        xs[i] = xs[i] * k
+    }
+}
+
+addBias :: fn(xs: inout []f32, b: f32) {
+    for i in 0usize..xs.len() {
+        xs[i] = xs[i] + b
+    }
+}
+
+main :: fn() -> i32 {
+    // Same helpers run on CPU:
+    cpuData: [4]f32 = [1.0, 2.0, 3.0, 4.0]
+    cs := cpuData.asSlice()
+    scale(&cs, 3.0)
+    addBias(&cs, 1.0)
+
+    // Same helpers run on GPU inside gpu.run:
+    gpuData: [4]f32 = [1.0, 2.0, 3.0, 4.0]
+    gs := gpuData.asSlice()
+    gpu.run {
+        scale(&gs, 3.0)
+        addBias(&gs, 1.0)
+    }
+
+    // Both equal [4, 7, 10, 13], sum = 34 each => 68
+    total: f32 = 0.0
+    for v in cpuData { total = total + v }
+    for v in gpuData { total = total + v }
+    return total.to(i32)
+}
+",
+    )
+    .expect("gpu_run chained helpers");
+    assert_eq!(val, Value::Int(68));
+    assert!(ir.contains("gpu.launch"), "expected gpu.launch in IR:\n{ir}");
+}
+
+#[test]
+fn gpu_run_offloads_2d_nested_for_loop() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+main :: fn() -> i32 {
+    a: [16]f32 = [
+        1.0, 2.0, 3.0, 4.0,
+        5.0, 6.0, 7.0, 8.0,
+        1.0, 2.0, 3.0, 4.0,
+        5.0, 6.0, 7.0, 8.0,
+    ]
+    res: [16]f32 = [
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+    ]
+    sa := a.asSlice()
+    sr := res.asSlice()
+    h: usize = 4
+    w: usize = 4
+    gpu.run {
+        for i in 0usize..h {
+            for j in 0usize..w {
+                sr[i * w + j] = sa[i * w + j] * 2.0
+            }
+        }
+    }
+    total: f32 = 0.0
+    for v in res { total = total + v }
+    // sum(a) = 72 => sum(res) = 144
+    return total.to(i32)
+}
+",
+    )
+    .expect("gpu_run 2d nested for");
+    assert_eq!(val, Value::Int(144));
+    assert!(
+        ir.contains("gpu.launch") && ir.contains("dim = \"y\""),
+        "expected 2D gpu.launch with dim = \"y\" in IR:\n{ir}"
+    );
+}
+
+#[test]
+fn gpu_run_offloads_device_agnostic_for_parallel() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+main :: fn() -> i32 {
+    data: [8]i32 = [1, 2, 3, 4, 5, 6, 7, 8]
+    xs := data.asSlice()
+    gpu.run {
+        for.parallel i in 0usize..xs.len() {
+            xs[i] = xs[i] * 10
+        }
+    }
+    total: i32 = 0
+    for v in data { total = total + v }
+    return total
+}
+",
+    )
+    .expect("gpu_run for.parallel");
+    assert_eq!(val, Value::Int(360));
+    assert!(ir.contains("gpu.launch"), "expected gpu.launch in IR:\n{ir}");
+}
+
+#[test]
+fn gpu_run_keeps_loop_carried_dependence_sequential() {
+    let (val, ir) = lower_and_run_gpu(
+        "
+main :: fn() -> i32 {
+    data: [8]i32 = [1, 0, 0, 0, 0, 0, 0, 0]
+    xs := data.asSlice()
+    gpu.run {
+        for i in 1usize..xs.len() {
+            xs[i] = xs[i - 1] + 1
+        }
+    }
+    // [1, 2, 3, 4, 5, 6, 7, 8] -> data[7] == 8
+    return data[7]
+}
+",
+    )
+    .expect("gpu_run sequential dependence");
+    assert_eq!(val, Value::Int(8));
+    assert!(
+        !ir.contains("gpu.launch"),
+        "loop-carried dependence must NOT be offloaded to gpu.launch:\n{ir}"
+    );
 }

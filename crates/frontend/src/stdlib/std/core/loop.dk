@@ -36,15 +36,10 @@ Schedule :: enum: u8 {
     dynamic,
 }
 
-/// Execution target for a `for.parallel` loop.
-Device :: enum: u8 {
-    /// Run on the host CPU thread pool.
-    cpu,
-    /// Lower the loop into a GPU compute kernel for the configured build target.
-    gpu,
-}
-
 /// Tuning and execution options for `for.parallel` loops.
+///
+/// `for.parallel` is device-agnostic: it runs on CPU by default and offloads to GPU
+/// when invoked inside a `gpu.run { ... }` scope.
 ///
 /// # Examples
 ///
@@ -69,6 +64,4 @@ ParallelOptions :: struct {
     workers: Option(u32) = .none,
     /// When `true`, reductions combine in a fixed tree shape dependent only on iteration count for bit-identical results.
     $deterministic: bool = false,
-    /// Target [`Device`] (`cpu` or `gpu`).
-    $device: Device = .cpu,
 }

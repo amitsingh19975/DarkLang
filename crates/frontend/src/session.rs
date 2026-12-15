@@ -296,6 +296,8 @@ pub struct WellKnownBindings {
     pub uninit_as_out_slice: Option<EntityId>,
     /// `@compiler(Gpu.launch)`: kernel launch overloads in `std.gpu`.
     pub gpu_launch: Vec<EntityId>,
+    /// `@compiler(Gpu.run)`: GPU execution scope wrapper in `std.gpu`.
+    pub gpu_run: Option<EntityId>,
     pub meta: MetaBindings,
     pub build: BuildBindings,
     pub schema: SchemaBindings,
@@ -917,6 +919,7 @@ impl Session {
             "Fmt.debugFields" => self.well_known.fmt_debug_fields = Some(id),
             "Uninit" => self.well_known.uninit = Some(id),
             "Uninit.asOutSlice" => self.well_known.uninit_as_out_slice = Some(id),
+            "Gpu.run" => self.well_known.gpu_run = Some(id),
             "Option" => self.well_known.option = Some(id),
             "Coroutine" => self.well_known.coroutine = Some(id),
             "Result" => self.well_known.result = Some(id),

@@ -176,13 +176,6 @@ impl<'a> Desugarer<'a> {
                         hints.deterministic = self.tokens.get_token_text(tok).as_ref() == "true";
                     }
                 }
-                "device" => {
-                    if t.kind(val) == K::ImplicitMember
-                        && let Some(tok) = t.tokens(val).find(|&tk| self.tokens.get_kind(tk) == crate::syntax::Tok::Identifier)
-                    {
-                        hints.gpu = self.tokens.get_token_text(tok).as_ref() == "gpu";
-                    }
-                }
                 _ => {}
             }
         }

@@ -256,6 +256,7 @@ impl LowerSession {
                 ct_host_decls: FastSet::default(),
                 pending_ct_hosts: Vec::new(),
                 private_fns: FastSet::default(),
+                gpu_run_closures: FastSet::default(),
                 root_entities: self.roots.iter().copied().collect(),
                 queue: VecDeque::new(),
                 sources: FastMap::default(),
@@ -592,6 +593,9 @@ impl LowerSession {
             thread_context(&mut built, pass, &s.consumer).map_err(LowerStop::Fail)?;
             self.ctx_time += tctx.elapsed();
         }
+        if !lw.gpu_run_closures.is_empty() {
+            gpu_schedule(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
+        }
         Ok(Program { built, roots: named_roots })
     }
 }
@@ -618,6 +622,96 @@ mod dil_context {
     pub(super) const CURRENT: &str = "dark_context";
     /// The call that makes another context the current one.
     pub(super) const SET: &str = "dark_context_set";
+}
+
+/// Runs `shaped-schedule` (with `inline` + `sroa` + `mem2reg` + `loop-raise` ahead of it)
+/// whenever a module contains `gpu.run { ... }` (`schedule = "gpu"`) scopes, so normal `for`,
+/// `IndexIterator`, `for.parallel`, and chained helper calls fuse and offload to `gpu.launch`.
+fn gpu_schedule(built: &mut Built, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+    use dark_lang_dil::parser::ir::attr::AttrValue;
+    // Mark helpers directly called from `schedule = "gpu"` closures as `alwaysinline` so
+    // chained procedural calls (e.g. `scale(&xs, 3.0); addBias(&xs, 1.0)`) inline into the
+    // `gpu.run` closure and expose their `affine.for` loops for fusion and GPU offload.
+    {
+        let root = built.module.root;
+        if let Some(&reg) = built.module.op(root).regions.first()
+            && let Some(&blk) = built.module.region(reg).blocks.first()
+        {
+            let mut gpu_callees: FastSet<String> = FastSet::default();
+            let mut func_ops: FastMap<String, dark_lang_dil::parser::ir::ids::OpId> = FastMap::default();
+            let sk = built.module.attr_key("schedule");
+            let symk = built.module.attr_key("sym_name");
+            let calleek = built.module.attr_key("callee");
+            for fop in built.module.block_ops(blk) {
+                if built.module.get_string(built.module.op(fop).name) != "func.func" {
+                    continue;
+                }
+                if let Some(AttrValue::Dict(items, _)) = built.ctx.get_attr(built.module.op(fop).attrs) {
+                    if let Some((_, av)) = items.iter().find(|(k, _)| *k == symk)
+                        && let Some(AttrValue::Str(sid, _)) = built.ctx.get_attr(*av)
+                    {
+                        func_ops.insert(built.module.get_string(*sid).to_owned(), fop);
+                    }
+                    let is_gpu = items.iter().find(|(k, _)| *k == sk).is_some_and(|(_, av)| {
+                        matches!(built.ctx.get_attr(*av), Some(AttrValue::Str(s, _)) if built.module.get_string(*s) == "gpu")
+                    });
+                    if is_gpu {
+                        for op in dark_lang_dil::parser::ir::walk::ops_under(&built.module, fop) {
+                            if built.module.get_string(built.module.op(op).name) == "func.call"
+                                && let Some(AttrValue::Dict(citems, _)) = built.ctx.get_attr(built.module.op(op).attrs)
+                                && let Some((_, cav)) = citems.iter().find(|(k, _)| *k == calleek)
+                                && let Some(AttrValue::SymbolRef(path, _)) = built.ctx.get_attr(*cav)
+                                && let Some(id) = path.last()
+                            {
+                                gpu_callees.insert(built.module.get_ident(*id).to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            let ai_key = built.module.attr_key("alwaysinline");
+            let ni_key = built.module.attr_key("noinline");
+            let unit_attr = built.ctx.intern_attr(AttrValue::Unit(
+                dark_lang_dil::parser::ir::loc::TokenSpanIndex::INVALID,
+            ));
+            for name in gpu_callees {
+                if let Some(&fop) = func_ops.get(&name)
+                    && !built.module.op(fop).regions.is_empty()
+                {
+                    let has_loop = dark_lang_dil::parser::ir::walk::ops_under(&built.module, fop).into_iter().any(|op| {
+                        matches!(built.module.get_string(built.module.op(op).name), "affine.for" | "scf.for" | "scf.parallel")
+                    });
+                    if !has_loop {
+                        continue;
+                    }
+                    if let Some(AttrValue::Dict(items, span)) = built.ctx.get_attr(built.module.op(fop).attrs) {
+                        if items.iter().any(|(k, _)| *k == ai_key || *k == ni_key) {
+                            continue;
+                        }
+                        let mut new_items = items.clone();
+                        new_items.push((ai_key, unit_attr));
+                        let new_dict = built.ctx.intern_attr(AttrValue::Dict(new_items, *span));
+                        built.module.op_mut(fop).attrs = new_dict;
+                    }
+                }
+            }
+        }
+    }
+
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut reg = dark_lang_dil::parser::pass::PassRegistry::new();
+    dark_lang_dil::parser::passes::register_standard(&mut reg);
+    let pipeline = dark_lang_dil::parser::pass::Pipeline::parse(
+        "inline, simplify-cfg, simplify, sroa, mem2reg, licm-early, speculate-guards, vrp, simplify-cfg, simplify, loop-raise, shaped-schedule",
+        &reg,
+    )
+    .map_err(|e| format!("gpu_schedule pipeline: {e:?}"))?;
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline);
+    manager
+        .run(&built.ctx, &mut built.module, consumer, &codes)
+        .map_err(|_| "gpu_schedule pass failed".to_string())?;
+    Ok(())
 }
 
 /// Splits any stackless coroutine/generator functions (`coro.yield`) into `cf.switch` state
@@ -953,6 +1047,8 @@ pub(super) struct Lowerer {
     /// Symbol names of non-root concrete vtable methods that can be emitted `private` so
     /// `compact-vtables` + `symbol-dce` can eliminate unused trait method implementations.
     pub(super) private_fns: FastSet<String>,
+    /// Closure symbols passed to `@compiler(Gpu.run)` (stamped with `schedule = "gpu"` for affine-to-GPU offload).
+    pub(super) gpu_run_closures: FastSet<String>,
     /// Root function entities requested by the caller (must remain public).
     pub(super) root_entities: FastSet<EntityId>,
     /// The instances named and not lowered yet.
@@ -2096,11 +2192,17 @@ impl Lowerer {
 
             fx.locate(b, source, cl.at);
             let mut failed = None;
+            let is_gpu_run = self.gpu_run_closures.contains(&cl_sym);
             let mut f = b.func(&cl_sym);
             f.private()
                 .args(&sig_args)
-                .returns(&returns)
-                .attr(if cl.inline_hint { "inlinehint" } else { "inline" }, Attr::unit());
+                .returns(&returns);
+            if is_gpu_run {
+                f.attr("schedule", Attr::str("gpu"))
+                    .attr("noinline", Attr::unit());
+            } else {
+                f.attr(if cl.inline_hint { "inlinehint" } else { "inline" }, Attr::unit());
+            }
             if cl.contextless {
                 f.attr("contextless", Attr::unit());
             }
