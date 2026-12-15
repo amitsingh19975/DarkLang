@@ -230,6 +230,44 @@ impl TokenKind for Tok {
         false
     }
 
+    /// Dark's reserved words (the library-defined syntax forms' leading words and the declaration and mode
+    /// words); lexed as plain identifiers, so only their text tells them apart.
+    fn is_keyword_text(text: &str) -> bool {
+        matches!(
+            text,
+            "fn" | "struct"
+                | "enum"
+                | "union"
+                | "trait"
+                | "extend"
+                | "use"
+                | "return"
+                | "break"
+                | "continue"
+                | "defer"
+                | "if"
+                | "else"
+                | "for"
+                | "while"
+                | "loop"
+                | "match"
+                | "in"
+                | "inout"
+                | "out"
+                | "move"
+                | "where"
+                | "unsafe"
+                | "using"
+                | "some"
+                | "is"
+                | "within"
+                | "from"
+                | "rewrite"
+                | "self"
+                | "Self"
+        )
+    }
+
     fn is_real_literal(&self) -> bool {
         matches!(self, Self::RealLiteral)
     }

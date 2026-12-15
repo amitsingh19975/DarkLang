@@ -747,6 +747,11 @@ impl Diagnostic {
         b
     }
 
+    /// The source lines this label shows (each with its syntax-classified tokens).
+    pub fn lines(&self) -> &[Location] {
+        &self.lines
+    }
+
     pub(crate) fn insert_line(&mut self, loc: Location) -> bool {
         for line in &self.lines {
             if line == &loc

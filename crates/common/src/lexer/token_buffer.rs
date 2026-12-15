@@ -48,6 +48,13 @@ pub trait TokenKind: Display + Sized {
     fn is_file_end(&self) -> bool;
     fn is_identifier(&self) -> bool;
     fn is_sized_type_literal(&self) -> bool;
+    /// Whether an identifier's `text` is a reserved word of the language (used to colour diagnostic snippets).
+    fn is_keyword_text(_text: &str) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
     /// A token with no text of its own (where a section of another language begins or ends).
     fn is_marker(&self) -> bool {
         false
@@ -566,6 +573,8 @@ pub type LineHighlighter = fn(&mut LocationBuilder, &str, u32);
 pub struct SourceBufferDiagnosticConverter<'a, K> {
     buffer: &'a TokenizedBuffer<K>,
     highlighter: Option<LineHighlighter>,
+    /// Colours a snippet line from the buffer's own tokens (set by [`TokenDiagnosticConverter`]).
+    painter: Option<fn(&TokenizedBuffer<K>, &mut LocationBuilder, &str, usize)>,
 }
 
 impl<'a, K> SourceBufferDiagnosticConverter<'a, K> {
@@ -573,7 +582,17 @@ impl<'a, K> SourceBufferDiagnosticConverter<'a, K> {
         Self {
             buffer,
             highlighter: None,
+            painter: None,
         }
+    }
+
+    /// Colour source lines from the buffer's tokens instead of emitting one plain token.
+    pub fn with_painter(
+        mut self,
+        painter: fn(&TokenizedBuffer<K>, &mut LocationBuilder, &str, usize),
+    ) -> Self {
+        self.painter = Some(painter);
+        self
     }
 
     /// Attach a syntax highlighter; without one, the source line is emitted as a
@@ -634,9 +653,10 @@ impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
         // col is relative — passing it here made the token span [0..n] miss the span [offset..offset+len).
         let mut builder =
             Location::builder(self.buffer.source.id(), line_number + 1, trimmed_abs_start);
-        match self.highlighter {
-            Some(highlight) => highlight(&mut builder, trimmed, trimmed_abs_start as u32),
-            None => {
+        match (self.painter, self.highlighter) {
+            (Some(paint), _) => paint(self.buffer, &mut builder, trimmed, trimmed_abs_start),
+            (None, Some(highlight)) => highlight(&mut builder, trimmed, trimmed_abs_start as u32),
+            (None, None) => {
                 builder.add_plain(trimmed, trimmed_abs_start);
             }
         }
@@ -665,7 +685,166 @@ impl<'a, K: TokenKind> LocationConverter for TokenDiagnosticConverter<'a, K> {
         let offset = self.0.get_token_info(loc).offset as usize;
         let token_ptr = self.0.source.as_bytes()[offset..].as_ptr();
         let text = self.0.get_token_text(loc);
-        SourceBufferDiagnosticConverter::new(self.0).convert((token_ptr, text.len()), context)
+        SourceBufferDiagnosticConverter::new(self.0)
+            .with_painter(paint_line::<K>)
+            .convert((token_ptr, text.len()), context)
+    }
+}
+
+/// Colours one source line (`line`, starting at absolute byte `abs`) from the buffer's lexed tokens and
+/// comment spans: comments and strings first (exact), then each remaining token by what the lexer made of it
+/// (keyword, type, function call, number, `@attribute`), everything else plain. Text is only ever sliced and
+/// re-emitted in order, so the rendered line is byte-identical to the plain one.
+fn paint_line<K: TokenKind>(
+    buf: &TokenizedBuffer<K>,
+    b: &mut LocationBuilder,
+    line: &str,
+    abs: usize,
+) {
+    use dark_lang_diagnostics::location::TokenKind as Paint;
+    // Generated or minified lines are not worth colouring (and the scan is quadratic in spans).
+    if line.len() > 2000 {
+        b.add_plain(line, abs);
+        return;
+    }
+    let end = abs + line.len();
+    let mut spans: Vec<(usize, usize, Paint)> = Vec::new();
+
+    // 1. comments (the lexer keeps them out of the token stream)
+    for c in &buf.comments {
+        let (s, e) = (c.span.start(), c.span.end());
+        if e > abs && s < end {
+            spans.push((s.max(abs), e.min(end), Paint::Comment));
+        }
+    }
+    let covered = |spans: &[(usize, usize, Paint)], at: usize| spans.iter().any(|&(s, e, _)| at >= s && at < e);
+
+    // 2. string and character literals, scanned from the text of the line
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let at = abs + i;
+        if covered(&spans, at) {
+            i += 1;
+            continue;
+        }
+        let q = bytes[i];
+        if q == b'"' || (q == b'\'' && i + 2 < bytes.len() && (bytes[i + 2] == b'\'' || bytes[i + 1] == b'\\')) {
+            let mut j = i + 1;
+            while j < bytes.len() {
+                match bytes[j] {
+                    b'\\' => j += 2,
+                    c if c == q => {
+                        j += 1;
+                        break;
+                    }
+                    _ => j += 1,
+                }
+            }
+            let j = j.min(bytes.len());
+            // include a glued prefix (`f"..."`, `sql"..."`)
+            let mut s = i;
+            while s > 0 && (bytes[s - 1].is_ascii_alphanumeric() || bytes[s - 1] == b'_') && q == b'"' {
+                s -= 1;
+            }
+            if !covered(&spans, abs + s) || s == i {
+                spans.push((abs + s, abs + j, Paint::StringLiteral));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+
+    // 3. everything else from the token stream
+    let first = buf.token_infos.partition_point(|t| (t.offset as usize) < abs);
+    for (idx, info) in buf.token_infos.iter().enumerate().skip(first) {
+        let s = info.offset as usize;
+        if s >= end {
+            break;
+        }
+        let k = &info.kind;
+        if k.is_file_start() || k.is_file_end() || k.is_marker() || covered(&spans, s) {
+            continue;
+        }
+        let tok = TokenIndex::new(idx as i32);
+        let mut start = s;
+        let (len, paint) = if k.is_integer_literal() || k.is_real_literal() {
+            let mut j = s - abs;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric()
+                    || bytes[j] == b'_'
+                    || (bytes[j] == b'.' && bytes.get(j + 1).is_some_and(|c| c.is_ascii_digit())))
+            {
+                j += 1;
+            }
+            (j - (s - abs), Paint::NumberLiteral)
+        } else if k.is_bool_literal() {
+            let w = line[s - abs..].chars().take_while(|c| c.is_alphanumeric()).count();
+            (w, Paint::Keyword)
+        } else if k.is_identifier() {
+            let text = buf.get_token_text(tok);
+            let len = text.len();
+            let after = line.get(s - abs + len..).unwrap_or("").trim_start();
+            let sigil = start > abs && matches!(bytes[s - abs - 1], b'@' | b'#');
+            let paint = if sigil {
+                start -= 1;
+                Paint::Attribute
+            } else if K::is_keyword_text(&text) {
+                Paint::Keyword
+            } else if text.starts_with(|c: char| c.is_uppercase()) || is_primitive_type(&text) {
+                Paint::Type
+            } else if after.starts_with('(') {
+                Paint::Function
+            } else {
+                Paint::Plain
+            };
+            (len + (s - start), paint)
+        } else {
+            continue;
+        };
+        let stop = (s + len.max(1)).min(end);
+        if len > 0 && stop > start && paint != Paint::Plain {
+            spans.push((start, stop, paint));
+        }
+    }
+
+    // 4. emit in order, filling the gaps with plain text
+    spans.sort_by_key(|&(s, e, _)| (s, std::cmp::Reverse(e)));
+    let mut cur = abs;
+    for (s, e, paint) in spans {
+        if s < cur || e <= s {
+            continue;
+        }
+        if s > cur {
+            if let Some(t) = line.get(cur - abs..s - abs) {
+                b.add_plain(t, cur);
+            }
+        }
+        match line.get(s - abs..e - abs) {
+            Some(t) => {
+                b.add_token(t, s, paint);
+                cur = e;
+            }
+            None => continue,
+        }
+    }
+    if cur < end {
+        if let Some(t) = line.get(cur - abs..) {
+            b.add_plain(t, cur);
+        }
+    }
+}
+
+fn is_primitive_type(w: &str) -> bool {
+    if matches!(w, "bool" | "str" | "char" | "usize" | "isize" | "type") {
+        return true;
+    }
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    match w.as_bytes().first() {
+        Some(b'i') | Some(b'u') => digits(&w[1..]),
+        Some(b'f') => matches!(&w[1..], "16" | "32" | "64" | "128"),
+        _ => false,
     }
 }
 
