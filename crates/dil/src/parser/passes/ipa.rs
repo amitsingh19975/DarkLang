@@ -54,14 +54,17 @@ impl Pass for IpaPass {
         let mut consts_propagated = 0u64;
         let mut dead_args_removed = 0u64;
         let mut closures_specialized = 0u64;
+        let mut ptrs_narrowed = 0u64;
         for _ in 0..4 {
+            let nr = narrow_readonly_ptr_params(&mut ed, ctx);
             let sp = specialize_closure_args(&mut ed, ctx);
             let cp = propagate_constants(&mut ed, ctx);
             let dae = eliminate_dead_args(&mut ed, ctx);
+            ptrs_narrowed += nr;
             closures_specialized += sp;
             consts_propagated += cp;
             dead_args_removed += dae;
-            if sp == 0 && cp == 0 && dae == 0 {
+            if nr == 0 && sp == 0 && cp == 0 && dae == 0 {
                 break;
             }
         }
@@ -69,6 +72,7 @@ impl Pass for IpaPass {
         cx.stat("ipa-consts-propagated", consts_propagated);
         cx.stat("ipa-dead-args-removed", dead_args_removed);
         cx.stat("ipa-closures-specialized", closures_specialized);
+        cx.stat("ipa-ptrs-narrowed", ptrs_narrowed);
         Ok(())
     }
 }
@@ -353,6 +357,410 @@ fn materialize_const(ed: &mut Editor<'_>, ctx: &Context, place: Place, ck: Const
             ed.module().op(op).results[0].0
         }
     }
+}
+
+/// Computes the constant non-negative byte offset of a single-index `llvm.getelementptr`.
+fn gep_const_byte_offset(ctx: &Context, module: &Module, gep_op: OpId) -> Option<u64> {
+    let AttrValue::Type(elem_ty, _) = attr_of(ctx, module, gep_op, "elem_type")? else {
+        return None;
+    };
+    let elem_size = crate::parser::ir::layout::layout_of(module, ctx, *elem_ty)?.size;
+    let raw_attr = attr_of(ctx, module, gep_op, "rawConstantIndices")?;
+    let (AttrValue::DenseArray { values, .. } | AttrValue::List(values, _)) = raw_attr else {
+        return None;
+    };
+    if values.len() != 1 {
+        return None;
+    }
+    let idx: i64 = match &values[0] {
+        AttrValue::Int(id, _) => i64::try_from(module.get_int(*id)?).ok()?,
+        _ => return None,
+    };
+    if idx < 0 || idx == i64::from(i32::MIN) {
+        return None;
+    }
+    (idx as u64).checked_mul(elem_size)
+}
+
+/// Returns `Some((data_field, vtable_field, ptr_ty))` when `ty` is a 2-pointer `Dyn` struct
+/// (`struct<data: !llvm.ptr, vtable: !llvm.ptr>`).
+fn dyn_struct_fields(
+    ctx: &Context,
+    module: &Module,
+    ty: TypeId,
+) -> Option<(dark_lang_common::value_store::StringLiteralId, dark_lang_common::value_store::StringLiteralId, TypeId)> {
+    let Type::Struct { fields, .. } = ctx.get_type(ty.base())? else {
+        return None;
+    };
+    if fields.len() != 2 {
+        return None;
+    }
+    let f0 = &fields[0];
+    let f1 = &fields[1];
+    if matches!(ctx.get_type(f0.ty.base()), Some(Type::Ptr))
+        && matches!(ctx.get_type(f1.ty.base()), Some(Type::Ptr))
+        && module.get_string(f0.name) == "data"
+        && module.get_string(f1.name) == "vtable"
+    {
+        Some((f0.name, f1.name, f0.ty))
+    } else {
+        None
+    }
+}
+
+/// True if parameter `param_idx` of `fop` has `readonly` or `borrow` in `arg_attrs`.
+fn param_is_readonly(ctx: &Context, module: &Module, fop: OpId, param_idx: usize) -> bool {
+    let Some(AttrValue::List(list, _)) = attr_of(ctx, module, fop, "arg_attrs") else {
+        return false;
+    };
+    let Some(AttrValue::Dict(items, _)) = list.get(param_idx) else {
+        return false;
+    };
+    items
+        .iter()
+        .any(|&(k, _)| matches!(module.get_string(k), "readonly" | "borrow"))
+}
+
+/// Narrows read-only `!llvm.ptr` parameters (such as `%ctx: !llvm.ptr`) of private,
+/// non-address-taken functions when the callee ONLY reads 1–2 small constant-offset fields
+/// and never passes the pointer to opaque/external callees or writes through it.
+///
+/// For `Dyn` fields (`struct<data: !llvm.ptr, vtable: !llvm.ptr>`), splits into `(data, vtable)`
+/// so subsequent `IPA-CP`, `specialize_closure_args`, `devirt`, and `DAE` can devirtualize and
+/// eliminate ZST allocators (like `HeapAllocator` / `DefaultTempAllocator`) completely.
+fn narrow_readonly_ptr_params(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
+    struct NarrowPlan {
+        fop: OpId,
+        sig: TypeSig,
+        param_idx: usize,
+        /// Distinct `(byte_off, load_ty)` fields read from `param_idx`.
+        fields: Vec<(u64, TypeId)>,
+        /// `(load_op, field_slot_idx)` for every load to replace inside `fop`.
+        loads: Vec<(OpId, usize)>,
+        /// Dead `llvm.getelementptr` ops derived solely from `param_idx` (erased in reverse).
+        geps: Vec<OpId>,
+        calls: Vec<OpId>,
+    }
+
+    let plans: Vec<NarrowPlan> = {
+        let m = ed.module();
+        let idx = index_module(ctx, m);
+        let mut out = Vec::new();
+        for (fop, sym, sig) in idx.eligible {
+            let calls = &idx.calls_by_sym[&sym];
+            // Skip recursive functions so we don't have to rewrite self-calls with new loads.
+            if calls.iter().any(|&c| enclosing_func(m, c) == Some(fop)) {
+                continue;
+            }
+            let reg = m.op(fop).regions[0];
+            let entry_blk = m.region(reg).blocks[0];
+            let entry_args = &m.block(entry_blk).args;
+
+            // Map each op in entry_blk to whether a side-effecting store/call precedes it.
+            let mut safe_before_write: AHashSet<OpId> = AHashSet::new();
+            for bo in m.block_ops(entry_blk) {
+                let bname = m.get_string(m.op(bo).name);
+                if matches!(
+                    bname,
+                    "llvm.store"
+                        | "memref.store"
+                        | "func.call"
+                        | "func.call_indirect"
+                        | "dyn.call"
+                        | "llvm.intr.memcpy"
+                        | "llvm.intr.memmove"
+                        | "llvm.intr.memset"
+                        | "asm.block"
+                ) {
+                    break;
+                }
+                safe_before_write.insert(bo);
+            }
+
+            for (i, &ty) in sig.inputs.iter().enumerate() {
+                if !matches!(ctx.get_type(ty.base()), Some(Type::Ptr)) {
+                    continue;
+                }
+                let arg_v = entry_args[i];
+                if ed.uses().uses_of(arg_v).is_empty() {
+                    continue;
+                }
+                let is_ro = param_is_readonly(ctx, m, fop, i);
+                let mut fields: Vec<(u64, TypeId)> = Vec::new();
+                let mut loads: Vec<(OpId, usize)> = Vec::new();
+                let mut geps: Vec<OpId> = Vec::new();
+                let mut work: Vec<(ValueId, u64)> = vec![(arg_v, 0u64)];
+                let mut seen = AHashSet::new();
+                let mut ok = true;
+
+                while let Some((ptr, off)) = work.pop() {
+                    if !seen.insert(ptr) {
+                        continue;
+                    }
+                    for site in ed.uses().uses_of(ptr) {
+                        let uop = site.op;
+                        let udata = m.op(uop);
+                        match m.get_string(udata.name) {
+                            "llvm.getelementptr" => {
+                                if udata.operands.first().is_none_or(|u| u.value != ptr)
+                                    || udata.operands[1..].iter().any(|u| u.value == ptr)
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                let Some(step) = gep_const_byte_offset(ctx, m, uop) else {
+                                    ok = false;
+                                    break;
+                                };
+                                let Some(next_off) = off.checked_add(step) else {
+                                    ok = false;
+                                    break;
+                                };
+                                let Some(&(res, _)) = udata.results.first() else {
+                                    ok = false;
+                                    break;
+                                };
+                                geps.push(uop);
+                                work.push((res, next_off));
+                            }
+                            "llvm.load" => {
+                                if udata.operands.len() != 1
+                                    || udata.operands[0].value != ptr
+                                    || attr_of(ctx, m, uop, "volatile").is_some()
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                if !is_ro && !safe_before_write.contains(&uop) {
+                                    ok = false;
+                                    break;
+                                }
+                                let Some(&(res, _)) = udata.results.first() else {
+                                    ok = false;
+                                    break;
+                                };
+                                let lty = m.value(res).ty;
+                                let Some(layout) = crate::parser::ir::layout::layout_of(m, ctx, lty) else {
+                                    ok = false;
+                                    break;
+                                };
+                                if layout.size == 0 || layout.size > 16 {
+                                    ok = false;
+                                    break;
+                                }
+                                let slot = if let Some(pos) =
+                                    fields.iter().position(|&f| f == (off, lty))
+                                {
+                                    pos
+                                } else {
+                                    if fields.len() >= 2 {
+                                        ok = false;
+                                        break;
+                                    }
+                                    fields.push((off, lty));
+                                    fields.len() - 1
+                                };
+                                loads.push((uop, slot));
+                            }
+                            _ => {
+                                // Passed to a call (including opaque/public), stored through, etc.
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
+
+                if ok && !fields.is_empty() && !loads.is_empty() {
+                    out.push(NarrowPlan {
+                        fop,
+                        sig: sig.clone(),
+                        param_idx: i,
+                        fields,
+                        loads,
+                        geps,
+                        calls: calls.clone(),
+                    });
+                    break; // Narrow one pointer param per function per round.
+                }
+            }
+        }
+        out
+    };
+
+    let mut narrowed = 0u64;
+    let i8_ty = ctx.intern_type(Type::Integer(8));
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    for plan in plans {
+        if !ed.module().ops.contains(plan.fop) {
+            continue;
+        }
+        let reg = ed.module().op(plan.fop).regions[0];
+        let entry_blk = ed.module().region(reg).blocks[0];
+
+        // 1. Add new entry block args for each narrowed field (splitting `Dyn` into `(data, vtable)`).
+        let mut added_args: Vec<(ValueId, TypeId)> = Vec::new();
+        let mut field_vals: Vec<ValueId> = Vec::with_capacity(plan.fields.len());
+        let entry_place = match ed.module().block(entry_blk).head {
+            h if h.is_valid() => Place::Before(h),
+            _ => Place::End(entry_blk),
+        };
+        for &(_, lty) in &plan.fields {
+            if let Some((_, _, pty)) = dyn_struct_fields(ctx, ed.module(), lty) {
+                let d_arg = ed.add_block_arg(entry_blk, pty);
+                let v_arg = ed.add_block_arg(entry_blk, pty);
+                added_args.push((d_arg, pty));
+                added_args.push((v_arg, pty));
+                let make_op = ed.create_op_at(
+                    ctx,
+                    entry_place,
+                    "struct.make",
+                    &[d_arg, v_arg],
+                    &[lty],
+                    &[],
+                    &[],
+                );
+                field_vals.push(ed.module().op(make_op).results[0].0);
+            } else {
+                let f_arg = ed.add_block_arg(entry_blk, lty);
+                added_args.push((f_arg, lty));
+                field_vals.push(f_arg);
+            }
+        }
+
+        // 2. Replace all loads inside `fop` with the new parameter values and erase dead loads/GEPs.
+        for (ld_op, slot) in plan.loads {
+            if ed.module().ops.contains(ld_op) {
+                let res_v = ed.module().op(ld_op).results[0].0;
+                ed.replace_all_uses(res_v, field_vals[slot]);
+                ed.erase_op(ld_op);
+            }
+        }
+        for gep_op in plan.geps.into_iter().rev() {
+            if ed.module().ops.contains(gep_op) {
+                let res_v = ed.module().op(gep_op).results[0].0;
+                if ed.uses().uses_of(res_v).is_empty() {
+                    ed.erase_op(gep_op);
+                }
+            }
+        }
+
+        // 3. Keep `region.params`, `function_type`, and `arg_attrs` aligned.
+        let mut new_params = ed.module().region(reg).params.clone();
+        if new_params.len() == plan.sig.inputs.len() {
+            for &(value, ty) in &added_args {
+                new_params.push(crate::parser::ir::op::Param {
+                    value,
+                    value_span: TokenSpanIndex::INVALID,
+                    ty,
+                    ty_span: TokenSpanIndex::INVALID,
+                    attrs: AttrId::INVALID,
+                });
+            }
+            ed.set_region_params(reg, new_params);
+        }
+        let mut new_inputs = plan.sig.inputs.clone();
+        for &(_, ty) in &added_args {
+            new_inputs.push(ty);
+        }
+        let new_fn_ty = ctx.intern_type(Type::Func(TypeSig {
+            inputs: new_inputs,
+            outputs: plan.sig.outputs.clone(),
+        }));
+        let fn_ty_attr = ctx.intern_attr(AttrValue::Type(new_fn_ty, TokenSpanIndex::INVALID));
+        ed.set_attr(ctx, plan.fop, "function_type", fn_ty_attr);
+        if let Some(AttrValue::List(mut list, _)) =
+            attr_of(ctx, ed.module(), plan.fop, "arg_attrs").cloned()
+        {
+            if list.len() == plan.sig.inputs.len() {
+                for _ in 0..added_args.len() {
+                    list.push(AttrValue::Dict(Vec::new(), TokenSpanIndex::INVALID));
+                }
+                let list_attr = ctx.intern_attr(AttrValue::List(list, TokenSpanIndex::INVALID));
+                ed.set_attr(ctx, plan.fop, "arg_attrs", list_attr);
+            }
+        }
+
+        // 4. At every direct call site, load the narrowed fields right before the call and append them.
+        for call in plan.calls {
+            if !ed.module().ops.contains(call) {
+                continue;
+            }
+            let ptr_arg = ed.module().op(call).operands[plan.param_idx].value;
+            let mut new_ops: Vec<ValueId> = ed
+                .module()
+                .op(call)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
+            for &(off, lty) in &plan.fields {
+                let addr = if off == 0 {
+                    ptr_arg
+                } else {
+                    let off_id = ed.module().intern_int(i128::from(off));
+                    let elem_attr = ctx.intern_attr(AttrValue::Type(i8_ty, TokenSpanIndex::INVALID));
+                    let idx_attr = ctx.intern_attr(AttrValue::DenseArray {
+                        elem: ctx.intern_type(Type::Integer(32)),
+                        values: vec![AttrValue::Int(off_id, TokenSpanIndex::INVALID)],
+                        span: TokenSpanIndex::INVALID,
+                    });
+                    let gep = ed.create_op_at(
+                        ctx,
+                        Place::Before(call),
+                        "llvm.getelementptr",
+                        &[ptr_arg],
+                        &[ptr_ty],
+                        &[("elem_type", elem_attr), ("rawConstantIndices", idx_attr)],
+                        &[],
+                    );
+                    ed.module().op(gep).results[0].0
+                };
+                let ld = ed.create_op_at(
+                    ctx,
+                    Place::Before(call),
+                    "llvm.load",
+                    &[addr],
+                    &[lty],
+                    &[],
+                    &[],
+                );
+                let lv = ed.module().op(ld).results[0].0;
+                if let Some((f0, f1, pty)) = dyn_struct_fields(ctx, ed.module(), lty) {
+                    let f0_attr = ctx.intern_attr(AttrValue::Str(f0, TokenSpanIndex::INVALID));
+                    let f1_attr = ctx.intern_attr(AttrValue::Str(f1, TokenSpanIndex::INVALID));
+                    let ex0 = ed.create_op_at(
+                        ctx,
+                        Place::Before(call),
+                        "struct.extract",
+                        &[lv],
+                        &[pty],
+                        &[("field", f0_attr)],
+                        &[],
+                    );
+                    let ex1 = ed.create_op_at(
+                        ctx,
+                        Place::Before(call),
+                        "struct.extract",
+                        &[lv],
+                        &[pty],
+                        &[("field", f1_attr)],
+                        &[],
+                    );
+                    new_ops.push(ed.module().op(ex0).results[0].0);
+                    new_ops.push(ed.module().op(ex1).results[0].0);
+                } else {
+                    new_ops.push(lv);
+                }
+            }
+            ed.set_operands(call, &new_ops);
+        }
+        narrowed += 1;
+    }
+    narrowed
 }
 
 /// Clones small private higher-order functions that receive 2..=4 distinct constant closure

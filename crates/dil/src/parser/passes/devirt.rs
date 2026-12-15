@@ -763,7 +763,7 @@ fn resolve_local_vtable(
                 }
                 "memref.load" | "llvm.load" => {
                     let addr = data.operands.first()?.value;
-                    resolve_alloca_scalar(module, ctx, info, addr, frame, visited)
+                    resolve_alloca_scalar(module, ctx, info, op, addr, frame, visited)
                 }
                 "func.call" if frame.depth < MAX_CALL_TRACE_DEPTH => {
                     let AttrValue::SymbolRef(path, _) = attr_of(ctx, module, op, "callee")? else {
@@ -879,9 +879,12 @@ fn resolve_struct_field(
                     }
                 }
                 "memref.load" | "llvm.load" => {
-                    // Struct loaded from a local non-escaping alloca: check all stores into that alloca.
+                    // Struct loaded from a local non-escaping alloca or constant-offset field GEP.
                     let addr = data.operands.first()?.value;
-                    let stores = local_alloca_stores(module, addr, &frame.tables.users)?;
+                    if let Some(stored) = resolve_same_block_field_store(module, ctx, op, addr, module.value(agg).ty) {
+                        return resolve_struct_field(module, ctx, info, stored, field_name, frame, visited);
+                    }
+                    let stores = local_alloca_field_stores(module, ctx, addr, module.value(agg).ty, &frame.tables.users)?;
                     let mut found = None;
                     for stored in stores {
                         let vi = resolve_struct_field(
@@ -956,6 +959,185 @@ fn resolve_llvm_field(
     }
 }
 
+/// Computes the constant byte offset of a single-index `llvm.getelementptr`.
+fn gep_const_byte_offset(module: &Module, ctx: &Context, gep_op: OpId) -> Option<u64> {
+    let AttrValue::Type(elem_ty, _) = attr_of(ctx, module, gep_op, "elem_type")? else {
+        return None;
+    };
+    let elem_size = crate::parser::ir::layout::layout_of(module, ctx, *elem_ty)?.size;
+    let raw_attr = attr_of(ctx, module, gep_op, "rawConstantIndices")?;
+    let (AttrValue::DenseArray { values, .. } | AttrValue::List(values, _)) = raw_attr else {
+        return None;
+    };
+    if values.len() != 1 {
+        return None;
+    }
+    let idx: i64 = match &values[0] {
+        AttrValue::Int(id, _) => i64::try_from(module.get_int(*id)?).ok()?,
+        _ => return None,
+    };
+    // `-2147483648` (`i32::MIN`) is LLVM's sentinel for a dynamic index operand.
+    if idx < 0 || idx == i64::from(i32::MIN) {
+        return None;
+    }
+    (idx as u64).checked_mul(elem_size)
+}
+
+/// Peels constant-offset `llvm.getelementptr` chains from `ptr`, returning `(base_ptr, byte_offset)`.
+fn peel_const_gep(module: &Module, ctx: &Context, mut ptr: ValueId) -> (ValueId, u64) {
+    let mut off = 0u64;
+    for _ in 0..8 {
+        let ValueDef::OpResult { op, .. } = module.value(ptr).def else {
+            break;
+        };
+        if module.get_string(module.op(op).name) != "llvm.getelementptr" {
+            break;
+        }
+        let Some(step) = gep_const_byte_offset(module, ctx, op) else {
+            break;
+        };
+        let Some(next) = off.checked_add(step) else {
+            break;
+        };
+        let Some(base) = module.op(op).operands.first().map(|u| u.value) else {
+            break;
+        };
+        off = next;
+        ptr = base;
+    }
+    (ptr, off)
+}
+
+/// Scans backwards from `load_op` within the same block to find an exact dominating `llvm.store`
+/// (including through `llvm.intr.memcpy` of `Context.fork`) to `(base_ptr, target_off)`.
+fn resolve_same_block_field_store(
+    module: &Module,
+    ctx: &Context,
+    load_op: OpId,
+    addr: ValueId,
+    load_ty: TypeId,
+) -> Option<ValueId> {
+    let load_size = crate::parser::ir::layout::layout_of(module, ctx, load_ty)?.size;
+    let (mut base, target_off) = peel_const_gep(module, ctx, addr);
+    let mut cur = module.op(load_op).prev;
+    let mut steps = 0usize;
+    while cur.is_valid() && steps < 64 {
+        let data = module.op(cur);
+        match module.get_string(data.name) {
+            "llvm.store" if data.operands.len() == 2 => {
+                let sv = data.operands[0].value;
+                let sp = data.operands[1].value;
+                let (sb, soff) = peel_const_gep(module, ctx, sp);
+                if sb == base {
+                    if soff == target_off && module.value(sv).ty == load_ty {
+                        return Some(sv);
+                    }
+                    let Some(ssize) = crate::parser::ir::layout::layout_of(module, ctx, module.value(sv).ty).map(|l| l.size) else {
+                        return None;
+                    };
+                    if soff < target_off.saturating_add(load_size) && target_off < soff.saturating_add(ssize) {
+                        return None;
+                    }
+                }
+            }
+            "llvm.intr.memcpy" if data.operands.len() >= 2 => {
+                let (db, doff) = peel_const_gep(module, ctx, data.operands[0].value);
+                if db == base && doff == 0 {
+                    let (src_b, src_off) = peel_const_gep(module, ctx, data.operands[1].value);
+                    if src_off == 0 {
+                        base = src_b;
+                    } else {
+                        return None;
+                    }
+                } else if db == base {
+                    return None;
+                }
+            }
+            "func.call" | "func.call_indirect" | "dyn.call" | "llvm.intr.memmove" | "llvm.intr.memset" | "asm.block" => {
+                // Conservatively stop if any call could mutate `base`.
+                if data.operands.iter().any(|u| peel_const_gep(module, ctx, u.value).0 == base) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        cur = data.prev;
+        steps += 1;
+    }
+    None
+}
+
+/// If `addr` is a local `memref.alloca` / `llvm.alloca` (or a constant-offset GEP into one)
+/// whose address never escapes to any mutating use, returns all values stored into that exact
+/// `(base_alloca, target_off)` slot.
+fn local_alloca_field_stores(
+    module: &Module,
+    ctx: &Context,
+    addr: ValueId,
+    load_ty: TypeId,
+    fn_users: &AHashMap<ValueId, Vec<OpId>>,
+) -> Option<Vec<ValueId>> {
+    let (base, target_off) = peel_const_gep(module, ctx, addr);
+    if target_off == 0
+        && let Some(direct) = local_alloca_stores(module, base, fn_users)
+    {
+        return Some(direct);
+    }
+    let ValueDef::OpResult { op, .. } = module.value(base).def else {
+        return None;
+    };
+    if module.get_string(module.op(op).name) != "llvm.alloca" {
+        return None;
+    }
+    let load_size = crate::parser::ir::layout::layout_of(module, ctx, load_ty)?.size;
+    let mut stores = Vec::new();
+    let mut work: Vec<(ValueId, u64)> = vec![(base, 0u64)];
+    let mut seen = AHashSet::new();
+    while let Some((ptr, off)) = work.pop() {
+        if !seen.insert(ptr) {
+            continue;
+        }
+        let Some(uses) = fn_users.get(&ptr) else {
+            continue;
+        };
+        for &uop in uses {
+            let udata = module.op(uop);
+            match module.get_string(udata.name) {
+                "llvm.load" => {
+                    if udata.operands.first().is_none_or(|u| u.value != ptr) {
+                        return None;
+                    }
+                }
+                "llvm.getelementptr" => {
+                    if udata.operands.first().is_none_or(|u| u.value != ptr) {
+                        return None;
+                    }
+                    let step = gep_const_byte_offset(module, ctx, uop)?;
+                    let next_off = off.checked_add(step)?;
+                    let res = udata.results.first()?.0;
+                    work.push((res, next_off));
+                }
+                "llvm.store" => {
+                    if udata.operands.get(1).is_none_or(|u| u.value != ptr) {
+                        return None;
+                    }
+                    let sv = udata.operands[0].value;
+                    if off == target_off && module.value(sv).ty == load_ty {
+                        stores.push(sv);
+                    } else {
+                        let ssize = crate::parser::ir::layout::layout_of(module, ctx, module.value(sv).ty)?.size;
+                        if off < target_off.saturating_add(load_size) && target_off < off.saturating_add(ssize) {
+                            return None;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    if stores.is_empty() { None } else { Some(stores) }
+}
+
 /// If `addr` is a local `memref.alloca` or `llvm.alloca` whose address never escapes (only direct
 /// loads and stores), returns all values stored into it.
 fn local_alloca_stores(
@@ -1000,11 +1182,16 @@ fn resolve_alloca_scalar(
     module: &Module,
     ctx: &Context,
     info: &ModuleVTables,
+    load_op: OpId,
     addr: ValueId,
     frame: &TraceFrame<'_>,
     visited: &mut AHashSet<ValueId>,
 ) -> Option<usize> {
-    let stores = local_alloca_stores(module, addr, &frame.tables.users)?;
+    let load_ty = module.op(load_op).results.first().map(|&(v, _)| module.value(v).ty)?;
+    if let Some(stored) = resolve_same_block_field_store(module, ctx, load_op, addr, load_ty) {
+        return resolve_local_vtable(module, ctx, info, stored, frame, visited);
+    }
+    let stores = local_alloca_field_stores(module, ctx, addr, load_ty, &frame.tables.users)?;
     let mut found = None;
     for stored in stores {
         let vi = resolve_local_vtable(module, ctx, info, stored, frame, visited)?;
