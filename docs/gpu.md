@@ -215,7 +215,9 @@ Standalone native executables compiled with `dark <file.dk> -o <exe>` run GPU co
      - **NVIDIA / AMD**: PTX (`@__dark_gpu_ptx_*`) and AMDGCN (`@__dark_gpu_gcn_*`) emitted via LLVM's NVPTX/AMDGPU backends (enabled automatically for PTX on non-macOS hosts, or controlled via `DARK_GPU_AOT_TARGETS=ptx|gcn|all`).
    - Outlines a host CPU fallback function (`@__dark_gpu_cpu_k*`) so binaries still execute cleanly when no hardware GPU is available.
 2. **Runtime dispatch (`std.gpu.rt`)**:
-   - On macOS, links `Metal.framework` and `libobjc` via `@library("framework:Metal")` and `@library("objc")` and dispatches via `Ptr.cast(@contextless fn.thin(...))`.
-   - Lazily caches `MTLDevice`, default `MTLCommandQueue`, and a 64-entry `artifact.id -> MTLComputePipelineState` table.
-   - Maps `gpu.createStream()` / `gpu.destroyStream()` to real `MTLCommandQueue`s and `gpu.launchAsync` / `gpu.isReady` / `gpu.waitOn` to non-blocking `MTLCommandBuffer` tokens.
+   - **macOS (Apple Metal)**: links `Metal.framework` and `libobjc` via `@library("framework:Metal")` and `@library("objc")` and dispatches via `Ptr.cast(@contextless fn.thin(...))`.
+     - Lazily caches `MTLDevice`, default `MTLCommandQueue`, and a 64-entry `artifact.id -> MTLComputePipelineState` table.
+     - Allocates `gpu.Buf` (`gpu.alloc`) with 16 KB page alignment on Apple Silicon so Metal binds it zero-copy via `newBufferWithBytesNoCopy` (skipping both copy-in and copy-out).
+     - Maps `gpu.createStream()` / `gpu.destroyStream()` to real `MTLCommandQueue`s and `gpu.launchAsync` / `gpu.isReady` / `gpu.waitOn` to non-blocking `MTLCommandBuffer` tokens.
+   - **Linux / Windows (NVIDIA CUDA)**: loads `libcuda.so.1` / `nvcuda.dll` lazily at runtime (so CPU-only hosts launch cleanly), caches `CUcontext` and a 64-entry `artifact.id -> CUfunction` table, dispatches embedded `@__dark_gpu_ptx_*` kernels via `cuLaunchKernel`, and supports `gpu.deviceCount` / `gpu.devices` / `gpu.createStream` / `gpu.destroyStream`.
 
