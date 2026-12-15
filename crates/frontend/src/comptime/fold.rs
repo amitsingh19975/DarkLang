@@ -268,11 +268,9 @@ pub struct Folder<'a> {
     pub binders: Option<(EntityId, Vec<IdentifierId>)>,
     /// The first index the binders get (a function's binders nested in its parameters' types come after its parameters).
     pub binder_base: u16,
-    /// True while folding a `some fn(...)` parameter signature where nested `some Trait` is allowed.
+    /// True while folding a function parameter signature where nested `some Trait` is allowed.
     pub allow_nested_some: bool,
-    /// True while folding inside a `fn.thin(...)` signature (for clear diagnostics on disallowed `some Trait`).
-    in_thin_fn: bool,
-    /// Trait/predicate bounds collected from nested `some Trait` inside `some fn(...)` parameters.
+    /// Trait/predicate bounds collected from nested `some Trait` inside function parameters.
     pub nested_bounds: Vec<(u16, EntityId, Box<[CtValue]>)>,
     /// `(ty, name)` currently being inferred by `traits::inferred_assoc_of` (guards against cyclic self-references).
     pub(crate) inferring_assocs: SmallVec<[(TypeId, IdentifierId); 4]>,
@@ -316,7 +314,6 @@ impl<'a> Folder<'a> {
             binders: None,
             binder_base: 0,
             allow_nested_some: false,
-            in_thin_fn: false,
             nested_bounds: Vec::new(),
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
@@ -351,7 +348,6 @@ impl<'a> Folder<'a> {
             binders: None,
             binder_base: 0,
             allow_nested_some: false,
-            in_thin_fn: false,
             nested_bounds: Vec::new(),
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
@@ -700,12 +696,13 @@ impl<'a> Folder<'a> {
                 ))
             }
             K::SomeType => {
-                let what = if self.in_thin_fn {
-                    "`some` trait type is not allowed inside `fn.thin`; use a concrete type or `$U where Trait(U)`"
-                } else {
-                    "`some` trait type is only allowed in function parameters or return types; use a concrete type, `$U where Trait(U)`, or `Box(Dyn(Trait))`"
-                };
-                self.fail(env, n, Problem::BadArguments { what: what.into() })
+                self.fail(
+                    env,
+                    n,
+                    Problem::BadArguments {
+                        what: "`some` trait type is only allowed in function parameters or return types; use a concrete type, `$U where Trait(U)`, or `Box(Dyn(Trait))`".into(),
+                    },
+                )
             }
             K::Within => self.fold_within(env, n),
             K::ArrayType => self.fold_array_type(env, n),
@@ -5105,22 +5102,12 @@ impl<'a> Folder<'a> {
         contextless: bool,
     ) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
-        let prev_allow = self.allow_nested_some;
-        let prev_thin = self.in_thin_fn;
-        if thin {
-            self.allow_nested_some = false;
-            self.in_thin_fn = true;
-        }
         let mut params = Vec::new();
         for p in tree.nodes(tree.child(n, params_slot)) {
             if tree.kind(p) != K::Param {
-                self.allow_nested_some = prev_allow;
-                self.in_thin_fn = prev_thin;
                 return self.fail(env, p, Problem::NotAType);
             }
             let Some(ty) = tree.nodes(p).nth(3) else {
-                self.allow_nested_some = prev_allow;
-                self.in_thin_fn = prev_thin;
                 return self.fail(env, p, Problem::NotAType);
             };
             let ty = if tree.kind(ty) != K::None {
@@ -5129,36 +5116,18 @@ impl<'a> Folder<'a> {
                 // In `K::Fn` parsed as an expression (`fn(Writer, i32)`), an unnamed param type sits in slot 2 (`name`).
                 let name = tree.child(p, 2);
                 if tree.kind(name) == K::None {
-                    self.allow_nested_some = prev_allow;
-                    self.in_thin_fn = prev_thin;
                     return self.fail(env, p, Problem::NotAType);
                 }
                 name
             };
-            match self.ty(env, ty) {
-                Ok(t) => params.push(t),
-                Err(e) => {
-                    self.allow_nested_some = prev_allow;
-                    self.in_thin_fn = prev_thin;
-                    return Err(e);
-                }
-            }
+            params.push(self.ty(env, ty)?);
         }
         let result = tree.child(n, result_slot);
         let result = if tree.kind(result) == K::None {
             self.s.types.unit()
         } else {
-            match self.ty(env, result) {
-                Ok(t) => t,
-                Err(e) => {
-                    self.allow_nested_some = prev_allow;
-                    self.in_thin_fn = prev_thin;
-                    return Err(e);
-                }
-            }
+            self.ty(env, result)?
         };
-        self.allow_nested_some = prev_allow;
-        self.in_thin_fn = prev_thin;
         if params.len() <= 1
             && !contextless
             && let Some(caches) = self.caches.as_deref_mut()

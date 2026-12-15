@@ -62,8 +62,8 @@ impl<'a> Checker<'a> {
             (Type::Tuple { elems: pe, names: pn }, Type::Tuple { elems: te, names: tn }) if pn == tn && pe.len() == te.len() => {
                 pe.iter().zip(te.iter()).all(|(&p, &t)| self.bind_structural(p, t, owner, binders))
             }
-            (Type::Fn { params: pp, result: pr, thin: pt, contextless: pc }, Type::Fn { params: tp, result: tr, thin: tt, contextless: tc })
-                if pt == tt && pc == tc && pp.len() == tp.len() =>
+            (Type::Fn { params: pp, result: pr, thin: _, contextless: pc }, Type::Fn { params: tp, result: tr, thin: _, contextless: tc })
+                if pc == tc && pp.len() == tp.len() =>
             {
                 pp.iter().zip(tp.iter()).all(|(&p, &t)| self.bind_structural(p, t, owner, binders))
                     && self.bind_structural(*pr, *tr, owner, binders)

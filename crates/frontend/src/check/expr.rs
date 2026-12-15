@@ -1326,6 +1326,13 @@ impl<'a> Checker<'a> {
                             Type::SomeFn { owner, params: ep, result: er, .. },
                         ) if *owner == self.me && fp == ep && fr == er
                     )
+                    || matches!(
+                        (self.s.types.get(t), self.s.types.get(ty)),
+                        (
+                            Type::Fn { params: fp, result: fr, thin: false, contextless: a },
+                            Type::Fn { params: ep, result: er, thin: true, contextless: b },
+                        ) if fp == ep && fr == er && a == b
+                    )
                     || self.dyn_coerces_candidate(t, ty)
             }
             Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::Char(_)
