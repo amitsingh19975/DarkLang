@@ -77,13 +77,13 @@ bitsToBf16 :: fn(b: u16) -> bf16 = #ir() {
 // MARK: bf16 (IEEE bfloat16 via f32, round-to-nearest-even)
 // =====================================================================================================================
 
-@inline
+@inline(.always)
 bf16ToF32 :: fn(x: bf16) -> f32 {
     b := bf16ToBits(x).to(u32)
     return bitsToF32(b << 16u32)
 }
 
-@inline
+@inline(.always)
 f32ToBf16 :: fn(x: f32) -> bf16 {
     bits := f32ToBits(x)
     if (bits & 0x7FFF_FFFFu32) > 0x7F80_0000u32 {
@@ -96,10 +96,10 @@ f32ToBf16 :: fn(x: f32) -> bf16 {
     return bitsToBf16((rounded >> 16u32).to(u16))
 }
 
-@inline bf16Add :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) + bf16ToF32(b))
-@inline bf16Sub :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) - bf16ToF32(b))
-@inline bf16Mul :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) * bf16ToF32(b))
-@inline bf16Div :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) / bf16ToF32(b))
+@inline(.always) bf16Add :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) + bf16ToF32(b))
+@inline(.always) bf16Sub :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) - bf16ToF32(b))
+@inline(.always) bf16Mul :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) * bf16ToF32(b))
+@inline(.always) bf16Div :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) / bf16ToF32(b))
 @inline bf16Rem :: fn(a: bf16, b: bf16) -> bf16 = f32ToBf16(bf16ToF32(a) % bf16ToF32(b))
 @inline bf16Neg :: fn(a: bf16) -> bf16 = bitsToBf16(bf16ToBits(a) ^ 0x8000u16)
 @inline bf16Abs :: fn(a: bf16) -> bf16 = bitsToBf16(bf16ToBits(a) & 0x7FFFu16)
@@ -115,39 +115,50 @@ f32ToBf16 :: fn(x: f32) -> bf16 {
 // MARK: f16 (IEEE binary16 via f32, round-to-nearest-even)
 // =====================================================================================================================
 
+@inline(.always)
 f16ToF32 :: fn(x: f16) -> f32 {
     h := f16ToBits(x).to(u32)
     sign := (h & 0x8000u32) << 16u32
     exp := (h >> 10u32) & 0x1Fu32
     frac := h & 0x03FFu32
+    // Single-branch fast path for normal f16 (`1 <= exp <= 30`)
+    if (exp -% 1u32) < 30u32 {
+        return bitsToF32(sign | ((exp + 112u32) << 23u32) | (frac << 13u32))
+    }
     if exp == 0u32 {
         if frac == 0u32 {
             return bitsToF32(sign)
         }
-        // Normalize subnormal
-        e: u32 = 127u32 - 14u32
-        f := frac
-        while (f & 0x0400u32) == 0u32 {
-            f = f << 1u32
-            e = e - 1u32
+        // Normalize subnormal via hardware ctlz
+        lz: u32 = #ir(%v = frac) {
+            %r = math.ctlz %v : i32
+            scf.yield %r : i32
         }
-        f = f & 0x03FFu32
+        sh := lz - 21u32
+        e := 113u32 - sh
+        f := (frac << sh) & 0x03FFu32
         return bitsToF32(sign | (e << 23u32) | (f << 13u32))
     }
-    if exp == 31u32 {
-        if frac == 0u32 {
-            return bitsToF32(sign | 0x7F80_0000u32)
-        }
-        return bitsToF32(sign | 0x7FC0_0000u32 | (frac << 13u32))
+    if frac == 0u32 {
+        return bitsToF32(sign | 0x7F80_0000u32)
     }
-    return bitsToF32(sign | ((exp + 112u32) << 23u32) | (frac << 13u32))
+    return bitsToF32(sign | 0x7FC0_0000u32 | (frac << 13u32))
 }
 
+@inline(.always)
 f32ToF16 :: fn(x: f32) -> f16 {
     bits := f32ToBits(x)
     sign := ((bits >> 16u32) & 0x8000u32).to(u16)
     exp := ((bits >> 23u32) & 0xFFu32).to(i32)
     frac := bits & 0x007F_FFFFu32
+    // Single-branch fast path for normal f16 (`-14 <= unbiased <= 15`, i.e. `113 <= exp <= 142`)
+    if (exp -% 113i32).to(u32) < 30u32 {
+        e16 := (exp - 112i32).to(u32)
+        // Round-to-nearest-even: add 0x0FFF + lsb, shift right 13 (carry into e16 is automatic!)
+        lsb := (frac >> 13u32) & 1u32
+        packed := ((e16 << 23u32) | frac) +% 0x0FFFu32 +% lsb
+        return bitsToF16(sign | (packed >> 13u32).to(u16))
+    }
     if exp == 255i32 {
         if frac == 0u32 {
             return bitsToF16(sign | 0x7C00u16)
@@ -162,42 +173,23 @@ f32ToF16 :: fn(x: f32) -> f16 {
     if unbiased < -25i32 {
         return bitsToF16(sign)
     }
-    if unbiased < -14i32 {
-        // Subnormal f16
-        sig := frac | 0x0080_0000u32
-        shift := (-1i32 - unbiased).to(u32) // 14..24
-        q := sig >> shift
-        remMask := (1u32 << shift) - 1u32
-        rem := sig & remMask
-        half := 1u32 << (shift - 1u32)
-        roundUp := rem > half || (rem == half && (q & 1u32) != 0u32)
-        if roundUp {
-            q = q + 1u32
-        }
-        return bitsToF16(sign | q.to(u16))
-    }
-    // Normal f16
-    e16 := (unbiased + 15i32).to(u32)
-    q := frac >> 13u32
-    rem := frac & 0x1FFFu32
-    roundUp := rem > 0x1000u32 || (rem == 0x1000u32 && (q & 1u32) != 0u32)
-    if roundUp {
+    // Subnormal f16 (`-25 <= unbiased <= -15`)
+    sig := frac | 0x0080_0000u32
+    shift := (-1i32 - unbiased).to(u32) // 14..24
+    q := sig >> shift
+    remMask := (1u32 << shift) - 1u32
+    rem := sig & remMask
+    half := 1u32 << (shift - 1u32)
+    if rem > half || (rem == half && (q & 1u32) != 0u32) {
         q = q + 1u32
-        if q == 0x0400u32 {
-            q = 0u32
-            e16 = e16 + 1u32
-            if e16 >= 31u32 {
-                return bitsToF16(sign | 0x7C00u16)
-            }
-        }
     }
-    return bitsToF16(sign | (e16 << 10u32).to(u16) | q.to(u16))
+    return bitsToF16(sign | q.to(u16))
 }
 
-@inline f16Add :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) + f16ToF32(b))
-@inline f16Sub :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) - f16ToF32(b))
-@inline f16Mul :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) * f16ToF32(b))
-@inline f16Div :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) / f16ToF32(b))
+@inline(.always) f16Add :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) + f16ToF32(b))
+@inline(.always) f16Sub :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) - f16ToF32(b))
+@inline(.always) f16Mul :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) * f16ToF32(b))
+@inline(.always) f16Div :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) / f16ToF32(b))
 @inline f16Rem :: fn(a: f16, b: f16) -> f16 = f32ToF16(f16ToF32(a) % f16ToF32(b))
 @inline f16Neg :: fn(a: f16) -> f16 = bitsToF16(f16ToBits(a) ^ 0x8000u16)
 @inline f16Abs :: fn(a: f16) -> f16 = bitsToF16(f16ToBits(a) & 0x7FFFu16)
@@ -236,29 +228,30 @@ u128ShiftRightSticky :: fn(x: u128, shift: u32) -> u128 {
     return (x >> s) | sticky
 }
 
-/// Counts leading zeros of a non-zero `u128`.
+/// Counts leading zeros of a `u128` via hardware `math.ctlz`.
 @private(file)
-@inline
+@inline(.always)
 u128Clz :: fn(x: u128) -> u32 {
-    if x == 0u128 {
-        return 128u32
+    r: u128 = #ir(%v = x) {
+        %c = math.ctlz %v : i128
+        scf.yield %c : i128
     }
-    n: u32 = 0u32
-    v := x
-    if (v >> 64u128) == 0u128 { n = n + 64u32; v = v << 64u128 }
-    if (v >> 96u128) == 0u128 { n = n + 32u32; v = v << 32u128 }
-    if (v >> 112u128) == 0u128 { n = n + 16u32; v = v << 16u128 }
-    if (v >> 120u128) == 0u128 { n = n + 8u32; v = v << 8u128 }
-    if (v >> 124u128) == 0u128 { n = n + 4u32; v = v << 4u128 }
-    if (v >> 126u128) == 0u128 { n = n + 2u32; v = v << 2u128 }
-    if (v >> 127u128) == 0u128 { n = n + 1u32 }
-    return n
+    return r.to(u32)
 }
 
 /// Packs `(signBit, biasedExp, sig116)` where `sig116` has implicit bit at bit 115
 /// and 3 rounding bits at bits 2 (guard), 1 (round), 0 (sticky).
 @private(file)
+@inline(.always)
 f128Pack :: fn(sign: u128, expIn: i32, sigIn: u128) -> f128 {
+    // Fast path for normal in-range exponents (`1 <= expIn <= 0x7FFD`)
+    if (expIn -% 1i32).to(u32) < 0x7FFDu32 {
+        lsb := (sigIn >> 3u128) & 1u128
+        rounded := (sigIn +% 3u128 +% lsb) >> 3u128
+        // If rounding carried into bit 113, `rounded` has bit 113 set and low 112 bits 0,
+        // so adding `((expIn - 1) << 112)` automatically increments the exponent by 1!
+        return bitsToF128(sign | (((expIn - 1i32).to(u128) << 112u128) +% rounded))
+    }
     if sigIn == 0u128 {
         return bitsToF128(sign)
     }
@@ -269,7 +262,6 @@ f128Pack :: fn(sign: u128, expIn: i32, sigIn: u128) -> f128 {
         sig = u128ShiftRightSticky(sig, shift)
         exp = 0i32
     }
-    // Round-to-nearest-even using bits 2 (G), 1 (R), 0 (S) and bit 3 (LSB)
     grs := sig & 7u128
     q := sig >> 3u128
     roundUp := grs > 4u128 || (grs == 4u128 && (q & 1u128) != 0u128)
@@ -360,6 +352,7 @@ f128Le :: fn(a: f128, b: f128) -> bool {
 @inline f128Gt :: fn(a: f128, b: f128) -> bool = f128Lt(b, a)
 @inline f128Ge :: fn(a: f128, b: f128) -> bool = f128Le(b, a)
 
+@inline
 f128Add :: fn(a: f128, b: f128) -> f128 {
     ab := f128ToBits(a)
     bb := f128ToBits(b)
@@ -368,48 +361,47 @@ f128Add :: fn(a: f128, b: f128) -> f128 {
     aMag := ab & F128_ABS_MASK
     bMag := bb & F128_ABS_MASK
 
-    // NaN / Inf fast path
-    if aMag >= F128_INF_MAG || bMag >= F128_INF_MAG {
-        if aMag > F128_INF_MAG {
-            return bitsToF128(ab | (1u128 << 111u128))
+    aExpU := (aMag >> 112u128).to(u32)
+    bExpU := (bMag >> 112u128).to(u32)
+    aExp := aExpU.to(i32)
+    bExp := bExpU.to(i32)
+    aSig := (aMag & F128_FRAC_MASK) | F128_IMPLICIT
+    bSig := (bMag & F128_FRAC_MASK) | F128_IMPLICIT
+
+    // Single-branch normal fast path: skip Inf/NaN/zero/subnormal checks when both exponents are in 1..=0x7FFE.
+    if (aExpU -% 1u32) >= 0x7FFEu32 || (bExpU -% 1u32) >= 0x7FFEu32 {
+        if aMag >= F128_INF_MAG || bMag >= F128_INF_MAG {
+            if aMag > F128_INF_MAG {
+                return bitsToF128(ab | (1u128 << 111u128))
+            }
+            if bMag > F128_INF_MAG {
+                return bitsToF128(bb | (1u128 << 111u128))
+            }
+            if aMag == F128_INF_MAG && bMag == F128_INF_MAG && aSign != bSign {
+                return bitsToF128(F128_QNAN)
+            }
+            if aMag == F128_INF_MAG {
+                return a
+            }
+            return b
         }
-        if bMag > F128_INF_MAG {
-            return bitsToF128(bb | (1u128 << 111u128))
+        if aMag == 0u128 {
+            if bMag == 0u128 {
+                return bitsToF128(aSign & bSign)
+            }
+            return b
         }
-        if aMag == F128_INF_MAG && bMag == F128_INF_MAG && aSign != bSign {
-            return bitsToF128(F128_QNAN)
-        }
-        if aMag == F128_INF_MAG {
+        if bMag == 0u128 {
             return a
         }
-        return b
-    }
-
-    // Zero fast path
-    if aMag == 0u128 {
-        if bMag == 0u128 {
-            return bitsToF128(aSign & bSign)
+        if aExpU == 0u32 {
+            aExp = 1i32
+            aSig = aMag & F128_FRAC_MASK
         }
-        return b
-    }
-    if bMag == 0u128 {
-        return a
-    }
-
-    // Unpack to (exp, sig) where implicit bit is at bit 112
-    aExp := ((aMag >> 112u128) & F128_EXP_MASK).to(i32)
-    bExp := ((bMag >> 112u128) & F128_EXP_MASK).to(i32)
-    aSig := aMag & F128_FRAC_MASK
-    bSig := bMag & F128_FRAC_MASK
-    if aExp == 0i32 {
-        aExp = 1i32
-    } else {
-        aSig = aSig | F128_IMPLICIT
-    }
-    if bExp == 0i32 {
-        bExp = 1i32
-    } else {
-        bSig = bSig | F128_IMPLICIT
+        if bExpU == 0u32 {
+            bExp = 1i32
+            bSig = bMag & F128_FRAC_MASK
+        }
     }
 
     // Ensure `a` has the larger magnitude so `aSig >= bSig` when aligned
@@ -427,7 +419,7 @@ f128Add :: fn(a: f128, b: f128) -> f128 {
         sum := a116 + b116
         exp := aExp
         if (sum & (1u128 << 116u128)) != 0u128 {
-            sum = u128ShiftRightSticky(sum, 1u32)
+            sum = (sum >> 1u128) | (sum & 1u128)
             exp = exp + 1i32
         }
         return f128Pack(aSign, exp, sum)
@@ -452,6 +444,7 @@ f128Add :: fn(a: f128, b: f128) -> f128 {
 @inline
 f128Sub :: fn(a: f128, b: f128) -> f128 = f128Add(a, f128Neg(b))
 
+@inline
 f128Mul :: fn(a: f128, b: f128) -> f128 {
     ab := f128ToBits(a)
     bb := f128ToBits(b)
@@ -459,41 +452,43 @@ f128Mul :: fn(a: f128, b: f128) -> f128 {
     aMag := ab & F128_ABS_MASK
     bMag := bb & F128_ABS_MASK
 
-    if aMag >= F128_INF_MAG || bMag >= F128_INF_MAG {
-        if aMag > F128_INF_MAG {
-            return bitsToF128(ab | (1u128 << 111u128))
-        }
-        if bMag > F128_INF_MAG {
-            return bitsToF128(bb | (1u128 << 111u128))
+    aExpU := (aMag >> 112u128).to(u32)
+    bExpU := (bMag >> 112u128).to(u32)
+    aExp := aExpU.to(i32)
+    bExp := bExpU.to(i32)
+    aSig := (aMag & F128_FRAC_MASK) | F128_IMPLICIT
+    bSig := (bMag & F128_FRAC_MASK) | F128_IMPLICIT
+
+    if (aExpU -% 1u32) >= 0x7FFEu32 || (bExpU -% 1u32) >= 0x7FFEu32 {
+        if aMag >= F128_INF_MAG || bMag >= F128_INF_MAG {
+            if aMag > F128_INF_MAG {
+                return bitsToF128(ab | (1u128 << 111u128))
+            }
+            if bMag > F128_INF_MAG {
+                return bitsToF128(bb | (1u128 << 111u128))
+            }
+            if aMag == 0u128 || bMag == 0u128 {
+                return bitsToF128(F128_QNAN)
+            }
+            return bitsToF128(rSign | F128_INF_MAG)
         }
         if aMag == 0u128 || bMag == 0u128 {
-            return bitsToF128(F128_QNAN)
+            return bitsToF128(rSign)
         }
-        return bitsToF128(rSign | F128_INF_MAG)
-    }
-    if aMag == 0u128 || bMag == 0u128 {
-        return bitsToF128(rSign)
-    }
-
-    aExp := ((aMag >> 112u128) & F128_EXP_MASK).to(i32)
-    bExp := ((bMag >> 112u128) & F128_EXP_MASK).to(i32)
-    aSig := aMag & F128_FRAC_MASK
-    bSig := bMag & F128_FRAC_MASK
-    if aExp == 0i32 {
-        lz := u128Clz(aSig)
-        sh := lz - 15u32
-        aSig = aSig << sh.to(u128)
-        aExp = 1i32 - sh.to(i32)
-    } else {
-        aSig = aSig | F128_IMPLICIT
-    }
-    if bExp == 0i32 {
-        lz := u128Clz(bSig)
-        sh := lz - 15u32
-        bSig = bSig << sh.to(u128)
-        bExp = 1i32 - sh.to(i32)
-    } else {
-        bSig = bSig | F128_IMPLICIT
+        if aExpU == 0u32 {
+            aSig = aMag & F128_FRAC_MASK
+            lz := u128Clz(aSig)
+            sh := lz - 15u32
+            aSig = aSig << sh.to(u128)
+            aExp = 1i32 - sh.to(i32)
+        }
+        if bExpU == 0u32 {
+            bSig = bMag & F128_FRAC_MASK
+            lz := u128Clz(bSig)
+            sh := lz - 15u32
+            bSig = bSig << sh.to(u128)
+            bExp = 1i32 - sh.to(i32)
+        }
     }
 
     // Exact 128x128 -> 256-bit product `(hi, lo)`
@@ -535,50 +530,52 @@ f128Div :: fn(a: f128, b: f128) -> f128 {
     aMag := ab & F128_ABS_MASK
     bMag := bb & F128_ABS_MASK
 
-    if aMag >= F128_INF_MAG || bMag >= F128_INF_MAG {
-        if aMag > F128_INF_MAG {
-            return bitsToF128(ab | (1u128 << 111u128))
+    aExpU := (aMag >> 112u128).to(u32)
+    bExpU := (bMag >> 112u128).to(u32)
+    aExp := aExpU.to(i32)
+    bExp := bExpU.to(i32)
+    aSig := (aMag & F128_FRAC_MASK) | F128_IMPLICIT
+    bSig := (bMag & F128_FRAC_MASK) | F128_IMPLICIT
+
+    if (aExpU -% 1u32) >= 0x7FFEu32 || (bExpU -% 1u32) >= 0x7FFEu32 {
+        if aMag >= F128_INF_MAG || bMag >= F128_INF_MAG {
+            if aMag > F128_INF_MAG {
+                return bitsToF128(ab | (1u128 << 111u128))
+            }
+            if bMag > F128_INF_MAG {
+                return bitsToF128(bb | (1u128 << 111u128))
+            }
+            if aMag == F128_INF_MAG && bMag == F128_INF_MAG {
+                return bitsToF128(F128_QNAN)
+            }
+            if aMag == F128_INF_MAG {
+                return bitsToF128(rSign | F128_INF_MAG)
+            }
+            return bitsToF128(rSign)
         }
-        if bMag > F128_INF_MAG {
-            return bitsToF128(bb | (1u128 << 111u128))
-        }
-        if aMag == F128_INF_MAG && bMag == F128_INF_MAG {
-            return bitsToF128(F128_QNAN)
-        }
-        if aMag == F128_INF_MAG {
+        if bMag == 0u128 {
+            if aMag == 0u128 {
+                return bitsToF128(F128_QNAN)
+            }
             return bitsToF128(rSign | F128_INF_MAG)
         }
-        return bitsToF128(rSign)
-    }
-    if bMag == 0u128 {
         if aMag == 0u128 {
-            return bitsToF128(F128_QNAN)
+            return bitsToF128(rSign)
         }
-        return bitsToF128(rSign | F128_INF_MAG)
-    }
-    if aMag == 0u128 {
-        return bitsToF128(rSign)
-    }
-
-    aExp := ((aMag >> 112u128) & F128_EXP_MASK).to(i32)
-    bExp := ((bMag >> 112u128) & F128_EXP_MASK).to(i32)
-    aSig := aMag & F128_FRAC_MASK
-    bSig := bMag & F128_FRAC_MASK
-    if aExp == 0i32 {
-        lz := u128Clz(aSig)
-        sh := lz - 15u32
-        aSig = aSig << sh.to(u128)
-        aExp = 1i32 - sh.to(i32)
-    } else {
-        aSig = aSig | F128_IMPLICIT
-    }
-    if bExp == 0i32 {
-        lz := u128Clz(bSig)
-        sh := lz - 15u32
-        bSig = bSig << sh.to(u128)
-        bExp = 1i32 - sh.to(i32)
-    } else {
-        bSig = bSig | F128_IMPLICIT
+        if aExpU == 0u32 {
+            aSig = aMag & F128_FRAC_MASK
+            lz := u128Clz(aSig)
+            sh := lz - 15u32
+            aSig = aSig << sh.to(u128)
+            aExp = 1i32 - sh.to(i32)
+        }
+        if bExpU == 0u32 {
+            bSig = bMag & F128_FRAC_MASK
+            lz := u128Clz(bSig)
+            sh := lz - 15u32
+            bSig = bSig << sh.to(u128)
+            bExp = 1i32 - sh.to(i32)
+        }
     }
 
     exp := aExp - bExp + 16383i32
@@ -587,18 +584,35 @@ f128Div :: fn(a: f128, b: f128) -> f128 {
         rem = rem << 1u128
         exp = exp - 1i32
     }
-    // Restoring division for 115 quotient bits (bit 114 = implicit, bits 1..0 = guard & round)
-    q: u128 = 0u128
-    i: u32 = 0u32
-    while i < 115u32 {
-        q = q << 1u128
-        if rem >= bSig {
-            rem = rem - bSig
-            q = q | 1u128
-        }
-        rem = rem << 1u128
-        i = i + 1u32
-    }
+    // 3-chunk radix-2^38 division using hardware f64 reciprocal + exact u128 wrapping remainder:
+    // First bit is 1 (since `sigB <= rem < 2*sigB`), then 3 exact 38-bit digits => 1 + 114 = 115 quotient bits.
+    // Each f64-estimated digit is within +/-1 of exact, so a single branchless if/else-if corrects it.
+    rem = rem - bSig
+    q: u128 = 1u128
+    invBf: f64 = 274877906944.0 / ((bSig >> 50u128).to(u64).to(f64))
+    bSigS := bSig.to(i128)
+
+    // Chunk 1 (bits 76..113)
+    d0: u64 = (((rem >> 50u128).to(u64).to(f64)) * invBf).to(u64)
+    r0: i128 = ((rem << 38u128) -% (d0.to(u128) *% bSig)).to(i128)
+    if r0 < 0i128 { d0 = d0 - 1u64; r0 = r0 + bSigS } else if r0 >= bSigS { d0 = d0 + 1u64; r0 = r0 - bSigS }
+    q = (q << 38u128) | d0.to(u128)
+    rem = r0.to(u128)
+
+    // Chunk 2 (bits 38..75)
+    d1: u64 = (((rem >> 50u128).to(u64).to(f64)) * invBf).to(u64)
+    r1: i128 = ((rem << 38u128) -% (d1.to(u128) *% bSig)).to(i128)
+    if r1 < 0i128 { d1 = d1 - 1u64; r1 = r1 + bSigS } else if r1 >= bSigS { d1 = d1 + 1u64; r1 = r1 - bSigS }
+    q = (q << 38u128) | d1.to(u128)
+    rem = r1.to(u128)
+
+    // Chunk 3 (bits 0..37)
+    d2: u64 = (((rem >> 50u128).to(u64).to(f64)) * invBf).to(u64)
+    r2: i128 = ((rem << 38u128) -% (d2.to(u128) *% bSig)).to(i128)
+    if r2 < 0i128 { d2 = d2 - 1u64; r2 = r2 + bSigS } else if r2 >= bSigS { d2 = d2 + 1u64; r2 = r2 - bSigS }
+    q = (q << 38u128) | d2.to(u128)
+    rem = r2.to(u128)
+
     sticky: u128 = if rem != 0u128 { 1u128 } else { 0u128 }
     sig116 := (q << 1u128) | sticky
     return f128Pack(rSign, exp, sig116)
