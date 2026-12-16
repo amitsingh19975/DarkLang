@@ -40,7 +40,8 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 - [x] **Non-positive / descending counted loop steps** (`for i in 10..0:-2`, `for i in 5..=1:-1`, `crates/frontend/src/lower/expr.rs`, `crates/frontend/src/lower/control.rs`)
 
 ### Calls, Expressions, Macros & ABI Edge Cases
-- [ ] **Spreading non-fixed-size values (`Slice` / `Tuple`) into calls** (`crates/frontend/src/desugar/expr.rs:1821`, `:2192`)
+- [x] **Spreading `Tuple` values (`...tup`, `...(a, b)`) into non-variadic and variadic calls** (`crates/frontend/src/check/overload.rs`, `crates/frontend/src/desugar/expr.rs`)
+- [ ] **Spreading dynamic `Slice` values into mixed variadic / non-variadic calls** (`crates/frontend/src/desugar/expr.rs`)
 - [ ] **Default arguments in indirect partial calls** (`crates/frontend/src/desugar/expr.rs:1542`)
 - [ ] **Runtime `KeyPath` into `@repr(packed)` structs** (`crates/frontend/src/lower/expr.rs:3683`)
 - [x] **`f128` in constant slices, `assert`, and `Dyn` ABI** (`crates/frontend/src/lower/constant.rs`, `crates/frontend/src/lower/expr.rs`, `crates/frontend/src/lower/dyn_.rs`)

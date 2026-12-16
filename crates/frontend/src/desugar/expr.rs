@@ -2032,7 +2032,7 @@ impl<'a> Desugarer<'a> {
         #[derive(Clone, Copy)]
         enum PosArg {
             Node(NodeId),
-            SpreadElem { at: NodeId, tmp: crate::desugar::core::LocalId, arr_ty: TypeId, elem_ty: TypeId, idx: u64 },
+            SpreadElem { at: NodeId, tmp: crate::desugar::core::LocalId, arr_ty: TypeId, elem_ty: TypeId, idx: u64, is_tuple: bool },
         }
         let expanded_positional: Option<SmallVec<[PosArg; 4]>> = if variadic_idx.is_none()
             && positional.iter().any(|&a| t.kind(a) == K::Spread)
@@ -2044,13 +2044,30 @@ impl<'a> Desugarer<'a> {
                     continue;
                 }
                 let inner = t.child(a, 0);
-                if t.kind(inner) == K::Array {
+                if matches!(t.kind(inner), K::Array | K::Tuple) {
                     for e in t.nodes(inner) {
+                        let e = if t.kind(e) == K::NamedArg { t.child(e, 1) } else { e };
                         exp.push(PosArg::Node(e));
                     }
                     continue;
                 }
                 let inner_ty = self.ty(inner)?;
+                if let Type::Tuple { elems, .. } = self.s.types.get(inner_ty).clone() {
+                    let tup_val = self.expr(inner)?;
+                    let tmp = self.hidden(a, inner_ty, false);
+                    prelude.push(self.node(Kind::Let { local: tmp, value: tup_val }, self.unit(), a));
+                    for (idx, elem_ty) in elems.iter().copied().enumerate() {
+                        exp.push(PosArg::SpreadElem {
+                            at: a,
+                            tmp,
+                            arr_ty: inner_ty,
+                            elem_ty,
+                            idx: idx as u64,
+                            is_tuple: true,
+                        });
+                    }
+                    continue;
+                }
                 let (elem_ty, len) = match self.s.types.get(inner_ty) {
                     Type::Array { elem, len: CtValue::Int(n) } => {
                         (*elem, u64::try_from(*n).map_err(|_| self.not_yet(a, "negative array length in spread"))?)
@@ -2070,7 +2087,7 @@ impl<'a> Desugarer<'a> {
                 let tmp = self.hidden(a, inner_ty, false);
                 prelude.push(self.node(Kind::Let { local: tmp, value: arr_val }, self.unit(), a));
                 for idx in 0..len {
-                    exp.push(PosArg::SpreadElem { at: a, tmp, arr_ty: inner_ty, elem_ty, idx });
+                    exp.push(PosArg::SpreadElem { at: a, tmp, arr_ty: inner_ty, elem_ty, idx, is_tuple: false });
                 }
             }
             Some(exp)
@@ -2111,10 +2128,14 @@ impl<'a> Desugarer<'a> {
                 continue;
             }
             if let Some(ref exp) = expanded_positional
-                && let Some(PosArg::SpreadElem { at, tmp, arr_ty, elem_ty, idx }) = exp.get(i).copied()
+                && let Some(PosArg::SpreadElem { at, tmp, arr_ty, elem_ty, idx, is_tuple }) = exp.get(i).copied()
             {
                 let read = self.node(Kind::Local(tmp), arr_ty, at);
-                let elem = self.node(Kind::ArrayElem { base: read, index: idx }, elem_ty, at);
+                let elem = if is_tuple {
+                    self.node(Kind::Element { base: read, index: idx as u32 }, elem_ty, at)
+                } else {
+                    self.node(Kind::ArrayElem { base: read, index: idx }, elem_ty, at)
+                };
                 let pinned_by_ref = matches!(p_mode, Mode::Default | Mode::In | Mode::Inout)
                     && (crate::types::header::is_pinned(self.s, p.ty)
                         || crate::types::header::is_pinned(self.s, elem_ty));
@@ -2451,9 +2472,21 @@ impl<'a> Desugarer<'a> {
         for &a in pack_nodes {
             if t.kind(a) == K::Spread {
                 let inner = t.child(a, 0);
+                if t.kind(inner) == K::Tuple {
+                    for e in t.nodes(inner) {
+                        let e = if t.kind(e) == K::NamedArg { t.child(e, 1) } else { e };
+                        elems.push(self.expr(e)?);
+                    }
+                    continue;
+                }
                 let inner_ty = self.ty(inner)?;
-                let len = array_len(inner_ty)
-                    .ok_or_else(|| self.not_yet(a, "spreading a non-fixed-array in a mixed variadic list"))?;
+                let (len, is_tuple) = if let Type::Tuple { elems: tup_elems, .. } = self.s.types.get(inner_ty) {
+                    (tup_elems.len() as u64, true)
+                } else if let Some(n) = array_len(inner_ty) {
+                    (n, false)
+                } else {
+                    return Err(self.not_yet(a, "spreading a non-fixed-array in a mixed variadic list"));
+                };
                 let arr_val = self.expr(inner)?;
                 if len > 0 {
                     // Zero-copy when `arr_val` is already a `Local` or `Param` (elements are extracted immediately with no intervening user code).
@@ -2475,7 +2508,12 @@ impl<'a> Desugarer<'a> {
                             Some((_, Some(p))) => self.node(Kind::Param(p), inner_ty, a),
                             _ => self.node(Kind::Local(tmp.unwrap()), inner_ty, a),
                         };
-                        elems.push(self.node(Kind::ArrayElem { base: read, index: idx }, vc.elem_ty, a));
+                        let item = if is_tuple {
+                            self.node(Kind::Element { base: read, index: idx as u32 }, vc.elem_ty, a)
+                        } else {
+                            self.node(Kind::ArrayElem { base: read, index: idx }, vc.elem_ty, a)
+                        };
+                        elems.push(item);
                     }
                 }
             } else {

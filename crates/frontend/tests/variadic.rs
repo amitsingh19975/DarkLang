@@ -15,58 +15,13 @@ use dark_lang_frontend::units::entity::EntityKind;
 use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
 use dark_lang_frontend::workspace::Workspace;
 
-/// Core stdlib modules loaded for tests (explicit list so unrelated WIP files do not interfere).
-const CORE_FILES: &[&str] = &[
-    "syntax.dk",
-    "base.dk",
-    "int.dk",
-    "float.dk",
-    "softfloat.dk",
-    "math.dk",
-    "simd.dk",
-    "ops.dk",
-    "index.dk",
-    "deref.dk",
-    "ptr.dk",
-    "mem.dk",
-    "array.dk",
-    "slice.dk",
-    "view.dk",
-    "char.dk",
-    "str.dk",
-    "cmp.dk",
-    "convert.dk",
-    "error.dk",
-    "option.dk",
-    "result.dk",
-    "range.dk",
-    "iter.dk",
-    "trait.dk",
-    "literal.dk",
-    "loc.dk",
-    "diag.dk",
-    "assert.dk",
-    "compiler.dk",
-    "reflection.dk",
-    "dyn.dk",
-    "keypath.dk", "enum.dk",
-    "fmt.dk",
-    "loop.dk",
-    "meta.dk",
-    "time.dk",
-];
-
 fn setup(src: &str) -> (Frontend, Arc<StringConsumer>, FileId) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
     let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core"));
-    for name in CORE_FILES {
-        let path = core_dir.join(name);
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        fe.add_file(core, &format!("core/{name}"), text);
-    }
+    fe.add_dir_under(core, "core", core_dir).expect("the core library");
     let app = fe.add_package("app");
     let source = format!("use std.core.base\nuse std.core.array\nuse std.core.slice\nuse std.core.range\nuse std.core.option\n{src}");
     let file = fe.add_file(app, "main.dk", source);

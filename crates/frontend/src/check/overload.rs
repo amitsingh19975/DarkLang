@@ -439,18 +439,24 @@ impl<'a> Checker<'a> {
                 }
             } else if t.kind(a) == K::Spread {
                 match v {
-                    Val::Array(arr) => {
+                    Val::Array(arr) | Val::Tuple(arr) => {
                         let elems: SmallVec<[NodeId; 4]> = t.nodes(arr).collect();
                         for e in elems {
+                            let e = if t.kind(e) == K::NamedArg { t.child(e, 1) } else { e };
                             positional.push((e, self.value(e)?));
                         }
                     }
                     Val::Typed(ty) => {
-                        let Some((elem_ty, count)) = self.array_parts(ty) else {
+                        if let Type::Tuple { elems, .. } = self.s.types.get(ty).clone() {
+                            for ety in elems.iter().copied() {
+                                positional.push((a, Val::Typed(ety)));
+                            }
+                        } else if let Some((elem_ty, count)) = self.array_parts(ty) {
+                            for _ in 0..count as usize {
+                                positional.push((a, Val::Typed(elem_ty)));
+                            }
+                        } else {
                             return Ok(None);
-                        };
-                        for _ in 0..count as usize {
-                            positional.push((a, Val::Typed(elem_ty)));
                         }
                     }
                     _ => return Ok(None),
@@ -2412,6 +2418,15 @@ impl<'a> Checker<'a> {
                                 self.fit(inner, v, arr_ty)?;
                                 self.side.set(node, NodeState::Done, Some(arr_ty));
                             }
+                            Val::Tuple(tup) => {
+                                let len = self.tree.nodes(tup).count();
+                                let tup_ty = self.s.types.intern(Type::Tuple {
+                                    elems: vec![vc.elem_ty; len].into_boxed_slice(),
+                                    names: Box::new([]),
+                                });
+                                self.fit(inner, v, tup_ty)?;
+                                self.side.set(node, NodeState::Done, Some(tup_ty));
+                            }
                             Val::Typed(t) => {
                                 self.side.set(node, NodeState::Done, Some(t));
                             }
@@ -2528,6 +2543,13 @@ impl<'a> Checker<'a> {
                                 *c += len;
                             }
                             items.push(PackItem::FixedSpread { elem_ty });
+                        } else if let Type::Tuple { elems, .. } = self.s.types.get(spread_ty).clone() {
+                            if let Some(c) = static_count.as_mut() {
+                                *c += elems.len() as u64;
+                            }
+                            for ety in elems.iter().copied() {
+                                items.push(PackItem::Elem(Val::Typed(ety)));
+                            }
                         } else if let Some(elem_ty) = self.slice_elem(spread_ty) {
                             // Dynamic `Slice` spread/container is only allowed as the sole pack argument to `...xs: T`.
                             if !matches!(variadic, Variadic::Slice { .. }) || pack.len() != 1 {
@@ -2539,9 +2561,10 @@ impl<'a> Checker<'a> {
                             return Ok(None);
                         }
                     }
-                    Val::Array(arr) => {
+                    Val::Array(arr) | Val::Tuple(arr) => {
                         let mut elems = SmallVec::<[(NodeId, Val); 4]>::new();
                         for e in t.nodes(arr) {
+                            let e = if t.kind(e) == K::NamedArg { t.child(e, 1) } else { e };
                             elems.push((e, self.value(e)?));
                         }
                         if let Some(c) = static_count.as_mut() {

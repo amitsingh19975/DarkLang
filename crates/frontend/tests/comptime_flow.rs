@@ -1096,3 +1096,30 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
 }
+
+#[test]
+fn spread_tuple_into_non_variadic_and_variadic_calls() {
+    let src = r#"
+combine :: fn(a: i64, flag: bool, b: i64) -> i64 = if flag { a + b } else { a - b }
+
+sumAll :: fn(...xs: i64) -> i64 {
+    total: i64 = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+main :: fn() -> i64 {
+    t: (i64, bool, i64) = (10, true, 7)
+    r1 := combine(...t)
+    r2 := combine(...(20, false, 3))
+    pair: (i64, i64) = (2, 3)
+    r3 := sumAll(1, ...pair, ...(4, 5))
+    // 17 + 17 + 15 = 49
+    return r1 + r2 + r3
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(49));
+}
