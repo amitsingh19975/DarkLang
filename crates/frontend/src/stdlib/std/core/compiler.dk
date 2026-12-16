@@ -412,6 +412,30 @@ extend Target {
     /// Returns the recommended SIMD vector lane count for scalar element type `T` on this target.
     @compiler(Target.simdLanes)
     simdLanes :: fn(self, $T: type) -> usize
+
+    /// Returns `true` when this target natively executes arithmetic on floating-point type `T`
+    /// without needing software emulation ([`std.core.softfloat`]).
+    hasNativeFloat :: fn(self, $T: type) -> bool {
+        #if T == f32 || T == f64 {
+            return true
+        } else #if T == f16 {
+            return match self.arch {
+                .aarch64 => true,
+                .x86_64 => self.hasFeature("f16c") || self.hasFeature("avx512fp16"),
+                _ => false,
+            }
+        } else #if T == bf16 {
+            return match self.arch {
+                .aarch64 => self.hasFeature("bf16"),
+                .x86_64 => self.hasFeature("avx512bf16"),
+                _ => false,
+            }
+        } else #if T == f128 {
+            return false
+        } else {
+            return true
+        }
+    }
 }
 
 /// Builds a SIMD vector of scalar element type `T` sized to the current target's native SIMD register width:
@@ -1170,7 +1194,15 @@ extend Job {
 
     /// Passes a typed option (`kind`: `0 = str`, `1 = bool`, `2 = i64`) to dependency [`depName`]'s `pkg.dk` (or `"std"`).
     @compiler(Build.Job.addDepOption)
-    addDepOption :: fn(self, depName: str, key: str, kind: u8, textVal: str, intVal: i64, boolVal: bool)
+    addDepOption :: fn(
+        self,
+        depName: str,
+        key: str,
+        kind: u8,
+        textVal: str,
+        intVal: i64,
+        boolVal: bool,
+    )
 
     /// Marks whether dependency [`name`] is trusted (enabling its `pkg.dk` plugins and global syntax preludes).
     @compiler(Build.Job.setDepTrusted)
@@ -1262,7 +1294,9 @@ extend Job {
         if ev.tag == 6 { return .testsReady(ev.a.to(usize, .wrap)) }
         if ev.tag == 1 { return .testStarting(ev.a.to(usize, .wrap)) }
         if ev.tag == 2 { return .testSkipped(ev.a.to(usize, .wrap)) }
-        if ev.tag == 3 { return .testFinished((ev.a.to(usize, .wrap), ev.b, Duration.fromNanos(ev.c.to(u128, .wrap)))) }
+        if ev.tag == 3 {
+            return .testFinished((ev.a.to(usize, .wrap), ev.b, Duration.fromNanos(ev.c.to(u128, .wrap))))
+        }
         if ev.tag == 4 { return .tick }
         return .done(ev.a.to(i32, .wrap))
     }

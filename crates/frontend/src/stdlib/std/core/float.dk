@@ -7,6 +7,7 @@ builtin :: use @compiler(builtin)
 use .base
 use .compiler.{ info }
 use .ops
+softfloat :: use .softfloat
 use.syntax .syntax
 
 /// IEEE 754 / bfloat16 floating-point binary encoding format.
@@ -25,7 +26,11 @@ FloatFormat :: enum {
 }
 
 /// Builds a floating-point scalar or SIMD vector type with [`FloatFormat`] `F` and `Lanes` lanes.
-Float :: fn($F: FloatFormat, $Lanes: usize = 1, $Scalable: bool = false) -> type = builtin.float.make(F, Lanes, Scalable)
+Float :: fn(
+    $F: FloatFormat,
+    $Lanes: usize = 1,
+    $Scalable: bool = false,
+) -> type = builtin.float.make(F, Lanes, Scalable)
 
 /// 16-bit IEEE 754 half-precision floating-point number.
 f16 :: Float(.f16)
@@ -113,11 +118,16 @@ rawFloatToInt :: fn(v: $F, $D: type) -> D where Floating(F) && Integer(D) {
 
 /// Converts scalar float `v` to `f64` for range comparison.
 @private(file)
-@pure
 @inline(.always)
 floatAsF64 :: fn(v: $F) -> f64 where Floating(F) && F.Info.lanes == 1 && !F.Info.flags.scalable {
     #if F == f64 {
         return v
+    } else #if F == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128ToF64(v)
+    } else #if F == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16ToF32(v).to(f64)
+    } else #if F == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16ToF32(v).to(f64)
     } else #if F.Info.bits < 64 {
         return #ir(!Src = F) {
             %r = arith.extf %v : Src to f64
@@ -133,7 +143,10 @@ floatAsF64 :: fn(v: $F) -> f64 where Floating(F) && F.Info.lanes == 1 && !F.Info
 
 /// Compile-time helper: true iff `T` and `U` have the same scalar/SIMD lane shape.
 @private(file)
-sameFloatLaneShape :: fn($T: type, $U: type) -> bool = T.Info.lanes == U.Info.lanes && ((T.Info.flags.scalable && U.Info.flags.scalable) || (!T.Info.flags.scalable && !U.Info.flags.scalable))
+sameFloatLaneShape :: fn(
+    $T: type,
+    $U: type,
+) -> bool = T.Info.lanes == U.Info.lanes && ((T.Info.flags.scalable && U.Info.flags.scalable) || (!T.Info.flags.scalable && !U.Info.flags.scalable))
 
 extend $T where Floating(T) {
     /// Converts this floating-point value (scalar or SIMD) to floating-point type `U`.
@@ -144,11 +157,34 @@ extend $T where Floating(T) {
     /// assert(1.5f.to(f64) == 1.5)
     /// assert(2.25.to(f32) == 2.25f)
     /// ```
-    @pure
     @inline
     to :: fn(self, $U: type) -> U where Floating(U) && sameFloatLaneShape(T, U) {
         #if T == U {
             return self
+        } else #if T == f128 && U == f64 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128ToF64(self)
+        } else #if T == f128 && U == f32 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128ToF32(self)
+        } else #if T == f64 && U == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128FromF64(self)
+        } else #if T == f32 && U == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128FromF32(self)
+        } else #if T == f16 && U == f32 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16ToF32(self)
+        } else #if T == f32 && U == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f32ToF16(self)
+        } else #if T == f16 && U == f64 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16ToF32(self).to(f64)
+        } else #if T == f64 && U == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f32ToF16(self.to(f32))
+        } else #if T == bf16 && U == f32 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16ToF32(self)
+        } else #if T == f32 && U == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.f32ToBf16(self)
+        } else #if T == bf16 && U == f64 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16ToF32(self).to(f64)
+        } else #if T == f64 && U == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.f32ToBf16(self.to(f32))
         } else #if U.Info.bits > T.Info.bits {
             return #ir(!F = T, !D = U) {
                 %r = arith.extf %self : F to D
@@ -239,7 +275,11 @@ extend $T where Floating(T) {
     /// assert((0.0 / 0.0).to(u8, .clamp) == 0u8)
     /// ```
     @inline
-    to :: fn(self, $U: type, .clamp) -> U where Integer(U) && T.Info.lanes == 1 && !T.Info.flags.scalable && U.Info.lanes == 1 && !U.Info.flags.scalable && U.Info.bits <= 1023 && lowOf(U) <= highOf(U) {
+    to :: fn(
+        self,
+        $U: type,
+        .clamp,
+    ) -> U where Integer(U) && T.Info.lanes == 1 && !T.Info.flags.scalable && U.Info.lanes == 1 && !U.Info.flags.scalable && U.Info.bits <= 1023 && lowOf(U) <= highOf(U) {
         // (strict: with `nnan` the test for NaN would be dropped)
         nan: bool = #ir.strict(!F = T) {
             %r = arith.cmpf uno, %self, %self : F
@@ -280,9 +320,17 @@ extend $T where Floating(T) {
     /// Absolute value (lane-wise for SIMD float vectors).
     @inline
     abs :: fn(self) -> T {
-        return #ir(!F = T) {
-            %r = math.absf %self : F
-            scf.yield %r : F
+        #if T == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128Abs(self)
+        } else #if T == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16Abs(self)
+        } else #if T == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16Abs(self)
+        } else {
+            return #ir(!F = T) {
+                %r = math.absf %self : F
+                scf.yield %r : F
+            }
         }
     }
 
@@ -356,9 +404,17 @@ extend $T where Floating(T) {
     /// Returns a value with the magnitude of `self` and the sign of [`sign`] (lane-wise for SIMD float vectors).
     @inline
     copysign :: fn(self, sign: T) -> T {
-        return #ir(!F = T) {
-            %r = math.copysign %self, %sign : F
-            scf.yield %r : F
+        #if T == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128Copysign(self, sign)
+        } else #if T == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16Copysign(self, sign)
+        } else #if T == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16Copysign(self, sign)
+        } else {
+            return #ir(!F = T) {
+                %r = math.copysign %self, %sign : F
+                scf.yield %r : F
+            }
         }
     }
 }
@@ -368,108 +424,220 @@ extend $T where Floating(T) {
 /// IEEE 754 floating-point addition (strict unless `--fast-math`).
 @inline
 + :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.addf %a, %b : T
-        scf.yield %r : T
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Add(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Add(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Add(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.addf %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// IEEE 754 floating-point subtraction (strict unless `--fast-math`).
 @inline
 - :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.subf %a, %b : T
-        scf.yield %r : T
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Sub(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Sub(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Sub(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.subf %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// IEEE 754 floating-point multiplication (strict unless `--fast-math`).
 @inline
 * :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.mulf %a, %b : T
-        scf.yield %r : T
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Mul(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Mul(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Mul(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.mulf %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// IEEE 754 floating-point division (strict unless `--fast-math`).
 @inline
 / :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.divf %a, %b : T
-        scf.yield %r : T
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Div(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Div(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Div(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.divf %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// IEEE 754 floating-point remainder (strict unless `--fast-math`).
 @inline
 % :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.remf %a, %b : T
-        scf.yield %r : T
+    #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Rem(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Rem(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.remf %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// IEEE 754 floating-point negation (strict unless `--fast-math`).
 @inline
 - :: fn.op.prefix(a: some Floating) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.negf %a : T
-        scf.yield %r : T
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Neg(a)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Neg(a)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Neg(a)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.negf %a : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// Scalar IEEE 754 ordered equality comparison (`oeq`).
 @inline
-== :: fn.op(a: some Floating, b: a.Type) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf oeq, %a, %b : T
-        scf.yield %r : i1
+== :: fn.op(
+    a: some Floating,
+    b: a.Type,
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Eq(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Eq(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Eq(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.cmpf oeq, %a, %b : T
+            scf.yield %r : i1
+        }
     }
 }
 
 /// Scalar IEEE 754 unordered inequality comparison (`une`).
 @inline
-!= :: fn.op(a: some Floating, b: a.Type) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf une, %a, %b : T
-        scf.yield %r : i1
+!= :: fn.op(
+    a: some Floating,
+    b: a.Type,
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Ne(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Ne(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Ne(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.cmpf une, %a, %b : T
+            scf.yield %r : i1
+        }
     }
 }
 
 /// Scalar IEEE 754 ordered less-than comparison (`olt`).
 @inline
-< :: fn.op(a: some Floating, b: a.Type) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf olt, %a, %b : T
-        scf.yield %r : i1
+< :: fn.op(
+    a: some Floating,
+    b: a.Type,
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Lt(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Lt(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Lt(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.cmpf olt, %a, %b : T
+            scf.yield %r : i1
+        }
     }
 }
 
 /// Scalar IEEE 754 ordered less-than-or-equal comparison (`ole`).
 @inline
-<= :: fn.op(a: some Floating, b: a.Type) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf ole, %a, %b : T
-        scf.yield %r : i1
+<= :: fn.op(
+    a: some Floating,
+    b: a.Type,
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Le(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Le(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Le(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.cmpf ole, %a, %b : T
+            scf.yield %r : i1
+        }
     }
 }
 
 /// Scalar IEEE 754 ordered greater-than comparison (`ogt`).
 @inline
-> :: fn.op(a: some Floating, b: a.Type) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf ogt, %a, %b : T
-        scf.yield %r : i1
+> :: fn.op(
+    a: some Floating,
+    b: a.Type,
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Gt(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Gt(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Gt(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.cmpf ogt, %a, %b : T
+            scf.yield %r : i1
+        }
     }
 }
 
 /// Scalar IEEE 754 ordered greater-than-or-equal comparison (`oge`).
 @inline
->= :: fn.op(a: some Floating, b: a.Type) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf oge, %a, %b : T
-        scf.yield %r : i1
+>= :: fn.op(
+    a: some Floating,
+    b: a.Type,
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
+        return softfloat.f128Ge(a, b)
+    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16Ge(a, b)
+    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16Ge(a, b)
+    } else {
+        return #ir(!T = a.Type) {
+            %r = arith.cmpf oge, %a, %b : T
+            scf.yield %r : i1
+        }
     }
 }
 

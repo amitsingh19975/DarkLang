@@ -1030,3 +1030,69 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(4));
 }
+
+#[test]
+fn softfloat_f128_f16_bf16_runtime_and_comptime() {
+    let src = r#"
+use std.core.assert.{ assert }
+softfloat :: use std.core.softfloat
+
+// Comptime f128 arithmetic via std.core.softfloat
+quadMath :: fn(a: f128, b: f128) -> f128 {
+    s := a + b
+    d := s - 0.5f128
+    p := d * 3.0f128
+    return p / 2.0f128
+}
+
+// (1.5 + 2.5 - 0.5) * 3 / 2 = 3.5 * 3 / 2 = 5.25
+CT_QUAD :: quadMath(1.5f128, 2.5f128)
+
+main :: fn() -> i64 {
+    // Comptime result check
+    assert(CT_QUAD == 5.25f128)
+    assert(CT_QUAD.to(f64) == 5.25)
+    assert(CT_QUAD.to(f32) == 5.25f)
+    assert(5.25.to(f128) == 5.25f128)
+    assert(5.25f.to(f128) == 5.25f128)
+
+    // True > 53-bit quad precision (f64 rounds 1.0 + 2^-60 to 1.0, f128 preserves it)
+    one: f128 = 1.0f128
+    tiny: f128 = 1.0f128 / 1152921504606846976.0f128 // 2^-60
+    sum := one + tiny
+    assert(sum > one)
+    assert(sum != one)
+    assert(sum - one == tiny)
+
+    // Negation, abs, copysign, ordering
+    neg := -CT_QUAD
+    assert(neg < 0.0f128)
+    assert(neg.abs() == CT_QUAD)
+    assert(CT_QUAD.copysign(-1.0f128) == neg)
+    assert(1.0f128 <= 1.0f128 && 2.0f128 >= 1.0f128)
+
+    // NaN semantics (0.0 / 0.0)
+    nan := 0.0f128 / 0.0f128
+    assert(nan != nan)
+    assert(!(nan == nan))
+    assert(!(nan < 0.0f128) && !(nan > 0.0f128))
+
+    // f16 & bf16 soft-float fallback routines directly
+    h1 := softfloat.f32ToF16(1.5f)
+    h2 := softfloat.f32ToF16(2.25f)
+    assert(softfloat.f16ToF32(softfloat.f16Add(h1, h2)) == 3.75f)
+    assert(softfloat.f16ToF32(softfloat.f16Mul(h1, h2)) == 3.375f)
+    assert(softfloat.f16ToF32(softfloat.f16Div(softfloat.f32ToF16(7.5f), h1)) == 5.0f)
+
+    b1 := softfloat.f32ToBf16(1.5f)
+    b2 := softfloat.f32ToBf16(2.5f)
+    assert(softfloat.bf16ToF32(softfloat.bf16Add(b1, b2)) == 4.0f)
+    assert(softfloat.bf16ToF32(softfloat.bf16Mul(b1, b2)) == 3.75f)
+    assert(softfloat.bf16ToF32(softfloat.bf16Sub(b2, b1)) == 1.0f)
+
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}

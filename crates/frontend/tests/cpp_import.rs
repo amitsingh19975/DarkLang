@@ -22,7 +22,7 @@ use dark_lang_frontend::units::{FileStage, UnitId};
 use dark_lang_frontend::workspace::{BuildConfig, BuildMode, Workspace};
 
 const CORE_FILES: &[&str] = &[
-    "syntax.dk", "base.dk", "int.dk", "float.dk", "math.dk", "simd.dk", "ops.dk", "index.dk", "deref.dk",
+    "syntax.dk", "base.dk", "int.dk", "float.dk", "softfloat.dk", "math.dk", "simd.dk", "ops.dk", "index.dk", "deref.dk",
     "ptr.dk", "mem.dk", "array.dk", "slice.dk", "view.dk", "char.dk", "str.dk", "cmp.dk",
     "convert.dk", "error.dk", "option.dk", "result.dk", "range.dk", "iter.dk", "trait.dk",
     "literal.dk", "loc.dk", "diag.dk", "assert.dk", "compiler.dk", "reflection.dk", "dyn.dk",
