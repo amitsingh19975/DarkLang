@@ -1191,3 +1191,30 @@ main :: fn() -> i64 = A + B + C
     // 60 + 20 + 24 = 104
     assert_eq!(out, Value::Int(104));
 }
+
+#[test]
+fn mixed_dynamic_slice_spread_in_variadic_calls() {
+    let src = r#"
+weightedSum :: fn(...xs: i64) -> i64 {
+    total: i64 = 0
+    idx: i64 = 1
+    for x in xs {
+        total += x * idx
+        idx += 1
+    }
+    return total
+}
+
+main :: fn() -> i64 {
+    a1: [2]i64 = [20, 30]
+    a2: [2]i64 = [50, 60]
+    s1: Slice(i64) = a1
+    s2: Slice(i64) = a2
+    // Sequence: [10, 20, 30, 40, 50, 60, 70]
+    // Weighted: 10*1 + 20*2 + 30*3 + 40*4 + 50*5 + 60*6 + 70*7 = 10+40+90+160+250+360+490 = 1400
+    return weightedSum(10, ...s1, 40, ...s2, 70)
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(1400));
+}

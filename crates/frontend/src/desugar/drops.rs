@@ -370,6 +370,12 @@ impl<'a> DropPass<'a> {
             Kind::SliceFromArray { array: Some(a), .. } => {
                 self.collect_any_target_refs(*a, out);
             }
+            Kind::VariadicSliceConcat { parts, .. } => {
+                let items: SmallVec<[CoreId; 8]> = self.body.items(*parts).iter().copied().collect();
+                for p in items {
+                    self.collect_any_target_refs(p, out);
+                }
+            }
             Kind::MakeClosure { captures, .. } | Kind::CallClosure { args: captures, .. } => {
                 for a in self.body.args(*captures) {
                     match a {
@@ -914,6 +920,12 @@ impl<'a> DropPass<'a> {
             Kind::SliceFromArray { array: Some(a), .. } => {
                 self.collect_uses_and_moves(*a, uses, moves, has_cf);
             }
+            Kind::VariadicSliceConcat { parts, .. } => {
+                let items: SmallVec<[CoreId; 8]> = self.body.items(*parts).iter().copied().collect();
+                for p in items {
+                    self.collect_uses_and_moves(p, uses, moves, has_cf);
+                }
+            }
             Kind::MakeDyn { source, .. } => match source {
                 DynSource::Place(p) => self.place_uses(*p, uses, moves, has_cf),
                 DynSource::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
@@ -1393,6 +1405,22 @@ impl<'a> DropPass<'a> {
                 if a2 != a {
                     self.body.nodes[id.0 as usize].kind =
                         Kind::SliceFromArray { array: Some(a2), elem_ty, len };
+                }
+            }
+            Kind::VariadicSliceConcat { parts, elem_ty } => {
+                let old: SmallVec<[CoreId; 8]> = self.body.items(parts).iter().copied().collect();
+                let mut changed = false;
+                let mut new_items: SmallVec<[CoreId; 8]> = SmallVec::with_capacity(old.len());
+                for p in old {
+                    let p2 = self.process_subexpr(p, keep_live);
+                    if p2 != p {
+                        changed = true;
+                    }
+                    new_items.push(p2);
+                }
+                if changed {
+                    let range = self.push_items(&new_items);
+                    self.body.nodes[id.0 as usize].kind = Kind::VariadicSliceConcat { parts: range, elem_ty };
                 }
             }
             Kind::KeyPathGet { base, kp } => {

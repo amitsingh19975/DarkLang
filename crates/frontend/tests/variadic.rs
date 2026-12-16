@@ -355,14 +355,14 @@ main :: fn() -> i64 = first()
     );
     assert!(!r.is_empty(), "expected where N > 0 failure for first()");
 
-    // 8. Mixing dynamic Slice spread with other args
+    // 8. Spreading a dynamic Slice into a fixed-arity variadic
     let r = check_report(
         r#"
-sum :: fn(...xs: i64) -> i64 = 0
-bad :: fn(s: Slice(i64)) -> i64 = sum(1, ...s)
+sum2 :: fn(...[2] xs: i64) -> i64 = 0
+bad :: fn(s: Slice(i64)) -> i64 = sum2(1, ...s)
 "#,
     );
-    assert!(!r.is_empty(), "expected error mixing dynamic Slice spread with extra args");
+    assert!(!r.is_empty(), "expected error spreading dynamic Slice into fixed-arity variadic");
 
     // 9. Dependent fixed-arity rank mismatch (`item: some Index2, ...[item.Type.Rank]`)
     let r = check_report(

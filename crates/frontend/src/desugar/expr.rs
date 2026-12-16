@@ -2467,8 +2467,10 @@ impl<'a> Desugarer<'a> {
             return Ok(self.node(Kind::Array(empty), vc.container_ty, call_node));
         }
 
-        // General case: collect all elements (unpacking any `...fixedArr` spreads into `Kind::ArrayElem` reads)
+        // General case: collect all elements (unpacking fixed arrays & tuples; if any spread is a dynamic
+        // `Slice` in a slice-variadic call, emit `Kind::VariadicSliceConcat`).
         let mut elems = SmallVec::<[CoreId; 8]>::new();
+        let mut has_dynamic_slice = false;
         for &a in pack_nodes {
             if t.kind(a) == K::Spread {
                 let inner = t.child(a, 0);
@@ -2480,6 +2482,13 @@ impl<'a> Desugarer<'a> {
                     continue;
                 }
                 let inner_ty = self.ty(inner)?;
+                if vc.is_slice
+                    && matches!(self.s.types.get(inner_ty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.slice)
+                {
+                    has_dynamic_slice = true;
+                    elems.push(self.expr(inner)?);
+                    continue;
+                }
                 let (len, is_tuple) = if let Type::Tuple { elems: tup_elems, .. } = self.s.types.get(inner_ty) {
                     (tup_elems.len() as u64, true)
                 } else if let Some(n) = array_len(inner_ty) {
@@ -2524,6 +2533,13 @@ impl<'a> Desugarer<'a> {
         let total = elems.len() as u64;
         let items = self.push_items(&elems);
         if vc.is_slice {
+            if has_dynamic_slice {
+                return Ok(self.node(
+                    Kind::VariadicSliceConcat { parts: items, elem_ty: vc.elem_ty },
+                    vc.container_ty,
+                    call_node,
+                ));
+            }
             if total == 0 {
                 return Ok(self.node(
                     Kind::SliceFromArray { array: None, elem_ty: vc.elem_ty, len: 0 },

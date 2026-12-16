@@ -2551,8 +2551,8 @@ impl<'a> Checker<'a> {
                                 items.push(PackItem::Elem(Val::Typed(ety)));
                             }
                         } else if let Some(elem_ty) = self.slice_elem(spread_ty) {
-                            // Dynamic `Slice` spread/container is only allowed as the sole pack argument to `...xs: T`.
-                            if !matches!(variadic, Variadic::Slice { .. }) || pack.len() != 1 {
+                            // Dynamic `Slice` spread/container is allowed for dynamic slice variadics (`...xs: T`).
+                            if !matches!(variadic, Variadic::Slice { .. }) {
                                 return Ok(None);
                             }
                             static_count = None;

@@ -73,6 +73,7 @@ enum CanonOp {
     ArrayElem(u64, TypeId),
     ArrayIndex(TypeId),
     SliceFromArray(bool, TypeId, u64, TypeId),
+    VariadicSliceConcat(u32, TypeId, TypeId),
     Deref(TypeId),
     AddrOf(TypeId),
     Not(TypeId),
@@ -836,6 +837,10 @@ impl<'a> Desugarer<'a> {
             | Kind::DynUpcast { source: value, .. }
             | Kind::IntHolds { val: value, .. } => self.prescan_arm(*value, st),
             Kind::SliceFromArray { array, .. } => array.is_none_or(|a| self.prescan_arm(a, st)),
+            Kind::VariadicSliceConcat { parts, .. } => {
+                let ps: SmallVec<[CoreId; 8]> = self.items[parts.start as usize..(parts.start + parts.len) as usize].iter().copied().collect();
+                ps.into_iter().all(|p| self.prescan_arm(p, st))
+            }
             Kind::KeyPathGet { base, kp } => self.prescan_arm(*base, st) && self.prescan_arm(*kp, st),
             Kind::KeyPathSet { place, kp, value } => {
                 self.prescan_place(place, st)
@@ -1232,6 +1237,13 @@ impl<'a> Desugarer<'a> {
                 ops.push(CanonOp::SliceFromArray(array.is_some(), *elem_ty, *len, ty));
                 if let Some(a) = array {
                     self.canonicalize_node(*a, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+                }
+            }
+            Kind::VariadicSliceConcat { parts, elem_ty } => {
+                let ps: SmallVec<[CoreId; 8]> = self.items[parts.start as usize..(parts.start + parts.len) as usize].iter().copied().collect();
+                ops.push(CanonOp::VariadicSliceConcat(ps.len() as u32, *elem_ty, ty));
+                for p in ps {
+                    self.canonicalize_node(p, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 }
             }
             Kind::KeyPathGet { base, kp } => {
@@ -1878,6 +1890,17 @@ impl<'a> Desugarer<'a> {
                     None => None,
                 };
                 Kind::SliceFromArray { array: ca, elem_ty: *elem_ty, len: *len }
+            }
+            Kind::VariadicSliceConcat { parts, elem_ty } => {
+                let ps: SmallVec<[CoreId; 8]> = self.items[parts.start as usize..(parts.start + parts.len) as usize].iter().copied().collect();
+                let mut cloned: SmallVec<[CoreId; 8]> = SmallVec::with_capacity(ps.len());
+                for p in ps {
+                    cloned.push(self.clone_arm_into_child(p, ctx)?);
+                }
+                let start = ctx.items.len() as u32;
+                ctx.items.extend_from_slice(&cloned);
+                let range = CoreRange { start, len: cloned.len() as u32 };
+                Kind::VariadicSliceConcat { parts: range, elem_ty: *elem_ty }
             }
             Kind::KeyPathGet { base, kp } => Kind::KeyPathGet {
                 base: self.clone_arm_into_child(*base, ctx)?,

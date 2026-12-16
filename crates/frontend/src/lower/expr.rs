@@ -806,6 +806,9 @@ impl<'a> FnCx<'a> {
             Kind::SliceFromArray { array, elem_ty, len } => {
                 self.lower_slice_from_array(lw, b, source, at, ty, *array, *elem_ty, *len)
             }
+            Kind::VariadicSliceConcat { parts, elem_ty } => {
+                self.lower_variadic_slice_concat(lw, b, source, at, ty, *parts, *elem_ty)
+            }
             Kind::Field { base, name } => self.lower_field(lw, b, source, at, ty, *base, *name),
             Kind::Deref(ptr_id) => {
                 let ptr = self
@@ -1521,6 +1524,228 @@ impl<'a> FnCx<'a> {
         };
         let len_val = b.const_index(len as i64);
         Ok(Some(self.call_slice_from_raw(lw, b, at, elem_ty, slice_ir, data_ptr, len_val)?))
+    }
+
+    fn lower_variadic_slice_concat(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        parts: crate::desugar::core::CoreRange,
+        elem_ty: TypeId,
+    ) -> Result<Option<Value>, String> {
+        let core = self.core;
+        let elem_ty = self.concrete(elem_ty);
+        let slice_ir = self
+            .ir(lw, at, ty)?
+            .ok_or_else(|| self.not_yet(at, "a variadic slice of no run-time value"))?;
+        let elem_ir = self
+            .ir(lw, at, elem_ty)?
+            .ok_or_else(|| self.not_yet(at, "a variadic slice element of no run-time value"))?;
+        let elem_size = self
+            .sizer_self()
+            .type_layout(elem_ty)
+            .map(|l| l.size as i64)
+            .unwrap_or(0);
+        let ptr_ty = b.ptr();
+        let i64_ty = b.i64();
+        let idx_ty = b.index();
+        let c0_idx = b.const_index(0);
+        let c1_i64 = b.const_int(i64_ty, 1);
+
+        enum PartVal {
+            Scalar(Value),
+            Slice { src_ptr: Value, len_i64: Value },
+        }
+
+        let part_ids: SmallVec<[CoreId; 8]> = core.items(parts).iter().copied().collect();
+        let mut lowered: SmallVec<[PartVal; 8]> = SmallVec::with_capacity(part_ids.len());
+        let mut total_i64 = b.const_int(i64_ty, 0);
+
+        for pid in part_ids {
+            let pty = self.concrete(core.node(pid).ty);
+            let is_slice = matches!(self.s.types.get(pty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.slice);
+            let val = self
+                .lower(lw, b, source, pid)?
+                .ok_or_else(|| self.not_yet(at, "variadic slice part has no run-time value"))?;
+            self.locate(b, source, at);
+            if is_slice {
+                let p_ir = self
+                    .ir(lw, at, pty)?
+                    .ok_or_else(|| self.not_yet(at, "slice part has no IR type"))?;
+                let (src_ptr, len_idx) = if matches!(
+                    self.s.vm.context().get_type(p_ir.ir().base()),
+                    Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+                ) {
+                    let pidx = b
+                        .op("memref.extract_aligned_pointer_as_index")
+                        .operand(val)
+                        .result(idx_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "memref ptr extract"))?;
+                    let pi64 = b
+                        .op("arith.index_cast")
+                        .operand(pidx)
+                        .result(i64_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "index_cast"))?;
+                    let sp = b
+                        .op("llvm.inttoptr")
+                        .operand(pi64)
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "inttoptr"))?;
+                    let lidx = b
+                        .op("memref.dim")
+                        .operand(val)
+                        .operand(c0_idx)
+                        .result(idx_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "memref.dim"))?;
+                    (sp, lidx)
+                } else {
+                    (b.struct_extract(val, "ptr"), b.struct_extract(val, "len"))
+                };
+                let len_i64 = b
+                    .op("arith.index_cast")
+                    .operand(len_idx)
+                    .result(i64_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "slice len index_cast"))?;
+                total_i64 = b
+                    .op("arith.addi")
+                    .operand(total_i64)
+                    .operand(len_i64)
+                    .result(i64_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "slice total len add"))?;
+                lowered.push(PartVal::Slice { src_ptr, len_i64 });
+            } else {
+                total_i64 = b
+                    .op("arith.addi")
+                    .operand(total_i64)
+                    .operand(c1_i64)
+                    .result(i64_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "slice total len add"))?;
+                lowered.push(PartVal::Scalar(val));
+            }
+        }
+
+        // Stack-allocate `max(total_i64, 1)` elements of `elem_ir`.
+        let alloc_cnt = b
+            .op("arith.maxsi")
+            .operand(total_i64)
+            .operand(c1_i64)
+            .result(i64_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "variadic slice maxsi"))?;
+        let buf = b
+            .op("llvm.alloca")
+            .operand(alloc_cnt)
+            .attr("elem_type", Attr::ty(elem_ir))
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "variadic slice alloca"))?;
+
+        let mut cursor = b.const_int(i64_ty, 0);
+        let elem_sz_val = b.const_int(i64_ty, elem_size);
+        for part in lowered {
+            let dst = b
+                .op("llvm.getelementptr")
+                .operand(buf)
+                .operand(cursor)
+                .attr("elem_type", Attr::ty(elem_ir))
+                .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "variadic slice GEP"))?;
+            match part {
+                PartVal::Scalar(v) => {
+                    b.op("llvm.store").operand(v).operand(dst).build();
+                    cursor = b
+                        .op("arith.addi")
+                        .operand(cursor)
+                        .operand(c1_i64)
+                        .result(i64_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "variadic slice cursor add"))?;
+                }
+                PartVal::Slice { src_ptr, len_i64 } => {
+                    let nbytes = b
+                        .op("arith.muli")
+                        .operand(len_i64)
+                        .operand(elem_sz_val)
+                        .result(i64_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "variadic slice nbytes"))?;
+                    b.op("llvm.intr.memcpy")
+                        .operand(dst)
+                        .operand(src_ptr)
+                        .operand(nbytes)
+                        .build();
+                    cursor = b
+                        .op("arith.addi")
+                        .operand(cursor)
+                        .operand(len_i64)
+                        .result(i64_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "variadic slice cursor add"))?;
+                }
+            }
+        }
+
+        let total_idx = b
+            .op("arith.index_cast")
+            .operand(total_i64)
+            .result(idx_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "variadic slice len index_cast"))?;
+        Ok(Some(self.call_slice_from_raw(lw, b, at, elem_ty, slice_ir, buf, total_idx)?))
     }
 
     #[inline(never)]

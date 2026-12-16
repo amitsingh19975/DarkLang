@@ -839,6 +839,11 @@ impl<'a> FnCx<'a> {
                 Kind::SliceFromArray { array: Some(a), .. } => {
                     scan(fx, *a, in_nested_cf, candidates, forbidden);
                 }
+                Kind::VariadicSliceConcat { parts, .. } => {
+                    for &p in fx.core.items(*parts) {
+                        scan(fx, p, in_nested_cf, candidates, forbidden);
+                    }
+                }
                 Kind::Assert { cond, msg, labels, .. } => {
                     scan(fx, *cond, in_nested_cf, candidates, forbidden);
                     if let Some(m) = msg {

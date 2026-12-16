@@ -474,6 +474,8 @@ pub enum Kind {
     ArrayIndex { base: CoreId, index: CoreId },
     /// Builds a `Slice(elem_ty)` view over a stack-allocated `FixedArray(elem_ty, len)` (or an empty slice when `array` is `None`).
     SliceFromArray { array: Option<CoreId>, elem_ty: TypeId, len: u64 },
+    /// Concatenates scalar `elem_ty` items and dynamic `Slice(elem_ty)` spreads into a stack-allocated `Slice(elem_ty)`.
+    VariadicSliceConcat { parts: CoreRange, elem_ty: TypeId },
     Field { base: CoreId, name: IdentifierId },
     /// `p.*`: dereferences a `Ptr(T)` (reads via `llvm.load` as a value, or yields `p` directly as a place).
     Deref(CoreId),
