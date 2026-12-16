@@ -79,3 +79,37 @@ fn the_memory_ops_print_in_mlir_syntax() {
         assert!(text.contains(&part), "{part}\n{text}");
     }
 }
+
+#[test]
+fn atomicrmw_uinc_udec_usub_ops() {
+    let r = run("func.func @run() -> i32 {
+  %one = arith.constant 1 : i64
+  %p = llvm.alloca %one x i32 : (i64) -> !llvm.ptr
+  %c2 = arith.constant 2 : i32
+  %c3 = arith.constant 3 : i32
+  %c5 = arith.constant 5 : i32
+  llvm.store %c2, %p : i32, !llvm.ptr
+  // uinc_wrap(2, 3) -> old=2, new=3; uinc_wrap(3, 3) -> old=3, new=0
+  %a = llvm.atomicrmw uinc_wrap %p, %c3 seq_cst : !llvm.ptr, i32
+  %b = llvm.atomicrmw uinc_wrap %p, %c3 seq_cst : !llvm.ptr, i32
+  // udec_wrap(0, 5) -> old=0, new=5; udec_wrap(5, 5) -> old=5, new=4
+  %c = llvm.atomicrmw udec_wrap %p, %c5 seq_cst : !llvm.ptr, i32
+  %d = llvm.atomicrmw udec_wrap %p, %c5 seq_cst : !llvm.ptr, i32
+  // usub_cond(4, 5) -> old=4, new=4 (4 < 5); usub_cond(4, 3) -> old=4, new=1
+  %e = llvm.atomicrmw usub_cond %p, %c5 seq_cst : !llvm.ptr, i32
+  %f = llvm.atomicrmw usub_cond %p, %c3 seq_cst : !llvm.ptr, i32
+  // usub_sat(1, 5) -> old=1, new=0
+  %g = llvm.atomicrmw usub_sat %p, %c5 seq_cst : !llvm.ptr, i32
+  %fin = llvm.load %p : !llvm.ptr -> i32
+  // 2 + 3 + 0 + 5 + 4 + 4 + 1 + 0 = 19
+  %s1 = arith.addi %a, %b : i32
+  %s2 = arith.addi %s1, %c : i32
+  %s3 = arith.addi %s2, %d : i32
+  %s4 = arith.addi %s3, %e : i32
+  %s5 = arith.addi %s4, %f : i32
+  %s6 = arith.addi %s5, %g : i32
+  %s7 = arith.addi %s6, %fin : i32
+  func.return %s7 : i32
+}");
+    assert_eq!(r, Ok(Value::Int(19)));
+}

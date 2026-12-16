@@ -351,6 +351,10 @@ pub(super) fn update_op(code: i128) -> Option<&'static str> {
         12 => "arith.subf",
         13 => "arith.maxnumf",
         14 => "arith.minnumf",
+        15 => "uinc_wrap",
+        16 => "udec_wrap",
+        17 => "usub_cond",
+        18 => "usub_sat",
         19 => "arith.maximumf",
         20 => "arith.minimumf",
         2 => "arith.subi",
@@ -379,11 +383,21 @@ fn atomic_rmw(frame: &mut VmFrame<'_>, op: OpId) -> Result<(), String> {
                 },
             )
         };
-        if name == "nand" {
+        if matches!(name, "nand" | "uinc_wrap" | "udec_wrap" | "usub_cond" | "usub_sat") {
             let rv = crate::vm::boxed::to_raw(kind, &value, &mut Vec::new())?;
             let val_bits = u128::from(rv.lo) | (u128::from(rv.hi) << 64);
             let mask = if size >= 16 { u128::MAX } else { (1u128 << (size * 8)) - 1 };
-            return Ok((!(old_bits & val_bits)) & mask);
+            let old_u = old_bits & mask;
+            let val_u = val_bits & mask;
+            let next = match name {
+                "nand" => !(old_u & val_u),
+                "uinc_wrap" => if old_u >= val_u { 0 } else { old_u + 1 },
+                "udec_wrap" => if old_u == 0 || old_u > val_u { val_u } else { old_u - 1 },
+                "usub_cond" => if old_u >= val_u { old_u - val_u } else { old_u },
+                "usub_sat" => old_u.saturating_sub(val_u),
+                _ => unreachable!(),
+            };
+            return Ok(next & mask);
         }
         let new = if name.is_empty() {
             value.clone()

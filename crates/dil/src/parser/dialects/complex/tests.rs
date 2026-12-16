@@ -57,3 +57,30 @@ fn complex_goes_through_memory() {
 }");
     assert_eq!(r, Ok(Value::Float(2.5)));
 }
+
+#[test]
+fn complex_f128_and_poison_complex_and_multidim_vector() {
+    let r = run("func.func @run() -> f64 {
+  %a = complex.constant [3.0 : f128, 4.0 : f128] : complex<f128>
+  %b = complex.constant [1.0 : f128, -2.0 : f128] : complex<f128>
+  %s = complex.add %a, %b : complex<f128>
+  %re = complex.re %s : complex<f128>
+  %abs = complex.abs %a : complex<f128>
+  %re64 = arith.truncf %re : f128 to f64
+  %abs64 = arith.truncf %abs : f128 to f64
+  %sum = arith.addf %re64, %abs64 : f64
+  func.return %sum : f64
+}");
+    // re(4 + 2i) = 4.0, abs(3 + 4i) = 5.0 -> 9.0
+    assert_eq!(r, Ok(Value::Float(9.0)));
+
+    let p = run("func.func @run() -> f64 {
+  %pc = ub.poison : complex<f64>
+  %pv = ub.poison : vector<2x4xf64>
+  %re = complex.re %pc : complex<f64>
+  %e = vector.extract %pv[1, 3] : f64 from vector<2x4xf64>
+  %s = arith.addf %re, %e : f64
+  func.return %s : f64
+}");
+    assert_eq!(p, Ok(Value::Float(0.0)));
+}

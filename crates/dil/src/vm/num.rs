@@ -290,17 +290,23 @@ pub fn zero_value(ctx: &Context, ty: TypeId, index_bits: u32) -> Result<Value, S
             let item = zero_value(ctx, elem, index_bits)?;
             Ok(Value::Struct(Arc::new(vec![item; n as usize])))
         }
-        Some(Type::Vector { elem, dims }) => match dims[..] {
-            [VecDim::Fixed(n)] => {
-                let lane = zero_value(ctx, elem, index_bits)?;
-                Ok(Value::Vector(Arc::new(vec![lane; n as usize])))
+        Some(Type::Complex(elem)) => {
+            let z = zero_value(ctx, elem, index_bits)?;
+            Ok(Value::Struct(Arc::new(vec![z.clone(), z])))
+        }
+        Some(Type::Vector { elem, dims }) if !dims.is_empty() => {
+            let mut total = 1usize;
+            for dim in dims.iter() {
+                let len = match *dim {
+                    VecDim::Fixed(n) => n as usize,
+                    VecDim::Scalable(n) => n as usize * crate::vm::memory::vscale(),
+                    VecDim::Param(_) => return Err("a poison vector of generic dimension".into()),
+                };
+                total = total.checked_mul(len).ok_or("a poison vector too large")?;
             }
-            [VecDim::Scalable(n)] => {
-                let lane = zero_value(ctx, elem, index_bits)?;
-                Ok(Value::Vector(Arc::new(vec![lane; n as usize * crate::vm::memory::vscale()])))
-            }
-            _ => Err("a poison vector of this shape".into()),
-        },
+            let lane = zero_value(ctx, elem, index_bits)?;
+            Ok(Value::Vector(Arc::new(vec![lane; total])))
+        }
         _ => Err("a poison value of this type".into()),
     }
 }

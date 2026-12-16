@@ -343,18 +343,34 @@ fn float_of(frame: &VmFrame<'_>, ty: TypeId) -> Result<FloatKind, String> {
     }
 }
 
+fn to_f64(v: &Value) -> Result<f64, String> {
+    match v {
+        Value::Float(f) => Ok(*f),
+        Value::BigFloat(bf) => Ok(bf.to_f64()),
+        _ => v.float(),
+    }
+}
+
+fn scalar_val(kind: FloatKind, x: f64) -> Result<Value, String> {
+    if num::is_big(kind) {
+        num::float_from_f64(kind, x)
+    } else {
+        Ok(Value::Float(num::round(kind, x)))
+    }
+}
+
 fn parts(v: &Value) -> Result<C, String> {
     match v {
-        Value::Struct(items) if items.len() == 2 => Ok((items[0].float()?, items[1].float()?)),
+        Value::Struct(items) if items.len() == 2 => Ok((to_f64(&items[0])?, to_f64(&items[1])?)),
         _ => Err("a complex number that is not two floats".into()),
     }
 }
 
-fn make(kind: FloatKind, c: C) -> Value {
-    Value::Struct(Arc::new(vec![
-        Value::Float(num::round(kind, c.0)),
-        Value::Float(num::round(kind, c.1)),
-    ]))
+fn make(kind: FloatKind, c: C) -> Result<Value, String> {
+    Ok(Value::Struct(Arc::new(vec![
+        scalar_val(kind, c.0)?,
+        scalar_val(kind, c.1)?,
+    ])))
 }
 
 fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
@@ -370,15 +386,22 @@ fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
             let Some(crate::parser::ir::attr::AttrValue::List(items, _)) = frame.attr(op, "value").cloned() else {
                 return Err("a complex constant that is not `[re, im]`".into());
             };
-            let mut out = [0.0f64; 2];
-            for (slot, item) in out.iter_mut().zip(items.iter()) {
-                *slot = number(frame, k, item)?;
+            if items.len() != 2 {
+                return Err("a complex constant that is not `[re, im]`".into());
             }
-            make(k, (out[0], out[1]))
+            let re = number_val(frame, k, &items[0])?;
+            let im = number_val(frame, k, &items[1])?;
+            Value::Struct(Arc::new(vec![re, im]))
         }
         "create" => {
             let k = float_of(frame, result_ty)?;
-            make(k, (frame.operand(op, 0)?.float()?, frame.operand(op, 1)?.float()?))
+            let re = frame.operand(op, 0)?;
+            let im = frame.operand(op, 1)?;
+            if num::is_big(k) {
+                Value::Struct(Arc::new(vec![re, im]))
+            } else {
+                make(k, (to_f64(&re)?, to_f64(&im)?))?
+            }
         }
         "powi" => {
             let k = float_of(frame, result_ty)?;
@@ -391,8 +414,16 @@ fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
             if n < 0 {
                 r = div((1.0, 0.0), r);
             }
-            make(k, r)
+            make(k, r)?
         }
+        _ if name == "complex.re" => match frame.operand(op, 0)? {
+            Value::Struct(items) if items.len() == 2 => items[0].clone(),
+            _ => return Err("a complex number that is not two floats".into()),
+        },
+        _ if name == "complex.im" => match frame.operand(op, 0)? {
+            Value::Struct(items) if items.len() == 2 => items[1].clone(),
+            _ => return Err("a complex number that is not two floats".into()),
+        },
         _ => {
             let operand_ty = frame.operand_type(op, 0)?;
             let k = float_of(frame, operand_ty)?;
@@ -402,13 +433,11 @@ fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
                 .map(parts)
                 .collect::<Result<Vec<_>, _>>()?;
             match name {
-                "complex.re" => Value::Float(args[0].0),
-                "complex.im" => Value::Float(args[0].1),
-                "complex.abs" => Value::Float(num::round(k, args[0].0.hypot(args[0].1))),
-                "complex.angle" => Value::Float(num::round(k, args[0].1.atan2(args[0].0))),
+                "complex.abs" => scalar_val(k, args[0].0.hypot(args[0].1))?,
+                "complex.angle" => scalar_val(k, args[0].1.atan2(args[0].0))?,
                 "complex.eq" => Value::Int((args[0] == args[1]) as i64),
                 "complex.neq" => Value::Int((args[0] != args[1]) as i64),
-                _ => make(k, apply(name.trim_start_matches("complex."), &args)?),
+                _ => make(k, apply(name.trim_start_matches("complex."), &args)?)?,
             }
         }
     };
@@ -416,20 +445,20 @@ fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
     Ok(Some(Flow::Next))
 }
 
-fn number(frame: &VmFrame<'_>, kind: FloatKind, item: &crate::parser::ir::attr::AttrValue) -> Result<f64, String> {
+fn number_val(frame: &VmFrame<'_>, kind: FloatKind, item: &crate::parser::ir::attr::AttrValue) -> Result<Value, String> {
     use crate::parser::ir::attr::AttrValue as A;
     match item {
         A::Typed { value, .. } => match frame.ctx.get_attr(*value) {
-            Some(inner) => number(frame, kind, inner),
+            Some(inner) => number_val(frame, kind, inner),
             None => Err("a number that is not there".into()),
         },
         A::Real(id, _) => {
             let r = frame.module.real(*id).ok_or("a number that is not there")?;
-            num::literal(kind, &r.mantissa, &r.exponent, r.is_decimal)?.float()
+            num::literal(kind, &r.mantissa, &r.exponent, r.is_decimal)
         }
         A::Int(id, _) => {
             let n = frame.module.integer(*id).ok_or("a number that is not there")?;
-            num::literal(kind, n, &rug::Integer::from(0), true)?.float()
+            num::literal(kind, n, &rug::Integer::from(0), true)
         }
         _ => Err("a complex constant part that is not a number".into()),
     }

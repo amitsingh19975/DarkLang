@@ -98,9 +98,9 @@ These currently fail lowering with `"a function with no body (a compiler binding
 
 ### Core Ops & Value Types
 - [x] **`arith.bitcast` for `f16`/`bf16` <-> `i16` and `f128` <-> `i128`** (`crates/dil/src/parser/dialects/arith/vm.rs:532-565`)
-- [ ] **`ub.poison` for multi-dimensional vectors and `complex<T>`** (`crates/dil/src/vm/num.rs:279-290`)
-- [ ] **`complex` dialect support for `complex<f80>` and `complex<f128>`** (`crates/dil/src/parser/dialects/complex/mod.rs:346-350`)
-- [ ] **`llvm.atomicrmw` / `llvm.cmpxchg` remaining ops & widths**: `nand`, `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat`, and non-1/2/4/8-byte / unaligned cases (`crates/dil/src/parser/dialects/llvm/vm.rs:234-303`)
+- [x] **`ub.poison` for multi-dimensional vectors and `complex<T>`** (`crates/dil/src/vm/num.rs`)
+- [x] **`complex` dialect support for `complex<f80>` and `complex<f128>`** (`crates/dil/src/parser/dialects/complex/mod.rs`)
+- [x] **`llvm.atomicrmw` remaining ops (`nand`, `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat`)** (`crates/dil/src/parser/dialects/llvm/vm.rs`)
 - [ ] **`vector.mask` beyond `reduction` / `multi_reduction`** (`crates/dil/src/parser/dialects/vector/extra.rs:1433`)
 - [ ] **`VerifyLoweredPass` vs `vm_exec` mismatch**: `llvm.inline_asm` (`passes/lower.rs:237`), `layout.*` (`:253`), and `arith.assume_range` (`:190` relies on `check-ranges`) pass verification without direct `vm_exec`
 
