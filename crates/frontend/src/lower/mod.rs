@@ -77,19 +77,11 @@ impl From<String> for LowerStop {
 /// `LowerStop::Need` pauses rather than discarded and re-lowered.
 pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
     let mut waves = 0usize;
-    let orig_len = roots.len();
-    let mut all_roots = roots.to_vec();
-    for &(rt, _) in &fe.session.well_known.gpu_rt {
-        if !all_roots.contains(&rt) {
-            all_roots.push(rt);
-        }
-    }
-    let mut session = LowerSession::new(&all_roots, false);
+    let mut session = LowerSession::new(roots, false);
     loop {
         let res = session.step(&fe.session, fe.sched.stages());
         match res {
-            Ok(mut p) => {
-                p.roots.truncate(orig_len);
+            Ok(p) => {
                 if crate::profile::is_enabled() {
                     crate::profile::record(
                         "fe.lower.fn",
@@ -265,6 +257,7 @@ impl LowerSession {
                 pending_ct_hosts: Vec::new(),
                 private_fns: FastSet::default(),
                 gpu_run_closures: FastSet::default(),
+                gpu_rt_demanded: false,
                 root_entities: self.roots.iter().copied().collect(),
                 queue: VecDeque::new(),
                 sources: FastMap::default(),
@@ -437,7 +430,10 @@ impl LowerSession {
                 return Err(LowerStop::Need(missing));
             }
             // Demand-lower RHS target callees (e.g. `binarySearch`, `mapInPlace`, `sincos`) for active `rewrite` rules.
-            if !rewrite::demand_rhs_callees(s, lw)? && !lw.demand_default_context(s, self.reuse)? {
+            if !rewrite::demand_rhs_callees(s, lw)?
+                && !lw.demand_default_context(s, self.reuse)?
+                && !lw.demand_gpu_rt(s, b, self.reuse)?
+            {
                 break;
             }
         }
@@ -572,7 +568,10 @@ impl LowerSession {
             }
             op.build();
         }
-        if !s.well_known.gpu_rt.is_empty() {
+        let gpu_rt_file = s.well_known.gpu_rt.first().map(|&(rt, _)| s.entities.get(rt).file);
+        if lw.gpu_rt_demanded
+            || gpu_rt_file.is_some_and(|f| lw.names.keys().any(|i| s.entities.get(i.f).file == f))
+        {
             let state_arr = Ty::from_ir(s.vm.context().intern_type(
                 dark_lang_dil::parser::ir::types::Type::Array {
                     elem: i8.ir(),
@@ -782,6 +781,40 @@ impl Lowerer {
             }
             _ => Ok(false),
         }
+    }
+
+    /// Lazily enqueues the stdlib GPU runtime hooks (`std/gpu/rt.dk`) only when the lowered module
+    /// actually emits `gpu.*` or `linalg.*` operations (avoiding compiling the GPU runtime for CPU-only programs).
+    fn demand_gpu_rt(&mut self, s: &Session, b: &Builder, comptime: bool) -> Result<bool, String> {
+        if comptime || self.gpu_rt_demanded || s.well_known.gpu_rt.is_empty() {
+            return Ok(false);
+        }
+        let m = b.module();
+        let gpu_rt_file = s.well_known.gpu_rt.first().map(|&(rt, _)| s.entities.get(rt).file);
+        let needs_gpu = !self.gpu_run_closures.is_empty()
+            || gpu_rt_file.is_some_and(|f| self.names.keys().any(|i| s.entities.get(i.f).file == f))
+            || m.ops.iter().any(|(id, _)| {
+                let name = m.op_name(id);
+                name.starts_with("gpu.") || name.starts_with("linalg.")
+            });
+        if !needs_gpu {
+            return Ok(false);
+        }
+        self.gpu_rt_demanded = true;
+        let mut added = false;
+        for &(rt, _) in &s.well_known.gpu_rt {
+            let inst = Instance {
+                f: rt,
+                binders: Box::new([]),
+                const_binders: Box::new([]),
+                ext: Box::new([]),
+            };
+            if !self.names.contains_key(&inst) {
+                self.name(s, inst)?;
+                added = true;
+            }
+        }
+        Ok(added)
     }
 
     fn default_context_name(&self, s: &Session) -> Option<String> {
@@ -1067,6 +1100,8 @@ pub(super) struct Lowerer {
     pub(super) private_fns: FastSet<String>,
     /// Closure symbols passed to `@compiler(Gpu.run)` (stamped with `schedule = "gpu"` for affine-to-GPU offload).
     pub(super) gpu_run_closures: FastSet<String>,
+    /// Whether `std/gpu/rt.dk` runtime hooks were lazily demanded by GPU/linalg ops in this module.
+    pub(super) gpu_rt_demanded: bool,
     /// Root function entities requested by the caller (must remain public).
     pub(super) root_entities: FastSet<EntityId>,
     /// The instances named and not lowered yet.
