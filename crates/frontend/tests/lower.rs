@@ -9106,3 +9106,42 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(116));
 }
+
+#[test]
+fn binding_or_patterns_and_constant_range_patterns() {
+    let src = r#"
+Shape :: enum {
+    square(i64),
+    circle(i64),
+    rect(i64, i64),
+    empty,
+}
+
+LOW :: 10i64
+HIGH :: 20i64
+
+measure :: fn(s: Shape) -> i64 {
+    return match s {
+        .square(v) | .circle(v) => v * 2,
+        .rect(a, b) => a + b,
+        .empty => 0,
+    }
+}
+
+bucket :: fn(n: i64) -> i64 {
+    return match n {
+        0..LOW => 1,
+        10..=HIGH => 2,
+        _ => 3,
+    }
+}
+
+main :: fn() -> i64 {
+    s := measure(.square(5)) + measure(.circle(7)) + measure(.rect(3, 4)) + measure(.empty)
+    b := bucket(5) + bucket(10) + bucket(20) + bucket(25)
+    // s = 10 + 14 + 7 + 0 = 31; b = 1 + 2 + 2 + 3 = 8 -> 39
+    return s + b
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(39));
+}

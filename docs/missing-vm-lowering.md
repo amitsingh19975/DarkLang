@@ -33,10 +33,10 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 
 ### Patterns & Control Flow Edge Cases
 - [ ] **Mutable `inout x` pattern bindings** (`crates/frontend/src/desugar/pattern.rs:25`)
-- [ ] **Binding or-patterns (`a(x) | b(x)`)** (`crates/frontend/src/desugar/pattern.rs:118`)
+- [x] **Binding or-patterns (`a(x) | b(x)`)** (`crates/frontend/src/desugar/pattern.rs`)
 - [x] **Refutable `for` loop patterns** (`for .some(x) in items { ... }` in both iterator and counted/indexed loops, `crates/frontend/src/desugar/control.rs`)
 - [x] **Float pattern literals & float range patterns** (`match x { -2.5 => ..., 0.0..=1.0 => ... }`, `crates/frontend/src/desugar/pattern.rs`, `crates/frontend/src/lower/expr.rs`)
-- [ ] **Named constant pattern literals** (e.g. matching against a `::` constant identifier)
+- [x] **Constant range/value patterns** (`0..LOW`, `LOW..=HIGH`, `(CONST)`, `crates/frontend/src/check/pattern.rs`, `crates/frontend/src/desugar/pattern.rs`)
 - [x] **Non-positive / descending counted loop steps** (`for i in 10..0:-2`, `for i in 5..=1:-1`, `crates/frontend/src/lower/expr.rs`, `crates/frontend/src/lower/control.rs`)
 
 ### Calls, Expressions, Macros & ABI Edge Cases

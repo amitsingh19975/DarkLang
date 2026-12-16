@@ -110,18 +110,65 @@ impl<'a> Desugarer<'a> {
                 Ok(())
             }
             K::PatOr => {
-                let mut alts: SmallVec<[CoreId; 4]> = SmallVec::new();
-                for alt in t.nodes(p).collect::<SmallVec<[NodeId; 4]>>() {
+                let alt_nodes: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
+                let mut alt_conds: SmallVec<[CoreId; 4]> = SmallVec::with_capacity(alt_nodes.len());
+                let mut alt_binds: SmallVec<[SmallVec<[(super::core::LocalId, CoreId); 4]>; 4]> =
+                    SmallVec::with_capacity(alt_nodes.len());
+                let mut has_binds = false;
+                for &alt in &alt_nodes {
                     let mut tests = Tests::default();
                     self.pattern(alt, value, ty, &mut tests)?;
                     if !tests.binds.is_empty() {
-                        return Err(self.not_yet(alt, "an or-pattern that binds"));
+                        has_binds = true;
                     }
-                    alts.push(self.all(&tests.conds, alt));
+                    alt_conds.push(self.all(&tests.conds, alt));
+                    alt_binds.push(tests.binds);
+                }
+                if has_binds {
+                    // Canonicalize bindings across alternatives by identifier name: alias every alternative's
+                    // `PatBind` CST node in `self.local_of` to the first alternative's `LocalId`, and build
+                    // an `if cond_0 { v_0 } else if cond_1 { v_1 } else { v_last }` value for each binding.
+                    let first_binds = alt_binds[0].clone();
+                    for &(shared_local, _) in &first_binds {
+                        let Some(name) = self.locals[shared_local.0 as usize].name else {
+                            return Err(self.not_yet(p, "an unnamed binding in an or-pattern"));
+                        };
+                        let bty = self.locals[shared_local.0 as usize].ty;
+                        let mut per_alt: SmallVec<[(CoreId, CoreId); 4]> =
+                            SmallVec::with_capacity(alt_nodes.len());
+                        for (i, binds) in alt_binds.iter().enumerate() {
+                            let Some(&(alt_local, alt_val)) = binds
+                                .iter()
+                                .find(|&&(l, _)| self.locals[l.0 as usize].name == Some(name))
+                            else {
+                                return Err(self.not_yet(
+                                    alt_nodes[i],
+                                    "an or-pattern whose alternatives don't bind the same names",
+                                ));
+                            };
+                            if alt_local != shared_local {
+                                for (_, _, mapped) in self.local_of.iter_mut() {
+                                    if *mapped == alt_local {
+                                        *mapped = shared_local;
+                                    }
+                                }
+                            }
+                            per_alt.push((alt_conds[i], alt_val));
+                        }
+                        let mut combined = per_alt.last().expect("non-empty or-pattern").1;
+                        for &(cond, val) in per_alt[..per_alt.len() - 1].iter().rev() {
+                            combined = self.node(
+                                Kind::If { cond, then: val, otherwise: Some(combined) },
+                                bty,
+                                p,
+                            );
+                        }
+                        out.binds.push((shared_local, combined));
+                    }
                 }
                 // `a | b`: any of them
                 let mut any: Option<CoreId> = None;
-                for c in alts.into_iter().rev() {
+                for c in alt_conds.into_iter().rev() {
                     any = Some(match any {
                         None => c,
                         Some(rest) => {
@@ -213,7 +260,8 @@ impl<'a> Desugarer<'a> {
                 let text = self.s.stores.string_literals().get(self.tokens.get_string_literal(at));
                 Ok(self.node(Kind::Bytes(std::sync::Arc::from(text.as_bytes())), ty, n))
             }
-            _ => Err(self.not_yet(n, "a pattern value that is no integer, float, `bool`, `char`, or `str` literal")),
+            K::Name => Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n)),
+            _ => Err(self.not_yet(n, "a pattern value that is no integer, float, `bool`, `char`, `str`, or constant")),
         }
     }
 

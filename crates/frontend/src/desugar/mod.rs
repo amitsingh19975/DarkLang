@@ -634,7 +634,8 @@ impl<'a> Desugarer<'a> {
 
     fn local_ident(&self, decl: NodeId) -> Option<IdentifierId> {
         let id = match self.tree.kind(decl) {
-            K::Var | K::Const => self.ident(self.tree.child(decl, 1)),
+            K::Var | K::Const | K::PatBind => self.ident(self.tree.child(decl, 1)),
+            K::PatField => self.ident(self.tree.child(decl, 0)),
             _ => self.ident(decl),
         };
         id.filter(|&i| i != self.s.common.wildcard)

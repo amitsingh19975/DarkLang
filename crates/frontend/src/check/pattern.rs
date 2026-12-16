@@ -187,6 +187,25 @@ impl<'a> Checker<'a> {
             }
             K::Bool => Ok(self.default_type(DefaultType::Bool)? == ty),
             K::Str => Ok(self.default_type(DefaultType::String)? == ty),
+            K::Name => {
+                let env = self.env();
+                let folded = {
+                    let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                    folder.generic = self.instance.is_none();
+                    folder.fold_expected(&env, lit, Some(ty))
+                };
+                match folded {
+                    Ok(CtValue::Int(i)) => Ok(self.literal_fits(i, ty) == Some(true)),
+                    Ok(CtValue::Bool(_)) => Ok(self.default_type(DefaultType::Bool)? == ty),
+                    Ok(CtValue::Float(_) | CtValue::Float128(_)) => {
+                        Ok(matches!(self.s.types.get(ty), Type::Float { lanes: 1, scalable: false, .. }))
+                    }
+                    Ok(CtValue::Bytes(_)) => Ok(self.default_type(DefaultType::String)? == ty),
+                    Ok(CtValue::Param { .. }) | Err(crate::comptime::fold::Stop::Generic) => Ok(true),
+                    Err(crate::comptime::fold::Stop::Wait(k)) => Err(Visit::Wait(k)),
+                    _ => Err(self.unchecked(pat, "this pattern")),
+                }
+            }
             K::Binary
                 if t.token(lit).is_some_and(|at| {
                     let id = self.tokens.get_identifier(at);
@@ -199,7 +218,7 @@ impl<'a> Checker<'a> {
                     while t.kind(n) == K::Paren {
                         n = t.child(n, 0);
                     }
-                    matches!(t.kind(n), K::Int | K::Real | K::Prefix | K::Char)
+                    matches!(t.kind(n), K::Int | K::Real | K::Prefix | K::Char | K::Name)
                 };
                 if !is_range_bound(lo) || !is_range_bound(hi) {
                     return Err(self.unchecked(pat, "this range pattern"));
