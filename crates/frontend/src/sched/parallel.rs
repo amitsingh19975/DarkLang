@@ -1129,6 +1129,9 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
         return TaskOut::Step(Step::Wait(keys));
     }
+    if comptime && let Some(ty) = side.ty(body) {
+        s.entities.set_const_type(e, ty);
+    }
     let has_jumps = !walk.jumps.is_empty();
     let problems = std::mem::take(&mut walk.problems);
     let foreign = std::mem::take(&mut walk.foreign);

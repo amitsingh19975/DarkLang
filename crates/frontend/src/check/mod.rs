@@ -2408,9 +2408,11 @@ impl<'a> Checker<'a> {
                 None => Visit::Error,
             };
         }
-        let Some(e) = self.s.entities.computed(self.walk.file, inner) else {
-            return self.unchecked(n, "`#run` in a quote");
-        };
+        let e = self
+            .s
+            .entities
+            .computed(self.walk.file, inner)
+            .unwrap_or_else(|| self.s.entities.get_or_create_comptime(self.stages, self.walk.file, inner));
         match self.stages.check_stage(UnitId::Entity(e), EntityStage::Runnable) {
             Ok(()) => {}
             // its failure was reported where it is
@@ -2418,8 +2420,10 @@ impl<'a> Checker<'a> {
             Err(Some(key)) => return Visit::Wait(key),
         }
         match self
-            .side
-            .ty(inner)
+            .s
+            .entities
+            .const_type(e)
+            .or_else(|| self.side.ty(inner))
             .or_else(|| self.s.sides.get(&self.walk.file).and_then(|s| s.ty(inner)))
         {
             Some(t) => Visit::Done(t),

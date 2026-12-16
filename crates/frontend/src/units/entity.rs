@@ -265,9 +265,8 @@ impl Entities {
         self.get_or_create_instance(stages, of, template)
     }
 
-    /// Creates or retrieves an implicit `EntityKind::Comptime` entity for a `::` constant expression
-    /// that fell back from `Folder` to the DIL VM.
-    pub(crate) fn get_or_create_implicit_comptime(
+    /// Creates or retrieves an `EntityKind::Comptime` entity for a `#run` expression (including one inside a `#code` quote).
+    pub(crate) fn get_or_create_comptime(
         &self,
         stages: &crate::units::Stages,
         file: FileId,
@@ -292,8 +291,20 @@ impl Entities {
                 owner: None,
             },
         );
-        self.implicit_comptime.insert(id, ());
         stages.advance(stages.key(crate::units::UnitId::Entity(id), crate::units::EntityStage::Declared));
+        id
+    }
+
+    /// Creates or retrieves an implicit `EntityKind::Comptime` entity for a `::` constant expression
+    /// that fell back from `Folder` to the DIL VM.
+    pub(crate) fn get_or_create_implicit_comptime(
+        &self,
+        stages: &crate::units::Stages,
+        file: FileId,
+        node: NodeId,
+    ) -> EntityId {
+        let id = self.get_or_create_comptime(stages, file, node);
+        self.implicit_comptime.insert(id, ());
         id
     }
 

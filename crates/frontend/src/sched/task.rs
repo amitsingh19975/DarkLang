@@ -932,6 +932,15 @@ impl CheckTask {
         let mut walk = match walk.take() {
             Some(w) => w,
             None => {
+                if comptime {
+                    let start = crate::check::first(tree, body).index();
+                    for idx in start..=body.index() {
+                        let nid = crate::syntax::NodeId::new(idx as i32);
+                        if side.state(nid) == crate::check::side::NodeState::Skipped {
+                            side.set(nid, crate::check::side::NodeState::Unvisited, None);
+                        }
+                    }
+                }
                 let mut w = s.walk_pool.pop().unwrap_or_else(Walk::empty);
                 if instance.is_some() {
                     w.reset_cached(&mut caches, file, tree, s.sources.lexed(file), &mut side, body, true);
@@ -1027,6 +1036,9 @@ impl CheckTask {
             }
             debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
             return Step::Wait(keys);
+        }
+        if comptime && let Some(ty) = side.ty(body) {
+            s.entities.set_const_type(e, ty);
         }
         let tree_len = tree.len();
         if !side.expansions.is_empty() {

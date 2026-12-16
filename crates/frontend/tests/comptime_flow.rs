@@ -1346,3 +1346,35 @@ main :: fn() -> usize = V1 + V2 + S1
     // Total = 177
     assert_eq!(out, Value::Int(177));
 }
+
+#[test]
+fn run_inside_code_quote_and_insert() {
+    let src = r#"
+use std.core.syntax.{ Code }
+
+compute :: fn(a: i64, b: i64) -> i64 {
+    acc: i64 = 0
+    for i in a..b {
+        acc += i * i
+    }
+    return acc
+}
+
+makeExpr :: fn(x: Code) -> Code {
+    return #code {
+        c := #run compute(1, 5)
+        (#run compute(2, 4)) + c + #insert(x)
+    }
+}
+
+main :: fn() -> i64 {
+    v: i64 = 12
+    // compute(1, 5) = 1 + 4 + 9 + 16 = 30
+    // compute(2, 4) = 4 + 9 = 13
+    // 13 + 30 + 12 = 55
+    return #insert(makeExpr(v))
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(55));
+}
