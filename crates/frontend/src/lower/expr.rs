@@ -567,12 +567,13 @@ impl<'a> FnCx<'a> {
     // MARK: Values
 
     /// The value of core node `id`; none for one of no run-time value (`()`, a branch that left).
-    pub(super) fn lower(&mut self, lw: &mut Lowerer, b: &mut Builder, source: u32, id: CoreId) -> Result<Option<Value>, String> {
-        let core = self.core;
-        let node = core.node(id);
-        let (at, ty) = (node.at, node.ty);
-        self.locate_core(b, source, id, at);
-        match &node.kind {
+    pub(super) fn lower(&mut self, lw: &mut Lowerer, b: &mut Builder, source: u32, mut id: CoreId) -> Result<Option<Value>, String> {
+        loop {
+            let core = self.core;
+            let node = core.node(id);
+            let (at, ty) = (node.at, node.ty);
+            self.locate_core(b, source, id, at);
+            return match &node.kind {
             Kind::Unit => Ok(None),
             Kind::Global(g) => {
                 let cty = self.concrete(ty);
@@ -680,215 +681,9 @@ impl<'a> FnCx<'a> {
                     .build();
                 Ok(res.iter().next().copied())
             }
-            Kind::CtQuote(qidx) => {
-                if !lw.reuse {
-                    return Err(self.not_yet(at, "a `#code { ... }` quote at runtime"));
-                }
-                let q = &self.core.ct_quotes[*qidx as usize];
-                let q_file = q.file;
-                let q_body = q.body;
-                let splice_items: SmallVec<[(NodeId, CoreId, TypeId); 4]> = q.splices.iter().copied().collect();
-                let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(splice_items.len());
-                let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(splice_items.len());
-                let mut splice_specs: Vec<(NodeId, TypeId, bool)> = Vec::with_capacity(splice_items.len());
-                for (ins_node, expr_core, raw_ty) in splice_items {
-                    let cty = self.concrete(raw_ty);
-                    let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
-                        return Err(self.not_yet(at, "quote splice has no IR type"));
-                    };
-                    let by_ptr = self.type_pass_by_ptr(cty);
-                    let (val, sig_ty) = if by_ptr {
-                        if self.can_expr_ptr(expr_core) {
-                            (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
-                        } else {
-                            let v = self
-                                .lower(lw, b, source, expr_core)?
-                                .ok_or_else(|| self.not_yet(at, "quote splice produced no value"))?;
-                            let slot = self.alloc_local_ptr(b, ir_t)?;
-                            b.op("llvm.store").operand(v).operand(slot).build();
-                            (slot, b.ptr())
-                        }
-                    } else {
-                        let v = self
-                            .lower(lw, b, source, expr_core)?
-                            .ok_or_else(|| self.not_yet(at, "quote splice produced no value"))?;
-                        (v, ir_t)
-                    };
-                    arg_vals.push(val);
-                    arg_tys.push(sig_ty);
-                    splice_specs.push((ins_node, cty, by_ptr));
-                }
-                let ret_ty = self.ir(lw, at, ty)?;
-                let sym = format!("__ct_quote${}${}", q_file.index(), q_body.index());
-                crate::comptime::host::ensure_quote_host_registered(
-                    self.s,
-                    &sym,
-                    q_file,
-                    q_body,
-                    splice_specs.into_boxed_slice(),
-                );
-                if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
-                    lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
-                }
-                let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
-                let res = b
-                    .op("func.call")
-                    .attr("callee", Attr::sym(&sym))
-                    .operands(&arg_vals)
-                    .results(&rets)
-                    .build();
-                Ok(res.iter().next().copied())
-            }
-            Kind::CtTokens(tidx) => {
-                if !lw.reuse {
-                    return Err(self.not_yet(at, "a `#tokens { ... }` quote at runtime"));
-                }
-                let q = &self.core.ct_token_quotes[*tidx as usize];
-                let q_file = q.file;
-                let q_node = q.node;
-                let ret_ty = self.ir(lw, at, ty)?;
-                if q.splices.is_empty() {
-                    let tmpl = crate::comptime::token_stream::get_or_build_token_quote_template(
-                        self.s,
-                        q_file,
-                        q_node,
-                    );
-                    let handle = match tmpl.as_ref() {
-                        crate::comptime::token_stream::TokenQuoteTemplate::Static { stream, handle } => {
-                            *handle.get_or_init(|| {
-                                if stream.is_empty()
-                                    && matches!(stream.span, crate::comptime::value::CtTokenSpan::Synthetic)
-                                {
-                                    self.s.vm.handles().empty_token_stream()
-                                } else {
-                                    self.s
-                                        .vm
-                                        .handles()
-                                        .intern(CtValue::TokenStream(Box::new(stream.clone())))
-                                }
-                            })
-                        }
-                        crate::comptime::token_stream::TokenQuoteTemplate::Dynamic { .. } => {
-                            self.s.vm.handles().empty_token_stream()
-                        }
-                    };
-                    return Ok(ret_ty.map(|t| b.const_int(t, i128::from(handle))));
-                }
-                let splice_items: SmallVec<[(CoreId, TypeId); 4]> = q.splices.iter().copied().collect();
-                let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(splice_items.len());
-                let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(splice_items.len());
-                let mut splice_specs: Vec<(TypeId, bool)> = Vec::with_capacity(splice_items.len());
-                let mut spec_hash: u64 = 0xcbf2_9ce4_8422_2325;
-                for (expr_core, raw_ty) in splice_items {
-                    let cty = self.concrete(raw_ty);
-                    let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
-                        return Err(self.not_yet(at, "token quote splice has no IR type"));
-                    };
-                    let by_ptr = self.type_pass_by_ptr(cty);
-                    let (val, sig_ty) = if by_ptr {
-                        if self.can_expr_ptr(expr_core) {
-                            (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
-                        } else {
-                            let v = self
-                                .lower(lw, b, source, expr_core)?
-                                .ok_or_else(|| self.not_yet(at, "token quote splice produced no value"))?;
-                            let slot = self.alloc_local_ptr(b, ir_t)?;
-                            b.op("llvm.store").operand(v).operand(slot).build();
-                            (slot, b.ptr())
-                        }
-                    } else {
-                        let v = self
-                            .lower(lw, b, source, expr_core)?
-                            .ok_or_else(|| self.not_yet(at, "token quote splice produced no value"))?;
-                        (v, ir_t)
-                    };
-                    spec_hash = (spec_hash ^ (cty.index() as u64)).wrapping_mul(0x1000_0000_01b3);
-                    spec_hash = (spec_hash ^ u64::from(by_ptr)).wrapping_mul(0x1000_0000_01b3);
-                    arg_vals.push(val);
-                    arg_tys.push(sig_ty);
-                    splice_specs.push((cty, by_ptr));
-                }
-                let sym = format!("__ct_tokens${}${}${:x}", q_file.index(), q_node.index(), spec_hash);
-                crate::comptime::host::ensure_token_quote_host_registered(
-                    self.s,
-                    &sym,
-                    q_file,
-                    q_node,
-                    splice_specs.into_boxed_slice(),
-                );
-                if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
-                    lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
-                }
-                let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
-                let res = b
-                    .op("func.call")
-                    .attr("callee", Attr::sym(&sym))
-                    .operands(&arg_vals)
-                    .results(&rets)
-                    .build();
-                Ok(res.iter().next().copied())
-            }
-            Kind::CtInterp(iidx) => {
-                if !lw.reuse {
-                    return Err(self.not_yet(at, "an interpolated string at runtime"));
-                }
-                let interp = &self.core.ct_interps[*iidx as usize];
-                let i_file = interp.file;
-                let i_node = interp.node;
-                let arg_items: SmallVec<[(CoreId, TypeId); 4]> = interp.args.iter().copied().collect();
-                let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(arg_items.len());
-                let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(arg_items.len());
-                let mut arg_specs: Vec<(TypeId, bool)> = Vec::with_capacity(arg_items.len());
-                for (expr_core, raw_ty) in arg_items {
-                    let cty = self.concrete(raw_ty);
-                    let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
-                        return Err(self.not_yet(at, "interpolated string arg has no IR type"));
-                    };
-                    let by_ptr = self.type_pass_by_ptr(cty);
-                    let (val, sig_ty) = if by_ptr {
-                        if self.can_expr_ptr(expr_core) {
-                            (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
-                        } else {
-                            let v = self
-                                .lower(lw, b, source, expr_core)?
-                                .ok_or_else(|| self.not_yet(at, "interpolated string arg produced no value"))?;
-                            let slot = self.alloc_local_ptr(b, ir_t)?;
-                            b.op("llvm.store").operand(v).operand(slot).build();
-                            (slot, b.ptr())
-                        }
-                    } else {
-                        let v = self
-                            .lower(lw, b, source, expr_core)?
-                            .ok_or_else(|| self.not_yet(at, "interpolated string arg produced no value"))?;
-                        (v, ir_t)
-                    };
-                    arg_vals.push(val);
-                    arg_tys.push(sig_ty);
-                    arg_specs.push((cty, by_ptr));
-                }
-                let concrete_ret = self.concrete(ty);
-                let ret_ty = self.ir(lw, at, concrete_ret)?;
-                let sym = format!("__ct_interp${}${}", i_file.index(), i_node.index());
-                crate::comptime::host::ensure_interp_host_registered(
-                    self.s,
-                    &sym,
-                    i_file,
-                    i_node,
-                    arg_specs.into_boxed_slice(),
-                    concrete_ret,
-                );
-                if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
-                    lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
-                }
-                let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
-                let res = b
-                    .op("func.call")
-                    .attr("callee", Attr::sym(&sym))
-                    .operands(&arg_vals)
-                    .results(&rets)
-                    .build();
-                Ok(res.iter().next().copied())
-            }
+            Kind::CtQuote(qidx) => self.lower_ct_quote(lw, b, source, at, ty, *qidx),
+            Kind::CtTokens(tidx) => self.lower_ct_tokens(lw, b, source, at, ty, *tidx),
+            Kind::CtInterp(iidx) => self.lower_ct_interp(lw, b, source, at, ty, *iidx),
             Kind::Bytes(bytes) => self.bytes(lw, b, at, bytes).map(Some),
             Kind::Local(l) => Ok(self.read(b, *l)),
             Kind::Param(i) => {
@@ -1007,250 +802,11 @@ impl<'a> FnCx<'a> {
                     .build();
                 Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)))
             }
-            Kind::ArrayIndex { base, index } => {
-                let Some(elem_ir) = self.ir(lw, at, ty)? else {
-                    return Ok(None);
-                };
-                let bty = self.concrete(core.node(*base).ty);
-                if matches!(self.s.types.get(bty), Type::MemRef { .. }) {
-                    let memref_val = self
-                        .lower(lw, b, source, *base)?
-                        .ok_or_else(|| self.not_yet(at, "a memref of no run-time value"))?;
-                    let idx_val = self
-                        .lower(lw, b, source, *index)?
-                        .ok_or_else(|| self.not_yet(at, "an index of no run-time value"))?;
-                    let idx = if idx_val.ty() == b.index() {
-                        idx_val
-                    } else {
-                        b.index_castui(idx_val, b.index())
-                    };
-                    self.locate(b, source, at);
-                    let memref_elem_matches = matches!(
-                        self.s.vm.context().get_type(memref_val.ty().ir().base()),
-                        Some(dark_lang_dil::parser::ir::types::Type::Memref { elem, .. }) if *elem == elem_ir.ir()
-                    );
-                    if !memref_elem_matches {
-                        return self.lower_erased_memref_load(b, at, ty, memref_val, idx, elem_ir);
-                    }
-                    let out = b
-                        .op("memref.load")
-                        .operand(memref_val)
-                        .operand(idx)
-                        .result(elem_ir)
-                        .build();
-                    return Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)));
-                }
-                // Zero-copy fast path: when `base` already lives in memory (`Slot::Ptr`, pointer param, etc.),
-                // GEP directly into it without loading or spilling the array.
-                if self.can_expr_ptr(*base) {
-                    let elem_ptr = self.expr_ptr(lw, b, source, id)?;
-                    let out = b.op("llvm.load").operand(elem_ptr).result(elem_ir).build();
-                    return Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)));
-                }
-                let arr_ty = core.node(*base).ty;
-                let arr_ir = self
-                    .ir(lw, at, arr_ty)?
-                    .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
-                let arr_val = self
-                    .lower(lw, b, source, *base)?
-                    .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
-                self.locate(b, source, at);
-                // Constant integer index: direct `array.extract` (no stack spill!).
-                if let Kind::Int(k) = core.node(*index).kind
-                    && k >= 0
-                {
-                    let idx_str = k.to_string();
-                    let out = b
-                        .op("array.extract")
-                        .operand(arr_val)
-                        .attr("field", Attr::str(&idx_str))
-                        .result(elem_ir)
-                        .build();
-                    return Ok(out.iter().next().copied());
-                }
-                // Runtime index: spill array to a scratch slot, GEP element `index`, and load.
-                let idx_val = self
-                    .lower(lw, b, source, *index)?
-                    .ok_or_else(|| self.not_yet(at, "an index of no run-time value"))?;
-                let idx_i64 = if idx_val.ty() == b.index() {
-                    b.index_castui(idx_val, b.i64())
-                } else if idx_val.ty() == b.i64() {
-                    idx_val
-                } else {
-                    b.extui(idx_val, b.i64())
-                };
-                let ptr_ty = b.ptr();
-                let slot = self.alloc_local_ptr(b, arr_ir)?;
-                b.op("llvm.store").operand(arr_val).operand(slot).build();
-                let elem_ptr = b
-                    .op("llvm.getelementptr")
-                    .operand(slot)
-                    .operand(idx_i64)
-                    .attr("elem_type", Attr::ty(elem_ir))
-                    .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
-                    .result(ptr_ty)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .ok_or_else(|| self.not_yet(at, "array element GEP"))?;
-                let out = b.op("llvm.load").operand(elem_ptr).result(elem_ir).build();
-                Ok(out.iter().next().copied())
-            }
+            Kind::ArrayIndex { base, index } => self.lower_array_index(lw, b, source, id, at, ty, *base, *index),
             Kind::SliceFromArray { array, elem_ty, len } => {
-                let elem_ty = self.concrete(*elem_ty);
-                let slice_ir = self
-                    .ir(lw, at, ty)?
-                    .ok_or_else(|| self.not_yet(at, "a variadic slice of no run-time value"))?;
-                self.locate(b, source, at);
-                let ptr_ty = b.ptr();
-                let data_ptr = match array {
-                    Some(arr_id) if *len > 0 => {
-                        let arr_ty = core.node(*arr_id).ty;
-                        let arr_ir = self
-                            .ir(lw, at, arr_ty)?
-                            .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
-                        let slot = self.alloc_local_ptr(b, arr_ir)?;
-                        if self.can_lower_into(*arr_id) {
-                            self.lower_into(lw, b, source, *arr_id, slot)?;
-                        } else {
-                            let arr_val = self
-                                .lower(lw, b, source, *arr_id)?
-                                .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
-                            b.op("llvm.store").operand(arr_val).operand(slot).build();
-                        }
-                        slot
-                    }
-                    _ => {
-                        let align = self.sizer_self()
-                            .type_layout(elem_ty)
-                            .map(|l| l.align.max(1) as i64)
-                            .unwrap_or(1);
-                        let word = b.const_int(b.i64(), align);
-                        b.op("llvm.inttoptr")
-                            .operand(word)
-                            .result(ptr_ty)
-                            .build()
-                            .iter()
-                            .next()
-                            .copied()
-                            .ok_or_else(|| self.not_yet(at, "empty variadic slice pointer"))?
-                    }
-                };
-                let len_val = b.const_index(*len as i64);
-                Ok(Some(self.call_slice_from_raw(lw, b, at, elem_ty, slice_ir, data_ptr, len_val)?))
+                self.lower_slice_from_array(lw, b, source, at, ty, *array, *elem_ty, *len)
             }
-            Kind::Field { base, name } => {
-                if let Kind::Const(CtValue::Record(fields)) = &core.node(*base).kind
-                    && let Some((_, fv)) = fields.iter().find(|(k, _)| *k == *name)
-                {
-                    return self.constant(lw, b, at, ty, fv);
-                }
-                let bty = self.concrete(core.node(*base).ty);
-                // In comptime VM mode, `Span` is an opaque `i64` handle: read `.file`/`.line`/`.col` via host intrinsics.
-                if lw.reuse
-                    && matches!(self.s.types.get(bty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.span)
-                {
-                    let Some(field_ir) = self.ir(lw, at, ty)? else {
-                        let _ = self.lower(lw, b, source, *base)?;
-                        return Ok(None);
-                    };
-                    let handle_val = self
-                        .lower(lw, b, source, *base)?
-                        .ok_or_else(|| self.not_yet(at, "Span base produced no handle"))?;
-                    let sym = match self.s.stores.identifiers().get(*name) {
-                        "file" => "__ct_span_file",
-                        "line" => "__ct_span_line",
-                        "col" => "__ct_span_col",
-                        _ => return Err(self.not_yet(at, "unknown Span field")),
-                    };
-                    let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::new();
-                    arg_tys.push(handle_val.ty());
-                    if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
-                        lw.pending_ct_hosts.push((std::borrow::Cow::Borrowed(sym), arg_tys, Some(field_ir)));
-                    }
-                    let res = b
-                        .op("func.call")
-                        .attr("callee", Attr::sym(sym))
-                        .operands(&[handle_val])
-                        .results(&[field_ir])
-                        .build();
-                    return Ok(res.iter().next().copied());
-                }
-                // Union field projection: every field aliases byte offset 0 of the union's storage.
-                if let Type::Nominal { entity, .. } = self.s.types.get(bty)
-                    && self.s.entities.get(*entity).kind == EntityKind::Union
-                {
-                    let Some(field_ir) = self.ir(lw, at, ty)? else {
-                        let _ = self.lower(lw, b, source, *base)?;
-                        return Ok(None);
-                    };
-                    if self.can_expr_ptr(*base) {
-                        let ptr = self.expr_ptr(lw, b, source, *base)?;
-                        self.locate(b, source, at);
-                        let Some(loaded) = b.op("llvm.load").operand(ptr).result(field_ir).build().iter().next().copied() else {
-                            return Ok(None);
-                        };
-                        return Ok(Some(self.emit_range_hint(b, ty, loaded)));
-                    }
-                    let uval = self
-                        .lower(lw, b, source, *base)?
-                        .ok_or_else(|| self.not_yet(at, "a union of no run-time value"))?;
-                    let union_ir = self
-                        .ir(lw, at, bty)?
-                        .ok_or_else(|| self.not_yet(at, "a union of no run-time value"))?;
-                    self.locate(b, source, at);
-                    let slot = self.alloc_local_ptr(b, union_ir)?;
-                    b.op("llvm.store").operand(uval).operand(slot).build();
-                    let Some(loaded) = b.op("llvm.load").operand(slot).result(field_ir).build().iter().next().copied() else {
-                        return Ok(None);
-                    };
-                    return Ok(Some(self.emit_range_hint(b, ty, loaded)));
-                }
-                let (entity, h, args) = self.record(bty).ok_or_else(|| self.not_yet(at, "a member of a value that is no struct"))?;
-                // a `()` field: no run-time value to read
-                let Some(field_ir) = self.ir(lw, at, ty)? else {
-                    let _ = self.lower(lw, b, source, *base)?;
-                    return Ok(None);
-                };
-                if self.transparent(h) && self.is_zst_marker(self.concrete(ty)) {
-                    return Ok(Some(b.struct_make(field_ir, &[])));
-                }
-                let pure_base = matches!(core.node(*base).kind, Kind::Local(_) | Kind::Param(_));
-                // Zero-copy fast path: when `base` lives in memory (`!llvm.ptr`) and is not bit-packed, GEP straight to the field and load only it.
-                if !h.repr.contains(&self.s.common.packed) && self.can_expr_ptr(*base) {
-                    let base_ptr = self.expr_ptr(lw, b, source, *base)?;
-                    let field_ptr = if self.transparent(h) {
-                        base_ptr
-                    } else {
-                        self.gep_field_offset(b, at, base_ptr, bty, &[*name])?
-                    };
-                    self.locate(b, source, at);
-                    let Some(loaded) = b.op("llvm.load").operand(field_ptr).result(field_ir).build().iter().next().copied() else {
-                        return Ok(None);
-                    };
-                    let mut out = self.emit_range_hint(b, ty, loaded);
-                    out = self.emit_field_invariant_range_hint(b, h, *name, ty, out);
-                    if pure_base && !h.invariants.is_empty() {
-                        self.emit_relational_invariant_assumes_from_ptr(lw, b, at, entity, h, args, bty, base_ptr, *name, ty, out)?;
-                    }
-                    return Ok(Some(out));
-                }
-                let value = self.lower(lw, b, source, *base)?.ok_or_else(|| self.not_yet(at, "a struct of no run-time value"))?;
-                if self.transparent(h) {
-                    let mut out = self.emit_range_hint(b, ty, value);
-                    out = self.emit_field_invariant_range_hint(b, h, *name, ty, out);
-                    return Ok(Some(out));
-                }
-                self.locate(b, source, at);
-                let extracted = b.struct_extract(value, self.s.stores.identifiers().get(*name));
-                let mut out = self.emit_range_hint(b, ty, extracted);
-                out = self.emit_field_invariant_range_hint(b, h, *name, ty, out);
-                if pure_base && !h.invariants.is_empty() {
-                    self.emit_relational_invariant_assumes_from_val(entity, h, args, b, value, *name, ty, out);
-                }
-                Ok(Some(out))
-            }
+            Kind::Field { base, name } => self.lower_field(lw, b, source, at, ty, *base, *name),
             Kind::Deref(ptr_id) => {
                 let ptr = self
                     .lower(lw, b, source, *ptr_id)?
@@ -1286,133 +842,15 @@ impl<'a> FnCx<'a> {
                     self.lower(lw, b, source, st)?;
                 }
                 match value {
-                    Some(v) if !b.is_terminated() => self.lower(lw, b, source, *v),
+                    Some(v) if !b.is_terminated() => {
+                        id = *v;
+                        continue;
+                    }
                     _ => Ok(None),
                 }
             }
-            Kind::Let { local, value } => {
-                let local_ty = self.concrete(core.locals[local.0 as usize].ty);
-                let val_ty = self.concrete(core.node(*value).ty);
-                let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
-                    && matches!(self.s.types.get(local_ty), Type::Fn { .. });
-                // Result Location Semantics (RLS): initialize pointer-backed locals in place,
-                // avoiding whole-aggregate `struct.make`/`array.make` + `llvm.store` copies.
-                if !is_some_fn_coerce
-                    && local_ty == val_ty
-                    && let Slot::Ptr(p, _) = self.slots[local.0 as usize]
-                    && self.can_lower_into(*value)
-                {
-                    self.lower_into(lw, b, source, *value, p)?;
-                    self.set_drop_flag(b, DropTarget::Local(*local), true);
-                    return Ok(None);
-                }
-                let v = if is_some_fn_coerce {
-                    Some(self.coerce_some_fn_to_fn(lw, b, source, at, *value, val_ty, local_ty)?)
-                } else {
-                    self.lower(lw, b, source, *value)?
-                };
-                match (self.slots[local.0 as usize], v) {
-                    (Slot::Mem(m), Some(v)) => b.store(v, m, &[]),
-                    (Slot::Ptr(p, _), Some(v)) => {
-                        b.op("llvm.store").operand(v).operand(p).build();
-                    }
-                    (_, Some(v)) => {
-                        if let Some(id) = self.core.local(*local).name
-                            && b.value_name(v).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
-                        {
-                            b.rename(v, self.s.stores.identifiers().get(id));
-                        }
-                        self.slots[local.0 as usize] = Slot::Value(v);
-                        if self.top && self.entry_block == Some(b.current_block()) && !self.core.local(*local).assigned {
-                            self.top_locals.insert(*local);
-                        }
-                    }
-                    _ => {}
-                }
-                self.set_drop_flag(b, DropTarget::Local(*local), true);
-                Ok(None)
-            }
-            Kind::Assign { place, value } => {
-                let place_ty = self.concrete(place.ty);
-                let val_ty = self.concrete(core.node(*value).ty);
-                let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
-                    && matches!(self.s.types.get(place_ty), Type::Fn { .. });
-                // Drop the previous live value before overwriting:
-                // - field projections on locals or non-`out` parameters (`s.name = ...`)
-                // - whole `inout` parameters (`x = ...`, not tracked in `owned_targets` by `drops.rs`)
-                // - initialized indexed/projected places (`arr[i] = ...`, `vec[i] = ...`, excluding raw `Ptr.*` deref)
-                let is_overwrite_drop_place = !crate::types::header::is_copy(self.s, val_ty)
-                    && self.place_is_ptr(place)
-                    && match place.root {
-                        Root::Local(_) => !place.fields.is_empty(),
-                        Root::Param(p) => {
-                            if place.fields.is_empty() {
-                                self.param_is_inout(p)
-                            } else {
-                                !self.param_is_out(p)
-                            }
-                        }
-                        Root::Global(_) => true,
-                        Root::Expr(e) => self.expr_is_initialized_place(e),
-                    };
-                // Result Location Semantics (RLS): write aggregates directly into non-aliasing
-                // `out`/`inout`/`Slot::Ptr` places (including field-projected places like `s.big = ...`).
-                if !is_some_fn_coerce
-                    && (place.fields.is_empty() || !matches!(self.s.types.get(val_ty), Type::SomeFn { .. }))
-                    && (!place.fields.is_empty() || place_ty == val_ty)
-                    && self.place_is_ptr(place)
-                    && self.can_lower_into(*value)
-                    && !self.assign_may_alias(place, *value)
-                {
-                    let target_ptr = self.place_ptr(lw, b, source, at, place)?;
-                    if is_overwrite_drop_place
-                        && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
-                    {
-                        b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(target_ptr).build();
-                    }
-                    self.lower_into(lw, b, source, *value, target_ptr)?;
-                    if place.fields.is_empty() {
-                        match place.root {
-                            Root::Local(l) => self.set_drop_flag(b, DropTarget::Local(l), true),
-                            Root::Param(p) => self.set_drop_flag(b, DropTarget::Param(p), true),
-                            Root::Global(_) | Root::Expr(_) => {}
-                        }
-                    }
-                    return Ok(None);
-                }
-                let v = if is_some_fn_coerce {
-                    Some(self.coerce_some_fn_to_fn(lw, b, source, at, *value, val_ty, place_ty)?)
-                } else {
-                    self.lower(lw, b, source, *value)?
-                };
-                if is_overwrite_drop_place
-                    && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
-                {
-                    let target_ptr = self.place_ptr(lw, b, source, at, place)?;
-                    b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(target_ptr).build();
-                    if let Some(v) = v {
-                        b.op("llvm.store").operand(v).operand(target_ptr).build();
-                    }
-                    return Ok(None);
-                }
-                if let Some(v) = v {
-                    self.write(lw, b, source, at, place, v)?;
-                    if place.fields.is_empty()
-                        && let Root::Param(p) = place.root
-                        && let Some(&slot) = self.param_drop_slots.get(&p)
-                    {
-                        b.op("llvm.store").operand(v).operand(slot).build();
-                    }
-                }
-                if place.fields.is_empty() {
-                    match place.root {
-                        Root::Local(l) => self.set_drop_flag(b, DropTarget::Local(l), true),
-                        Root::Param(p) => self.set_drop_flag(b, DropTarget::Param(p), true),
-                        Root::Global(_) | Root::Expr(_) => {}
-                    }
-                }
-                Ok(None)
-            }
+            Kind::Let { local, value } => self.lower_let(lw, b, source, at, *local, *value),
+            Kind::Assign { place, value } => self.lower_assign(lw, b, source, at, place, *value),
             Kind::MarkMoved(target) => {
                 self.set_drop_flag(b, *target, false);
                 Ok(None)
@@ -1421,63 +859,7 @@ impl<'a> FnCx<'a> {
                 self.emit_guarded_drop(lw, b, at, *target, *ty)?;
                 Ok(None)
             }
-            Kind::IfAlive { target, body } => {
-                if b.is_terminated() {
-                    return Ok(None);
-                }
-                let Some(&flag) = self.drop_flags.get(target) else {
-                    let _ = self.lower(lw, b, source, *body)?;
-                    return Ok(None);
-                };
-                let i1_ty = b.i1();
-                let alive = b
-                    .op("llvm.load")
-                    .operand(flag)
-                    .result(i1_ty)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .unwrap_or(Value::POISON);
-                let body_id = *body;
-                let target = *target;
-                let single_block = self.single_block;
-                let mut body_err: Option<String> = None;
-                let mut run_body = |b: &mut Builder| {
-                    self.set_drop_flag(b, target, false);
-                    if let Err(e) = self.lower(lw, b, source, body_id) {
-                        body_err = Some(e);
-                    }
-                };
-                if single_block {
-                    b.execute_region(&[], |b| {
-                        let then_b = b.block(&[]);
-                        let done_b = b.block(&[]);
-                        b.cond_br(alive, (then_b, &[]), (done_b, &[]));
-                        b.at(then_b);
-                        run_body(b);
-                        if !b.is_terminated() {
-                            b.br(done_b, &[]);
-                        }
-                        b.at(done_b);
-                        Values::new()
-                    });
-                } else {
-                    let then_b = b.block(&[]);
-                    let done_b = b.block(&[]);
-                    b.cond_br(alive, (then_b, &[]), (done_b, &[]));
-                    b.at(then_b);
-                    run_body(b);
-                    if !b.is_terminated() {
-                        b.br(done_b, &[]);
-                    }
-                    b.at(done_b);
-                }
-                if let Some(e) = body_err {
-                    return Err(e);
-                }
-                Ok(None)
-            }
+            Kind::IfAlive { target, body } => self.lower_if_alive(lw, b, source, *target, *body),
             Kind::Scope { id, body } => self.scope(lw, b, source, at, ty, *id, *body),
             Kind::Element { base, index } => {
                 let Some(res_ir) = self.ir(lw, at, ty)? else {
@@ -1674,198 +1056,17 @@ impl<'a> FnCx<'a> {
                 b.br(targets.next, &[]);
                 Ok(None)
             }
-            Kind::Assert { cond, msg, loc, labels } => {
-                use crate::desugar::core::AssertLabel;
-                use dark_lang_dil::parser::ir::template::{Spec, Template};
-                let Some(cond_v) = self.lower(lw, b, source, *cond)? else {
-                    return Err(self.not_yet(at, "an assert condition of no value"));
-                };
-                // Sink expensive runtime label/message evaluation (calls, formatting, non-trivial exprs)
-                // into a cold trap block when outside single-block loops, while keeping `cf.assert`
-                // intact whenever labels are trivial scalars/locals (like `assert(i < N)` in `Slice.index`
-                // and `FixedArray.index`) so `licm` (`hoist_bounds_asserts`) can eliminate/hoist them.
-                let is_trivial_assert_val = |cid: CoreId| -> bool {
-                    matches!(
-                        self.core.node(cid).kind,
-                        Kind::Local(_)
-                            | Kind::Param(_)
-                            | Kind::Int(_)
-                            | Kind::BigInt(_)
-                            | Kind::Real(_)
-                            | Kind::Bool(_)
-                            | Kind::Bytes(_)
-                            | Kind::Const(_)
-                    )
-                };
-                let has_runtime_msg = msg.is_some_and(|m| {
-                    !matches!(self.core.node(m).kind, Kind::Bytes(_) | Kind::Const(CtValue::Bytes(_)))
-                });
-                let has_expensive_labels = labels.iter().any(|l| match l {
-                    AssertLabel::Value { val, .. } => {
-                        let vty = self.concrete(core.node(*val).ty);
-                        !is_trivial_assert_val(*val)
-                            || matches!(self.s.types.get(vty), Type::Nominal { .. })
-                    }
-                    AssertLabel::Text { .. } => false,
-                });
-                let wants_sink = has_runtime_msg || has_expensive_labels;
-                let sink_via_region = self.single_block && wants_sink;
-                let sink_trap = !self.single_block && wants_sink;
-                let mut emit_assert_body = |this: &mut Self, b: &mut Builder, trap_only: bool| -> Result<(), String> {
-                    let ok_block = if trap_only {
-                        let ok_blk = b.block(&[]);
-                        let trap_blk = b.block(&[]);
-                        b.cond_br(cond_v, (ok_blk, &[]), (trap_blk, &[]));
-                        b.at(trap_blk);
-                        Some(ok_blk)
-                    } else {
-                        None
-                    };
-                    let (mut tmpl, mut vals) = this.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
-                    // Tag `cf.assert` with a capture table (`whole` + `cond`, plus any labels supplied by Dark
-                    // via `builtin.assert(..., loc = ..., labels = [...])` and `expanded` for `Code` macros).
-                    let caller_loc = if let Some(l) = loc {
-                        let src = lw.source(this.s, l.file);
-                        b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32)
-                    } else {
-                        let span = this.tree.span(at);
-                        b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32)
-                    };
-                    let cap_id = lw.next_capture;
-                    lw.next_capture += 1;
-                    let cap_name = format!("assert_{cap_id}");
-                    let exp_loc = this
-                        .core
-                        .exp_loc(id)
-                        .map(|exp| (exp, b.loc_range(this.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col)));
-                    let base_loc = match exp_loc {
-                        Some((_, eloc)) => b.loc_callsite(eloc, caller_loc),
-                        None => caller_loc,
-                    };
-                    tmpl = tmpl.text(" (`").capture("cond").text("`)");
-
-                    if !labels.is_empty() {
-                        let mut part_names: SmallVec<[String; 4]> = SmallVec::with_capacity(labels.len());
-                        for i in 0..labels.len() {
-                            part_names.push(format!("p{i}"));
-                        }
-                        let mut parts: SmallVec<[(&str, dark_lang_dil::builder::Loc); 6]> =
-                            smallvec::smallvec![("whole", caller_loc), ("cond", caller_loc)];
-                        let mut label_storage: SmallVec<[(usize, Template, SmallVec<[Value; 2]>); 4]> = SmallVec::new();
-                        let mut summary_count = 0usize;
-                        let append_val = |t: Template, spec: Spec, quoted: bool| -> Template {
-                            if quoted {
-                                t.text("\"").value(spec).text("\"")
-                            } else {
-                                t.value(spec)
-                            }
-                        };
-                        for (i, lbl) in labels.iter().enumerate() {
-                            match lbl {
-                                AssertLabel::Value { loc: l, prefix, val } => {
-                                    let val_ty = this.concrete(core.node(*val).ty);
-                                    let Some(v) = this.lower(lw, b, source, *val)? else { continue };
-                                    let src = lw.source(this.s, l.file);
-                                    let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
-                                    if let Some((spec, quoted, fvals)) = this.assert_format_value(lw, b, at, val_ty, v)? {
-                                        parts.push((part_names[i].as_str(), lloc));
-                                        if summary_count == 0 {
-                                            tmpl = tmpl.text(" [");
-                                        } else {
-                                            tmpl = tmpl.text(", ");
-                                        }
-                                        tmpl = append_val(tmpl.text(&format!("{prefix} = ")), spec, quoted);
-                                        vals.extend(fvals.iter().copied());
-                                        summary_count += 1;
-                                        let ltmpl = append_val(Template::new().text(&format!("{prefix} = ")), spec, quoted);
-                                        label_storage.push((i, ltmpl, fvals));
-                                    }
-                                }
-                                AssertLabel::Text { loc: l, text } => {
-                                    let src = lw.source(this.s, l.file);
-                                    let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
-                                    parts.push((part_names[i].as_str(), lloc));
-                                    label_storage.push((i, Template::new().text(text), SmallVec::new()));
-                                }
-                            }
-                        }
-                        if summary_count > 0 {
-                            tmpl = tmpl.text("]");
-                        }
-                        if !label_storage.is_empty() {
-                            if let Some((_, eloc)) = exp_loc {
-                                parts.push(("expanded", eloc));
-                            }
-                            let table = b.capture_table(&cap_name, &parts);
-                            let tagged_loc = b.loc_tagged(Some(base_loc), table);
-                            let label_refs: SmallVec<[(&str, &Template, &[Value]); 4]> = label_storage
-                                .iter()
-                                .map(|(i, t, vs)| (part_names[*i].as_str(), t, vs.as_slice()))
-                                .collect();
-                            this.last_loc = NodeId::INVALID;
-                            this.last_exp_loc = None;
-                            b.set_loc(Some(tagged_loc));
-                            if let Some(ok_blk) = ok_block {
-                                b.panic(&tmpl, &vals, &label_refs);
-                                b.at(ok_blk);
-                            } else {
-                                b.assert(cond_v, &tmpl, &vals, &label_refs);
-                            }
-                            return Ok(());
-                        }
-                    }
-
-                    let (tagged_loc, exp_note) = if let Some((exp, eloc)) = exp_loc {
-                        let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc), ("expanded", eloc)]);
-                        let note = format!(
-                            "condition `{{cond:src}}` was false (expanded at {}:{}:{})",
-                            this.s.expansions.path(),
-                            exp.line,
-                            exp.col
-                        );
-                        (b.loc_tagged(Some(base_loc), table), note)
-                    } else {
-                        let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc)]);
-                        (b.loc_tagged(Some(base_loc), table), "condition `{cond:src}` was false".to_owned())
-                    };
-                    let cond_label = Template::parse(&exp_note).unwrap_or_else(|_| Template::new().text("condition was false"));
-                    this.last_loc = NodeId::INVALID;
-                    this.last_exp_loc = None;
-                    b.set_loc(Some(tagged_loc));
-                    if let Some(ok_blk) = ok_block {
-                        b.panic(&tmpl, &vals, &[("cond", &cond_label, &[])]);
-                        b.at(ok_blk);
-                    } else {
-                        b.assert(cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
-                    }
-                    Ok(())
-                };
-                if sink_via_region {
-                    let mut failed = None;
-                    let saved = (self.single_block, self.top);
-                    (self.single_block, self.top) = (false, false);
-                    b.execute_region(&[], |b| {
-                        if let Err(e) = emit_assert_body(self, b, true) {
-                            failed = Some(e);
-                        }
-                        Values::new()
-                    });
-                    (self.single_block, self.top) = saved;
-                    if let Some(e) = failed {
-                        return Err(e);
-                    }
-                } else {
-                    emit_assert_body(self, b, sink_trap)?;
-                }
-                Ok(None)
-            }
+            Kind::Assert { cond, msg, loc, labels } => self.lower_assert(lw, b, source, id, at, *cond, *msg, *loc, labels),
             Kind::Panic { msg } => {
                 let (tmpl, vals) = self.lower_trap_msg(lw, b, source, at, *msg, "explicit panic")?;
                 self.locate_core(b, source, id, at);
                 b.panic(&tmpl, &vals, &[]);
                 Ok(None)
             }
-            Kind::IntBase(val) => self.lower(lw, b, source, *val),
+            Kind::IntBase(val) => {
+                id = *val;
+                continue;
+            }
             Kind::IntHolds { ty_node, val } => {
                 let v = self
                     .lower(lw, b, source, *val)?
@@ -1880,133 +1081,9 @@ impl<'a> FnCx<'a> {
                     Ok(Some(b.const_bool(true)))
                 }
             }
-            Kind::IntAssume(val) => {
-                use dark_lang_dil::parser::ir::template::{Spec, Template};
-                let v = self
-                    .lower(lw, b, source, *val)?
-                    .ok_or_else(|| self.not_yet(at, "a restricted integer value of no run-time value"))?;
-                let wty = self.concrete(ty);
-                let Some((_, range, signed)) = crate::types::ty::within_range(self.s, wty) else {
-                    return Ok(Some(v));
-                };
-                if range.is_full() {
-                    return Ok(Some(v));
-                }
-                if self.s.build.safety_checks {
-                    let ok = self.emit_within_test(b, v, range);
-                    let ty_name = crate::types::display::name(self.s, wty);
-                    let spec = if signed { Spec::Default } else { Spec::Unsigned };
-                    let tmpl = Template::new()
-                        .text("value ")
-                        .value(spec)
-                        .text(&format!(" is outside `{ty_name}`"));
-                    self.locate_core(b, source, id, at);
-                    b.assert(ok, &tmpl, &[v], &[]);
-                }
-                let lo_val = crate::types::ty::pattern_to_i128(range.lo, range.bits, true);
-                let hi_val = crate::types::ty::pattern_to_i128(range.hi, range.bits, true);
-                let res = b
-                    .op("arith.assume_range")
-                    .operand(v)
-                    .result(v.ty())
-                    .attr("lo", Attr::int_of(v.ty(), lo_val))
-                    .attr("hi", Attr::int_of(v.ty(), hi_val))
-                    .build();
-                Ok(res.iter().next().copied().or(Some(v)))
-            }
+            Kind::IntAssume(val) => self.lower_int_assume(lw, b, source, id, at, ty, *val),
             Kind::TypeInfoField { ty_node, ty_expr, field } => {
-                use crate::types::layout::{SizeStop, Unsized, eval_type_info_field, type_info_field_tag};
-                let c = &self.s.common;
-                let folded = self.fold_type(*ty_node);
-                if let Ok(target_ty) = folded {
-                    if *field == c.name {
-                        let display = crate::types::display::name(self.s, target_ty);
-                        let ct = CtValue::Bytes(std::sync::Arc::from(display.as_bytes()));
-                        return self.constant(lw, b, at, ty, &ct);
-                    }
-                    let Some(ir) = self.ir(lw, at, ty)? else {
-                        return Ok(None);
-                    };
-                    let Some(tag) = type_info_field_tag(c, *field) else {
-                        return Err(self.not_yet(at, "unknown TypeInfo field"));
-                    };
-                    let val = match eval_type_info_field(self.s, self.stages, target_ty, tag) {
-                        Ok(v) => v,
-                        Err(SizeStop::Wait(key)) => {
-                            if !lw.need.contains(&key) {
-                                lw.need.push(key);
-                            }
-                            return Err(format!("waits on {key:?}"));
-                        }
-                        Err(SizeStop::Unsized(Unsized::Scalable, _)) => {
-                            return Err(self.not_yet(
-                                at,
-                                "compile-time size/align of a scalable SIMD type (use `V.byteSize()` at runtime or `Simd(T, .fixed(N))`)",
-                            ));
-                        }
-                        Err(_) => return Err(self.not_yet(at, "layout of an unsized type")),
-                    };
-                    return Ok(Some(b.const_int(ir, val)));
-                }
-                if lw.reuse
-                    && let Some(ty_cid) = *ty_expr
-                {
-                    let Some(ty_val) = self.lower(lw, b, source, ty_cid)? else {
-                        return Err(self.not_yet(at, "dynamic TypeInfo type expression produced no value"));
-                    };
-                    let i64_ty = b.i64();
-                    if *field == c.name {
-                        let ret_ty = self.ir(lw, at, ty)?;
-                        let sym = "__ct_type_info_name";
-                        if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
-                            lw.pending_ct_hosts.push((
-                                std::borrow::Cow::Borrowed(sym),
-                                smallvec::smallvec![i64_ty],
-                                ret_ty,
-                            ));
-                        }
-                        let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
-                        let res = b
-                            .op("func.call")
-                            .attr("callee", Attr::sym(sym))
-                            .operands(&[ty_val])
-                            .results(&rets)
-                            .build();
-                        return Ok(res.iter().next().copied());
-                    }
-                    let Some(ir) = self.ir(lw, at, ty)? else {
-                        return Ok(None);
-                    };
-                    let Some(tag) = type_info_field_tag(c, *field) else {
-                        return Err(self.not_yet(at, "unknown TypeInfo field"));
-                    };
-                    let tag_val = b.const_int(i64_ty, i128::from(tag));
-                    let sym = "__ct_type_info_field";
-                    if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
-                        lw.pending_ct_hosts.push((
-                            std::borrow::Cow::Borrowed(sym),
-                            smallvec::smallvec![i64_ty, i64_ty],
-                            Some(i64_ty),
-                        ));
-                    }
-                    let call_res = b
-                        .op("func.call")
-                        .attr("callee", Attr::sym(sym))
-                        .operands(&[ty_val, tag_val])
-                        .results(&[i64_ty])
-                        .build();
-                    let raw = call_res.iter().next().copied().ok_or_else(|| self.not_yet(at, "TypeInfo host call"))?;
-                    if ir == i64_ty {
-                        return Ok(Some(raw));
-                    }
-                    if ir == b.index() {
-                        let cast = b.op("arith.index_castui").operands(&[raw]).results(&[ir]).build();
-                        return Ok(cast.iter().next().copied());
-                    }
-                    let trunc = b.op("arith.trunci").operands(&[raw]).results(&[ir]).build();
-                    return Ok(trunc.iter().next().copied());
-                }
-                return Err(folded.unwrap_err());
+                self.lower_type_info_field(lw, b, source, at, ty, *ty_node, *ty_expr, *field)
             }
             Kind::TypeInfo { ty_node, target_ty } => {
                 let resolved = match ty_node {
@@ -2028,41 +1105,1123 @@ impl<'a> FnCx<'a> {
                 }
                 Ok(None)
             }
-            Kind::Return(v) => {
-                if self.in_generator_step {
-                    if !b.is_terminated() {
-                        let z = b.const_int(b.i1(), 0);
-                        b.ret(&[z]);
-                    }
-                    return Ok(None);
+            Kind::Return(v) => self.lower_return(lw, b, source, at, *v),
+        };
+        }
+    }
+
+    #[inline(never)]
+    fn lower_ct_quote(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        qidx: u32,
+    ) -> Result<Option<Value>, String> {
+        if !lw.reuse {
+            return Err(self.not_yet(at, "a `#code { ... }` quote at runtime"));
+        }
+        let q = &self.core.ct_quotes[qidx as usize];
+        let q_file = q.file;
+        let q_body = q.body;
+        let splice_items: SmallVec<[(NodeId, CoreId, TypeId); 4]> = q.splices.iter().copied().collect();
+        let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(splice_items.len());
+        let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(splice_items.len());
+        let mut splice_specs: Vec<(NodeId, TypeId, bool)> = Vec::with_capacity(splice_items.len());
+        for (ins_node, expr_core, raw_ty) in splice_items {
+            let cty = self.concrete(raw_ty);
+            let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
+                return Err(self.not_yet(at, "quote splice has no IR type"));
+            };
+            let by_ptr = self.type_pass_by_ptr(cty);
+            let (val, sig_ty) = if by_ptr {
+                if self.can_expr_ptr(expr_core) {
+                    (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
+                } else {
+                    let v = self
+                        .lower(lw, b, source, expr_core)?
+                        .ok_or_else(|| self.not_yet(at, "quote splice produced no value"))?;
+                    let slot = self.alloc_local_ptr(b, ir_t)?;
+                    b.op("llvm.store").operand(v).operand(slot).build();
+                    (slot, b.ptr())
                 }
-                if self.returns_ptr() {
-                    let values: SmallVec<[Value; 1]> = match v {
-                        Some(v) => {
-                            let res_ty = self.concrete(core.node(*v).ty);
-                            if self.ir(lw, at, res_ty)?.is_none() {
-                                SmallVec::new()
-                            } else {
-                                smallvec::smallvec![self.expr_ptr(lw, b, source, *v)?]
-                            }
+            } else {
+                let v = self
+                    .lower(lw, b, source, expr_core)?
+                    .ok_or_else(|| self.not_yet(at, "quote splice produced no value"))?;
+                (v, ir_t)
+            };
+            arg_vals.push(val);
+            arg_tys.push(sig_ty);
+            splice_specs.push((ins_node, cty, by_ptr));
+        }
+        let ret_ty = self.ir(lw, at, ty)?;
+        let sym = format!("__ct_quote${}${}", q_file.index(), q_body.index());
+        crate::comptime::host::ensure_quote_host_registered(
+            self.s,
+            &sym,
+            q_file,
+            q_body,
+            splice_specs.into_boxed_slice(),
+        );
+        if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
+            lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
+        }
+        let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+        let res = b
+            .op("func.call")
+            .attr("callee", Attr::sym(&sym))
+            .operands(&arg_vals)
+            .results(&rets)
+            .build();
+        Ok(res.iter().next().copied())
+    }
+
+    #[inline(never)]
+    fn lower_ct_tokens(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        tidx: u32,
+    ) -> Result<Option<Value>, String> {
+        if !lw.reuse {
+            return Err(self.not_yet(at, "a `#tokens { ... }` quote at runtime"));
+        }
+        let q = &self.core.ct_token_quotes[tidx as usize];
+        let q_file = q.file;
+        let q_node = q.node;
+        let ret_ty = self.ir(lw, at, ty)?;
+        if q.splices.is_empty() {
+            let tmpl = crate::comptime::token_stream::get_or_build_token_quote_template(
+                self.s,
+                q_file,
+                q_node,
+            );
+            let handle = match tmpl.as_ref() {
+                crate::comptime::token_stream::TokenQuoteTemplate::Static { stream, handle } => {
+                    *handle.get_or_init(|| {
+                        if stream.is_empty()
+                            && matches!(stream.span, crate::comptime::value::CtTokenSpan::Synthetic)
+                        {
+                            self.s.vm.handles().empty_token_stream()
+                        } else {
+                            self.s
+                                .vm
+                                .handles()
+                                .intern(CtValue::TokenStream(Box::new(stream.clone())))
                         }
-                        None => SmallVec::new(),
-                    };
-                    if !b.is_terminated() {
-                        b.ret(&values);
-                    }
+                    })
+                }
+                crate::comptime::token_stream::TokenQuoteTemplate::Dynamic { .. } => {
+                    self.s.vm.handles().empty_token_stream()
+                }
+            };
+            return Ok(ret_ty.map(|t| b.const_int(t, i128::from(handle))));
+        }
+        let splice_items: SmallVec<[(CoreId, TypeId); 4]> = q.splices.iter().copied().collect();
+        let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(splice_items.len());
+        let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(splice_items.len());
+        let mut splice_specs: Vec<(TypeId, bool)> = Vec::with_capacity(splice_items.len());
+        let mut spec_hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for (expr_core, raw_ty) in splice_items {
+            let cty = self.concrete(raw_ty);
+            let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
+                return Err(self.not_yet(at, "token quote splice has no IR type"));
+            };
+            let by_ptr = self.type_pass_by_ptr(cty);
+            let (val, sig_ty) = if by_ptr {
+                if self.can_expr_ptr(expr_core) {
+                    (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
+                } else {
+                    let v = self
+                        .lower(lw, b, source, expr_core)?
+                        .ok_or_else(|| self.not_yet(at, "token quote splice produced no value"))?;
+                    let slot = self.alloc_local_ptr(b, ir_t)?;
+                    b.op("llvm.store").operand(v).operand(slot).build();
+                    (slot, b.ptr())
+                }
+            } else {
+                let v = self
+                    .lower(lw, b, source, expr_core)?
+                    .ok_or_else(|| self.not_yet(at, "token quote splice produced no value"))?;
+                (v, ir_t)
+            };
+            spec_hash = (spec_hash ^ (cty.index() as u64)).wrapping_mul(0x1000_0000_01b3);
+            spec_hash = (spec_hash ^ u64::from(by_ptr)).wrapping_mul(0x1000_0000_01b3);
+            arg_vals.push(val);
+            arg_tys.push(sig_ty);
+            splice_specs.push((cty, by_ptr));
+        }
+        let sym = format!("__ct_tokens${}${}${:x}", q_file.index(), q_node.index(), spec_hash);
+        crate::comptime::host::ensure_token_quote_host_registered(
+            self.s,
+            &sym,
+            q_file,
+            q_node,
+            splice_specs.into_boxed_slice(),
+        );
+        if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
+            lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
+        }
+        let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+        let res = b
+            .op("func.call")
+            .attr("callee", Attr::sym(&sym))
+            .operands(&arg_vals)
+            .results(&rets)
+            .build();
+        Ok(res.iter().next().copied())
+    }
+
+    #[inline(never)]
+    fn lower_ct_interp(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        iidx: u32,
+    ) -> Result<Option<Value>, String> {
+        if !lw.reuse {
+            return Err(self.not_yet(at, "an interpolated string at runtime"));
+        }
+        let interp = &self.core.ct_interps[iidx as usize];
+        let i_file = interp.file;
+        let i_node = interp.node;
+        let arg_items: SmallVec<[(CoreId, TypeId); 4]> = interp.args.iter().copied().collect();
+        let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(arg_items.len());
+        let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(arg_items.len());
+        let mut arg_specs: Vec<(TypeId, bool)> = Vec::with_capacity(arg_items.len());
+        for (expr_core, raw_ty) in arg_items {
+            let cty = self.concrete(raw_ty);
+            let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
+                return Err(self.not_yet(at, "interpolated string arg has no IR type"));
+            };
+            let by_ptr = self.type_pass_by_ptr(cty);
+            let (val, sig_ty) = if by_ptr {
+                if self.can_expr_ptr(expr_core) {
+                    (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
+                } else {
+                    let v = self
+                        .lower(lw, b, source, expr_core)?
+                        .ok_or_else(|| self.not_yet(at, "interpolated string arg produced no value"))?;
+                    let slot = self.alloc_local_ptr(b, ir_t)?;
+                    b.op("llvm.store").operand(v).operand(slot).build();
+                    (slot, b.ptr())
+                }
+            } else {
+                let v = self
+                    .lower(lw, b, source, expr_core)?
+                    .ok_or_else(|| self.not_yet(at, "interpolated string arg produced no value"))?;
+                (v, ir_t)
+            };
+            arg_vals.push(val);
+            arg_tys.push(sig_ty);
+            arg_specs.push((cty, by_ptr));
+        }
+        let concrete_ret = self.concrete(ty);
+        let ret_ty = self.ir(lw, at, concrete_ret)?;
+        let sym = format!("__ct_interp${}${}", i_file.index(), i_node.index());
+        crate::comptime::host::ensure_interp_host_registered(
+            self.s,
+            &sym,
+            i_file,
+            i_node,
+            arg_specs.into_boxed_slice(),
+            concrete_ret,
+        );
+        if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
+            lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
+        }
+        let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+        let res = b
+            .op("func.call")
+            .attr("callee", Attr::sym(&sym))
+            .operands(&arg_vals)
+            .results(&rets)
+            .build();
+        Ok(res.iter().next().copied())
+    }
+
+    #[inline(never)]
+    fn lower_array_index(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        at: NodeId,
+        ty: TypeId,
+        base: CoreId,
+        index: CoreId,
+    ) -> Result<Option<Value>, String> {
+        let core = self.core;
+        let Some(elem_ir) = self.ir(lw, at, ty)? else {
+            return Ok(None);
+        };
+        let bty = self.concrete(core.node(base).ty);
+        if matches!(self.s.types.get(bty), Type::MemRef { .. }) {
+            let memref_val = self
+                .lower(lw, b, source, base)?
+                .ok_or_else(|| self.not_yet(at, "a memref of no run-time value"))?;
+            let idx_val = self
+                .lower(lw, b, source, index)?
+                .ok_or_else(|| self.not_yet(at, "an index of no run-time value"))?;
+            let idx = if idx_val.ty() == b.index() {
+                idx_val
+            } else {
+                b.index_castui(idx_val, b.index())
+            };
+            self.locate(b, source, at);
+            let memref_elem_matches = matches!(
+                self.s.vm.context().get_type(memref_val.ty().ir().base()),
+                Some(dark_lang_dil::parser::ir::types::Type::Memref { elem, .. }) if *elem == elem_ir.ir()
+            );
+            if !memref_elem_matches {
+                return self.lower_erased_memref_load(b, at, ty, memref_val, idx, elem_ir);
+            }
+            let out = b
+                .op("memref.load")
+                .operand(memref_val)
+                .operand(idx)
+                .result(elem_ir)
+                .build();
+            return Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)));
+        }
+        // Zero-copy fast path: when `base` already lives in memory (`Slot::Ptr`, pointer param, etc.),
+        // GEP directly into it without loading or spilling the array.
+        if self.can_expr_ptr(base) {
+            let elem_ptr = self.expr_ptr(lw, b, source, id)?;
+            let out = b.op("llvm.load").operand(elem_ptr).result(elem_ir).build();
+            return Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)));
+        }
+        let arr_ty = core.node(base).ty;
+        let arr_ir = self
+            .ir(lw, at, arr_ty)?
+            .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
+        let arr_val = self
+            .lower(lw, b, source, base)?
+            .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
+        self.locate(b, source, at);
+        // Constant integer index: direct `array.extract` (no stack spill!).
+        if let Kind::Int(k) = core.node(index).kind
+            && k >= 0
+        {
+            let idx_str = k.to_string();
+            let out = b
+                .op("array.extract")
+                .operand(arr_val)
+                .attr("field", Attr::str(&idx_str))
+                .result(elem_ir)
+                .build();
+            return Ok(out.iter().next().copied());
+        }
+        // Runtime index: spill array to a scratch slot, GEP element `index`, and load.
+        let idx_val = self
+            .lower(lw, b, source, index)?
+            .ok_or_else(|| self.not_yet(at, "an index of no run-time value"))?;
+        let idx_i64 = if idx_val.ty() == b.index() {
+            b.index_castui(idx_val, b.i64())
+        } else if idx_val.ty() == b.i64() {
+            idx_val
+        } else {
+            b.extui(idx_val, b.i64())
+        };
+        let ptr_ty = b.ptr();
+        let slot = self.alloc_local_ptr(b, arr_ir)?;
+        b.op("llvm.store").operand(arr_val).operand(slot).build();
+        let elem_ptr = b
+            .op("llvm.getelementptr")
+            .operand(slot)
+            .operand(idx_i64)
+            .attr("elem_type", Attr::ty(elem_ir))
+            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "array element GEP"))?;
+        let out = b.op("llvm.load").operand(elem_ptr).result(elem_ir).build();
+        Ok(out.iter().next().copied())
+    }
+
+    #[inline(never)]
+    fn lower_slice_from_array(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        array: Option<CoreId>,
+        elem_ty: TypeId,
+        len: u64,
+    ) -> Result<Option<Value>, String> {
+        let core = self.core;
+        let elem_ty = self.concrete(elem_ty);
+        let slice_ir = self
+            .ir(lw, at, ty)?
+            .ok_or_else(|| self.not_yet(at, "a variadic slice of no run-time value"))?;
+        self.locate(b, source, at);
+        let ptr_ty = b.ptr();
+        let data_ptr = match array {
+            Some(arr_id) if len > 0 => {
+                let arr_ty = core.node(arr_id).ty;
+                let arr_ir = self
+                    .ir(lw, at, arr_ty)?
+                    .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
+                let slot = self.alloc_local_ptr(b, arr_ir)?;
+                if self.can_lower_into(arr_id) {
+                    self.lower_into(lw, b, source, arr_id, slot)?;
+                } else {
+                    let arr_val = self
+                        .lower(lw, b, source, arr_id)?
+                        .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
+                    b.op("llvm.store").operand(arr_val).operand(slot).build();
+                }
+                slot
+            }
+            _ => {
+                let align = self.sizer_self()
+                    .type_layout(elem_ty)
+                    .map(|l| l.align.max(1) as i64)
+                    .unwrap_or(1);
+                let word = b.const_int(b.i64(), align);
+                b.op("llvm.inttoptr")
+                    .operand(word)
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "empty variadic slice pointer"))?
+            }
+        };
+        let len_val = b.const_index(len as i64);
+        Ok(Some(self.call_slice_from_raw(lw, b, at, elem_ty, slice_ir, data_ptr, len_val)?))
+    }
+
+    #[inline(never)]
+    fn lower_field(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        base: CoreId,
+        name: IdentifierId,
+    ) -> Result<Option<Value>, String> {
+        let core = self.core;
+        if let Kind::Const(CtValue::Record(fields)) = &core.node(base).kind
+            && let Some((_, fv)) = fields.iter().find(|(k, _)| *k == name)
+        {
+            return self.constant(lw, b, at, ty, fv);
+        }
+        let bty = self.concrete(core.node(base).ty);
+        // In comptime VM mode, `Span` is an opaque `i64` handle: read `.file`/`.line`/`.col` via host intrinsics.
+        if lw.reuse
+            && matches!(self.s.types.get(bty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.span)
+        {
+            let Some(field_ir) = self.ir(lw, at, ty)? else {
+                let _ = self.lower(lw, b, source, base)?;
+                return Ok(None);
+            };
+            let handle_val = self
+                .lower(lw, b, source, base)?
+                .ok_or_else(|| self.not_yet(at, "Span base produced no handle"))?;
+            let sym = match self.s.stores.identifiers().get(name) {
+                "file" => "__ct_span_file",
+                "line" => "__ct_span_line",
+                "col" => "__ct_span_col",
+                _ => return Err(self.not_yet(at, "unknown Span field")),
+            };
+            let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::new();
+            arg_tys.push(handle_val.ty());
+            if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
+                lw.pending_ct_hosts.push((std::borrow::Cow::Borrowed(sym), arg_tys, Some(field_ir)));
+            }
+            let res = b
+                .op("func.call")
+                .attr("callee", Attr::sym(sym))
+                .operands(&[handle_val])
+                .results(&[field_ir])
+                .build();
+            return Ok(res.iter().next().copied());
+        }
+        // Union field projection: every field aliases byte offset 0 of the union's storage.
+        if let Type::Nominal { entity, .. } = self.s.types.get(bty)
+            && self.s.entities.get(*entity).kind == EntityKind::Union
+        {
+            let Some(field_ir) = self.ir(lw, at, ty)? else {
+                let _ = self.lower(lw, b, source, base)?;
+                return Ok(None);
+            };
+            if self.can_expr_ptr(base) {
+                let ptr = self.expr_ptr(lw, b, source, base)?;
+                self.locate(b, source, at);
+                let Some(loaded) = b.op("llvm.load").operand(ptr).result(field_ir).build().iter().next().copied() else {
                     return Ok(None);
-                }
-                let values: SmallVec<[Value; 1]> = match v {
-                    Some(v) => self.lower(lw, b, source, *v)?.into_iter().collect(),
-                    None => SmallVec::new(),
                 };
-                if !b.is_terminated() {
-                    b.ret(&values);
+                return Ok(Some(self.emit_range_hint(b, ty, loaded)));
+            }
+            let uval = self
+                .lower(lw, b, source, base)?
+                .ok_or_else(|| self.not_yet(at, "a union of no run-time value"))?;
+            let union_ir = self
+                .ir(lw, at, bty)?
+                .ok_or_else(|| self.not_yet(at, "a union of no run-time value"))?;
+            self.locate(b, source, at);
+            let slot = self.alloc_local_ptr(b, union_ir)?;
+            b.op("llvm.store").operand(uval).operand(slot).build();
+            let Some(loaded) = b.op("llvm.load").operand(slot).result(field_ir).build().iter().next().copied() else {
+                return Ok(None);
+            };
+            return Ok(Some(self.emit_range_hint(b, ty, loaded)));
+        }
+        let (entity, h, args) = self.record(bty).ok_or_else(|| self.not_yet(at, "a member of a value that is no struct"))?;
+        // a `()` field: no run-time value to read
+        let Some(field_ir) = self.ir(lw, at, ty)? else {
+            let _ = self.lower(lw, b, source, base)?;
+            return Ok(None);
+        };
+        if self.transparent(h) && self.is_zst_marker(self.concrete(ty)) {
+            return Ok(Some(b.struct_make(field_ir, &[])));
+        }
+        let pure_base = matches!(core.node(base).kind, Kind::Local(_) | Kind::Param(_));
+        // Zero-copy fast path: when `base` lives in memory (`!llvm.ptr`) and is not bit-packed, GEP straight to the field and load only it.
+        if !h.repr.contains(&self.s.common.packed) && self.can_expr_ptr(base) {
+            let base_ptr = self.expr_ptr(lw, b, source, base)?;
+            let field_ptr = if self.transparent(h) {
+                base_ptr
+            } else {
+                self.gep_field_offset(b, at, base_ptr, bty, &[name])?
+            };
+            self.locate(b, source, at);
+            let Some(loaded) = b.op("llvm.load").operand(field_ptr).result(field_ir).build().iter().next().copied() else {
+                return Ok(None);
+            };
+            let mut out = self.emit_range_hint(b, ty, loaded);
+            out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
+            if pure_base && !h.invariants.is_empty() {
+                self.emit_relational_invariant_assumes_from_ptr(lw, b, at, entity, h, args, bty, base_ptr, name, ty, out)?;
+            }
+            return Ok(Some(out));
+        }
+        let value = self.lower(lw, b, source, base)?.ok_or_else(|| self.not_yet(at, "a struct of no run-time value"))?;
+        if self.transparent(h) {
+            let mut out = self.emit_range_hint(b, ty, value);
+            out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
+            return Ok(Some(out));
+        }
+        self.locate(b, source, at);
+        let extracted = b.struct_extract(value, self.s.stores.identifiers().get(name));
+        let mut out = self.emit_range_hint(b, ty, extracted);
+        out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
+        if pure_base && !h.invariants.is_empty() {
+            self.emit_relational_invariant_assumes_from_val(entity, h, args, b, value, name, ty, out);
+        }
+        Ok(Some(out))
+    }
+
+    #[inline(never)]
+    fn lower_let(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        local: LocalId,
+        value: CoreId,
+    ) -> Result<Option<Value>, String> {
+        let core = self.core;
+        let local_ty = self.concrete(core.locals[local.0 as usize].ty);
+        let val_ty = self.concrete(core.node(value).ty);
+        let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
+            && matches!(self.s.types.get(local_ty), Type::Fn { .. });
+        // Result Location Semantics (RLS): initialize pointer-backed locals in place,
+        // avoiding whole-aggregate `struct.make`/`array.make` + `llvm.store` copies.
+        if !is_some_fn_coerce
+            && local_ty == val_ty
+            && let Slot::Ptr(p, _) = self.slots[local.0 as usize]
+            && self.can_lower_into(value)
+        {
+            self.lower_into(lw, b, source, value, p)?;
+            self.set_drop_flag(b, DropTarget::Local(local), true);
+            return Ok(None);
+        }
+        let v = if is_some_fn_coerce {
+            Some(self.coerce_some_fn_to_fn(lw, b, source, at, value, val_ty, local_ty)?)
+        } else {
+            self.lower(lw, b, source, value)?
+        };
+        match (self.slots[local.0 as usize], v) {
+            (Slot::Mem(m), Some(v)) => b.store(v, m, &[]),
+            (Slot::Ptr(p, _), Some(v)) => {
+                b.op("llvm.store").operand(v).operand(p).build();
+            }
+            (_, Some(v)) => {
+                if let Some(id) = self.core.local(local).name
+                    && b.value_name(v).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+                {
+                    b.rename(v, self.s.stores.identifiers().get(id));
                 }
-                Ok(None)
+                self.slots[local.0 as usize] = Slot::Value(v);
+                if self.top && self.entry_block == Some(b.current_block()) && !self.core.local(local).assigned {
+                    self.top_locals.insert(local);
+                }
+            }
+            _ => {}
+        }
+        self.set_drop_flag(b, DropTarget::Local(local), true);
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn lower_assign(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        place: &Place,
+        value: CoreId,
+    ) -> Result<Option<Value>, String> {
+        let core = self.core;
+        let place_ty = self.concrete(place.ty);
+        let val_ty = self.concrete(core.node(value).ty);
+        let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
+            && matches!(self.s.types.get(place_ty), Type::Fn { .. });
+        let is_overwrite_drop_place = !crate::types::header::is_copy(self.s, val_ty)
+            && self.place_is_ptr(place)
+            && match place.root {
+                Root::Local(_) => !place.fields.is_empty(),
+                Root::Param(p) => {
+                    if place.fields.is_empty() {
+                        self.param_is_inout(p)
+                    } else {
+                        !self.param_is_out(p)
+                    }
+                }
+                Root::Global(_) => true,
+                Root::Expr(e) => self.expr_is_initialized_place(e),
+            };
+        if !is_some_fn_coerce
+            && (place.fields.is_empty() || !matches!(self.s.types.get(val_ty), Type::SomeFn { .. }))
+            && (!place.fields.is_empty() || place_ty == val_ty)
+            && self.place_is_ptr(place)
+            && self.can_lower_into(value)
+            && !self.assign_may_alias(place, value)
+        {
+            let target_ptr = self.place_ptr(lw, b, source, at, place)?;
+            if is_overwrite_drop_place
+                && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
+            {
+                b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(target_ptr).build();
+            }
+            self.lower_into(lw, b, source, value, target_ptr)?;
+            if place.fields.is_empty() {
+                match place.root {
+                    Root::Local(l) => self.set_drop_flag(b, DropTarget::Local(l), true),
+                    Root::Param(p) => self.set_drop_flag(b, DropTarget::Param(p), true),
+                    Root::Global(_) | Root::Expr(_) => {}
+                }
+            }
+            return Ok(None);
+        }
+        let v = if is_some_fn_coerce {
+            Some(self.coerce_some_fn_to_fn(lw, b, source, at, value, val_ty, place_ty)?)
+        } else {
+            self.lower(lw, b, source, value)?
+        };
+        if is_overwrite_drop_place
+            && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
+        {
+            let target_ptr = self.place_ptr(lw, b, source, at, place)?;
+            b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(target_ptr).build();
+            if let Some(v) = v {
+                b.op("llvm.store").operand(v).operand(target_ptr).build();
+            }
+            return Ok(None);
+        }
+        if let Some(v) = v {
+            self.write(lw, b, source, at, place, v)?;
+            if place.fields.is_empty()
+                && let Root::Param(p) = place.root
+                && let Some(&slot) = self.param_drop_slots.get(&p)
+            {
+                b.op("llvm.store").operand(v).operand(slot).build();
             }
         }
+        if place.fields.is_empty() {
+            match place.root {
+                Root::Local(l) => self.set_drop_flag(b, DropTarget::Local(l), true),
+                Root::Param(p) => self.set_drop_flag(b, DropTarget::Param(p), true),
+                Root::Global(_) | Root::Expr(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn lower_if_alive(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        target: DropTarget,
+        body_id: CoreId,
+    ) -> Result<Option<Value>, String> {
+        if b.is_terminated() {
+            return Ok(None);
+        }
+        let Some(&flag) = self.drop_flags.get(&target) else {
+            let _ = self.lower(lw, b, source, body_id)?;
+            return Ok(None);
+        };
+        let i1_ty = b.i1();
+        let alive = b
+            .op("llvm.load")
+            .operand(flag)
+            .result(i1_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(Value::POISON);
+        let single_block = self.single_block;
+        let mut body_err: Option<String> = None;
+        let mut run_body = |b: &mut Builder| {
+            self.set_drop_flag(b, target, false);
+            if let Err(e) = self.lower(lw, b, source, body_id) {
+                body_err = Some(e);
+            }
+        };
+        if single_block {
+            b.execute_region(&[], |b| {
+                let then_b = b.block(&[]);
+                let done_b = b.block(&[]);
+                b.cond_br(alive, (then_b, &[]), (done_b, &[]));
+                b.at(then_b);
+                run_body(b);
+                if !b.is_terminated() {
+                    b.br(done_b, &[]);
+                }
+                b.at(done_b);
+                Values::new()
+            });
+        } else {
+            let then_b = b.block(&[]);
+            let done_b = b.block(&[]);
+            b.cond_br(alive, (then_b, &[]), (done_b, &[]));
+            b.at(then_b);
+            run_body(b);
+            if !b.is_terminated() {
+                b.br(done_b, &[]);
+            }
+            b.at(done_b);
+        }
+        if let Some(e) = body_err {
+            return Err(e);
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_assert(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        at: NodeId,
+        cond: CoreId,
+        msg: Option<CoreId>,
+        loc: Option<crate::desugar::core::CtSpanLoc>,
+        labels: &[crate::desugar::core::AssertLabel],
+    ) -> Result<Option<Value>, String> {
+        use crate::desugar::core::AssertLabel;
+        use dark_lang_dil::parser::ir::template::{Spec, Template};
+        let core = self.core;
+        let Some(cond_v) = self.lower(lw, b, source, cond)? else {
+            return Err(self.not_yet(at, "an assert condition of no value"));
+        };
+        let is_trivial_assert_val = |cid: CoreId| -> bool {
+            matches!(
+                self.core.node(cid).kind,
+                Kind::Local(_)
+                    | Kind::Param(_)
+                    | Kind::Int(_)
+                    | Kind::BigInt(_)
+                    | Kind::Real(_)
+                    | Kind::Bool(_)
+                    | Kind::Bytes(_)
+                    | Kind::Const(_)
+            )
+        };
+        let has_runtime_msg = msg.is_some_and(|m| {
+            !matches!(self.core.node(m).kind, Kind::Bytes(_) | Kind::Const(CtValue::Bytes(_)))
+        });
+        let has_expensive_labels = labels.iter().any(|l| match l {
+            AssertLabel::Value { val, .. } => {
+                let vty = self.concrete(core.node(*val).ty);
+                !is_trivial_assert_val(*val)
+                    || matches!(self.s.types.get(vty), Type::Nominal { .. })
+            }
+            AssertLabel::Text { .. } => false,
+        });
+        let wants_sink = has_runtime_msg || has_expensive_labels;
+        let sink_via_region = self.single_block && wants_sink;
+        let sink_trap = !self.single_block && wants_sink;
+        let mut emit_assert_body = |this: &mut Self, b: &mut Builder, trap_only: bool| -> Result<(), String> {
+            let ok_block = if trap_only {
+                let ok_blk = b.block(&[]);
+                let trap_blk = b.block(&[]);
+                b.cond_br(cond_v, (ok_blk, &[]), (trap_blk, &[]));
+                b.at(trap_blk);
+                Some(ok_blk)
+            } else {
+                None
+            };
+            let (mut tmpl, mut vals) = this.lower_trap_msg(lw, b, source, at, msg, "assertion failed")?;
+            let caller_loc = if let Some(l) = loc {
+                let src = lw.source(this.s, l.file);
+                b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32)
+            } else {
+                let span = this.tree.span(at);
+                b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32)
+            };
+            let cap_id = lw.next_capture;
+            lw.next_capture += 1;
+            let cap_name = format!("assert_{cap_id}");
+            let exp_loc = this
+                .core
+                .exp_loc(id)
+                .map(|exp| (exp, b.loc_range(this.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col)));
+            let base_loc = match exp_loc {
+                Some((_, eloc)) => b.loc_callsite(eloc, caller_loc),
+                None => caller_loc,
+            };
+            tmpl = tmpl.text(" (`").capture("cond").text("`)");
+
+            if !labels.is_empty() {
+                let mut part_names: SmallVec<[String; 4]> = SmallVec::with_capacity(labels.len());
+                for i in 0..labels.len() {
+                    part_names.push(format!("p{i}"));
+                }
+                let mut parts: SmallVec<[(&str, dark_lang_dil::builder::Loc); 6]> =
+                    smallvec::smallvec![("whole", caller_loc), ("cond", caller_loc)];
+                let mut label_storage: SmallVec<[(usize, Template, SmallVec<[Value; 2]>); 4]> = SmallVec::new();
+                let mut summary_count = 0usize;
+                let append_val = |t: Template, spec: Spec, quoted: bool| -> Template {
+                    if quoted {
+                        t.text("\"").value(spec).text("\"")
+                    } else {
+                        t.value(spec)
+                    }
+                };
+                for (i, lbl) in labels.iter().enumerate() {
+                    match lbl {
+                        AssertLabel::Value { loc: l, prefix, val } => {
+                            let val_ty = this.concrete(core.node(*val).ty);
+                            let Some(v) = this.lower(lw, b, source, *val)? else { continue };
+                            let src = lw.source(this.s, l.file);
+                            let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
+                            if let Some((spec, quoted, fvals)) = this.assert_format_value(lw, b, at, val_ty, v)? {
+                                parts.push((part_names[i].as_str(), lloc));
+                                if summary_count == 0 {
+                                    tmpl = tmpl.text(" [");
+                                } else {
+                                    tmpl = tmpl.text(", ");
+                                }
+                                tmpl = append_val(tmpl.text(&format!("{prefix} = ")), spec, quoted);
+                                vals.extend(fvals.iter().copied());
+                                summary_count += 1;
+                                let ltmpl = append_val(Template::new().text(&format!("{prefix} = ")), spec, quoted);
+                                label_storage.push((i, ltmpl, fvals));
+                            }
+                        }
+                        AssertLabel::Text { loc: l, text } => {
+                            let src = lw.source(this.s, l.file);
+                            let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
+                            parts.push((part_names[i].as_str(), lloc));
+                            label_storage.push((i, Template::new().text(text), SmallVec::new()));
+                        }
+                    }
+                }
+                if summary_count > 0 {
+                    tmpl = tmpl.text("]");
+                }
+                if !label_storage.is_empty() {
+                    if let Some((_, eloc)) = exp_loc {
+                        parts.push(("expanded", eloc));
+                    }
+                    let table = b.capture_table(&cap_name, &parts);
+                    let tagged_loc = b.loc_tagged(Some(base_loc), table);
+                    let label_refs: SmallVec<[(&str, &Template, &[Value]); 4]> = label_storage
+                        .iter()
+                        .map(|(i, t, vs)| (part_names[*i].as_str(), t, vs.as_slice()))
+                        .collect();
+                    this.last_loc = NodeId::INVALID;
+                    this.last_exp_loc = None;
+                    b.set_loc(Some(tagged_loc));
+                    if let Some(ok_blk) = ok_block {
+                        b.panic(&tmpl, &vals, &label_refs);
+                        b.at(ok_blk);
+                    } else {
+                        b.assert(cond_v, &tmpl, &vals, &label_refs);
+                    }
+                    return Ok(());
+                }
+            }
+
+            let (tagged_loc, exp_note) = if let Some((exp, eloc)) = exp_loc {
+                let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc), ("expanded", eloc)]);
+                let note = format!(
+                    "condition `{{cond:src}}` was false (expanded at {}:{}:{})",
+                    this.s.expansions.path(),
+                    exp.line,
+                    exp.col
+                );
+                (b.loc_tagged(Some(base_loc), table), note)
+            } else {
+                let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc)]);
+                (b.loc_tagged(Some(base_loc), table), "condition `{cond:src}` was false".to_owned())
+            };
+            let cond_label = Template::parse(&exp_note).unwrap_or_else(|_| Template::new().text("condition was false"));
+            this.last_loc = NodeId::INVALID;
+            this.last_exp_loc = None;
+            b.set_loc(Some(tagged_loc));
+            if let Some(ok_blk) = ok_block {
+                b.panic(&tmpl, &vals, &[("cond", &cond_label, &[])]);
+                b.at(ok_blk);
+            } else {
+                b.assert(cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
+            }
+            Ok(())
+        };
+        if sink_via_region {
+            let mut failed = None;
+            let saved = (self.single_block, self.top);
+            (self.single_block, self.top) = (false, false);
+            b.execute_region(&[], |b| {
+                if let Err(e) = emit_assert_body(self, b, true) {
+                    failed = Some(e);
+                }
+                Values::new()
+            });
+            (self.single_block, self.top) = saved;
+            if let Some(e) = failed {
+                return Err(e);
+            }
+        } else {
+            emit_assert_body(self, b, sink_trap)?;
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn lower_int_assume(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        at: NodeId,
+        ty: TypeId,
+        val: CoreId,
+    ) -> Result<Option<Value>, String> {
+        use dark_lang_dil::parser::ir::template::{Spec, Template};
+        let v = self
+            .lower(lw, b, source, val)?
+            .ok_or_else(|| self.not_yet(at, "a restricted integer value of no run-time value"))?;
+        let wty = self.concrete(ty);
+        let Some((_, range, signed)) = crate::types::ty::within_range(self.s, wty) else {
+            return Ok(Some(v));
+        };
+        if range.is_full() {
+            return Ok(Some(v));
+        }
+        if self.s.build.safety_checks {
+            let ok = self.emit_within_test(b, v, range);
+            let ty_name = crate::types::display::name(self.s, wty);
+            let spec = if signed { Spec::Default } else { Spec::Unsigned };
+            let tmpl = Template::new()
+                .text("value ")
+                .value(spec)
+                .text(&format!(" is outside `{ty_name}`"));
+            self.locate_core(b, source, id, at);
+            b.assert(ok, &tmpl, &[v], &[]);
+        }
+        let lo_val = crate::types::ty::pattern_to_i128(range.lo, range.bits, true);
+        let hi_val = crate::types::ty::pattern_to_i128(range.hi, range.bits, true);
+        let res = b
+            .op("arith.assume_range")
+            .operand(v)
+            .result(v.ty())
+            .attr("lo", Attr::int_of(v.ty(), lo_val))
+            .attr("hi", Attr::int_of(v.ty(), hi_val))
+            .build();
+        Ok(res.iter().next().copied().or(Some(v)))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_type_info_field(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        ty_node: NodeId,
+        ty_expr: Option<CoreId>,
+        field: IdentifierId,
+    ) -> Result<Option<Value>, String> {
+        use crate::types::layout::{SizeStop, Unsized, eval_type_info_field, type_info_field_tag};
+        let c = &self.s.common;
+        let folded = self.fold_type(ty_node);
+        if let Ok(target_ty) = folded {
+            if field == c.name {
+                let display = crate::types::display::name(self.s, target_ty);
+                let ct = CtValue::Bytes(std::sync::Arc::from(display.as_bytes()));
+                return self.constant(lw, b, at, ty, &ct);
+            }
+            let Some(ir) = self.ir(lw, at, ty)? else {
+                return Ok(None);
+            };
+            let Some(tag) = type_info_field_tag(c, field) else {
+                return Err(self.not_yet(at, "unknown TypeInfo field"));
+            };
+            let val = match eval_type_info_field(self.s, self.stages, target_ty, tag) {
+                Ok(v) => v,
+                Err(SizeStop::Wait(key)) => {
+                    if !lw.need.contains(&key) {
+                        lw.need.push(key);
+                    }
+                    return Err(format!("waits on {key:?}"));
+                }
+                Err(SizeStop::Unsized(Unsized::Scalable, _)) => {
+                    return Err(self.not_yet(
+                        at,
+                        "compile-time size/align of a scalable SIMD type (use `V.byteSize()` at runtime or `Simd(T, .fixed(N))`)",
+                    ));
+                }
+                Err(_) => return Err(self.not_yet(at, "layout of an unsized type")),
+            };
+            return Ok(Some(b.const_int(ir, val)));
+        }
+        if lw.reuse
+            && let Some(ty_cid) = ty_expr
+        {
+            let Some(ty_val) = self.lower(lw, b, source, ty_cid)? else {
+                return Err(self.not_yet(at, "dynamic TypeInfo type expression produced no value"));
+            };
+            let i64_ty = b.i64();
+            if field == c.name {
+                let ret_ty = self.ir(lw, at, ty)?;
+                let sym = "__ct_type_info_name";
+                if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
+                    lw.pending_ct_hosts.push((
+                        std::borrow::Cow::Borrowed(sym),
+                        smallvec::smallvec![i64_ty],
+                        ret_ty,
+                    ));
+                }
+                let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+                let res = b
+                    .op("func.call")
+                    .attr("callee", Attr::sym(sym))
+                    .operands(&[ty_val])
+                    .results(&rets)
+                    .build();
+                return Ok(res.iter().next().copied());
+            }
+            let Some(ir) = self.ir(lw, at, ty)? else {
+                return Ok(None);
+            };
+            let Some(tag) = type_info_field_tag(c, field) else {
+                return Err(self.not_yet(at, "unknown TypeInfo field"));
+            };
+            let tag_val = b.const_int(i64_ty, i128::from(tag));
+            let sym = "__ct_type_info_field";
+            if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
+                lw.pending_ct_hosts.push((
+                    std::borrow::Cow::Borrowed(sym),
+                    smallvec::smallvec![i64_ty, i64_ty],
+                    Some(i64_ty),
+                ));
+            }
+            let call_res = b
+                .op("func.call")
+                .attr("callee", Attr::sym(sym))
+                .operands(&[ty_val, tag_val])
+                .results(&[i64_ty])
+                .build();
+            let raw = call_res.iter().next().copied().ok_or_else(|| self.not_yet(at, "TypeInfo host call"))?;
+            if ir == i64_ty {
+                return Ok(Some(raw));
+            }
+            if ir == b.index() {
+                let cast = b.op("arith.index_castui").operands(&[raw]).results(&[ir]).build();
+                return Ok(cast.iter().next().copied());
+            }
+            let trunc = b.op("arith.trunci").operands(&[raw]).results(&[ir]).build();
+            return Ok(trunc.iter().next().copied());
+        }
+        Err(folded.unwrap_err())
+    }
+
+    #[inline(never)]
+    fn lower_return(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        v: Option<CoreId>,
+    ) -> Result<Option<Value>, String> {
+        let core = self.core;
+        if self.in_generator_step {
+            if !b.is_terminated() {
+                let z = b.const_int(b.i1(), 0);
+                b.ret(&[z]);
+            }
+            return Ok(None);
+        }
+        if self.returns_ptr() {
+            let values: SmallVec<[Value; 1]> = match v {
+                Some(v) => {
+                    let res_ty = self.concrete(core.node(v).ty);
+                    if self.ir(lw, at, res_ty)?.is_none() {
+                        SmallVec::new()
+                    } else {
+                        smallvec::smallvec![self.expr_ptr(lw, b, source, v)?]
+                    }
+                }
+                None => SmallVec::new(),
+            };
+            if !b.is_terminated() {
+                b.ret(&values);
+            }
+            return Ok(None);
+        }
+        let values: SmallVec<[Value; 1]> = match v {
+            Some(v) => self.lower(lw, b, source, v)?.into_iter().collect(),
+            None => SmallVec::new(),
+        };
+        if !b.is_terminated() {
+            b.ret(&values);
+        }
+        Ok(None)
     }
 
     /// Builds the DIL [`Template`] and runtime operand list for `cf.assert` / `cf.panic`.

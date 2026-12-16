@@ -303,14 +303,31 @@ impl<'a> Checker<'a> {
         let Some(i) = binders.iter().position(|&b| b == id) else {
             return Ok(self.is_trait_param(id).then_some(type_ty));
         };
-        // a value parameter of the extended type (`N` of `extend FixedArray($T, $N)`) has that parameter's type
+        // a value parameter of the extended type (`N` of `extend FixedArray($T, $N)`, or `$D0` of `extend TensorView($T, [$D0, $D1])`)
         let me = self.s.types.intern(Type::Param { owner: ext, index: i as u16 });
-        if let Type::Nominal { entity, args } = self.s.types.get(*target)
-            && let Some(j) = args.iter().position(|a| *a == CtValue::Type(me) || *a == CtValue::Param { owner: ext, index: i as u16 })
-            && let Header::Record(h) = self.header(*entity)?
-            && let Some(p) = h.params.get(j)
+        let me_param = CtValue::Param { owner: ext, index: i as u16 };
+        if let Type::Nominal { entity, args } = self.s.types.get(*target).clone()
+            && let Header::Record(h) = self.header(entity)?
         {
-            return Ok(Some(p.ty));
+            if let Some(j) = args.iter().position(|a| *a == CtValue::Type(me) || *a == me_param)
+                && let Some(p) = h.params.get(j)
+            {
+                return Ok(Some(p.ty));
+            }
+            if let Some(j) = args.iter().position(|a| {
+                matches!(a, CtValue::Array(elems) if elems.iter().any(|el| *el == CtValue::Type(me) || *el == me_param))
+            }) && let Some(p) = h.params.get(j)
+            {
+                match self.s.types.get(p.ty) {
+                    Type::Nominal { entity: pe, args: pargs } if Some(*pe) == self.s.well_known.slice => {
+                        if let Some(CtValue::Type(elem_ty)) = pargs.first() {
+                            return Ok(Some(*elem_ty));
+                        }
+                    }
+                    Type::Array { elem, .. } => return Ok(Some(*elem)),
+                    _ => {}
+                }
+            }
         }
         Ok(Some(type_ty))
     }

@@ -825,3 +825,29 @@ main :: fn() -> i64 {
     // TOP_SUM = 45, TOP_VEC = (4, 6), lv = (14, 26), g = 15, f = 9 -> 45 + 14 + 26 + 15 + 9 = 109
     assert_eq!(out, Value::Int(109));
 }
+
+#[test]
+fn vm_executes_type_position_array_lengths_and_generic_const_args() {
+    let src = r#"
+use std.core.array.{ FixedArray }
+
+LoopArr :: [{
+    n: usize = 0
+    for i in 1usize..4 {
+        n = n + i
+    }
+    n
+}]i64
+
+FloatArr :: FixedArray(i64, (2.5 + 1.5).to(usize, .clamp))
+
+main :: fn() -> i64 {
+    a: LoopArr = [1, 2, 3, 4, 5, 6]
+    b: FloatArr = [10, 20, 30, 40]
+    return a.len().to(i64, .wrap) + b.len().to(i64, .wrap) + a[5] + b[3]
+}
+"#;
+    let out = run_main(src).unwrap();
+    // a.len() = 6, b.len() = 4, a[5] = 6, b[3] = 40 -> 56
+    assert_eq!(out, Value::Int(56));
+}

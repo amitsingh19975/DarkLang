@@ -2189,7 +2189,7 @@ impl<'a> Folder<'a> {
                     }
                     let mut values = Vec::with_capacity(args.len());
                     for &a in args {
-                        values.push(self.fold(env, a)?);
+                        values.push(self.fold_or_vm(env, a)?);
                     }
                     let params: &[crate::types::header::Generic] = match self.header(entity)? {
                         Header::Record(r) => &r.params,
@@ -4220,127 +4220,105 @@ impl<'a> Folder<'a> {
     }
 
     /// Whether `ty` is a concrete runtime-representable type that can be marshaled across the DIL VM boundary.
-    fn is_vm_runtime_type(&mut self, ty: TypeId) -> Result<bool, Stop> {
-        let mut visited = SmallVec::<[TypeId; 8]>::new();
-        self.is_vm_runtime_type_inner(ty, &mut visited)
-    }
-
-    fn is_vm_runtime_type_inner(
-        &mut self,
-        ty: TypeId,
-        visited: &mut SmallVec<[TypeId; 8]>,
-    ) -> Result<bool, Stop> {
-        if visited.contains(&ty) {
-            return Ok(true);
-        }
-        visited.push(ty);
-        let res = match self.s.types.get(ty).clone() {
-            Type::Int {
-                scalable: false, ..
+    fn is_vm_runtime_type(&mut self, root: TypeId) -> Result<bool, Stop> {
+        let mut seen = SmallVec::<[TypeId; 16]>::new();
+        let mut work = Vec::<TypeId>::with_capacity(8);
+        work.push(root);
+        while let Some(ty) = work.pop() {
+            if seen.contains(&ty) {
+                continue;
             }
-            | Type::Index { .. }
-            | Type::Mask {
-                scalable: false, ..
-            }
-            | Type::Float {
-                scalable: false, ..
-            }
-            | Type::Type
-            | Type::Unit => Ok(true),
-            Type::Within { base, .. } => self.is_vm_runtime_type_inner(base, visited),
-            Type::Tuple { elems, .. } => {
-                for &e in elems.iter() {
-                    if !self.is_vm_runtime_type_inner(e, visited)? {
+            seen.push(ty);
+            match self.s.types.get(ty).clone() {
+                Type::Int {
+                    scalable: false, ..
+                }
+                | Type::Index { .. }
+                | Type::Mask {
+                    scalable: false, ..
+                }
+                | Type::Float {
+                    scalable: false, ..
+                }
+                | Type::Type
+                | Type::Unit
+                | Type::Fn { .. } => {}
+                Type::Within { base, .. } => work.push(base),
+                Type::Tuple { elems, .. } => work.extend(elems.iter().copied()),
+                Type::Array { elem, len } => {
+                    if !matches!(len, CtValue::Int(_)) {
+                        return Ok(false);
+                    }
+                    work.push(elem);
+                }
+                Type::Ptr { pointee } => {
+                    // Any concrete pointer is a 64-bit address in DIL VM; only reject open/generic pointees.
+                    if self.s.types.is_open(pointee) {
                         return Ok(false);
                     }
                 }
-                Ok(true)
-            }
-            Type::Array { elem, len } => {
-                Ok(matches!(len, CtValue::Int(_)) && self.is_vm_runtime_type_inner(elem, visited)?)
-            }
-            Type::Ptr { pointee } => {
-                // Any concrete pointer is a 64-bit address in DIL VM; only reject open/generic pointees.
-                Ok(!self.s.types.is_open(pointee))
-            }
-            Type::MemRef { elem, .. } => self.is_vm_runtime_type_inner(elem, visited),
-            Type::Fn { .. } => Ok(true),
-            Type::Nominal { entity, args } => {
-                if self.s.types.has_param(ty) {
-                    return Ok(false);
-                }
-                if let Some(wk) = self.s.well_known.default_string
-                    && let Some(Header::Constant(CtValue::Type(str_ty))) =
-                        self.s.entities.header(wk)
-                    && *str_ty == ty
-                {
-                    return Ok(true);
-                }
-                if Some(entity) == self.s.well_known.slice {
-                    return match args.first() {
-                        Some(CtValue::Type(elem)) => self.is_vm_runtime_type_inner(*elem, visited),
-                        _ => Ok(false),
+                Type::MemRef { elem, .. } => work.push(elem),
+                Type::Nominal { entity, args } => {
+                    if self.s.types.has_param(ty) {
+                        return Ok(false);
+                    }
+                    if let Some(wk) = self.s.well_known.default_string
+                        && let Some(Header::Constant(CtValue::Type(str_ty))) =
+                            self.s.entities.header(wk)
+                        && *str_ty == ty
+                    {
+                        continue;
+                    }
+                    if Some(entity) == self.s.well_known.slice {
+                        match args.first() {
+                            Some(CtValue::Type(elem)) => {
+                                work.push(*elem);
+                                continue;
+                            }
+                            _ => return Ok(false),
+                        }
+                    }
+                    if Some(entity) == self.s.well_known.diag.diag
+                        || Some(entity) == self.s.well_known.span
+                        || Some(entity) == self.s.well_known.code
+                        || Some(entity) == self.s.well_known.loc
+                        || Some(entity) == self.s.well_known.token_stream.stream
+                        || Some(entity) == self.s.well_known.token_stream.token
+                        || Some(entity) == self.s.well_known.schema.schema
+                        || Some(entity) == self.s.well_known.schema.ct_val
+                    {
+                        continue;
+                    }
+                    let kind = self.s.entities.get(entity).kind;
+                    if !matches!(kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
+                        return Ok(false);
+                    }
+                    let header = match self.header(entity) {
+                        Ok(h) => h,
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        Err(_) => return Ok(false),
                     };
-                }
-                if Some(entity) == self.s.well_known.diag.diag
-                    || Some(entity) == self.s.well_known.span
-                    || Some(entity) == self.s.well_known.code
-                    || Some(entity) == self.s.well_known.loc
-                    || Some(entity) == self.s.well_known.token_stream.stream
-                    || Some(entity) == self.s.well_known.token_stream.token
-                    || Some(entity) == self.s.well_known.schema.schema
-                    || Some(entity) == self.s.well_known.schema.ct_val
-                {
-                    return Ok(true);
-                }
-                let kind = self.s.entities.get(entity).kind;
-                if !matches!(kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
-                    return Ok(false);
-                }
-                let header = match self.header(entity) {
-                    Ok(h) => h,
-                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
-                    Err(_) => return Ok(false),
-                };
-                match (kind, header) {
-                    (EntityKind::Struct | EntityKind::Union, Header::Record(h)) => {
-                        if !h.splices.is_empty() {
-                            return Ok(false);
-                        }
-                        let field_tys: SmallVec<[TypeId; 4]> = h
-                            .fields
-                            .iter()
-                            .filter(|f| !f.compile_time)
-                            .map(|f| crate::types::subst::subst(self.s, f.ty, entity, &args))
-                            .collect();
-                        for fty in field_tys {
-                            if !self.is_vm_runtime_type_inner(fty, visited)? {
+                    match (kind, header) {
+                        (EntityKind::Struct | EntityKind::Union, Header::Record(h)) => {
+                            if !h.splices.is_empty() {
                                 return Ok(false);
                             }
-                        }
-                        Ok(true)
-                    }
-                    (EntityKind::Enum, Header::Enum(h)) => {
-                        let payload_tys: SmallVec<[TypeId; 4]> = h
-                            .variants
-                            .iter()
-                            .flat_map(|v| v.payload.iter().copied())
-                            .map(|p| crate::types::subst::subst(self.s, p, entity, &args))
-                            .collect();
-                        for pty in payload_tys {
-                            if !self.is_vm_runtime_type_inner(pty, visited)? {
-                                return Ok(false);
+                            for f in h.fields.iter().filter(|f| !f.compile_time) {
+                                work.push(crate::types::subst::subst(self.s, f.ty, entity, &args));
                             }
                         }
-                        Ok(true)
+                        (EntityKind::Enum, Header::Enum(h)) => {
+                            for p in h.variants.iter().flat_map(|v| v.payload.iter().copied()) {
+                                work.push(crate::types::subst::subst(self.s, p, entity, &args));
+                            }
+                        }
+                        _ => return Ok(false),
                     }
-                    _ => Ok(false),
                 }
+                _ => return Ok(false),
             }
-            _ => Ok(false),
-        };
-        visited.pop();
-        res
+        }
+        Ok(true)
     }
 
     /// Resolves a signature parameter or return `TypeId` against bound extension and call arguments, folding
@@ -5321,13 +5299,51 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// Folds `n`, falling back to an implicit DIL VM `Comptime` entity when `Folder` hits `Problem::NeedsVm`
+    /// in a concrete, env-free position (e.g. `[{ for ... }]f32` or `FixedArray(i32, 1.5.to(usize, .clamp))`).
+    pub(crate) fn fold_or_vm(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let saved_problems = self.problems.len();
+        match self.fold(env, n) {
+            Ok(v) => Ok(v),
+            Err(Stop::Failed)
+                if !self.generic
+                    && env.vars.is_empty()
+                    && self.s.workspace.core != Some(self.s.sources.get(env.file).package)
+                    && self.problems.len() > saved_problems
+                    && self.problems[saved_problems..]
+                        .iter()
+                        .all(|p| matches!(p.problem, Problem::NeedsVm)) =>
+            {
+                let cid = self
+                    .s
+                    .entities
+                    .get_or_create_implicit_comptime(self.stages, env.file, n);
+                match self.computed(cid) {
+                    Ok(Some(v)) => {
+                        self.problems.truncate(saved_problems);
+                        if let Some(ty) = self.s.sides.get(&env.file).and_then(|s| s.ty(n)) {
+                            self.last_expr_ty = Some(ty);
+                        }
+                        Ok(v.clone())
+                    }
+                    Err(Stop::Wait(k)) => {
+                        self.problems.truncate(saved_problems);
+                        Err(Stop::Wait(k))
+                    }
+                    Ok(None) | Err(Stop::Failed) | Err(Stop::Generic) => Err(Stop::Failed),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// `[N]T` -> `FixedArray(T, N)`.
     fn fold_array_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         self.ensure_trusted_declared()?;
         let tree = self.tree(env.file);
         let len_node = tree.child(n, 0);
         let elem_node = tree.child(n, 1);
-        let len_v = match self.fold(env, len_node) {
+        let len_v = match self.fold_or_vm(env, len_node) {
             Ok(v) => v,
             Err(Stop::Generic) if self.allow_infer => CtValue::Param {
                 owner: EntityId::INVALID,

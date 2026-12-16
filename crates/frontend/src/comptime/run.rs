@@ -279,83 +279,96 @@ struct Pending {
 fn write_type_record(
     s: &Session,
     stages: &Stages,
-    ty: TypeId,
+    root: TypeId,
     pending: &mut Pending,
 ) -> Result<usize, NoRecord> {
     use crate::lower::typeinfo::{build_type_detail_ct, type_info_ct};
     use crate::types::layout::{SizeStop, type_summary};
-    let at = s.vm.type_value(ty);
-    // (a type that refers to itself finds itself pending)
-    if pending.types.contains(&ty) || s.vm.written_records().contains(&ty) {
-        return Ok(at);
+    let root_at = s.vm.type_value(root);
+    if pending.types.contains(&root) || s.vm.written_records().contains(&root) {
+        return Ok(root_at);
     }
     let missing = || NoRecord::Failed("`core.reflection` is missing a type record's parts".into());
-    let size_stop = |stop: SizeStop| match stop {
-        SizeStop::Wait(key) => NoRecord::Wait(key),
-        _ => NoRecord::Failed(format!("no type record for {}", crate::types::display::name(s, ty))),
-    };
-    let summary = type_summary(s, stages, ty).map_err(size_stop)?;
     let option = s.well_known.option.ok_or_else(missing)?;
     let some_index = match s.entities.header(option) {
         Some(Header::Enum(h)) => h.variants.iter().position(|v| !v.payload.is_empty()).unwrap_or(1) as u32,
         _ => return Err(missing()),
     };
     let none = CtValue::Variant { ty: option, index: 1 - some_index };
-    let some = |at: usize| CtValue::VariantOf { ty: option, index: some_index, payload: std::sync::Arc::from([CtValue::Ptr(CtPtr::Vm(at))]) };
+    let some = |at: usize| CtValue::VariantOf {
+        ty: option,
+        index: some_index,
+        payload: std::sync::Arc::from([CtValue::Ptr(CtPtr::Vm(at))]),
+    };
     let info_ty = s.entities.nominal_type(reflection_entity(s, "TypeInfo").ok_or_else(missing)?, &s.types);
+    let detail_ty = s.entities.nominal_type(reflection_entity(s, "TypeDetail").ok_or_else(missing)?, &s.types);
+    let type_kind = s.well_known.type_kind.ok_or_else(missing)?;
+    let float_format = s.well_known.float_format.ok_or_else(missing)?;
 
     let vm = s.vm.vm();
     let mut writer = Writer::new(s, stages, vm, s.vm.host_built(), true);
+    let root_size_stop = |stop: SizeStop| match stop {
+        SizeStop::Wait(key) => NoRecord::Wait(key),
+        _ => NoRecord::Failed(format!("no type record for {}", crate::types::display::name(s, root))),
+    };
     // the record types' own layouts may not be computed yet
-    let detail_ty = s.entities.nominal_type(reflection_entity(s, "TypeDetail").ok_or_else(missing)?, &s.types);
     for record_ty in [info_ty, detail_ty] {
-        writer.sizer().ir(record_ty).map_err(size_stop)?;
+        writer.sizer().ir(record_ty).map_err(root_size_stop)?;
     }
     let info_ir = writer.ir_type(info_ty).map_err(NoRecord::Failed)?;
     if writer.ir_layout(info_ir).map_err(NoRecord::Failed)?.0 > TYPE_RECORD_SIZE {
         return Err(NoRecord::Failed("`TypeInfo` has outgrown the memory kept for a record".into()));
     }
-    pending.types.insert(ty);
 
-    let mut detail = none.clone();
-    if s.build.info_level == InfoLevel::Full {
-        let mut child_stop = None;
-        let built = build_type_detail_ct(s, stages, ty, |child| match write_type_record(s, stages, child, pending) {
-            Ok(at) => Ok(CtValue::Ptr(CtPtr::Vm(at))),
-            Err(stop) => {
-                child_stop = Some(stop);
-                Err(SizeStop::Unsized(crate::types::layout::Unsized::Error, None))
-            }
-        });
-        if let Some(stop) = child_stop {
-            return Err(stop);
+    let mut work = Vec::with_capacity(8);
+    work.push(root);
+    while let Some(ty) = work.pop() {
+        // (a type that refers to itself finds itself pending)
+        if pending.types.contains(&ty) || s.vm.written_records().contains(&ty) {
+            continue;
         }
-        match built {
-            Ok(Some(value)) => {
-                let shared = s.vm.type_details().get(&value).map(|at| *at);
-                let at = match shared.or_else(|| pending.details.iter().find(|(v, _)| *v == value).map(|&(_, at)| at)) {
-                    Some(at) => at,
-                    None => {
-                        let at = writer.alloc_value(detail_ty).map_err(NoRecord::Failed)?;
-                        writer.store(at, detail_ty, &value).map_err(NoRecord::Failed)?;
-                        pending.details.push((value, at));
-                        at
-                    }
-                };
-                detail = some(at);
+        let size_stop = |stop: SizeStop| match stop {
+            SizeStop::Wait(key) => NoRecord::Wait(key),
+            _ => NoRecord::Failed(format!("no type record for {}", crate::types::display::name(s, ty))),
+        };
+        let summary = type_summary(s, stages, ty).map_err(size_stop)?;
+        let at = s.vm.type_value(ty);
+        pending.types.insert(ty);
+
+        let mut detail = none.clone();
+        if s.build.info_level == InfoLevel::Full {
+            let built = build_type_detail_ct(s, stages, ty, |child| {
+                let child_at = s.vm.type_value(child);
+                if !pending.types.contains(&child) && !s.vm.written_records().contains(&child) {
+                    work.push(child);
+                }
+                Ok(CtValue::Ptr(CtPtr::Vm(child_at)))
+            });
+            match built {
+                Ok(Some(value)) => {
+                    let shared = s.vm.type_details().get(&value).map(|at| *at);
+                    let detail_at = match shared.or_else(|| pending.details.iter().find(|(v, _)| *v == value).map(|&(_, at)| at)) {
+                        Some(at) => at,
+                        None => {
+                            let at = writer.alloc_value(detail_ty).map_err(NoRecord::Failed)?;
+                            writer.store(at, detail_ty, &value).map_err(NoRecord::Failed)?;
+                            pending.details.push((value, at));
+                            at
+                        }
+                    };
+                    detail = some(detail_at);
+                }
+                Ok(None) => {}
+                Err(SizeStop::Wait(key)) => return Err(NoRecord::Wait(key)),
+                Err(_) => {}
             }
-            Ok(None) => {}
-            Err(SizeStop::Wait(key)) => return Err(NoRecord::Wait(key)),
-            Err(_) => {}
         }
+        let value = type_info_ct(s, ty, &summary, type_kind, float_format, detail);
+        writer.store(at, info_ty, &value).map_err(NoRecord::Failed)?;
     }
-    let type_kind = s.well_known.type_kind.ok_or_else(missing)?;
-    let float_format = s.well_known.float_format.ok_or_else(missing)?;
-    let value = type_info_ct(s, ty, &summary, type_kind, float_format, detail);
-    writer.store(at, info_ty, &value).map_err(NoRecord::Failed)?;
     // the records live as long as the VM
     writer.allocs.clear();
-    Ok(at)
+    Ok(root_at)
 }
 
 /// Fast zero-`Arc` string writer for comptime host intrinsics (`Token.text`, `Code.text`, `TokenStream.text`):
