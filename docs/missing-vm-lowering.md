@@ -32,7 +32,7 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 - [x] **Automatic last-use `@drop`, recursive drop glue, `@drop(.explicit)` linear types, move-aware `defer`, and structural `Copy`/`Move` marker traits** (`desugar/drops.rs`, `lower/typeinfo.rs`, `check/modes.rs`, `core/marker.dk`, `std/box.dk`)
 
 ### Patterns & Control Flow Edge Cases
-- [ ] **Mutable `inout x` pattern bindings** (`crates/frontend/src/desugar/pattern.rs:25`)
+- [x] **Mutable `inout x` pattern bindings** (`match p { Pair.{ x = inout a, .. } => { a += 1 } }`, `crates/frontend/src/desugar/pattern.rs`)
 - [x] **Binding or-patterns (`a(x) | b(x)`)** (`crates/frontend/src/desugar/pattern.rs`)
 - [x] **Refutable `for` loop patterns** (`for .some(x) in items { ... }` in both iterator and counted/indexed loops, `crates/frontend/src/desugar/control.rs`)
 - [x] **Float pattern literals & float range patterns** (`match x { -2.5 => ..., 0.0..=1.0 => ... }`, `crates/frontend/src/desugar/pattern.rs`, `crates/frontend/src/lower/expr.rs`)
@@ -57,7 +57,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [ ] **`Fmt.{int, float, quoted, typeName, stringWrite}`** (`crates/frontend/src/stdlib/core/fmt.dk:213-303`, `crates/frontend/src/stdlib/std/string.dk:136`)
 - [ ] **`Interp.writeTo`** (`crates/frontend/src/stdlib/core/fmt.dk:197`)
 - [x] **Stdout/Stderr I/O** (`std.io.{ stdoutWriter, stderrWriter, fdWriter }` in `crates/frontend/src/stdlib/std/io.dk`)
-- [ ] **Runtime `Loc.{of, file, line, col}`** (wired on comptime VM host; missing runtime lowering)
+- [x] **Runtime `Loc.{of, file, line, col}`** (implemented via static location tables in `crates/frontend/src/lower/loc.rs`)
 
 ### Reflection, Dyn & KeyPath
 - [x] **Runtime `Type.info` & `VTable.info`** (flat hot/cold `TypeInfo` schema, `TypeFlags`, static rodata `intern_type_info` in `lower/typeinfo.rs`, and scalar/flag `TypeInfoField` fast-path in `lower/expr.rs:1595-1693`)

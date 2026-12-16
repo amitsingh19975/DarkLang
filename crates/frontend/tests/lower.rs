@@ -9207,3 +9207,25 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(42));
 }
+
+#[test]
+fn inout_pattern_bindings_mutate_struct_fields_in_place() {
+    let src = r#"
+Pair :: struct { x: i64, y: i64 }
+
+main :: fn() -> i64 {
+    p := Pair.{ x = 10, y = 20 }
+    match p {
+        Pair.{ x = inout a, y = b } => {
+            a += b
+        }
+    }
+    if p is Pair.{ x = inout c, y = _ } {
+        c *= 2
+    }
+    // p.x = (10 + 20) * 2 = 60, p.y = 20 -> 80
+    return p.x + p.y
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(80));
+}

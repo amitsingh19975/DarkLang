@@ -13,6 +13,21 @@ use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::ty::Type;
 
 impl<'a> Desugarer<'a> {
+    /// Whether `v` is an addressable projection rooted in a local or parameter so `Kind::AddrOf(v)`
+    /// yields a mutable pointer into the matched scrutinee.
+    fn is_addressable_pattern_value(&self, mut v: CoreId) -> bool {
+        loop {
+            match &self.nodes[v.0 as usize].kind {
+                Kind::Local(_) | Kind::Param(_) => return true,
+                Kind::Field { base, .. }
+                | Kind::Element { base, .. }
+                | Kind::ArrayIndex { base, .. }
+                | Kind::ArrayElem { base, .. } => v = *base,
+                _ => return false,
+            }
+        }
+    }
+
     /// What matching `p` against `value` (a value of `ty`, read again for each test: a local or a part of one) tests and
     /// binds.
     pub(super) fn pattern(&mut self, p: NodeId, value: CoreId, ty: TypeId, out: &mut Tests) -> Result<(), String> {
@@ -21,10 +36,27 @@ impl<'a> Desugarer<'a> {
         match t.kind(p) {
             K::Wildcard => Ok(()),
             K::PatBind => {
-                if t.kind(t.child(p, 0)) != K::None {
-                    return Err(self.not_yet(p, "a binding with a mode (`inout x`)"));
-                }
+                let mode_node = t.child(p, 0);
                 let bty = self.side.ty(p).unwrap_or(ty);
+                if t.kind(mode_node) != K::None {
+                    let is_inout = t
+                        .token(mode_node)
+                        .is_some_and(|at| self.tokens.get_token_text(at).as_ref() == "inout");
+                    if is_inout && self.is_addressable_pattern_value(value) {
+                        let ptr_ty = self.s.types.intern(Type::Ptr { pointee: bty });
+                        let addr = self.node(Kind::AddrOf(value), ptr_ty, p);
+                        let ptr_local = self.hidden(p, ptr_ty, false);
+                        out.binds.push((ptr_local, addr));
+                        self.ref_locals.push((self.current_scope, p, ptr_local, bty));
+                        return Ok(());
+                    }
+                    let local = self.local(p, bty);
+                    if is_inout {
+                        self.locals[local.0 as usize].assigned = true;
+                    }
+                    out.binds.push((local, value));
+                    return Ok(());
+                }
                 let local = self.local(p, bty);
                 out.binds.push((local, value));
                 Ok(())
