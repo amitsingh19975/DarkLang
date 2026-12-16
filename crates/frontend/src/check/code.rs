@@ -213,11 +213,24 @@ impl<'a> Checker<'a> {
         let expr = self.tree.child(n, 0);
         self.ensure_base_env();
         let env = self.env();
-        let (res, problems, emitted, folded_ty) = {
+        let (res, problems, emitted, mut folded_ty) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             let res = folder.fold(&env, expr);
             (res, folder.problems, folder.emitted_diags, folder.last_expr_ty)
+        };
+        let res = match res {
+            Err(Stop::Failed) => match self.try_eval_ct_on_vm(expr, &problems) {
+                Ok(Some((v, ty))) => {
+                    if ty.is_some() {
+                        folded_ty = ty;
+                    }
+                    Ok(v)
+                }
+                Ok(None) => Err(Stop::Failed),
+                Err(key) => Err(Stop::Wait(key)),
+            },
+            other => other,
         };
         match res {
             Ok(CtValue::Code(code)) => {
@@ -495,11 +508,19 @@ impl<'a> Checker<'a> {
                 || self.extension.is_some_and(|x| {
                     matches!(self.s.entities.header(x), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
                 }));
-        let (scrutinee_res, emitted) = {
+        let (scrutinee_res, scrutinee_problems, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             let res = folder.fold(&env, scrutinee_node);
-            (res, folder.emitted_diags)
+            (res, folder.problems, folder.emitted_diags)
+        };
+        let scrutinee_res = match scrutinee_res {
+            Err(Stop::Failed) if !generic => match self.try_eval_ct_on_vm(scrutinee_node, &scrutinee_problems) {
+                Ok(Some((v, _))) => Ok(v),
+                Ok(None) => Err(Stop::Failed),
+                Err(key) => Err(Stop::Wait(key)),
+            },
+            other => other,
         };
         if !matches!(scrutinee_res, Err(Stop::Wait(_))) {
             self.drain_emitted_diags(scrutinee_node, emitted);
@@ -758,12 +779,20 @@ impl<'a> Checker<'a> {
                     matches!(self.s.entities.header(x), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
                 }));
         let mut env = self.env();
-        let (val_res, emitted, escape) = {
+        let (val_res, val_problems, emitted, escape) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = generic;
             folder.allow_ct_escape = true;
             let res = folder.fold(&env, expr_node);
-            (res, folder.emitted_diags, folder.ct_escape)
+            (res, folder.problems, folder.emitted_diags, folder.ct_escape)
+        };
+        let val_res = match val_res {
+            Err(Stop::Failed) if !generic => match self.try_eval_ct_on_vm(expr_node, &val_problems) {
+                Ok(Some((v, _))) => Ok(v),
+                Ok(None) => Err(Stop::Failed),
+                Err(key) => Err(Stop::Wait(key)),
+            },
+            other => other,
         };
         if !matches!(val_res, Err(Stop::Wait(_))) {
             self.drain_emitted_diags(expr_node, emitted);
@@ -960,42 +989,27 @@ impl<'a> Checker<'a> {
                 return Visit::Done(self.unit());
             }
             Err(_) => {
-                let in_core = self.s.workspace.core == Some(self.s.sources.get(self.walk.file).package);
-                if !generic
-                    && !in_core
-                    && !problems.is_empty()
-                    && problems.iter().all(|p| matches!(p.problem, crate::comptime::fold::Problem::NeedsVm))
-                    && !self.expr_refs_enclosing_local_or_run_param(value)
-                {
-                    let of = self.instance.clone().unwrap_or_else(|| {
-                        std::sync::Arc::new(crate::units::entity::InstanceOf {
-                            f: self.me,
-                            binders: Box::new([]),
-                            const_binders: Box::new([]),
-                            ext: Box::new([]),
-                            run: None,
-                        })
-                    });
-                    let cid = self.s.entities.get_or_create_run_instance(self.stages, &of, value);
-                    self.s.entities.mark_implicit_comptime(cid);
-                    match self.stages.check_stage(
-                        crate::units::UnitId::Entity(cid),
-                        crate::units::EntityStage::Runnable,
-                    ) {
-                        Err(Some(key)) => return Visit::Wait(key),
-                        Ok(()) => {
-                            if let Some(v) = self.s.comptime.get(&cid) {
-                                if let Some(ty) =
-                                    self.s.instance_sides.get(&cid).and_then(|side| side.ty(value))
-                                {
-                                    folded_ty = Some(ty);
-                                }
-                                v.clone()
-                            } else {
+                if !generic {
+                    match self.try_eval_ct_on_vm(value, &problems) {
+                        Err(key) => return Visit::Wait(key),
+                        Ok(Some((v, ty))) => {
+                            if ty.is_some() {
+                                folded_ty = ty;
+                            }
+                            v
+                        }
+                        Ok(None) => {
+                            if !problems.is_empty() {
                                 return self.report_fold_errors(value, problems);
                             }
+                            return self.report(
+                                value,
+                                Problem::Arguments(
+                                    "constant declaration `::` requires a compile-time value (use `:=` for a runtime binding)"
+                                        .into(),
+                                ),
+                            );
                         }
-                        Err(None) => return self.report_fold_errors(value, problems),
                     }
                 } else if !problems.is_empty() {
                     return self.report_fold_errors(value, problems);
@@ -1043,6 +1057,55 @@ impl<'a> Checker<'a> {
         }
         self.side.set_expansion(n, ExpandedCode::Empty);
         Visit::Done(resolved)
+    }
+
+    /// Evaluates a compile-time expression inside a checked body on the DIL VM when `Folder` returned
+    /// only `Problem::NeedsVm` and `expr` does not reference enclosing runtime locals/parameters.
+    pub(super) fn try_eval_ct_on_vm(
+        &mut self,
+        expr: NodeId,
+        problems: &[crate::comptime::fold::Located],
+    ) -> Result<Option<(CtValue, Option<TypeId>)>, crate::units::Key> {
+        let in_core = self.s.workspace.core == Some(self.s.sources.get(self.walk.file).package);
+        if in_core
+            || problems.is_empty()
+            || !problems
+                .iter()
+                .all(|p| matches!(p.problem, crate::comptime::fold::Problem::NeedsVm))
+            || self.expr_refs_enclosing_local_or_run_param(expr)
+        {
+            return Ok(None);
+        }
+        let of = self.instance.clone().unwrap_or_else(|| {
+            std::sync::Arc::new(crate::units::entity::InstanceOf {
+                f: self.me,
+                binders: Box::new([]),
+                const_binders: Box::new([]),
+                ext: Box::new([]),
+                run: None,
+            })
+        });
+        let cid = self.s.entities.get_or_create_run_instance(self.stages, &of, expr);
+        self.s.entities.mark_implicit_comptime(cid);
+        match self.stages.check_stage(
+            crate::units::UnitId::Entity(cid),
+            crate::units::EntityStage::Runnable,
+        ) {
+            Err(Some(key)) => Err(key),
+            Ok(()) => {
+                if let Some(v) = self.s.comptime.get(&cid) {
+                    let ty = self
+                        .s
+                        .instance_sides
+                        .get(&cid)
+                        .and_then(|side| side.ty(expr));
+                    Ok(Some((v.clone(), ty)))
+                } else {
+                    Ok(None)
+                }
+            }
+            Err(None) => Ok(None),
+        }
     }
 
     /// Whether `expr` references a local variable declared outside `expr` (in this function) or a runtime

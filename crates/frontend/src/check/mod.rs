@@ -2770,7 +2770,7 @@ impl<'a> Checker<'a> {
         }));
         let mut env = self.env();
         let env_mark = env.vars.len();
-        let (folded, emitted) = {
+        let (folded, cond_problems, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             folder.silent = true;
@@ -2779,7 +2779,17 @@ impl<'a> Checker<'a> {
             } else {
                 folder.fold(&env, cond)
             };
-            (res, folder.emitted_diags)
+            (res, folder.problems, folder.emitted_diags)
+        };
+        let folded = match folded {
+            Err(crate::comptime::fold::Stop::Failed) if !generic => {
+                match self.try_eval_ct_on_vm(cond, &cond_problems) {
+                    Ok(Some((v, _))) => Ok(v),
+                    Ok(None) => Err(crate::comptime::fold::Stop::Failed),
+                    Err(key) => Err(crate::comptime::fold::Stop::Wait(key)),
+                }
+            }
+            other => other,
         };
         if !matches!(folded, Err(crate::comptime::fold::Stop::Wait(_))) {
             self.drain_emitted_diags(cond, emitted);

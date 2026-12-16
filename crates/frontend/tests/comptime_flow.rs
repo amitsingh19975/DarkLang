@@ -851,3 +851,61 @@ main :: fn() -> i64 {
     // a.len() = 6, b.len() = 4, a[5] = 6, b[3] = 40 -> 56
     assert_eq!(out, Value::Int(56));
 }
+
+#[test]
+fn vm_executes_within_enum_discriminants_ct_if_and_ct_match() {
+    let src = r#"
+Small :: i64 within {
+    lo: i64 = 1
+    while lo < 4 { lo = lo + 1 }
+    lo
+}..={
+    hi: i64 = 0
+    for i in 1i64..=5 { hi = hi + i }
+    hi
+}
+
+Status :: enum {
+    ok = {
+        s: i64 = 0
+        for i in 1i64..=4 { s = s + i }
+        s
+    },
+    warn = (10.5 + 9.5).to(i64, .clamp),
+}
+
+pickBranch :: fn($N: i64) -> i64 {
+    #if ({
+        s: i64 = 0
+        k: i64 = 1
+        while k <= N {
+            s = s + k
+            k = k + 1
+        }
+        s > 10
+    }) {
+        return 100
+    } else {
+        return 1
+    }
+}
+
+main :: fn() -> i64 {
+    v: Small = 10
+    a := pickBranch(5)
+    b := pickBranch(3)
+    m := #match ({
+        x: i64 = 1
+        while x < 4 { x = x + 1 }
+        x
+    }) {
+        4 => 7i64,
+        _ => 0i64,
+    }
+    return v.to(i64) + Status.ok.tag().to(i64) + Status.warn.tag().to(i64) + a + b + m
+}
+"#;
+    let out = run_main(src).unwrap();
+    // v=10, ok=10, warn=20, a=100, b=1, m=7 -> 148
+    assert_eq!(out, Value::Int(148));
+}

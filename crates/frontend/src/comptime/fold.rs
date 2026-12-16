@@ -5252,8 +5252,8 @@ impl<'a> Folder<'a> {
             return self.bad(env, range_node, "a range (`lo..=hi` or `lo..hi`)");
         };
         let base_ty = self.ty(env, base_node)?;
-        let lo_val = self.fold(env, tree.child(range_node, 0))?;
-        let hi_val = self.fold(env, tree.child(range_node, 1))?;
+        let lo_val = self.fold_or_vm(env, tree.child(range_node, 0))?;
+        let hi_val = self.fold_or_vm(env, tree.child(range_node, 1))?;
         let norm_bound = |v: CtValue| -> CtValue {
             match v {
                 CtValue::Type(p) if matches!(self.s.types.get(p), Type::Param { .. }) => {
@@ -5302,8 +5302,23 @@ impl<'a> Folder<'a> {
     /// Folds `n`, falling back to an implicit DIL VM `Comptime` entity when `Folder` hits `Problem::NeedsVm`
     /// in a concrete, env-free position (e.g. `[{ for ... }]f32` or `FixedArray(i32, 1.5.to(usize, .clamp))`).
     pub(crate) fn fold_or_vm(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        self.fold_expected_or_vm(env, n, None)
+    }
+
+    /// Folds `n` with an optional expected type, falling back to an implicit DIL VM `Comptime` entity when
+    /// `Folder` hits `Problem::NeedsVm` in a concrete, env-free position.
+    pub(crate) fn fold_expected_or_vm(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<CtValue, Stop> {
         let saved_problems = self.problems.len();
-        match self.fold(env, n) {
+        let res = match expected {
+            Some(ty) => self.fold_expected(env, n, Some(ty)),
+            None => self.fold(env, n),
+        };
+        match res {
             Ok(v) => Ok(v),
             Err(Stop::Failed)
                 if !self.generic
@@ -5435,7 +5450,7 @@ impl<'a> Folder<'a> {
             if self.tree(env.file).kind(dim_node) == K::DynDim {
                 dims.push(CtValue::Int(-1));
             } else {
-                match self.fold(env, dim_node)? {
+                match self.fold_or_vm(env, dim_node)? {
                     CtValue::Int(d) if d >= -1 => dims.push(CtValue::Int(d)),
                     v @ CtValue::Param { .. } => dims.push(v),
                     CtValue::Type(t) if matches!(self.s.types.get(t), Type::Param { .. }) => {

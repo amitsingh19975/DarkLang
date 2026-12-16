@@ -3964,7 +3964,7 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
             // the tag is the value
             None => {
                 let value = match written {
-                    Some(d) => match f.fold(&env, d) {
+                    Some(d) => match f.fold_or_vm(&env, d) {
                         Ok(CtValue::Int(i)) => Some(i),
                         Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
                         // `b = .a`: another name for a variant (section 39), not read here
@@ -3986,7 +3986,7 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
                 }
                 let kind = backing_kind(f.s, backing);
                 let value = match written {
-                    Some(d) => match f.fold_expected(&env, d, Some(backing)) {
+                    Some(d) => match f.fold_expected_or_vm(&env, d, Some(backing)) {
                         Ok(value) if kind.takes(&value) => Some(value),
                         Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
                         _ => {
