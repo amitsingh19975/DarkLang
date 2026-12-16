@@ -45,7 +45,7 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 - [ ] **Default arguments in indirect partial calls** (`crates/frontend/src/desugar/expr.rs:1542`)
 - [ ] **Runtime `KeyPath` into `@repr(packed)` structs** (`crates/frontend/src/lower/expr.rs:3683`)
 - [x] **`f128` in constant slices, `assert`, and `Dyn` ABI** (`crates/frontend/src/lower/constant.rs`, `crates/frontend/src/lower/expr.rs`, `crates/frontend/src/lower/dyn_.rs`)
-- [ ] **Runtime `#code` quotes & `#run` inside `#code`** (`crates/frontend/src/lower/expr.rs:506`, `crates/frontend/src/desugar/expr.rs:590`)
+- [ ] **`#run` inside `#code`** (`crates/frontend/src/desugar/expr.rs`) *(runtime `#code` is intentionally unsupported — `#code` is compile-time only)*
 - [ ] **Custom `fn.syntax` (`Builds::Itself`)**, `NodeKind::Capture` (`e#name`), `NodeKind::Directive`, `NodeKind::Attributed`, and `#known` (`K::HashName` only lowers `#loc` to dummy `0` at `crates/frontend/src/desugar/expr.rs:504`)
 
 ---
@@ -64,7 +64,8 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] **Runtime `Type.info` & `VTable.info`** (flat hot/cold `TypeInfo` schema, `TypeFlags`, static rodata `intern_type_info` in `lower/typeinfo.rs`, and scalar/flag `TypeInfoField` fast-path in `lower/expr.rs:1595-1693`)
 - [x] **`Witness.dropFn`** (`crates/frontend/src/stdlib/std/core/dyn.dk:62`, wired through `Kind::DropFn` + `lower_drop_fn` in `lower/typeinfo.rs`)
 - [x] **`KeyPath.info` and `FieldPath.info`** (`std/core/keypath.dk`, `lower/typeinfo.rs::build_keypath_member_ct`, `comptime/fold.rs`, `desugar/expr.rs`, `lower/expr.rs`)
-- [ ] **`Member.ident`, `Variant.ident`, `Param.ident`, `Type.fn_params`, `Type.fn_result`** (`crates/frontend/src/stdlib/core/reflection.dk:275-297`)
+- [x] **`Type.fn_params`, `Type.fn_result`** (`std/core/reflection.dk`, `session.rs`, `comptime/fold.rs`)
+- [ ] **`Member.ident`, `Variant.ident`, `Param.ident`** (`crates/frontend/src/stdlib/std/core/reflection.dk`)
 
 ### Procedural Traits, Syntax, Meta & Build
 - [ ] **`Requires.*`** procedural trait bindings (`crates/frontend/src/stdlib/core/trait.dk:26-49`)
@@ -91,7 +92,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
   - [x] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write` (both thin pointers and synthesized VM closure wrappers in `crates/frontend/src/comptime/run.rs` + `fold.rs`)
   - [ ] Wide integers > 128 bits in `Reader::read`
   - [ ] `Type::SomeFn` in `Reader`/`Writer`
-  - [ ] `write_value_into_arena` support for `MemRef`, `Fn`, `SomeFn`, `Type`, and `Union`
+  - [x] `write_value_into_arena` support for `MemRef`, `Fn`, `Type`, and `Union` (`crates/frontend/src/comptime/run.rs`)
 
 ---
 

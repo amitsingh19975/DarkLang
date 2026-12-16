@@ -941,6 +941,7 @@ main :: fn() -> i64 {
 fn vm_marshals_comptime_arena_pointer_across_vm_calls() {
     let src = r#"
 use std.core.ptr.{ Ptr }
+use std.core.reflection
 
 @extern(name = "malloc")
 @contextless
@@ -1122,4 +1123,45 @@ main :: fn() -> i64 {
 "#;
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(49));
+}
+
+#[test]
+fn fn_type_params_result_and_union_arena_snapshot() {
+    let src = r#"
+use std.core.ptr.{ Ptr }
+use std.core.reflection
+
+@extern(name = "malloc")
+@contextless
+malloc :: fn(bytes: usize) -> Ptr(u8)
+
+F :: (fn(i64, bool, i64) -> i64)
+
+pick :: fn(a: i64, flag: bool, b: i64) -> i64 = if flag { a + b } else { a - b }
+
+Bits :: union {
+    asI64: i64,
+    asU64: u64,
+}
+
+makeUnionPtr :: fn(v: i64) -> Ptr(Bits) {
+    p := unsafe { malloc(16).cast(Bits) }
+    unsafe { p.write(Bits.{ asI64 = v }) }
+    return p
+}
+
+readUnionPtr :: fn(p: Ptr(Bits)) -> i64 = unsafe { p.read().asI64 }
+
+U_PTR :: makeUnionPtr(55)
+U_VAL :: readUnionPtr(U_PTR)
+
+main :: fn() -> i64 {
+    args: F.Params = (12, true, 10)
+    res: F.Result = pick(...args)
+    // 22 + 55 = 77
+    return res + U_VAL
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(77));
 }

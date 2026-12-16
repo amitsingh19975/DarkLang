@@ -1592,7 +1592,24 @@ impl<'a> Folder<'a> {
                     for (m, ext_args) in &members {
                         let m_ent = *self.s.entities.get(*m);
                         let owner = m_ent.owner;
-                        let resolved = if m_ent.kind == EntityKind::Constant
+                        let resolved = if Some(*m) == self.s.well_known.type_fn_params {
+                            match self.s.types.get(t).clone() {
+                                Type::Fn { params, .. } | Type::SomeFn { params, .. } => {
+                                    CtValue::Type(self.s.types.intern(Type::Tuple {
+                                        elems: params,
+                                        names: Box::new([]),
+                                    }))
+                                }
+                                _ => return self.fail(env, n, Problem::NeedsVm),
+                            }
+                        } else if Some(*m) == self.s.well_known.type_fn_result {
+                            match self.s.types.get(t).clone() {
+                                Type::Fn { result, .. } | Type::SomeFn { result, .. } => {
+                                    CtValue::Type(result)
+                                }
+                                _ => return self.fail(env, n, Problem::NeedsVm),
+                            }
+                        } else if m_ent.kind == EntityKind::Constant
                             && let Some(ext) = owner
                             && !ext_args.is_empty()
                         {

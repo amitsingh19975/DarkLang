@@ -1377,10 +1377,21 @@ impl<'a> Reader<'a> {
             return Ok(());
         }
         match self.s.types.get(ty).clone() {
-            Type::Int { .. } | Type::Index { .. } | Type::Within { .. } | Type::Mask { .. } | Type::Float { .. } => {
-                self.write_raw_ir(at, ir, size, v)
-            }
+            Type::Int { .. }
+            | Type::Index { .. }
+            | Type::Within { .. }
+            | Type::Mask { .. }
+            | Type::Float { .. }
+            | Type::Type
+            | Type::Fn { .. } => self.write_raw_ir(at, ir, size, v),
             Type::Unit | Type::Never => Ok(()),
+            Type::MemRef { elem, .. } => {
+                let (ptr, len) = pointer_and_length(v).ok_or_else(|| "expected memref value in VM".to_owned())?;
+                if len < 0 {
+                    return Err(format!("compile-time memref has negative length {len}"));
+                }
+                self.write_slice_into_arena(at, ir, elem, ptr as u64 as usize, len as usize)
+            }
             Type::Ptr { pointee } => {
                 let addr = v.int()? as u64 as usize;
                 if addr != 0 {
@@ -1561,6 +1572,7 @@ impl<'a> Reader<'a> {
                             }
                         }
                     }
+                    (EntityKind::Union, Some(Header::Record(_))) => self.write_raw_ir(at, ir, size, v),
                     _ => Err(format!(
                         "`{}` cannot be snapshotted into compile-time constant memory",
                         crate::types::display::name(self.s, ty)

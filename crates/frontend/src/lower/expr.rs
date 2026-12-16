@@ -1130,7 +1130,13 @@ impl<'a> FnCx<'a> {
         qidx: u32,
     ) -> Result<Option<Value>, String> {
         if !lw.reuse {
-            return Err(self.not_yet(at, "a `#code { ... }` quote at runtime"));
+            let tree = self.s.sources.tree(self.file);
+            let loc = if at.index() < tree.len() {
+                super::place(self.s, self.file, tree.span(at).start_index())
+            } else {
+                "in expanded code".into()
+            };
+            return Err(format!("`#code {{ ... }}` is compile-time only and cannot be used at runtime ({loc})"));
         }
         let q = &self.core.ct_quotes[qidx as usize];
         let q_file = q.file;
