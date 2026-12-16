@@ -1279,11 +1279,20 @@ impl<'a> FnCx<'a> {
                         .expect("counter load"),
                     _ => unreachable!(),
                 };
-                let pred = match (c.inclusive, signed) {
-                    (false, true) => IntPredicate::Slt,
-                    (false, false) => IntPredicate::Ult,
-                    (true, true) => IntPredicate::Sle,
-                    (true, false) => IntPredicate::Ule,
+                let pred = if c.step < 0 {
+                    match (c.inclusive, signed) {
+                        (false, true) => IntPredicate::Sgt,
+                        (false, false) => IntPredicate::Ugt,
+                        (true, true) => IntPredicate::Sge,
+                        (true, false) => IntPredicate::Uge,
+                    }
+                } else {
+                    match (c.inclusive, signed) {
+                        (false, true) => IntPredicate::Slt,
+                        (false, false) => IntPredicate::Ult,
+                        (true, true) => IntPredicate::Sle,
+                        (true, false) => IntPredicate::Ule,
+                    }
                 };
                 b.cmpi(pred, cur, end)
             }

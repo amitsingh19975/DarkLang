@@ -92,19 +92,27 @@ AxisSlice :: struct {
 }
 
 extend Range($T) where Integer(T) {
-    /// Attaches a positive step size (`a..b:step` or `(a..b).step(step)`).
+    /// Attaches a step size (`a..b:step` or `(a..b).step(step)`). Signed ranges may use negative steps.
     @inline(.always)
     step :: fn(self, by: T) -> Step(Self, T) {
-        assert(by > 0, "range step must be positive")
+        #if Signed(T) {
+            assert(by != 0, "range step must be non-zero")
+        } else {
+            assert(by > 0, "range step must be positive")
+        }
         return .{ range = self, step = by }
     }
 }
 
 extend RangeInclusive($T) where Integer(T) {
-    /// Attaches a positive step size (`a..=b:step` or `(a..=b).step(step)`).
+    /// Attaches a step size (`a..=b:step` or `(a..=b).step(step)`). Signed ranges may use negative steps.
     @inline(.always)
     step :: fn(self, by: T) -> Step(Self, T) {
-        assert(by > 0, "range step must be positive")
+        #if Signed(T) {
+            assert(by != 0, "range step must be non-zero")
+        } else {
+            assert(by > 0, "range step must be positive")
+        }
         return .{ range = self, step = by }
     }
 }
@@ -148,6 +156,22 @@ extend RangeToInclusive($T) where Integer(T) {
 extend Step(Range($T), T): Iterator, FastIterator where Integer(T) {
     @inline(.always)
     next :: fn(inout self) -> Option(T) {
+        #if Signed(T) {
+            if self.step < 0 {
+                if self.range.start > self.range.end {
+                    v := self.range.start
+                    rem := v -% self.range.end
+                    mag := 0 -% self.step
+                    if rem <= mag {
+                        self.range.start = self.range.end
+                    } else {
+                        self.range.start = v +% self.step
+                    }
+                    return .some(v)
+                }
+                return .none
+            }
+        }
         if self.range.start < self.range.end {
             v := self.range.start
             rem := self.range.end -% v
@@ -167,6 +191,19 @@ extend Step(Range($T), T): Iterator, FastIterator where Integer(T) {
         i := self.range.start
         end := self.range.end
         st := self.step
+        #if Signed(T) {
+            if st < 0 {
+                mag := 0 -% st
+                while i > end {
+                    acc = f(acc, i)
+                    if i -% end <= mag {
+                        break
+                    }
+                    i = i +% st
+                }
+                return acc
+            }
+        }
         while i < end {
             acc = f(acc, i)
             if end -% i <= st {
@@ -181,7 +218,25 @@ extend Step(Range($T), T): Iterator, FastIterator where Integer(T) {
 extend Step(RangeInclusive($T), T): Iterator, FastIterator where Integer(T) {
     @inline(.always)
     next :: fn(inout self) -> Option(T) {
-        if self.range.done || self.range.start > self.range.end {
+        if self.range.done {
+            return .none
+        }
+        #if Signed(T) {
+            if self.step < 0 {
+                if self.range.start < self.range.end {
+                    return .none
+                }
+                v := self.range.start
+                mag := 0 -% self.step
+                if v -% self.range.end < mag {
+                    self.range.done = true
+                } else {
+                    self.range.start = v +% self.step
+                }
+                return .some(v)
+            }
+        }
+        if self.range.start > self.range.end {
             return .none
         }
         v := self.range.start
@@ -195,13 +250,32 @@ extend Step(RangeInclusive($T), T): Iterator, FastIterator where Integer(T) {
 
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc {
-        if self.range.done || self.range.start > self.range.end {
+        if self.range.done {
             return init
         }
         acc := init
         i := self.range.start
         end := self.range.end
         st := self.step
+        #if Signed(T) {
+            if st < 0 {
+                if i < end {
+                    return init
+                }
+                mag := 0 -% st
+                while true {
+                    acc = f(acc, i)
+                    if i -% end < mag {
+                        break
+                    }
+                    i = i +% st
+                }
+                return acc
+            }
+        }
+        if i > end {
+            return init
+        }
         while true {
             acc = f(acc, i)
             if end -% i < st {

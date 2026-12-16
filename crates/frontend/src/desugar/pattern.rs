@@ -173,6 +173,7 @@ impl<'a> Desugarer<'a> {
                     None => Ok(self.node(Kind::BigInt(n), ty, n)),
                 }
             }
+            K::Real => Ok(self.node(Kind::Real(n), ty, n)),
             K::Prefix => match self.negative(n) {
                 Some(v) => Ok(self.node(Kind::Int(v), ty, n)),
                 None if t.nodes(n).next().is_some_and(|op| t.kind(op) == K::Int)
@@ -180,7 +181,23 @@ impl<'a> Desugarer<'a> {
                 {
                     Ok(self.node(Kind::BigInt(n), ty, n))
                 }
-                None => Err(self.not_yet(n, "a pattern value that is no integer or `bool` literal")),
+                None if t.nodes(n).next().is_some_and(|op| t.kind(op) == K::Real)
+                    && t.token(n).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.minus) =>
+                {
+                    let op = t.nodes(n).next().unwrap();
+                    let at = t.token(op).expect("a real literal's token");
+                    let r = self.tokens.value_store.get_real(&self.tokens.get_real_literal(at));
+                    let f = dark_lang_dil::vm::num::literal(
+                        dark_lang_dil::parser::ir::types::FloatKind::F64,
+                        &r.mantissa,
+                        &r.exponent,
+                        r.is_decimal,
+                    )
+                    .and_then(|v| v.float())
+                    .map_err(|_| self.not_yet(n, "a float literal that does not fit in f64"))?;
+                    Ok(self.node(Kind::Const(crate::comptime::value::CtValue::float(-f)), ty, n))
+                }
+                None => Err(self.not_yet(n, "a pattern value that is no integer, float, or `bool` literal")),
             },
             K::Bool => {
                 let at = t.token(n).expect("a literal's token");
@@ -196,7 +213,7 @@ impl<'a> Desugarer<'a> {
                 let text = self.s.stores.string_literals().get(self.tokens.get_string_literal(at));
                 Ok(self.node(Kind::Bytes(std::sync::Arc::from(text.as_bytes())), ty, n))
             }
-            _ => Err(self.not_yet(n, "a pattern value that is no integer, `bool`, or `str` literal")),
+            _ => Err(self.not_yet(n, "a pattern value that is no integer, float, `bool`, `char`, or `str` literal")),
         }
     }
 

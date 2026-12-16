@@ -331,12 +331,21 @@ impl<'a> Desugarer<'a> {
             let mut tests = Tests::default();
             self.pattern(pattern, x, elem, &mut tests)?;
             if !tests.conds.is_empty() {
-                return Err(self.not_yet(pattern, "a `for` pattern that can fail"));
+                let cond = self.all(&tests.conds, pattern);
+                let mut then_stmts: SmallVec<[CoreId; 4]> = SmallVec::new();
+                for (local, v) in tests.binds {
+                    then_stmts.push(self.node(Kind::Let { local, value: v }, unit, pattern));
+                }
+                then_stmts.push(self.clauses(n, rest, body, false)?);
+                let then_range = self.push_items(&then_stmts);
+                let then_blk = self.node(Kind::Block { stmts: then_range, value: None }, unit, n);
+                inner.push(self.node(Kind::If { cond, then: then_blk, otherwise: None }, unit, pattern));
+            } else {
+                for (local, v) in tests.binds {
+                    inner.push(self.node(Kind::Let { local, value: v }, unit, pattern));
+                }
+                inner.push(self.clauses(n, rest, body, false)?);
             }
-            for (local, v) in tests.binds {
-                inner.push(self.node(Kind::Let { local, value: v }, unit, pattern));
-            }
-            inner.push(self.clauses(n, rest, body, false)?);
             let inner_stmts = self.push_items(&inner);
             Ok::<_, String>(self.node(Kind::Block { stmts: inner_stmts, value: None }, unit, n))
         })();
@@ -568,7 +577,19 @@ impl<'a> Desugarer<'a> {
                     let mut tests = Tests::default();
                     self.pattern(pattern, x, elem, &mut tests)?;
                     if !tests.conds.is_empty() {
-                        return Err(self.not_yet(pattern, "a `for` pattern that can fail"));
+                        let cond = self.all(&tests.conds, pattern);
+                        let mut then_stmts: SmallVec<[CoreId; 4]> = SmallVec::new();
+                        for (local, v) in tests.binds {
+                            then_stmts.push(self.node(Kind::Let { local, value: v }, unit, pattern));
+                        }
+                        let body_res = self.clauses(n, rest, body, false);
+                        self.ref_locals.truncate(saved_refs);
+                        then_stmts.push(body_res?);
+                        let then_range = self.push_items(&then_stmts);
+                        let then_blk = self.node(Kind::Block { stmts: then_range, value: None }, unit, n);
+                        inner.push(self.node(Kind::If { cond, then: then_blk, otherwise: None }, unit, pattern));
+                        let inner_stmts = self.push_items(&inner);
+                        return Ok::<_, String>(self.node(Kind::Block { stmts: inner_stmts, value: None }, unit, n));
                     }
                     for (local, v) in tests.binds {
                         inner.push(self.node(Kind::Let { local, value: v }, unit, pattern));

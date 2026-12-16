@@ -22,10 +22,9 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 ## 1. Frontend Language Constructs (Unlowered / Partially Lowered)
 
 ### High-Impact Core Language
-- [ ] **Postfix `?` (error/option propagation)** and **half-open `a..` ranges** (`crates/frontend/src/desugar/expr.rs:2844`, `crates/frontend/src/check/data.rs:834`)
-- [ ] **`e else |err| { ... }` (`NodeKind::Else`)** error/option fallback expression (`crates/frontend/src/desugar/expr.rs:818`)
+- [x] **Error/option propagation `??` (`e ?? fallback`, `e ?? |err| { ... }`, `e ?? return ...`)** and **half-open / stepped ranges (`a..`, `..b`, `..`, `a..b:step`)** (`crates/frontend/src/desugar/pattern.rs`, `crates/frontend/src/stdlib/std/core/range.dk`)
 - [x] **Character literals `'a'` (`NodeKind::Char`) & 4-byte Unicode scalar `char` (`core/char.dk`)** (`u32 within 0..=0x10FFFF` transparent struct with 4-byte `Option(char)` niche, ASCII-to-`u8` fitting, char methods, `#match`/runtime char & range patterns)
-- [ ] **Runtime interpolated strings `f"..."`** (currently comptime VM only; runtime fails at `crates/frontend/src/lower/expr.rs:565`)
+- [ ] **Runtime interpolated strings `f"..."`** (currently comptime VM only; runtime fails at `crates/frontend/src/lower/expr.rs`)
 - [x] **Compile-time forms `#match` and `#for` (`BuiltinForm::CtMatch` / `CtFor`)** (implemented in `check/code.rs`, `comptime/code.rs`, `desugar/mod.rs`)
 - [x] **Standalone `fn.ir` functions** (`FuncBuilder::define_from_ir`, `lower/mod.rs`, `comptime/fold.rs` — supports plain, generic `$T: type`, and comptime VM)
 - [x] **`using` promoted struct fields & `.Type` reads** (`desugar/expr.rs`, `desugar/mod.rs`, `desugar/pattern.rs`, `comptime/fold.rs`)
@@ -33,11 +32,12 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 - [x] **Automatic last-use `@drop`, recursive drop glue, `@drop(.explicit)` linear types, move-aware `defer`, and structural `Copy`/`Move` marker traits** (`desugar/drops.rs`, `lower/typeinfo.rs`, `check/modes.rs`, `core/marker.dk`, `std/box.dk`)
 
 ### Patterns & Control Flow Edge Cases
-- [ ] **Mutable `inout x` pattern bindings** (`crates/frontend/src/desugar/pattern.rs:21`)
-- [ ] **Binding or-patterns (`a(x) | b(x)`)** (`crates/frontend/src/desugar/pattern.rs:96`)
-- [ ] **Refutable `for` loop patterns** (`crates/frontend/src/desugar/control.rs:334`, `:571`)
-- [ ] **Float and constant pattern literals** (`crates/frontend/src/desugar/pattern.rs:161`, `:177`; char & range patterns now supported)
-- [ ] **Non-positive counted loop steps** (e.g. descending/negative step ranges at `crates/frontend/src/lower/control.rs:422`)
+- [ ] **Mutable `inout x` pattern bindings** (`crates/frontend/src/desugar/pattern.rs:25`)
+- [ ] **Binding or-patterns (`a(x) | b(x)`)** (`crates/frontend/src/desugar/pattern.rs:118`)
+- [x] **Refutable `for` loop patterns** (`for .some(x) in items { ... }` in both iterator and counted/indexed loops, `crates/frontend/src/desugar/control.rs`)
+- [x] **Float pattern literals & float range patterns** (`match x { -2.5 => ..., 0.0..=1.0 => ... }`, `crates/frontend/src/desugar/pattern.rs`, `crates/frontend/src/lower/expr.rs`)
+- [ ] **Named constant pattern literals** (e.g. matching against a `::` constant identifier)
+- [x] **Non-positive / descending counted loop steps** (`for i in 10..0:-2`, `for i in 5..=1:-1`, `crates/frontend/src/lower/expr.rs`, `crates/frontend/src/lower/control.rs`)
 
 ### Calls, Expressions, Macros & ABI Edge Cases
 - [ ] **Spreading non-fixed-size values (`Slice` / `Tuple`) into calls** (`crates/frontend/src/desugar/expr.rs:1821`, `:2192`)
@@ -75,20 +75,22 @@ These currently fail lowering with `"a function with no body (a compiler binding
 
 ## 3. Comptime DIL VM Gaps (`crates/frontend/src/comptime/`)
 
-- [ ] **Allow `inout`/`out` params, `variadic`, and `ParamKind::Pack` in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs:2889-2960`; `Flavour::Ir` now enabled)
-- [ ] **Allow zero-run-param generic `$T: type` functions on VM where beneficial** (`crates/frontend/src/comptime/fold.rs:2932`)
-- [ ] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs:3346-3452`):
-  - [ ] Recursive pointer types (currently cut off at depth >= 12)
+- [x] **Automatic DIL VM execution across all compile-time positions** (top-level & local `::`, `[N]T`, `[D0, D1]T`, generic const args, `within` bounds, enum discriminants, `@static`, `#if`, `#match`, `#for`, `#insert`, call-site `$` const args — no `#run` wrapper needed)
+- [x] **Zero-run-param generic functions, extension static methods, and `@compiler(...)` bindings by entity ID** (`crates/frontend/src/comptime/fold.rs`, `crates/frontend/src/comptime/host.rs`)
+- [x] **Cycle-safe iterative type walks & VM marshaling** (`is_vm_runtime_type`, `write_type_record`, `Reader::read`, `Writer::write` all use iterative `Vec`/`SmallVec` worklists with zero-alloc/zero-clone leaf fast paths)
+- [ ] **Allow `inout`/`out` params, `variadic`, and `ParamKind::Pack` in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs`)
+- [ ] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs`):
+  - [x] Recursive pointer types (cycle-detecting iterative worklist, no depth cutoff)
   - [ ] `Type::Never`
   - [ ] `Type::SomeFn`
   - [ ] Scalable SIMD types (if VM adds scalable vector support)
   - [ ] Structs with deferred `..Schema` splices
-- [ ] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs:1647-1760`):
-  - [ ] `CtPtr::Arena` in `Writer::write` (currently only `CtPtr::Null` at `:1721`)
+- [ ] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs`):
+  - [ ] `CtPtr::Arena` in `Writer::write`
   - [ ] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write`
-  - [ ] Wide integers > 128 bits in `Reader::read` (`crates/frontend/src/comptime/run.rs:543`)
+  - [ ] Wide integers > 128 bits in `Reader::read`
   - [ ] `Type::SomeFn` in `Reader`/`Writer`
-  - [ ] `write_value_into_arena` support for `MemRef`, `Fn`, `SomeFn`, `Type`, and `Union` (`crates/frontend/src/comptime/run.rs:922`)
+  - [ ] `write_value_into_arena` support for `MemRef`, `Fn`, `SomeFn`, `Type`, and `Union`
 
 ---
 

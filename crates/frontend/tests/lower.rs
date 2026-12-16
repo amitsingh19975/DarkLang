@@ -9066,3 +9066,43 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(counted, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn float_patterns_refutable_for_and_descending_counted_loops() {
+    let src = r#"
+use std.core.option
+use std.core.range
+
+classify :: fn(x: f64) -> i64 {
+    return match x {
+        -2.5 => 10,
+        0.0..=1.0 => 20,
+        3.5 => 30,
+        _ => 1,
+    }
+}
+
+main :: fn() -> i64 {
+    f := classify(-2.5) + classify(0.5) + classify(3.5) + classify(9.0)
+    arr: [4]Option(i64) = [.some(3), .none, .some(7), .none]
+    refSum := 0i64
+    for .some(v) in arr {
+        refSum += v
+    }
+    descSum := 0i64
+    for i in 10i64..0:-2 {
+        descSum += i
+    }
+    descInc := 0i64
+    for i in 5i64..=1:-1 {
+        descInc += i
+    }
+    // f = 10 + 20 + 30 + 1 = 61
+    // refSum = 3 + 7 = 10
+    // descSum = 10 + 8 + 6 + 4 + 2 = 30
+    // descInc = 5 + 4 + 3 + 2 + 1 = 15
+    return f + refSum + descSum + descInc
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(116));
+}

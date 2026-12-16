@@ -166,9 +166,15 @@ impl<'a> Checker<'a> {
                 Val::BigInt(b) => self.big_literal_fits(b, ty) == Some(true),
                 _ => false,
             }),
+            K::Real => Ok(matches!(self.s.types.get(ty), Type::Float { lanes: 1, scalable: false, .. })),
             K::Prefix => match self.negative_literal_val(lit) {
                 Some(Val::Int(i)) => Ok(self.literal_fits(i, ty) == Some(true)),
                 Some(Val::BigInt(b)) => Ok(self.big_literal_fits(b, ty) == Some(true)),
+                _ if t.nodes(lit).next().is_some_and(|op| t.kind(op) == K::Real)
+                    && t.token(lit).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.minus) =>
+                {
+                    Ok(matches!(self.s.types.get(ty), Type::Float { lanes: 1, scalable: false, .. }))
+                }
                 _ => Err(self.unchecked(pat, "this pattern")),
             },
             K::Char => {
@@ -193,7 +199,7 @@ impl<'a> Checker<'a> {
                     while t.kind(n) == K::Paren {
                         n = t.child(n, 0);
                     }
-                    matches!(t.kind(n), K::Int | K::Prefix | K::Char)
+                    matches!(t.kind(n), K::Int | K::Real | K::Prefix | K::Char)
                 };
                 if !is_range_bound(lo) || !is_range_bound(hi) {
                     return Err(self.unchecked(pat, "this range pattern"));

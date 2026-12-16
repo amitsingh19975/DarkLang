@@ -170,7 +170,7 @@ impl<'a> FnCx<'a> {
         // Single pass over `core.nodes` for cf-loop counters, address-taken locals, and enum payload scratch slots.
         for node in &core.nodes {
             match &node.kind {
-                Kind::Counted { var, exits: true, .. } => {
+                Kind::Counted { var, exits, step, .. } if *exits || *step <= 0 => {
                     need[var.0 as usize] = true;
                 }
                 Kind::Parallel(pl) => {
@@ -940,9 +940,17 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 let aty = self.concrete(core.node(*a).ty);
-                let signed = crate::types::ty::int_base_info(self.s, aty).is_some_and(|(_, _, s)| s);
                 let x = self.lower(lw, b, source, *a)?.ok_or_else(|| self.not_yet(at, "a value of no run-time value"))?;
                 let y = self.lower(lw, b, source, *rhs)?.ok_or_else(|| self.not_yet(at, "a value of no run-time value"))?;
+                if matches!(self.s.types.get(aty), Type::Float { .. }) {
+                    let fpred = match op {
+                        Cmp::Eq => FloatPredicate::Oeq,
+                        Cmp::Le => FloatPredicate::Ole,
+                        Cmp::Ge => FloatPredicate::Oge,
+                    };
+                    return Ok(Some(b.cmpf(fpred, x, y)));
+                }
+                let signed = crate::types::ty::int_base_info(self.s, aty).is_some_and(|(_, _, s)| s);
                 let pred = match (op, signed) {
                     (Cmp::Eq, _) => IntPredicate::Eq,
                     (Cmp::Le, true) => IntPredicate::Sle,
@@ -1020,7 +1028,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::Counted { id: loop_id, var, start, end, step, inclusive, body, exits } => {
                 let counted = Counted { var: *var, start: *start, end: *end, step: *step, inclusive: *inclusive };
-                let res = if *exits {
+                let res = if *exits || *step <= 0 {
                     self.cf_loop(lw, b, source, at, ty, *loop_id, Some(counted), None, *body)
                 } else {
                     self.counted(lw, b, source, at, counted, *body)
