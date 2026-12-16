@@ -882,6 +882,10 @@ impl<'a> Folder<'a> {
                     Some(BuiltinForm::If | BuiltinForm::CtIf)
                 ) =>
             {
+                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
+                if !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
                 let mut local = env.clone();
                 match self.fold_if_flow(&mut local, n)? {
                     BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
@@ -893,6 +897,10 @@ impl<'a> Folder<'a> {
                     Some(BuiltinForm::Match | BuiltinForm::CtMatch)
                 ) =>
             {
+                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
+                if !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
                 let mut local = env.clone();
                 match self.fold_match_flow(&mut local, n)? {
                     BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
@@ -3237,6 +3245,30 @@ impl<'a> Folder<'a> {
             if Some(f) == self.s.well_known.loc_of {
                 return self.eval_loc_of(env, n, args);
             }
+            if crate::comptime::host::is_vm_compiler_binding(self.s, f) {
+                let call_at = self.tree(env.file).span(n).start_index();
+                let res = crate::comptime::host::dispatch_compiler_binding(
+                    self.s,
+                    self.stages,
+                    f,
+                    args,
+                    &[],
+                    &[],
+                    env.file,
+                    call_at,
+                );
+                self.emitted_diags.extend(crate::comptime::host::take_emitted_diags());
+                return match res {
+                    Ok(v) => Ok(v),
+                    Err(_) => {
+                        if let Some(k) = crate::comptime::host::take_wait_key() {
+                            Err(Stop::Wait(k))
+                        } else {
+                            self.fail(env, n, Problem::NeedsVm)
+                        }
+                    }
+                };
+            }
             if crate::comptime::target::is_target_binding(self.s, f)
                 && let Some(v) = crate::comptime::target::eval_target_binding(
                     self.s,
@@ -4225,8 +4257,20 @@ impl<'a> Folder<'a> {
 
     /// Whether `ty` is a concrete runtime-representable type that can be marshaled across the DIL VM boundary.
     fn is_vm_runtime_type(&mut self, root: TypeId) -> Result<bool, Stop> {
+        // Zero-allocation fast path for primitive/leaf types (the common case for params and returns).
+        match self.s.types.get(root) {
+            Type::Int { scalable: false, .. }
+            | Type::Index { .. }
+            | Type::Mask { scalable: false, .. }
+            | Type::Float { scalable: false, .. }
+            | Type::Type
+            | Type::Unit
+            | Type::Fn { .. } => return Ok(true),
+            Type::Ptr { pointee } => return Ok(!self.s.types.is_open(*pointee)),
+            _ => {}
+        }
         let mut seen = SmallVec::<[TypeId; 16]>::new();
-        let mut work = Vec::<TypeId>::with_capacity(8);
+        let mut work = SmallVec::<[TypeId; 8]>::new();
         work.push(root);
         while let Some(ty) = work.pop() {
             if seen.contains(&ty) {

@@ -751,6 +751,35 @@ impl<'a> Reader<'a> {
     /// so arbitrarily deep nested structs, tuples, arrays, and variants never overflow the Rust call stack.
     fn read(&mut self, root_ty: TypeId, root_v: &Value) -> Result<CtValue, String> {
         use dark_lang_common::value_store::IdentifierId;
+        // Zero-clone fast path for leaf/handle types (avoids cloning `Value`, `Type`, or touching `Vec`).
+        if self.comptime_vm && crate::types::layout::is_ct_handle_type(self.s, root_ty) {
+            let Value::Int(handle) = root_v else {
+                return Err("expected opaque comptime handle".into());
+            };
+            return self
+                .s
+                .vm
+                .handles()
+                .get(*handle)
+                .ok_or_else(|| format!("invalid comptime handle {handle}"));
+        }
+        match (self.s.types.get(root_ty), root_v) {
+            (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Int(i)) => {
+                return Ok(CtValue::Int(extend(i128::from(*i), u32::from(*bits), *signed)));
+            }
+            (Type::Index { signed }, Value::Int(i)) => {
+                return Ok(CtValue::Int(extend(i128::from(*i), self.s.rules.pointer_width, *signed)));
+            }
+            (Type::Mask { lanes: 1, scalable: false }, Value::Int(i)) => return Ok(CtValue::Bool(*i != 0)),
+            (Type::Float { lanes: 1, scalable: false, format }, Value::Float(f))
+                if *format != FloatFormat::F128 =>
+            {
+                return Ok(CtValue::float(*f));
+            }
+            (Type::Unit, _) => return Ok(CtValue::Tuple(std::sync::Arc::from([]))),
+            (Type::Type, Value::Int(raw)) => return self.s.vm.type_at(*raw as usize).map(CtValue::Type),
+            _ => {}
+        }
         enum ReadFrame {
             Tuple {
                 pending: Vec<(TypeId, Value)>,
@@ -2142,6 +2171,31 @@ impl<'a> Writer<'a> {
     /// Writes [`CtValue`] `root_v` of frontend type `root_ty` into a DIL VM [`Value`] using an explicit
     /// `Vec` stack so arbitrarily deep nested structs, tuples, arrays, and variants never overflow the stack.
     fn write(&mut self, root_ty: TypeId, root_v: &CtValue) -> Result<Value, String> {
+        // Zero-clone fast path for leaf/handle types (avoids cloning `CtValue`, `Type`, or touching `Vec`).
+        if self.comptime_vm && crate::types::layout::is_ct_handle_type(self.s, root_ty) {
+            return Ok(Value::Int(self.s.vm.handles().intern(root_v.clone())));
+        }
+        match (self.s.types.get(root_ty), root_v) {
+            (Type::Int { bits, lanes: 1, signed, scalable: false }, CtValue::Int(i)) => {
+                return int_to_vm(*i, u32::from(*bits), *signed).ok_or_else(|| {
+                    format!("cannot pass `{}` to compile-time VM: invalid integer width", crate::types::display::name(self.s, root_ty))
+                });
+            }
+            (Type::Index { signed }, CtValue::Int(i)) => {
+                return int_to_vm(*i, self.s.rules.pointer_width, *signed).ok_or_else(|| {
+                    format!("cannot pass `{}` to compile-time VM: invalid index width", crate::types::display::name(self.s, root_ty))
+                });
+            }
+            (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(b)) => return Ok(Value::Int(i64::from(*b))),
+            (Type::Float { lanes: 1, scalable: false, format }, CtValue::Float(bits))
+                if *format != FloatFormat::F128 =>
+            {
+                return Ok(Value::Float(f64::from_bits(*bits)));
+            }
+            (Type::Unit, _) => return Ok(Value::Struct(Arc::new(Vec::new()))),
+            (Type::Type, CtValue::Type(t)) => return Ok(Value::Int(self.s.vm.type_value(*t) as i64)),
+            _ => {}
+        }
         enum WriteFrame {
             Struct {
                 pending: Vec<(TypeId, CtValue)>,

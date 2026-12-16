@@ -217,11 +217,9 @@ fn describe_needs_vm(
     let snippet = short_node_snippet(tokens, tree, node);
     let Some((tree, n)) = tree.zip(node) else {
         return (
-            diag_msg!("cannot be evaluated during header/comptime folding"),
+            diag_msg!("cannot be evaluated at compile time"),
             diag_msg!(
-                "only pure compile-time expressions (literals, constants, operators, builders, and foldable functions) are evaluated here; use "
-                code("#run ...")
-                " to execute general Dark code at compile time"
+                "ensure every value and type referenced here is known at compile time (not a runtime local or parameter)"
             ),
         );
     };
@@ -231,59 +229,55 @@ fn describe_needs_vm(
         kind == K::Call && tree.kind(tree.child(n, 0)) == K::ImplicitMember;
     if kind == K::ImplicitMember || is_implicit_variant_call {
         let label = match &snippet {
-            Some(s) => diag_msg!("implicit variant " found(s) " has no target enum type during compile-time folding"),
-            None => diag_msg!("implicit variant cannot be folded without a known target enum type"),
+            Some(s) => diag_msg!("implicit variant " found(s) " has no target enum type at compile time"),
+            None => diag_msg!("implicit variant cannot be evaluated without a known target enum type"),
         };
         let help = match &snippet {
             Some(s) => diag_msg!(
                 "qualify the enum name explicitly (e.g. " code(format!("MyEnum{s}"))
-                ") so compile-time folding knows the enum type, or wrap the call in " code("#run ...")
+                ") or give the declaration an explicit type annotation"
             ),
             None => diag_msg!(
                 "qualify the enum name explicitly (e.g. " code("MyEnum.variant(...)")
-                ") or wrap the expression in " code("#run ...")
+                ") or give the declaration an explicit type annotation"
             ),
         };
         return (label, help);
     }
     if kind == K::ImplicitStruct {
         return (
-            diag_msg!("implicit struct literal has no target type during compile-time folding"),
+            diag_msg!("implicit struct literal has no target type at compile time"),
             diag_msg!(
                 "name the struct type explicitly (e.g. " code("MyStruct.{ ... }")
-                ") or wrap the expression in " code("#run ...")
+                ") or give the declaration an explicit type annotation"
             ),
         );
     }
     if kind == K::Call {
         let label = match &snippet {
-            Some(s) => diag_msg!("call " found(s) " cannot be folded at compile time"),
-            None => diag_msg!("call cannot be folded at compile time"),
+            Some(s) => diag_msg!("call " found(s) " cannot be evaluated at compile time"),
+            None => diag_msg!("call cannot be evaluated at compile time"),
         };
         return (
             label,
             diag_msg!(
-                "ensure the callee is a foldable compile-time function with known arguments, or wrap the call in "
-                code("#run ...")
-                " to execute it on the compile-time VM"
+                "ensure the callee and all of its arguments are known at compile time and can run on the compile-time VM"
             ),
         );
     }
     if kind == K::Form {
         return (
-            diag_msg!("this control-flow construct is not supported by the compile-time folder"),
+            diag_msg!("this expression cannot be evaluated at compile time here"),
             diag_msg!(
-                "wrap the computation in " code("#run { ... }")
-                " to run full Dark control flow at compile time on the VM"
+                "ensure all values referenced inside it are compile-time known (not runtime locals or parameters)"
             ),
         );
     }
     if matches!(kind, K::Fn | K::Closure) {
         return (
-            diag_msg!("closure or function literal cannot be folded here"),
+            diag_msg!("closure or function literal cannot be evaluated here"),
             diag_msg!(
-                "header/type folding only evaluates compile-time values and types; use " code("#run ...")
-                " if you need to evaluate code on the VM"
+                "compile-time positions require a concrete value or type rather than an uncalled closure"
             ),
         );
     }
@@ -297,13 +291,11 @@ fn describe_needs_vm(
         );
     }
     let label = match &snippet {
-        Some(s) => diag_msg!(found(s) " cannot be evaluated during compile-time folding"),
-        None => diag_msg!("cannot be evaluated during compile-time folding"),
+        Some(s) => diag_msg!(found(s) " cannot be evaluated at compile time"),
+        None => diag_msg!("cannot be evaluated at compile time"),
     };
     let help = diag_msg!(
-        "compile-time folding supports names, literals, operators, type/struct/enum constructors, and foldable functions; use "
-        code("#run ...")
-        " to execute arbitrary Dark expressions at compile time"
+        "ensure every value and type referenced here is known at compile time (not a runtime local or parameter)"
     );
     (label, help)
 }

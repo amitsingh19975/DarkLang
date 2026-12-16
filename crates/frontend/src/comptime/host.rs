@@ -1378,7 +1378,7 @@ fn decode_opt_span(val: &CtValue) -> Option<CtTokenSpan> {
     }
 }
 
-fn dispatch_compiler_binding(
+pub(crate) fn dispatch_compiler_binding(
     s: &Session,
     stages: &Stages,
     f: EntityId,

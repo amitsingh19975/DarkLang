@@ -53,11 +53,6 @@ pub(crate) fn code_source_str_in<'a>(s: &'a crate::session::Session, code: &CtCo
     src.get(start..end.min(src.len())).unwrap_or("")
 }
 
-/// Returns the raw source text of a [`CtCode`] fragment.
-pub(crate) fn code_source_text_in(s: &crate::session::Session, code: &CtCode) -> String {
-    code_source_str_in(s, code).to_owned()
-}
-
 /// Returns `(file, start, end)` token span of a [`CtCode`] fragment (falling back to `(fallback_file, fallback_at)`).
 pub(crate) fn code_span_tokens_in(
     s: &crate::session::Session,
@@ -1310,7 +1305,7 @@ impl<'a> Folder<'a> {
         }
     }
 
-    /// Evaluates built-in and extension methods on `core.syntax.Code` (`span`, `text`, `isEmpty`, `then`, `inBlock`, `parens`, ...).
+    /// Evaluates methods on `core.syntax.Code` by dispatching through `core.syntax` (`@compiler(Code.*)` / extensions).
     fn eval_code_method(
         &mut self,
         env: &Env,
@@ -1319,45 +1314,19 @@ impl<'a> Folder<'a> {
         method_name: IdentifierId,
         args: &[CtValue],
     ) -> Result<Option<CtValue>, Stop> {
-        match (self.text(method_name), args) {
-            ("span", []) => {
-                let fallback_at = self.tree(env.file).span(n).start_index();
-                let (file, start, end) = code_span_tokens_in(self.s, env.file, fallback_at, code);
-                Ok(Some(CtValue::Span { file, start, end }))
-            }
-            ("text", []) => {
-                let text = code_source_text_in(self.s, code);
-                Ok(Some(CtValue::Bytes(text.into_bytes().into())))
-            }
-            ("isEmpty", []) => {
-                let empty = match code {
-                    CtCode::Empty => true,
-                    CtCode::Quote { file, body, .. } => self.tree(*file).nodes(*body).next().is_none(),
-                    CtCode::Node { .. } => false,
-                };
-                Ok(Some(CtValue::Bool(empty)))
-            }
-            ("nodes", []) => Ok(Some(code_nodes_in(self.s, code))),
-            ("form", []) => Ok(Some(code_form_in(self.s, code))),
-            ("kind", []) => Ok(Some(code_kind_in(self.s, code))),
-            ("tokens", []) => Ok(Some(super::token_stream::code_to_tokens_in(self.s, code))),
-            _ => {
-                // Fall back to extension methods defined on `Code` in `core.syntax` (e.g. `then`, `inBlock`, `parens`).
-                let Some(code_entity) = self.s.well_known.code else {
-                    return Ok(None);
-                };
-                let code_ty = self.s.entities.nominal_type(code_entity, &self.s.types);
-                let members = crate::types::traits::members_of(self, env.file, code_ty, Some(method_name))?;
-                let [(m, _)] = &members[..] else {
-                    return Ok(None);
-                };
-                let mut full_args = SmallVec::<[CtValue; 4]>::with_capacity(args.len() + 1);
-                full_args.push(CtValue::Code(Box::new(code.clone())));
-                full_args.extend(args.iter().cloned());
-                let res = self.apply(env, n, *m, &full_args)?;
-                Ok(Some(res))
-            }
-        }
+        let Some(code_entity) = self.s.well_known.code else {
+            return Ok(None);
+        };
+        let code_ty = self.s.entities.nominal_type(code_entity, &self.s.types);
+        let members = crate::types::traits::members_of(self, env.file, code_ty, Some(method_name))?;
+        let [(m, _)] = &members[..] else {
+            return Ok(None);
+        };
+        let mut full_args = SmallVec::<[CtValue; 4]>::with_capacity(args.len() + 1);
+        full_args.push(CtValue::Code(Box::new(code.clone())));
+        full_args.extend(args.iter().cloned());
+        let res = self.apply(env, n, *m, &full_args)?;
+        Ok(Some(res))
     }
 
     /// Evaluates a call to a `Code`-macro function `f` from a caller site `(caller_env.file, call_node)`.

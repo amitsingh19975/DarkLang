@@ -887,9 +887,8 @@ pub mod diganostic_error {
             , class: User
         };
         NeedsVm("E261") {
-            msg: ["this can't be computed at compile time yet"]
-            , help: ["for now a header's compile-time values are names, literals, operators, the compiler's builders and calls of "
-                     "functions whose body is one expression; the rest runs on the VM, which compile-time code doesn't use yet"]
+            msg: ["this can't be computed at compile time"]
+            , help: ["compile-time evaluation runs on the DIL VM and requires all referenced values and types to be known at compile time"]
             , class: User
         };
         UnknownBuilder("E262", path: &str) {
