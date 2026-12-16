@@ -737,6 +737,9 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == wk.loc_file
         || some == wk.loc_line
         || some == wk.loc_col
+        || some == wk.member_ident
+        || some == wk.variant_ident
+        || some == wk.param_ident
         || some == sk.default_of
         || some == sk.empty
         || some == sk.from
@@ -1412,6 +1415,19 @@ pub(crate) fn dispatch_compiler_binding(
             }
             Err(_) => Ok(CtValue::Bool(false)),
         };
+    }
+    if some == s.well_known.member_ident
+        || some == s.well_known.variant_ident
+        || some == s.well_known.param_ident
+    {
+        let [CtValue::Record(fields)] = args else {
+            return Err("ident expects a reflection descriptor record".into());
+        };
+        let name_id = s.stores.identifiers().intern("name");
+        let Some(name_str) = fields.iter().find(|(k, _)| *k == name_id).and_then(|(_, v)| v.text()) else {
+            return Err("ident: reflection descriptor missing `name` field".into());
+        };
+        return Ok(CtValue::Ident(s.stores.identifiers().intern(name_str)));
     }
     if some == d.new {
         let [lv, mv] = args else {

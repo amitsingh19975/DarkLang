@@ -487,6 +487,7 @@ fn render_splice_value(s: &Session, val: &CtValue, out: &mut String) {
                 out.push_str(&rendered);
             }
         },
+        CtValue::Ident(id) => out.push_str(s.stores.identifiers().get(*id)),
         CtValue::Bytes(bytes) => {
             out.push('"');
             for ch in String::from_utf8_lossy(bytes).chars() {

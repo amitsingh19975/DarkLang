@@ -1218,3 +1218,37 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(1400));
 }
+
+#[test]
+fn reflection_member_and_variant_ident_splice() {
+    let src = r#"
+use std.core.reflection
+use std.core.syntax.{ Code }
+
+Vec2 :: struct { x: i64, y: i64 }
+Dir :: enum { up, down }
+
+getField :: fn($T: type, $idx: usize, obj: Code) -> Code {
+    rec :: T.Info.record() ?? { return #code { 0 } }
+    id := rec.members[idx].ident()
+    return #code { #insert(obj).#insert(id) }
+}
+
+main :: fn() -> i64 {
+    v := Vec2.{ x = 13, y = 29 }
+    a := #insert(getField(Vec2, 0, v))
+    b := #insert(getField(Vec2, 1, v))
+    vars :: Dir.Info.variants() ?? { return -1 }
+    vid :: vars.variants[1].ident()
+    d := Dir.#insert(vid)
+    bonus: i64 = match d {
+        .up => 1,
+        .down => 100,
+    }
+    return a + b + bonus
+}
+"#;
+    let out = run_main(src).unwrap();
+    // 13 + 29 + 100 = 142
+    assert_eq!(out, Value::Int(142));
+}

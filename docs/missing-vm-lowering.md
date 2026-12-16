@@ -65,7 +65,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] **`Witness.dropFn`** (`crates/frontend/src/stdlib/std/core/dyn.dk:62`, wired through `Kind::DropFn` + `lower_drop_fn` in `lower/typeinfo.rs`)
 - [x] **`KeyPath.info` and `FieldPath.info`** (`std/core/keypath.dk`, `lower/typeinfo.rs::build_keypath_member_ct`, `comptime/fold.rs`, `desugar/expr.rs`, `lower/expr.rs`)
 - [x] **`Type.fn_params`, `Type.fn_result`** (`std/core/reflection.dk`, `session.rs`, `comptime/fold.rs`)
-- [ ] **`Member.ident`, `Variant.ident`, `Param.ident`** (`crates/frontend/src/stdlib/std/core/reflection.dk`)
+- [x] **`Member.ident`, `Variant.ident`, `Param.ident`** (`CtValue::Ident` in `comptime/value.rs`, `comptime/host.rs`, `comptime/expansion.rs`, `check/record.rs`, `desugar/mod.rs`)
 
 ### Procedural Traits, Syntax, Meta & Build
 - [ ] **`Requires.*`** procedural trait bindings (`crates/frontend/src/stdlib/core/trait.dk:26-49`)

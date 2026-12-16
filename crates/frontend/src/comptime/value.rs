@@ -726,6 +726,8 @@ pub enum CtValue {
     KeyPath(Box<CtKeyPath>),
     /// A compile-time `Code` syntax fragment (`#code { ... }`, `Code.empty()`, or a quoted argument).
     Code(Box<CtCode>),
+    /// An interned compile-time identifier (`std.core.syntax.Ident`, from `Member.ident`, `Variant.ident`, `Param.ident`).
+    Ident(IdentifierId),
     /// A lightweight compile-time `Span` handle (`cond.span()`): preserves full `(start..=end)` token span.
     Span { file: FileId, start: TokenIndex, end: TokenIndex },
     /// A byte-level compile-time `Span` handle (for `TokenStream.lex` / `"""lang ... """` blocks and LSP).

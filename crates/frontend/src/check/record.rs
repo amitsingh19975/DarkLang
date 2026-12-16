@@ -307,7 +307,12 @@ impl<'a> Checker<'a> {
         if t.kind(field) == K::Insert {
             let expr = t.child(field, 0);
             let env = self.env();
-            let folded = {
+            let folded = if let Some(qs) = self.quote_splices
+                && let Some((_, super::side::SpliceValue::Const { value, .. })) =
+                    qs.iter().find(|(sn, _)| *sn == field)
+            {
+                Ok(value.clone())
+            } else {
                 let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
                 folder.generic = self.instance.is_none();
                 folder.fold(&env, expr)
@@ -352,7 +357,7 @@ impl<'a> Checker<'a> {
                 };
             }
             let name = match folded {
-                Ok(CtValue::Member(id)) => id,
+                Ok(CtValue::Member(id) | CtValue::Ident(id)) => id,
                 Ok(CtValue::Bytes(raw)) => match std::str::from_utf8(&raw) {
                     Ok(s) if !s.is_empty() => self.s.stores.identifiers().intern(s),
                     _ => return self.report(field, Problem::Arguments("`#insert(...)` member name must be a non-empty identifier".into())),
@@ -386,6 +391,36 @@ impl<'a> Checker<'a> {
             }
             if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
                 return Visit::Done(self.s.types.deferred());
+            }
+            if ty == self.s.types.type_type() {
+                let enum_ty = if t.kind(base) == K::Insert {
+                    match self.side.expansion(base) {
+                        Some(super::side::ExpandedCode::Const(CtValue::Type(et))) => Some(*et),
+                        Some(super::side::ExpandedCode::Quote(q)) => {
+                            let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                            folder.generic = self.instance.is_none();
+                            let qenv = crate::comptime::fold::Env::new(q.file);
+                            match folder.fold(&qenv, q.body) {
+                                Ok(CtValue::Type(et)) => Some(et),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    }
+                } else {
+                    let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                    folder.generic = self.instance.is_none();
+                    match folder.fold(&env, base) {
+                        Ok(CtValue::Type(et)) => Some(et),
+                        _ => None,
+                    }
+                };
+                if let Some(et) = enum_ty
+                    && let Type::Nominal { entity, .. } = *self.s.types.get(et)
+                    && self.s.entities.get(entity).kind == EntityKind::Enum
+                {
+                    return self.enum_member(entity, field, name);
+                }
             }
             match self.field_lookup(ty, name) {
                 Ok(FieldLookup::Found(f)) => return Visit::Done(f),

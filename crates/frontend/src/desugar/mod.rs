@@ -907,10 +907,18 @@ impl<'a> Desugarer<'a> {
 
     #[inline]
     pub(super) fn ident(&self, n: NodeId) -> Option<IdentifierId> {
-        if self.tree.kind(n) == K::Insert
-            && let Some(crate::check::side::ExpandedCode::Const(CtValue::Member(id))) = self.side.expansion(n)
-        {
-            return Some(*id);
+        if self.tree.kind(n) == K::Insert {
+            if let Some(crate::check::side::ExpandedCode::Const(CtValue::Member(id) | CtValue::Ident(id))) =
+                self.side.expansion(n)
+            {
+                return Some(*id);
+            }
+            if let Some(splices) = self.splices
+                && let Some((_, crate::check::side::SpliceValue::Const { value: CtValue::Member(id) | CtValue::Ident(id), .. })) =
+                    splices.iter().find(|(sn, _)| *sn == n)
+            {
+                return Some(*id);
+            }
         }
         self.tree
             .token(n)
