@@ -1295,3 +1295,54 @@ main :: fn() -> usize = RES
     // 24 * 100 + 5 = 2405
     assert_eq!(out, Value::Int(2405));
 }
+
+#[test]
+fn vm_executes_variadic_packs_and_spliced_schema_structs() {
+    let src = r#"
+use std.core.schema
+
+sumInferred :: fn(...[$N] xs: usize) -> usize {
+    total: usize = 0
+    for x in xs {
+        total += x
+    }
+    return total * 10 + N
+}
+
+sumWild :: fn(...[_] xs: usize) -> usize {
+    total: usize = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+Base :: struct { a: usize, b: usize }
+
+Tagged :: struct($T: type) {
+    ..T.Schema,
+    tag: usize,
+}
+
+makeTagged :: fn(a: usize, b: usize, tag: usize) -> Tagged(Base) {
+    return Tagged(Base).{ a = a, b = b, tag = tag }
+}
+
+sumTagged :: fn(t: Tagged(Base)) -> usize {
+    return t.a + t.b + t.tag
+}
+
+V1 :: sumInferred(3, 4, 5)
+V2 :: sumWild(10, 20)
+T1 :: makeTagged(7, 8, 9)
+S1 :: sumTagged(T1)
+
+main :: fn() -> usize = V1 + V2 + S1
+"#;
+    let out = run_main(src).unwrap();
+    // V1 = (3+4+5)*10 + 3 = 123
+    // V2 = 30
+    // S1 = 7 + 8 + 9 = 24
+    // Total = 177
+    assert_eq!(out, Value::Int(177));
+}

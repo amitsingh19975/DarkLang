@@ -3588,11 +3588,30 @@ impl<'a> Folder<'a> {
                 inner.bind(p.name, value.clone());
                 Some(p.ty)
             } else {
-                let resolved_ty =
+                let resolved_ty = if let Some(crate::types::header::Variadic::Inferred {
+                    elem,
+                    count_name,
+                    ..
+                }) = p.variadic
+                    && let CtValue::Array(items) = &value
+                {
+                    let count_val = CtValue::Int(items.len() as i128);
+                    if let Some(cn) = count_name {
+                        inner.bind(cn, count_val.clone());
+                    }
+                    self.resolve_sig_type(&inner, f, ext_owner, ext_args, &values, elem)?
+                        .map(|elem_ty| {
+                            self.s.types.intern(Type::Array {
+                                elem: elem_ty,
+                                len: count_val,
+                            })
+                        })
+                } else {
                     match self.resolve_sig_type(&inner, f, ext_owner, ext_args, &values, p.ty)? {
                         Some(t) => Some(t),
                         None => given_tys.get(idx).copied().flatten(),
-                    };
+                    }
+                };
                 if let Some(ty) = resolved_ty {
                     inner.bind_typed(p.name, value.clone(), ty);
                 } else {
@@ -3772,7 +3791,10 @@ impl<'a> Folder<'a> {
             return Ok(None);
         }
         let type_ty = self.s.types.type_type();
-        let has_run_param = h.params.iter().any(|p| p.kind == ParamKind::Run);
+        let has_run_param = h
+            .params
+            .iter()
+            .any(|p| matches!(p.kind, ParamKind::Run | ParamKind::Pack));
         let has_type_param = h
             .params
             .iter()
@@ -3804,9 +3826,17 @@ impl<'a> Folder<'a> {
                 return Ok(None);
             };
             match p.kind {
-                ParamKind::Run => {
+                ParamKind::Run | ParamKind::Pack => {
                     if matches!(p.mode, Mode::Inout | Mode::Out) {
                         return Ok(None);
+                    }
+                    if let Some(crate::types::header::Variadic::Inferred { count_binder, .. }) =
+                        p.variadic
+                    {
+                        let CtValue::Array(items) = val else {
+                            return Ok(None);
+                        };
+                        const_binders.push((count_binder, CtValue::Int(items.len() as i128)));
                     }
                     let Some(pty) = param_tys.get(i).copied().flatten() else {
                         return Ok(None);
@@ -3836,7 +3866,6 @@ impl<'a> Folder<'a> {
                         const_binders.push((i as u16, val.clone()));
                     }
                 }
-                ParamKind::Pack => return Ok(None),
             }
         }
         let binders_box: Box<[Option<TypeId>]> = if has_type_binder {
@@ -4441,10 +4470,12 @@ impl<'a> Folder<'a> {
                     };
                     match (kind, header) {
                         (EntityKind::Struct | EntityKind::Union, Header::Record(h)) => {
-                            if !h.splices.is_empty() {
-                                return Ok(false);
-                            }
-                            for f in h.fields.iter().filter(|f| !f.compile_time) {
+                            let fields = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                                Ok(fields) => fields,
+                                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                                Err(_) => return Ok(false),
+                            };
+                            for f in fields.iter().filter(|f| !f.compile_time) {
                                 work.push(crate::types::subst::subst(self.s, f.ty, entity, &args));
                             }
                         }

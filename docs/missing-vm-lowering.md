@@ -42,8 +42,8 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 ### Calls, Expressions, Macros & ABI Edge Cases
 - [x] **Spreading `Tuple` values (`...tup`, `...(a, b)`) into non-variadic and variadic calls** (`crates/frontend/src/check/overload.rs`, `crates/frontend/src/desugar/expr.rs`)
 - [x] **Spreading dynamic `Slice` values into mixed variadic calls (`f(1, ...s1, 2, ...s2)`)** (`Kind::VariadicSliceConcat` in `check/overload.rs`, `desugar/expr.rs`, `lower/expr.rs`)
-- [ ] **Default arguments in indirect partial calls** (`crates/frontend/src/desugar/expr.rs:1542`)
-- [ ] **Runtime `KeyPath` into `@repr(packed)` structs** (`crates/frontend/src/lower/expr.rs:3683`)
+- [x] **Default arguments in indirect partial calls** (unreachable: `Type::Fn` function values carry no parameter defaults; `BoundSlot::Default` is only emitted for direct named callees in `check/closure.rs`)
+- [x] **Runtime `KeyPath` into `@repr(packed)` structs** (intentionally rejected by `check_keypath_not_packed` in `check/keypath.rs:678` because `KeyPath` represents a byte offset, while `@repr(packed)` fields live at bit offsets; compile-time `$kp` and direct `x[\Packed.f]` are supported)
 - [x] **`f128` in constant slices, `assert`, and `Dyn` ABI** (`crates/frontend/src/lower/constant.rs`, `crates/frontend/src/lower/expr.rs`, `crates/frontend/src/lower/dyn_.rs`)
 - [ ] **`#run` inside `#code`** (`crates/frontend/src/desugar/expr.rs`) *(runtime `#code` is intentionally unsupported — `#code` is compile-time only)*
 - [ ] **Custom `fn.syntax` (`Builds::Itself`)**, `NodeKind::Capture` (`e#name`), `NodeKind::Directive`, `NodeKind::Attributed`, and `#known` (`K::HashName` only lowers `#loc` to dummy `0` at `crates/frontend/src/desugar/expr.rs:504`)
@@ -81,13 +81,14 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] **Zero-run-param generic functions, extension static methods, and `@compiler(...)` bindings by entity ID** (`crates/frontend/src/comptime/fold.rs`, `crates/frontend/src/comptime/host.rs`)
 - [x] **Cycle-safe iterative type walks & VM marshaling** (`is_vm_runtime_type`, `write_type_record`, `Reader::read`, `Writer::write` all use iterative `Vec`/`SmallVec` worklists with zero-alloc/zero-clone leaf fast paths)
 - [x] **Allow `variadic` (`...xs: T`, `...[N] xs: T`, spreads, trailing named args) in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs`)
-- [ ] **Allow `inout`/`out` params and `ParamKind::Pack` in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs`)
+- [x] **Allow `ParamKind::Pack` (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`, `...[_] xs: T`) in `try_run_on_vm` and `call_loaded_fn`** (`crates/frontend/src/comptime/fold.rs`, `crates/frontend/src/comptime/run.rs`)
+- [ ] **Allow `inout`/`out` params in direct top-level `try_run_on_vm` calls** (`crates/frontend/src/comptime/fold.rs`; `inout`/`out` calls inside VM-executed comptime functions already run natively on the VM)
 - [ ] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs`):
   - [x] Recursive pointer types (cycle-detecting iterative worklist, no depth cutoff)
   - [x] `Type::Never`
   - [ ] `Type::SomeFn`
   - [ ] Scalable SIMD types (if VM adds scalable vector support)
-  - [ ] Structs with deferred `..Schema` splices
+  - [x] Structs with deferred `..Schema` splices (`self.s.resolve_record_fields_cached` in `crates/frontend/src/comptime/fold.rs`)
 - [ ] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs`):
   - [x] `CtPtr::Arena` in `Writer::write` (`write_arena` with relocation patching in `crates/frontend/src/comptime/run.rs`)
   - [x] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write` (both thin pointers and synthesized VM closure wrappers in `crates/frontend/src/comptime/run.rs` + `fold.rs`)

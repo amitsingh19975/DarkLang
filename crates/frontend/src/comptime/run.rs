@@ -125,7 +125,7 @@ pub fn call_loaded_fn(
     let mut writer = Writer::new(s, stages, vm, &entry.built, true);
     let mut vm_args: Vec<Value> = Vec::with_capacity(h.params.len());
     for (i, p) in h.params.iter().enumerate() {
-        if !matches!(p.kind, ParamKind::Run) {
+        if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
             continue;
         }
         let pty = param_tys
