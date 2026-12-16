@@ -452,7 +452,7 @@ impl<'a> Folder<'a> {
 
     /// Whether a value is (or holds) a binder not known yet: what a signature can't compute.
     #[inline]
-    fn is_generic(&self, v: &CtValue) -> bool {
+    pub(super) fn is_generic(&self, v: &CtValue) -> bool {
         match v {
             CtValue::Param { .. } => true,
             CtValue::Type(t) | CtValue::Typed(t) => {
@@ -460,6 +460,9 @@ impl<'a> Folder<'a> {
                     self.s.types.get(*t),
                     Type::Param { .. } | Type::Dependent { .. } | Type::Deferred
                 )
+            }
+            CtValue::Array(items) | CtValue::Tuple(items) => {
+                items.iter().any(|x| self.is_generic(x))
             }
             _ => false,
         }
@@ -1708,12 +1711,6 @@ impl<'a> Folder<'a> {
             if matches!(base, CtValue::Param { .. }) {
                 return Err(Stop::Generic);
             }
-            if let CtValue::Array(elems) = &base
-                && args.is_empty()
-                && self.s.stores.identifiers().get(method_name) == "len"
-            {
-                return Ok(CtValue::Int(elems.len() as i128));
-            }
             if let CtValue::Type(t) = base {
                 if let Some(v) = self.eval_schema_type_method(env, n, t, method_name, &args)? {
                     return Ok(v);
@@ -1771,6 +1768,23 @@ impl<'a> Folder<'a> {
                             },
                             None => None,
                         },
+                        CtValue::Array(items) => self.s.well_known.slice.map(|slice_e| {
+                            let elem = items
+                                .first()
+                                .and_then(|v| self.default_scalar_ty(v))
+                                .unwrap_or_else(|| {
+                                    self.s.types.intern(Type::Int {
+                                        bits: 8,
+                                        lanes: 1,
+                                        signed: false,
+                                        scalable: false,
+                                    })
+                                });
+                            self.s.types.intern(Type::Nominal {
+                                entity: slice_e,
+                                args: Box::new([CtValue::Type(elem)]),
+                            })
+                        }),
                         CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. } => {
                             Some(self.s.entities.nominal_type(*ty, &self.s.types))
                         }
@@ -2123,6 +2137,9 @@ impl<'a> Folder<'a> {
             || trait_args.iter().any(|v| match v {
                 CtValue::Type(ty) => self.s.types.is_open(*ty),
                 CtValue::Param { .. } => true,
+                CtValue::Array(items) | CtValue::Tuple(items) => {
+                    items.iter().any(|x| self.is_generic(x))
+                }
                 _ => false,
             })
         {
@@ -2776,7 +2793,10 @@ impl<'a> Folder<'a> {
         method_name: IdentifierId,
         args: &[NodeId],
     ) -> Result<Option<CtValue>, Stop> {
-        self.generic_stop(&[CtValue::Type(recv_ty), base.clone()])?;
+        self.generic_stop(&[CtValue::Type(recv_ty)])?;
+        if !matches!(base, CtValue::Array(_)) {
+            self.generic_stop(std::slice::from_ref(&base))?;
+        }
         let members = crate::types::traits::members_of(self, env.file, recv_ty, Some(method_name))?;
         let mut candidates: SmallVec<[(EntityId, Vec<CtValue>); 2]> = SmallVec::new();
         let mut best_vm = 0usize;
@@ -3395,7 +3415,12 @@ impl<'a> Folder<'a> {
             for g in given {
                 fast_vals.push(g.as_ref().unwrap().clone());
             }
-            self.generic_stop(&fast_vals)?;
+            let fast_has_symbolic_array = fast_vals.iter().any(|v| {
+                matches!(v, CtValue::Array(items) if items.iter().any(|x| self.is_generic(x)))
+            });
+            if !fast_has_symbolic_array {
+                self.generic_stop(&fast_vals)?;
+            }
             let key = (f, fast_vals);
             if let Some(caches) = self.caches.as_deref()
                 && let Some(v) = caches.memo.get(&key)
@@ -3466,8 +3491,14 @@ impl<'a> Folder<'a> {
             memo_vals.push(value.clone());
             values.push(value);
         }
-        // a generic signature computes it at each call, whatever the body
-        self.generic_stop(&memo_vals)?;
+        // a generic signature computes it at each call, whatever the body — except a slice with
+        // symbolic elements (e.g. `[$D0]`), whose length-only methods can still run on the DIL VM.
+        let has_symbolic_array = memo_vals.iter().any(|v| {
+            matches!(v, CtValue::Array(items) if items.iter().any(|x| self.is_generic(x)))
+        });
+        if !has_symbolic_array {
+            self.generic_stop(&memo_vals)?;
+        }
         // Enforce any `where` constraints on the function / extension method once all binders are bound.
         for &w in &h.where_ {
             let saved_problems = self.problems.len();
@@ -3558,6 +3589,9 @@ impl<'a> Folder<'a> {
             }
             return Ok(v);
         }
+        if has_symbolic_array && self.generic {
+            return Err(Stop::Generic);
+        }
         if is_ir_body {
             return self.fail(env, n, Problem::NeedsVm);
         }
@@ -3630,12 +3664,23 @@ impl<'a> Folder<'a> {
             .params
             .iter()
             .any(|p| matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty);
-        // Keep zero-runtime-arg `$T: type` (generic binder) predicates (e.g. `LosslessFloat($Src: type, $Dst: type)`)
-        // on the non-monomorphizing path unless they take plain `T: type` (`ParamKind::Run`) parameters.
-        if !has_run_param && (has_type_param || !ext_args.is_empty()) {
+        // Keep core's zero-runtime-arg `$T: type` predicates (e.g. `LosslessFloat($Src: type, $Dst: type)`)
+        // on the non-monomorphizing path so core headers never cycle on lowering during bootstrap.
+        let in_core = self.s.workspace.core == Some(self.s.sources.get(fn_entity.file).package);
+        if in_core && !has_run_param && has_type_param {
             return Ok(None);
         }
-        if !self.is_vm_runtime_type(ret_ty, 0)? {
+        if ext_args.iter().any(|a| match a {
+            CtValue::Param { .. } => true,
+            CtValue::Type(t) => self.s.types.is_open(*t),
+            CtValue::Array(items) | CtValue::Tuple(items) => {
+                items.iter().any(|x| self.is_generic(x))
+            }
+            _ => false,
+        }) {
+            return Ok(None);
+        }
+        if !self.is_vm_runtime_type(ret_ty)? {
             return Ok(None);
         }
         let mut has_type_binder = false;
@@ -3653,7 +3698,7 @@ impl<'a> Folder<'a> {
                     let Some(pty) = param_tys.get(i).copied().flatten() else {
                         return Ok(None);
                     };
-                    if !self.is_vm_runtime_type(pty, 0)? {
+                    if !self.is_vm_runtime_type(pty)? {
                         return Ok(None);
                     }
                     binders.push(None);
@@ -3740,6 +3785,7 @@ impl<'a> Folder<'a> {
                 Ok(Some((v, entry.pure && no_diags)))
             }
             Err(crate::comptime::run::CallError::Wait(key)) => Err(Stop::Wait(key)),
+            Err(crate::comptime::run::CallError::Generic) => Err(Stop::Generic),
             Err(crate::comptime::run::CallError::VmTrap(msg)) => {
                 self.fail(env, n, Problem::ComptimeFailed(msg))?;
                 unreachable!()
@@ -4164,11 +4210,21 @@ impl<'a> Folder<'a> {
     }
 
     /// Whether `ty` is a concrete runtime-representable type that can be marshaled across the DIL VM boundary.
-    fn is_vm_runtime_type(&mut self, ty: TypeId, depth: u8) -> Result<bool, Stop> {
-        if depth >= 12 {
-            return Ok(false);
+    fn is_vm_runtime_type(&mut self, ty: TypeId) -> Result<bool, Stop> {
+        let mut visited = SmallVec::<[TypeId; 8]>::new();
+        self.is_vm_runtime_type_inner(ty, &mut visited)
+    }
+
+    fn is_vm_runtime_type_inner(
+        &mut self,
+        ty: TypeId,
+        visited: &mut SmallVec<[TypeId; 8]>,
+    ) -> Result<bool, Stop> {
+        if visited.contains(&ty) {
+            return Ok(true);
         }
-        match self.s.types.get(ty).clone() {
+        visited.push(ty);
+        let res = match self.s.types.get(ty).clone() {
             Type::Int {
                 scalable: false, ..
             }
@@ -4181,20 +4237,23 @@ impl<'a> Folder<'a> {
             }
             | Type::Type
             | Type::Unit => Ok(true),
-            Type::Within { base, .. } => self.is_vm_runtime_type(base, depth + 1),
+            Type::Within { base, .. } => self.is_vm_runtime_type_inner(base, visited),
             Type::Tuple { elems, .. } => {
                 for &e in elems.iter() {
-                    if !self.is_vm_runtime_type(e, depth + 1)? {
+                    if !self.is_vm_runtime_type_inner(e, visited)? {
                         return Ok(false);
                     }
                 }
                 Ok(true)
             }
             Type::Array { elem, len } => {
-                Ok(matches!(len, CtValue::Int(_)) && self.is_vm_runtime_type(elem, depth + 1)?)
+                Ok(matches!(len, CtValue::Int(_)) && self.is_vm_runtime_type_inner(elem, visited)?)
             }
-            Type::Ptr { pointee } => self.is_vm_runtime_type(pointee, depth + 1),
-            Type::MemRef { elem, .. } => self.is_vm_runtime_type(elem, depth + 1),
+            Type::Ptr { pointee } => {
+                // Any concrete pointer is a 64-bit address in DIL VM; only reject open/generic pointees.
+                Ok(!self.s.types.is_open(pointee))
+            }
+            Type::MemRef { elem, .. } => self.is_vm_runtime_type_inner(elem, visited),
             Type::Fn { .. } => Ok(true),
             Type::Nominal { entity, args } => {
                 if self.s.types.has_param(ty) {
@@ -4209,7 +4268,7 @@ impl<'a> Folder<'a> {
                 }
                 if Some(entity) == self.s.well_known.slice {
                     return match args.first() {
-                        Some(CtValue::Type(elem)) => self.is_vm_runtime_type(*elem, depth + 1),
+                        Some(CtValue::Type(elem)) => self.is_vm_runtime_type_inner(*elem, visited),
                         _ => Ok(false),
                     };
                 }
@@ -4245,7 +4304,7 @@ impl<'a> Folder<'a> {
                             .map(|f| crate::types::subst::subst(self.s, f.ty, entity, &args))
                             .collect();
                         for fty in field_tys {
-                            if !self.is_vm_runtime_type(fty, depth + 1)? {
+                            if !self.is_vm_runtime_type_inner(fty, visited)? {
                                 return Ok(false);
                             }
                         }
@@ -4259,7 +4318,7 @@ impl<'a> Folder<'a> {
                             .map(|p| crate::types::subst::subst(self.s, p, entity, &args))
                             .collect();
                         for pty in payload_tys {
-                            if !self.is_vm_runtime_type(pty, depth + 1)? {
+                            if !self.is_vm_runtime_type_inner(pty, visited)? {
                                 return Ok(false);
                             }
                         }
@@ -4269,7 +4328,9 @@ impl<'a> Folder<'a> {
                 }
             }
             _ => Ok(false),
-        }
+        };
+        visited.pop();
+        res
     }
 
     /// Resolves a signature parameter or return `TypeId` against bound extension and call arguments, folding

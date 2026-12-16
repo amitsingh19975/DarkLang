@@ -135,11 +135,18 @@ impl<'a> Folder<'a> {
         }
         let mut inner = Env::new(entity_file);
         for (p, v) in rh.params.iter().zip(args.iter()) {
+            if p.ty != self.s.types.type_type() {
+                let pty = crate::types::subst::subst(self.s, p.ty, entity, args);
+                if !self.s.types.is_open(pty) {
+                    inner.bind_typed(p.name, v.clone(), pty);
+                    continue;
+                }
+            }
             inner.bind(p.name, v.clone());
         }
         let saved_generic = self.generic;
         self.generic = (args.is_empty() && !rh.params.is_empty())
-            || args.iter().any(|a| matches!(a, CtValue::Param { .. }));
+            || args.iter().any(|a| self.is_generic(a));
         if rh.splices.is_empty() {
             let mut out = rh.fields.clone();
             let saved_infer = self.allow_infer;

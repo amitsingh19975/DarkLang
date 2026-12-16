@@ -731,3 +731,53 @@ main :: fn(args: []str) -> i64 {
         checks[2], lowers[2], totals[2], checks[0], lowers[0]
     );
 }
+
+#[test]
+fn vm_executes_comptime_loops_slice_methods_and_generic_ext_statics() {
+    let src = r#"
+use std.core.slice.{ Slice }
+
+sumDims :: fn($Dims: []isize) -> isize {
+    acc: isize = 0
+    for k in 0usize..Dims.len() {
+        acc = acc + Dims[k]
+    }
+    return acc
+}
+
+ShapeBuf :: struct($Dims: []isize) {
+    strides: [Dims.len()]usize,
+}
+
+extend ShapeBuf($Dims) {
+    rankViaLoop :: fn() -> usize {
+        c: usize = 0
+        i: usize = 0
+        while i < Dims.len() {
+            c = c + 1
+            i = i + 1
+        }
+        return c
+    }
+
+    firstDimOrZero :: fn() -> isize {
+        return match Dims.first() {
+            .some(v) => v,
+            .none => 0,
+        }
+    }
+}
+
+main :: fn() -> i64 {
+    s :: sumDims([2, 3, 4])
+    r :: ShapeBuf([2, 3, 4]).rankViaLoop()
+    f :: ShapeBuf([7, 8]).firstDimOrZero()
+    empty :: ShapeBuf([]).firstDimOrZero()
+    b: ShapeBuf([2, 3, 4]) = ShapeBuf([2, 3, 4]).{ strides = [12, 4, 1] }
+    return (s + f + empty).to(i64, .wrap) + r.to(i64, .wrap) + b.strides.len().to(i64, .wrap)
+}
+"#;
+    let out = run_main(src).unwrap();
+    // s = 9, f = 7, empty = 0, r = 3, b.strides.len() = 3 -> 9 + 7 + 0 + 3 + 3 = 22
+    assert_eq!(out, Value::Int(22));
+}

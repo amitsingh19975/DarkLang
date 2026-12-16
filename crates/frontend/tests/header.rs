@@ -659,13 +659,13 @@ Buf :: [i32.byteWidth()]u8
         ty(&fe, buf_ty)
     );
 
-    // Impure `#ir` static extension method (`llvm.alloca` / `llvm.load`) must fail with `E261` (`NeedsVm`).
-    let bad_file = fe.add_file(app, "bad.dk", "use .main\nBAD :: i32.impureIr()\n");
-    assert!(matches!(fe.run(&[fe.key(UnitId::File(bad_file), FileStage::Imported)]), Outcome::Done));
-    let bad_key = fe.key(UnitId::Entity(entity(&fe, bad_file, "BAD")), EntityStage::Header);
-    assert!(matches!(fe.run(&[bad_key]), Outcome::Done));
-    let bad_report = consumer.take();
-    assert!(bad_report.contains("E261"), "expected E261 NeedsVm for impure #ir static method, got:\n{bad_report}");
+    // Static extension methods with local stack `#ir` (`llvm.alloca` / `llvm.load`) now execute directly on the DIL VM!
+    let vm_file = fe.add_file(app, "vm_ir.dk", "use .main\nVM_IR :: i32.impureIr()\n");
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(vm_file), FileStage::Imported)]), Outcome::Done));
+    let vm_key = fe.key(UnitId::Entity(entity(&fe, vm_file, "VM_IR")), EntityStage::Header);
+    assert!(matches!(fe.run(&[vm_key]), Outcome::Done));
+    let vm_report = consumer.take();
+    assert!(vm_report.is_empty(), "expected local-stack #ir static method to run on DIL VM, got:\n{vm_report}");
 }
 
 #[test]

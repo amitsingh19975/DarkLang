@@ -1368,8 +1368,13 @@ impl Driver for Session {
             let key = cycle
                 .iter()
                 .map(|&(_, k)| k)
-                .find(|k| k.stage() == EntityStage::Header as u8 || k.stage() == EntityStage::Sized as u8)
-                .or_else(|| cycle.iter().map(|&(_, k)| k).find(|k| k.stage() == EntityStage::Runnable as u8))
+                .find(|k| k.stage() == EntityStage::Runnable as u8)
+                .or_else(|| {
+                    cycle
+                        .iter()
+                        .map(|&(_, k)| k)
+                        .find(|k| k.stage() == EntityStage::Header as u8 || k.stage() == EntityStage::Sized as u8)
+                })
                 .or_else(|| cycle.first().map(|&(_, k)| k));
             let Some(key) = key else { continue };
             let UnitId::Entity(e) = key.unit() else { continue };

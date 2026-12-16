@@ -1218,7 +1218,8 @@ impl<'a> Desugarer<'a> {
 
         let recv = if t.kind(callee) == K::Member {
             let base = t.child(callee, 0);
-            let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
+            let named_trait =
+                t.kind(base) == K::Name && self.side.res(base) == Resolution::None && !self.is_const_value_binder(base);
             if self.side.contains(base)
                 && self.side.ty(base) != Some(self.s.types.type_type())
                 && !named_trait
@@ -1262,6 +1263,22 @@ impl<'a> Desugarer<'a> {
             }
             _ => None,
         }
+    }
+
+    /// True when `n` names a compile-time/extension value binder (`$Dims`, `$N`, inferred variadic count)
+    /// that the checker leaves with `Resolution::None` and lowers via `Kind::Fold`.
+    pub(super) fn is_const_value_binder(&self, n: NodeId) -> bool {
+        let Some(id) = self.ident(n) else { return false };
+        self.h.params.iter().any(|p| {
+            (p.name == id && matches!(p.kind, crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake))
+                || matches!(
+                    p.variadic,
+                    Some(crate::types::header::Variadic::Inferred { count_name: Some(count_name), .. })
+                        if count_name == id
+                )
+        }) || self.s.entities.get(self.me).owner.is_some_and(|ext| {
+            matches!(self.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
+        })
     }
 
     fn emit_defer_stmt(&mut self, d: NodeId) -> Result<CoreId, String> {

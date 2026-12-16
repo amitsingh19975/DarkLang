@@ -1193,8 +1193,6 @@ impl<'a> Folder<'a> {
         let field = self.text(name);
         match (base, field) {
             (CtValue::Bytes(_), "bytes") => Some(base.clone()),
-            (CtValue::Bytes(b), "len") => Some(CtValue::Int(b.len() as i128)),
-            (CtValue::Array(items), "len") => Some(CtValue::Int(items.len() as i128)),
             (CtValue::Span { file, .. } | CtValue::Loc { file, .. }, "file") => {
                 let path = self.s.sources.get(*file).text.id();
                 Some(CtValue::Bytes(Arc::from(path.as_bytes())))
@@ -1302,8 +1300,6 @@ impl<'a> Folder<'a> {
                     _ => Ok(None),
                 }
             }
-            (CtValue::Bytes(b), "len", []) => Ok(Some(CtValue::Int(b.len() as i128))),
-            (CtValue::Array(items), "len", []) => Ok(Some(CtValue::Int(items.len() as i128))),
             (CtValue::Code(code), _, _) => self.eval_code_method(env, n, code, method_name, args),
             (CtValue::TokenStream(stream), _, _) => {
                 match (m, args) {

@@ -5669,13 +5669,57 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     if let Some(x) = generic.owner {
         match f.header(x)? {
             Header::Extension { target, binders, .. } => {
-                extension_env(f, &mut env, x, *target, binders);
+                let target_ty = *target;
+                let concrete_target = concrete(target_ty);
+                extension_env(f, &mut env, x, target_ty, binders);
+                // Recover declared const-parameter types from a nominal target (e.g. `TensorView($T, $Dims: []isize)`).
+                let nominal_param_tys: Option<(EntityId, Box<[CtValue]>, Vec<TypeId>)> =
+                    match s.types.get(target_ty).clone() {
+                        Type::Nominal { entity, args } => match s.entities.header(entity) {
+                            Some(Header::Record(rh)) => Some((
+                                entity,
+                                args,
+                                rh.params.iter().map(|p| p.ty).collect(),
+                            )),
+                            Some(Header::Enum(eh)) => Some((
+                                entity,
+                                args,
+                                eh.params.iter().map(|p| p.ty).collect(),
+                            )),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
                 for (i, &b) in binders.iter().enumerate() {
                     if let Some(v) = of.ext.get(i) {
-                        env.bind(b, v.clone());
+                        let bound_ty = nominal_param_tys.as_ref().and_then(|(ent, targs, ptys)| {
+                            let param_pos = targs.iter().position(|a| {
+                                matches!(
+                                    a,
+                                    CtValue::Param { owner, index } if *owner == x && *index == i as u16
+                                ) || matches!(
+                                    a,
+                                    CtValue::Type(t) if matches!(
+                                        s.types.get(*t),
+                                        Type::Param { owner, index } if *owner == x && *index == i as u16
+                                    )
+                                )
+                            })?;
+                            let raw_pty = *ptys.get(param_pos)?;
+                            if raw_pty == s.types.type_type() {
+                                return None;
+                            }
+                            let pty = crate::types::subst::subst(s, raw_pty, *ent, &of.ext);
+                            (!s.types.is_open(pty)).then_some(pty)
+                        });
+                        if let Some(pty) = bound_ty {
+                            env.bind_typed(b, v.clone(), pty);
+                        } else {
+                            env.bind(b, v.clone());
+                        }
                     }
                 }
-                env.bind(s.common.self_type, CtValue::Type(concrete(*target)));
+                env.bind(s.common.self_type, CtValue::Type(concrete_target));
                 bind_trait_params(f, &mut env, x);
             }
             _ => return Err(Stop::Failed),

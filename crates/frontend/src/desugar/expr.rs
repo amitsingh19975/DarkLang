@@ -1063,19 +1063,11 @@ impl<'a> Desugarer<'a> {
                 if ty == self.s.types.type_type() {
                     return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
                 }
-                if let Some(id) = self.ident(n) {
-                    let is_binder = self.h.params.iter().any(|p| {
-                        (p.name == id && matches!(p.kind, ParamKind::Const | ParamKind::Bake))
-                            || matches!(p.variadic, Some(crate::types::header::Variadic::Inferred { count_name: Some(count_name), .. }) if count_name == id)
-                    }) || self.s.entities.get(self.me).owner.is_some_and(|ext| {
-                        matches!(self.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
-                    });
-                    if is_binder
-                        || crate::names::scope::visible_ident_resolvers(&self.s.sources, &self.s.entities, self.file)
-                            .is_ok_and(|r| !r.is_empty())
-                    {
-                        return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
-                    }
+                if self.is_const_value_binder(n)
+                    || crate::names::scope::visible_ident_resolvers(&self.s.sources, &self.s.entities, self.file)
+                        .is_ok_and(|r| !r.is_empty())
+                {
+                    return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
                 }
                 Err(self.not_yet(n, "a name the checker left unresolved"))
             }
@@ -1536,7 +1528,8 @@ impl<'a> Desugarer<'a> {
             let base = t.child(callee, 0);
             // a method: the receiver first (a static member `T.f()` has none, nor a call through a trait `Add.add(a, b)`,
             // whose name the checker leaves unresolved)
-            let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
+            let named_trait =
+                t.kind(base) == K::Name && self.side.res(base) == Resolution::None && !self.is_const_value_binder(base);
             let is_module = matches!(
                 self.side.res(base),
                 Resolution::Entity(e) if matches!(self.s.entities.get(e).kind, EntityKind::Import(crate::units::entity::Import::Module(_)))

@@ -99,6 +99,8 @@ pub enum CallError {
     Marshal(String),
     /// A VM host intrinsic needs an unreached scheduler stage before it can continue.
     Wait(crate::units::Key),
+    /// Execution depended on a symbolic generic element (e.g. dereferencing a `[$D0]` slice element).
+    Generic,
     /// The function trapped/panicked while executing on the DIL VM.
     VmTrap(String),
 }
@@ -147,6 +149,9 @@ pub fn call_loaded_fn(
         Err(msg) => {
             if let Some(key) = super::host::take_wait_key() {
                 return Err(CallError::Wait(key));
+            }
+            if writer.has_symbolic_slice {
+                return Err(CallError::Generic);
             }
             return Err(CallError::VmTrap(msg));
         }
@@ -1694,6 +1699,7 @@ struct Writer<'a> {
     ir_types: std::cell::RefCell<FastMap<TypeId, IrType>>,
     vm_ir_types: std::cell::RefCell<FastMap<IrType, IrType>>,
     allocs: Vec<*mut std::ffi::c_void>,
+    has_symbolic_slice: bool,
 }
 
 impl Drop for Writer<'_> {
@@ -1717,6 +1723,7 @@ impl<'a> Writer<'a> {
             ir_types: std::cell::RefCell::new(FastMap::default()),
             vm_ir_types: std::cell::RefCell::new(FastMap::default()),
             allocs: Vec::new(),
+            has_symbolic_slice: false,
         }
     }
 
@@ -2057,6 +2064,16 @@ impl<'a> Writer<'a> {
                             let (esize, ealign) = self.ir_layout(eir)?;
                             if items.is_empty() {
                                 Self::make_memref_1d(ealign.max(1), 0)
+                            } else if items.iter().any(|item| match item {
+                                CtValue::Param { .. } => true,
+                                CtValue::Type(t) => self.s.types.is_open(*t),
+                                _ => false,
+                            }) {
+                                // Symbolic slice elements (e.g. `[$D0]`): pass a null base pointer with the known
+                                // length so length-only ops (`Slice.len`, `Slice.isEmpty`) execute on the DIL VM,
+                                // while any element dereference traps cleanly and maps to `CallError::Generic`.
+                                self.has_symbolic_slice = true;
+                                Self::make_memref_1d(0, items.len())
                             } else {
                                 let total = items
                                     .len()
