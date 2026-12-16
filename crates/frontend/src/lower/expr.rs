@@ -2330,7 +2330,7 @@ impl<'a> FnCx<'a> {
         }
         match self.s.types.get(ty).clone() {
             Type::Mask { lanes: 1, scalable: false } => Ok(Some((Spec::Default, false, smallvec::smallvec![val]))),
-            Type::Float { lanes: 1, format, scalable: false } if !matches!(format, crate::types::ty::FloatFormat::F128) => {
+            Type::Float { lanes: 1, scalable: false, .. } => {
                 Ok(Some((Spec::Default, false, smallvec::smallvec![val])))
             }
             Type::Ptr { .. } => Ok(Some((Spec::Hex, false, smallvec::smallvec![val]))),

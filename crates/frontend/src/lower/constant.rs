@@ -586,7 +586,17 @@ impl<'a> FnCx<'a> {
                     FloatFormat::BF16 => u128::from((f as f32).to_bits() >> 16),
                     FloatFormat::F32 => u128::from((f as f32).to_bits()),
                     FloatFormat::F64 => u128::from(*bits),
-                    FloatFormat::F128 => return Err(self.not_yet(n, "f128 in constant slice")),
+                    FloatFormat::F128 => {
+                        let v = dark_lang_dil::vm::num::float_from_f64(
+                            dark_lang_dil::parser::ir::types::FloatKind::F128,
+                            f,
+                        )
+                        .map_err(|e| self.not_yet(n, &format!("f128 in constant slice ({e})")))?;
+                        match v {
+                            dark_lang_dil::vm::Value::BigFloat(ref wide) => dark_lang_dil::vm::boxed::f128_to_bits(wide),
+                            _ => return Err(self.not_yet(n, "f128 in constant slice")),
+                        }
+                    }
                 };
                 put_uint(&mut bytes[at..at + size], raw, little);
                 Ok(())

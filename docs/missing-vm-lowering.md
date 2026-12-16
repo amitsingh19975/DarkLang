@@ -43,7 +43,7 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 - [ ] **Spreading non-fixed-size values (`Slice` / `Tuple`) into calls** (`crates/frontend/src/desugar/expr.rs:1821`, `:2192`)
 - [ ] **Default arguments in indirect partial calls** (`crates/frontend/src/desugar/expr.rs:1542`)
 - [ ] **Runtime `KeyPath` into `@repr(packed)` structs** (`crates/frontend/src/lower/expr.rs:3683`)
-- [ ] **`f128` in constant slices, `assert`, and `Dyn` ABI** (`crates/frontend/src/lower/constant.rs:444`, `crates/frontend/src/lower/expr.rs:1836`, `crates/frontend/src/lower/dyn_.rs:28`)
+- [x] **`f128` in constant slices, `assert`, and `Dyn` ABI** (`crates/frontend/src/lower/constant.rs`, `crates/frontend/src/lower/expr.rs`, `crates/frontend/src/lower/dyn_.rs`)
 - [ ] **Runtime `#code` quotes & `#run` inside `#code`** (`crates/frontend/src/lower/expr.rs:506`, `crates/frontend/src/desugar/expr.rs:590`)
 - [ ] **Custom `fn.syntax` (`Builds::Itself`)**, `NodeKind::Capture` (`e#name`), `NodeKind::Directive`, `NodeKind::Attributed`, and `#known` (`K::HashName` only lowers `#loc` to dummy `0` at `crates/frontend/src/desugar/expr.rs:504`)
 
@@ -81,13 +81,13 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [ ] **Allow `inout`/`out` params, `variadic`, and `ParamKind::Pack` in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs`)
 - [ ] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs`):
   - [x] Recursive pointer types (cycle-detecting iterative worklist, no depth cutoff)
-  - [ ] `Type::Never`
+  - [x] `Type::Never`
   - [ ] `Type::SomeFn`
   - [ ] Scalable SIMD types (if VM adds scalable vector support)
   - [ ] Structs with deferred `..Schema` splices
 - [ ] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs`):
   - [x] `CtPtr::Arena` in `Writer::write` (`write_arena` with relocation patching in `crates/frontend/src/comptime/run.rs`)
-  - [ ] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write`
+  - [x] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write` (both thin pointers and synthesized VM closure wrappers in `crates/frontend/src/comptime/run.rs` + `fold.rs`)
   - [ ] Wide integers > 128 bits in `Reader::read`
   - [ ] `Type::SomeFn` in `Reader`/`Writer`
   - [ ] `write_value_into_arena` support for `MemRef`, `Fn`, `SomeFn`, `Type`, and `Union`

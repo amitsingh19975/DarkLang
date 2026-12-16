@@ -471,7 +471,7 @@ fn read_value_mode(
                 return Ok(CtValue::float(*f));
             }
             (Type::Within { base, .. }, _) => cur = *base,
-            (Type::Unit, _) => return Ok(CtValue::Tuple(std::sync::Arc::from([]))),
+            (Type::Unit | Type::Never, _) => return Ok(CtValue::Tuple(std::sync::Arc::from([]))),
             (Type::Type, Value::Int(raw)) => return s.vm.type_at(*raw as usize).map(CtValue::Type),
             _ => break,
         }
@@ -776,7 +776,7 @@ impl<'a> Reader<'a> {
             {
                 return Ok(CtValue::float(*f));
             }
-            (Type::Unit, _) => return Ok(CtValue::Tuple(std::sync::Arc::from([]))),
+            (Type::Unit | Type::Never, _) => return Ok(CtValue::Tuple(std::sync::Arc::from([]))),
             (Type::Type, Value::Int(raw)) => return self.s.vm.type_at(*raw as usize).map(CtValue::Type),
             _ => {}
         }
@@ -2186,6 +2186,69 @@ impl<'a> Writer<'a> {
         Ok(base)
     }
 
+    /// Ensures an env-discarding closure wrapper `@__vm_env_wrap$<target>` exists in `self.vm`
+    /// for passing a top-level function `entry` as a non-thin `fn(...)` value `{ fn_ptr, env_ptr }`.
+    fn ensure_fn_env_wrapper(&self, entry: &crate::vm::FnEntry) -> Result<String, String> {
+        use dark_lang_dil::builder::{Attr, Builder, Ty, Value as IrVal};
+        let wrap_sym = format!("__vm_env_wrap${}", entry.name);
+        if self.vm.has_function(&wrap_sym) {
+            return Ok(wrap_sym);
+        }
+        let m = &entry.built.module;
+        let ctx = &entry.built.ctx;
+        let ft_key = m.attr_key("function_type");
+        let mut fn_sig: Option<(smallvec::SmallVec<[Ty; 8]>, smallvec::SmallVec<[Ty; 1]>)> = None;
+        for op_id in m.block_ops(m.module_block()) {
+            let op = m.op(op_id);
+            if m.get_string(op.name) != "func.func"
+                || !dark_lang_common::index::Index::is_valid(&op.sym_name)
+                || m.get_ident(op.sym_name) != entry.name.as_str()
+            {
+                continue;
+            }
+            if let Some(dark_lang_dil::parser::ir::attr::AttrValue::Type(tid, _)) =
+                ctx.get_attr_key(op.attrs, &ft_key)
+                && let Some(Ir::Func(sig)) = ctx.get_type(*tid)
+            {
+                let ins = sig.inputs.iter().map(|&t| Ty::from_ir(t)).collect();
+                let ress = sig.outputs.iter().map(|&t| Ty::from_ir(t)).collect();
+                fn_sig = Some((ins, ress));
+                break;
+            }
+        }
+        let Some((in_tys, res_tys)) = fn_sig else {
+            return Err(format!("could not find signature of `{}` for VM closure wrapper", entry.name));
+        };
+        let mut b = Builder::with_context(ctx.clone());
+        let ptr_ty = b.ptr();
+        let decl_names: smallvec::SmallVec<[String; 8]> = (0..in_tys.len()).map(|i| format!("a{i}")).collect();
+        let decl_args: smallvec::SmallVec<[(&str, Ty); 8]> =
+            decl_names.iter().zip(in_tys.iter()).map(|(n, &t)| (n.as_str(), t)).collect();
+        let mut decl = b.func(&entry.name);
+        decl.private().args(&decl_args).returns(&res_tys);
+        decl.declare();
+
+        let mut wrap_args: smallvec::SmallVec<[(&str, Ty); 9]> = smallvec::SmallVec::with_capacity(1 + in_tys.len());
+        wrap_args.push(("env", ptr_ty));
+        wrap_args.extend(decl_args);
+        let mut wf = b.func(&wrap_sym);
+        wf.args(&wrap_args).returns(&res_tys);
+        wf.define(|b, values| {
+            let call_args: smallvec::SmallVec<[IrVal; 8]> = values.iter().skip(1).copied().collect();
+            let res = b
+                .op("func.call")
+                .attr("callee", Attr::sym(&entry.name))
+                .operands(&call_args)
+                .results(&res_tys)
+                .build();
+            let ret_vals: smallvec::SmallVec<[IrVal; 1]> = res.iter().copied().collect();
+            b.ret(&ret_vals);
+        });
+        let built = b.finish().map_err(|e| format!("failed to build VM closure wrapper: {e}"))?;
+        self.vm.add_comptime_built(&built, &wrap_sym)?;
+        Ok(wrap_sym)
+    }
+
     fn write_bytes_memref(&mut self, bytes: &[u8]) -> Result<Value, String> {
         let addr = if bytes.is_empty() {
             1usize
@@ -2222,7 +2285,7 @@ impl<'a> Writer<'a> {
             {
                 return Ok(Value::Float(f64::from_bits(*bits)));
             }
-            (Type::Unit, _) => return Ok(Value::Struct(Arc::new(Vec::new()))),
+            (Type::Unit | Type::Never, _) => return Ok(Value::Struct(Arc::new(Vec::new()))),
             (Type::Type, CtValue::Type(t)) => return Ok(Value::Int(self.s.vm.type_value(*t) as i64)),
             _ => {}
         }
@@ -2401,6 +2464,30 @@ impl<'a> Writer<'a> {
                     (Type::Fn { thin: true, .. }, CtValue::VmFn { fn_ptr, .. }) => Value::Int(*fn_ptr as i64),
                     (Type::Fn { thin: false, .. }, CtValue::VmFn { fn_ptr, env_ptr }) => {
                         Value::Struct(Arc::new(vec![Value::Int(*fn_ptr as i64), Value::Int(*env_ptr as i64)]))
+                    }
+                    (Type::Fn { thin, .. }, CtValue::Function(fn_ent)) => {
+                        let entry = self
+                            .s
+                            .vm
+                            .loaded()
+                            .fn_entries
+                            .get(fn_ent)
+                            .map(|e| e.clone())
+                            .ok_or_else(|| cant("function argument not loaded in compile-time VM"))?;
+                        if thin {
+                            let fp = self
+                                .vm
+                                .fn_pointer(&entry.name)
+                                .map_err(|e| cant(&format!("function pointer lookup failed: {e}")))?;
+                            Value::Int(fp as i64)
+                        } else {
+                            let wrap_sym = self.ensure_fn_env_wrapper(&entry).map_err(|e| cant(&e))?;
+                            let fp = self
+                                .vm
+                                .fn_pointer(&wrap_sym)
+                                .map_err(|e| cant(&format!("closure wrapper pointer lookup failed: {e}")))?;
+                            Value::Struct(Arc::new(vec![Value::Int(fp as i64), Value::Int(0)]))
+                        }
                     }
                     (Type::Nominal { entity, args }, _) => {
                         if is_str_type(self.s, ty, entity)

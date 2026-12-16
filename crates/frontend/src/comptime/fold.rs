@@ -3814,6 +3814,30 @@ impl<'a> Folder<'a> {
             Err(Some(key)) => return Err(Stop::Wait(key)),
             Err(None) => return Ok(None),
         }
+        // Ensure any top-level function arguments passed into the VM are also lowered and loaded.
+        let mut fn_work: Vec<&CtValue> = values.iter().collect();
+        while let Some(v) = fn_work.pop() {
+            match v {
+                CtValue::Function(fn_ent)
+                    if matches!(self.s.entities.get(*fn_ent).kind, EntityKind::Function(_) | EntityKind::Instance) =>
+                {
+                    match self
+                        .stages
+                        .check_stage(UnitId::Entity(*fn_ent), EntityStage::Runnable)
+                    {
+                        Ok(()) => {}
+                        Err(Some(key)) => return Err(Stop::Wait(key)),
+                        Err(None) => return Ok(None),
+                    }
+                }
+                CtValue::Tuple(items) | CtValue::Array(items) | CtValue::VariantOf { payload: items, .. } => {
+                    fn_work.extend(items.iter());
+                }
+                CtValue::Vector(items) => fn_work.extend(items.iter()),
+                CtValue::Record(fields) => fn_work.extend(fields.iter().map(|(_, fv)| fv)),
+                _ => {}
+            }
+        }
         let entry = self
             .s
             .vm
@@ -4277,6 +4301,7 @@ impl<'a> Folder<'a> {
             | Type::Float { scalable: false, .. }
             | Type::Type
             | Type::Unit
+            | Type::Never
             | Type::Fn { .. } => return Ok(true),
             Type::Ptr { pointee } => return Ok(!self.s.types.is_open(*pointee)),
             _ => {}
@@ -4302,6 +4327,7 @@ impl<'a> Folder<'a> {
                 }
                 | Type::Type
                 | Type::Unit
+                | Type::Never
                 | Type::Fn { .. } => {}
                 Type::Within { base, .. } => work.push(base),
                 Type::Tuple { elems, .. } => work.extend(elems.iter().copied()),

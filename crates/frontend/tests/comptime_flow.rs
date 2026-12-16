@@ -978,3 +978,55 @@ main :: fn() -> i64 = TOTAL
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(77));
 }
+
+#[test]
+fn vm_marshals_function_arguments_thin_and_fat() {
+    let src = r#"
+addTen :: fn(x: i64) -> i64 = x + 10
+mulTwo :: fn(x: i64) -> i64 = x * 2
+
+applyFat :: fn(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
+applyThin :: fn(f: fn.thin(i64) -> i64, x: i64) -> i64 = f(x)
+
+A :: applyFat(addTen, 32)
+B :: applyThin(mulTwo, 15)
+
+main :: fn() -> i64 = A + B
+"#;
+    let out = run_main(src).unwrap();
+    // 42 + 30 = 72
+    assert_eq!(out, Value::Int(72));
+}
+
+#[test]
+fn f128_constant_slice_assert_and_dyn_abi() {
+    let src = r#"
+use std.core.assert.{ assert }
+use std.core.dyn.{ Dyn }
+
+Scorer :: trait {
+    add :: fn(self, x: f128) -> f128
+}
+
+Offset :: struct { bias: f128 }
+
+extend Offset: Scorer {
+    add :: fn(self, x: f128) -> f128 = self.bias + x
+}
+
+VALS: Slice(f128) : [1.5f128, 2.25f128]
+
+callDyn :: fn(s: Dyn(Scorer), x: f128) -> f128 = s.add(x)
+
+main :: fn() -> i64 {
+    sum: f128 = VALS[0] + VALS[1]
+    assert(sum == 3.75f128)
+    off := Offset.{ bias = 0.25f128 }
+    total := callDyn(&off, sum)
+    assert(total == 4.0f128)
+    return 4
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(4));
+}
