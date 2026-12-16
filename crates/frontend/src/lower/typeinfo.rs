@@ -1222,15 +1222,22 @@ impl<'a> FnCx<'a> {
         Ok(Some(glue_sym))
     }
 
-    /// Lowers `Kind::DropFn` (`mem.dropFn(T)`). An `Option` of a thin function is the pointer itself, null for `.none`.
+    /// Lowers `Kind::DropFn` (`mem.dropFn(T)` or `Witness.dropFn`).
+    /// For `Option(fn.thin(Ptr(u8)) -> ())`, the representation is a single `!llvm.ptr` (null for `.none`).
+    /// For `Option(fn(Ptr(u8)) -> ())`, the representation is `{ fn_ptr, env_ptr }` (with `fn_ptr == null` for `.none`).
     pub(super) fn lower_drop_fn(
         &mut self,
         lw: &mut Lowerer,
         b: &mut Builder,
         at: NodeId,
-        ty_node: NodeId,
+        ret_ty: TypeId,
+        ty_node: Option<NodeId>,
+        target_ty: TypeId,
     ) -> Result<Option<Value>, String> {
-        let target = self.fold_type(ty_node)?;
+        let target = match ty_node {
+            Some(tn) => self.fold_type(tn)?,
+            None => self.concrete(target_ty),
+        };
         let summary = match type_summary(self.s, self.stages, target) {
             Ok(summary) => summary,
             Err(SizeStop::Wait(k)) => {
@@ -1244,6 +1251,47 @@ impl<'a> FnCx<'a> {
         let has_drop = summary.flags.contains(TypeFlags::NEEDS_DROP) && !summary.flags.contains(TypeFlags::COMPTIME_ONLY);
         let glue = if has_drop { self.intern_drop_thunk(lw, at, target)? } else { None };
         let ptr_ty = b.ptr();
+        let ret_concrete = self.concrete(ret_ty);
+        let is_fat_fn = matches!(
+            self.s.types.get(ret_concrete),
+            Type::Nominal { args, .. }
+                if matches!(args.first(), Some(CtValue::Type(inner)) if matches!(self.s.types.get(*inner), Type::Fn { thin: false, .. }))
+        );
+        if is_fat_fn {
+            let fn_pair_ty = self.tuple_ir_type(&[ptr_ty, ptr_ty]);
+            let null_ptr = b
+                .op("llvm.mlir.zero")
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "dropFn null ptr"))?;
+            let Some(glue) = glue else {
+                return Ok(Some(b.struct_make(fn_pair_ty, &[null_ptr, null_ptr])));
+            };
+            let wrap_sym = lw.intern_fn_env_wrapper(&glue, &[ptr_ty], &[], false);
+            let fn_ty = self.fn_ir_type(&[ptr_ty, ptr_ty], &[]);
+            let function = b
+                .op("func.constant")
+                .attr("value", Attr::sym(&wrap_sym))
+                .result(fn_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "dropFn wrapper constant"))?;
+            let raw_ptr = b
+                .op("builtin.unrealized_conversion_cast")
+                .operand(function)
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "dropFn wrapper ptr cast"))?;
+            return Ok(Some(b.struct_make(fn_pair_ty, &[raw_ptr, null_ptr])));
+        }
         let Some(glue) = glue else {
             let zero = b.const_int(b.i64(), 0);
             return Ok(b.op("llvm.inttoptr").operand(zero).result(ptr_ty).build().iter().next().copied());

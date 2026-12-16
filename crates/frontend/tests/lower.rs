@@ -9145,3 +9145,65 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(39));
 }
+
+#[test]
+fn witness_drop_fn_returns_none_for_pod_and_invokes_drop_for_resource() {
+    let src = r#"
+use std.core.dyn.{ Witness, FromDyn }
+use std.core.mem.{ forget }
+use std.core.option
+use std.core.ptr.{ Ptr }
+
+Ping :: trait {
+    ping :: fn(in self) -> i64
+}
+
+Plain :: struct { v: i64 }
+extend Plain: Ping {
+    ping :: fn(in self) -> i64 = self.v
+}
+
+Tracked :: struct: ~Copy {
+    sink: Ptr(i64),
+    delta: i64,
+}
+extend Tracked: Ping {
+    ping :: fn(in self) -> i64 = self.delta
+}
+extend Tracked {
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.sink.* = self.sink.* + self.delta }
+    }
+}
+
+DropBox :: struct {
+    data: Ptr(u8),
+    dropper: Option(fn(_: Ptr(u8)) -> ()),
+}
+extend DropBox: FromDyn(Ping) {
+    @unsafe
+    fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Ping)) -> Self = .{
+        data = data,
+        dropper = w.dropFn(),
+    }
+}
+
+main :: fn() -> i64 {
+    p := Plain.{ v = 1 }
+    pb: DropBox = p
+    if pb.dropper is .some(_) { return 1 }
+    acc := 0i64
+    t := Tracked.{ sink = unsafe { Ptr.of(acc) }, delta = 42 }
+    tb: DropBox = t
+    if tb.dropper is .some(f) {
+        f(tb.data)
+    } else {
+        return 2
+    }
+    forget(move t)
+    return acc
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(42));
+}

@@ -56,12 +56,12 @@ These currently fail lowering with `"a function with no body (a compiler binding
 ### Formatting, I/O & Diagnostics
 - [ ] **`Fmt.{int, float, quoted, typeName, stringWrite}`** (`crates/frontend/src/stdlib/core/fmt.dk:213-303`, `crates/frontend/src/stdlib/std/string.dk:136`)
 - [ ] **`Interp.writeTo`** (`crates/frontend/src/stdlib/core/fmt.dk:197`)
-- [ ] **`Runtime.stdoutWrite`** (`crates/frontend/src/stdlib/std/io.dk:12`)
+- [x] **Stdout/Stderr I/O** (`std.io.{ stdoutWriter, stderrWriter, fdWriter }` in `crates/frontend/src/stdlib/std/io.dk`)
 - [ ] **Runtime `Loc.{of, file, line, col}`** (wired on comptime VM host; missing runtime lowering)
 
 ### Reflection, Dyn & KeyPath
 - [x] **Runtime `Type.info` & `VTable.info`** (flat hot/cold `TypeInfo` schema, `TypeFlags`, static rodata `intern_type_info` in `lower/typeinfo.rs`, and scalar/flag `TypeInfoField` fast-path in `lower/expr.rs:1595-1693`)
-- [ ] **`Witness.dropFn`** (`crates/frontend/src/stdlib/core/dyn.dk:61` — recursive drop glue `intern_drop_glue` now exists in `lower/typeinfo.rs`; needs intrinsic wiring in `lower/dyn_.rs`)
+- [x] **`Witness.dropFn`** (`crates/frontend/src/stdlib/std/core/dyn.dk:62`, wired through `Kind::DropFn` + `lower_drop_fn` in `lower/typeinfo.rs`)
 - [ ] **`KeyPath.info` and `FieldPath.info`** (`crates/frontend/src/stdlib/core/keypath.dk:49`, `:87`)
 - [ ] **`Member.ident`, `Variant.ident`, `Param.ident`, `Type.fn_params`, `Type.fn_result`** (`crates/frontend/src/stdlib/core/reflection.dk:275-297`)
 
@@ -97,7 +97,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 ## 4. DIL VM & Dialect Gaps (`crates/dil`)
 
 ### Core Ops & Value Types
-- [ ] **`arith.bitcast` for `f16`/`bf16` <-> `i16` and `f128` <-> `i128`** (`crates/dil/src/parser/dialects/arith/vm.rs:529-542`)
+- [x] **`arith.bitcast` for `f16`/`bf16` <-> `i16` and `f128` <-> `i128`** (`crates/dil/src/parser/dialects/arith/vm.rs:532-565`)
 - [ ] **`ub.poison` for multi-dimensional vectors and `complex<T>`** (`crates/dil/src/vm/num.rs:279-290`)
 - [ ] **`complex` dialect support for `complex<f80>` and `complex<f128>`** (`crates/dil/src/parser/dialects/complex/mod.rs:346-350`)
 - [ ] **`llvm.atomicrmw` / `llvm.cmpxchg` remaining ops & widths**: `nand`, `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat`, and non-1/2/4/8-byte / unaligned cases (`crates/dil/src/parser/dialects/llvm/vm.rs:234-303`)

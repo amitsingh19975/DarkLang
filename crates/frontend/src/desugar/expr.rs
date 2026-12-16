@@ -1838,7 +1838,7 @@ impl<'a> Desugarer<'a> {
         {
             let ty = self.ty(n)?;
             let ty_node = self.unwrap_parens(arg);
-            return Ok(self.node(Kind::DropFn { ty_node }, ty, n));
+            return Ok(self.node(Kind::DropFn { ty_node: Some(ty_node), target_ty: self.unit() }, ty, n));
         }
         if Some(f) == self.s.well_known.any_drop_thunk
             && let Some(&arg) = args.last()
@@ -3725,7 +3725,8 @@ impl<'a> Desugarer<'a> {
             || Some(f) == wk.witness_method
             || Some(f) == wk.witness_field_offset
             || Some(f) == wk.witness_size
-            || Some(f) == wk.witness_align;
+            || Some(f) == wk.witness_align
+            || Some(f) == wk.witness_drop_fn;
         if !is_witness || args.is_empty() {
             return Ok(None);
         }
@@ -3748,6 +3749,9 @@ impl<'a> Desugarer<'a> {
         }
         if Some(f) == wk.witness_align && args.len() == 1 {
             return Ok(Some(self.node(Kind::WitnessLayout { concrete, align: true }, ty, n)));
+        }
+        if Some(f) == wk.witness_drop_fn && args.len() == 1 {
+            return Ok(Some(self.node(Kind::DropFn { ty_node: None, target_ty: concrete }, ty, n)));
         }
         if Some(f) == wk.witness_method && args.len() == 2 {
             let arg = self.unwrap_parens(args[1]);

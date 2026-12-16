@@ -88,7 +88,7 @@ enum CanonOp {
     WitnessLayout(TypeId, bool, TypeId),
     VTableMeta(u32, TypeId),
     MemberDropThunk(NodeId, TypeId),
-    DropFn(NodeId, TypeId),
+    DropFn(Option<NodeId>, TypeId, TypeId),
     Ir(FileId, NodeId, usize, bool, TypeId),
     Call(crate::ids::EntityId, usize, TypeId),
     DynCall(crate::ids::EntityId, u32, usize, TypeId),
@@ -1040,7 +1040,7 @@ impl<'a> Desugarer<'a> {
                 ops.push(CanonOp::WitnessLayout(*concrete, *align, ty));
             }
             Kind::MemberDropThunk { drop_node } => ops.push(CanonOp::MemberDropThunk(*drop_node, ty)),
-            Kind::DropFn { ty_node } => ops.push(CanonOp::DropFn(*ty_node, ty)),
+            Kind::DropFn { ty_node, target_ty } => ops.push(CanonOp::DropFn(*ty_node, *target_ty, ty)),
             Kind::TypeInfo { ty_node, target_ty } => {
                 ops.push(CanonOp::TypeInfo(*ty_node, *target_ty, ty));
             }
@@ -1675,7 +1675,9 @@ impl<'a> Desugarer<'a> {
                 Kind::WitnessLayout { concrete: *concrete, align: *align }
             }
             Kind::MemberDropThunk { drop_node } => Kind::MemberDropThunk { drop_node: *drop_node },
-            Kind::DropFn { ty_node } => Kind::DropFn { ty_node: *ty_node },
+            Kind::DropFn { ty_node, target_ty } => {
+                Kind::DropFn { ty_node: *ty_node, target_ty: *target_ty }
+            }
             Kind::TypeInfo { ty_node, target_ty } => {
                 Kind::TypeInfo { ty_node: *ty_node, target_ty: *target_ty }
             }

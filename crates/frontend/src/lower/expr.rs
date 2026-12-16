@@ -1007,7 +1007,7 @@ impl<'a> FnCx<'a> {
                 self.lower_dyn_upcast(lw, b, source, at, *src, *sub_trait, *slot, cty)
             }
             Kind::MemberDropThunk { drop_node } => self.lower_member_drop_thunk(lw, b, at, *drop_node),
-            Kind::DropFn { ty_node } => self.lower_drop_fn(lw, b, at, *ty_node),
+            Kind::DropFn { ty_node, target_ty } => self.lower_drop_fn(lw, b, at, ty, *ty_node, *target_ty),
             Kind::Unreachable => {
                 if !b.is_terminated() {
                     b.op("llvm.unreachable").build();
