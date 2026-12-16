@@ -69,7 +69,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 
 ### Procedural Traits, Syntax, Meta & Build
 - [ ] **`Requires.*`** procedural trait bindings (`crates/frontend/src/stdlib/core/trait.dk:26-49`)
-- [ ] **`{Ident, ShapeId, Builder, Token, Code}.{show, debug}`** (`crates/frontend/src/stdlib/core/syntax.dk`)
+- [x] **`{Ident, ShapeId, Builder, Token, Code}.{show, debug}`** (implemented in pure Dark in `crates/frontend/src/stdlib/std/core/syntax.dk` + `@compiler(Ident.text)` in `session.rs` / `comptime/host.rs`)
 - [ ] **Remaining `Meta.*` bindings** (~70 bindings in `crates/frontend/src/stdlib/core/meta.dk`; only `Meta.report` wired)
 - [ ] **Remaining `Build.*` bindings** (~35 bindings in `crates/frontend/src/stdlib/core/compiler.dk`)
 

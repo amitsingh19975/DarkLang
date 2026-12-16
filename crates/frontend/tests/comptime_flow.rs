@@ -1252,3 +1252,46 @@ main :: fn() -> i64 {
     // 13 + 29 + 100 = 142
     assert_eq!(out, Value::Int(142));
 }
+
+#[test]
+fn syntax_handles_show_debug_and_ident_text() {
+    let src = r#"
+use std.core.reflection
+use std.core.syntax.{ Code, Token }
+use std.core.fmt.{ CountingWriter, Format }
+
+Pair :: struct { alpha: i64, beta: i64 }
+
+measure :: fn() -> usize {
+    rec :: Pair.Info.record() ?? { return 0 }
+    id := rec.members[0].ident()
+    tok := Token.ident("hello")
+    code := #code { 1 + 2 }
+
+    cw := CountingWriter.new()
+    f := Format.{}
+
+    // "alpha" (5) + "\"alpha\"" (7)
+    id.show(&cw, f)
+    id.debug(&cw, f)
+    // "hello" (5) + "\"hello\"" (7)
+    tok.show(&cw, f)
+    tok.debug(&cw, f)
+    // code.text() (codeLen) + quoted code.text() (codeLen + 2)
+    code.show(&cw, f)
+    code.debug(&cw, f)
+
+    base := cw.count()
+    codeLen := code.text().len()
+    // base - (2 * codeLen + 2) == 5 + 7 + 5 + 7 == 24
+    return (base - (2 * codeLen + 2)) * 100 + id.text().len()
+}
+
+RES :: measure()
+
+main :: fn() -> usize = RES
+"#;
+    let out = run_main(src).unwrap();
+    // 24 * 100 + 5 = 2405
+    assert_eq!(out, Value::Int(2405));
+}

@@ -257,6 +257,7 @@ pub struct WellKnownBindings {
     /// `record.asType()`: the type a record pointer stands for (`core.reflection`).
     pub type_of_record: Option<EntityId>,
     pub param_ident: Option<EntityId>,
+    pub ident_text: Option<EntityId>,
     pub type_fn_params: Option<EntityId>,
     pub type_fn_result: Option<EntityId>,
     pub witness: Option<EntityId>,
@@ -1112,6 +1113,7 @@ impl Session {
             "Type.satisfies" => self.well_known.satisfies = Some(id),
             "Type.ofRecord" => self.well_known.type_of_record = Some(id),
             "Param.ident" => self.well_known.param_ident = Some(id),
+            "Ident.text" => self.well_known.ident_text = Some(id),
             "Type.fn_params" => self.well_known.type_fn_params = Some(id),
             "Type.fn_result" => self.well_known.type_fn_result = Some(id),
             "Witness" => self.well_known.witness = Some(id),

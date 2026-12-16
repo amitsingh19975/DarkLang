@@ -46,22 +46,24 @@ Span :: struct {
 @compiler(Builder) Builder :: struct.opaque
 
 extend Ident {
+    /// Returns this identifier's source text.
+    @compiler(Ident.text) text :: fn(self) -> str
     /// Formats this identifier's text.
-    @compiler(Ident.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().show(inout w, f)
     /// Debug-formats this identifier.
-    @compiler(Ident.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().debug(inout w, f)
 }
 extend ShapeId {
     /// Formats this sub-pattern by name.
-    @compiler(ShapeId.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = "ShapeId".show(inout w, f)
     /// Debug-formats this sub-pattern.
-    @compiler(ShapeId.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = "ShapeId".debug(inout w, f)
 }
 extend Builder {
     /// Formats this syntax builder handle.
-    @compiler(Builder.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = "Builder".show(inout w, f)
     /// Debug-formats this syntax builder handle.
-    @compiler(Builder.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = "Builder".debug(inout w, f)
 }
 
 // =============================================================================================================
@@ -226,9 +228,9 @@ LangOutput :: struct.comptime {
 
 extend Token {
     /// Formats this token as written in source.
-    @compiler(Token.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().show(inout w, f)
     /// Debug-formats this token.
-    @compiler(Token.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().debug(inout w, f)
 
     /// Constructs a synthetic [`Token`] (for custom `fn.lang` lexers and code generators).
     @compiler(Token.new)
@@ -518,9 +520,9 @@ Syntax :: struct.comptime($R: type) {
 
 extend Code {
     /// Formats this code fragment as source text.
-    @compiler(Code.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = unsafe { str.fromBytesUnchecked(self.text()) }.show(inout w, f)
     /// Debug-formats this code fragment.
-    @compiler(Code.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = unsafe { str.fromBytesUnchecked(self.text()) }.debug(inout w, f)
 
     /// Returns the grammar [`Category`] of this code fragment.
     ///

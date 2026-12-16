@@ -740,6 +740,7 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == wk.member_ident
         || some == wk.variant_ident
         || some == wk.param_ident
+        || some == wk.ident_text
         || some == sk.default_of
         || some == sk.empty
         || some == sk.from
@@ -1428,6 +1429,14 @@ pub(crate) fn dispatch_compiler_binding(
             return Err("ident: reflection descriptor missing `name` field".into());
         };
         return Ok(CtValue::Ident(s.stores.identifiers().intern(name_str)));
+    }
+    if some == s.well_known.ident_text {
+        let [CtValue::Ident(id)] = args else {
+            return Err("Ident.text expects an Ident".into());
+        };
+        return Ok(CtValue::Bytes(std::sync::Arc::from(
+            s.stores.identifiers().get(*id).as_bytes(),
+        )));
     }
     if some == d.new {
         let [lv, mv] = args else {
