@@ -2398,7 +2398,13 @@ impl<'a> Folder<'a> {
             }
         }
         let self_offset = usize::from(recv.is_some());
-        if self_offset + positional.len() > h.params.len() {
+        let variadic_idx = h
+            .params
+            .iter()
+            .enumerate()
+            .skip(self_offset)
+            .find_map(|(i, p)| p.variadic.map(|_| i));
+        if variadic_idx.is_none() && self_offset + positional.len() > h.params.len() {
             let what = format!(
                 "at most {} argument(s), not {}",
                 h.params.len() - self_offset,
@@ -2421,12 +2427,44 @@ impl<'a> Folder<'a> {
         }
         for (i, p) in h.params.iter().enumerate().skip(self_offset) {
             let pos_idx = i - self_offset;
-            let node = positional.get(pos_idx).copied().or_else(|| {
+            if Some(i) == variadic_idx {
+                if let Some(&(_, a)) = named.iter().find(|(name, _)| *name == p.name) {
+                    let v = self.fold(env, a)?;
+                    given.push(Some(v));
+                    given_tys.push(Some(p.ty));
+                } else {
+                    let mut packed = Vec::new();
+                    for &a in positional.get(pos_idx..).unwrap_or(&[]) {
+                        if tree.kind(a) == K::Spread {
+                            let inner = tree.child(a, 0);
+                            match self.fold(env, inner)? {
+                                CtValue::Array(items) | CtValue::Tuple(items) => {
+                                    packed.extend(items.iter().cloned());
+                                }
+                                other => packed.push(other),
+                            }
+                        } else {
+                            packed.push(self.fold(env, a)?);
+                        }
+                    }
+                    given.push(Some(CtValue::Array(packed.into())));
+                    given_tys.push(Some(p.ty));
+                }
+                continue;
+            }
+            let node = if variadic_idx.is_some_and(|vi| i > vi) {
                 named
                     .iter()
                     .find(|(name, _)| *name == p.name)
                     .map(|&(_, a)| a)
-            });
+            } else {
+                positional.get(pos_idx).copied().or_else(|| {
+                    named
+                        .iter()
+                        .find(|(name, _)| *name == p.name)
+                        .map(|&(_, a)| a)
+                })
+            };
             let (value, arg_ty) = match node {
                 Some(a) if self.is_code_type(p.ty) => {
                     let v = match tree.kind(a) {
@@ -3767,7 +3805,7 @@ impl<'a> Folder<'a> {
             };
             match p.kind {
                 ParamKind::Run => {
-                    if p.variadic.is_some() || matches!(p.mode, Mode::Inout | Mode::Out) {
+                    if matches!(p.mode, Mode::Inout | Mode::Out) {
                         return Ok(None);
                     }
                     let Some(pty) = param_tys.get(i).copied().flatten() else {

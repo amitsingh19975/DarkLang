@@ -80,7 +80,8 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] **Automatic DIL VM execution across all compile-time positions** (top-level & local `::`, `[N]T`, `[D0, D1]T`, generic const args, `within` bounds, enum discriminants, `@static`, `#if`, `#match`, `#for`, `#insert`, call-site `$` const args — no `#run` wrapper needed)
 - [x] **Zero-run-param generic functions, extension static methods, and `@compiler(...)` bindings by entity ID** (`crates/frontend/src/comptime/fold.rs`, `crates/frontend/src/comptime/host.rs`)
 - [x] **Cycle-safe iterative type walks & VM marshaling** (`is_vm_runtime_type`, `write_type_record`, `Reader::read`, `Writer::write` all use iterative `Vec`/`SmallVec` worklists with zero-alloc/zero-clone leaf fast paths)
-- [ ] **Allow `inout`/`out` params, `variadic`, and `ParamKind::Pack` in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs`)
+- [x] **Allow `variadic` (`...xs: T`, `...[N] xs: T`, spreads, trailing named args) in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs`)
+- [ ] **Allow `inout`/`out` params and `ParamKind::Pack` in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs`)
 - [ ] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs`):
   - [x] Recursive pointer types (cycle-detecting iterative worklist, no depth cutoff)
   - [x] `Type::Never`

@@ -1165,3 +1165,29 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(77));
 }
+
+#[test]
+fn vm_executes_variadic_functions_at_comptime() {
+    let src = r#"
+sumScaled :: fn(...xs: i64, scale: i64 = 1) -> i64 {
+    total: i64 = 0
+    for x in xs {
+        total += x
+    }
+    return total * scale
+}
+
+sumThree :: fn(...[3] xs: i64) -> i64 = xs[0] + xs[1] + xs[2]
+
+PAIR: (i64, i64) : (4i64, 5i64)
+
+A :: sumScaled(10, 20, 30)
+B :: sumScaled(1, ...PAIR, scale = 2)
+C :: sumThree(7, 8, 9)
+
+main :: fn() -> i64 = A + B + C
+"#;
+    let out = run_main(src).unwrap();
+    // 60 + 20 + 24 = 104
+    assert_eq!(out, Value::Int(104));
+}
