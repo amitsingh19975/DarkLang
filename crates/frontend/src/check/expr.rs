@@ -2656,7 +2656,7 @@ impl<'a> Checker<'a> {
     ) -> Visit {
         let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
         let env = crate::comptime::fold::Env::new(self.walk.file);
-        let folded = match folder.fold_constant(&env, value) {
+        let folded = match folder.fold_or_vm(&env, value) {
             Ok(v) => {
                 let v = if matches!(v, CtValue::Record(_)) && resolved != self.s.types.error() {
                     crate::types::tags::completed(&mut folder, v.clone(), resolved, 0).unwrap_or(v)

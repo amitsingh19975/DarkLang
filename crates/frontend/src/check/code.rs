@@ -642,6 +642,17 @@ impl<'a> Checker<'a> {
             let res = folder.fold_ct_iter(&env, iter_node);
             (res, folder.problems, folder.emitted_diags)
         };
+        let elems_res = match elems_res {
+            Err(Stop::Failed) if !generic => match self.try_eval_ct_on_vm(iter_node, &problems) {
+                Ok(Some((v, _))) => match crate::comptime::code::ct_iter_elements(self.s, &v) {
+                    Some(items) => Ok(items),
+                    None => Err(Stop::Failed),
+                },
+                Ok(None) => Err(Stop::Failed),
+                Err(key) => Err(Stop::Wait(key)),
+            },
+            other => other,
+        };
         if !matches!(elems_res, Err(Stop::Wait(_))) {
             self.drain_emitted_diags(iter_node, emitted);
         }
@@ -1063,9 +1074,12 @@ impl<'a> Checker<'a> {
     /// only `Problem::NeedsVm` and `expr` does not reference enclosing runtime locals/parameters.
     pub(super) fn try_eval_ct_on_vm(
         &mut self,
-        expr: NodeId,
+        mut expr: NodeId,
         problems: &[crate::comptime::fold::Located],
     ) -> Result<Option<(CtValue, Option<TypeId>)>, crate::units::Key> {
+        while self.tree.kind(expr) == K::Paren {
+            expr = self.tree.child(expr, 0);
+        }
         let in_core = self.s.workspace.core == Some(self.s.sources.get(self.walk.file).package);
         if in_core
             || problems.is_empty()

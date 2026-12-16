@@ -892,34 +892,9 @@ impl<'a> Folder<'a> {
         }
         let val = self.fold(env, iter_node)?;
         self.generic_stop(std::slice::from_ref(&val))?;
-        match val {
-            CtValue::Array(items) | CtValue::Tuple(items) => Ok(items.to_vec()),
-            CtValue::Bytes(bs) => Ok(bs.iter().map(|&b| CtValue::Int(i128::from(b))).collect()),
-            CtValue::Record(fields) => {
-                let start = fields
-                    .iter()
-                    .find(|(k, _)| self.text(*k) == "start")
-                    .and_then(|(_, v)| match v { CtValue::Int(n) => Some(*n), _ => None });
-                let end = fields
-                    .iter()
-                    .find(|(k, _)| self.text(*k) == "end")
-                    .and_then(|(_, v)| match v { CtValue::Int(n) => Some(*n), _ => None });
-                if let (Some(lo), Some(hi)) = (start, end) {
-                    let inclusive = fields
-                        .iter()
-                        .find(|(k, _)| self.text(*k) == "inclusive")
-                        .is_some_and(|(_, v)| matches!(v, CtValue::Bool(true)));
-                    let stop = if inclusive { hi.saturating_add(1) } else { hi };
-                    let count = if stop > lo { (stop - lo) as usize } else { 0 };
-                    if count > MAX_CT_FOR_ITERS {
-                        return self.bad(env, iter_node, "`#for` range with at most 4096 iterations");
-                    }
-                    Ok((0..count).map(|k| CtValue::Int(lo + k as i128)).collect())
-                } else {
-                    self.bad(env, iter_node, "a compile-time array, tuple, bytes, or range in `#for`")
-                }
-            }
-            _ => self.bad(env, iter_node, "a compile-time array, tuple, bytes, or range in `#for`"),
+        match ct_iter_elements(self.s, &val) {
+            Some(items) => Ok(items),
+            None => self.bad(env, iter_node, "a compile-time array, tuple, bytes, or range in `#for`"),
         }
     }
 
@@ -1302,35 +1277,6 @@ impl<'a> Folder<'a> {
             }
             (CtValue::Code(code), _, _) => self.eval_code_method(env, n, code, method_name, args),
             (CtValue::TokenStream(stream), _, _) => {
-                match (m, args) {
-                    ("len", []) => return Ok(Some(CtValue::Int(stream.len() as i128))),
-                    ("isEmpty", []) => return Ok(Some(CtValue::Bool(stream.is_empty()))),
-                    ("text", []) => {
-                        let txt = super::token_stream::render_token_stream(stream);
-                        return Ok(Some(CtValue::Bytes(txt.into_bytes().into())));
-                    }
-                    ("toCode", []) => {
-                        return match super::host::token_stream_to_code_in(self.s, self.stages, env.file, stream) {
-                            Ok(v) => Ok(Some(v)),
-                            Err(_) => {
-                                if let Some(k) = super::host::take_wait_key() {
-                                    Err(Stop::Wait(k))
-                                } else {
-                                    Err(Stop::Failed)
-                                }
-                            }
-                        };
-                    }
-                    ("append", [CtValue::TokenStream(other)]) => {
-                        return Ok(Some(CtValue::TokenStream(Box::new(stream.append(other)))));
-                    }
-                    ("slice", [CtValue::Int(lo), CtValue::Int(hi)]) => {
-                        let start = (*lo).max(0) as usize;
-                        let end = (*hi).max(0) as usize;
-                        return Ok(Some(CtValue::TokenStream(Box::new(stream.slice(start, end)))));
-                    }
-                    _ => {}
-                }
                 let Some(ts_entity) = self.s.well_known.token_stream.stream else {
                     return Ok(None);
                 };
@@ -1346,10 +1292,6 @@ impl<'a> Folder<'a> {
                 Ok(Some(res))
             }
             (CtValue::Token(tok), _, _) => {
-                match (m, args) {
-                    ("text", []) => return Ok(Some(CtValue::Bytes(Arc::from(tok.text.as_bytes())))),
-                    _ => {}
-                }
                 let Some(tok_entity) = self.s.well_known.token_stream.token else {
                     return Ok(None);
                 };
@@ -1516,5 +1458,51 @@ impl<'a> Folder<'a> {
                 self.bad(&caller_env, call_node, "a `Code` result")
             }
         }
+    }
+}
+
+/// Extracts the compile-time iteration elements from a `#for` iterable value (array, tuple, bytes,
+/// `FixedArray` record `{ data: [...] }`, or range record `{ start, end, inclusive? }`).
+pub(crate) fn ct_iter_elements(s: &crate::session::Session, val: &CtValue) -> Option<Vec<CtValue>> {
+    const MAX_CT_FOR_ITERS: usize = 4096;
+    match val {
+        CtValue::Array(items) | CtValue::Tuple(items) => Some(items.to_vec()),
+        CtValue::Bytes(bs) => Some(bs.iter().map(|&b| CtValue::Int(i128::from(b))).collect()),
+        CtValue::Record(fields) => {
+            if fields.len() == 1
+                && matches!(s.stores.identifiers().get(fields[0].0), "raw" | "data")
+                && let CtValue::Array(items) = &fields[0].1
+            {
+                return Some(items.to_vec());
+            }
+            let start = fields
+                .iter()
+                .find(|(k, _)| s.stores.identifiers().get(*k) == "start")
+                .and_then(|(_, v)| match v {
+                    CtValue::Int(n) => Some(*n),
+                    _ => None,
+                });
+            let end = fields
+                .iter()
+                .find(|(k, _)| s.stores.identifiers().get(*k) == "end")
+                .and_then(|(_, v)| match v {
+                    CtValue::Int(n) => Some(*n),
+                    _ => None,
+                });
+            if let (Some(lo), Some(hi)) = (start, end) {
+                let inclusive = fields
+                    .iter()
+                    .find(|(k, _)| s.stores.identifiers().get(*k) == "inclusive")
+                    .is_some_and(|(_, v)| matches!(v, CtValue::Bool(true)));
+                let stop = if inclusive { hi.saturating_add(1) } else { hi };
+                let count = if stop > lo { (stop - lo) as usize } else { 0 };
+                if count > MAX_CT_FOR_ITERS {
+                    return None;
+                }
+                return Some((0..count).map(|k| CtValue::Int(lo + k as i128)).collect());
+            }
+            None
+        }
+        _ => None,
     }
 }

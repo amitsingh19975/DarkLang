@@ -1676,19 +1676,30 @@ impl<'a> Checker<'a> {
                 env.bind(p.name, CtValue::Type(binders.get(i).copied().flatten().unwrap_or(self.s.types.deferred())));
             } else {
                 let here = self.env();
-                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-                folder.generic = self.instance.is_none();
-                let value = match args.get(i) {
-                    Some(&(arg, _)) => match folder.fold_expected(&here, arg, Some(ty)) {
-                        Ok(value) => value,
-                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
-                        Err(Stop::Generic) => {
-                            fit.sure = false;
-                            return Ok(true);
+                let (folded, fold_problems) = {
+                    let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                    folder.generic = self.instance.is_none();
+                    let res = match args.get(i) {
+                        Some(&(arg, _)) => Some(folder.fold_expected(&here, arg, Some(ty))),
+                        None => None,
+                    };
+                    (res, folder.problems)
+                };
+                let value = match (args.get(i), folded) {
+                    (Some(_), Some(Ok(value))) => value,
+                    (_, Some(Err(Stop::Wait(k)))) => return Err(Visit::Wait(k)),
+                    (_, Some(Err(Stop::Generic))) => {
+                        fit.sure = false;
+                        return Ok(true);
+                    }
+                    (Some(&(arg, _)), Some(Err(Stop::Failed))) => {
+                        match self.try_eval_ct_on_vm(arg, &fold_problems) {
+                            Ok(Some((v, _))) => v,
+                            Ok(None) => CtValue::Typed(ty),
+                            Err(k) => return Err(Visit::Wait(k)),
                         }
-                        Err(_) => CtValue::Typed(ty),
-                    },
-                    None => CtValue::Typed(ty),
+                    }
+                    _ => CtValue::Typed(ty),
                 };
                 env.bind_typed(p.name, value, ty);
             }

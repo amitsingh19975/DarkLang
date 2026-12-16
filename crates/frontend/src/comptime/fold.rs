@@ -867,6 +867,10 @@ impl<'a> Folder<'a> {
             K::Index => self.fold_index(env, n),
             K::StructLit | K::ImplicitStruct => self.fold_struct_lit(env, n),
             K::Block => {
+                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
+                if !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
                 let mut local = env.clone();
                 match self.fold_block_flow(&mut local, n)? {
                     BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),

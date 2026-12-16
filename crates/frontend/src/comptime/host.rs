@@ -1819,20 +1819,6 @@ fn token_tree_to_ct(tt: &super::value::CtTokenTree) -> CtValue {
     }
 }
 
-/// Converts a [`CtTokenStream`] into a parsed [`CtValue::Code`] fragment in `call_file`'s scope.
-pub(crate) fn token_stream_to_code_in(
-    s: &Session,
-    stages: &Stages,
-    call_file: FileId,
-    stream: &super::value::CtTokenStream,
-) -> Result<CtValue, String> {
-    if stream.is_empty() {
-        return Ok(CtValue::Code(Box::new(super::value::CtCode::Empty)));
-    }
-    let src = super::token_stream::render_token_stream_for_code(s, stream);
-    parse_code_fragment(s, stages, call_file, &src, "TokenStream.toCode")
-}
-
 fn parse_code_fragment(
     s: &Session,
     stages: &Stages,

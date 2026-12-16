@@ -909,3 +909,30 @@ main :: fn() -> i64 {
     // v=10, ok=10, warn=20, a=100, b=1, m=7 -> 148
     assert_eq!(out, Value::Int(148));
 }
+
+#[test]
+fn vm_executes_call_site_const_args_and_ct_for_iterable() {
+    let src = r#"
+addConst :: fn($N: i64, x: i64) -> i64 = x + N
+
+main :: fn() -> i64 {
+    r := addConst((12.5 + 2.5).to(i64, .clamp), 10)
+    total: i64 = 0
+    #for v in ({
+        arr: [3]i64 = [0, 0, 0]
+        i: usize = 0
+        while i < 3 {
+            arr[i] = (i.to(i64, .wrap) + 1) * 10
+            i = i + 1
+        }
+        arr
+    }) {
+        total = total + v
+    }
+    return r + total
+}
+"#;
+    let out = run_main(src).unwrap();
+    // r = 15 + 10 = 25, total = 10 + 20 + 30 = 60 -> 85
+    assert_eq!(out, Value::Int(85));
+}

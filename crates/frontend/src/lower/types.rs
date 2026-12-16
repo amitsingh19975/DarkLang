@@ -913,7 +913,7 @@ impl<'a> FnCx<'a> {
     ) -> Result<CtValue, String> {
         let env = self.fold_env_in(file);
         let mut folder = Folder::new(self.s, self.stages);
-        match folder.fold_expected(&env, n, expected) {
+        match folder.fold_expected_or_vm(&env, n, expected) {
             Ok(v) => Ok(v),
             Err(crate::comptime::fold::Stop::Wait(key)) => {
                 if !lw.need.contains(&key) {
@@ -921,7 +921,45 @@ impl<'a> FnCx<'a> {
                 }
                 Err(format!("waits on {key:?}"))
             }
-            Err(_) => Err(self.not_yet_in(file, n, "a compile-time value its instance can't fold")),
+            Err(_) => {
+                let in_core = self.s.workspace.core == Some(self.s.sources.get(file).package);
+                if !in_core
+                    && file == self.file
+                    && !folder.problems.is_empty()
+                    && folder
+                        .problems
+                        .iter()
+                        .all(|p| matches!(p.problem, crate::comptime::fold::Problem::NeedsVm))
+                {
+                    let of = crate::units::entity::InstanceOf {
+                        f: self.inst.f,
+                        binders: self.inst.binders.clone(),
+                        const_binders: self.inst.const_binders.clone(),
+                        ext: self.inst.ext.clone(),
+                        run: None,
+                    };
+                    let cid = self.s.entities.get_or_create_run_instance(self.stages, &of, n);
+                    self.s.entities.mark_implicit_comptime(cid);
+                    match self.stages.check_stage(
+                        crate::units::UnitId::Entity(cid),
+                        crate::units::EntityStage::Runnable,
+                    ) {
+                        Err(Some(key)) => {
+                            if !lw.need.contains(&key) {
+                                lw.need.push(key);
+                            }
+                            return Err(format!("waits on {key:?}"));
+                        }
+                        Ok(()) => {
+                            if let Some(v) = self.s.comptime.get(&cid) {
+                                return Ok(v.clone());
+                            }
+                        }
+                        Err(None) => {}
+                    }
+                }
+                Err(self.not_yet_in(file, n, "a compile-time value its instance can't fold"))
+            }
         }
     }
 

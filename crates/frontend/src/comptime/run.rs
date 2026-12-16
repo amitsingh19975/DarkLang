@@ -747,269 +747,464 @@ impl<'a> Reader<'a> {
         Ok(ct)
     }
 
-    /// Reads VM value `v` of frontend type `ty` into a self-contained [`CtValue`].
-    fn read(&mut self, ty: TypeId, v: &Value) -> Result<CtValue, String> {
-        if self.comptime_vm && crate::types::layout::is_ct_handle_type(self.s, ty) {
-            let Value::Int(handle) = v else {
-                return Err("expected opaque comptime handle".into());
-            };
-            return self
-                .s
-                .vm
-                .handles()
-                .get(*handle)
-                .ok_or_else(|| format!("invalid comptime handle {handle}"));
+    /// Reads VM value `v` of frontend type `ty` into a self-contained [`CtValue`] using an explicit `Vec` stack
+    /// so arbitrarily deep nested structs, tuples, arrays, and variants never overflow the Rust call stack.
+    fn read(&mut self, root_ty: TypeId, root_v: &Value) -> Result<CtValue, String> {
+        use dark_lang_common::value_store::IdentifierId;
+        enum ReadFrame {
+            Tuple {
+                pending: Vec<(TypeId, Value)>,
+                done: Vec<CtValue>,
+            },
+            Array {
+                elem: TypeId,
+                pending: Vec<Value>,
+                done: Vec<CtValue>,
+            },
+            Vector {
+                elem: TypeId,
+                pending: Vec<Value>,
+                done: Vec<CtValue>,
+            },
+            Record {
+                cur_name: IdentifierId,
+                pending: Vec<(IdentifierId, TypeId, Value)>,
+                done: Vec<(IdentifierId, CtValue)>,
+            },
+            Transparent {
+                field: IdentifierId,
+            },
+            VariantOf {
+                ty: EntityId,
+                index: u32,
+                pending: Vec<(TypeId, Value)>,
+                done: Vec<CtValue>,
+            },
         }
-        let cant = |why: &str| format!("its value is a `{}`, {why}", crate::types::display::name(self.s, ty));
-        match (self.s.types.get(ty).clone(), v) {
-            (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Int(i)) => {
-                Ok(CtValue::Int(extend(i128::from(*i), u32::from(bits), signed)))
-            }
-            (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Wide(w)) => {
-                let raw = w.to_i128().ok_or_else(|| cant("wider than 128 bits"))?;
-                Ok(CtValue::Int(extend(raw, u32::from(bits), signed)))
-            }
-            (Type::Int { bits, lanes, signed, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
-                let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
-                let out = items
-                    .iter()
-                    .map(|lane| self.read(elem_ty, lane))
-                    .collect::<Result<Box<[_]>, _>>()?;
-                Ok(CtValue::Vector(out))
-            }
-            (Type::Index { signed }, Value::Int(i)) => {
-                Ok(CtValue::Int(extend(i128::from(*i), self.s.rules.pointer_width, signed)))
-            }
-            (Type::Within { base, .. }, _) => self.read(base, v),
-            (Type::Mask { lanes: 1, scalable: false }, Value::Int(i)) => Ok(CtValue::Bool(*i != 0)),
-            (Type::Mask { lanes, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
-                let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
-                let out = items
-                    .iter()
-                    .map(|lane| self.read(elem_ty, lane))
-                    .collect::<Result<Box<[_]>, _>>()?;
-                Ok(CtValue::Vector(out))
-            }
-            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, Value::BigFloat(_)) => {
-                let raw = to_raw(FfiKind::F128, v, &mut Vec::new()).map_err(|e| cant(&e))?;
-                let bits = u128::from(raw.lo) | (u128::from(raw.hi) << 64);
-                Ok(CtValue::Float128(bits))
-            }
-            (Type::Float { lanes: 1, scalable: false, .. }, Value::Float(f)) => Ok(CtValue::float(*f)),
-            (Type::Float { format, lanes, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
-                let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
-                let out = items
-                    .iter()
-                    .map(|lane| self.read(elem_ty, lane))
-                    .collect::<Result<Box<[_]>, _>>()?;
-                Ok(CtValue::Vector(out))
-            }
-            (Type::Unit, _) => Ok(CtValue::Tuple(std::sync::Arc::from([]))),
-            (Type::Type, Value::Int(raw)) => self.s.vm.type_at(*raw as usize).map(CtValue::Type),
-            (Type::Tuple { elems, .. }, Value::Struct(fields)) if elems.len() == fields.len() => {
-                let out = elems
-                    .iter()
-                    .zip(fields.iter())
-                    .map(|(&t, f)| self.read(t, f))
-                    .collect::<Result<Box<[_]>, _>>()?;
-                Ok(CtValue::Tuple(out.into()))
-            }
-            (Type::Array { elem, .. }, Value::Struct(items)) => {
-                if is_byte(self.s, elem) {
-                    let bytes: Vec<u8> = items
-                        .iter()
-                        .map(|i| match i {
-                            Value::Int(b) => Ok(*b as u8),
-                            _ => Err(cant("whose bytes don't read")),
-                        })
-                        .collect::<Result<_, _>>()?;
-                    return Ok(CtValue::Bytes(bytes.into()));
-                }
-                let out = items
-                    .iter()
-                    .map(|i| self.read(elem, i))
-                    .collect::<Result<Box<[_]>, _>>()?;
-                Ok(CtValue::Array(out.into()))
-            }
-            (Type::Ptr { pointee }, Value::Int(addr)) => {
-                let addr = *addr as u64 as usize;
-                if addr == 0 {
-                    return Ok(CtValue::Ptr(CtPtr::Null));
-                }
-                // a type's record stays that: a copy of it would be no type's
-                if let Ok(ty) = self.s.vm.type_at(addr) {
-                    return Ok(CtValue::Ptr(CtPtr::Value(Arc::new(CtValue::Type(ty)))));
-                }
-                let offset = self.snapshot_pointee(addr, pointee)?;
-                Ok(CtValue::Ptr(CtPtr::Arena {
-                    arena: self.placeholder_arena(),
-                    offset,
-                }))
-            }
-            (Type::MemRef { elem, .. }, _) => {
-                let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a memref descriptor"))?;
-                self.read_slice(elem, ptr, len)
-            }
-            (Type::Fn { .. }, Value::Struct(fields)) if fields.len() == 2 => {
-                let (Value::Int(fp), Value::Int(ep)) = (&fields[0], &fields[1]) else {
-                    return Err(cant("malformed function value"));
+
+        let mut stack: Vec<ReadFrame> = Vec::new();
+        let mut cur_ty = root_ty;
+        let mut cur_v = root_v.clone();
+
+        'outer: loop {
+            let ty = cur_ty;
+            let v = &cur_v;
+            let produced: CtValue = if self.comptime_vm && crate::types::layout::is_ct_handle_type(self.s, ty) {
+                let Value::Int(handle) = v else {
+                    return Err("expected opaque comptime handle".into());
                 };
-                Ok(CtValue::VmFn { fn_ptr: *fp as u64 as usize, env_ptr: *ep as u64 as usize })
-            }
-            (Type::Fn { .. }, Value::Int(fp)) => {
-                Ok(CtValue::VmFn { fn_ptr: *fp as u64 as usize, env_ptr: 0 })
-            }
-            (Type::Nominal { entity, args }, _) => {
-                // a `str` is its UTF-8 bytes
-                if is_str_type(self.s, ty, entity) {
-                    let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a pointer and a length"))?;
-                    let bytes = self.read_bytes_checked(ptr, len)?;
-                    return Ok(CtValue::Bytes(bytes.into()));
-                }
-                if Some(entity) == self.s.well_known.slice {
-                    let elem = match args.first() {
-                        Some(CtValue::Type(t)) => *t,
-                        _ => return Err(cant("of no element type")),
-                    };
-                    let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a pointer and a length"))?;
-                    return self.read_slice(elem, ptr, len);
-                }
-                match (self.s.entities.get(entity).kind, self.s.entities.header(entity)) {
-                    (EntityKind::Struct, Some(Header::Record(h))) => {
-                        let fields: smallvec::SmallVec<[_; 4]> =
-                            h.fields.iter().filter(|f| !f.compile_time).collect();
-                        if h.repr.contains(&self.s.common.transparent) {
-                            let [only] = fields.as_slice() else {
-                                return Err(cant("transparent with other than one field"));
-                            };
-                            let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
-                            return Ok(CtValue::Record(std::sync::Arc::from([(only.name, self.read(fty, v)?)])));
+                self.s
+                    .vm
+                    .handles()
+                    .get(*handle)
+                    .ok_or_else(|| format!("invalid comptime handle {handle}"))?
+            } else {
+                let cant = |why: &str| format!("its value is a `{}`, {why}", crate::types::display::name(self.s, ty));
+                match (self.s.types.get(ty).clone(), v) {
+                    (Type::Within { base, .. }, _) => {
+                        cur_ty = base;
+                        continue 'outer;
+                    }
+                    (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Int(i)) => {
+                        CtValue::Int(extend(i128::from(*i), u32::from(bits), signed))
+                    }
+                    (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Wide(w)) => {
+                        let raw = w.to_i128().ok_or_else(|| cant("wider than 128 bits"))?;
+                        CtValue::Int(extend(raw, u32::from(bits), signed))
+                    }
+                    (Type::Int { bits, lanes, signed, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
+                        let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
+                        let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
+                        let mut pending: Vec<Value> = items.iter().rev().cloned().collect();
+                        if let Some(first) = pending.pop() {
+                            let cap = items.len();
+                            stack.push(ReadFrame::Vector { elem: elem_ty, pending, done: Vec::with_capacity(cap) });
+                            cur_ty = elem_ty;
+                            cur_v = first;
+                            continue 'outer;
                         }
-                        let Value::Struct(values) = v else {
-                            return Err(cant("not a struct in the VM"));
+                        CtValue::Vector(Box::new([]))
+                    }
+                    (Type::Index { signed }, Value::Int(i)) => {
+                        CtValue::Int(extend(i128::from(*i), self.s.rules.pointer_width, signed))
+                    }
+                    (Type::Mask { lanes: 1, scalable: false }, Value::Int(i)) => CtValue::Bool(*i != 0),
+                    (Type::Mask { lanes, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
+                        let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
+                        let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
+                        let mut pending: Vec<Value> = items.iter().rev().cloned().collect();
+                        if let Some(first) = pending.pop() {
+                            let cap = items.len();
+                            stack.push(ReadFrame::Vector { elem: elem_ty, pending, done: Vec::with_capacity(cap) });
+                            cur_ty = elem_ty;
+                            cur_v = first;
+                            continue 'outer;
+                        }
+                        CtValue::Vector(Box::new([]))
+                    }
+                    (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, Value::BigFloat(_)) => {
+                        let raw = to_raw(FfiKind::F128, v, &mut Vec::new()).map_err(|e| cant(&e))?;
+                        let bits = u128::from(raw.lo) | (u128::from(raw.hi) << 64);
+                        CtValue::Float128(bits)
+                    }
+                    (Type::Float { lanes: 1, scalable: false, .. }, Value::Float(f)) => CtValue::float(*f),
+                    (Type::Float { format, lanes, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
+                        let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
+                        let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
+                        let mut pending: Vec<Value> = items.iter().rev().cloned().collect();
+                        if let Some(first) = pending.pop() {
+                            let cap = items.len();
+                            stack.push(ReadFrame::Vector { elem: elem_ty, pending, done: Vec::with_capacity(cap) });
+                            cur_ty = elem_ty;
+                            cur_v = first;
+                            continue 'outer;
+                        }
+                        CtValue::Vector(Box::new([]))
+                    }
+                    (Type::Unit, _) => CtValue::Tuple(std::sync::Arc::from([])),
+                    (Type::Type, Value::Int(raw)) => self.s.vm.type_at(*raw as usize).map(CtValue::Type)?,
+                    (Type::Tuple { elems, .. }, Value::Struct(fields)) if elems.len() == fields.len() => {
+                        let mut pending: Vec<(TypeId, Value)> = elems
+                            .iter()
+                            .copied()
+                            .zip(fields.iter().cloned())
+                            .rev()
+                            .collect();
+                        if let Some((ft, fv)) = pending.pop() {
+                            let cap = elems.len();
+                            stack.push(ReadFrame::Tuple { pending, done: Vec::with_capacity(cap) });
+                            cur_ty = ft;
+                            cur_v = fv;
+                            continue 'outer;
+                        }
+                        CtValue::Tuple(std::sync::Arc::from([]))
+                    }
+                    (Type::Array { elem, .. }, Value::Struct(items)) => {
+                        if is_byte(self.s, elem) {
+                            let bytes: Vec<u8> = items
+                                .iter()
+                                .map(|i| match i {
+                                    Value::Int(b) => Ok(*b as u8),
+                                    _ => Err(cant("whose bytes don't read")),
+                                })
+                                .collect::<Result<_, _>>()?;
+                            CtValue::Bytes(bytes.into())
+                        } else {
+                            let mut pending: Vec<Value> = items.iter().rev().cloned().collect();
+                            if let Some(first) = pending.pop() {
+                                let cap = items.len();
+                                stack.push(ReadFrame::Array { elem, pending, done: Vec::with_capacity(cap) });
+                                cur_ty = elem;
+                                cur_v = first;
+                                continue 'outer;
+                            }
+                            CtValue::Array(std::sync::Arc::from([]))
+                        }
+                    }
+                    (Type::Ptr { pointee }, Value::Int(addr)) => {
+                        let addr = *addr as u64 as usize;
+                        if addr == 0 {
+                            CtValue::Ptr(CtPtr::Null)
+                        } else if let Ok(ty) = self.s.vm.type_at(addr) {
+                            // a type's record stays that: a copy of it would be no type's
+                            CtValue::Ptr(CtPtr::Value(Arc::new(CtValue::Type(ty))))
+                        } else {
+                            let offset = self.snapshot_pointee(addr, pointee)?;
+                            CtValue::Ptr(CtPtr::Arena {
+                                arena: self.placeholder_arena(),
+                                offset,
+                            })
+                        }
+                    }
+                    (Type::MemRef { elem, .. }, _) => {
+                        let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a memref descriptor"))?;
+                        self.read_slice(elem, ptr, len)?
+                    }
+                    (Type::Fn { .. }, Value::Struct(fields)) if fields.len() == 2 => {
+                        let (Value::Int(fp), Value::Int(ep)) = (&fields[0], &fields[1]) else {
+                            return Err(cant("malformed function value"));
                         };
-                        let mut out = Vec::with_capacity(fields.len());
-                        for (f, fv) in fields.iter().zip(values.iter()) {
-                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
-                            out.push((f.name, self.read(fty, fv)?));
-                        }
-                        Ok(CtValue::Record(out.into()))
+                        CtValue::VmFn { fn_ptr: *fp as u64 as usize, env_ptr: *ep as u64 as usize }
                     }
-                    (EntityKind::Enum, Some(Header::Enum(h))) => {
-                        let el = self
-                            .enum_layout_cached(ty, entity, &args)
-                            .map_err(|_| cant("whose enum layout isn't ready"))?;
-                        match el.as_ref() {
-                            crate::types::layout::EnumLayout::Empty { .. } => {
-                                Ok(CtValue::Variant { ty: entity, index: 0 })
-                            }
-                            crate::types::layout::EnumLayout::SingleVariant { variant, payload_tys, .. } => {
-                                let ct_payload = self.read_enum_payload(payload_tys, v, &cant)?;
-                                Ok(CtValue::VariantOf { ty: entity, index: *variant, payload: ct_payload.into() })
-                            }
-                            crate::types::layout::EnumLayout::UnitTag { .. } => {
-                                let Value::Int(tag) = v else {
-                                    return Err(cant("not a tag in the VM"));
-                                };
-                                let index = find_variant_by_tag(h, i128::from(*tag))
-                                    .ok_or_else(|| cant("a tag no variant has"))?;
-                                Ok(CtValue::Variant { ty: entity, index })
-                            }
-                            crate::types::layout::EnumLayout::Niche { data_variant, payload_tys, niche, unit_niches, .. } => {
-                                let leaf_bits = vm_extract_niche_bits(v, niche)
-                                    .ok_or_else(|| cant("malformed niched enum in the VM"))?;
-                                if let Some(&(vi, _)) = unit_niches.iter().find(|&&(_, nv)| nv == leaf_bits) {
-                                    return Ok(CtValue::Variant { ty: entity, index: vi });
+                    (Type::Fn { .. }, Value::Int(fp)) => {
+                        CtValue::VmFn { fn_ptr: *fp as u64 as usize, env_ptr: 0 }
+                    }
+                    (Type::Nominal { entity, args }, _) => {
+                        // a `str` is its UTF-8 bytes
+                        if is_str_type(self.s, ty, entity) {
+                            let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a pointer and a length"))?;
+                            let bytes = self.read_bytes_checked(ptr, len)?;
+                            CtValue::Bytes(bytes.into())
+                        } else if Some(entity) == self.s.well_known.slice {
+                            let elem = match args.first() {
+                                Some(CtValue::Type(t)) => *t,
+                                _ => return Err(cant("of no element type")),
+                            };
+                            let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a pointer and a length"))?;
+                            self.read_slice(elem, ptr, len)?
+                        } else {
+                            match (self.s.entities.get(entity).kind, self.s.entities.header(entity)) {
+                                (EntityKind::Struct, Some(Header::Record(h))) => {
+                                    let fields: smallvec::SmallVec<[_; 4]> =
+                                        h.fields.iter().filter(|f| !f.compile_time).collect();
+                                    if h.repr.contains(&self.s.common.transparent) {
+                                        let [only] = fields.as_slice() else {
+                                            return Err(cant("transparent with other than one field"));
+                                        };
+                                        let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
+                                        stack.push(ReadFrame::Transparent { field: only.name });
+                                        cur_ty = fty;
+                                        continue 'outer;
+                                    }
+                                    let Value::Struct(values) = v else {
+                                        return Err(cant("not a struct in the VM"));
+                                    };
+                                    let mut pending: Vec<(IdentifierId, TypeId, Value)> = fields
+                                        .iter()
+                                        .zip(values.iter())
+                                        .map(|(f, fv)| {
+                                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                                            (f.name, fty, fv.clone())
+                                        })
+                                        .rev()
+                                        .collect();
+                                    if let Some((fname, fty, fv)) = pending.pop() {
+                                        let cap = fields.len();
+                                        stack.push(ReadFrame::Record {
+                                            cur_name: fname,
+                                            pending,
+                                            done: Vec::with_capacity(cap),
+                                        });
+                                        cur_ty = fty;
+                                        cur_v = fv;
+                                        continue 'outer;
+                                    }
+                                    CtValue::Record(std::sync::Arc::from([]))
                                 }
-                                let ct_payload = self.read_enum_payload(payload_tys, v, &cant)?;
-                                Ok(CtValue::VariantOf { ty: entity, index: *data_variant, payload: ct_payload.into() })
-                            }
-                            crate::types::layout::EnumLayout::SingleDataTagged { data_variant, payload_tys, .. } => {
-                                let Value::Struct(parts) = v else {
-                                    return Err(cant("not an enum struct in the VM"));
-                                };
-                                let Some(Value::Int(tag)) = parts.first() else {
-                                    return Err(cant("malformed payload enum in the VM"));
-                                };
-                                let index = find_variant_by_tag(h, i128::from(*tag))
-                                    .ok_or_else(|| cant("a tag no variant has"))?;
-                                if index != *data_variant {
-                                    return Ok(CtValue::Variant { ty: entity, index });
+                                (EntityKind::Enum, Some(Header::Enum(h))) => {
+                                    let el = self
+                                        .enum_layout_cached(ty, entity, &args)
+                                        .map_err(|_| cant("whose enum layout isn't ready"))?;
+                                    match el.as_ref() {
+                                        crate::types::layout::EnumLayout::Empty { .. } => {
+                                            CtValue::Variant { ty: entity, index: 0 }
+                                        }
+                                        crate::types::layout::EnumLayout::SingleVariant { variant, payload_tys, .. } => {
+                                            let ct_payload = self.read_enum_payload(payload_tys, v, &cant)?;
+                                            CtValue::VariantOf { ty: entity, index: *variant, payload: ct_payload.into() }
+                                        }
+                                        crate::types::layout::EnumLayout::UnitTag { .. } => {
+                                            let Value::Int(tag) = v else {
+                                                return Err(cant("not a tag in the VM"));
+                                            };
+                                            let index = find_variant_by_tag(h, i128::from(*tag))
+                                                .ok_or_else(|| cant("a tag no variant has"))?;
+                                            CtValue::Variant { ty: entity, index }
+                                        }
+                                        crate::types::layout::EnumLayout::Niche { data_variant, payload_tys, niche, unit_niches, .. } => {
+                                            let leaf_bits = vm_extract_niche_bits(v, niche)
+                                                .ok_or_else(|| cant("malformed niched enum in the VM"))?;
+                                            if let Some(&(vi, _)) = unit_niches.iter().find(|&&(_, nv)| nv == leaf_bits) {
+                                                CtValue::Variant { ty: entity, index: vi }
+                                            } else {
+                                                let ct_payload = self.read_enum_payload(payload_tys, v, &cant)?;
+                                                CtValue::VariantOf { ty: entity, index: *data_variant, payload: ct_payload.into() }
+                                            }
+                                        }
+                                        crate::types::layout::EnumLayout::SingleDataTagged { data_variant, payload_tys, .. } => {
+                                            let Value::Struct(parts) = v else {
+                                                return Err(cant("not an enum struct in the VM"));
+                                            };
+                                            let Some(Value::Int(tag)) = parts.first() else {
+                                                return Err(cant("malformed payload enum in the VM"));
+                                            };
+                                            let index = find_variant_by_tag(h, i128::from(*tag))
+                                                .ok_or_else(|| cant("a tag no variant has"))?;
+                                            if index != *data_variant {
+                                                CtValue::Variant { ty: entity, index }
+                                            } else {
+                                                let mut pending: Vec<(TypeId, Value)> = payload_tys
+                                                    .iter()
+                                                    .copied()
+                                                    .zip(parts.iter().skip(1).cloned())
+                                                    .rev()
+                                                    .collect();
+                                                if let Some((pt, pv)) = pending.pop() {
+                                                    let cap = payload_tys.len();
+                                                    stack.push(ReadFrame::VariantOf {
+                                                        ty: entity,
+                                                        index,
+                                                        pending,
+                                                        done: Vec::with_capacity(cap),
+                                                    });
+                                                    cur_ty = pt;
+                                                    cur_v = pv;
+                                                    continue 'outer;
+                                                }
+                                                CtValue::VariantOf { ty: entity, index, payload: std::sync::Arc::from([]) }
+                                            }
+                                        }
+                                        crate::types::layout::EnumLayout::Tagged { storage_ir, .. } => {
+                                            let Value::Struct(parts) = v else {
+                                                return Err(cant("not an enum struct in the VM"));
+                                            };
+                                            let [Value::Int(tag), storage_val] = parts.as_slice() else {
+                                                return Err(cant("malformed payload enum in the VM"));
+                                            };
+                                            let index = find_variant_by_tag(h, i128::from(*tag))
+                                                .ok_or_else(|| cant("a tag no variant has"))?;
+                                            let var = &h.variants[index as usize];
+                                            if var.payload.is_empty() {
+                                                CtValue::Variant { ty: entity, index }
+                                            } else {
+                                                let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
+                                                    .payload
+                                                    .iter()
+                                                    .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
+                                                    .collect();
+                                                let unpacked = self.unpack_enum_payload(*storage_ir, storage_val, &payload_tys)?;
+                                                let mut pending: Vec<(TypeId, Value)> = payload_tys
+                                                    .iter()
+                                                    .copied()
+                                                    .zip(unpacked.into_iter())
+                                                    .rev()
+                                                    .collect();
+                                                if let Some((pt, pv)) = pending.pop() {
+                                                    let cap = payload_tys.len();
+                                                    stack.push(ReadFrame::VariantOf {
+                                                        ty: entity,
+                                                        index,
+                                                        pending,
+                                                        done: Vec::with_capacity(cap),
+                                                    });
+                                                    cur_ty = pt;
+                                                    cur_v = pv;
+                                                    continue 'outer;
+                                                }
+                                                CtValue::VariantOf { ty: entity, index, payload: std::sync::Arc::from([]) }
+                                            }
+                                        }
+                                        crate::types::layout::EnumLayout::TaggedFlat { ir, tag_ir, variants, .. } => {
+                                            let (tag, raw_buf) = self.load_flat_enum_tag(*ir, *tag_ir, v)?;
+                                            let index = find_variant_by_tag(h, i128::from(tag))
+                                                .ok_or_else(|| cant("a tag no variant has"))?;
+                                            if let Some(fv) = variants.get(index as usize).and_then(|x| x.as_ref()) {
+                                                let loaded = unsafe {
+                                                    self.vm_load(raw_buf.as_ptr() as usize, fv.struct_ir)?
+                                                };
+                                                let Value::Struct(phys_fields) = loaded else {
+                                                    return Err(cant("malformed flattened enum in the VM"));
+                                                };
+                                                let mut logical: Vec<Option<Value>> = vec![None; fv.payload_tys.len()];
+                                                for (pos, &fi) in fv.field_order.iter().enumerate() {
+                                                    logical[fi] = phys_fields.get(1 + pos).cloned();
+                                                }
+                                                let mut pending: Vec<(TypeId, Value)> = Vec::with_capacity(fv.payload_tys.len());
+                                                for (&pt, pv) in fv.payload_tys.iter().zip(logical.into_iter()).rev() {
+                                                    let pv = pv.ok_or_else(|| cant("missing flattened enum field"))?;
+                                                    pending.push((pt, pv));
+                                                }
+                                                if let Some((pt, pv)) = pending.pop() {
+                                                    let cap = fv.payload_tys.len();
+                                                    stack.push(ReadFrame::VariantOf {
+                                                        ty: entity,
+                                                        index,
+                                                        pending,
+                                                        done: Vec::with_capacity(cap),
+                                                    });
+                                                    cur_ty = pt;
+                                                    cur_v = pv;
+                                                    continue 'outer;
+                                                }
+                                                CtValue::VariantOf { ty: entity, index, payload: std::sync::Arc::from([]) }
+                                            } else {
+                                                CtValue::Variant { ty: entity, index }
+                                            }
+                                        }
+                                    }
                                 }
-                                let mut ct_payload = Vec::with_capacity(payload_tys.len());
-                                for (&pt, pv) in payload_tys.iter().zip(parts.iter().skip(1)) {
-                                    ct_payload.push(self.read(pt, pv)?);
+                                (EntityKind::Union, Some(Header::Record(_))) => {
+                                    let ir = self.ir_type(ty)?;
+                                    let (size, _) = self.ir_layout(ir)?;
+                                    let mut buf = vec![0u8; size];
+                                    if size > 0 {
+                                        // SAFETY: `buf` is a freshly allocated writable buffer of `size` bytes matching `ir`.
+                                        unsafe { self.vm_store(buf.as_mut_ptr() as usize, ir, v)? };
+                                    }
+                                    CtValue::Union { ty, bytes: buf.into() }
                                 }
-                                Ok(CtValue::VariantOf { ty: entity, index, payload: ct_payload.into() })
-                            }
-                            crate::types::layout::EnumLayout::Tagged { storage_ir, .. } => {
-                                let Value::Struct(parts) = v else {
-                                    return Err(cant("not an enum struct in the VM"));
-                                };
-                                let [Value::Int(tag), storage_val] = parts.as_slice() else {
-                                    return Err(cant("malformed payload enum in the VM"));
-                                };
-                                let index = find_variant_by_tag(h, i128::from(*tag))
-                                    .ok_or_else(|| cant("a tag no variant has"))?;
-                                let var = &h.variants[index as usize];
-                                if var.payload.is_empty() {
-                                    return Ok(CtValue::Variant { ty: entity, index });
-                                }
-                                let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
-                                    .payload
-                                    .iter()
-                                    .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
-                                    .collect();
-                                let unpacked = self.unpack_enum_payload(*storage_ir, storage_val, &payload_tys)?;
-                                let mut ct_payload = Vec::with_capacity(payload_tys.len());
-                                for (&pt, pv) in payload_tys.iter().zip(unpacked.iter()) {
-                                    ct_payload.push(self.read(pt, pv)?);
-                                }
-                                Ok(CtValue::VariantOf { ty: entity, index, payload: ct_payload.into() })
-                            }
-                            crate::types::layout::EnumLayout::TaggedFlat { ir, tag_ir, variants, .. } => {
-                                let (tag, raw_buf) = self.load_flat_enum_tag(*ir, *tag_ir, v)?;
-                                let index = find_variant_by_tag(h, i128::from(tag))
-                                    .ok_or_else(|| cant("a tag no variant has"))?;
-                                let Some(fv) = variants.get(index as usize).and_then(|x| x.as_ref()) else {
-                                    return Ok(CtValue::Variant { ty: entity, index });
-                                };
-                                let loaded = unsafe {
-                                    self.vm_load(raw_buf.as_ptr() as usize, fv.struct_ir)?
-                                };
-                                let Value::Struct(phys_fields) = loaded else {
-                                    return Err(cant("malformed flattened enum in the VM"));
-                                };
-                                let mut logical: Vec<Option<&Value>> = vec![None; fv.payload_tys.len()];
-                                for (pos, &fi) in fv.field_order.iter().enumerate() {
-                                    logical[fi] = phys_fields.get(1 + pos);
-                                }
-                                let mut ct_payload = Vec::with_capacity(fv.payload_tys.len());
-                                for (&pt, pv) in fv.payload_tys.iter().zip(logical.into_iter()) {
-                                    let pv = pv.ok_or_else(|| cant("missing flattened enum field"))?;
-                                    ct_payload.push(self.read(pt, pv)?);
-                                }
-                                Ok(CtValue::VariantOf { ty: entity, index, payload: ct_payload.into() })
+                                _ => return Err(cant("which can't come back from compile time yet")),
                             }
                         }
                     }
-                    (EntityKind::Union, Some(Header::Record(_))) => {
-                        let ir = self.ir_type(ty)?;
-                        let (size, _) = self.ir_layout(ir)?;
-                        let mut buf = vec![0u8; size];
-                        if size > 0 {
-                            // SAFETY: `buf` is a freshly allocated writable buffer of `size` bytes matching `ir`.
-                            unsafe { self.vm_store(buf.as_mut_ptr() as usize, ir, v)? };
+                    _ => return Err(cant("which can't come back from compile time yet")),
+                }
+            };
+
+            let mut val = produced;
+            loop {
+                let Some(frame) = stack.last_mut() else {
+                    return Ok(val);
+                };
+                match frame {
+                    ReadFrame::Tuple { pending, done } => {
+                        done.push(val);
+                        if let Some((nt, nv)) = pending.pop() {
+                            cur_ty = nt;
+                            cur_v = nv;
+                            continue 'outer;
                         }
-                        Ok(CtValue::Union { ty, bytes: buf.into() })
+                        let Some(ReadFrame::Tuple { done, .. }) = stack.pop() else { unreachable!() };
+                        val = CtValue::Tuple(done.into());
                     }
-                    _ => Err(cant("which can't come back from compile time yet")),
+                    ReadFrame::Array { elem, pending, done } => {
+                        done.push(val);
+                        if let Some(nv) = pending.pop() {
+                            cur_ty = *elem;
+                            cur_v = nv;
+                            continue 'outer;
+                        }
+                        let Some(ReadFrame::Array { done, .. }) = stack.pop() else { unreachable!() };
+                        val = CtValue::Array(done.into());
+                    }
+                    ReadFrame::Vector { elem, pending, done } => {
+                        done.push(val);
+                        if let Some(nv) = pending.pop() {
+                            cur_ty = *elem;
+                            cur_v = nv;
+                            continue 'outer;
+                        }
+                        let Some(ReadFrame::Vector { done, .. }) = stack.pop() else { unreachable!() };
+                        val = CtValue::Vector(done.into_boxed_slice());
+                    }
+                    ReadFrame::Record { cur_name, pending, done } => {
+                        done.push((*cur_name, val));
+                        if let Some((nname, nt, nv)) = pending.pop() {
+                            *cur_name = nname;
+                            cur_ty = nt;
+                            cur_v = nv;
+                            continue 'outer;
+                        }
+                        let Some(ReadFrame::Record { done, .. }) = stack.pop() else { unreachable!() };
+                        val = CtValue::Record(done.into());
+                    }
+                    ReadFrame::Transparent { field } => {
+                        let f = *field;
+                        stack.pop();
+                        val = CtValue::Record(std::sync::Arc::from([(f, val)]));
+                    }
+                    ReadFrame::VariantOf { pending, done, .. } => {
+                        done.push(val);
+                        if let Some((nt, nv)) = pending.pop() {
+                            cur_ty = nt;
+                            cur_v = nv;
+                            continue 'outer;
+                        }
+                        let Some(ReadFrame::VariantOf { ty, index, done, .. }) = stack.pop() else { unreachable!() };
+                        val = CtValue::VariantOf { ty, index, payload: done.into() };
+                    }
                 }
             }
-            _ => Err(cant("which can't come back from compile time yet")),
         }
     }
 
@@ -1944,154 +2139,166 @@ impl<'a> Writer<'a> {
         Ok(Self::make_memref_1d(addr, bytes.len()))
     }
 
-    fn write(&mut self, ty: TypeId, v: &CtValue) -> Result<Value, String> {
-        if self.comptime_vm && crate::types::layout::is_ct_handle_type(self.s, ty) {
-            return Ok(Value::Int(self.s.vm.handles().intern(v.clone())));
-        }
-        let cant = |why: &str| format!("cannot pass `{}` to compile-time VM: {why}", crate::types::display::name(self.s, ty));
-        match (self.s.types.get(ty).clone(), v) {
-            (Type::Within { base, .. }, _) => self.write(base, v),
-            (Type::Int { bits, lanes: 1, signed, scalable: false }, CtValue::Int(i)) => {
-                int_to_vm(*i, u32::from(bits), signed).ok_or_else(|| cant("invalid integer width"))
-            }
-            (Type::Index { signed }, CtValue::Int(i)) => {
-                int_to_vm(*i, self.s.rules.pointer_width, signed).ok_or_else(|| cant("invalid index width"))
-            }
-            (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(b)) => Ok(Value::Int(i64::from(*b))),
-            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float128(bits)) => {
-                let raw = RawValue { lo: *bits as u64, hi: (*bits >> 64) as u64 };
-                // SAFETY: `FfiKind::F128` decodes purely from `raw.lo`/`raw.hi`.
-                Ok(unsafe { from_raw(FfiKind::F128, raw) })
-            }
-            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float(bits)) => {
-                dark_lang_dil::vm::num::float_from_f64(
-                    dark_lang_dil::parser::ir::types::FloatKind::F128,
-                    f64::from_bits(*bits),
-                )
-            }
-            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Int(i)) => {
-                dark_lang_dil::vm::num::float_from_i128(
-                    dark_lang_dil::parser::ir::types::FloatKind::F128,
-                    *i,
-                )
-            }
-            (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Float(bits)) => {
-                Ok(Value::Float(f64::from_bits(*bits)))
-            }
-            (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Int(i)) => Ok(Value::Float(*i as f64)),
-            (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Vector(vals))
-                if lanes > 1 && vals.len() == lanes as usize =>
-            {
-                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
-                let items = vals.iter().map(|x| self.write(elem_ty, x)).collect::<Result<Vec<_>, _>>()?;
-                Ok(Value::Vector(Arc::new(items)))
-            }
-            (Type::Float { format, lanes, scalable: false }, CtValue::Vector(vals))
-                if lanes > 1 && vals.len() == lanes as usize =>
-            {
-                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
-                let items = vals.iter().map(|x| self.write(elem_ty, x)).collect::<Result<Vec<_>, _>>()?;
-                Ok(Value::Vector(Arc::new(items)))
-            }
-            (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals))
-                if lanes > 1 && vals.len() == lanes as usize =>
-            {
-                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
-                let items = vals.iter().map(|x| self.write(elem_ty, x)).collect::<Result<Vec<_>, _>>()?;
-                Ok(Value::Vector(Arc::new(items)))
-            }
-            (Type::Unit, _) => Ok(Value::Struct(Arc::new(Vec::new()))),
-            (Type::Type, CtValue::Type(t)) => Ok(Value::Int(self.s.vm.type_value(*t) as i64)),
-            (Type::Tuple { elems, .. }, CtValue::Tuple(vals)) if elems.len() == vals.len() => {
-                let fields = elems
-                    .iter()
-                    .zip(vals.iter())
-                    .map(|(&t, x)| self.write(t, x))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Value::Struct(Arc::new(fields)))
-            }
-            (Type::Array { elem, .. }, CtValue::Bytes(bs)) if is_byte(self.s, elem) => {
-                let items = bs.iter().map(|&b| Value::Int(i64::from(b))).collect();
-                Ok(Value::Struct(Arc::new(items)))
-            }
-            (Type::Array { elem, .. }, CtValue::Array(items)) => {
-                let vals = items.iter().map(|x| self.write(elem, x)).collect::<Result<Vec<_>, _>>()?;
-                Ok(Value::Struct(Arc::new(vals)))
-            }
-            (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Null)) => Ok(Value::Int(0)),
-            (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Vm(at))) => Ok(Value::Int(*at as i64)),
-            (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Value(inner))) if matches!(**inner, CtValue::Type(_)) => {
-                let CtValue::Type(of) = **inner else { return Err(cant("not a type's record")) };
-                match type_record(self.s, self.stages, of) {
-                    Ok(record) => Ok(Value::Int(record as i64)),
-                    Err(_) => Err(cant("its type's record isn't ready")),
-                }
-            }
-            (Type::MemRef { elem, .. }, _) => match v {
-                CtValue::Bytes(bs) if is_byte(self.s, elem) => self.write_bytes_memref(bs),
-                CtValue::Array(items) => {
-                    let eir = self.ir_type(elem)?;
-                    let (esize, ealign) = self.ir_layout(eir)?;
-                    if items.is_empty() {
-                        Ok(Self::make_memref_1d(ealign.max(1), 0))
-                    } else {
-                        let total = items
-                            .len()
-                            .checked_mul(esize)
-                            .ok_or_else(|| cant("memref byte size overflow"))?;
-                        let base = self.alloc_aligned(total, ealign)?;
-                        for (i, item) in items.iter().enumerate() {
-                            let ev = self.write(elem, item)?;
-                            // SAFETY: `base + i * esize` is within the aligned `total`-byte VM allocation.
-                            unsafe { self.vm_store(base + i * esize, eir, &ev)? };
-                        }
-                        Ok(Self::make_memref_1d(base, items.len()))
-                    }
-                }
-                _ => Err(cant("expected memref bytes or array")),
+    /// Writes [`CtValue`] `root_v` of frontend type `root_ty` into a DIL VM [`Value`] using an explicit
+    /// `Vec` stack so arbitrarily deep nested structs, tuples, arrays, and variants never overflow the stack.
+    fn write(&mut self, root_ty: TypeId, root_v: &CtValue) -> Result<Value, String> {
+        enum WriteFrame {
+            Struct {
+                pending: Vec<(TypeId, CtValue)>,
+                done: Vec<Value>,
             },
-            (Type::Fn { thin: true, .. }, CtValue::VmFn { fn_ptr, .. }) => Ok(Value::Int(*fn_ptr as i64)),
-            (Type::Fn { thin: false, .. }, CtValue::VmFn { fn_ptr, env_ptr }) => {
-                Ok(Value::Struct(Arc::new(vec![Value::Int(*fn_ptr as i64), Value::Int(*env_ptr as i64)])))
-            }
-            (Type::Nominal { entity, args }, _) => {
-                if is_str_type(self.s, ty, entity)
-                    && let CtValue::Bytes(bs) = v
-                {
-                    let desc = self.write_bytes_memref(bs)?;
-                    let ir = self.ir_type(ty)?;
-                    return match self.built.ctx.get_type(ir.base()) {
-                        Some(Ir::Memref { .. }) => Ok(desc),
-                        _ => Ok(Value::Struct(Arc::new(vec![desc]))),
-                    };
-                }
-                if Some(entity) == self.s.well_known.slice {
-                    let elem = match args.first() {
-                        Some(CtValue::Type(t)) => *t,
-                        _ => return Err(cant("slice missing element type")),
-                    };
-                    let desc = match v {
+            Vector {
+                elem: TypeId,
+                pending: Vec<CtValue>,
+                done: Vec<Value>,
+            },
+            Array {
+                elem: TypeId,
+                pending: Vec<CtValue>,
+                done: Vec<Value>,
+            },
+        }
+
+        let mut stack: Vec<WriteFrame> = Vec::new();
+        let mut cur_ty = root_ty;
+        let mut cur_v = root_v.clone();
+
+        'outer: loop {
+            let ty = cur_ty;
+            let v = &cur_v;
+            let produced: Value = if self.comptime_vm && crate::types::layout::is_ct_handle_type(self.s, ty) {
+                Value::Int(self.s.vm.handles().intern(v.clone()))
+            } else {
+                let cant = |why: &str| format!("cannot pass `{}` to compile-time VM: {why}", crate::types::display::name(self.s, ty));
+                match (self.s.types.get(ty).clone(), v) {
+                    (Type::Within { base, .. }, _) => {
+                        cur_ty = base;
+                        continue 'outer;
+                    }
+                    (Type::Int { bits, lanes: 1, signed, scalable: false }, CtValue::Int(i)) => {
+                        int_to_vm(*i, u32::from(bits), signed).ok_or_else(|| cant("invalid integer width"))?
+                    }
+                    (Type::Index { signed }, CtValue::Int(i)) => {
+                        int_to_vm(*i, self.s.rules.pointer_width, signed).ok_or_else(|| cant("invalid index width"))?
+                    }
+                    (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(b)) => Value::Int(i64::from(*b)),
+                    (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float128(bits)) => {
+                        let raw = RawValue { lo: *bits as u64, hi: (*bits >> 64) as u64 };
+                        // SAFETY: `FfiKind::F128` decodes purely from `raw.lo`/`raw.hi`.
+                        unsafe { from_raw(FfiKind::F128, raw) }
+                    }
+                    (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float(bits)) => {
+                        dark_lang_dil::vm::num::float_from_f64(
+                            dark_lang_dil::parser::ir::types::FloatKind::F128,
+                            f64::from_bits(*bits),
+                        )?
+                    }
+                    (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Int(i)) => {
+                        dark_lang_dil::vm::num::float_from_i128(
+                            dark_lang_dil::parser::ir::types::FloatKind::F128,
+                            *i,
+                        )?
+                    }
+                    (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Float(bits)) => {
+                        Value::Float(f64::from_bits(*bits))
+                    }
+                    (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Int(i)) => Value::Float(*i as f64),
+                    (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Vector(vals))
+                        if lanes > 1 && vals.len() == lanes as usize =>
+                    {
+                        let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
+                        let mut pending: Vec<CtValue> = vals.iter().rev().cloned().collect();
+                        if let Some(first) = pending.pop() {
+                            let cap = vals.len();
+                            stack.push(WriteFrame::Vector { elem: elem_ty, pending, done: Vec::with_capacity(cap) });
+                            cur_ty = elem_ty;
+                            cur_v = first;
+                            continue 'outer;
+                        }
+                        Value::Vector(Arc::new(Vec::new()))
+                    }
+                    (Type::Float { format, lanes, scalable: false }, CtValue::Vector(vals))
+                        if lanes > 1 && vals.len() == lanes as usize =>
+                    {
+                        let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
+                        let mut pending: Vec<CtValue> = vals.iter().rev().cloned().collect();
+                        if let Some(first) = pending.pop() {
+                            let cap = vals.len();
+                            stack.push(WriteFrame::Vector { elem: elem_ty, pending, done: Vec::with_capacity(cap) });
+                            cur_ty = elem_ty;
+                            cur_v = first;
+                            continue 'outer;
+                        }
+                        Value::Vector(Arc::new(Vec::new()))
+                    }
+                    (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals))
+                        if lanes > 1 && vals.len() == lanes as usize =>
+                    {
+                        let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
+                        let mut pending: Vec<CtValue> = vals.iter().rev().cloned().collect();
+                        if let Some(first) = pending.pop() {
+                            let cap = vals.len();
+                            stack.push(WriteFrame::Vector { elem: elem_ty, pending, done: Vec::with_capacity(cap) });
+                            cur_ty = elem_ty;
+                            cur_v = first;
+                            continue 'outer;
+                        }
+                        Value::Vector(Arc::new(Vec::new()))
+                    }
+                    (Type::Unit, _) => Value::Struct(Arc::new(Vec::new())),
+                    (Type::Type, CtValue::Type(t)) => Value::Int(self.s.vm.type_value(*t) as i64),
+                    (Type::Tuple { elems, .. }, CtValue::Tuple(vals)) if elems.len() == vals.len() => {
+                        let mut pending: Vec<(TypeId, CtValue)> = elems
+                            .iter()
+                            .copied()
+                            .zip(vals.iter().cloned())
+                            .rev()
+                            .collect();
+                        if let Some((ft, fv)) = pending.pop() {
+                            let cap = elems.len();
+                            stack.push(WriteFrame::Struct { pending, done: Vec::with_capacity(cap) });
+                            cur_ty = ft;
+                            cur_v = fv;
+                            continue 'outer;
+                        }
+                        Value::Struct(Arc::new(Vec::new()))
+                    }
+                    (Type::Array { elem, .. }, CtValue::Bytes(bs)) if is_byte(self.s, elem) => {
+                        let items = bs.iter().map(|&b| Value::Int(i64::from(b))).collect();
+                        Value::Struct(Arc::new(items))
+                    }
+                    (Type::Array { elem, .. }, CtValue::Array(items)) => {
+                        let mut pending: Vec<CtValue> = items.iter().rev().cloned().collect();
+                        if let Some(first) = pending.pop() {
+                            let cap = items.len();
+                            stack.push(WriteFrame::Array { elem, pending, done: Vec::with_capacity(cap) });
+                            cur_ty = elem;
+                            cur_v = first;
+                            continue 'outer;
+                        }
+                        Value::Struct(Arc::new(Vec::new()))
+                    }
+                    (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Null)) => Value::Int(0),
+                    (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Vm(at))) => Value::Int(*at as i64),
+                    (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Value(inner))) if matches!(**inner, CtValue::Type(_)) => {
+                        let CtValue::Type(of) = **inner else { return Err(cant("not a type's record")) };
+                        match type_record(self.s, self.stages, of) {
+                            Ok(record) => Value::Int(record as i64),
+                            Err(_) => return Err(cant("its type's record isn't ready")),
+                        }
+                    }
+                    (Type::MemRef { elem, .. }, _) => match v {
                         CtValue::Bytes(bs) if is_byte(self.s, elem) => self.write_bytes_memref(bs)?,
                         CtValue::Array(items) => {
                             let eir = self.ir_type(elem)?;
                             let (esize, ealign) = self.ir_layout(eir)?;
                             if items.is_empty() {
                                 Self::make_memref_1d(ealign.max(1), 0)
-                            } else if items.iter().any(|item| match item {
-                                CtValue::Param { .. } => true,
-                                CtValue::Type(t) => self.s.types.is_open(*t),
-                                _ => false,
-                            }) {
-                                // Symbolic slice elements (e.g. `[$D0]`): pass a null base pointer with the known
-                                // length so length-only ops (`Slice.len`, `Slice.isEmpty`) execute on the DIL VM,
-                                // while any element dereference traps cleanly and maps to `CallError::Generic`.
-                                self.has_symbolic_slice = true;
-                                Self::make_memref_1d(0, items.len())
                             } else {
                                 let total = items
                                     .len()
                                     .checked_mul(esize)
-                                    .ok_or_else(|| cant("slice byte size overflow"))?;
+                                    .ok_or_else(|| cant("memref byte size overflow"))?;
                                 let base = self.alloc_aligned(total, ealign)?;
                                 for (i, item) in items.iter().enumerate() {
                                     let ev = self.write(elem, item)?;
@@ -2101,189 +2308,308 @@ impl<'a> Writer<'a> {
                                 Self::make_memref_1d(base, items.len())
                             }
                         }
-                        _ => return Err(cant("expected slice bytes or array")),
-                    };
-                    let ir = self.ir_type(ty)?;
-                    return match self.built.ctx.get_type(ir.base()) {
-                        Some(Ir::Memref { .. }) => Ok(desc),
-                        _ => Ok(Value::Struct(Arc::new(vec![desc]))),
-                    };
-                }
-                match (self.s.entities.get(entity).kind, self.s.entities.header(entity)) {
-                    (EntityKind::Struct, Some(Header::Record(h))) => {
-                        let fields: smallvec::SmallVec<[_; 4]> =
-                            h.fields.iter().filter(|f| !f.compile_time).collect();
-                        if h.repr.contains(&self.s.common.transparent) {
-                            let [only] = fields.as_slice() else {
-                                return Err(cant("transparent struct without exactly one field"));
-                            };
-                            let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
-                            let fv = match v {
-                                CtValue::Record(vals) => vals
-                                    .iter()
-                                    .find(|(n, _)| *n == only.name)
-                                    .map(|(_, x)| x)
-                                    .or_else(|| vals.first().map(|(_, x)| x))
-                                    .ok_or_else(|| cant("missing transparent field"))?,
-                                other => other,
-                            };
-                            return self.write(fty, fv);
-                        }
-                        // a packed struct of `bool`s given as its integer (`TypeInfo.flags`): one field a bit, in order
-                        if let CtValue::Int(bits) = v
-                            && h.repr.contains(&self.s.common.packed)
+                        _ => return Err(cant("expected memref bytes or array")),
+                    },
+                    (Type::Fn { thin: true, .. }, CtValue::VmFn { fn_ptr, .. }) => Value::Int(*fn_ptr as i64),
+                    (Type::Fn { thin: false, .. }, CtValue::VmFn { fn_ptr, env_ptr }) => {
+                        Value::Struct(Arc::new(vec![Value::Int(*fn_ptr as i64), Value::Int(*env_ptr as i64)]))
+                    }
+                    (Type::Nominal { entity, args }, _) => {
+                        if is_str_type(self.s, ty, entity)
+                            && let CtValue::Bytes(bs) = v
                         {
-                            let flags = (0..fields.len()).map(|i| Value::Int(((*bits >> i) & 1) as i64));
-                            return Ok(Value::Struct(Arc::new(flags.collect())));
-                        }
-                        let CtValue::Record(vals) = v else {
-                            return Err(cant("expected record value"));
-                        };
-                        let mut out = Vec::with_capacity(fields.len());
-                        for (idx, f) in fields.iter().enumerate() {
-                            let fv = vals
-                                .iter()
-                                .find(|(n, _)| *n == f.name)
-                                .map(|(_, x)| x)
-                                .or_else(|| vals.get(idx).map(|(_, x)| x))
-                                .ok_or_else(|| cant("missing struct field"))?;
-                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
-                            out.push(self.write(fty, fv)?);
-                        }
-                        Ok(Value::Struct(Arc::new(out)))
-                    }
-                    (EntityKind::Enum, Some(Header::Enum(h))) => {
-                        let (index, payload): (u32, &[CtValue]) = match v {
-                            CtValue::Variant { index, .. } => (*index, &[]),
-                            CtValue::VariantOf { index, payload, .. } => (*index, payload),
-                            CtValue::Member(name) => {
-                                let idx = h
-                                    .variants
-                                    .iter()
-                                    .position(|var| var.name == *name)
-                                    .ok_or_else(|| cant("unknown enum variant"))?;
-                                (idx as u32, &[])
+                            let desc = self.write_bytes_memref(bs)?;
+                            let ir = self.ir_type(ty)?;
+                            match self.built.ctx.get_type(ir.base()) {
+                                Some(Ir::Memref { .. }) => desc,
+                                _ => Value::Struct(Arc::new(vec![desc])),
                             }
-                            _ => return Err(cant("expected enum variant")),
-                        };
-                        let tag = variant_tag(h, index).ok_or_else(|| cant("invalid variant index"))?;
-                        let el = self
-                            .enum_layout_cached(ty, entity, &args)
-                            .map_err(|_| cant("enum layout not ready"))?;
-                        match el.as_ref() {
-                            crate::types::layout::EnumLayout::Empty { .. } => Ok(Value::Struct(Arc::new(Vec::new()))),
-                            crate::types::layout::EnumLayout::SingleVariant { payload_tys, .. } => {
-                                self.write_enum_payload(payload_tys, payload, &cant)
-                            }
-                            crate::types::layout::EnumLayout::UnitTag { tag_bits, .. } => {
-                                int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))
-                            }
-                            crate::types::layout::EnumLayout::Niche {
-                                ir,
-                                data_variant,
-                                payload_tys,
-                                niche,
-                                unit_niches,
-                                ..
-                            } => {
-                                if index == *data_variant {
-                                    self.write_enum_payload(payload_tys, payload, &cant)
-                                } else {
-                                    let &(_, nv) = unit_niches
-                                        .iter()
-                                        .find(|&&(vi, _)| vi == index)
-                                        .ok_or_else(|| cant("missing niche value for unit variant"))?;
-                                    let mut val = self.zero_value(*ir)?;
-                                    vm_patch_niche_bits(&mut val, niche, nv)
-                                        .ok_or_else(|| cant("could not patch niche value"))?;
-                                    Ok(val)
-                                }
-                            }
-                            crate::types::layout::EnumLayout::SingleDataTagged {
-                                tag_bits,
-                                data_variant,
-                                payload_tys,
-                                ..
-                            } => {
-                                let mut parts = Vec::with_capacity(1 + payload_tys.len());
-                                parts.push(int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?);
-                                if index == *data_variant {
-                                    if payload.len() != payload_tys.len() {
-                                        return Err(cant("enum payload arity mismatch"));
-                                    }
-                                    for (&pt, pv) in payload_tys.iter().zip(payload.iter()) {
-                                        parts.push(self.write(pt, pv)?);
-                                    }
-                                } else {
-                                    for &pt in payload_tys {
-                                        let pir = self.ir_type(pt)?;
-                                        parts.push(self.zero_value(pir)?);
+                        } else if Some(entity) == self.s.well_known.slice {
+                            let elem = match args.first() {
+                                Some(CtValue::Type(t)) => *t,
+                                _ => return Err(cant("slice missing element type")),
+                            };
+                            let desc = match v {
+                                CtValue::Bytes(bs) if is_byte(self.s, elem) => self.write_bytes_memref(bs)?,
+                                CtValue::Array(items) => {
+                                    let eir = self.ir_type(elem)?;
+                                    let (esize, ealign) = self.ir_layout(eir)?;
+                                    if items.is_empty() {
+                                        Self::make_memref_1d(ealign.max(1), 0)
+                                    } else if items.iter().any(|item| match item {
+                                        CtValue::Param { .. } => true,
+                                        CtValue::Type(t) => self.s.types.is_open(*t),
+                                        _ => false,
+                                    }) {
+                                        // Symbolic slice elements (e.g. `[$D0]`): pass a null base pointer with the known
+                                        // length so length-only ops (`Slice.len`, `Slice.isEmpty`) execute on the DIL VM,
+                                        // while any element dereference traps cleanly and maps to `CallError::Generic`.
+                                        self.has_symbolic_slice = true;
+                                        Self::make_memref_1d(0, items.len())
+                                    } else {
+                                        let total = items
+                                            .len()
+                                            .checked_mul(esize)
+                                            .ok_or_else(|| cant("slice byte size overflow"))?;
+                                        let base = self.alloc_aligned(total, ealign)?;
+                                        for (i, item) in items.iter().enumerate() {
+                                            let ev = self.write(elem, item)?;
+                                            // SAFETY: `base + i * esize` is within the aligned `total`-byte VM allocation.
+                                            unsafe { self.vm_store(base + i * esize, eir, &ev)? };
+                                        }
+                                        Self::make_memref_1d(base, items.len())
                                     }
                                 }
-                                Ok(Value::Struct(Arc::new(parts)))
+                                _ => return Err(cant("expected slice bytes or array")),
+                            };
+                            let ir = self.ir_type(ty)?;
+                            match self.built.ctx.get_type(ir.base()) {
+                                Some(Ir::Memref { .. }) => desc,
+                                _ => Value::Struct(Arc::new(vec![desc])),
                             }
-                            crate::types::layout::EnumLayout::Tagged { tag_bits, storage_ir, .. } => {
-                                let tag_val =
-                                    int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
-                                let var = h.variants.get(index as usize).ok_or_else(|| cant("invalid variant"))?;
-                                let storage_val = if var.payload.is_empty() {
-                                    self.zero_value(*storage_ir)?
-                                } else {
-                                    let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
-                                        .payload
-                                        .iter()
-                                        .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
-                                        .collect();
-                                    self.pack_enum_payload(*storage_ir, &payload_tys, payload, &cant)?
-                                };
-                                Ok(Value::Struct(Arc::new(vec![tag_val, storage_val])))
-                            }
-                            crate::types::layout::EnumLayout::TaggedFlat { ir, tag_ir, tag_bits, variants } => {
-                                let (size, _) = self.ir_layout(*ir)?;
-                                let mut buf = vec![0u8; size.max(1)];
-                                let tag_val =
-                                    int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
-                                if let Some(Some(fv)) = variants.get(index as usize) {
-                                    if payload.len() != fv.payload_tys.len() {
-                                        return Err(cant("flattened enum payload arity mismatch"));
+                        } else {
+                            match (self.s.entities.get(entity).kind, self.s.entities.header(entity)) {
+                                (EntityKind::Struct, Some(Header::Record(h))) => {
+                                    let fields: smallvec::SmallVec<[_; 4]> =
+                                        h.fields.iter().filter(|f| !f.compile_time).collect();
+                                    if h.repr.contains(&self.s.common.transparent) {
+                                        let [only] = fields.as_slice() else {
+                                            return Err(cant("transparent struct without exactly one field"));
+                                        };
+                                        let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
+                                        let fv = match v {
+                                            CtValue::Record(vals) => vals
+                                                .iter()
+                                                .find(|(n, _)| *n == only.name)
+                                                .map(|(_, x)| x)
+                                                .or_else(|| vals.first().map(|(_, x)| x))
+                                                .ok_or_else(|| cant("missing transparent field"))?
+                                                .clone(),
+                                            other => other.clone(),
+                                        };
+                                        cur_ty = fty;
+                                        cur_v = fv;
+                                        continue 'outer;
                                     }
-                                    let mut logical = Vec::with_capacity(fv.payload_tys.len());
-                                    for (&pt, pv) in fv.payload_tys.iter().zip(payload.iter()) {
-                                        logical.push(self.write(pt, pv)?);
+                                    // a packed struct of `bool`s given as its integer (`TypeInfo.flags`): one field a bit, in order
+                                    if let CtValue::Int(bits) = v
+                                        && h.repr.contains(&self.s.common.packed)
+                                    {
+                                        let flags = (0..fields.len()).map(|i| Value::Int(((*bits >> i) & 1) as i64));
+                                        Value::Struct(Arc::new(flags.collect()))
+                                    } else {
+                                        let CtValue::Record(vals) = v else {
+                                            return Err(cant("expected record value"));
+                                        };
+                                        let mut pending: Vec<(TypeId, CtValue)> = Vec::with_capacity(fields.len());
+                                        for (idx, f) in fields.iter().enumerate().rev() {
+                                            let fv = vals
+                                                .iter()
+                                                .find(|(n, _)| *n == f.name)
+                                                .map(|(_, x)| x)
+                                                .or_else(|| vals.get(idx).map(|(_, x)| x))
+                                                .ok_or_else(|| cant("missing struct field"))?;
+                                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                                            pending.push((fty, fv.clone()));
+                                        }
+                                        if let Some((ft, fv)) = pending.pop() {
+                                            let cap = fields.len();
+                                            stack.push(WriteFrame::Struct { pending, done: Vec::with_capacity(cap) });
+                                            cur_ty = ft;
+                                            cur_v = fv;
+                                            continue 'outer;
+                                        }
+                                        Value::Struct(Arc::new(Vec::new()))
                                     }
-                                    let mut phys = Vec::with_capacity(1 + fv.field_order.len());
-                                    phys.push(tag_val);
-                                    for &fi in &fv.field_order {
-                                        phys.push(logical[fi].clone());
-                                    }
-                                    let sv = Value::Struct(Arc::new(phys));
-                                    // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
-                                    unsafe { self.vm_store(buf.as_mut_ptr() as usize, fv.struct_ir, &sv)? };
-                                } else {
-                                    // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
-                                    unsafe { self.vm_store(buf.as_mut_ptr() as usize, *tag_ir, &tag_val)? };
                                 }
-                                // SAFETY: `buf` is a local readable buffer of at least `size` bytes.
-                                unsafe { self.vm_load(buf.as_ptr() as usize, *ir) }
+                                (EntityKind::Enum, Some(Header::Enum(h))) => {
+                                    let (index, payload): (u32, &[CtValue]) = match v {
+                                        CtValue::Variant { index, .. } => (*index, &[]),
+                                        CtValue::VariantOf { index, payload, .. } => (*index, payload),
+                                        CtValue::Member(name) => {
+                                            let idx = h
+                                                .variants
+                                                .iter()
+                                                .position(|var| var.name == *name)
+                                                .ok_or_else(|| cant("unknown enum variant"))?;
+                                            (idx as u32, &[])
+                                        }
+                                        _ => return Err(cant("expected enum variant")),
+                                    };
+                                    let tag = variant_tag(h, index).ok_or_else(|| cant("invalid variant index"))?;
+                                    let el = self
+                                        .enum_layout_cached(ty, entity, &args)
+                                        .map_err(|_| cant("enum layout not ready"))?;
+                                    match el.as_ref() {
+                                        crate::types::layout::EnumLayout::Empty { .. } => Value::Struct(Arc::new(Vec::new())),
+                                        crate::types::layout::EnumLayout::SingleVariant { payload_tys, .. } => {
+                                            self.write_enum_payload(payload_tys, payload, &cant)?
+                                        }
+                                        crate::types::layout::EnumLayout::UnitTag { tag_bits, .. } => {
+                                            int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?
+                                        }
+                                        crate::types::layout::EnumLayout::Niche {
+                                            ir,
+                                            data_variant,
+                                            payload_tys,
+                                            niche,
+                                            unit_niches,
+                                            ..
+                                        } => {
+                                            if index == *data_variant {
+                                                self.write_enum_payload(payload_tys, payload, &cant)?
+                                            } else {
+                                                let &(_, nv) = unit_niches
+                                                    .iter()
+                                                    .find(|&&(vi, _)| vi == index)
+                                                    .ok_or_else(|| cant("missing niche value for unit variant"))?;
+                                                let mut val = self.zero_value(*ir)?;
+                                                vm_patch_niche_bits(&mut val, niche, nv)
+                                                    .ok_or_else(|| cant("could not patch niche value"))?;
+                                                val
+                                            }
+                                        }
+                                        crate::types::layout::EnumLayout::SingleDataTagged {
+                                            tag_bits,
+                                            data_variant,
+                                            payload_tys,
+                                            ..
+                                        } => {
+                                            let tag_val =
+                                                int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
+                                            if index == *data_variant {
+                                                if payload.len() != payload_tys.len() {
+                                                    return Err(cant("enum payload arity mismatch"));
+                                                }
+                                                let mut pending: Vec<(TypeId, CtValue)> = payload_tys
+                                                    .iter()
+                                                    .copied()
+                                                    .zip(payload.iter().cloned())
+                                                    .rev()
+                                                    .collect();
+                                                if let Some((pt, pv)) = pending.pop() {
+                                                    let mut done = Vec::with_capacity(1 + payload_tys.len());
+                                                    done.push(tag_val);
+                                                    stack.push(WriteFrame::Struct { pending, done });
+                                                    cur_ty = pt;
+                                                    cur_v = pv;
+                                                    continue 'outer;
+                                                }
+                                                Value::Struct(Arc::new(vec![tag_val]))
+                                            } else {
+                                                let mut parts = Vec::with_capacity(1 + payload_tys.len());
+                                                parts.push(tag_val);
+                                                for &pt in payload_tys {
+                                                    let pir = self.ir_type(pt)?;
+                                                    parts.push(self.zero_value(pir)?);
+                                                }
+                                                Value::Struct(Arc::new(parts))
+                                            }
+                                        }
+                                        crate::types::layout::EnumLayout::Tagged { tag_bits, storage_ir, .. } => {
+                                            let tag_val =
+                                                int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
+                                            let var = h.variants.get(index as usize).ok_or_else(|| cant("invalid variant"))?;
+                                            let storage_val = if var.payload.is_empty() {
+                                                self.zero_value(*storage_ir)?
+                                            } else {
+                                                let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
+                                                    .payload
+                                                    .iter()
+                                                    .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
+                                                    .collect();
+                                                self.pack_enum_payload(*storage_ir, &payload_tys, payload, &cant)?
+                                            };
+                                            Value::Struct(Arc::new(vec![tag_val, storage_val]))
+                                        }
+                                        crate::types::layout::EnumLayout::TaggedFlat { ir, tag_ir, tag_bits, variants } => {
+                                            let (size, _) = self.ir_layout(*ir)?;
+                                            let mut buf = vec![0u8; size.max(1)];
+                                            let tag_val =
+                                                int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
+                                            if let Some(Some(fv)) = variants.get(index as usize) {
+                                                if payload.len() != fv.payload_tys.len() {
+                                                    return Err(cant("flattened enum payload arity mismatch"));
+                                                }
+                                                let mut logical = Vec::with_capacity(fv.payload_tys.len());
+                                                for (&pt, pv) in fv.payload_tys.iter().zip(payload.iter()) {
+                                                    logical.push(self.write(pt, pv)?);
+                                                }
+                                                let mut phys = Vec::with_capacity(1 + fv.field_order.len());
+                                                phys.push(tag_val);
+                                                for &fi in &fv.field_order {
+                                                    phys.push(logical[fi].clone());
+                                                }
+                                                let sv = Value::Struct(Arc::new(phys));
+                                                // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
+                                                unsafe { self.vm_store(buf.as_mut_ptr() as usize, fv.struct_ir, &sv)? };
+                                            } else {
+                                                // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
+                                                unsafe { self.vm_store(buf.as_mut_ptr() as usize, *tag_ir, &tag_val)? };
+                                            }
+                                            // SAFETY: `buf` is a local readable buffer of at least `size` bytes.
+                                            unsafe { self.vm_load(buf.as_ptr() as usize, *ir)? }
+                                        }
+                                    }
+                                }
+                                (EntityKind::Union, Some(Header::Record(_))) => {
+                                    let CtValue::Union { bytes, .. } = v else {
+                                        return Err(cant("expected union raw bytes"));
+                                    };
+                                    let ir = self.ir_type(ty)?;
+                                    let (size, _) = self.ir_layout(ir)?;
+                                    let mut buf = vec![0u8; size.max(1)];
+                                    let copy_len = bytes.len().min(size);
+                                    buf[..copy_len].copy_from_slice(&bytes[..copy_len]);
+                                    // SAFETY: `buf` has at least `size` bytes matching `ir`.
+                                    unsafe { self.vm_load(buf.as_ptr() as usize, ir)? }
+                                }
+                                _ => return Err(cant("unsupported nominal type")),
                             }
                         }
                     }
-                    (EntityKind::Union, Some(Header::Record(_))) => {
-                        let CtValue::Union { bytes, .. } = v else {
-                            return Err(cant("expected union raw bytes"));
-                        };
-                        let ir = self.ir_type(ty)?;
-                        let (size, _) = self.ir_layout(ir)?;
-                        let mut buf = vec![0u8; size.max(1)];
-                        let copy_len = bytes.len().min(size);
-                        buf[..copy_len].copy_from_slice(&bytes[..copy_len]);
-                        // SAFETY: `buf` has at least `size` bytes matching `ir`.
-                        unsafe { self.vm_load(buf.as_ptr() as usize, ir) }
+                    _ => return Err(cant("unsupported compile-time value")),
+                }
+            };
+
+            let mut val = produced;
+            loop {
+                let Some(frame) = stack.last_mut() else {
+                    return Ok(val);
+                };
+                match frame {
+                    WriteFrame::Struct { pending, done } => {
+                        done.push(val);
+                        if let Some((nt, nv)) = pending.pop() {
+                            cur_ty = nt;
+                            cur_v = nv;
+                            continue 'outer;
+                        }
+                        let Some(WriteFrame::Struct { done, .. }) = stack.pop() else { unreachable!() };
+                        val = Value::Struct(Arc::new(done));
                     }
-                    _ => Err(cant("unsupported nominal type")),
+                    WriteFrame::Vector { elem, pending, done } => {
+                        done.push(val);
+                        if let Some(nv) = pending.pop() {
+                            cur_ty = *elem;
+                            cur_v = nv;
+                            continue 'outer;
+                        }
+                        let Some(WriteFrame::Vector { done, .. }) = stack.pop() else { unreachable!() };
+                        val = Value::Vector(Arc::new(done));
+                    }
+                    WriteFrame::Array { elem, pending, done } => {
+                        done.push(val);
+                        if let Some(nv) = pending.pop() {
+                            cur_ty = *elem;
+                            cur_v = nv;
+                            continue 'outer;
+                        }
+                        let Some(WriteFrame::Array { done, .. }) = stack.pop() else { unreachable!() };
+                        val = Value::Struct(Arc::new(done));
+                    }
                 }
             }
-            _ => Err(cant("unsupported compile-time value")),
         }
     }
 
