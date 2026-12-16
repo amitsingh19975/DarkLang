@@ -936,3 +936,45 @@ main :: fn() -> i64 {
     // r = 15 + 10 = 25, total = 10 + 20 + 30 = 60 -> 85
     assert_eq!(out, Value::Int(85));
 }
+
+#[test]
+fn vm_marshals_comptime_arena_pointer_across_vm_calls() {
+    let src = r#"
+use std.core.ptr.{ Ptr }
+
+@extern(name = "malloc")
+@contextless
+malloc :: fn(bytes: usize) -> Ptr(u8)
+
+Node :: struct {
+    val: i64,
+    next: Option(Ptr(Node)),
+}
+
+makeList :: fn(a: i64, b: i64) -> Ptr(Node) {
+    tail := unsafe { malloc(64).cast(Node) }
+    head := unsafe { malloc(64).cast(Node) }
+    unsafe {
+        tail.write(Node.{ val = b, next = .none })
+        head.write(Node.{ val = a, next = .some(tail) })
+    }
+    return head
+}
+
+sumList :: fn(head: Ptr(Node)) -> i64 {
+    h := unsafe { head.read() }
+    rest := match h.next {
+        .some(t) => unsafe { t.read().val },
+        .none => 0,
+    }
+    return h.val + rest
+}
+
+LIST :: makeList(30, 47)
+TOTAL :: sumList(LIST)
+
+main :: fn() -> i64 = TOTAL
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(77));
+}

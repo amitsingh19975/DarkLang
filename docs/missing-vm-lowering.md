@@ -24,7 +24,7 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 ### High-Impact Core Language
 - [x] **Error/option propagation `??` (`e ?? fallback`, `e ?? |err| { ... }`, `e ?? return ...`)** and **half-open / stepped ranges (`a..`, `..b`, `..`, `a..b:step`)** (`crates/frontend/src/desugar/pattern.rs`, `crates/frontend/src/stdlib/std/core/range.dk`)
 - [x] **Character literals `'a'` (`NodeKind::Char`) & 4-byte Unicode scalar `char` (`core/char.dk`)** (`u32 within 0..=0x10FFFF` transparent struct with 4-byte `Option(char)` niche, ASCII-to-`u8` fitting, char methods, `#match`/runtime char & range patterns)
-- [ ] **Runtime interpolated strings `f"..."`** (currently comptime VM only; runtime fails at `crates/frontend/src/lower/expr.rs`)
+- [x] **Runtime interpolated strings `f"..."`** (implemented via `desugar_runtime_interp`, `Text`, and `FromInterpolation` in `desugar/expr.rs`, `std/core/fmt.dk`, and `std/string.dk`)
 - [x] **Compile-time forms `#match` and `#for` (`BuiltinForm::CtMatch` / `CtFor`)** (implemented in `check/code.rs`, `comptime/code.rs`, `desugar/mod.rs`)
 - [x] **Standalone `fn.ir` functions** (`FuncBuilder::define_from_ir`, `lower/mod.rs`, `comptime/fold.rs` — supports plain, generic `$T: type`, and comptime VM)
 - [x] **`using` promoted struct fields & `.Type` reads** (`desugar/expr.rs`, `desugar/mod.rs`, `desugar/pattern.rs`, `comptime/fold.rs`)
@@ -54,8 +54,8 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 These currently fail lowering with `"a function with no body (a compiler binding or fn.ir)"` (`crates/frontend/src/lower/mod.rs:1249`):
 
 ### Formatting, I/O & Diagnostics
-- [ ] **`Fmt.{int, float, quoted, typeName, stringWrite}`** (`crates/frontend/src/stdlib/core/fmt.dk:213-303`, `crates/frontend/src/stdlib/std/string.dk:136`)
-- [ ] **`Interp.writeTo`** (`crates/frontend/src/stdlib/core/fmt.dk:197`)
+- [x] **`Fmt.{int, float, quoted, stringWrite}` & `Interp.writeTo`** (implemented in pure Dark in `std/core/fmt.dk` & `std/string.dk` via `Text` / `Display` / `Debug`)
+- [ ] **`Fmt.typeName`** (`crates/frontend/src/stdlib/std/core/fmt.dk:1626`)
 - [x] **Stdout/Stderr I/O** (`std.io.{ stdoutWriter, stderrWriter, fdWriter }` in `crates/frontend/src/stdlib/std/io.dk`)
 - [x] **Runtime `Loc.{of, file, line, col}`** (implemented via static location tables in `crates/frontend/src/lower/loc.rs`)
 
@@ -86,7 +86,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
   - [ ] Scalable SIMD types (if VM adds scalable vector support)
   - [ ] Structs with deferred `..Schema` splices
 - [ ] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs`):
-  - [ ] `CtPtr::Arena` in `Writer::write`
+  - [x] `CtPtr::Arena` in `Writer::write` (`write_arena` with relocation patching in `crates/frontend/src/comptime/run.rs`)
   - [ ] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write`
   - [ ] Wide integers > 128 bits in `Reader::read`
   - [ ] `Type::SomeFn` in `Reader`/`Writer`

@@ -1936,6 +1936,7 @@ struct Writer<'a> {
     ir_types: std::cell::RefCell<FastMap<TypeId, IrType>>,
     vm_ir_types: std::cell::RefCell<FastMap<IrType, IrType>>,
     allocs: Vec<*mut std::ffi::c_void>,
+    written_arenas: FastMap<usize, usize>,
     has_symbolic_slice: bool,
 }
 
@@ -1960,6 +1961,7 @@ impl<'a> Writer<'a> {
             ir_types: std::cell::RefCell::new(FastMap::default()),
             vm_ir_types: std::cell::RefCell::new(FastMap::default()),
             allocs: Vec::new(),
+            written_arenas: FastMap::default(),
             has_symbolic_slice: false,
         }
     }
@@ -2156,6 +2158,34 @@ impl<'a> Writer<'a> {
         unsafe { self.vm_store(at, ir, &value) }
     }
 
+    fn write_arena(&mut self, arena: &Arc<super::value::ConstArena>) -> Result<usize, String> {
+        let key = Arc::as_ptr(arena) as usize;
+        if let Some(&base) = self.written_arenas.get(&key) {
+            return Ok(base);
+        }
+        let size = arena.bytes.len().max(1);
+        let align = (arena.align as usize).max(1);
+        let base = self.alloc_aligned(size, align)?;
+        if !arena.bytes.is_empty() {
+            // SAFETY: `base` is a freshly allocated writable VM heap block of `size >= arena.bytes.len()` bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(arena.bytes.as_ptr(), base as *mut u8, arena.bytes.len());
+            }
+        }
+        for &(off, target_off) in arena.relocs.iter() {
+            let at = off as usize;
+            if at + 8 <= arena.bytes.len() {
+                let target_addr = (base + target_off as usize) as u64;
+                // SAFETY: `at + 8 <= arena.bytes.len() <= size`, within the freshly allocated VM block.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(target_addr.to_ne_bytes().as_ptr(), (base + at) as *mut u8, 8);
+                }
+            }
+        }
+        self.written_arenas.insert(key, base);
+        Ok(base)
+    }
+
     fn write_bytes_memref(&mut self, bytes: &[u8]) -> Result<Value, String> {
         let addr = if bytes.is_empty() {
             1usize
@@ -2334,6 +2364,10 @@ impl<'a> Writer<'a> {
                     }
                     (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Null)) => Value::Int(0),
                     (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Vm(at))) => Value::Int(*at as i64),
+                    (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Arena { arena, offset })) => {
+                        let base = self.write_arena(arena)?;
+                        Value::Int((base + *offset as usize) as i64)
+                    }
                     (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Value(inner))) if matches!(**inner, CtValue::Type(_)) => {
                         let CtValue::Type(of) = **inner else { return Err(cant("not a type's record")) };
                         match type_record(self.s, self.stages, of) {
