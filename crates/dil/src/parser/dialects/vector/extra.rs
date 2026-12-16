@@ -1430,8 +1430,50 @@ fn masked(frame: &mut VmFrame<'_>, mask_op: OpId) -> Result<(), String> {
             let value = if kept.is_empty() { out.into_iter().next().ok_or("an empty reduction")? } else { make(frame, result, out) };
             frame.set(mask_op, 0, value)?;
         }
-        "vector.transfer_read" | "vector.transfer_write" => {
-            return Err("a masked transfer is written with the mask operand of the transfer, not vector.mask, in this VM".into());
+        "vector.transfer_read" => {
+            let vector_ty = frame.result_type(mask_op, 0)?;
+            let shape = dims(frame, vector_ty)?;
+            let element = element_of(frame, vector_ty)?;
+            let padding = operand(frame, module.op(inner).operands.len() - 1)?;
+            let pass_lanes = pass.as_ref().and_then(|p| vector(p.clone()).ok());
+            let access = super::vm::Transfer::new(frame, inner, 0, &shape, element)?;
+            let mut out = Vec::with_capacity(access.count);
+            for flat in 0..access.count {
+                if !mask.get(flat).copied().unwrap_or(false) {
+                    let fallback = pass_lanes
+                        .as_ref()
+                        .and_then(|lanes| lanes.get(flat))
+                        .cloned()
+                        .unwrap_or_else(|| padding.clone());
+                    out.push(fallback);
+                } else {
+                    out.push(match access.address(flat)? {
+                        // SAFETY: inside the memref's bounds, in the program's memory
+                        Some(at) => unsafe {
+                            crate::vm::memory::load(frame.module, frame.ctx, at, element)?
+                        },
+                        None => padding.clone(),
+                    });
+                }
+            }
+            frame.set(mask_op, 0, make(frame, vector_ty, out))?;
+        }
+        "vector.transfer_write" => {
+            let vector_ty = operand_ty(0);
+            let shape = dims(frame, vector_ty)?;
+            let element = element_of(frame, vector_ty)?;
+            let items = vector(operand(frame, 0)?)?;
+            let access = super::vm::Transfer::new(frame, inner, 1, &shape, element)?;
+            for (flat, item) in items.iter().enumerate().take(access.count) {
+                if mask.get(flat).copied().unwrap_or(false)
+                    && let Some(at) = access.address(flat)?
+                {
+                    // SAFETY: inside the memref's bounds, in the program's memory
+                    unsafe {
+                        crate::vm::memory::store(frame.module, frame.ctx, at, element, item)?
+                    };
+                }
+            }
         }
         other => return Err(format!("no mask semantics for {other} yet")),
     }

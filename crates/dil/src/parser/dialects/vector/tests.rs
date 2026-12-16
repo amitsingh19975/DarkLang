@@ -174,3 +174,26 @@ fn the_ops_print_as_they_are_written() {
         assert!(text.contains(wanted), "{wanted}\n{text}");
     }
 }
+
+#[test]
+fn masked_transfer_read_write_and_assume_range() {
+    let body = format!(
+        "{V4}\
+  %buf = memref.alloca() : memref<4xf32>\n\
+  %pad = arith.constant 99.0 : f32\n\
+  %z = arith.constant 0.0 : f32\n\
+  %zeros = vector.broadcast %z : f32 to vector<4xf32>\n\
+  vector.transfer_write %zeros, %buf[%zero] : vector<4xf32>, memref<4xf32>\n\
+  %m = vector.constant_mask [2] : vector<4xi1>\n\
+  vector.mask %m {{ vector.transfer_write %v, %buf[%zero] : vector<4xf32>, memref<4xf32> }} : vector<4xi1>\n\
+  %r = vector.mask %m {{ vector.transfer_read %buf[%zero], %pad : memref<4xf32>, vector<4xf32> }} : vector<4xi1> -> vector<4xf32>\n\
+  %e1 = vector.extract %r[1] : f32 from vector<4xf32>\n\
+  %e2 = vector.extract %r[2] : f32 from vector<4xf32>\n\
+  %s = arith.addf %e1, %e2 : f32"
+    );
+    // lane 1 was written (2.0) and read; lane 2 was masked off -> padding (99.0) => 101.0
+    assert_eq!(run(&function(&body, "%s", "f32")), Ok(Value::Float(101.0)));
+
+    let ar = "func.func @run() -> i32 {\n  %x = arith.constant 42 : i32\n  %y = arith.assume_range %x {lo = 1 : i32, hi = 100 : i32} : i32\n  func.return %y : i32\n}";
+    assert_eq!(run(ar), Ok(Value::Int(42)));
+}

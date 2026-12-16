@@ -104,8 +104,9 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] **`ub.poison` for multi-dimensional vectors and `complex<T>`** (`crates/dil/src/vm/num.rs`)
 - [x] **`complex` dialect support for `complex<f80>` and `complex<f128>`** (`crates/dil/src/parser/dialects/complex/mod.rs`)
 - [x] **`llvm.atomicrmw` remaining ops (`nand`, `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat`)** (`crates/dil/src/parser/dialects/llvm/vm.rs`)
-- [ ] **`vector.mask` beyond `reduction` / `multi_reduction`** (`crates/dil/src/parser/dialects/vector/extra.rs:1433`)
-- [ ] **`VerifyLoweredPass` vs `vm_exec` mismatch**: `llvm.inline_asm` (`passes/lower.rs:237`), `layout.*` (`:253`), and `arith.assume_range` (`:190` relies on `check-ranges`) pass verification without direct `vm_exec`
+- [x] **`vector.mask` for `vector.transfer_read` and `vector.transfer_write`** (`crates/dil/src/parser/dialects/vector/extra.rs`, `vector/vm.rs`)
+- [x] **`arith.assume_range` direct `vm_exec`** (`crates/dil/src/parser/dialects/arith/vm.rs`)
+- [ ] **`VerifyLoweredPass` vs `vm_exec` mismatch**: `llvm.inline_asm` (`passes/lower.rs:237`) and `layout.*` (`:253`) pass verification without direct `vm_exec`
 
 ### Partial Dialects (Optional / As-Needed)
 - [ ] **`llvm` dialect** (103/357 ops lack lowering & `vm_exec`: EH `invoke`/`landingpad`, coroutines, GC, `va_arg`, `inline_asm`, `indirectbr`)

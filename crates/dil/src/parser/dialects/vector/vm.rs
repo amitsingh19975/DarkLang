@@ -580,7 +580,7 @@ fn element_address(
 
 /// A `transfer_read`/`transfer_write` access: the vector's lanes laid on the last dimensions of the memref (the identity map), starting at the
 /// indices. A lane outside the memref is not read (the padding stands for it) and not written.
-struct Transfer {
+pub(super) struct Transfer {
     aligned: i64,
     offset: i64,
     sizes: Vec<i64>,
@@ -589,12 +589,12 @@ struct Transfer {
     shape: Vec<usize>,
     /// For each dimension of the vector, the dimension of the memref it moves along (none: a broadcast dimension, which reads one element).
     mapping: Vec<Option<usize>>,
-    count: usize,
+    pub(super) count: usize,
     step: i64,
 }
 
 impl Transfer {
-    fn new(
+    pub(super) fn new(
         frame: &VmFrame<'_>,
         op: OpId,
         base: usize,
@@ -638,7 +638,7 @@ impl Transfer {
     }
 
     /// The address of lane `flat`, or none when it falls outside the memref.
-    fn address(&self, flat: usize) -> Result<Option<usize>, String> {
+    pub(super) fn address(&self, flat: usize) -> Result<Option<usize>, String> {
         let mut index = self.start.clone();
         let mut rest = flat;
         for (k, d) in self.shape.iter().enumerate().rev() {

@@ -48,6 +48,11 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         let value = constant(frame, op)?;
         return finish(frame, op, value);
     }
+    // `arith.assume_range`: optimizer range hint, identity at VM runtime.
+    if op_id == ArithOp::ASSUME_RANGE {
+        frame.set(op, 0, frame.operand(op, 0)?)?;
+        return Ok(Some(Flow::Next));
+    }
     // the ops with two results: `(low, high)` of a product, `(sum, overflow)` of a sum
     if matches!(
         op_id,
