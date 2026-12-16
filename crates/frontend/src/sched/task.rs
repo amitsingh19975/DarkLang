@@ -1183,7 +1183,12 @@ impl RunTask {
         let program = match lower.step(s, cx.stages()) {
             Ok(p) => p,
             Err(crate::lower::LowerStop::Need(keys)) => return Step::Wait(keys.into_iter().collect()),
-            Err(crate::lower::LowerStop::Fail(why)) => return self.fail(s, &why),
+            Err(crate::lower::LowerStop::Fail(why)) => {
+                if s.entities.is_implicit_comptime(e) {
+                    return Step::Fail;
+                }
+                return self.fail(s, &why);
+            }
         };
         self.lower = None;
         let name = program.roots[0].1.clone();
@@ -1203,7 +1208,13 @@ impl RunTask {
             // a lookup made while it ran needs something not ready yet: run again once it is
             Err(why) => match crate::comptime::host::take_wait_key() {
                 Some(key) => Step::wait(key),
-                None => self.fail(s, &why),
+                None => {
+                    if s.entities.is_implicit_comptime(e) {
+                        Step::Fail
+                    } else {
+                        self.fail(s, &why)
+                    }
+                }
             },
         }
     }

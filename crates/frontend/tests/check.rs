@@ -2848,14 +2848,12 @@ useBad :: fn() {
             && rep.contains("first = ..., second = ... }"),
         "expected rich E270 for struct call syntax:\n{rep}"
     );
-    // E261 on comptime folding failure: tailored label + help, never the stale boilerplate.
+    // Untyped implicit variant (`C4 :: .b(42i32)`) reports a clear target-type error without stale boilerplate.
+    // (`C3_BAD :: while false { }` now executes cleanly on the DIL VM.)
     assert!(
-        rep.contains("error[E261]")
-            && rep.contains("implicit variant .b(42i32) has no target enum type")
-            && rep.contains("control-flow construct is not supported by the compile-time")
-            && !rep.contains("which compile-time code doesn't use yet")
-            && rep.contains("#run"),
-        "expected rich E261 without stale boilerplate:\n{rep}"
+        rep.contains("cannot infer target type for .b(...)")
+            && !rep.contains("which compile-time code doesn't use yet"),
+        "expected rich diagnostic for untyped implicit variant:\n{rep}"
     );
     // E275 on module import `m` and overloaded function `ov` (a constant struct like `REC` is a value):
     // specific cause + declaration note + tailored help (never generic boilerplate).

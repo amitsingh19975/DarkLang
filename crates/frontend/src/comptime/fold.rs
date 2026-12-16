@@ -510,9 +510,19 @@ impl<'a> Folder<'a> {
         let tree = self.tree(env.file);
         // a computed argument (section 3): what it came to when it ran at compile time
         if let Some(e) = self.s.entities.computed(env.file, n) {
-            return match self.computed(e)? {
-                Some(v) => Ok(v.clone()),
-                None => Err(Stop::Failed),
+            return match self.computed(e) {
+                Ok(Some(v)) => {
+                    if let Some(ty) = self.s.sides.get(&env.file).and_then(|s| s.ty(n)) {
+                        self.last_expr_ty = Some(ty);
+                    }
+                    Ok(v.clone())
+                }
+                Ok(None) => Err(Stop::Failed),
+                Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+                Err(Stop::Failed) if self.s.entities.is_implicit_comptime(e) => {
+                    self.fail(env, n, Problem::NeedsVm)
+                }
+                Err(other) => Err(other),
             };
         }
         match tree.kind(n) {

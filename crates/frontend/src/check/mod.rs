@@ -1543,6 +1543,9 @@ impl Walk {
                             match c.tree.kind(n) {
                                 K::Block
                                     if c.walk.special_blocks_bloom == 0
+                                        && !(n.index() == c.walk.end
+                                            && (c.s.entities.is_computed(c.me)
+                                                || c.instance.as_ref().is_some_and(|of| of.run.is_some())))
                                         && c.tree.nodes(n).all(|ch| {
                                             !matches!(
                                                 c.side.state(ch),

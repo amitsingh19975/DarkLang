@@ -983,11 +983,20 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         (false, true) => return TaskOut::Step(Step::Fail),
     }
     let tree = s.sources.tree(entity.file);
-    let comptime = s.entities.is_computed(e);
+    let comptime = entity.kind == EntityKind::Comptime;
+    let run_of = s.entities.instance_of(e).filter(|of| of.run.is_some());
     // an extension (and any declaration that isn't a function) has no slot 3 to read
-    let func = if comptime || !matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) { entity.node } else { tree.child(entity.node, 3) };
+    let func = if let Some(of) = &run_of {
+        tree.child(s.entities.get(of.f).node, 3)
+    } else if comptime || !matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) {
+        entity.node
+    } else {
+        tree.child(entity.node, 3)
+    };
     let body = if comptime {
         Some(entity.node)
+    } else if let Some(of) = &run_of {
+        of.run
     } else {
         matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Gpu | Flavour::Op | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
             .then(|| tree.child(func, 4))
@@ -1101,7 +1110,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             callsite_scope: None,
         };
         let mut keys = Walk::resume(&mut c);
-        if comptime && keys.is_empty() && c.walk.is_done() {
+        if (comptime || run_of.is_some()) && keys.is_empty() && c.walk.is_done() {
             keys.extend(c.settle_root(body));
         }
         keys

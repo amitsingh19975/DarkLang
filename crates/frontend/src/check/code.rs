@@ -760,7 +760,7 @@ impl<'a> Checker<'a> {
         let mut env = self.env();
         let (val_res, emitted, escape) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-            folder.generic = self.instance.is_none();
+            folder.generic = generic;
             folder.allow_ct_escape = true;
             let res = folder.fold(&env, expr_node);
             (res, folder.emitted_diags, folder.ct_escape)
@@ -917,9 +917,9 @@ impl<'a> Checker<'a> {
                 }));
         self.ensure_base_env();
         let env = self.env();
-        let (val_res, problems, emitted, folded_ty, escape) = {
+        let (val_res, problems, emitted, mut folded_ty, escape) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-            folder.generic = self.instance.is_none();
+            folder.generic = generic;
             folder.allow_ct_escape = true;
             let res = match written_ty {
                 Some(ty) => folder.fold_expected(&env, value, Some(ty)),
@@ -944,17 +944,70 @@ impl<'a> Checker<'a> {
                 }
                 return Visit::Done(self.unit());
             }
-            Err(_) => {
-                if !problems.is_empty() {
-                    return self.report_fold_errors(value, problems);
+            Err(_)
+                if generic
+                    && !problems.is_empty()
+                    && problems
+                        .iter()
+                        .all(|p| matches!(p.problem, crate::comptime::fold::Problem::NeedsVm))
+                    && !self.expr_refs_enclosing_local_or_run_param(value) =>
+            {
+                if let Some(blk) = enclosing_block
+                    && self.tree.kind(blk) == K::Block
+                {
+                    self.cut_enclosing_ct_blocks(n, blk);
                 }
-                return self.report(
-                    value,
-                    Problem::Arguments(
-                        "constant declaration `::` requires a compile-time value (use `:=` for a runtime binding)"
-                            .into(),
-                    ),
-                );
+                return Visit::Done(self.unit());
+            }
+            Err(_) => {
+                let in_core = self.s.workspace.core == Some(self.s.sources.get(self.walk.file).package);
+                if !generic
+                    && !in_core
+                    && !problems.is_empty()
+                    && problems.iter().all(|p| matches!(p.problem, crate::comptime::fold::Problem::NeedsVm))
+                    && !self.expr_refs_enclosing_local_or_run_param(value)
+                {
+                    let of = self.instance.clone().unwrap_or_else(|| {
+                        std::sync::Arc::new(crate::units::entity::InstanceOf {
+                            f: self.me,
+                            binders: Box::new([]),
+                            const_binders: Box::new([]),
+                            ext: Box::new([]),
+                            run: None,
+                        })
+                    });
+                    let cid = self.s.entities.get_or_create_run_instance(self.stages, &of, value);
+                    self.s.entities.mark_implicit_comptime(cid);
+                    match self.stages.check_stage(
+                        crate::units::UnitId::Entity(cid),
+                        crate::units::EntityStage::Runnable,
+                    ) {
+                        Err(Some(key)) => return Visit::Wait(key),
+                        Ok(()) => {
+                            if let Some(v) = self.s.comptime.get(&cid) {
+                                if let Some(ty) =
+                                    self.s.instance_sides.get(&cid).and_then(|side| side.ty(value))
+                                {
+                                    folded_ty = Some(ty);
+                                }
+                                v.clone()
+                            } else {
+                                return self.report_fold_errors(value, problems);
+                            }
+                        }
+                        Err(None) => return self.report_fold_errors(value, problems),
+                    }
+                } else if !problems.is_empty() {
+                    return self.report_fold_errors(value, problems);
+                } else {
+                    return self.report(
+                        value,
+                        Problem::Arguments(
+                            "constant declaration `::` requires a compile-time value (use `:=` for a runtime binding)"
+                                .into(),
+                        ),
+                    );
+                }
             }
         };
         if matches!(ct_val, CtValue::Param { .. }) && generic {
@@ -990,6 +1043,37 @@ impl<'a> Checker<'a> {
         }
         self.side.set_expansion(n, ExpandedCode::Empty);
         Visit::Done(resolved)
+    }
+
+    /// Whether `expr` references a local variable declared outside `expr` (in this function) or a runtime
+    /// (`ParamKind::Run`) parameter of the enclosing function.
+    fn expr_refs_enclosing_local_or_run_param(&self, expr: NodeId) -> bool {
+        let t = self.tree;
+        let start = super::first(t, expr).index();
+        (start..=expr.index()).map(|i| NodeId::new(i as i32)).any(|node| {
+            if t.kind(node) != K::Name {
+                return false;
+            }
+            let Some(at) = t.token(node) else {
+                return false;
+            };
+            let id = self.tokens.get_identifier(at);
+            if let Some(decl) = t.local(id, node) {
+                if decl.index() < start {
+                    if t.kind(decl) == K::Param {
+                        return self.header.params.iter().any(|p| {
+                            p.name == id && matches!(p.kind, crate::types::header::ParamKind::Run)
+                        });
+                    }
+                    return true;
+                }
+                return false;
+            }
+            self.header
+                .params
+                .iter()
+                .any(|p| p.name == id && matches!(p.kind, crate::types::header::ParamKind::Run))
+        })
     }
 
     /// Type-checks an in-file CST subtree (`#match` chosen arm or one `#for` iteration) into its own

@@ -806,11 +806,39 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             if is_generic_ext {
                 f.generic = true;
             }
-            let folded = f.fold_constant(&env, tree.child(n, 3));
-            let const_ty = f.last_expr_ty;
+            let rhs_node = tree.child(n, 3);
+            let folded = f.fold_constant(&env, rhs_node);
+            let mut const_ty = f.last_expr_ty;
             f.generic = prev_generic;
+            let in_core = f.s.workspace.core == Some(f.s.sources.get(entity.file).package);
             let value = match folded {
                 Err(Stop::Generic) => CtValue::Type(f.s.types.deferred()),
+                Err(Stop::Failed)
+                    if !is_generic_ext
+                        && !in_core
+                        && !f.problems.is_empty()
+                        && f.problems.iter().all(|p| matches!(p.problem, Problem::NeedsVm)) =>
+                {
+                    let cid = f
+                        .s
+                        .entities
+                        .get_or_create_implicit_comptime(f.stages, entity.file, rhs_node);
+                    match f.computed(cid) {
+                        Ok(Some(v)) => {
+                            f.problems.clear();
+                            if let Some(ty) =
+                                f.s.sides.get(&entity.file).and_then(|side| side.ty(rhs_node))
+                            {
+                                const_ty = Some(ty);
+                            }
+                            v.clone()
+                        }
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        Ok(None) | Err(Stop::Failed) | Err(Stop::Generic) => {
+                            CtValue::Type(f.s.types.error())
+                        }
+                    }
+                }
                 Err(Stop::Failed) => CtValue::Type(f.s.types.error()),
                 other => other?,
             };
@@ -823,7 +851,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 && match (&value, f.s.types.get(ty)) {
                     (CtValue::Float(_) | CtValue::Float128(_), Type::Float { .. })
                     | (CtValue::Record(_), Type::Nominal { .. })
-                    | (CtValue::Tuple(_), Type::Tuple { .. })
+                    | (CtValue::Tuple(_), Type::Tuple { .. } | Type::Unit)
                     | (CtValue::Array(_), Type::Array { .. }) => true,
                     _ => false,
                 }

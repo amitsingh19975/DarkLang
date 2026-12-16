@@ -432,23 +432,40 @@ impl<'a> Checker<'a> {
             return Err(Visit::Error);
         }
         if matches!(t.kind(decl), K::Param | K::VariadicParam) {
-            if let Some(index) = self.param_nodes.iter().position(|&p| p == decl)
-                && !(self.instance.as_ref().is_some_and(|of| of.run.is_some())
-                    && self.header.params.get(index).is_none_or(|p| matches!(p.kind, crate::types::header::ParamKind::Run)))
-            {
-                self.side.resolve(n, Resolution::Param(index as u16));
-                return match self.header.params.get(index) {
-                    Some(p) => Ok(Val::Typed(p.ty)),
-                    None => Err(Visit::Error),
-                };
+            if let Some(index) = self.param_nodes.iter().position(|&p| p == decl) {
+                let is_run_inst = self.instance.as_ref().is_some_and(|of| of.run.is_some());
+                let is_run_param = self
+                    .header
+                    .params
+                    .get(index)
+                    .is_none_or(|p| matches!(p.kind, crate::types::header::ParamKind::Run));
+                if !(is_run_inst && is_run_param) {
+                    if !is_run_inst {
+                        self.side.resolve(n, Resolution::Param(index as u16));
+                    }
+                    return match self.header.params.get(index) {
+                        Some(p) => {
+                            self.side.set(n, NodeState::Done, Some(p.ty));
+                            Ok(Val::Typed(p.ty))
+                        }
+                        None => Err(Visit::Error),
+                    };
+                }
             }
             // a `#run` instance reads the function's `$` parameters only: this is a run-time one
             if self.instance.as_ref().is_some_and(|of| of.run.is_some())
-                && self.param_nodes.iter().position(|&p| p == decl).is_none_or(|i| {
-                    self.header.params.get(i).is_none_or(|p| matches!(p.kind, crate::types::header::ParamKind::Run))
-                })
                 && !(self.walk.start..=self.walk.end).contains(&decl.index())
             {
+                if let Some(p) = self
+                    .param_nodes
+                    .iter()
+                    .position(|&p| p == decl)
+                    .and_then(|i| self.header.params.get(i))
+                    && !matches!(p.kind, crate::types::header::ParamKind::Run)
+                {
+                    self.side.set(n, NodeState::Done, Some(p.ty));
+                    return Ok(Val::Typed(p.ty));
+                }
                 let name = self.text(n);
                 let at = self.tree.token(decl).unwrap_or(self.tokens_at(decl));
                 let p = Problem::RunReadsLocal(name.clone())

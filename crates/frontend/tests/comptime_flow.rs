@@ -781,3 +781,47 @@ main :: fn() -> i64 {
     // s = 9, f = 7, empty = 0, r = 3, b.strides.len() = 3 -> 9 + 7 + 0 + 3 + 3 = 22
     assert_eq!(out, Value::Int(22));
 }
+
+#[test]
+fn vm_executes_top_level_and_local_constants_with_loops_floats_and_overloaded_ops() {
+    let src = r#"
+Vec2 :: struct { x: i64, y: i64 }
+
++ :: fn.op(a: Vec2, b: Vec2) -> Vec2 = Vec2.{ x = a.x + b.x, y = a.y + b.y }
+
+TOP_SUM :: {
+    s: i64 = 0
+    for i in 0i64..10 {
+        s = s + i
+    }
+    s
+}
+
+TOP_VEC :: Vec2.{ x = 1, y = 2 } + Vec2.{ x = 3, y = 4 }
+
+TOP_FLOAT :: 1.5 + 2.5 * 3.0
+
+genericLoopConst :: fn($N: i64) -> i64 {
+    localSum :: {
+        acc: i64 = 0
+        k: i64 = 1
+        while k <= N {
+            acc = acc + k
+            k = k + 1
+        }
+        acc
+    }
+    return localSum
+}
+
+main :: fn() -> i64 {
+    lv :: Vec2.{ x = 10, y = 20 } + TOP_VEC
+    g := genericLoopConst(5)
+    f := TOP_FLOAT.to(i64, .clamp)
+    return TOP_SUM + lv.x + lv.y + g + f
+}
+"#;
+    let out = run_main(src).unwrap();
+    // TOP_SUM = 45, TOP_VEC = (4, 6), lv = (14, 26), g = 15, f = 9 -> 45 + 14 + 26 + 15 + 9 = 109
+    assert_eq!(out, Value::Int(109));
+}

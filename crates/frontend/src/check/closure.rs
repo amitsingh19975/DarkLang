@@ -538,6 +538,20 @@ impl<'a> Checker<'a> {
     /// `K::Block`: either a shorthand positional closure `{ $0 + 1 }`, a plain value block `{ ... }` (0-arg closure or
     /// eager block expression), or a structural body block (statement-boundary wall).
     pub(super) fn block(&mut self, n: NodeId) -> Visit {
+        // A computed expression whose root is a block (`#run { ...; val }` or `X :: { ...; val }`)
+        // evaluates to its tail expression rather than `()` or a 0-arg closure.
+        let is_computed_root = n.index() == self.walk.end
+            && (self.s.entities.is_computed(self.me)
+                || self.instance.as_ref().is_some_and(|of| of.run.is_some()));
+        if is_computed_root {
+            if let Err(v) = self.settle_block_statements(n, false) {
+                return v;
+            }
+            return match self.settle_block(n) {
+                Ok(ty) => Visit::Done(ty),
+                Err(v) => v,
+            };
+        }
         if let Some(sc) = self.walk.shorthand_blocks.get(&n) {
             if sc.poisoned {
                 return Visit::Error;

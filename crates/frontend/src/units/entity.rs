@@ -131,6 +131,8 @@ pub struct Entities {
     has_computed: AtomicBool,
     /// Each computed argument's entity, by where it is written.
     computed: dark_lang_adt::map::ConcurrentMap<(FileId, NodeId), EntityId>,
+    /// Implicit `Comptime` entities synthesized as VM fallbacks for `::` constants (fail quietly on lower error).
+    implicit_comptime: dark_lang_adt::map::ConcurrentMap<EntityId, ()>,
     /// Each one's header, set once by its `HeaderTask` (its `Header` stage says it is there).
     headers: AppendVec<OnceLock<Header>>,
     /// Each type's layout, set once by its `SizeTask` (its `Sized` stage).
@@ -261,6 +263,49 @@ impl Entities {
         let of = InstanceOf { run: Some(expr), ..enclosing.clone() };
         let template = Entity { node: expr, ..function };
         self.get_or_create_instance(stages, of, template)
+    }
+
+    /// Creates or retrieves an implicit `EntityKind::Comptime` entity for a `::` constant expression
+    /// that fell back from `Folder` to the DIL VM.
+    pub(crate) fn get_or_create_implicit_comptime(
+        &self,
+        stages: &crate::units::Stages,
+        file: FileId,
+        node: NodeId,
+    ) -> EntityId {
+        if let Some(e) = self.computed(file, node) {
+            return e;
+        }
+        let _guard = self.create_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = self.computed(file, node) {
+            return e;
+        }
+        let id = stages.add_entity();
+        self.push(
+            id,
+            Entity {
+                kind: EntityKind::Comptime,
+                name: None,
+                file,
+                node,
+                visibility: Visibility::File,
+                owner: None,
+            },
+        );
+        self.implicit_comptime.insert(id, ());
+        stages.advance(stages.key(crate::units::UnitId::Entity(id), crate::units::EntityStage::Declared));
+        id
+    }
+
+    /// Marks `id` (e.g. a `run_instance` synthesized for a local `::` constant) as an implicit comptime fallback.
+    pub(crate) fn mark_implicit_comptime(&self, id: EntityId) {
+        self.implicit_comptime.insert(id, ());
+    }
+
+    /// Whether `id` is an implicit comptime VM fallback synthesized for a `::` constant.
+    #[inline]
+    pub(crate) fn is_implicit_comptime(&self, id: EntityId) -> bool {
+        self.implicit_comptime.contains_key(&id)
     }
 
     /// Whether any `Comptime` (`#run` / computed attribute arg) entity has been declared in this session.
