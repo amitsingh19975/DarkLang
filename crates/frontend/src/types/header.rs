@@ -849,7 +849,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 }
             } else if let Some(ty) = const_ty
                 && match (&value, f.s.types.get(ty)) {
-                    (CtValue::Float(_) | CtValue::Float128(_), Type::Float { .. })
+                    (CtValue::WideInt(_), Type::Int { .. })
+                    | (CtValue::Float(_) | CtValue::Float128(_), Type::Float { .. })
                     | (CtValue::Record(_), Type::Nominal { .. })
                     | (CtValue::Tuple(_), Type::Tuple { .. } | Type::Unit)
                     | (CtValue::Array(_), Type::Array { .. }) => true,

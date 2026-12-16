@@ -89,6 +89,9 @@ impl<'a> FnCx<'a> {
             (Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
                 Ok(Some(b.const_int(ir, *i)))
             }
+            (Type::Int { lanes: 1, scalable: false, .. }, CtValue::WideInt(w)) => {
+                Ok(Some(b.const_int(ir, (**w).clone())))
+            }
             (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
                 let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
@@ -577,6 +580,13 @@ impl<'a> FnCx<'a> {
             }
             (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(x)) => {
                 put_uint(&mut bytes[at..at + size], u128::from(*x), little);
+                Ok(())
+            }
+            (Type::Int { bits, lanes: 1, scalable: false, .. }, CtValue::WideInt(w)) => {
+                let raw = w
+                    .to_target_bytes(u32::from(bits), size)
+                    .map_err(|e| self.not_yet(n, &format!("wide integer in constant slice ({e})")))?;
+                bytes[at..at + size].copy_from_slice(&raw);
                 Ok(())
             }
             (Type::Float { format, lanes: 1, scalable: false }, CtValue::Float(bits)) => {

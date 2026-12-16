@@ -838,8 +838,13 @@ impl<'a> Reader<'a> {
                         CtValue::Int(extend(i128::from(*i), u32::from(bits), signed))
                     }
                     (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Wide(w)) => {
-                        let raw = w.to_i128().ok_or_else(|| cant("wider than 128 bits"))?;
-                        CtValue::Int(extend(raw, u32::from(bits), signed))
+                        if bits <= 128 {
+                            let raw = w.to_i128().ok_or_else(|| cant("wider than 128 bits"))?;
+                            CtValue::Int(extend(raw, u32::from(bits), signed))
+                        } else {
+                            let iv = dark_lang_dil::builder::IntValue::from_vm_wide(w, u32::from(bits), signed);
+                            CtValue::WideInt(std::sync::Arc::new(iv))
+                        }
                     }
                     (Type::Int { bits, lanes, signed, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
                         let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
@@ -2336,6 +2341,9 @@ impl<'a> Writer<'a> {
                     }
                     (Type::Int { bits, lanes: 1, signed, scalable: false }, CtValue::Int(i)) => {
                         int_to_vm(*i, u32::from(bits), signed).ok_or_else(|| cant("invalid integer width"))?
+                    }
+                    (Type::Int { bits, lanes: 1, scalable: false, .. }, CtValue::WideInt(w)) => {
+                        w.to_vm_wide(u32::from(bits))
                     }
                     (Type::Index { signed }, CtValue::Int(i)) => {
                         int_to_vm(*i, self.s.rules.pointer_width, signed).ok_or_else(|| cant("invalid index width"))?

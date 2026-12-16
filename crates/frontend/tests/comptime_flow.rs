@@ -1378,3 +1378,38 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(55));
 }
+
+#[test]
+fn wide_int_256_comptime_vm_marshaling() {
+    let src = r#"
+makeWideU :: fn(shift: u256, lo: u256) -> u256 {
+    one: u256 = 1
+    return (one << shift) + lo
+}
+
+addWideU :: fn(a: u256, b: u256) -> u256 = a + b
+
+makeWideNeg :: fn(shift: i256, lo: i256) -> i256 {
+    one: i256 = 1
+    return -((one << shift) + lo)
+}
+
+U_BIG :: makeWideU(200, 42)
+U_SUM :: addWideU(U_BIG, 8)
+I_NEG :: makeWideNeg(200, 17)
+
+main :: fn() -> i64 {
+    expectedU := makeWideU(200, 50)
+    if U_SUM != expectedU { return 1 }
+    expectedI := makeWideNeg(200, 17)
+    if I_NEG != expectedI { return 2 }
+    // Verify U_SUM > U_BIG and I_NEG < 0 at runtime too
+    if !(U_SUM > U_BIG) { return 3 }
+    zero: i256 = 0
+    if !(I_NEG < zero) { return 4 }
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}

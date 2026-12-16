@@ -578,6 +578,11 @@ impl<'a> Checker<'a> {
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
+                Header::Constant(CtValue::WideInt(_)) if self.s.entities.const_type(e).is_some() => {
+                    let ty = self.s.entities.const_type(e).expect("checked");
+                    self.side.set(n, NodeState::Done, Some(ty));
+                    Ok(Val::Typed(ty))
+                }
                 Header::Constant(CtValue::Float(_) | CtValue::Float128(_)) => {
                     let ty = match self.s.entities.const_type(e) {
                         Some(t) => t,

@@ -536,7 +536,7 @@ fn fits(f: &mut Folder<'_>, value: &CtValue, ty: TypeId) -> Result<bool, Stop> {
     let float = matches!(f.s.types.get(ty), Type::Float { .. });
     let (is_string, is_bool) = (Some(ty) == string, Some(ty) == boolean);
     Ok(match value {
-        CtValue::Int(_) => !is_string && !is_bool,
+        CtValue::Int(_) | CtValue::WideInt(_) => !is_string && !is_bool,
         CtValue::Bool(_) => !is_string && !integer && !float,
         CtValue::Bytes(_) => !is_bool && !integer && !float,
         CtValue::Float(_) | CtValue::Float128(_) => !is_string && !is_bool && !integer,

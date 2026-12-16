@@ -2299,6 +2299,7 @@ fn assoc_matches_type(f: &mut Folder<'_>, r: &Requirement, t: TypeId, val: &CtVa
         Type::Type => matches!(val, CtValue::Type(_)),
         Type::Int { signed, lanes: 1, scalable: false, .. } | Type::Index { signed } => match val {
             CtValue::Int(v) => *signed || *v >= 0,
+            CtValue::WideInt(v) => *signed || !v.as_integer().is_negative(),
             _ => false,
         },
         Type::Within { .. } => match (val, crate::types::ty::within_range(s, want_ty)) {

@@ -684,6 +684,8 @@ pub enum CtCode {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CtValue {
     Int(i128),
+    /// Arbitrary-width compile-time integer wider than 128 bits (e.g. `i256`, `u256`, `i512`).
+    WideInt(Arc<dark_lang_dil::builder::IntValue>),
     Bool(bool),
     Type(TypeId),
     /// A variant of an enum with no payload: the enum and the variant's place in it.

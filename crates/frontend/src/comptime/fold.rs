@@ -1840,7 +1840,7 @@ impl<'a> Folder<'a> {
             }
             if matches!(
                 base,
-                CtValue::Int(_) | CtValue::Float(_) | CtValue::Float128(_) | CtValue::Bool(_)
+                CtValue::Int(_) | CtValue::WideInt(_) | CtValue::Float(_) | CtValue::Float128(_) | CtValue::Bool(_)
             ) {
                 let Some(ty) = recv_ty.or_else(|| self.default_scalar_ty(&base)) else {
                     return self.fail(env, n, Problem::NeedsVm);

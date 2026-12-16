@@ -92,7 +92,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [ ] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs`):
   - [x] `CtPtr::Arena` in `Writer::write` (`write_arena` with relocation patching in `crates/frontend/src/comptime/run.rs`)
   - [x] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write` (both thin pointers and synthesized VM closure wrappers in `crates/frontend/src/comptime/run.rs` + `fold.rs`)
-  - [ ] Wide integers > 128 bits in `Reader::read`
+  - [x] Wide integers > 128 bits in `Reader::read` & `Writer::write` (`CtValue::WideInt(Arc<IntValue>)` in `comptime/value.rs`, `comptime/run.rs`, `lower/constant.rs`, `dil/src/builder/attr.rs`)
   - [ ] `Type::SomeFn` in `Reader`/`Writer`
   - [x] `write_value_into_arena` support for `MemRef`, `Fn`, `Type`, and `Union` (`crates/frontend/src/comptime/run.rs`)
 

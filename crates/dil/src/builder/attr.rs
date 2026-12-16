@@ -89,6 +89,31 @@ impl IntValue {
     pub fn as_integer(&self) -> &Integer {
         &self.0
     }
+
+    /// Reads a VM wide integer (`rug::Integer`) as a `bits`-bit signed or unsigned `IntValue`.
+    pub fn from_vm_wide(w: &Integer, bits: u32, signed: bool) -> IntValue {
+        let mut pattern = w.clone().keep_bits(bits);
+        if signed && bits > 0 && pattern.get_bit(bits - 1) {
+            pattern -= Integer::from(1) << bits;
+        }
+        IntValue(pattern)
+    }
+
+    /// Encodes this `IntValue` into a DIL VM `Value` for a `bits`-bit integer.
+    pub fn to_vm_wide(&self, bits: u32) -> crate::vm::Value {
+        let pattern = self.0.clone().keep_bits(bits);
+        if bits <= 64 {
+            crate::vm::Value::Int(pattern.to_u64_wrapping() as i64)
+        } else {
+            crate::vm::Value::Wide(std::sync::Arc::new(pattern))
+        }
+    }
+
+    /// Encodes this `IntValue`'s `bits`-bit two's-complement bit pattern into target memory bytes of length `size`.
+    pub fn to_target_bytes(&self, bits: u32, size: usize) -> Result<Vec<u8>, String> {
+        let pattern = self.0.clone().keep_bits(bits);
+        crate::vm::memory::wide_to_bytes(&pattern, bits, size)
+    }
 }
 
 impl std::fmt::Display for IntValue {

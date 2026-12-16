@@ -758,6 +758,7 @@ impl<'a> Desugarer<'a> {
                 v,
                 CtValue::Bytes(_)
                     | CtValue::Int(_)
+                    | CtValue::WideInt(_)
                     | CtValue::Bool(_)
                     | CtValue::Float(_)
                     | CtValue::Float128(_)
@@ -1055,6 +1056,7 @@ impl<'a> Desugarer<'a> {
             Kind::Bytes(_)
             | Kind::Const(
                 CtValue::Bytes(_)
+                | CtValue::WideInt(_)
                 | CtValue::Float(_)
                 | CtValue::Float128(_)
                 | CtValue::Variant { .. }
@@ -1701,6 +1703,7 @@ impl<'a> Desugarer<'a> {
             Kind::Bytes(_)
             | Kind::Const(
                 CtValue::Bytes(_)
+                | CtValue::WideInt(_)
                 | CtValue::Float(_)
                 | CtValue::Float128(_)
                 | CtValue::Variant { .. }
