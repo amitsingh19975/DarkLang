@@ -148,3 +148,36 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_main(src).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn fmt_type_show_and_debug() {
+    let src = r#"
+use std.core.fmt.{ Format, CountingWriter, Writer, bufPrint }
+use std.core.dyn.{ Dyn }
+
+Point :: struct { x: i32, y: i32 }
+
+measureType :: fn(t: type) -> usize {
+    cw := CountingWriter.new()
+    t.show(&cw, Format.{})
+    t.debug(&cw, Format.{})
+    return cw.count()
+}
+
+// "Point" + "Point" = 10 bytes, evaluated on the comptime VM via `extend type`'s `show`/`debug`
+CT_LEN :: measureType(Point)
+
+main :: fn() -> i64 {
+    if CT_LEN != 10 { return 1 }
+
+    buf: [128]u8 = _
+    s := bufPrint(out buf, f"{i32}:{Point}")
+    match s {
+        .some(t) => if t != "i32:Point" { return 2 },
+        .none => return 3,
+    }
+    return 0
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(0));
+}

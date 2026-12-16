@@ -115,6 +115,57 @@ main :: fn() -> i64 {
 }
 
 #[test]
+fn keypath_and_fieldpath_info_comptime_and_runtime() {
+    let src = r#"
+use std.core.base
+use std.core.ops
+use std.core.keypath.{ KeyPath, FieldPath }
+
+@repr(c)
+Inner :: struct { x: i32, y: i64 }
+
+@repr(c)
+Outer :: struct { tag: u8, inner: Inner }
+
+readFieldInfo :: fn(fp: FieldPath(Inner)) -> i64 {
+    m := fp.info()
+    return m.offset.to(i64) * 10 + m.index.to(i64)
+}
+
+readKeyInfo :: fn(kp: KeyPath(Inner, i64)) -> i64 {
+    m := kp.info()
+    if m.name != "y" { return -1 }
+    return m.offset.to(i64)
+}
+
+CT_OFF :: (\Inner.y).info().offset.to(i64)
+
+main :: fn() -> i64 {
+    // Direct literal KeyPath.info() (single-step and nested)
+    m1 := (\Inner.y).info()
+    if m1.name != "y" || m1.offset != 8 || m1.index != 1 { return 1 }
+    if unsafe { m1.type.*.name } != "i64" { return 2 }
+
+    m2 := (\Outer.inner.y).info()
+    if m2.name != "y" || m2.offset != 8 || m2.index != 1 { return 3 }
+
+    // Runtime KeyPath & FieldPath values
+    kp: KeyPath(Inner, i64) = \Inner.y
+    if readKeyInfo(kp) != 8 { return 4 }
+
+    fp: FieldPath(Inner) = \Inner.y
+    if readFieldInfo(fp) != 81 { return 5 }
+
+    // Comptime folded KeyPath.info()
+    if CT_OFF != 8 { return 6 }
+    return 0
+}
+"#;
+    let (val, _ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(0));
+}
+
+#[test]
 fn struct_field_splicing_omit_pick_partial_and_generic_soa() {
     let src = "\
 use std.core.base

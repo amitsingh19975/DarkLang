@@ -497,6 +497,7 @@ impl<'a> DropPass<'a> {
             | Kind::Compare { .. }
             | Kind::Not(_)
             | Kind::KeyPathOffset(_)
+            | Kind::KeyPathInfo(_)
             | Kind::KeyPathSet { .. }
             | Kind::WitnessVTable { .. }
             | Kind::WitnessMethod { .. }
@@ -986,6 +987,7 @@ impl<'a> DropPass<'a> {
             | Kind::Bytes(_)
             | Kind::SliceFromArray { array: None, .. }
             | Kind::KeyPathOffset(_)
+            | Kind::KeyPathInfo(_)
             | Kind::WitnessVTable { .. }
             | Kind::WitnessMethod { .. }
             | Kind::WitnessFieldOffset { .. }
@@ -1517,6 +1519,7 @@ impl<'a> DropPass<'a> {
             | Kind::Param(_)
             | Kind::SliceFromArray { array: None, .. }
             | Kind::KeyPathOffset(_)
+            | Kind::KeyPathInfo(_)
             | Kind::WitnessVTable { .. }
             | Kind::WitnessMethod { .. }
             | Kind::WitnessFieldOffset { .. }

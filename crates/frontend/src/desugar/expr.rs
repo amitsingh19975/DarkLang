@@ -1538,8 +1538,17 @@ impl<'a> Desugarer<'a> {
                 self.side.res(base),
                 Resolution::Entity(e) if matches!(self.header(e), Some(Header::Constant(CtValue::Type(_))))
             );
+            let res_at_preview = if matches!(self.side.res(n), Resolution::Entity(_)) { n } else { callee };
+            let receiver_is_type_method = matches!(
+                self.side.res(res_at_preview),
+                Resolution::Entity(e) if matches!(
+                    self.header(e),
+                    Some(Header::Function(fh))
+                        if fh.params.first().is_some_and(|p| p.name == self.s.common.self_ && p.ty == self.s.types.type_type())
+                )
+            );
             if matches!(self.side.state(base), NodeState::Done)
-                && self.ty(base).ok() != Some(self.s.types.type_type())
+                && (self.ty(base).ok() != Some(self.s.types.type_type()) || receiver_is_type_method)
                 && !named_trait
                 && !is_module
                 && !type_alias
@@ -3534,6 +3543,14 @@ impl<'a> Desugarer<'a> {
                 };
                 let ty = self.ty(n)?;
                 return Ok(Some(self.node(Kind::Const(CtValue::Bytes(Arc::from(full.as_bytes()))), ty, n)));
+            }
+        }
+        // `.info()` on `KeyPath` / `FieldPath`
+        if (Some(f) == wk.key_path_info || Some(f) == wk.field_path_info) && args.len() == 1 {
+            let recv = self.unwrap_parens(args[0]);
+            if let Some(ct) = self.side.keypath(recv).cloned() {
+                let ty = self.ty(n)?;
+                return Ok(Some(self.node(Kind::KeyPathInfo(Box::new(ct)), ty, n)));
             }
         }
         // `CasePath.embed(payload)`

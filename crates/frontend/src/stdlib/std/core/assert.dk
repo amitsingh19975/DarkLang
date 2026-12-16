@@ -16,51 +16,91 @@ use .compiler.{ info }
 @private
 @inline(.always)
 assertEq :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
-    builtin.assert(l == r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+    builtin.assert(
+        l == r,
+        msg,
+        loc = loc,
+        labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)],
+    )
 }
 
 @private
 @inline(.always)
 assertEq :: fn(l: in $T, r: in $U, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc)
 where T != U && (PartialEq(T, U) || PartialEq(U, T)) {
-    builtin.assert(l == r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+    builtin.assert(
+        l == r,
+        msg,
+        loc = loc,
+        labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)],
+    )
 }
 
 @private
 @inline(.always)
 assertNe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
-    builtin.assert(l != r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+    builtin.assert(
+        l != r,
+        msg,
+        loc = loc,
+        labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)],
+    )
 }
 
 @private
 @inline(.always)
 assertNe :: fn(l: in $T, r: in $U, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc)
 where T != U && (PartialEq(T, U) || PartialEq(U, T)) {
-    builtin.assert(l != r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+    builtin.assert(
+        l != r,
+        msg,
+        loc = loc,
+        labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)],
+    )
 }
 
 @private
 @inline(.always)
 assertLt :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
-    builtin.assert(l < r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+    builtin.assert(
+        l < r,
+        msg,
+        loc = loc,
+        labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)],
+    )
 }
 
 @private
 @inline(.always)
 assertLe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
-    builtin.assert(l <= r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+    builtin.assert(
+        l <= r,
+        msg,
+        loc = loc,
+        labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)],
+    )
 }
 
 @private
 @inline(.always)
 assertGt :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
-    builtin.assert(l > r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+    builtin.assert(
+        l > r,
+        msg,
+        loc = loc,
+        labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)],
+    )
 }
 
 @private
 @inline(.always)
 assertGe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
-    builtin.assert(l >= r, msg, loc = loc, labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)])
+    builtin.assert(
+        l >= r,
+        msg,
+        loc = loc,
+        labels = [Label.value(lhsLoc, "lhs", l), Label.value(rhsLoc, "rhs", r)],
+    )
 }
 
 /// Stops the program when [`cond`] evaluates to `false` in builds with `info().safetyChecks` enabled.
@@ -257,11 +297,10 @@ panic :: fn(
 /// pick :: fn(flag: bool) -> i32 {
 ///     if flag { return 1 }
 ///     if !flag { return 2 }
-///     return unsafe { unreachable() }
+///     return unreachable()
 /// }
 /// ```
 @inline(.always)
-@unsafe
 unreachable :: fn(
     /// Optional message reported when trapped under safety checks.
     msg: str = "entered unreachable code",

@@ -65,7 +65,7 @@ extend $E where E.Info.kind == .variants {
     /// Shape.circle(1.0).name()    // "circle"
     /// ```
     name :: fn(self) -> str {
-        info :: E.Info.variants() ?? { unsafe { unreachable() } }
+        info :: E.Info.variants() ?? { unreachable() }
         #if isDenseTags(E) && EnumTag(E).Info.bits <= 64 {
             idx := self.tag().to(usize, .wrap)
             return unsafe { info.variants.getUnchecked(idx).name }
@@ -74,13 +74,13 @@ extend $E where E.Info.kind == .variants {
             for v in info.variants {
                 if v.value == tag { return v.name }
             }
-            unsafe { unreachable() }
+            unreachable()
         } else {
             #for v in info.variants {
                 known: EnumTag(E) = #insert(v.value)
                 if self.tag() == known { return v.name }
             }
-            unsafe { unreachable() }
+            unreachable()
         }
     }
 
@@ -95,7 +95,7 @@ extend $E where E.Info.kind == .variants {
     /// ```
     @inline(.always)
     tag :: fn(self) -> EnumTag(E) {
-        info :: E.Info.variants() ?? { unsafe { unreachable() } }
+        info :: E.Info.variants() ?? { unreachable() }
         #if info.layout == .unitTag {
             return unsafe { Ptr.of(self).cast(EnumTag(E)).read() }
         } else #if info.tagSize != 0 {
@@ -109,7 +109,7 @@ extend $E where E.Info.kind == .variants {
                     return #insert(v.value)
                 }
             }
-            unsafe { unreachable() }
+            unreachable()
         }
     }
 }
@@ -175,12 +175,12 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
         } else #if EnumRaw(E) == char {
             return unsafe { char.fromU32Unchecked(self.tag().to(u32)) }
         } else {
-            info :: E.Info.variants() ?? { unsafe { unreachable() } }
+            info :: E.Info.variants() ?? { unreachable() }
             #for v in info.variants {
                 known: EnumTag(E) = #insert(v.value)
                 if self.tag() == known { return #insert(v.rawValue(E)) }
             }
-            unsafe { unreachable() }
+            unreachable()
         }
     }
 
@@ -233,9 +233,9 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
     fromUnchecked :: fn(tag: EnumTag(E)) -> E {
         #if E.Info.size == 0 {
             // one variant, with nothing to store
-            info :: E.Info.variants() ?? { unsafe { unreachable() } }
+            info :: E.Info.variants() ?? { unreachable() }
             #for v in info.variants { return #insert(v.casePath(E)).embed(()) }
-            unsafe { unreachable() }
+            unreachable()
         } else {
             return unsafe { Ptr.of(tag).cast(E).read() }
         }
@@ -252,10 +252,10 @@ extend CasePath($Root, $Payload) where Root.Info.kind == .variants {
     /// (\Shape.circle).tag()    // 1, what `Shape.circle(2.0).tag()` gives
     /// ```
     tag :: fn(self) -> EnumTag(Root) {
-        info :: Root.Info.variants() ?? { unsafe { unreachable() } }
+        info :: Root.Info.variants() ?? { unreachable() }
         #for v in info.variants {
             if self.index() == v.index.to(usize) { return #insert(v.value) }
         }
-        unsafe { unreachable() }
+        unreachable()
     }
 }

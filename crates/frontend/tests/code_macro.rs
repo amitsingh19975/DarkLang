@@ -14,45 +14,6 @@ use dark_lang_frontend::units::entity::EntityKind;
 use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
 use dark_lang_frontend::workspace::{BuildConfig, BuildMode, Workspace};
 
-const CORE_FILES: &[&str] = &[
-    "syntax.dk",
-    "base.dk",
-    "int.dk",
-    "float.dk",
-    "math.dk",
-    "simd.dk",
-    "ops.dk",
-    "index.dk",
-    "deref.dk",
-    "ptr.dk",
-    "mem.dk",
-    "array.dk",
-    "slice.dk",
-    "view.dk",
-    "char.dk",
-    "str.dk",
-    "cmp.dk",
-    "convert.dk",
-    "error.dk",
-    "option.dk",
-    "result.dk",
-    "range.dk",
-    "iter.dk",
-    "trait.dk",
-    "literal.dk",
-    "loc.dk",
-    "diag.dk",
-    "assert.dk",
-    "compiler.dk",
-    "reflection.dk",
-    "dyn.dk",
-    "keypath.dk", "enum.dk",
-    "fmt.dk",
-    "loop.dk",
-    "meta.dk",
-    "time.dk",
-];
-
 fn setup_with_config(src: &str, mode: BuildMode, safety_checks: bool) -> (Frontend, Arc<StringConsumer>, FileId) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
@@ -63,12 +24,7 @@ fn setup_with_config(src: &str, mode: BuildMode, safety_checks: bool) -> (Fronte
     let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
     let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core"));
-    for name in CORE_FILES {
-        let path = core_dir.join(name);
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        fe.add_file(core, &format!("core/{name}"), text);
-    }
+    fe.add_dir_under(core, "core", core_dir).expect("the core library");
     let app = fe.add_package("app");
     let source = format!(
         "use std.core.base\nuse.syntax std.core.syntax\nuse std.core.syntax.{{ Code }}\nuse std.core.assert.{{ assert, debugAssert }}\nuse std.core.str.{{ str }}\n{src}"
@@ -226,22 +182,11 @@ main :: fn(should_fail: i64) -> i64 {
 }
 
 #[test]
-fn unreachable_traps_in_debug_lowers_to_llvm_unreachable_in_release_and_requires_unsafe() {
-    // 1. Calling `unreachable()` outside an unsafe context is rejected with E294.
-    let err_report = check_report(
-        r#"
-use std.core.assert.{ unreachable }
-bad :: fn() -> i64 = unreachable()
-"#,
-    );
-    assert!(err_report.contains("E294"), "expected E294 for safe call to unreachable, got:\n{err_report}");
-
-    // 2. Works in `@unsafe` functions and `unsafe { ... }` blocks, coerces `never` to `i64`,
-    //    and satisfies `out` initialization on diverging paths.
+fn unreachable_traps_in_debug_and_lowers_to_llvm_unreachable_in_release() {
+    // Coerces `never` to `i64` and satisfies `out` initialization on diverging paths without `unsafe`.
     let src = r#"
 use std.core.assert.{ unreachable }
 
-@unsafe
 initOrDiverge :: fn(dst: out i64, x: i64) {
     if x < 0 {
         unreachable("negative input")
@@ -251,10 +196,10 @@ initOrDiverge :: fn(dst: out i64, x: i64) {
 
 main :: fn(x: i64) -> i64 {
     if x == 99 {
-        return unsafe { unreachable() }
+        return unreachable()
     }
     v: i64
-    unsafe { initOrDiverge(out v, x) }
+    initOrDiverge(out v, x)
     return v
 }
 "#;

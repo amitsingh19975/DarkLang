@@ -1623,8 +1623,7 @@ extend FixedArray($T, $N): Debug where Debug(T) {
 
 extend type {
     /// Formats a compile-time `type` value by its name (e.g. `Array(i32)`).
-    @compiler(Fmt.typeName) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.Info.name.show(inout w, f)
     /// Debug-formats a `type` value using [`Display.show`].
-    @inline
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(inout w, f)
 }

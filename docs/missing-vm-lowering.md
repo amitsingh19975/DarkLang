@@ -55,14 +55,14 @@ These currently fail lowering with `"a function with no body (a compiler binding
 
 ### Formatting, I/O & Diagnostics
 - [x] **`Fmt.{int, float, quoted, stringWrite}` & `Interp.writeTo`** (implemented in pure Dark in `std/core/fmt.dk` & `std/string.dk` via `Text` / `Display` / `Debug`)
-- [ ] **`Fmt.typeName`** (`crates/frontend/src/stdlib/std/core/fmt.dk:1626`)
+- [x] **`Fmt.typeName`** (implemented in pure Dark via `self.Info.name.show(inout w, f)` in `std/core/fmt.dk:1626`, plus `extend type` receiver desugaring fix in `desugar/expr.rs`)
 - [x] **Stdout/Stderr I/O** (`std.io.{ stdoutWriter, stderrWriter, fdWriter }` in `crates/frontend/src/stdlib/std/io.dk`)
 - [x] **Runtime `Loc.{of, file, line, col}`** (implemented via static location tables in `crates/frontend/src/lower/loc.rs`)
 
 ### Reflection, Dyn & KeyPath
 - [x] **Runtime `Type.info` & `VTable.info`** (flat hot/cold `TypeInfo` schema, `TypeFlags`, static rodata `intern_type_info` in `lower/typeinfo.rs`, and scalar/flag `TypeInfoField` fast-path in `lower/expr.rs:1595-1693`)
 - [x] **`Witness.dropFn`** (`crates/frontend/src/stdlib/std/core/dyn.dk:62`, wired through `Kind::DropFn` + `lower_drop_fn` in `lower/typeinfo.rs`)
-- [ ] **`KeyPath.info` and `FieldPath.info`** (`crates/frontend/src/stdlib/core/keypath.dk:49`, `:87`)
+- [x] **`KeyPath.info` and `FieldPath.info`** (`std/core/keypath.dk`, `lower/typeinfo.rs::build_keypath_member_ct`, `comptime/fold.rs`, `desugar/expr.rs`, `lower/expr.rs`)
 - [ ] **`Member.ident`, `Variant.ident`, `Param.ident`, `Type.fn_params`, `Type.fn_result`** (`crates/frontend/src/stdlib/core/reflection.dk:275-297`)
 
 ### Procedural Traits, Syntax, Meta & Build

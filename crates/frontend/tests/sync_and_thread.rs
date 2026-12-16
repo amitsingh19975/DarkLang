@@ -112,7 +112,7 @@ main :: fn() -> i64 {
     assert(cell.set(42) is .ok(_))
     assert(cell.set(99) is .err(99))
     assert(cell.isInitialized())
-    p := cell.get() ?? unsafe { unreachable() }
+    p := cell.get() ?? unreachable()
     assert(unsafe { p.read() } == 42)
     assert(cell.take() is .some(42))
     assert(!cell.isInitialized())

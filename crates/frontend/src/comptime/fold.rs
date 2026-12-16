@@ -3188,6 +3188,18 @@ impl<'a> Folder<'a> {
                 };
                 Ok(Some(CtValue::Bytes(std::sync::Arc::from(full.as_bytes()))))
             }
+            (CtKeyPath::Field { .. }, "info") if args.is_empty() => {
+                match crate::lower::typeinfo::build_keypath_member_ct(self.s, self.stages, kp, |child_ty| {
+                    Ok(CtValue::Ptr(crate::comptime::value::CtPtr::Value(std::sync::Arc::new(
+                        CtValue::Type(child_ty),
+                    ))))
+                }) {
+                    Ok(Some(v)) => Ok(Some(v)),
+                    Ok(None) => self.fail(env, n, Problem::NeedsVm),
+                    Err(crate::types::layout::SizeStop::Wait(k)) => Err(Stop::Wait(k)),
+                    Err(_) => Err(Stop::Failed),
+                }
+            }
             (CtKeyPath::Field { root, steps, .. }, "then") if args.len() == 1 => {
                 if let CtValue::KeyPath(other) = &args[0]
                     && let CtKeyPath::Field {

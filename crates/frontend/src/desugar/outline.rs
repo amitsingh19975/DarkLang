@@ -78,6 +78,7 @@ enum CanonOp {
     Not(TypeId),
     Compare(u8, TypeId),
     KeyPathOffset(TypeId),
+    KeyPathInfo(TypeId),
     KeyPathGet(TypeId),
     KeyPathSet,
     MakeDyn(bool, TypeId, crate::ids::EntityId, bool, TypeId),
@@ -743,6 +744,7 @@ impl<'a> Desugarer<'a> {
             | Kind::Local(_)
             | Kind::Param(_)
             | Kind::KeyPathOffset(_)
+            | Kind::KeyPathInfo(_)
             | Kind::WitnessVTable { .. }
             | Kind::WitnessMethod { .. }
             | Kind::WitnessFieldOffset { .. }
@@ -1027,6 +1029,7 @@ impl<'a> Desugarer<'a> {
             Kind::Fold { file, node } => ops.push(CanonOp::Fold(*file, *node, ty)),
             Kind::TraitHolds { file, node } => ops.push(CanonOp::TraitHolds(*file, *node, ty)),
             Kind::KeyPathOffset(_) => ops.push(CanonOp::KeyPathOffset(ty)),
+            Kind::KeyPathInfo(_) => ops.push(CanonOp::KeyPathInfo(ty)),
             Kind::WitnessVTable { concrete, trait_ty } => {
                 ops.push(CanonOp::WitnessVTable(*concrete, *trait_ty, ty));
             }
@@ -1608,6 +1611,7 @@ impl<'a> Desugarer<'a> {
                             | Kind::TraitHolds { .. }
                             | Kind::Ir { .. }
                             | Kind::KeyPathOffset(_)
+            | Kind::KeyPathInfo(_)
                             | Kind::TypeInfoField { .. }
                             | Kind::TypeInfo { .. }
                             | Kind::DropFn { .. }
@@ -1662,6 +1666,7 @@ impl<'a> Desugarer<'a> {
             Kind::Fold { file, node } => Kind::Fold { file: *file, node: *node },
             Kind::TraitHolds { file, node } => Kind::TraitHolds { file: *file, node: *node },
             Kind::KeyPathOffset(kp) => Kind::KeyPathOffset(kp.clone()),
+            Kind::KeyPathInfo(kp) => Kind::KeyPathInfo(kp.clone()),
             Kind::WitnessVTable { concrete, trait_ty } => {
                 Kind::WitnessVTable { concrete: *concrete, trait_ty: *trait_ty }
             }

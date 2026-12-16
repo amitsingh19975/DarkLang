@@ -966,6 +966,7 @@ impl<'a> FnCx<'a> {
                 Ok(Some(b.xori(v, yes)))
             }
             Kind::KeyPathOffset(kp) => self.lower_keypath_offset(b, at, kp),
+            Kind::KeyPathInfo(kp) => self.lower_keypath_info(lw, b, at, ty, kp),
             Kind::KeyPathGet { base, kp } => self.lower_keypath_get(lw, b, source, at, ty, *base, *kp),
             Kind::KeyPathSet { place, kp, value } => {
                 self.lower_keypath_set(lw, b, source, at, place, *kp, *value)?;
@@ -4877,6 +4878,50 @@ impl<'a> FnCx<'a> {
             CtKeyPath::Case { index, .. } => Ok(Some(b.const_int(b.index(), i128::from(*index)))),
             CtKeyPath::Member { .. } => Ok(None),
         }
+    }
+
+    fn lower_keypath_info(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        ty: TypeId,
+        kp: &crate::comptime::value::CtKeyPath,
+    ) -> Result<Option<Value>, String> {
+        use crate::comptime::value::CtKeyPath;
+        let concrete_kp = match kp {
+            CtKeyPath::Field { root, value, steps } => CtKeyPath::Field {
+                root: self.concrete(*root),
+                value: self.concrete(*value),
+                steps: steps.clone(),
+            },
+            other => other.clone(),
+        };
+        let mut ti_err: Option<String> = None;
+        let built = crate::lower::typeinfo::build_keypath_member_ct(self.s, self.stages, &concrete_kp, |child_ty| {
+            match self.type_info_const(lw, at, child_ty) {
+                Ok(ptr) => Ok(CtValue::Ptr(ptr)),
+                Err(e) => {
+                    ti_err = Some(e);
+                    Ok(CtValue::Ptr(crate::comptime::value::CtPtr::Null))
+                }
+            }
+        });
+        if let Some(e) = ti_err {
+            return Err(e);
+        }
+        let member_ct = match built {
+            Ok(Some(v)) => v,
+            Ok(None) => return Err(self.not_yet(at, "key path reflection metadata")),
+            Err(crate::types::layout::SizeStop::Wait(k)) => {
+                if !lw.need.contains(&k) {
+                    lw.need.push(k);
+                }
+                return Err(format!("waits on {k:?}"));
+            }
+            Err(_) => return Err(self.not_yet(at, "key path reflection metadata")),
+        };
+        self.constant(lw, b, at, ty, &member_ct)
     }
 
     #[allow(clippy::too_many_arguments)]

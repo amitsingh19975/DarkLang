@@ -3,6 +3,7 @@
 //! Created with `\Root.member` or root-inferred `\.member`, key paths replace error-prone
 //! string member names across reflection, layout queries, `Dyn` witnesses, and higher-order functions.
 
+use .assert.{ unreachable }
 use .base
 use .cmp
 use .ops
@@ -37,7 +38,10 @@ extend KeyPath($Root, $Value) {
     offset :: fn(self) -> usize = self.byteOffset
 
     /// Composes this key path with [`next`], yielding a path from `Root` through `Value` to `Next`.
-    then :: fn(self, next: KeyPath(Value, $Next)) -> KeyPath(Root, Next) = .{ byteOffset = self.byteOffset + next.byteOffset }
+    then :: fn(
+        self,
+        next: KeyPath(Value, $Next),
+    ) -> KeyPath(Root, Next) = .{ byteOffset = self.byteOffset + next.byteOffset }
 
     /// Returns the compile-time leaf field name of this key path (e.g. `"city"` for `\User.address.city`).
     @compiler(KeyPath.name)
@@ -49,7 +53,18 @@ extend KeyPath($Root, $Value) {
 
     /// Returns the compile-time reflection metadata ([`Member`]) of the target field.
     @compiler(KeyPath.info)
-    info :: fn(self) -> Member
+    info :: fn(self) -> Member {
+        rec := match Root.Info.record() {
+            .some(r) => r,
+            .none => unreachable(),
+        }
+        for m in rec.members {
+            if m.offset == self.byteOffset {
+                return m
+            }
+        }
+        return rec.members[0]
+    }
 }
 
 /// A value-type-erased key path to any field of `Root` (8-byte `Copy` `@repr(transparent)` byte offset).
@@ -87,7 +102,18 @@ extend FieldPath($Root) {
 
     /// Returns the compile-time reflection metadata ([`Member`]) of the target field.
     @compiler(FieldPath.info)
-    info :: fn(self) -> Member
+    info :: fn(self) -> Member {
+        rec := match Root.Info.record() {
+            .some(r) => r,
+            .none => unreachable(),
+        }
+        for m in rec.members {
+            if m.offset == self.byteOffset {
+                return m
+            }
+        }
+        return rec.members[0]
+    }
 }
 
 /// Returns the compile-time byte offset of the field targeted by [`kp`] inside `Root`.
@@ -144,7 +170,9 @@ MemberSource :: enum {
 /// ```
 memberSource :: fn($T: type, $m: MemberPath($Root, $Sig)) -> MemberSource {
     code := m.sourceCode(T)
-    return if code == 2 { MemberSource.own } else if code == 1 { MemberSource.blanket } else { MemberSource.missing }
+    return if code == 2 {
+        MemberSource.own
+    } else if code == 1 { MemberSource.blanket } else { MemberSource.missing }
 }
 
 /// A typed path to an enum variant of `Root` carrying payload type `Payload` (`()` for payload-less variants).

@@ -569,6 +569,192 @@ pub(super) fn find_drop_method(
     Ok(None)
 }
 
+/// Builds a `CtValue::Record` representing `core.reflection.Member` for the leaf field targeted by a
+/// `CtKeyPath::Field` (walking nested steps through structs/tuples to the leaf enclosing record).
+pub(crate) fn build_keypath_member_ct<F>(
+    s: &Session,
+    stages: &Stages,
+    kp: &crate::comptime::value::CtKeyPath,
+    mut make_ti_ptr: F,
+) -> Result<Option<CtValue>, SizeStop>
+where
+    F: FnMut(TypeId) -> Result<CtValue, SizeStop>,
+{
+    use crate::comptime::value::{CtKeyPath, KeyPathStep};
+
+    let CtKeyPath::Field { root, steps, .. } = kp else {
+        return Ok(None);
+    };
+    let Some((leaf, prefix)) = steps.split_last() else {
+        return Ok(None);
+    };
+    let Some(pm_ent) = reflection_entity(s, "ParamMode") else {
+        return Ok(None);
+    };
+    if s.entities.header(pm_ent).is_none() {
+        let key = stages.key(UnitId::Entity(pm_ent), EntityStage::Header);
+        if stages.failed(key) {
+            return Ok(None);
+        }
+        return Err(SizeStop::Wait(key));
+    }
+
+    let ids = s.stores.identifiers();
+    let intern = |name: &str| ids.intern(name);
+    let c = &s.common;
+    let sizer = Sizer::eager(s, stages);
+
+    // Walk prefix steps from `root` to the leaf enclosing container type.
+    let mut cur = *root;
+    for step in prefix {
+        match (s.types.get(cur).clone(), step) {
+            (Type::Tuple { elems, .. }, KeyPathStep::TupleIndex(idx)) => {
+                let Some(&next) = elems.get(*idx as usize) else {
+                    return Ok(None);
+                };
+                cur = next;
+            }
+            (Type::Tuple { elems, names }, KeyPathStep::Field(name)) => {
+                let Some(pos) = names.iter().position(|n| n == name) else {
+                    return Ok(None);
+                };
+                let Some(&next) = elems.get(pos) else {
+                    return Ok(None);
+                };
+                cur = next;
+            }
+            (Type::Nominal { entity, args }, KeyPathStep::Field(name)) => {
+                let Some(Header::Record(h)) = s.entities.header(entity) else {
+                    return Ok(None);
+                };
+                let resolved = match s.resolve_record_fields_cached(stages, entity, &args, h) {
+                    Ok(f) => f,
+                    Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                    Err(_) => return Ok(None),
+                };
+                let Some(f) = resolved.iter().find(|f| !f.compile_time && f.name == *name) else {
+                    return Ok(None);
+                };
+                cur = crate::types::subst::subst(s, f.ty, entity, &args);
+            }
+            (Type::Nominal { entity, args }, KeyPathStep::TupleIndex(idx)) => {
+                let Some(Header::Record(h)) = s.entities.header(entity) else {
+                    return Ok(None);
+                };
+                let resolved = match s.resolve_record_fields_cached(stages, entity, &args, h) {
+                    Ok(f) => f,
+                    Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                    Err(_) => return Ok(None),
+                };
+                let Some(f) = resolved.iter().filter(|f| !f.compile_time).nth(*idx as usize) else {
+                    return Ok(None);
+                };
+                cur = crate::types::subst::subst(s, f.ty, entity, &args);
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    let k_name = intern("name");
+    let k_type = intern("type");
+    let k_offset = intern("offset");
+    let k_mode = intern("mode");
+    let k_is_private = intern("isPrivate");
+    let k_is_pinned = intern("isPinned");
+    let k_is_using = intern("isUsing");
+    let k_index = intern("index");
+
+    match s.types.get(cur).clone() {
+        Type::Tuple { elems, names } => {
+            let pos = match leaf {
+                KeyPathStep::TupleIndex(i) => *i as usize,
+                KeyPathStep::Field(name) => {
+                    let Some(p) = names.iter().position(|n| n == name) else {
+                        return Ok(None);
+                    };
+                    p
+                }
+            };
+            let Some(&et) = elems.get(pos) else {
+                return Ok(None);
+            };
+            let offsets = sizer.tuple_offsets(cur);
+            let off = offsets.as_ref().and_then(|o| o.get(pos).copied()).unwrap_or(0);
+            let fname = names
+                .get(pos)
+                .map(|&id| ids.get(id).to_owned())
+                .unwrap_or_else(|| pos.to_string());
+            let fptr = make_ti_ptr(et)?;
+            let pinned = crate::types::header::is_pinned(s, et);
+            Ok(Some(CtValue::Record(Arc::from([
+                (k_name, CtValue::Bytes(Arc::from(fname.as_bytes()))),
+                (k_type, fptr),
+                (k_offset, CtValue::Int(i128::from(off))),
+                (k_mode, param_mode_variant(pm_ent, Mode::Move)),
+                (k_is_private, CtValue::Bool(false)),
+                (k_is_pinned, CtValue::Bool(pinned)),
+                (k_is_using, CtValue::Bool(false)),
+                (k_index, CtValue::Int(pos as i128)),
+            ]))))
+        }
+        Type::Nominal { entity, args } => {
+            let kind = s.entities.get(entity).kind;
+            let Some(Header::Record(h)) = s.entities.header(entity) else {
+                return Ok(None);
+            };
+            if !h.params.is_empty() && args.is_empty() {
+                return Ok(None);
+            }
+            let resolved = match s.resolve_record_fields_cached(stages, entity, &args, h) {
+                Ok(f) => f,
+                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                Err(_) => return Ok(None),
+            };
+            let is_union = kind == EntityKind::Union;
+            let offsets = if is_union || h.repr.contains(&c.transparent) || h.repr.contains(&c.packed) {
+                None
+            } else {
+                sizer.instance(entity, &args).ok().map(|l| l.offsets)
+            };
+            let owner = crate::types::tags::fields_have_notes(s, entity)
+                .then(|| (intern(crate::types::tags::OWNER), CtValue::Int(entity.index() as i128)));
+            let mut member_index = 0i128;
+            for (idx, f) in resolved.iter().enumerate() {
+                if f.compile_time {
+                    continue;
+                }
+                let matched = match leaf {
+                    KeyPathStep::Field(name) => f.name == *name,
+                    KeyPathStep::TupleIndex(i) => member_index == i128::from(*i),
+                };
+                if matched {
+                    let fty = crate::types::subst::subst(s, f.ty, entity, &args);
+                    let off = offsets.as_ref().and_then(|o| o.get(idx).copied()).unwrap_or(0);
+                    let fptr = make_ti_ptr(fty)?;
+                    let is_priv = !matches!(f.visibility, CtVisibility::Public);
+                    let is_pin = crate::types::header::is_pinned(s, fty);
+                    let fname = ids.get(f.name);
+                    let mut fields = vec![
+                        (k_name, CtValue::Bytes(Arc::from(fname.as_bytes()))),
+                        (k_type, fptr),
+                        (k_offset, CtValue::Int(i128::from(off))),
+                        (k_mode, param_mode_variant(pm_ent, f.mode)),
+                        (k_is_private, CtValue::Bool(is_priv)),
+                        (k_is_pinned, CtValue::Bool(is_pin)),
+                        (k_is_using, CtValue::Bool(f.using)),
+                        (k_index, CtValue::Int(member_index)),
+                    ];
+                    fields.extend(owner);
+                    return Ok(Some(CtValue::Record(fields.into())));
+                }
+                member_index += 1;
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Planned recursive drop-glue function `@name(%ptr: !llvm.ptr) -> ()` emitted at module end.
 pub(super) struct DropGluePlan {
     pub(super) name: String,

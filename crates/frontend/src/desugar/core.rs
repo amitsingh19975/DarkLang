@@ -492,6 +492,8 @@ pub enum Kind {
     Not(CoreId),
     /// A key path lowered to its runtime `usize` byte offset (or variant index for `CasePath`).
     KeyPathOffset(Box<CtKeyPath>),
+    /// A key path lowered to its `core.reflection.Member` metadata record.
+    KeyPathInfo(Box<CtKeyPath>),
     /// Runtime key-path read `base[kp]` via byte-offset pointer load.
     KeyPathGet { base: CoreId, kp: CoreId },
     /// Runtime key-path write `place[kp] = value` via byte-offset pointer store.
