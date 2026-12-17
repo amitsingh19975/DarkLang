@@ -5423,7 +5423,7 @@ evalMemAndSlice :: fn() -> i64 {
     }
     if bytesSl[0] != 0u8 || bytesSl[1] != 0u8 || bytesSl[2] != 7u8 || bytesSl[3] != 7u8 { return -3 }
 
-    // 3. `Slice.copyWithin` (overlapping forward & backward) + `Slice.copyFromOverlapping`
+    // 3. `Slice.copyWithin` (overlapping forward & backward)
     bufArr: [6]i64 = [1, 2, 3, 4, 5, 6]
     buf: Slice(i64) = bufArr
     buf.copyWithin(0, 4, 2) // [1, 2, 1, 2, 3, 4]
@@ -5431,9 +5431,7 @@ evalMemAndSlice :: fn() -> i64 {
     buf.copyWithin(2, 6, 0) // [1, 2, 3, 4, 3, 4]
     if buf[0] != 1 || buf[1] != 2 || buf[2] != 3 || buf[3] != 4 || buf[4] != 3 || buf[5] != 4 { return -5 }
 
-    overSrc := buf.slice(0, 4) // [1, 2, 3, 4]
-    overDst := buf.slice(1, 5)
-    overDst.copyFromOverlapping(overSrc) // buf -> [1, 1, 2, 3, 4, 4]
+    buf.copyWithin(0, 4, 1) // [1, 1, 2, 3, 4, 4]
     if buf[0] != 1 || buf[1] != 1 || buf[2] != 2 || buf[3] != 3 || buf[4] != 4 || buf[5] != 4 { return -6 }
 
     // 4. `Slice.swap`, `Slice.reverse`, `Slice.rotateLeft`, `Slice.rotateRight`, `Slice.splitAt`

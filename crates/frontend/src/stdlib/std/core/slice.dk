@@ -185,15 +185,6 @@ extend Slice($T) {
         }
     }
 
-    /// Copies all elements from [`src`] into `self`, safely handling overlapping backing storage.
-    ///
-    /// Uses [`mem.copy`] (`llvm.intr.memmove`). Traps if `self.len() != src.len()`.
-    @inline
-    copyFromOverlapping :: fn(inout self, src: Slice(T)) {
-        assert(self.len() == src.len(), "slice copy length mismatch")
-        unsafe { mem.copy(self.asPtr(), src.asPtr(), self.len()) }
-    }
-
     /// Copies elements in `srcStart..srcEnd` to the range starting at `dstStart` within `self`.
     ///
     /// Safely handles overlapping source and destination ranges (`llvm.intr.memmove`).

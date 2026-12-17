@@ -197,13 +197,16 @@ fillBytes :: fn(dst: inout Slice(u8), val: u8) {
     unsafe { writeBytes(dst.asPtr(), val, dst.len()) }
 }
 
-/// Copies all bytes from [`src`] into [`dst`] (overlap-safe).
+/// Copies all bytes from [`src`] into [`dst`] (`llvm.intr.memcpy`).
+///
+/// The two cannot overlap: [`dst`] is borrowed exclusively for the call. To move bytes within one slice use
+/// [`Slice.copyWithin`].
 ///
 /// Traps if `dst.len() != src.len()`.
 @inline
 copyBytes :: fn(dst: inout Slice(u8), src: Slice(u8)) {
     assert(dst.len() == src.len(), "mem.copyBytes slice length mismatch")
-    unsafe { copy(dst.asPtr(), src.asPtr(), src.len()) }
+    unsafe { copyNonOverlapping(dst.asPtr(), src.asPtr(), src.len()) }
 }
 
 // =================================================================================================
