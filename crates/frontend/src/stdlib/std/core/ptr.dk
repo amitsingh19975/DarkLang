@@ -10,7 +10,7 @@ use .base
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
 use .deref.{ Deref }
 use .option.{ Option }
-use .mem.{ alignOf, forget }
+use .mem.{ alignOf, forget, isZst }
 use.syntax .syntax
 
 /// A raw, non-null memory address of a value of type `T` with no ownership semantics.
@@ -113,9 +113,14 @@ extend Ptr($T) {
     @inline
     @unsafe
     add :: fn(self, n: usize) -> Self {
-        return #ir(!T = T, %p = self.raw) {
-            %q = llvm.getelementptr inbounds %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, T
-            scf.yield %q : !llvm.ptr
+        // elements of no size are all at one address (`Ptr(())` of a `Set`'s values)
+        #if isZst(T) {
+            return self
+        } else {
+            return #ir(!T = T, %p = self.raw) {
+                %q = llvm.getelementptr inbounds %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, T
+                scf.yield %q : !llvm.ptr
+            }
         }
     }
 
@@ -193,10 +198,14 @@ extend Ptr($T) {
     @inline
     @unsafe
     sub :: fn(self, n: usize) -> Self {
-        neg := 0usize -% n
-        return #ir(!T = T, %p = self.raw, %off = neg) {
-            %q = llvm.getelementptr inbounds %p[%off] : (!llvm.ptr, index) -> !llvm.ptr, T
-            scf.yield %q : !llvm.ptr
+        #if isZst(T) {
+            return self
+        } else {
+            neg := 0usize -% n
+            return #ir(!T = T, %p = self.raw, %off = neg) {
+                %q = llvm.getelementptr inbounds %p[%off] : (!llvm.ptr, index) -> !llvm.ptr, T
+                scf.yield %q : !llvm.ptr
+            }
         }
     }
 

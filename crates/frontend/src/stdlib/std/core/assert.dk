@@ -8,6 +8,7 @@ use .str.{ str }
 use .loc.{ Loc, Label }
 use.syntax .syntax // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
+use .cmp // `==`, `!=` and the orderings of library types (the power assert compares any `PartialEq`)
 use .cmp.{ PartialEq }
 use .base
 builtin :: use @compiler(builtin)
@@ -15,7 +16,7 @@ use .compiler.{ info }
 
 @private
 @inline(.always)
-assertEq :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+assertEq :: fn(l: in $T, r: in T, $msg: str, $loc: Loc, $lhsLoc: Loc, $rhsLoc: Loc) {
     builtin.assert(
         l == r,
         msg,
@@ -26,7 +27,7 @@ assertEq :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) 
 
 @private
 @inline(.always)
-assertEq :: fn(l: in $T, r: in $U, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc)
+assertEq :: fn(l: in $T, r: in $U, $msg: str, $loc: Loc, $lhsLoc: Loc, $rhsLoc: Loc)
 where T != U && (PartialEq(T, U) || PartialEq(U, T)) {
     builtin.assert(
         l == r,
@@ -38,7 +39,7 @@ where T != U && (PartialEq(T, U) || PartialEq(U, T)) {
 
 @private
 @inline(.always)
-assertNe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+assertNe :: fn(l: in $T, r: in T, $msg: str, $loc: Loc, $lhsLoc: Loc, $rhsLoc: Loc) {
     builtin.assert(
         l != r,
         msg,
@@ -49,7 +50,7 @@ assertNe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) 
 
 @private
 @inline(.always)
-assertNe :: fn(l: in $T, r: in $U, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc)
+assertNe :: fn(l: in $T, r: in $U, $msg: str, $loc: Loc, $lhsLoc: Loc, $rhsLoc: Loc)
 where T != U && (PartialEq(T, U) || PartialEq(U, T)) {
     builtin.assert(
         l != r,
@@ -61,7 +62,7 @@ where T != U && (PartialEq(T, U) || PartialEq(U, T)) {
 
 @private
 @inline(.always)
-assertLt :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+assertLt :: fn(l: in $T, r: in T, $msg: str, $loc: Loc, $lhsLoc: Loc, $rhsLoc: Loc) {
     builtin.assert(
         l < r,
         msg,
@@ -72,7 +73,7 @@ assertLt :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) 
 
 @private
 @inline(.always)
-assertLe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+assertLe :: fn(l: in $T, r: in T, $msg: str, $loc: Loc, $lhsLoc: Loc, $rhsLoc: Loc) {
     builtin.assert(
         l <= r,
         msg,
@@ -83,7 +84,7 @@ assertLe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) 
 
 @private
 @inline(.always)
-assertGt :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+assertGt :: fn(l: in $T, r: in T, $msg: str, $loc: Loc, $lhsLoc: Loc, $rhsLoc: Loc) {
     builtin.assert(
         l > r,
         msg,
@@ -94,7 +95,7 @@ assertGt :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) 
 
 @private
 @inline(.always)
-assertGe :: fn(l: in $T, r: in T, msg: str, loc: Loc, lhsLoc: Loc, rhsLoc: Loc) {
+assertGe :: fn(l: in $T, r: in T, $msg: str, $loc: Loc, $lhsLoc: Loc, $rhsLoc: Loc) {
     builtin.assert(
         l >= r,
         msg,

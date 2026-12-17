@@ -3,9 +3,14 @@
 //!
 //! Run with the CLI:
 //!   cargo run -p dark-lang-cli -- crates/frontend/examples/example1.dk \
-//!     --lib core --lib-dir crates/frontend/src/stdlib --run main --arg 5 --dump-expansions --dump-ir
+//!      --run main --arg 5 --dump-expansions --dump-ir
 
 use std.core.syntax.{ Code }
+use std.core.assert.{ assert }
+use std.io.{ println }
+use std.core.marker.{ Sync, Send }
+use std.coro
+use std.gpu
 
 /// Evaluates `x` once in a hygienic local `tmp` and returns `tmp + tmp`.
 twice :: fn(x: Code) -> Code {
@@ -32,23 +37,46 @@ makePlusOne :: fn(n: i64) -> Code {
 test :: fn(a: i32, ...args: usize, b: i32) {
 }
 
-map :: fn(x: inout []i32, f: fn(i32) -> i32) {
-    for &e in x {
-        e = f(e)
+map :: fn(x: $T, f: fn(T) -> some PartialEq) {
+    f(x)
+}
+
+Color :: enum: u8 {
+    red,
+    black,
+    green,
+    white
+}
+
+enCount :: fn(n: i64) -> Coroutine(i64) {
+    i: i64 = 0i64
+    while i < n {
+        yield i
+        i += 1i64
     }
 }
 
 main :: fn(x: i64) -> i64 {
-    assert(x > 0, "x must be positive")
-    debugAssert(x < 100, "x must be < 100 in debug builds")
-    tmp: i64 = 100
-    doubled := twice(x + 1)
-    bonus: i64 = 0
-    unless(x == 1, { bonus = #insert(makePlusOne(41)) })
-    test(4, 4, 5, 6, b = 4)
-    test(4, args=[1,2,3,4], 5)
-    t0 := [1,2,3i32];
-    map(&t0) { $0 * 2 }
-    assert(t0[0] == 2)
-    return tmp + doubled + bonus
+    a := Backend.cuda
+    println(f"{a:?}");
+    // assert(x > 0, "x must be positive")
+    // debugAssert(x < 100, "x must be < 100 in debug builds")
+    // tmp: i64 = 100
+    // doubled := twice(x + 1)
+    // bonus: i64 = 0
+    // unless(x == 1, { bonus = #insert(makePlusOne(41)) })
+    // test(4, 4, 5, 6, b = 4)
+    // test(4, args=[1,2,3,4], 5)
+    // t0 := [1,2,3i32];
+    // map(&t0) { $0 * 2 }
+    // assert(t0[0] == 2)
+    // println(f"{Color.Info=:#?}")
+    // for x in Color.all() {
+    //     println(f"{x=:?}")
+    // }
+
+    for (i, y) in enCount(x).map({ $0 * 4 }).enumerate() {
+        println(f"{i}: {y}")
+    }
+    return 0
 }

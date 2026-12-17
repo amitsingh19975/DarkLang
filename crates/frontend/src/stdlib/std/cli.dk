@@ -161,7 +161,8 @@ Field :: trait {
     /// The value before anything is read, for a field with no default.
     empty :: fn() -> Self
     /// Takes `text`, or says why it can't; a flag is given `""`.
-    accept :: fn(inout self, text: str) -> () ! str from (text)
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str
     /// Whether it takes no value.
     flag :: fn() -> bool
     /// Whether it must be given when it has no default.
@@ -170,7 +171,8 @@ Field :: trait {
 
 extend bool: Field {
     empty :: fn() -> Self = false
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self = true
         return .ok(())
     }
@@ -180,7 +182,8 @@ extend bool: Field {
 
 extend Count: Field {
     empty :: fn() -> Self = .{ n = 0 }
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self.n += 1
         return .ok(())
     }
@@ -190,7 +193,8 @@ extend Count: Field {
 
 extend str: Field {
     empty :: fn() -> Self = ""
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self = text
         return .ok(())
     }
@@ -214,7 +218,8 @@ parseIntField :: fn($T: type, text: str) -> T ! str where Integer(T) && T.Info.l
 
 extend u16: Field {
     empty :: fn() -> Self = 0
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self = parseIntField(u16, text)?
         return .ok(())
     }
@@ -224,7 +229,8 @@ extend u16: Field {
 
 extend u32: Field {
     empty :: fn() -> Self = 0
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self = parseIntField(u32, text)?
         return .ok(())
     }
@@ -234,7 +240,8 @@ extend u32: Field {
 
 extend u64: Field {
     empty :: fn() -> Self = 0
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self = parseIntField(u64, text)?
         return .ok(())
     }
@@ -244,7 +251,8 @@ extend u64: Field {
 
 extend usize: Field {
     empty :: fn() -> Self = 0
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self = parseIntField(usize, text)?
         return .ok(())
     }
@@ -254,7 +262,8 @@ extend usize: Field {
 
 extend i32: Field {
     empty :: fn() -> Self = 0
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self = parseIntField(i32, text)?
         return .ok(())
     }
@@ -264,7 +273,8 @@ extend i32: Field {
 
 extend i64: Field {
     empty :: fn() -> Self = 0
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         self = parseIntField(i64, text)?
         return .ok(())
     }
@@ -274,7 +284,8 @@ extend i64: Field {
 
 extend Option($T): Field where Field(T) {
     empty :: fn() -> Self = .none
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         value := T.empty()
         value.accept(text)?
         self = .some(value)
@@ -286,7 +297,8 @@ extend Option($T): Field where Field(T) {
 
 extend Vec($T): Field where Field(T) {
     empty :: fn() -> Self = Vec(T).new()
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         value := T.empty()
         value.accept(text)?
         self.push(value)
@@ -298,7 +310,8 @@ extend Vec($T): Field where Field(T) {
 
 extend BuildMode: Field {
     empty :: fn() -> Self = .debug
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "debug" { self = .debug; return .ok(()) }
         if text == "release" { self = .release; return .ok(()) }
         if text == "profile" { self = .profile; return .ok(()) }
@@ -311,7 +324,8 @@ extend BuildMode: Field {
 
 extend OptLevel: Field {
     empty :: fn() -> Self = .none
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "none" || text == "0" { self = .none; return .ok(()) }
         if text == "size" || text == "s" || text == "z" { self = .size; return .ok(()) }
         if text == "speed" || text == "2" || text == "3" { self = .speed; return .ok(()) }
@@ -323,7 +337,8 @@ extend OptLevel: Field {
 
 extend Libs: Field {
     empty :: fn() -> Self = .std
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "std" { self = .std; return .ok(()) }
         if text == "none" { self = .none; return .ok(()) }
         return .err("expected std or none")
@@ -334,7 +349,8 @@ extend Libs: Field {
 
 extend SafetyMode: Field {
     empty :: fn() -> Self = .auto
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "auto" { self = .auto; return .ok(()) }
         if text == "on" || text == "true" { self = .on; return .ok(()) }
         if text == "off" || text == "false" { self = .off; return .ok(()) }
@@ -346,7 +362,8 @@ extend SafetyMode: Field {
 
 extend LtoMode: Field {
     empty :: fn() -> Self = .none
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "none" || text == "off" { self = .none; return .ok(()) }
         if text == "thin" { self = .thin; return .ok(()) }
         if text == "full" || text == "fat" { self = .full; return .ok(()) }
@@ -358,7 +375,8 @@ extend LtoMode: Field {
 
 extend CodeModel: Field {
     empty :: fn() -> Self = .default
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "default" { self = .default; return .ok(()) }
         if text == "tiny" { self = .tiny; return .ok(()) }
         if text == "small" { self = .small; return .ok(()) }
@@ -373,7 +391,8 @@ extend CodeModel: Field {
 
 extend RelocModel: Field {
     empty :: fn() -> Self = .default
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "default" { self = .default; return .ok(()) }
         if text == "static" { self = .static; return .ok(()) }
         if text == "pic" { self = .pic; return .ok(()) }
@@ -391,7 +410,8 @@ extend RelocModel: Field {
 
 extend FramePointerMode: Field {
     empty :: fn() -> Self = .nonLeaf
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "none" { self = .none; return .ok(()) }
         if text == "non-leaf" || text == "nonLeaf" { self = .nonLeaf; return .ok(()) }
         if text == "all" { self = .all; return .ok(()) }
@@ -403,7 +423,8 @@ extend FramePointerMode: Field {
 
 extend DebugInfoLevel: Field {
     empty :: fn() -> Self = .lineTables
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "none" || text == "0" { self = .none; return .ok(()) }
         if text == "line-tables" || text == "lineTables" || text == "1" {
             self = .lineTables; return .ok(())
@@ -417,7 +438,8 @@ extend DebugInfoLevel: Field {
 
 extend Linker: Field {
     empty :: fn() -> Self = .system
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "system" { self = .system; return .ok(()) }
         if text == "lld" { self = .lld; return .ok(()) }
         if text == "mold" { self = .mold; return .ok(()) }
@@ -432,7 +454,8 @@ extend Linker: Field {
 
 extend FastMathSpec: Field {
     empty :: fn() -> Self = .{}
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "none" {
             self = FastMathSpec.none()
             return .ok(())
@@ -474,7 +497,8 @@ extend FastMathSpec: Field {
 
 extend DocFormat: Field {
     empty :: fn() -> Self = .html
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         if text == "html" { self = .html; return .ok(()) }
         if text == "markdown" || text == "md" { self = .markdown; return .ok(()) }
         if text == "json" { self = .json; return .ok(()) }
@@ -517,13 +541,14 @@ matchesOpt :: fn(key: str, fieldName: str, o: ?Opt) -> bool {
 
 /// Extracts the value string for a matched `--long` option or flag.
 @private
+@borrows(arg, attached, args)
 readLongValue :: fn(
     arg: str,
     isFlag: bool,
     attached: ?str,
     args: []str,
     i: inout usize,
-) -> str ! Error from (arg, attached, args) {
+) -> str ! Error {
     if isFlag {
         if attached.isSome() {
             return .err(.invalid((arg, "it takes no value")))
@@ -542,13 +567,14 @@ readLongValue :: fn(
 
 /// Extracts the value string for a matched `-s` short option or flag.
 @private
+@borrows(arg, args)
 readShortValue :: fn(
     arg: str,
     isFlag: bool,
     at: inout usize,
     args: []str,
     i: inout usize,
-) -> str ! Error from (arg, args) {
+) -> str ! Error {
     if isFlag {
         return .ok("")
     }
@@ -585,6 +611,7 @@ initStruct :: fn($T: type, place: Ptr(T)) {
 
 /// Attempts to match `--key` against `T` (or any flattened `using` sub-struct).
 @private
+@borrows(arg, attached, args)
 tryLong :: fn(
     $T: type,
     target: inout T,
@@ -595,7 +622,7 @@ tryLong :: fn(
     i: inout usize,
     seen: inout u64,
     bit: inout u64,
-) -> bool ! Error from (arg, attached, args) {
+) -> bool ! Error {
     r :: T.Info.record() ?? return .ok(false)
 
     #for m in r.members {
@@ -635,6 +662,7 @@ tryLong :: fn(
 
 /// Attempts to match `-c` short option against `T` (or any flattened `using` sub-struct).
 @private
+@borrows(arg, args)
 tryShort :: fn(
     $T: type,
     target: inout T,
@@ -645,7 +673,7 @@ tryShort :: fn(
     i: inout usize,
     seen: inout u64,
     bit: inout u64,
-) -> bool ! Error from (arg, args) {
+) -> bool ! Error {
     r :: T.Info.record() ?? { return .ok(false) }
 
     #for m in r.members {
@@ -685,6 +713,7 @@ tryShort :: fn(
 
 /// Attempts to match the next positional argument against `T` (or any flattened `using` sub-struct).
 @private
+@borrows(arg)
 tryPos :: fn(
     $T: type,
     target: inout T,
@@ -693,7 +722,7 @@ tryPos :: fn(
     passed: inout usize,
     seen: inout u64,
     bit: inout u64,
-) -> bool ! Error from (arg) {
+) -> bool ! Error {
     r :: T.Info.record() ?? { return .ok(false) }
 
     #for m in r.members {
@@ -762,7 +791,8 @@ checkRequired :: fn($T: type, seen: u64, bit: inout u64) -> () ! Error {
 /// Options are written `--long value`, `--long=value`, `-s value`, `-svalue`, and flags together as `-abc`.
 /// Embedded `using` struct fields are flattened automatically. After `--` every argument is positional.
 /// `--help` and `-h` print the help and give [`Error.help`].
-parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from (args, command) {
+@borrows(args, command)
+parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error {
     allocator := context.allocator
     place := allocator.alloc(T) ?? panic("out of memory")
     seen: u64 = 0

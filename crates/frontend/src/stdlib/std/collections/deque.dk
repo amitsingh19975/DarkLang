@@ -109,7 +109,7 @@ extend Deque($T) {
     ///
     /// When the ring buffer does not wrap around, `tail` is empty. Useful for bulk SIMD/copy operations.
     @inline
-    asSlices :: fn(in self) -> ([]T, []T) from (self) {
+    asSlices :: fn(in self) -> ([]T, []T) {
         empty: []T = Slice(T).empty()
         if self.len == 0 || isZst(T) {
             return (empty, empty)
@@ -314,7 +314,7 @@ extend Deque($T) {
 
     /// Rearranges the internal ring buffer so all elements are stored contiguously from index 0,
     /// returning a single contiguous slice of all elements.
-    makeContiguous :: fn(inout self) -> []T from (self) {
+    makeContiguous :: fn(inout self) -> []T {
         if self.len == 0 || isZst(T) {
             self.head = 0
             return Slice(T).empty()

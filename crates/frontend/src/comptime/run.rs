@@ -785,6 +785,11 @@ impl<'a> Reader<'a> {
                 pending: Vec<(TypeId, Value)>,
                 done: Vec<CtValue>,
             },
+            SomeFn {
+                ty: TypeId,
+                pending: Vec<(TypeId, Value)>,
+                done: Vec<CtValue>,
+            },
             Array {
                 elem: TypeId,
                 pending: Vec<Value>,
@@ -962,6 +967,39 @@ impl<'a> Reader<'a> {
                     }
                     (Type::Fn { .. }, Value::Int(fp)) => {
                         CtValue::VmFn { fn_ptr: *fp as u64 as usize, env_ptr: 0 }
+                    }
+                    (Type::SomeFn { owner, closure, .. }, _) => {
+                        let Some(caps) = self.s.closure_captures.get(&(owner, closure)) else {
+                            return Err(cant("closure captures not yet known"));
+                        };
+                        let cap_tys: Vec<TypeId> = caps
+                            .iter()
+                            .filter(|c| c.by_val && !crate::lower::types::is_erased_zst(self.s, c.ty))
+                            .map(|c| c.ty)
+                            .collect();
+                        if cap_tys.is_empty() {
+                            CtValue::SomeFn { ty, env: std::sync::Arc::from([]) }
+                        } else {
+                            let Value::Struct(values) = v else {
+                                return Err(cant("not a closure env struct in the VM"));
+                            };
+                            if values.len() != cap_tys.len() {
+                                return Err(cant("closure env field count mismatch"));
+                            }
+                            let mut pending: Vec<(TypeId, Value)> = cap_tys
+                                .into_iter()
+                                .zip(values.iter().cloned())
+                                .rev()
+                                .collect();
+                            if let Some((et, ev)) = pending.pop() {
+                                let cap = pending.len() + 1;
+                                stack.push(ReadFrame::SomeFn { ty, pending, done: Vec::with_capacity(cap) });
+                                cur_ty = et;
+                                cur_v = ev;
+                                continue 'outer;
+                            }
+                            CtValue::SomeFn { ty, env: std::sync::Arc::from([]) }
+                        }
                     }
                     (Type::Nominal { entity, args }, _) => {
                         // a `str` is its UTF-8 bytes
@@ -1190,6 +1228,16 @@ impl<'a> Reader<'a> {
                         }
                         let Some(ReadFrame::Tuple { done, .. }) = stack.pop() else { unreachable!() };
                         val = CtValue::Tuple(done.into());
+                    }
+                    ReadFrame::SomeFn { pending, done, .. } => {
+                        done.push(val);
+                        if let Some((nt, nv)) = pending.pop() {
+                            cur_ty = nt;
+                            cur_v = nv;
+                            continue 'outer;
+                        }
+                        let Some(ReadFrame::SomeFn { ty, done, .. }) = stack.pop() else { unreachable!() };
+                        val = CtValue::SomeFn { ty, env: done.into() };
                     }
                     ReadFrame::Array { elem, pending, done } => {
                         done.push(val);
@@ -2508,6 +2556,32 @@ impl<'a> Writer<'a> {
                                 .map_err(|e| cant(&format!("closure wrapper pointer lookup failed: {e}")))?;
                             Value::Struct(Arc::new(vec![Value::Int(fp as i64), Value::Int(0)]))
                         }
+                    }
+                    (Type::SomeFn { owner, closure, .. }, CtValue::SomeFn { env, .. }) => {
+                        let Some(caps) = self.s.closure_captures.get(&(owner, closure)) else {
+                            return Err(cant("closure captures not yet known"));
+                        };
+                        let cap_tys: Vec<TypeId> = caps
+                            .iter()
+                            .filter(|c| c.by_val && !crate::lower::types::is_erased_zst(self.s, c.ty))
+                            .map(|c| c.ty)
+                            .collect();
+                        if cap_tys.len() != env.len() {
+                            return Err(cant("closure env field count mismatch"));
+                        }
+                        let mut pending: Vec<(TypeId, CtValue)> = cap_tys
+                            .into_iter()
+                            .zip(env.iter().cloned())
+                            .rev()
+                            .collect();
+                        if let Some((et, ev)) = pending.pop() {
+                            let cap = pending.len() + 1;
+                            stack.push(WriteFrame::Struct { pending, done: Vec::with_capacity(cap) });
+                            cur_ty = et;
+                            cur_v = ev;
+                            continue 'outer;
+                        }
+                        Value::Struct(Arc::new(Vec::new()))
                     }
                     (Type::Nominal { entity, args }, _) => {
                         if is_str_type(self.s, ty, entity)

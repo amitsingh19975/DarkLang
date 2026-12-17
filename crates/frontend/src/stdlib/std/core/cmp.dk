@@ -3,6 +3,7 @@
 use .base
 use .ops
 use .option.{ Option }
+use .result.{ Result }
 use.syntax .syntax
 
 /// Partial equivalence relation supporting equality (`eq`) and inequality (`neq`).
@@ -293,3 +294,31 @@ extend bool: PartialOrd {
         _ => false,
     }
 }
+
+// MARK: Option and Result
+
+/// Two options are equal when both are `.none`, or both are `.some` of equal values.
+extend Option($T): PartialEq where PartialEq(T) {
+    eq :: fn(in self, other: in Self) -> bool {
+        return match (self, other) {
+            (.some(a), .some(b)) => a == b,
+            (.none, .none) => true,
+            _ => false,
+        }
+    }
+}
+
+extend Option($T): Eq where Eq(T) {}
+
+/// Two results are equal when both are `.ok` of equal values, or both `.err` of equal errors.
+extend Result($T, $E): PartialEq where PartialEq(T) && PartialEq(E) {
+    eq :: fn(in self, other: in Self) -> bool {
+        return match (self, other) {
+            (.ok(a), .ok(b)) => a == b,
+            (.err(a), .err(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+extend Result($T, $E): Eq where Eq(T) && Eq(E) {}

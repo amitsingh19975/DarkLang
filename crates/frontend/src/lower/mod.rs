@@ -242,6 +242,7 @@ impl LowerSession {
                 arenas: FastMap::default(),
                 vtables: FastMap::default(),
                 type_infos: FastMap::default(),
+                next_type_info: 0,
                 type_details: FastMap::default(),
                 drop_thunks: FastMap::default(),
                 drop_glues: FastMap::default(),
@@ -1069,6 +1070,9 @@ pub(super) struct Lowerer {
     pub(super) vtables: FastMap<(TypeId, EntityId), String>,
     /// Deduplicated static `.rodata` `TypeInfo` globals per concrete `TypeId`.
     pub(super) type_infos: FastMap<TypeId, String>,
+    /// The next `ti$` symbol number: never reused, so a type whose record was given up (and removed from
+    /// `type_infos`) cannot hand its number to another type while a child still holds it.
+    pub(super) next_type_info: usize,
     /// The `detail` global of each distinct value: records stay each type's own and may point at one detail.
     pub(super) type_details: FastMap<CtValue, String>,
     /// Deduplicated type-erased drop glue wrappers (`(%env, %ptr) -> ()`) per concrete `TypeId`.
@@ -2415,6 +2419,7 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     ct_quotes: Vec::new(),
     ct_token_quotes: Vec::new(),
     ct_interps: Vec::new(),
+    const_args: Vec::new(),
     local_consts: Box::new([]),
     loop_hints: Box::new([]),
     root: crate::desugar::core::CoreId(0),

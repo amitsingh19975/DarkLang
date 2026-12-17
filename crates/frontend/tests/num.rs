@@ -143,6 +143,36 @@ main :: fn() -> i64 {
     assert_eq!(run_main(src).unwrap(), Value::Int(1));
 }
 
+/// A whole-number literal fits a float type (exactly held values only): at run time, in typed constants, in constant
+/// float arithmetic (`7 / 2` as an `f64` is `3.5`), and in a generic body instantiated with a float.
+#[test]
+fn whole_number_literals_fit_float_types() {
+    let src = r#"
+K: f32 : 3
+X :: K / 2
+Y: f64 : 7 / 2
+A: f32 : (1 + 2) * 3 / 4
+Q: f128 : -12
+V2 :: struct($T: type = f32) { x: T, y: T }
+extend V2($T) {
+    one :: fn() -> Self = .{ x = 1, y = 1 }
+}
+main :: fn() -> i64 {
+    a: f32 = 3
+    b: f64 = -7
+    w: f64 = 1 / 2
+    h: f16 = 2048
+    assert(a == 3.0f && b == -7.0 && w == 0.5 && h.to(f32) == 2048.0f)
+    assert(K == 3.0f && X == 1.5f && Y == 3.5 && A == 2.25f && Q == -12.0.to(f128))
+    o := V2.one()
+    i := V2(i32).one()
+    assert(o.x == 1.0f && i.y == 1)
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
 #[test]
 fn float_parse_and_prefix_work() {
     let src = r#"

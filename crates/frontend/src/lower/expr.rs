@@ -1048,7 +1048,8 @@ impl<'a> FnCx<'a> {
                 if let (Some(dst_ptr), Some(v_id)) = (targets.dst_ptr, value) {
                     self.lower_into(lw, b, source, *v_id, dst_ptr)?;
                     if !b.is_terminated() {
-                        b.br(targets.exit, &[]);
+                        let values = self.exit_carried(Some(targets));
+                        b.br(targets.exit, &values);
                     }
                     return Ok(None);
                 }
@@ -1059,7 +1060,8 @@ impl<'a> FnCx<'a> {
                 if b.is_terminated() {
                     return Ok(None);
                 }
-                let values: SmallVec<[Value; 1]> = if targets.value { v.into_iter().collect() } else { SmallVec::new() };
+                let mut values: SmallVec<[Value; 4]> = if targets.value { v.into_iter().collect() } else { SmallVec::new() };
+                values.extend(self.exit_carried(Some(targets)));
                 b.br(targets.exit, &values);
                 Ok(None)
             }
@@ -3238,7 +3240,7 @@ impl<'a> FnCx<'a> {
                         generic = true;
                     }
                     // `$n: usize` / `$e: E` / `$$n: usize`: fold the compile-time value argument into `const_binders`.
-                    Arg::Const { node, ty } => {
+                    Arg::Const { file, node, ty, pre } => {
                         if p.value_match.is_some() {
                             continue;
                         }
@@ -3263,7 +3265,10 @@ impl<'a> FnCx<'a> {
                         let expected = (resolved_ty != self.s.types.type_type()
                             && !self.s.types.has_param(resolved_ty))
                             .then_some(resolved_ty);
-                        let val = self.fold_value_expected_or_wait(lw, *node, expected)?;
+                        let val = match pre {
+                            Some(i) => self.core.const_args[*i as usize].clone(),
+                            None => self.fold_value_expected_or_wait_in(lw, *file, *node, expected)?,
+                        };
                         consts.push((i as u16, val));
                         generic = true;
                     }

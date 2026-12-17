@@ -302,29 +302,34 @@ using #if target().isUnix() && info().linkLibc {
 /// On Unix, flushing the buffer alongside a new write uses a single vectored `writev` syscall.
 /// Remember to call `w.flush()?` before discarding the writer or closing [`fd`].
 @inline
-fdWriter :: fn(fd: BorrowedFd, dst: out Slice(u8)) -> Writer from (dst) {
+@borrows(dst)
+fdWriter :: fn(fd: BorrowedFd, dst: out Slice(u8)) -> Writer {
     drain: fn.thin(Ptr(u8), Slice(u8), Slice(u8)) -> Result(usize, IoError) = fdDrain
     return unsafe { Writer.fromRaw(dst.sliceUnchecked(0usize, dst.len()), encodeFd(fd), drain) }
 }
 
 /// Creates a buffered [`Reader`] reading from [`fd`] using caller-supplied buffer [`dst`].
 @inline
-fdReader :: fn(fd: BorrowedFd, dst: out Slice(u8)) -> Reader from (dst) {
+@borrows(dst)
+fdReader :: fn(fd: BorrowedFd, dst: out Slice(u8)) -> Reader {
     fill: fn.thin(Ptr(u8), Slice(u8)) -> Result(usize, IoError) = fdFill
     return unsafe { Reader.fromRaw(dst.sliceUnchecked(0usize, dst.len()), encodeFd(fd), fill) }
 }
 
 /// Creates a buffered [`Reader`] over standard input using caller-supplied buffer [`dst`].
 @inline
-stdinReader :: fn(dst: out Slice(u8)) -> Reader from (dst) = fdReader(BorrowedFd.stdin(), out dst)
+@borrows(dst)
+stdinReader :: fn(dst: out Slice(u8)) -> Reader = fdReader(BorrowedFd.stdin(), out dst)
 
 /// Creates a buffered [`Writer`] over standard output using caller-supplied buffer [`dst`].
 @inline
-stdoutWriter :: fn(dst: out Slice(u8)) -> Writer from (dst) = fdWriter(BorrowedFd.stdout(), out dst)
+@borrows(dst)
+stdoutWriter :: fn(dst: out Slice(u8)) -> Writer = fdWriter(BorrowedFd.stdout(), out dst)
 
 /// Creates a buffered [`Writer`] over standard error using caller-supplied buffer [`dst`].
 @inline
-stderrWriter :: fn(dst: out Slice(u8)) -> Writer from (dst) = fdWriter(BorrowedFd.stderr(), out dst)
+@borrows(dst)
+stderrWriter :: fn(dst: out Slice(u8)) -> Writer = fdWriter(BorrowedFd.stderr(), out dst)
 
 // =================================================================================================
 // MARK: Linear Owned File Handle
@@ -380,15 +385,18 @@ extend File {
 
     /// Creates a buffered [`Reader`] over this file using caller-supplied buffer [`dst`].
     @inline
-    reader :: fn(in self, dst: out Slice(u8)) -> Reader from (dst) = fdReader(self.asFd(), out dst)
+    @borrows(dst)
+    reader :: fn(in self, dst: out Slice(u8)) -> Reader = fdReader(self.asFd(), out dst)
 
     /// Creates a buffered [`Writer`] over this file using caller-supplied buffer [`dst`].
     @inline
-    writer :: fn(in self, dst: out Slice(u8)) -> Writer from (dst) = fdWriter(self.asFd(), out dst)
+    @borrows(dst)
+    writer :: fn(in self, dst: out Slice(u8)) -> Writer = fdWriter(self.asFd(), out dst)
 
     /// Reads up to `dst.len()` bytes directly from this file into [`dst`], returning the initialized prefix slice.
     @inline
-    read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+    @borrows(dst)
+    read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) {
         sl := self.fd.read(out dst)?
         return .ok(sl)
     }

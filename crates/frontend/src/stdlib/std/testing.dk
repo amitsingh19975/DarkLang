@@ -130,7 +130,12 @@ printResult :: fn(
     match outcome {
         .passed => {
             print("   ")
-            term.writeStyled(&sink, if caps.unicode { "✓" } else { "ok" }, .{ fg = .green }, caps.color)
+            term.writeStyled(
+                &sink,
+                if caps.unicode { "✓" } else { "ok" },
+                .{ fg = .green },
+                caps.color,
+            )
             print(" ")
             print(name)
             if !tag.isEmpty() {
@@ -143,7 +148,12 @@ printResult :: fn(
         },
         .failed => {
             print("   ")
-            term.writeStyled(&sink, if caps.unicode { "✗" } else { "FAIL" }, .{ fg = .red, bold = true }, caps.color)
+            term.writeStyled(
+                &sink,
+                if caps.unicode { "✗" } else { "FAIL" },
+                .{ fg = .red, bold = true },
+                caps.color,
+            )
             print(" ")
             term.writeStyled(&sink, name, .{ fg = .red, bold = true }, caps.color)
             used := name.len()
@@ -153,7 +163,12 @@ printResult :: fn(
         },
         .skipped => {
             print("   ")
-            term.writeStyled(&sink, if caps.unicode { "○" } else { "-" }, .{ fg = .yellow }, caps.color)
+            term.writeStyled(
+                &sink,
+                if caps.unicode { "○" } else { "-" },
+                .{ fg = .yellow },
+                caps.color,
+            )
             print(" ")
             term.writeStyled(&sink, name, .{ dim = true }, caps.color)
             if !reason.isEmpty() {

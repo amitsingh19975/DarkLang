@@ -32,7 +32,7 @@ Version :: struct {
 }
 
 @private
-trimSpaces :: fn(s: str) -> str from (s) = s.trimAscii()
+trimSpaces :: fn(s: str) -> str = s.trimAscii()
 
 @private
 parseU64 :: fn(s: str) -> Option(u64) {
@@ -50,7 +50,7 @@ cmpStr :: fn(a: str, b: str) -> Ordering = mem.cmpBytes(a.asBytes(), b.asBytes()
 
 extend Version {
     /// Parses a SemVer string such as `"1.2.3"`, `"v1.2"`, or `"1.0.0-alpha.1"`.
-    parse :: fn(raw: str) -> Result(Self, str) from (raw) {
+    parse :: fn(raw: str) -> Result(Self, str) {
         s := trimSpaces(raw)
         if s.stripPrefix("v") is .some(rest) {
             s = rest
@@ -169,7 +169,7 @@ Comparator :: struct {
 }
 
 extend Comparator {
-    parse :: fn(raw: str) -> Result(Self, str) from (raw) {
+    parse :: fn(raw: str) -> Result(Self, str) {
         s := trimSpaces(raw)
         if s.isEmpty() || s == "*" {
             return .ok(.{ op = .any, major = 0, minor = .none, patch = .none, pre = .none })
@@ -310,7 +310,7 @@ VersionReq :: struct {
 
 extend VersionReq {
     /// Parses a comma-separated SemVer constraint string.
-    parse :: fn(raw: str) -> Result(Self, str) from (raw) {
+    parse :: fn(raw: str) -> Result(Self, str) {
         comps := Vec(Comparator).new()
         bytes := raw.asBytes()
         start: usize = 0

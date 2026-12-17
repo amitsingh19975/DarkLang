@@ -491,7 +491,10 @@ dependencies = [
  "dark-lang-driver",
  "dark-lang-features",
  "dark-lang-frontend",
+ "dark-lang-gpu-metal",
+ "dark-lang-gpu-native",
  "dark-lang-mlir",
+ "dark-lang-webgpu",
  "libmimalloc-sys",
  "mimalloc",
 ]
@@ -522,11 +525,13 @@ dependencies = [
  "crossterm",
  "dark-lang-common",
  "dark-lang-dil",
+ "dark-lang-frontend",
  "dark-lang-gpu-metal",
  "dark-lang-gpu-native",
  "dark-lang-mlir",
  "dark-lang-webgpu",
  "libc",
+ "serde_json",
 ]
 
 [[package]]
@@ -583,7 +588,13 @@ dependencies = [
 name = "dark-lang-driver"
 version = "0.1.0"
 dependencies = [
+ "dark-lang-clang-import",
+ "dark-lang-common",
  "dark-lang-diagnostics",
+ "dark-lang-dil",
+ "dark-lang-features",
+ "dark-lang-frontend",
+ "dark-lang-mlir",
 ]
 
 [[package]]
@@ -655,6 +666,7 @@ dependencies = [
  "dark-lang-common",
  "dark-lang-diagnostics",
  "dark-lang-dil",
+ "dark-lang-driver",
  "dark-lang-features",
  "dark-lang-frontend",
  "lsp-server",

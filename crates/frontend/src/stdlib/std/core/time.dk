@@ -133,19 +133,31 @@ extend Duration {
 
     /// Returns the fractional microsecond component (`0..1_000_000`).
     @inline
-    subsecMicros :: fn(self) -> u32 = ((self.totalNanos % NANOS_PER_SEC) / NANOS_PER_MICRO).to(u32, .wrap)
+    subsecMicros :: fn(self) -> u32 = ((self.totalNanos % NANOS_PER_SEC) / NANOS_PER_MICRO).to(
+        u32,
+        .wrap,
+    )
 
     /// Returns the fractional millisecond component (`0..1_000`).
     @inline
-    subsecMillis :: fn(self) -> u32 = ((self.totalNanos % NANOS_PER_SEC) / NANOS_PER_MILLI).to(u32, .wrap)
+    subsecMillis :: fn(self) -> u32 = ((self.totalNanos % NANOS_PER_SEC) / NANOS_PER_MILLI).to(
+        u32,
+        .wrap,
+    )
 
     /// Saturating addition (`a +| b`).
     @inline
-    saturatingAdd :: fn(self, rhs: Self) -> Self = .{ totalNanos = self.totalNanos +| rhs.totalNanos }
+    saturatingAdd :: fn(
+        self,
+        rhs: Self,
+    ) -> Self = .{ totalNanos = self.totalNanos +| rhs.totalNanos }
 
     /// Saturating subtraction (`a -| b`, floors at [`Duration.zero`]).
     @inline
-    saturatingSub :: fn(self, rhs: Self) -> Self = .{ totalNanos = self.totalNanos -| rhs.totalNanos }
+    saturatingSub :: fn(
+        self,
+        rhs: Self,
+    ) -> Self = .{ totalNanos = self.totalNanos -| rhs.totalNanos }
 
     /// Saturating multiplication by a scalar (`a *| rhs`).
     @inline
@@ -194,11 +206,17 @@ extend Duration {
 
     /// Returns the smaller of [`self`] and [`other`].
     @inline
-    min :: fn(self, other: Self) -> Self = if self.totalNanos <= other.totalNanos { self } else { other }
+    min :: fn(
+        self,
+        other: Self,
+    ) -> Self = if self.totalNanos <= other.totalNanos { self } else { other }
 
     /// Returns the larger of [`self`] and [`other`].
     @inline
-    max :: fn(self, other: Self) -> Self = if self.totalNanos >= other.totalNanos { self } else { other }
+    max :: fn(
+        self,
+        other: Self,
+    ) -> Self = if self.totalNanos >= other.totalNanos { self } else { other }
 
     /// Clamps [`self`] to `[lo, hi]`.
     @inline

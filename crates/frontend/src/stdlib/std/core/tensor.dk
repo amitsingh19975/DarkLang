@@ -180,9 +180,14 @@ extend TensorView($T, $Dims) {
     }
 
     /// Wraps a raw pointer with a pre-extracted dynamic dimension slice as a contiguous [`TensorView`].
+    ///
+    /// > [!SAFETY]
+    /// > [`ptr`] must be valid and properly aligned for the shape [`dynDims`] gives, for the entire lifetime of the
+    /// > returned view.
     @inline
     @unsafe
-    fromRawDyn :: fn(ptr: Ptr(T), dynDims: []usize) -> Self from(ptr) {
+    @borrows(ptr)
+    fromRawDyn :: fn(ptr: Ptr(T), dynDims: []usize) -> Self {
         R :: Dims.len()
         total := countElems(Dims, dynDims)
         nbytes := total * sizeOf(T)
@@ -202,9 +207,14 @@ extend TensorView($T, $Dims) {
     }
 
     /// Wraps a raw pointer with dynamic dimension extents and explicit per-axis element strides.
+    ///
+    /// > [!SAFETY]
+    /// > Every element the shape [`dynDims`] and [`strides`] reach from [`ptr`] must be valid and properly aligned,
+    /// > for the entire lifetime of the returned view.
     @inline
     @unsafe
-    fromRawStrided :: fn(ptr: Ptr(T), dynDims: []usize, strides: []usize) -> Self from(ptr) {
+    @borrows(ptr)
+    fromRawStrided :: fn(ptr: Ptr(T), dynDims: []usize, strides: []usize) -> Self {
         R :: Dims.len()
         bytes := Slice(u8).fromRaw(ptr.cast(u8), 0)
         m := makeMemrefView(builtin.memref.make(T, Dims), bytes, 0, dynDims)

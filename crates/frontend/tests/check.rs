@@ -1168,6 +1168,100 @@ g :: fn(t: Tag(u8)) {
 }
 
 #[test]
+fn a_bare_generic_with_every_parameter_defaulted_is_its_default_instance() {
+    let (fe, f, report) = checked(
+        "Vec2 :: struct($T: type = i32) { x: T, y: T }
+extend Vec2($T) {
+    zero :: fn() -> Self = .{ x = 0, y = 0 }
+}
+Tree :: struct($T: type = i32) { v: T, next: Ptr(Tree) }
+Holder :: struct { at: Vec2 }
+twice :: fn(p: Vec2) -> Vec2 = p
+g :: fn(h: Holder, t: Tree) {
+    a: Vec2 = .{ x = 1, y = 2 }
+    b: Vec2(_) = .{ x = 1u8, y = 2u8 }
+    c := Vec2.{ x = 3, y = 4 }
+    d := Vec2.zero()
+    e := twice(a)
+    k := h.at
+    v := t.v
+    o: Option(Vec2) = .some(a)
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..8).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(
+        types,
+        ["Vec2(i32)", "Vec2(u8)", "Vec2(i32)", "Vec2(i32)", "Vec2(i32)", "Vec2(i32)", "i32", "Option(Vec2(i32))"]
+    );
+}
+
+#[test]
+fn a_bare_generic_with_a_parameter_left_without_default_stays_the_constructor() {
+    let (_fe, _f, report) = checked(
+        "Pair :: struct($A: type, $B: type = i32) { a: A, b: B }
+g :: fn() {
+    p: Pair = .{ a = 1, b = 2 }
+    q := p.a
+}
+",
+    );
+    assert!(!report.is_empty(), "a bare `Pair` has no default for `A`");
+}
+
+#[test]
+fn a_whole_number_literal_fits_a_float_only_when_held_exactly() {
+    let (_fe, _f, report) = checked(
+        "g :: fn() {
+    a: f32 = 16777216
+    b: f64 = -9007199254740992
+    c: f32 = 16777217
+}
+",
+    );
+    // 2^24 and -2^53 are held exactly; 2^24 + 1 is not an `f32`
+    assert_eq!(codes(&report), ["E273"], "{report}");
+}
+
+#[test]
+fn a_mode_word_glued_to_what_follows_is_a_name() {
+    // `out.m = 2` is the local `out`, not the marker `out` on `.m`; `set(out r)` is still the marker
+    let (fe, f, report) = checked(
+        "S :: struct { m: i32 }
+set :: fn(x: out i32) { x = 7 }
+g :: fn() {
+    out := S.{ m = 1 }
+    out.m = 2
+    in := out.m
+    r: i32 = 0
+    set(out r)
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(local_type(&fe, f, 0), "S");
+    assert_eq!(local_type(&fe, f, 1), "i32");
+}
+
+#[test]
+fn a_where_clause_that_pins_a_binder_makes_the_body_read_it_as_that_type() {
+    // `where T == f32`: the function is made for `f32` alone, so `.{ v = x }` with `x: f32` fits `Self`
+    let (fe, f, report) = checked(
+        "B :: struct($T: type) { v: T }
+extend B($T) {
+    mk :: fn(x: f32) -> Self where T == f32 = .{ v = x }
+}
+g :: fn() {
+    b := B(f32).mk(1.5)
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(local_type(&fe, f, 0), "B(f32)");
+}
+
+#[test]
 fn an_operator_overload_in_an_extension() {
     let (fe, f, report) = checked(
         "V :: struct { x: i32 }
@@ -1984,16 +2078,19 @@ bad :: fn() {
     let report = check_with_core(&[("main.dk", range_err)]);
     assert!(report.matches("E273").count() == 2 && report.contains("300") && report.contains("u8"), "{report}");
 
-    // 5. Type errors on deferred expressions report `NoOverload` (`1 + 1.5`) and `Mismatch` (`b: bool = 1 + 2`), never vague `NeedsType`
+    // 5. Type errors on deferred expressions report `NoOverload` (`1 + true`) and `Mismatch` (`b: bool = 1 + 2`), never vague
+    // `NeedsType`; `1 + 1.5` is an `f64` (a whole number fits a float)
     let bad_ops = "\
 use std.core.base
 use std.core.ops
 
 bad :: fn() {
-    z := 1 + 1.5
+    z := 1 + true
     b: bool = 1 + 2
+    f := 1 + 1.5
     _ = z
     _ = b
+    _ = f
 }
 ";
     let report = check_with_core(&[("main.dk", bad_ops)]);

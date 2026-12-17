@@ -1,0 +1,304 @@
+//! Small fixed vectors ([`Vec2`], [`Vec3`], [`Vec4`]): points, directions and offsets.
+//!
+//! Generic over the element, `f32` when none is written: `Vec2` is `Vec2(f32)`, `Vec2(i32)` a pixel position. Laid out as
+//! C does (`@repr(c)`), so a value uploads to a GPU buffer or crosses FFI as it is. Operations that need a square root or
+//! a rounding (`length`, `normalize`, `lerp`, `rotate`, `floor`) are for float elements only.
+
+use std.core.base
+use std.core.cmp.{ PartialEq }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Display, Format, Writer }
+use.syntax std.core.syntax
+use .angle.{ Angle }
+
+// MARK: Vec2
+
+/// A 2D vector: a point, a direction or an offset.
+///
+/// ```dark
+/// use std.core.geom.{ Vec2 }
+///
+/// a: Vec2 = .{ x = 3, y = 4 }
+/// assert(a.length() == 5)
+/// assert(a + Vec2.one() == Vec2.new(4, 5))
+/// assert(a * 2 == Vec2.new(6, 8))
+/// ```
+@repr(c)
+Vec2 :: struct($T: type = f32) {
+    /// The horizontal part.
+    x: T,
+    /// The vertical part (down is positive in `std.gfx`).
+    y: T,
+}
+
+extend Vec2($T) {
+    /// `(x, y)`.
+    @inline new :: fn(x: T, y: T) -> Self = .{ x = x, y = y }
+    /// [`v`] in both parts.
+    @inline splat :: fn(v: T) -> Self = .{ x = v, y = v }
+    /// `(0, 0)`.
+    @inline zero :: fn() -> Self = .{ x = 0, y = 0 }
+    /// `(1, 1)`.
+    @inline one :: fn() -> Self = .{ x = 1, y = 1 }
+    /// `(1, 0)`.
+    @inline unitX :: fn() -> Self = .{ x = 1, y = 0 }
+    /// `(0, 1)`.
+    @inline unitY :: fn() -> Self = .{ x = 0, y = 1 }
+
+    /// The dot product.
+    @inline dot :: fn(self, o: Self) -> T = self.x * o.x + self.y * o.y
+    /// The z part of the 3D cross product: positive when [`o`] is clockwise of `self` on a y-down screen.
+    @inline cross :: fn(self, o: Self) -> T = self.x * o.y - self.y * o.x
+    /// `self` turned a quarter (`(-y, x)`).
+    @inline perp :: fn(self) -> Self = .{ x = -self.y, y = self.x }
+    /// The squared length (no square root).
+    @inline lengthSquared :: fn(self) -> T = self.dot(self)
+    /// The squared distance to [`o`].
+    @inline distanceSquared :: fn(self, o: Self) -> T = (o - self).lengthSquared()
+
+    /// The smaller of each part.
+    @inline min :: fn(self, o: Self) -> Self = .{ x = self.x.min(o.x), y = self.y.min(o.y) }
+    /// The larger of each part.
+    @inline max :: fn(self, o: Self) -> Self = .{ x = self.x.max(o.x), y = self.y.max(o.y) }
+    /// Each part kept between [`lo`] and [`hi`].
+    @inline clamp :: fn(self, lo: Self, hi: Self) -> Self = self.max(lo).min(hi)
+    /// The smaller part.
+    @inline minElement :: fn(self) -> T = self.x.min(self.y)
+    /// The larger part.
+    @inline maxElement :: fn(self) -> T = self.x.max(self.y)
+
+    + :: fn.op(a: Self, b: Self) -> Self = .{ x = a.x + b.x, y = a.y + b.y }
+    - :: fn.op(a: Self, b: Self) -> Self = .{ x = a.x - b.x, y = a.y - b.y }
+    * :: fn.op(a: Self, b: Self) -> Self = .{ x = a.x * b.x, y = a.y * b.y }
+    / :: fn.op(a: Self, b: Self) -> Self = .{ x = a.x / b.x, y = a.y / b.y }
+    * :: fn.op(a: Self, k: T) -> Self = .{ x = a.x * k, y = a.y * k }
+    * :: fn.op(k: T, a: Self) -> Self = .{ x = a.x * k, y = a.y * k }
+    / :: fn.op(a: Self, k: T) -> Self = .{ x = a.x / k, y = a.y / k }
+    - :: fn.op.prefix(a: Self) -> Self = .{ x = -a.x, y = -a.y }
+
+    /// The length.
+    @inline length :: fn(self) -> T where Floating(T) = self.lengthSquared().sqrt()
+    /// The distance to [`o`].
+    @inline distance :: fn(self, o: Self) -> T where Floating(T) = (o - self).length()
+    /// `self` scaled to length 1; the zero vector stays zero.
+    normalize :: fn(self) -> Self where Floating(T) {
+        len := self.length()
+        if len == 0 {
+            return self
+        }
+        return self / len
+    }
+    /// The point between `self` and [`o`] at [`t`] (`0` is `self`, `1` is [`o`]).
+    @inline lerp :: fn(self, o: Self, t: T) -> Self where Floating(T) = .{
+        x = self.x.lerp(o.x, t),
+        y = self.y.lerp(o.y, t),
+    }
+    /// The direction of `self` from the x axis.
+    @inline angle :: fn(self) -> Angle where T == f32 = Angle.atan2(self.y, self.x)
+    /// The unit vector at [`a`] from the x axis.
+    @inline fromAngle :: fn(a: Angle) -> Self where T == f32 = .{ x = a.cos(), y = a.sin() }
+    /// `self` turned by [`a`] (clockwise on a y-down screen).
+    rotate :: fn(self, a: Angle) -> Self where T == f32 {
+        s := a.sin()
+        c := a.cos()
+        return .{ x = self.x * c - self.y * s, y = self.x * s + self.y * c }
+    }
+    /// Each part's absolute value.
+    @inline abs :: fn(self) -> Self where Floating(T) = .{ x = self.x.abs(), y = self.y.abs() }
+    /// Each part rounded down.
+    @inline floor :: fn(self) -> Self where Floating(T) = .{
+        x = self.x.floor(),
+        y = self.y.floor(),
+    }
+    /// Each part rounded up.
+    @inline ceil :: fn(self) -> Self where Floating(T) = .{ x = self.x.ceil(), y = self.y.ceil() }
+    /// Each part rounded to the nearest whole number.
+    @inline round :: fn(self) -> Self where Floating(T) = .{
+        x = self.x.round(),
+        y = self.y.round(),
+    }
+}
+
+extend Vec2($T): PartialEq where PartialEq(T) {
+    @inline eq :: fn(in self, other: in Self) -> bool = self.x == other.x && self.y == other.y
+}
+
+extend Vec2($T): Display where Display(T) {
+    /// Writes `(x, y)`.
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"({self.x}, {self.y})")
+    }
+}
+
+// MARK: Vec3
+
+/// A 3D vector.
+///
+/// ```dark
+/// use std.core.geom.{ Vec3 }
+///
+/// x := Vec3.unitX()
+/// y := Vec3.unitY()
+/// assert(x.cross(y) == Vec3.unitZ())
+/// ```
+@repr(c)
+Vec3 :: struct($T: type = f32) {
+    /// The first part.
+    x: T,
+    /// The second part.
+    y: T,
+    /// The third part.
+    z: T,
+}
+
+extend Vec3($T) {
+    /// `(x, y, z)`.
+    @inline new :: fn(x: T, y: T, z: T) -> Self = .{ x = x, y = y, z = z }
+    /// [`v`] in every part.
+    @inline splat :: fn(v: T) -> Self = .{ x = v, y = v, z = v }
+    /// `(0, 0, 0)`.
+    @inline zero :: fn() -> Self = .{ x = 0, y = 0, z = 0 }
+    /// `(1, 1, 1)`.
+    @inline one :: fn() -> Self = .{ x = 1, y = 1, z = 1 }
+    /// `(1, 0, 0)`.
+    @inline unitX :: fn() -> Self = .{ x = 1, y = 0, z = 0 }
+    /// `(0, 1, 0)`.
+    @inline unitY :: fn() -> Self = .{ x = 0, y = 1, z = 0 }
+    /// `(0, 0, 1)`.
+    @inline unitZ :: fn() -> Self = .{ x = 0, y = 0, z = 1 }
+    /// `(x, y)` and [`z`].
+    @inline fromVec2 :: fn(v: Vec2(T), z: T) -> Self = .{ x = v.x, y = v.y, z = z }
+    /// `(x, y)`, dropping `z`.
+    @inline xy :: fn(self) -> Vec2(T) = .{ x = self.x, y = self.y }
+
+    /// The dot product.
+    @inline dot :: fn(self, o: Self) -> T = self.x * o.x + self.y * o.y + self.z * o.z
+    /// The cross product (right-handed).
+    @inline cross :: fn(self, o: Self) -> Self = .{
+        x = self.y * o.z - self.z * o.y,
+        y = self.z * o.x - self.x * o.z,
+        z = self.x * o.y - self.y * o.x,
+    }
+    /// The squared length.
+    @inline lengthSquared :: fn(self) -> T = self.dot(self)
+    /// The smaller of each part.
+    @inline min :: fn(self, o: Self) -> Self = .{
+        x = self.x.min(o.x),
+        y = self.y.min(o.y),
+        z = self.z.min(o.z),
+    }
+    /// The larger of each part.
+    @inline max :: fn(self, o: Self) -> Self = .{
+        x = self.x.max(o.x),
+        y = self.y.max(o.y),
+        z = self.z.max(o.z),
+    }
+    /// Each part kept between [`lo`] and [`hi`].
+    @inline clamp :: fn(self, lo: Self, hi: Self) -> Self = self.max(lo).min(hi)
+
+    + :: fn.op(a: Self, b: Self) -> Self = .{ x = a.x + b.x, y = a.y + b.y, z = a.z + b.z }
+    - :: fn.op(a: Self, b: Self) -> Self = .{ x = a.x - b.x, y = a.y - b.y, z = a.z - b.z }
+    * :: fn.op(a: Self, b: Self) -> Self = .{ x = a.x * b.x, y = a.y * b.y, z = a.z * b.z }
+    / :: fn.op(a: Self, b: Self) -> Self = .{ x = a.x / b.x, y = a.y / b.y, z = a.z / b.z }
+    * :: fn.op(a: Self, k: T) -> Self = .{ x = a.x * k, y = a.y * k, z = a.z * k }
+    * :: fn.op(k: T, a: Self) -> Self = .{ x = a.x * k, y = a.y * k, z = a.z * k }
+    / :: fn.op(a: Self, k: T) -> Self = .{ x = a.x / k, y = a.y / k, z = a.z / k }
+    - :: fn.op.prefix(a: Self) -> Self = .{ x = -a.x, y = -a.y, z = -a.z }
+
+    /// The length.
+    @inline length :: fn(self) -> T where Floating(T) = self.lengthSquared().sqrt()
+    /// The distance to [`o`].
+    @inline distance :: fn(self, o: Self) -> T where Floating(T) = (o - self).length()
+    /// `self` scaled to length 1; the zero vector stays zero.
+    normalize :: fn(self) -> Self where Floating(T) {
+        len := self.length()
+        if len == 0 {
+            return self
+        }
+        return self / len
+    }
+    /// The point between `self` and [`o`] at [`t`].
+    @inline lerp :: fn(self, o: Self, t: T) -> Self where Floating(T) = .{
+        x = self.x.lerp(o.x, t),
+        y = self.y.lerp(o.y, t),
+        z = self.z.lerp(o.z, t),
+    }
+}
+
+extend Vec3($T): PartialEq where PartialEq(T) {
+    @inline eq :: fn(
+        in self,
+        other: in Self,
+    ) -> bool = self.x == other.x && self.y == other.y && self.z == other.z
+}
+
+extend Vec3($T): Display where Display(T) {
+    /// Writes `(x, y, z)`.
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"({self.x}, {self.y}, {self.z})")
+    }
+}
+
+// MARK: Vec4
+
+/// A 4D vector: homogeneous coordinates, or four values side by side.
+@repr(c)
+Vec4 :: struct($T: type = f32) {
+    /// The first part.
+    x: T,
+    /// The second part.
+    y: T,
+    /// The third part.
+    z: T,
+    /// The fourth part (`1` for a point and `0` for a direction in homogeneous coordinates).
+    w: T,
+}
+
+extend Vec4($T) {
+    /// `(x, y, z, w)`.
+    @inline new :: fn(x: T, y: T, z: T, w: T) -> Self = .{ x = x, y = y, z = z, w = w }
+    /// [`v`] in every part.
+    @inline splat :: fn(v: T) -> Self = .{ x = v, y = v, z = v, w = v }
+    /// `(0, 0, 0, 0)`.
+    @inline zero :: fn() -> Self = .{ x = 0, y = 0, z = 0, w = 0 }
+    /// `(x, y, z)` and [`w`].
+    @inline fromVec3 :: fn(v: Vec3(T), w: T) -> Self = .{ x = v.x, y = v.y, z = v.z, w = w }
+    /// `(x, y, z)`, dropping `w`.
+    @inline xyz :: fn(self) -> Vec3(T) = .{ x = self.x, y = self.y, z = self.z }
+
+    /// The dot product.
+    @inline dot :: fn(
+        self,
+        o: Self,
+    ) -> T = self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w
+
+    + :: fn.op(a: Self, b: Self) -> Self = .{
+        x = a.x + b.x,
+        y = a.y + b.y,
+        z = a.z + b.z,
+        w = a.w + b.w,
+    }
+    - :: fn.op(a: Self, b: Self) -> Self = .{
+        x = a.x - b.x,
+        y = a.y - b.y,
+        z = a.z - b.z,
+        w = a.w - b.w,
+    }
+    * :: fn.op(a: Self, k: T) -> Self = .{ x = a.x * k, y = a.y * k, z = a.z * k, w = a.w * k }
+    * :: fn.op(k: T, a: Self) -> Self = .{ x = a.x * k, y = a.y * k, z = a.z * k, w = a.w * k }
+    - :: fn.op.prefix(a: Self) -> Self = .{ x = -a.x, y = -a.y, z = -a.z, w = -a.w }
+}
+
+extend Vec4($T): PartialEq where PartialEq(T) {
+    @inline eq :: fn(
+        in self,
+        other: in Self,
+    ) -> bool = self.x == other.x && self.y == other.y && self.z == other.z && self.w == other.w
+}
+
+extend Vec4($T): Display where Display(T) {
+    /// Writes `(x, y, z, w)`.
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"({self.x}, {self.y}, {self.z}, {self.w})")
+    }
+}

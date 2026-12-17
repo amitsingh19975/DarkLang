@@ -92,7 +92,10 @@ IoError :: struct {
 extend IoError: PartialEq, Eq {
     /// Returns `true` when both errors have the same kind and raw code.
     @inline
-    eq :: fn(in self, other: in Self) -> bool = self.kindVal == other.kindVal && self.rawVal == other.rawVal
+    eq :: fn(
+        in self,
+        other: in Self,
+    ) -> bool = self.kindVal == other.kindVal && self.rawVal == other.rawVal
 }
 
 extend IoError: Error {
@@ -189,11 +192,12 @@ extend Writer {
     /// > and must uphold the pointer contract expected by [`drainFn`].
     @inline
     @unsafe
+    @borrows(buf)
     fromRaw :: fn(
         buf: Slice(u8),
         ctx: Ptr(u8),
         drainFn: fn.thin(Ptr(u8), Slice(u8), Slice(u8)) -> Result(usize, IoError),
-    ) -> Self from (buf) = Writer.{
+    ) -> Self = Writer.{
         buf = buf,
         end = 0usize,
         ctx = ctx,
@@ -205,7 +209,8 @@ extend Writer {
     /// No bytes of [`dst`] are read before being written; [`Writer.buffered`] always returns the
     /// validly initialized prefix written so far, and writes exceeding `dst.len()` fail with [`IoErrorKind.noSpace`].
     @inline
-    fixed :: fn(dst: out Slice(u8)) -> Self from (dst) = Writer.{
+    @borrows(dst)
+    fixed :: fn(dst: out Slice(u8)) -> Self = Writer.{
         buf = unsafe { dst.sliceUnchecked(0usize, dst.len()) },
         end = 0usize,
         ctx = Ptr(u8).dangling(),
@@ -315,7 +320,9 @@ extend Writer {
             rem := unsafe { data.sliceUnchecked(off, total) }
             avail := self.buf.len() -% self.end
             if rem.len() <= avail {
-                unsafe { copyNonOverlapping(self.buf.asPtr().add(self.end), rem.asPtr(), rem.len()) }
+                unsafe {
+                    copyNonOverlapping(self.buf.asPtr().add(self.end), rem.asPtr(), rem.len())
+                }
                 self.end = self.end +% rem.len()
                 return .ok(())
             }
@@ -440,7 +447,8 @@ extend CountingWriter {
     ///
     /// Remember to call `w.flush()?` so any remaining buffered bytes are counted.
     @inline
-    writer :: fn(inout self, buf: out Slice(u8)) -> Writer from (self, buf) = Writer.{
+    @borrows(self, buf)
+    writer :: fn(inout self, buf: out Slice(u8)) -> Writer = Writer.{
         buf = unsafe { buf.sliceUnchecked(0usize, buf.len()) },
         end = 0usize,
         ctx = Ptr(u64).of(self.totalVal).cast(u8),
@@ -483,11 +491,12 @@ extend Reader {
     /// > and must uphold the pointer contract expected by [`fillFn`].
     @inline
     @unsafe
+    @borrows(buf)
     fromRaw :: fn(
         buf: Slice(u8),
         ctx: Ptr(u8),
         fillFn: fn.thin(Ptr(u8), Slice(u8)) -> Result(usize, IoError),
-    ) -> Self from (buf) = Reader.{
+    ) -> Self = Reader.{
         buf = buf,
         seek = 0usize,
         end = 0usize,
@@ -603,7 +612,8 @@ extend Reader {
     }
 
     /// Reads up to `dst.len()` bytes into [`dst`] and returns the initialized prefix slice (`len == 0` on EOF).
-    read :: fn(inout self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+    @borrows(dst)
+    read :: fn(inout self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) {
         if dst.len() == 0 {
             return .ok(Slice(u8).empty())
         }
@@ -634,7 +644,8 @@ extend Reader {
     /// Reads exactly `dst.len()` bytes into [`dst`] and returns the initialized slice.
     ///
     /// Fails with [`IoErrorKind.unexpectedEof`] on premature EOF.
-    readExact :: fn(inout self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+    @borrows(dst)
+    readExact :: fn(inout self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) {
         off := 0usize
         total := dst.len()
         while off < total {
@@ -653,10 +664,15 @@ extend Reader {
     /// returning `.some(slice)` without the delimiter, or `.none` on clean EOF with 0 bytes read.
     ///
     /// Fails with [`IoErrorKind.noSpace`] if a record exceeds `dst.len()`.
-    readUntil :: fn(inout self, delim: u8, dst: out Slice(u8)) -> Result(Option(Slice(u8)), IoError) from (dst) {
+    @borrows(dst)
+    readUntil :: fn(
+        inout self,
+        delim: u8,
+        dst: out Slice(u8),
+    ) -> Result(Option(Slice(u8)), IoError) {
         written := 0usize
         cap := dst.len()
-        while true {
+        for {
             if self.seek == self.end {
                 if self.buf.len() == 0 {
                     // Unbuffered fallback: byte-at-a-time.
@@ -718,7 +734,11 @@ extend Reader {
     /// Reads one line into [`dst`], stripping trailing `'\n'` and optional `'\r'`.
     ///
     /// Returns `.none` on clean EOF with 0 bytes read, or `.some(line)` (zero heap allocation).
-    readLine :: fn(inout self, dst: out Slice(u8)) -> Result(Option(Slice(u8)), IoError) from (dst) {
+    @borrows(dst)
+    readLine :: fn(
+        inout self,
+        dst: out Slice(u8),
+    ) -> Result(Option(Slice(u8)), IoError) {
         match self.readUntil(10u8, out dst)? {
             .none => return .ok(.none),
             .some(line) => {
@@ -771,7 +791,7 @@ extend Reader {
 /// buffer. Call `w.flush()?` afterwards when all writes are complete.
 copy :: fn(r: inout Reader, w: inout Writer) -> Result(u64, IoError) {
     total := 0u64
-    while true {
+    for {
         avail := r.buffered()
         if avail.len() == 0 {
             if r.buf.len() == 0 {

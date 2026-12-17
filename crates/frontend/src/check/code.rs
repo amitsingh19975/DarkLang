@@ -357,9 +357,22 @@ impl<'a> Checker<'a> {
         let Some(quote_scope) = self.s.sources.get(quote_file).scope.get() else {
             return Err(Visit::Wait(self.declared_key(quote_file)));
         };
+        // the types the caller's typed arguments have: a sibling with no type of its own (`.some(3)` beside an
+        // `Option(i32)`, as `assert(o == .some(3))` splices them) takes the first that fits it
+        let mut sibling_tys: SmallVec<[TypeId; 4]> = SmallVec::new();
+        for (_, ct_val, _) in raw_splices {
+            if let CtValue::Code(code) = ct_val
+                && let CtCode::Node { file, node } = code.as_ref()
+                && *file == self.walk.file
+                && let Ok(Val::Typed(t)) = self.value(*node)
+                && !sibling_tys.contains(&t)
+            {
+                sibling_tys.push(t);
+            }
+        }
         let mut checked_splices = Vec::with_capacity(raw_splices.len());
         for (ins, ct_val, hint_ty) in raw_splices {
-            let splice = self.resolve_splice(call_node, ct_val, *hint_ty, macro_name)?;
+            let splice = self.resolve_splice(call_node, ct_val, *hint_ty, &sibling_tys, macro_name)?;
             checked_splices.push((*ins, splice));
         }
 
@@ -1307,6 +1320,7 @@ impl<'a> Checker<'a> {
         call_node: NodeId,
         val: &CtValue,
         hint_ty: Option<TypeId>,
+        sibling_tys: &[TypeId],
         macro_name: &str,
     ) -> Result<SpliceValue, Visit> {
         match val {
@@ -1323,7 +1337,19 @@ impl<'a> Checker<'a> {
                     {
                         t
                     } else {
-                        self.value(*node).and_then(|v| self.settle(*node, v))?
+                        let v = self.value(*node)?;
+                        match v {
+                            Val::Variant(_) | Val::Member(_) | Val::Struct(_) => {
+                                match sibling_tys.iter().copied().find(|&t| self.fits(v, t)) {
+                                    Some(t) => {
+                                        self.fit(*node, v, t)?;
+                                        t
+                                    }
+                                    None => self.settle(*node, v)?,
+                                }
+                            }
+                            _ => self.settle(*node, v)?,
+                        }
                     };
                     Ok(SpliceValue::CallerNode { node: *node, ty })
                 }

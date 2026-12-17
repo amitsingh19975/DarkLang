@@ -569,7 +569,9 @@ extend $Dst: From(_) where Integer(Dst) || Floating(Dst) {
     from :: fn(value: move $Src) -> Dst where LosslessNumeric(Src, Dst) {
         #if Integer(Src) && Integer(Dst) {
             #if Src.Info.lanes == 1 && !Src.Info.flags.scalable {
-                v: Base(Src) = #if Src == Base(Src) { value } else { builtin.integer.baseValue(value) }
+                v: Base(Src) = #if Src == Base(Src) {
+                    value
+                } else { builtin.integer.baseValue(value) }
                 base: Base(Dst) = #if Base(Src) == Base(Dst) { v } else { v.to(Base(Dst)) }
                 #if Dst == Base(Dst) {
                     return base
@@ -638,11 +640,16 @@ extend $Dst: TryFrom(_) where Integer(Dst) && Dst.Info.lanes == 1 && !Dst.Info.f
     /// For floats, rejects `NaN`, infinities, and out-of-range values before truncating toward zero.
     /// In both cases, verifies `within` range invariants when `Dst != Base(Dst)`.
     @inline
-    tryFrom :: fn(value: move $Src) -> Result(Dst, RangeError) where FallibleInt(Src, Dst) || FallibleFloatToInt(Src, Dst) {
+    tryFrom :: fn(value: move $Src) -> Result(
+        Dst,
+        RangeError,
+    ) where FallibleInt(Src, Dst) || FallibleFloatToInt(Src, Dst) {
         #if Floating(Src) {
             vf: f64 = value.trunc().to(f64)
             lo: f64 = #if Signed(Dst) { -ctPow2f64(Dst.Info.bits - 1) } else { 0.0 }
-            hi: f64 = #if Signed(Dst) { ctPow2f64(Dst.Info.bits - 1) } else { ctPow2f64(Dst.Info.bits) }
+            hi: f64 = #if Signed(Dst) {
+                ctPow2f64(Dst.Info.bits - 1)
+            } else { ctPow2f64(Dst.Info.bits) }
             if !(vf >= lo && vf < hi) {
                 return .err(RangeError.{})
             }

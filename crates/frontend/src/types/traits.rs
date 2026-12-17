@@ -748,10 +748,16 @@ fn eval_where_part(
     }
     let prev_cs = f.call_site_file;
     f.call_site_file = Some(from);
+    let saved_problems = f.problems.len();
     let res = match f.fold(env, w) {
         Ok(CtValue::Bool(b)) => Ok(b),
         Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
-        _ => Ok(false),
+        // a clause the folder can't answer here (one only the compile-time VM runs, asked inside the core library)
+        // doesn't hold: what it reported on the way is no error of the code that asked
+        _ => {
+            f.problems.truncate(saved_problems);
+            Ok(false)
+        }
     };
     f.call_site_file = prev_cs;
     res
@@ -1173,7 +1179,7 @@ fn assoc_member_name(
     let tree = f.s.sources.tree(file);
     loop {
         match tree.kind(n) {
-            K::Paren | K::WithMode | K::WithFrom => n = tree.child(n, 0),
+            K::Paren | K::WithMode => n = tree.child(n, 0),
             _ => break,
         }
     }
@@ -1213,7 +1219,7 @@ fn unify_req_type(
     let tree = s.sources.tree(file);
     loop {
         match tree.kind(pat_node) {
-            K::Paren | K::WithMode | K::WithFrom => pat_node = tree.child(pat_node, 0),
+            K::Paren | K::WithMode => pat_node = tree.child(pat_node, 0),
             _ => break,
         }
     }
@@ -1373,7 +1379,7 @@ fn infer_assoc(
         if req_v_idx.is_none() {
             for &rp in &req_params {
                 let mut ty_node = tree.child(rp, 3);
-                while matches!(tree.kind(ty_node), K::WithFrom | K::WithMode) {
+                while tree.kind(ty_node) == K::WithMode {
                     ty_node = tree.child(ty_node, 0);
                 }
                 if matches!(tree.kind(ty_node), K::Binder | K::Wildcard | K::SomeType)
@@ -2107,7 +2113,7 @@ fn required_sig_inner(
                         continue;
                     }
                     let mut ty = tree.child(p, 3);
-                    while matches!(tree.kind(ty), K::WithFrom | K::WithMode) {
+                    while tree.kind(ty) == K::WithMode {
                         ty = tree.child(ty, 0);
                     }
                     if matches!(tree.kind(ty), K::Binder | K::Wildcard | K::SomeType) {
@@ -2121,7 +2127,7 @@ fn required_sig_inner(
                 K::VariadicParam => {
                     let count_node = tree.child(p, 2);
                     let mut ty = tree.child(p, 4);
-                    while matches!(tree.kind(ty), K::WithFrom | K::WithMode) {
+                    while tree.kind(ty) == K::WithMode {
                         ty = tree.child(ty, 0);
                     }
                     let Some(elem) = fold(f, ty)? else { return Ok(None) };
@@ -2146,7 +2152,7 @@ fn required_sig_inner(
             s.types.unit()
         } else {
             let mut result = result_node;
-            while matches!(tree.kind(result), K::WithFrom | K::WithMode) {
+            while tree.kind(result) == K::WithMode {
                 result = tree.child(result, 0);
             }
             match fold(f, result)? {
@@ -4364,9 +4370,6 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                     return Ok(Err(ObjectSafetyError::GenericMethod(req.name)));
                 }
                 let mut m = super::header::mode(f, of_file, mode_node);
-                if tree.kind(ty_node) == K::WithFrom {
-                    ty_node = tree.child(ty_node, 0);
-                }
                 if tree.kind(ty_node) == K::WithMode {
                     if m == Mode::Default {
                         m = super::header::mode(f, of_file, ty_node);

@@ -1,0 +1,324 @@
+//! Transforms: [`Affine2`] for 2D (translate, scale, rotate, skew) and [`Mat4`] for 3D and projections.
+//!
+//! Both are `f32` and laid out as C does: [`Affine2`] is `CGAffineTransform`'s shape, [`Mat4`] is column major as GPU
+//! shaders read it.
+
+use std.core.base
+use std.core.array.{ FixedArray }
+use std.core.cmp.{ PartialEq }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Display, Format, Writer }
+use std.core.index
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.range
+use.syntax std.core.syntax
+use .angle.{ Angle }
+use .rect.{ Rect }
+use .vec.{ Vec2, Vec3, Vec4 }
+
+// MARK: Affine2
+
+/// A 2D affine transform: `x' = a·x + c·y + tx`, `y' = b·x + d·y + ty`.
+///
+/// `p.then(q)` applies `p` first and `q` after, so transforms read in the order they happen.
+///
+/// ```dark
+/// use std.core.geom.{ Affine2, Angle, Vec2 }
+///
+/// t := Affine2.scale(2, 2).then(Affine2.translate(10, 0))
+/// assert(t.apply(Vec2.new(1, 1)) == Vec2.new(12, 2))
+/// assert((t.invert() ?? Affine2.identity()).apply(Vec2.new(12, 2)) == Vec2.new(1, 1))
+/// ```
+@repr(c)
+Affine2 :: struct {
+    /// How much `x` adds to `x'`.
+    a: f32,
+    /// How much `x` adds to `y'`.
+    b: f32,
+    /// How much `y` adds to `x'`.
+    c: f32,
+    /// How much `y` adds to `y'`.
+    d: f32,
+    /// What is added to `x'`.
+    tx: f32,
+    /// What is added to `y'`.
+    ty: f32,
+}
+
+extend Affine2 {
+    /// The transform that changes nothing.
+    @inline identity :: fn() -> Self = .{ a = 1, b = 0, c = 0, d = 1, tx = 0, ty = 0 }
+    /// A move by (`x`, `y`).
+    @inline translate :: fn(x: f32, y: f32) -> Self = .{
+        a = 1,
+        b = 0,
+        c = 0,
+        d = 1,
+        tx = x,
+        ty = y,
+    }
+    /// A scale by [`sx`] along x and [`sy`] along y, about the origin.
+    @inline scale :: fn(sx: f32, sy: f32) -> Self = .{
+        a = sx,
+        b = 0,
+        c = 0,
+        d = sy,
+        tx = 0,
+        ty = 0,
+    }
+    /// A turn by [`angle`] about the origin (clockwise on a y-down screen).
+    rotate :: fn(angle: Angle) -> Self {
+        s := angle.sin()
+        k := angle.cos()
+        return .{ a = k, b = s, c = -s, d = k, tx = 0, ty = 0 }
+    }
+    /// A skew: x leans by [`x`] and y by [`y`].
+    @inline skew :: fn(x: Angle, y: Angle) -> Self = .{
+        a = 1,
+        b = y.tan(),
+        c = x.tan(),
+        d = 1,
+        tx = 0,
+        ty = 0,
+    }
+
+    /// `self`, then [`next`].
+    @inline then :: fn(self, next: Self) -> Self = .{
+        a = self.a * next.a + self.b * next.c,
+        b = self.a * next.b + self.b * next.d,
+        c = self.c * next.a + self.d * next.c,
+        d = self.c * next.b + self.d * next.d,
+        tx = self.tx * next.a + self.ty * next.c + next.tx,
+        ty = self.tx * next.b + self.ty * next.d + next.ty,
+    }
+    /// `self`, then a move by (`x`, `y`).
+    @inline thenTranslate :: fn(self, x: f32, y: f32) -> Self = self.then(Self.translate(x, y))
+    /// `self`, then a scale.
+    @inline thenScale :: fn(self, sx: f32, sy: f32) -> Self = self.then(Self.scale(sx, sy))
+    /// `self`, then a turn.
+    @inline thenRotate :: fn(self, angle: Angle) -> Self = self.then(Self.rotate(angle))
+
+    /// The determinant: the factor areas are scaled by (negative when the transform mirrors).
+    @inline determinant :: fn(self) -> f32 = self.a * self.d - self.b * self.c
+    /// The transform that undoes `self`, or `.none` when it flattens the plane (determinant `0`).
+    invert :: fn(self) -> Option(Self) {
+        det := self.determinant()
+        if det == 0 {
+            return .none
+        }
+        inv := 1 / det
+        return .some(.{
+            a = self.d * inv,
+            b = -self.b * inv,
+            c = -self.c * inv,
+            d = self.a * inv,
+            tx = (self.c * self.ty - self.d * self.tx) * inv,
+            ty = (self.b * self.tx - self.a * self.ty) * inv,
+        })
+    }
+    /// Whether it changes nothing.
+    @inline isIdentity :: fn(self) -> bool = self.eq(Self.identity())
+
+    /// [`p`] transformed (a point: the move applies).
+    @inline apply :: fn(self, p: Vec2) -> Vec2 = .{
+        x = self.a * p.x + self.c * p.y + self.tx,
+        y = self.b * p.x + self.d * p.y + self.ty,
+    }
+    /// [`v`] transformed as a direction (the move doesn't apply).
+    @inline applyVector :: fn(self, v: Vec2) -> Vec2 = .{
+        x = self.a * v.x + self.c * v.y,
+        y = self.b * v.x + self.d * v.y,
+    }
+    /// The smallest axis-aligned rectangle holding [`r`] transformed.
+    applyRect :: fn(self, r: Rect) -> Rect {
+        p0 := self.apply(r.origin())
+        p1 := self.apply(Vec2.new(r.maxX(), r.y))
+        p2 := self.apply(Vec2.new(r.x, r.maxY()))
+        p3 := self.apply(r.end())
+        lo := p0.min(p1).min(p2.min(p3))
+        hi := p0.max(p1).max(p2.max(p3))
+        return Rect.fromPoints(lo, hi)
+    }
+}
+
+extend Affine2: PartialEq {
+    eq :: fn(in self, o: in Self) -> bool {
+        return self.a == o.a && self.b == o.b && self.c == o.c && self.d == o.d && self.tx == o.tx && self.ty == o.ty
+    }
+}
+
+// MARK: Mat4
+
+/// A 4x4 `f32` matrix, column major: element (row `r`, column `c`) is `m[c * 4 + r]`.
+///
+/// `p.then(q)` applies `p` first and `q` after (the product `q · p`), as [`Affine2.then`] does.
+///
+/// ```dark
+/// use std.core.geom.{ Mat4, Vec3 }
+///
+/// t := Mat4.scale(Vec3.splat(2)).then(Mat4.translate(Vec3.new(1, 0, 0)))
+/// assert(t.applyPoint(Vec3.new(1, 1, 1)) == Vec3.new(3, 2, 2))
+/// ```
+@repr(c)
+Mat4 :: struct {
+    /// The 16 elements, column by column.
+    m: FixedArray(f32, 16),
+}
+
+extend Mat4 {
+    /// The matrix that changes nothing.
+    @inline identity :: fn() -> Self = .{ m = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }
+    /// The matrix of four columns.
+    @inline fromCols :: fn(c0: Vec4, c1: Vec4, c2: Vec4, c3: Vec4) -> Self = .{
+        m = [
+            c0.x,
+            c0.y,
+            c0.z,
+            c0.w,
+            c1.x,
+            c1.y,
+            c1.z,
+            c1.w,
+            c2.x,
+            c2.y,
+            c2.z,
+            c2.w,
+            c3.x,
+            c3.y,
+            c3.z,
+            c3.w,
+        ],
+    }
+    /// A move by [`d`].
+    @inline translate :: fn(d: Vec3) -> Self = .{
+        m = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, d.x, d.y, d.z, 1]
+    }
+    /// A scale by [`s`] along each axis.
+    @inline scale :: fn(s: Vec3) -> Self = .{
+        m = [s.x, 0, 0, 0, 0, s.y, 0, 0, 0, 0, s.z, 0, 0, 0, 0, 1]
+    }
+    /// A turn by [`angle`] about the unit [`axis`] (right-handed).
+    rotate :: fn(axis: Vec3, angle: Angle) -> Self {
+        n := axis.normalize()
+        s := angle.sin()
+        k := angle.cos()
+        t := 1 - k
+        return .{ m = [
+            t * n.x * n.x + k, t * n.x * n.y + s * n.z, t * n.x * n.z - s * n.y, 0,
+            t * n.x * n.y - s * n.z, t * n.y * n.y + k, t * n.y * n.z + s * n.x, 0,
+            t * n.x * n.z + s * n.y, t * n.y * n.z - s * n.x, t * n.z * n.z + k, 0,
+            0, 0, 0, 1,
+        ] }
+    }
+    /// An orthographic projection of the box [`left`]..[`right`], [`bottom`]..[`top`], [`near`]..[`far`] onto clip
+    /// space (x and y in `-1..1`, z in `0..1`, as Metal, Vulkan and WebGPU have it).
+    ortho :: fn(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
+        w := right - left
+        h := top - bottom
+        d := far - near
+        return .{ m = [
+            2 / w, 0, 0, 0,
+            0, 2 / h, 0, 0,
+            0, 0, -1 / d, 0,
+            -(right + left) / w, -(top + bottom) / h, -near / d, 1,
+        ] }
+    }
+    /// A perspective projection: vertical field of view [`fovY`], [`aspect`] (width over height), depth [`near`]..
+    /// [`far`] onto z `0..1`, looking down -z (right-handed).
+    perspective :: fn(fovY: Angle, aspect: f32, near: f32, far: f32) -> Self {
+        f := 1 / (fovY / 2).tan()
+        d := near - far
+        return .{ m = [
+            f / aspect, 0, 0, 0,
+            0, f, 0, 0,
+            0, 0, far / d, -1,
+            0, 0, near * far / d, 0,
+        ] }
+    }
+    /// The view from [`eye`] toward [`target`], with [`up`] pointing up (right-handed: the camera looks down -z).
+    lookAt :: fn(eye: Vec3, target: Vec3, up: Vec3) -> Self {
+        f := (target - eye).normalize()
+        s := f.cross(up).normalize()
+        u := s.cross(f)
+        return .{ m = [
+            s.x, u.x, -f.x, 0,
+            s.y, u.y, -f.y, 0,
+            s.z, u.z, -f.z, 0,
+            -s.dot(eye), -u.dot(eye), f.dot(eye), 1,
+        ] }
+    }
+    /// The 2D transform [`t`] in the xy plane.
+    @inline fromAffine2 :: fn(t: Affine2) -> Self = .{
+        m = [t.a, t.b, 0, 0, t.c, t.d, 0, 0, 0, 0, 1, 0, t.tx, t.ty, 0, 1]
+    }
+
+    /// The element at row [`r`], column [`c`].
+    @inline at :: fn(self, r: usize, c: usize) -> f32 = self.m[c * 4 + r]
+    /// Column [`c`].
+    @inline col :: fn(self, c: usize) -> Vec4 = .{
+        x = self.m[c * 4],
+        y = self.m[c * 4 + 1],
+        z = self.m[c * 4 + 2],
+        w = self.m[c * 4 + 3],
+    }
+    /// Row [`r`].
+    @inline row :: fn(self, r: usize) -> Vec4 = .{
+        x = self.m[r],
+        y = self.m[4 + r],
+        z = self.m[8 + r],
+        w = self.m[12 + r],
+    }
+
+    /// The product `self · o` (`o` applies first).
+    mul :: fn(self, o: Self) -> Self {
+        out := Self.identity()
+        for c in 0..4usize {
+            for r in 0..4usize {
+                out.m[c * 4 + r] = self.row(r).dot(o.col(c))
+            }
+        }
+        return out
+    }
+    /// `self`, then [`next`] (the product `next · self`).
+    @inline then :: fn(self, next: Self) -> Self = next.mul(self)
+    /// Rows and columns swapped.
+    transpose :: fn(self) -> Self = Self.fromCols(
+        self.row(0),
+        self.row(1),
+        self.row(2),
+        self.row(3),
+    )
+
+    /// [`v`] times the matrix (`M · v`).
+    @inline apply :: fn(self, v: Vec4) -> Vec4 = .{
+        x = self.row(0).dot(v),
+        y = self.row(1).dot(v),
+        z = self.row(2).dot(v),
+        w = self.row(3).dot(v),
+    }
+    /// [`p`] transformed as a point (`w = 1`), divided by the result's `w` (what a projection needs).
+    applyPoint :: fn(self, p: Vec3) -> Vec3 {
+        r := self.apply(Vec4.fromVec3(p, 1))
+        if r.w == 0 || r.w == 1 {
+            return r.xyz()
+        }
+        return r.xyz() / r.w
+    }
+    /// [`v`] transformed as a direction (`w = 0`: no move).
+    @inline applyVector :: fn(self, v: Vec3) -> Vec3 = self.apply(Vec4.fromVec3(v, 0)).xyz()
+
+    * :: fn.op(a: Self, b: Self) -> Self = a.mul(b)
+    * :: fn.op(a: Self, v: Vec4) -> Vec4 = a.apply(v)
+}
+
+extend Mat4: PartialEq {
+    eq :: fn(in self, o: in Self) -> bool {
+        for i in 0..16usize {
+            if self.m[i] != o.m[i] {
+                return false
+            }
+        }
+        return true
+    }
+}

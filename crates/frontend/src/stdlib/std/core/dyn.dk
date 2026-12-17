@@ -10,6 +10,7 @@ use .ptr.{ Ptr }
 use .keypath.{ KeyPath, MemberPath }
 use .option.{ Option }
 use .reflection.{ TypeInfo }
+use std.core.fmt.{ Debug, Writer, Format }
 
 /// Opaque marker for the static read-only virtual dispatch table of a concrete type implementing `Tr`.
 ///
@@ -132,7 +133,10 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     /// > Caller must guarantee [`data`] points to a valid, properly aligned value of `T` that outlives this [`Dyn`] handle.
     @inline(.always)
     @unsafe
-    fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self = .{ data = data, vtable = w.vtable() }
+    fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self = .{
+        data = data,
+        vtable = w.vtable(),
+    }
 
     /// Returns the borrowed object's address.
     ///
@@ -149,4 +153,10 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     @inline(.always)
     @unsafe
     dynVTable :: fn(self) -> Ptr(VTable(Tr)) = self.vtable
+}
+
+extend Dyn($Tr): Debug {
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"Dyn({Tr})")
+    }
 }

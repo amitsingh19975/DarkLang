@@ -13,7 +13,7 @@ pub(super) struct LoanScan<'a, 'b> {
     /// For each memory, the loans held of it, so an access looks only at those that could meet it.
     pub(super) by_root: AHashMap<ValueId, RootIndex>,
     /// Where each memory has been given a view, and the memory whose only loans are of that kind.
-    pub(super) holding_at: &'b AHashMap<OpId, AHashSet<ValueId>>,
+    pub(super) holding_at: &'b HoldingAt,
     pub(super) stored_only: AHashSet<ValueId>,
 }
 
@@ -120,19 +120,33 @@ impl LoanScan<'_, '_> {
         for &(r, _) in &d.results {
             live.remove(&r);
         }
+        let name = self.c.module.get_string(d.name);
         // freeing memory does not read what it holds: the views in it are not kept alive by that
-        let dropping = matches!(
-            self.c.module.get_string(d.name),
-            "memref.dealloc" | "memref.leak"
-        );
+        let dropping = matches!(name, "memref.dealloc" | "memref.leak");
+        // a view stored into a whole slot (`memref.store %v, %slot[]`, `%v` holding loans) replaces the view the slot
+        // held: that one is not read again through it, so the slot is not live before the store (a local reassigned,
+        // `v = r.view()`). A value stored through a view (`memref.store %x, %view[]`) uses the view.
+        let overwritten = (name == "memref.store" && d.operands.len() == 2 && self.loans.contains_key(&d.operands[0].value))
+            .then(|| d.operands[1].value);
         for u in d
             .operands
             .iter()
             .chain(d.successors.iter().flat_map(|s| s.args.iter()))
         {
+            if Some(u.value) == overwritten {
+                continue;
+            }
             if self.loans.contains_key(&u.value) && !dropping {
                 live.insert(u.value);
             }
+            // a field of memory that holds views is reached through a pointer into it
+            let memory = place_with(self.loans, self.c.module, self.c.ctx, u.value).0;
+            if memory != u.value && self.stored_only.contains(&memory) && !dropping {
+                live.insert(memory);
+            }
+        }
+        if let Some(slot) = overwritten {
+            live.remove(&slot);
         }
     }
 
@@ -623,7 +637,9 @@ impl LoanScan<'_, '_> {
                         }
                         // memory holds a loan only once a view was put in it
                         if self.stored_only.contains(&h)
-                            && !self.holding_at.get(&op).is_some_and(|s| s.contains(&h))
+                            && !self.holding_at.get(&op).and_then(|held| held.get(&h)).is_some_and(|held| {
+                                held.iter().any(|l| clashing.iter().any(|c| c.root == l.root && c.path == l.path))
+                            })
                         {
                             return false;
                         }

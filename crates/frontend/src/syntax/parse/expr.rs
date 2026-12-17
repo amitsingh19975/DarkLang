@@ -1296,7 +1296,8 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                 ((p.info(i).prefix && !alone) || compound_type_prefix)
                     .then(|| Prefix::new(PREFIX).node(K::Prefix))
             }
-            // `move b`, `inout x` as a value (`f(buf = move b)`); `move {` is a closure
+            // `move b`, `inout x` as a value (`f(buf = move b)`); `move {` is a closure. A mode word glued to what follows
+            // (`out.m[i]`, `out[0]`, `in(x)`) is a name: a marker is a separate word
             Tok::Identifier => {
                 if p.no_brace && p.at_labeled_block(i) {
                     return None;
@@ -1305,6 +1306,7 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                 let mode = p.w.is_mode(w);
                 (mode
                     && p.starts_expr(i + 1)
+                    && !p.glued(i + 1)
                     && !p.newline_before(i + 1)
                     && !(w == p.w.move_ && p.kind_at(i + 1) == Tok::LBrace))
                     .then(|| Prefix::new(PREFIX).node(K::WithMode))

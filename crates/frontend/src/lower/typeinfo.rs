@@ -1650,7 +1650,8 @@ impl<'a> FnCx<'a> {
             .ok_or_else(|| self.not_yet(at, "missing `core.reflection.TypeDetail`"))?;
 
         // Reserve symbol BEFORE recursing so self-referential types terminate cleanly.
-        let sym = format!("ti${}${}", lw.module, lw.type_infos.len());
+        let sym = format!("ti${}${}", lw.module, lw.next_type_info);
+        lw.next_type_info += 1;
         lw.type_infos.insert(target_ty, sym.clone());
 
         let summary = match type_summary(self.s, self.stages, target_ty) {

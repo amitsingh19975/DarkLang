@@ -110,7 +110,8 @@ cstrToStr :: fn(p: Ptr(u8)) -> Result(str, Utf8Error) = str.fromUtf8(cstrToBytes
 /// tiny: [2]u8 = _
 /// assert(writeCStr("hi", out tiny) is .err(e) && e == .bufferTooSmall)
 /// ```
-writeCStr :: fn(s: str, dst: out Slice(u8)) -> Result(Slice(u8), CStrError) from (dst) {
+@borrows(dst)
+writeCStr :: fn(s: str, dst: out Slice(u8)) -> Result(Slice(u8), CStrError) {
     bytes := s.asBytes()
     n := bytes.len()
     if n +% 1 > dst.len() {

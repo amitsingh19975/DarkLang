@@ -69,7 +69,11 @@ extend OpenFlags {
 
     /// Creates or truncates a file for reading and writing (`O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC`).
     @inline
-    createReadWrite :: fn() -> Self = OpenFlags.{ access = .readWrite, create = true, truncate = true }
+    createReadWrite :: fn() -> Self = OpenFlags.{
+        access = .readWrite,
+        create = true,
+        truncate = true,
+    }
 
     /// Atomically creates a brand-new file for writing, failing if it already exists (`O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC`).
     @inline
@@ -119,7 +123,8 @@ extend OpenFlags {
 /// Validates [`path`] (rejecting empty paths, interior NUL bytes, and paths `>= dst.len()`) and
 /// writes a NUL-terminated copy into [`dst`], returning the initialized slice including the NUL byte.
 @private(file)
-writeCStr :: fn(path: str, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
+@borrows(dst)
+writeCStr :: fn(path: str, dst: out Slice(u8)) -> Result(Slice(u8), OsError) {
     bytes := path.asBytes()
     n := bytes.len()
     if n == 0 {
@@ -161,11 +166,15 @@ using #if target().isUnix() && info().linkLibc {
     /// Opens the file at [`path`] with [`flags`] and creation permission [`mode`] (default `0o666` = `438`, masked by umask).
     ///
     /// Retries automatically on `EINTR` and rejects paths containing interior NUL bytes.
-    open :: fn(path: str, flags: OpenFlags = OpenFlags.readOnly(), mode: u32 = 438u32) -> Result(OwnedFd, OsError) {
+    open :: fn(
+        path: str,
+        flags: OpenFlags = OpenFlags.readOnly(),
+        mode: u32 = 438u32,
+    ) -> Result(OwnedFd, OsError) {
         buf: [4096]u8 = _
         cpath := writeCStr(path, out buf)?
         rawFlags := flags.toRawFlags()
-        while true {
+        for {
             fd := unsafe { raw.open(cpath.asPtr(), rawFlags, mode) }
             if fd >= 0 {
                 return .ok(unsafe { OwnedFd.fromRaw(fd) })
@@ -181,11 +190,16 @@ using #if target().isUnix() && info().linkLibc {
     /// Opens [`path`] relative to directory descriptor [`dir`] with [`flags`] and creation permission [`mode`].
     ///
     /// Retries automatically on `EINTR` and rejects paths containing interior NUL bytes.
-    openAt :: fn(dir: BorrowedFd, path: str, flags: OpenFlags = OpenFlags.readOnly(), mode: u32 = 438u32) -> Result(OwnedFd, OsError) {
+    openAt :: fn(
+        dir: BorrowedFd,
+        path: str,
+        flags: OpenFlags = OpenFlags.readOnly(),
+        mode: u32 = 438u32,
+    ) -> Result(OwnedFd, OsError) {
         buf: [4096]u8 = _
         cpath := writeCStr(path, out buf)?
         rawFlags := flags.toRawFlags()
-        while true {
+        for {
             fd := unsafe { raw.openat(dir.raw(), cpath.asPtr(), rawFlags, mode) }
             if fd >= 0 {
                 return .ok(unsafe { OwnedFd.fromRaw(fd) })
@@ -265,7 +279,8 @@ using #if target().isUnix() && info().linkLibc {
     /// Writes the current working directory path into [`dst`] and returns the initialized path slice (excluding NUL).
     ///
     /// Fails with `OsErrorKind.invalidInput` if `dst` is empty, or the OS `ERANGE` error if `dst` is too small.
-    currentDir :: fn(dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
+    @borrows(dst)
+    currentDir :: fn(dst: out Slice(u8)) -> Result(Slice(u8), OsError) {
         if dst.len() == 0 {
             return .err(OsError.ofKind(.invalidInput))
         }

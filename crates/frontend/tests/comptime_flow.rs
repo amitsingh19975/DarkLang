@@ -1413,3 +1413,20 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
 }
+
+#[test]
+fn some_fn_value_closure_comptime_vm_marshaling() {
+    let src = r#"
+makeAdder :: fn(base: i64) -> some fn(i64) -> i64 {
+    return { [move base] |x: i64| x + base }
+}
+
+ADD5 :: makeAdder(5)
+
+main :: fn() -> i64 {
+    return ADD5(37)
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(42));
+}

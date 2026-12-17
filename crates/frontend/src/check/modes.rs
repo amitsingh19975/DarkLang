@@ -493,7 +493,6 @@ impl<'a> Checker<'a> {
         }
         linear.scopes.push(root_scope);
         linear.defers.push(SmallVec::new());
-        self.check_return_region_ambiguity(body);
         self.mode_node(body, &mut state, &mut closures, &mut linear);
         if !state.diverged {
             self.check_out_params_initialized(body, &state);
@@ -1637,43 +1636,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn returns_borrowed_view(&self) -> bool {
-        let mode = self.header.result_mode;
-        let res_ty = self.result();
-        mode == Mode::Inout
-            || (mode == Mode::In
-                && (is_pinned(self.s, res_ty)
-                    || !self.is_copy_in_fn(res_ty)
-                    || crate::lower::types::result_mode_by_ptr(self.s, self.stages, self.header, res_ty, false)))
-            || is_view_type(self.s, res_ty)
-    }
-
-    fn check_return_region_ambiguity(&mut self, body: NodeId) {
-        if !self.returns_borrowed_view() {
-            return;
-        }
-        let res_ty = self.result();
-        if let ResultRegionResolution::Ambiguous(cands) =
-            self.header.resolve_result_regions(self.s, None, Some(res_ty))
-        {
-            let names: Vec<String> = cands
-                .iter()
-                .filter_map(|&idx| self.header.params.get(idx as usize))
-                .map(|p| self.s.stores.identifiers().get(p.name).to_owned())
-                .collect();
-            let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-            let first = names.first().map(String::as_str).unwrap_or("a");
-            let all = names.join(", ");
-            let err = Problem::BadArgMode(format!(
-                "ambiguous return region: returned view could borrow from any of {list}"
-            ))
-            .help(format!(
-                "write `from({first})` or `from({all})` after the return type to name which parameter it borrows from"
-            ));
-            self.mode_error(body, err);
-        }
-    }
-
     fn is_static_view_root(&self, n: NodeId) -> bool {
         let t = self.tree;
         match t.kind(n) {
@@ -1974,7 +1936,7 @@ impl<'a> Checker<'a> {
                             allowed_names.join(", ")
                         ))
                         .help(format!(
-                            "write `from({pname})` or `from({})` after the return type",
+                            "write `@borrows({pname})` or `@borrows({})` on the function",
                             suggestion.join(", ")
                         ));
                         self.mode_error(val_node, err);
@@ -1985,7 +1947,7 @@ impl<'a> Checker<'a> {
                     let err = Problem::BadArgMode(format!(
                         "cannot return view borrowed from parameter `{pname}` when return provenance is not from a parameter"
                     ))
-                    .help(format!("change the return clause to `from({pname})` or return an owned/static value"));
+                    .help(format!("change it to `@borrows({pname})` or return an owned/static value"));
                     self.mode_error(val_node, err);
                 }
                 _ => {}

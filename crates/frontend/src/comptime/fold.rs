@@ -402,6 +402,12 @@ impl<'a> Folder<'a> {
 
     /// `n` as a type: a value that isn't one is a problem.
     pub fn ty(&mut self, env: &Env, n: NodeId) -> Result<TypeId, Stop> {
+        let ty = self.ty_written(env, n)?;
+        self.with_defaults(ty)
+    }
+
+    /// `n` as a type as written: a bare generic stays its constructor.
+    fn ty_written(&mut self, env: &Env, n: NodeId) -> Result<TypeId, Stop> {
         let tree = self.tree(env.file);
         if tree.kind(n) == K::Name
             && let Some(at) = tree.token(n)
@@ -440,6 +446,38 @@ impl<'a> Folder<'a> {
             }
             _ => self.fail(env, n, Problem::NotAType),
         }
+    }
+
+    /// A generic struct, enum or union written bare in a type position (`a: Vec2`) is its default instance (`Vec2(f32)`)
+    /// when every parameter has a default; `Vec2(_)` asks for inference instead. Anything else is returned as it is.
+    /// The defaults are read from the declaration's tree, not its header, so a type that names itself bare in its own
+    /// fields does not wait on itself.
+    pub fn with_defaults(&mut self, ty: TypeId) -> Result<TypeId, Stop> {
+        let Type::Nominal { entity, args } = self.s.types.get(ty) else { return Ok(ty) };
+        if !args.is_empty() {
+            return Ok(ty);
+        }
+        let entity = *entity;
+        let key = (entity, SmallVec::<[CtValue; 2]>::new());
+        if let Some(c) = self.caches.as_deref()
+            && let Some(&t) = c.nominal_inst.get(&key)
+        {
+            return Ok(t);
+        }
+        let Some(defaults) = crate::types::header::param_defaults(self.s, entity) else { return Ok(ty) };
+        let file = self.s.entities.get(entity).file;
+        let mut inner = Env::new(file);
+        let mut values = Vec::with_capacity(defaults.len());
+        for (name, default) in defaults {
+            let v = self.fold(&inner, default)?;
+            inner.bind(name, v.clone());
+            values.push(v);
+        }
+        let t = self.s.types.intern(Type::Nominal { entity, args: values.into() });
+        if let Some(c) = self.caches.as_deref_mut() {
+            c.nominal_inst.insert(key, t);
+        }
+        Ok(t)
     }
 
     /// `n` as a type, or the error type when it can't be one (reported): what a header keeps going with.
@@ -753,6 +791,8 @@ impl<'a> Folder<'a> {
                 self.fail(env, n, Problem::NeedsVm)
             }
             K::Paren => self.fold(env, tree.child(n, 0)),
+            // `unsafe { e }`: its block's value (what it allows is checked, not computed)
+            K::Unsafe => self.fold(env, tree.child(n, 0)),
             K::Suffixed => {
                 let lit = tree.child(n, 0);
                 let suffix = tree.child(n, 1);
@@ -839,7 +879,7 @@ impl<'a> Folder<'a> {
             K::Run => self.fold(env, tree.child(n, 0)),
             K::Unit => Ok(CtValue::Type(self.s.types.unit())),
             // `inout Writer` in a function type: the mode is the parameter's, the type `Writer`
-            K::WithMode | K::WithFrom => self.fold(env, tree.child(n, 0)),
+            K::WithMode => self.fold(env, tree.child(n, 0)),
             K::Tuple => self.tuple_type(env, n),
             K::KeyPath => self.fold_keypath(env, n),
             K::PositionalParam => {
@@ -920,6 +960,77 @@ impl<'a> Folder<'a> {
     /// Folds `n` with an optional expected type (`expected`), resolving implicit enum variants
     /// (`.a` and `.b(args...)`) through parentheses, blocks, `if`/`#if`, and `match` arms.
     pub(crate) fn fold_expected(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<CtValue, Stop> {
+        if let Some(v) = self.fold_float_arith(env, n, expected)? {
+            return Ok(v);
+        }
+        let v = self.fold_expected_raw(env, n, expected)?;
+        // a whole number where a float is expected (`K: f32 : 3`) is that float; the checker allows only exact ones
+        match (expected.map(|t| self.s.types.get(t)), v) {
+            (Some(Type::Float { format, lanes: 1, scalable: false }), CtValue::Int(i)) => {
+                // integer arithmetic folded here (`7 / 2`) would be the integers': the float's arithmetic is the VM's
+                let mut m = n;
+                let tree = self.tree(env.file);
+                while tree.kind(m) == K::Paren {
+                    m = tree.child(m, 0);
+                }
+                if tree.kind(m) == K::Binary {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
+                self.last_expr_ty = expected;
+                Ok(if *format == FloatFormat::F128 { CtValue::Float128(int_to_quad_bits(i)) } else { CtValue::float(i as f64) })
+            }
+            (_, v) => Ok(v),
+        }
+    }
+
+    /// `a op b` where a float is expected (`Y: f64 : 7 / 2`): both sides folded as that float, and the float's arithmetic
+    /// (`3.5`, not the integers' `3`). `None` when it is not such an expression or a side is not a known float.
+    fn fold_float_arith(&mut self, env: &Env, n: NodeId, expected: Option<TypeId>) -> Result<Option<CtValue>, Stop> {
+        let Some(exp) = expected else { return Ok(None) };
+        let Type::Float { format, lanes: 1, scalable: false } = *self.s.types.get(exp) else { return Ok(None) };
+        if format == FloatFormat::F128 {
+            return Ok(None);
+        }
+        let tree = self.tree(env.file);
+        let mut m = n;
+        while tree.kind(m) == K::Paren {
+            m = tree.child(m, 0);
+        }
+        if tree.kind(m) != K::Binary {
+            return Ok(None);
+        }
+        let op = self.tokens(env.file).get_token_text(tree.token(m).expect("an operator"));
+        if !matches!(op.as_ref(), "+" | "-" | "*" | "/" | "%") {
+            return Ok(None);
+        }
+        let (lhs, rhs) = (tree.child(m, 0), tree.child(m, 1));
+        let (CtValue::Float(a), CtValue::Float(b)) = (self.fold_expected(env, lhs, expected)?, self.fold_expected(env, rhs, expected)?)
+        else {
+            return Ok(None);
+        };
+        let (a, b) = (f64::from_bits(a), f64::from_bits(b));
+        let r = match op.as_ref() {
+            "+" => a + b,
+            "-" => a - b,
+            "*" => a * b,
+            "/" => a / b,
+            _ => a % b,
+        };
+        // an `f32` computed in `f64` and rounded once is the `f32` result for these operations (f64 holds 2 * 24 + 2 bits)
+        let r = match format {
+            FloatFormat::F32 => f64::from(r as f32),
+            _ => r,
+        };
+        self.last_expr_ty = expected;
+        Ok(Some(CtValue::float(r)))
+    }
+
+    fn fold_expected_raw(
         &mut self,
         env: &Env,
         n: NodeId,
@@ -1378,16 +1489,18 @@ impl<'a> Folder<'a> {
                 return Ok(None);
             }
         };
-        let CtValue::Type(ct_ty) = callee else {
-            return Ok(None);
+        // the trait as a type (`Nominal`), or as the `fn.trait` a `trait { }` declaration is (`Deref(P).Target`)
+        let tr = match callee {
+            CtValue::Type(ct_ty) => match self.s.types.get(ct_ty) {
+                Type::Nominal { entity, args } if args.is_empty() => *entity,
+                _ => return Ok(None),
+            },
+            CtValue::Function(f) => f,
+            _ => return Ok(None),
         };
-        let Type::Nominal { entity: tr, args } = self.s.types.get(ct_ty) else {
-            return Ok(None);
-        };
-        if !args.is_empty() || !crate::types::traits::is_trait(self.s.entities.get(*tr).kind) {
+        if !crate::types::traits::is_trait(self.s.entities.get(tr).kind) {
             return Ok(None);
         }
-        let tr = *tr;
         let Header::Trait(th) = self.header(tr)? else {
             return Ok(None);
         };
@@ -2234,6 +2347,12 @@ impl<'a> Folder<'a> {
                             && crate::types::traits::is_trait(self.s.entities.get(f).kind)
                         {
                             *v = CtValue::Type(self.s.entities.nominal_type(f, &self.s.types));
+                        }
+                        // a bare generic given as a type argument is its default instance (`Option(Rect)`)
+                        if p.ty == type_ty
+                            && let CtValue::Type(t) = *v
+                        {
+                            *v = CtValue::Type(self.with_defaults(t)?);
                         }
                     }
                     // the parameters left out take their defaults, folded where the type is declared
@@ -4413,6 +4532,22 @@ impl<'a> Folder<'a> {
                 | Type::Unit
                 | Type::Never
                 | Type::Fn { .. } => {}
+                Type::SomeFn { owner, closure, .. } => {
+                    let Some(caps) = self.s.closure_captures.get(&(owner, closure)) else {
+                        let body_key = self.stages.key(UnitId::Entity(owner), EntityStage::Body);
+                        match self.stages.status(body_key) {
+                            (false, false) => return Err(Stop::Wait(body_key)),
+                            _ => return Ok(false),
+                        }
+                    };
+                    let caps = caps.clone();
+                    for cap in caps.iter() {
+                        if !cap.by_val {
+                            return Ok(false);
+                        }
+                        work.push(cap.ty);
+                    }
+                }
                 Type::Within { base, .. } => work.push(base),
                 Type::Tuple { elems, .. } => work.extend(elems.iter().copied()),
                 Type::Array { elem, len } => {
@@ -4888,7 +5023,7 @@ impl<'a> Folder<'a> {
             return None;
         }
         let mut ty = tree.child(param, 3);
-        while matches!(tree.kind(ty), K::WithFrom | K::WithMode) {
+        while tree.kind(ty) == K::WithMode {
             ty = tree.child(ty, 0);
         }
         let choice = self.alternatives(file, ty)?;
@@ -5905,4 +6040,17 @@ fn match_ident_pattern(
         }
     }
     rem.is_empty().then_some(args)
+}
+
+/// The IEEE quad bits of a whole number (exact for every `i128` with at most 113 significant bits, which the checker
+/// requires of a literal written where an `f128` is expected).
+fn int_to_quad_bits(i: i128) -> u128 {
+    if i == 0 {
+        return 0;
+    }
+    let sign = u128::from(i < 0) << 127;
+    let m = i.unsigned_abs();
+    let e = m.ilog2();
+    let frac = if e <= 112 { m << (112 - e) } else { m >> (e - 112) } & ((1u128 << 112) - 1);
+    sign | (u128::from(e + 16383) << 112) | frac
 }

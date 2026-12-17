@@ -150,7 +150,11 @@ vscale :: fn() -> usize {
 // =================================================================================================
 
 @private(file)
-simdScaled :: fn($V: type, $mul: usize, $div: usize) -> type = makeSimdRaw(SimdElem(V), (simdMinLanes(V) * mul) / div, ScalableSimd(V))
+simdScaled :: fn($V: type, $mul: usize, $div: usize) -> type = makeSimdRaw(
+    SimdElem(V),
+    (simdMinLanes(V) * mul) / div,
+    ScalableSimd(V),
+)
 
 @private(file)
 @inline(.always)
@@ -417,7 +421,11 @@ extend $M where SimdMaskType(M) {
 
     /// Lane-wise select: picks each lane from `onTrue` where `self` is `true`, else from `onFalse`.
     @inline(.always)
-    select :: fn(self, onTrue: $V, onFalse: V) -> V where SimdType(V) && V.Info.lanes == Self.Info.lanes && V.Info.flags.scalable == Self.Info.flags.scalable {
+    select :: fn(
+        self,
+        onTrue: $V,
+        onFalse: V,
+    ) -> V where SimdType(V) && V.Info.lanes == Self.Info.lanes && V.Info.flags.scalable == Self.Info.flags.scalable {
         return #ir(!T = V, %t = onTrue, %f = onFalse) {
             %r = arith.select %self, %t, %f : T
             scf.yield %r : T
@@ -605,7 +613,11 @@ extend $V where SimdType(V) {
     /// > Caller must guarantee `i < Self.lanes()`.
     @inline(.always)
     @unsafe
-    withUnchecked :: fn(self, i: usize, value: SimdElem(Self)) -> Self = insertLaneUnchecked(self, i, value)
+    withUnchecked :: fn(
+        self,
+        i: usize,
+        value: SimdElem(Self),
+    ) -> Self = insertLaneUnchecked(self, i, value)
 
     /// Returns a copy of `self` with lane `i` replaced by `value`, trapping if `i >= Self.lanes()`.
     @inline(.always)
@@ -619,7 +631,10 @@ extend $V where SimdType(V) {
     /// Reinterprets the raw bits of `self` as another SIMD vector type of identical total width
     /// (works across fixed vectors like `u8x16 -> u32x4` and scalable vectors like `Simd(f32) -> Simd(u32)`).
     @inline(.always)
-    bitCast :: fn(self, $To: type) -> To where SimdType(To) && simdBits(Self) == simdBits(To) && ScalableSimd(Self) == ScalableSimd(To) {
+    bitCast :: fn(
+        self,
+        $To: type,
+    ) -> To where SimdType(To) && simdBits(Self) == simdBits(To) && ScalableSimd(Self) == ScalableSimd(To) {
         #if Integer(Self) && Integer(To) && Self.Info.bits == To.Info.bits && Self.Info.lanes == To.Info.lanes {
             return #ir(!Dst = To) {
                 scf.yield %self : Dst
@@ -658,7 +673,10 @@ extend $V where SimdType(V) {
     /// Loads `lanes()` contiguous elements from `slice` starting at `offset`, trapping if out of bounds.
     @inline(.always)
     load :: fn(slice: Slice(SimdElem(Self)), offset: usize) -> Self {
-        assert(offset <= slice.len() && slice.len() -% offset >= runtimeLanes(Self), "SIMD slice load out of bounds")
+        assert(
+            offset <= slice.len() && slice.len() -% offset >= runtimeLanes(Self),
+            "SIMD slice load out of bounds",
+        )
         return unsafe { loadVecUnchecked(Self, slice, offset) }
     }
 
@@ -677,7 +695,10 @@ extend $V where SimdType(V) {
     /// Stores `self` into `slice` starting at `offset`, trapping if out of bounds.
     @inline(.always)
     store :: fn(self, slice: inout Slice(SimdElem(Self)), offset: usize) {
-        assert(offset <= slice.len() && slice.len() -% offset >= runtimeLanes(Self), "SIMD slice store out of bounds")
+        assert(
+            offset <= slice.len() && slice.len() -% offset >= runtimeLanes(Self),
+            "SIMD slice store out of bounds",
+        )
         unsafe { self.storeUnchecked(slice, offset) }
     }
 
@@ -930,7 +951,11 @@ extend $V where SimdType(V) {
 
     /// Extracts the even-indexed lanes `[v0, v2, v4, …]` into a half-width vector.
     @inline(.always)
-    deinterleaveEven :: fn(self) -> simdScaled(Self, 1, 2) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
+    deinterleaveEven :: fn(self) -> simdScaled(
+        Self,
+        1,
+        2,
+    ) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
         return #ir(!T = Self, !Half = simdScaled(Self, 1, 2)) {
             %e, %o = vector.deinterleave %self : T -> Half
             scf.yield %e : Half
@@ -939,7 +964,11 @@ extend $V where SimdType(V) {
 
     /// Extracts the odd-indexed lanes `[v1, v3, v5, …]` into a half-width vector.
     @inline(.always)
-    deinterleaveOdd :: fn(self) -> simdScaled(Self, 1, 2) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
+    deinterleaveOdd :: fn(self) -> simdScaled(
+        Self,
+        1,
+        2,
+    ) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
         return #ir(!T = Self, !Half = simdScaled(Self, 1, 2)) {
             %e, %o = vector.deinterleave %self : T -> Half
             scf.yield %o : Half
@@ -948,7 +977,10 @@ extend $V where SimdType(V) {
 
     /// Deinterleaves `self` into `(evenLanes, oddLanes)` half-width vectors.
     @inline(.always)
-    deinterleave :: fn(self) -> (simdScaled(Self, 1, 2), simdScaled(Self, 1, 2)) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
+    deinterleave :: fn(self) -> (
+        simdScaled(Self, 1, 2),
+        simdScaled(Self, 1, 2),
+    ) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
         return (self.deinterleaveEven(), self.deinterleaveOdd())
     }
 
@@ -992,7 +1024,10 @@ extend $V where FixedSimd(V) {
 
     /// Splits `self` into lower and upper half-width fixed vectors.
     @inline
-    split :: fn(self) -> (simdScaled(Self, 1, 2), simdScaled(Self, 1, 2)) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
+    split :: fn(self) -> (
+        simdScaled(Self, 1, 2),
+        simdScaled(Self, 1, 2),
+    ) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
         half := simdMinLanes(Self) / 2
         lo: simdScaled(Self, 1, 2) = zeroVec(simdScaled(Self, 1, 2))
         hi: simdScaled(Self, 1, 2) = zeroVec(simdScaled(Self, 1, 2))

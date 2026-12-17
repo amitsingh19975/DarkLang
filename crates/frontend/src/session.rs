@@ -67,7 +67,6 @@ pub struct BuildBindings {
     pub args: Option<EntityId>,
     pub result: Option<EntityId>,
     pub artifact: Option<EntityId>,
-    pub idle: Option<EntityId>,
 }
 
 /// Compiler bindings for `core.schema` (`Schema`, `FieldSpec`, `Default`, `fieldsOf`, `paramsOf`).
@@ -1279,7 +1278,6 @@ impl Session {
             "Build.Args" => self.well_known.build.args = Some(id),
             "Build.Result" => self.well_known.build.result = Some(id),
             "Build.Artifact" => self.well_known.build.artifact = Some(id),
-            "Build.Idle" => self.well_known.build.idle = Some(id),
             _ => {}
         }
         self.bindings.insert(path, id);

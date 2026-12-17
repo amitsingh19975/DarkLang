@@ -111,7 +111,8 @@ extend TargetQuery {
     }
 
     /// Formats this query as a canonical LLVM target triple (falling back to [`hostTriple`] when `.isHost()`).
-    triple :: fn(self, hostTriple: str) -> String from (self, hostTriple) {
+    @borrows(self, hostTriple)
+    triple :: fn(self, hostTriple: str) -> String {
         if self.isHost() {
             return f"{hostTriple}"
         }
@@ -138,7 +139,8 @@ extend TargetQuery {
 
 extend TargetQuery: Field {
     empty :: fn() -> Self = .{}
-    accept :: fn(inout self, text: str) -> () ! str from (text) {
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
         parsed := TargetQuery.parse(text) ?? { |e| return .err(e) }
         self = parsed
         return .ok(())
@@ -236,7 +238,7 @@ extend Artifact {
         name: str,
         entry: str = "main.dk",
         rootDir: str = ".",
-    ) -> Self from (name, entry, rootDir) = .{
+    ) -> Self = .{
         name,
         kind = .executable,
         rootDir,
@@ -254,7 +256,7 @@ extend Artifact {
         spec: ArtifactSpec,
         defaultRoot: str,
         defaults: CompileOptions,
-    ) -> Self from (spec, defaultRoot, defaults) = .{
+    ) -> Self = .{
         name = spec.name,
         kind = spec.kind,
         rootDir = spec.rootDir.unwrapOr(defaultRoot),
@@ -451,7 +453,8 @@ extend OwnedCLib {
         frameworks = cloneStrSlice(cfg.frameworks),
     }
 
-    toConfig :: fn(in self) -> CLibConfig from (self) = .{
+    @borrows(self)
+    toConfig :: fn(in self) -> CLibConfig = .{
         name = self.name,
         sources = self.sources.asSlice(),
         include = self.include.asSlice(),
@@ -479,7 +482,8 @@ extend OwnedSwiftLib {
         flags = cloneStrSlice(cfg.flags),
     }
 
-    toConfig :: fn(in self) -> SwiftLibConfig from (self) = .{
+    @borrows(self)
+    toConfig :: fn(in self) -> SwiftLibConfig = .{
         name = self.name,
         sources = self.sources.asSlice(),
         frameworks = self.frameworks.asSlice(),
@@ -488,7 +492,7 @@ extend OwnedSwiftLib {
 }
 
 /// Constructs a string [`PackageOption`] for `w.dependency(..., options = [b.opt("a", "test")])`.
-opt :: fn(key: str, value: str) -> PackageOption from (key, value) = .{
+opt :: fn(key: str, value: str) -> PackageOption = .{
     key,
     kind = 0u8,
     textVal = value,
@@ -731,6 +735,7 @@ extend PackageSpec {
     /// `p.addPlugin(...)` plugins and `p.addSyntax(..., prelude = true)` global syntax preludes are enabled.
     /// When `trusted` is `false`, plugins are disabled, syntax preludes are downgraded to explicit `use.syntax`
     /// only, and `permissions` defaults to `[]` unless granular capabilities are explicitly passed.
+    @borrows(name, source, permissions)
     dependency :: fn(
         inout self,
         name: str,
@@ -738,7 +743,7 @@ extend PackageSpec {
         permissions: []Permission = [.all],
         options: []PackageOption = [],
         trusted: bool = true,
-    ) -> DepSpec from (name, source, permissions) {
+    ) -> DepSpec {
         spec := DepSpec.{ name, source, permissions }
         owned := OwnedDep.{
             name,
@@ -758,6 +763,7 @@ extend PackageSpec {
     }
 
     /// Declares (or overrides) a package dependency with options supplied as any concrete struct value.
+    @borrows(name, source, permissions)
     dependencyWith :: fn(
         inout self,
         name: str,
@@ -766,7 +772,7 @@ extend PackageSpec {
         options: O,
         permissions: []Permission = [.all],
         trusted: bool = true,
-    ) -> DepSpec from (name, source, permissions) {
+    ) -> DepSpec {
         spec := DepSpec.{ name, source, permissions }
         opts := Vec(PackageOption).new()
         collectStructOptions(O, options, &opts)
@@ -950,7 +956,7 @@ Workspace :: struct {
 
 extend Workspace {
     /// Creates an empty workspace for the folder named [`folder`].
-    new :: fn(folder: str, hostTarget: str = "") -> Self from (folder, hostTarget) = .{
+    new :: fn(folder: str, hostTarget: str = "") -> Self = .{
         pkg = PackageSpec.new(),
         folder,
         hostTarget,
@@ -1181,6 +1187,7 @@ extend Workspace {
     /// Declares (or overrides) a package dependency importable via `use <name>...` (delegates to [`Workspace.pkg`]).
     ///
     /// When `permissions` is omitted, all capabilities are enabled (`.all`). Pass `permissions = []` to deny all.
+    @borrows(name, source, permissions)
     dependency :: fn(
         inout self,
         name: str,
@@ -1188,7 +1195,7 @@ extend Workspace {
         permissions: []Permission = [.all],
         options: []PackageOption = [],
         trusted: bool = true,
-    ) -> DepSpec from (name, source, permissions) = self.pkg.dependency(
+    ) -> DepSpec = self.pkg.dependency(
         name,
         source,
         permissions,
@@ -1197,6 +1204,7 @@ extend Workspace {
     )
 
     /// Declares (or overrides) a package dependency with options supplied as any concrete struct value.
+    @borrows(name, source, permissions)
     dependencyWith :: fn(
         inout self,
         name: str,
@@ -1205,7 +1213,7 @@ extend Workspace {
         options: O,
         permissions: []Permission = [.all],
         trusted: bool = true,
-    ) -> DepSpec from (name, source, permissions) = self.pkg.dependencyWith(
+    ) -> DepSpec = self.pkg.dependencyWith(
         name,
         source,
         O,
@@ -1787,11 +1795,12 @@ findArtifact :: fn(artifacts: []Artifact, name: str) -> Option(usize) {
 }
 
 /// Computes the final output file path for [`art`] under [`outDir`], honoring [`outOverride`] and `art.outPath`.
+@borrows(art, outDir, outOverride)
 resolveOutPath :: fn(
     art: Artifact,
     outDir: str,
     outOverride: Option(str),
-) -> String from (art, outDir, outOverride) {
+) -> String {
     if outOverride is .some(p) {
         return f"{p}"
     }
@@ -1802,7 +1811,8 @@ resolveOutPath :: fn(
 }
 
 /// Formats a helpful error message listing available executables when [`name`] is not found.
-unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from (name, artifacts) {
+@borrows(name, artifacts)
+unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String {
     msg := f"there is no executable `{name}`"
     if artifacts.len() > 0 {
         msg.pushStr(": ")
@@ -1817,7 +1827,7 @@ unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from (n
 }
 
 /// Extracts the basename stem of a `.dk` file path (e.g. `"src/foo.dk"` -> `"foo"`).
-fileStem :: fn(path: str) -> str from (path) {
+fileStem :: fn(path: str) -> str {
     bytes := path.asBytes()
     start: usize = 0
     for i in 0..bytes.len() {
@@ -1830,7 +1840,8 @@ fileStem :: fn(path: str) -> str from (path) {
 }
 
 @private
-joinPath :: fn(dir: str, file: str) -> String from (dir, file) {
+@borrows(dir, file)
+joinPath :: fn(dir: str, file: str) -> String {
     if dir.isEmpty() || dir == "." {
         return f"{file}"
     }

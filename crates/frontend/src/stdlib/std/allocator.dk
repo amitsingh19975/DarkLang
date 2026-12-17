@@ -36,7 +36,13 @@ Allocator :: trait {
     /// Resizes owned block [`buf`] to [`newSize`] bytes (in place if possible, else moving).
     ///
     /// Returns `(buf, succeeded)`; on failure the original owned block is returned unchanged.
-    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool)
+    resize :: fn(
+        inout self,
+        buf: move []u8,
+        newSize: usize,
+        align: Align,
+        at: Loc = #loc,
+    ) -> move ([]u8, bool)
 
     /// Frees owned block [`buf`] previously allocated with [`align`].
     free :: fn(inout self, buf: move []u8, align: Align)
@@ -154,7 +160,12 @@ extend Dyn(Allocator) {
 
     /// Alias for `alloc(T, n, at)`: allocates an uninitialized slice `[]T` of [`n`] elements.
     @inline
-    allocSlice :: fn(inout self, $T: type, n: usize, at: Loc = #loc) -> move Option([]T) = self.alloc(T, n, at)
+    allocSlice :: fn(
+        inout self,
+        $T: type,
+        n: usize,
+        at: Loc = #loc,
+    ) -> move Option([]T) = self.alloc(T, n, at)
 
     /// Alias for `free(buf)`: frees a typed slice `[]T`.
     ///
@@ -165,7 +176,13 @@ extend Dyn(Allocator) {
     freeSlice :: fn(inout self, buf: move Slice($T)) = self.free(buf)
 
     /// Fallback resize helper for allocators without in-place growth: allocates, copies, and frees [`buf`].
-    resizeByCopy :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc) -> move ([]u8, bool) {
+    resizeByCopy :: fn(
+        inout self,
+        buf: move []u8,
+        newSize: usize,
+        align: Align,
+        at: Loc,
+    ) -> move ([]u8, bool) {
         if self.alloc(newSize, align, at) is .some(dst) {
             n := if buf.len() < newSize { buf.len() } else { newSize }
             if n > 0 {
@@ -287,7 +304,12 @@ extend $A where Allocator(A) {
 
     /// Alias for `alloc(T, n, at)`: allocates an uninitialized slice `[]T` of [`n`] elements.
     @inline
-    allocSlice :: fn(inout self, $T: type, n: usize, at: Loc = #loc) -> move Option([]T) = self.alloc(T, n, at)
+    allocSlice :: fn(
+        inout self,
+        $T: type,
+        n: usize,
+        at: Loc = #loc,
+    ) -> move Option([]T) = self.alloc(T, n, at)
 
     /// Alias for `free(buf)`: frees a typed slice `[]T`.
     ///
@@ -319,7 +341,13 @@ extend HeapAllocator: Allocator {
 
     /// Resizes [`buf`] to [`newSize`] bytes via the runtime heap.
     @inline(.always)
-    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) {
+    resize :: fn(
+        inout self,
+        buf: move []u8,
+        newSize: usize,
+        align: Align,
+        at: Loc = #loc,
+    ) -> move ([]u8, bool) {
         _ = (align, at)
         grown: []u8 = #ir(%b = buf, %n = newSize) {
             %m = memref.realloc %b(%n) {unchecked} : memref<?xi8> to memref<?xi8>

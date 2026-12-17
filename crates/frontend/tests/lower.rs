@@ -1020,12 +1020,11 @@ main :: fn() -> i64 {
         "expected unknown-name error (E259) when calling suffix `f` as a regular function, got:\n{report_call}"
     );
 
-    // Unsuffixed integer literals still cannot silently coerce to `f32`.
+    // An unsuffixed whole number fits `f32` when `f32` holds it exactly; one it can't hold is an error, not a rounding.
     let (_, report_unsuffixed) = lowered_reporting("main :: fn() -> f32 = 2\n");
-    assert!(
-        report_unsuffixed.contains("E270"),
-        "expected type mismatch for unsuffixed int in f32 position, got:\n{report_unsuffixed}"
-    );
+    assert!(report_unsuffixed.is_empty(), "a whole number fits an `f32`, got:\n{report_unsuffixed}");
+    let (_, report_inexact) = lowered_reporting("main :: fn() -> f32 = 16777217\n");
+    assert!(report_inexact.contains("E273"), "2^24 + 1 is not an `f32`, got:\n{report_inexact}");
 }
 
 /// A trait in a parameter's place is a bound satisfied structurally (Rust-like traits with no `impl`): `+ :: fn.op(a: Add,
@@ -5917,33 +5916,34 @@ main :: fn() -> i64 {
     buf: [80]u8 = unsafe { mem.zeroed([80]u8) }
     sl: Slice(u8) = buf
     unsafe { mem.writeBytes(sl.asPtr(), 0x61u8, 80) }
+    // a view of `buf` lives only for its call: `buf` is written between the checks
     // Surrogate at offset 66 (in 2nd block)
     buf[66] = 0xEDu8; buf[67] = 0xA0u8; buf[68] = 0x80u8
-    if !checkBadUtf8(sl, 66, .some(1)) { return 18 }
+    if !checkBadUtf8(buf.asSlice(), 66, .some(1)) { return 18 }
     // Overlong 2-byte at offset 66
     buf[66] = 0xC0u8; buf[67] = 0xAFu8; buf[68] = 0x61u8
-    if !checkBadUtf8(sl, 66, .some(1)) { return 19 }
+    if !checkBadUtf8(buf.asSlice(), 66, .some(1)) { return 19 }
     // Overlong 3-byte at offset 66
     buf[66] = 0xE0u8; buf[67] = 0x80u8; buf[68] = 0xAFu8
-    if !checkBadUtf8(sl, 66, .some(1)) { return 20 }
+    if !checkBadUtf8(buf.asSlice(), 66, .some(1)) { return 20 }
     // Overlong 4-byte at offset 66
     buf[66] = 0xF0u8; buf[67] = 0x80u8; buf[68] = 0x80u8; buf[69] = 0xAFu8
-    if !checkBadUtf8(sl, 66, .some(1)) { return 21 }
+    if !checkBadUtf8(buf.asSlice(), 66, .some(1)) { return 21 }
     // > U+10FFFF at offset 66
     buf[66] = 0xF4u8; buf[67] = 0x90u8; buf[68] = 0x80u8; buf[69] = 0x80u8
-    if !checkBadUtf8(sl, 66, .some(1)) { return 22 }
+    if !checkBadUtf8(buf.asSlice(), 66, .some(1)) { return 22 }
     // Stray continuation at offset 66
     buf[66] = 0x80u8; buf[67] = 0x61u8; buf[68] = 0x61u8; buf[69] = 0x61u8
-    if !checkBadUtf8(sl, 66, .some(1)) { return 23 }
+    if !checkBadUtf8(buf.asSlice(), 66, .some(1)) { return 23 }
     // Truncated 3-byte sequence at the very end (offset 78..80)
     buf[66] = 0x61u8; buf[78] = 0xE2u8; buf[79] = 0x82u8
-    if !checkBadUtf8(sl, 78, .none) { return 24 }
+    if !checkBadUtf8(buf.asSlice(), 78, .none) { return 24 }
     // Truncated 2-byte lead at exact 16B boundary (len = 16, byte 15 = 0xC2)
     b16: [16]u8 = unsafe { mem.zeroed([16]u8) }
     s16: Slice(u8) = b16
     unsafe { mem.writeBytes(s16.asPtr(), 0x61u8, 16) }
     b16[15] = 0xC2u8
-    if !checkBadUtf8(s16, 15, .none) { return 25 }
+    if !checkBadUtf8(b16.asSlice(), 15, .none) { return 25 }
 
     // 5. Bulk UTF-16 & UTF-32 round-trip codecs across ASCII, 2B, 3B, and Mixed 1-4B
     u16Buf: [256]u16 = unsafe { mem.zeroed([256]u16) }

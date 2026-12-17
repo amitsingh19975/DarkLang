@@ -50,7 +50,13 @@ extend Requires($T) {
     /// Requires a method with receiver `self`, name [`name`], and signature [`sig`].
     ///
     /// Appears in a `dyn` vtable unless [`static`] is `true`. Set [`unsafe`] to `true` to accept `@unsafe` witnesses.
-    @compiler(Requires.method) method :: fn(self, name: str, sig: type, static: bool = false, unsafe: bool = false)
+    @compiler(Requires.method) method :: fn(
+        self,
+        name: str,
+        sig: type,
+        static: bool = false,
+        unsafe: bool = false,
+    )
     /// Requires an associated function without a `self` receiver.
     @compiler(Requires.function) function :: fn(self, name: str, sig: type)
     /// Requires a struct field named [`name`] with type [`ty`].

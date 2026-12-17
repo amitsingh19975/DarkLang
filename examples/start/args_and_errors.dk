@@ -28,6 +28,7 @@ parse :: fn(text: str) -> i64 ! str {
 }
 
 main :: fn(init: Init) -> i32 ! str {
+    println(f"{init=:#?}");
     if init.args.len() != 3 {
         return .err("give two whole numbers to add")
     }
@@ -35,6 +36,6 @@ main :: fn(init: Init) -> i32 ! str {
     b := parse(init.args.get(2) ?? "")?
     // an environment variable, if the caller set one
     label := init.env.get("LABEL") ?? "sum"
-    println(f"{label}: {a + b}")
+    println(f"{label}: {a} + {b} = {a + b}")
     return .ok(0)
 }

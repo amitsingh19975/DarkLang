@@ -51,7 +51,10 @@ Result :: enum($T: type, $E: type) {
 /// Unwraps a [`Result.ok`] value, or converts the [`Result.err`] via [`From`] and propagates
 /// it directly to the caller when the caller returns `Result(_, E2)` with `From(E2, E)`.
 @inline
-? :: fn.op(res: move Result($T, $E), @caller ret: Return(Result($U, $E2))) -> T where E != E2 && From(E2, E) {
+? :: fn.op(
+    res: move Result($T, $E),
+    @caller ret: Return(Result($U, $E2)),
+) -> T where E != E2 && From(E2, E) {
     match res {
         .ok(v) => return v,
         .err(e) => return@ret .err(E2.from(e)),

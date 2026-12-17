@@ -1380,7 +1380,7 @@ extend str {
     /// Returns `.some(subslice)` if `start..end` is in bounds and on UTF-8 char boundaries, else `.none`.
     @inline
     @pure
-    get :: fn(in self, start: usize, end: usize) -> Option(str) from (self) {
+    get :: fn(in self, start: usize, end: usize) -> Option(str) {
         if start <= end && end <= self.bytes.len() && self.isCharBoundary(start) && self.isCharBoundary(end) {
             return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, end)) })
         }
@@ -1414,7 +1414,7 @@ extend str {
     /// ```
     @inline
     @pure
-    splitAtChecked :: fn(in self, mid: usize) -> Option((str, str)) from (self) {
+    splitAtChecked :: fn(in self, mid: usize) -> Option((str, str)) {
         n := self.bytes.len()
         if mid > n || !self.isCharBoundary(mid) {
             return .none
@@ -1437,7 +1437,7 @@ extend str {
     /// ```
     @inline
     @pure
-    splitOnce :: fn(in self, pat: in str) -> Option((str, str)) from (self) {
+    splitOnce :: fn(in self, pat: in str) -> Option((str, str)) {
         if self.find(pat) is .some(idx) {
             after := idx +% pat.bytes.len()
             return .some((
@@ -1459,7 +1459,7 @@ extend str {
     /// ```
     @inline
     @pure
-    rsplitOnce :: fn(in self, pat: in str) -> Option((str, str)) from (self) {
+    rsplitOnce :: fn(in self, pat: in str) -> Option((str, str)) {
         if self.rfind(pat) is .some(idx) {
             after := idx +% pat.bytes.len()
             return .some((
@@ -1480,7 +1480,7 @@ extend str {
     /// assert("host:8080".splitOnceByte(b':') is .some(p) && p.0 == "host" && p.1 == "8080")
     /// ```
     @inline
-    splitOnceByte :: fn(in self, byte: u8) -> Option((str, str)) from (self) {
+    splitOnceByte :: fn(in self, byte: u8) -> Option((str, str)) {
         assert(byte < 0x80u8, "splitOnceByte delimiter must be an ASCII byte (< 0x80)")
         if mem.findByte(self.bytes, byte) is .some(idx) {
             return .some((
@@ -1605,7 +1605,7 @@ extend str {
     /// ```
     @inline
     @pure
-    trimStartMatches :: fn(in self, pat: str) -> str from (self) {
+    trimStartMatches :: fn(in self, pat: str) -> str {
         m := pat.bytes.len()
         if m == 0 {
             return self
@@ -1627,7 +1627,7 @@ extend str {
     /// ```
     @inline
     @pure
-    trimEndMatches :: fn(in self, pat: str) -> str from (self) {
+    trimEndMatches :: fn(in self, pat: str) -> str {
         m := pat.bytes.len()
         if m == 0 {
             return self
@@ -1648,7 +1648,7 @@ extend str {
     /// ```
     @inline
     @pure
-    trimMatches :: fn(in self, pat: str) -> str from (self) =
+    trimMatches :: fn(in self, pat: str) -> str =
         self.trimStartMatches(pat).trimEndMatches(pat)
 
     /// Returns `true` if this string begins with [`pat`].
@@ -1677,7 +1677,7 @@ extend str {
     /// Returns the remainder after removing prefix [`pat`], or `.none` if `self` does not start with [`pat`].
     @inline
     @pure
-    stripPrefix :: fn(in self, pat: in str) -> Option(str) from (self) {
+    stripPrefix :: fn(in self, pat: in str) -> Option(str) {
         if self.startsWith(pat) {
             return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(pat.bytes.len(), self.bytes.len())) })
         }
@@ -1687,7 +1687,7 @@ extend str {
     /// Returns the remainder after removing suffix [`pat`], or `.none` if `self` does not end with [`pat`].
     @inline
     @pure
-    stripSuffix :: fn(in self, pat: in str) -> Option(str) from (self) {
+    stripSuffix :: fn(in self, pat: in str) -> Option(str) {
         if self.endsWith(pat) {
             return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, self.bytes.len() -% pat.bytes.len())) })
         }
@@ -1802,7 +1802,8 @@ extend str {
 
     /// Returns an iterator over substrings separated by [`pat`].
     @inline
-    split :: fn(in self, pat: in str) -> Split from (self, pat) = .{
+    @borrows(self, pat)
+    split :: fn(in self, pat: in str) -> Split = .{
         rem = self.bytes,
         pat = pat.bytes,
         finished = false,

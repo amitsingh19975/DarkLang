@@ -477,6 +477,24 @@ impl<'a> Checker<'a> {
                     {
                         let e = ids[0];
                         let ty = s.entities.nominal_type(e, &s.types);
+                        // a generic whose parameters all have defaults, written bare, is its default instance:
+                        // `Vec2.zero()` is `Vec2(f32).zero()`
+                        if crate::types::header::param_defaults(s, e).is_some() {
+                            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                            let inst = match folder.with_defaults(ty) {
+                                Ok(t) => t,
+                                Err(Stop::Wait(k)) => return Visit::Wait(k),
+                                Err(_) => return Visit::Error,
+                            };
+                            let statics = match self.methods(inst, name) {
+                                Ok(m) => m,
+                                Err(v) => return v,
+                            };
+                            if !statics.is_empty() {
+                                let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+                                return self.overload_methods(n, CalleeDesc::Static(base, name), &statics, &args);
+                            }
+                        }
                         // a static member: `Point.origin()`
                         let statics = match self.methods(ty, name) {
                             Ok(m) => m,
@@ -798,6 +816,19 @@ impl<'a> Checker<'a> {
             Some(Err(v)) => return v,
             None => SmallVec::new(),
         };
+        // a generic body's binder (`self: A` in `extend $A where Allocator(A)`) answered only by blanket extensions: its
+        // bound's own requirement of that name is not among them, so the instance, which sees both, picks (by result too)
+        if self.instance.is_none()
+            && receiver.is_some_and(|r| matches!(s.types.get(r), Type::Param { .. }))
+            && !methods.is_empty()
+            && methods.iter().all(|m| {
+                s.entities.get(m.f).owner.is_some_and(|x| {
+                    matches!(s.entities.header(x), Some(Header::Extension { target, .. }) if matches!(s.types.get(*target), Type::Param { .. }))
+                })
+            })
+        {
+            return Visit::Done(s.types.deferred());
+        }
         // Auto-deref through `Deref` / `UnsafeDeref` (own methods win first, then step through target's methods).
         if methods.is_empty()
             && let Some(recv_ty) = receiver
@@ -1569,6 +1600,11 @@ impl<'a> Checker<'a> {
                 }
                 _ => Err(Visit::Error),
             },
+            // a `next` whose result a generic body's binders decide (`IterRef(T)` under `where Iterator(T)`): the element
+            // is each instance's
+            _ if next == self.s.types.deferred() || matches!(self.s.types.get(next), Type::Param { .. }) => {
+                Ok(self.s.types.deferred())
+            }
             _ => {
                 let (ty, gives) = (self.ty_name(ty), self.ty_name(next));
                 self.problem(subject, Problem::NotIterable(ty).help(format!("its `next` gives `{gives}`, not an `Option`")))

@@ -89,7 +89,8 @@ FixedWriter :: struct {
 extend FixedWriter {
     /// Creates a [`FixedWriter`] backed by caller-supplied buffer [`dst`].
     @inline
-    fromBuf :: fn(dst: out Slice(u8)) -> Self from (dst) {
+    @borrows(dst)
+    fromBuf :: fn(dst: out Slice(u8)) -> Self {
         return .{
             buf = unsafe { dst.sliceUnchecked(0usize, dst.len()) },
             len = 0,
@@ -184,7 +185,8 @@ extend CountingWriter: Writer {
 /// Formats interpolated [`Text`] [`t`] directly into buffer [`dst`] without allocating.
 ///
 /// Returns `.some(s)` referencing the formatted UTF-8 prefix if it fit completely, or `.none` on overflow.
-bufPrint :: fn(dst: out Slice(u8), t: Text) -> Option(str) from (dst) {
+@borrows(dst)
+bufPrint :: fn(dst: out Slice(u8), t: Text) -> Option(str) {
     fw := FixedWriter.fromBuf(out dst)
     t.writeTo(&fw)
     if fw.isTruncated() {
@@ -240,7 +242,8 @@ Style :: enum: u8 {
     upperExp,
 }
 
-/// Parsed format specification (`[fill][align][sign][#][0][width][,][.precision][type]`).
+/// Parsed format specification (`[fill][align][sign][#][0][width][,][.precision][type]`), where `[type]` is a style
+/// letter or a word the type reads ([`custom`][`Format.custom`]).
 @compiler(Fmt.Format)
 Format :: struct {
     /// Presentation [`Style`].
@@ -263,6 +266,9 @@ Format :: struct {
     width: Option(usize) = .none,
     /// Optional numeric precision or maximum string length.
     precision: Option(usize) = .none,
+    /// A word in the `[type]` slot that is no built-in style, for the type to read: `{a:deg}` gives `"deg"`,
+    /// `{a:.2rad}` gives `"rad"` (with precision 2). Empty when none is written; a type that reads none ignores it.
+    custom: str = "",
 }
 
 // =====================================================================================================================

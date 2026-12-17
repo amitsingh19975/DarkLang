@@ -62,7 +62,7 @@ extend BinaryHeap($T) where PartialOrd(T) {
 
     /// Borrows the underlying heap array in arbitrary heap order.
     @inline
-    asSlice :: fn(in self) -> []T from (self) = self.data.asSlice()
+    asSlice :: fn(in self) -> []T = self.data.asSlice()
 
     /// Returns a copy of the greatest element in the heap, or `.none` if empty ($O(1)$).
     @inline

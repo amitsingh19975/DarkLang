@@ -728,16 +728,9 @@ impl Checks<'_> {
         }
     }
 
-    pub(super) fn function(&self, f: OpId, out: &mut Vec<rep::Report>) {
+    /// What each value of the function `f` is and what it holds.
+    pub(super) fn flow_of(&self, f: OpId, entry: BlockId, sig: &Sig) -> Flow {
         let module = self.module;
-        let data = module.op(f);
-        let [region] = data.regions.as_slice() else {
-            return;
-        };
-        let blocks: Vec<BlockId> = module.region(*region).blocks.to_vec();
-        let Some(&entry) = blocks.first() else { return };
-        let sig = self.sigs.get(&f).cloned().unwrap_or_default();
-
         // where each value is used, for telling a view that is only read from one that is written
         let mut uses: AHashMap<ValueId, Vec<(OpId, Option<usize>)>> = AHashMap::new();
         for op in ops_under(module, f) {
@@ -1217,6 +1210,22 @@ impl Checks<'_> {
                             }
                             flow.set_loans(r, Some(container), held);
                         }
+                        "llvm.load" => {
+                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first())
+                                && self.is_view_ty(module.value(r).ty, 0)
+                            {
+                                let memory = flow.place(module, self.ctx, u.value).0;
+                                let held: Loans = flow
+                                    .loans
+                                    .get(&memory)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|(k, _)| k.starts_with('@'))
+                                    .map(|(_, l)| (String::new(), l.clone()))
+                                    .collect();
+                                flow.set_loans(r, None, held);
+                            }
+                        }
                         // a view stored in memory: the memory holds its loan for as long as it lives
                         "memref.store" => {
                             let operands: Vec<ValueId> =
@@ -1285,6 +1294,12 @@ impl Checks<'_> {
                         }
                         _ => {}
                     }
+                    if matches!(module.get_string(d.name), "llvm.store" | "func.call") {
+                        for (memory, brought) in self.stored_views(op, &flow.kinds, &flow.loans) {
+                            let merged = brought.into_iter().map(|l| ("@".to_owned(), l)).collect();
+                            flow.set_loans(memory, None, merged);
+                        }
+                    }
                     for succ in &d.successors {
                         for (arg, used) in module.block(succ.block).args.iter().zip(&succ.args) {
                             if let Some(&k) = flow.kinds.get(&used.value) {
@@ -1309,6 +1324,130 @@ impl Checks<'_> {
                 }
             }
         }
+        flow
+    }
+
+    /// Whether a value of `ty` is a view or holds one (a raw pointer is not: nothing is promised of it).
+    pub(super) fn is_view_ty(&self, ty: TypeId, depth: u32) -> bool {
+        match self.ctx.get_type(ty.base()) {
+            Some(Type::Memref { .. }) => true,
+            _ => {
+                depth < 16
+                    && fields_of(self.module, self.ctx, ty)
+                        .is_some_and(|(_, fields)| fields.iter().any(|(_, t)| self.is_view_ty(*t, depth + 1)))
+            }
+        }
+    }
+
+    /// The loans memory takes on when `v` is put in it: those `v` holds, or one on what it is a view of.
+    pub(super) fn brought(
+        &self,
+        kinds: &AHashMap<ValueId, Kind>,
+        loans: &AHashMap<ValueId, Loans>,
+        v: ValueId,
+    ) -> Vec<Loan> {
+        if !self.is_view_ty(self.module.value(v).ty, 0) {
+            return Vec::new();
+        }
+        match loans.get(&v) {
+            Some(held) => held.iter().map(|(_, l)| l.clone()).collect(),
+            None => match kinds.get(&v) {
+                Some(&k @ (Kind::Borrowed | Kind::Exclusive)) => {
+                    let (root, path) = place_with(loans, self.module, self.ctx, v);
+                    vec![Loan {
+                        root,
+                        path,
+                        exclusive: k == Kind::Exclusive,
+                    }]
+                }
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    /// The views `op` puts in memory it is given: each memory with the loans it takes on. A store
+    /// through a pointer does, and a call whose callee keeps one argument in another.
+    pub(super) fn stored_views(
+        &self,
+        op: OpId,
+        kinds: &AHashMap<ValueId, Kind>,
+        loans: &AHashMap<ValueId, Loans>,
+    ) -> Vec<(ValueId, Vec<Loan>)> {
+        let module = self.module;
+        let d = module.op(op);
+        let pairs: Vec<(usize, usize)> = match module.get_string(d.name) {
+            "llvm.store" => vec![(1, 0)],
+            "func.call" => match self.callee_op(op) {
+                Some(callee) => self.flows(callee).to_vec(),
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let mut found = Vec::new();
+        for (into, from) in pairs {
+            let (Some(to), Some(u)) = (d.operands.get(into), d.operands.get(from)) else {
+                continue;
+            };
+            let memory = place_with(loans, module, self.ctx, to.value).0;
+            let mut brought = self.brought(kinds, loans, u.value);
+            // a loan on a slot that a buffer goes through is not a view of the slot's own storage
+            brought.retain(|l| l.root != memory && !self.container_of_buffers(module.value(l.root).ty));
+            if !brought.is_empty() {
+                found.push((memory, brought));
+            }
+        }
+        found
+    }
+
+    /// Which parameters of `f` are stored into the memory another is: `(into, from)`. A function that
+    /// calls itself is taken to store nothing through that call.
+    pub(super) fn flows(&self, f: OpId) -> std::rc::Rc<Vec<(usize, usize)>> {
+        if let Some(found) = self.summaries.borrow().get(&f) {
+            return found.clone();
+        }
+        self.summaries.borrow_mut().insert(f, Default::default());
+        let module = self.module;
+        let mut found = Vec::new();
+        let entry = match module.op(f).regions.as_slice() {
+            [region] => module.region(*region).blocks.first().copied(),
+            _ => None,
+        };
+        if let (Some(entry), Some(sig)) = (entry, self.sigs.get(&f))
+            && sig.params.iter().any(|m| matches!(m, Some(Mode::Mut | Mode::Out)))
+        {
+            let args = &module.block(entry).args;
+            let flow = self.flow_of(f, entry, sig);
+            for (into, arg) in args.iter().enumerate() {
+                if !matches!(sig.params.get(into), Some(Some(Mode::Mut | Mode::Out))) {
+                    continue;
+                }
+                for (key, l) in flow.loans.get(arg).into_iter().flatten() {
+                    if let Some(from) = args.iter().position(|a| *a == l.root)
+                        && from != into
+                        && key.starts_with('@')
+                        && !found.contains(&(into, from))
+                    {
+                        found.push((into, from));
+                    }
+                }
+            }
+        }
+        let found = std::rc::Rc::new(found);
+        self.summaries.borrow_mut().insert(f, found.clone());
+        found
+    }
+
+    pub(super) fn function(&self, f: OpId, out: &mut Vec<rep::Report>) {
+        let module = self.module;
+        let data = module.op(f);
+        let [region] = data.regions.as_slice() else {
+            return;
+        };
+        let blocks: Vec<BlockId> = module.region(*region).blocks.to_vec();
+        let Some(&entry) = blocks.first() else { return };
+        let sig = self.sigs.get(&f).cloned().unwrap_or_default();
+
+        let flow = self.flow_of(f, entry, &sig);
         let Flow {
             kinds,
             leaves,
@@ -1405,7 +1544,7 @@ impl Checks<'_> {
         origin: &AHashMap<ValueId, (PassLoc, rep::Origin)>,
         sig: &Sig,
         params: &[ValueId],
-        holding_at: &AHashMap<OpId, AHashSet<ValueId>>,
+        holding_at: &HoldingAt,
         out: &mut Vec<rep::Report>,
     ) {
         // nothing to hold against anything, and no result that says what it is a view of

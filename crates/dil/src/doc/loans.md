@@ -1,0 +1,179 @@
+# Loans: one model for views, projections and allocator regions
+
+Status: design, agreed. The build order and what is done are at the end; update it as steps land.
+
+## 1. The problem
+
+A borrow today lasts one call, or lives in a `Slice`, an `Option(in T)` or a projection. A user struct can't hold one, so
+`IterRef { ptr: Ptr(T) }` exists, and users with the same need reach for raw `Ptr` and `unsafe`. A result may borrow from one
+source only. An arena that dies before the containers made in it is not reported.
+
+## 2. The model
+
+- A **loan** is a shared or exclusive borrow of a place, made at a program point.
+- An **origin** is the set of loans a value holds. It is never written in a function body.
+- A loan is live while anything whose origin holds it may still be used (found by control flow, in the IR).
+- A conflicting access to a place with a live loan is an error (E176).
+
+Views, projections, closures that borrow, coroutines that hold a borrow across a yield and arena-backed containers are all the
+same thing: values with a non-empty origin.
+
+There are no lifetime names and no reference types.
+
+## 3. Surface
+
+| write | meaning |
+|---|---|
+| `src: in C`, `src: inout C` (a field) | the field borrows; the struct is a view type |
+| `@borrows(a, b)` | what the result borrows from; only where it can't be inferred |
+| `@borrows(.static)` | immortal data |
+| `@loans(keep)` | the call mutates the place and old loans of it stay valid |
+| `@loans(end)` | the call ends every loan of the place |
+| `@loans(end, since = m)` | the call ends the loans of the place made after `m` |
+| nothing | `inout`/`move` ends the loans of what the body touches (inferred) |
+
+`@borrows` replaces the `from(...)` clause.
+
+### View types
+
+```text
+Iter :: struct($T: type) { src: in Slice(T), pos: usize }
+
+extend Vec($T) {
+    iter :: fn(self) -> Iter(T) = .{ src = self.asSlice(), pos = 0 }
+}
+```
+
+A struct, enum, tuple or container that holds a view is a view. A view may be a local, an argument, a result or part of another
+view. It may not be stored where it can outlive what it borrows: a global, owned heap data that outlives the source, another
+thread, or across a suspension outside a structured scope.
+
+### Inference
+
+A function with a body needs no annotation. The IR pass computes which parameters' loans (the hidden context among them) reach
+the result and the `inout` parameters, and callers use that summary. A result may borrow from several parameters.
+
+`@borrows` is needed only where there is no body to read: `@extern` and `@compiler` declarations, trait method requirements,
+`fn` types, and a recursion the fixpoint can't settle. Absent there, a result borrows from `self`, else from every borrowed
+parameter. Written on a function with a body, it is a limit: borrowing more than it names is an error.
+
+### Passing arguments
+
+- A named value whose last use is an argument to a `move` parameter is moved; `move x` may still be written. A later use is an
+  error that names the call.
+- An `in` parameter never takes ownership, whatever the caller does with the value next.
+- `&x` stays the marker for `inout` and `out`.
+
+### Subtyping and flows
+
+There are no lifetime names, so subtyping is a rule about origins (sets of loans): a value may be used where a value with a
+larger origin is expected. `.static` is the empty set, so a literal or constant array fits everywhere; the compiler gives it
+that origin where it is made, with no annotation.
+
+- Through a shared (`in`) path an origin may grow (covariant): the holder just takes on more loans.
+- Through an exclusive (`inout`, `out`) path what the callee stores flows back to the caller (invariant). A summary
+  records, per `inout` parameter, which other parameters flow into it, and the call adds their loans to the argument.
+- A flow into a place that outlives the source is an error.
+
+The summary is read from the body, not guessed from the signature: assuming every view parameter is kept would reject
+`writer.write(s)`, which only copies.
+
+**Known holes (flows are not built).** Both compile today and read freed memory:
+
+```text
+put :: fn(h: inout Holder, s: str) { h.v = s }
+
+leak :: fn(h: inout Holder) {
+    owned := String.from("short-lived text")
+    put(h, owned.view())          // must be an error: h outlives owned
+}
+
+main :: fn() {
+    h := Holder.{ v = "static" }
+    owned := String.from("short-lived text")
+    put(&h, owned.view())
+    owned.push('x')               // must be E176: h still borrows owned
+    println(h.v)
+}
+```
+
+## 4. Allocators and regions
+
+The context is a hidden `in` parameter, so what is allocated through `context.allocator` has the allocator's origin.
+
+- The default heap allocator's origin is `.static`: nothing is restricted.
+- `context.allocator = &arena` is a loan of `arena`. What is allocated while it is in force holds that loan, and can't leave the
+  arena's scope.
+- Pushing a value with an origin into a container gives the container that origin too.
+- A value crosses threads only if its origin is within `.static`.
+- A copy made with another allocator (`s.clone(alloc = heap)`) takes that allocator's origin.
+
+Allocators say what their operations do to loans, in the language:
+
+```text
+TempAllocator :: struct { buf: Slice(u8), top: usize }
+Mark :: struct: ~Copy { top: usize }
+
+extend TempAllocator {
+    @loans(keep)
+    @borrows(self)
+    alloc :: fn(inout self, size: usize, align: usize) -> Ptr(u8)
+
+    @loans(keep)
+    mark :: fn(inout self) -> Mark
+
+    @loans(end, since = m)
+    release :: fn(inout self, m: move Mark)
+
+    @loans(end)
+    reset :: fn(inout self)
+}
+```
+
+```text
+m := context.temp.mark()
+defer context.temp.release(m)
+s := "{x}{y}"                 // made after m: using it after the release is an error
+```
+
+The attributes are written on the trait methods too, so a call through `Dyn(Allocator)` keeps their meaning.
+
+### `keep` and `since`
+
+- `@loans(keep)` is a claim the compiler does not check: the mutation never moves or frees what an existing loan points at.
+  Writing it is the explicit choice. An author who wants callers gated adds `@unsafe`. A wrong `keep` is a use after free.
+- `end` and `end, since` only restrict, so they need no trust.
+- A mark remembers the place it was made from: releasing it on another allocator is an error.
+- "Made after `m`" means **may** have been made after it. It is a forward dataflow: at the call that makes `m` the set is empty,
+  every new loan of the place joins it, sets are unioned where control flow meets (loop back edges too), and `release(m)` ends
+  the set.
+
+## 5. IR
+
+- An origin is the region set of `holds`. A result may name several regions.
+- A function summary records, per parameter, what reaches the results and outputs, and which fields an `inout` parameter's
+  body mutates.
+- `@borrows` is `holds` on a result. `@loans` is an attribute on the function (copied to the `func.call` when the callee is not
+  known) that `passes/ownership/loans.rs` reads.
+- Loans are tracked per field path (`self.buf` apart from `self.count`). This is internal; the source never names it.
+
+## 6. Build order
+
+1. Multi-region results and function summaries. **Partly done.** The IR already took several regions; the front end now
+   gives a result with no `self` and no `@borrows` every borrowed parameter. Inferring a narrower set from the body is
+   **not started**.
+2. Flow summaries (section 3, "Subtyping and flows"): a soundness fix, to be done next. **Not started.**
+   `@loans` and per-field mutation summaries in the loans pass. **Not started.**
+3. Borrowed fields in the front end; `IterRef` removed. **Not started.** (`@borrows` has replaced `from`: **done**.)
+4. Escape checks: owned data, globals, threads. **Not started.**
+5. Context and allocator origins; `std/context.dk` and `std/allocator.dk` updated. **Not started.** Blocked on a
+   decision: `Allocator.alloc` returns an owned `move []u8`, and an owned value can't carry a loan today, so `reset` and
+   `rewind` have nothing to conflict with. The library already has `TempAllocator` with `mark`/`rewind`/`reset`
+   (`context.tempAllocator`), which are the names to use in place of section 4's `release` and `context.temp`.
+
+## 7. Open questions
+
+- A local container of views: allowed from the start, or later?
+- Exported functions: keep the summary inferred, or ask for `@borrows` there?
+- Where does `context.temp` reset by default: only explicitly, or also per task?
+- Arena values that cross a C boundary: unchecked, as raw pointers are?

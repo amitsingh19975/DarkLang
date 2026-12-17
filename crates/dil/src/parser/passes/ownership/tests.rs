@@ -2810,6 +2810,38 @@ fn loan_conflict_and_slot_take_diagnostics_use_correct_grammar() {
     assert!(!ok && report.contains("cannot be taken out of its slot"), "{report}");
 }
 
+/// A local slot reassigned (`v = r.view()`): the store replaces the view it held, so writing the buffer before the new
+/// view is stored is no conflict. Reading the old view back through the slot after the write still is.
+#[test]
+fn a_slot_overwritten_with_a_new_view_ends_the_loan_of_the_old_one() {
+    const V: &str = "memref<2xi32, strided<[1], offset: ?>>";
+    let body = |reassign: bool| {
+        format!(
+            "func.func @f(%buf: memref<4xi32> {{mut}}) -> i32 {{\n \
+             %c0 = arith.constant 0 : index\n \
+             %one = arith.constant 1 : i32\n \
+             %slot = memref.alloca() : memref<{V}>\n \
+             %v = memref.subview %buf[0][2][1] : memref<4xi32> to {V}\n \
+             memref.store %v, %slot[] : memref<{V}>\n \
+             %a = memref.load %slot[] : memref<{V}>\n \
+             %x = memref.load %a[%c0] : {V}\n \
+             memref.store %one, %buf[%c0] : memref<4xi32>\n \
+             {}\
+             %b = memref.load %slot[] : memref<{V}>\n \
+             %y = memref.load %b[%c0] : {V}\n \
+             %r = arith.addi %x, %y : i32\n \
+             func.return %r : i32\n}}",
+            if reassign {
+                format!("%w = memref.subview %buf[0][2][1] : memref<4xi32> to {V}\n memref.store %w, %slot[] : memref<{V}>\n ")
+            } else {
+                String::new()
+            }
+        )
+    };
+    ok(&body(true));
+    fails(&body(false), "E176");
+}
+
 #[test]
 fn putting_an_exclusive_buffer_into_two_struct_fields_is_rejected() {
     // Putting a `{mut}` parameter into two fields of one struct without `{borrow}` would allow

@@ -87,6 +87,8 @@ fn run(
         ct_quotes: Vec::new(),
         ct_token_quotes: Vec::new(),
         ct_interps: Vec::new(),
+        const_args: Vec::new(),
+        inst_consts: s.entities.instance_of(e).map_or_else(Vec::new, |of| of.const_binders.to_vec()),
         local_consts: Vec::new(),
         loop_hints: Vec::new(),
         parallel_reduces: SmallVec::new(),
@@ -179,6 +181,7 @@ fn run(
         ct_quotes: d.ct_quotes,
         ct_token_quotes: d.ct_token_quotes,
         ct_interps: d.ct_interps,
+        const_args: d.const_args,
         local_consts: d.local_consts.into_boxed_slice(),
         loop_hints: d.loop_hints.into_boxed_slice(),
         root,
@@ -333,6 +336,9 @@ pub(super) struct Desugarer<'a> {
     pub(super) ct_token_quotes: Vec<core::CtTokenQuoteData>,
     /// Compile-time interpolated strings `f"..."` defined inside this body.
     pub(super) ct_interps: Vec<core::CtInterpData>,
+    pub(super) const_args: Vec<CtValue>,
+    /// This instance's `$` arguments by parameter index (`InstanceOf.const_binders`): what a read of one is.
+    pub(super) inst_consts: Vec<(u16, CtValue)>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
     pub(super) local_consts: Vec<(IdentifierId, NodeId, TypeId)>,
     /// Sparse loop optimization hints recorded for `for`/`while` nodes with `with .{ ... }`.

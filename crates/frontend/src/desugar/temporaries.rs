@@ -138,6 +138,19 @@ impl Desugarer<'_> {
         }
     }
 
+    /// Whether `n` reads a value that is someone's already: a name, a field, an element, `p.*`, or a call that gives
+    /// a place.
+    pub(super) fn reads_a_place(&self, n: NodeId) -> bool {
+        let t = self.tree;
+        match t.kind(n) {
+            K::Paren => self.reads_a_place(t.child(n, 0)),
+            K::Name | K::Member | K::Index => true,
+            K::Postfix => self.ident(n) == Some(self.s.common.dot_star),
+            K::Call => self.called(n).is_some_and(|h| !gives_a_value(h)),
+            _ => false,
+        }
+    }
+
     /// Whether the value `a` given to a variant is the variant's alone: a new one, a local or a `move` parameter (which
     /// this moves), or nothing that is ever freed. A field, an element or a borrowed parameter is still its owner's.
     fn is_taken(&self, a: NodeId) -> bool {

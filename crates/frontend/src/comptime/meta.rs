@@ -268,7 +268,6 @@ pub fn verify_struct_schemas(s: &Session, stages: &Stages) -> Result<(), Stop> {
     check_plain(wk.build.args, &["raw"])?;
     check_plain(wk.build.artifact, &["path", "target", "size"])?;
     check_plain(wk.build.result, &["ok", "artifacts", "errors", "workspace"])?;
-    check_plain(wk.build.idle, &["missing"])?;
     check_plain(wk.meta.package, &["name", "path", "license", "grants", "usedAt"])?;
     check_plain(wk.meta.declared, &["decl", "code"])?;
     check_plain(wk.meta.lowered, &["decl", "ir"])?;

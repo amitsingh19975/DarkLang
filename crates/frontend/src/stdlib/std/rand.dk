@@ -39,7 +39,8 @@ extend RandError: PartialEq, Eq {
 }
 
 /// Fills [`dst`] with cryptographically secure random bytes from the operating system and returns the initialized slice.
-fillOsRandom :: fn(dst: out Slice(u8)) -> Result(Slice(u8), RandError) from (dst) {
+@borrows(dst)
+fillOsRandom :: fn(dst: out Slice(u8)) -> Result(Slice(u8), RandError) {
     n := dst.len()
     if n == 0usize {
         return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
@@ -104,7 +105,8 @@ extend OsRng {
 
     /// Fills [`dst`] with cryptographically secure random bytes, surfacing any OS failure.
     @inline
-    tryFillBytes :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), RandError) from (dst) = fillOsRandom(out dst)
+    @borrows(dst)
+    tryFillBytes :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), RandError) = fillOsRandom(out dst)
 }
 
 // =================================================================================================
@@ -142,7 +144,8 @@ extend OsRng {
     }
 
     /// Fills [`dst`] directly from OS cryptographic entropy and returns the initialized slice.
-    fillBytes :: fn(inout self, dst: out Slice(u8)) -> Slice(u8) from (dst) {
+    @borrows(dst)
+    fillBytes :: fn(inout self, dst: out Slice(u8)) -> Slice(u8) {
         _ = fillOsRandom(out dst)
         return unsafe { dst.sliceUnchecked(0usize, dst.len()) }
     }
@@ -155,7 +158,8 @@ extend $R where Rng(R) {
     nextU32 :: fn(inout self) -> u32 = (self.nextU64() >> 32u64).to(u32, .wrap)
 
     /// Fills [`dst`] with random bytes (8 bytes per `nextU64` call) and returns the initialized slice.
-    fillBytes :: fn(inout self, dst: out Slice(u8)) -> Slice(u8) from (dst) {
+    @borrows(dst)
+    fillBytes :: fn(inout self, dst: out Slice(u8)) -> Slice(u8) {
         n := dst.len()
         p := dst.asPtr()
         off: usize = 0usize

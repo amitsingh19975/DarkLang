@@ -209,7 +209,8 @@ extend Styled: Display {
 }
 
 /// Wraps [`text`] in a [`Styled`] value for `f"..."` interpolation.
-styled :: fn(text: str, style: Style, level: ColorLevel = .truecolor) -> Styled from (text) = .{
+@borrows(text)
+styled :: fn(text: str, style: Style, level: ColorLevel = .truecolor) -> Styled = .{
     text,
     style,
     level,
@@ -1035,7 +1036,8 @@ detectUnicode :: fn() -> bool {
 }
 
 @private
-readEnv :: fn(name: str, outBuf: out []u8) -> Option(str) from (outBuf) {
+@borrows(outBuf)
+readEnv :: fn(name: str, outBuf: out []u8) -> Option(str) {
     nameBuf: [64]u8 = _
     cbytes := match writeCStr(name, out nameBuf) {
         .ok(b) => b,

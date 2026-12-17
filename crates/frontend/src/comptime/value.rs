@@ -756,6 +756,8 @@ pub enum CtValue {
     Diag(Box<CtDiag>),
     /// A DIL VM fat function pointer (`{ fn_ptr, env_ptr }`) passed across a comptime VM host boundary.
     VmFn { fn_ptr: usize, env_ptr: usize },
+    /// A concrete value-closure (`some fn(...) -> ...`), carrying its `Type::SomeFn` [`TypeId`] and captured field values.
+    SomeFn { ty: TypeId, env: Arc<[CtValue]> },
     /// Raw storage bytes of a compile-time `union` value, carrying its nominal [`TypeId`].
     Union { ty: TypeId, bytes: Arc<[u8]> },
 }

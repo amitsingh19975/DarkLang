@@ -663,7 +663,8 @@ fn transfer_block_backward(
                 let src = Key(operands[0], Vec::new());
                 must_write.retain(|k| !alias.may_alias_buffer(k, &src));
             }
-            "func.call" => {
+            // through a value or by name, a call reads only what it can reach
+            "func.call" | "func.call_indirect" => {
                 must_write.retain(|k| call_cannot_read(&alias, alias.root(k.0), &operands));
             }
             _ => {
@@ -1218,7 +1219,9 @@ fn block(
                 }
                 facts.retain(|(k, _)| !alias.may_alias_buffer(k, &dst));
             }
-            "func.call" => {
+            // an indirect call has no callee name: it is an unknown call, which still cannot reach a local nothing
+            // lent or kept
+            "func.call" | "func.call_indirect" => {
                 let callee = callee_name(module, ctx, op);
                 if let Some(c) = callee.filter(|c| pure.contains(c)) {
                     // the same call again, with nothing written in between, has the same results
@@ -1345,6 +1348,21 @@ mod tests {
             .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
+    }
+
+    #[test]
+    fn a_local_that_does_not_escape_is_known_across_an_indirect_call() {
+        let text = after(
+            "func.func @f(%g: () -> (), %x: i32) -> i32 {
+               %c1 = arith.constant 1 : i64
+               %p = llvm.alloca %c1 x i32 : (i64) -> !llvm.ptr
+               llvm.store %x, %p : i32, !llvm.ptr
+               func.call_indirect %g() : () -> ()
+               %v = llvm.load %p : !llvm.ptr -> i32
+               func.return %v : i32
+             }",
+        );
+        assert_eq!(count(&text, "llvm.load"), 0, "{text}");
     }
 
     #[test]

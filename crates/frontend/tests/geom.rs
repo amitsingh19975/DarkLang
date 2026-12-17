@@ -1,0 +1,166 @@
+//! Runtime tests for `std.core.geom`: vectors, sizes, rectangles, insets, transforms, angles, and the custom format
+//! words a type reads from `Format.custom` (`{a:rad}`).
+
+use dark_lang_diagnostics::consumer::StringConsumer;
+use dark_lang_dil::vm::{Value, Vm};
+use dark_lang_frontend::ids::EntityId;
+use dark_lang_frontend::lower::lower;
+use dark_lang_frontend::sched::Outcome;
+use dark_lang_frontend::session::Frontend;
+use dark_lang_frontend::units::entity::EntityKind;
+use dark_lang_frontend::units::{FileStage, UnitId};
+use dark_lang_frontend::workspace::Workspace;
+
+fn run_main(src: &str) -> Result<Value, String> {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    fe.session.build.info_level = dark_lang_frontend::workspace::InfoLevel::Full;
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    fe.add_dir(
+        std_pkg,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+    )
+    .expect("std");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    let key = fe.key(UnitId::File(file), FileStage::Imported);
+    assert!(matches!(fe.run(&[key]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.map(|n| fe.session.stores.identifiers().get(n)) == Some("main")
+        })
+        .expect("main function");
+    let lowered = lower(&mut fe, &[main]);
+    let diags = consumer.take();
+    let lowered = match lowered {
+        Ok(p) => p,
+        Err(e) => return Err(format!("lower error: {e}\n{diags}")),
+    };
+    if !diags.is_empty() {
+        return Err(format!("diagnostics:\n{diags}"));
+    }
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).map_err(|e| format!("loads: {e}"))?;
+    vm.call(&lowered.roots[0].1, &[])
+        .map_err(|e| format!("vm error: {e}"))
+}
+
+#[test]
+fn vectors_add_scale_measure_and_turn() {
+    let src = r#"
+use std.core.geom.{ Vec2, Vec3, Vec4, Angle }
+main :: fn() -> i64 {
+    a: Vec2 = .{ x = 3, y = 4 }
+    assert(a.length() == 5 && a.lengthSquared() == 25)
+    assert(a + Vec2.one() == Vec2.new(4, 5) && a - a == Vec2.zero())
+    assert(a * 2 == Vec2.new(6, 8) && 2 * a == a * 2 && a / 2 == Vec2.new(1.5, 2) && -a == Vec2.new(-3, -4))
+    assert(a * Vec2.new(2, 3) == Vec2.new(6, 12))
+    assert(a.normalize() == Vec2.new(0.6, 0.8) && Vec2.zero().normalize() == Vec2.zero())
+    assert(a.dot(Vec2.unitX()) == 3 && Vec2.unitX().cross(Vec2.unitY()) == 1 && Vec2.unitX().perp() == Vec2.unitY())
+    assert(a.lerp(Vec2.zero(), 0.5) == Vec2.new(1.5, 2) && a.distance(Vec2.zero()) == 5)
+    assert(a.clamp(Vec2.zero(), Vec2.splat(3.5)) == Vec2.new(3, 3.5) && a.maxElement() == 4)
+    assert(Vec2.unitX().rotate(Angle.deg(90)).round() == Vec2.unitY())
+    assert((Vec2.fromAngle(Angle.deg(90)) - Vec2.unitY()).length() < 0.000001)
+    assert(Vec2.new(-1.5, 2.5).floor() == Vec2.new(-2, 2) && Vec2.new(-1.5, 2.5).abs() == Vec2.new(1.5, 2.5))
+
+    i := Vec2(i32).new(1, 2)
+    assert(i + i == Vec2(i32).new(2, 4) && i.dot(i) == 5 && i * 3 == Vec2(i32).new(3, 6))
+
+    assert(Vec3.unitX().cross(Vec3.unitY()) == Vec3.unitZ() && Vec3.new(1, 2, 2).length() == 3)
+    assert(Vec3.fromVec2(a, 1).xy() == a)
+    q := Vec4.new(1, 2, 3, 4)
+    assert(q.dot(q) == 30 && Vec4.fromVec3(Vec3.one(), 0).xyz() == Vec3.one())
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn rectangles_measure_hit_test_intersect_and_split() {
+    let src = r#"
+use std.core.geom.{ Vec2, Size, Rect, Insets }
+main :: fn() -> i64 {
+    r: Rect = .{ x = 10, y = 20, w = 100, h = 50 }
+    assert(r.maxX() == 110 && r.maxY() == 70 && r.center() == Vec2.new(60, 45) && r.area() == 5000)
+    assert(r.origin() == Vec2.new(10, 20) && r.size() == Size.new(100, 50) && r.end() == Vec2.new(110, 70))
+    assert(r.contains(Vec2.new(10, 20)) && !r.contains(Vec2.new(110, 20)))
+    assert(r.intersect(Rect.new(100, 0, 50, 50)) == .some(Rect.new(100, 20, 10, 30)))
+    assert(r.intersect(Rect.new(110, 20, 5, 5)) == .none && !r.intersects(Rect.new(110, 20, 5, 5)))
+    assert(r.union(Rect.new(0, 0, 5, 5)) == Rect.new(0, 0, 110, 70))
+    assert(r.containsRect(r.shrink(1)) && !r.shrink(1).containsRect(r))
+    assert(r.offset(Vec2.new(1, 2)) == Rect.new(11, 22, 100, 50) && r.grow(5) == Rect.new(5, 15, 110, 60))
+
+    pad := Insets.symmetric(h = 8, v = 4)
+    assert(pad.horizontal() == 16 && pad.vertical() == 8 && pad.size() == Size.new(16, 8))
+    assert(r.inset(pad) == Rect.new(18, 24, 84, 42) && r.inset(pad).outset(pad) == r)
+
+    s := r.splitLeft(30)
+    assert(s.head == Rect.new(10, 20, 30, 50) && s.rest == Rect.new(40, 20, 70, 50))
+    t := r.splitTop(80)
+    assert(t.head == r && t.rest.isEmpty())
+
+    assert(Rect.fromPoints(Vec2.new(5, 5), Vec2.new(1, 2)) == Rect.new(1, 2, 4, 3))
+    assert(Rect.centered(Vec2.zero(), Size.square(2)) == Rect.new(-1, -1, 2, 2))
+    assert(Rect.new(0.5, 0.5, 1, 1).roundOut() == Rect.new(0, 0, 2, 2))
+
+    p := Rect(i32).new(0, 0, 7, 9)
+    assert(p.center() == Vec2(i32).new(3, 4) && Size(i32).new(4, 3).area() == 12)
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn transforms_compose_invert_and_project() {
+    let src = r#"
+use std.core.geom.{ Vec2, Vec3, Vec4, Rect, Affine2, Mat4, Angle }
+near :: fn(a: Vec3, b: Vec3) -> bool = (a - b).length() < 0.00001
+main :: fn() -> i64 {
+    t := Affine2.scale(2, 2).then(Affine2.translate(10, 0))
+    assert(t.apply(Vec2.new(1, 1)) == Vec2.new(12, 2) && t.applyVector(Vec2.new(1, 1)) == Vec2.new(2, 2))
+    inv := t.invert() ?? Affine2.identity()
+    assert(inv.apply(Vec2.new(12, 2)) == Vec2.new(1, 1) && t.then(inv).isIdentity())
+    assert(Affine2.scale(0, 1).invert() == .none && t.determinant() == 4)
+    assert(Affine2.rotate(Angle.deg(90)).apply(Vec2.unitX()).round() == Vec2.unitY())
+    assert(Affine2.scale(2, 3).applyRect(Rect.new(1, 1, 1, 1)) == Rect.new(2, 3, 2, 3))
+
+    m := Mat4.scale(Vec3.splat(2)).then(Mat4.translate(Vec3.new(1, 0, 0)))
+    assert(m.applyPoint(Vec3.new(1, 1, 1)) == Vec3.new(3, 2, 2) && m.applyVector(Vec3.one()) == Vec3.splat(2))
+    assert(m * Mat4.identity() == m && m.transpose().transpose() == m && m.at(0, 3) == 1)
+    assert(near(Mat4.rotate(Vec3.unitZ(), Angle.deg(90)).applyPoint(Vec3.unitX()), Vec3.unitY()))
+    assert(Mat4.ortho(0, 800, 600, 0, -1, 1).applyPoint(Vec3.new(400, 300, 0)) == Vec3.new(0, 0, 0.5))
+    assert(near(Mat4.perspective(Angle.deg(90), 1, 1, 100).applyPoint(Vec3.new(0, 0, -1)), Vec3.zero()))
+    assert(near(Mat4.lookAt(Vec3.new(0, 0, 5), Vec3.zero(), Vec3.unitY()).applyPoint(Vec3.zero()), Vec3.new(0, 0, -5)))
+    assert(Mat4.fromAffine2(t).applyPoint(Vec3.new(1, 1, 0)) == Vec3.new(12, 2, 0))
+    assert(m * Vec4.new(1, 1, 1, 1) == Vec4.new(3, 2, 2, 1))
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn angles_convert_and_print_in_the_unit_the_format_names() {
+    let src = r#"
+use std.core.geom.{ Angle, Vec2 }
+use std.core.fmt.{ Format }
+use std.string.{ String }
+main :: fn() -> i64 {
+    a := Angle.deg(90)
+    assert(a.degrees() == 90 && (a.radians() - f32.PI / 2).abs() < 0.000001 && Angle.turns(0.25) == Angle.rad(f32.PI / 2))
+    assert((a + a).degrees() == 180 && (a * 2).degrees() == 180 && -a < a && Angle.deg(-90).normalized().degrees() == 270)
+    s: String = f"{a}|{a:deg}|{a:rad}|{a:.1rad}|{a:turns}|{a:>8.2deg}|{255:x}|{Vec2.new(1, 2)}"
+    assert(s.view() == "90°|90°|1.570796rad|1.6rad|0.25turns|   90.00°|ff|(1, 2)")
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}

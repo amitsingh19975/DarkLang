@@ -1545,7 +1545,7 @@ fn ptr_written_in(ed: &Editor<'_>, l: OpId, _ptr: ValueId, local_alloca: Option<
                 }
                 return true;
             }
-            "func.call" => {
+            "func.call" | "func.call_indirect" => {
                 if local_alloca.is_some() {
                     // Non-escaping alloca was never passed to any call.
                     continue;
@@ -1785,7 +1785,7 @@ fn written_in(module: &Module, m: &Matchers<'_>, alias: &Alias<'_>, l: OpId, key
                     return true;
                 }
             }
-            "func.call" => {
+            "func.call" | "func.call_indirect" => {
                 if !alias.survives_call(alias.root(key.0), &operands) {
                     return true;
                 }
@@ -1939,6 +1939,26 @@ mod tests {
         };
         assert!(!before_loop(&after(&body("%n")), "arith.divsi"));
         assert!(before_loop(&after(&body("%c8")), "arith.divsi"));
+    }
+
+    #[test]
+    fn a_load_of_a_local_moves_out_of_a_loop_that_calls_through_a_value() {
+        let text = after(
+            "func.func @f(%g: () -> (), %x: i32) -> i32 {
+               %c0 = arith.constant 0 : index
+               %c4 = arith.constant 4 : index
+               %step = arith.constant 1 : index
+               %c1 = arith.constant 1 : i64
+               %p = llvm.alloca %c1 x i32 : (i64) -> !llvm.ptr
+               llvm.store %x, %p : i32, !llvm.ptr
+               scf.for %i = %c0 to %c4 step %step {
+                 %v = llvm.load %p : !llvm.ptr -> i32
+                 func.call_indirect %g() : () -> ()
+               }
+               func.return %x : i32
+             }",
+        );
+        assert!(before_loop(&text, "llvm.load"), "{text}");
     }
 
     #[test]

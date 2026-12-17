@@ -1106,6 +1106,10 @@ impl<'a> Checker<'a> {
                 if expr_ty == self.s.types.error() {
                     continue;
                 }
+                // a binder of a generic body (`{self.x}` with `x: T`): each instance picks the formatter of its type
+                if matches!(self.s.types.get(expr_ty), Type::Param { .. } | Type::Deferred) {
+                    continue;
+                }
                 // a type prints as its name, a `str`
                 let names_type = expr_ty == self.s.types.type_type();
                 let expr_ty = if names_type { self.default_type(DefaultType::String)? } else { expr_ty };
@@ -1187,6 +1191,9 @@ pub(crate) struct ParsedFormatSpec {
     pub precision: SpecValue,
     /// True when the placeholder had `{expr=}` debug-echo syntax.
     pub has_eq: bool,
+    /// A word in the `[type]` slot that is no built-in style (`{a:deg}`, `{a:.2rad}`): handed to the type's `show` as
+    /// `Format.custom`, for it to read.
+    pub custom: Box<[u8]>,
 }
 
 impl Default for ParsedFormatSpec {
@@ -1203,6 +1210,7 @@ impl Default for ParsedFormatSpec {
             width: SpecValue::None,
             precision: SpecValue::None,
             has_eq: false,
+            custom: Box::new([]),
         }
     }
 }
@@ -1397,9 +1405,18 @@ pub(crate) fn parse_format_spec(
         }
     }
 
-    // 8. `[type]`
+    // 8. `[type]`: one built-in style letter, or a word the type reads (`custom`)
     let mut explicit_style = false;
-    if let Some(b) = peek_byte(pi, bi) {
+    if let Some(Piece::Text(b)) = pieces.get(pi)
+        && pi + 1 == pieces.len()
+        && b.len() - bi > 1
+        && b[bi].is_ascii_alphabetic()
+        && b[bi..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    {
+        out.custom = b[bi..].into();
+        pi += 1;
+        bi = 0;
+    } else if let Some(b) = peek_byte(pi, bi) {
         let st = match b {
             b'?' => Some(1),
             b'x' => Some(2),

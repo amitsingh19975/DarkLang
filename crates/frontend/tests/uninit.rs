@@ -85,7 +85,8 @@ cio :: use std.core.io
 use std.core.fmt.{ bufPrint }
 use std.core.mem.{ Uninit, sizeOf, alignOf }
 
-fillSeq :: fn(dst: out []i32, count: usize) -> []i32 from(dst) {
+@borrows(dst)
+fillSeq :: fn(dst: out []i32, count: usize) -> []i32 {
     n := if count < dst.len() { count } else { dst.len() }
     i := 0usize
     while i < n {
@@ -95,7 +96,8 @@ fillSeq :: fn(dst: out []i32, count: usize) -> []i32 from(dst) {
     return unsafe { dst.sliceUnchecked(0usize, n) }
 }
 
-forwardFill :: fn(dst: out []i32, count: usize) -> []i32 from(dst) {
+@borrows(dst)
+forwardFill :: fn(dst: out []i32, count: usize) -> []i32 {
     if dst.isEmpty() {
         return Slice(i32).empty()
     }

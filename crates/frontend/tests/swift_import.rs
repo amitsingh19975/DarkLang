@@ -21,28 +21,19 @@ use dark_lang_frontend::units::entity::EntityKind;
 use dark_lang_frontend::units::{FileStage, UnitId};
 use dark_lang_frontend::workspace::{BuildConfig, BuildMode, Workspace};
 
-const CORE_FILES: &[&str] = &[
-    "syntax.dk", "base.dk", "int.dk", "float.dk", "softfloat.dk", "math.dk", "simd.dk", "ops.dk", "index.dk", "deref.dk",
-    "ptr.dk", "mem.dk", "array.dk", "slice.dk", "view.dk", "char.dk", "str.dk", "cmp.dk",
-    "convert.dk", "error.dk", "option.dk", "result.dk", "range.dk", "iter.dk", "trait.dk",
-    "literal.dk", "loc.dk", "diag.dk", "assert.dk", "compiler.dk", "reflection.dk", "dyn.dk",
-    "keypath.dk", "enum.dk", "fmt.dk", "loop.dk", "meta.dk", "time.dk",
-];
-
 fn run_dark(src: &str, args: &[Value]) -> Result<Value, String> {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
+    // the program is run, so its `use @swift` imports are built (`swiftc`), as a build does
+    fe.allow_project_code();
     let mut cfg = BuildConfig::default();
     cfg.mode = BuildMode::Debug;
     fe.set_build_config(cfg);
     let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
     let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core"));
-    for name in CORE_FILES {
-        let path = core_dir.join(name);
-        let text = std::fs::read_to_string(&path).unwrap();
-        fe.add_file(core, &format!("core/{name}"), text);
-    }
+    // the whole core library: a list of its files goes stale as modules are added
+    fe.add_dir_under(core, "core", core_dir).expect("the core library");
     let app = fe.add_package("app");
     let source = format!(
         "use std.core.base\nuse.syntax std.core.syntax\nuse std.core.ptr.{{ Ptr }}\n{src}"

@@ -26,19 +26,37 @@ isize :: builtin.index.make(.signed)
 usize :: builtin.index.make(.unsigned)
 
 /// Builds a signed integer scalar or SIMD vector type with `N` bits per lane and `Lanes` lanes.
-SInt :: fn($N: usize, $Lanes: usize = 1, $Scalable: bool = false) -> type = builtin.integer.make(N, Lanes, .signed, Scalable)
+SInt :: fn(
+    $N: usize,
+    $Lanes: usize = 1,
+    $Scalable: bool = false,
+) -> type = builtin.integer.make(N, Lanes, .signed, Scalable)
 
 /// Builds an unsigned integer scalar or SIMD vector type with `N` bits per lane and `Lanes` lanes.
-UInt :: fn($N: usize, $Lanes: usize = 1, $Scalable: bool = false) -> type = builtin.integer.make(N, Lanes, .unsigned, Scalable)
+UInt :: fn(
+    $N: usize,
+    $Lanes: usize = 1,
+    $Scalable: bool = false,
+) -> type = builtin.integer.make(N, Lanes, .unsigned, Scalable)
 
 /// Arbitrary-width signed scalar integer (`i1`, `i3`, `i24`, `i1024`, ..., `i65535`).
 signedInt :: fn.ident("i", $bits: usize) -> type where bits >= 1 && bits <= 65535 = SInt(bits)
 /// Arbitrary-width unsigned scalar integer (`u1`, `u3`, `u24`, `u1024`, ..., `u65535`).
 unsignedInt :: fn.ident("u", $bits: usize) -> type where bits >= 1 && bits <= 65535 = UInt(bits)
 /// Arbitrary-width signed SIMD integer vector (`i8x16`, `i24x8`, `i32x4`, ...).
-signedVec :: fn.ident("i", $bits: usize, "x", $lanes: usize) -> type where bits >= 1 && bits <= 65535 && lanes >= 1 = SInt(bits, lanes)
+signedVec :: fn.ident(
+    "i",
+    $bits: usize,
+    "x",
+    $lanes: usize,
+) -> type where bits >= 1 && bits <= 65535 && lanes >= 1 = SInt(bits, lanes)
 /// Arbitrary-width unsigned SIMD integer vector (`u8x16`, `u3x4`, `u16x8`, ...).
-unsignedVec :: fn.ident("u", $bits: usize, "x", $lanes: usize) -> type where bits >= 1 && bits <= 65535 && lanes >= 1 = UInt(bits, lanes)
+unsignedVec :: fn.ident(
+    "u",
+    $bits: usize,
+    "x",
+    $lanes: usize,
+) -> type where bits >= 1 && bits <= 65535 && lanes >= 1 = UInt(bits, lanes)
 
 /// Picks the default type for an unconstrained integer literal needing `bits` bits.
 @doc(hidden)
@@ -141,7 +159,10 @@ extend $T within $Lo..=$Hi {
 
 /// Compile-time helper: true iff `T` and `U` have the same scalar/SIMD lane shape.
 @private(file)
-sameLaneShape :: fn($T: type, $U: type) -> bool = T.Info.lanes == U.Info.lanes && ((T.Info.flags.scalable && U.Info.flags.scalable) || (!T.Info.flags.scalable && !U.Info.flags.scalable))
+sameLaneShape :: fn(
+    $T: type,
+    $U: type,
+) -> bool = T.Info.lanes == U.Info.lanes && ((T.Info.flags.scalable && U.Info.flags.scalable) || (!T.Info.flags.scalable && !U.Info.flags.scalable))
 
 /// Raw wrapping integer conversion between base scalar or matching-lane SIMD integer types.
 @private(file)
@@ -226,7 +247,10 @@ extend $T where Integer(T) {
         v: Base(T) = #if T == Base(T) { self } else { builtin.integer.baseValue(self) }
         base: Base(U) = rawIntCast(v, Base(U))
         #if T.Info.lanes == 1 && !T.Info.flags.scalable {
-            checked: Base(U) = #if (info().isDebug() || info().isTest()) && info().safetyChecks && intCastNeedsCheck(T, U) {
+            checked: Base(U) = #if (info().isDebug() || info().isTest()) && info().safetyChecks && intCastNeedsCheck(
+                T,
+                U,
+            ) {
                 fits: bool = #if T.Info.flags.signed {
                     #if U.Info.flags.signed {
                         rawIntCast(base, Base(T)) == v
@@ -295,7 +319,11 @@ extend $T where Integer(T) {
     /// assert((-10i32).to(u8, .clamp) == 0u8)
     /// ```
     @inline
-    to :: fn(self, $U: type, .clamp) -> U where Integer(U) && T.Info.lanes == 1 && !T.Info.flags.scalable && U.Info.lanes == 1 && !U.Info.flags.scalable && lowOf(U) <= highOf(U) {
+    to :: fn(
+        self,
+        $U: type,
+        .clamp,
+    ) -> U where Integer(U) && T.Info.lanes == 1 && !T.Info.flags.scalable && U.Info.lanes == 1 && !U.Info.flags.scalable && lowOf(U) <= highOf(U) {
         v: Base(T) = #if T == Base(T) { self } else { builtin.integer.baseValue(self) }
         base: Base(U) = #if T.Info.flags.signed {
             #if U.Info.flags.signed {
@@ -396,7 +424,10 @@ extend bool {
     /// ```
     @pure
     @inline
-    to :: fn(self, $U: type) -> U where Integer(U) && U == Base(U) && U.Info.lanes == 1 && !U.Info.flags.scalable {
+    to :: fn(
+        self,
+        $U: type,
+    ) -> U where Integer(U) && U == Base(U) && U.Info.lanes == 1 && !U.Info.flags.scalable {
         if self {
             return rawIntCast(1u8, U)
         }
@@ -2464,7 +2495,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar integer equality comparison.
 @inline
-== :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+== :: fn.op(
+    a: some Integer,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi eq, %a, %b : T
         scf.yield %r : i1
@@ -2473,7 +2507,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar integer inequality comparison.
 @inline
-!= :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+!= :: fn.op(
+    a: some Integer,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ne, %a, %b : T
         scf.yield %r : i1
@@ -2482,7 +2519,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar unsigned less-than comparison.
 @inline
-< :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+< :: fn.op(
+    a: some Unsigned,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ult, %a, %b : T
         scf.yield %r : i1
@@ -2491,7 +2531,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar signed less-than comparison.
 @inline
-< :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+< :: fn.op(
+    a: some Signed,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi slt, %a, %b : T
         scf.yield %r : i1
@@ -2500,7 +2543,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar unsigned less-than-or-equal comparison.
 @inline
-<= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+<= :: fn.op(
+    a: some Unsigned,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ule, %a, %b : T
         scf.yield %r : i1
@@ -2509,7 +2555,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar signed less-than-or-equal comparison.
 @inline
-<= :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+<= :: fn.op(
+    a: some Signed,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sle, %a, %b : T
         scf.yield %r : i1
@@ -2518,7 +2567,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar unsigned greater-than comparison.
 @inline
-> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+> :: fn.op(
+    a: some Unsigned,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ugt, %a, %b : T
         scf.yield %r : i1
@@ -2527,7 +2579,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar signed greater-than comparison.
 @inline
-> :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+> :: fn.op(
+    a: some Signed,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sgt, %a, %b : T
         scf.yield %r : i1
@@ -2536,7 +2591,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar unsigned greater-than-or-equal comparison.
 @inline
->= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+>= :: fn.op(
+    a: some Unsigned,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi uge, %a, %b : T
         scf.yield %r : i1
@@ -2545,7 +2603,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Scalar signed greater-than-or-equal comparison.
 @inline
->= :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
+>= :: fn.op(
+    a: some Signed,
+    b: Base(a.Type),
+) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sge, %a, %b : T
         scf.yield %r : i1
@@ -2556,7 +2617,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise integer equality comparison returning a `Mask`.
 @inline
-.== :: fn.op(a: some Integer, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.== :: fn.op(a: some Integer, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi eq, %a, %b : T
         scf.yield %r : M
@@ -2565,7 +2629,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise integer inequality comparison returning a `Mask`.
 @inline
-.!= :: fn.op(a: some Integer, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.!= :: fn.op(a: some Integer, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi ne, %a, %b : T
         scf.yield %r : M
@@ -2574,7 +2641,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise unsigned less-than comparison returning a `Mask`.
 @inline
-.< :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.< :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi ult, %a, %b : T
         scf.yield %r : M
@@ -2583,7 +2653,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise signed less-than comparison returning a `Mask`.
 @inline
-.< :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.< :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi slt, %a, %b : T
         scf.yield %r : M
@@ -2592,7 +2665,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise unsigned less-than-or-equal comparison returning a `Mask`.
 @inline
-.<= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.<= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi ule, %a, %b : T
         scf.yield %r : M
@@ -2601,7 +2677,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise signed less-than-or-equal comparison returning a `Mask`.
 @inline
-.<= :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.<= :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi sle, %a, %b : T
         scf.yield %r : M
@@ -2610,7 +2689,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise unsigned greater-than comparison returning a `Mask`.
 @inline
-.> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi ugt, %a, %b : T
         scf.yield %r : M
@@ -2619,7 +2701,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise signed greater-than comparison returning a `Mask`.
 @inline
-.> :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.> :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi sgt, %a, %b : T
         scf.yield %r : M
@@ -2628,7 +2713,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise unsigned greater-than-or-equal comparison returning a `Mask`.
 @inline
-.>= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.>= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi uge, %a, %b : T
         scf.yield %r : M
@@ -2637,7 +2725,10 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 
 /// Lane-wise signed greater-than-or-equal comparison returning a `Mask`.
 @inline
-.>= :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable) {
+.>= :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(
+    a.Type.Info.lanes,
+    a.Type.Info.flags.scalable,
+) {
     return #ir(!T = Base(a.Type), !M = Mask(a.Type.Info.lanes, a.Type.Info.flags.scalable)) {
         %r = arith.cmpi sge, %a, %b : T
         scf.yield %r : M

@@ -99,6 +99,8 @@ runCore :: fn() -> Result(u64, cio.IoError) {
     written := w.buffered()
     assert(written.len() == 9)
     assert(written[0] == 104u8 && written[2] == 58u8 && written[3] == 45u8 && written[8] == 107u8)
+    // the view of `w`'s buffer ends here: `w` is written below
+    writtenLen := written.len()
 
     // Exceeding fixed capacity returns IoErrorKind.noSpace cleanly
     match w.writeStr("12345") {
@@ -151,7 +153,7 @@ runCore :: fn() -> Result(u64, cio.IoError) {
     assert(copied == 20u64)
     assert(counter.count() == 20u64)
 
-    return .ok(copied + written.len().to(u64))
+    return .ok(copied + writtenLen.to(u64))
 }
 
 main :: fn() -> u64 {

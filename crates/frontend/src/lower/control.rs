@@ -19,6 +19,9 @@ pub(crate) struct Targets {
     pub(super) exit: Block,
     pub(super) value: bool,
     pub(super) dst_ptr: Option<Value>,
+    /// A `match` or labeled block in a structured loop's body: its exit also takes the loop-carried locals
+    /// (`iter_arg_locals`), after its value, so a path that rebound one hands its value on.
+    pub(super) carried: bool,
 }
 
 /// A counted loop's parts.
@@ -144,6 +147,40 @@ impl<'a> FnCx<'a> {
             }
         }
         Ok(if result_ty.is_some() { out.iter().next().copied() } else { None })
+    }
+
+    /// The loop-carried locals (`iter_arg_locals`) held as values: what a region inside a loop body gives back after its
+    /// own results, so a block argument one of its paths made is not read past it.
+    fn carried_value_locals(&self) -> SmallVec<[LocalId; 4]> {
+        self.iter_arg_locals.iter().copied().filter(|l| matches!(self.slots[l.0 as usize], Slot::Value(_))).collect()
+    }
+
+    /// The current values of `locals`, as the region's last results.
+    fn carried_values(&self, locals: &[LocalId]) -> SmallVec<[Value; 4]> {
+        locals
+            .iter()
+            .filter_map(|l| match self.slots[l.0 as usize] {
+                Slot::Value(v) => Some(v),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The loop-carried values a jump to `targets`' exit hands on, when that exit takes them.
+    pub(super) fn exit_carried(&self, targets: Option<Targets>) -> SmallVec<[Value; 4]> {
+        match targets {
+            Some(t) if t.carried => self.carried_values(&self.carried_value_locals()),
+            _ => SmallVec::new(),
+        }
+    }
+
+    /// After a region: each of `locals` is the region's result at `offset + k`.
+    fn rebind_carried(&mut self, locals: &[LocalId], out: &Values, offset: usize) {
+        for (k, &l) in locals.iter().enumerate() {
+            if let Some(&v) = out.get(offset + k) {
+                self.slots[l.0 as usize] = Slot::Value(v);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1318,7 +1355,7 @@ impl<'a> FnCx<'a> {
         if !b.is_terminated() {
             b.cond_br(go, (body_block, &[]), (fall_out, &[]));
         }
-        self.loops.insert(id, Targets { next: latch, exit, value: !results.is_empty(), dst_ptr: None });
+        self.loops.insert(id, Targets { next: latch, exit, value: !results.is_empty(), dst_ptr: None, carried: false });
         b.at(body_block);
         self.lower(lw, b, source, body)?;
         if !b.is_terminated() {
@@ -1376,33 +1413,58 @@ impl<'a> FnCx<'a> {
     pub(super) fn scope(&mut self, lw: &mut Lowerer, b: &mut Builder, source: u32, at: NodeId, ty: TypeId, id: LoopId, body: CoreId) -> Result<Option<Value>, String> {
         let results: SmallVec<[Ty; 1]> = self.ir(lw, at, ty)?.into_iter().collect();
         if self.single_block {
+            // the region gives the value and, after it, the loop-carried locals its arms may rebind (as `if_` does):
+            // a value an arm's block made does not reach past the region
+            let mut region_results: SmallVec<[Ty; 4]> = results.iter().copied().collect();
+            let carried_locals: SmallVec<[LocalId; 4]> = self.carried_value_locals();
+            for &l in &carried_locals {
+                if let Slot::Value(v) = self.slots[l.0 as usize] {
+                    region_results.push(v.ty());
+                }
+            }
             let mut failed = None;
             let saved = (self.single_block, self.top);
             (self.single_block, self.top) = (false, false);
-            let out = b.execute_region(&results, |b| match self.scope(lw, b, source, at, ty, id, body) {
-                Ok(v) => v.into_iter().collect::<Values>(),
+            let out = b.execute_region(&region_results, |b| match self.scope(lw, b, source, at, ty, id, body) {
+                Ok(v) => {
+                    let mut vals: SmallVec<[Value; 4]> = v.into_iter().collect();
+                    vals.extend(self.carried_values(&carried_locals));
+                    vals.into_iter().collect::<Values>()
+                }
                 Err(e) => {
                     failed = Some(e);
                     Values::new()
                 }
             });
             (self.single_block, self.top) = saved;
-            return failed.map_or(Ok(out.iter().next().copied()), Err);
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            self.rebind_carried(&carried_locals, &out, results.len());
+            return Ok(if results.is_empty() { None } else { out.iter().next().copied() });
         }
-        let exit = b.block(&results);
-        self.loops.insert(id, Targets { next: exit, exit, value: !results.is_empty(), dst_ptr: None });
+        let carried_locals: SmallVec<[LocalId; 4]> = self.carried_value_locals();
+        let mut exit_args: SmallVec<[Ty; 4]> = results.iter().copied().collect();
+        exit_args.extend(self.carried_values(&carried_locals).iter().map(|v| v.ty()));
+        let exit = b.block(&exit_args);
+        let carried = !carried_locals.is_empty();
+        self.loops.insert(id, Targets { next: exit, exit, value: !results.is_empty(), dst_ptr: None, carried });
         if !self.try_lower_switch(lw, b, source, at, id, body, exit)? {
             let v = self.lower(lw, b, source, body)?;
             if !b.is_terminated() {
                 if !results.is_empty() && v.is_none() {
                     b.op("llvm.unreachable").build();
                 } else {
-                    let values: SmallVec<[Value; 1]> = if results.is_empty() { SmallVec::new() } else { v.into_iter().collect() };
+                    let mut values: SmallVec<[Value; 4]> = if results.is_empty() { SmallVec::new() } else { v.into_iter().collect() };
+                    values.extend(self.carried_values(&carried_locals));
                     b.br(exit, &values);
                 }
             }
         }
         b.at(exit);
+        for (k, &l) in carried_locals.iter().enumerate() {
+            self.slots[l.0 as usize] = Slot::Value(b.block_arg(exit, results.len() + k));
+        }
         Ok((!results.is_empty()).then(|| b.block_arg(exit, 0)))
     }
 
@@ -1419,28 +1481,49 @@ impl<'a> FnCx<'a> {
         dst_ptr: Value,
     ) -> Result<(), String> {
         if self.single_block {
+            // the loop-carried locals the arms may rebind come out of the region (see `scope`)
+            let carried_locals: SmallVec<[LocalId; 4]> = self.carried_value_locals();
+            let region_results: SmallVec<[Ty; 4]> = carried_locals
+                .iter()
+                .filter_map(|&l| match self.slots[l.0 as usize] {
+                    Slot::Value(v) => Some(v.ty()),
+                    _ => None,
+                })
+                .collect();
             let mut failed = None;
             let saved = (self.single_block, self.top);
             (self.single_block, self.top) = (false, false);
-            b.execute_region(&[], |b| {
+            let out = b.execute_region(&region_results, |b| {
                 if let Err(e) = self.scope_into(lw, b, source, at, id, body, dst_ptr) {
                     failed = Some(e);
+                    return Values::new();
                 }
-                Values::new()
+                self.carried_values(&carried_locals).into_iter().collect::<Values>()
             });
             (self.single_block, self.top) = saved;
-            return failed.map_or(Ok(()), Err);
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            self.rebind_carried(&carried_locals, &out, 0);
+            return Ok(());
         }
-        let exit = b.block(&[]);
-        self.loops.insert(id, Targets { next: exit, exit, value: false, dst_ptr: Some(dst_ptr) });
+        let carried_locals: SmallVec<[LocalId; 4]> = self.carried_value_locals();
+        let exit_args: SmallVec<[Ty; 4]> = self.carried_values(&carried_locals).iter().map(|v| v.ty()).collect();
+        let exit = b.block(&exit_args);
+        let carried = !carried_locals.is_empty();
+        self.loops.insert(id, Targets { next: exit, exit, value: false, dst_ptr: Some(dst_ptr), carried });
         if !self.try_lower_switch(lw, b, source, at, id, body, exit)? {
             // a `break` writes the slot itself; so does the value the body ends with, when it falls through
             self.lower_into(lw, b, source, body, dst_ptr)?;
             if !b.is_terminated() {
-                b.br(exit, &[]);
+                let values = self.carried_values(&carried_locals);
+                b.br(exit, &values);
             }
         }
         b.at(exit);
+        for (k, &l) in carried_locals.iter().enumerate() {
+            self.slots[l.0 as usize] = Slot::Value(b.block_arg(exit, k));
+        }
         Ok(())
     }
 
@@ -1634,13 +1717,15 @@ impl<'a> FnCx<'a> {
             b.at(blk);
             let _ = self.lower(lw, b, source, then)?;
             if !b.is_terminated() && targets.is_some_and(|t| !t.value) {
-                b.br(exit, &[]);
+                let values = self.exit_carried(targets);
+                b.br(exit, &values);
             }
         }
         b.at(default_blk);
         let _ = self.lower(lw, b, source, default_stmt)?;
         if !b.is_terminated() && targets.is_some_and(|t| !t.value) {
-            b.br(exit, &[]);
+            let values = self.exit_carried(targets);
+            b.br(exit, &values);
         }
         Ok(true)
     }
@@ -1971,13 +2056,15 @@ impl<'a> FnCx<'a> {
             b.at(arm_blk);
             let _ = self.lower(lw, b, source, then)?;
             if !b.is_terminated() && targets.is_some_and(|t| !t.value) {
-                b.br(exit, &[]);
+                let values = self.exit_carried(targets);
+                b.br(exit, &values);
             }
         }
         b.at(default_blk);
         let _ = self.lower(lw, b, source, default_stmt)?;
         if !b.is_terminated() && targets.is_some_and(|t| !t.value) {
-            b.br(exit, &[]);
+            let values = self.exit_carried(targets);
+            b.br(exit, &values);
         }
         Ok(true)
     }

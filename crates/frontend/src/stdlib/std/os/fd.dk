@@ -131,7 +131,8 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Reads up to `dst.len()` bytes into [`dst`], retrying automatically on `EINTR`,
         /// and returns the initialized prefix slice (length `0` on EOF).
-        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
+        @borrows(dst)
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) {
             if dst.len() == 0 {
                 return .ok(Slice(u8).empty())
             }
@@ -405,10 +406,11 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Reads up to `dst.len()` bytes into [`dst`], returning the initialized prefix slice (length `0` on EOF).
         @inline
+        @borrows(dst)
         read :: fn(
             in self,
             dst: out Slice(u8),
-        ) -> Result(Slice(u8), OsError) from (dst) = self.asFd().read(out dst)
+        ) -> Result(Slice(u8), OsError) = self.asFd().read(out dst)
 
         /// Writes up to `bytes.len()` bytes from [`bytes`], retrying automatically on `EINTR`.
         @inline
@@ -522,7 +524,8 @@ using #if target().isUnix() && info().linkLibc {
         }
 
         /// Reads up to `dst.len()` bytes from this Win32 handle into [`dst`] and returns the initialized prefix slice.
-        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
+        @borrows(dst)
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) {
             if dst.len() == 0 {
                 return .ok(Slice(u8).empty())
             }
@@ -605,10 +608,11 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Reads up to `dst.len()` bytes into [`dst`] and returns the initialized prefix slice.
         @inline
+        @borrows(dst)
         read :: fn(
             in self,
             dst: out Slice(u8),
-        ) -> Result(Slice(u8), OsError) from (dst) = self.asFd().read(out dst)
+        ) -> Result(Slice(u8), OsError) = self.asFd().read(out dst)
 
         /// Writes up to `bytes.len()` bytes from [`bytes`].
         @inline
@@ -644,7 +648,8 @@ using #if target().isUnix() && info().linkLibc {
         stderr :: fn() -> Self = BorrowedFd.{ rawVal = raw.STDERR_FILENO }
 
         /// Reads up to `dst.len()` bytes from this descriptor into [`dst`] via `fd_read`.
-        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) from (dst) {
+        @borrows(dst)
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), OsError) {
             if dst.len() == 0 {
                 return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
             }
@@ -750,10 +755,11 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Reads up to `dst.len()` bytes into [`dst`] and returns the initialized prefix slice.
         @inline
+        @borrows(dst)
         read :: fn(
             in self,
             dst: out Slice(u8),
-        ) -> Result(Slice(u8), OsError) from (dst) = self.asFd().read(out dst)
+        ) -> Result(Slice(u8), OsError) = self.asFd().read(out dst)
 
         /// Writes up to `bytes.len()` bytes from [`bytes`].
         @inline

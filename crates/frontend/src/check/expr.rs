@@ -16,7 +16,7 @@ use crate::ids::{EntityId, TypeId};
 use crate::names::scope::Lookup;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::{Header, ParamKind};
-use crate::types::ty::Type;
+use crate::types::ty::{FloatFormat, Type};
 use crate::units::entity::EntityKind;
 
 /// Explicit call-site argument mode marker (`&x`, `inout x`, `out x`, `in x`, `move x`).
@@ -602,7 +602,7 @@ impl<'a> Checker<'a> {
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
-                Header::Constant(CtValue::Union { ty, .. }) => {
+                Header::Constant(CtValue::Union { ty, .. } | CtValue::SomeFn { ty, .. }) => {
                     self.side.set(n, NodeState::Done, Some(*ty));
                     Ok(Val::Typed(*ty))
                 }
@@ -685,6 +685,13 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn fit(&mut self, n: NodeId, v: Val, expected: TypeId) -> Result<(), Visit> {
+        // `where T == f32`: the body reads `T` as `f32`
+        if self.instance.is_none()
+            && self.s.types.has_param(expected)
+            && let Some(pinned) = self.where_pinned(expected)?
+        {
+            return self.fit(n, v, pinned);
+        }
         let err_ty = self.s.types.error();
         match v {
             // `never` (a `return`, a `break`) is any type; what a generic body defers is checked per instance
@@ -960,6 +967,19 @@ impl<'a> Checker<'a> {
                 }
                 None => Some(true),
             },
+            // a whole number fits a float when the float holds it exactly (`x: f32 = 3`; `16777217` is not an `f32`)
+            Type::Float { format, lanes: 1, scalable: false } => {
+                // significand digits, and the largest power of two the format reaches
+                let (digits, max_exp) = match format {
+                    FloatFormat::F16 => (11, 15),
+                    FloatFormat::BF16 => (8, 127),
+                    FloatFormat::F32 => (24, 127),
+                    FloatFormat::F64 => (53, 1023),
+                    FloatFormat::F128 => (113, 16383),
+                };
+                let m = i.unsigned_abs();
+                Some(m == 0 || (m.ilog2() <= max_exp && (m >> m.trailing_zeros()).ilog2() < digits))
+            }
             Type::Error => Some(true),
             _ => None,
         }
@@ -2934,6 +2954,39 @@ impl<'a> Checker<'a> {
     }
 
     fn fold_type_inner(&mut self, n: NodeId, allow_infer: bool) -> Result<TypeId, Visit> {
+        let ty = self.fold_type_written(n, allow_infer)?;
+        // a bare generic (`a: Vec2`) is its default instance; `Vec2(_)` is what infers
+        if !matches!(self.s.types.get(ty), Type::Nominal { args, .. } if args.is_empty()) {
+            return Ok(ty);
+        }
+        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+        let ty = match folder.with_defaults(ty) {
+            Ok(t) => t,
+            Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+            Err(_) => ty,
+        };
+        // still bare: a generic with a parameter that has no default needs its arguments (`Pair(i32)`, or `Pair(_)`)
+        if let Type::Nominal { entity, args } = self.s.types.get(ty)
+            && args.is_empty()
+            && matches!(self.s.entities.get(*entity).kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union)
+        {
+            let entity = *entity;
+            let params = match self.header(entity)? {
+                Header::Record(r) => r.params.len(),
+                Header::Enum(e) => e.params.len(),
+                _ => 0,
+            };
+            if params > 0 {
+                let name = self.ty_name(ty);
+                let holes = vec!["_"; params].join(", ");
+                let what = format!("`{name}` takes {params} argument(s): write them, or `{name}({holes})` to infer them");
+                return Err(self.report(n, Problem::Fold(FoldProblem::BadArguments { what })));
+            }
+        }
+        Ok(ty)
+    }
+
+    fn fold_type_written(&mut self, n: NodeId, allow_infer: bool) -> Result<TypeId, Visit> {
         if allow_infer && self.tree.kind(n) == K::Hole {
             return Ok(self.s.types.deferred());
         }
@@ -3297,6 +3350,19 @@ impl<'a> Checker<'a> {
                 } else {
                     Some(format!("`{}` holds 0 to 2^{bits} - 1", self.ty_name(ty)))
                 }
+            }
+            Type::Float { lanes: 1, scalable: false, format } => {
+                let digits = match format {
+                    FloatFormat::F16 => 11,
+                    FloatFormat::BF16 => 8,
+                    FloatFormat::F32 => 24,
+                    FloatFormat::F64 => 53,
+                    FloatFormat::F128 => 113,
+                };
+                Some(format!(
+                    "`{}` holds every whole number up to 2^{digits} exactly; write it as a float (`.0`) to round it",
+                    self.ty_name(ty)
+                ))
             }
             Type::Index { signed } => {
                 let bits = self.s.rules.pointer_width.min(127);

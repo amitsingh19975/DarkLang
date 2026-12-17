@@ -151,7 +151,8 @@ extend Metadata {
 // =================================================================================================
 
 @private(file)
-writeCStr :: fn(path: str, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+@borrows(dst)
+writeCStr :: fn(path: str, dst: out Slice(u8)) -> Result(Slice(u8), IoError) {
     bytes := path.asBytes()
     n := bytes.len()
     if n == 0 {
@@ -374,7 +375,8 @@ using #if target().isUnix() && info().linkLibc {
         }
 
         /// Reads up to `dst.len()` bytes starting at absolute [`offset`] without modifying the file cursor (`pread`).
-        pread :: fn(in self, dst: out Slice(u8), offset: u64) -> Result(Slice(u8), IoError) from (dst) {
+        @borrows(dst)
+        pread :: fn(in self, dst: out Slice(u8), offset: u64) -> Result(Slice(u8), IoError) {
             if dst.len() == 0 {
                 return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
             }
@@ -988,7 +990,8 @@ using #if target().isUnix() && info().linkLibc {
         }
 
         /// Reads up to `dst.len()` bytes at [`offset`] without mutating the file cursor (`fd_pread`).
-        pread :: fn(in self, dst: out Slice(u8), offset: u64) -> Result(Slice(u8), IoError) from (dst) {
+        @borrows(dst)
+        pread :: fn(in self, dst: out Slice(u8), offset: u64) -> Result(Slice(u8), IoError) {
             if dst.len() == 0 {
                 return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
             }

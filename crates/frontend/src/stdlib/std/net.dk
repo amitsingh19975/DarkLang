@@ -552,14 +552,17 @@ using #if target().isUnix() && info().linkLibc {
 
         /// Creates a buffered `std.io.Reader` over this TCP stream using caller buffer [`dst`].
         @inline
-        reader :: fn(in self, dst: out Slice(u8)) -> Reader from (dst) = fdReader(self.asFd(), out dst)
+        @borrows(dst)
+        reader :: fn(in self, dst: out Slice(u8)) -> Reader = fdReader(self.asFd(), out dst)
 
         /// Creates a buffered `std.io.Writer` over this TCP stream using caller buffer [`dst`].
         @inline
-        writer :: fn(in self, dst: out Slice(u8)) -> Writer from (dst) = fdWriter(self.asFd(), out dst)
+        @borrows(dst)
+        writer :: fn(in self, dst: out Slice(u8)) -> Writer = fdWriter(self.asFd(), out dst)
 
         /// Reads up to `dst.len()` bytes from the peer into [`dst`], returning the initialized slice (`len == 0` on EOF).
-        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+        @borrows(dst)
+        read :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) {
             if dst.len() == 0usize {
                 return .ok(unsafe { dst.sliceUnchecked(0usize, 0usize) })
             }
@@ -856,7 +859,8 @@ using #if target().isUnix() && info().linkLibc {
         }
 
         /// Receives a datagram into [`dst`], returning `(data, from)`.
-        recvFrom :: fn(in self, dst: out Slice(u8)) -> Result((data: Slice(u8), from: SocketAddr), IoError) from (dst) {
+        @borrows(dst)
+        recvFrom :: fn(in self, dst: out Slice(u8)) -> Result((data: Slice(u8), from: SocketAddr), IoError) {
             saBuf: [32]u8 = _
             saPtr := rawBufPtr(out saBuf)
             for {
@@ -906,7 +910,8 @@ using #if target().isUnix() && info().linkLibc {
         }
 
         /// Receives a datagram on a connected UDP socket into [`dst`].
-        recv :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) from (dst) {
+        @borrows(dst)
+        recv :: fn(in self, dst: out Slice(u8)) -> Result(Slice(u8), IoError) {
             for {
                 n := unsafe { raw.recv(self.fd, dst.asPtr(), dst.len(), recvFlags()) }
                 if n >= 0 {

@@ -800,6 +800,27 @@ impl<'a> Checker<'a> {
             Ok(None) => {}
             Err(v) => return v,
         }
+        // an associated type read at compile time: through a trait's application (`Deref(P).Target`, the application
+        // being a `bool`) or of a type (`T.Target`); in a generic body, each instance's
+        if derefed == self.s.types.type_type() || derefed == self.s.types.intern(Type::Mask { lanes: 1, scalable: false }) {
+            let env = self.env();
+            let folded = {
+                let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = self.instance.is_none();
+                folder.fold(&env, n)
+            };
+            match folded {
+                Ok(CtValue::Type(ty)) => {
+                    self.side.set_expansion(n, super::side::ExpandedCode::Const(CtValue::Type(ty)));
+                    return Visit::Done(self.s.types.type_type());
+                }
+                Err(crate::comptime::fold::Stop::Wait(k)) => return Visit::Wait(k),
+                Err(crate::comptime::fold::Stop::Generic) if self.instance.is_none() => {
+                    return Visit::Done(self.s.types.type_type());
+                }
+                _ => {}
+            }
+        }
         let p = self.no_field_problem(derefed, name);
         self.report(field, p)
     }

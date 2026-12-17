@@ -1,0 +1,113 @@
+//! An angle that knows its unit ([`Angle`]): `Angle.deg(90)` and `Angle.rad(x)` can't be mixed up.
+
+use std.core.base
+use std.core.cmp
+use std.core.cmp.{ PartialEq, PartialOrd, Ordering }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Display, Format, Writer }
+use std.core.option.{ Option }
+use.syntax std.core.syntax
+
+/// An angle, kept in radians.
+///
+/// Made with [`Angle.deg`] or [`Angle.rad`], so a call site always says which unit it means.
+///
+/// ```dark
+/// use std.core.geom.{ Angle }
+///
+/// right := Angle.deg(90)
+/// assert((right.radians() - f32.PI / 2).abs() < 0.0001)
+/// assert((right + right).degrees() == 180)
+/// ```
+@repr(transparent)
+Angle :: struct {
+    /// The angle in radians.
+    rad: f32,
+}
+
+extend Angle {
+    /// No turn.
+    @inline zero :: fn() -> Self = .{ rad = 0 }
+    /// [`degrees`] degrees.
+    @inline deg :: fn(degrees: f32) -> Self = .{ rad = degrees.toRadians() }
+    /// [`radians`] radians.
+    @inline rad :: fn(radians: f32) -> Self = .{ rad = radians }
+    /// [`n`] whole turns (`1` is 360 degrees).
+    @inline turns :: fn(n: f32) -> Self = .{ rad = n * 2 * f32.PI }
+
+    /// The angle in radians.
+    @inline radians :: fn(self) -> f32 = self.rad
+    /// The angle in degrees.
+    @inline degrees :: fn(self) -> f32 = self.rad.toDegrees()
+
+    /// The sine of the angle.
+    @inline sin :: fn(self) -> f32 = self.rad.sin()
+    /// The cosine of the angle.
+    @inline cos :: fn(self) -> f32 = self.rad.cos()
+    /// The tangent of the angle.
+    @inline tan :: fn(self) -> f32 = self.rad.tan()
+
+    /// The same direction in `[0, 2π)`.
+    normalized :: fn(self) -> Self {
+        full := 2 * f32.PI
+        r := self.rad % full
+        if r < 0 {
+            return .{ rad = r + full }
+        }
+        return .{ rad = r }
+    }
+
+    /// The angle of the vector `(x, y)` from the x axis (`atan2(y, x)`).
+    @inline atan2 :: fn(y: f32, x: f32) -> Self = .{ rad = y.atan2(x) }
+
+    /// The angle between `self` and [`other`] at [`t`] (`0` is `self`, `1` is [`other`]), not wrapped.
+    @inline lerp :: fn(
+        self,
+        other: Self,
+        t: f32,
+    ) -> Self = .{ rad = self.rad + (other.rad - self.rad) * t }
+
+    + :: fn.op(a: Self, b: Self) -> Self = .{ rad = a.rad + b.rad }
+    - :: fn.op(a: Self, b: Self) -> Self = .{ rad = a.rad - b.rad }
+    * :: fn.op(a: Self, k: f32) -> Self = .{ rad = a.rad * k }
+    * :: fn.op(k: f32, a: Self) -> Self = .{ rad = a.rad * k }
+    / :: fn.op(a: Self, k: f32) -> Self = .{ rad = a.rad / k }
+    - :: fn.op.prefix(a: Self) -> Self = .{ rad = -a.rad }
+}
+
+extend Angle: PartialEq {
+    @inline eq :: fn(in self, other: in Self) -> bool = self.rad == other.rad
+}
+
+extend Angle: PartialOrd {
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) {
+        if self.rad < other.rad {
+            return .some(.less)
+        }
+        if self.rad > other.rad {
+            return .some(.greater)
+        }
+        if self.rad == other.rad {
+            return .some(.equal)
+        }
+        return .none
+    }
+}
+
+extend Angle: Display {
+    /// Writes the angle in the unit the format names: `{a}` and `{a:deg}` in degrees (`90°`), `{a:rad}` in radians
+    /// (`1.570796rad`), `{a:turns}` in whole turns (`0.25turns`). Precision, width and fill apply to the number:
+    /// `{a:.1rad}` is `1.6rad`.
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        if f.custom == "rad" {
+            self.rad.show(w, f)
+            w.writeStr("rad")
+        } else if f.custom == "turns" {
+            (self.rad / (2 * f32.PI)).show(w, f)
+            w.writeStr("turns")
+        } else {
+            self.degrees().show(w, f)
+            w.writeStr("°")
+        }
+    }
+}

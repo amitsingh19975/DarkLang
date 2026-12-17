@@ -442,7 +442,7 @@ extend Dict($K, $V) {
 
     /// Inserts or replaces [`key`] with [`val`], returning the previous value if one existed.
     @compiler(Dict.insert)
-    insert :: fn(inout self, key: K, val: V) -> Option(V) {
+    insert :: fn(inout self, key: move K, val: move V) -> Option(V) {
         if self.growthLeft == 0 {
             self.growForInsert()
         }
@@ -543,18 +543,18 @@ extend Dict($K, $V) {
 
     /// Returns the stored value for [`key`], or inserts [`default`] and returns it if absent.
     @inline
-    getOrInsert :: fn(inout self, key: K, default: V) -> V where Copy(V) {
+    getOrInsert :: fn(inout self, key: move K, default: V) -> V where Copy(V) {
         idx := self.findSlot(key)
         if idx != NOT_FOUND {
             return unsafe { self.vals.getUnchecked(idx) }
         }
-        self.insert(key, default)
+        self.insert(move key, default)
         return default
     }
 
     /// Returns a borrowed iterator over `(K, V)` entries in this dictionary.
     @inline
-    iter :: fn(in self) -> DictIter(K, V) from (self) = .{
+    iter :: fn(in self) -> DictIter(K, V) = .{
         ctrl = self.ctrl,
         keys = self.keys,
         vals = self.vals,
@@ -564,7 +564,7 @@ extend Dict($K, $V) {
 
     /// Returns a borrowed iterator over the keys of this dictionary.
     @inline
-    keys :: fn(in self) -> DictKeys(K, V) from (self) = .{
+    keys :: fn(in self) -> DictKeys(K, V) = .{
         ctrl = self.ctrl,
         keys = self.keys,
         idx = 0,
@@ -573,7 +573,7 @@ extend Dict($K, $V) {
 
     /// Returns a borrowed iterator over the values of this dictionary.
     @inline
-    values :: fn(in self) -> DictValues(K, V) from (self) = .{
+    values :: fn(in self) -> DictValues(K, V) = .{
         ctrl = self.ctrl,
         vals = self.vals,
         idx = 0,

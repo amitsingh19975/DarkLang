@@ -3825,10 +3825,25 @@ impl<'a> Checker<'a> {
             };
             // Dependent return type (`-> Base(a.Type)`, `-> a.Type`, `-> Range(a.Type)`):
             // check whether `ty` (or one of its nominal type arguments) fits every argument of `pending`.
-            if matches!(self.s.types.get(sub_res), Type::Dependent { .. }) {
+            if let Type::Dependent { owner: dep_owner, node: dep_node } = *self.s.types.get(sub_res) {
                 let mut cand_tys = SmallVec::<[TypeId; 4]>::new();
                 cand_tys.push(ty);
-                if let Type::Nominal { args: ty_args, .. } = self.s.types.get(ty) {
+                // `ty`'s own arguments are candidates only when the result is written as `ty`'s constructor applied
+                // (`-> Range(a.Type)` against `Range(usize)`): `-> Base(a.Type)` gives no `Range(usize)` for `1 + 1`
+                let same_ctor = match self.s.types.get(ty) {
+                    Type::Nominal { entity, .. } => {
+                        let file = self.s.entities.get(dep_owner).file;
+                        let tree = self.s.sources.tree(file);
+                        let callee = (tree.kind(dep_node) == K::Call).then(|| tree.child(dep_node, 0));
+                        callee.filter(|&c| tree.kind(c) == K::Name).and_then(|c| tree.token(c)).is_some_and(|at| {
+                            let id = self.s.sources.lexed(file).get_identifier(at);
+                            matches!(crate::names::scope::lookup(&self.s.sources, &self.s.entities, file, id),
+                                crate::names::scope::Lookup::Found(ids) if ids.len() == 1 && ids[0] == *entity)
+                        })
+                    }
+                    _ => false,
+                };
+                if same_ctor && let Type::Nominal { args: ty_args, .. } = self.s.types.get(ty) {
                     for a in ty_args.iter() {
                         if let CtValue::Type(t) = a
                             && !cand_tys.contains(t)

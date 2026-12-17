@@ -443,7 +443,10 @@ extend Components($F): Iterator {
                 }
                 return .some(.root)
             }
-            if self.at < n && byteAt(self.text, self.at) == b'.' && (self.at + 1 == n || isSep(F, byteAt(self.text, self.at + 1))) {
+            if self.at < n && byteAt(
+                self.text,
+                self.at,
+            ) == b'.' && (self.at + 1 == n || isSep(F, byteAt(self.text, self.at + 1))) {
                 self.at += 1
                 return .some(.cur)
             }
@@ -507,19 +510,19 @@ extend GenericPathBuf($F) {
     isAbsolute :: fn(in self) -> bool = self.asPath().isAbsolute()
 
     /// `Path.fileName`.
-    fileName :: fn(in self) -> Option(str) from (self) = self.asPath().fileName()
+    fileName :: fn(in self) -> Option(str) = self.asPath().fileName()
 
     /// `Path.stem`.
-    stem :: fn(in self) -> Option(str) from (self) = self.asPath().stem()
+    stem :: fn(in self) -> Option(str) = self.asPath().stem()
 
     /// `Path.extension`.
-    extension :: fn(in self) -> Option(str) from (self) = self.asPath().extension()
+    extension :: fn(in self) -> Option(str) = self.asPath().extension()
 
     /// `Path.parent`, as a view of this path.
-    parent :: fn(in self) -> Option(GenericPath(F)) from (self) = self.asPath().parent()
+    parent :: fn(in self) -> Option(GenericPath(F)) = self.asPath().parent()
 
     /// `Path.components`.
-    components :: fn(in self) -> Components(F) from (self) = self.asPath().components()
+    components :: fn(in self) -> Components(F) = self.asPath().components()
 
     /// `Path.startsWith`.
     startsWith :: fn(in self, prefix: GenericPath(F)) -> bool = self.asPath().startsWith(prefix)

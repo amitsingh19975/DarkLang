@@ -245,7 +245,10 @@ fn scan_line_links(line: &str, line_off: usize, line_map: &LineMap, out: &mut Ve
                 parse_bracketed_code_target(line, i)
             {
                 let followed_by_url = bytes.get(after_bracket) == Some(&b'(');
-                if !followed_by_url {
+                // `` [`label`][`target`] ``: a code-styled label, read by case 2
+                let followed_by_target = bytes.get(after_bracket) == Some(&b'[')
+                    && parse_bracketed_code_target(line, after_bracket).is_some();
+                if !followed_by_url && !followed_by_target {
                     let span = line_map
                         .source_span(line_off + target_start..line_off + target_end)
                         .unwrap_or(Span::new(0, 0));

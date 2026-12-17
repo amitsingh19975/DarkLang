@@ -1,0 +1,265 @@
+//! Extents and axis-aligned rectangles ([`Size`], [`Rect`], [`Insets`]).
+//!
+//! A [`Rect`] is an origin and a size, as Core Graphics and DirectWrite have it; [`Rect.minX`] to [`Rect.maxY`] read its
+//! edges. Geometry has no "up": `minY` is the edge with the smaller `y`, which is the top on a y-down screen.
+
+use std.core.base
+use std.core.cmp.{ PartialEq }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Display, Format, Writer }
+use std.core.option.{ Option }
+use.syntax std.core.syntax
+use .vec.{ Vec2 }
+
+// MARK: Size
+
+/// A width and a height.
+///
+/// ```dark
+/// use std.core.geom.{ Size }
+///
+/// s: Size = .{ w = 4, h = 3 }
+/// assert(s.area() == 12)
+/// ```
+@repr(c)
+Size :: struct($T: type = f32) {
+    /// The width.
+    w: T,
+    /// The height.
+    h: T,
+}
+
+extend Size($T) {
+    /// [`w`] by [`h`].
+    @inline new :: fn(w: T, h: T) -> Self = .{ w = w, h = h }
+    /// No extent.
+    @inline zero :: fn() -> Self = .{ w = 0, h = 0 }
+    /// [`side`] by [`side`].
+    @inline square :: fn(side: T) -> Self = .{ w = side, h = side }
+
+    /// `w * h`.
+    @inline area :: fn(self) -> T = self.w * self.h
+    /// Whether either side is zero or less.
+    @inline isEmpty :: fn(self) -> bool = self.w <= 0 || self.h <= 0
+    /// The size as a vector (`(w, h)`).
+    @inline toVec2 :: fn(self) -> Vec2(T) = .{ x = self.w, y = self.h }
+    /// The smaller of each side.
+    @inline min :: fn(self, o: Self) -> Self = .{ w = self.w.min(o.w), h = self.h.min(o.h) }
+    /// The larger of each side.
+    @inline max :: fn(self, o: Self) -> Self = .{ w = self.w.max(o.w), h = self.h.max(o.h) }
+
+    + :: fn.op(a: Self, b: Self) -> Self = .{ w = a.w + b.w, h = a.h + b.h }
+    - :: fn.op(a: Self, b: Self) -> Self = .{ w = a.w - b.w, h = a.h - b.h }
+    * :: fn.op(a: Self, k: T) -> Self = .{ w = a.w * k, h = a.h * k }
+    * :: fn.op(k: T, a: Self) -> Self = .{ w = a.w * k, h = a.h * k }
+    / :: fn.op(a: Self, k: T) -> Self = .{ w = a.w / k, h = a.h / k }
+}
+
+extend Size($T): PartialEq where PartialEq(T) {
+    @inline eq :: fn(in self, other: in Self) -> bool = self.w == other.w && self.h == other.h
+}
+
+extend Size($T): Display where Display(T) {
+    /// Writes `w×h`.
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"{self.w}×{self.h}")
+    }
+}
+
+// MARK: Insets
+
+/// A width for each edge: padding, margins, borders.
+///
+/// ```dark
+/// use std.core.geom.{ Insets }
+///
+/// pad := Insets.symmetric(h = 8, v = 4)
+/// assert(pad.horizontal() == 16 && pad.vertical() == 8)
+/// ```
+@repr(c)
+Insets :: struct($T: type = f32) {
+    /// The edge with the smaller `y`.
+    top: T,
+    /// The edge with the larger `x`.
+    right: T,
+    /// The edge with the larger `y`.
+    bottom: T,
+    /// The edge with the smaller `x`.
+    left: T,
+}
+
+extend Insets($T) {
+    /// No width on any edge.
+    @inline zero :: fn() -> Self = .{ top = 0, right = 0, bottom = 0, left = 0 }
+    /// [`v`] on every edge.
+    @inline all :: fn(v: T) -> Self = .{ top = v, right = v, bottom = v, left = v }
+    /// [`h`] on the left and right, [`v`] on the top and bottom.
+    @inline symmetric :: fn(h: T, v: T) -> Self = .{ top = v, right = h, bottom = v, left = h }
+
+    /// `left + right`.
+    @inline horizontal :: fn(self) -> T = self.left + self.right
+    /// `top + bottom`.
+    @inline vertical :: fn(self) -> T = self.top + self.bottom
+    /// The room the insets take (`horizontal() × vertical()`).
+    @inline size :: fn(self) -> Size(T) = .{ w = self.horizontal(), h = self.vertical() }
+
+    + :: fn.op(a: Self, b: Self) -> Self = .{
+        top = a.top + b.top,
+        right = a.right + b.right,
+        bottom = a.bottom + b.bottom,
+        left = a.left + b.left,
+    }
+}
+
+extend Insets($T): PartialEq where PartialEq(T) {
+    @inline eq :: fn(in self, other: in Self) -> bool {
+        return self.top == other.top && self.right == other.right && self.bottom == other.bottom && self.left == other.left
+    }
+}
+
+// MARK: Rect
+
+/// An axis-aligned rectangle: an origin (`x`, `y`) and a size (`w`, `h`).
+///
+/// ```dark
+/// use std.core.geom.{ Rect, Vec2 }
+///
+/// r: Rect = .{ x = 10, y = 20, w = 100, h = 50 }
+/// assert(r.maxX() == 110 && r.center() == Vec2.new(60, 45))
+/// assert(r.contains(Vec2.new(50, 30)))
+/// assert(r.intersect(.{ x = 100, y = 0, w = 50, h = 50 }) == .some(.{ x = 100, y = 20, w = 10, h = 30 }))
+/// ```
+@repr(c)
+Rect :: struct($T: type = f32) {
+    /// The left edge (the smaller `x`).
+    x: T,
+    /// The edge with the smaller `y` (the top on a y-down screen).
+    y: T,
+    /// The width.
+    w: T,
+    /// The height.
+    h: T,
+}
+
+extend Rect($T) {
+    /// The rectangle at (`x`, `y`) of [`w`] by [`h`].
+    @inline new :: fn(x: T, y: T, w: T, h: T) -> Self = .{ x = x, y = y, w = w, h = h }
+    /// The empty rectangle at the origin.
+    @inline zero :: fn() -> Self = .{ x = 0, y = 0, w = 0, h = 0 }
+    /// The rectangle at [`origin`] of [`size`].
+    @inline at :: fn(origin: Vec2(T), size: Size(T)) -> Self = .{ x = origin.x, y = origin.y, w = size.w, h = size.h }
+    /// The rectangle at the origin of [`size`].
+    @inline ofSize :: fn(size: Size(T)) -> Self = .{ x = 0, y = 0, w = size.w, h = size.h }
+    /// The smallest rectangle holding both points.
+    fromPoints :: fn(a: Vec2(T), b: Vec2(T)) -> Self {
+        lo := a.min(b)
+        hi := a.max(b)
+        return .{ x = lo.x, y = lo.y, w = hi.x - lo.x, h = hi.y - lo.y }
+    }
+    /// The rectangle of [`size`] centred on [`center`].
+    @inline centered :: fn(center: Vec2(T), size: Size(T)) -> Self = .{
+        x = center.x - size.w / 2,
+        y = center.y - size.h / 2,
+        w = size.w,
+        h = size.h,
+    }
+
+    /// The top-left corner (`(x, y)`).
+    @inline origin :: fn(self) -> Vec2(T) = .{ x = self.x, y = self.y }
+    /// The size (`w × h`).
+    @inline size :: fn(self) -> Size(T) = .{ w = self.w, h = self.h }
+    /// The left edge.
+    @inline minX :: fn(self) -> T = self.x
+    /// The edge with the smaller `y`.
+    @inline minY :: fn(self) -> T = self.y
+    /// The right edge (`x + w`).
+    @inline maxX :: fn(self) -> T = self.x + self.w
+    /// The edge with the larger `y` (`y + h`).
+    @inline maxY :: fn(self) -> T = self.y + self.h
+    /// The corner opposite the origin (`(maxX, maxY)`).
+    @inline end :: fn(self) -> Vec2(T) = .{ x = self.maxX(), y = self.maxY() }
+    /// The middle point (divided as `T` divides: whole numbers round toward zero).
+    @inline center :: fn(self) -> Vec2(T) = .{ x = self.x + self.w / 2, y = self.y + self.h / 2 }
+    /// `w * h`.
+    @inline area :: fn(self) -> T = self.w * self.h
+    /// Whether it covers nothing (a side is zero or less).
+    @inline isEmpty :: fn(self) -> bool = self.w <= 0 || self.h <= 0
+
+    /// Whether [`p`] is inside: the min edges are in, the max edges out, so rectangles that touch share no point.
+    @inline contains :: fn(self, p: Vec2(T)) -> bool = p.x >= self.x && p.y >= self.y && p.x < self.maxX() && p.y < self.maxY()
+    /// Whether [`o`] lies wholly inside.
+    @inline containsRect :: fn(self, o: Self) -> bool {
+        return o.x >= self.x && o.y >= self.y && o.maxX() <= self.maxX() && o.maxY() <= self.maxY()
+    }
+    /// Whether the two share any area.
+    @inline intersects :: fn(self, o: Self) -> bool {
+        return self.x < o.maxX() && o.x < self.maxX() && self.y < o.maxY() && o.y < self.maxY()
+    }
+    /// The area both cover, or `.none` when they share none.
+    intersect :: fn(self, o: Self) -> Option(Self) {
+        lo := self.origin().max(o.origin())
+        hi := self.end().min(o.end())
+        if hi.x <= lo.x || hi.y <= lo.y {
+            return .none
+        }
+        return .some(.{ x = lo.x, y = lo.y, w = hi.x - lo.x, h = hi.y - lo.y })
+    }
+    /// The smallest rectangle covering both.
+    union :: fn(self, o: Self) -> Self {
+        lo := self.origin().min(o.origin())
+        hi := self.end().max(o.end())
+        return .{ x = lo.x, y = lo.y, w = hi.x - lo.x, h = hi.y - lo.y }
+    }
+
+    /// Moved by [`d`].
+    @inline offset :: fn(self, d: Vec2(T)) -> Self = .{ x = self.x + d.x, y = self.y + d.y, w = self.w, h = self.h }
+    /// Shrunk by [`by`] on each edge (padding); may come out empty.
+    @inline inset :: fn(self, by: Insets(T)) -> Self = .{
+        x = self.x + by.left,
+        y = self.y + by.top,
+        w = self.w - by.horizontal(),
+        h = self.h - by.vertical(),
+    }
+    /// Grown by [`by`] on each edge (a margin or a border around it).
+    @inline outset :: fn(self, by: Insets(T)) -> Self = .{
+        x = self.x - by.left,
+        y = self.y - by.top,
+        w = self.w + by.horizontal(),
+        h = self.h + by.vertical(),
+    }
+    /// Shrunk by [`d`] on every edge.
+    @inline shrink :: fn(self, d: T) -> Self = self.inset(Insets(T).all(d))
+    /// Grown by [`d`] on every edge.
+    @inline grow :: fn(self, d: T) -> Self = self.outset(Insets(T).all(d))
+
+    /// The part of `self` left of `x + w` and the rest, as a layout cuts a row ([`w`] kept between `0` and the width).
+    splitLeft :: fn(self, w: T) -> (head: Self, rest: Self) {
+        cut := w.max(0).min(self.w)
+        return (.{ x = self.x, y = self.y, w = cut, h = self.h }, .{ x = self.x + cut, y = self.y, w = self.w - cut, h = self.h })
+    }
+    /// The part of `self` above `y + h` and the rest, as a layout cuts a column ([`h`] kept between `0` and the height).
+    splitTop :: fn(self, h: T) -> (head: Self, rest: Self) {
+        cut := h.max(0).min(self.h)
+        return (.{ x = self.x, y = self.y, w = self.w, h = cut }, .{ x = self.x, y = self.y + cut, w = self.w, h = self.h - cut })
+    }
+
+    /// The edges rounded outward to whole numbers: the pixels a drawing of `self` touches.
+    roundOut :: fn(self) -> Self where Floating(T) {
+        lo := self.origin().floor()
+        hi := self.end().ceil()
+        return .{ x = lo.x, y = lo.y, w = hi.x - lo.x, h = hi.y - lo.y }
+    }
+}
+
+extend Rect($T): PartialEq where PartialEq(T) {
+    @inline eq :: fn(in self, other: in Self) -> bool {
+        return self.x == other.x && self.y == other.y && self.w == other.w && self.h == other.h
+    }
+}
+
+extend Rect($T): Display where Display(T) {
+    /// Writes `(x, y) w×h`.
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"({self.x}, {self.y}) {self.w}×{self.h}")
+    }
+}

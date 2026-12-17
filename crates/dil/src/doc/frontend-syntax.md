@@ -450,6 +450,9 @@ VStack(spacing = gap) {
   (also the type a condition has), likewise float and array); the build script
   can change a default before the first file (frozen afterwards, like other grammar-affecting settings). A literal passed to
   a generic `$T` takes the default; two candidate types are an error asking for an annotation.
+- **A whole number fits a float** when the float holds it exactly (Swift's rule, made exact): `x: f32 = 3`, `.{ x = 0, y = 0 }` for a
+  `Vec2(f32)`, `1 + 1.5` (an `f64`), and in a generic body instantiated with a float. `16777217` is not an `f32` (E273: `f32` holds
+  every whole number up to 2^24; `16777217.0` rounds). In constants the float's arithmetic applies: `Y: f64 : 7 / 2` is `3.5`.
 - Other sugar expands to library protocols the same way: `x[i]` to an overload of the subscript operator `[]` (section 33), `for x in c` to an iterator
   protocol (`iter` gives a view-type iterator whose `next` returns `Option(in T)`), `a..b` to range operators, `"a {x}"` to an
   interpolation protocol.
@@ -1503,6 +1506,10 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
 - **Defaults.** A type or value binder in a type's parameter list may have a default, which may use the binders before it:
   `Simd :: struct($T: type, $Lanes: Lanes = getTargetSimdLen(T), $Scalable = false) { ... }`. It is used when the argument is left out,
   and an argument given by name (`Simd(f32, Scalable = true)`) skips the ones before it that have defaults.
+  - **Bare name.** When every parameter has a default, the type's name written alone is its default instance, wherever a type
+    is written and as a call's receiver: with `Vec2 :: struct($T: type = f32)`, `a: Vec2`, `fn(p: Vec2)`, a field `at: Vec2`,
+    `Vec2.{ x = 1, y = 2 }` and `Vec2.zero()` are all `Vec2(f32)`. Inference is asked for with holes: `b: Vec2(_) = .{ x = 1i32,
+    y = 2i32 }` is `Vec2(i32)`. A generic with a parameter that has no default can't be written bare (E263, naming `Pair(_, _)`).
 - **Naming a binder at the call.** `Name = value` anywhere in the argument list, where `Name` is a binder of that
   function: `make(T = i32)`. The same form sets an associated type in a trait or type application:
   `Iterator(Item = i32)`. Anonymous binders (below) have no name and can't be given this way.
@@ -2443,7 +2450,7 @@ consume(move a)                        // `a` is dead from here
   types (`&T`) in safe code, no lifetimes in types, no region names in signatures.
 - Results are `move` by default (the caller owns what is returned). `self` is `in` by default.
 - **`self` takes its mode before its name**, since its type is always `Self`: `fn(self)` is `in`, `fn(inout self)`, `fn(move self)`, `fn(out self)`,
-  and `from(...)` follows the name (`fn(inout self from(src))`). It is the way a pattern carries a mode (`for inout x in xs`). Only `self` has it:
+  and `@borrows(...)` goes before it (`fn(@borrows(src) inout self)`). It is the way a pattern carries a mode (`for inout x in xs`). Only `self` has it:
   another parameter writes the mode in its type (`x: inout T`), the same `inout T` that results and function types use. The long form
   `self: inout T` stays for a receiver whose type is not `Self` (a function type such as `fn(self: in Allocator, ...)`, a trait default written
   for `T`).
@@ -2474,8 +2481,8 @@ consume(move a)                        // `a` is dead from here
 
 - A **projection** is a function whose result mode is `in` or `inout`: `first :: fn(xs: Slice($T)) -> in T`. The caller gets a
   place that is valid while the source is not changed. The checker needs no annotation because of one rule: the result
-  borrows from `self`, or from the only borrowed parameter. If that is ambiguous it is an error, and the function returns
-  an index or an owned copy instead. It lowers to a result with one `holds`.
+  borrows from `self`, else from every borrowed parameter. `@borrows(a, b)` on the function names them instead
+  (`@borrows(.static)` for immortal data). It lowers to a result whose `holds` names those parameters ([loans.md](loans.md)).
 - **Nothing moves out of a place something else owns (built).** For a value that has a destructor, what a projection, a `.*` that
   borrows, or a field or element gives is used where it is (read, passed to a borrowing parameter, matched) and is not bound,
   stored, returned or passed to `move`; `b := first(w)` is an error as `b := w.b` is. What a pattern binds out of such a place is
@@ -2496,8 +2503,7 @@ consume(move a)                        // `a` is dead from here
   borrowed parameter may return `-> in T` only when the compiler knows the data is static. `T.Info` is such a view, so
   reading type info needs no `unsafe`.
 - Closures (section 41): captures are inferred by use as in Rust; a borrowed capture can't escape its scope; `move { }` captures by move.
-- Costs, stated: no function returns a view chosen from two inputs (`longest(a, b)`); no struct holds a long-lived
-  reference field; the data-oriented answer (indices, handles) is also the usual fast layout.
+- Costs, stated: no struct holds a long-lived reference field; the data-oriented answer (indices, handles) is also the usual fast layout.
 
 ### Arrays and slices
 
@@ -2539,7 +2545,7 @@ consume(move a)                        // `a` is dead from here
 
   | written | the array lives in | so the slice is |
   |---|---|---|
-  | every element constant (`labels = [.{ at = p, text = "a" }]`, `= []`) | immortal read-only data | `from(.static)`: it may go anywhere, a global too |
+  | every element constant (`labels = [.{ at = p, text = "a" }]`, `= []`) | immortal read-only data | `@borrows(.static)`: it may go anywhere, a global too |
   | an element computed (`f([a, b + 1])`) | a temporary in the caller's frame, for the call | a borrow for the call, as for any array argument |
   | bound to a name (`xs: Slice(i32) = [a, b]`) | a hidden local of the enclosing block | a view of that local: it can't outlive the block |
 
@@ -2817,7 +2823,7 @@ extend Context {
   `error`) and `context.panicHandler`, which `panic` runs before its report. The handler is taken out of the context while it
   runs, so one that panics is not run again; a contextless function's panic runs none, and neither do the checks the compiler
   inserts (bounds, overflow, `assert`).
-- **`from(...)` is for views only** (section 26, returned views). An owner carries no provenance.
+- **`@borrows(...)` is for views only** (section 26, returned views). An owner carries no provenance.
 - **What is not checked:** that an arena outlives the containers made in it, or a global or another thread's use of them. Using one after
   its arena is gone is undefined, as with raw pointers. A debug-build check in the allocators can be added later without changing the
   language.
@@ -2970,7 +2976,7 @@ Calls: automatic currying (`f(a)` with arguments missing as a function; a partia
 the full range); a bound method without a call (`a.add`; `a.add(..)`).
 Ownership and pointers: the keywords `inout x` and `out x` as call-site markers (`&x`), and modes in front of the parameter name
 (`inout x: T`; they are in front of the type); first-class references (`&T`, `&inout T`) with lifetimes, elision and `from` clauses (replaced by modes,
-projections and contagious view types; `from(...)` on a returned view (section 26) is a different thing and is kept); `own` as the mode word (`move`); `&x` as
+projections and contagious view types; `@borrows(...)` on a returned view (section 26) is a different thing and is kept); `own` as the mode word (`move`); `&x` as
 raw address-of (`Ptr.of`); C's prefix `*p` and Pascal's postfix `^` as the deref (`p.*`, Zig's, chains without parentheses); auto-deref of raw pointers outside `unsafe`; a
 separate mutable slice type; the permission capability named `unsafe` (`native`).
 Traits: nominal-only traits and structural-only traits (the hybrid: structural satisfaction, the optional `extend T: Trait`

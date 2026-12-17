@@ -10,6 +10,8 @@ pub(super) struct Checks<'a> {
     pub(super) leaks: bool,
     /// What the check made of each value, as text, when it is asked to say.
     pub(super) explain: Option<std::cell::RefCell<String>>,
+    /// Which parameters each function stores into memory another parameter is, as it is asked for.
+    pub(super) summaries: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<Vec<(usize, usize)>>>>,
 }
 
 impl Pass for OwnershipVerifyPass {
@@ -222,6 +224,7 @@ impl Pass for OwnershipVerifyPass {
             symbols,
             leaks: self.leaks,
             explain: self.explain.then(std::cell::RefCell::default),
+            summaries: Default::default(),
         };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances
         let wanted: AHashSet<OpId> = if self.instances {

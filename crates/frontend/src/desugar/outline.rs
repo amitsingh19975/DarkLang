@@ -119,7 +119,7 @@ enum CanonOp {
     ArgPlace,
     ArgType(NodeId),
     ArgKnownType(TypeId),
-    ArgConst(NodeId, TypeId),
+    ArgConst(FileId, NodeId, TypeId, Option<u32>),
     ArgDefaultConst(u16),
     ArgModeBind(u16, u8),
     ArgModeForward(u16, u16),
@@ -766,6 +766,7 @@ impl<'a> Desugarer<'a> {
                     | CtValue::VariantOf { .. }
                     | CtValue::Record(_)
                     | CtValue::Tuple(_)
+                    | CtValue::SomeFn { .. }
                     | CtValue::Array(_)
                     | CtValue::Vector(_)
                     | CtValue::Ptr(_)
@@ -1063,6 +1064,7 @@ impl<'a> Desugarer<'a> {
                 | CtValue::VariantOf { .. }
                 | CtValue::Record(_)
                 | CtValue::Tuple(_)
+                | CtValue::SomeFn { .. }
                 | CtValue::Array(_)
                 | CtValue::Vector(_)
                 | CtValue::Ptr(_)
@@ -1415,7 +1417,7 @@ impl<'a> Desugarer<'a> {
                 }
                 Arg::KnownType(t) => ops.push(CanonOp::ArgKnownType(*t)),
                 Arg::Type(nid) => ops.push(CanonOp::ArgType(*nid)),
-                Arg::Const { node, ty } => ops.push(CanonOp::ArgConst(*node, *ty)),
+                Arg::Const { file, node, ty, pre } => ops.push(CanonOp::ArgConst(*file, *node, *ty, *pre)),
                 Arg::DefaultConst(i) => ops.push(CanonOp::ArgDefaultConst(*i)),
                 Arg::ModeBind { binder, access } => {
                     ops.push(CanonOp::ArgModeBind(*binder, *access));
@@ -1573,6 +1575,7 @@ impl<'a> Desugarer<'a> {
             ct_quotes: Vec::new(),
             ct_token_quotes: Vec::new(),
             ct_interps: Vec::new(),
+            const_args: self.const_args.clone(),
             local_consts: Box::new([]),
             loop_hints: Box::new([]),
             root,
@@ -1710,6 +1713,7 @@ impl<'a> Desugarer<'a> {
                 | CtValue::VariantOf { .. }
                 | CtValue::Record(_)
                 | CtValue::Tuple(_)
+                | CtValue::SomeFn { .. }
                 | CtValue::Array(_)
                 | CtValue::Vector(_)
                 | CtValue::Ptr(_)
@@ -2087,7 +2091,7 @@ impl<'a> Desugarer<'a> {
                 }
                 Arg::KnownType(t) => cloned.push(Arg::KnownType(*t)),
                 Arg::Type(nid) => cloned.push(Arg::Type(*nid)),
-                Arg::Const { node, ty } => cloned.push(Arg::Const { node: *node, ty: *ty }),
+                Arg::Const { file, node, ty, pre } => cloned.push(Arg::Const { file: *file, node: *node, ty: *ty, pre: *pre }),
                 Arg::DefaultConst(i) => cloned.push(Arg::DefaultConst(*i)),
                 Arg::ModeBind { binder, access } => {
                     cloned.push(Arg::ModeBind { binder: *binder, access: *access });

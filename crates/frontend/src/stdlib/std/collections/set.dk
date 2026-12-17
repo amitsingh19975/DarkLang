@@ -56,7 +56,7 @@ extend Set($T) where Hash(T) {
 
     /// Inserts [`value`] into this set. Returns `true` if the value was newly inserted, or `false` if already present.
     @inline
-    insert :: fn(inout self, value: T) -> bool = self.inner.insert(value, ()) is .none
+    insert :: fn(inout self, value: move T) -> bool = self.inner.insert(move value, ()) is .none
 
     /// Removes [`value`] from this set. Returns `true` if the value was present.
     @inline
@@ -64,7 +64,7 @@ extend Set($T) where Hash(T) {
 
     /// Returns a borrowed iterator over the elements of this set.
     @inline
-    iter :: fn(in self) -> DictKeys(T, ()) from (self) = self.inner.keys()
+    iter :: fn(in self) -> DictKeys(T, ()) = self.inner.keys()
 
     /// Returns `true` if every element of `self` is also in [`other`].
     isSubset :: fn(in self, other: in Self) -> bool where Copy(T) {

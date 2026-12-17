@@ -16,29 +16,14 @@ impl Parser<'_> {
     /// A type. There is no type sugar (section 5): a type is an expression (`Option(T)`, `Map(K, V)`, `in Allocator`,
     /// `A | B`), read where `=` ends it (a default follows), `{` ends it (a body follows), and in a closure's
     /// parameters `|` ends it. Two forms are a type's own: `fn(params) -> R`, a function type with no body, and
-    /// `some Tr` in a result (section 20). Any type may carry a trailing `from(...)` provenance/region clause
-    /// (`in Big from(a)`, `Slice(T) from(a, b)`, `in T from(.static)`, `Array(T) from(ctx)`).
+    /// `some Tr` in a result (section 20).
     pub(super) fn ty(&mut self) -> NodeId {
-        let m = self.mark();
-        let inner = self.ty_inner();
-        if self.at_word(self.w.from)
-            && self.kind_at(self.pos + 1) == Tok::LParen
-            && !self.newline_before(self.pos)
-        {
-            self.bump();
-            self.within(true, |p| {
-                p.list(|p| {
-                    p.from_item();
-                });
-            });
-            return self.finish(m, K::WithFrom);
-        }
-        inner
+        self.ty_inner()
     }
 
     /// Whether token `i` starts a target type immediately following a mode binder (`$m T`) or mode ref (`m T`).
-    /// Rejects `{`, glued `(`, and contextual keywords (`where`, `from`, `within`, `is`, `else`, `in`) so
-    /// normal return types like `-> Point { ... }`, `-> Vec(T)`, and `-> Point from(x)` are never misparsed.
+    /// Rejects `{`, glued `(`, and contextual keywords (`where`, `within`, `is`, `else`, `in`) so
+    /// normal return types like `-> Point { ... }`, `-> Vec(T)`, and `-> Point where c` are never misparsed.
     fn starts_mode_target_type(&self, i: usize) -> bool {
         if i >= self.end || self.newline_before(i) {
             return false;
@@ -47,7 +32,6 @@ impl Parser<'_> {
             Tok::Identifier => {
                 let w = self.t.get_identifier(self.tok(i));
                 w != self.w.where_
-                    && w != self.w.from
                     && w != self.w.within
                     && w != self.w.is
                     && w != self.w.else_
@@ -160,7 +144,7 @@ impl Parser<'_> {
         t
     }
 
-    /// One target inside a `from(...)` clause: `.static`, `p.ctx`, or `p` / `ctx`.
+    /// One item of an enum's `from(...)` clause.
     fn from_item(&mut self) -> NodeId {
         if self.at(Tok::Dot) {
             let m = self.mark();
@@ -169,7 +153,7 @@ impl Parser<'_> {
             return self.finish(m, K::ImplicitMember);
         }
         let m = self.mark();
-        let first = self.name("a parameter name or `.static` in `from(...)`");
+        let first = self.name("a name in `from(...)`");
         if self.at(Tok::Dot) && self.glued(self.pos) {
             self.bump();
             self.name("a field name after `.`");

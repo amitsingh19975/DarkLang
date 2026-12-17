@@ -311,7 +311,7 @@ Color :: enum {
     green,
 }
 
-/// Adds two `i32`s using [`a`] and [`b`]; see also [`add(i64, i64)`], [`Point.distance`], [`Color.red`], and [custom][`Point`].
+/// Adds two `i32`s using [`a`] and [`b`]; see also [`add(i64, i64)`], [`Point.distance`], [`Color.red`], [custom][`Point`], and [`its x`][`Point.x`].
 /// Broken link: [`Piont`] and [`Point.distanc`].
 add :: fn(a: i32, b: i32) -> i32 = a + b
 add :: fn(a: i64, b: i64) -> i64 = a + b
@@ -323,9 +323,11 @@ add :: fn(a: i64, b: i64) -> i64 = a + b
     let targets: Vec<&str> = add_doc.links.iter().map(|l| l.raw_target.as_str()).collect();
     assert_eq!(
         targets,
-        ["a", "b", "add(i64, i64)", "Point.distance", "Color.red", "Point", "Piont", "Point.distanc"]
+        ["a", "b", "add(i64, i64)", "Point.distance", "Color.red", "Point", "Point.x", "Piont", "Point.distanc"]
     );
     assert_eq!(add_doc.links[5].label.as_deref(), Some("custom"));
+    // a code-styled label is a label, not a link of its own
+    assert_eq!(add_doc.links[6].label.as_deref(), Some("`its x`"));
 
     // Parameter links resolve on `add`
     assert!(matches!(
@@ -803,17 +805,21 @@ SecretKind :: enum {
 fn stdlib_core_doctests_pass() {
     use std::path::Path;
 
+    // every `.dk` under `core`, its subdirectories included (`core/geom/vec.dk`)
+    fn collect(dir: &Path, prefix: &str, out: &mut Vec<(String, String)>) {
+        for e in std::fs::read_dir(dir).expect("read a stdlib directory").filter_map(|e| e.ok()) {
+            let path = e.path();
+            let name = format!("{prefix}/{}", e.file_name().to_string_lossy());
+            if path.is_dir() {
+                collect(&path, &name, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("dk") {
+                out.push((name, std::fs::read_to_string(&path).expect("read .dk")));
+            }
+        }
+    }
     let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/std/core");
-    let mut entries: Vec<(String, String)> = std::fs::read_dir(&core_dir)
-        .expect("read stdlib/std/core")
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("dk"))
-        .map(|e| {
-            let name = format!("core/{}", e.file_name().to_string_lossy());
-            let src = std::fs::read_to_string(e.path()).expect("read .dk");
-            (name, src)
-        })
-        .collect();
+    let mut entries: Vec<(String, String)> = Vec::new();
+    collect(&core_dir, "core", &mut entries);
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let borrowed: Vec<(&str, &str)> = entries

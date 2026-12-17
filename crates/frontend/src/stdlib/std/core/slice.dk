@@ -19,6 +19,7 @@ use .marker.{ Copy, Send, Sync }
 mem :: use .mem
 use .option.{ Option }
 use .ptr.{ Ptr }
+use .range // `..` and `..=`
 use .range.{ Range, RangeInclusive }
 use .result.{ Result }
 use .mem.{ sizeOf }
@@ -307,7 +308,7 @@ extend Slice($T) {
 
     /// Returns the first element and the remaining tail slice, or `.none` if empty.
     @inline
-    splitFirst :: fn(in self) -> Option((T, Self)) from (self) where Copy(T) {
+    splitFirst :: fn(in self) -> Option((T, Self)) where Copy(T) {
         n := self.len()
         if n == 0 {
             return .none
@@ -317,7 +318,7 @@ extend Slice($T) {
 
     /// Returns the last element and the leading prefix slice, or `.none` if empty.
     @inline
-    splitLast :: fn(in self) -> Option((T, Self)) from (self) where Copy(T) {
+    splitLast :: fn(in self) -> Option((T, Self)) where Copy(T) {
         n := self.len()
         if n == 0 {
             return .none
@@ -386,7 +387,7 @@ extend Slice($T) {
 
     /// Returns the subslice after removing leading [`prefix`], or `.none` if `self` does not start with [`prefix`].
     @inline
-    stripPrefix :: fn(in self, prefix: in Self) -> Option(Self) from (self) where PartialEq(T) {
+    stripPrefix :: fn(in self, prefix: in Self) -> Option(Self) where PartialEq(T) {
         if self.startsWith(prefix) {
             return .some(unsafe { self.sliceUnchecked(prefix.len(), self.len()) })
         }
@@ -395,7 +396,7 @@ extend Slice($T) {
 
     /// Returns the subslice before trailing [`suffix`], or `.none` if `self` does not end with [`suffix`].
     @inline
-    stripSuffix :: fn(in self, suffix: in Self) -> Option(Self) from (self) where PartialEq(T) {
+    stripSuffix :: fn(in self, suffix: in Self) -> Option(Self) where PartialEq(T) {
         if self.endsWith(suffix) {
             return .some(unsafe { self.sliceUnchecked(0, self.len() -% suffix.len()) })
         }
@@ -601,7 +602,7 @@ extend Slice($T) {
     /// Uses `llvm.intr.memset` (via [`mem.writeBytes`]) for 1-byte scalar types (`u8`, `i8`, `bool`)
     /// and a counted loop otherwise.
     @inline
-    fill :: fn(inout self, value: T) {
+    fill :: fn(inout self, value: T) where Copy(T) {
         if sizeOf(T) == 0 {
             return
         }

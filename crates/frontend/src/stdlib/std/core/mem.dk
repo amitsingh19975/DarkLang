@@ -543,7 +543,8 @@ uninitSliceAsOut :: fn(s: Slice(Uninit($T))) -> Slice(T) {
 
 /// Initializes every element of `out` slice [`dst`] with [`val`] and returns the initialized slice.
 @inline
-fill :: fn(dst: out Slice($T), val: T) -> Slice(T) from (dst) where isCopy(T) {
+@borrows(dst)
+fill :: fn(dst: out Slice($T), val: T) -> Slice(T) where isCopy(T) {
     #if T == u8 {
         unsafe { writeBytes(dst.asPtr(), val, dst.len()) }
     } else {
@@ -561,7 +562,8 @@ fill :: fn(dst: out Slice($T), val: T) -> Slice(T) from (dst) where isCopy(T) {
 ///
 /// Traps if `src.len() > dst.len()`.
 @inline
-copyInto :: fn(dst: out Slice($T), src: Slice(T)) -> Slice(T) from (dst) where isCopy(T) {
+@borrows(dst)
+copyInto :: fn(dst: out Slice($T), src: Slice(T)) -> Slice(T) where isCopy(T) {
     m := src.len()
     assert(m <= dst.len(), "mem.copyInto source exceeds destination capacity")
     unsafe { copyNonOverlapping(dst.asPtr(), src.asPtr(), m) }

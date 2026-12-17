@@ -808,26 +808,29 @@ use std.core.str.str
 
 Big :: struct { a: i64, b: i64, c: i64, d: i64 }
 
-// 1. Automatic single-source region (no `from(...)` syntax needed): borrows from `x`.
+// 1. Automatic single-source region (no `@borrows` needed): borrows from `x`.
 firstOf :: fn(x: in Big, unused: i64) -> in Big {
     if unused == 0 { return x }
     return x
 }
 
-// 2. Explicit `from(a)`: only `a` is captured, so `b` keeps `nocapture` after `strip-ownership`!
-pickFirst :: fn(a: in Big, b: in Big) -> in Big from(a) {
+// 2. Explicit `@borrows(a)`: only `a` is captured, so `b` keeps `nocapture` after `strip-ownership`!
+@borrows(a)
+pickFirst :: fn(a: in Big, b: in Big) -> in Big {
     _ = b.a
     return a
 }
 
-// 3. Explicit `from(a, b)`: both `a` and `b` carry regions and both omit `nocapture`.
-pickEither :: fn(a: in Big, b: in Big, takeA: bool) -> in Big from(a, b) {
+// 3. Explicit `@borrows(a, b)`: both `a` and `b` carry regions and both omit `nocapture`.
+@borrows(a, b)
+pickEither :: fn(a: in Big, b: in Big, takeA: bool) -> in Big {
     if takeA { return a }
     return b
 }
 
-// 4. Explicit `from(.static)`: immortal string view borrows from no parameter.
-greeting :: fn(ignored: in Big) -> str from(.static) {
+// 4. Explicit `@borrows(.static)`: immortal string view borrows from no parameter.
+@borrows(.static)
+greeting :: fn(ignored: in Big) -> str {
     _ = ignored.a
     return \"ok\"
 }
@@ -870,7 +873,7 @@ main :: fn() -> i64 {
     let greeting = ir.lines().find(|l| l.starts_with("func.func") && l.contains("greeting$")).unwrap();
     assert!(
         !greeting.contains("region =") && !greeting.contains("holds ="),
-        "expected `from(.static)` to emit no region/holds, got:\n{greeting}"
+        "expected `@borrows(.static)` to emit no region/holds, got:\n{greeting}"
     );
 
     // Check post-strip LLVM hints:
@@ -884,17 +887,14 @@ main :: fn() -> i64 {
     let gr_s = stripped.lines().find(|l| l.starts_with("func.func") && l.contains("greeting$")).unwrap();
     assert!(gr_s.contains("readonly") && gr_s.contains("nocapture"), "static return leaves param nocapture:\n{gr_s}");
 
-    // Check frontend diagnostics for ambiguous region, mismatched `from(...)`, and unknown param:
-    let diag_ambig = check_only(
-        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nambig :: fn(a: in Big, b: in Big) -> in Big { return a }\n",
+    // With no `self` and no `@borrows`, the result borrows from every borrowed parameter.
+    let either = check_only(
+        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\neither :: fn(a: in Big, b: in Big, t: bool) -> in Big {\nif t { return a }\nreturn b\n}\n",
     );
-    assert!(
-        diag_ambig.contains("ambiguous return region") && diag_ambig.contains("from(a)"),
-        "expected ambiguity diagnostic:\n{diag_ambig}"
-    );
+    assert!(!either.contains("error["), "both parameters are sources:\n{either}");
 
     let diag_mismatch = check_only(
-        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbad :: fn(a: in Big, b: in Big) -> in Big from(a) { return b }\n",
+        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\n@borrows(a)\nbad :: fn(a: in Big, b: in Big) -> in Big { return b }\n",
     );
     assert!(
         diag_mismatch.contains("cannot return view borrowed from `b`"),
@@ -902,7 +902,7 @@ main :: fn() -> i64 {
     );
 
     let diag_static = check_only(
-        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbadStatic :: fn(a: in Big) -> in Big from(.static) { return a }\n",
+        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\n@borrows(.static)\nbadStatic :: fn(a: in Big) -> in Big { return a }\n",
     );
     assert!(
         diag_static.contains("cannot return view borrowed from parameter `a`"),
@@ -910,11 +910,11 @@ main :: fn() -> i64 {
     );
 
     let diag_unknown = check_only(
-        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbadName :: fn(a: in Big) -> in Big from(nope) { return a }\n",
+        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\n@borrows(nope)\nbadName :: fn(a: in Big) -> in Big { return a }\n",
     );
     assert!(
         diag_unknown.contains("unknown `nope`"),
-        "expected unknown `from(...)` target diagnostic:\n{diag_unknown}"
+        "expected unknown `@borrows` target diagnostic:\n{diag_unknown}"
     );
 }
 
@@ -2048,6 +2048,57 @@ fn check_only_std(src: &str) -> String {
         .collect();
     let _ = fe.run(&fns);
     consumer.take()
+}
+
+/// Each type has its own type-information symbol: `is` compares them, so two types sharing a symbol answer `true` for
+/// each other. (A symbol was numbered by how many records existed, so a record given up and removed while waiting on a
+/// type's header handed its number to the next type.)
+#[test]
+fn every_type_has_its_own_type_information_symbol() {
+    let src = r#"
+Small :: struct { a: i64 }
+Pair :: struct { a: i64, b: i64 }
+Pinned :: struct: ~Move { val: i64 }
+Big :: struct { a: i64, b: i64, c: i64, d: i64 }
+
+describe :: fn(v: AnyView) -> i64 {
+    if v.get(i32) is .some(n) { return n.to(i64) }
+    if v.get(Small) is .some(p) { return 100 + p.a }
+    if v.get(Pair) is .some(p) { return 200 + p.a + p.b }
+    if v.asPtr(Pinned) is .some(p) { return unsafe { p.read().val } }
+    if v.asPtr(Big) is .some(p) { return 400 + unsafe { p.read().d } }
+    return -1
+}
+
+make :: fn(flag: bool) -> Any {
+    if flag {
+        return Any.new(42i32)
+    }
+    return Any.new(Pair.{ a = 7, b = 35 })
+}
+
+main :: fn() -> i64 {
+    ai := Any.new(42i32)
+    ap := Any.new(Pair.{ a = 10, b = 32 })
+    r1 := make(true)
+    r2 := make(false)
+    pin := Pinned.{ val = 88 }
+    big := Big.{ a = 1, b = 2, c = 3, d = 4 }
+    if !ai.is(i32) || ai.is(i64) || ai.is(Pair) { return 1 }
+    if !ap.is(Pair) || ap.is(Small) || ap.is(i32) { return 2 }
+    if describe(AnyView.of(pin)) != 88 { return 3 }
+    if describe(AnyView.of(big)) != 404 { return 4 }
+    if !r1.is(i32) || !r2.is(Pair) { return 5 }
+    return 0
+}
+"#;
+    let (built, report) = compile_std(src);
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+    let (built, main) = built.expect("lowering succeeded");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("VM load succeeded");
+    assert_eq!(vm.call(&main, &[]).expect("VM execution succeeded"), Value::Int(0));
 }
 
 #[test]

@@ -1305,6 +1305,12 @@ impl<'a> Desugarer<'a> {
                     };
                     let cond = self.expr(cond_node)?;
                     let msg = match positional.get(1) {
+                        // a message that is a `$msg: str` parameter of this instance is a literal, as one written there
+                        Some(&m) if matches!(self.side.res(m), Resolution::Param(_)) && self.const_param_bytes(m).is_some() => {
+                            let bytes = self.const_param_bytes(m).expect("checked");
+                            let str_ty = self.ty(m)?;
+                            Some(self.node(Kind::Const(CtValue::Bytes(bytes)), str_ty, m))
+                        }
                         Some(&m) => Some(self.expr(m)?),
                         None => None,
                     };
@@ -2246,7 +2252,12 @@ impl<'a> Desugarer<'a> {
                         _ => Arg::Type(a),
                     });
                 } else {
-                    out.push(Arg::Const { node: a, ty: p.ty });
+                    // an `#insert(..)` of a compile-time value (in a quote): the value is the splice's
+                    let pre = self.spliced_const(a).map(|v| {
+                        self.const_args.push(v);
+                        self.const_args.len() as u32 - 1
+                    });
+                    out.push(Arg::Const { file: self.file, node: a, ty: p.ty, pre });
                 }
             } else {
                 let inner = strip_ref(t, self.tokens, amp, a);
@@ -3882,6 +3893,8 @@ impl<'a> Desugarer<'a> {
             ct_quotes: Vec::new(),
             ct_token_quotes: Vec::new(),
             ct_interps: Vec::new(),
+            const_args: Vec::new(),
+            inst_consts: self.inst_consts.clone(),
             local_consts: Vec::new(),
             loop_hints: Vec::new(),
             parallel_reduces: SmallVec::new(),
@@ -4188,6 +4201,7 @@ impl<'a> Desugarer<'a> {
             ct_quotes: child.ct_quotes,
             ct_token_quotes: child.ct_token_quotes,
             ct_interps: child.ct_interps,
+            const_args: child.const_args,
             local_consts: child.local_consts.into_boxed_slice(),
             loop_hints: child.loop_hints.into_boxed_slice(),
             root,
@@ -4249,6 +4263,13 @@ impl<'a> Desugarer<'a> {
             args: Box::new([CtValue::Type(writer_ty)]),
         });
         let format_ty = self.s.types.intern(Type::Nominal { entity: format_entity, args: Box::new([]) });
+        // `Format.custom`'s type (`str`), read from the declaration
+        let custom_id = self.s.stores.identifiers().intern("custom");
+        let fmt_str_ty = match self.header(format_entity) {
+            Some(Header::Record(h)) => h.fields.iter().find(|f| f.name == custom_id).map(|f| f.ty),
+            _ => None,
+        }
+        .ok_or_else(|| self.not_yet(n, "interpolated string with a `std.core.fmt.Format` that has no `custom`"))?;
         let align_ty = self.s.types.intern(Type::Nominal { entity: align_entity, args: Box::new([]) });
         let sign_ty = self.s.types.intern(Type::Nominal { entity: sign_entity, args: Box::new([]) });
         let style_ty = self.s.types.intern(Type::Nominal { entity: style_entity, args: Box::new([]) });
@@ -4288,6 +4309,8 @@ impl<'a> Desugarer<'a> {
             ct_quotes: Vec::new(),
             ct_token_quotes: Vec::new(),
             ct_interps: Vec::new(),
+            const_args: Vec::new(),
+            inst_consts: self.inst_consts.clone(),
             local_consts: Vec::new(),
             loop_hints: Vec::new(),
             parallel_reduces: SmallVec::new(),
@@ -4484,7 +4507,7 @@ impl<'a> Desugarer<'a> {
                     }
 
                     // 4. Construct `Format` struct in declaration order:
-                    //    (style, pretty, alternate, sign, fill, align, zeroPad, thousands, width, precision)
+                    //    (style, pretty, alternate, sign, fill, align, zeroPad, thousands, width, precision, custom)
                     let style_val = child.node(
                         Kind::Variant { index: u32::from(parsed.style), payload: CoreRange::EMPTY },
                         style_ty,
@@ -4538,9 +4561,12 @@ impl<'a> Desugarer<'a> {
                         }
                         _ => child.node(Kind::Variant { index: none_idx, payload: CoreRange::EMPTY }, opt_usize_ty, c),
                     };
+                    let custom_bytes = child.node(Kind::Bytes(Arc::from(&*parsed.custom)), slice_u8_ty, c);
+                    let custom_items = child.push_items(&[custom_bytes]);
+                    let custom_val = child.node(Kind::Struct(custom_items), fmt_str_ty, c);
                     let fmt_fields = child.push_items(&[
                         style_val, pretty_val, alt_val, sign_val, fill_val, align_val, zero_val, thou_val, width_val,
-                        prec_val,
+                        prec_val, custom_val,
                     ]);
                     let fmt_val = child.node(Kind::Struct(fmt_fields), format_ty, c);
 
@@ -4588,6 +4614,7 @@ impl<'a> Desugarer<'a> {
             ct_quotes: child.ct_quotes,
             ct_token_quotes: child.ct_token_quotes,
             ct_interps: child.ct_interps,
+            const_args: child.const_args,
             local_consts: child.local_consts.into_boxed_slice(),
             loop_hints: child.loop_hints.into_boxed_slice(),
             root,
@@ -4648,6 +4675,33 @@ impl<'a> Desugarer<'a> {
             } = &splices[idx].1
         {
             return Some(super::core::CtSpanLoc { file: *file, start: *start, end: *end });
+        }
+        // a compile-time `$loc: Loc` parameter of this instance (`assertEq`'s), read by name
+        if let Resolution::Param(i) = self.side.res(node)
+            && let Some((_, CtValue::Loc { file, start, end })) = self.inst_consts.iter().find(|&&(idx, _)| idx == i)
+        {
+            return Some(super::core::CtSpanLoc { file: *file, start: *start, end: *end });
+        }
+        None
+    }
+
+    /// The bytes of a `$` parameter of this instance that holds a string (`$msg: str`), when `node` reads one.
+    fn const_param_bytes(&self, node: NodeId) -> Option<Arc<[u8]>> {
+        let Resolution::Param(i) = self.side.res(node) else { return None };
+        match self.inst_consts.iter().find(|&&(idx, _)| idx == i) {
+            Some((_, CtValue::Bytes(b))) => Some(b.clone()),
+            _ => None,
+        }
+    }
+
+    /// The compile-time value an `#insert(..)` splices (`#insert(Loc.of(x.span()))`), when its splice is one.
+    fn spliced_const(&self, node: NodeId) -> Option<CtValue> {
+        if self.tree.kind(node) == K::Insert
+            && let Some(splices) = self.splices
+            && let Ok(idx) = splices.binary_search_by_key(&node, |&(k, _)| k)
+            && let crate::check::side::SpliceValue::Const { value, .. } = &splices[idx].1
+        {
+            return Some(value.clone());
         }
         None
     }

@@ -331,11 +331,22 @@ impl<'a> Checker<'a> {
         }
         let prev_cs = folder.call_site_file;
         folder.call_site_file = Some(self.walk.file);
+        let saved_problems = folder.problems.len();
         let folded = folder.fold(env, w);
         folder.call_site_file = prev_cs;
         Ok(match folded {
             Ok(CtValue::Bool(b)) => Ok(b),
             Ok(_) => Ok(false),
+            // a clause only the compile-time VM can answer (`partsSatisfy` loops), asked where the VM doesn't run (a
+            // body of the core library itself): it doesn't hold here, which is no error of the code asking (what the
+            // folder reported after it stopped, such as a loop variable it never bound, goes with it)
+            Err(Stop::Failed)
+                if folder.problems.len() > saved_problems
+                    && folder.problems[saved_problems..].iter().any(|p| matches!(p.problem, crate::comptime::fold::Problem::NeedsVm)) =>
+            {
+                folder.problems.truncate(saved_problems);
+                Ok(false)
+            }
             Err(e) => Err(e),
         })
     }
@@ -822,5 +833,89 @@ impl<'a> Checker<'a> {
             }
             _ => Ok(()),
         }
+    }
+
+    /// `expected` with the binders a `where T == X` clause pins to one concrete type put in (`where T == f32` makes a
+    /// `T` field take an `f32`): such a function is made for that type alone, so its generic body reads `T` as `X`.
+    /// `None` when no clause pins a binder `expected` holds. A choice (`T == str | char`) pins nothing.
+    pub(super) fn where_pinned(&mut self, expected: TypeId) -> Result<Option<TypeId>, Visit> {
+        if self.instance.is_some() || !self.s.types.has_param(expected) {
+            return Ok(None);
+        }
+        let mut roots: SmallVec<[NodeId; 2]> = self.header.where_.iter().copied().collect();
+        let mut ext_binders: Vec<dark_lang_common::value_store::IdentifierId> = Vec::new();
+        if let Some(ext) = self.extension
+            && let Header::Extension { where_, binders, .. } = self.header(ext)?
+        {
+            ext_binders = binders.clone();
+            if let Some(w) = where_
+                && self.s.entities.get(ext).file == self.walk.file
+            {
+                roots.push(*w);
+            }
+        }
+        if roots.is_empty() {
+            return Ok(None);
+        }
+        let mut ext_args: Option<Vec<CtValue>> = None;
+        let mut fn_args: Option<Vec<CtValue>> = None;
+        let t = self.tree;
+        let mut stack = roots;
+        while let Some(n) = stack.pop() {
+            if t.kind(n) == K::Paren {
+                stack.push(t.child(n, 0));
+                continue;
+            }
+            if t.kind(n) != K::Binary {
+                continue;
+            }
+            let op = t.token(n).map(|at| self.tokens.get_identifier(at));
+            if op == Some(self.s.common.and_and) {
+                stack.push(t.child(n, 0));
+                stack.push(t.child(n, 1));
+                continue;
+            }
+            if op != Some(self.s.common.eq_eq) {
+                continue;
+            }
+            let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
+            let Some(id) = (t.kind(lhs) == K::Name).then(|| t.token(lhs)).flatten().map(|at| self.tokens.get_identifier(at))
+            else {
+                continue;
+            };
+            // a choice of types pins nothing
+            if t.kind(rhs) == K::Binary {
+                continue;
+            }
+            let Some(pinned) = self.fold_type_quiet(rhs)? else { continue };
+            if self.s.types.has_param(pinned) || matches!(self.s.types.get(pinned), Type::Error | Type::Deferred) {
+                continue;
+            }
+            if let Some(ext) = self.extension
+                && let Some(i) = ext_binders.iter().position(|&b| b == id)
+            {
+                let args = ext_args.get_or_insert_with(|| {
+                    (0..ext_binders.len())
+                        .map(|k| CtValue::Type(self.s.types.intern(Type::Param { owner: ext, index: k as u16 })))
+                        .collect()
+                });
+                args[i] = CtValue::Type(pinned);
+            } else if let Some(i) = self.header.params.iter().position(|p| p.binder == Some(id)) {
+                let me = self.me;
+                let len = self.header.params.len();
+                let args = fn_args.get_or_insert_with(|| {
+                    (0..len).map(|k| CtValue::Type(self.s.types.intern(Type::Param { owner: me, index: k as u16 }))).collect()
+                });
+                args[i] = CtValue::Type(pinned);
+            }
+        }
+        let mut out = expected;
+        if let (Some(ext), Some(args)) = (self.extension, &ext_args) {
+            out = crate::types::subst::subst(self.s, out, ext, args);
+        }
+        if let Some(args) = &fn_args {
+            out = crate::types::subst::subst(self.s, out, self.me, args);
+        }
+        Ok((out != expected).then_some(out))
     }
 }

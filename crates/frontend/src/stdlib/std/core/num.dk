@@ -575,11 +575,12 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
     /// ```dark
     /// assert(u64.parsePrefix("12.34") is .ok(p) && p.value == 12u64 && p.rest == ".34")
     /// ```
+    @borrows(s)
     parsePrefix :: fn(
         s: str,
         radix: Radix = 10,
         allowPrefix: bool = false,
-    ) -> Result(Parsed(T), ParseIntError) from (s) {
+    ) -> Result(Parsed(T), ParseIntError) {
         bytes := s.asBytes()
         #if T.Info.bits <= 64 {
             res := parsePrefixU64Core(
@@ -731,12 +732,13 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
     /// buf: [32]u8 = _
     /// assert(255u32.format(out buf, radix = 16, upper = true) is .ok(s) && s == "FF")
     /// ```
+    @borrows(dst)
     format :: fn(
         self,
         dst: out Slice(u8),
         radix: Radix = 10,
         upper: bool = false,
-    ) -> Result(str, BufferTooSmall) from (dst) {
+    ) -> Result(str, BufferTooSmall) {
         #if T.Info.bits <= 128 {
             tmp := IntBuf.new()
             rendered := tmp.format(self, radix = radix, upper = upper)
@@ -861,12 +863,13 @@ extend IntBuf {
     /// assert(ib.format(-128i8) == "-128")
     /// assert(ib.format(255u32, radix = 16, upper = true) == "FF")
     /// ```
+    @borrows(self)
     format :: fn(
         inout self,
         value: $T,
         radix: Radix = 10,
         upper: bool = false,
-    ) -> str from (self) where Integer(T) && T.Info.lanes == 1 && T.Info.bits <= 128 {
+    ) -> str where Integer(T) && T.Info.lanes == 1 && T.Info.bits <= 128 {
         u := unsafe { Slice(u8).fromRaw(Ptr.of(self.buf).cast(u8), 129usize) }
         pos: usize = 129
         rad := radix.get()
@@ -1658,10 +1661,11 @@ extend $T where Floating(T) && T.Info.lanes == 1 {
     /// ```dark
     /// assert(f64.parsePrefix("1.5px") is .ok(p) && p.value == 1.5 && p.rest == "px")
     /// ```
+    @borrows(s)
     parsePrefix :: fn(
         s: str,
         notation: FloatNotation = .decimal,
-    ) -> Result(Parsed(T), ParseFloatError) from (s) {
+    ) -> Result(Parsed(T), ParseFloatError) {
         bytes := s.asBytes()
         #if T.Info.bits == 128 {
             match parsePrefixF128Core(bytes, notation) {

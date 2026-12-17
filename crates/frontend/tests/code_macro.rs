@@ -299,8 +299,9 @@ main :: fn() {
         "expected bool mismatch diagnostic, got:\n{report}"
     );
     assert!(
-        report.contains(".dark/expansions.dk:5:16")
-            && report.contains("assert(42")
+        report.contains(".dark/expansions.dk:6:5")
+            && report.contains("42,")
+            && report.contains("in expansion of assert")
             && report.contains("main.dk:8:"),
         "expected expansion-file location and expanded snippet in diagnostic, got:\n{report}"
     );
@@ -347,7 +348,8 @@ main :: fn(x: i64) -> i64 {
     let exp_src = fe.expansion_source();
     assert!(exp_src.contains("expansion #1:"), "missing expansion #1:\n{exp_src}");
     assert!(
-        exp_src.contains("builtin.assert(") && exp_src.contains("\"assertion failed: positive\"") && exp_src.contains("Label.value("),
+        // `assert(x > 0)` is a comparison: the power assert hands both sides to `assertGt`, which labels them
+        exp_src.contains("assertGt(") && exp_src.contains("\"assertion failed: positive\""),
         "missing assert expansion:\n{exp_src}"
     );
     assert!(exp_src.contains("tmp := x + 1"), "missing twice expansion:\n{exp_src}");

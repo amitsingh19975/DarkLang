@@ -89,6 +89,10 @@ impl<'a> FnCx<'a> {
             (Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
                 Ok(Some(b.const_int(ir, *i)))
             }
+            // a whole number kept where a float is expected (`K: f32 : 3`; the checker allows only exact ones)
+            (Type::Float { format, lanes: 1, scalable: false }, CtValue::Int(i)) if format != FloatFormat::F128 => {
+                Ok(Some(b.const_float(ir, *i as f64)))
+            }
             (Type::Int { lanes: 1, scalable: false, .. }, CtValue::WideInt(w)) => {
                 Ok(Some(b.const_int(ir, (**w).clone())))
             }
@@ -231,6 +235,29 @@ impl<'a> FnCx<'a> {
                     .copied()
                     .ok_or_else(|| cant(self))?;
                 Ok(Some(b.struct_make(ir, &[fn_ptr, null_env])))
+            }
+            (Type::SomeFn { owner, closure, .. }, CtValue::SomeFn { env, .. }) => {
+                let Some(caps) = self.s.closure_captures.get(&(owner, closure)) else {
+                    return Err(cant(self));
+                };
+                let cap_tys: SmallVec<[TypeId; 4]> = caps
+                    .iter()
+                    .filter(|c| c.by_val && !super::types::is_erased_zst(self.s, c.ty))
+                    .map(|c| c.ty)
+                    .collect();
+                if cap_tys.len() != env.len() {
+                    return Err(cant(self));
+                }
+                if cap_tys.is_empty() {
+                    return Ok(None);
+                }
+                let mut fields = SmallVec::<[Value; 4]>::with_capacity(cap_tys.len());
+                for (cty, cv) in cap_tys.into_iter().zip(env.iter()) {
+                    if let Some(fv) = self.constant(lw, b, n, cty, cv)? {
+                        fields.push(fv);
+                    }
+                }
+                Ok(Some(b.struct_make(ir, &fields)))
             }
             (Type::Tuple { elems, .. }, CtValue::Tuple(values)) if elems.len() == values.len() => {
                 let mut fields = SmallVec::<[Value; 4]>::new();

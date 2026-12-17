@@ -39,10 +39,13 @@ pub(super) fn is_region_exit(name: &str) -> bool {
     )
 }
 
+/// The loans each memory holds before each op.
+pub(super) type HoldingAt = AHashMap<OpId, AHashMap<ValueId, Vec<Loan>>>;
+
 pub(super) struct Env<'a, 'b> {
     pub(super) checks: &'b Checks<'a>,
-    /// For each op that is run, the memory that may already hold a stored view before it (the last pass wins).
-    pub(super) holding_at: std::cell::RefCell<AHashMap<OpId, AHashSet<ValueId>>>,
+    /// For each op that is run, what each memory may already hold of stored views before it (the last pass wins).
+    pub(super) holding_at: std::cell::RefCell<HoldingAt>,
     /// The function's own parameters.
     pub(super) params: &'b [ValueId],
     pub(super) kinds: &'b AHashMap<ValueId, Kind>,
@@ -75,7 +78,7 @@ impl Env<'_, '_> {
         } else {
             self.holding_at
                 .borrow_mut()
-                .insert(op, st.holding.keys().copied().collect());
+                .insert(op, st.holding.clone());
         }
         let module = c.module;
         let data = module.op(op);
@@ -166,6 +169,12 @@ impl Env<'_, '_> {
                             };
                             holds(i, first) || holds(first, i)
                         });
+                        // or it keeps one in the other, as its body shows
+                        let declared = declared
+                            || callee.is_some_and(|f| {
+                                let flows = c.flows(f);
+                                flows.contains(&(i, first)) || flows.contains(&(first, i))
+                            });
                         if exclusive_pair
                             && !declared
                             && self.reaches_alike(operands[first], operands[i])
@@ -470,7 +479,9 @@ impl Env<'_, '_> {
             "struct.insert" => self.insert_effects(op, st, out),
             "memref.store" => self.store_effects(op, st, out),
             "memref.load" => self.load_effects(op, st, out),
+            "llvm.store" => self.view_effects(op, st, out),
             "func.call" | "memref.copy" => {
+                self.view_effects(op, st, out);
                 self.call_effects(op, st);
                 self.call_paths(op, st, out);
             }
@@ -1065,6 +1076,38 @@ impl Env<'_, '_> {
         st.maybe_empty.retain(|k| k.0 != v);
         st.viewed.retain(|k| k.0 != v);
         st.opaque.insert(v);
+    }
+
+    /// Memory given a view through a pointer, or by a callee, holds its loans from here. A view of what
+    /// this function owns cannot stay in memory the caller gave.
+    pub(super) fn view_effects(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
+        let c = self.checks;
+        let matchers = Matchers::new(c.module, c.ctx);
+        for (memory, brought) in c.stored_views(op, self.kinds, self.loans) {
+            if self.params.contains(&memory) {
+                let local = brought.iter().find(|l| {
+                    matches!(self.kinds.get(&l.root), Some(Kind::Owned | Kind::Stack))
+                        || matchers
+                            .defining_op(l.root)
+                            .is_some_and(|d| c.module.get_string(c.module.op(d).name) == "llvm.alloca")
+                });
+                if let Some(l) = local {
+                    let value = c.module.op(op).operands[0].value;
+                    let kind = rep::Kind::ViewOutlives {
+                        value,
+                        root: l.root,
+                        container: memory,
+                    };
+                    out.push(self.with_origin(value, report(kind, PassLoc::Operand { op, index: 0 })));
+                }
+            }
+            let mine = st.holding.entry(memory).or_default();
+            for l in brought {
+                if !mine.contains(&l) {
+                    mine.push(l);
+                }
+            }
+        }
     }
 
     /// `memref.store %b, %slot[]`: an owned buffer moves into the slot, and one the slot already owns is

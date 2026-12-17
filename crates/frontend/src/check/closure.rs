@@ -1732,11 +1732,22 @@ impl<'a> Checker<'a> {
             }
             return true;
         }
+        // a generic body: a closure whose parameters its binders decide (`assertWith(a[k], b[k]) { |l, r| ... }` with
+        // `a: T`) is typed by each instance
+        let generic_body = self.instance.is_none()
+            && (!self.header.is_plain
+                || self.extension.is_some_and(|ext| {
+                    matches!(self.s.entities.header(ext), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
+                }));
         for c in soft {
             if self.callable_params_known(c) {
                 self.walk.finished.push((c, self.s.types.deferred()));
                 self.side.set(c, NodeState::Deferred, None);
                 self.walk.deferred.push(c);
+                continue;
+            }
+            if generic_body {
+                self.side.set(c, NodeState::Done, Some(self.s.types.deferred()));
                 continue;
             }
             self.poison_closure(c);

@@ -230,6 +230,8 @@ pub struct Body {
     pub ct_token_quotes: Vec<CtTokenQuoteData>,
     /// Compile-time interpolated strings `f"..."`, indexed by [`Kind::CtInterp`].
     pub ct_interps: Vec<CtInterpData>,
+    /// Compile-time values of `Arg::Const { pre: Some(i), .. }` arguments (`const_args[i]`).
+    pub const_args: Vec<CtValue>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
     pub local_consts: Box<[(IdentifierId, NodeId, TypeId)]>,
     /// Sparse loop optimization hints (`with .{ unroll = ..., vectorize = ... }`) keyed by `CoreId`.
@@ -313,7 +315,12 @@ pub enum Arg {
     /// for again once the body is one instance's and one `#for` turn's.
     KnownType(TypeId),
     /// `$n: usize` / `$e: E` / `$$n: usize`: compile-time value argument folded per instance into `const_binders`.
-    Const { node: NodeId, ty: TypeId },
+    /// `file` is where `node` is written: a call spliced from a `#code` quote has its arguments in the quote's file, not the
+    /// body's.
+    ///
+    /// `pre` is an index into `Body.const_args` when the desugarer already has the value (an `#insert(..)` of a compile-time
+    /// value, which no fold of `node` could read: its value is the quote's splice), else the argument is folded from `node`.
+    Const { file: FileId, node: NodeId, ty: TypeId, pre: Option<u32> },
     /// Omitted `$` / `$$` compile-time parameter whose default expression (or default type) is folded per instance.
     DefaultConst(u16),
     /// Synthesized compile-time mode binder (`MODE_BINDERS + slot`) bound to an `Access` variant (`0 = .in`, `1 = .inout`, `2 = .move`).

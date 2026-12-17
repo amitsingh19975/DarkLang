@@ -134,23 +134,21 @@ pub struct ParamPack {
 pub enum FromTarget {
     /// Parameter `i` in `FnHeader::params` (`from(x)`).
     Param(u16),
-    /// Immortal / static storage (`from(.static)`).
+    /// Immortal / static storage (`@borrows(.static)`).
     Static,
-    /// Incoming context (`from(ctx)`).
+    /// Incoming context (`@borrows(ctx)`).
     Ctx,
-    /// Context of parameter `i`'s provenance (`from(p.ctx)`).
+    /// Context of parameter `i`'s provenance (`@borrows(p.ctx)`).
     ParamCtx(u16),
 }
 
 /// Outcome of resolving which parameter regions a function's return view borrows from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResultRegionResolution {
-    /// Not a view/projection return, or borrows from no parameter (e.g. `from(.static)`, `from(ctx)`, or 0 sources).
+    /// Not a view/projection return, or borrows from no parameter (e.g. `@borrows(.static)`, `@borrows(ctx)`, or 0 sources).
     None,
     /// Resolved list of parameter indices in `FnHeader::params`.
     Params(SmallVec<[u16; 2]>),
-    /// Multiple borrowable parameters exist with no `self` and no explicit `from(...)` clause.
-    Ambiguous(SmallVec<[u16; 4]>),
 }
 
 /// A compile-time value or tag literal matched directly by a parameter
@@ -194,6 +192,8 @@ pub struct Param {
     /// True when marked `@caller` (`@caller ret: Return(R)`): implicitly bound to the caller's return target
     /// and always desugar-inlined at the call site.
     pub caller: bool,
+    /// `@alias`: may be the same memory as another argument (section 26).
+    pub alias: bool,
     /// Compile-time literal or tag pattern matched by this parameter (`3`, `"hello"`, `true`, `'a'`, `.try`).
     pub value_match: Option<ParamMatch>,
 }
@@ -260,7 +260,7 @@ pub struct FnHeader {
     pub mode_binders: SmallVec<[IdentifierId; 1]>,
     /// Explicit `from(...)` provenance/region targets written on the return type (`-> in Big from(a)`, `-> Slice(T) from(a, b)`).
     pub result_from: SmallVec<[FromTarget; 2]>,
-    /// True when a `from(...)` clause was explicitly written on the return type (even `from(.static)` or `from(ctx)`).
+    /// True when a `from(...)` clause was explicitly written on the return type (even `@borrows(.static)` or `@borrows(ctx)`).
     pub has_explicit_result_from: bool,
     /// An expression body (`= expr`): what the folder can run.
     pub body: Option<NodeId>,
@@ -351,12 +351,9 @@ impl FnHeader {
 
     /// Resolves which parameter indices in `self.params` a returned projection (`-> in T` / `-> inout T`)
     /// or view type (`Slice(T)` / `str` / struct wrapping `memref`) borrows from:
-    /// 1. If `from(...)` was explicitly written on the return type, uses those parameter targets (empty for `from(.static)` / `from(ctx)`).
-    /// 2. Otherwise (automatic single-source rule from section 26):
-    ///    - `self` (parameter 0 named `self` with mode `Default | In | Inout`) if present;
-    ///    - else the unique borrowable runtime parameter;
-    ///    - else `None` when 0 borrowable parameters exist (static/immortal view);
-    ///    - else `Ambiguous(candidates)` when 2+ borrowable parameters exist.
+    /// 1. What `@borrows(...)` names, if written (none for `.static` / `ctx`).
+    /// 2. Otherwise `self` (parameter 0, borrowed) if present,
+    ///    else every borrowable runtime parameter, else none (immortal data).
     pub fn resolve_result_regions(
         &self,
         s: &crate::session::Session,
@@ -411,14 +408,10 @@ impl FnHeader {
                 cands.push(i as u16);
             }
         }
-        match cands.len() {
-            0 => ResultRegionResolution::None,
-            1 => {
-                let mut out = SmallVec::new();
-                out.push(cands[0]);
-                ResultRegionResolution::Params(out)
-            }
-            _ => ResultRegionResolution::Ambiguous(cands),
+        if cands.is_empty() {
+            ResultRegionResolution::None
+        } else {
+            ResultRegionResolution::Params(cands.into_iter().collect())
         }
     }
 
@@ -807,7 +800,16 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 f.generic = true;
             }
             let rhs_node = tree.child(n, 3);
-            let folded = f.fold_constant(&env, rhs_node);
+            // `K: f32 : 3` holds the float: a constant written as a float type is folded as one
+            let float_ann = match slot(2) {
+                Some(ty_node) => Some(f.ty_or_error(&env, ty_node)?)
+                    .filter(|&t| matches!(f.s.types.get(t), Type::Float { lanes: 1, scalable: false, .. })),
+                None => None,
+            };
+            let folded = match float_ann {
+                Some(t) => f.fold_expected(&env, rhs_node, Some(t)),
+                None => f.fold_constant(&env, rhs_node),
+            };
             let mut const_ty = f.last_expr_ty;
             f.generic = prev_generic;
             let in_core = f.s.workspace.core == Some(f.s.sources.get(entity.file).package);
@@ -851,6 +853,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 && match (&value, f.s.types.get(ty)) {
                     (CtValue::WideInt(_), Type::Int { .. })
                     | (CtValue::Float(_) | CtValue::Float128(_), Type::Float { .. })
+                    | (CtValue::SomeFn { .. }, Type::SomeFn { .. })
                     | (CtValue::Record(_), Type::Nominal { .. })
                     | (CtValue::Tuple(_), Type::Tuple { .. } | Type::Unit)
                     | (CtValue::Array(_), Type::Array { .. }) => true,
@@ -1168,6 +1171,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             variadic: None,
                             from: SmallVec::new(),
                             caller: false,
+                            alias: false,
                             value_match: None,
                         });
                     }
@@ -1257,6 +1261,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                                 variadic: None,
                                 from: SmallVec::new(),
                                 caller: false,
+                                alias: false,
                                 value_match: Some(vm),
                             });
                             continue;
@@ -1272,14 +1277,6 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         continue;
                     }
                     let name = f.ident(env.file, name).0;
-                    // Optional trailing `from(...)` provenance/region clause (`dst: inout T from(src)`, `inout self from(ctx)`).
-                    let param_from_node = if tree.kind(ty_node) == K::WithFrom {
-                        let wf = ty_node;
-                        ty_node = tree.child(wf, 0);
-                        Some(wf)
-                    } else {
-                        None
-                    };
                     // `w: inout Writer` / `w: $m T`: the mode written with the type
                     if tree.kind(ty_node) == K::WithMode {
                         if mode == Mode::Default && mode_binder.is_none() {
@@ -1475,8 +1472,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     if let Some(w) = inline_where {
                         param_wheres.push(w);
                     }
-                    if let Some(wf) = param_from_node {
-                        pending_param_froms.push((params.len(), wf));
+                    // `@borrows(a, b) x: T`: what the views in this parameter are views of
+                    if let Some(attr) = tree.attr_node(f.tokens(env.file), tree.child(p, 0), f.s.common.borrows) {
+                        pending_param_froms.push((params.len(), attr));
                     }
                     params.push(Param {
                         name,
@@ -1494,6 +1492,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         variadic,
                         from: SmallVec::new(),
                         caller: is_caller,
+                        alias: false,
                         value_match: None,
                     });
                     if is_ident_fn {
@@ -1521,6 +1520,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         variadic: None,
                         from: SmallVec::new(),
                         caller: false,
+                        alias: false,
                         value_match: None,
                     });
                 }
@@ -1528,9 +1528,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             }
         }
     }
-    // Resolve any `from(...)` clauses written on parameters (now that all parameter names are known).
+    // Resolve any `@borrows(...)` written on parameters (now that all parameter names are known).
     for (pidx, wf) in pending_param_froms {
-        let targets = resolve_from_clause(f, env.file, wf, &params);
+        let targets = resolve_borrows(f, env.file, wf, &params);
         if let Some(p) = params.get_mut(pidx) {
             p.from.extend(targets);
         }
@@ -1538,14 +1538,15 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     // a `fn.syntax`'s result is the category of what it builds (`-> expr`), not a type
     let syntax = matches!(f.s.entities.get(e).kind, EntityKind::Function(Flavour::Syntax));
     let raw_result_node = tree.child(func, 2);
-    let (result_node, result_from_node) = if tree.kind(raw_result_node) == K::WithFrom {
-        (tree.child(raw_result_node, 0), Some(raw_result_node))
-    } else {
-        (raw_result_node, None)
-    };
+    let result_node = raw_result_node;
+    let result_from_node = tree.attr_node(
+        f.tokens(env.file),
+        tree.child(f.s.entities.get(e).node, 0),
+        f.s.common.borrows,
+    );
     let has_explicit_result_from = result_from_node.is_some();
     let result_from: SmallVec<[FromTarget; 2]> = match result_from_node {
-        Some(wf) => resolve_from_clause(f, env.file, wf, &params),
+        Some(attr) => resolve_borrows(f, env.file, attr, &params),
         None => SmallVec::new(),
     };
     let env_file = env.file;
@@ -2619,7 +2620,7 @@ fn param_type(
             f.problems.push(Located { file: env.file, at, node: Some(node), problem: Problem::SomeNeedsBound { ty } });
             return Ok((f.s.types.error(), None, Box::new([]), None));
         }
-        return Ok((t, None, Box::new([]), None));
+        return Ok((f.with_defaults(t)?, None, Box::new([]), None));
     }
     f.generic = true;
     let folded = f.fold(env, inner);
@@ -2637,7 +2638,7 @@ fn param_type(
                 return Ok((f.s.types.error(), None, Box::new([]), None));
             }
             f.cache_type_name(env, inner, t);
-            Ok((t, None, Box::new([]), None))
+            Ok((f.with_defaults(t)?, None, Box::new([]), None))
         }
         Ok(CtValue::Function(p)) => Ok(finish_bound(f, p, Box::new([]), super::traits::is_trait(f.s.entities.get(p).kind))),
         Ok(_) => {
@@ -5332,11 +5333,11 @@ pub fn can_be_borrow_source(
     }
 }
 
-/// Resolves every target in a `K::WithFrom` node (`from(a, b)`, `from(.static)`, `from(ctx)`, `from(p.ctx)`).
-fn resolve_from_clause(
+/// Resolves every argument of `@borrows(...)` (`a, b`, `.static`, `ctx`, `p.ctx`).
+fn resolve_borrows(
     f: &mut Folder<'_>,
     file: FileId,
-    wf: NodeId,
+    attr: NodeId,
     params: &[Param],
 ) -> SmallVec<[FromTarget; 2]> {
     let tree = f.tree(file);
@@ -5344,33 +5345,33 @@ fn resolve_from_clause(
     let find_param = |name: IdentifierId| -> Option<u16> {
         params.iter().position(|p| p.name == name).map(|i| i as u16)
     };
-    let mut nodes = tree.nodes(wf);
-    // Skip child 0 (the base type / `None`).
+    let mut nodes = tree.nodes(attr);
+    // Skip child 0 (the attribute's name).
     let _ = nodes.next();
     for item in nodes {
         match tree.kind(item) {
             K::ImplicitMember => {
-                let name_node = tree.child(item, 0);
-                if tree.kind(name_node) == K::Name {
-                    let (id, at) = f.ident(file, name_node);
-                    let text = f.s.stores.identifiers().get(id);
-                    if text == "static" {
-                        if !out.contains(&FromTarget::Static) {
-                            out.push(FromTarget::Static);
-                        }
-                    } else {
-                        f.problems.push(Located {
-                            file,
-                            at,
-                            node: Some(item),
-                            problem: Problem::BadArguments {
-                                what: format!("`.static` in `from(...)`, found `.{text}`"),
-                            },
-                        });
+                // `.static`: the dot, then the name
+                let Some(at) = tree.tokens(item).find(|&t| f.tokens(file).get_kind(t) == Tok::Identifier) else {
+                    continue;
+                };
+                let text = f.s.stores.identifiers().get(f.tokens(file).get_identifier(at));
+                if text == "static" {
+                    if !out.contains(&FromTarget::Static) {
+                        out.push(FromTarget::Static);
                     }
+                } else {
+                    f.problems.push(Located {
+                        file,
+                        at: tree.span(item).start_index(),
+                        node: Some(item),
+                        problem: Problem::BadArguments {
+                            what: format!("`.static` in `@borrows(...)`, found `.{text}`"),
+                        },
+                    });
                 }
             }
-            K::Field => {
+            K::Member => {
                 let base_node = tree.child(item, 0);
                 let field_node = tree.child(item, 1);
                 if tree.kind(base_node) == K::Name && tree.kind(field_node) == K::Name {
@@ -5383,7 +5384,7 @@ fn resolve_from_clause(
                             at: field_at,
                             node: Some(field_node),
                             problem: Problem::BadArguments {
-                                what: format!("`p.ctx` in `from(...)`, found `.{field_text}`"),
+                                what: format!("`p.ctx` in `@borrows(...)`, found `.{field_text}`"),
                             },
                         });
                     } else if let Some(idx) = find_param(base_id) {
@@ -5398,7 +5399,7 @@ fn resolve_from_clause(
                             at: base_at,
                             node: Some(base_node),
                             problem: Problem::BadArguments {
-                                what: format!("a parameter name in `from({base_text}.ctx)`"),
+                                what: format!("a parameter name in `@borrows({base_text}.ctx)`"),
                             },
                         });
                     }
@@ -5422,7 +5423,7 @@ fn resolve_from_clause(
                         at,
                         node: Some(item),
                         problem: Problem::BadArguments {
-                            what: format!("a parameter name, `ctx`, or `.static` in `from(...)` (unknown `{name_text}`)"),
+                            what: format!("a parameter name, `ctx`, or `.static` in `@borrows(...)` (unknown `{name_text}`)"),
                         },
                     });
                 }
@@ -5628,6 +5629,47 @@ fn repr_attrs(f: &Folder<'_>, file: FileId, decl: NodeId) -> Vec<IdentifierId> {
         }
     }
     out
+}
+
+/// A generic struct, enum or union whose `$` parameters all have defaults: each parameter's name and default, in order
+/// (`Vec2 :: struct($T: type = f32)` gives `[(T, f32)]`). `None` for any other entity. Read from the tree, so it needs no
+/// header.
+pub fn param_defaults(s: &crate::session::Session, e: EntityId) -> Option<SmallVec<[(IdentifierId, NodeId); 2]>> {
+    let ent = s.entities.get(e);
+    if !matches!(ent.kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
+        return None;
+    }
+    let tree = s.sources.tree(ent.file);
+    if tree.kind(ent.node) != K::Const {
+        return None;
+    }
+    let val = tree.child(ent.node, 3);
+    if !matches!(tree.kind(val), K::Struct | K::Union | K::Enum) {
+        return None;
+    }
+    let list = tree.child(val, 1);
+    if tree.kind(list) != K::Repr {
+        return None;
+    }
+    let tokens = s.sources.lexed(ent.file);
+    let mut out = SmallVec::new();
+    for item in tree.nodes(list) {
+        if tree.kind(item) != K::Param {
+            continue;
+        }
+        let binder = tree.child(item, 2);
+        if !matches!(tree.kind(binder), K::Binder | K::BakeBinder) {
+            continue;
+        }
+        let name = tokens.get_identifier(tree.token(tree.child(binder, 0))?);
+        let slot4 = tree.child(item, 4);
+        let default = if tree.kind(slot4) == K::Where { tree.child(item, 5) } else { slot4 };
+        if tree.kind(default) == K::None {
+            return None;
+        }
+        out.push((name, default));
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// A type's variant (`.opaque`, `.comptime`), and its `$` generic parameters in `X(...)` (bound in `env` for its body).
@@ -5860,6 +5902,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             variadic,
             from: p.from.clone(),
             caller: p.caller,
+            alias: false,
             value_match: p.value_match.clone(),
         });
     }

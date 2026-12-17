@@ -853,7 +853,7 @@ main :: fn() -> i64 {
         "memref.load",
         "memref.store",
         "memref.dim",
-        "memref.subview",
+        // (`Slice.sliceUnchecked` is a pointer and a count, so no `memref.subview` is made)
         "memref.view",
         "memref.alloc",
         "memref.realloc",
