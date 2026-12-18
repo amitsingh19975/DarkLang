@@ -145,6 +145,7 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     /// > The returned pointer is valid only while the underlying borrowed object remains alive and unmoved.
     @inline(.always)
     @unsafe
+    @borrows(self)
     dynData :: fn(self) -> Ptr(u8) = self.data
 
     /// Returns the static vtable pointer for `Tr`.
@@ -153,6 +154,7 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     /// > The returned pointer must only be dispatched with the matching data pointer from [`Dyn`].
     @inline(.always)
     @unsafe
+    @borrows(self)
     dynVTable :: fn(self) -> Ptr(VTable(Tr)) = self.vtable
 }
 

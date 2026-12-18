@@ -542,6 +542,9 @@ impl Checks<'_> {
                             held.push((field.clone(), l));
                         }
                         leaves.push((field, lent_as(k, mode)));
+                    } else if let Some(inner) = flow.loans.get(&u.value) {
+                        // a pointer that is a view of something (the data pointer of a `Dyn` handle) brings its loans into the aggregate
+                        held.extend(inner.iter().map(|(p, l)| (join(&field, p), l.clone())));
                     }
                 }
                 if leaves.iter().any(|(_, k)| *k == Kind::Owned) {
@@ -910,6 +913,18 @@ impl Checks<'_> {
                                 flow.kind(r, kind, PassLoc::Op(op), why);
                             }
                         }
+                        // a call through a function value is passed the context (unless it is a contextless function's): what it returns
+                        // that stores an allocator holds what the context holds
+                        "func.call_indirect" => {
+                            if Matchers::new(module, self.ctx).attr(op, "contextless").is_none() {
+                                for &(r, _) in &d.results {
+                                    if self.holds_allocator(module.value(r).ty, 0) {
+                                        let held = self.context_loans(f, &flow, op);
+                                        flow.set_loans(r, None, held);
+                                    }
+                                }
+                            }
+                        }
                         "func.call" => {
                             let sig = self.sig_of(op);
                             for (i, &(r, _)) in d.results.iter().enumerate() {
@@ -1221,7 +1236,7 @@ impl Checks<'_> {
                                 && self.is_view_ty(module.value(r).ty, 0)
                             {
                                 let memory = flow.place(module, self.ctx, u.value).0;
-                                let held: Loans = flow
+                                let mut held: Loans = flow
                                     .loans
                                     .get(&memory)
                                     .into_iter()
@@ -1229,6 +1244,18 @@ impl Checks<'_> {
                                     .filter(|(k, _)| k.starts_with('@'))
                                     .map(|(_, l)| (String::new(), l.clone()))
                                     .collect();
+                                // a `Dyn` handle read out of memory nothing here put it in (`context.tempAllocator`, from the caller's context):
+                                // it is a view of what that place points at, and the place is what two reads of it have in common
+                                if held.is_empty() && self.is_dyn_handle(module.value(r).ty) {
+                                    let (root, path) = flow.place(module, self.ctx, u.value);
+                                    // (only memory reached through a pointer the context analysis followed: a handle read out of any other
+                                    // struct is whatever the struct holds)
+                                    if self.pointees.borrow().contains_key(&root) {
+                                        for root in self.roots_of(root) {
+                                            held.push((String::new(), Loan { root, path: path.clone(), exclusive: false }));
+                                        }
+                                    }
+                                }
                                 flow.set_loans(r, None, held);
                             }
                         }
@@ -1408,9 +1435,13 @@ impl Checks<'_> {
                 continue;
             };
             // a pointer taken from a slot, or handed back by a call, may point at several things: the store is into each of them
-            let memories: Vec<ValueId> = match self.pointees.borrow().get(&to.value) {
-                Some(roots) if !roots.is_empty() => roots.clone(),
-                _ => vec![place_with(loans, module, self.ctx, to.value).0],
+            // (only for an allocator handle, which is what the context holds: any other store is into the memory its pointer names)
+            let own = place_with(loans, module, self.ctx, to.value).0;
+            let memories: Vec<ValueId> = if self.is_dyn_handle(module.value(u.value).ty) {
+                let known = self.roots_of(to.value);
+                if known.len() == 1 && known[0] != own { vec![own] } else { known }
+            } else {
+                vec![own]
             };
             let brought_all = self.brought(kinds, loans, u.value);
             for memory in memories {
@@ -1776,7 +1807,10 @@ impl Checks<'_> {
                     }
                     _ => None,
                 };
-                match handle.and_then(|h| loans.get(&h).map(|held| (h, held))) {
+                // only a method that ends loans (`rewind`, `reset`) is an access to the object behind the handle: that is what has to
+                // meet the loans others hold of it. Any other call through a handle is the handle's own business (`alloc`, `resize`).
+                let ends_loans = text("loans").as_deref() == Some("end");
+                match handle.filter(|_| ends_loans).and_then(|h| loans.get(&h).map(|held| (h, held))) {
                     Some((_, held)) if !held.is_empty() => {
                         for (_, l) in held {
                             found.push(Some(Access {

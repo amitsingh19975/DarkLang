@@ -46,9 +46,12 @@ impl Checks<'_> {
 
     /// The memory the pointer `v` may point at: what [`Self::compute_pointees`] found, else the root it is taken from.
     pub(super) fn roots_of(&self, v: ValueId) -> Vec<ValueId> {
-        match self.pointees.borrow().get(&v) {
+        // a field of what a call handed back is a field of what that points at
+        let root = place_with(&AHashMap::new(), self.module, self.ctx, v).0;
+        let map = self.pointees.borrow();
+        match map.get(&v).or_else(|| map.get(&root)) {
             Some(found) if !found.is_empty() => found.clone(),
-            _ => vec![place_with(&AHashMap::new(), self.module, self.ctx, v).0],
+            _ => vec![root],
         }
     }
 
@@ -78,10 +81,12 @@ impl Checks<'_> {
             let (root, path) = place_with(&none, module, self.ctx, p);
             path.is_empty().then_some(root)
         };
-        // what each slot of pointers holds
+        // what each slot of pointers may hold anywhere, and what the last store in the block being read held (a load after a store in its own
+        // block reads that store, not an earlier one)
         let mut content: AHashMap<ValueId, Vec<ValueId>> = AHashMap::new();
         for _ in 0..6 {
             let mut changed = false;
+            let mut last: AHashMap<ValueId, (BlockId, Vec<ValueId>)> = AHashMap::new();
             for &op in &ops {
                 let d = module.op(op);
                 match module.get_string(d.name) {
@@ -91,8 +96,10 @@ impl Checks<'_> {
                             continue;
                         }
                         let Some(slot) = slot_of(p.value) else { continue };
+                        let roots = self.roots_of(v.value);
+                        last.insert(slot, (d.parent, roots.clone()));
                         let held = content.entry(slot).or_default();
-                        for root in self.roots_of(v.value) {
+                        for root in roots {
                             if !held.contains(&root) {
                                 held.push(root);
                                 changed = true;
@@ -104,7 +111,12 @@ impl Checks<'_> {
                         if !self.is_ptr(r) {
                             continue;
                         }
-                        if let Some(held) = slot_of(p.value).and_then(|s| content.get(&s)) {
+                        let Some(slot) = slot_of(p.value) else { continue };
+                        let held: Option<&Vec<ValueId>> = match last.get(&slot) {
+                            Some((block, roots)) if *block == d.parent => Some(roots),
+                            _ => content.get(&slot),
+                        };
+                        if let Some(held) = held {
                             let mut map = self.pointees.borrow_mut();
                             let entry = map.entry(r).or_default();
                             for &root in held {
@@ -149,12 +161,31 @@ impl Checks<'_> {
                     .is_some_and(|(_, fields)| fields.iter().any(|(_, t)| self.holds_allocator(*t, depth + 1))))
     }
 
+    /// The position of the context among a call's operands: the last, when the callee takes one (a direct callee marked `context_param`,
+    /// or a call through a function value that is not a contextless function's).
+    pub(super) fn context_operand(&self, call: OpId) -> Option<usize> {
+        let module = self.module;
+        let takes = match self.callee_op(call) {
+            Some(callee) => Matchers::new(module, self.ctx).attr(callee, "context_param").is_some(),
+            None => {
+                module.get_string(module.op(call).name) == "func.call_indirect"
+                    && Matchers::new(module, self.ctx).attr(call, "contextless").is_none()
+            }
+        };
+        let n = module.op(call).operands.len();
+        (takes && n > 0).then(|| n - 1)
+    }
+
     /// The loans of the allocator handles stored through the context a call is passed, before the call: what a result that stores an
     /// allocator holds (it holds the one `context.allocator` was when it was made).
     pub(super) fn context_loans(&self, f: OpId, flow: &Flow, call: OpId) -> Loans {
         let module = self.module;
-        let Some(callee) = self.callee_op(call) else { return Vec::new() };
-        if Matchers::new(module, self.ctx).attr(callee, "context_param").is_none() {
+        // a direct call: the callee says it takes the context; through a function value: it does unless it is a contextless one's
+        let takes_context = match self.callee_op(call) {
+            Some(callee) => Matchers::new(module, self.ctx).attr(callee, "context_param").is_some(),
+            None => module.get_string(module.op(call).name) == "func.call_indirect",
+        };
+        if !takes_context {
             return Vec::new();
         }
         let Some(ctx_arg) = module.op(call).operands.last() else { return Vec::new() };

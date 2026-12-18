@@ -151,12 +151,15 @@ impl Env<'_, '_> {
                 let is_alias = |i: usize| {
                     sig.and_then(|s| s.params.get(i).copied().flatten()) == Some(Mode::Alias)
                 };
+                // the context a call is passed is not an argument of the program's: a container that holds a loan of the memory the
+                // context lives in is not passed twice for being passed the context too
+                let context_operand = c.context_operand(op);
                 for i in 1..operands.len() {
                     if c.is_unchecked(op) {
                         break;
                     }
                     for first in 0..i {
-                        if is_alias(i) || is_alias(first) {
+                        if is_alias(i) || is_alias(first) || context_operand == Some(i) || context_operand == Some(first) {
                             continue;
                         }
                         let exclusive_pair = exclusive.iter().any(|(k, _)| *k == i || *k == first);

@@ -202,9 +202,19 @@ A call whose result stores an allocator (a `Dyn` somewhere in its type: `Vec`, `
 function (`context_loans`). The origin is value-level: a `Vec` made under the heap handle holds none of an arena's, and one made before the
 assignment is not the arena's. Tests: `crates/frontend/tests/context_loans.rs`.
 
-**Still open:** a closure called through a function value (`tempScope`'s `body()`) is `func.call_indirect`, which has no callee to take the
-context from, so `tempScope` itself is not checked through its closure (its type-based `scoped` check still is); a function that stores
-the context it was given into the result of another call it makes (summaries of the callee's body); and loops (the order is textual).
+**Through a closure (built).** `tempScope`'s shape, `res := body(); rewind(saved); return res`, is checked: a call through a function value is
+passed the context, so its result takes the loans of the handles stored through it before the call (`context_loans` for `func.call_indirect`).
+A `Dyn` handle read out of the context (`context.tempAllocator`) borrows the place it was read from, so the read for `context.allocator =
+context.tempAllocator` and the one for `rewind` meet: the container made inside holds that loan, `rewind(saved)` (`@loans(end, since = saved)`
+through the handle) ends it, and `return res` is refused (E181 for what it returns, E176 where it is used after). A plain value comes out.
+Tests: `crates/cli/tests/context_loans.rs` (they run `dark`: the checks see the program as lowered, which a library harness does not reproduce).
+Details that matter: `dynData` / `dynVTable` are `@borrows(self)` (an upcast builds a handle from them); a pointer put in an aggregate brings its
+loans; a slot load uses the last store in its block; a `dyn.call`'s own receiver operands are not another party; and a method is an access to
+the object behind its handle only when it ends loans (`@loans(end..)`), so `alloc` / `resize` through a handle are the handle's own business.
+
+**Still open:** in `--release` the front end inlines before the check, so the closure case is not seen there (a debug build checks it); a
+function that stores the context it was given into the result of another call it makes (the callee's body is not summarized); and loops (the
+order of stores and calls is textual). `x = f(x)`: a store's own stored value is not held across it.
 
 ### The program is checked as lowered
 

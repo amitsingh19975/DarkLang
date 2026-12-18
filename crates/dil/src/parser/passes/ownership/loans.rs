@@ -627,6 +627,15 @@ impl LoanScan<'_, '_> {
                         {
                             return false;
                         }
+                        // `x = f(x)`: the value a store writes is read in full before the write, so a view of the memory it writes to is not
+                        // held across it (a loan on the memory itself that the stored value carries is dropped from what it stores)
+                        if matches!(module.get_string(d.name), "llvm.store" | "memref.store") && d.operands.first().is_some_and(|u| u.value == h) {
+                            return false;
+                        }
+                        // the data and vtable pointers a `dyn.call` is given are its receiver (taken out of the handle): not another party
+                        if module.get_string(d.name) == "dyn.call" && d.operands.iter().take(2).any(|u| u.value == h) {
+                            return false;
+                        }
                         // `@loans(end, since = m)`: a loan made before the mark is not the call's to end
                         if !since.is_empty() && !self.made_after(h, &since) {
                             return false;
