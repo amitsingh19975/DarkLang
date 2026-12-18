@@ -186,9 +186,22 @@ Tests: `a_dyn_handle_holds_a_loan_of_the_object_it_was_made_from`, `a_container_
 (made after the mark and used after the rewind is E176; made before the mark, or only a plain value comes out, is fine), and
 `examples/loans/region.dk` (the same with a view-typed handle).
 
-**Not wired yet:** `std.arena` / `Vec` / `tempScope` still use `context.allocator` as before (the heap handle is global, so nothing changes
-for them); making `tempScope` check needs `context.allocator = &x` to be a loan of `x` (a `Dyn` assigned into the context) and `since` through
-`dyn.call` (the receiver's `since` mark is not read for dyn calls). `scoped` blocks are not needed once those are.
+`since` works through `dyn.call` too: a call through a handle is an access to the object the handle is a view of (found from the handle's
+loans), with the mark read from the argument the trait method names. Test `a_rewind_through_a_dyn_handle_ends_only_what_was_made_after_its_mark`.
+
+**Not wired yet: `std.arena` / `Vec` / `tempScope`.** `Vec` already stores `alloc: Dyn(Allocator)`, and `context.allocator = arena.asDyn(Allocator)`
+now holds a loan of `arena` in the context slot, but a `Vec` made after it holds none: `Vec.new()` takes the context as a hidden pointer
+argument, and a call result takes the loans of its *arguments*, not of what the context pointer *contains*. Two pieces are missing:
+
+1. **The result holds the loans of the context's contents.** Where a result type stores an allocator handle (`Vec`, `String`, `Dict`, `Box`),
+   the hidden context parameter is a source of the result, and `call_loans` takes the loans the context slot holds (`holding`) for it, not a
+   loan of the slot.
+2. **Not by type.** Marking every owning container with a `Dyn` field a view type would put a false loan on every heap `Vec` (every function
+   returning one would "borrow" from its borrowed parameters). The origin has to be value-level: the loans of the handle in the context, which
+   are none for the global heap handle.
+
+With those, `tempScope` (`mark`, `context.allocator = &temp`, body, `rewind(saved)`) is refused when a `Vec` made inside is used after, and
+`scoped` is not needed. Test to add then: `context.allocator = arena.asDyn(Allocator); v := Vec(i64).new(); arena.reset(); v.len()` (accepted today).
 
 ### The program is checked as lowered
 

@@ -821,7 +821,7 @@ impl LoanScan<'_, '_> {
             return Vec::new();
         };
         match module.get_string(module.op(op).name) {
-            "func.call" => vec![op],
+            "func.call" | "dyn.call" => vec![op],
             "memref.load" | "llvm.load" => {
                 // a value read from a slot: whatever wrote the slot made it
                 let root = place_with(self.loans, module, self.c.ctx, module.op(op).operands[0].value).0;

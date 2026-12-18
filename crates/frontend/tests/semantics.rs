@@ -697,3 +697,14 @@ fn a_container_with_a_dyn_allocator_field_cannot_outlive_a_rewind_of_it() {
     let plain = run("m := arena.mark()\n    bag := Bag.new(arena.asDyn(Region), 1)\n    n := bag.size()\n    arena.rewind(m)\n    return n");
     assert!(plain.is_empty(), "{plain}");
 }
+
+#[test]
+fn a_rewind_through_a_dyn_handle_ends_only_what_was_made_after_its_mark() {
+    let run = |body: &str| lowered_text(&REGION.replace("%BODY%", body)).1;
+    // the container was made after the mark and is used after the rewind, which goes through the handle
+    let leak = run("m := arena.mark()\n    d := arena.asDyn(Region)\n    bag := Bag.new(d, 1)\n    d.rewind(m)\n    return bag.size()");
+    assert!(leak.contains("E176"), "{leak}");
+    // made before the mark: the rewind through the handle leaves it
+    let older = run("d := arena.asDyn(Region)\n    bag := Bag.new(d, 1)\n    m := d.mark()\n    d.rewind(m)\n    return bag.size()");
+    assert!(older.is_empty(), "{older}");
+}

@@ -1739,13 +1739,52 @@ impl Checks<'_> {
                 };
                 let has = |key: &str, word: &str| text(key).is_some_and(|t| t.split(|c| c == ',' || c == ';').any(|w| w == word));
                 let keeps = text("loans").as_deref() == Some("keep") || has("semantics", "writes_elements") || has("no_resize", "0");
-                found.push(match text("recv").as_deref() {
-                    Some("mut") if keeps => at(0, false, "read"),
-                    Some("mut") => at(0, true, "written"),
-                    Some("own") if owned(0) => at(0, true, "moved"),
-                    Some(_) => at(0, false, "read"),
-                    None => None,
-                });
+                // `@loans(end, since = m)` on the trait method: argument `m` is parameter `k`, operand `k + 1` (operand 0 is the receiver)
+                let since = (text("loans").as_deref() == Some("end"))
+                    .then(|| text("loans_since").and_then(|k| k.parse::<usize>().ok()))
+                    .flatten()
+                    .and_then(|k| operands.get(k + 1).copied());
+                let (exclusive, what) = match text("recv").as_deref() {
+                    Some("mut") if keeps => (false, "read"),
+                    Some("mut") => (true, "written"),
+                    Some("own") if owned(0) => (true, "moved"),
+                    Some(_) => (false, "read"),
+                    None => {
+                        found.push(None);
+                        return found.into_iter().flatten().collect();
+                    }
+                };
+                // the receiver is the data pointer taken out of a `Dyn` handle: the call is an access to the object the handle is a view of
+                let handle = match operands.first().map(|&v| module.value(v).def) {
+                    Some(crate::parser::ir::value::ValueDef::OpResult { op: taken, .. })
+                        if module.get_string(module.op(taken).name) == "func.call" && module.op(taken).operands.len() == 1 =>
+                    {
+                        Some(module.op(taken).operands[0].value)
+                    }
+                    _ => None,
+                };
+                match handle.and_then(|h| loans.get(&h).map(|held| (h, held))) {
+                    Some((_, held)) if !held.is_empty() => {
+                        for (_, l) in held {
+                            found.push(Some(Access {
+                                // the object itself, so what holds a loan of it (the handle, a container made from it) is another party
+                                value: l.root,
+                                index: 0,
+                                place: (l.root, l.path.clone()),
+                                exclusive,
+                                what,
+                                since,
+                            }));
+                        }
+                    }
+                    _ => {
+                        let mut acc = at(0, exclusive, what);
+                        if let Some(a) = acc.as_mut() {
+                            a.since = since;
+                        }
+                        found.push(acc);
+                    }
+                }
             }
             "memref.load" => found.push(match self.load_mode(op) {
                 Mode::Own => element(0, 1, true, "moved"),
