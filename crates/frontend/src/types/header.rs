@@ -5817,7 +5817,11 @@ fn is_view_type_inner(
         Type::Array { elem, .. } => is_view_type_inner(s, *elem, seen),
         Type::Tuple { elems, .. } => elems.iter().any(|&e| is_view_type_inner(s, e, seen)),
         Type::Nominal { entity, args } => {
-            if Some(*entity) == s.well_known.any_view_ty || Some(*entity) == s.well_known.slice {
+            // `Dyn(Tr)` is a borrowed handle (a fat pointer to an object somebody else owns); `Box(Dyn(Tr))` owns it
+            if Some(*entity) == s.well_known.any_view_ty
+                || Some(*entity) == s.well_known.slice
+                || Some(*entity) == s.well_known.dyn_ty
+            {
                 return true;
             }
             if seen.contains(entity) {
@@ -5825,9 +5829,13 @@ fn is_view_type_inner(
             }
             if entity_has_own_auto_drop(s, *entity) {
                 // Owning `@drop` container: its internal buffer is owned, not borrowed.
-                // It only borrows if one of its type arguments is a view type (e.g. `Vec(str)`).
+                // It only borrows if one of its type arguments is a view type (e.g. `Vec(str)`), but a `Dyn(Tr)` it holds is the
+                // object it owns (`Box(Dyn(Tr))`), not a borrow.
                 return args.iter().any(|a| match a {
-                    CtValue::Type(arg_ty) => is_view_type_inner(s, *arg_ty, seen),
+                    CtValue::Type(arg_ty) => {
+                        !matches!(s.types.get(*arg_ty), Type::Nominal { entity: e, .. } if Some(*e) == s.well_known.dyn_ty)
+                            && is_view_type_inner(s, *arg_ty, seen)
+                    }
                     _ => false,
                 });
             }

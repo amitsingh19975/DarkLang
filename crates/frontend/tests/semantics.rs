@@ -605,3 +605,95 @@ fn a_container_holds_the_loan_of_the_allocator_handle_it_was_made_with() {
     let (_, report) = lowered_text(&refused);
     assert!(report.contains("E176"), "{report}");
 }
+
+#[test]
+fn a_dyn_handle_holds_a_loan_of_the_object_it_was_made_from() {
+    let src = |between: &str, after: &str| {
+        format!(
+            "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{{ Dyn }}
+
+Pool :: trait {{
+    take :: fn(inout self) -> i64
+}}
+
+Arena :: struct {{ top: i64 }}
+
+extend Arena: Pool {{
+    take :: fn(inout self) -> i64 {{
+        self.top = self.top + 1
+        return self.top
+    }}
+}}
+
+main :: fn() -> i64 {{
+    arena := Arena.{{ top = 0 }}
+    d := arena.asDyn(Pool)
+    {between}
+    r := d.take()
+    {after}
+    return r
+}}
+"
+        )
+    };
+    // a write to the object while the handle is still used
+    let (_, refused) = lowered_text(&src("arena.top = 5", ""));
+    assert!(refused.contains("E176"), "{refused}");
+    // after the handle's last use the object is its owner's again
+    let (_, fine) = lowered_text(&src("", "arena.top = 5"));
+    assert!(fine.is_empty(), "{fine}");
+}
+
+const REGION: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+
+// the attributes are on the trait once; `Arena` and every call through `Dyn(Region)` have them
+Region :: trait {
+    mark :: fn(in self) -> usize
+    @loans(end, since = m)
+    rewind :: fn(inout self, m: usize)
+}
+
+Arena :: struct { top: usize }
+
+extend Arena: Region {
+    mark :: fn(in self) -> usize = self.top
+    rewind :: fn(inout self, m: usize) {
+        self.top = m
+    }
+}
+
+// a container keeps the allocator handle it was made with
+Bag :: struct { alloc: Dyn(Region), n: i64 }
+
+extend Bag {
+    new :: fn(alloc: Dyn(Region), n: i64) -> Bag = Bag.{ alloc = alloc, n = n }
+    size :: fn(self) -> i64 = self.n
+}
+
+main :: fn() -> i64 {
+    arena := Arena.{ top = 0 }
+    %BODY%
+}
+";
+
+#[test]
+fn a_container_with_a_dyn_allocator_field_cannot_outlive_a_rewind_of_it() {
+    let run = |body: &str| lowered_text(&REGION.replace("%BODY%", body)).1;
+    // made after the mark, used after the rewind
+    let leak = run("m := arena.mark()\n    bag := Bag.new(arena.asDyn(Region), 1)\n    arena.rewind(m)\n    return bag.size()");
+    assert!(leak.contains("E176"), "{leak}");
+    // made before the mark: the rewind only ends what was made after it
+    let older = run("bag := Bag.new(arena.asDyn(Region), 1)\n    m := arena.mark()\n    arena.rewind(m)\n    return bag.size()");
+    assert!(older.is_empty(), "{older}");
+    // a plain value comes out of the scope
+    let plain = run("m := arena.mark()\n    bag := Bag.new(arena.asDyn(Region), 1)\n    n := bag.size()\n    arena.rewind(m)\n    return n");
+    assert!(plain.is_empty(), "{plain}");
+}

@@ -1327,10 +1327,23 @@ impl Checks<'_> {
         flow
     }
 
+    /// Whether `ty` is the layout of a `Dyn(Trait)` handle: `struct<data: !llvm.ptr, vtable: !llvm.ptr>`.
+    pub(super) fn is_dyn_handle(&self, ty: TypeId) -> bool {
+        let Some((_, fields)) = fields_of(self.module, self.ctx, ty) else {
+            return false;
+        };
+        matches!(fields.as_slice(), [(a, ta), (b, tb)]
+            if a == "data" && b == "vtable"
+                && matches!(self.ctx.get_type(ta.base()), Some(Type::Ptr))
+                && matches!(self.ctx.get_type(tb.base()), Some(Type::Ptr)))
+    }
+
     /// Whether a value of `ty` is a view or holds one (a raw pointer is not: nothing is promised of it).
     pub(super) fn is_view_ty(&self, ty: TypeId, depth: u32) -> bool {
         match self.ctx.get_type(ty.base()) {
             Some(Type::Memref { .. }) => true,
+            // a `Dyn(Trait)` handle, `{ data, vtable }`: a view of the object behind `data` (a `Box(Dyn)` owns it, and is not this struct)
+            _ if self.is_dyn_handle(ty) => true,
             _ => {
                 depth < 16
                     && fields_of(self.module, self.ctx, ty)

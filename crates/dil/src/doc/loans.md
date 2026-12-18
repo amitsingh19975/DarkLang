@@ -169,6 +169,34 @@ for everyone who sees only the trait:
 
 Test `an_implementation_inherits_the_attributes_of_its_trait_method`, `a_call_through_dyn_has_the_attributes_of_the_trait_method`.
 
+### The allocator handle carries the loan (built, prototype)
+
+A container stores the allocator it was made with (it must, to free through it), so the loan belongs on the **handle**, not on each
+allocation:
+
+- `Dyn(Tr)` is a borrowed handle: `x.asDyn(Tr)` holds a loan of `x` (`fromDyn` is `@borrows(data)`). `Box(Dyn(Tr))` owns its object and holds
+  none (`is_view_type` skips a `Dyn` argument of an owning container). A `Dyn` handle is a view in the ownership pass
+  (`is_dyn_handle`: `struct<data: ptr, vtable: ptr>`), so it carries its loan through slots, struct fields and calls.
+- A container with a `Dyn(Allocator)` field is a view, so a container made under a region holds the region's loan, and one made with the
+  heap handle (a global) holds none.
+- `Region`-like traits state `@loans(end, since = m)` on `rewind` once; every implementation inherits it. `rewind` then ends only the loans made
+  after the mark, found as the first op a slot holds the loan (or the op that made a value).
+
+Tests: `a_dyn_handle_holds_a_loan_of_the_object_it_was_made_from`, `a_container_with_a_dyn_allocator_field_cannot_outlive_a_rewind_of_it`
+(made after the mark and used after the rewind is E176; made before the mark, or only a plain value comes out, is fine), and
+`examples/loans/region.dk` (the same with a view-typed handle).
+
+**Not wired yet:** `std.arena` / `Vec` / `tempScope` still use `context.allocator` as before (the heap handle is global, so nothing changes
+for them); making `tempScope` check needs `context.allocator = &x` to be a loan of `x` (a `Dyn` assigned into the context) and `since` through
+`dyn.call` (the receiver's `since` mark is not read for dyn calls). `scoped` blocks are not needed once those are.
+
+### The program is checked as lowered
+
+`dark --run` used to run `rls` (a returned struct is written straight into its slot) and `symbol-dce` *before* the VM load, and the ownership
+check saw that module: a struct returned from a call carried no loan any more, so `h := mk(a); a[0] = 9; h.s[0]` was accepted. The CLI now
+runs `verify-structure, verify-types, verify-target-ops, bufferize, ownership` first, on the IR as lowered. (The check at load still runs
+on the rewritten module and is not weaker than before.)
+
 ### `keep` and `since`
 
 - `@loans(keep)` is a claim the compiler does not check: the mutation never moves or frees what an existing loan points at.
