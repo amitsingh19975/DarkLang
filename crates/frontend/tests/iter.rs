@@ -881,9 +881,10 @@ main :: fn() -> i64 {
             !body.contains("llvm.alloca"),
             "expected zero `llvm.alloca` (no closure env / adapter structs) in `{fname}`:\n{body}"
         );
+        // the iterator terminals loop with `while`, which `loop-raise` makes an `scf.for`: either is a counted loop
         assert!(
-            body.contains("affine.for"),
-            "expected single counted `affine.for` loop in `{fname}` for SIMD vectorization:\n{body}"
+            body.contains("affine.for") || body.contains("scf.for"),
+            "expected a counted loop (`affine.for` or `scf.for`) in `{fname}`:\n{body}"
         );
     }
     assert_eq!(run_built(&built, &main, &[]).unwrap(), Value::Int(134));
@@ -943,9 +944,10 @@ main :: fn() -> i64 {
             !body.contains("llvm.alloca"),
             "expected zero `llvm.alloca` in `{fname}`:\n{body}"
         );
+        // a vectorized main loop and its remainder are `scf.for`
         assert!(
-            body.contains("affine.for"),
-            "expected counted `affine.for` loop in `{fname}`:\n{body}"
+            body.contains("affine.for") || body.contains("scf.for"),
+            "expected a counted loop (`affine.for` or `scf.for`) in `{fname}`:\n{body}"
         );
     }
     assert_eq!(run_built(&built, &main, &[]).unwrap(), Value::Int(6 + 15 + 140));

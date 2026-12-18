@@ -464,6 +464,10 @@ fn memref_ops_lower() {
 /// that starts to lower is to be moved to its dialect's table.
 const NOT_LOWERED: &[(&str, &str)] = &[
     ("gpu.launch", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.is_ready", "a poll of the GPU runtime the VM holds (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.device_count", "a question for the GPU runtime the VM holds (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.device_prop", "a question for the GPU runtime the VM holds (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.device_name", "a question for the GPU runtime the VM holds (`vm::gpu`); it has no JIT form yet"),
     ("gpu.thread_id", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.block_id", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.block_dim", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
@@ -508,6 +512,10 @@ fn not_lowered_sources() -> Vec<(String, String)> {
         ("gpu.destroy_stream".to_owned(), kernel.to_owned()),
         ("gpu.barrier".to_owned(), kernel.to_owned()),
         ("gpu.terminator".to_owned(), kernel.to_owned()),
+        ("gpu.is_ready".to_owned(), "func.func @f(%t: i64) -> i1 {\n %r = gpu.is_ready %t : i64\n func.return %r : i1\n}".to_owned()),
+        ("gpu.device_count".to_owned(), "func.func @f() -> index {\n %n = gpu.device_count\n func.return %n : index\n}".to_owned()),
+        ("gpu.device_prop".to_owned(), "func.func @f(%i: index) -> i64 {\n %v = gpu.device_prop %i {prop = \"max_threads_per_block\"} : i64\n func.return %v : i64\n}".to_owned()),
+        ("gpu.device_name".to_owned(), "func.func @f(%i: index, %b: !llvm.ptr, %c: index) -> index {\n %n = gpu.device_name %i, %b, %c\n func.return %n : index\n}".to_owned()),
     ]
 }
 
@@ -697,6 +705,8 @@ fn every_op_has_a_case() {
                 || d.name() == "complex"
                 // linalg is lowered to loops by the VM's lowering; its ops are tested there
                 || d.name() == "linalg"
+                // `coro-split` turns every coroutine into a state machine before a backend sees it: no `coro` op is left to lower
+                || d.name() == "coro"
                 // the `llvm` dialect is MLIR's own: its ops cross as they are, and `dialect_tests` runs the ones with a meaning here against the VM
                 || d.name() == "llvm"
                 // the dialects that are tables of generic ops: they cross to MLIR as they are, and the table dialect's own tests cover them

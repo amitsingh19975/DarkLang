@@ -18,6 +18,40 @@ fn program(name: &str, body: &str) -> String {
     format!("func.func @{name}() -> i32 {{\n{PRELUDE}{body}\n  %r = memref.load %acc[] : memref<i32>\n  func.return %r : i32\n}}")
 }
 
+/// [`order_loop`] with the loop's own variables and bounds `index`.
+fn index_loop(name: &str, clauses: &str) -> String {
+    format!(
+        "func.func @{name}() -> i32 {{
+  %acc = memref.alloca() : memref<i32>
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %three = arith.constant 3 : index
+  %four = arith.constant 4 : index
+  %seven = arith.constant 7 : i32
+  %ten = arith.constant 10 : i32
+  %zi = arith.constant 0 : i32
+  memref.store %zi, %acc[] : memref<i32>
+  acc.parallel {{
+    acc.loop {clauses} control(%i : index, %j : index) = (%z, %z : index, index) to (%four, %three : index, index) step (%one, %one : index, index) {{
+      %ii = arith.index_cast %i : index to i32
+      %jj = arith.index_cast %j : index to i32
+      %a = arith.muli %ii, %ten : i32
+      %v = arith.addi %a, %jj : i32
+      %o = memref.load %acc[] : memref<i32>
+      %m = arith.muli %o, %seven : i32
+      %n = arith.addi %m, %v : i32
+      memref.store %n, %acc[] : memref<i32>
+      acc.yield
+    }}
+    acc.yield
+  }}
+  %r = memref.load %acc[] : memref<i32>
+  func.return %r : i32
+}}"
+    )
+}
+
 fn order_loop(name: &str, clauses: &str) -> String {
     format!(
         "func.func @{name}() -> i32 {{
@@ -61,19 +95,15 @@ pub(super) fn programs() -> Vec<(&'static str, String)> {
 ";
     vec![
         (
-            "omp tile + unroll",
+            "omp unroll",
             program(
-                "t_omp_tile",
+                "t_omp_unroll",
                 &format!(
                     "  %t1 = arith.constant 4 : i32
   %t2 = arith.constant 3 : i32
   %two = arith.constant 2 : i32
   %outer = omp.new_cli : !omp.cli
   %inner = omp.new_cli : !omp.cli
-  %g0 = omp.new_cli : !omp.cli
-  %g1 = omp.new_cli : !omp.cli
-  %i0 = omp.new_cli : !omp.cli
-  %i1 = omp.new_cli : !omp.cli
   omp.canonical_loop(%outer) %iv : i32 in range(%t1) {{
     omp.canonical_loop(%inner) %jv : i32 in range(%t2) {{
       %a = arith.muli %iv, %ten : i32
@@ -82,38 +112,35 @@ pub(super) fn programs() -> Vec<(&'static str, String)> {
     }}
     omp.terminator
   }}
-  omp.tile (%g0, %g1, %i0, %i1) <- (%outer, %inner) sizes(%two, %two : i32, i32)
-  omp.unroll_partial(%i1) {{unroll_factor = 2 : i64}}",
+  omp.unroll_partial(%inner) {{unroll_factor = 2 : i64}}",
                     step("%v")
                 ),
             ),
         ),
         (
-            "omp reverse + interchange + fuse + stripe",
+            "omp reverse",
             program(
-                "t_omp_transforms",
+                "t_omp_reverse",
                 &format!(
                     "  %tc = arith.constant 5 : i32
-  %t2 = arith.constant 3 : i32
-  %three = arith.constant 3 : i32
-  %hundred = arith.constant 100 : i32
   %a = omp.new_cli : !omp.cli
   %g = omp.new_cli : !omp.cli
   omp.canonical_loop(%a) %iv : i32 in range(%tc) {{
 {}    omp.terminator
   }}
-  omp.reverse (%g) <- (%a)
-  %outer = omp.new_cli : !omp.cli
-  %inner = omp.new_cli : !omp.cli
-  omp.canonical_loop(%outer) %ov : i32 in range(%t2) {{
-    omp.canonical_loop(%inner) %nv : i32 in range(%t2) {{
-      %x = arith.muli %ov, %ten : i32
-      %y = arith.addi %x, %nv : i32
-{}      omp.terminator
-    }}
-    omp.terminator
-  }}
-  omp.interchange <- (%outer, %inner) permutation(2, 1)
+  omp.reverse (%g) <- (%a)",
+                    step("%iv")
+                ),
+            ),
+        ),
+        (
+            "omp fuse",
+            program(
+                "t_omp_fuse",
+                &format!(
+                    "  %tc = arith.constant 5 : i32
+  %t2 = arith.constant 3 : i32
+  %hundred = arith.constant 100 : i32
   %f1 = omp.new_cli : !omp.cli
   %f2 = omp.new_cli : !omp.cli
   %fg = omp.new_cli : !omp.cli
@@ -124,19 +151,9 @@ pub(super) fn programs() -> Vec<(&'static str, String)> {
     %w = arith.addi %q, %hundred : i32
 {}    omp.terminator
   }}
-  omp.fuse (%fg) <- (%f1, %f2)
-  %s = omp.new_cli : !omp.cli
-  %sg0 = omp.new_cli : !omp.cli
-  %sg1 = omp.new_cli : !omp.cli
-  omp.canonical_loop(%s) %sv : i32 in range(%tc) {{
-{}    omp.terminator
-  }}
-  omp.stripe (%sg0, %sg1) <- (%s) sizes(%three : i32)",
-                    step("%iv"),
-                    step("%y"),
+  omp.fuse (%fg) <- (%f1, %f2)",
                     step("%p"),
-                    step("%w"),
-                    step("%sv")
+                    step("%w")
                 ),
             ),
         ),
@@ -374,7 +391,81 @@ pub(super) fn programs() -> Vec<(&'static str, String)> {
 }"
             .to_owned(),
         ),
-        ("acc.loop tile", order_loop("t_acc_tile", "tile(%two, %two : i32, i32)")),
+        // (MLIR's tile makes an `affine.apply` of the loop variable, which it wants an `index`)
+        ("acc.loop tile", index_loop("t_acc_tile", "tile(%two, %two : index, index)")),
         ("acc.loop gang worker vector", order_loop("t_acc_gang", "gang worker(%two : i32) vector(%four : i32)")),
+    ]
+}
+
+/// What MLIR 22's own lowering does not do: `omp.tile`, `omp.stripe` and `omp.interchange` make an `affine.apply` of the loop variable, which wants an `index`, and
+/// `omp.canonical_loop` has an integer one. (`acc.loop tile` lowers, with `index` controls.)
+pub(super) fn upstream_gaps() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "omp tile",
+            program(
+                "t_omp_tile",
+                &format!(
+                    "  %t1 = arith.constant 4 : i32
+  %t2 = arith.constant 3 : i32
+  %two = arith.constant 2 : i32
+  %outer = omp.new_cli : !omp.cli
+  %inner = omp.new_cli : !omp.cli
+  %g0 = omp.new_cli : !omp.cli
+  %g1 = omp.new_cli : !omp.cli
+  %i0 = omp.new_cli : !omp.cli
+  %i1 = omp.new_cli : !omp.cli
+  omp.canonical_loop(%outer) %iv : i32 in range(%t1) {{
+    omp.canonical_loop(%inner) %jv : i32 in range(%t2) {{
+      %a = arith.muli %iv, %ten : i32
+      %v = arith.addi %a, %jv : i32
+{}      omp.terminator
+    }}
+    omp.terminator
+  }}
+  omp.tile (%g0, %g1, %i0, %i1) <- (%outer, %inner) sizes(%two, %two : i32, i32)",
+                    step("%v")
+                ),
+            ),
+        ),
+        (
+            "omp stripe",
+            program(
+                "t_omp_stripe",
+                &format!(
+                    "  %tc = arith.constant 5 : i32
+  %three = arith.constant 3 : i32
+  %s = omp.new_cli : !omp.cli
+  %sg0 = omp.new_cli : !omp.cli
+  %sg1 = omp.new_cli : !omp.cli
+  omp.canonical_loop(%s) %sv : i32 in range(%tc) {{
+{}    omp.terminator
+  }}
+  omp.stripe (%sg0, %sg1) <- (%s) sizes(%three : i32)",
+                    step("%sv")
+                ),
+            ),
+        ),
+        (
+            "omp interchange",
+            program(
+                "t_omp_interchange",
+                &format!(
+                    "  %t2 = arith.constant 3 : i32
+  %outer = omp.new_cli : !omp.cli
+  %inner = omp.new_cli : !omp.cli
+  omp.canonical_loop(%outer) %ov : i32 in range(%t2) {{
+    omp.canonical_loop(%inner) %nv : i32 in range(%t2) {{
+      %x = arith.muli %ov, %ten : i32
+      %y = arith.addi %x, %nv : i32
+{}      omp.terminator
+    }}
+    omp.terminator
+  }}
+  omp.interchange <- (%outer, %inner) permutation(2, 1)",
+                    step("%y")
+                ),
+            ),
+        ),
     ]
 }

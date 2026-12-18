@@ -192,6 +192,15 @@ impl<'a> Checker<'a> {
         if matches!(self.s.entities.get(f).kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
             return Visit::Done(self.s.types.type_type());
         }
+        // a constant of function type (`ADD5 :: makeAdder(5)`) is a value to call, like a local
+        if self.s.entities.get(f).kind == EntityKind::Constant {
+            match self.value(callee) {
+                Ok(Val::Typed(ty)) => return self.call_of_type(n, callee, ty),
+                // a literal (`n :: 3`) is no function: reported below
+                Ok(_) => {}
+                Err(v) => return v,
+            }
+        }
         if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
             let name = self.text(callee);
             return self.report(callee, Problem::NotCallable(name));

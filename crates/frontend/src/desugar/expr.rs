@@ -1487,8 +1487,12 @@ impl<'a> Desugarer<'a> {
             }
         }
         // Indirect call through a function-typed value (`self.writeFn(data, n)` or `f(x)`)
-        if self.side.res(n) == Resolution::None
-            && !matches!(self.side.res(callee), Resolution::Entity(_))
+        // (a constant of function type, `ADD5 :: makeAdder(5)`, is such a value too: it is no function to call directly)
+        let is_constant = |side: Resolution| {
+            matches!(side, Resolution::Entity(e) if self.s.entities.get(e).kind == EntityKind::Constant)
+        };
+        if (self.side.res(n) == Resolution::None || is_constant(self.side.res(n)))
+            && (!matches!(self.side.res(callee), Resolution::Entity(_)) || is_constant(self.side.res(callee)))
             && let Ok(callee_ty) = self.ty(callee)
             && let Type::Fn { params: fn_params, .. } | Type::SomeFn { params: fn_params, .. } =
                 self.s.types.get(callee_ty).clone()

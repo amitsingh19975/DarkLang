@@ -1539,6 +1539,15 @@ fn the_new_dialects_lower_to_mlir_and_compile() {
     assert!(failures.is_empty(), "{} of {} programs do not lower:\n{}", failures.len(), programs().len(), failures.join("\n"));
 }
 
+/// The programs MLIR 22's own lowering cannot make (see `omp_more::upstream_gaps`): this fails the day it can, and they are to go into the list above.
+#[test]
+#[ignore = "MLIR 22's omp.tile, omp.stripe and omp.interchange make an affine.apply of an i32 loop variable"]
+fn the_omp_loop_transforms_that_mlir_cannot_lower_yet() {
+    for (what, source) in omp_more::upstream_gaps() {
+        assert!(lowers(&source).is_ok(), "{what} does not lower");
+    }
+}
+
 /// The native result of each program is the VM's.
 #[test]
 fn the_new_dialects_run_natively_as_in_the_vm() {
@@ -1588,7 +1597,7 @@ fn a_wasm_global_and_spirv_functions_with_calls_lower_to_mlir_and_compile() {
 }
 
 /// Native code does not make a C call with a struct by value: the C ABI for one is per target and LLVM does not do it (it returns `{i32, i32}` in two registers, where C packs a
-/// `div_t` into one, so the remainder came back wrong). The JIT refuses the program (`E191`, as for any op it cannot convert), and the VM, which has libffi, runs it.
+/// `div_t` into one, so the remainder came back wrong). The JIT leaves the function in the VM (it says why when asked), and the VM, which has libffi, runs it.
 #[test]
 fn a_c_call_with_a_struct_by_value_is_not_made_by_native_code() {
     use crate::tier::{Policy, Tiering};
@@ -1599,11 +1608,15 @@ fn a_c_call_with_a_struct_by_value_is_not_made_by_native_code() {
         func.func @remainder(%a: i32, %b: i32) -> i32 {\n %d = func.call @div(%a, %b) : (i32, i32) -> struct<quot: i32, rem: i32>\n \
         %r = struct.extract %d, rem : struct<quot: i32, rem: i32>\n func.return %r : i32\n}";
     let runtime = Arc::new(Runtime::new());
-    let started = Tiering::start(runtime.clone(), source, Policy { threshold: 1, level: 0, check: false });
-    let message = started.err().expect("the JIT refuses a struct by value in a C call");
-    assert!(message.contains("struct by value"), "{message}");
-    // the VM does it, through libffi
+    let tiering = Tiering::start(runtime.clone(), source, Policy { threshold: 1, level: 0, check: false }).expect("the program starts");
     let vm = Vm::with_runtime(runtime);
     vm.add_source(source).unwrap();
+    let id = vm.function_id("remainder").unwrap();
+    tiering.request(id);
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)), "the compile did not finish");
+    // native code did not take it: the VM does it, through libffi
+    assert!(!crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
+    let why = format!("{:?}", tiering.outcome(id));
+    assert!(why.contains("struct by value"), "{why}");
     assert_eq!(vm.call("remainder", &[Value::Int(47), Value::Int(5)]), Ok(Value::Int(2)));
 }
