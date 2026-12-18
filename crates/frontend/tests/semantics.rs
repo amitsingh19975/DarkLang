@@ -216,7 +216,8 @@ use std.core.base
 use std.core.ops
 
 @inline(never)
-@semantics(assumes(positive(n)), ensures(nonNegative(result)))
+@pre(positive(n))
+@post(nonNegative(result))
 dec :: fn(n: i64) -> i64 = n - 1
 
 @export
@@ -231,7 +232,7 @@ main :: fn(n: i64) -> i64 = dec(n) + export_main(n)
 ";
 
 #[test]
-fn assumes_and_ensures_are_checked_by_the_vm_and_used_by_the_optimizer() {
+fn pre_and_post_are_checked_by_the_vm_and_used_by_the_optimizer() {
     let (built, report) = compile_with_config(FACTS, BuildMode::Debug, true);
     assert!(report.is_empty(), "diagnostics:\n{report}");
     let (built, main) = built.expect("lowered");
@@ -257,9 +258,9 @@ fn a_predicate_that_does_not_exist_is_refused() {
     let (_, report) = lowered_text(
         "
 use std.core.base
-@semantics(ensures(positiv(result)))
+@post(positiv(result))
 f :: fn(n: i64) -> i64 = n
-@semantics(assumes(positive(m)))
+@pre(positive(m))
 g :: fn(n: i64) -> i64 = n
 main :: fn() -> i64 = f(1) + g(1)
 ",
@@ -325,4 +326,93 @@ main :: fn() -> i64 {{
     // only an `@unsafe` function may promise, and only to a parameter it has
     let (_, bad) = lowered_text(&src("@contract(no_resize(zzz))"));
     assert!(bad.contains("zzz"), "{bad}");
+}
+
+#[test]
+fn pre_and_post_take_comparisons_with_constants() {
+    let src = "
+use std.core.base
+use std.core.ops
+
+@inline(never)
+@pre(n > 0 && n <= 100)
+@post(result >= 0 && result < 100)
+dec :: fn(n: i64) -> i64 = n - 1
+
+@inline(never)
+@pre(k >= 1)
+@post(result != 0)
+up :: fn(k: usize) -> usize = k + 1
+
+main :: fn(n: i64) -> i64 = dec(n) + up(1).to(i64)
+";
+    let (built, report) = compile_with_config(src, BuildMode::Debug, true);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (built, main) = built.expect("lowered");
+    let vm = Vm::new();
+    vm.add_built(&built).expect("loads");
+    let run = |n: i64| vm.call(&main, &[Value::Int(n)]).map_err(|e| e.to_string());
+    assert_eq!(run(5), Ok(Value::Int(6)));
+    assert_eq!(run(100), Ok(Value::Int(101)));
+    assert!(run(0).unwrap_err().contains("argument 0"));
+    assert!(run(101).unwrap_err().contains("argument 0"));
+}
+
+#[test]
+fn a_condition_that_is_not_a_comparison_with_a_constant_is_refused() {
+    let (_, report) = lowered_text(
+        "
+use std.core.base
+@pre(a < b)
+f :: fn(a: i64, b: i64) -> i64 = a
+@pre(a < 1 || a > 5)
+g :: fn(a: i64) -> i64 = a
+@post(a > 1)
+h :: fn(a: i64) -> i64 = a
+main :: fn() -> i64 = f(1, 2) + g(1) + h(1)
+",
+    );
+    assert!(report.contains("comparison of a parameter"), "{report}");
+    assert!(report.contains("`result`") || report.contains("found `a`"), "{report}");
+}
+
+const ASSUME: &str = "
+use std.core.base
+use std.core.ops
+use std.core.assert.{ assume }
+
+@export
+export_pick :: fn(n: i64) -> i64 {
+    assume(n > 0 && n < 100)
+    if n <= 0 {
+        return 1
+    }
+    return 2
+}
+
+main :: fn(n: i64) -> i64 = export_pick(n)
+";
+
+#[test]
+fn assume_is_an_assert_with_safety_checks_and_a_fact_without() {
+    // with safety checks: a false assumption is caught
+    let (built, report) = compile_with_config(ASSUME, BuildMode::Debug, true);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (built, main) = built.expect("lowered");
+    let vm = Vm::new();
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call(&main, &[Value::Int(5)]).map_err(|e| e.to_string()), Ok(Value::Int(2)));
+    let broken = vm.call(&main, &[Value::Int(0)]).expect_err("n > 0 does not hold").to_string();
+    assert!(broken.contains("assumption does not hold"), "{broken}");
+
+    // without: it is a fact, and the branch `n <= 0` is gone
+    let (built, report) = compile_with_config(ASSUME, BuildMode::Release, false);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (mut built, _) = built.expect("lowered");
+    optimize(&mut built);
+    let text = built.text();
+    let start = text.find("func.func @export_pick(").expect("exported");
+    let rest = &text[start..];
+    let body = &rest[..rest[1..].find("\nfunc.func ").map(|i| i + 1).unwrap_or(rest.len())];
+    assert!(!body.contains("cf.cond_br"), "{body}");
 }

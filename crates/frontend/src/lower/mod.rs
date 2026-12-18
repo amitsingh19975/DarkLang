@@ -1848,11 +1848,11 @@ impl Lowerer {
         if let Some(effects) = &h.semantics.effects {
             f.attr("effects", Attr::str(effects));
         }
-        if let Some(facts) = &h.semantics.assumes {
-            f.attr("assumes", Attr::str(facts));
+        if let Some(facts) = fx.semantic_facts(&h.pre, false) {
+            f.attr("assumes", Attr::str(&facts));
         }
-        if let Some(facts) = &h.semantics.ensures {
-            f.attr("ensures", Attr::str(facts));
+        if let Some(facts) = fx.semantic_facts(&h.post, true) {
+            f.attr("ensures", Attr::str(&facts));
         }
         if !h.contract.may_overlap.is_empty() {
             let pairs: Vec<String> = h.contract.may_overlap.iter().map(|(a, b)| format!("{a},{b}")).collect();

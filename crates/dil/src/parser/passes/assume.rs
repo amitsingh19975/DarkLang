@@ -495,7 +495,11 @@ pub fn semantics_facts() -> PatternPass {
                     "positive" => (1, max),
                     // every pattern but 0: `lo = 1` up to all ones, wrapping
                     "nonZero" => (1, -1),
-                    _ => continue,
+                    // `lo..hi`: the bounds the front end worked out for the type
+                    range => match range.split_once("..").and_then(|(a, b)| Some((a.parse::<i128>().ok()?, b.parse::<i128>().ok()?))) {
+                        Some(bounds) => bounds,
+                        None => continue,
+                    },
                 };
                 let AttrValue::Dict(items, span) = entries[i].clone() else { continue };
                 let mut items = items;

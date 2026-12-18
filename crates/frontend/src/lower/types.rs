@@ -656,6 +656,43 @@ impl<'a> FnCx<'a> {
 
     /// Return-value ownership/region metadata (`res_attrs`): emits `borrow`/`mut` + `holds = [...]`
     /// for returned projections and views, plus `lo`/`hi`, `nonnull`, `noundef`, `dereferenceable`, `align`.
+    /// The facts of `assumes(..)` / `ensures(..)` as the IR attribute text `"lo..hi:index,..."`: bounds the type's own ends fill in
+    /// (signed or unsigned as the parameter's type is), and `1..-1` for "every value but 0". A fact about a type that is not a
+    /// scalar integer is dropped.
+    pub(super) fn semantic_facts(&self, facts: &[crate::types::header::RangeFact], result: bool) -> Option<String> {
+        // facts about one parameter are one range: `n > 0 && n <= 100` is two comparisons
+        let mut merged: Vec<crate::types::header::RangeFact> = Vec::new();
+        for fact in facts {
+            match merged.iter_mut().find(|m| m.index == fact.index) {
+                Some(m) => {
+                    m.lo = m.lo.into_iter().chain(fact.lo).max();
+                    m.hi = m.hi.into_iter().chain(fact.hi).min();
+                    m.nonzero |= fact.nonzero;
+                }
+                None => merged.push(*fact),
+            }
+        }
+        let mut out: Vec<String> = Vec::new();
+        for fact in &merged {
+            let (raw, upto) = if result {
+                (self.h.result?, self.h.params.len())
+            } else {
+                (self.h.params.get(fact.index)?.ty, fact.index)
+            };
+            let Ok(ty) = self.solve(raw, upto) else { continue };
+            let Some((bits, signed)) = self.scalar_int_info(ty) else { continue };
+            let bits = bits.min(127);
+            let (min, max) = if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) };
+            let (lo, hi) = if fact.nonzero && fact.lo.is_none() && fact.hi.is_none() {
+                (1, -1)
+            } else {
+                (fact.lo.unwrap_or(min).max(min), fact.hi.unwrap_or(max).min(max))
+            };
+            out.push(format!("{lo}..{hi}:{}", fact.index));
+        }
+        (!out.is_empty()).then(|| out.join(","))
+    }
+
     pub(super) fn result_res_attrs(
         &self,
         params: &[Option<Ty>],

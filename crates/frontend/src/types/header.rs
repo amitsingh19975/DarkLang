@@ -295,6 +295,10 @@ pub struct FnHeader {
     pub loans: Option<LoansEffect>,
     /// `@semantics(invalidates_views | writes_elements | pure_read)`: a fact about the function (`loans.md`, section 8).
     pub semantics: SemanticsDecl,
+    /// `@pre(n > 0)`: what the caller owes, as ranges of parameters.
+    pub pre: Vec<RangeFact>,
+    /// `@post(result >= 0)`: what the function owes, as ranges of the result.
+    pub post: Vec<RangeFact>,
     /// `@contract(may_overlap(a, b), no_resize(c))`: promises of an `@unsafe` function that the compiler does not check.
     pub contract: Contract,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
@@ -1051,6 +1055,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             cost: None,
             loans: None,
             semantics: SemanticsDecl::default(),
+            pre: Vec::new(),
+            post: Vec::new(),
             contract: Contract::default(),
             fact_join: None,
             drop_attr: DropAttr::None,
@@ -1688,6 +1694,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let loans = if has_attrs { parse_fn_loans(f, env.file, attrs) } else { None };
     let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs, &params) } else { SemanticsDecl::default() };
+    let (pre, post) = if has_attrs { parse_fn_conditions(f, env.file, attrs, &params) } else { (Vec::new(), Vec::new()) };
     let contract = if has_attrs { parse_fn_contract(f, env.file, attrs, &params, is_unsafe) } else { Contract::default() };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let drop_attr = if has_attrs {
@@ -1784,6 +1791,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         cost,
         loans,
         semantics,
+        pre,
+        post,
         contract,
         context_slot,
         fact_join,
@@ -1985,7 +1994,7 @@ impl Semantics {
 
 /// The identifier words written in each argument of `@name(...)`, in order: `@semantics(check(in_bounds), writes(a))` is
 /// `[["check", "in_bounds"], ["writes", "a"]]`. `None` when the function has no such attribute.
-fn attr_args(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) -> Option<Vec<Vec<String>>> {
+fn attr_args(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) -> Option<Vec<(NodeId, Vec<String>)>> {
     let tree = f.tree(file);
     let toks = f.tokens(file);
     let attr_node = find_attr_node(tree, toks, attrs, name)?;
@@ -2005,7 +2014,7 @@ fn attr_args(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) ->
     for arg in tree.nodes(attr_node).skip(1) {
         let mut found = Vec::new();
         walk(tree, toks, arg, &mut found);
-        out.push(found.into_iter().map(|id| ids.get(id).to_owned()).collect());
+        out.push((arg, found.into_iter().map(|id| ids.get(id).to_owned()).collect()));
     }
     Some(out)
 }
@@ -2018,10 +2027,85 @@ pub struct SemanticsDecl {
     pub check: Option<String>,
     /// `reads(a, b)`, `writes(c)`, `frees(d)` as `"r:0,1;w:2;f:3"` (parameter positions). A summary says the function touches no other memory.
     pub effects: Option<String>,
-    /// `assumes(positive(n))`: a fact about a parameter the caller owes, as `"positive:0,nonZero:2"` (predicate and position).
-    pub assumes: Option<String>,
-    /// `ensures(nonNegative(result))`: a fact about the result the function owes, as `"nonNegative:0"`.
-    pub ensures: Option<String>,
+}
+
+/// A range an integer parameter or the result is promised to be in: `None` is the end of the type. `nonzero` is every value but 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RangeFact {
+    pub index: usize,
+    pub lo: Option<i128>,
+    pub hi: Option<i128>,
+    pub nonzero: bool,
+}
+
+/// The constant a node writes (`5`, `-1`, `(2)`), if it is one.
+fn literal_int(f: &Folder<'_>, file: FileId, n: NodeId) -> Option<i128> {
+    let (tree, toks) = (f.tree(file), f.tokens(file));
+    match tree.kind(n) {
+        K::Paren => literal_int(f, file, tree.child(n, 0)),
+        K::Int => toks.value_store.get_int(&toks.get_int_literal(tree.token(n)?)).to_i128(),
+        K::Prefix if toks.get_token_text(tree.token(n)?).as_ref() == "-" => literal_int(f, file, tree.nodes(n).next()?)?.checked_neg(),
+        _ => None,
+    }
+}
+
+/// The ranges a condition promises, as comparisons of a name with a constant joined by `&&`: `n > 0 && n <= 100`. `subject` maps a
+/// name to what the fact is about (a parameter's position, or `result`). Anything else (`||`, `a < b`, a call) is `Err`: that is for
+/// `assume(..)` in the body, which takes any expression.
+fn condition_facts(
+    f: &Folder<'_>,
+    file: FileId,
+    n: NodeId,
+    subject: &dyn Fn(&str) -> Option<usize>,
+    out: &mut Vec<RangeFact>,
+) -> Result<(), String> {
+    let (tree, toks) = (f.tree(file), f.tokens(file));
+    match tree.kind(n) {
+        K::Paren => condition_facts(f, file, tree.child(n, 0), subject, out),
+        K::Binary => {
+            let op = toks.get_token_text(tree.token(n).ok_or("a condition")?).to_string();
+            let (lhs, rhs) = (tree.child(n, 0), tree.child(n, 1));
+            if op == "&&" {
+                condition_facts(f, file, lhs, subject, out)?;
+                return condition_facts(f, file, rhs, subject, out);
+            }
+            let name_of = |x: NodeId| {
+                (tree.kind(x) == K::Name)
+                    .then(|| tree.token(x).map(|t| f.s.stores.identifiers().get(toks.get_identifier(t)).to_owned()))
+                    .flatten()
+            };
+            // `n > 0` or `0 < n`: the comparison with the name on the left
+            let (name, value, op) = match (name_of(lhs), literal_int(f, file, rhs), name_of(rhs), literal_int(f, file, lhs)) {
+                (Some(name), Some(v), _, _) => (name, v, op),
+                (_, _, Some(name), Some(v)) => {
+                    let flipped = match op.as_str() {
+                        "<" => ">",
+                        "<=" => ">=",
+                        ">" => "<",
+                        ">=" => "<=",
+                        other => other,
+                    };
+                    (name, v, flipped.to_owned())
+                }
+                _ => return Err("a comparison of a parameter (or `result`) with a constant".into()),
+            };
+            let index = subject(&name).ok_or_else(|| format!("a parameter of this function or `result`, found `{name}`"))?;
+            let mut fact = RangeFact { index, ..RangeFact::default() };
+            match op.as_str() {
+                ">" => fact.lo = Some(value + 1),
+                ">=" => fact.lo = Some(value),
+                "<" => fact.hi = Some(value - 1),
+                "<=" => fact.hi = Some(value),
+                "==" => (fact.lo, fact.hi) = (Some(value), Some(value)),
+                "!=" if value == 0 => fact.nonzero = true,
+                "!=" => return Err("`!= 0`: a range cannot leave out any other single value".into()),
+                other => return Err(format!("a comparison (`<`, `<=`, `>`, `>=`, `==`, `!= 0`), found `{other}`")),
+            }
+            out.push(fact);
+            Ok(())
+        }
+        _ => Err("a comparison with a constant, a predicate, or several joined by `&&`".into()),
+    }
 }
 
 /// The predicates `assumes(..)` and `ensures(..)` know: each is a range of an integer.
@@ -2036,6 +2120,55 @@ fn quoted_list(words: &[&str]) -> String {
 }
 
 const CHECK_KINDS: [&str; 4] = ["in_bounds", "non_empty", "no_overflow", "non_null"];
+
+/// What `@pre(..)` and `@post(..)` promise: ranges of parameters the caller owes, and of the result the function owes. Each takes a
+/// predicate (`positive(n)`) or comparisons with constants joined by `&&` (`n > 0 && n <= 100`, `result >= 0`). The compiler trusts them
+/// (they are facts for `vrp` and LLVM) and, with safety checks on, the VM checks them.
+fn parse_fn_conditions(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param]) -> (Vec<RangeFact>, Vec<RangeFact>) {
+    let mut out = (Vec::new(), Vec::new());
+    for (attr, is_pre) in [(f.s.common.pre, true), (f.s.common.post, false)] {
+        let Some(args) = attr_args(f, file, attrs, attr) else { continue };
+        let head = if is_pre { "pre" } else { "post" };
+        let at = {
+            let tree = f.tree(file);
+            find_attr_node(tree, f.tokens(file), attrs, attr).map(|n| (tree.span(n).start_index(), n))
+        };
+        let bad = |f: &mut Folder<'_>, what: String| {
+            if let Some((at, node)) = at {
+                f.problems.push(Located { file, at, node: Some(node), problem: Problem::BadArguments { what } });
+            }
+        };
+        let position = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
+        for (arg, words) in args {
+            let subject = |name: &str| if is_pre { position(f, name) } else { (name == "result").then_some(0) };
+            let list = if is_pre { &mut out.0 } else { &mut out.1 };
+            let is_call = f.tree(file).kind(arg) == K::Call;
+            match words.as_slice() {
+                [pred, subj] if is_call && PREDICATES.contains(&pred.as_str()) => match subject(subj) {
+                    Some(index) => {
+                        let mut fact = RangeFact { index, ..RangeFact::default() };
+                        match pred.as_str() {
+                            "nonNegative" => fact.lo = Some(0),
+                            "positive" => fact.lo = Some(1),
+                            _ => fact.nonzero = true,
+                        }
+                        list.push(fact);
+                    }
+                    None if is_pre => bad(f, format!("a parameter of this function in `@pre({pred}({subj}))`")),
+                    None => bad(f, format!("`result` in `@post({pred}({subj}))`")),
+                },
+                _ => {
+                    let mut facts = Vec::new();
+                    match condition_facts(f, file, arg, &subject, &mut facts) {
+                        Ok(()) => list.extend(facts),
+                        Err(why) => bad(f, format!("{why} in `@{head}(..)`, or a predicate of {}", quoted_list(&PREDICATES))),
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 
 /// Parses `@semantics(kind, check(what), reads(p), writes(p), frees(p), ...)`.
 fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param]) -> SemanticsDecl {
@@ -2055,8 +2188,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
     };
     let position = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
     let (mut reads, mut writes, mut frees): (Vec<usize>, Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut assumes, mut ensures): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    for words in args {
+    for (_, words) in args {
         let Some((head, rest)) = words.split_first() else { continue };
         let simple = match head.as_str() {
             "invalidates_views" => Some(Semantics::InvalidatesViews),
@@ -2088,31 +2220,6 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
                     }
                 }
             }
-            // `assumes(positive(n))`, `ensures(nonNegative(result))`
-            "assumes" | "ensures" => {
-                let [pred, subject] = rest else {
-                    bad(f, format!("`{head}(predicate(name))`, one of {}", quoted_list(&PREDICATES)));
-                    continue;
-                };
-                if !PREDICATES.contains(&pred.as_str()) {
-                    bad(f, format!("a predicate of {} in `{head}(..)`, found `{pred}`", quoted_list(&PREDICATES)));
-                    continue;
-                }
-                let index = if head == "assumes" {
-                    position(f, subject)
-                } else {
-                    // a function has one result; it is `result`
-                    (subject == "result").then_some(0)
-                };
-                match index {
-                    Some(i) => {
-                        let list = if head == "assumes" { &mut assumes } else { &mut ensures };
-                        list.push(format!("{pred}:{i}"));
-                    }
-                    None if head == "assumes" => bad(f, format!("a parameter of this function in `assumes({pred}({subject}))`")),
-                    None => bad(f, format!("`result` in `ensures({pred}({subject}))`")),
-                }
-            }
             "reads" | "writes" | "frees" => {
                 let list = match head.as_str() {
                     "reads" => &mut reads,
@@ -2142,18 +2249,10 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
                         "reads(..)",
                         "writes(..)",
                         "frees(..)",
-                        "assumes(..)",
-                        "ensures(..)",
                     ])
                 ),
             ),
         }
-    }
-    if !assumes.is_empty() {
-        out.assumes = Some(assumes.join(","));
-    }
-    if !ensures.is_empty() {
-        out.ensures = Some(ensures.join(","));
     }
     if !(reads.is_empty() && writes.is_empty() && frees.is_empty()) {
         let join = |v: &Vec<usize>| v.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
@@ -2191,7 +2290,7 @@ fn parse_fn_contract(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[
         return out;
     }
     let find = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
-    for words in args {
+    for (_, words) in args {
         match words.as_slice() {
             [kind, a, b] if kind == "may_overlap" => match (find(f, a), find(f, b)) {
                 (Some(i), Some(j)) if i != j => out.may_overlap.push((i as u16, j as u16)),
@@ -6257,6 +6356,8 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         cost: g.cost.clone(),
         loans: g.loans,
         semantics: g.semantics.clone(),
+        pre: g.pre.clone(),
+        post: g.post.clone(),
         contract: g.contract.clone(),
         fact_join: g.fact_join.clone(),
         drop_attr: g.drop_attr.clone(),

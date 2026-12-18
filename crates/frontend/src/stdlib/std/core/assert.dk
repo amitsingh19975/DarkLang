@@ -280,6 +280,55 @@ panic :: fn(
     builtin.panic(msg, loc = at, labels = labels)
 }
 
+/// Tells the compiler that [`cond`] is true here, like clang's `__builtin_assume`. Any expression: `assume(i < n && n % 8 == 0)`.
+///
+/// With safety checks it is an [`assert`], so a false assumption is caught and reported. Without them a false assumption is
+/// undefined behaviour, and the optimizer uses it as a fact (to drop a bounds check, fold a branch, vectorize).
+///
+/// For a fact about a whole function use `@assumes(..)` (what callers owe it) and `@ensures(..)` (what it owes callers).
+///
+/// # Examples
+///
+/// ```dark ignore
+/// sum :: fn(xs: Slice(i64), n: usize) -> i64 {
+///     assume(n <= xs.len())
+///     // ...
+/// }
+/// ```
+assume :: fn(
+    /// The condition taken as true; must have type `bool`.
+    cond: Code,
+    /// Optional message reported when the assumption fails under safety checks.
+    message: str = "assumption does not hold",
+) -> Code {
+    #if info().safetyChecks {
+        return assert(cond, message)
+    } else {
+        // `a && b` is two facts, each a comparison the optimizer's range analysis can use
+        match cond.form() {
+            .binary(op, lhs, rhs) => {
+                if op == "&&" {
+                    return #code {
+                        assume(#insert(lhs))
+                        assume(#insert(rhs))
+                    }
+                }
+            },
+            _ => {},
+        }
+        return #code { assumeFact(#insert(cond)) }
+    }
+}
+
+/// The optimizer-only form of [`assume`]: `llvm.intr.assume`, which is undefined behaviour when `c` is false.
+@private
+@inline(.always)
+assumeFact :: fn(c: bool) {
+    #ir(%c = c) -> () {
+        "llvm.intr.assume"(%c) : (i1) -> ()
+    }
+}
+
 /// Marks a code path as unreachable.
 ///
 /// When `info().safetyChecks` is enabled (debug/test builds), traps with [`panic`] at [`at`]

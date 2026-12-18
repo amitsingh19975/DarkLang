@@ -818,7 +818,12 @@ impl<'a> Desugarer<'a> {
                 self.desugar_checked_quote(at, inner)
             }
             SpliceValue::CallerNode { node, .. } => {
-                let caller = self.quote_frames[0];
+                // the node is written in one of the frames' trees: the innermost one that has it (a macro expanded from another macro's
+                // output is called from that output, not from the file). The frames from it up are set aside while the node is
+                // desugared in that context, so a splice inside it finds the caller of the caller.
+                let at = self.quote_frames.iter().rposition(|fr| fr.side.contains(*node)).unwrap_or(0);
+                let aside: SmallVec<[QuoteFrame<'a>; 2]> = self.quote_frames.drain(at..).collect();
+                let caller = aside[0];
                 let saved = QuoteFrame {
                     file: self.file,
                     tree: self.tree,
@@ -838,6 +843,7 @@ impl<'a> Desugarer<'a> {
                 self.active_exp = caller.active_exp;
                 self.splices = caller.splices;
                 let res = self.expr(*node);
+                self.quote_frames.extend(aside);
                 self.file = saved.file;
                 self.tree = saved.tree;
                 self.tokens = saved.tokens;

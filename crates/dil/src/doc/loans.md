@@ -206,7 +206,7 @@ access instead of a write: it still conflicts with an exclusive loan, not with s
 | `@semantics(pure_read)` | recorded only: no pass reads it yet |
 | `@loans(end)` | recorded only: it is what a write already does |
 
-**Built since (checks and effects):** `@semantics(...)` takes several arguments (`@semantics(check(in_bounds), writes(dst), reads(src))`);
+**Built since (checks and effects):** `@semantics(...)` takes several arguments (`@semantics(check(in_bounds), writes(dst), reads(src))`; `@pre` / `@post` are their own attributes);
 the kinds join into the IR attribute `semantics = "check,allocates"`.
 
 | written | effect today |
@@ -216,7 +216,8 @@ the kinds join into the IR attribute `semantics = "check,allocates"`.
 | `@semantics(pure)` / `pure_read` | a declared-`pure` function: calls are shared, hoisted and dropped when unused; `verify-purity` holds the body to it |
 | `writes(a, ..)`, `frees(a)`, `reads(b, ..)` | the IR attribute `effects = "r:..;w:..;f:.."` (parameter positions). `mem_opt` then lets what is known of any other buffer survive a call to it, and a call that only reads kills nothing. The summary says the function touches no other memory: an unchecked claim. A name that is not a parameter is E263 |
 | `invalidates_views` | on a call that conflicts with a live borrow the error reads "cannot call `push` on `a` because it may reallocate, and `a` is borrowed" |
-| `assumes(P(param))`, `ensures(P(result))` | `P` is `nonNegative`, `positive` or `nonZero`. `semantics-facts` (first pass of `LOWER`, `OPT`, `VM_LOWER`) turns them into `{lo, hi}` in `arg_attrs` / `res_attrs`, which the existing range machinery reads: `vrp` knows the parameter inside the body and the result at every call, the VM traps when a promise is broken (`argument 0` / `the result` in the message), the JIT gets LLVM's `range`. On a type that is not an integer the fact is dropped |
+| `@pre(cond)`, `@post(cond)` | their own attributes, not part of `@semantics`: what the caller owes and what the function owes. `cond` is a predicate (`nonNegative`, `positive`, `nonZero`) or comparisons of a parameter (`result` in `@post`) with a constant joined by `&&` (`n > 0 && n <= 100`, `result >= 0`, `k != 0`). Written as `{lo, hi}` in `arg_attrs` / `res_attrs` by `semantics-facts` (first pass of `LOWER`, `OPT`, `VM_LOWER`), with the type's own ends and signedness filled in by the front end: `vrp` knows the parameter inside the body and the result at every call, the VM traps when a promise is broken (`argument 0` / `the result` in the message), the JIT gets LLVM's `range`. Trusted by the optimizer, checked only where range checks run (the VM). Anything else (`a < b`, `||`, a call) is refused: use `assume(..)` in the body |
+| `assume(cond)` (a macro in `std.core.assert`) | for a block: any expression, `assume(i < n && n % 8 == 0)`. With safety checks it is an `assert`; without, `llvm.intr.assume` (undefined behaviour if false), `a && b` split into two facts so `vrp` can use each. Test `assume_is_an_assert_with_safety_checks_and_a_fact_without` |
 | `no_unwind`, `no_alloc` | `verify-effects` (E364, E365) holds the body to it: no `cf.assert` / `cf.panic` / division / indirect call (resp. `memref.alloc` / `realloc` / indirect call), and only calls to functions that cannot (resp. do not allocate). A function with no body (`@extern`) is taken to unwind and to allocate unless tagged; `allocates` says the second outright, and a tag on it is trusted by callers |
 | `@contract(no_resize(a))` | on an `@unsafe` function: it never moves or frees the storage of parameter `a`, so a view of that argument survives the call. It is `@loans(keep)` for one parameter. Test `a_call_that_does_not_resize_an_argument_keeps_the_views_of_it` |
 
@@ -227,14 +228,17 @@ message).
 
 **Not built, and why:**
 
-- `@contract(no_resize(a))` on a **statement or block**: the front end has no statement-level attribute syntax, so it would be new
-  surface syntax (a decision for the language). The function form above covers it by moving the code into a function.
-- `@loans(end, since = m)`: it needs a `Mark` value that carries "the loans made after me", and today an owned allocation
-  (`move []u8`) carries no loan, so `release` / `rewind` would have nothing to end (build order, step 5).
-- Predicates beyond `nonNegative`, `positive`, `nonZero` (a comparison with a parameter, `nonEmpty(s)`, `nonNull(p)`): each needs a
-  range-or-relation the range machinery can hold; `assumes` is not checked at call sites by `vrp` (it only seeds the body).
+- `@contract(no_resize(a))` on a **statement or block**: attributes parse only before declarations (`E044` on a block), so it needs a
+  parse rule and a lowering scope that tags the stores and calls on `a` inside the block. The function form above covers it by
+  moving the code into a function.
+- `@loans(end, since = m)`: it needs a `Mark` value that carries "the loans made after me" (a loan would need the op that made it, and
+  "may be made after" would be reachability from the op that made the mark), and today an owned allocation (`move []u8`) carries no
+  loan, so `release` / `rewind` would have nothing to end (build order, step 5).
+- `@pre` / `@post` with a relation between values (`i < n`), `||`, or `nonEmpty(s)` / `nonNull(p)`: the range machinery holds a
+  range per value, not a relation; `@pre` is not checked at call sites by `vrp` (it only seeds the body).
 - `@semantics(writes_elements)` on stdlib methods: allowing a write under a live read-only view also needs the optimizer to stop caching loads through views.
 - A `check` that reads memory, merged across blocks.
+- `@invariant` is not yet lowered through `assume` (it emits `llvm.intr.assume` itself); the two should become one path.
 
 Below is the design these were built from.
 

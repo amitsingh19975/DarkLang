@@ -6470,7 +6470,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// Returns `(bits, signed)` if `ty` is a scalar integer/index/within type.
-    fn scalar_int_info(&self, ty: TypeId) -> Option<(u32, bool)> {
+    pub(super) fn scalar_int_info(&self, ty: TypeId) -> Option<(u32, bool)> {
         let ty = self.concrete(ty);
         match self.s.types.get(ty) {
             Type::Int { signed, bits, lanes: 1, scalable: false } => Some((u32::from(*bits), *signed)),
