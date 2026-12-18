@@ -17,7 +17,10 @@ use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
 use crate::types::header::{Header, ParamKind};
 use crate::types::layout::SizeStop;
-use crate::types::traits::{VTableLayout, VTableMethod, dyn_container_info, members_of, vtable_layout};
+use crate::types::traits::{
+    VTABLE_FLAG_SEND, VTABLE_FLAG_SYNC, VTABLE_SLOT_ALIGN, VTABLE_SLOT_FLAGS, VTABLE_SLOT_INFO, VTABLE_SLOT_SIZE, VTableLayout, VTableMethod,
+    dyn_container_info, members_of, satisfies_trait, vtable_layout,
+};
 use crate::types::ty::Type;
 
 /// True if `ty` can cross a vtable function pointer directly as a scalar or pointer in the DIL VM.
@@ -489,12 +492,14 @@ impl<'a> FnCx<'a> {
             let le = val.to_le_bytes();
             buf[off..off + pw].copy_from_slice(&le[..pw]);
         };
-        write_word(&mut bytes, 0, obj_layout.size);
-        write_word(&mut bytes, 1, obj_layout.align);
+        write_word(&mut bytes, VTABLE_SLOT_SIZE, obj_layout.size);
+        write_word(&mut bytes, VTABLE_SLOT_ALIGN, obj_layout.align);
+        let flags = self.vtable_thread_flags(lw, concrete)?;
+        write_word(&mut bytes, VTABLE_SLOT_FLAGS, flags);
         if self.s.build.info_level != crate::workspace::InfoLevel::None {
             match self.type_info_const(lw, at, concrete)? {
                 CtPtr::Symbol { name, offset } => relocs.push((2 * pw as u32, name.to_string(), offset)),
-                CtPtr::Vm(record) => write_word(&mut bytes, 2, record as u64),
+                CtPtr::Vm(record) => write_word(&mut bytes, VTABLE_SLOT_INFO, record as u64),
                 _ => return Err(self.not_yet(at, "a vtable's type record")),
             }
         }
@@ -518,6 +523,30 @@ impl<'a> FnCx<'a> {
         let sym = lw.add_vtable_global(trait_key, bytes, pw as u32, relocs);
         lw.vtables.insert(key, sym.clone());
         Ok(sym)
+    }
+
+    /// The `flags` word of `concrete`'s vtables: which of `Send` / `Sync` it implements. A `Dyn` erases the type, so this is how
+    /// the context fork (and any check at a thread boundary) learns what is behind a handle.
+    fn vtable_thread_flags(&self, lw: &mut Lowerer, concrete: TypeId) -> Result<u64, String> {
+        let wk = &self.s.well_known;
+        let mut flags = 0;
+        for (tr, bit) in [(wk.send_trait, VTABLE_FLAG_SEND), (wk.sync_trait, VTABLE_FLAG_SYNC)] {
+            let Some(tr) = tr else { continue };
+            let mut folder = Folder::new(self.s, self.stages);
+            match satisfies_trait(&mut folder, self.s.entities.get(self.me).file, tr, concrete) {
+                Ok(true) => flags |= bit,
+                Ok(false) => {}
+                Err(Stop::Wait(k)) => {
+                    if !lw.need.contains(&k) {
+                        lw.need.push(k);
+                    }
+                    return Err(format!("waits on {k:?}"));
+                }
+                // a type whose answer cannot be found is not claimed thread-safe
+                Err(_) => {}
+            }
+        }
+        Ok(flags)
     }
 
     /// Finds the `Type::Param` index belonging to `owner` inside `ty` (including nested binders like `Witness($T, Tr)`).
@@ -1372,7 +1401,7 @@ impl<'a> FnCx<'a> {
         let vt_ptr = self
             .lower(lw, b, source, vtable)?
             .ok_or_else(|| self.not_yet(at, "`VTable` pointer of no value"))?;
-        if slot == 2 {
+        if slot == VTABLE_SLOT_INFO {
             // Load `Ptr(TypeInfo)` directly as `!llvm.ptr` to preserve pointer provenance.
             // Emit `dyn.slot_word` when the trait entity is known so `compact-vtables` keeps
             // slot 2 alive and remaps its index if earlier header slots are compacted.
@@ -1384,7 +1413,7 @@ impl<'a> FnCx<'a> {
                     .operand(vt_ptr)
                     .result(ptr_ty)
                     .attr("trait", Attr::str(&trait_key))
-                    .attr("slot", Attr::Int(2.into()))
+                    .attr("slot", Attr::Int(i64::from(VTABLE_SLOT_INFO).into()))
                     .build()
                     .iter()
                     .next()

@@ -492,12 +492,12 @@ TypeDetail :: enum: u8 {
 VTableHeader :: struct {
     /// Concrete type size in bytes.
     size: usize,
-    /// Concrete type power-of-two [`Align`].
-    align: Align,
-    /// Optional type-erased destructor thunk.
-    drop: Option(fn(_: Ptr(u8)) -> ()),
+    /// Concrete type alignment in bytes.
+    align: usize,
     /// Concrete [`TypeInfo`] descriptor pointer.
     info: Ptr(TypeInfo),
+    /// Bit 0: the concrete type is `Send`; bit 1: it is `Sync` (what `VTable.flags` reads).
+    flags: usize,
 }
 
 /// The [`TypeInfo`] record of `T`, which is what `T.Info` means. A `T` known while compiling gives its static record; one
