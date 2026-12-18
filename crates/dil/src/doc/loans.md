@@ -143,10 +143,14 @@ The attributes are written on the trait methods too, so a call through `Dyn(Allo
 `std/allocator.dk` writes `@loans(keep)` on `Allocator.alloc` (the trait method, so a call through `Dyn(Allocator)` has it),
 on the `Dyn(Allocator)` and blanket `extend $A where Allocator(A)` helpers that allocate (`alloc`, `new`, `create`,
 `allocSlice`), and on `HeapAllocator.alloc`. `resize` and `free` have none: they take the block by `move`, which ends its
-loans. **The front end accepts `@loans(...)` and ignores it, and the loans pass does not read it yet** (build order, step 2),
-so these lines record the contract and change no behaviour. `Arena` and `FixedBufferArena` (`std/arena.dk`) still need
-`@loans(keep)` on `alloc` and `mark`, and `@loans(end, since = m)` on `rewind` / `@loans(end)` on `reset`, once the pass
-reads them (step 5, with the `Mark` / `ArenaMark` rename noted there).
+loans.
+
+**Built: `@loans(keep)`.** The front end reads it (`FnHeader.loans`) and writes `loans = "keep"` on the `func.func`. The
+ownership pass reads it into `Sig.keeps_loans`, and a `func.call` to such a callee treats an `inout` argument as a shared
+access instead of a write: it still conflicts with an exclusive loan, not with shared ones. Tests: DIL
+`a_call_that_keeps_loans_may_change_what_a_view_borrows`, and `examples/loans/views.dk` (`keptLoan`, run by
+`the_loan_examples_run`). **Not built:** `@loans(end)` and `@loans(end, since = m)` (the parser reads only `keep`), and the
+`TempAllocator` / `Arena` annotations, which wait on the owned-allocation decision in build order step 5.
 
 ### `keep` and `since`
 
@@ -173,8 +177,8 @@ reads them (step 5, with the `Mark` / `ArenaMark` rename noted there).
    gives a result with no `self` and no `@borrows` every borrowed parameter. Inferring a narrower set from the body is
    **not started**.
 2. Flow summaries (section 3, "Subtyping and flows"): a soundness fix, to be done next. **Not started.**
-   `@loans` and per-field mutation summaries in the loans pass. **Not started.** (The attribute is written in
-   `std/allocator.dk` and ignored by the front end until then.)
+   `@loans(keep)` is **done** (front end to IR attribute to the loans pass). `@loans(end)`, `end, since = m` and per-field
+   mutation summaries: **not started.**
 3. Borrowed fields in the front end; `IterRef` removed. **Not started.** (`@borrows` has replaced `from`: **done**.)
 4. Escape checks: owned data, globals, threads. **Not started.**
 5. Context and allocator origins; `std/context.dk` and `std/allocator.dk` updated. **Not started.** Blocked on a

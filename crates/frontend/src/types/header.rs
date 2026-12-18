@@ -291,6 +291,8 @@ pub struct FnHeader {
     pub hot: bool,
     /// Optional `@cost(alloc = ..., work = .linear, cycles = ...)` hint for `hl-egraph`.
     pub cost: Option<FnCost>,
+    /// `@loans(keep)`: what the call does to the loans of the places it changes (`loans.md`, section 4).
+    pub loans: Option<LoansEffect>,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
     pub fact_join: Option<String>,
     /// `@drop` (automatic destructor) or `@drop(.explicit, msg?)` (linear explicit consumer).
@@ -1043,6 +1045,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             contextless: false,
             hot: false,
             cost: None,
+            loans: None,
             fact_join: None,
             drop_attr: DropAttr::None,
             context_slot: None,
@@ -1677,6 +1680,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let contextless = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.contextless).is_some();
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
+    let loans = if has_attrs { parse_fn_loans(f, env.file, attrs) } else { None };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let drop_attr = if has_attrs {
         validate_drop_attr(f, e, &env, attrs, &params, result)?
@@ -1770,6 +1774,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         contextless,
         hot,
         cost,
+        loans,
         context_slot,
         fact_join,
         drop_attr,
@@ -1919,6 +1924,29 @@ fn parse_inline_mode(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> InlineM
             InlineMode::Default
         }
     }
+}
+
+/// What `@loans(...)` says a call does to the loans of the places it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoansEffect {
+    /// `@loans(keep)`: old loans stay valid. An unchecked claim of the author.
+    Keep,
+}
+
+/// Parses `@loans(keep)` on a function declaration. Other forms are not read yet (`loans.md`, build order step 2).
+fn parse_fn_loans(f: &Folder<'_>, file: FileId, attrs: NodeId) -> Option<LoansEffect> {
+    let tree = f.tree(file);
+    let toks = f.tokens(file);
+    let attr_node = find_attr_node(tree, toks, attrs, f.s.common.loans)?;
+    let ids = f.s.stores.identifiers();
+    for arg in tree.nodes(attr_node).skip(1) {
+        for tok in tree.tokens(arg) {
+            if toks.get_kind(tok) == Tok::Identifier && ids.get(toks.get_identifier(tok)) == "keep" {
+                return Some(LoansEffect::Keep);
+            }
+        }
+    }
+    None
 }
 
 /// Parses `@cost(alloc = 1, work = .linear, cycles = 20)` on a function declaration.
@@ -5945,6 +5973,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         contextless: g.contextless,
         hot: g.hot,
         cost: g.cost.clone(),
+        loans: g.loans,
         fact_join: g.fact_join.clone(),
         drop_attr: g.drop_attr.clone(),
         context_slot: g.context_slot,

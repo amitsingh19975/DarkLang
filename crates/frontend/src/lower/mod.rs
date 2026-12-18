@@ -1829,6 +1829,9 @@ impl Lowerer {
         if h.contextless {
             f.attr("contextless", Attr::unit());
         }
+        if let Some(crate::types::header::LoansEffect::Keep) = h.loans {
+            f.attr("loans", Attr::str("keep"));
+        }
         if !comptime && !h.is_naked() {
             use crate::types::header::InlineMode;
             match h.inline {

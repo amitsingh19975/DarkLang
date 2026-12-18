@@ -85,6 +85,8 @@ pub(super) struct Sig {
     pub(super) param_holds_paths: Vec<Vec<(String, Vec<String>)>>,
     pub(super) result_holds: Vec<Vec<String>>,
     pub(super) result_holds_paths: Vec<Vec<(String, Vec<String>)>>,
+    /// `loans = "keep"` (`@loans(keep)`): the call changes what it is given and loans of it stay valid. A claim the compiler does not check.
+    pub(super) keeps_loans: bool,
 }
 
 /// The regions that name the leaf `leaf`: the most specific field that names it, else the whole.

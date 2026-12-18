@@ -3120,3 +3120,22 @@ fn strip_analyses_each_callee_once() {
     let (report, ok) = check(&src, "strip-ownership");
     assert!(ok, "{report}");
 }
+
+/// `@loans(keep)` (`loans = "keep"`): a call that changes its argument while a view of it is live is allowed, because the
+/// callee's author claims it never moves or frees what the view points at. Without it the call is a write under a loan.
+#[test]
+fn a_call_that_keeps_loans_may_change_what_a_view_borrows() {
+    const V: &str = "memref<2xi32, strided<[1], offset: ?>>";
+    let f = |decl: &str| {
+        format!(
+            "{decl}\nfunc.func @f(%x: memref<4xi32> {{mut}}) -> i32 {{\n \
+             %c0 = arith.constant 0 : index\n \
+             %v = memref.subview %x[0][2][1] : memref<4xi32> to {V}\n \
+             func.call @bump(%x) : (memref<4xi32>) -> ()\n \
+             %r = memref.load %v[%c0] : {V}\n \
+             func.return %r : i32\n}}"
+        )
+    };
+    ok(&f("func.func private @bump(memref<4xi32> {mut}) attributes {loans = \"keep\"}"));
+    fails(&f("func.func private @bump(memref<4xi32> {mut})"), "E176");
+}

@@ -1689,6 +1689,9 @@ impl Checks<'_> {
                     }
                     let mut acc = match sig.and_then(|s| s.params.get(i).copied().flatten()) {
                         Some(Mode::Own) => at(i, true, "moved"),
+                        // `@loans(keep)`: the callee changes values but never moves or frees what a loan points at,
+                        // so the argument conflicts only with an exclusive loan
+                        Some(Mode::Mut) if sig.is_some_and(|s| s.keeps_loans) => at(i, false, "read"),
                         Some(Mode::Mut | Mode::Out) => at(i, true, "written"),
                         Some(Mode::Borrow) | None => at(i, false, "read"),
                         // shared with others, and the callee promises nothing: there is nothing to hold it to

@@ -166,7 +166,10 @@ impl Pass for OwnershipVerifyPass {
                 .iter()
                 .chain(&results)
                 .any(|d| d.region.is_some() || !d.holds.is_empty() || !d.holds_paths.is_empty());
+            // `@loans(keep)`: a claim written by the callee's author that its mutation never moves or frees what a loan points at
+            let keeps_loans = matches!(m.attr(f, "loans"), Some(AttrValue::Str(s, _)) if module.get_string(*s) == "keep");
             if regional
+                || keeps_loans
                 || params
                     .iter()
                     .chain(&results)
@@ -210,6 +213,7 @@ impl Pass for OwnershipVerifyPass {
                         param_holds_paths: params.iter().map(|d| d.holds_paths.clone()).collect(),
                         result_holds: results.iter().map(|d| d.holds.clone()).collect(),
                         result_holds_paths: results.iter().map(|d| d.holds_paths.clone()).collect(),
+                        keeps_loans,
                         param_paths: params.into_iter().map(|d| d.paths).collect(),
                         result_paths: results.into_iter().map(|d| d.paths).collect(),
                     },

@@ -36,6 +36,18 @@ rebound :: fn() -> i64 {
     return before + v[0] + a[0]
 }
 
+// `@loans(keep)` is the author's claim that a call changes values but never moves or frees what a view points at, so a
+// view of the argument stays usable (and sees the change). Without it `bump(&a)` is a write under the view (E176).
+@loans(keep)
+bump :: fn(inout a: [4]i64) { a[0] = a[0] + 1 }
+
+keptLoan :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    v := a.asSlice()
+    bump(&a)
+    return v[0]
+}
+
 // Each of these is refused (E176). Uncomment one to see the report.
 //
 // // `a` is written while `v` is still read afterwards.
@@ -71,6 +83,6 @@ rebound :: fn() -> i64 {
 // }
 
 main :: fn() -> i32 {
-    println(f"last read {lastRead()}, two views {twoViews()}, rebound {rebound()}")
+    println(f"last read {lastRead()}, two views {twoViews()}, rebound {rebound()}, kept loan {keptLoan()}")
     return 0
 }
