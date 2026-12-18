@@ -31,6 +31,12 @@ Allocator :: trait {
     /// Allocates an owned block of [`size`] bytes with [`align`], returning `.none` on OOM.
     ///
     /// [`at`] defaults to the call site (`#loc`) for leak-tracking allocators.
+    ///
+    /// `@loans(keep)`: allocating never moves or frees a block that is already out, so loans of the allocator's
+    /// earlier blocks stay valid (see `loans.md`, section 4). An implementation that cannot promise this must not
+    /// be used as an `Allocator`. `resize` and `free` carry no `@loans`: both take the block by `move`, which
+    /// already ends every loan of it.
+    @loans(keep)
     alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8)
 
     /// Resizes owned block [`buf`] to [`newSize`] bytes (in place if possible, else moving).
@@ -51,12 +57,14 @@ Allocator :: trait {
 extend Dyn(Allocator) {
     /// Allocates an owned block of [`size`] bytes with [`align`] using `#loc` (return-type overload → `Option([]u8)`).
     @inline
+    @loans(keep)
     alloc :: fn(inout self, size: usize, align: Align) -> move Option([]u8) {
         return self.alloc(size, align, #loc)
     }
 
     /// Allocates [`size`] bytes with [`align`] and returns a 1-word `*u8` (return-type overload → `Option(Ptr(u8))`).
     @inline
+    @loans(keep)
     alloc :: fn(inout self, size: usize, align: Align) -> Option(Ptr(u8)) {
         match self.alloc(size, align, #loc) {
             .some(buf) => { return .some(buf.asPtr()) },
@@ -68,6 +76,7 @@ extend Dyn(Allocator) {
     ///
     /// For zero-sized types (`sizeOf(T) == 0`), returns a dangling aligned pointer without invoking `alloc`.
     @inline
+    @loans(keep)
     alloc :: fn(inout self, $T: type, at: Loc = #loc) -> Option(Ptr(T)) {
         sz := sizeOf(T)
         if sz == 0 {
@@ -81,6 +90,7 @@ extend Dyn(Allocator) {
 
     /// Allocates an uninitialized slice of [`n`] elements of type `T` (`[]T`), preserving `memref<?xT>` provenance.
     @inline
+    @loans(keep)
     alloc :: fn(inout self, $T: type, n: usize, at: Loc = #loc) -> move Option([]T) {
         sz := sizeOf(T)
         if n == 0 || sz == 0 {
@@ -94,6 +104,7 @@ extend Dyn(Allocator) {
 
     /// Allocates space for a single value of type `T` and initializes it with [`value`], returning `*T`.
     @inline
+    @loans(keep)
     new :: fn(inout self, value: move $T, at: Loc = #loc) -> Option(Ptr(T)) {
         match self.alloc(T, at) {
             .some(p) => {
@@ -148,6 +159,7 @@ extend Dyn(Allocator) {
 
     /// Alias for `alloc(T, at)`: allocates uninitialized space for a single `T`, returning `*T`.
     @inline
+    @loans(keep)
     create :: fn(inout self, $T: type, at: Loc = #loc) -> Option(Ptr(T)) = self.alloc(T, at)
 
     /// Alias for `free(ptr)`: frees a single element pointer `*T`.
@@ -160,6 +172,7 @@ extend Dyn(Allocator) {
 
     /// Alias for `alloc(T, n, at)`: allocates an uninitialized slice `[]T` of [`n`] elements.
     @inline
+    @loans(keep)
     allocSlice :: fn(
         inout self,
         $T: type,
@@ -200,6 +213,7 @@ extend Dyn(Allocator) {
 extend $A where Allocator(A) {
     /// Allocates [`size`] bytes with [`align`] and returns a 1-word `*u8` (return-type overload → `Option(Ptr(u8))`).
     @inline
+    @loans(keep)
     alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> Option(Ptr(u8)) {
         raw: Option([]u8) = self.alloc(size, align, at)
         match raw {
@@ -210,6 +224,7 @@ extend $A where Allocator(A) {
 
     /// Allocates uninitialized space for a single value of type `T`, returning a 1-word `*T` (`Ptr(T)`).
     @inline
+    @loans(keep)
     alloc :: fn(inout self, $T: type, at: Loc = #loc) -> Option(Ptr(T)) {
         sz := sizeOf(T)
         if sz == 0 {
@@ -224,6 +239,7 @@ extend $A where Allocator(A) {
 
     /// Allocates an uninitialized slice of [`n`] elements of type `T` (`[]T`), preserving `memref<?xT>` provenance.
     @inline
+    @loans(keep)
     alloc :: fn(inout self, $T: type, n: usize, at: Loc = #loc) -> move Option([]T) {
         sz := sizeOf(T)
         if n == 0 || sz == 0 {
@@ -238,6 +254,7 @@ extend $A where Allocator(A) {
 
     /// Allocates space for a single value of type `T` and initializes it with [`value`], returning `*T`.
     @inline
+    @loans(keep)
     new :: fn(inout self, value: move $T, at: Loc = #loc) -> Option(Ptr(T)) {
         match self.alloc(T, at) {
             .some(p) => {
@@ -292,6 +309,7 @@ extend $A where Allocator(A) {
 
     /// Alias for `alloc(T, at)`: allocates uninitialized space for a single `T`, returning `*T`.
     @inline
+    @loans(keep)
     create :: fn(inout self, $T: type, at: Loc = #loc) -> Option(Ptr(T)) = self.alloc(T, at)
 
     /// Alias for `free(ptr)`: frees a single element pointer `*T`.
@@ -304,6 +322,7 @@ extend $A where Allocator(A) {
 
     /// Alias for `alloc(T, n, at)`: allocates an uninitialized slice `[]T` of [`n`] elements.
     @inline
+    @loans(keep)
     allocSlice :: fn(
         inout self,
         $T: type,
@@ -329,6 +348,7 @@ HeapAllocator :: struct {}
 extend HeapAllocator: Allocator {
     /// Allocates [`size`] bytes aligned to [`align`] from the runtime heap.
     @inline(.always)
+    @loans(keep)
     alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
         _ = (align, at)
         buf: []u8 = #ir(%n = size) {

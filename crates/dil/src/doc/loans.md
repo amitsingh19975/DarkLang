@@ -138,6 +138,16 @@ s := "{x}{y}"                 // made after m: using it after the release is an 
 
 The attributes are written on the trait methods too, so a call through `Dyn(Allocator)` keeps their meaning.
 
+### Where it is written today
+
+`std/allocator.dk` writes `@loans(keep)` on `Allocator.alloc` (the trait method, so a call through `Dyn(Allocator)` has it),
+on the `Dyn(Allocator)` and blanket `extend $A where Allocator(A)` helpers that allocate (`alloc`, `new`, `create`,
+`allocSlice`), and on `HeapAllocator.alloc`. `resize` and `free` have none: they take the block by `move`, which ends its
+loans. **The front end accepts `@loans(...)` and ignores it, and the loans pass does not read it yet** (build order, step 2),
+so these lines record the contract and change no behaviour. `Arena` and `FixedBufferArena` (`std/arena.dk`) still need
+`@loans(keep)` on `alloc` and `mark`, and `@loans(end, since = m)` on `rewind` / `@loans(end)` on `reset`, once the pass
+reads them (step 5, with the `Mark` / `ArenaMark` rename noted there).
+
 ### `keep` and `since`
 
 - `@loans(keep)` is a claim the compiler does not check: the mutation never moves or frees what an existing loan points at.
@@ -163,7 +173,8 @@ The attributes are written on the trait methods too, so a call through `Dyn(Allo
    gives a result with no `self` and no `@borrows` every borrowed parameter. Inferring a narrower set from the body is
    **not started**.
 2. Flow summaries (section 3, "Subtyping and flows"): a soundness fix, to be done next. **Not started.**
-   `@loans` and per-field mutation summaries in the loans pass. **Not started.**
+   `@loans` and per-field mutation summaries in the loans pass. **Not started.** (The attribute is written in
+   `std/allocator.dk` and ignored by the front end until then.)
 3. Borrowed fields in the front end; `IterRef` removed. **Not started.** (`@borrows` has replaced `from`: **done**.)
 4. Escape checks: owned data, globals, threads. **Not started.**
 5. Context and allocator origins; `std/context.dk` and `std/allocator.dk` updated. **Not started.** Blocked on a
@@ -177,3 +188,37 @@ The attributes are written on the trait methods too, so a call through `Dyn(Allo
 - Exported functions: keep the summary inferred, or ask for `@borrows` there?
 - Where does `context.temp` reset by default: only explicitly, or also per task?
 - Arena values that cross a C boundary: unchecked, as raw pointers are?
+
+## 8. Planned: `@contract` and `@semantics` (design, not built)
+
+Two attributes beyond `@borrows` / `@loans`. They are separate on purpose.
+
+**`@contract(...)`: a promise the compiler cannot check.** An escape hatch, allowed only inside `unsafe` or on a function
+declaration that is itself `@unsafe`. Each kind names the check it turns off and the assumption the optimizer drops; there
+is no free-form form.
+
+| kind | meaning | first use |
+|---|---|---|
+| `may_overlap(a, b)` | the two borrows may alias; the body handles it | `mem.memmove(dst, src)`, then `Slice.copyWithin` built on it |
+| `no_resize(a)` | on a block: its writes never move or free `a` | writing `a[0]` while a read-only view of `a` is live |
+
+A wrong contract is a use after free or a miscompile, as with a wrong `@loans(keep)`. A contract does not leak: it
+weakens checking inside the marked function or block, never in its callers. Where a contract can be checked at run time
+(`in_bounds`), a debug build traps on a wrong one.
+
+**`@semantics(...)`: a fact about a function that existing rules then use.** It relaxes nothing by itself. For library
+code, mainly where there is no body to read.
+
+| tag | meaning | checker / optimizer use |
+|---|---|---|
+| `invalidates_views` | may move or free the receiver's storage (`push`, `reserve`, `clear`) | a live view of the receiver is an error, worded "`push` may reallocate `a`" |
+| `writes_elements` | changes values, never layout (`set`, `swap`, `fill`) | allowed under a live read-only view only with the `no_resize` rule above |
+| `pure_read` | reads only | never conflicts with a read-only view; calls may be merged and hoisted |
+
+Where the body is visible the compiler computes the same fact and a mismatch with the tag is an error, so a tag is a
+checked claim. A tag with no body (`@extern`, trait requirement) is trusted, like `@borrows`. Both attributes are meant
+for the stdlib first.
+
+Why `writeUnderView` (write `a[0]`, then read an earlier `a.asSlice()`) is refused today: a read-only view promises
+its memory does not change, and the optimizer may rely on it; the same rule also has to cover `Vec.push`, which can free
+what the view points at. The rule cannot tell the two writes apart without `@semantics` / `no_resize`.
