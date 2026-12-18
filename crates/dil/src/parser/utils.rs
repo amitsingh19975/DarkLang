@@ -1,14 +1,14 @@
 use rapidfuzz::distance::levenshtein;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListKind {
+pub enum ListKind {
     /// And
     Conjunction,
     /// Or
     Disjunction,
 }
 
-pub(crate) fn humanize_list<'a>(
+pub fn humanize_list(
     l: impl Iterator<Item = impl Into<String>>,
     kind: ListKind,
 ) -> String {

@@ -2022,6 +2022,14 @@ pub struct SemanticsDecl {
     pub effects: Option<String>,
 }
 
+/// `a`, `b` or `c`: the words in backticks, joined as the parser's own messages join theirs.
+fn quoted_list(words: &[&str]) -> String {
+    dark_lang_dil::parser::utils::humanize_list(
+        words.iter().map(|w| format!("`{w}`")),
+        dark_lang_dil::parser::utils::ListKind::Disjunction,
+    )
+}
+
 const CHECK_KINDS: [&str; 4] = ["in_bounds", "non_empty", "no_overflow", "non_null"];
 
 /// Parses `@semantics(kind, check(what), reads(p), writes(p), frees(p), ...)`.
@@ -2069,7 +2077,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
                     if CHECK_KINDS.contains(&kind.as_str()) {
                         out.check = Some(kind.clone());
                     } else {
-                        bad(f, format!("a check of `in_bounds`, `non_empty`, `no_overflow` or `non_null`, found `{kind}`"));
+                        bad(f, format!("a check of {}, found `{kind}`", quoted_list(&CHECK_KINDS)));
                     }
                 }
             }
@@ -2089,7 +2097,19 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
             other => bad(
                 f,
                 format!(
-                    "one of `invalidates_views`, `writes_elements`, `pure_read`, `pure`, `check`, `allocates`, `no_unwind`, `reads(..)`, `writes(..)`, `frees(..)` in `@semantics(...)`, found `{other}`"
+                    "one of {} in `@semantics(...)`, found `{other}`",
+                    quoted_list(&[
+                        "invalidates_views",
+                        "writes_elements",
+                        "pure_read",
+                        "pure",
+                        "check",
+                        "allocates",
+                        "no_unwind",
+                        "reads(..)",
+                        "writes(..)",
+                        "frees(..)",
+                    ])
                 ),
             ),
         }

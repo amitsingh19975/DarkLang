@@ -19,6 +19,8 @@
 
 use std::sync::{Arc, RwLock};
 
+use dark_lang_diagnostics::annotated_string::AnnotatedString;
+
 use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
@@ -310,12 +312,13 @@ pub enum Tone {
 pub struct Mapped {
     /// The front end's own error code, if it has one (`E0382`).
     pub code: Option<&'static str>,
-    pub message: String,
+    /// Texts are [`AnnotatedString`]s, so a mapper can style names and code (`diag_msg!`); a `String` converts with `.into()`.
+    pub message: AnnotatedString,
     /// The text of the label on the primary place.
-    pub primary_label: Option<String>,
-    pub labels: Vec<(Tone, PassLoc, String)>,
-    pub notes: Vec<String>,
-    pub helps: Vec<String>,
+    pub primary_label: Option<AnnotatedString>,
+    pub labels: Vec<(Tone, PassLoc, AnnotatedString)>,
+    pub notes: Vec<AnnotatedString>,
+    pub helps: Vec<AnnotatedString>,
 }
 
 /// What a mapper may ask about the module.
@@ -671,10 +674,10 @@ impl DiagnosticMapper for TemplateMapper {
         let args = kind_args(cx, &report.kind);
         let mut mapped = Mapped {
             code: template.code,
-            message: fill(&template.message, &args),
-            primary_label: template.primary_label.as_ref().map(|t| fill(t, &args)),
-            notes: template.notes.iter().map(|t| fill(t, &args)).collect(),
-            helps: template.helps.iter().map(|t| fill(t, &args)).collect(),
+            message: fill(&template.message, &args).into(),
+            primary_label: template.primary_label.as_ref().map(|t| fill(t, &args).into()),
+            notes: template.notes.iter().map(|t| fill(t, &args).into()).collect(),
+            helps: template.helps.iter().map(|t| fill(t, &args).into()).collect(),
             ..Mapped::default()
         };
         for (role, loc) in &report.labels {
@@ -691,7 +694,7 @@ impl DiagnosticMapper for TemplateMapper {
                 let mut own = args.clone();
                 own.retain(|(k, _)| *k != "value");
                 own.push(("value", cx.value_name(value)));
-                mapped.labels.push((tone, *loc, fill(text, &own)));
+                mapped.labels.push((tone, *loc, fill(text, &own).into()));
             }
         }
         Some(mapped)
@@ -1122,24 +1125,24 @@ mod tests {
             let name = cx.value_name(*value);
             let mut mapped = Mapped {
                 code: Some("E0382"),
-                message: format!("use of moved value: `{name}`"),
-                primary_label: Some("value used here after move".to_owned()),
+                message: format!("use of moved value: `{name}`").into(),
+                primary_label: Some("value used here after move".into()),
                 ..Mapped::default()
             };
             for (role, loc) in &report.labels {
                 match role {
-                    Role::Moved { .. } => mapped.labels.push((Tone::Moved, *loc, "value moved here".to_owned())),
+                    Role::Moved { .. } => mapped.labels.push((Tone::Moved, *loc, "value moved here".into())),
                     Role::Origin { .. } => mapped.labels.push((
                         Tone::Note,
                         *loc,
-                        format!("move occurs because `{name}` is an owned buffer, which cannot be copied"),
+                        format!("move occurs because `{name}` is an owned buffer, which cannot be copied").into(),
                     )),
                     _ => {}
                 }
             }
             mapped
                 .helps
-                .push("consider borrowing it instead".to_owned());
+                .push("consider borrowing it instead".into());
             Some(mapped)
         }
     }

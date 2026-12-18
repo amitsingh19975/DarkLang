@@ -259,8 +259,8 @@ impl<'a> PassDiagnostics<'a> {
             // a kind the front end has no words for: the IR's words, still without the IR itself
             let mapped = crate::parser::report::Mapped {
                 code: Some(diag.code),
-                message: diag.message.to_string(),
-                labels,
+                message: diag.message.clone(),
+                labels: labels.into_iter().map(|(t, l, s)| (t, l, s.into())).collect(),
                 ..Default::default()
             };
             self.emit_mapped(report.primary, mapped, inlined);

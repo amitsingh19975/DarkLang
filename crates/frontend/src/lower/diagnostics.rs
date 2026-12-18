@@ -3,6 +3,7 @@
 //! `@__$37$127`) never leak into Dark diagnostics.
 
 use dark_lang_common::index::Index;
+use dark_lang_diagnostics::diag_msg;
 use dark_lang_dil::parser::{
     ir::{ids::ValueId, loc::Loc, value::ValueDef},
     report::{Action, DiagnosticMapper, Kind, MapCx, Mapped, Origin, Report, Role, Tone},
@@ -36,16 +37,23 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                         .is_some_and(|a| matches!(a, dark_lang_dil::parser::ir::attr::AttrValue::Str(s, _)
                             if cx.module.get_string(*s).split(',').any(|w| w == "invalidates_views")))
                 });
+                // names are styled (`ident`) and the verb and reason stay plain, so a terminal shows what is being talked about
                 match (invalidates, dark_symbol_name(cx, *via)) {
                     (true, Some(callee)) => Mapped {
                         code: Some("E176"),
-                        message: format!("cannot call {callee} on {target} because it may reallocate, and {target} is {borrowed}"),
-                        helps: vec![format!("finish using the borrow of {target} before {callee}, or borrow again after it")],
+                        message: diag_msg!(
+                            "cannot call " ident(&callee) " on " ident(&target) " because it may reallocate, and "
+                            ident(&target) " is " val(borrowed)
+                        ),
+                        helps: vec![diag_msg!(
+                            "finish using the borrow of " ident(&target) " before " ident(&callee)
+                            ", or borrow again after it"
+                        )],
                         ..Mapped::default()
                     },
                     _ => Mapped {
                         code: Some("E176"),
-                        message: format!("cannot {verb} {target} because it is {borrowed}"),
+                        message: diag_msg!("cannot " val(verb) " " ident(&target) " because it is " val(borrowed)),
                         ..Mapped::default()
                     },
                 }
@@ -55,8 +63,8 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let (how, fix) = dark_action_how(cx, moved_by);
                 Mapped {
                     code: Some("E163"),
-                    message: format!("{v} is used after it was moved"),
-                    helps: vec![format!("{v} was moved when {how}\n{fix}")],
+                    message: (format!("{v} is used after it was moved")).into(),
+                    helps: vec![format!("{v} was moved when {how}\n{fix}")].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -83,8 +91,8 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 };
                 Mapped {
                     code: Some("E164"),
-                    message: format!("{v} is {mode_desc}, so it cannot {act}"),
-                    helps: vec![format!("{why}\n{fix}")],
+                    message: (format!("{v} is {mode_desc}, so it cannot {act}")).into(),
+                    helps: vec![format!("{why}\n{fix}")].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -92,11 +100,11 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this value");
                 Mapped {
                     code: Some("E165"),
-                    message: format!("{v} is borrowed read-only, so it cannot be written to"),
+                    message: (format!("{v} is borrowed read-only, so it cannot be written to")).into(),
                     helps: vec![
                         "pass the parameter as `inout` if this function needs to mutate it"
                             .to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -108,12 +116,12 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 };
                 Mapped {
                     code: Some("E166"),
-                    message: format!(
+                    message: (format!(
                         "{v} is passed twice {call_part}, including as an exclusive (`inout`/`out`) argument"
-                    ),
+                    )).into(),
                     helps: vec![
                         "an `inout` or `out` parameter requires exclusive access during the call\npass it once, or pass a copy as the other argument".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -121,10 +129,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this `out` parameter");
                 Mapped {
                     code: Some("E167"),
-                    message: format!("{v} is an `out` parameter, but a path returns without initializing it"),
+                    message: (format!("{v} is an `out` parameter, but a path returns without initializing it")).into(),
                     helps: vec![
                         "assign a value to it on every path before returning".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -132,8 +140,8 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this `out` parameter");
                 Mapped {
                     code: Some("E168"),
-                    message: format!("{v} is read before it is initialized"),
-                    helps: vec!["write to it before reading its value".to_owned()],
+                    message: (format!("{v} is read before it is initialized")).into(),
+                    helps: vec!["write to it before reading its value".to_owned()].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -141,10 +149,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this value");
                 Mapped {
                     code: Some("E169"),
-                    message: format!("{v} is owned, but a path ends without consuming or dropping it"),
+                    message: (format!("{v} is owned, but a path ends without consuming or dropping it")).into(),
                     helps: vec![
                         "consume, return, or explicitly drop it on every path".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -152,13 +160,13 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this value");
                 Mapped {
                     code: Some("E170"),
-                    message: format!(
+                    message: (format!(
                         "{v} receives an owned value from one branch and a borrowed value from another"
-                    ),
+                    )).into(),
                     helps: vec![
                         "make all branches agree on whether the value is owned or borrowed"
                             .to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -166,10 +174,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this value");
                 Mapped {
                     code: Some("E172"),
-                    message: format!("cannot free {v}, which is not owned"),
+                    message: (format!("cannot free {v}, which is not owned")).into(),
                     helps: vec![
                         "only owned values can be freed; borrowed and stack values are managed by their owner".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -178,10 +186,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let act = dark_action_verb(cx, action);
                 Mapped {
                     code: Some("E173"),
-                    message: format!("{v} lives on the stack and cannot {act}"),
+                    message: (format!("{v} lives on the stack and cannot {act}")).into(),
                     helps: vec![
                         "local stack values are freed when this function returns\nborrow it only within this call, or move/copy it to heap storage".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -189,10 +197,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this value");
                 Mapped {
                     code: Some("E175"),
-                    message: format!("field `{field}` of {v} owns a value, and this overwrites it"),
+                    message: (format!("field `{field}` of {v} owns a value, and this overwrites it")).into(),
                     helps: vec![format!(
                         "move or drop field `{field}` first before replacing it"
-                    )],
+                    )].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -201,10 +209,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let r = value_or(cx, *root, "a local value");
                 Mapped {
                     code: Some("E177"),
-                    message: format!("{v} borrows from {r} and cannot be returned: {why}"),
+                    message: (format!("{v} borrows from {r} and cannot be returned: {why}")).into(),
                     helps: vec![format!(
                         "a returned borrow cannot outlive local storage\nreturn {r} by value, or copy the needed data"
-                    )],
+                    )].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -213,11 +221,11 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let r = value_or(cx, *root, "another parameter");
                 Mapped {
                     code: Some("E178"),
-                    message: format!("{v} borrows from {r}, which is not listed in the return borrow set ({from})"),
+                    message: (format!("{v} borrows from {r}, which is not listed in the return borrow set ({from})")).into(),
                     helps: vec![
                         "return a borrow of an allowed parameter, or return an owned copy"
                             .to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -234,10 +242,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 };
                 Mapped {
                     code: Some("E179"),
-                    message: format!("{v} {state} at {place}, so it cannot be read"),
+                    message: (format!("{v} {state} at {place}, so it cannot be read")).into(),
                     helps: vec![
                         "initialize it on every path before reading, or read it before moving it out".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -245,10 +253,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this value");
                 Mapped {
                     code: Some("E180"),
-                    message: format!("{v} is {how} while {place} still owns a value"),
+                    message: (format!("{v} is {how} while {place} still owns a value")).into(),
                     helps: vec![
                         "move or drop the owned value stored there first".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -262,10 +270,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let c = value_or(cx, *container, "this container");
                 Mapped {
                     code: Some("E181"),
-                    message: format!("{v} borrows from {r}, which does not live long enough to be stored in {c}"),
+                    message: (format!("{v} borrows from {r}, which does not live long enough to be stored in {c}")).into(),
                     helps: vec![
                         "store a borrow of caller-owned data, or move an owned value into the container".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -273,10 +281,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this value");
                 Mapped {
                     code: Some("E182"),
-                    message: format!("{v} is placed into the same aggregate twice while one reference can mutate it"),
+                    message: (format!("{v} is placed into the same aggregate twice while one reference can mutate it")).into(),
                     helps: vec![
                         "place it only once, or borrow it read-only in both places".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -284,10 +292,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 let v = value_or(cx, *value, "this value");
                 Mapped {
                     code: Some("E183"),
-                    message: format!("{v} borrows from a different region than expected ({regions})"),
+                    message: (format!("{v} borrows from a different region than expected ({regions})")).into(),
                     helps: vec![
                         "pass a value whose borrow matches the expected region".to_owned(),
-                    ],
+                    ].into_iter().map(Into::into).collect(),
                     ..Mapped::default()
                 }
             }
@@ -331,7 +339,7 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     (Tone::Note, text)
                 }
             };
-            mapped.labels.push((tone, *loc, text));
+            mapped.labels.push((tone, *loc, text.into()));
         }
 
         Some(mapped)
