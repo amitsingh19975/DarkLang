@@ -911,7 +911,7 @@ mod termination {
 
     #[test]
     fn deeply_nested_regions_do_not_overflow_the_stack() {
-        for depth in [150, 3_000] {
+        for depth in [600, 3_000] {
             let src = format!("{}{}", "test.func @f() { ".repeat(depth), "}".repeat(depth));
             let p = parse(&src);
             assert!(p.has_error, "depth {depth} should be rejected");

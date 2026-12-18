@@ -126,8 +126,17 @@ impl LoanScan<'_, '_> {
         // a view stored into a whole slot (`memref.store %v, %slot[]`, `%v` holding loans) replaces the view the slot
         // held: that one is not read again through it, so the slot is not live before the store (a local reassigned,
         // `v = r.view()`). A value stored through a view (`memref.store %x, %view[]`) uses the view.
-        let overwritten = (name == "memref.store" && d.operands.len() == 2 && self.loans.contains_key(&d.operands[0].value))
-            .then(|| d.operands[1].value);
+        let whole_slot = |v: ValueId| {
+            name == "memref.store"
+                || Matchers::new(self.c.module, self.c.ctx)
+                    .defining_op(v)
+                    .is_some_and(|d| self.c.module.get_string(self.c.module.op(d).name) == "llvm.alloca")
+        };
+        let overwritten = (matches!(name, "memref.store" | "llvm.store")
+            && d.operands.len() == 2
+            && self.loans.contains_key(&d.operands[0].value)
+            && whole_slot(d.operands[1].value))
+        .then(|| d.operands[1].value);
         for u in d
             .operands
             .iter()

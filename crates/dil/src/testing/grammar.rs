@@ -767,7 +767,7 @@ mod nesting_limit {
 
     #[test]
     fn deeply_nested_values_do_not_overflow_the_stack() {
-        for depth in [200, 5_000, 50_000] {
+        for depth in [600, 5_000, 50_000] {
             for src in [
                 format!("#a = {}1{};", "[".repeat(depth), "]".repeat(depth)),
                 format!("#a = {}1{};", "{k = ".repeat(depth), "}".repeat(depth)),

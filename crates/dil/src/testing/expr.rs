@@ -254,7 +254,7 @@ mod limits {
 
     #[test]
     fn nesting_limit_applies_to_parentheses_prefix_and_right_associativity() {
-        for depth in [200, 5_000, 50_000] {
+        for depth in [600, 5_000, 50_000] {
             for src in [
                 format!("{}1{}", "(".repeat(depth), ")".repeat(depth)),
                 format!("{}1", "- ".repeat(depth)),

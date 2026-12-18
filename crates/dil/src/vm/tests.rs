@@ -267,8 +267,9 @@ fn a_damaged_or_foreign_dilm_file_is_refused() {
     flipped[at] ^= 0x55;
     assert_eq!(DilmFile::open(flipped).unwrap_err(), DilmError::Digest);
     let mut other_version = bytes.clone();
-    other_version[4] = 9;
-    assert!(matches!(DilmFile::open(other_version).unwrap_err(), DilmError::Version { found: 9, .. }));
+    let foreign = crate::parser::ir::dilm::FORMAT_VERSION as u8 + 1;
+    other_version[4] = foreign;
+    assert!(matches!(DilmFile::open(other_version).unwrap_err(), DilmError::Version { found, .. } if found == foreign as u32));
     assert_eq!(DilmFile::open(bytes[..bytes.len() - 3].to_vec()).unwrap_err(), DilmError::Digest);
 }
 

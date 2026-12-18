@@ -40,6 +40,12 @@ const SRET_THRESHOLD_BYTES: u64 = 16;
 #[derive(Clone, Copy, Default)]
 pub struct RlsPass;
 
+/// `rls` plus the lowering of large aggregates to field stores and `llvm.intr.memcpy` copies. That is for the end of the
+/// pipeline: a struct kept in memory that way hides what it holds (a closure pointer) from SROA, devirtualization and
+/// inlining.
+#[derive(Clone, Copy, Default)]
+pub struct RlsFinalPass;
+
 impl Pass for RlsPass {
     fn name(&self) -> &'static str {
         "rls"
@@ -50,6 +56,26 @@ impl Pass for RlsPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        run_rls(cx, target, false)
+    }
+}
+
+impl Pass for RlsFinalPass {
+    fn name(&self) -> &'static str {
+        "rls-final"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Mutates
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        run_rls(cx, target, true)
+    }
+}
+
+fn run_rls(cx: &mut PassCx<'_>, target: OpId, decompose: bool) -> PassResult {
+    {
         let has_work = {
             let m = cx.module();
             let alloca = m.intern_string("llvm.alloca");
@@ -67,7 +93,9 @@ impl Pass for RlsPass {
         if sret_converted > 0 {
             copies_elided += elide_local_copies(&mut ed, ctx, target);
         }
-        copies_elided += decompose_large_struct_stores(&mut ed, ctx, target, &sret_out_ptrs);
+        if decompose {
+            copies_elided += decompose_large_struct_stores(&mut ed, ctx, target, &sret_out_ptrs);
+        }
 
         cx.stat("rls_copies_elided", copies_elided);
         cx.stat("rls_sret_functions", sret_converted);

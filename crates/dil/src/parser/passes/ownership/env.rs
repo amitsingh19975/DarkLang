@@ -1108,6 +1108,12 @@ impl Env<'_, '_> {
                     out.push(self.with_origin(value, report(kind, PassLoc::Operand { op, index: 0 })));
                 }
             }
+            // a store over a whole local slot (`llvm.store %v, %slot`) replaces the views it held
+            if c.module.op(op).operands.get(1).is_some_and(|u| u.value == memory)
+                && matchers.defining_op(memory).is_some_and(|d| c.module.get_string(c.module.op(d).name) == "llvm.alloca")
+            {
+                st.holding.remove(&memory);
+            }
             let mine = st.holding.entry(memory).or_default();
             for l in brought {
                 if !mine.contains(&l) {

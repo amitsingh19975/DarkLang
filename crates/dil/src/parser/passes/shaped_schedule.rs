@@ -1714,16 +1714,7 @@ fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
                 }
                 let dst = d.operands[1].value;
                 if let Some(alloca_op) = thread_private_alloca(module, dst, outer_op) {
-                    if !private_allocas.contains(&alloca_op) {
-                        private_allocas.push(alloca_op);
-                    }
-                    if let ValueDef::OpResult { op: gep_op } = module.value(dst).def
-                        && module.get_string(module.op(gep_op).name) == "llvm.getelementptr"
-                        && !op_is_inside(module, gep_op, outer_op)
-                        && !private_allocas.contains(&gep_op)
-                    {
-                        private_allocas.push(gep_op);
-                    }
+                    note_private(module, dst, alloca_op, outer_op, &mut private_allocas);
                     continue;
                 }
                 let (root, idx) = trace_gep_access(module, dst, outer_op)?;
@@ -1749,9 +1740,7 @@ fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
                 }
                 let ptr = d.operands[0].value;
                 if let Some(alloca_op) = thread_private_alloca(module, ptr, outer_op) {
-                    if !private_allocas.contains(&alloca_op) {
-                        private_allocas.push(alloca_op);
-                    }
+                    note_private(module, ptr, alloca_op, outer_op, &mut private_allocas);
                     continue;
                 }
                 if let Some((root, idx)) = trace_gep_access(module, ptr, outer_op) {
@@ -2645,6 +2634,34 @@ fn thread_private_alloca(module: &Module, mut ptr: ValueId, loop_op: OpId) -> Op
     None
 }
 
+/// Records that a kernel accesses the thread-private `alloca_op` through `ptr`: the alloca is cloned into each thread, and so
+/// is every `getelementptr` of it made outside the loop that `ptr` is reached through, or the access would go to the one
+/// array every thread shares (a load through a `gep` hoisted above the loop read the original, not the thread's own).
+fn note_private(module: &Module, mut ptr: ValueId, alloca_op: OpId, loop_op: OpId, private: &mut Vec<OpId>) {
+    if !private.contains(&alloca_op) {
+        private.push(alloca_op);
+    }
+    let mut geps = Vec::new();
+    for _ in 0..4 {
+        let ValueDef::OpResult { op } = module.value(ptr).def else { break };
+        let d = module.op(op);
+        if module.get_string(d.name) != "llvm.getelementptr" {
+            break;
+        }
+        if !op_is_inside(module, op, loop_op) {
+            geps.push(op);
+        }
+        let Some(base) = d.operands.first() else { break };
+        ptr = base.value;
+    }
+    // the one nearest the alloca first, so each is cloned after what it is made from
+    for gep in geps.into_iter().rev() {
+        if !private.contains(&gep) {
+            private.push(gep);
+        }
+    }
+}
+
 fn op_is_inside(module: &Module, op: OpId, ancestor: OpId) -> bool {
     let mut blk = module.op(op).parent;
     while blk.is_valid() {
@@ -2822,16 +2839,7 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
                 }
                 let dst = d.operands[1].value;
                 if let Some(alloca_op) = thread_private_alloca(module, dst, outer_op) {
-                    if !private_allocas.contains(&alloca_op) {
-                        private_allocas.push(alloca_op);
-                    }
-                    if let ValueDef::OpResult { op: gep_op } = module.value(dst).def
-                        && module.get_string(module.op(gep_op).name) == "llvm.getelementptr"
-                        && !op_is_inside(module, gep_op, outer_op)
-                        && !private_allocas.contains(&gep_op)
-                    {
-                        private_allocas.push(gep_op);
-                    }
+                    note_private(module, dst, alloca_op, outer_op, &mut private_allocas);
                     continue;
                 }
                 let (root, idx) = trace_gep_access(module, dst, outer_op)?;
@@ -2857,9 +2865,7 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
                 }
                 let ptr = d.operands[0].value;
                 if let Some(alloca_op) = thread_private_alloca(module, ptr, outer_op) {
-                    if !private_allocas.contains(&alloca_op) {
-                        private_allocas.push(alloca_op);
-                    }
+                    note_private(module, ptr, alloca_op, outer_op, &mut private_allocas);
                     continue;
                 }
                 if let Some((root, idx)) = trace_gep_access(module, ptr, outer_op) {

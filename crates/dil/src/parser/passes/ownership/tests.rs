@@ -3222,3 +3222,34 @@ fn a_release_ends_only_the_loans_made_after_its_mark() {
     let all = f(&format!("%r = memref.load %old[%c0] : {V}\n func.return %r : i32")).replace(", loans_since = \"1\"", "");
     fails(&all, "E176");
 }
+
+/// A view put in a pointer slot (`llvm.store %v, %slot`) each round of a loop, read before the next round replaces it:
+/// the buffer may be written at the top of the loop. Without the store in the loop the slot still holds the view.
+#[test]
+fn a_view_stored_over_a_pointer_slot_each_round_does_not_hold_the_buffer_at_the_top() {
+    const V: &str = "memref<2xi32, strided<[1], offset: ?>>";
+    let f = |store: &str| {
+        format!(
+            "func.func @f(%x: memref<4xi32> {{mut}}, %c: i1) -> i32 {{\n \
+             %c0 = arith.constant 0 : index\n \
+             %one = arith.constant 1 : i32\n \
+             %n = arith.constant 1 : i64\n \
+             %slot = llvm.alloca %n x {V} : (i64) -> !llvm.ptr\n \
+             %v0 = memref.subview %x[0][2][1] : memref<4xi32> to {V}\n \
+             llvm.store %v0, %slot : {V}, !llvm.ptr\n \
+             cf.br ^top\n \
+             ^top:\n \
+             memref.store %one, %x[%c0] : memref<4xi32>\n \
+             {store}\n \
+             %b = llvm.load %slot : !llvm.ptr -> {V}\n \
+             %r = memref.load %b[%c0] : {V}\n \
+             cf.cond_br %c, ^top, ^done\n \
+             ^done:\n \
+             func.return %r : i32\n}}"
+        )
+    };
+    ok(&f(&format!(
+        "%v = memref.subview %x[0][2][1] : memref<4xi32> to {V}\n llvm.store %v, %slot : {V}, !llvm.ptr"
+    )));
+    fails(&f(""), "E176");
+}

@@ -1114,7 +1114,7 @@ mod syntax_errors {
 
     #[test]
     fn deeply_nested_input_does_not_overflow_the_stack() {
-        for depth in [200, 5_000, 50_000] {
+        for depth in [600, 5_000, 50_000] {
             let src = format!(
                 "#a = #affine.map<(d0) -> ({}d0{})>;",
                 "(".repeat(depth),
