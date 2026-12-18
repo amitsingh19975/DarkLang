@@ -222,3 +222,59 @@ for the stdlib first.
 Why `writeUnderView` (write `a[0]`, then read an earlier `a.asSlice()`) is refused today: a read-only view promises
 its memory does not change, and the optimizer may rely on it; the same rule also has to cover `Vec.push`, which can free
 what the view points at. The rule cannot tell the two writes apart without `@semantics` / `no_resize`.
+
+### More `@semantics` kinds: checks and effects (design, not built)
+
+The first three tags (`invalidates_views`, `writes_elements`, `pure_read`) are about views. The same attribute also carries
+facts the optimizer uses to drop work, and facts about what a function does, so later passes can reason without reading
+the body.
+
+**Check kinds: a function or expression is (or implies) a check.** The compiler may delete a later check that a dominating
+one already made. Only the fact is declared; the deletion is the existing redundancy pass using it.
+
+| tag | meaning | what it removes |
+|---|---|---|
+| `check(in_bounds, index, len)` | traps unless `index < len` | a later bounds check of the same index against the same or a smaller length, when nothing between could change either |
+| `check(non_empty, x)` | traps if `x` is empty | `x[0]`, `first()`, `last()` checks on the same `x` |
+| `check(no_overflow, op)` | traps on overflow | repeated overflow traps of the same op on the same operands |
+| `check(non_null, p)` | traps on null | later null checks of the same pointer |
+| `assumes(cond)` | the caller must already guarantee `cond` | the callee's own `assert(cond)` when the caller proved it (a checked precondition) |
+| `ensures(cond)` | `cond` holds on return | a check of `cond` in the caller right after the call |
+
+A fact is killed when anything it depends on may change: a write to the length or index, a call tagged
+`invalidates_views` on the same place, or a call the compiler cannot see through. Facts never cross a `@contract` or an
+`unsafe` block that is allowed to break them.
+
+**Effect kinds: what a function does to memory.** A summary of effects, so a caller does not have to assume the worst.
+
+| tag | meaning | use |
+|---|---|---|
+| `reads(p)` / `writes(p)` | touches only these places | calls stop being barriers for loads and stores of other places |
+| `allocates` | may allocate through `context.allocator` | such a call is not allowed where allocation is forbidden (a signal handler, a `@noalloc` function) |
+| `frees(p)` | frees `p` | a later use of `p` is an error; pairs with `move` |
+| `no_unwind` | never traps or unwinds | no cleanup path is needed around the call |
+| `pure` | no effects and the same result for the same input | a call may be merged, hoisted or evaluated at compile time |
+
+### Rules for every tag
+
+- A tag on a function with a visible body is **checked**: the compiler computes the fact from the body and a mismatch is an
+  error. A tag on a declaration with no body (`@extern`, trait requirement) is trusted, like `@borrows`.
+- A tag only ever adds information the optimizer or checker may use. It never makes a program that was refused legal; that is
+  `@contract`'s job, and it needs `unsafe`.
+- Tags are written by the stdlib first. User code may write them once the checked form is reliable.
+
+### Later: inferring them (not now)
+
+Once the tags exist and the checked form is trusted, the compiler computes them for functions with a body, so the
+stdlib stops writing most of them. The pass is an effect summary per function, found bottom-up with a fixpoint for
+recursion, that records:
+
+- **allocates**: reaches `alloc` / `new`, or calls something that allocates;
+- **updates the underlying data**: writes through `inout self` or through a pointer it holds (`writes_elements`);
+- **invalidates views**: frees or reallocates the receiver's storage, or calls something that does (`invalidates_views`).
+
+The summary replaces the blanket rule "any write to `a` ends the loans of `a`" with "a call ends loans only if its summary
+says it may invalidate them". That is what lets `v.swap(0, 1)` run under a live read-only view while `v.push(x)` is refused.
+It needs the summaries first and a decision on unknown callees (`fn` values, `Dyn` calls): those stay conservative unless the
+trait method carries the tag, which is why tags go on trait methods too. Not started; nothing here should be built before
+the checked tags above.
