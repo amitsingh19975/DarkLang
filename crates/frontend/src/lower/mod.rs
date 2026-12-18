@@ -1835,6 +1835,9 @@ impl Lowerer {
             }
             Some(crate::types::header::LoansEffect::End) => {
                 f.attr("loans", Attr::str("end"));
+                if let Some(mark) = h.loans_since {
+                    f.attr("loans_since", Attr::str(&mark.to_string()));
+                }
             }
             None => {}
         }

@@ -215,6 +215,7 @@ the kinds join into the IR attribute `semantics = "check,allocates"`.
 | `cf.assert` | an assert whose condition a dominating assert already made is removed by `gvn` (the first would have fired). This is the one the stdlib's inline checks use |
 | `@semantics(pure)` / `pure_read` | a declared-`pure` function: calls are shared, hoisted and dropped when unused; `verify-purity` holds the body to it |
 | `writes(a, ..)`, `frees(a)`, `reads(b, ..)` | the IR attribute `effects = "r:..;w:..;f:.."` (parameter positions). `mem_opt` then lets what is known of any other buffer survive a call to it, and a call that only reads kills nothing. The summary says the function touches no other memory: an unchecked claim. A name that is not a parameter is E263 |
+| `@loans(end, since = m)` | parameter `m` is a mark: the call ends only the loans made after it (`loans = "end"`, `loans_since = "k"`). A loan counts as made after the mark when the op that made it (the `alloc` call that returned the view) can run after an op that made the mark; the mark is traced through loads and slots to its calls, and when it cannot be traced the call ends every loan. Tests `a_release_ends_only_the_loans_made_after_its_mark`, `examples/loans/arena.dk` |
 | `invalidates_views` | on a call that conflicts with a live borrow the error reads "cannot call `push` on `a` because it may reallocate, and `a` is borrowed" |
 | `@pre(cond)`, `@post(cond)` | their own attributes, not part of `@semantics`: what the caller owes and what the function owes. `cond` is a predicate (`nonNegative`, `positive`, `nonZero`) or comparisons of a parameter (`result` in `@post`) with a constant joined by `&&` (`n > 0 && n <= 100`, `result >= 0`, `k != 0`). Written as `{lo, hi}` in `arg_attrs` / `res_attrs` by `semantics-facts` (first pass of `LOWER`, `OPT`, `VM_LOWER`), with the type's own ends and signedness filled in by the front end: `vrp` knows the parameter inside the body and the result at every call, the VM traps when a promise is broken (`argument 0` / `the result` in the message), the JIT gets LLVM's `range`. Trusted by the optimizer, checked only where range checks run (the VM). Anything else (`a < b`, `||`, a call) is refused: use `assume(..)` in the body |
 | `assume(cond)` (a macro in `std.core.assert`) | for a block: any expression, `assume(i < n && n % 8 == 0)`. With safety checks it is an `assert`; without, `llvm.intr.assume` (undefined behaviour if false), `a && b` split into two facts so `vrp` can use each. Test `assume_is_an_assert_with_safety_checks_and_a_fact_without` |
@@ -231,9 +232,9 @@ message).
 - `@contract(no_resize(a))` on a **statement or block**: attributes parse only before declarations (`E044` on a block), so it needs a
   parse rule and a lowering scope that tags the stores and calls on `a` inside the block. The function form above covers it by
   moving the code into a function.
-- `@loans(end, since = m)`: it needs a `Mark` value that carries "the loans made after me" (a loan would need the op that made it, and
-  "may be made after" would be reachability from the op that made the mark), and today an owned allocation (`move []u8`) carries no
-  loan, so `release` / `rewind` would have nothing to end (build order, step 5).
+- `since` on the stdlib's own allocators: `Allocator.alloc` returns an owned `move []u8`, which carries no loan, so `Arena.rewind` / `reset`
+  have nothing to end. The attribute works for an allocator that returns views (`examples/loans/arena.dk`); changing `Arena` is the
+  open decision (build order, step 5).
 - `@pre` / `@post` with a relation between values (`i < n`), `||`, or `nonEmpty(s)` / `nonNull(p)`: the range machinery holds a
   range per value, not a relation; `@pre` is not checked at call sites by `vrp` (it only seeds the body).
 - `@semantics(writes_elements)` on stdlib methods: allowing a write under a live read-only view also needs the optimizer to stop caching loads through views.

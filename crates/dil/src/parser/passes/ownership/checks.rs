@@ -1629,6 +1629,7 @@ impl Checks<'_> {
                 place: place_with(loans, module, self.ctx, value),
                 exclusive,
                 what,
+                since: None,
             })
         };
         // through `container[indices]`: the element when the memory is an array
@@ -1650,6 +1651,7 @@ impl Checks<'_> {
                 place,
                 exclusive,
                 what,
+                since: None,
             })
         };
         let owned = |i: usize| {
@@ -1697,6 +1699,12 @@ impl Checks<'_> {
                         // shared with others, and the callee promises nothing: there is nothing to hold it to
                         Some(Mode::Alias) => None,
                     };
+                    // `@loans(end, since = m)`: the mutable argument's access only ends the loans made after the mark
+                    if let (Some(a), Some(k)) = (acc.as_mut(), sig.and_then(|s| s.end_since))
+                        && matches!(sig.and_then(|s| s.params.get(i).copied().flatten()), Some(Mode::Mut))
+                    {
+                        a.since = operands.get(k).copied();
+                    }
                     if let Some(ref mut a) = acc
                         && a.place.1.is_empty()
                         && let Some((base, off)) = static_gep_offset(module, self.ctx, a.value)
@@ -1818,6 +1826,7 @@ impl Checks<'_> {
                             place: (l.root, l.path.clone()),
                             exclusive: l.exclusive,
                             what,
+                            since: None,
                         }));
                     }
                 }

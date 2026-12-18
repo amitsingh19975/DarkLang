@@ -15,6 +15,8 @@ pub(super) struct Access {
     pub(super) place: (ValueId, Path),
     pub(super) exclusive: bool,
     pub(super) what: &'static str,
+    /// For a call of `@loans(end, since = m)`: the value that is the mark. Only loans made after it conflict.
+    pub(super) since: Option<ValueId>,
 }
 
 /// What running the blocks of a region found.

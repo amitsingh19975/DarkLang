@@ -293,6 +293,8 @@ pub struct FnHeader {
     pub cost: Option<FnCost>,
     /// `@loans(keep)`: what the call does to the loans of the places it changes (`loans.md`, section 4).
     pub loans: Option<LoansEffect>,
+    /// `@loans(end, since = m)`: the parameter that is the mark; only the loans made after it end.
+    pub loans_since: Option<u16>,
     /// `@semantics(invalidates_views | writes_elements | pure_read)`: a fact about the function (`loans.md`, section 8).
     pub semantics: SemanticsDecl,
     /// `@pre(n > 0)`: what the caller owes, as ranges of parameters.
@@ -1054,6 +1056,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             hot: false,
             cost: None,
             loans: None,
+            loans_since: None,
             semantics: SemanticsDecl::default(),
             pre: Vec::new(),
             post: Vec::new(),
@@ -1692,7 +1695,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let contextless = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.contextless).is_some();
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
-    let loans = if has_attrs { parse_fn_loans(f, env.file, attrs) } else { None };
+    let (loans, loans_since) = if has_attrs { parse_fn_loans(f, env.file, attrs, &params) } else { (None, None) };
     let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs, &params) } else { SemanticsDecl::default() };
     let (pre, post) = if has_attrs { parse_fn_conditions(f, env.file, attrs, &params) } else { (Vec::new(), Vec::new()) };
     let contract = if has_attrs { parse_fn_contract(f, env.file, attrs, &params, is_unsafe) } else { Contract::default() };
@@ -1790,6 +1793,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         hot,
         cost,
         loans,
+        loans_since,
         semantics,
         pre,
         post,
@@ -2310,24 +2314,40 @@ fn parse_fn_contract(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[
     out
 }
 
-/// Parses `@loans(keep)` on a function declaration. Other forms are not read yet (`loans.md`, build order step 2).
-fn parse_fn_loans(f: &Folder<'_>, file: FileId, attrs: NodeId) -> Option<LoansEffect> {
-    let tree = f.tree(file);
-    let toks = f.tokens(file);
-    let attr_node = find_attr_node(tree, toks, attrs, f.s.common.loans)?;
-    let ids = f.s.stores.identifiers();
-    for arg in tree.nodes(attr_node).skip(1) {
-        for tok in tree.tokens(arg) {
-            if toks.get_kind(tok) == Tok::Identifier {
-                match ids.get(toks.get_identifier(tok)) {
-                    "keep" => return Some(LoansEffect::Keep),
-                    "end" => return Some(LoansEffect::End),
-                    _ => {}
+/// Parses `@loans(keep)`, `@loans(end)` and `@loans(end, since = m)`: the effect, and for `since` the parameter that is the mark.
+fn parse_fn_loans(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param]) -> (Option<LoansEffect>, Option<u16>) {
+    let name = f.s.common.loans;
+    let Some(args) = attr_args(f, file, attrs, name) else {
+        return (None, None);
+    };
+    let at = {
+        let tree = f.tree(file);
+        find_attr_node(tree, f.tokens(file), attrs, name).map(|n| (tree.span(n).start_index(), n))
+    };
+    let bad = |f: &mut Folder<'_>, what: String| {
+        if let Some((at, node)) = at {
+            f.problems.push(Located { file, at, node: Some(node), problem: Problem::BadArguments { what } });
+        }
+    };
+    let (mut effect, mut since) = (None, None);
+    for (_, words) in args {
+        match words.as_slice() {
+            [w] if w == "keep" => effect = Some(LoansEffect::Keep),
+            [w] if w == "end" => effect = Some(LoansEffect::End),
+            [w, mark] if w == "since" => {
+                match params.iter().position(|p| f.s.stores.identifiers().get(p.name) == mark.as_str()) {
+                    Some(i) => since = Some(i as u16),
+                    None => bad(f, format!("a parameter of this function in `since = {mark}`")),
                 }
             }
+            other => bad(f, format!("`keep`, `end` or `end, since = m` in `@loans(..)`, found `{}`", other.join(" "))),
         }
     }
-    None
+    if since.is_some() && effect != Some(LoansEffect::End) {
+        bad(f, "`since = m` only with `end`: `@loans(end, since = m)`".into());
+        since = None;
+    }
+    (effect, since)
 }
 
 /// Parses `@cost(alloc = 1, work = .linear, cycles = 20)` on a function declaration.
@@ -6355,6 +6375,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         hot: g.hot,
         cost: g.cost.clone(),
         loans: g.loans,
+        loans_since: g.loans_since,
         semantics: g.semantics.clone(),
         pre: g.pre.clone(),
         post: g.post.clone(),

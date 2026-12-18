@@ -1,0 +1,47 @@
+// An arena that hands out views and rolls back to a mark.
+//
+// `alloc` is `@loans(keep)`: handing out another block does not move the ones already out, so they stay usable. `release(m)` is
+// `@loans(end, since = m)`: it ends the blocks made after the mark and no others. Using one of those afterwards is refused (E176).
+//
+//   cargo run --bin dark -- --lib-dir crates/frontend/src/stdlib examples/loans/arena.dk --run main
+
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.io.{ println }
+
+Mark :: struct { top: usize }
+
+Arena :: struct { buf: [8]i64, top: usize }
+
+extend Arena {
+    @loans(keep)
+    @borrows(self)
+    alloc :: fn(inout self) -> Slice(i64) {
+        self.top = self.top + 1
+        return self.buf.asSlice()
+    }
+
+    mark :: fn(self) -> Mark = Mark.{ top = self.top }
+
+    @loans(end, since = m)
+    release :: fn(inout self, m: Mark) {
+        self.top = m.top
+    }
+}
+
+// `p` was made before the mark, so it outlives `release`; `q` did not (`return q[0]` here would be E176).
+rollBack :: fn() -> i64 {
+    arena := Arena.{ buf = [1, 2, 3, 4, 5, 6, 7, 8], top = 0 }
+    p := arena.alloc()
+    m := arena.mark()
+    q := arena.alloc()
+    inside := q[0]
+    arena.release(m)
+    return p[0] + inside
+}
+
+main :: fn() -> i32 {
+    println(f"rolled back {rollBack()}")
+    return 0
+}

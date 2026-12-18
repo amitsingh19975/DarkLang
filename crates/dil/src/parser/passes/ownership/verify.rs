@@ -179,8 +179,10 @@ impl Pass for OwnershipVerifyPass {
                 .filter_map(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
                 .collect();
             let no_resize: Vec<usize> = text("no_resize").iter().flat_map(|t| t.split(',')).filter_map(|n| n.parse().ok()).collect();
+            let end_since: Option<usize> = (text("loans").as_deref() == Some("end")).then(|| text("loans_since")).flatten().and_then(|n| n.parse().ok());
             if regional
                 || keeps_loans
+                || end_since.is_some()
                 || !may_overlap.is_empty()
                 || !no_resize.is_empty()
                 || params
@@ -229,6 +231,7 @@ impl Pass for OwnershipVerifyPass {
                         keeps_loans,
                         may_overlap,
                         no_resize,
+                        end_since,
                         param_paths: params.into_iter().map(|d| d.paths).collect(),
                         result_paths: results.into_iter().map(|d| d.paths).collect(),
                     },

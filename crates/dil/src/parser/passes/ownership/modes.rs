@@ -91,6 +91,8 @@ pub(super) struct Sig {
     pub(super) may_overlap: Vec<(usize, usize)>,
     /// `no_resize = "i,j"` (`@contract(no_resize(a))`): parameters whose storage the function never moves or frees, so loans of them stay valid.
     pub(super) no_resize: Vec<usize>,
+    /// `loans = "end"` with `loans_since = "k"` (`@loans(end, since = m)`): parameter `k` is a mark; the call ends only the loans made after it.
+    pub(super) end_since: Option<usize>,
 }
 
 /// The regions that name the leaf `leaf`: the most specific field that names it, else the whole.
