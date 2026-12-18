@@ -836,7 +836,8 @@ fn paint_line<K: TokenKind>(
             break;
         }
         let k = &info.kind;
-        if k.is_file_start() || k.is_file_end() || k.is_marker() || mask[s - abs] {
+        // (a token the parser made while recovering from an error may sit before the line: it is not on it)
+        if s < abs || k.is_file_start() || k.is_file_end() || k.is_marker() || mask[s - abs] {
             continue;
         }
         let tok = TokenIndex::new(idx as i32);

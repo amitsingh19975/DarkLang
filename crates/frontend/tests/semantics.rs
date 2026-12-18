@@ -585,3 +585,23 @@ main :: fn() -> i64 {
     assert!(report.contains("cannot assign to `arena`"), "{report}");
     assert!(!report.contains("`0`"), "{report}");
 }
+
+#[test]
+fn a_container_holds_the_loan_of_the_allocator_handle_it_was_made_with() {
+    // `examples/loans/region.dk`: the accepted functions run (they are in the example test); the commented one is refused
+    let example = include_str!("../../../examples/loans/region.dk");
+    // only the block after the marker is uncommented
+    let marker = example.find("// Refused (E176)").expect("the refused example");
+    let (before, after) = example.split_at(marker);
+    let end = after.find("\nmain ::").expect("main follows it");
+    let block: String = after[..end]
+        .lines()
+        .skip(1)
+        .map(|l| l.strip_prefix("// ").or_else(|| l.strip_prefix("//")).unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let refused = format!("{before}{block}{}", &after[end..])
+        .replace("println(f\"in scope {inScope(&arena)}, nested {nested(&arena)}\")", "println(f\"{leaks(&arena)}\")");
+    let (_, report) = lowered_text(&refused);
+    assert!(report.contains("E176"), "{report}");
+}

@@ -383,6 +383,7 @@ fn the_loan_examples_run() {
         ("containers.dk", include_str!("../../../examples/loans/containers.dk")),
         ("overlap.dk", include_str!("../../../examples/loans/overlap.dk")),
         ("arena.dk", include_str!("../../../examples/loans/arena.dk")),
+        ("region.dk", include_str!("../../../examples/loans/region.dk")),
     ] {
         let got = compile_and_run(src);
         assert!(matches!(got, Ok(Value::Int(0))), "{name}: {got:?}");

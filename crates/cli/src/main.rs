@@ -1529,6 +1529,27 @@ fn run_frontend(args: &Args) {
         if consumer.seen_error() {
             std::process::exit(1);
         }
+        // the program is checked as it was lowered: ownership and loans are about what the program says, and an optimizer or a
+        // result-location rewrite (`rls` writes a returned struct straight into its slot) takes that apart
+        {
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let pipeline = Pipeline::parse(
+                "verify-structure, verify-types, verify-target-ops, bufferize, ownership",
+                &registry,
+            )
+            .expect("valid check pipeline");
+            let mut manager = PassManager::new();
+            manager.set_pipeline(pipeline).keep_going(true);
+            let codes = dark_lang_diagnostics::code_registry();
+            let err_consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);
+            if manager
+                .run(&lowered.built.ctx, &mut lowered.built.module, &err_consumer, &codes)
+                .is_err()
+            {
+                std::process::exit(1);
+            }
+        }
         if args.release {
             let mut registry = PassRegistry::new();
             register_standard(&mut registry);

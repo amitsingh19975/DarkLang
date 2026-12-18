@@ -855,6 +855,14 @@ impl LoanScan<'_, '_> {
     fn made_after(&self, holder: ValueId, marks: &[OpId]) -> bool {
         use crate::parser::ir::value::ValueDef;
         let module = self.c.module;
+        // a slot that keeps a view (`h := arena.handle()`) is not where the loan was made: it was made at the first op the slot holds it
+        if self.stored_only.contains(&holder) {
+            let Some(&mark) = marks.first() else { return true };
+            let first = ops_under_function(module, mark)
+                .into_iter()
+                .find(|o| self.holding_at.get(o).and_then(|held| held.get(&holder)).is_some_and(|l| !l.is_empty()));
+            return first.is_some_and(|made| marks.iter().any(|&m| m != made && op_reaches(module, m, made)));
+        }
         let ValueDef::OpResult { op: made, .. } = module.value(holder).def else {
             // a parameter or a block argument: it came in before any mark of this function
             return false;

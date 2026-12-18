@@ -1,0 +1,74 @@
+// A container that holds its allocator's handle, so it can't outlive the region.
+//
+// The loan is on the HANDLE, not on each allocation. `Bag` stores the handle it was made with (a container must, to free through it
+// later), so a `Bag` made under a region holds a loan of the region, and `rewind` ends it. A `Bag` made under the heap handle holds
+// none and goes anywhere. The blocks themselves stay plain; nothing about `Bag`'s own code mentions loans.
+//
+//   cargo run --bin dark -- --lib-dir crates/frontend/src/stdlib examples/loans/region.dk --run main
+
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.io.{ println }
+
+// What a container keeps of its allocator: a view of the region's storage, so holding it is holding the region.
+Handle :: struct { mem: Slice(i64) }
+
+Arena :: struct { buf: [8]i64, top: usize }
+
+extend Arena {
+    @loans(keep)
+    @borrows(self)
+    handle :: fn(inout self) -> Handle = Handle.{ mem = self.buf.asSlice() }
+
+    mark :: fn(self) -> usize = self.top
+
+    @loans(end, since = m)
+    rewind :: fn(inout self, m: usize) {
+        self.top = m
+    }
+}
+
+// A container: it keeps the handle it was made with, whatever else it holds.
+Bag :: struct { handle: Handle, n: i64 }
+
+extend Bag {
+    new :: fn(handle: Handle, n: i64) -> Bag = Bag.{ handle = handle, n = n }
+    size :: fn(self) -> i64 = self.n
+}
+
+// `tempScope`'s shape: mark, work under the region, rewind. A plain value comes out; the container does not.
+inScope :: fn(arena: inout Arena) -> i64 {
+    m := arena.mark()
+    bag := Bag.new(arena.handle(), 41)
+    n := bag.size() + 1
+    arena.rewind(m)
+    return n
+}
+
+// An older container survives a rewind that only ends what was made after its mark.
+nested :: fn(arena: inout Arena) -> i64 {
+    outer := Bag.new(arena.handle(), 1)
+    m := arena.mark()
+    inner := Bag.new(arena.handle(), 2)
+    seen := inner.size()
+    arena.rewind(m)
+    return outer.size() + seen
+}
+
+// Refused (E176): the container was made after the mark and is used after the rewind.
+//
+// Refused (E176): the container was made after the mark and is used after the rewind.
+//
+// leaks :: fn(arena: inout Arena) -> i64 {
+//     m := arena.mark()
+//     bag := Bag.new(arena.handle(), 41)
+//     arena.rewind(m)
+//     return bag.size()
+// }
+
+main :: fn() -> i32 {
+    arena := Arena.{ buf = [0, 0, 0, 0, 0, 0, 0, 0], top = 0 }
+    println(f"in scope {inScope(&arena)}, nested {nested(&arena)}")
+    return 0
+}
