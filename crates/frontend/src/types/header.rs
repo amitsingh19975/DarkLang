@@ -295,8 +295,8 @@ pub struct FnHeader {
     pub loans: Option<LoansEffect>,
     /// `@semantics(invalidates_views | writes_elements | pure_read)`: a fact about the function (`loans.md`, section 8).
     pub semantics: SemanticsDecl,
-    /// `@contract(may_overlap(a, b))`: pairs of parameters the caller may pass aliasing; the body handles it.
-    pub may_overlap: SmallVec<[(u16, u16); 1]>,
+    /// `@contract(may_overlap(a, b), no_resize(c))`: promises of an `@unsafe` function that the compiler does not check.
+    pub contract: Contract,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
     pub fact_join: Option<String>,
     /// `@drop` (automatic destructor) or `@drop(.explicit, msg?)` (linear explicit consumer).
@@ -1051,7 +1051,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             cost: None,
             loans: None,
             semantics: SemanticsDecl::default(),
-            may_overlap: SmallVec::new(),
+            contract: Contract::default(),
             fact_join: None,
             drop_attr: DropAttr::None,
             context_slot: None,
@@ -1688,7 +1688,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let loans = if has_attrs { parse_fn_loans(f, env.file, attrs) } else { None };
     let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs, &params) } else { SemanticsDecl::default() };
-    let may_overlap = if has_attrs { parse_fn_contract(f, env.file, attrs, &params, is_unsafe) } else { SmallVec::new() };
+    let contract = if has_attrs { parse_fn_contract(f, env.file, attrs, &params, is_unsafe) } else { Contract::default() };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let drop_attr = if has_attrs {
         validate_drop_attr(f, e, &env, attrs, &params, result)?
@@ -1784,7 +1784,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         cost,
         loans,
         semantics,
-        may_overlap,
+        contract,
         context_slot,
         fact_join,
         drop_attr,
@@ -1959,10 +1959,12 @@ pub enum Semantics {
     Pure,
     /// Traps unless a condition on its arguments holds, and does nothing else: an identical call that another dominates is redundant.
     Check,
-    /// May allocate through the context allocator. Recorded: no pass reads it yet.
+    /// May allocate through the context allocator: what a function with no body says so callers know (`verify-effects`).
     Allocates,
-    /// Never traps or unwinds. Recorded: no pass reads it yet.
+    /// Never traps or unwinds: `verify-effects` holds the body to it.
     NoUnwind,
+    /// Allocates nothing: `verify-effects` holds the body to it.
+    NoAlloc,
 }
 
 impl Semantics {
@@ -1976,6 +1978,7 @@ impl Semantics {
             Semantics::Check => "check",
             Semantics::Allocates => "allocates",
             Semantics::NoUnwind => "no_unwind",
+            Semantics::NoAlloc => "no_alloc",
         }
     }
 }
@@ -2007,11 +2010,6 @@ fn attr_args(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) ->
     Some(out)
 }
 
-/// The words of all arguments of `@name(...)` as one list.
-fn attr_words(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) -> Option<Vec<String>> {
-    Some(attr_args(f, file, attrs, name)?.into_iter().flatten().collect())
-}
-
 /// What `@semantics(...)` says of a function: its kinds, the kind of check, and the parameters it reads, writes and frees.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SemanticsDecl {
@@ -2020,7 +2018,14 @@ pub struct SemanticsDecl {
     pub check: Option<String>,
     /// `reads(a, b)`, `writes(c)`, `frees(d)` as `"r:0,1;w:2;f:3"` (parameter positions). A summary says the function touches no other memory.
     pub effects: Option<String>,
+    /// `assumes(positive(n))`: a fact about a parameter the caller owes, as `"positive:0,nonZero:2"` (predicate and position).
+    pub assumes: Option<String>,
+    /// `ensures(nonNegative(result))`: a fact about the result the function owes, as `"nonNegative:0"`.
+    pub ensures: Option<String>,
 }
+
+/// The predicates `assumes(..)` and `ensures(..)` know: each is a range of an integer.
+const PREDICATES: [&str; 3] = ["nonNegative", "positive", "nonZero"];
 
 /// `a`, `b` or `c`: the words in backticks, joined as the parser's own messages join theirs.
 fn quoted_list(words: &[&str]) -> String {
@@ -2050,6 +2055,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
     };
     let position = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
     let (mut reads, mut writes, mut frees): (Vec<usize>, Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut assumes, mut ensures): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for words in args {
         let Some((head, rest)) = words.split_first() else { continue };
         let simple = match head.as_str() {
@@ -2059,6 +2065,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
             "pure" => Some(Semantics::Pure),
             "allocates" => Some(Semantics::Allocates),
             "no_unwind" => Some(Semantics::NoUnwind),
+            "no_alloc" => Some(Semantics::NoAlloc),
             _ => None,
         };
         if let Some(kind) = simple {
@@ -2079,6 +2086,31 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
                     } else {
                         bad(f, format!("a check of {}, found `{kind}`", quoted_list(&CHECK_KINDS)));
                     }
+                }
+            }
+            // `assumes(positive(n))`, `ensures(nonNegative(result))`
+            "assumes" | "ensures" => {
+                let [pred, subject] = rest else {
+                    bad(f, format!("`{head}(predicate(name))`, one of {}", quoted_list(&PREDICATES)));
+                    continue;
+                };
+                if !PREDICATES.contains(&pred.as_str()) {
+                    bad(f, format!("a predicate of {} in `{head}(..)`, found `{pred}`", quoted_list(&PREDICATES)));
+                    continue;
+                }
+                let index = if head == "assumes" {
+                    position(f, subject)
+                } else {
+                    // a function has one result; it is `result`
+                    (subject == "result").then_some(0)
+                };
+                match index {
+                    Some(i) => {
+                        let list = if head == "assumes" { &mut assumes } else { &mut ensures };
+                        list.push(format!("{pred}:{i}"));
+                    }
+                    None if head == "assumes" => bad(f, format!("a parameter of this function in `assumes({pred}({subject}))`")),
+                    None => bad(f, format!("`result` in `ensures({pred}({subject}))`")),
                 }
             }
             "reads" | "writes" | "frees" => {
@@ -2106,13 +2138,22 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
                         "check",
                         "allocates",
                         "no_unwind",
+                        "no_alloc",
                         "reads(..)",
                         "writes(..)",
                         "frees(..)",
+                        "assumes(..)",
+                        "ensures(..)",
                     ])
                 ),
             ),
         }
+    }
+    if !assumes.is_empty() {
+        out.assumes = Some(assumes.join(","));
+    }
+    if !ensures.is_empty() {
+        out.ensures = Some(ensures.join(","));
     }
     if !(reads.is_empty() && writes.is_empty() && frees.is_empty()) {
         let join = |v: &Vec<usize>| v.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
@@ -2121,18 +2162,20 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
     out
 }
 
-/// Parses `@contract(may_overlap(a, b))`: the parameter pairs the caller may pass aliasing. A contract is a promise the
-/// compiler does not check, so only an `@unsafe` function may carry one.
-fn parse_fn_contract(
-    f: &mut Folder<'_>,
-    file: FileId,
-    attrs: NodeId,
-    params: &[Param],
-    is_unsafe: bool,
-) -> SmallVec<[(u16, u16); 1]> {
+/// What `@contract(...)` promises: pairs of parameters that may alias, and parameters whose storage the function never moves or frees.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contract {
+    pub may_overlap: SmallVec<[(u16, u16); 1]>,
+    pub no_resize: SmallVec<[u16; 2]>,
+}
+
+/// Parses `@contract(may_overlap(a, b), no_resize(c))`. A contract is a promise the compiler does not check, so only an `@unsafe`
+/// function may carry one.
+fn parse_fn_contract(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param], is_unsafe: bool) -> Contract {
     let name = f.s.common.contract;
-    let Some(words) = attr_words(f, file, attrs, name) else {
-        return SmallVec::new();
+    let mut out = Contract::default();
+    let Some(args) = attr_args(f, file, attrs, name) else {
+        return out;
     };
     let at = {
         let tree = f.tree(file);
@@ -2145,18 +2188,25 @@ fn parse_fn_contract(
     };
     if !is_unsafe {
         bad(f, "`@unsafe` on the function: a contract is a promise the compiler does not check".into());
-        return SmallVec::new();
+        return out;
     }
-    let mut out = SmallVec::new();
-    match words.as_slice() {
-        [kind, a, b] if kind == "may_overlap" => {
-            let find = |n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
-            match (find(a), find(b)) {
-                (Some(i), Some(j)) if i != j => out.push((i as u16, j as u16)),
+    let find = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
+    for words in args {
+        match words.as_slice() {
+            [kind, a, b] if kind == "may_overlap" => match (find(f, a), find(f, b)) {
+                (Some(i), Some(j)) if i != j => out.may_overlap.push((i as u16, j as u16)),
                 _ => bad(f, format!("two different parameters of this function in `may_overlap({a}, {b})`")),
+            },
+            [kind, names @ ..] if kind == "no_resize" && !names.is_empty() => {
+                for n in names {
+                    match find(f, n) {
+                        Some(i) => out.no_resize.push(i as u16),
+                        None => bad(f, format!("a parameter of this function in `no_resize({n})`")),
+                    }
+                }
             }
+            _ => bad(f, format!("{} in `@contract(...)`", quoted_list(&["may_overlap(a, b)", "no_resize(a)"]))),
         }
-        _ => bad(f, "`may_overlap(a, b)` in `@contract(...)`".into()),
     }
     out
 }
@@ -6207,7 +6257,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         cost: g.cost.clone(),
         loans: g.loans,
         semantics: g.semantics.clone(),
-        may_overlap: g.may_overlap.clone(),
+        contract: g.contract.clone(),
         fact_join: g.fact_join.clone(),
         drop_attr: g.drop_attr.clone(),
         context_slot: g.context_slot,

@@ -619,6 +619,18 @@ pub mod diganostic_error {
             , help: ["a " code("pure") " function writes nothing but its own local buffers, calls only " code("pure") " functions and has no other effect"
                      "\nit may read what it is given, but not change it"]
         };
+        NoUnwindBroken("E364", func: &str, op: &str) {
+            msg: ["the " code("no_unwind") " function " code(func) " may trap or unwind: " code(op)]
+            , help: ["a " code("no_unwind") " function has no " code("assert") ", no division, and calls only functions that are " code("no_unwind") " too"
+                     "\nremove it, or drop the tag"]
+            , class: User
+        };
+        NoAllocBroken("E365", func: &str, op: &str) {
+            msg: ["the " code("no_alloc") " function " code(func) " may allocate: " code(op)]
+            , help: ["a " code("no_alloc") " function allocates nothing itself and calls only functions that are " code("no_alloc") " too"
+                     "\nan " code("@extern") " function with no body counts as allocating unless it is tagged " code("no_alloc")]
+            , class: User
+        };
         OverwriteOwned("E175", name: &str, field: &str) {
             msg: ["the field " code(field) " of " code(name) " owns a buffer, and this overwrites it"]
             , help: ["nothing freed or moved the buffer in " code(field) ", so replacing it leaks it"

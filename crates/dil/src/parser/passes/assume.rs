@@ -331,6 +331,31 @@ mod tests {
         vm.call("run", &[Value::Int(x)])
     }
 
+    /// `f(n)` returns `n - 1`, declared `assumes(positive(n))` and `ensures(nonNegative(result))`.
+    fn declared(assumes: &str, ensures: &str, n: i64) -> Result<Value, String> {
+        let vm = Vm::new();
+        vm.add_source(&format!(
+            "func.func @f(%n: i64) -> i64 attributes {{assumes = \"{assumes}\", ensures = \"{ensures}\"}} {{\n  %one = arith.constant 1 : i64\n  \
+             %r = arith.subi %n, %one : i64\n  func.return %r : i64\n}}"
+        ))?;
+        vm.call("f", &[Value::Int(n)])
+    }
+
+    #[test]
+    fn assumes_and_ensures_become_checked_ranges_in_the_vm() {
+        assert_eq!(declared("positive:0", "nonNegative:0", 5), Ok(Value::Int(4)));
+        assert_eq!(declared("positive:0", "nonNegative:0", 1), Ok(Value::Int(0)));
+        // the caller broke the promise
+        let e = declared("positive:0", "nonNegative:0", 0).expect_err("0 is not positive");
+        assert!(e.contains("argument 0"), "{e}");
+        // the function broke its own: `ensures(positive(result))` of `n - 1` at n = 1
+        let e = declared("positive:0", "positive:0", 1).expect_err("0 is not positive");
+        assert!(e.contains("the result"), "{e}");
+        // nonZero is every value but 0
+        assert_eq!(declared("nonZero:0", "nonZero:0", -3), Ok(Value::Int(-4)));
+        assert!(declared("nonZero:0", "nonZero:0", 0).is_err());
+    }
+
     #[test]
     fn a_value_in_range_passes_through() {
         assert_eq!(through("i32", 1, 100, 1), Ok(Value::Int(1)));
@@ -411,4 +436,93 @@ mod tests {
         assert_eq!(through("i8", 0, -1, 77), Ok(Value::Int(77)));
         assert_eq!(through("i32", 6, 5, 77), Ok(Value::Int(77)));
     }
+}
+
+
+/// `semantics-facts`: what a function declares with `assumes(P(param))` and `ensures(P(result))` (`@semantics(...)`), as the
+/// ranges of its `arg_attrs` and `res_attrs`. From there the passes that already read a range use it: `vrp` knows the parameter
+/// inside the body and the result at each call, `check-ranges` makes the VM trap when a promise is broken, and the JIT gets LLVM's
+/// `range`. The predicates are named (`nonNegative`, `positive`, `nonZero`); on a type that is not an integer the fact is dropped.
+///
+/// ```text
+/// func.func @f(%n: i64) -> i64 attributes {assumes = "positive:0", ensures = "nonNegative:0"}
+///   =>  arg_attrs = [{lo = 1, hi = max}], res_attrs = [{lo = 0, hi = max}]
+/// ```
+pub fn semantics_facts() -> PatternPass {
+    let mut set = PatternSet::new();
+    set.on("func.func").named("semantics-facts").run(|rw, f| {
+        let text = |rw: &Rewriter<'_, '_>, key: &str| match rw.m().attr(f, key) {
+            Some(AttrValue::Str(s, _)) => Some(rw.module().get_string(*s).to_owned()),
+            _ => None,
+        };
+        let (assumes, ensures) = (text(rw, "assumes"), text(rw, "ensures"));
+        if assumes.is_none() && ensures.is_none() {
+            return None;
+        }
+        let Some(AttrValue::Type(fty, _)) = rw.m().attr(f, "function_type").cloned() else {
+            return None;
+        };
+        let Some(Type::Func(sig)) = rw.ctx().get_type(fty.base()).cloned() else {
+            return None;
+        };
+        let apply = |rw: &mut Rewriter<'_, '_>, key: &str, facts: Option<String>, types: &[crate::parser::ir::ids::TypeId]| {
+            let facts: Vec<(String, usize)> = facts
+                .iter()
+                .flat_map(|t| t.split(','))
+                .filter_map(|p| p.split_once(':'))
+                .filter_map(|(name, i)| Some((name.to_owned(), i.parse().ok()?)))
+                .collect();
+            if facts.is_empty() {
+                return;
+            }
+            let mut entries: Vec<AttrValue> = match rw.m().attr(f, key).cloned() {
+                Some(AttrValue::List(items, _)) => items,
+                _ => Vec::new(),
+            };
+            while entries.len() < types.len() {
+                entries.push(AttrValue::Dict(Vec::new(), TokenSpanIndex::INVALID));
+            }
+            for (name, i) in facts {
+                let Some(&ty) = types.get(i) else { continue };
+                let bits = match rw.ctx().get_type(ty.base()) {
+                    Some(Type::Integer(b)) => *b,
+                    Some(Type::Index) => 64,
+                    _ => continue,
+                };
+                let max = if bits >= 128 { i128::MAX } else { (1i128 << (bits - 1)) - 1 };
+                let (lo, hi) = match name.as_str() {
+                    "nonNegative" => (0, max),
+                    "positive" => (1, max),
+                    // every pattern but 0: `lo = 1` up to all ones, wrapping
+                    "nonZero" => (1, -1),
+                    _ => continue,
+                };
+                let AttrValue::Dict(items, span) = entries[i].clone() else { continue };
+                let mut items = items;
+                let bound = |rw: &mut Rewriter<'_, '_>, n: i128| {
+                    let id = rw.module().intern_int(n);
+                    let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+                    rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID })
+                };
+                for (k, n) in [("lo", lo), ("hi", hi)] {
+                    let key = rw.module().attr_key(k);
+                    if !items.iter().any(|(existing, _)| *existing == key) {
+                        let v = bound(rw, n);
+                        items.push((key, v));
+                    }
+                }
+                entries[i] = AttrValue::Dict(items, span);
+            }
+            let list = rw.ctx().intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID));
+            rw.modify(f, |m| m.set_attr(key, list));
+        };
+        apply(rw, "arg_attrs", assumes, &sig.inputs);
+        apply(rw, "res_attrs", ensures, &sig.outputs);
+        rw.modify(f, |m| {
+            m.remove_attr("assumes");
+            m.remove_attr("ensures");
+        });
+        Some(())
+    });
+    PatternPass::new("semantics-facts", set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
 }

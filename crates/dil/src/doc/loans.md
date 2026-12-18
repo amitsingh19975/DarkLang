@@ -216,7 +216,9 @@ the kinds join into the IR attribute `semantics = "check,allocates"`.
 | `@semantics(pure)` / `pure_read` | a declared-`pure` function: calls are shared, hoisted and dropped when unused; `verify-purity` holds the body to it |
 | `writes(a, ..)`, `frees(a)`, `reads(b, ..)` | the IR attribute `effects = "r:..;w:..;f:.."` (parameter positions). `mem_opt` then lets what is known of any other buffer survive a call to it, and a call that only reads kills nothing. The summary says the function touches no other memory: an unchecked claim. A name that is not a parameter is E263 |
 | `invalidates_views` | on a call that conflicts with a live borrow the error reads "cannot call `push` on `a` because it may reallocate, and `a` is borrowed" |
-| `allocates`, `no_unwind` | recorded only: no pass reads them yet |
+| `assumes(P(param))`, `ensures(P(result))` | `P` is `nonNegative`, `positive` or `nonZero`. `semantics-facts` (first pass of `LOWER`, `OPT`, `VM_LOWER`) turns them into `{lo, hi}` in `arg_attrs` / `res_attrs`, which the existing range machinery reads: `vrp` knows the parameter inside the body and the result at every call, the VM traps when a promise is broken (`argument 0` / `the result` in the message), the JIT gets LLVM's `range`. On a type that is not an integer the fact is dropped |
+| `no_unwind`, `no_alloc` | `verify-effects` (E364, E365) holds the body to it: no `cf.assert` / `cf.panic` / division / indirect call (resp. `memref.alloc` / `realloc` / indirect call), and only calls to functions that cannot (resp. do not allocate). A function with no body (`@extern`) is taken to unwind and to allocate unless tagged; `allocates` says the second outright, and a tag on it is trusted by callers |
+| `@contract(no_resize(a))` | on an `@unsafe` function: it never moves or frees the storage of parameter `a`, so a view of that argument survives the call. It is `@loans(keep)` for one parameter. Test `a_call_that_does_not_resize_an_argument_keeps_the_views_of_it` |
 
 Tests: `gvn` (`an_identical_check_...`, `a_check_that_reads_memory_...`, `an_assert_of_a_condition_...`, `a_pure_read_function_...`),
 `mem_opt` (`a_call_that_declares_what_it_writes_leaves_the_rest_known`), and `crates/frontend/tests/semantics.rs`
@@ -225,12 +227,14 @@ message).
 
 **Not built, and why:**
 
-- `assumes(cond)` / `ensures(cond)`: they need a condition language inside an attribute (over parameters and `result`),
-  and a consumer (value-range facts for `vrp`). Neither exists; designing the grammar first is the next step.
-- `@loans(end, since = m)`: needs the forward "made after the mark" dataflow and the owned-allocation decision (build order, step 5).
-- `@contract(no_resize(a))`: it marks a statement or block and the front end has no statement-level attribute yet.
+- `@contract(no_resize(a))` on a **statement or block**: the front end has no statement-level attribute syntax, so it would be new
+  surface syntax (a decision for the language). The function form above covers it by moving the code into a function.
+- `@loans(end, since = m)`: it needs a `Mark` value that carries "the loans made after me", and today an owned allocation
+  (`move []u8`) carries no loan, so `release` / `rewind` would have nothing to end (build order, step 5).
+- Predicates beyond `nonNegative`, `positive`, `nonZero` (a comparison with a parameter, `nonEmpty(s)`, `nonNull(p)`): each needs a
+  range-or-relation the range machinery can hold; `assumes` is not checked at call sites by `vrp` (it only seeds the body).
 - `@semantics(writes_elements)` on stdlib methods: allowing a write under a live read-only view also needs the optimizer to stop caching loads through views.
-- Memory-reading checks across blocks, and a reader for `allocates` / `no_unwind` (for example a "no allocation here" rule).
+- A `check` that reads memory, merged across blocks.
 
 Below is the design these were built from.
 

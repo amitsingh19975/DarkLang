@@ -68,6 +68,7 @@ mod niche_simd;
 mod ownership;
 mod pea;
 mod promote;
+mod effects;
 mod purity;
 mod rls;
 mod gpu_to_runtime;
@@ -155,7 +156,7 @@ use crate::parser::{
 
 /// The first pipeline, written as pass names: check, then optimize what needs no instance.
 pub const OPTIMIZE: &str =
-    "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify";
+    "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, verify-effects, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
 pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instances, verify-dialects";
@@ -165,7 +166,7 @@ pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instance
 pub const SPECIALIZE_FOR_MLIR: &str = "specialize-for-mlir, simplify-instances, ownership-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
+pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, verify-effects, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`), for what runs the IR itself (the VM, a
 /// debug build): the generic functions nothing reaches go first (only concrete code runs, and a template is not lowered) and a `gen` op on a
@@ -175,24 +176,24 @@ pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, b
 /// besides: what a backend that optimizes (MLIR, Cranelift) does better is left to it, and structs stay values (MLIR has
 /// them; a backend that has none runs `flatten-aggregates` itself), and it takes the IR from the
 /// standard pipeline as it is, without lowering.
-pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, simplify-cfg, promote-allocs, split-slots, mem2reg, devirtualize, compact-vtables, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const LOWER: &str = "semantics-facts, erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, simplify-cfg, promote-allocs, split-slots, mem2reg, devirtualize, compact-vtables, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// Optimizing pipeline for devirtualization, hot-loop virtual specialization & inlining,
 /// vtable compaction & deduplication, dead struct field & empty tag struct elimination,
 /// loop-invariant hoisting, and dead-symbol elimination.
-pub const OPT: &str = "lower-scalable-vectors, flatten-scalable-aggregates, devirtualize, tco, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT: &str = "semantics-facts, lower-scalable-vectors, flatten-scalable-aggregates, devirtualize, tco, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// Like [`OPT`], plus guarded polymorphic inline-cache devirtualization (`speculate-devirt`)
 /// across all call sites (not only hot loops) for closed-world traits with 2 live implementors.
-pub const OPT_SPECULATE: &str = "lower-scalable-vectors, flatten-scalable-aggregates, devirtualize, tco, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT_SPECULATE: &str = "semantics-facts, lower-scalable-vectors, flatten-scalable-aggregates, devirtualize, tco, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
-pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, target-eval, specialize, target-eval, ownership-instances, verify-dialects";
+pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, verify-effects, target-eval, specialize, target-eval, ownership-instances, verify-dialects";
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions), after dropping
 /// the generic functions nothing reaches.
-pub const VM_LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, check-ranges, simplify-cfg, mem2reg, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const VM_LOWER: &str = "semantics-facts, erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, check-ranges, simplify-cfg, mem2reg, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -206,6 +207,7 @@ pub fn optimize_pipeline() -> Pipeline {
         .add(BufferizePass)
         .add(OwnershipVerifyPass::default())
         .add(PurityVerifyPass)
+        .add(effects::VerifyEffectsPass)
         .add(simplify());
     pipeline
 }
@@ -215,6 +217,7 @@ pub fn optimize_pipeline() -> Pipeline {
 pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
+        .add(assume::semantics_facts())
         .add(EraseGenericsPass::default())
         .add(LowerGenPass)
         .add(flatten_symbols::FlattenSymbolsPass)
@@ -342,6 +345,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("cold-outline", ColdOutlinePass::default)
         .register("coro-split", CoroSplitPass::default)
         .register("verify-purity", PurityVerifyPass::default)
+        .register("verify-effects", effects::VerifyEffectsPass::default)
         .register("symbol-dce", SymbolDcePass::default)
         .register("promote-allocs", PromoteAllocsPass::default)
         .register("simplify-cfg", SimplifyCfgPass::default)
@@ -360,6 +364,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("flatten-symbols", || flatten_symbols::FlattenSymbolsPass)
         .register("assume-ranges", assume::assume_ranges)
         .register("check-ranges", assume::check_ranges)
+        .register("semantics-facts", assume::semantics_facts)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
         .register("ownership", OwnershipVerifyPass::default)
@@ -1073,7 +1078,7 @@ mod tests {
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
         assert_eq!(
             optimize_pipeline().describe(),
-            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-ownership, verify-purity, simplify)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-ownership, verify-purity, verify-effects, simplify)"
         );
         assert_eq!(
             specialize_pipeline().describe(),
@@ -1169,7 +1174,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-ownership, verify-purity, simplify, specialize, simplify-instances, verify-ownership-instances, verify-dialects)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-ownership, verify-purity, verify-effects, simplify, specialize, simplify-instances, verify-ownership-instances, verify-dialects)"
         );
     }
 
@@ -1181,7 +1186,7 @@ mod tests {
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
         assert_eq!(
             pipeline.describe(),
-            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-types, verify-ownership, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-ownership-instances, verify-dialects)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-types, verify-ownership, verify-purity, verify-effects, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-ownership-instances, verify-dialects)"
         );
     }
 

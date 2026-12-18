@@ -89,6 +89,8 @@ pub(super) struct Sig {
     pub(super) keeps_loans: bool,
     /// `may_overlap = "i,j;..."` (`@contract(may_overlap(a, b))`): parameter pairs the caller may pass aliasing; the body handles it.
     pub(super) may_overlap: Vec<(usize, usize)>,
+    /// `no_resize = "i,j"` (`@contract(no_resize(a))`): parameters whose storage the function never moves or frees, so loans of them stay valid.
+    pub(super) no_resize: Vec<usize>,
 }
 
 /// The regions that name the leaf `leaf`: the most specific field that names it, else the whole.

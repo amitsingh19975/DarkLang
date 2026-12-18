@@ -3174,3 +3174,23 @@ fn a_function_that_only_writes_elements_may_change_what_a_view_borrows() {
     fails(&f(&decl("invalidates_views")), "E176");
     fails(&f(&decl("pure_read")), "E176");
 }
+
+/// `no_resize = "0"` (`@contract(no_resize(a))`): the function never moves or frees the storage of its first parameter, so a view of
+/// that argument survives the call. Named for another parameter it does nothing for this one.
+#[test]
+fn a_call_that_does_not_resize_an_argument_keeps_the_views_of_it() {
+    const V: &str = "memref<2xi32, strided<[1], offset: ?>>";
+    let f = |attrs: &str| {
+        format!(
+            "func.func private @bump(memref<4xi32> {{mut}}, memref<4xi32> {{mut}}){attrs}\nfunc.func @f(%x: memref<4xi32> {{mut}}, %y: memref<4xi32> {{mut}}) -> i32 {{\n \
+             %c0 = arith.constant 0 : index\n \
+             %v = memref.subview %x[0][2][1] : memref<4xi32> to {V}\n \
+             func.call @bump(%x, %y) : (memref<4xi32>, memref<4xi32>) -> ()\n \
+             %r = memref.load %v[%c0] : {V}\n \
+             func.return %r : i32\n}}"
+        )
+    };
+    ok(&f(" attributes {no_resize = \"0\"}"));
+    fails(&f(" attributes {no_resize = \"1\"}"), "E176");
+    fails(&f(""), "E176");
+}

@@ -210,3 +210,119 @@ fn a_call_tagged_invalidates_views_says_it_may_reallocate() {
     let (_, kept) = lowered_text(&GROW.replace("%TAG%", "@semantics(writes_elements)"));
     assert!(kept.is_empty(), "{kept}");
 }
+
+const FACTS: &str = "
+use std.core.base
+use std.core.ops
+
+@inline(never)
+@semantics(assumes(positive(n)), ensures(nonNegative(result)))
+dec :: fn(n: i64) -> i64 = n - 1
+
+@export
+export_main :: fn(x: i64) -> i64 {
+    if dec(x) < 0 {
+        return 1
+    }
+    return 2
+}
+
+main :: fn(n: i64) -> i64 = dec(n) + export_main(n)
+";
+
+#[test]
+fn assumes_and_ensures_are_checked_by_the_vm_and_used_by_the_optimizer() {
+    let (built, report) = compile_with_config(FACTS, BuildMode::Debug, true);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (built, main) = built.expect("lowered");
+    let vm = Vm::new();
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call(&main, &[Value::Int(5)]).map_err(|e| e.to_string()), Ok(Value::Int(6)));
+    let broken = vm.call(&main, &[Value::Int(0)]).expect_err("0 is not positive");
+    assert!(broken.to_string().contains("argument 0"), "{broken}");
+
+    // the result is known to be `>= 0`, so `dec(x) < 0` is false: the branch is gone and the function is `return 2`
+    let (built, _) = compile_with_config(FACTS, BuildMode::Release, true);
+    let (mut built, _) = built.expect("lowered");
+    optimize(&mut built);
+    let text = built.text();
+    let start = text.find("func.func @export_main(").expect("exported");
+    let rest = &text[start..];
+    let body = &rest[..rest[1..].find("\nfunc.func ").map(|i| i + 1).unwrap_or(rest.len())];
+    assert!(!body.contains("arith.cmpi") && !body.contains("cf.cond_br"), "{body}");
+}
+
+#[test]
+fn a_predicate_that_does_not_exist_is_refused() {
+    let (_, report) = lowered_text(
+        "
+use std.core.base
+@semantics(ensures(positiv(result)))
+f :: fn(n: i64) -> i64 = n
+@semantics(assumes(positive(m)))
+g :: fn(n: i64) -> i64 = n
+main :: fn() -> i64 = f(1) + g(1)
+",
+    );
+    assert!(report.contains("positiv"), "{report}");
+    assert!(report.contains("`m`") || report.contains("(m)") , "{report}");
+}
+
+#[test]
+fn no_unwind_and_no_alloc_are_held_to_the_body() {
+    let src = |tag: &str, body: &str| {
+        format!(
+            "
+use std.core.base
+use std.core.ops
+
+@inline(never)
+@semantics({tag})
+f :: fn(i: i64, n: i64) -> i64 {{
+    {body}
+}}
+
+main :: fn() -> i64 = f(1, 2)
+"
+        )
+    };
+    let (_, ok) = lowered_text(&src("no_unwind", "return i + n"));
+    assert!(ok.is_empty(), "{ok}");
+    let (_, broken) = lowered_text(&src("no_unwind", "assert(i < n, \"no\")\n    return i + n"));
+    assert!(broken.contains("E364") && broken.contains("no_unwind"), "{broken}");
+    let (_, ok) = lowered_text(&src("no_alloc", "return i + n"));
+    assert!(ok.is_empty(), "{ok}");
+}
+
+#[test]
+fn a_contract_that_names_a_parameter_keeps_the_views_of_it() {
+    let src = |attr: &str| {
+        format!(
+            "
+use std.core.base
+use std.core.ops
+use std.core.index
+
+@unsafe
+{attr}
+touch :: fn(inout a: [4]i64, inout b: [4]i64) {{ a[0] = 1 }}
+
+main :: fn() -> i64 {{
+    a: [4]i64 = [1, 2, 3, 4]
+    b: [4]i64 = [5, 6, 7, 8]
+    v := a.asSlice()
+    unsafe {{ touch(&a, &b) }}
+    return v[0]
+}}
+"
+        )
+    };
+    let (_, kept) = lowered_text(&src("@contract(no_resize(a))"));
+    assert!(kept.is_empty(), "{kept}");
+    // the other parameter: this one is still a write under the view
+    let (_, other) = lowered_text(&src("@contract(no_resize(b))"));
+    assert!(other.contains("E176"), "{other}");
+    // only an `@unsafe` function may promise, and only to a parameter it has
+    let (_, bad) = lowered_text(&src("@contract(no_resize(zzz))"));
+    assert!(bad.contains("zzz"), "{bad}");
+}
