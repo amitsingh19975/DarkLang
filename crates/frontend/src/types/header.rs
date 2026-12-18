@@ -1695,10 +1695,14 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let contextless = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.contextless).is_some();
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
-    let (loans, loans_since) = if has_attrs { parse_fn_loans(f, env.file, attrs, &params) } else { (None, None) };
-    let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs, &params) } else { SemanticsDecl::default() };
-    let (pre, post) = if has_attrs { parse_fn_conditions(f, env.file, attrs, &params) } else { (Vec::new(), Vec::new()) };
-    let contract = if has_attrs { parse_fn_contract(f, env.file, attrs, &params, is_unsafe) } else { Contract::default() };
+    let names: Vec<IdentifierId> = params.iter().map(|p| p.name).collect();
+    let (loans, loans_since) = if has_attrs { parse_fn_loans(f, env.file, attrs, &names) } else { (None, None) };
+    let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs, &names) } else { SemanticsDecl::default() };
+    let (pre, post) = if has_attrs { parse_fn_conditions(f, env.file, attrs, &names) } else { (Vec::new(), Vec::new()) };
+    let contract = if has_attrs { parse_fn_contract(f, env.file, attrs, &names, is_unsafe) } else { Contract::default() };
+    // what the trait this method implements says of it is its too: written once there
+    let MethodFacts { loans, loans_since, semantics, contract, pre, post } =
+        inherit_facts(f, e, MethodFacts { loans, loans_since, semantics, contract, pre, post });
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let drop_attr = if has_attrs {
         validate_drop_attr(f, e, &env, attrs, &params, result)?
@@ -2128,7 +2132,7 @@ const CHECK_KINDS: [&str; 4] = ["in_bounds", "non_empty", "no_overflow", "non_nu
 /// What `@pre(..)` and `@post(..)` promise: ranges of parameters the caller owes, and of the result the function owes. Each takes a
 /// predicate (`positive(n)`) or comparisons with constants joined by `&&` (`n > 0 && n <= 100`, `result >= 0`). The compiler trusts them
 /// (they are facts for `vrp` and LLVM) and, with safety checks on, the VM checks them.
-fn parse_fn_conditions(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param]) -> (Vec<RangeFact>, Vec<RangeFact>) {
+fn parse_fn_conditions(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[IdentifierId]) -> (Vec<RangeFact>, Vec<RangeFact>) {
     let mut out = (Vec::new(), Vec::new());
     for (attr, is_pre) in [(f.s.common.pre, true), (f.s.common.post, false)] {
         let Some(args) = attr_args(f, file, attrs, attr) else { continue };
@@ -2142,7 +2146,7 @@ fn parse_fn_conditions(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: 
                 f.problems.push(Located { file, at, node: Some(node), problem: Problem::BadArguments { what } });
             }
         };
-        let position = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
+        let position = |f: &Folder<'_>, n: &str| names.iter().position(|&p| f.s.stores.identifiers().get(p) == n);
         for (arg, words) in args {
             let subject = |name: &str| if is_pre { position(f, name) } else { (name == "result").then_some(0) };
             let list = if is_pre { &mut out.0 } else { &mut out.1 };
@@ -2175,7 +2179,7 @@ fn parse_fn_conditions(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: 
 }
 
 /// Parses `@semantics(kind, check(what), reads(p), writes(p), frees(p), ...)`.
-fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param]) -> SemanticsDecl {
+fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[IdentifierId]) -> SemanticsDecl {
     let name = f.s.common.semantics;
     let mut out = SemanticsDecl::default();
     let Some(args) = attr_args(f, file, attrs, name) else {
@@ -2190,7 +2194,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
             f.problems.push(Located { file, at, node: Some(node), problem: Problem::BadArguments { what } });
         }
     };
-    let position = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
+    let position = |f: &Folder<'_>, n: &str| names.iter().position(|&p| f.s.stores.identifiers().get(p) == n);
     let (mut reads, mut writes, mut frees): (Vec<usize>, Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new(), Vec::new());
     for (_, words) in args {
         let Some((head, rest)) = words.split_first() else { continue };
@@ -2265,6 +2269,136 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &
     out
 }
 
+/// The facts a method carries from `@loans`, `@semantics`, `@contract`, `@pre` and `@post`: written on it, or inherited from the trait
+/// method it implements (a trait states them once, and every implementation and every call through `Dyn(Trait)` has them).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MethodFacts {
+    pub loans: Option<LoansEffect>,
+    pub loans_since: Option<u16>,
+    pub semantics: SemanticsDecl,
+    pub contract: Contract,
+    pub pre: Vec<RangeFact>,
+    pub post: Vec<RangeFact>,
+}
+
+impl MethodFacts {
+    pub fn is_empty(&self) -> bool {
+        *self == MethodFacts::default()
+    }
+}
+
+/// The IR attributes (`loans`, `semantics`, `effects`, `may_overlap`, `no_resize`, ...) that say what a function does to loans, as text:
+/// on the function itself, and on a call through `Dyn(Trait)`, which has only the trait's word.
+pub fn fact_attrs(
+    loans: Option<LoansEffect>,
+    loans_since: Option<u16>,
+    semantics: &SemanticsDecl,
+    contract: &Contract,
+) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    match loans {
+        Some(LoansEffect::Keep) => out.push(("loans", "keep".to_owned())),
+        Some(LoansEffect::End) => {
+            out.push(("loans", "end".to_owned()));
+            if let Some(mark) = loans_since {
+                out.push(("loans_since", mark.to_string()));
+            }
+        }
+        None => {}
+    }
+    if !semantics.kinds.is_empty() {
+        let words: Vec<&str> = semantics.kinds.iter().map(|k| k.word()).collect();
+        out.push(("semantics", words.join(",")));
+    }
+    if let Some(kind) = &semantics.check {
+        out.push(("check_kind", kind.clone()));
+    }
+    if let Some(effects) = &semantics.effects {
+        out.push(("effects", effects.clone()));
+    }
+    if !contract.may_overlap.is_empty() {
+        let pairs: Vec<String> = contract.may_overlap.iter().map(|(a, b)| format!("{a},{b}")).collect();
+        out.push(("may_overlap", pairs.join(";")));
+    }
+    if !contract.no_resize.is_empty() {
+        let list: Vec<String> = contract.no_resize.iter().map(|i| i.to_string()).collect();
+        out.push(("no_resize", list.join(",")));
+    }
+    out
+}
+
+/// What the requirement `name` of trait `tr` (or of a trait it refines) says through its attributes. The parameters are named as the trait
+/// names them: positions are what carries over to an implementation.
+pub fn trait_method_facts(f: &mut Folder<'_>, tr: EntityId, name: IdentifierId) -> Option<MethodFacts> {
+    use crate::types::traits::ReqKind;
+    let Some(Header::Trait(th)) = f.s.entities.header(tr) else { return None };
+    let r = th
+        .required
+        .iter()
+        .chain(th.provided_methods.iter())
+        .find(|r| r.name == name && matches!(r.kind, ReqKind::Method | ReqKind::Function))
+        .copied()?;
+    let file = f.s.entities.get(r.of).file;
+    let tree = f.tree(file);
+    if tree.kind(r.node) != K::Const {
+        return None;
+    }
+    let (attrs, func) = (tree.child(r.node, 0), tree.child(r.node, 3));
+    if tree.kind(attrs) != K::Attrs || tree.kind(func) != K::Fn {
+        return None;
+    }
+    let list = tree.child(func, 1);
+    let mut names: Vec<IdentifierId> = Vec::new();
+    if tree.kind(list) == K::Params {
+        for p in tree.nodes(list) {
+            if matches!(tree.kind(p), K::Param | K::VariadicParam) {
+                let (_, _, name_node, _) = tree.children4(p);
+                let name_node = if matches!(tree.kind(name_node), K::Binder | K::BakeBinder) { tree.child(name_node, 0) } else { name_node };
+                names.push(if tree.kind(name_node) == K::Name { f.ident(file, name_node).0 } else { f.s.common.wildcard });
+            }
+        }
+    }
+    // reading them again is for what they say: a mistake in them is the trait's, reported once there
+    let mark = f.problems.len();
+    let (loans, loans_since) = parse_fn_loans(f, file, attrs, &names);
+    let semantics = parse_fn_semantics(f, file, attrs, &names);
+    let (pre, post) = parse_fn_conditions(f, file, attrs, &names);
+    let contract = parse_fn_contract(f, file, attrs, &names, true);
+    f.problems.truncate(mark);
+    let facts = MethodFacts { loans, loans_since, semantics, contract, pre, post };
+    (!facts.is_empty()).then_some(facts)
+}
+
+/// `own` with what the trait method this one implements says filled in for each group it leaves unwritten.
+fn inherit_facts(f: &mut Folder<'_>, e: EntityId, own: MethodFacts) -> MethodFacts {
+    let entity = f.s.entities.get(e);
+    let (Some(owner), Some(name)) = (entity.owner, entity.name) else { return own };
+    let Some(Header::Extension { traits, .. }) = f.s.entities.header(owner) else { return own };
+    let traits: Vec<TypeId> = traits.clone();
+    let mut out = own;
+    for t in traits {
+        let Type::Nominal { entity: tr, .. } = f.s.types.get(t).clone() else { continue };
+        let Some(inherited) = trait_method_facts(f, tr, name) else { continue };
+        if out.loans.is_none() {
+            out.loans = inherited.loans;
+            out.loans_since = inherited.loans_since;
+        }
+        if out.semantics == SemanticsDecl::default() {
+            out.semantics = inherited.semantics;
+        }
+        if out.contract == Contract::default() {
+            out.contract = inherited.contract;
+        }
+        if out.pre.is_empty() {
+            out.pre = inherited.pre;
+        }
+        if out.post.is_empty() {
+            out.post = inherited.post;
+        }
+    }
+    out
+}
+
 /// What `@contract(...)` promises: pairs of parameters that may alias, and parameters whose storage the function never moves or frees.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contract {
@@ -2274,7 +2408,7 @@ pub struct Contract {
 
 /// Parses `@contract(may_overlap(a, b), no_resize(c))`. A contract is a promise the compiler does not check, so only an `@unsafe`
 /// function may carry one.
-fn parse_fn_contract(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param], is_unsafe: bool) -> Contract {
+fn parse_fn_contract(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[IdentifierId], is_unsafe: bool) -> Contract {
     let name = f.s.common.contract;
     let mut out = Contract::default();
     let Some(args) = attr_args(f, file, attrs, name) else {
@@ -2293,7 +2427,7 @@ fn parse_fn_contract(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[
         bad(f, "`@unsafe` on the function: a contract is a promise the compiler does not check".into());
         return out;
     }
-    let find = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
+    let find = |f: &Folder<'_>, n: &str| names.iter().position(|&p| f.s.stores.identifiers().get(p) == n);
     for (_, words) in args {
         match words.as_slice() {
             [kind, a, b] if kind == "may_overlap" => match (find(f, a), find(f, b)) {
@@ -2315,7 +2449,7 @@ fn parse_fn_contract(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[
 }
 
 /// Parses `@loans(keep)`, `@loans(end)` and `@loans(end, since = m)`: the effect, and for `since` the parameter that is the mark.
-fn parse_fn_loans(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param]) -> (Option<LoansEffect>, Option<u16>) {
+fn parse_fn_loans(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[IdentifierId]) -> (Option<LoansEffect>, Option<u16>) {
     let name = f.s.common.loans;
     let Some(args) = attr_args(f, file, attrs, name) else {
         return (None, None);
@@ -2335,7 +2469,7 @@ fn parse_fn_loans(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Par
             [w] if w == "keep" => effect = Some(LoansEffect::Keep),
             [w] if w == "end" => effect = Some(LoansEffect::End),
             [w, mark] if w == "since" => {
-                match params.iter().position(|p| f.s.stores.identifiers().get(p.name) == mark.as_str()) {
+                match names.iter().position(|&p| f.s.stores.identifiers().get(p) == mark.as_str()) {
                     Some(i) => since = Some(i as u16),
                     None => bad(f, format!("a parameter of this function in `since = {mark}`")),
                 }

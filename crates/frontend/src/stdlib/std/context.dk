@@ -74,8 +74,14 @@ TempAllocator :: trait: Allocator {
     /// Saves the allocator's current cursor so temporary allocations can be rolled back with `rewind`.
     mark :: fn(in self) -> ArenaMark
     /// Rewinds temporary allocations back to [`saved`].
+    ///
+    /// `@loans(end, since = saved)`: it ends the loans of what was allocated after the mark, and no others. Every implementation inherits it.
+    @loans(end, since = saved)
     rewind :: fn(inout self, saved: ArenaMark)
     /// Resets all temporary allocations in O(1), retaining backing memory when supported.
+    ///
+    /// `@loans(end)`: it ends every loan of what the allocator handed out.
+    @loans(end)
     reset :: fn(inout self)
 }
 

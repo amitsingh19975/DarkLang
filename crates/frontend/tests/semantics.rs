@@ -449,3 +449,139 @@ main :: fn() -> i64 {{
     let (_, outside) = lowered_text(&src("@contract(no_resize(a))", "a[1] = 7"));
     assert!(outside.contains("E176"), "{outside}");
 }
+
+#[test]
+fn an_implementation_inherits_the_attributes_of_its_trait_method() {
+    let src = |on_trait: &str, on_impl: &str| {
+        format!(
+            "
+use std.core.base
+use std.core.ops
+use std.core.index
+
+Grower :: trait {{
+    {on_trait}
+    bump :: fn(inout self)
+}}
+
+Buf :: struct {{ items: [4]i64 }}
+
+extend Buf: Grower {{
+    {on_impl}
+    bump :: fn(inout self) {{
+        self.items[0] = 9
+    }}
+}}
+
+main :: fn() -> i64 {{
+    b := Buf.{{ items = [1, 2, 3, 4] }}
+    v := b.items.asSlice()
+    b.bump()
+    return v[0]
+}}
+"
+        )
+    };
+    // nothing says the call keeps the view: an ordinary write under it
+    let (_, none) = lowered_text(&src("", ""));
+    assert!(none.contains("E176"), "{none}");
+    // the trait says it, the implementation does not repeat it
+    let (_, inherited) = lowered_text(&src("@loans(keep)", ""));
+    assert!(inherited.is_empty(), "{inherited}");
+    // the implementation says it
+    let (_, own) = lowered_text(&src("", "@loans(keep)"));
+    assert!(own.is_empty(), "{own}");
+}
+
+#[test]
+fn a_call_through_dyn_has_the_attributes_of_the_trait_method() {
+    let src = |on_trait: &str| {
+        format!(
+            "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{{ Dyn }}
+
+Grower :: trait {{
+    {on_trait}
+    bump :: fn(inout self)
+}}
+
+Buf :: struct {{ items: [4]i64 }}
+
+extend Buf: Grower {{
+    bump :: fn(inout self) {{
+        self.items[0] = 9
+    }}
+}}
+
+main :: fn() -> i64 {{
+    b := Buf.{{ items = [1, 2, 3, 4] }}
+    d := b.asDyn(Grower)
+    d.bump()
+    return b.items[0]
+}}
+"
+        )
+    };
+    let (text, report) = lowered_text(&src("@loans(keep)\n    @semantics(writes_elements)"));
+    assert!(report.is_empty(), "{report}");
+    let call = text.lines().find(|l| l.contains("dyn.call")).unwrap_or_else(|| panic!("a dyn call:\n{text}"));
+    assert!(call.contains("loans = \"keep\"") && call.contains("recv = \"mut\"") && call.contains("writes_elements"), "{call}");
+    // nothing on the trait: nothing on the call
+    let (text, _) = lowered_text(&src(""));
+    let call = text.lines().find(|l| l.contains("dyn.call")).expect("a dyn call");
+    assert!(!call.contains("loans"), "{call}");
+}
+
+#[test]
+fn a_local_declared_in_the_block_with_the_same_name_is_not_the_one_promised() {
+    let (_, report) = lowered_text(
+        "
+use std.core.base
+use std.core.ops
+use std.core.index
+
+main :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    v := a.asSlice()
+    @contract(no_resize(a)) unsafe {
+        a[0] = 9
+        a: [4]i64 = [5, 6, 7, 8]
+        a[1] = 1
+    }
+    return v[0]
+}
+",
+    );
+    // the block declares an `a` of its own, so a promise about `a` is not read as one about the outer local (the first write is to it)
+    assert!(report.contains("E176"), "{report}");
+}
+
+#[test]
+fn a_conflict_over_a_field_names_what_is_written_not_the_value_stored() {
+    let (_, report) = lowered_text(
+        "
+use std.core.base
+use std.core.ops
+use std.core.index
+
+Arena :: struct { buf: [8]i64, top: usize }
+
+extend Arena {
+    @borrows(self)
+    view :: fn(self) -> Slice(i64) = self.buf.asSlice()
+}
+
+main :: fn() -> i64 {
+    arena := Arena.{ buf = [1, 2, 3, 4, 5, 6, 7, 8], top = 0 }
+    p := arena.view()
+    arena.buf = [0, 0, 0, 0, 0, 0, 0, 0]
+    return p[0]
+}
+",
+    );
+    assert!(report.contains("cannot assign to `arena`"), "{report}");
+    assert!(!report.contains("`0`"), "{report}");
+}

@@ -392,6 +392,18 @@ fn describe_value_depth(cx: &MapCx<'_>, v: ValueId, depth: u8) -> Option<String>
 
     let val = cx.module.value(v);
 
+    // 0. The address of a field (`arena.top`) is located wherever lowering last was (the value stored into it): name what it is the
+    //    address of
+    if let ValueDef::OpResult { op, .. } = val.def {
+        let op_data = cx.module.op(op);
+        if matches!(cx.module.get_string(op_data.name), "llvm.getelementptr" | "memref.field")
+            && let Some(base) = op_data.operands.first()
+            && let Some(name) = describe_value_depth(cx, base.value, depth + 1)
+        {
+            return Some(name);
+        }
+    }
+
     // 1. Direct source location attached to the value.
     if let Some(name) = cx.loc_text(val.loc).and_then(clean) {
         return Some(name);

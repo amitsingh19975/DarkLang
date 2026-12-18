@@ -921,13 +921,33 @@ impl<'a> FnCx<'a> {
         };
         let trait_key = self.trait_vtable_key(trait_entity);
         self.locate(b, source, at);
-        let out = b
+        // what the trait says of this method (`@loans(keep)`, ...) is all a call through `Dyn` has: the implementation is not known
+        let layout = self.get_vtable_layout(lw, at, trait_entity)?;
+        let method = layout.methods.iter().find(|m| m.slot == slot);
+        let facts = method.and_then(|m| {
+            let mut folder = Folder::new(self.s, self.stages);
+            crate::types::header::trait_method_facts(&mut folder, trait_entity, m.name)
+        });
+        let mut call = b
             .op("dyn.call")
             .operands(&call_ops)
             .results(&thunk_ret_tys)
             .attr("trait", Attr::str(&trait_key))
-            .attr("slot", Attr::Int(i64::from(slot).into()))
-            .build();
+            .attr("slot", Attr::Int(i64::from(slot).into()));
+        if let Some(m) = method {
+            let mode = match m.receiver_mode {
+                crate::types::header::Mode::Inout | crate::types::header::Mode::Out => "mut",
+                crate::types::header::Mode::Move => "own",
+                _ => "borrow",
+            };
+            call = call.attr("recv", Attr::str(mode));
+        }
+        if let Some(facts) = &facts {
+            for (key, value) in crate::types::header::fact_attrs(facts.loans, facts.loans_since, &facts.semantics, &facts.contract) {
+                call = call.attr(key, Attr::str(&value));
+            }
+        }
+        let out = call.build();
         if let Some((slot_ptr, r)) = ret_out {
             let loaded = b
                 .op("llvm.load")

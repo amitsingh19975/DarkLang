@@ -346,9 +346,8 @@ extend $A where Allocator(A) {
 HeapAllocator :: struct {}
 
 extend HeapAllocator: Allocator {
-    /// Allocates [`size`] bytes aligned to [`align`] from the runtime heap.
+    /// Allocates [`size`] bytes aligned to [`align`] from the runtime heap. (`@loans(keep)` is the trait's: an implementation inherits it.)
     @inline(.always)
-    @loans(keep)
     alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
         _ = (align, at)
         buf: []u8 = #ir(%n = size) {

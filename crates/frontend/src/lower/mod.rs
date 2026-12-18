@@ -1829,27 +1829,8 @@ impl Lowerer {
         if h.contextless {
             f.attr("contextless", Attr::unit());
         }
-        match h.loans {
-            Some(crate::types::header::LoansEffect::Keep) => {
-                f.attr("loans", Attr::str("keep"));
-            }
-            Some(crate::types::header::LoansEffect::End) => {
-                f.attr("loans", Attr::str("end"));
-                if let Some(mark) = h.loans_since {
-                    f.attr("loans_since", Attr::str(&mark.to_string()));
-                }
-            }
-            None => {}
-        }
-        if !h.semantics.kinds.is_empty() {
-            let words: Vec<&str> = h.semantics.kinds.iter().map(|k| k.word()).collect();
-            f.attr("semantics", Attr::str(&words.join(",")));
-        }
-        if let Some(kind) = &h.semantics.check {
-            f.attr("check_kind", Attr::str(kind));
-        }
-        if let Some(effects) = &h.semantics.effects {
-            f.attr("effects", Attr::str(effects));
+        for (key, value) in crate::types::header::fact_attrs(h.loans, h.loans_since, &h.semantics, &h.contract) {
+            f.attr(key, Attr::str(&value));
         }
         if let Some(facts) = fx.semantic_facts(&h.pre, false) {
             f.attr("assumes", Attr::str(&facts));
@@ -1857,16 +1838,8 @@ impl Lowerer {
         if let Some(facts) = fx.semantic_facts(&h.post, true) {
             f.attr("ensures", Attr::str(&facts));
         }
-        if !h.contract.may_overlap.is_empty() {
-            let pairs: Vec<String> = h.contract.may_overlap.iter().map(|(a, b)| format!("{a},{b}")).collect();
-            f.attr("may_overlap", Attr::str(&pairs.join(";")));
-        }
         if let Some(blocks) = fx.no_resize_blocks(body, source) {
             f.attr("no_resize_in", Attr::str(&blocks));
-        }
-        if !h.contract.no_resize.is_empty() {
-            let list: Vec<String> = h.contract.no_resize.iter().map(|i| i.to_string()).collect();
-            f.attr("no_resize", Attr::str(&list.join(",")));
         }
         if !comptime && !h.is_naked() {
             use crate::types::header::InlineMode;

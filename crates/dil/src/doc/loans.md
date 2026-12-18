@@ -152,6 +152,23 @@ access instead of a write: it still conflicts with an exclusive loan, not with s
 `the_loan_examples_run`). **Not built:** `@loans(end)` and `@loans(end, since = m)` (the parser reads only `keep`), and the
 `TempAllocator` / `Arena` annotations, which wait on the owned-allocation decision in build order step 5.
 
+### Traits state it once
+
+An attribute on a trait method (`@loans(..)`, `@semantics(..)`, `@contract(..)`, `@pre(..)`, `@post(..)`) is the method's meaning
+for everyone who sees only the trait:
+
+- **An implementation inherits it.** `function()` (the header of a method of `extend T: Trait`) fills each group it leaves unwritten from
+  the requirement of the same name (`header::inherit_facts`, `trait_method_facts`). A group the implementation writes itself wins. The
+  trait's parameter names are read from its own declaration, so only the positions carry over (`since = saved`, `no_resize(a)`).
+  So `Allocator.alloc` is `@loans(keep)` once, and `HeapAllocator`, `Arena` and `FixedBufferArena` have it; `TempAllocator.rewind` is
+  `@loans(end, since = saved)` and `reset` is `@loans(end)` for every temp allocator.
+- **A call through `Dyn(Trait)` has it.** The `dyn.call` op carries the trait method's `loans`, `loans_since`, `semantics`, `effects`,
+  `no_resize` and `may_overlap` attributes and `recv` (the mode of `self`), and the ownership pass lends the receiver (operand 0) by them.
+  What the Dyn value stands for is not known, so the access is to the Dyn value's own place.
+- A generic `T: Trait` is checked at the instance, where the call is direct to the implementation, which inherits.
+
+Test `an_implementation_inherits_the_attributes_of_its_trait_method`, `a_call_through_dyn_has_the_attributes_of_the_trait_method`.
+
 ### `keep` and `since`
 
 - `@loans(keep)` is a claim the compiler does not check: the mutation never moves or frees what an existing loan points at.
@@ -230,9 +247,10 @@ message).
 
 **Not built, and why:**
 
-- `since` on the stdlib's own allocators: `Allocator.alloc` returns an owned `move []u8`, which carries no loan, so `Arena.rewind` / `reset`
-  have nothing to end. The attribute works for an allocator that returns views (`examples/loans/arena.dk`); changing `Arena` is the
-  open decision (build order, step 5).
+- `since` and `keep` take effect for the stdlib's allocators only once what they hand out carries a loan: `Allocator.alloc` returns an owned
+  `move []u8`, and an owned value holds none, so `Arena.rewind` / `reset` have nothing to end. The attributes are on the traits and
+  inherited; the open decision is whether an allocation borrows from its allocator (build order, step 5). `examples/loans/arena.dk` is
+  the working shape for an allocator that returns views.
 - `@pre` / `@post` with a relation between values (`i < n`), `||`, or `nonEmpty(s)` / `nonNull(p)`: the range machinery holds a
   range per value, not a relation; `@pre` is not checked at call sites by `vrp` (it only seeds the body).
 - `@semantics(writes_elements)` on stdlib methods: allowing a write under a live read-only view also needs the optimizer to stop caching loads through views.

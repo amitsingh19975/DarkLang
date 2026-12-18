@@ -108,7 +108,26 @@ impl<'a> FnCx<'a> {
                             && kind == "no_resize"
                         {
                             let span = tree.span(block);
-                            for name in names {
+                            // a local the block declares under the same name is another local: the promise is not about it
+                            let mut declared: Vec<String> = Vec::new();
+                            fn declarations(fx: &FnCx<'_>, n: NodeId, out: &mut Vec<String>) {
+                                let (tree, toks) = (fx.tree, fx.tokens);
+                                let named = match tree.kind(n) {
+                                    K::Var | K::Const => Some(tree.child(n, 1)),
+                                    K::PatBind => tree.nodes(n).find(|&c| tree.kind(c) == K::Name),
+                                    _ => None,
+                                };
+                                if let Some(name) = named.filter(|&x| tree.kind(x) == K::Name)
+                                    && let Some(t) = tree.token(name)
+                                {
+                                    out.push(toks.get_token_text(t).to_string());
+                                }
+                                for c in tree.nodes(n) {
+                                    declarations(fx, c, out);
+                                }
+                            }
+                            declarations(fx, block, &mut declared);
+                            for name in names.iter().filter(|n| !declared.contains(n)) {
                                 out.push(format!("{name}:{source}:{}:{}", span.start_index().value(), span.end_index().value()));
                             }
                         }

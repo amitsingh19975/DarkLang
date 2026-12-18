@@ -1716,6 +1716,24 @@ impl Checks<'_> {
                     found.push(acc);
                 }
             }
+            // a call through `Dyn(Trait)`: the implementation is not known, so what the trait says of the method is all there is. Its
+            // receiver is operand 0 (the data pointer), lent as the method's `self` mode says; `@loans(keep)` and `no_resize` on `self`
+            // make a write through it a shared access.
+            "dyn.call" => {
+                let text = |key: &str| match Matchers::new(module, self.ctx).attr(op, key) {
+                    Some(AttrValue::Str(s, _)) => Some(module.get_string(*s).to_owned()),
+                    _ => None,
+                };
+                let has = |key: &str, word: &str| text(key).is_some_and(|t| t.split(|c| c == ',' || c == ';').any(|w| w == word));
+                let keeps = text("loans").as_deref() == Some("keep") || has("semantics", "writes_elements") || has("no_resize", "0");
+                found.push(match text("recv").as_deref() {
+                    Some("mut") if keeps => at(0, false, "read"),
+                    Some("mut") => at(0, true, "written"),
+                    Some("own") if owned(0) => at(0, true, "moved"),
+                    Some(_) => at(0, false, "read"),
+                    None => None,
+                });
+            }
             "memref.load" => found.push(match self.load_mode(op) {
                 Mode::Own => element(0, 1, true, "moved"),
                 Mode::Mut => element(0, 1, true, "lent mutably"),
