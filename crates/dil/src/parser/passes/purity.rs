@@ -54,7 +54,38 @@ pub(super) fn declared_pure_functions(
     ops_under(module, root)
         .into_iter()
         .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
-        .filter(|&o| matches!(ctx.get_attr(module.op(o).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key)))
+        .filter(|&o| {
+            matches!(ctx.get_attr(module.op(o).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
+                // `@semantics(pure)` and `@semantics(pure_read)` say the same, and `verify-purity` holds the body to it
+                || matches!(semantics_of(module, ctx, o).as_deref(), Some("pure" | "pure_read"))
+        })
+        .map(|o| module.op(o).sym_name)
+        .collect()
+}
+
+/// The word of a function's `semantics` attribute (`@semantics(...)`), if it has one.
+pub(super) fn semantics_of(module: &Module, ctx: &Context, func: OpId) -> Option<String> {
+    let key = module.attr_key("semantics");
+    match ctx.get_attr(module.op(func).attrs)? {
+        AttrValue::Dict(items, _) => {
+            let (_, v) = items.iter().find(|(k, _)| *k == key)?;
+            match ctx.get_attr(*v)? {
+                AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Names of the functions written `@semantics(check)`: a call traps unless a condition on its arguments holds, and does nothing else.
+/// An identical call that another one dominates is redundant (`gvn`), but a check is not pure: nobody may drop one whose result is unused.
+pub(super) fn declared_check_functions(module: &Module, ctx: &Context, root: OpId) -> AHashSet<IdentifierId> {
+    let func = module.intern_string("func.func");
+    ops_under(module, root)
+        .into_iter()
+        .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
+        .filter(|&o| semantics_of(module, ctx, o).as_deref() == Some("check"))
         .map(|o| module.op(o).sym_name)
         .collect()
 }

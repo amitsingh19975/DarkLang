@@ -206,7 +206,20 @@ access instead of a write: it still conflicts with an exclusive loan, not with s
 | `@semantics(pure_read)` | recorded only: no pass reads it yet |
 | `@loans(end)` | recorded only: it is what a write already does |
 
-**Not built:** `@loans(end, since = m)`; `@contract(no_resize(a))` (it marks a statement or block, which the front end has no
+**Built since (checks and effects, first part):**
+
+| written | effect today |
+|---|---|
+| `@semantics(check)` | an identical call (same callee, same values, no memory argument) that another call dominates is removed by `gvn`. A lone check is never dropped (it is not `pure`). Tests: `an_identical_check_a_dominating_one_already_made_is_redundant`, and `crates/frontend/tests/semantics.rs` (optimized IR has 2 calls tagged, 3 untagged) |
+| `@semantics(pure)` / `@semantics(pure_read)` | the function is a declared-`pure` one: calls are shared, hoisted and dropped when unused, and `verify-purity` holds the body to it |
+| `@semantics(allocates)`, `@semantics(no_unwind)` | recorded only: no pass reads them yet |
+
+The stdlib's own bounds checks are inline `cf.assert` ops, not calls, so there is nothing in it to tag yet; `@semantics(check)`
+is for user and library functions that wrap a check.
+
+**Not built:** `check(in_bounds, ...)` argument forms (the word after `check` is read as a comment), `assumes` / `ensures`,
+`reads(p)` / `writes(p)` / `frees(p)`, a `check` that takes a memory argument (it could be changed between two calls), and
+`@loans(end, since = m)`; `@contract(no_resize(a))` (it marks a statement or block, which the front end has no
 attribute for yet); the `check` / effect kinds below; any diagnostic that names the tag ("`push` may reallocate `a`"); and no
 `writes_elements` is written in the stdlib, because allowing a write under a live read-only view also needs the optimizer to
 stop caching loads through views (see "Why `writeUnderView` is refused").

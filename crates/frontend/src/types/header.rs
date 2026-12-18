@@ -1955,6 +1955,14 @@ pub enum Semantics {
     WritesElements,
     /// Reads only.
     PureRead,
+    /// No effects and the same result for the same input (the `pure` attribute).
+    Pure,
+    /// Traps unless a condition on its arguments holds, and does nothing else: an identical call that another dominates is redundant.
+    Check,
+    /// May allocate through the context allocator. Recorded: no pass reads it yet.
+    Allocates,
+    /// Never traps or unwinds. Recorded: no pass reads it yet.
+    NoUnwind,
 }
 
 impl Semantics {
@@ -1964,6 +1972,10 @@ impl Semantics {
             Semantics::InvalidatesViews => "invalidates_views",
             Semantics::WritesElements => "writes_elements",
             Semantics::PureRead => "pure_read",
+            Semantics::Pure => "pure",
+            Semantics::Check => "check",
+            Semantics::Allocates => "allocates",
+            Semantics::NoUnwind => "no_unwind",
         }
     }
 }
@@ -2002,6 +2014,11 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> Option
         Some("invalidates_views") => Some(Semantics::InvalidatesViews),
         Some("writes_elements") => Some(Semantics::WritesElements),
         Some("pure_read") => Some(Semantics::PureRead),
+        Some("pure") => Some(Semantics::Pure),
+        // `check(in_bounds, index, len)`: the kind and what it is about are for the reader
+        Some("check") => Some(Semantics::Check),
+        Some("allocates") => Some(Semantics::Allocates),
+        Some("no_unwind") => Some(Semantics::NoUnwind),
         _ => None,
     };
     if found.is_none() {
@@ -2015,7 +2032,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> Option
                 at,
                 node: Some(node),
                 problem: Problem::BadArguments {
-                    what: "one of `invalidates_views`, `writes_elements`, `pure_read` in `@semantics(...)`".into(),
+                    what: "one of `invalidates_views`, `writes_elements`, `pure_read`, `pure`, `check`, `allocates`, `no_unwind` in `@semantics(...)`".into(),
                 },
             });
         }

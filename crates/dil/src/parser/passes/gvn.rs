@@ -167,6 +167,7 @@ impl Pass for GvnPass {
                 .collect()
         };
         let facts = super::mem_opt::facts(cx.module(), ctx, target);
+        let checks = super::purity::declared_check_functions(cx.module(), ctx, cx.module().root);
         let mut ed = cx.edit()?;
         let (mut merged, mut simplified, mut arguments, mut hoisted, mut loads, mut stores) =
             (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
@@ -186,7 +187,7 @@ impl Pass for GvnPass {
                     continue;
                 }
                 arguments += trivial_arguments(&mut ed, &dom, r);
-                let (m, s) = number(&mut ed, ctx, &dom, r);
+                let (m, s) = number(&mut ed, ctx, &dom, r, &checks);
                 merged += m;
                 simplified += s;
                 simplified += propagate_conditions(&mut ed, ctx, &dom, r);
@@ -300,8 +301,16 @@ fn integer(ed: &mut Editor<'_>, ctx: &Context, anchor: OpId, ty: TypeId, n: i128
 
 /// Numbers the ops of `region` in reverse post order. Returns how many ops were merged into an equal one and how
 /// many were an identity.
-fn number(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo, region: RegionId) -> (u64, u64) {
+fn number(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    dom: &DominanceInfo,
+    region: RegionId,
+    checks: &AHashSet<dark_lang_common::value_store::IdentifierId>,
+) -> (u64, u64) {
     let (mut merged, mut simplified) = (0, 0);
+    // the calls of `@semantics(check)` functions kept, by callee and arguments
+    let mut seen_checks: AHashMap<(dark_lang_common::value_store::IdentifierId, SmallVec<[ValueId; 4]>), Vec<OpId>> = AHashMap::new();
     // the ops kept for each expression: none dominates another
     let mut seen: AHashMap<Key, Vec<OpId>> = AHashMap::new();
     // the dialect of each op met, resolved once
@@ -331,6 +340,29 @@ fn number(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo, region: Regio
                     ed.replace_all_uses(result, value);
                     ed.erase_op(op);
                     simplified += 1;
+                    continue;
+                }
+            }
+            // a check that an identical one already made, with the same values, cannot trap again: it is redundant. Only a check of
+            // plain values: one that reads memory may see it changed.
+            if !checks.is_empty() && ed.module().get_string(ed.module().op(op).name) == "func.call" {
+                let data = ed.module().op(op);
+                let callee = super::purity::callee_name(ed.module(), ctx, op).filter(|n| checks.contains(n));
+                let is_check = callee.is_some();
+                let plain = data.results.is_empty()
+                    && data.operands.iter().all(|u| {
+                        !super::purity::points_at_memory(ed.module(), ctx, u.value)
+                    });
+                if is_check && plain {
+                    let key = (callee.unwrap_or_default(), data.operands.iter().map(|u| u.value).collect::<SmallVec<[ValueId; 4]>>());
+                    let kept = seen_checks.entry(key).or_default();
+                    match kept.iter().copied().find(|&k| dom.properly_dominates(ed.module(), k, op)) {
+                        Some(_) => {
+                            ed.erase_op(op);
+                            merged += 1;
+                        }
+                        None => kept.push(op),
+                    }
                     continue;
                 }
             }
@@ -685,6 +717,30 @@ mod tests {
     #[test]
     fn pure_calls_are_shared_once_purity_has_marked_them() {
         let src = "func.func @norm(%a: i32, %b: i32) -> i32 attributes {pure} {\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}\n\
+            func.func @f(%a: i32, %b: i32) -> i32 {\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @norm(%a, %b) : (i32, i32) -> i32\n %r = arith.addi %x, %y : i32\n func.return %r : i32\n}";
+        let text = after(src, "purity, gvn, verify-structure, verify-types");
+        assert_eq!(text.matches("func.call @norm").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn an_identical_check_a_dominating_one_already_made_is_redundant() {
+        let chk = "func.func private @chk(index, index) attributes {semantics = \"check\"}\n";
+        let src = format!(
+            "{chk}func.func @f(%i: index, %n: index, %j: index) {{\n func.call @chk(%i, %n) : (index, index) -> ()\n \
+             func.call @chk(%i, %n) : (index, index) -> ()\n func.call @chk(%j, %n) : (index, index) -> ()\n func.return\n}}"
+        );
+        let text = after(&src, "gvn, verify-structure, verify-types");
+        // the second call with the same values goes; the one with another index stays; the first stays
+        assert_eq!(text.matches("func.call @chk").count(), 2, "{text}");
+        // a check nothing else covers is not dropped for having no result
+        let lone = format!("{chk}func.func @g(%i: index, %n: index) {{\n func.call @chk(%i, %n) : (index, index) -> ()\n func.return\n}}");
+        let text = after(&lone, "gvn, verify-structure, verify-types");
+        assert_eq!(text.matches("func.call @chk").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_pure_read_function_is_shared_like_a_pure_one() {
+        let src = "func.func @norm(%a: i32, %b: i32) -> i32 attributes {semantics = \"pure_read\"} {\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}\n\
             func.func @f(%a: i32, %b: i32) -> i32 {\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @norm(%a, %b) : (i32, i32) -> i32\n %r = arith.addi %x, %y : i32\n func.return %r : i32\n}";
         let text = after(src, "purity, gvn, verify-structure, verify-types");
         assert_eq!(text.matches("func.call @norm").count(), 1, "{text}");
