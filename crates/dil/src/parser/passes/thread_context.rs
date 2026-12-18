@@ -442,6 +442,11 @@ impl Pass for ThreadContextPass {
                     Some(value)
                 }
             };
+            // the context is the function's last parameter: a pass that follows what a call may hand on needs to know which one
+            if matches!(has, Has::Declared | Has::Hidden) {
+                let unit = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+                ed.set_attr(&ctx, func, "context_param", unit);
+            }
             let ops = ops_under(ed.module(), func);
             let slot = ops.iter().any(|&op| calls(ed.module(), &ctx, op, SET)).then(|| {
                 context_slot(&mut ed, &ctx, start, own, ptr, ptr)

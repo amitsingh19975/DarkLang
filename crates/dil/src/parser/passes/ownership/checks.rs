@@ -731,6 +731,7 @@ impl Checks<'_> {
     /// What each value of the function `f` is and what it holds.
     pub(super) fn flow_of(&self, f: OpId, entry: BlockId, sig: &Sig) -> Flow {
         let module = self.module;
+        self.compute_pointees(f);
         // where each value is used, for telling a view that is only read from one that is written
         let mut uses: AHashMap<ValueId, Vec<(OpId, Option<usize>)>> = AHashMap::new();
         for op in ops_under(module, f) {
@@ -912,6 +913,11 @@ impl Checks<'_> {
                         "func.call" => {
                             let sig = self.sig_of(op);
                             for (i, &(r, _)) in d.results.iter().enumerate() {
+                                // what it returns stores the allocator it was given through the context: it holds what the context holds of it
+                                if self.holds_allocator(module.value(r).ty, 0) {
+                                    let held = self.context_loans(f, &flow, op);
+                                    flow.set_loans(r, None, held);
+                                }
                                 let whole = sig.and_then(|s| s.results.get(i).copied().flatten());
                                 let paths: &[(String, Mode)] = sig
                                     .and_then(|s| s.result_paths.get(i))
@@ -1401,12 +1407,19 @@ impl Checks<'_> {
             let (Some(to), Some(u)) = (d.operands.get(into), d.operands.get(from)) else {
                 continue;
             };
-            let memory = place_with(loans, module, self.ctx, to.value).0;
-            let mut brought = self.brought(kinds, loans, u.value);
-            // a loan on a slot that a buffer goes through is not a view of the slot's own storage
-            brought.retain(|l| l.root != memory && !self.container_of_buffers(module.value(l.root).ty));
-            if !brought.is_empty() {
-                found.push((memory, brought));
+            // a pointer taken from a slot, or handed back by a call, may point at several things: the store is into each of them
+            let memories: Vec<ValueId> = match self.pointees.borrow().get(&to.value) {
+                Some(roots) if !roots.is_empty() => roots.clone(),
+                _ => vec![place_with(loans, module, self.ctx, to.value).0],
+            };
+            let brought_all = self.brought(kinds, loans, u.value);
+            for memory in memories {
+                let mut brought = brought_all.clone();
+                // a loan on a slot that a buffer goes through is not a view of the slot's own storage
+                brought.retain(|l| l.root != memory && !self.container_of_buffers(module.value(l.root).ty));
+                if !brought.is_empty() {
+                    found.push((memory, brought));
+                }
             }
         }
         found

@@ -189,19 +189,22 @@ Tests: `a_dyn_handle_holds_a_loan_of_the_object_it_was_made_from`, `a_container_
 `since` works through `dyn.call` too: a call through a handle is an access to the object the handle is a view of (found from the handle's
 loans), with the mark read from the argument the trait method names. Test `a_rewind_through_a_dyn_handle_ends_only_what_was_made_after_its_mark`.
 
-**Not wired yet: `std.arena` / `Vec` / `tempScope`.** `Vec` already stores `alloc: Dyn(Allocator)`, and `context.allocator = arena.asDyn(Allocator)`
-now holds a loan of `arena` in the context slot, but a `Vec` made after it holds none: `Vec.new()` takes the context as a hidden pointer
-argument, and a call result takes the loans of its *arguments*, not of what the context pointer *contains*. Two pieces are missing:
+**The context (built).** `context.allocator = arena.asDyn(Allocator)` is a store of a `Dyn` handle (which holds a loan of `arena`) through a
+pointer into a forked context. A function that assigns the context keeps a pointer to its own copy in a slot and reads that slot before
+each call, so the pass works out what pointers may point at (`ownership/pointers.rs`, flow insensitive, keeps every candidate):
 
-1. **The result holds the loans of the context's contents.** Where a result type stores an allocator handle (`Vec`, `String`, `Dict`, `Box`),
-   the hidden context parameter is a source of the result, and `call_loans` takes the loans the context slot holds (`holding`) for it, not a
-   loan of the slot.
-2. **Not by type.** Marking every owning container with a `Dyn` field a view type would put a false loan on every heap `Vec` (every function
-   returning one would "borrow" from its borrowed parameters). The origin has to be value-level: the loans of the handle in the context, which
-   are none for the global heap handle.
+- a pointer loaded from a slot may point at whatever was stored in that slot;
+- a call of a function that hands back its parameter (`currentContext`) returns what that argument points at (`returns_param`);
+- a store of a `Dyn` handle through such a pointer is a store into each memory it may point at (`stored_views`).
 
-With those, `tempScope` (`mark`, `context.allocator = &temp`, body, `rewind(saved)`) is refused when a `Vec` made inside is used after, and
-`scoped` is not needed. Test to add then: `context.allocator = arena.asDyn(Allocator); v := Vec(i64).new(); arena.reset(); v.len()` (accepted today).
+A call whose result stores an allocator (a `Dyn` somewhere in its type: `Vec`, `String`, `Box`) and whose callee takes the context
+(`thread-context` marks the function `context_param`) takes the loans of the handles stored through that context **before the call** in the
+function (`context_loans`). The origin is value-level: a `Vec` made under the heap handle holds none of an arena's, and one made before the
+assignment is not the arena's. Tests: `crates/frontend/tests/context_loans.rs`.
+
+**Still open:** a closure called through a function value (`tempScope`'s `body()`) is `func.call_indirect`, which has no callee to take the
+context from, so `tempScope` itself is not checked through its closure (its type-based `scoped` check still is); a function that stores
+the context it was given into the result of another call it makes (summaries of the callee's body); and loops (the order is textual).
 
 ### The program is checked as lowered
 
