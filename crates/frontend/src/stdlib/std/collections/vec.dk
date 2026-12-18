@@ -159,6 +159,7 @@ extend Vec($T) {
 
     /// Removes all elements (running destructors if `T` needs drop) while keeping allocated capacity.
     @inline
+    @semantics(invalidates_views)
     clear :: fn(inout self) {
         self.truncate(0)
     }
@@ -166,6 +167,7 @@ extend Vec($T) {
     /// Shortens the vector, keeping the first [`newLen`] elements and dropping the rest.
     ///
     /// If `newLen >= self.len()`, this has no effect.
+    @semantics(invalidates_views)
     truncate :: fn(inout self, newLen: usize) {
         if newLen >= self.len {
             return
@@ -200,6 +202,7 @@ extend Vec($T) {
     /// Inserts [`value`] at position [`idx`], shifting all elements at and after [`idx`] right by one.
     ///
     /// Traps if `idx > self.len()`.
+    @semantics(invalidates_views)
     insert :: fn(inout self, idx: usize, value: move T) {
         assert(idx <= self.len, "Vec.insert index out of bounds")
         #if isZst(T) {
@@ -227,6 +230,7 @@ extend Vec($T) {
     /// Removes and returns the element at position [`idx`], shifting subsequent elements left (O(n)).
     ///
     /// Traps if `idx >= self.len()`.
+    @semantics(invalidates_views)
     remove :: fn(inout self, idx: usize) -> T {
         assert(idx < self.len, "Vec.remove index out of bounds")
         val := unsafe { self.buf.asPtr().add(idx).read() }
@@ -244,6 +248,7 @@ extend Vec($T) {
     ///
     /// Traps if `idx >= self.len()`.
     @inline
+    @semantics(invalidates_views)
     swapRemove :: fn(inout self, idx: usize) -> T {
         assert(idx < self.len, "Vec.swapRemove index out of bounds")
         lastIdx := self.len -% 1
@@ -261,6 +266,7 @@ extend Vec($T) {
     ///
     /// If `newLen > self.len()`, appends copies of [`value`] (using `memset` for 1-byte scalars).
     /// If smaller, truncates and drops excess elements.
+    @semantics(invalidates_views)
     resize :: fn(inout self, newLen: usize, value: T) where Copy(T) {
         if newLen <= self.len {
             self.truncate(newLen)
@@ -276,6 +282,7 @@ extend Vec($T) {
     }
 
     /// Moves all elements of [`other`] onto the end of `self`, leaving [`other`] empty.
+    @semantics(invalidates_views)
     append :: fn(inout self, other: inout Self) {
         n := other.len
         if n == 0 {
@@ -306,6 +313,7 @@ extend Vec($T) {
     }
 
     /// Shrinks the allocated backing capacity to match `self.len()`, freeing memory if empty.
+    @semantics(invalidates_views)
     shrinkToFit :: fn(inout self) {
         #if isZst(T) {
             return
@@ -356,6 +364,7 @@ extend Vec($T) {
     /// Retains only the elements for which [`pred`] returns `true`, preserving order in $O(n)$ time.
     ///
     /// Dropped elements run their destructors when `T` needs drop.
+    @semantics(invalidates_views)
     retain :: fn(inout self, pred: fn(in T) -> bool) {
         readIdx: usize = 0
         writeIdx: usize = 0
@@ -440,6 +449,7 @@ extend Vec($T) {
 
     /// Ensures capacity for at least [`additional`] more elements beyond `self.len`.
     @inline
+    @semantics(invalidates_views)
     reserve :: fn(inout self, additional: usize) {
         #if isZst(T) {
             return
@@ -489,6 +499,7 @@ extend Vec($T) {
 
     /// Appends [`value`] to the end of this vector, growing capacity if needed.
     @inline
+    @semantics(invalidates_views)
     push :: fn(inout self, value: move T) {
         #if isZst(T) {
             forget(move value)
@@ -508,6 +519,7 @@ extend Vec($T) {
 
     /// Removes and returns the last element, or `.none` if the vector is empty.
     @inline
+    @semantics(invalidates_views)
     pop :: fn(inout self) -> Option(T) {
         if self.len == 0 {
             return .none

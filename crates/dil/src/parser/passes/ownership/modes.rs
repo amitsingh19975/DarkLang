@@ -87,6 +87,8 @@ pub(super) struct Sig {
     pub(super) result_holds_paths: Vec<Vec<(String, Vec<String>)>>,
     /// `loans = "keep"` (`@loans(keep)`): the call changes what it is given and loans of it stay valid. A claim the compiler does not check.
     pub(super) keeps_loans: bool,
+    /// `may_overlap = "i,j;..."` (`@contract(may_overlap(a, b))`): parameter pairs the caller may pass aliasing; the body handles it.
+    pub(super) may_overlap: Vec<(usize, usize)>,
 }
 
 /// The regions that name the leaf `leaf`: the most specific field that names it, else the whole.

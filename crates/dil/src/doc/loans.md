@@ -193,7 +193,27 @@ access instead of a write: it still conflicts with an exclusive loan, not with s
 - Where does `context.temp` reset by default: only explicitly, or also per task?
 - Arena values that cross a C boundary: unchecked, as raw pointers are?
 
-## 8. Planned: `@contract` and `@semantics` (design, not built)
+## 8. `@contract` and `@semantics`
+
+**Built:** `@contract(may_overlap(a, b))`, `@semantics(invalidates_views | writes_elements | pure_read)` and `@loans(end)`
+(front end `FnHeader.{may_overlap, semantics, loans}` -> IR attributes `may_overlap = "i,j"`, `semantics`, `loans` -> `Sig`).
+
+| written | effect today |
+|---|---|
+| `@contract(may_overlap(a, b))` | the call may pass one buffer as `a` and `b` (no E166); only on an `@unsafe` function (else E263). `mem.memmove` uses it. Test `a_call_whose_contract_allows_overlap_may_pass_one_buffer_twice`, example `examples/loans/overlap.dk` |
+| `@semantics(writes_elements)` | same as `@loans(keep)` for loans |
+| `@semantics(invalidates_views)` | recorded; a write already ends loans, so no change. On `Vec.clear/truncate/insert/remove/swapRemove/resize/append/shrinkToFit/retain/reserve/push/pop` |
+| `@semantics(pure_read)` | recorded only: no pass reads it yet |
+| `@loans(end)` | recorded only: it is what a write already does |
+
+**Not built:** `@loans(end, since = m)`; `@contract(no_resize(a))` (it marks a statement or block, which the front end has no
+attribute for yet); the `check` / effect kinds below; any diagnostic that names the tag ("`push` may reallocate `a`"); and no
+`writes_elements` is written in the stdlib, because allowing a write under a live read-only view also needs the optimizer to
+stop caching loads through views (see "Why `writeUnderView` is refused").
+
+Below is the design these were built from.
+
+### Design
 
 Two attributes beyond `@borrows` / `@loans`. They are separate on purpose.
 

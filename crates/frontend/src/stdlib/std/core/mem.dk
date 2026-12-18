@@ -203,6 +203,21 @@ fillBytes :: fn(dst: inout Slice(u8), val: u8) {
 /// [`Slice.copyWithin`].
 ///
 /// Traps if `dst.len() != src.len()`.
+/// Copies `src` into `dst` where the two slices may overlap (the bytes are moved as if through a temporary).
+///
+/// Unlike [`copyBytes`], which borrows [`dst`] exclusively and so can never alias [`src`], the contract
+/// `may_overlap(dst, src)` lets a caller pass views of the same memory. Traps if `dst.len() != src.len()`.
+///
+/// > [!SAFETY]
+/// > Both slices must be valid for their length. Nothing else may be using the memory at the same time.
+@inline
+@unsafe
+@contract(may_overlap(dst, src))
+memmove :: fn(dst: inout Slice($T), src: Slice(T)) {
+    assert(dst.len() == src.len(), "mem.memmove slice length mismatch")
+    unsafe { copy(dst.asPtr(), src.asPtr(), src.len()) }
+}
+
 @inline
 copyBytes :: fn(dst: inout Slice(u8), src: Slice(u8)) {
     assert(dst.len() == src.len(), "mem.copyBytes slice length mismatch")

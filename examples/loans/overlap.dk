@@ -1,0 +1,27 @@
+// Overlapping copies and calls that change a place under a view: the author's promise lets the call through.
+//
+// `memmove` carries `@contract(may_overlap(dst, src))`, so a caller may pass two views of the same memory. A plain
+// function with an `inout` and an `in` slice of the same array is refused (E166). Only an `@unsafe` function may carry
+// a contract: it is a promise the compiler does not check.
+//
+//   cargo run --bin dark -- --lib-dir crates/frontend/src/stdlib examples/loans/overlap.dk --run main
+
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.mem.{ memmove }
+use std.io.{ println }
+
+// Moves the first four elements up by two: the ranges overlap.
+shiftUp :: fn() -> i64 {
+    a: [6]i64 = [1, 2, 3, 4, 5, 6]
+    from := a.asSlice()
+    to := a.asSlice()
+    unsafe { memmove(&to, from) }
+    return a[0] + a[5]
+}
+
+main :: fn() -> i32 {
+    println(f"after memmove {shiftUp()}")
+    return 0
+}

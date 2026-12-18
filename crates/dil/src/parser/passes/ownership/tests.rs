@@ -3139,3 +3139,38 @@ fn a_call_that_keeps_loans_may_change_what_a_view_borrows() {
     ok(&f("func.func private @bump(memref<4xi32> {mut}) attributes {loans = \"keep\"}"));
     fails(&f("func.func private @bump(memref<4xi32> {mut})"), "E176");
 }
+
+/// `@contract(may_overlap(a, b))` (`may_overlap = "0,1"`): the callee handles both arguments being the same memory, so a
+/// call that passes one buffer as an exclusive and a shared argument is allowed. Without it the call is E166.
+#[test]
+fn a_call_whose_contract_allows_overlap_may_pass_one_buffer_twice() {
+    let f = |decl: &str| {
+        format!("{decl}\nfunc.func @f(%x: memref<?xi32> {{mut}}) {{\n func.call @both(%x, %x) : (memref<?xi32>, memref<?xi32>) -> ()\n func.return\n}}")
+    };
+    let plain = "func.func private @both2(memref<?xi32> {mut}, memref<?xi32> {borrow})\n";
+    let with = "func.func private @both2(memref<?xi32> {mut}, memref<?xi32> {borrow}) attributes {may_overlap = \"0,1\"}\n";
+    let call = |decl: &str| f(decl).replace("@both(", "@both2(").replace("@both,", "@both2,");
+    fails(&call(plain), "E166");
+    ok(&call(with));
+}
+
+/// `semantics = "writes_elements"` (`@semantics(writes_elements)`) changes values and never layout, so for loans it is the
+/// same as `@loans(keep)`; `invalidates_views` is the default behaviour of a write and changes nothing.
+#[test]
+fn a_function_that_only_writes_elements_may_change_what_a_view_borrows() {
+    const V: &str = "memref<2xi32, strided<[1], offset: ?>>";
+    let f = |decl: &str| {
+        format!(
+            "{decl}\nfunc.func @f(%x: memref<4xi32> {{mut}}) -> i32 {{\n \
+             %c0 = arith.constant 0 : index\n \
+             %v = memref.subview %x[0][2][1] : memref<4xi32> to {V}\n \
+             func.call @bump(%x) : (memref<4xi32>) -> ()\n \
+             %r = memref.load %v[%c0] : {V}\n \
+             func.return %r : i32\n}}"
+        )
+    };
+    let decl = |tag: &str| format!("func.func private @bump(memref<4xi32> {{mut}}) attributes {{semantics = \"{tag}\"}}");
+    ok(&f(&decl("writes_elements")));
+    fails(&f(&decl("invalidates_views")), "E176");
+    fails(&f(&decl("pure_read")), "E176");
+}

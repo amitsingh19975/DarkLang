@@ -169,6 +169,11 @@ impl Env<'_, '_> {
                             };
                             holds(i, first) || holds(first, i)
                         });
+                        // or its author wrote `@contract(may_overlap(a, b))`: the body handles the overlap
+                        let declared = declared
+                            || sig.is_some_and(|s| {
+                                s.may_overlap.iter().any(|&(a, b)| (a, b) == (i, first) || (a, b) == (first, i))
+                            });
                         // or it keeps one in the other, as its body shows
                         let declared = declared
                             || callee.is_some_and(|f| {

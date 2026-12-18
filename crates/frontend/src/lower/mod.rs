@@ -1829,8 +1829,21 @@ impl Lowerer {
         if h.contextless {
             f.attr("contextless", Attr::unit());
         }
-        if let Some(crate::types::header::LoansEffect::Keep) = h.loans {
-            f.attr("loans", Attr::str("keep"));
+        match h.loans {
+            Some(crate::types::header::LoansEffect::Keep) => {
+                f.attr("loans", Attr::str("keep"));
+            }
+            Some(crate::types::header::LoansEffect::End) => {
+                f.attr("loans", Attr::str("end"));
+            }
+            None => {}
+        }
+        if let Some(s) = h.semantics {
+            f.attr("semantics", Attr::str(s.word()));
+        }
+        if !h.may_overlap.is_empty() {
+            let pairs: Vec<String> = h.may_overlap.iter().map(|(a, b)| format!("{a},{b}")).collect();
+            f.attr("may_overlap", Attr::str(&pairs.join(";")));
         }
         if !comptime && !h.is_naked() {
             use crate::types::header::InlineMode;

@@ -167,9 +167,20 @@ impl Pass for OwnershipVerifyPass {
                 .chain(&results)
                 .any(|d| d.region.is_some() || !d.holds.is_empty() || !d.holds_paths.is_empty());
             // `@loans(keep)`: a claim written by the callee's author that its mutation never moves or frees what a loan points at
-            let keeps_loans = matches!(m.attr(f, "loans"), Some(AttrValue::Str(s, _)) if module.get_string(*s) == "keep");
+            let text = |key: &str| match m.attr(f, key) {
+                Some(AttrValue::Str(s, _)) => Some(module.get_string(*s).to_owned()),
+                _ => None,
+            };
+            let keeps_loans = text("loans").as_deref() == Some("keep") || text("semantics").as_deref() == Some("writes_elements");
+            let may_overlap: Vec<(usize, usize)> = text("may_overlap")
+                .iter()
+                .flat_map(|t| t.split(';'))
+                .filter_map(|p| p.split_once(','))
+                .filter_map(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+                .collect();
             if regional
                 || keeps_loans
+                || !may_overlap.is_empty()
                 || params
                     .iter()
                     .chain(&results)
@@ -214,6 +225,7 @@ impl Pass for OwnershipVerifyPass {
                         result_holds: results.iter().map(|d| d.holds.clone()).collect(),
                         result_holds_paths: results.iter().map(|d| d.holds_paths.clone()).collect(),
                         keeps_loans,
+                        may_overlap,
                         param_paths: params.into_iter().map(|d| d.paths).collect(),
                         result_paths: results.into_iter().map(|d| d.paths).collect(),
                     },

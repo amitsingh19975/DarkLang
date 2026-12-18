@@ -683,13 +683,24 @@ impl LoanScan<'_, '_> {
                 );
                 // a view made by an op is shown where that op is (`a.asSlice()`), not where its variable was declared
                 let made_here = matches!(module.value(holder).def, crate::parser::ir::value::ValueDef::OpResult { .. });
-                match origin.get(&holder).filter(|_| !made_here) {
+                // a view that is the join of two paths (`v = b.asSlice()` in one branch) has no place of its own: it is shown
+                // where the value it was given was made
+                let holder_at = merged_from(module, holder).unwrap_or(holder);
+                let made_here = made_here || holder_at != holder;
+                let holder = holder_at;
+                // a local variable that holds a view is a slot: it has no place of its own, so it is shown where a view was
+                // first stored in it (`v := a.asSlice()`)
+                let stored_at = match origin.get(&holder) {
+                    Some((_, rep::Origin::Alloca { func })) => stored_into(module, *func, holder),
+                    _ => None,
+                };
+                match origin.get(&holder).filter(|_| !made_here || stored_at.is_some()) {
                     Some((l, why)) => r.labels.push((
                         rep::Role::Origin {
                             value: holder,
                             origin: why.clone(),
                         },
-                        *l,
+                        stored_at.unwrap_or(*l),
                     )),
                     None => r.labels.push((
                         rep::Role::Origin {
@@ -707,6 +718,20 @@ impl LoanScan<'_, '_> {
                         .position(|u| u.value == holder)
                         .map(|index| PassLoc::Operand { op: o, index })
                 });
+                // in a loop the use that keeps the loan alive can be above the access, reached on the next round
+                let after = after.or_else(|| {
+                    let func = enclosing_func(module, op)?;
+                    crate::parser::ir::walk::ops_under(module, func).into_iter().find_map(|o| {
+                        (o != op).then(|| {
+                            module
+                                .op(o)
+                                .operands
+                                .iter()
+                                .position(|u| u.value == holder)
+                                .map(|index| PassLoc::Operand { op: o, index })
+                        })?
+                    })
+                });
                 if let Some(l) = after {
                     r.labels.push((rep::Role::StillUsed { value: holder }, l));
                 }
@@ -722,5 +747,47 @@ impl LoanScan<'_, '_> {
                 }
             }
         }
+    }
+}
+
+/// The value a block argument is given on the way in, when one of the branches to its block passes an op result: where
+/// a diagnostic can point, since the argument itself has no place in the source.
+fn merged_from(module: &Module, v: ValueId) -> Option<ValueId> {
+    let crate::parser::ir::value::ValueDef::BlockArg { block, index } = module.value(v).def else {
+        return None;
+    };
+    let region = module.block(block).parent;
+    module.region(region).blocks.iter().find_map(|&b| {
+        let tail = module.block_tail(b);
+        if !tail.is_valid() {
+            return None;
+        }
+        module.op(tail).successors.iter().filter(|s| s.block == block).find_map(|s| {
+            let given = s.args.get(index as usize)?.value;
+            matches!(module.value(given).def, crate::parser::ir::value::ValueDef::OpResult { .. }).then_some(given)
+        })
+    })
+}
+
+/// Where the first view was stored into the slot `slot` of `func`.
+fn stored_into(module: &Module, func: OpId, slot: ValueId) -> Option<PassLoc> {
+    crate::parser::ir::walk::ops_under(module, func).into_iter().find_map(|op| {
+        let d = module.op(op);
+        (module.get_string(d.name) == "memref.store" && d.operands.get(1).is_some_and(|u| u.value == slot))
+            .then_some(PassLoc::Operand { op, index: 0 })
+    })
+}
+
+/// The `func.func` an op is in.
+fn enclosing_func(module: &Module, mut op: OpId) -> Option<OpId> {
+    loop {
+        if module.get_string(module.op(op).name) == "func.func" {
+            return Some(op);
+        }
+        let block = module.op(op).parent;
+        if !block.is_valid() {
+            return None;
+        }
+        op = module.region(module.block(block).parent).parent;
     }
 }

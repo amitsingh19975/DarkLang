@@ -293,6 +293,10 @@ pub struct FnHeader {
     pub cost: Option<FnCost>,
     /// `@loans(keep)`: what the call does to the loans of the places it changes (`loans.md`, section 4).
     pub loans: Option<LoansEffect>,
+    /// `@semantics(invalidates_views | writes_elements | pure_read)`: a fact about the function (`loans.md`, section 8).
+    pub semantics: Option<Semantics>,
+    /// `@contract(may_overlap(a, b))`: pairs of parameters the caller may pass aliasing; the body handles it.
+    pub may_overlap: SmallVec<[(u16, u16); 1]>,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
     pub fact_join: Option<String>,
     /// `@drop` (automatic destructor) or `@drop(.explicit, msg?)` (linear explicit consumer).
@@ -1046,6 +1050,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             hot: false,
             cost: None,
             loans: None,
+            semantics: None,
+            may_overlap: SmallVec::new(),
             fact_join: None,
             drop_attr: DropAttr::None,
             context_slot: None,
@@ -1681,6 +1687,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let loans = if has_attrs { parse_fn_loans(f, env.file, attrs) } else { None };
+    let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs) } else { None };
+    let may_overlap = if has_attrs { parse_fn_contract(f, env.file, attrs, &params, is_unsafe) } else { SmallVec::new() };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let drop_attr = if has_attrs {
         validate_drop_attr(f, e, &env, attrs, &params, result)?
@@ -1775,6 +1783,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         hot,
         cost,
         loans,
+        semantics,
+        may_overlap,
         context_slot,
         fact_join,
         drop_attr,
@@ -1931,6 +1941,126 @@ fn parse_inline_mode(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> InlineM
 pub enum LoansEffect {
     /// `@loans(keep)`: old loans stay valid. An unchecked claim of the author.
     Keep,
+    /// `@loans(end)`: the call ends every loan of the place. This is what a call that changes a place does when nothing is
+    /// written, so it is written only where there is no body to infer it from (a trait method).
+    End,
+}
+
+/// `@semantics(...)`: a fact about a function that the checker and optimizer may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Semantics {
+    /// May move or free the receiver's storage (`push`, `reserve`, `clear`).
+    InvalidatesViews,
+    /// Changes values, never layout (`set`, `swap`, `fill`). For loans it is `@loans(keep)`.
+    WritesElements,
+    /// Reads only.
+    PureRead,
+}
+
+impl Semantics {
+    /// The word written in the source and kept in the IR attribute `semantics`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Semantics::InvalidatesViews => "invalidates_views",
+            Semantics::WritesElements => "writes_elements",
+            Semantics::PureRead => "pure_read",
+        }
+    }
+}
+
+/// The identifier words written in the arguments of `@name(...)`, in order (names of parameters and of kinds).
+fn attr_words(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) -> Option<Vec<String>> {
+    let tree = f.tree(file);
+    let toks = f.tokens(file);
+    let attr_node = find_attr_node(tree, toks, attrs, name)?;
+    let ids = f.s.stores.identifiers();
+    let mut words = Vec::new();
+    // an argument may be a call (`may_overlap(a, b)`): its words are in its children
+    fn walk(tree: &crate::syntax::Tree, toks: &crate::syntax::Tokens, n: NodeId, out: &mut Vec<IdentifierId>) {
+        for tok in tree.tokens(n) {
+            if toks.get_kind(tok) == Tok::Identifier {
+                out.push(toks.get_identifier(tok));
+            }
+        }
+        for c in tree.nodes(n) {
+            walk(tree, toks, c, out);
+        }
+    }
+    let mut found = Vec::new();
+    for arg in tree.nodes(attr_node).skip(1) {
+        walk(tree, toks, arg, &mut found);
+    }
+    words.extend(found.into_iter().map(|id| ids.get(id).to_owned()));
+    Some(words)
+}
+
+/// Parses `@semantics(invalidates_views | writes_elements | pure_read)`.
+fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> Option<Semantics> {
+    let name = f.s.common.semantics;
+    let words = attr_words(f, file, attrs, name)?;
+    let found = match words.first().map(String::as_str) {
+        Some("invalidates_views") => Some(Semantics::InvalidatesViews),
+        Some("writes_elements") => Some(Semantics::WritesElements),
+        Some("pure_read") => Some(Semantics::PureRead),
+        _ => None,
+    };
+    if found.is_none() {
+        let at = {
+            let tree = f.tree(file);
+            find_attr_node(tree, f.tokens(file), attrs, name).map(|n| (tree.span(n).start_index(), n))
+        };
+        if let Some((at, node)) = at {
+            f.problems.push(Located {
+                file,
+                at,
+                node: Some(node),
+                problem: Problem::BadArguments {
+                    what: "one of `invalidates_views`, `writes_elements`, `pure_read` in `@semantics(...)`".into(),
+                },
+            });
+        }
+    }
+    found
+}
+
+/// Parses `@contract(may_overlap(a, b))`: the parameter pairs the caller may pass aliasing. A contract is a promise the
+/// compiler does not check, so only an `@unsafe` function may carry one.
+fn parse_fn_contract(
+    f: &mut Folder<'_>,
+    file: FileId,
+    attrs: NodeId,
+    params: &[Param],
+    is_unsafe: bool,
+) -> SmallVec<[(u16, u16); 1]> {
+    let name = f.s.common.contract;
+    let Some(words) = attr_words(f, file, attrs, name) else {
+        return SmallVec::new();
+    };
+    let at = {
+        let tree = f.tree(file);
+        find_attr_node(tree, f.tokens(file), attrs, name).map(|n| (tree.span(n).start_index(), n))
+    };
+    let bad = |f: &mut Folder<'_>, what: String| {
+        if let Some((at, node)) = at {
+            f.problems.push(Located { file, at, node: Some(node), problem: Problem::BadArguments { what } });
+        }
+    };
+    if !is_unsafe {
+        bad(f, "`@unsafe` on the function: a contract is a promise the compiler does not check".into());
+        return SmallVec::new();
+    }
+    let mut out = SmallVec::new();
+    match words.as_slice() {
+        [kind, a, b] if kind == "may_overlap" => {
+            let find = |n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
+            match (find(a), find(b)) {
+                (Some(i), Some(j)) if i != j => out.push((i as u16, j as u16)),
+                _ => bad(f, format!("two different parameters of this function in `may_overlap({a}, {b})`")),
+            }
+        }
+        _ => bad(f, "`may_overlap(a, b)` in `@contract(...)`".into()),
+    }
+    out
 }
 
 /// Parses `@loans(keep)` on a function declaration. Other forms are not read yet (`loans.md`, build order step 2).
@@ -1941,8 +2071,12 @@ fn parse_fn_loans(f: &Folder<'_>, file: FileId, attrs: NodeId) -> Option<LoansEf
     let ids = f.s.stores.identifiers();
     for arg in tree.nodes(attr_node).skip(1) {
         for tok in tree.tokens(arg) {
-            if toks.get_kind(tok) == Tok::Identifier && ids.get(toks.get_identifier(tok)) == "keep" {
-                return Some(LoansEffect::Keep);
+            if toks.get_kind(tok) == Tok::Identifier {
+                match ids.get(toks.get_identifier(tok)) {
+                    "keep" => return Some(LoansEffect::Keep),
+                    "end" => return Some(LoansEffect::End),
+                    _ => {}
+                }
             }
         }
     }
@@ -5974,6 +6108,8 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         hot: g.hot,
         cost: g.cost.clone(),
         loans: g.loans,
+        semantics: g.semantics,
+        may_overlap: g.may_overlap.clone(),
         fact_join: g.fact_join.clone(),
         drop_attr: g.drop_attr.clone(),
         context_slot: g.context_slot,
