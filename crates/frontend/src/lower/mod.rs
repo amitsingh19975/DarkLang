@@ -1838,8 +1838,15 @@ impl Lowerer {
             }
             None => {}
         }
-        if let Some(s) = h.semantics {
-            f.attr("semantics", Attr::str(s.word()));
+        if !h.semantics.kinds.is_empty() {
+            let words: Vec<&str> = h.semantics.kinds.iter().map(|k| k.word()).collect();
+            f.attr("semantics", Attr::str(&words.join(",")));
+        }
+        if let Some(kind) = &h.semantics.check {
+            f.attr("check_kind", Attr::str(kind));
+        }
+        if let Some(effects) = &h.semantics.effects {
+            f.attr("effects", Attr::str(effects));
         }
         if !h.may_overlap.is_empty() {
             let pairs: Vec<String> = h.may_overlap.iter().map(|(a, b)| format!("{a},{b}")).collect();

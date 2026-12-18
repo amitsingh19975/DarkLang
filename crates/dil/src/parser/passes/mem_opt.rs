@@ -90,7 +90,20 @@ pub(super) enum Root {
 pub(super) struct Facts {
     functions: Vec<OpId>,
     modes: AHashMap<IdentifierId, Vec<Option<&'static str>>>,
-    pure: AHashSet<IdentifierId>,
+    pure: Purity,
+}
+
+/// The functions that are pure, and what a function that declares its effects (`@semantics(writes(a))`) may write.
+pub(super) struct Purity {
+    set: AHashSet<IdentifierId>,
+    /// For a function with a declared effect summary: the parameters it writes or frees. It writes nothing else.
+    writes: AHashMap<IdentifierId, Vec<usize>>,
+}
+
+impl Purity {
+    fn contains(&self, c: &IdentifierId) -> bool {
+        self.set.contains(c)
+    }
 }
 
 pub(super) fn facts(module: &Module, ctx: &Context, target: OpId) -> Option<Facts> {
@@ -108,6 +121,12 @@ pub(super) fn facts(module: &Module, ctx: &Context, target: OpId) -> Option<Fact
     let root = module.root;
     let pure = pure_functions(module, ctx, root);
     let func = module.intern_string("func.func");
+    let writes: AHashMap<IdentifierId, Vec<usize>> = ops_under(module, root)
+        .into_iter()
+        .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
+        .filter_map(|o| Some((module.op(o).sym_name, super::purity::declared_writes(module, ctx, o)?)))
+        .collect();
+    let pure = Purity { set: pure, writes };
     let functions: Vec<OpId> = ops_under(module, target)
         .into_iter()
         .filter(|&o| module.op(o).name == func)
@@ -833,7 +852,7 @@ fn function(
     dom: &crate::parser::analysis::DominanceInfo,
     region: RegionId,
     roots: &AHashMap<ValueId, Root>,
-    pure: &AHashSet<IdentifierId>,
+    pure: &Purity,
 ) -> (u64, u64) {
     let order = super::gvn::reverse_post_order(ed.module(), region);
     let reachable: AHashSet<BlockId> = order.iter().copied().collect();
@@ -1108,7 +1127,7 @@ fn block(
     ctx: &Context,
     b: BlockId,
     roots: &AHashMap<ValueId, Root>,
-    pure: &AHashSet<IdentifierId>,
+    pure: &Purity,
     entry: &[(Key, ValueId)],
     edit: bool,
     replaced: &mut AHashMap<ValueId, ValueId>,
@@ -1260,6 +1279,24 @@ fn block(
                         results,
                         reads_memory,
                     });
+                } else if let Some(written) = callee.and_then(|c| pure.writes.get(&c)) {
+                    // the callee declares what it writes (`@semantics(writes(a))`): only those arguments, and nothing else
+                    let written: Vec<ValueId> = written.iter().filter_map(|&i| operands.get(i).copied()).collect();
+                    let untouched = |root: ValueId| {
+                        written.iter().all(|&p| {
+                            let r = alias.root(p);
+                            r != root && alias.distinct(r, root)
+                        })
+                    };
+                    if !written.is_empty() {
+                        calls.retain(|c| !c.reads_memory);
+                    }
+                    for (k, f) in facts.iter_mut() {
+                        if !untouched(alias.root(k.0)) {
+                            f.read = true;
+                        }
+                    }
+                    facts.retain(|(k, _)| untouched(alias.root(k.0)));
                 } else {
                     calls.retain(|c| !c.reads_memory);
                     for (k, f) in facts.iter_mut() {
@@ -1502,6 +1539,24 @@ mod tests {
             %g = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n memref.store %y, %m[%i] : memref<4xi32>\n func.return %g : i32\n}}"
         ));
         assert_eq!(count(&text, "memref.store"), 2, "{text}");
+    }
+
+    #[test]
+    fn a_call_that_declares_what_it_writes_leaves_the_rest_known() {
+        // `effects = "w:0"`: it writes its first argument and nothing else, so what is known of the second survives it
+        let src = |attrs: &str| {
+            format!(
+                "func.func private @touch(memref<4xi32>, memref<4xi32>){attrs}\n\
+                 func.func @f(%x: i32, %other: memref<4xi32> {{mut}}) -> i32 {{\n %z = arith.constant 0 : index\n %m = memref.alloca() : memref<4xi32>\n \
+                 memref.store %x, %m[%z] : memref<4xi32>\n func.call @touch(%other, %m) : (memref<4xi32>, memref<4xi32>) -> ()\n \
+                 %v = memref.load %m[%z] : memref<4xi32>\n func.return %v : i32\n}}"
+            )
+        };
+        assert_eq!(count(&after(&src(" attributes {effects = \"w:0\"}")), "memref.load"), 0);
+        // the second argument is the one written: the load stays
+        assert_eq!(count(&after(&src(" attributes {effects = \"w:1\"}")), "memref.load"), 1);
+        // nothing declared: the call may write both
+        assert_eq!(count(&after(&src("")), "memref.load"), 1);
     }
 
     #[test]

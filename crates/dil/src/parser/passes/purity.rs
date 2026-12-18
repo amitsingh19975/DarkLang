@@ -57,7 +57,7 @@ pub(super) fn declared_pure_functions(
         .filter(|&o| {
             matches!(ctx.get_attr(module.op(o).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
                 // `@semantics(pure)` and `@semantics(pure_read)` say the same, and `verify-purity` holds the body to it
-                || matches!(semantics_of(module, ctx, o).as_deref(), Some("pure" | "pure_read"))
+                || has_semantics(module, ctx, o, "pure") || has_semantics(module, ctx, o, "pure_read")
         })
         .map(|o| module.op(o).sym_name)
         .collect()
@@ -78,6 +78,11 @@ pub(super) fn semantics_of(module: &Module, ctx: &Context, func: OpId) -> Option
     }
 }
 
+/// Whether the function's `semantics` attribute (a comma list) has `word`.
+pub(super) fn has_semantics(module: &Module, ctx: &Context, func: OpId, word: &str) -> bool {
+    semantics_of(module, ctx, func).is_some_and(|s| s.split(',').any(|w| w == word))
+}
+
 /// Names of the functions written `@semantics(check)`: a call traps unless a condition on its arguments holds, and does nothing else.
 /// An identical call that another one dominates is redundant (`gvn`), but a check is not pure: nobody may drop one whose result is unused.
 pub(super) fn declared_check_functions(module: &Module, ctx: &Context, root: OpId) -> AHashSet<IdentifierId> {
@@ -85,7 +90,7 @@ pub(super) fn declared_check_functions(module: &Module, ctx: &Context, root: OpI
     ops_under(module, root)
         .into_iter()
         .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
-        .filter(|&o| semantics_of(module, ctx, o).as_deref() == Some("check"))
+        .filter(|&o| has_semantics(module, ctx, o, "check"))
         .map(|o| module.op(o).sym_name)
         .collect()
 }
@@ -1459,4 +1464,27 @@ func.func @ok_glob() -> i64 attributes {pure} {
         let (_, report, ok) = go(const_global, "verify-purity");
         assert!(ok, "constant global read should be pure:\n{report}");
     }
+}
+
+
+/// The parameters a function writes or frees, from its `effects` attribute (`@semantics(writes(a), frees(b))`): `Some` when it
+/// declares an effect summary, which says it writes nothing else. An empty list is a function that only reads.
+pub(super) fn declared_writes(module: &Module, ctx: &Context, func: OpId) -> Option<Vec<usize>> {
+    let key = module.attr_key("effects");
+    let text = match ctx.get_attr(module.op(func).attrs)? {
+        AttrValue::Dict(items, _) => match ctx.get_attr(items.iter().find(|(k, _)| *k == key)?.1)? {
+            AttrValue::Str(s, _) => module.get_string(*s).to_owned(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut out = Vec::new();
+    for part in text.split(';') {
+        if let Some((kind, list)) = part.split_once(':') {
+            if kind == "w" || kind == "f" {
+                out.extend(list.split(',').filter_map(|n| n.parse::<usize>().ok()));
+            }
+        }
+    }
+    Some(out)
 }

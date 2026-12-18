@@ -171,7 +171,7 @@ impl Pass for OwnershipVerifyPass {
                 Some(AttrValue::Str(s, _)) => Some(module.get_string(*s).to_owned()),
                 _ => None,
             };
-            let keeps_loans = text("loans").as_deref() == Some("keep") || text("semantics").as_deref() == Some("writes_elements");
+            let keeps_loans = text("loans").as_deref() == Some("keep") || text("semantics").is_some_and(|s| s.split(',').any(|w| w == "writes_elements"));
             let may_overlap: Vec<(usize, usize)> = text("may_overlap")
                 .iter()
                 .flat_map(|t| t.split(';'))

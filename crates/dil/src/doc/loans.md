@@ -206,23 +206,31 @@ access instead of a write: it still conflicts with an exclusive loan, not with s
 | `@semantics(pure_read)` | recorded only: no pass reads it yet |
 | `@loans(end)` | recorded only: it is what a write already does |
 
-**Built since (checks and effects, first part):**
+**Built since (checks and effects):** `@semantics(...)` takes several arguments (`@semantics(check(in_bounds), writes(dst), reads(src))`);
+the kinds join into the IR attribute `semantics = "check,allocates"`.
 
 | written | effect today |
 |---|---|
-| `@semantics(check)` | an identical call (same callee, same values, no memory argument) that another call dominates is removed by `gvn`. A lone check is never dropped (it is not `pure`). Tests: `an_identical_check_a_dominating_one_already_made_is_redundant`, and `crates/frontend/tests/semantics.rs` (optimized IR has 2 calls tagged, 3 untagged) |
-| `@semantics(pure)` / `@semantics(pure_read)` | the function is a declared-`pure` one: calls are shared, hoisted and dropped when unused, and `verify-purity` holds the body to it |
-| `@semantics(allocates)`, `@semantics(no_unwind)` | recorded only: no pass reads them yet |
+| `@semantics(check)` / `check(in_bounds \| non_empty \| no_overflow \| non_null)` | `gvn` removes a call to a check function when an identical one (same callee, same values) dominates it. With a memory argument, only inside one block and until something may write memory. A lone check is kept (it is not `pure`). The kind is kept as `check_kind` and a wrong one is E263 |
+| `cf.assert` | an assert whose condition a dominating assert already made is removed by `gvn` (the first would have fired). This is the one the stdlib's inline checks use |
+| `@semantics(pure)` / `pure_read` | a declared-`pure` function: calls are shared, hoisted and dropped when unused; `verify-purity` holds the body to it |
+| `writes(a, ..)`, `frees(a)`, `reads(b, ..)` | the IR attribute `effects = "r:..;w:..;f:.."` (parameter positions). `mem_opt` then lets what is known of any other buffer survive a call to it, and a call that only reads kills nothing. The summary says the function touches no other memory: an unchecked claim. A name that is not a parameter is E263 |
+| `invalidates_views` | on a call that conflicts with a live borrow the error reads "cannot call `push` on `a` because it may reallocate, and `a` is borrowed" |
+| `allocates`, `no_unwind` | recorded only: no pass reads them yet |
 
-The stdlib's own bounds checks are inline `cf.assert` ops, not calls, so there is nothing in it to tag yet; `@semantics(check)`
-is for user and library functions that wrap a check.
+Tests: `gvn` (`an_identical_check_...`, `a_check_that_reads_memory_...`, `an_assert_of_a_condition_...`, `a_pure_read_function_...`),
+`mem_opt` (`a_call_that_declares_what_it_writes_leaves_the_rest_known`), and `crates/frontend/tests/semantics.rs`
+(optimized IR has 2 calls tagged, 3 untagged; the attributes reach the IR; bad tags are refused; the `invalidates_views`
+message).
 
-**Not built:** `check(in_bounds, ...)` argument forms (the word after `check` is read as a comment), `assumes` / `ensures`,
-`reads(p)` / `writes(p)` / `frees(p)`, a `check` that takes a memory argument (it could be changed between two calls), and
-`@loans(end, since = m)`; `@contract(no_resize(a))` (it marks a statement or block, which the front end has no
-attribute for yet); the `check` / effect kinds below; any diagnostic that names the tag ("`push` may reallocate `a`"); and no
-`writes_elements` is written in the stdlib, because allowing a write under a live read-only view also needs the optimizer to
-stop caching loads through views (see "Why `writeUnderView` is refused").
+**Not built, and why:**
+
+- `assumes(cond)` / `ensures(cond)`: they need a condition language inside an attribute (over parameters and `result`),
+  and a consumer (value-range facts for `vrp`). Neither exists; designing the grammar first is the next step.
+- `@loans(end, since = m)`: needs the forward "made after the mark" dataflow and the owned-allocation decision (build order, step 5).
+- `@contract(no_resize(a))`: it marks a statement or block and the front end has no statement-level attribute yet.
+- `@semantics(writes_elements)` on stdlib methods: allowing a write under a live read-only view also needs the optimizer to stop caching loads through views.
+- Memory-reading checks across blocks, and a reader for `allocates` / `no_unwind` (for example a "no allocation here" rule).
 
 Below is the design these were built from.
 

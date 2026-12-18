@@ -678,6 +678,7 @@ impl LoanScan<'_, '_> {
                         holder,
                         exclusive,
                         access: acc.what,
+                        via: self.c.callee_op(op),
                     },
                     loc,
                 );

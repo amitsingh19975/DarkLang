@@ -294,7 +294,7 @@ pub struct FnHeader {
     /// `@loans(keep)`: what the call does to the loans of the places it changes (`loans.md`, section 4).
     pub loans: Option<LoansEffect>,
     /// `@semantics(invalidates_views | writes_elements | pure_read)`: a fact about the function (`loans.md`, section 8).
-    pub semantics: Option<Semantics>,
+    pub semantics: SemanticsDecl,
     /// `@contract(may_overlap(a, b))`: pairs of parameters the caller may pass aliasing; the body handles it.
     pub may_overlap: SmallVec<[(u16, u16); 1]>,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
@@ -1050,7 +1050,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             hot: false,
             cost: None,
             loans: None,
-            semantics: None,
+            semantics: SemanticsDecl::default(),
             may_overlap: SmallVec::new(),
             fact_join: None,
             drop_attr: DropAttr::None,
@@ -1687,7 +1687,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let loans = if has_attrs { parse_fn_loans(f, env.file, attrs) } else { None };
-    let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs) } else { None };
+    let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs, &params) } else { SemanticsDecl::default() };
     let may_overlap = if has_attrs { parse_fn_contract(f, env.file, attrs, &params, is_unsafe) } else { SmallVec::new() };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let drop_attr = if has_attrs {
@@ -1980,13 +1980,13 @@ impl Semantics {
     }
 }
 
-/// The identifier words written in the arguments of `@name(...)`, in order (names of parameters and of kinds).
-fn attr_words(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) -> Option<Vec<String>> {
+/// The identifier words written in each argument of `@name(...)`, in order: `@semantics(check(in_bounds), writes(a))` is
+/// `[["check", "in_bounds"], ["writes", "a"]]`. `None` when the function has no such attribute.
+fn attr_args(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) -> Option<Vec<Vec<String>>> {
     let tree = f.tree(file);
     let toks = f.tokens(file);
     let attr_node = find_attr_node(tree, toks, attrs, name)?;
     let ids = f.s.stores.identifiers();
-    let mut words = Vec::new();
     // an argument may be a call (`may_overlap(a, b)`): its words are in its children
     fn walk(tree: &crate::syntax::Tree, toks: &crate::syntax::Tokens, n: NodeId, out: &mut Vec<IdentifierId>) {
         for tok in tree.tokens(n) {
@@ -1998,46 +1998,107 @@ fn attr_words(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) -
             walk(tree, toks, c, out);
         }
     }
-    let mut found = Vec::new();
+    let mut out = Vec::new();
     for arg in tree.nodes(attr_node).skip(1) {
+        let mut found = Vec::new();
         walk(tree, toks, arg, &mut found);
+        out.push(found.into_iter().map(|id| ids.get(id).to_owned()).collect());
     }
-    words.extend(found.into_iter().map(|id| ids.get(id).to_owned()));
-    Some(words)
+    Some(out)
 }
 
-/// Parses `@semantics(invalidates_views | writes_elements | pure_read)`.
-fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> Option<Semantics> {
+/// The words of all arguments of `@name(...)` as one list.
+fn attr_words(f: &Folder<'_>, file: FileId, attrs: NodeId, name: IdentifierId) -> Option<Vec<String>> {
+    Some(attr_args(f, file, attrs, name)?.into_iter().flatten().collect())
+}
+
+/// What `@semantics(...)` says of a function: its kinds, the kind of check, and the parameters it reads, writes and frees.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SemanticsDecl {
+    pub kinds: SmallVec<[Semantics; 2]>,
+    /// `check(in_bounds)`: what the check is of (`in_bounds`, `non_empty`, `no_overflow`, `non_null`).
+    pub check: Option<String>,
+    /// `reads(a, b)`, `writes(c)`, `frees(d)` as `"r:0,1;w:2;f:3"` (parameter positions). A summary says the function touches no other memory.
+    pub effects: Option<String>,
+}
+
+const CHECK_KINDS: [&str; 4] = ["in_bounds", "non_empty", "no_overflow", "non_null"];
+
+/// Parses `@semantics(kind, check(what), reads(p), writes(p), frees(p), ...)`.
+fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, params: &[Param]) -> SemanticsDecl {
     let name = f.s.common.semantics;
-    let words = attr_words(f, file, attrs, name)?;
-    let found = match words.first().map(String::as_str) {
-        Some("invalidates_views") => Some(Semantics::InvalidatesViews),
-        Some("writes_elements") => Some(Semantics::WritesElements),
-        Some("pure_read") => Some(Semantics::PureRead),
-        Some("pure") => Some(Semantics::Pure),
-        // `check(in_bounds, index, len)`: the kind and what it is about are for the reader
-        Some("check") => Some(Semantics::Check),
-        Some("allocates") => Some(Semantics::Allocates),
-        Some("no_unwind") => Some(Semantics::NoUnwind),
-        _ => None,
+    let mut out = SemanticsDecl::default();
+    let Some(args) = attr_args(f, file, attrs, name) else {
+        return out;
     };
-    if found.is_none() {
-        let at = {
-            let tree = f.tree(file);
-            find_attr_node(tree, f.tokens(file), attrs, name).map(|n| (tree.span(n).start_index(), n))
-        };
+    let at = {
+        let tree = f.tree(file);
+        find_attr_node(tree, f.tokens(file), attrs, name).map(|n| (tree.span(n).start_index(), n))
+    };
+    let bad = |f: &mut Folder<'_>, what: String| {
         if let Some((at, node)) = at {
-            f.problems.push(Located {
-                file,
-                at,
-                node: Some(node),
-                problem: Problem::BadArguments {
-                    what: "one of `invalidates_views`, `writes_elements`, `pure_read`, `pure`, `check`, `allocates`, `no_unwind` in `@semantics(...)`".into(),
-                },
-            });
+            f.problems.push(Located { file, at, node: Some(node), problem: Problem::BadArguments { what } });
+        }
+    };
+    let position = |f: &Folder<'_>, n: &str| params.iter().position(|p| f.s.stores.identifiers().get(p.name) == n);
+    let (mut reads, mut writes, mut frees): (Vec<usize>, Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new(), Vec::new());
+    for words in args {
+        let Some((head, rest)) = words.split_first() else { continue };
+        let simple = match head.as_str() {
+            "invalidates_views" => Some(Semantics::InvalidatesViews),
+            "writes_elements" => Some(Semantics::WritesElements),
+            "pure_read" => Some(Semantics::PureRead),
+            "pure" => Some(Semantics::Pure),
+            "allocates" => Some(Semantics::Allocates),
+            "no_unwind" => Some(Semantics::NoUnwind),
+            _ => None,
+        };
+        if let Some(kind) = simple {
+            if !out.kinds.contains(&kind) {
+                out.kinds.push(kind);
+            }
+            continue;
+        }
+        match head.as_str() {
+            "check" => {
+                if !out.kinds.contains(&Semantics::Check) {
+                    out.kinds.push(Semantics::Check);
+                }
+                // `check(in_bounds, i, n)`: the first word is the kind, the rest name the parameters it is about
+                if let Some(kind) = rest.first() {
+                    if CHECK_KINDS.contains(&kind.as_str()) {
+                        out.check = Some(kind.clone());
+                    } else {
+                        bad(f, format!("a check of `in_bounds`, `non_empty`, `no_overflow` or `non_null`, found `{kind}`"));
+                    }
+                }
+            }
+            "reads" | "writes" | "frees" => {
+                let list = match head.as_str() {
+                    "reads" => &mut reads,
+                    "writes" => &mut writes,
+                    _ => &mut frees,
+                };
+                for n in rest {
+                    match position(f, n) {
+                        Some(i) => list.push(i),
+                        None => bad(f, format!("a parameter of this function in `{head}({n})`")),
+                    }
+                }
+            }
+            other => bad(
+                f,
+                format!(
+                    "one of `invalidates_views`, `writes_elements`, `pure_read`, `pure`, `check`, `allocates`, `no_unwind`, `reads(..)`, `writes(..)`, `frees(..)` in `@semantics(...)`, found `{other}`"
+                ),
+            ),
         }
     }
-    found
+    if !(reads.is_empty() && writes.is_empty() && frees.is_empty()) {
+        let join = |v: &Vec<usize>| v.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        out.effects = Some(format!("r:{};w:{};f:{}", join(&reads), join(&writes), join(&frees)));
+    }
+    out
 }
 
 /// Parses `@contract(may_overlap(a, b))`: the parameter pairs the caller may pass aliasing. A contract is a promise the
@@ -6125,7 +6186,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         hot: g.hot,
         cost: g.cost.clone(),
         loans: g.loans,
-        semantics: g.semantics,
+        semantics: g.semantics.clone(),
         may_overlap: g.may_overlap.clone(),
         fact_join: g.fact_join.clone(),
         drop_attr: g.drop_attr.clone(),

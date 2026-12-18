@@ -18,6 +18,7 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 value,
                 exclusive,
                 access,
+                via,
                 ..
             } => {
                 // Rust's shape: what cannot be done, then the borrow, the access and the later use, each at its place
@@ -28,10 +29,25 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     "moved" => "move out of",
                     _ => "use",
                 };
-                Mapped {
-                    code: Some("E176"),
-                    message: format!("cannot {verb} {target} because it is {borrowed}"),
-                    ..Mapped::default()
+                // a callee that says it may move or free what it is given (`@semantics(invalidates_views)`): say why it conflicts
+                let invalidates = via.is_some_and(|f| {
+                    dark_lang_dil::parser::rewrite::Matchers::new(cx.module, cx.ctx)
+                        .attr(f, "semantics")
+                        .is_some_and(|a| matches!(a, dark_lang_dil::parser::ir::attr::AttrValue::Str(s, _)
+                            if cx.module.get_string(*s).split(',').any(|w| w == "invalidates_views")))
+                });
+                match (invalidates, dark_symbol_name(cx, *via)) {
+                    (true, Some(callee)) => Mapped {
+                        code: Some("E176"),
+                        message: format!("cannot call {callee} on {target} because it may reallocate, and {target} is {borrowed}"),
+                        helps: vec![format!("finish using the borrow of {target} before {callee}, or borrow again after it")],
+                        ..Mapped::default()
+                    },
+                    _ => Mapped {
+                        code: Some("E176"),
+                        message: format!("cannot {verb} {target} because it is {borrowed}"),
+                        ..Mapped::default()
+                    },
                 }
             }
             Kind::UseAfterMove { value, moved_by } => {

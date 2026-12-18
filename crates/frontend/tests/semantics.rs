@@ -119,3 +119,94 @@ fn a_check_the_same_values_already_made_is_not_made_again() {
     assert_eq!(plain, 3, "an untagged function is called each time");
     assert_eq!(tagged, 2, "the second identical call is redundant, the one with another index is not");
 }
+
+fn lowered_text(src: &str) -> (String, String) {
+    let (built, report) = compile_with_config(src, BuildMode::Release, true);
+    let Ok((built, _)) = built else {
+        return (String::new(), report);
+    };
+    // the ownership checks run when the program is loaded
+    let loaded = Vm::new().add_built(&built).err().unwrap_or_default();
+    (built.text(), format!("{report}{loaded}"))
+}
+
+#[test]
+fn semantics_kinds_reach_the_ir_as_attributes() {
+    let src = "
+use std.core.base
+use std.core.ops
+
+@inline(never)
+@semantics(writes(dst), reads(src), no_unwind)
+copyInto :: fn(dst: i64, src: i64) -> i64 = dst + src
+
+@inline(never)
+@semantics(check(in_bounds), allocates)
+inRange :: fn(i: i64, n: i64) {
+    assert(i >= 0 && i < n, \"index out of range\")
+}
+
+main :: fn() -> i64 {
+    inRange(1, 2)
+    return copyInto(1, 2)
+}
+";
+    let (text, report) = lowered_text(src);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    assert!(text.contains("effects = \"r:1;w:0;f:\""), "{text}");
+    assert!(text.contains("semantics = \"no_unwind\""), "{text}");
+    assert!(text.contains("check_kind = \"in_bounds\""), "{text}");
+    assert!(text.contains("semantics = \"check,allocates\""), "{text}");
+}
+
+#[test]
+fn a_semantics_tag_that_names_nothing_real_is_refused() {
+    let (_, report) = lowered_text(
+        "
+use std.core.base
+@semantics(check(in_bounz))
+f :: fn(i: i64) {}
+@semantics(writes(nope))
+g :: fn(i: i64) {}
+@semantics(sparkles)
+h :: fn() {}
+main :: fn() -> i64 {
+    f(1)
+    g(1)
+    h()
+    return 0
+}
+",
+    );
+    assert!(report.contains("in_bounds"), "{report}");
+    assert!(report.contains("writes(nope)"), "{report}");
+    assert!(report.contains("sparkles"), "{report}");
+}
+
+const GROW: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+
+%TAG%
+grow :: fn(inout a: [4]i64) { a[0] = 1 }
+
+main :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    v := a.asSlice()
+    grow(&a)
+    return v[0]
+}
+";
+
+#[test]
+fn a_call_tagged_invalidates_views_says_it_may_reallocate() {
+    let (_, tagged) = lowered_text(&GROW.replace("%TAG%", "@semantics(invalidates_views)"));
+    assert!(tagged.contains("cannot call `grow` on `a` because it may reallocate"), "{tagged}");
+    // untagged it is an ordinary write under a borrow
+    let (_, plain) = lowered_text(&GROW.replace("%TAG%", ""));
+    assert!(plain.contains("cannot assign to `a` because it is borrowed"), "{plain}");
+    // `writes_elements` is the author's word that the layout stays: the view survives the call
+    let (_, kept) = lowered_text(&GROW.replace("%TAG%", "@semantics(writes_elements)"));
+    assert!(kept.is_empty(), "{kept}");
+}

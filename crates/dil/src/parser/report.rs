@@ -194,6 +194,8 @@ pub enum Kind {
         holder: ValueId,
         exclusive: bool,
         access: &'static str,
+        /// The function called, when the access is a call to a known one: a front end can say what it is declared to do.
+        via: Option<OpId>,
     },
     /// `value` is returned and is a view of `root`, which this function owns (`why` says how), so it
     /// would outlive what it views.
@@ -622,6 +624,7 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             holder,
             exclusive,
             access,
+            ..
         } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("holder", cx.value_name(*holder)));
@@ -1011,6 +1014,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
             holder,
             exclusive,
             access,
+            ..
         } => LoanConflict::diag(
             &cx.value_name(*value),
             &cx.value_name(*holder),

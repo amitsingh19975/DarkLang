@@ -310,6 +310,9 @@ fn number(
 ) -> (u64, u64) {
     let (mut merged, mut simplified) = (0, 0);
     // the calls of `@semantics(check)` functions kept, by callee and arguments
+    // the `cf.assert`s kept, by condition: one that another with the same condition dominates cannot fire (that one would have)
+    let mut seen_asserts: AHashMap<ValueId, Vec<OpId>> = AHashMap::new();
+    let assert_name = ed.module().intern_string("cf.assert");
     let mut seen_checks: AHashMap<(dark_lang_common::value_store::IdentifierId, SmallVec<[ValueId; 4]>), Vec<OpId>> = AHashMap::new();
     // the ops kept for each expression: none dominates another
     let mut seen: AHashMap<Key, Vec<OpId>> = AHashMap::new();
@@ -318,6 +321,8 @@ fn number(
         AHashMap::new();
     for block in reverse_post_order(ed.module(), region) {
         let ops: Vec<OpId> = ed.module().block_ops(block).collect();
+        // checks that read memory, kept only until something in the block may write it
+        let mut mem_checks: AHashMap<(dark_lang_common::value_store::IdentifierId, SmallVec<[ValueId; 4]>), OpId> = AHashMap::new();
         for op in ops {
             let data = ed.module().op(op);
             let pure = data.flags.contains(OpFlags::PURE)
@@ -343,6 +348,19 @@ fn number(
                     continue;
                 }
             }
+            if ed.module().op(op).name == assert_name {
+                if let Some(cond) = ed.module().op(op).operands.first().map(|u| u.value) {
+                    let kept = seen_asserts.entry(cond).or_default();
+                    match kept.iter().copied().find(|&k| dom.properly_dominates(ed.module(), k, op)) {
+                        Some(_) => {
+                            ed.erase_op(op);
+                            merged += 1;
+                        }
+                        None => kept.push(op),
+                    }
+                }
+                continue;
+            }
             // a check that an identical one already made, with the same values, cannot trap again: it is redundant. Only a check of
             // plain values: one that reads memory may see it changed.
             if !checks.is_empty() && ed.module().get_string(ed.module().op(op).name) == "func.call" {
@@ -353,6 +371,17 @@ fn number(
                     && data.operands.iter().all(|u| {
                         !super::purity::points_at_memory(ed.module(), ctx, u.value)
                     });
+                if is_check && !plain && data.results.is_empty() {
+                    // reads memory: the same call again is redundant only while nothing in the block may have written it
+                    let key = (callee.unwrap_or_default(), data.operands.iter().map(|u| u.value).collect::<SmallVec<[ValueId; 4]>>());
+                    if mem_checks.contains_key(&key) {
+                        ed.erase_op(op);
+                        merged += 1;
+                    } else {
+                        mem_checks.insert(key, op);
+                    }
+                    continue;
+                }
                 if is_check && plain {
                     let key = (callee.unwrap_or_default(), data.operands.iter().map(|u| u.value).collect::<SmallVec<[ValueId; 4]>>());
                     let kept = seen_checks.entry(key).or_default();
@@ -364,6 +393,14 @@ fn number(
                         None => kept.push(op),
                     }
                     continue;
+                }
+            }
+            {
+                let d = ed.module().op(op);
+                if !mem_checks.is_empty()
+                    && (d.flags.intersects(OpFlags::MAY_STORE | OpFlags::OBSERVABLE_EFFECTS) || !d.regions.is_empty())
+                {
+                    mem_checks.clear();
                 }
             }
             let Some(key) = key_of(ed.module(), ctx, op) else {
@@ -736,6 +773,30 @@ mod tests {
         let lone = format!("{chk}func.func @g(%i: index, %n: index) {{\n func.call @chk(%i, %n) : (index, index) -> ()\n func.return\n}}");
         let text = after(&lone, "gvn, verify-structure, verify-types");
         assert_eq!(text.matches("func.call @chk").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn an_assert_of_a_condition_a_dominating_assert_already_made_is_redundant() {
+        let src = "func.func @f(%a: i32, %b: i32, %c: i32) {\n %ok = arith.cmpi slt, %a, %b : i32\n cf.assert %ok, \"first\"\n \
+            cf.assert %ok, \"second\"\n %ok2 = arith.cmpi slt, %a, %c : i32\n cf.assert %ok2, \"third\"\n func.return\n}";
+        let text = after(src, "gvn, verify-structure, verify-types");
+        assert_eq!(text.matches("cf.assert").count(), 2, "{text}");
+        assert!(text.contains("first") && text.contains("third") && !text.contains("second"), "{text}");
+    }
+
+    #[test]
+    fn a_check_that_reads_memory_is_redundant_until_something_may_write_it() {
+        let decls = "func.func private @chk(memref<4xi32>, index) attributes {semantics = \"check\"}\nfunc.func private @poke(memref<4xi32>)\n";
+        let src = |between: &str| {
+            format!(
+                "{decls}func.func @f(%m: memref<4xi32>, %i: index) {{\n func.call @chk(%m, %i) : (memref<4xi32>, index) -> ()\n {between}\n \
+                 func.call @chk(%m, %i) : (memref<4xi32>, index) -> ()\n func.return\n}}"
+            )
+        };
+        let count = |t: &str| t.matches("func.call @chk").count();
+        assert_eq!(count(&after(&src(""), "gvn, verify-structure, verify-types")), 1);
+        let written = after(&src("func.call @poke(%m) : (memref<4xi32>) -> ()"), "gvn, verify-structure, verify-types");
+        assert_eq!(count(&written), 2, "{written}");
     }
 
     #[test]
