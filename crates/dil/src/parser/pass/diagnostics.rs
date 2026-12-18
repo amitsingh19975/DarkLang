@@ -192,6 +192,19 @@ impl<'a> PassDiagnostics<'a> {
             notes,
             helps,
         } = mapped;
+        // the front end's readers never wrote IR: a place with no source position (a block argument, an op the
+        // lowering made) is left out, and an error at one moves to the nearest place that has one
+        let (primary, primary_label, labels, inlined) = {
+            let converter = PassLocConverter::new(self.ctx, self.module);
+            let inlined: Vec<_> = inlined.into_iter().filter(|&loc| converter.has_source(loc)).collect();
+            let labels: Vec<_> = labels.into_iter().filter(|&(_, loc, _)| converter.has_source(loc)).collect();
+            if converter.has_source(primary) {
+                (primary, primary_label, labels, inlined)
+            } else {
+                let near = labels.first().map(|l| l.1).or_else(|| inlined.first().copied());
+                (near.unwrap_or(PassLoc::Module), None, labels, inlined)
+            }
+        };
         let mut diag = Diag::plain(message);
         if let Some(code) = code {
             // the front end's code is new to the registry the first time it is used
@@ -242,6 +255,17 @@ impl<'a> PassDiagnostics<'a> {
             return;
         }
         let Rendered { diag, labels } = render_default(&cx, report);
+        if self.ctx.extension::<MapperSlot>().get().is_some() {
+            // a kind the front end has no words for: the IR's words, still without the IR itself
+            let mapped = crate::parser::report::Mapped {
+                code: Some(diag.code),
+                message: diag.message.to_string(),
+                labels,
+                ..Default::default()
+            };
+            self.emit_mapped(report.primary, mapped, inlined);
+            return;
+        }
         self.emit_error(report.primary, diag, |mut b| {
             for (tone, loc, text) in labels {
                 b = match tone {
@@ -338,6 +362,10 @@ impl<'a> PassLocConverter<'a> {
     }
 
     fn snippet(&self, loc: PassLoc) -> Option<snippet::Snippet> {
+        // under a front end (it installed its words for the reports) the IR is never shown
+        if self.ctx.extension::<crate::parser::report::MapperSlot>().get().is_some() {
+            return None;
+        }
         match loc {
             PassLoc::Op(op) => snippet::op_snippet(self.ctx, self.module, op, None),
             PassLoc::Operand { op, index } => {
@@ -377,6 +405,25 @@ impl PassLocConverter<'_> {
             }
         }
         out
+    }
+
+    /// Whether `loc` can be shown in source text, rather than as a printed piece of the IR.
+    fn has_source(&self, loc: PassLoc) -> bool {
+        use crate::parser::ir::loc::Loc;
+        let mut work = vec![self.loc_id(loc)];
+        while let Some(id) = work.pop() {
+            if !id.is_valid() {
+                continue;
+            }
+            match self.module.location(id) {
+                Loc::Source { .. } => return true,
+                Loc::Callsite { callee, .. } => work.push(*callee),
+                Loc::Fused { locs, .. } => work.extend(locs.iter().copied()),
+                Loc::Tagged { base, .. } => work.push(*base),
+                Loc::File { .. } | Loc::FileRange { .. } | Loc::Name(_) | Loc::Unknown => {}
+            }
+        }
+        self.recorded(loc).is_some()
     }
 
     /// The location of what `loc` names, as the module records it.
@@ -665,6 +712,42 @@ mod tests {
             (diagnostics.error_count(), diagnostics.warning_count()),
             (1, 0)
         );
+    }
+
+    #[test]
+    fn under_a_front_end_the_ir_is_never_printed() {
+        struct Words;
+        impl crate::parser::report::DiagnosticMapper for Words {
+            fn map(
+                &self,
+                _: &crate::parser::report::MapCx<'_>,
+                _: &crate::parser::report::Report,
+            ) -> Option<crate::parser::report::Mapped> {
+                None
+            }
+        }
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        b.func("f")
+            .arg("a", i32)
+            .returns(&[i32])
+            .define(|b, a| b.addi(a[0], a[0]));
+        let built = b.finish().expect("builds");
+        built
+            .ctx
+            .extension::<crate::parser::report::MapperSlot>()
+            .set(Some(Arc::new(Words)));
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let counts = DiagCounts::default();
+        let diagnostics =
+            PassDiagnostics::new(&built.module, &built.ctx, &consumer, &codes, &counts);
+
+        diagnostics.error_at(op_named(&built.module, "arith.addi"), "built, no tokens");
+        let out = capture.take();
+        assert!(out.contains("built, no tokens"), "{out}");
+        assert!(!out.contains("generated-ir") && !out.contains("arith.addi"), "{out}");
     }
 
     #[test]

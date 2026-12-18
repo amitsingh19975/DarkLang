@@ -2810,6 +2810,49 @@ fn loan_conflict_and_slot_take_diagnostics_use_correct_grammar() {
     assert!(!ok && report.contains("cannot be taken out of its slot"), "{report}");
 }
 
+/// A result slot a pass adds (a plain pointer, no mode): returning a buffer stores it there, which is not a loan the
+/// slot held before, so the reads of the buffer ahead of that store are no conflict.
+#[test]
+fn a_result_slot_with_no_mode_holds_nothing_before_its_store() {
+    ok("func.func private @len(%m: memref<?xi8> {borrow}) -> index {\n \
+        %c0 = arith.constant 0 : index\n \
+        %n = memref.dim %m, %c0 : memref<?xi8>\n \
+        func.return %n : index\n}\n\
+        func.func @f(%buf: memref<?xi8> {mut}, %slot: !llvm.ptr) {\n \
+        %n = func.call @len(%buf) : (memref<?xi8>) -> (index)\n \
+        llvm.store %buf, %slot : memref<?xi8>, !llvm.ptr\n \
+        func.return\n}");
+}
+
+/// A store over a slot replaces the view it held: the first buffer may be written while the slot views the second. Where
+/// only one path replaced it, both are still held.
+#[test]
+fn a_view_stored_over_another_releases_the_first_buffer() {
+    const V: &str = "memref<2xi32, strided<[1], offset: ?>>";
+    let f = |replace: &str| {
+        format!(
+            "func.func @f(%x: memref<4xi32> {{mut}}, %y: memref<4xi32> {{mut}}, %c: i1) -> i32 {{\n \
+             %c0 = arith.constant 0 : index\n \
+             %one = arith.constant 1 : i32\n \
+             %slot = memref.alloca() : memref<{V}>\n \
+             %v = memref.subview %x[0][2][1] : memref<4xi32> to {V}\n \
+             memref.store %v, %slot[] : memref<{V}>\n \
+             %w = memref.subview %y[0][2][1] : memref<4xi32> to {V}\n \
+             {replace}\n \
+             memref.store %one, %x[%c0] : memref<4xi32>\n \
+             %b = memref.load %slot[] : memref<{V}>\n \
+             %r = memref.load %b[%c0] : {V}\n \
+             func.return %r : i32\n}}"
+        )
+    };
+    ok(&f(&format!("memref.store %w, %slot[] : memref<{V}>")));
+    fails(&f(""), "E176");
+    fails(
+        &f(&format!("cf.cond_br %c, ^set, ^done\n ^set:\n memref.store %w, %slot[] : memref<{V}>\n cf.br ^done\n ^done:")),
+        "E176",
+    );
+}
+
 /// A local slot reassigned (`v = r.view()`): the store replaces the view it held, so writing the buffer before the new
 /// view is stored is no conflict. Reading the old view back through the slot after the write still is.
 #[test]

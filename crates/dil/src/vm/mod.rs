@@ -3302,7 +3302,8 @@ fn standard_pass_registry() -> &'static PassRegistry {
 
 /// Runs the passes of `pipeline` on a module, in place.
 fn run_passes(ctx: &Arc<Context>, module: &mut Module, pipeline: &str) -> Result<(), String> {
-    let capture = StringConsumer::new();
+    // what fails here is printed by the caller: colored when it goes to a terminal
+    let capture = StringConsumer::for_stderr();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let codes = dark_lang_diagnostics::code_registry();
     let pipeline = Pipeline::parse(pipeline, standard_pass_registry()).map_err(|e| format!("{e}"))?;

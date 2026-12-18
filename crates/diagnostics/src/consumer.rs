@@ -259,6 +259,8 @@ impl Consumer for StreamConsumer {
 pub struct StringConsumer {
     buf: std::sync::Mutex<Vec<u8>>,
     config: RendererConfig,
+    /// Keep the ANSI colors in what is taken, for text that goes on to a terminal.
+    color: bool,
 }
 
 impl StringConsumer {
@@ -270,6 +272,18 @@ impl StringConsumer {
         Arc::new(Self {
             buf: std::sync::Mutex::new(Vec::new()),
             config: config.normalized(),
+            color: false,
+        })
+    }
+
+    /// A capture whose text is going to be printed on stderr: colored when stderr is a terminal (and `NO_COLOR` is not
+    /// set), plain otherwise, so a program run under a pipe or a test sees no escape codes.
+    pub fn for_stderr() -> Arc<Self> {
+        let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        Arc::new(Self {
+            buf: std::sync::Mutex::new(Vec::new()),
+            config: RendererConfig::default().normalized(),
+            color,
         })
     }
 
@@ -289,8 +303,8 @@ impl Consumer for StringConsumer {
     fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
         let mut term = Terminal::with_config(&self.config);
         render_diagnostic(&mut term, d)?;
-        // Flush to a no-color buffer → plain text
-        let mut buf_writer = termcolor::Buffer::no_color();
+        // plain text, or ANSI colors when the capture is for a terminal
+        let mut buf_writer = if self.color { termcolor::Buffer::ansi() } else { termcolor::Buffer::no_color() };
         term.flush(&mut buf_writer)?;
         let mut guard = self.buf.lock().expect("lock");
         guard.extend_from_slice(buf_writer.as_slice());

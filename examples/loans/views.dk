@@ -1,0 +1,77 @@
+//! Views of a fixed array and when a write is allowed (`crates/dil/src/doc/loans.md`).
+//!
+//! `v := a.asSlice()` is a loan of `a`: it lasts while `v` may still be read, found by following control flow, not
+//! until the end of the block.
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/loans/views.dk --run main
+
+use std.io.{ println }
+
+/// The loan ends at the view's last read, so the array may be written after it.
+lastRead :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    v := a.asSlice()
+    first := v[0]
+    a[0] = 10
+    return first + a[0]
+}
+
+/// Two shared views of one array read side by side.
+twoViews :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    head := a.asSlice()
+    again := a.asSlice()
+    return head[0] + again[3]
+}
+
+/// A view moved to another array stops borrowing the first one.
+rebound :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    b: [4]i64 = [5, 6, 7, 8]
+    v := a.asSlice()
+    before := v[0]
+    v = b.asSlice()
+    a[0] = 100
+    return before + v[0] + a[0]
+}
+
+// Each of these is refused (E176). Uncomment one to see the report.
+//
+// // `a` is written while `v` is still read afterwards.
+writeUnderView :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    v := a.asSlice()
+    a[0] = 9
+    return v[0]
+}
+//
+// // The loop reads `v` again on its next turn, so the write inside it is under a live loan.
+// writeInLoop :: fn() -> i64 {
+//     a: [4]i64 = [1, 2, 3, 4]
+//     v := a.asSlice()
+//     total := 0i64
+//     for i in 0i64..3 {
+//         total += v[0]
+//         a[1] = i
+//     }
+//     return total
+// }
+//
+// // On one path `v` still views `a`, which is enough.
+// oneWay :: fn() -> i64 {
+//     a: [4]i64 = [1, 2, 3, 4]
+//     b: [4]i64 = [5, 6, 7, 8]
+//     v := a.asSlice()
+//     if a[0] > 0 {
+//         v = b.asSlice()
+//     }
+//     a[0] = 9
+//     return v[0]
+// }
+
+main :: fn() -> i32 {
+    writeUnderView()
+    println(f"last read {lastRead()}, two views {twoViews()}, rebound {rebound()}")
+    return 0
+}

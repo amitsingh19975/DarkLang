@@ -1472,8 +1472,16 @@ impl Checks<'_> {
         }
 
         for (v, held) in &loans {
-            if module.block(entry).args.contains(v) && held.iter().all(|(k, _)| k.starts_with('@'))
-            {
+            // only memory a caller lends (`inout`, `in`) can arrive holding a view. An `out` parameter is
+            // uninitialized, and a pointer with no mode (the result slot a pass adds) promises nothing: each holds a
+            // view only from where one is stored in it
+            let lent = module
+                .block(entry)
+                .args
+                .iter()
+                .position(|a| a == v)
+                .is_some_and(|i| matches!(sig.params.get(i), Some(Some(Mode::Mut | Mode::Borrow))));
+            if lent && held.iter().all(|(k, _)| k.starts_with('@')) {
                 start
                     .holding
                     .insert(*v, held.iter().map(|(_, l)| l.clone()).collect());

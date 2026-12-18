@@ -1138,6 +1138,11 @@ impl Env<'_, '_> {
             },
         };
         {
+            // a store over a whole slot of this function (`v = b.asSlice()`) replaces the views it held: from here it
+            // is a view of the new one only (where paths meet, both are still held)
+            if slot.local && operands.len() == 2 && container == slot.root {
+                st.holding.remove(&slot.root);
+            }
             let mine = st.holding.entry(slot.root).or_default();
             for l in brought {
                 if !mine.contains(&l) {

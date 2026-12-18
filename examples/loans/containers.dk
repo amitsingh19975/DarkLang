@@ -1,0 +1,42 @@
+//! Loans of a growable container: `push` may move the buffer, so a view made before it can't be read after it.
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/loans/containers.dk --run main
+
+use std.io.{ println }
+use std.collections.{ Vec }
+
+/// Read through the view, grow the vector, then take a new view.
+viewAgain :: fn() -> i64 {
+    items := Vec(i64).new()
+    items.push(1)
+    view := items.asSlice()
+    first := view[0]
+    items.push(2)
+    view = items.asSlice()
+    return first + view[1]
+}
+
+/// Copying the value out ends the loan at once.
+copyOut :: fn() -> i64 {
+    items := Vec(i64).new()
+    items.push(40)
+    last := items.asSlice()[0]
+    items.push(2)
+    return last + items[1]
+}
+
+// Refused (E324): `view` points into the buffer `push` may free. Uncomment to see the report.
+//
+// grownUnderView :: fn() -> i64 {
+//     items := Vec(i64).new()
+//     items.push(1)
+//     view := items.asSlice()
+//     items.push(2)
+//     return view[0]
+// }
+
+main :: fn() -> i32 {
+    println(f"view again {viewAgain()}, copy out {copyOut()}")
+    return 0
+}

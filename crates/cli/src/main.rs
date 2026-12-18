@@ -1641,7 +1641,12 @@ fn run_frontend(args: &Args) {
         memory.apply(&vm);
         let t_vm_load = std::time::Instant::now();
         if let Err(e) = vm.add_built_named(&lowered.built, name) {
-            eprintln!("error: the lowered program doesn't load:\n{e}");
+            // the checks' own diagnostics are printed as they are; anything else gets a line to say what failed
+            if e.contains("error[") {
+                eprint!("{e}");
+            } else {
+                eprintln!("error: the lowered program doesn't load:\n{e}");
+            }
             std::process::exit(1);
         }
         let t_vm_loaded = std::time::Instant::now();

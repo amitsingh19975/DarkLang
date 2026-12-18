@@ -16,46 +16,21 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
         let mut mapped = match &report.kind {
             Kind::LoanConflict {
                 value,
-                holder,
                 exclusive,
                 access,
+                ..
             } => {
-                let target = describe_value(cx, *value);
-                let borrower = describe_value(cx, *holder);
-                let loan = if *exclusive {
-                    "an exclusive"
-                } else {
-                    "a read-only"
-                };
-                let (t_msg, h_msg, h_help, t_help) = match (target.as_deref(), borrower.as_deref()) {
-                    (Some(t), Some(h)) => (t.to_owned(), h.to_owned(), h.to_owned(), t.to_owned()),
-                    (Some(t), None) => (
-                        t.to_owned(),
-                        "a borrow".to_owned(),
-                        "the borrow".to_owned(),
-                        t.to_owned(),
-                    ),
-                    (None, Some(h)) => (
-                        "this value".to_owned(),
-                        h.to_owned(),
-                        h.to_owned(),
-                        "this value".to_owned(),
-                    ),
-                    (None, None) => (
-                        "this value".to_owned(),
-                        "an existing borrow".to_owned(),
-                        "that borrow".to_owned(),
-                        "this value".to_owned(),
-                    ),
+                // Rust's shape: what cannot be done, then the borrow, the access and the later use, each at its place
+                let target = describe_value(cx, *value).unwrap_or_else(|| "this value".to_owned());
+                let borrowed = if *exclusive { "mutably borrowed" } else { "borrowed" };
+                let verb = match *access {
+                    "written" => "assign to",
+                    "moved" => "move out of",
+                    _ => "use",
                 };
                 Mapped {
                     code: Some("E176"),
-                    message: format!(
-                        "{t_msg} is {access} while {h_msg} still holds {loan} borrow of it"
-                    ),
-                    helps: vec![format!(
-                        "{h_help} borrows from {t_help} and is used again after this, so the borrow is still active\nfinish using {h_help} first, or borrow again after this"
-                    )],
+                    message: format!("cannot {verb} {target} because it is {borrowed}"),
                     ..Mapped::default()
                 }
             }
@@ -306,9 +281,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
 
         for (role, loc) in &report.labels {
             let (tone, text) = match role {
-                Role::Origin { value, origin } => {
-                    (Tone::Note, dark_origin_text(cx, *value, origin))
-                }
+                Role::Origin { value, origin } => match &report.kind {
+                    Kind::LoanConflict { .. } => (Tone::Note, "borrow occurs here".to_owned()),
+                    _ => (Tone::Note, dark_origin_text(cx, *value, origin)),
+                },
                 Role::Moved { value, action } => {
                     let v = value_or(cx, *value, "this value");
                     (Tone::Moved, format!("{v} moved here: {}", dark_action_how(cx, action).0))
@@ -321,10 +297,13 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     let v = value_or(cx, *value, "this value");
                     (Tone::Note, format!("{v} is passed here as an exclusive argument"))
                 }
-                Role::StillUsed { value } => {
-                    let v = value_or(cx, *value, "this borrow");
-                    (Tone::Note, format!("{v} is used here, so the borrow is still active"))
-                }
+                Role::StillUsed { value } => match report.kind {
+                    Kind::LoanConflict { .. } => (Tone::Note, "borrow later used here".to_owned()),
+                    _ => {
+                        let v = value_or(cx, *value, "this borrow");
+                        (Tone::Note, format!("{v} is used here, so the borrow is still active"))
+                    }
+                },
                 Role::Given { value } => {
                     let v = value_or(cx, *value, "this value");
                     let text = match report.kind {
@@ -379,7 +358,8 @@ fn describe_value_depth(cx: &MapCx<'_>, v: ValueId, depth: u8) -> Option<String>
     }
     let clean = |s: String| -> Option<String> {
         let trimmed = strip_assignment_rhs(s.trim());
-        if trimmed.is_empty() || trimmed.contains('\n') || trimmed.len() > 48 {
+        // a brace means the location is a whole body (`fn() -> i64 {`), not an expression that names the value
+        if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('{') || trimmed.len() > 48 {
             None
         } else {
             Some(format!("`{trimmed}`"))

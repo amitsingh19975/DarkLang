@@ -681,7 +681,9 @@ impl LoanScan<'_, '_> {
                     },
                     loc,
                 );
-                match origin.get(&holder) {
+                // a view made by an op is shown where that op is (`a.asSlice()`), not where its variable was declared
+                let made_here = matches!(module.value(holder).def, crate::parser::ir::value::ValueDef::OpResult { .. });
+                match origin.get(&holder).filter(|_| !made_here) {
                     Some((l, why)) => r.labels.push((
                         rep::Role::Origin {
                             value: holder,
@@ -708,7 +710,16 @@ impl LoanScan<'_, '_> {
                 if let Some(l) = after {
                     r.labels.push((rep::Role::StillUsed { value: holder }, l));
                 }
-                found.push(r);
+                // one report for an access site: `a[0] = 1` is an access of `a` and of `a[0]`, and says it once
+                let duplicate = found.iter().any(|f| {
+                    matches!(f.kind, rep::Kind::LoanConflict { .. })
+                        && matches!((f.primary, r.primary),
+                            (PassLoc::Operand { op: x, .. }, PassLoc::Operand { op: y, .. })
+                                if x == y || module.op(x).loc == module.op(y).loc)
+                });
+                if !duplicate {
+                    found.push(r);
+                }
             }
         }
     }

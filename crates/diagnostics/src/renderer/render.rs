@@ -1450,12 +1450,19 @@ fn resolve_body_layout(cfg: Layout, labels: &[Label], lines: &[Location]) -> Bod
             // Two or more messages, every label alone on its line (the primary counts):
             // each message reads best right beside its own underline.
             let mut per_line_all: HashMap<(ImmutableStr, u32), usize> = HashMap::new();
+            // a primary place and the message written for it are one place, not two
+            let mut seen: Vec<(Option<&str>, usize, usize)> = Vec::new();
             let mut messages = 0usize;
             for label in labels {
                 let Some(span) = label.span() else { continue };
                 if !label.is_primary() && !label.message().is_empty() {
                     messages += 1;
                 }
+                let place = (label.source(), span.start(), span.end());
+                if seen.contains(&place) {
+                    continue;
+                }
+                seen.push(place);
                 let line = lines.iter().find(|line| {
                     label
                         .source()
@@ -1976,6 +1983,17 @@ fn render_tagged(
         return render_figure(term, cursor, positions, strings, source_rows);
     }
 
+    // a place made of several tokens has a marker on each run: its message goes after the whole run
+    let message_x = |tag: &Tag| {
+        let mut end = tag.x + tag.width;
+        loop {
+            let more = tags.iter().find(|t| t.y == tag.y && t.x <= end && t.x + t.width > end);
+            match more {
+                Some(t) => end = t.x + t.width,
+                None => return end,
+            }
+        }
+    };
     for tag in &tags {
         let row = tag.y + 1;
         let style = MessageType::from(tag.marker.level()).style();
@@ -1987,7 +2005,7 @@ fn render_tagged(
             term.render_text(
                 &strings[idx],
                 BBox::new(
-                    Point::new(tag.x + tag.width + 1, row),
+                    Point::new(message_x(tag) + 1, row),
                     Point::new(cursor.content_end as usize, row + 1),
                 ),
                 TextStyle::default(),
