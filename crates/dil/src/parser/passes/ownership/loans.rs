@@ -514,6 +514,14 @@ impl LoanScan<'_, '_> {
                     };
                     for (leaf, l) in loans.get(&u.value).into_iter().flatten() {
                         let Some(from) = self.sig.result_sources(index, leaf) else {
+                            // a result that holds a loan of a parameter (a container made under the context allocator it was given) and
+                            // says nothing about where it comes from: callers would never learn of the loan
+                            if self.params.contains(&l.root)
+                                && matches!(kinds.get(&l.root), Some(Kind::Borrowed | Kind::Exclusive | Kind::Alias))
+                                && self.c.holds_allocator(module.value(u.value).ty, 0)
+                            {
+                                return Some((l.root, "none declared".to_owned()));
+                            }
                             continue;
                         };
                         if let Some(at) = self.params.iter().position(|p| *p == l.root) {
@@ -688,10 +696,10 @@ impl LoanScan<'_, '_> {
                         }
                         true
                     })?;
-                    Some((holder, exclusive))
+                    Some((holder, exclusive, (*first).clone()))
                 })
-                .min_by_key(|(h, _)| module_value_order(module, *h));
-            if let Some((holder, exclusive)) = hit {
+                .min_by_key(|(h, _, _)| module_value_order(module, *h));
+            if let Some((holder, exclusive, first_loan)) = hit {
                 let loc = PassLoc::Operand {
                     op,
                     index: acc.index,
@@ -725,14 +733,19 @@ impl LoanScan<'_, '_> {
                             value: holder,
                             origin: why.clone(),
                         },
-                        stored_at.unwrap_or(*l),
+                        // where it was stored, else where the first value holding the loan was made (the header is the last resort)
+                        stored_at
+                            .or_else(|| self.loan_began(&first_loan, op).map(PassLoc::Op))
+                            .or_else(|| self.made_at(holder, op).map(PassLoc::Op))
+                            .unwrap_or(*l),
                     )),
                     None => r.labels.push((
                         rep::Role::Origin {
                             value: holder,
                             origin: rep::Origin::Holds,
                         },
-                        PassLoc::Value(holder),
+                        // where the loan began: the first op that made a value that holds it (`arena.asDyn(..)`)
+                        self.loan_began(&first_loan, op).or_else(|| self.made_at(holder, op)).map_or(PassLoc::Value(holder), PassLoc::Op),
                     )),
                 }
                 let after = later.iter().find_map(|&o| {
@@ -742,6 +755,24 @@ impl LoanScan<'_, '_> {
                         .iter()
                         .position(|u| u.value == holder)
                         .map(|index| PassLoc::Operand { op: o, index })
+                });
+                // a holder kept in a slot is used through the slot: the next op after the access that reads it
+                let after = after.or_else(|| {
+                    let func = enclosing_func(module, op)?;
+                    let all = crate::parser::ir::walk::ops_under(module, func);
+                    let mut slots: Vec<ValueId> = all
+                        .iter()
+                        .filter(|&&o| matches!(module.get_string(module.op(o).name), "llvm.store" | "memref.store"))
+                        .filter(|&&o| module.op(o).operands.first().is_some_and(|u| u.value == holder))
+                        .filter_map(|&o| module.op(o).operands.get(1).map(|p| place_with(&AHashMap::new(), module, c.ctx, p.value).0))
+                        .collect();
+                    // (the holder may be the slot itself)
+                    slots.push(holder);
+                    // (the ops after the access in the function's order, which goes on into the blocks that follow)
+                    let from = all.iter().position(|&o| o == op).map_or(0, |i| i + 1);
+                    all[from..].iter().find_map(|&o| {
+                        module.op(o).operands.iter().position(|u| slots.contains(&place_with(&AHashMap::new(), module, c.ctx, u.value).0)).map(|index| PassLoc::Operand { op: o, index })
+                    })
                 });
                 // in a loop the use that keeps the loan alive can be above the access, reached on the next round
                 let after = after.or_else(|| {
@@ -798,7 +829,7 @@ fn merged_from(module: &Module, v: ValueId) -> Option<ValueId> {
 fn stored_into(module: &Module, func: OpId, slot: ValueId) -> Option<PassLoc> {
     crate::parser::ir::walk::ops_under(module, func).into_iter().find_map(|op| {
         let d = module.op(op);
-        (module.get_string(d.name) == "memref.store" && d.operands.get(1).is_some_and(|u| u.value == slot))
+        (matches!(module.get_string(d.name), "memref.store" | "llvm.store") && d.operands.get(1).is_some_and(|u| u.value == slot))
             .then_some(PassLoc::Operand { op, index: 0 })
     })
 }
@@ -857,6 +888,36 @@ impl LoanScan<'_, '_> {
                 .map(|u| self.mark_ops(u.value, depth + 1))
                 .unwrap_or_default(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The first op, in the function's order, that made a value holding `loan`: where the borrow began.
+    fn loan_began(&self, loan: &Loan, within: OpId) -> Option<OpId> {
+        let module = self.c.module;
+        // (ops the compiler made for the function as a whole, such as reading the context, carry the function's own place)
+        let func_loc = enclosing_func(module, within).map(|f| module.op(f).loc);
+        ops_under_function(module, within).into_iter().find(|&o| {
+            Some(module.op(o).loc) != func_loc
+                && module
+                .op(o)
+                .results
+                .iter()
+                .any(|(r, _)| self.loans.get(r).is_some_and(|held| held.iter().any(|(_, l)| l == loan)))
+        })
+    }
+
+    /// The op where `holder` came to hold its loan: the op that made it, or for a slot that keeps a view, the first op that finds it held.
+    fn made_at(&self, holder: ValueId, within: OpId) -> Option<OpId> {
+        use crate::parser::ir::value::ValueDef;
+        let module = self.c.module;
+        if self.stored_only.contains(&holder) {
+            return ops_under_function(module, within)
+                .into_iter()
+                .find(|o| self.holding_at.get(o).and_then(|held| held.get(&holder)).is_some_and(|l| !l.is_empty()));
+        }
+        match module.value(holder).def {
+            ValueDef::OpResult { op, .. } => Some(op),
+            _ => None,
         }
     }
 

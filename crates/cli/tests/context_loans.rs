@@ -4,7 +4,11 @@
 use std::process::Command;
 
 fn dark(source: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("dark-context-loans-{}-{}", std::process::id(), source.len()));
+    dark_with(source, &[])
+}
+
+fn dark_with(source: &str, extra: &[&str]) -> String {
+    let dir = std::env::temp_dir().join(format!("dark-context-loans-{}-{}", std::process::id(), source.len() + extra.len()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("main.dk");
     std::fs::write(&file, source).unwrap();
@@ -12,6 +16,7 @@ fn dark(source: &str) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_dark"))
         .arg(&file)
         .args(["--lib-dir", lib, "--run", "main", "--no-jit"])
+        .args(extra)
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -62,6 +67,10 @@ fn a_vec_made_under_an_arena_context_cannot_be_used_after_the_arena_is_reset() {
     let run = |body: &str| dark(&ARENA.replace("%BODY%", body));
     let refused = run("context.allocator = arena.asDyn(Allocator)\n    v := Vec(i64).new()\n    v.push(7)\n    arena.reset()\n    n := v.len()");
     assert!(refused.contains("E176"), "{refused}");
+    // the labels point at the borrow and at the use, not at the function header
+    assert!(refused.contains("context.allocator = arena.asDyn(Allocator)"), "{refused}");
+    assert!(refused.contains("v.len()"), "{refused}");
+    assert!(!refused.contains("main :: fn"), "{refused}");
     // not used after the reset
     let fine = run("context.allocator = arena.asDyn(Allocator)\n    v := Vec(i64).new()\n    v.push(7)\n    n := v.len()\n    arena.reset()");
     assert!(!fine.contains("E176"), "{fine}");
@@ -81,4 +90,85 @@ fn a_container_made_inside_a_scope_cannot_come_out_of_it() {
     // the container does not: it holds the loan of the temp allocator, which the scope rewinds
     let leaked = run("v := myScope({ ||\n        x := Vec(i64).new()\n        x.push(1)\n        x\n    })\n    n := v.len()");
     assert!(leaked.contains("E176") || leaked.contains("E181"), "{leaked}");
+    // a release build is checked too (the optimizer would inline the scope away before anything looked)
+    let release = dark_with(&SCOPE.replace("%BODY%", "v := myScope({ ||\n        x := Vec(i64).new()\n        x.push(1)\n        x\n    })\n    n := v.len()"), &["--release"]);
+    assert!(release.contains("E176") || release.contains("E181"), "{release}");
+    let plain = dark_with(&SCOPE.replace("%BODY%", "n := myScope({ ||\n        x := Vec(i64).new()\n        x.push(1)\n        x.len()\n    })"), &["--release"]);
+    assert!(!plain.contains("E176") && !plain.contains("E181"), "{plain}");
+}
+
+const LOOP: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+
+main :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    v := a.asSlice()
+    i := 0usize
+    s: i64 = 0
+    while i < 3usize {
+%BODY%
+        i = i + 1usize
+    }
+    return s
+}
+";
+
+#[test]
+fn a_loan_is_held_across_the_back_edge_of_a_loop() {
+    let run = |body: &str| dark(&LOOP.replace("%BODY%", body));
+    // written after the read: the read is reached again on the next round
+    let after = run("        s = s + v[0]\n        a[0] = 100");
+    assert!(after.contains("E176"), "{after}");
+    // written before the read
+    let before = run("        a[0] = 100\n        s = s + v[0]");
+    assert!(before.contains("E176"), "{before}");
+    // written on one path only
+    let some = run("        if i == 2usize {\n            a[0] = 100\n        }\n        s = s + v[0]");
+    assert!(some.contains("E176"), "{some}");
+    // the view is made again after the write: the old one is not read any more
+    let renewed = run("        s = s + v[0]\n        a[0] = 100\n        v = a.asSlice()");
+    assert!(!renewed.contains("E176"), "{renewed}");
+    // a view made and dropped inside the body
+    let inside = run("        w := a.asSlice()\n        s = s + w[0]\n        a[0] = 100");
+    assert!(!inside.contains("E176"), "{inside}");
+}
+
+const MAKE: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator }
+use std.arena.{ Arena }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+
+%ATTR%make :: fn(arena: mut Arena) -> Vec(i64) {
+    context.allocator = arena.asDyn(Allocator)
+    v := Vec(i64).new()
+    v.push(7)
+    return v
+}
+
+main :: fn() -> i32 {
+    arena := Arena.new()
+    v := make(arena)
+    %USE%
+    return 0
+}
+";
+
+#[test]
+fn a_container_made_under_a_context_set_in_a_callee_carries_the_loan_out() {
+    // returned with nothing said about where it comes from: callers would never learn of the loan
+    let undeclared = dark(&MAKE.replace("%ATTR%", "").replace("%USE%", "n := v.len()"));
+    assert!(undeclared.contains("E178"), "{undeclared}");
+    // declared: the caller holds the arena while the container is used
+    let declared = |use_: &str| dark(&MAKE.replace("%ATTR%", "@borrows(arena)\n").replace("%USE%", use_));
+    let reset_first = declared("arena.reset()\n    n := v.len()");
+    assert!(reset_first.contains("E176"), "{reset_first}");
+    let reset_last = declared("n := v.len()\n    arena.reset()");
+    assert!(!reset_last.contains("E176") && !reset_last.contains("E178"), "{reset_last}");
 }

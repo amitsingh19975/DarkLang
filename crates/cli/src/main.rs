@@ -1551,6 +1551,25 @@ fn run_frontend(args: &Args) {
             }
         }
         if args.release {
+            // a debug run is checked once more when it is loaded, after `rls` has written results straight into their slots (what some
+            // of the checks read a returned view from); a release build is optimized first, so it is checked that way here, before
+            // the optimizer inlines the functions the checks are about
+            {
+                let mut registry = PassRegistry::new();
+                register_standard(&mut registry);
+                let pipeline = Pipeline::parse("rls, verify-structure, verify-types, ownership, specialize, ownership-instances", &registry)
+                    .expect("valid check pipeline");
+                let mut manager = PassManager::new();
+                manager.set_pipeline(pipeline).keep_going(true);
+                let codes = dark_lang_diagnostics::code_registry();
+                let err_consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);
+                if manager
+                    .run(&lowered.built.ctx, &mut lowered.built.module, &err_consumer, &codes)
+                    .is_err()
+                {
+                    std::process::exit(1);
+                }
+            }
             let mut registry = PassRegistry::new();
             register_standard(&mut registry);
             let pipeline = Pipeline::parse(dark_lang_dil::parser::passes::OPT, &registry)

@@ -212,9 +212,26 @@ Details that matter: `dynData` / `dynVTable` are `@borrows(self)` (an upcast bui
 loans; a slot load uses the last store in its block; a `dyn.call`'s own receiver operands are not another party; and a method is an access to
 the object behind its handle only when it ends loans (`@loans(end..)`), so `alloc` / `resize` through a handle are the handle's own business.
 
-**Still open:** in `--release` the front end inlines before the check, so the closure case is not seen there (a debug build checks it); a
-function that stores the context it was given into the result of another call it makes (the callee's body is not summarized); and loops (the
-order of stores and calls is textual). `x = f(x)`: a store's own stored value is not held across it.
+**Release builds are checked too.** `--release` runs `rls, verify-structure, verify-types, ownership, specialize, ownership-instances` on the
+module as lowered, before the optimizer inlines anything (the same checks a debug run does at load), so the closure case is refused there as
+well. Test `a_container_made_inside_a_scope_cannot_come_out_of_it`.
+
+**A callee that sets the context itself.** A container made under `context.allocator = arena.asDyn(..)` inside a function, and returned
+(`Vec(i64)` holds the allocator handle), holds the loan of the `arena` parameter. A result that holds an allocator and a loan of a lent
+parameter must say so: with nothing declared it is E178 ("none declared"), with `@borrows(arena)` the caller holds `arena` while the result
+is used. Only results whose type holds an allocator are checked this way (a slice result with no declared sources stays unchecked). Test
+`a_container_made_under_a_context_set_in_a_callee_carries_the_loan_out`.
+
+**Loops.** The scan is in program order, and a use above the access in the loop body counts (the next round reaches it): reads before or after
+the write, a write on one path only, a view made again after the write and a view made and dropped inside the body are all right. Test
+`a_loan_is_held_across_the_back_edge_of_a_loop`.
+
+**Error labels.** "borrow occurs here" points at the op that made the first value holding the loan (`arena.asDyn(Allocator)`, not the function
+header: ops the compiler makes for the whole function carry the function's place and are skipped), "borrow later used here" at the next op that
+reads the holder or the slot it was stored in.
+
+**Still open:** `Arena.rewind/reset` with `since` needs allocations that borrow (`Allocator.alloc` returns an owned `move []u8`), and
+`@invariant` is not yet lowered through `assume`. `x = f(x)`: a store's own stored value is not held across it.
 
 ### The program is checked as lowered
 
