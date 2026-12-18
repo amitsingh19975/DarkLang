@@ -5990,7 +5990,36 @@ impl<'a> FnCx<'a> {
                             };
                             self.place_ptr(lw, b, source, at, &p)?
                         };
-                        let fptr = self.gep_field_offset(b, at, base_ptr, self.concrete(*root_ty), &[fields[j]])?;
+                        // a field of a bit-packed record has no address: read it out of the whole record, and give a closure that takes it by
+                        // pointer a copy (it cannot write it back: `inout` of a packed field stays unsupported)
+                        let root_concrete = self.concrete(*root_ty);
+                        if let Some((_, h, _)) = self.record(root_concrete)
+                            && h.repr.contains(&self.s.common.packed)
+                        {
+                            if matches!(mode, crate::types::header::Mode::Inout | crate::types::header::Mode::Out) {
+                                return Err(self.not_yet(at, "a write to a field of a packed record in a `#for`"));
+                            }
+                            let record_ir = self
+                                .ir(lw, at, root_concrete)?
+                                .ok_or_else(|| self.not_yet(at, "a packed record of no run-time value"))?;
+                            let whole = b.op("llvm.load").operand(base_ptr).result(record_ir).build()[0];
+                            let value = b.struct_extract(whole, self.s.stores.identifiers().get(fields[j]));
+                            if by_ptr {
+                                let one = b.const_int(b.i64(), 1);
+                                let slot = b
+                                    .op("llvm.alloca")
+                                    .operand(one)
+                                    .attr("elem_type", Attr::ty(ir_ty))
+                                    .result(ptr_ty)
+                                    .build()[0];
+                                b.op("llvm.store").operand(value).operand(slot).build();
+                                operands.push(slot);
+                            } else {
+                                operands.push(value);
+                            }
+                            continue;
+                        }
+                        let fptr = self.gep_field_offset(b, at, base_ptr, root_concrete, &[fields[j]])?;
                         if by_ptr {
                             operands.push(fptr);
                         } else {

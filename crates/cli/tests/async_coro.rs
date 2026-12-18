@@ -216,12 +216,12 @@ Queue :: struct {
 
 extend Queue {
     dequeue :: fn(inout self) -> Option(Ptr(u8)) {
-        if self.readyHead >= self.ready.len() {
+        rest := self.ready.asSlice()
+        self.ready.clear()
+        if self.readyHead >= rest.len() {
             return .none
         }
-        t := self.ready[self.readyHead]
-        self.readyHead += 1usize
-        return .some(t)
+        return .some(rest[self.readyHead])
     }
 }
 
@@ -251,12 +251,8 @@ main :: fn() -> i32 {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("E176"), "expected E176 in stderr:\n{stderr}");
     assert!(
-        stderr.contains("`self.readyHead`"),
-        "expected Dark source name `self.readyHead` in stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("`self.ready[self.readyHead]`"),
-        "expected Dark source name `self.ready[self.readyHead]` in stderr:\n{stderr}"
+        stderr.contains("cannot call `clear` on `self`") && stderr.contains("self.ready.asSlice()"),
+        "expected the call and the borrow named in Dark source terms in stderr:\n{stderr}"
     );
     assert!(
         !stderr.contains("{borrow}") && !stderr.contains("@__$") && !stderr.contains("%"),

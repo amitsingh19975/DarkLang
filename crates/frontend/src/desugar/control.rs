@@ -83,7 +83,15 @@ impl<'a> Desugarer<'a> {
                 match self.side.known(arm.1) {
                     Some(false) => {}
                     Some(true) => {
-                        otherwise = Some(wrap_arm(self, arm.2, arm.0)?);
+                        // a condition that binds names (`x is .some(a)`) is still desugared and still guards the body: the body reads what it
+                        // binds, and the names are set only where the test holds (a statement `if`; one with a value keeps the plain body)
+                        if ty == unit && has_binding(t, arm.1) {
+                            let cond = self.expr(arm.1)?;
+                            let then = wrap_arm(self, arm.2, arm.0)?;
+                            otherwise = Some(self.node(Kind::If { cond, then, otherwise: None }, ty, arm.0));
+                        } else {
+                            otherwise = Some(wrap_arm(self, arm.2, arm.0)?);
+                        }
                         decided = true;
                         break;
                     }
@@ -1019,4 +1027,9 @@ impl<'a> Desugarer<'a> {
         self.in_reduce = saved;
         res
     }
+}
+
+/// Whether `n` declares a name in a pattern (`x is .some(a)`).
+fn has_binding(t: &crate::syntax::Tree, n: NodeId) -> bool {
+    t.kind(n) == K::PatBind || t.nodes(n).any(|c| has_binding(t, c))
 }

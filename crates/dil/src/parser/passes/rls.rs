@@ -762,6 +762,7 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
             let nocapture_k = ed.module().attr_key("nocapture");
             let nonnull_k = ed.module().attr_key("nonnull");
             let noundef_k = ed.module().attr_key("noundef");
+            let slot_k = ed.module().attr_key("result_slot");
             let unit_v = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
             new_list.push(AttrValue::Dict(
                 vec![
@@ -770,6 +771,8 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
                     (nocapture_k, unit_v),
                     (nonnull_k, unit_v),
                     (noundef_k, unit_v),
+                    // the ownership pass reads this parameter as one written by the callee (`out`)
+                    (slot_k, unit_v),
                 ],
                 TokenSpanIndex::INVALID,
             ));

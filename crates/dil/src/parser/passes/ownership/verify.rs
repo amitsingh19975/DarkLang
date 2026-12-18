@@ -205,6 +205,7 @@ impl Pass for OwnershipVerifyPass {
             if regional
                 || keeps_loans
                 || end_since.is_some()
+                || params.iter().any(|d| d.result_slot)
                 || !may_overlap.is_empty()
                 || !no_resize.is_empty()
                 || params
@@ -254,6 +255,7 @@ impl Pass for OwnershipVerifyPass {
                         may_overlap,
                         no_resize,
                         end_since,
+                        result_slot: params.iter().map(|d| d.result_slot).collect(),
                         param_paths: params.into_iter().map(|d| d.paths).collect(),
                         result_paths: results.into_iter().map(|d| d.paths).collect(),
                     },

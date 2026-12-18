@@ -140,7 +140,7 @@ fn the_start_example_adds_two_numbers_or_says_what_is_wrong() {
     let binary = b.build("sum", &source, None).unwrap();
     // (the example may print what it was given first: the sum is its last line)
     let (status, said, errors) = b.run(&binary, &["12", "30"]);
-    assert!(status == 0 && said.ends_with("sum: 42\n") && errors.is_empty(), "{status} {said} {errors}");
+    assert!(status == 0 && said.ends_with("sum: 12 + 30 = 42\n") && errors.is_empty(), "{status} {said} {errors}");
     assert_eq!(b.run(&binary, &["12"]).2, "error: give two whole numbers to add\n");
     assert_eq!(b.run(&binary, &["12", "x"]).2, "error: an argument is not a whole number\n");
 }

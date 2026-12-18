@@ -140,6 +140,8 @@ impl Env<'_, '_> {
                             exclusive.push((i, v));
                             Role::Write
                         }
+                        // the slot `rls` added for the callee's result: written, though it is no argument lent for the call
+                        None if sig.is_some_and(|s| s.result_slot.get(i) == Some(&true)) => Role::Write,
                         Some(Mode::Borrow) | None => Role::Read,
                         Some(Mode::Alias) => Role::Touch,
                     };

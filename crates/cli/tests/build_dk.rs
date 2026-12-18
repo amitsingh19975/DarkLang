@@ -15,7 +15,13 @@ fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn dark(root: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_dark")).args(args).current_dir(root).output().unwrap();
+    // each project has its own global cache directory: a test is cold whatever earlier runs on the machine cached
+    let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .args(args)
+        .current_dir(root)
+        .env("DARK_CACHE_DIR", root.join(".dark-cache"))
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
 }
 
@@ -1066,11 +1072,11 @@ cacheSmoke :: fn() {
     )
     .unwrap();
 
-    // 1. Cold `dark run` populates Level 2 (`build/.runner/build.dil`) and Level 1 (`build/.cache/*.hash`).
+    // 1. Cold `dark run` populates Level 2 (`build/.runner/build.dilb`, the binary DIL; `build.dil` text only when it cannot be encoded) and Level 1 (`build/.cache/*.hash`).
     let r1 = dark(&dir, &["run"]);
     assert!(r1.contains("CACHE=v1"), "expected v1 output, got:\n{r1}");
     assert!(
-        dir.join("build/.runner/build.dil").is_file(),
+        dir.join("build/.runner/build.dilb").is_file() || dir.join("build/.runner/build.dil").is_file(),
         "expected Level 2 runner DIL cache to be written"
     );
     let bin_name = dir.file_name().unwrap().to_str().unwrap().to_owned();
@@ -1413,7 +1419,8 @@ use std.semver.{ Version, VersionReq }
 use pkg_a.{ A_VER }
 use pkg_b.{ B_VER }
 
-optCheck :: fn(x: str) -> Option(str) from(x) {
+@borrows(x)
+optCheck :: fn(x: str) -> Option(str) {
     res: Option(str) = if !x.isEmpty() {
         if x == "bad" {
             return .none

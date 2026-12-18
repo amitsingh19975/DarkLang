@@ -93,6 +93,8 @@ pub(super) struct Sig {
     pub(super) no_resize: Vec<usize>,
     /// `loans = "end"` with `loans_since = "k"` (`@loans(end, since = m)`): parameter `k` is a mark; the call ends only the loans made after it.
     pub(super) end_since: Option<usize>,
+    /// For each parameter: it is a result slot `rls` added (written by the callee, with no mode).
+    pub(super) result_slot: Vec<bool>,
 }
 
 /// The regions that name the leaf `leaf`: the most specific field that names it, else the whole.
@@ -169,6 +171,8 @@ pub(super) struct Declared {
     pub(super) holds: Vec<String>,
     /// `holds = {f = ["a"], g = ["b"]}`: the views in the field `f` are views of a, those in `g` of b.
     pub(super) holds_paths: Vec<(String, Vec<String>)>,
+    /// `result_slot`: the pointer `rls` added for the callee to write its result into.
+    pub(super) result_slot: bool,
 }
 
 /// The mode a dictionary names, or why it names several for the whole.
@@ -234,6 +238,8 @@ pub(super) fn declared_of(
             }
         }
     }
+    // the result slot `rls` adds to a function is written by the callee: that initializes it, but it is no argument lent for the call
+    found.result_slot = items.iter().any(|(k, _)| module.get_string(*k) == "result_slot");
     Ok(found)
 }
 
