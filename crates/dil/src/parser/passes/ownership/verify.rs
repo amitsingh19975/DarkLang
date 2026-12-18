@@ -12,6 +12,16 @@ pub(super) struct Checks<'a> {
     pub(super) explain: Option<std::cell::RefCell<String>>,
     /// Which parameters each function stores into memory another parameter is, as it is asked for.
     pub(super) summaries: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<Vec<(usize, usize)>>>>,
+    /// The blocks of each function that promise not to resize a local (`no_resize_in`), as it is asked for.
+    pub(super) no_resize_blocks: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<Vec<NoResizeBlock>>>>,
+}
+
+/// `@contract(no_resize(a)) unsafe { }` in a function: the local `name`, and the tokens `first..=last` of buffer `source` the block covers.
+pub(super) struct NoResizeBlock {
+    pub(super) name: String,
+    pub(super) source: u32,
+    pub(super) first: u32,
+    pub(super) last: u32,
 }
 
 impl Pass for OwnershipVerifyPass {
@@ -247,6 +257,7 @@ impl Pass for OwnershipVerifyPass {
             leaks: self.leaks,
             explain: self.explain.then(std::cell::RefCell::default),
             summaries: Default::default(),
+            no_resize_blocks: Default::default(),
         };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances
         let wanted: AHashSet<OpId> = if self.instances {

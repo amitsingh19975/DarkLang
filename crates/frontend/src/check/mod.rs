@@ -1154,7 +1154,17 @@ impl Walk {
                     }
                 }
                 K::Unsafe | K::Scoped | K::Defer => {
-                    let inner = tree.child(n, 0);
+                    // `@contract(..) unsafe { }`: the attributes are read when the function is lowered, not checked as code
+                    fn skip_all(tree: &Tree, side: &mut Side, n: NodeId) {
+                        side.set(n, NodeState::Skipped, None);
+                        for c in tree.nodes(n) {
+                            skip_all(tree, side, c);
+                        }
+                    }
+                    for c in tree.nodes(n).filter(|&c| tree.kind(c) == K::Attrs) {
+                        skip_all(tree, side, c);
+                    }
+                    let inner = tree.contained(n);
                     if tree.kind(inner) == K::Block {
                         structural_blocks.insert(inner);
                     }

@@ -2139,7 +2139,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Unsafe | K::Scoped => {
-                let inner = t.child(n, 0);
+                let inner = t.contained(n);
                 if t.kind(inner) == K::Block {
                     let u_yields = self.side.ty(n).is_some_and(|ty| {
                         ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()
@@ -6018,7 +6018,7 @@ impl<'a> LinearInstChecker<'a> {
             }
             K::Form => self.walk_form(n, state, linear),
             K::Unsafe | K::Scoped => {
-                let inner = t.child(n, 0);
+                let inner = t.contained(n);
                 if t.kind(inner) == K::Block {
                     let u_yields = self.expr_ty(n).is_some_and(|ty| {
                         ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()

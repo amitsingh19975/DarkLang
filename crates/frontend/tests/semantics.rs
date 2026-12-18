@@ -416,3 +416,36 @@ fn assume_is_an_assert_with_safety_checks_and_a_fact_without() {
     let body = &rest[..rest[1..].find("\nfunc.func ").map(|i| i + 1).unwrap_or(rest.len())];
     assert!(!body.contains("cf.cond_br"), "{body}");
 }
+
+#[test]
+fn a_block_that_promises_no_resize_keeps_the_views_of_that_local() {
+    let src = |promise: &str, outside: &str| {
+        format!(
+            "
+use std.core.base
+use std.core.ops
+use std.core.index
+
+main :: fn() -> i64 {{
+    a: [4]i64 = [1, 2, 3, 4]
+    b: [4]i64 = [5, 6, 7, 8]
+    v := a.asSlice()
+    {promise} unsafe {{
+        a[0] = 9
+    }}
+    {outside}
+    return v[0] + b[0]
+}}
+"
+        )
+    };
+    // inside the block, for the local it names: the view stays good and sees the write
+    let (_, kept) = lowered_text(&src("@contract(no_resize(a))", ""));
+    assert!(kept.is_empty(), "{kept}");
+    // a block that names another local promises nothing about `a`
+    let (_, other) = lowered_text(&src("@contract(no_resize(b))", ""));
+    assert!(other.contains("E176"), "{other}");
+    // outside the block it is an ordinary write under a view
+    let (_, outside) = lowered_text(&src("@contract(no_resize(a))", "a[1] = 7"));
+    assert!(outside.contains("E176"), "{outside}");
+}

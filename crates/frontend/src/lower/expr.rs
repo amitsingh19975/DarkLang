@@ -80,6 +80,51 @@ impl<'a> FnCx<'a> {
 
     /// The ops made from here on point at `n` in the source.
     #[inline]
+    /// The `@contract(no_resize(a)) unsafe { }` blocks in the body at `body`, as the IR attribute text `"name:source:first:last;..."`: the local
+    /// and the tokens the block covers. The ownership pass lets a write to that local from an op located inside keep the views of it.
+    pub(super) fn no_resize_blocks(&self, body: NodeId, source: u32) -> Option<String> {
+        use crate::syntax::NodeKind as K;
+        fn walk(fx: &FnCx<'_>, n: NodeId, source: u32, out: &mut Vec<String>) {
+            let (tree, toks) = (fx.tree, fx.tokens);
+            if tree.kind(n) == K::Unsafe {
+                let block = tree.contained(n);
+                for attrs in tree.nodes(n).filter(|&c| tree.kind(c) == K::Attrs) {
+                    for attr in tree.nodes(attrs).filter(|&a| tree.kind(a) == K::Attr) {
+                        // `contract(no_resize(a, b))`: the identifiers of the attribute, in order
+                        let mut words: Vec<String> = Vec::new();
+                        fn idents(fx: &FnCx<'_>, n: NodeId, out: &mut Vec<String>) {
+                            for t in fx.tree.tokens(n) {
+                                if fx.tokens.get_kind(t) == crate::syntax::Tok::Identifier {
+                                    out.push(fx.tokens.get_token_text(t).to_string());
+                                }
+                            }
+                            for c in fx.tree.nodes(n) {
+                                idents(fx, c, out);
+                            }
+                        }
+                        idents(fx, attr, &mut words);
+                        if let [contract, kind, names @ ..] = words.as_slice()
+                            && contract == "contract"
+                            && kind == "no_resize"
+                        {
+                            let span = tree.span(block);
+                            for name in names {
+                                out.push(format!("{name}:{source}:{}:{}", span.start_index().value(), span.end_index().value()));
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = toks;
+            for c in tree.nodes(n) {
+                walk(fx, c, source, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, body, source, &mut out);
+        (!out.is_empty()).then(|| out.join(";"))
+    }
+
     pub(super) fn locate(&mut self, b: &mut Builder, source: u32, n: NodeId) {
         if !n.is_valid() || n.index() >= self.tree.len() {
             return;

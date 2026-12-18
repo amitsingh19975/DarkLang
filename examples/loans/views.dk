@@ -48,6 +48,17 @@ keptLoan :: fn() -> i64 {
     return v[0]
 }
 
+// The same promise for one block, about one local: `a[0] = 9` does not move or free what a view of `a` points at. Only an `unsafe`
+// block may carry it, and it is the author's word: the compiler does not check it.
+blockKept :: fn() -> i64 {
+    a: [4]i64 = [1, 2, 3, 4]
+    v := a.asSlice()
+    @contract(no_resize(a)) unsafe {
+        a[0] = 9
+    }
+    return v[0]
+}
+
 // Each of these is refused (E176). Uncomment one to see the report.
 //
 // // `a` is written while `v` is still read afterwards.
@@ -83,6 +94,6 @@ keptLoan :: fn() -> i64 {
 // }
 
 main :: fn() -> i32 {
-    println(f"last read {lastRead()}, two views {twoViews()}, rebound {rebound()}, kept loan {keptLoan()}")
+    println(f"last read {lastRead()}, two views {twoViews()}, rebound {rebound()}, kept loan {keptLoan()}, block {blockKept()}")
     return 0
 }

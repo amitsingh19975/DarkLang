@@ -220,6 +220,7 @@ the kinds join into the IR attribute `semantics = "check,allocates"`.
 | `@pre(cond)`, `@post(cond)` | their own attributes, not part of `@semantics`: what the caller owes and what the function owes. `cond` is a predicate (`nonNegative`, `positive`, `nonZero`) or comparisons of a parameter (`result` in `@post`) with a constant joined by `&&` (`n > 0 && n <= 100`, `result >= 0`, `k != 0`). Written as `{lo, hi}` in `arg_attrs` / `res_attrs` by `semantics-facts` (first pass of `LOWER`, `OPT`, `VM_LOWER`), with the type's own ends and signedness filled in by the front end: `vrp` knows the parameter inside the body and the result at every call, the VM traps when a promise is broken (`argument 0` / `the result` in the message), the JIT gets LLVM's `range`. Trusted by the optimizer, checked only where range checks run (the VM). Anything else (`a < b`, `||`, a call) is refused: use `assume(..)` in the body |
 | `assume(cond)` (a macro in `std.core.assert`) | for a block: any expression, `assume(i < n && n % 8 == 0)`. With safety checks it is an `assert`; without, `llvm.intr.assume` (undefined behaviour if false), `a && b` split into two facts so `vrp` can use each. Test `assume_is_an_assert_with_safety_checks_and_a_fact_without` |
 | `no_unwind`, `no_alloc` | `verify-effects` (E364, E365) holds the body to it: no `cf.assert` / `cf.panic` / division / indirect call (resp. `memref.alloc` / `realloc` / indirect call), and only calls to functions that cannot (resp. do not allocate). A function with no body (`@extern`) is taken to unwind and to allocate unless tagged; `allocates` says the second outright, and a tag on it is trusted by callers |
+| `@contract(no_resize(a)) unsafe { ... }` | the same promise for one block and one local: a write to `a` from inside the block is a shared access, so views of `a` survive it. The attribute goes before `unsafe { }` (the `Unsafe` node is `(Attrs, Block)`; the checker skips the attributes). The front end lists the blocks of a function as the IR attribute `no_resize_in = "a:source:first:last;.."` and the ownership pass matches an access by the local's name and the op's source tokens. Test `a_block_that_promises_no_resize_keeps_the_views_of_that_local`, `examples/loans/views.dk` (`blockKept`) |
 | `@contract(no_resize(a))` | on an `@unsafe` function: it never moves or frees the storage of parameter `a`, so a view of that argument survives the call. It is `@loans(keep)` for one parameter. Test `a_call_that_does_not_resize_an_argument_keeps_the_views_of_it` |
 
 Tests: `gvn` (`an_identical_check_...`, `a_check_that_reads_memory_...`, `an_assert_of_a_condition_...`, `a_pure_read_function_...`),
@@ -229,9 +230,6 @@ message).
 
 **Not built, and why:**
 
-- `@contract(no_resize(a))` on a **statement or block**: attributes parse only before declarations (`E044` on a block), so it needs a
-  parse rule and a lowering scope that tags the stores and calls on `a` inside the block. The function form above covers it by
-  moving the code into a function.
 - `since` on the stdlib's own allocators: `Allocator.alloc` returns an owned `move []u8`, which carries no loan, so `Arena.rewind` / `reset`
   have nothing to end. The attribute works for an allocator that returns views (`examples/loans/arena.dk`); changing `Arena` is the
   open decision (build order, step 5).

@@ -810,7 +810,7 @@ impl<'a> Checker<'a> {
 
     /// `unsafe { ... }`: its block's value.
     pub(super) fn unsafe_(&mut self, n: NodeId) -> Visit {
-        let block = self.tree.child(n, 0);
+        let block = self.tree.contained(n);
         let last = self.tree.nodes(block).last();
         match self.branch_value(block) {
             Ok(Some(v)) => match self.settle(last.unwrap_or(block), v) {

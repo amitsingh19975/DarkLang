@@ -138,7 +138,7 @@ node_kinds! {
     NotIs,
     /// `e#name`: the place of `e` as a `Loc` (section 45): (expr, `Name`).
     Capture,
-    /// `unsafe { }`: (`Block`).
+    /// `unsafe { }`: (`Block`), or (`Attrs`, `Block`) for `@contract(no_resize(a)) unsafe { }`.
     Unsafe,
     /// `scoped { }`: non-escaping allocation scope (`Block`).
     Scoped,
@@ -586,6 +586,11 @@ impl Tree {
 
     /// The `i`th sub-node: a construct's slot.
     #[inline]
+    /// The block of an `unsafe { }` or `scoped { }`: its last child (an `unsafe` may carry attributes before it: `@contract(..) unsafe { }`).
+    pub fn contained(&self, n: NodeId) -> NodeId {
+        self.nodes(n).last().expect("a block in an unsafe or scoped block")
+    }
+
     pub fn child(&self, n: NodeId, i: usize) -> NodeId {
         self.nodes(n).nth(i).expect("a child at this slot")
     }

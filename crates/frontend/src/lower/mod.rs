@@ -1861,6 +1861,9 @@ impl Lowerer {
             let pairs: Vec<String> = h.contract.may_overlap.iter().map(|(a, b)| format!("{a},{b}")).collect();
             f.attr("may_overlap", Attr::str(&pairs.join(";")));
         }
+        if let Some(blocks) = fx.no_resize_blocks(body, source) {
+            f.attr("no_resize_in", Attr::str(&blocks));
+        }
         if !h.contract.no_resize.is_empty() {
             let list: Vec<String> = h.contract.no_resize.iter().map(|i| i.to_string()).collect();
             f.attr("no_resize", Attr::str(&list.join(",")));

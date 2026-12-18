@@ -1897,8 +1897,98 @@ impl Checks<'_> {
             }),
             _ => {}
         }
-        found.into_iter().flatten().collect()
+        self.apply_no_resize(op, found.into_iter().flatten().collect())
     }
+
+    /// `@contract(no_resize(a)) unsafe { }`: a write to the local `a` from inside that block does not move or free what its views point at,
+    /// so it is a shared access (it still meets an exclusive loan).
+    fn apply_no_resize(&self, op: OpId, mut accesses: Vec<Access>) -> Vec<Access> {
+        if accesses.iter().all(|a| !a.exclusive) {
+            return accesses;
+        }
+        let module = self.module;
+        let Some(func) = enclosing_function(module, op) else {
+            return accesses;
+        };
+        let blocks = {
+            let mut cache = self.no_resize_blocks.borrow_mut();
+            cache
+                .entry(func)
+                .or_insert_with(|| std::rc::Rc::new(no_resize_blocks_of(module, self.ctx, func)))
+                .clone()
+        };
+        if blocks.is_empty() {
+            return accesses;
+        }
+        let Some((source, first, last)) = source_span(module, module.op(op).loc, 0) else {
+            return accesses;
+        };
+        for acc in accesses.iter_mut().filter(|a| a.exclusive) {
+            let name = module.value(acc.place.0).name;
+            if !name.is_valid() {
+                continue;
+            }
+            let name = module.get_ident(name);
+            if blocks.iter().any(|b| b.name == name && b.source == source && b.first <= first && last <= b.last) {
+                acc.exclusive = false;
+            }
+        }
+        accesses
+    }
+}
+
+/// The function that holds `op`.
+fn enclosing_function(module: &Module, op: OpId) -> Option<OpId> {
+    let mut cur = op;
+    loop {
+        let block = module.op(cur).parent;
+        if !block.is_valid() {
+            return None;
+        }
+        let owner = module.region(module.block(block).parent).parent;
+        if !owner.is_valid() {
+            return None;
+        }
+        if module.get_string(module.op(owner).name) == "func.func" {
+            return Some(owner);
+        }
+        cur = owner;
+    }
+}
+
+/// The tokens of a front end's buffer a location is: the source one, through tags and call sites (the caller's, which is the user's).
+fn source_span(module: &Module, loc: crate::parser::ir::loc::LocId, depth: u8) -> Option<(u32, u32, u32)> {
+    use crate::parser::ir::loc::Loc;
+    if !loc.is_valid() || depth > 6 {
+        return None;
+    }
+    match module.location(loc) {
+        Loc::Source { source, first, last } => Some((*source, *first, *last)),
+        Loc::Tagged { base, .. } => source_span(module, *base, depth + 1),
+        Loc::Callsite { callee, caller } => source_span(module, *caller, depth + 1).or_else(|| source_span(module, *callee, depth + 1)),
+        Loc::Fused { locs, .. } => locs.iter().find_map(|l| source_span(module, *l, depth + 1)),
+        _ => None,
+    }
+}
+
+/// The blocks a function's `no_resize_in` attribute lists (`"a:source:first:last;..."`).
+fn no_resize_blocks_of(module: &Module, ctx: &Context, func: OpId) -> Vec<NoResizeBlock> {
+    let Some(AttrValue::Str(text, _)) = Matchers::new(module, ctx).attr(func, "no_resize_in") else {
+        return Vec::new();
+    };
+    module
+        .get_string(*text)
+        .split(';')
+        .filter_map(|b| {
+            let mut p = b.split(':');
+            Some(NoResizeBlock {
+                name: p.next()?.to_owned(),
+                source: p.next()?.parse().ok()?,
+                first: p.next()?.parse().ok()?,
+                last: p.next()?.parse().ok()?,
+            })
+        })
+        .collect()
 }
 
 /// Collects all ops nested under `root` with each region's blocks ordered in Reverse Post-Order

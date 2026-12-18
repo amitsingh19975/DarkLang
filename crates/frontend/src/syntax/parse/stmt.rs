@@ -217,6 +217,13 @@ impl Parser<'_> {
             self.rewrite_after_attrs(m);
             return;
         }
+        // `@contract(no_resize(a)) unsafe { ... }`: a promise for the block
+        if self.at_word(self.w.unsafe_) && self.kind_at(self.pos + 1) == Tok::LBrace {
+            self.bump();
+            self.block();
+            self.finish(m, K::Unsafe);
+            return;
+        }
         if self.at_word(self.w.use_)
             && self.kind_at(self.pos + 1) == Tok::Dot
             && self.glued(self.pos + 1)
