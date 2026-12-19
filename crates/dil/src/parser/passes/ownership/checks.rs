@@ -1491,7 +1491,12 @@ impl Checks<'_> {
         found
     }
 
-    /// What each function and call takes from, ends or divides, worked out once when a region asks.
+    /// Whether a value of `ty` can point at memory.
+    pub(super) fn can_point(&self, ty: TypeId) -> bool {
+        crate::parser::passes::place_infer::can_point(self.ctx, ty, 0)
+    }
+
+    /// What each function and call takes from, ends or divides, worked out once when a rule asks.
     pub(super) fn inferred(&self) -> &crate::parser::passes::place_infer::Inferred {
         self.inferred.get_or_init(|| crate::parser::passes::place_infer::infer(self.module, self.ctx))
     }
@@ -1822,6 +1827,7 @@ impl Checks<'_> {
         }
         let found = self.threads.get_or_init(|| crate::parser::passes::region_tree::check(module, self.ctx, &self.in_scratch.borrow()));
         out.extend(found.iter().filter(|x| x.func == f).map(crate::parser::passes::region_tree::report));
+        self.check_local_blocks(f, out);
         let holding_at = env.holding_at.take();
         self.check_loans(
             &blocks,
@@ -1834,6 +1840,36 @@ impl Checks<'_> {
             &holding_at,
             out,
         );
+    }
+
+    /// A block of an allocator that is the function's own, handed back: it goes with the allocator. The block is owned,
+    /// so no loan says this; the summary does.
+    fn check_local_blocks(&self, f: OpId, out: &mut Vec<rep::Report>) {
+        let module = self.module;
+        let ops = ops_under(module, f);
+        // (only a function with a slot of its own that hands something back can: the summary is not asked for others)
+        if !ops.iter().any(|&op| module.get_string(module.op(op).name) == "llvm.alloca") {
+            return;
+        }
+        let returns = ops.iter().copied().find(|&op| {
+            module.get_string(module.op(op).name) == "func.return"
+                && module.op(op).operands.iter().any(|u| self.can_point(module.value(u.value).ty))
+        });
+        let Some(op) = returns else { return };
+        let Some(&slot) = self.inferred().blocks.get(&f).and_then(|slots| slots.first()) else { return };
+        let (Some(value), Some(root)) = (module.op(op).operands.first(), module.op(slot).results.first()) else { return };
+        // one that is read whole is moved out, and takes its memory with it
+        let moved = ops.iter().any(|&o| {
+            let d = module.op(o);
+            module.get_string(d.name) == "llvm.load"
+                && d.operands.first().is_some_and(|u| u.value == root.0)
+                && d.results.first().is_some_and(|r| matches!(self.ctx.get_type(module.value(r.0).ty.base()), Some(Type::Struct { .. })))
+        });
+        if moved {
+            return;
+        }
+        let why = "it is an allocator of this function: the block handed back lies in its memory, which goes with it";
+        out.push(report(rep::Kind::ReturnsLocalView { value: value.value, root: root.0, why }, PassLoc::Operand { op, index: 0 }));
     }
 
     /// A loan lasts as long as what holds it lives. Wherever memory is used, any loan of the same

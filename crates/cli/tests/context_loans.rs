@@ -516,3 +516,33 @@ fn a_closure_handed_to_what_opens_a_region_does_not_grow_what_is_outside() {
     let read = dark(&program("_ = v.len()"));
     assert!(read.starts_with("0\n"), "{read}");
 }
+
+/// `alloc` hands out an owned block, which no loan ties to the allocator: the summary says whose memory it lies in.
+#[test]
+fn a_block_of_a_local_arena_is_not_handed_back() {
+    let program = |from: &str, body: &str| {
+        REGION
+            .replace("%MAKE%", &format!("use std.arena.{{ Arena }}\nleak :: fn() -> Option([]u8) {{\n    a := Arena.new()\n    {from}\n    return b.alloc(8usize, Align.of(u8), #loc)\n}}\n"))
+            .replace("%BODY%", body)
+    };
+    for from in ["b := a.asDyn(Allocator)"] {
+        let out = dark(&program(from, "_ = leak()\n    println(f\"x\")"));
+        assert!(out.contains("goes with it"), "{from}: {out}");
+    }
+    // and inside a struct, from a function that holds no loan at all
+    let inside = dark(
+        &REGION
+            .replace("%MAKE%", "use std.arena.{ Arena }\nKept :: struct { n: i64, block: Option([]u8) }\nleak :: fn() -> Kept {\n    a := Arena.new()\n    got: Option([]u8) = a.alloc(8usize, Align.of(u8), #loc)\n    return Kept.{ n = 1, block = got }\n}\n")
+            .replace("%BODY%", "_ = leak()"),
+    );
+    assert!(inside.contains("goes with it"), "{inside}");
+    // an arena handed back with its block keeps it
+    let together = dark(
+        &REGION
+            .replace("%MAKE%", "use std.arena.{ Arena }\nKept :: struct { arena: Arena, block: Option([]u8) }\nboth :: fn() -> Kept {\n    a := Arena.new()\n    got: Option([]u8) = a.alloc(8usize, Align.of(u8), #loc)\n    return Kept.{ arena = a, block = got }\n}\n")
+            .replace("%BODY%", "_ = both()\n    println(f\"ok\")"),
+    );
+    assert!(together.starts_with("ok\n"), "{together}");
+    let heap = dark(&program("b := context.allocator", "_ = leak()\n    println(f\"ok\")"));
+    assert!(heap.starts_with("ok\n"), "{heap}");
+}

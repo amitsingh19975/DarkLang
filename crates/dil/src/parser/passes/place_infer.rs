@@ -59,6 +59,9 @@ pub(crate) enum Step {
     Deref,
     /// The `Dyn` handle stored there, as against the address: the end of a path.
     Handle,
+    /// A block the allocator handed out: the end of a path. It is no allocator to the rules; where one is handed back, it
+    /// says whose memory that is.
+    Block,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -79,7 +82,7 @@ impl Name {
     fn then(&self, step: Step) -> Self {
         // a handle of a context is the context's: its name is already the handle
         // a handle is the end of a path: what is inside what it names is taken to be it
-        if self.path.last() == Some(&Step::Handle) {
+        if matches!(self.path.last(), Some(Step::Handle | Step::Block)) {
             return self.clone();
         }
         if self.root == Root::Unknown || (step == Step::Handle && (matches!(self.root, Root::Context(_)) && self.path.is_empty())) {
@@ -230,6 +233,10 @@ impl Naming<'_, '_> {
         }
         let size = self.size(ty).max(1);
         for name in pointer {
+            if name.path.last() == Some(&Step::Block) {
+                hold(&mut out, leaves.iter().map(|&(at, _)| (at, Name::unknown())));
+                continue;
+            }
             let Root::Made(slot) = name.root else {
                 hold(&mut out, leaves.iter().map(|&(at, handle)| {
                     let there = name.then(Step::Field(at));
@@ -311,6 +318,7 @@ impl Naming<'_, '_> {
                     out
                 }
                 // (the callee read a pointer there)
+                Step::Block => names.iter().map(|n| n.then(step)).collect(),
                 Step::Deref => {
                     let mut out = Names::new();
                     for n in &names {
@@ -457,9 +465,20 @@ impl Naming<'_, '_> {
                 "func.call" | "func.call_indirect" | "dyn.call" => {
                     let (called, skip) = self.targets.of(op);
                     let mut held = Held::new();
+                    let mut blocks = Names::new();
+                    // a block handed out is not the allocator, only of it
+                    let dynamic = self.name(op) == "dyn.call"
+                        && self.threads.attr(op, "semantics").is_some_and(|a| self.targets.has_word(a, TAKES));
+                    if let Some(receiver) = first.filter(|_| dynamic) {
+                        add(&mut blocks, &is(&Self::of(f, receiver)));
+                    }
                     for t in called {
-                        // a block handed out is not the allocator, and a region that was opened is a new one
+                        // and a region that was opened is a new one
                         if self.threads.says(t, TAKES) {
+                            let receiver = first.filter(|_| self.targets.first_is_pointer(t));
+                            if let Some(receiver) = receiver.filter(|_| !dynamic) {
+                                add(&mut blocks, &is(&Self::of(f, receiver)));
+                            }
                             continue;
                         }
                         if self.threads.says(t, "opens_region") {
@@ -468,6 +487,24 @@ impl Naming<'_, '_> {
                         }
                         for (offset, name) in self.summaries.get(&t).into_iter().flat_map(|s| &s.returns) {
                             hold(&mut held, self.substitute(f, op, skip, name).into_iter().map(|n| (*offset, n)));
+                        }
+                    }
+                    if !blocks.is_empty()
+                        && let Some(v) = result
+                    {
+                        let mut leaves = Vec::new();
+                        self.leaves(self.ty(v), 0, 0, &mut leaves);
+                        for (at, _) in leaves {
+                            hold(&mut held, blocks.iter().map(|n| (at, n.then(Step::Block))));
+                        }
+                    }
+                    // through a `Dyn` the block is written where the last argument before the context points
+                    if dynamic && d.results.is_empty() {
+                        let after = usize::from(self.threads.context_argument(op).is_some());
+                        if let Some(at) = d.operands.len().checked_sub(after + 1).filter(|&at| at > 1) {
+                            let into = is(&Self::of(f, d.operands[at].value));
+                            let block: Held = blocks.iter().map(|n| (0, n.then(Step::Block))).collect();
+                            changed |= Self::put(f, &into, &block);
                         }
                     }
                     // what it writes where the result is wanted is its result too
@@ -552,11 +589,12 @@ impl Naming<'_, '_> {
                 found.extend(self.substitute(f, op, skip, name).into_iter().map(|n| (n, effect | child, site)));
             }
         }
+        found.retain(|x| x.0.path.last() != Some(&Step::Block));
         (found, operands.into_iter().collect())
     }
 }
 
-fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
+pub(crate) fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
     match ctx.get_type(ty.base()) {
         Some(Type::Ptr | Type::Memref { .. } | Type::Unranked { .. }) => true,
         Some(Type::Struct { fields, .. }) => depth > 8 || fields.iter().any(|f| can_point(ctx, f.ty, depth + 1)),
@@ -572,6 +610,8 @@ pub(crate) struct Inferred {
     pub functions: AHashMap<OpId, BTreeMap<Name, (u8, OpId)>>,
     /// For each call, the operands it takes from, ends or divides.
     pub calls: AHashMap<OpId, Vec<usize>>,
+    /// The local slots whose blocks a function hands back.
+    pub blocks: AHashMap<OpId, Vec<OpId>>,
     /// For each call, what it ends or divides, in the names of the function it is in.
     pub at: AHashMap<OpId, Vec<(Name, OpId)>>,
 }
@@ -690,7 +730,22 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             }
         }
     }
-    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), calls, at }
+    let mut blocks = AHashMap::new();
+    for f in &functions {
+        let Some(summary) = naming.summaries.get(&f.op) else { continue };
+        let own: Vec<OpId> = summary
+            .returns
+            .iter()
+            .filter_map(|(_, name)| match name.root {
+                Root::Made(slot) if name.path.last() == Some(&Step::Block) && f.objects.ops.contains(&slot) => Some(slot),
+                _ => None,
+            })
+            .collect();
+        if !own.is_empty() {
+            blocks.insert(f.op, own);
+        }
+    }
+    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), blocks, calls, at }
 }
 
 /// `end(context.temp) take(param(0).8.*)`, sorted by name.
@@ -710,6 +765,7 @@ pub(crate) fn show(effects: &BTreeMap<Name, (u8, OpId)>) -> String {
                 Step::Field(at) => text.push_str(&format!(".{at}")),
                 Step::Deref => text.push_str(".*"),
                 Step::Handle => text.push_str(".dyn"),
+                Step::Block => text.push_str(".block"),
             }
         }
         *out.entry(text).or_default() |= effect;
