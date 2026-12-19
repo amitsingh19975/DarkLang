@@ -118,8 +118,11 @@ Error codes stay, chosen from which write failed, so messages remain specific.
 **On real IR** (`explain-places`, `passes/place_infer.rs`, a program using the standard containers): `take` is inferred from the bodies
 for every container method that grows (`push`, `insert`, `pushBack`, `pushFront`, `reserve`), with only the allocator's own `alloc` /
 `resize` as leaves. `pop`, `clear` and `truncate` are marked `invalidates_views` but take nothing: they write the container, which is a
-different access. Keeping an argument (`stores_arguments`) is not inferred: a container writes through a raw pointer. The inference is
-loose for thunks and `resize` (more parameters than it should), which would refuse more.
+different access. Keeping an argument (`stores_arguments`) is not inferred: a container writes through a raw pointer. Only values that can point are followed, and
+only local slots remember what is stored.
+
+**In use:** the child-region rule (E371) asks the inferred summary what each call takes from, ends or divides, so a container of your
+own that grows is seen without a mark, as is a raw block taken straight from the parent.
 
 ## 10. Not proven
 

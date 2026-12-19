@@ -88,7 +88,7 @@ pub(crate) mod target_eval;
 pub mod to_mlir;
 pub mod trace;
 mod tco;
-mod place_infer;
+pub(crate) mod place_infer;
 // a model of the design in `doc/place-tree.md`, run by its own tests until the compiler is built on it
 #[cfg(test)]
 mod place_tree;

@@ -186,15 +186,8 @@ impl LoanScan<'_, '_> {
         }
         let c = self.c;
         let d = c.module.op(op);
-        let name = c.module.get_string(d.name);
-        let ends = |key: &str, of: OpId| matches!(Matchers::new(c.module, c.ctx).attr(of, key), Some(AttrValue::Str(s, _)) if c.module.get_string(*s) == "end");
-        // what grows a container, takes from an allocator, ends what it handed out, or opens a region on it
-        let targets: Vec<usize> = match name {
-            "dyn.call" if ends("loans", op) => vec![0],
-            "func.call" => c.callee_op(op).map_or_else(Vec::new, |f| c.takes_from(f).to_vec()),
-            _ => Vec::new(),
-        };
-        for target in targets {
+        // what grows a container, takes from an allocator, ends what it handed out, or opens a region on it, as the bodies show
+        for &target in c.inferred().calls.get(&op).into_iter().flatten() {
             let Some(target) = d.operands.get(target).map(|u| u.value) else { continue };
             self.check_taken(op, target, live, found);
         }

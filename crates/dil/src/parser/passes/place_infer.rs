@@ -10,8 +10,10 @@ use ahash::{AHashMap, AHashSet};
 use crate::parser::{
     ir::{
         context::Context,
-        ids::{OpId, ValueId},
+        ids::{OpId, TypeId, ValueId},
         module::Module,
+        types::Type,
+        value::ValueDef,
         walk::ops_under,
     },
     pass::{Effect, Pass, PassCx, PassResult},
@@ -35,8 +37,10 @@ struct Function {
 
 /// The values of `f` that are its parameters or were taken out of them: fields, what a handle or a closure's environment holds,
 /// and what a local slot was given.
-fn derive(module: &Module, f: &mut Function) {
-    for (i, &p) in f.params.iter().enumerate().take(64) {
+fn derive(module: &Module, ctx: &Context, f: &mut Function) {
+    // only what can point somewhere can be, or lead to, an allocator: a size or an index never does
+    let points = |v: ValueId| can_point(ctx, module.value(v).ty, 0);
+    for (i, &p) in f.params.iter().enumerate().take(64).filter(|(_, p)| points(**p)) {
         f.from.insert(p, 1 << i);
     }
     let name = |op: OpId| module.get_string(module.op(op).name);
@@ -50,9 +54,10 @@ fn derive(module: &Module, f: &mut Function) {
                     (d.results.iter().map(|r| r.0).collect(), d.operands.first().map_or(0, |u| of(u.value)))
                 }
                 "struct.make" => (d.results.iter().map(|r| r.0).collect(), d.operands.iter().fold(0, |b, u| b | of(u.value))),
-                // a slot holds what it was given: what is read back from it is that
+                // a local slot holds what it was given: what is read back from it is that. (What is written into an argument's memory
+                // does not make the argument it)
                 "llvm.store" => match d.operands.as_slice() {
-                    [value, slot] => (vec![slot.value], of(value.value)),
+                    [value, slot] if is_local(module, slot.value) => (vec![slot.value], of(value.value)),
                     _ => continue,
                 },
                 // the data or the vtable of a handle: a call given one value (and the context) that hands back a pointer to it
@@ -64,7 +69,7 @@ fn derive(module: &Module, f: &mut Function) {
             if bits == 0 {
                 continue;
             }
-            for v in into {
+            for v in into.into_iter().filter(|&v| points(v)) {
                 let held = f.from.entry(v).or_default();
                 changed |= *held | bits != *held;
                 *held |= bits;
@@ -76,13 +81,84 @@ fn derive(module: &Module, f: &mut Function) {
     }
 }
 
+/// Whether `v` is the address of a local slot, or of something in one.
+fn is_local(module: &Module, mut v: ValueId) -> bool {
+    for _ in 0..8 {
+        let ValueDef::OpResult { op } = module.value(v).def else { return false };
+        match module.get_string(module.op(op).name) {
+            "llvm.alloca" => return true,
+            "llvm.getelementptr" => match module.op(op).operands.first() {
+                Some(u) => v = u.value,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
+    match ctx.get_type(ty.base()) {
+        Some(Type::Ptr | Type::Memref { .. } | Type::Unranked { .. }) => true,
+        Some(Type::Struct { fields, .. }) => depth > 8 || fields.iter().any(|f| can_point(ctx, f.ty, depth + 1)),
+        Some(Type::Array { elem, .. }) => depth > 8 || can_point(ctx, *elem, depth + 1),
+        _ => false,
+    }
+}
+
 /// What the name of a function (`resize$461$3`) is before its instance numbers.
 fn base(module: &Module, f: OpId) -> &str {
     module.get_ident(module.op(f).sym_name).split('$').next().unwrap_or_default()
 }
 
-/// Each function's effects on its parameters, by `(function, parameter)`.
-pub(crate) fn infer(module: &Module, ctx: &Context) -> AHashMap<OpId, AHashMap<usize, u8>> {
+/// What was worked out of a module.
+#[derive(Default)]
+pub(crate) struct Inferred {
+    /// Each function's effects on its parameters, by `(function, parameter)`.
+    pub functions: AHashMap<OpId, AHashMap<usize, u8>>,
+    /// For each call, the operands it takes from, ends or divides.
+    pub calls: AHashMap<OpId, Vec<usize>>,
+}
+
+/// The operands of the call `op` that it has effects on, and which.
+fn at_call(
+    module: &Module,
+    threads: &Threads<'_>,
+    targets: &Targets<'_, '_>,
+    found: &AHashMap<OpId, AHashMap<usize, u8>>,
+    op: OpId,
+) -> Vec<(usize, u8)> {
+    let name = module.get_string(module.op(op).name);
+    if !matches!(name, "func.call" | "func.call_indirect" | "dyn.call") {
+        return Vec::new();
+    }
+    let (called, skip) = targets.of(op);
+    let mut effects: AHashMap<usize, u8> = AHashMap::new();
+    if name == "dyn.call" && threads.attr(op, "loans").is_some_and(|a| targets.is_text(a, "end")) {
+        *effects.entry(0).or_default() |= END;
+    }
+    for &t in &called {
+        if threads.says(t, "opens_region") {
+            *effects.entry(0).or_default() |= DIVIDE;
+        }
+        if threads.attr(t, "loans").is_some_and(|a| targets.is_text(a, "end")) {
+            *effects.entry(0).or_default() |= END;
+        }
+        for (&i, &e) in found.get(&t).into_iter().flatten() {
+            *effects.entry(i).or_default() |= e;
+        }
+    }
+    // (the context a call is passed is not one of its arguments: what is allocated through it is the caller's too)
+    let context = threads.context_argument(op);
+    effects
+        .into_iter()
+        // (a `dyn.call`'s vtable and an indirect call's callee stand before the parameters)
+        .map(|(i, e)| (if name == "dyn.call" && i == 0 { 0 } else { i + skip }, e))
+        .filter(|&(i, _)| module.op(op).operands.get(i).is_some_and(|u| context != Some(u.value)))
+        .collect()
+}
+
+pub(crate) fn infer(module: &Module, ctx: &Context) -> Inferred {
     let threads = Threads::new(module, ctx);
     let targets = Targets::new(module, ctx, &threads);
     let functions: Vec<Function> = threads
@@ -91,14 +167,20 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> AHashMap<OpId, AHashMap<u
             let entry = module.op(op).regions.first().and_then(|&r| module.region(r).blocks.first().copied())?;
             let params = module.block(entry).args.to_vec();
             let mut f = Function { op, params, ops: ops_under(module, op), from: AHashMap::new() };
-            derive(module, &mut f);
+            derive(module, ctx, &mut f);
             Some(f)
         })
         .collect();
     // the leaves: `alloc` and `resize` of an allocator, and the thunks its vtable reaches them through
     let takes = |f: OpId| matches!(base(module, f), "alloc" | "resize");
     let mut leaves: AHashSet<OpId> = AHashSet::new();
-    for entry in targets.implementations("Allocator") {
+    for entry in targets.allocator_entries() {
+        let data = module
+            .op(entry)
+            .regions
+            .first()
+            .and_then(|&r| module.region(r).blocks.first().copied())
+            .and_then(|b| module.block(b).args.first().copied());
         if takes(entry) {
             leaves.insert(entry);
         }
@@ -106,7 +188,11 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> AHashMap<OpId, AHashMap<u
             if module.get_string(module.op(op).name) == "func.call"
                 && let Some(callee) = threads.named(op, "callee").filter(|&c| takes(c))
             {
-                leaves.extend([entry, callee]);
+                leaves.insert(entry);
+                // (an allocator of no size has no `self`: what its functions are given first is not an allocator)
+                if module.op(op).operands.first().map(|u| u.value) == data {
+                    leaves.insert(callee);
+                }
             }
         }
     }
@@ -116,35 +202,8 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> AHashMap<OpId, AHashMap<u
         let mut changed = false;
         for f in &functions {
             for &op in &f.ops {
-                let d = module.op(op);
-                let name = module.get_string(d.name);
-                if !matches!(name, "func.call" | "func.call_indirect" | "dyn.call") {
-                    continue;
-                }
-                let (called, skip) = targets.of(op);
-                let mut effects: AHashMap<usize, u8> = AHashMap::new();
-                let says = |t: OpId, word: &str| threads.says(t, word);
-                if name == "dyn.call" && threads.attr(op, "loans").is_some_and(|a| targets.is_text(a, "end")) {
-                    *effects.entry(0).or_default() |= END;
-                }
-                for &t in &called {
-                    if says(t, "opens_region") {
-                        *effects.entry(0).or_default() |= DIVIDE;
-                    }
-                    if threads.attr(t, "loans").is_some_and(|a| targets.is_text(a, "end")) {
-                        *effects.entry(0).or_default() |= END;
-                    }
-                    for (&i, &e) in found.get(&t).into_iter().flatten() {
-                        *effects.entry(i).or_default() |= e;
-                    }
-                }
-                for (i, e) in effects {
-                    // (a `dyn.call`'s vtable and an indirect call's callee stand before the parameters)
-                    let Some(arg) = d.operands.get(if name == "dyn.call" && i == 0 { 0 } else { i + skip }) else { continue };
-                    let bits = match f.from.get(&arg.value) {
-                        Some(&bits) => bits,
-                        None => continue,
-                    };
+                for (i, e) in at_call(module, &threads, &targets, &found, op) {
+                    let Some(&bits) = f.from.get(&module.op(op).operands[i].value) else { continue };
                     for p in (0..f.params.len().min(64)).filter(|p| bits & (1 << p) != 0) {
                         let have = found.entry(f.op).or_default().entry(p).or_default();
                         changed |= *have | e != *have;
@@ -154,7 +213,13 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> AHashMap<OpId, AHashMap<u
             }
         }
         if !changed {
-            return found;
+            let calls = functions
+                .iter()
+                .flat_map(|f| &f.ops)
+                .map(|&op| (op, at_call(module, &threads, &targets, &found, op).into_iter().map(|x| x.0).collect::<Vec<_>>()))
+                .filter(|(_, operands)| !operands.is_empty())
+                .collect();
+            return Inferred { functions: found, calls };
         }
     }
 }
@@ -178,7 +243,7 @@ impl Pass for ExplainPlacesPass {
             return Ok(());
         }
         let ctx = cx.ctx();
-        let found = infer(module, ctx);
+        let found = infer(module, ctx).functions;
         let threads = Threads::new(module, ctx);
         for f in threads.functions() {
             let context = threads.context_position(f);
@@ -231,7 +296,7 @@ func.func private @reads(%vec: !llvm.ptr) {
 }",
         );
         assert!(!c.has_error, "{}", c.diagnostics);
-        let found = super::infer(&c.module, &c.ctx);
+        let found = super::infer(&c.module, &c.ctx).functions;
         let mut takes: Vec<(String, usize)> = found
             .iter()
             .flat_map(|(&f, params)| {

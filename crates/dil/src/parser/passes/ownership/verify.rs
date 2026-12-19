@@ -23,8 +23,8 @@ pub(super) struct Checks<'a> {
     /// Where scratch memory can come out of a function, and which functions it does come out of.
     pub(super) scratch: crate::parser::passes::region_tree::Scratch,
     pub(super) in_scratch: std::cell::RefCell<AHashSet<OpId>>,
-    /// The parameters each function takes memory from (`Checks::takes_from`).
-    pub(super) takes: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<Vec<usize>>>>,
+    /// What functions and calls do to the regions of their arguments (`Checks::inferred`).
+    pub(super) inferred: std::cell::OnceCell<crate::parser::passes::place_infer::Inferred>,
     /// For each function: the position of each op, and the stores of a `Dyn` handle through a pointer, in order (`pointers.rs`).
     pub(super) fn_ops: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<FnOps>>>,
 }
@@ -285,7 +285,7 @@ impl Pass for OwnershipVerifyPass {
             threads: Default::default(),
             scratch: crate::parser::passes::region_tree::scratch(module, ctx),
             in_scratch: Default::default(),
-            takes: Default::default(),
+            inferred: Default::default(),
             fn_ops: Default::default(),
         };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances

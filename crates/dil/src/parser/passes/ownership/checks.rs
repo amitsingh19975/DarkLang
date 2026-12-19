@@ -1491,57 +1491,9 @@ impl Checks<'_> {
         found
     }
 
-    /// The parameters of `f` that a call of it takes from: what it grows, resets or divides. A library function says so
-    /// (`invalidates_views`, `stores_arguments`, `opens_region`, `@loans(end)`, all of `self`); of any other it is what its body
-    /// hands to such a function. A function that calls itself is taken to add nothing through that call.
-    pub(super) fn takes_from(&self, f: OpId) -> std::rc::Rc<Vec<usize>> {
-        if let Some(found) = self.takes.borrow().get(&f) {
-            return found.clone();
-        }
-        let ends = |of: OpId| matches!(Matchers::new(self.module, self.ctx).attr(of, "loans"), Some(AttrValue::Str(s, _)) if self.module.get_string(*s) == "end");
-        if ["invalidates_views", "stores_arguments", "opens_region"].iter().any(|w| self.says(f, w)) || ends(f) {
-            let own = std::rc::Rc::new(vec![0]);
-            self.takes.borrow_mut().insert(f, own.clone());
-            return own;
-        }
-        self.takes.borrow_mut().insert(f, Default::default());
-        let module = self.module;
-        let mut found = Vec::new();
-        if let Some(entry) = module.op(f).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) {
-            // the parameters, and the slots a parameter is first put in
-            let params = module.block(entry).args.to_vec();
-            let inside = ops_under(module, f);
-            for &call in inside.iter().filter(|&&o| module.get_string(module.op(o).name) == "func.call") {
-                let Some(callee) = self.callee_op(call) else { continue };
-                let direct = self.takes_from(callee).iter().filter_map(|&i| module.op(call).operands.get(i).map(|u| u.value)).collect::<Vec<_>>();
-                for value in direct.into_iter().chain(self.grown_in_region(call)) {
-                    if let Some(p) = self.reached_from(value, &params)
-                        && !found.contains(&p)
-                    {
-                        found.push(p);
-                    }
-                }
-            }
-        }
-        let found = std::rc::Rc::new(found);
-        self.takes.borrow_mut().insert(f, found.clone());
-        found
-    }
-
-    /// Which of `params` the pointer `v` is, or was taken out of (a field, or what a closure's environment holds).
-    fn reached_from(&self, mut v: ValueId, params: &[ValueId]) -> Option<usize> {
-        for _ in 0..16 {
-            v = place_of(self.module, self.ctx, v).0;
-            if let Some(p) = params.iter().position(|&p| p == v) {
-                return Some(p);
-            }
-            let crate::parser::ir::value::ValueDef::OpResult { op } = self.module.value(v).def else { return None };
-            match self.module.get_string(self.module.op(op).name) {
-                "llvm.load" | "llvm.getelementptr" | "struct.extract" => v = self.module.op(op).operands.first()?.value,
-                _ => return None,
-            }
-        }
-        None
+    /// What each function and call takes from, ends or divides, worked out once when a region asks.
+    pub(super) fn inferred(&self) -> &crate::parser::passes::place_infer::Inferred {
+        self.inferred.get_or_init(|| crate::parser::passes::place_infer::infer(self.module, self.ctx))
     }
 
     /// Whether `f` runs a function it is handed inside a region it opens on the scratch memory (`tempScope`, or a function
@@ -1590,7 +1542,7 @@ impl Checks<'_> {
                 continue;
             };
             let Some(body) = module.block_ops(module.module_block()).find(|&f| module.op(f).sym_name == body) else { continue };
-            if !self.takes_from(body).contains(&0) {
+            if !self.inferred().functions.get(&body).is_some_and(|f| f.contains_key(&0)) {
                 continue;
             }
             // one capture is the environment itself; several are kept in a tuple it points at

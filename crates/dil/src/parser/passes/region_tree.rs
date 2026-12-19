@@ -1541,10 +1541,12 @@ impl<'t, 'a> Targets<'t, 'a> {
         self.0.targets(op)
     }
 
-    /// The functions in the vtables of the trait `name`.
-    pub(crate) fn implementations<'s>(&'s self, name: &'s str) -> impl Iterator<Item = OpId> + 's {
+    /// The functions in the vtables of the allocator traits: `Allocator` and those that extend it, which have `alloc` and
+    /// `resize` in their own tables (`TempAllocator`).
+    pub(crate) fn allocator_entries(&self) -> impl Iterator<Item = OpId> + '_ {
         // (a trait is named with its instance numbers: `Allocator$436`)
-        self.0.slots.iter().filter(move |((of, _), _)| of.split('$').next() == Some(name)).flat_map(|(_, f)| f.iter().copied())
+        let allocator = |of: &str| of.split('$').next().is_some_and(|name| name.ends_with("Allocator"));
+        self.0.slots.iter().filter(move |((of, _), _)| allocator(of)).flat_map(|(_, f)| f.iter().copied())
     }
 
     pub(crate) fn is_text(&self, attr: &AttrValue, word: &str) -> bool {

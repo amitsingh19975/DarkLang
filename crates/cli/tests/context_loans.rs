@@ -442,3 +442,31 @@ fn a_closure_run_in_a_region_does_not_grow_what_is_outside_it() {
     let fine = run("n := tempScope {\n        w := Vec(i64).new()\n        w.push(v[0])\n        w[0]\n    }\n    println(f\"{n}\")");
     assert!(fine.starts_with("11\n"), "{fine}");
 }
+
+/// Nothing marks `Stack`: that `add` takes from the allocator it keeps is read from its body.
+const OWN_CONTAINER: &str = "
+Stack :: struct { alloc: Dyn(Allocator), len: usize }
+extend Stack {
+    add :: fn(inout self) {
+        a := self.alloc
+        got: Option([]u8) = a.alloc(8usize, Align.of(u8), #loc)
+        _ = got
+        self.len += 1usize
+    }
+    size :: fn(self) -> usize = self.len
+}
+";
+
+#[test]
+fn growth_needs_no_mark_to_be_seen() {
+    let run = |body: &str| dark(&REGION.replace("%MAKE%", OWN_CONTAINER).replace("%BODY%", body));
+    let made = "context.allocator = context.tempAllocator\n    s := Stack.{ alloc = context.allocator, len = 0usize }\n    r := context.tempAllocator.child()";
+    let close = "\n    println(f\"{s.size()}\")\n    _ = r.asDyn(Allocator)";
+    let grown = run(&format!("{made}\n    s.add(){close}"));
+    assert!(grown.contains("E371"), "{grown}");
+    // a raw block taken from the parent is lost at the child's end as well
+    let raw = run(&format!("{made}\n    a := context.tempAllocator\n    got: Option([]u8) = a.alloc(8usize, Align.of(u8), #loc)\n    _ = got{close}"));
+    assert!(raw.contains("E371"), "{raw}");
+    let fine = run(&format!("{made}{close}"));
+    assert!(fine.starts_with("0\n"), "{fine}");
+}
