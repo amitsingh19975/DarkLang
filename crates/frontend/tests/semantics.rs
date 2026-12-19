@@ -58,10 +58,6 @@ fn compile_with_config(
     (res, report)
 }
 
-fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String>, String) {
-    compile_with_config(src, BuildMode::Debug, true)
-}
-
 fn optimize(built: &mut dark_lang_dil::builder::Built) {
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
@@ -607,8 +603,13 @@ fn a_container_holds_the_loan_of_the_allocator_handle_it_was_made_with() {
         .collect::<Vec<_>>()
         .join("\n");
     let refused = format!("{before}{block}{}", &after[end..])
-        .replace("println(f\"in scope {inScope(&arena)}, nested {nested(&arena)}\")", "println(f\"{leaks(&arena)}\")");
-    let (_, report) = lowered_text(&refused);
+        .replace("println(f\"in scope {inScope(&arena)}\")", "println(f\"{leaks(&arena)}\")");
+    // (the harness has no `std.io`; the call is only there to reach the function)
+    let refused = refused.replace("use std.io.{ println }\n", "").replace("println(f\"{leaks(&arena)}\")", "_ = leaks(&arena)");
+    // as written: an optimizer may have taken the reset apart by the time the module is loaded
+    let (built, report) = compile_with_config(&refused, BuildMode::Debug, true);
+    let loaded = built.map_or_else(|error| error, |(built, _)| Vm::new().add_built(&built).err().unwrap_or_default());
+    let report = format!("{report}{loaded}");
     assert!(report.contains("E176"), "{report}");
 }
 
@@ -652,67 +653,6 @@ main :: fn() -> i64 {{
     // after the handle's last use the object is its owner's again
     let (_, fine) = lowered_text(&src("", "arena.top = 5"));
     assert!(fine.is_empty(), "{fine}");
-}
-
-const REGION: &str = "
-use std.core.base
-use std.core.ops
-use std.core.index
-use std.core.dyn.{ Dyn }
-
-// the attributes are on the trait once; `Arena` and every call through `Dyn(Region)` have them
-Region :: trait {
-    mark :: fn(in self) -> usize
-    @loans(end, since = m)
-    rewind :: fn(inout self, m: usize)
-}
-
-Arena :: struct { top: usize }
-
-extend Arena: Region {
-    mark :: fn(in self) -> usize = self.top
-    rewind :: fn(inout self, m: usize) {
-        self.top = m
-    }
-}
-
-// a container keeps the allocator handle it was made with
-Bag :: struct { alloc: Dyn(Region), n: i64 }
-
-extend Bag {
-    new :: fn(alloc: Dyn(Region), n: i64) -> Bag = Bag.{ alloc = alloc, n = n }
-    size :: fn(self) -> i64 = self.n
-}
-
-main :: fn() -> i64 {
-    arena := Arena.{ top = 0 }
-    %BODY%
-}
-";
-
-#[test]
-fn a_container_with_a_dyn_allocator_field_cannot_outlive_a_rewind_of_it() {
-    let run = |body: &str| lowered_text(&REGION.replace("%BODY%", body)).1;
-    // made after the mark, used after the rewind
-    let leak = run("m := arena.mark()\n    bag := Bag.new(arena.asDyn(Region), 1)\n    arena.rewind(m)\n    return bag.size()");
-    assert!(leak.contains("E176"), "{leak}");
-    // made before the mark: the rewind only ends what was made after it
-    let older = run("bag := Bag.new(arena.asDyn(Region), 1)\n    m := arena.mark()\n    arena.rewind(m)\n    return bag.size()");
-    assert!(older.is_empty(), "{older}");
-    // a plain value comes out of the scope
-    let plain = run("m := arena.mark()\n    bag := Bag.new(arena.asDyn(Region), 1)\n    n := bag.size()\n    arena.rewind(m)\n    return n");
-    assert!(plain.is_empty(), "{plain}");
-}
-
-#[test]
-fn a_rewind_through_a_dyn_handle_ends_only_what_was_made_after_its_mark() {
-    let run = |body: &str| lowered_text(&REGION.replace("%BODY%", body)).1;
-    // the container was made after the mark and is used after the rewind, which goes through the handle
-    let leak = run("m := arena.mark()\n    d := arena.asDyn(Region)\n    bag := Bag.new(d, 1)\n    d.rewind(m)\n    return bag.size()");
-    assert!(leak.contains("E176"), "{leak}");
-    // made before the mark: the rewind through the handle leaves it
-    let older = run("d := arena.asDyn(Region)\n    bag := Bag.new(d, 1)\n    m := d.mark()\n    d.rewind(m)\n    return bag.size()");
-    assert!(older.is_empty(), "{older}");
 }
 
 /// A trait method's ranges are its implementations' too, by position: they have no clauses of their own here.

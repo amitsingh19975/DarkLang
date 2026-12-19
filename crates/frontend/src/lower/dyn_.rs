@@ -968,7 +968,7 @@ impl<'a> FnCx<'a> {
             call = call.attr("recv", Attr::str(mode));
         }
         if let Some(facts) = &facts {
-            for (key, value) in crate::types::header::fact_attrs(facts.loans, facts.loans_since, &facts.semantics, &facts.contract) {
+            for (key, value) in crate::types::header::fact_attrs(facts.loans, &facts.semantics, &facts.contract) {
                 call = call.attr(key, Attr::str(&value));
             }
         }

@@ -46,14 +46,14 @@ use std.core.base
 use std.core.ops
 use std.collections.vec.{ Vec }
 use std.context.{ context }
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator, TempAllocator, Region }
 
 // `tempScope` without `scoped`: the loan alone decides what may come out
 myScope :: fn(body: inout fn() -> $R) -> R {
-    saved := context.tempAllocator.mark()
-    context.allocator = context.tempAllocator
-    res := body()
-    context.tempAllocator.rewind(saved)
-    return res
+    region := context.tempAllocator.child()
+    context.allocator = region.asDyn(Allocator)
+    return body()
 }
 
 main :: fn() -> i32 {

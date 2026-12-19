@@ -1879,7 +1879,6 @@ impl Checks<'_> {
                 place: place_with(loans, module, self.ctx, value),
                 exclusive,
                 what,
-                since: None,
             })
         };
         // through `container[indices]`: the element when the memory is an array
@@ -1901,7 +1900,6 @@ impl Checks<'_> {
                 place,
                 exclusive,
                 what,
-                since: None,
             })
         };
         let owned = |i: usize| {
@@ -1949,12 +1947,6 @@ impl Checks<'_> {
                         // shared with others, and the callee promises nothing: there is nothing to hold it to
                         Some(Mode::Alias) => None,
                     };
-                    // `@loans(end, since = m)`: the mutable argument's access only ends the loans made after the mark
-                    if let (Some(a), Some(k)) = (acc.as_mut(), sig.and_then(|s| s.end_since))
-                        && matches!(sig.and_then(|s| s.params.get(i).copied().flatten()), Some(Mode::Mut))
-                    {
-                        a.since = operands.get(k).copied();
-                    }
                     if let Some(ref mut a) = acc
                         && a.place.1.is_empty()
                         && let Some((base, off)) = static_gep_offset(module, self.ctx, a.value)
@@ -1976,11 +1968,6 @@ impl Checks<'_> {
                 };
                 let has = |key: &str, word: &str| text(key).is_some_and(|t| t.split(|c| c == ',' || c == ';').any(|w| w == word));
                 let keeps = text("loans").as_deref() == Some("keep") || has("semantics", "writes_elements") || has("no_resize", "0");
-                // `@loans(end, since = m)` on the trait method: argument `m` is parameter `k`, operand `k + 1` (operand 0 is the receiver)
-                let since = (text("loans").as_deref() == Some("end"))
-                    .then(|| text("loans_since").and_then(|k| k.parse::<usize>().ok()))
-                    .flatten()
-                    .and_then(|k| operands.get(k + 1).copied());
                 let (exclusive, what) = match text("recv").as_deref() {
                     Some("mut") if keeps => (false, "read"),
                     Some("mut") => (true, "written"),
@@ -2015,16 +2002,11 @@ impl Checks<'_> {
                                 place: (l.root, l.path.clone()),
                                 exclusive,
                                 what,
-                                since,
                             }));
                         }
                     }
                     _ => {
-                        let mut acc = at(0, exclusive, what);
-                        if let Some(a) = acc.as_mut() {
-                            a.since = since;
-                        }
-                        found.push(acc);
+                        found.push(at(0, exclusive, what));
                     }
                 }
             }
@@ -2138,7 +2120,6 @@ impl Checks<'_> {
                             place: (l.root, l.path.clone()),
                             exclusive: l.exclusive,
                             what,
-                            since: None,
                         }));
                     }
                 }

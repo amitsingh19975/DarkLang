@@ -391,8 +391,7 @@ extend HeapAllocator: Allocator {
 /// Immortal default system [`HeapAllocator`] instance.
 heap :: HeapAllocator.{}
 
-/// Saved cursor position inside a [`TempAllocator`] (such as [`std.arena.Arena`] or
-/// [`std.arena.FixedBufferArena`]), used with [`TempAllocator.rewind`].
+/// Where a temp allocator's cursor stood when a child region was opened on it.
 ArenaMark :: struct {
     /// Index of the active chunk at the time the mark was taken (`0` for single-buffer arenas).
     chunk: usize,
@@ -400,19 +399,17 @@ ArenaMark :: struct {
     used: usize,
 }
 
-/// Scratch/temporary allocator trait refining [`Allocator`] with O(1) scope checkpoints
-/// (`mark`, `rewind`) and bulk reset (`reset`).
+/// Scratch/temporary allocator trait refining [`Allocator`] with child regions (`child()`) and bulk reset (`reset`).
 ///
 /// Because `TempAllocator` refines `Allocator`, any `Dyn(TempAllocator)` (such as
 /// `context.tempAllocator`) covariantly upcasts to `Dyn(Allocator)`.
 TempAllocator :: trait: Allocator {
-    /// Saves the allocator's current cursor so temporary allocations can be rolled back with `rewind`.
-    mark :: fn(in self) -> ArenaMark
-    /// Rewinds temporary allocations back to [`saved`].
-    ///
-    /// `@loans(end, since = saved)`: it ends the loans of what was allocated after the mark, and no others. Every implementation inherits it.
-    @loans(end, since = saved)
-    rewind :: fn(inout self, saved: ArenaMark)
+    // what a `Region` is made of: `child()` is how a program uses it, and what is checked
+    /// Where the cursor stands.
+    regionStart :: fn(in self) -> ArenaMark
+    /// Puts the cursor back where a region started. Nothing checks that what was taken since is no longer used.
+    @unsafe
+    regionEnd :: fn(inout self, start: ArenaMark)
     /// Resets all temporary allocations in O(1), retaining backing memory when supported.
     ///
     /// `@loans(end)`: it ends every loan of what the allocator handed out.
@@ -422,13 +419,13 @@ TempAllocator :: trait: Allocator {
 
 extend HeapAllocator: TempAllocator {
     @inline(.always)
-    mark :: fn(in self) -> ArenaMark {
+    regionStart :: fn(in self) -> ArenaMark {
         _ = self
         return .{ chunk = 0usize, used = 0usize }
     }
 
     @inline(.always)
-    rewind :: fn(inout self, saved: ArenaMark) {
+    regionEnd :: fn(inout self, saved: ArenaMark) {
         _ = (self, saved)
     }
 
@@ -690,13 +687,13 @@ extend DefaultTempAllocator: Allocator {
 
 extend DefaultTempAllocator: TempAllocator {
     @inline(.always)
-    mark :: fn(in self) -> ArenaMark {
+    regionStart :: fn(in self) -> ArenaMark {
         _ = self
         return .{ chunk = 0usize, used = tlsTempUsed }
     }
 
     @inline(.always)
-    rewind :: fn(inout self, saved: ArenaMark) {
+    regionEnd :: fn(inout self, saved: ArenaMark) {
         _ = self
         tlsTempUsed = if saved.used <= tlsTempCommitted { saved.used } else { tlsTempCommitted }
     }
@@ -718,9 +715,8 @@ defaultTemp :: DefaultTempAllocator.{}
 /// A region inside a temp allocator: what is allocated from it lives until it is dropped, and nothing holding any of it may
 /// outlive it. Made by `child()` on a temp allocator.
 ///
-/// > [!WARNING]
-/// > Order is not checked yet. Keep one child of an allocator open at a time, and do not allocate from the parent or `reset`
-/// > it while a child is open: the child's end rewinds past what was allocated meanwhile.
+/// While it is open its parent may not be given a second child, be `reset`, or grow a container that was made from it (E371):
+/// the child's end rewinds the parent past whatever was taken meanwhile.
 ///
 /// # Examples
 ///
@@ -746,7 +742,7 @@ extend Dyn(TempAllocator) {
     @borrows(self)
     @semantics(opens_region)
     child :: fn(inout self) -> Region {
-        return .{ parent = self, mark = self.mark() }
+        return .{ parent = self, mark = self.regionStart() }
     }
 }
 
@@ -772,6 +768,22 @@ extend Region {
     @drop
     drop :: fn(move self) {
         parent := self.parent
-        parent.rewind(self.mark)
+        unsafe { parent.regionEnd(self.mark) }
+    }
+}
+
+// a region is a temp allocator too, so scratch work inside one stays in it
+extend Region: TempAllocator {
+    regionStart :: fn(in self) -> ArenaMark {
+        parent := self.parent
+        return parent.regionStart()
+    }
+    regionEnd :: fn(inout self, start: ArenaMark) {
+        parent := self.parent
+        unsafe { parent.regionEnd(start) }
+    }
+    reset :: fn(inout self) {
+        parent := self.parent
+        unsafe { parent.regionEnd(self.mark) }
     }
 }

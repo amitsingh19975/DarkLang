@@ -719,19 +719,48 @@ impl<'t, 'a> Tree<'t, 'a> {
         }
     }
 
-    /// Whether `op` resets or rewinds an allocator: it ends loans of what was handed out. The allocator is its first operand.
+    /// Whether `op` opens a child region on an allocator: the child's end will rewind it. (`tempScope`'s own is told by the
+    /// call of `tempScope`, where the caller's context says which allocator that is.)
+    fn opens_child(&self, op: OpId) -> bool {
+        self.name(op) == "func.call"
+            && self.callee(op).is_some_and(|c| self.threads.says(c, "opens_region"))
+            && !self.owner(op).is_some_and(|f| self.threads.says(f, "rewinds_scratch"))
+    }
+
+    fn rewinds_scratch(&self, op: OpId) -> bool {
+        self.name(op) == "func.call" && self.callee(op).is_some_and(|c| self.threads.says(c, "rewinds_scratch"))
+    }
+
+    /// Whether `op` resets an allocator or will rewind it. The allocator is its first operand.
     fn invalidates(&self, op: OpId) -> bool {
         let ends = |a: Option<&AttrValue>| matches!(a, Some(AttrValue::Str(s, _)) if self.module.get_string(*s) == "end");
         match self.name(op) {
             "dyn.call" => ends(self.attr(op, "loans")),
-            "func.call" => self.callee(op).is_some_and(|c| ends(self.attr(c, "loans"))),
+            "func.call" => self.callee(op).is_some_and(|c| ends(self.attr(c, "loans"))) || self.opens_child(op) || self.rewinds_scratch(op),
             _ => false,
         }
     }
 
-    /// The allocators the invalidation `op` of `f` ends loans of, when that can be told.
+    /// The allocators the invalidation `op` of `f` ends loans of, when that can be told. A region `tempScope` opens is its
+    /// own to end and counts as scratch memory (the indirect call of its body would otherwise hand that region to every
+    /// closure like it).
     fn ended(&self, f: OpId, op: OpId) -> Option<Vec<OpId>> {
+        let mut ended = self.ended_by(f, op)?;
+        ended.retain(|&o| o == ELSEWHERE || !self.owner(o).is_some_and(|g| self.threads.says(g, "rewinds_scratch")));
+        Some(ended)
+    }
+
+    fn ended_by(&self, f: OpId, op: OpId) -> Option<Vec<OpId>> {
+        if self.rewinds_scratch(op) {
+            let scratch = self.given(f, op)?[1].clone();
+            return scratch.unknown.is_none().then_some(scratch.objects);
+        }
         let receiver = self.module.op(op).operands.first()?.value;
+        // `child()` is given the handle by its address, every other the allocator itself
+        if self.opens_child(op) {
+            let handle = self.read(Kind::Handle, f, receiver, op, &[], 0);
+            return handle.unknown.is_none().then_some(handle.objects);
+        }
         self.objects_of(f, receiver, &[], 0)
     }
 

@@ -294,7 +294,6 @@ pub struct FnHeader {
     /// `@loans(keep)`: what the call does to the loans of the places it changes (`loans.md`, section 4).
     pub loans: Option<LoansEffect>,
     /// `@loans(end, since = m)`: the parameter that is the mark; only the loans made after it end.
-    pub loans_since: Option<u16>,
     /// `@semantics(invalidates_views | writes_elements | pure_read)`: a fact about the function (`loans.md`, section 8).
     pub semantics: SemanticsDecl,
     /// `pre n > 0`: what the caller owes, as ranges of parameters.
@@ -1056,7 +1055,6 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             hot: false,
             cost: None,
             loans: None,
-            loans_since: None,
             semantics: SemanticsDecl::default(),
             pre: Vec::new(),
             post: Vec::new(),
@@ -1696,13 +1694,13 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let names: Vec<IdentifierId> = params.iter().map(|p| p.name).collect();
-    let (loans, loans_since) = if has_attrs { parse_fn_loans(f, env.file, attrs, &names) } else { (None, None) };
+    let loans = if has_attrs { parse_fn_loans(f, env.file, attrs) } else { None };
     let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs, &names) } else { SemanticsDecl::default() };
     let (pre, post) = parse_fn_conditions(f, env.file, func, &names);
     let contract = if has_attrs { parse_fn_contract(f, env.file, attrs, &names, is_unsafe) } else { Contract::default() };
     // what the trait this method implements says of it is its too: written once there
-    let MethodFacts { loans, loans_since, semantics, contract, pre, post } =
-        inherit_facts(f, e, MethodFacts { loans, loans_since, semantics, contract, pre, post });
+    let MethodFacts { loans, semantics, contract, pre, post } =
+        inherit_facts(f, e, MethodFacts { loans, semantics, contract, pre, post });
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let drop_attr = if has_attrs {
         validate_drop_attr(f, e, &env, attrs, &params, result)?
@@ -1797,7 +1795,6 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         hot,
         cost,
         loans,
-        loans_since,
         semantics,
         pre,
         post,
@@ -1999,6 +1996,8 @@ pub enum Semantics {
     StoresArguments,
     /// Its result is a region on `self`: until that ends, `self` may not be grown, reset or divided again.
     OpensRegion,
+    /// It takes from `context.tempAllocator` and gives it back before returning.
+    RewindsScratch,
     /// The handle it returns may be used from another thread and outlives it: the author's word (`assumeShareable`).
     AssumeShareable,
     /// The chain of user data it returns holds nothing.
@@ -2038,6 +2037,7 @@ impl Semantics {
             Semantics::ScratchScope => "scratch_scope",
             Semantics::StoresArguments => "stores_arguments",
             Semantics::OpensRegion => "opens_region",
+            Semantics::RewindsScratch => "rewinds_scratch",
             Semantics::AssumeShareable => "assume_shareable",
             Semantics::UserEmpty => "user_empty",
             Semantics::UserWith => "user_with",
@@ -2262,6 +2262,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "scratch_scope" => Some(Semantics::ScratchScope),
             "stores_arguments" => Some(Semantics::StoresArguments),
             "opens_region" => Some(Semantics::OpensRegion),
+            "rewinds_scratch" => Some(Semantics::RewindsScratch),
             "assume_shareable" => Some(Semantics::AssumeShareable),
             "user_empty" => Some(Semantics::UserEmpty),
             "user_with" => Some(Semantics::UserWith),
@@ -2326,6 +2327,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "scratch_scope",
                         "stores_arguments",
                         "opens_region",
+                        "rewinds_scratch",
                         "assume_shareable",
                         "user_empty",
                         "user_with",
@@ -2354,7 +2356,6 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MethodFacts {
     pub loans: Option<LoansEffect>,
-    pub loans_since: Option<u16>,
     pub semantics: SemanticsDecl,
     pub contract: Contract,
     pub pre: Vec<RangeFact>,
@@ -2371,19 +2372,13 @@ impl MethodFacts {
 /// on the function itself, and on a call through `Dyn(Trait)`, which has only the trait's word.
 pub fn fact_attrs(
     loans: Option<LoansEffect>,
-    loans_since: Option<u16>,
     semantics: &SemanticsDecl,
     contract: &Contract,
 ) -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = Vec::new();
     match loans {
         Some(LoansEffect::Keep) => out.push(("loans", "keep".to_owned())),
-        Some(LoansEffect::End) => {
-            out.push(("loans", "end".to_owned()));
-            if let Some(mark) = loans_since {
-                out.push(("loans_since", mark.to_string()));
-            }
-        }
+        Some(LoansEffect::End) => out.push(("loans", "end".to_owned())),
         None => {}
     }
     if !semantics.kinds.is_empty() {
@@ -2469,12 +2464,12 @@ pub fn trait_method_facts(f: &mut Folder<'_>, tr: EntityId, name: IdentifierId) 
     }
     // reading them again is for what they say: a mistake in them is the trait's, reported once there
     let mark = f.problems.len();
-    let (loans, loans_since) = if has_attrs { parse_fn_loans(f, file, attrs, &names) } else { (None, None) };
+    let loans = if has_attrs { parse_fn_loans(f, file, attrs) } else { None };
     let semantics = if has_attrs { parse_fn_semantics(f, file, attrs, &names) } else { SemanticsDecl::default() };
     let (pre, post) = parse_fn_conditions(f, file, func, &names);
     let contract = if has_attrs { parse_fn_contract(f, file, attrs, &names, true) } else { Contract::default() };
     f.problems.truncate(mark);
-    let facts = MethodFacts { loans, loans_since, semantics, contract, pre, post };
+    let facts = MethodFacts { loans, semantics, contract, pre, post };
     (!facts.is_empty()).then_some(facts)
 }
 
@@ -2490,7 +2485,6 @@ fn inherit_facts(f: &mut Folder<'_>, e: EntityId, own: MethodFacts) -> MethodFac
         let Some(inherited) = trait_method_facts(f, tr, name) else { continue };
         if out.loans.is_none() {
             out.loans = inherited.loans;
-            out.loans_since = inherited.loans_since;
         }
         if out.semantics == SemanticsDecl::default() {
             out.semantics = inherited.semantics;
@@ -2557,11 +2551,11 @@ fn parse_fn_contract(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[I
     out
 }
 
-/// Parses `@loans(keep)`, `@loans(end)` and `@loans(end, since = m)`: the effect, and for `since` the parameter that is the mark.
-fn parse_fn_loans(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[IdentifierId]) -> (Option<LoansEffect>, Option<u16>) {
+/// Parses `@loans(keep)` and `@loans(end)`.
+fn parse_fn_loans(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> Option<LoansEffect> {
     let name = f.s.common.loans;
     let Some(args) = attr_args(f, file, attrs, name) else {
-        return (None, None);
+        return None;
     };
     let at = {
         let tree = f.tree(file);
@@ -2572,25 +2566,15 @@ fn parse_fn_loans(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[Iden
             f.problems.push(Located { file, at, node: Some(node), problem: Problem::BadArguments { what } });
         }
     };
-    let (mut effect, mut since) = (None, None);
+    let mut effect = None;
     for (_, words) in args {
         match words.as_slice() {
             [w] if w == "keep" => effect = Some(LoansEffect::Keep),
             [w] if w == "end" => effect = Some(LoansEffect::End),
-            [w, mark] if w == "since" => {
-                match names.iter().position(|&p| f.s.stores.identifiers().get(p) == mark.as_str()) {
-                    Some(i) => since = Some(i as u16),
-                    None => bad(f, format!("a parameter of this function in `since = {mark}`")),
-                }
-            }
-            other => bad(f, format!("`keep`, `end` or `end, since = m` in `@loans(..)`, found `{}`", other.join(" "))),
+            other => bad(f, format!("`keep` or `end` in `@loans(..)`, found `{}`", other.join(" "))),
         }
     }
-    if since.is_some() && effect != Some(LoansEffect::End) {
-        bad(f, "`since = m` only with `end`: `@loans(end, since = m)`".into());
-        since = None;
-    }
-    (effect, since)
+    effect
 }
 
 /// Parses `@cost(alloc = 1, work = .linear, cycles = 20)` on a function declaration.
@@ -6626,7 +6610,6 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         hot: g.hot,
         cost: g.cost.clone(),
         loans: g.loans,
-        loans_since: g.loans_since,
         semantics: g.semantics.clone(),
         pre: g.pre.clone(),
         post: g.post.clone(),

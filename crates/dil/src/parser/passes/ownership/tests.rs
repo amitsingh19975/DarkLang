@@ -3195,34 +3195,6 @@ fn a_call_that_does_not_resize_an_argument_keeps_the_views_of_it() {
     fails(&f(""), "E176");
 }
 
-/// `loans = "end"` with `loans_since = "1"` (`@loans(end, since = m)`): the call ends the loans made after the mark `m`, so a view made
-/// before the mark survives it and a view made after does not.
-#[test]
-fn a_release_ends_only_the_loans_made_after_its_mark() {
-    const V: &str = "memref<2xi32, strided<[1], offset: ?>>";
-    let f = |reads: &str| {
-        format!(
-            "func.func private @mark(memref<4xi32> {{borrow}}) -> i32\n\
-             func.func private @rel(memref<4xi32> {{mut}}, i32) attributes {{loans = \"end\", loans_since = \"1\"}}\n\
-             func.func @f(%x: memref<4xi32> {{mut}}) -> i32 {{\n \
-             %c0 = arith.constant 0 : index\n \
-             %old = memref.subview %x[0][2][1] : memref<4xi32> to {V}\n \
-             %m = func.call @mark(%x) : (memref<4xi32>) -> i32\n \
-             %new = memref.subview %x[2][2][1] : memref<4xi32> to {V}\n \
-             %a = memref.load %new[%c0] : {V}\n \
-             func.call @rel(%x, %m) : (memref<4xi32>, i32) -> ()\n \
-             {reads}\n}}"
-        )
-    };
-    // the older view is still good after the release
-    ok(&f(&format!("%r = memref.load %old[%c0] : {V}\n func.return %r : i32")));
-    // the newer one was made after the mark: the release ended its loan
-    fails(&f(&format!("%r = memref.load %new[%c0] : {V}\n func.return %r : i32")), "E176");
-    // without `since` the release ends both
-    let all = f(&format!("%r = memref.load %old[%c0] : {V}\n func.return %r : i32")).replace(", loans_since = \"1\"", "");
-    fails(&all, "E176");
-}
-
 /// A view put in a pointer slot (`llvm.store %v, %slot`) each round of a loop, read before the next round replaces it:
 /// the buffer may be written at the top of the loop. Without the store in the loop the slot still holds the view.
 #[test]

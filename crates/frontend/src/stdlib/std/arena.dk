@@ -1,5 +1,5 @@
 //! Fast bump/scratch arena allocators ([`Arena`] and [`FixedBufferArena`]) plus a lazy
-//! thread-local scratch arena ([`tempAllocator`], [`tempMark`], [`tempRewind`], [`tempReset`],
+//! thread-local scratch arena ([`tempAllocator`], [`tempReset`],
 //! [`tempScope`]) backed by [`std.thread.ThreadLocal`].
 //!
 //! # Examples
@@ -96,9 +96,9 @@ extend Arena {
         }
     }
 
-    /// Saves the arena's current position so temporary allocations can be rolled back with [`Arena.rewind`].
+    /// Saves the arena's current position so temporary allocations can be rolled back with `regionEnd`.
     @inline
-    mark :: fn(in self) -> ArenaMark {
+    regionStart :: fn(in self) -> ArenaMark {
         if self.chunks.isEmpty() {
             return .{ chunk = 0usize, used = 0usize }
         }
@@ -106,7 +106,7 @@ extend Arena {
     }
 
     /// Rewinds the arena back to a previously saved [`ArenaMark`], retaining allocated chunks for reuse.
-    rewind :: fn(inout self, saved: ArenaMark) {
+    regionEnd :: fn(inout self, saved: ArenaMark) {
         if self.chunks.isEmpty() {
             self.cur = 0usize
             return
@@ -319,13 +319,13 @@ extend FixedBufferArena {
         }
     }
 
-    /// Saves the current cursor position for a later [`FixedBufferArena.rewind`].
+    /// Saves the current cursor position for a later `regionEnd`.
     @inline
-    mark :: fn(in self) -> ArenaMark = .{ chunk = 0usize, used = self.used }
+    regionStart :: fn(in self) -> ArenaMark = .{ chunk = 0usize, used = self.used }
 
     /// Rewinds the cursor back to [`saved`].
     @inline
-    rewind :: fn(inout self, saved: ArenaMark) {
+    regionEnd :: fn(inout self, saved: ArenaMark) {
         self.used = if saved.used <= self.cap { saved.used } else { self.cap }
     }
 
@@ -425,16 +425,6 @@ extend FixedBufferArena: TempAllocator {}
 /// This is the same allocator installed in `Context.default().tempAllocator`.
 @inline
 tempAllocator :: fn() -> Dyn(TempAllocator) = defaultTemp.asDyn(TempAllocator)
-
-/// Saves the current cursor of `context.tempAllocator`.
-@inline
-tempMark :: fn() -> ArenaMark = context.tempAllocator.mark()
-
-/// Rewinds `context.tempAllocator` back to [`saved`].
-@inline
-tempRewind :: fn(saved: ArenaMark) {
-    context.tempAllocator.rewind(saved)
-}
 
 /// Resets `context.tempAllocator` in O(1), retaining chunks for reuse.
 @inline

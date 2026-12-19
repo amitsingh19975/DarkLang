@@ -29,7 +29,6 @@ There are no lifetime names and no reference types.
 | `@borrows(.static)` | immortal data |
 | `@loans(keep)` | the call mutates the place and old loans of it stay valid |
 | `@loans(end)` | the call ends every loan of the place |
-| `@loans(end, since = m)` | the call ends the loans of the place made after `m` |
 | nothing | `inout`/`move` ends the loans of what the body touches (inferred) |
 
 `@borrows` replaces the `from(...)` clause.
@@ -111,30 +110,18 @@ The context is a hidden `in` parameter, so what is allocated through `context.al
 Allocators say what their operations do to loans, in the language:
 
 ```text
-TempAllocator :: struct { buf: Slice(u8), top: usize }
-Mark :: struct: ~Copy { top: usize }
-
-extend TempAllocator {
+extend Arena {
     @loans(keep)
     @borrows(self)
     alloc :: fn(inout self, size: usize, align: usize) -> Ptr(u8)
-
-    @loans(keep)
-    mark :: fn(inout self) -> Mark
-
-    @loans(end, since = m)
-    release :: fn(inout self, m: move Mark)
 
     @loans(end)
     reset :: fn(inout self)
 }
 ```
 
-```text
-m := context.temp.mark()
-defer context.temp.release(m)
-s := "{x}{y}"                 // made after m: using it after the release is an error
-```
+A part of an allocator that ends on its own is a **child region** (`regions.md`): `r := context.tempAllocator.child()`, which ends where
+`r` does. There is no mark to pass back.
 
 The attributes are written on the trait methods too, so a call through `Dyn(Allocator)` keeps their meaning.
 
@@ -149,8 +136,7 @@ loans.
 ownership pass reads it into `Sig.keeps_loans`, and a `func.call` to such a callee treats an `inout` argument as a shared
 access instead of a write: it still conflicts with an exclusive loan, not with shared ones. Tests: DIL
 `a_call_that_keeps_loans_may_change_what_a_view_borrows`, and `examples/loans/views.dk` (`keptLoan`, run by
-`the_loan_examples_run`). **Not built:** `@loans(end)` and `@loans(end, since = m)` (the parser reads only `keep`), and the
-`TempAllocator` / `Arena` annotations, which wait on the owned-allocation decision in build order step 5.
+`the_loan_examples_run`).
 
 ### Traits state it once
 
@@ -159,10 +145,10 @@ for everyone who sees only the trait:
 
 - **An implementation inherits it.** `function()` (the header of a method of `extend T: Trait`) fills each group it leaves unwritten from
   the requirement of the same name (`header::inherit_facts`, `trait_method_facts`). A group the implementation writes itself wins. The
-  trait's parameter names are read from its own declaration, so only the positions carry over (`since = saved`, `no_resize(a)`).
-  So `Allocator.alloc` is `@loans(keep)` once, and `HeapAllocator`, `Arena` and `FixedBufferArena` have it; `TempAllocator.rewind` is
-  `@loans(end, since = saved)` and `reset` is `@loans(end)` for every temp allocator.
-- **A call through `Dyn(Trait)` has it.** The `dyn.call` op carries the trait method's `loans`, `loans_since`, `semantics`, `effects`,
+  trait's parameter names are read from its own declaration, so only the positions carry over (`no_resize(a)`).
+  So `Allocator.alloc` is `@loans(keep)` once, and `HeapAllocator`, `Arena` and `FixedBufferArena` have it; `TempAllocator.reset` is
+  `@loans(end)` for every temp allocator.
+- **A call through `Dyn(Trait)` has it.** The `dyn.call` op carries the trait method's `loans`, `semantics`, `effects`,
   `no_resize` and `may_overlap` attributes and `recv` (the mode of `self`), and the ownership pass lends the receiver (operand 0) by them.
   What the Dyn value stands for is not known, so the access is to the Dyn value's own place.
 - A generic `T: Trait` is checked at the instance, where the call is direct to the implementation, which inherits.
@@ -179,15 +165,10 @@ allocation:
   (`is_dyn_handle`: `struct<data: ptr, vtable: ptr>`), so it carries its loan through slots, struct fields and calls.
 - A container with a `Dyn(Allocator)` field is a view, so a container made under a region holds the region's loan, and one made with the
   heap handle (a global) holds none.
-- `Region`-like traits state `@loans(end, since = m)` on `rewind` once; every implementation inherits it. `rewind` then ends only the loans made
-  after the mark, found as the first op a slot holds the loan (or the op that made a value).
+- A trait states `@loans(end)` once; every implementation inherits it, and a call through a handle is an access to the object the handle
+  is a view of.
 
-Tests: `a_dyn_handle_holds_a_loan_of_the_object_it_was_made_from`, `a_container_with_a_dyn_allocator_field_cannot_outlive_a_rewind_of_it`
-(made after the mark and used after the rewind is E176; made before the mark, or only a plain value comes out, is fine), and
-`examples/loans/region.dk` (the same with a view-typed handle).
-
-`since` works through `dyn.call` too: a call through a handle is an access to the object the handle is a view of (found from the handle's
-loans), with the mark read from the argument the trait method names. Test `a_rewind_through_a_dyn_handle_ends_only_what_was_made_after_its_mark`.
+Test `a_dyn_handle_holds_a_loan_of_the_object_it_was_made_from`, and `examples/loans/region.dk` (the same with a view-typed handle).
 
 **The context (built).** `context.allocator = arena.asDyn(Allocator)` is a store of a `Dyn` handle (which holds a loan of `arena`) through a
 pointer into a forked context. A function that assigns the context keeps a pointer to its own copy in a slot and reads that slot before
@@ -202,15 +183,13 @@ A call whose result stores an allocator (a `Dyn` somewhere in its type: `Vec`, `
 function (`context_loans`). The origin is value-level: a `Vec` made under the heap handle holds none of an arena's, and one made before the
 assignment is not the arena's. Tests: `crates/frontend/tests/context_loans.rs`.
 
-**Through a closure (built).** `tempScope`'s shape, `res := body(); rewind(saved); return res`, is checked: a call through a function value is
-passed the context, so its result takes the loans of the handles stored through it before the call (`context_loans` for `func.call_indirect`).
-A `Dyn` handle read out of the context (`context.tempAllocator`) borrows the place it was read from, so the read for `context.allocator =
-context.tempAllocator` and the one for `rewind` meet: the container made inside holds that loan, `rewind(saved)` (`@loans(end, since = saved)`
-through the handle) ends it, and `return res` is refused (E181 for what it returns, E176 where it is used after). A plain value comes out.
-Tests: `crates/cli/tests/context_loans.rs` (they run `dark`: the checks see the program as lowered, which a library harness does not reproduce).
-Details that matter: `dynData` / `dynVTable` are `@borrows(self)` (an upcast builds a handle from them); a pointer put in an aggregate brings its
-loans; a slot load uses the last store in its block; a `dyn.call`'s own receiver operands are not another party; and a method is an access to
-the object behind its handle only when it ends loans (`@loans(end..)`), so `alloc` / `resize` through a handle are the handle's own business.
+**Through a closure (built).** A call through a function value is passed the context, so its result takes the loans of the handles stored
+through it before the call (`context_loans` for `func.call_indirect`). A `Dyn` handle read out of the context (`context.tempAllocator`)
+borrows the place it was read from. Tests: `crates/cli/tests/context_loans.rs` (they run `dark`: the checks see the program as lowered,
+which a library harness does not reproduce). Details that matter: `dynData` / `dynVTable` are `@borrows(self)` (an upcast builds a handle
+from them); a pointer put in an aggregate brings its loans; a slot load uses the last store in its block; a `dyn.call`'s own receiver
+operands are not another party; and a method is an access to the object behind its handle only when it ends loans (`@loans(end)`), so
+`alloc` / `resize` through a handle are the handle's own business.
 
 **Release builds are checked too.** `--release` runs `rls, verify-structure, verify-types, ownership, specialize, ownership-instances` on the
 module as lowered, before the optimizer inlines anything (the same checks a debug run does at load), so the closure case is refused there as
@@ -230,7 +209,7 @@ the write, a write on one path only, a view made again after the write and a vie
 header: ops the compiler makes for the whole function carry the function's place and are skipped), "borrow later used here" at the next op that
 reads the holder or the slot it was stored in.
 
-**Still open:** `Arena.rewind/reset` with `since` needs allocations that borrow (`Allocator.alloc` returns an owned `move []u8`), and
+**Still open:** `Arena.reset` needs allocations that borrow (`Allocator.alloc` returns an owned `move []u8`), and
 `@invariant` is not yet lowered through `assume`. `x = f(x)`: a store's own stored value is not held across it.
 
 ### The program is checked as lowered
@@ -240,15 +219,11 @@ check saw that module: a struct returned from a call carried no loan any more, s
 runs `verify-structure, verify-types, verify-target-ops, bufferize, ownership` first, on the IR as lowered. (The check at load still runs
 on the rewritten module and is not weaker than before.)
 
-### `keep` and `since`
+### `keep` and `end`
 
 - `@loans(keep)` is a claim the compiler does not check: the mutation never moves or frees what an existing loan points at.
   Writing it is the explicit choice. An author who wants callers gated adds `@unsafe`. A wrong `keep` is a use after free.
-- `end` and `end, since` only restrict, so they need no trust.
-- A mark remembers the place it was made from: releasing it on another allocator is an error.
-- "Made after `m`" means **may** have been made after it. It is a forward dataflow: at the call that makes `m` the set is empty,
-  every new loan of the place joins it, sets are unioned where control flow meets (loop back edges too), and `release(m)` ends
-  the set.
+- `end` only restricts, so it needs no trust.
 
 ## 5. IR
 
@@ -265,11 +240,11 @@ on the rewritten module and is not weaker than before.)
    gives a result with no `self` and no `@borrows` every borrowed parameter. Inferring a narrower set from the body is
    **not started**.
 2. Flow summaries (section 3, "Subtyping and flows"): a soundness fix, to be done next. **Not started.**
-   `@loans(keep)` is **done** (front end to IR attribute to the loans pass). `@loans(end)`, `end, since = m` and per-field
+   `@loans(keep)` is **done** (front end to IR attribute to the loans pass). `@loans(end)` and per-field
    mutation summaries: **not started.**
 3. Borrowed fields in the front end; `IterRef` removed. **Not started.** (`@borrows` has replaced `from`: **done**.)
 4. Escape checks: owned data, globals, threads. **Not started.**
-5. Context and allocator origins; `std/context.dk` and `std/allocator.dk` updated. **Not started.** Blocked on a
+5. Context and allocator origins (see `regions.md`); `std/context.dk` and `std/allocator.dk` updated. **Not started.** Blocked on a
    decision: `Allocator.alloc` returns an owned `move []u8`, and an owned value can't carry a loan today, so `reset` and
    `rewind` have nothing to conflict with. The library already has `TempAllocator` with `mark`/`rewind`/`reset`
    (`context.tempAllocator`), which are the names to use in place of section 4's `release` and `context.temp`.
@@ -303,7 +278,6 @@ the kinds join into the IR attribute `semantics = "check,allocates"`.
 | `cf.assert` | an assert whose condition a dominating assert already made is removed by `gvn` (the first would have fired). This is the one the stdlib's inline checks use |
 | `@semantics(pure)` / `pure_read` | a declared-`pure` function: calls are shared, hoisted and dropped when unused; `verify-purity` holds the body to it |
 | `writes(a, ..)`, `frees(a)`, `reads(b, ..)` | the IR attribute `effects = "r:..;w:..;f:.."` (parameter positions). `mem_opt` then lets what is known of any other buffer survive a call to it, and a call that only reads kills nothing. The summary says the function touches no other memory: an unchecked claim. A name that is not a parameter is E263 |
-| `@loans(end, since = m)` | parameter `m` is a mark: the call ends only the loans made after it (`loans = "end"`, `loans_since = "k"`). A loan counts as made after the mark when the op that made it (the `alloc` call that returned the view) can run after an op that made the mark; the mark is traced through loads and slots to its calls, and when it cannot be traced the call ends every loan. Tests `a_release_ends_only_the_loans_made_after_its_mark`, `examples/loans/arena.dk` |
 | `invalidates_views` | on a call that conflicts with a live borrow the error reads "cannot call `push` on `a` because it may reallocate, and `a` is borrowed" |
 | `pre cond`, `post cond` | clauses between the signature and the body: what the caller owes and what the function owes (`post` names the value `result`). With a body, any `bool` expression, asserted with safety checks on and `llvm.intr.assume` without. Comparisons with constants joined by `&&` (`n > 0 && n <= 100`) also become `{lo, hi}` in `arg_attrs` / `res_attrs` through `semantics-facts` (`pre` ranges only without safety checks, so the optimizer cannot remove their own check). A declaration with no body (a trait requirement, `@compiler`, extern) takes only such ranges; a trait method's are inherited by position |
 | `assume(cond)` (a macro in `std.core.assert`) | for a block: any expression, `assume(i < n && n % 8 == 0)`. With safety checks it is an `assert`; without, `llvm.intr.assume` (undefined behaviour if false), `a && b` split into two facts so `vrp` can use each. Test `assume_is_an_assert_with_safety_checks_and_a_fact_without` |
@@ -318,10 +292,8 @@ message).
 
 **Not built, and why:**
 
-- `since` and `keep` take effect for the stdlib's allocators only once what they hand out carries a loan: `Allocator.alloc` returns an owned
-  `move []u8`, and an owned value holds none, so `Arena.rewind` / `reset` have nothing to end. The attributes are on the traits and
-  inherited; the open decision is whether an allocation borrows from its allocator (build order, step 5). `examples/loans/arena.dk` is
-  the working shape for an allocator that returns views.
+- `keep` and `end` take effect for an allocator's raw blocks only once what it hands out carries a loan: `Allocator.alloc` returns an
+  owned `move []u8`, and an owned value holds none. Containers carry the allocator's handle, and `Region.alloc` borrows its region.
 - `pre` / `post` range clauses with a relation between values (`i < n`), `||`, or `nonEmpty(s)` / `nonNull(p)`: the range machinery holds a
   range per value, not a relation; a `pre` range is not checked at call sites by `vrp` (it only seeds the body).
 - `@semantics(writes_elements)` on stdlib methods: allowing a write under a live read-only view also needs the optimizer to stop caching loads through views.

@@ -274,16 +274,15 @@ usingTemp :: fn(body: inout fn() -> $R) -> R {
     return scoped { body() }
 }
 
-/// Runs [`body`] with `context.allocator` redirected to `context.tempAllocator` and rewinds
-/// `context.tempAllocator` back to its saved [`std.allocator.ArenaMark`] when [`body`] returns.
+/// Runs [`body`] in a child region of `context.tempAllocator`: it allocates from the region by default and as scratch, and
+/// all of it is given back when [`body`] returns.
 @inline
-@semantics(scratch_scope)
+@semantics(scratch_scope, rewinds_scratch)
 tempScope :: fn(body: inout fn() -> $R) -> R {
-    saved := context.tempAllocator.mark()
-    context.allocator = context.tempAllocator
-    res := scoped { body() }
-    context.tempAllocator.rewind(saved)
-    return res
+    region := context.tempAllocator.child()
+    context.allocator = region.asDyn(Allocator)
+    context.tempAllocator = region.asDyn(TempAllocator)
+    return scoped { body() }
 }
 
 /// The current context: the one the running function was given, or the block's own after an assignment.

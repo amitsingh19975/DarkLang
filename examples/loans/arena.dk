@@ -1,47 +1,52 @@
-// An arena that hands out views and rolls back to a mark.
+// Child regions of the scratch allocator: what is made in one lives until it ends, and nothing holding any of it leaves.
 //
-// `alloc` is `@loans(keep)`: handing out another block does not move the ones already out, so they stay usable. `release(m)` is
-// `@loans(end, since = m)`: it ends the blocks made after the mark and no others. Using one of those afterwards is refused (E176).
+// The checker follows it through containers, pushes and raw blocks. While a child is open its parent is left alone: a
+// second child, a `reset`, or growing a `Vec` made from the parent would be lost when the child ends (E371).
 //
 //   cargo run --bin dark -- --lib-dir crates/frontend/src/stdlib examples/loans/arena.dk --run main
 
 use std.core.base
 use std.core.ops
 use std.core.index
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator, TempAllocator, Region }
+use std.collections.{ Vec }
+use std.context.{ context }
 use std.io.{ println }
 
-Mark :: struct { top: usize }
-
-Arena :: struct { buf: [8]i64, top: usize }
-
-extend Arena {
-    @loans(keep)
-    @borrows(self)
-    alloc :: fn(inout self) -> Slice(i64) {
-        self.top = self.top + 1
-        return self.buf.asSlice()
-    }
-
-    mark :: fn(self) -> Mark = Mark.{ top = self.top }
-
-    @loans(end, since = m)
-    release :: fn(inout self, m: Mark) {
-        self.top = m.top
-    }
+// The `Vec` lives in the region; the number read from it leaves.
+total :: fn() -> i64 {
+    region := context.tempAllocator.child()
+    context.allocator = region.asDyn(Allocator)
+    items := Vec(i64).new()
+    items.push(40)
+    items.push(2)
+    return items[0] + items[1]
 }
 
-// `p` was made before the mark, so it outlives `release`; `q` did not (`return q[0]` here would be E176).
-rollBack :: fn() -> i64 {
-    arena := Arena.{ buf = [1, 2, 3, 4, 5, 6, 7, 8], top = 0 }
-    p := arena.alloc()
-    m := arena.mark()
-    q := arena.alloc()
-    inside := q[0]
-    arena.release(m)
-    return p[0] + inside
-}
+// Refused (E176): `items` lives in the region, which ends here. Uncomment to see the report.
+//
+// leaks :: fn() -> Vec(i64) {
+//     region := context.tempAllocator.child()
+//     context.allocator = region.asDyn(Allocator)
+//     items := Vec(i64).new()
+//     items.push(1)
+//     return items
+// }
+
+// Refused (E371): `older` was made from the parent, and grows while the child is open.
+//
+// grows :: fn() -> i64 {
+//     context.allocator = context.tempAllocator
+//     older := Vec(i64).new()
+//     older.push(1)
+//     region := context.tempAllocator.child()
+//     older.push(2)
+//     _ = region.asDyn(Allocator)
+//     return older[1]
+// }
 
 main :: fn() -> i32 {
-    println(f"rolled back {rollBack()}")
+    println(f"total {total()}")
     return 0
 }

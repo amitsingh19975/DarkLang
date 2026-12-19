@@ -1878,7 +1878,7 @@ impl Lowerer {
         if h.contextless {
             f.attr("contextless", Attr::unit());
         }
-        for (key, value) in crate::types::header::fact_attrs(h.loans, h.loans_since, &h.semantics, &h.contract) {
+        for (key, value) in crate::types::header::fact_attrs(h.loans, &h.semantics, &h.contract) {
             f.attr(key, Attr::str(&value));
         }
         if let Some(facts) = fx.semantic_facts(&h.pre, false) {

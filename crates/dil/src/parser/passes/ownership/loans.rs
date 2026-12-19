@@ -718,8 +718,6 @@ impl LoanScan<'_, '_> {
         let is_call = module.get_string(d.name) == "func.call";
         for acc in accesses {
             let own = loans.get(&acc.value);
-            // the calls that made the mark of an `end, since` call: what is made after one of them ends
-            let since: Vec<OpId> = acc.since.map(|m| self.mark_ops(m, 0)).unwrap_or_default();
             // The holders of a loan of this memory: the loans of a group either clash with the access
             // or not, whichever of its values it is; then the first one that is still held and is not
             // the access itself, or what it is used through, stands for the group.
@@ -759,10 +757,6 @@ impl LoanScan<'_, '_> {
                         }
                         // the data and vtable pointers a `dyn.call` is given are its receiver (taken out of the handle): not another party
                         if module.get_string(d.name) == "dyn.call" && d.operands.iter().take(2).any(|u| u.value == h) {
-                            return false;
-                        }
-                        // `@loans(end, since = m)`: a loan made before the mark is not the call's to end
-                        if !since.is_empty() && !self.made_after(h, &since) {
                             return false;
                         }
                         // made from the value that is accessed: it is a reborrow, and the value waits for it
@@ -966,48 +960,6 @@ fn enclosing_func(module: &Module, mut op: OpId) -> Option<OpId> {
 }
 
 impl LoanScan<'_, '_> {
-    /// The ops that made `mark`: the calls that produced it, through the loads, field reads and casts it went through, and the writers of
-    /// the slot it was kept in. Empty when that cannot be found, which makes every loan count as made after it (the call ends them all).
-    fn mark_ops(&self, mark: ValueId, depth: usize) -> Vec<OpId> {
-        use crate::parser::ir::value::ValueDef;
-        let module = self.c.module;
-        if depth > 6 {
-            return Vec::new();
-        }
-        let ValueDef::OpResult { op, .. } = module.value(mark).def else {
-            return Vec::new();
-        };
-        match module.get_string(module.op(op).name) {
-            "func.call" | "dyn.call" => vec![op],
-            "memref.load" | "llvm.load" => {
-                // a value read from a slot: whatever wrote the slot made it
-                let root = place_with(self.loans, module, self.c.ctx, module.op(op).operands[0].value).0;
-                let mut found = Vec::new();
-                for f in ops_under_function(module, op) {
-                    if f == op {
-                        continue;
-                    }
-                    let writes = self
-                        .c
-                        .accesses(f, self.kinds, self.loans)
-                        .iter()
-                        .any(|a| a.exclusive && a.place.0 == root);
-                    if writes {
-                        found.push(f);
-                    }
-                }
-                found
-            }
-            "struct.extract" | "struct.insert" | "memref.cast" | "memref.subview" | "arith.bitcast" | "llvm.bitcast" => module
-                .op(op)
-                .operands
-                .first()
-                .map(|u| self.mark_ops(u.value, depth + 1))
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
-    }
-
     /// The first op, in the function's order, that made a value holding `loan`: where the borrow began.
     fn loan_began(&self, loan: &Loan, within: OpId) -> Option<OpId> {
         let module = self.c.module;
@@ -1037,25 +989,6 @@ impl LoanScan<'_, '_> {
             _ => None,
         }
     }
-
-    /// Whether the loan held by `holder` was made at an op reachable from one of `marks`: it may have been made after the mark.
-    fn made_after(&self, holder: ValueId, marks: &[OpId]) -> bool {
-        use crate::parser::ir::value::ValueDef;
-        let module = self.c.module;
-        // a slot that keeps a view (`h := arena.handle()`) is not where the loan was made: it was made at the first op the slot holds it
-        if self.stored_only.contains(&holder) {
-            let Some(&mark) = marks.first() else { return true };
-            let first = ops_under_function(module, mark)
-                .into_iter()
-                .find(|o| self.holding_at.get(o).and_then(|held| held.get(&holder)).is_some_and(|l| !l.is_empty()));
-            return first.is_some_and(|made| marks.iter().any(|&m| m != made && op_reaches(module, m, made)));
-        }
-        let ValueDef::OpResult { op: made, .. } = module.value(holder).def else {
-            // a parameter or a block argument: it came in before any mark of this function
-            return false;
-        };
-        marks.iter().any(|&m| m != made && op_reaches(module, m, made))
-    }
 }
 
 /// The ops of the function that holds `op`.
@@ -1076,43 +1009,4 @@ fn ops_under_function(module: &Module, op: OpId) -> Vec<OpId> {
         }
         cur = owner;
     }
-}
-
-/// Whether `to` can run after `from`: later in the same block, or in a block that control flow can reach from it (round a loop too).
-fn op_reaches(module: &Module, from: OpId, to: OpId) -> bool {
-    let (fb, tb) = (module.op(from).parent, module.op(to).parent);
-    if fb == tb {
-        // in order within the block, else only by going round a loop
-        let mut seen_from = false;
-        for o in module.block_ops(fb) {
-            if o == from {
-                seen_from = true;
-            } else if o == to {
-                if seen_from {
-                    return true;
-                }
-                break;
-            }
-        }
-    }
-    // control flow out of `from`'s block reaches `to`'s block
-    let mut work: Vec<BlockId> = successors(module, fb);
-    let mut seen: AHashSet<BlockId> = AHashSet::new();
-    while let Some(b) = work.pop() {
-        if !seen.insert(b) {
-            continue;
-        }
-        if b == tb {
-            return true;
-        }
-        work.extend(successors(module, b));
-    }
-    false
-}
-
-fn successors(module: &Module, block: BlockId) -> Vec<BlockId> {
-    module
-        .block_ops(block)
-        .flat_map(|o| module.op(o).successors.iter().map(|s| s.block).collect::<Vec<_>>())
-        .collect()
 }

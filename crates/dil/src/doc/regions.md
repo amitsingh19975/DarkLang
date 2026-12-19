@@ -3,7 +3,7 @@
 **Status (2026-12-19).** Committed: devirtualization (section 6), the thread and user-data checks (7.4, 7.5), summaries across units (7.7).
 In the working tree, not yet committed: the region tree with tasks and threads
 (7.1, 7.2; E369, E370). Not built: join edges, the "lives forever" fact, `detach`,
-child regions (sections 2 to 4). Limitations and how to fix each are in section 9; open questions in section 10. Related: `loans.md` (the
+`context.temp` in place of `TempAllocator` (sections 2 to 4). Child regions are built, on the allocators' region protocol. Limitations and how to fix each are in section 9; open questions in section 10. Related: `loans.md` (the
 loan checker this reuses), `ownership-design.md`, `frontend-arch.md` (the front end places drops).
 
 ## 1. The idea
@@ -70,8 +70,8 @@ itself.
 - Loans on program-lifetime roots (the heap region) are dropped.
 - A result that holds an allocator and a loan of a lent parameter must say so (`@borrows(p)`), else E178 (already built; test
   `a_container_made_under_a_context_set_in_a_callee_carries_the_loan_out`).
-- `Allocator.alloc` returns an owned block. For `Arena.rewind/reset` with `since` to be checked, blocks must carry a loan of their allocator;
-  child regions replace `since` (a child ends exactly what was allocated in it), which removes that open item.
+- `Allocator.alloc` returns an owned block. For `Arena.reset` to be checked, blocks must carry a loan of their allocator;
+  a child region's `alloc` borrows the region, which covers it for regions.
 
 ## 6. Devirtualization (built)
 
@@ -97,19 +97,20 @@ of a region, not another kind. A thread that shares earlier nodes shares them as
 
 ### 7.2 Invalidation
 
-**Invalidating memory (`reset`, `rewind`, freeing an allocator) must be ordered after every use of it.**
+**Invalidating memory (`reset`, a region's end, freeing an allocator) must be ordered after every use of it.**
 
 - Only the region that made an allocator may invalidate it, and only once every region it was handed to has joined.
 - Join edges add order: the scope's end, `await`, `join`. After `t.await()` that task cannot run again.
 - Scratch memory (`context.tempAllocator`, as it is by default) is owned by whichever region is using it: every task and thread has its own.
 - What cannot be followed (a raw pointer, an opaque call, a function value nobody can list) counts as handing everything to everyone.
-- Marks unwind newest first: rewinding to an older mark ends the newer ones.
+- A child region (`child()`) borrows its parent: while it is open the parent takes no second child, is not `reset` and does not grow
+  what was made from it (E371).
 
 A task may not reset what it did not make (E369), and whoever shares an allocator with tasks or threads resets it after they join.
 Tasks on one thread need no `Send` + `Sync`: there is no data race, only an order to keep.
 
 **Scratch results.** A function that returns a value in scratch memory is found by its loans, and each call that reaches it (directly,
-through a function value or a `Dyn`) gives its result a loan of the caller's context, which `reset` and `rewind` end (E176). A task or thread
+through a function value or a `Dyn`) gives its result a loan of the caller's context, which `reset` ends (E176). A task or thread
 may not return such a value (E370). Coroutines are ownership-checked on an unsplit copy of the module.
 
 ### 7.3 Detached regions (not built)
@@ -187,12 +188,10 @@ What it searches `context.user` for, and requires of it, is written too (`contex
 | Limitation | Effect | Fix |
 |---|---|---|
 | Coroutines are split before the context is threaded, so the check cannot see into them | nothing in async code is checked | Check an unsplit copy of the module first (in the working tree). Cleaner later: split after threading, so a frame holds its context as any other value |
-| `child()` checks what leaves a region, not the order of ends | two open siblings, or a parent `reset` under an open child, free memory still in use | The region tree tracks which children of an allocator are open: a sibling, a parent allocation or `reset` is refused then |
 | Join edges are not built | a `reset` after `await` or `join` is refused | Record the handle each spawn returns; `await`/`join` of it ends that region for the order check |
 | Owner only | safe programs are refused: a `reset` while no sibling holds memory | Combine what each sibling holds across its suspensions (loan information per suspension point), and allow the reset when nothing is held |
 | Unscoped threads are only refused allocators in a stack frame (from reading the code, untested) | a boxed allocator in a local could dangle | The "lives forever" fact: global, zero-sized, never freed, or moved in |
 | Cancellation is cooperative | a detached task that never checks keeps `run` waiting | A destroy path per suspension point, which drops what is live there; `run` can then discard a suspended task. Until then, document that detached tasks check `isCancelled` |
-| Rewinding to a stale mark can move the cursor forward | dead bytes count as used again; whether the loan checker refuses it is untested | `rewind` to a mark ends every newer mark |
 | A container grown by one task while another holds a view | dangling view | Captures already may not be mutated. Globals and raw pointers: count them as shared, so growing one is an invalidation |
 | Allocators moved between sibling regions (a channel) | the tree cannot say who owns it | Refuse at first; later, a move through a channel is a join edge for the sender and ownership for the receiver |
 | What cannot be followed is refused | a `Dyn` out of a struct needs `assumeShareable` | Region or thread-safety annotations on the field's type, so the fact is known from the type |
