@@ -161,6 +161,12 @@ impl Checks<'_> {
                     .is_some_and(|(_, fields)| fields.iter().any(|(_, t)| self.holds_allocator(*t, depth + 1))))
     }
 
+    /// Whether `v` is the address of a local slot.
+    pub(super) fn is_local_slot(&self, v: ValueId) -> bool {
+        let crate::parser::ir::value::ValueDef::OpResult { op } = self.module.value(v).def else { return false };
+        self.module.get_string(self.module.op(op).name) == "llvm.alloca"
+    }
+
     /// The position of the context among a call's operands: the last, when the callee takes one (a direct callee marked `context_param`,
     /// or a call through a function value that is not a contextless function's).
     pub(super) fn context_operand(&self, call: OpId) -> Option<usize> {

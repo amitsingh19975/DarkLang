@@ -857,7 +857,9 @@ pub(super) fn emit_drop_glue(
     f.private()
         .args(&[("ptr", ptr_ty)])
         .returns(&[])
-        .attr("inline", Attr::unit());
+        .attr("inline", Attr::unit())
+        // dropping writes the value: nothing may hold a loan of it
+        .attr("arg_attrs", Attr::List(vec![Attr::dict(vec![("mut", Attr::Unit)])]));
     f.define(|b, values| {
         let ptr = values[0];
         match &plan.kind {

@@ -159,6 +159,61 @@ impl LoanScan<'_, '_> {
         }
     }
 
+    /// The local slots every round of a loop whose body is `blocks` stores over before anything else it does with them
+    /// (the arguments of a `println`): what one held in a round is dead in the next.
+    fn refilled(&self, blocks: &[BlockId]) -> AHashSet<ValueId> {
+        let module = self.c.module;
+        // every op of the body, in the order written
+        let mut ops: Vec<OpId> = Vec::new();
+        let mut todo: Vec<OpId> = blocks.iter().flat_map(|&b| module.block_ops(b)).collect();
+        todo.reverse();
+        while let Some(op) = todo.pop() {
+            ops.push(op);
+            let inner: Vec<OpId> = module
+                .op(op)
+                .regions
+                .iter()
+                .flat_map(|&r| module.region(r).blocks.iter().flat_map(|&b| module.block_ops(b)))
+                .collect();
+            todo.extend(inner.into_iter().rev());
+        }
+        let under = |mut op: OpId, block: BlockId| {
+            for _ in 0..32 {
+                let parent = module.op(op).parent;
+                if parent == block {
+                    return true;
+                }
+                if !parent.is_valid() {
+                    break;
+                }
+                op = module.region(module.block(parent).parent).parent;
+            }
+            false
+        };
+        let mut first: AHashMap<ValueId, Option<BlockId>> = AHashMap::new();
+        for &op in &ops {
+            let d = module.op(op);
+            let name = module.get_string(d.name);
+            for (i, u) in d.operands.iter().enumerate() {
+                let filling = i == 1
+                    && d.operands.len() == 2
+                    && name == "llvm.store"
+                    && self.c.is_local_slot(u.value);
+                match first.get(&u.value) {
+                    None => {
+                        first.insert(u.value, filling.then_some(d.parent));
+                    }
+                    // used where the store is not sure to have run
+                    Some(&Some(block)) if !under(op, block) => {
+                        first.insert(u.value, None);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        first.into_iter().filter_map(|(v, block)| block.map(|_| v)).collect()
+    }
+
     /// `ops` backward: `live` goes in as what is live after them and comes out as what is live before.
     /// With `found`, the conflicts are reported (last first).
     pub(super) fn ops(
@@ -358,7 +413,8 @@ impl LoanScan<'_, '_> {
                 let carriers: AHashSet<ValueId> =
                     args.iter().filter(|a| used.contains(a)).copied().collect();
                 let mut exit = after.clone();
-                exit.extend(used.iter().filter(|v| !defs.contains(v)).copied());
+                let refilled = self.refilled(&blocks);
+                exit.extend(used.iter().filter(|v| !defs.contains(v) && !refilled.contains(v)).copied());
                 for (f, t) in &pairs {
                     if yielded.contains(f) && (after.contains(t) || carriers.contains(t)) {
                         exit.insert(*f);
@@ -395,9 +451,11 @@ impl LoanScan<'_, '_> {
                 );
                 let exit = live.clone();
                 let (used, defs) = self.flat(op);
-                // live through both blocks: after the loop, or used in it from outside
+                // live through both blocks: after the loop, or used in it from outside and not filled anew by each round
                 let mut through = exit.clone();
-                through.extend(used.iter().filter(|v| !defs.contains(v)).copied());
+                let mut refilled = self.refilled(&before);
+                refilled.extend(self.refilled(&after));
+                through.extend(used.iter().filter(|v| !defs.contains(v) && !refilled.contains(v)).copied());
                 let mut a_out = through.clone();
                 for (y, t) in &pairs {
                     if yielded.contains(y) && bargs.contains(t) && used.contains(t) {

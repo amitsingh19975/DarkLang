@@ -304,3 +304,40 @@ fn async_code_is_loan_checked() {
     ));
     assert!(refused.contains("E176"), "{refused}");
 }
+
+const LOCAL_ARENA: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator }
+use std.arena.{ Arena }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.io.{ println }
+
+%MAKE%
+main :: fn() -> i32 {
+    %BODY%
+    return 0
+}
+";
+
+const FILL: &str = "r := Arena.new()\n    context.allocator = r.asDyn(Allocator)\n    v := Vec(i64).new()\n    v.push(42)";
+
+#[test]
+fn what_was_made_in_a_local_arena_does_not_outlive_it() {
+    let run = |make: &str, body: &str| dark(&LOCAL_ARENA.replace("%MAKE%", make).replace("%BODY%", body));
+    // returned
+    let returned = run(&format!("make :: fn() -> Vec(i64) {{\n    {FILL}\n    return v\n}}"), "x := make()\n    println(f\"{x[0]}\")");
+    assert!(returned.contains("E176"), "{returned}");
+    // kept in a variable of the block around the arena's
+    let kept = run("", &format!("out := Vec(i64).new()\n    {{\n    {FILL}\n    out = v\n    }}\n    println(f\"{{out[0]}}\")"));
+    assert!(kept.contains("E176"), "{kept}");
+    // a value dropped after a loop that printed a view of it, each round filling the same argument slot
+    let looped = run(
+        "",
+        "for i in 0..2 {\n        s := Vec(i64).new()\n        s.push(i.to(i64, .wrap))\n        println(f\"{s.asSlice()[0]}\")\n        println(f\"{s.len()}\")\n    }",
+    );
+    assert!(looped.starts_with("0\n1\n1\n1\n"), "{looped}");
+}
