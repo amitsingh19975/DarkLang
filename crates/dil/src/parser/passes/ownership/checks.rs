@@ -1513,10 +1513,9 @@ impl Checks<'_> {
             let inside = ops_under(module, f);
             for &call in inside.iter().filter(|&&o| module.get_string(module.op(o).name) == "func.call") {
                 let Some(callee) = self.callee_op(call) else { continue };
-                for &i in self.takes_from(callee).iter() {
-                    let Some(value) = module.op(call).operands.get(i).map(|u| u.value) else { continue };
-                    let place = place_of(module, self.ctx, value).0;
-                    if let Some(p) = params.iter().position(|&p| p == place)
+                let direct = self.takes_from(callee).iter().filter_map(|&i| module.op(call).operands.get(i).map(|u| u.value)).collect::<Vec<_>>();
+                for value in direct.into_iter().chain(self.grown_in_region(call)) {
+                    if let Some(p) = self.reached_from(value, &params)
                         && !found.contains(&p)
                     {
                         found.push(p);
@@ -1526,6 +1525,98 @@ impl Checks<'_> {
         }
         let found = std::rc::Rc::new(found);
         self.takes.borrow_mut().insert(f, found.clone());
+        found
+    }
+
+    /// Which of `params` the pointer `v` is, or was taken out of (a field, or what a closure's environment holds).
+    fn reached_from(&self, mut v: ValueId, params: &[ValueId]) -> Option<usize> {
+        for _ in 0..16 {
+            v = place_of(self.module, self.ctx, v).0;
+            if let Some(p) = params.iter().position(|&p| p == v) {
+                return Some(p);
+            }
+            let crate::parser::ir::value::ValueDef::OpResult { op } = self.module.value(v).def else { return None };
+            match self.module.get_string(self.module.op(op).name) {
+                "llvm.load" | "llvm.getelementptr" | "struct.extract" => v = self.module.op(op).operands.first()?.value,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Whether `f` runs a function it is handed inside a region it opens on the scratch memory (`tempScope`, or a function
+    /// shaped like it).
+    fn runs_in_region(&self, f: OpId) -> bool {
+        self.says(f, "rewinds_scratch")
+            || ops_under(self.module, f).into_iter().any(|o| {
+                self.module.get_string(self.module.op(o).name) == "func.call"
+                    && self.callee_op(o).is_some_and(|c| self.says(c, "opens_region"))
+            })
+    }
+
+    /// For a call that runs a closure inside a region: the captured addresses, when the closure grows any of what it was given.
+    pub(super) fn grown_in_region(&self, call: OpId) -> Vec<ValueId> {
+        let module = self.module;
+        let d = module.op(call);
+        if module.get_string(d.name) != "func.call" || !self.callee_op(call).is_some_and(|f| self.runs_in_region(f)) {
+            return Vec::new();
+        }
+        let def = |v: ValueId| match module.value(v).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => Some(op),
+            _ => None,
+        };
+        let named = |op: OpId| module.get_string(module.op(op).name);
+        let mut grown = Vec::new();
+        for u in &d.operands {
+            // the closure, or the slot it was put in: `struct.make(function, environment)`
+            let Some(mut made) = def(u.value) else { continue };
+            if named(made) == "llvm.alloca" {
+                let stored = self.stored_in(u.value, call);
+                let Some(value) = stored.and_then(def) else { continue };
+                made = value;
+            }
+            if named(made) != "struct.make" {
+                continue;
+            }
+            let [code, environment] = module.op(made).operands.as_slice() else { continue };
+            let mut code = def(code.value);
+            if let Some(cast) = code.filter(|&o| named(o) == "builtin.unrealized_conversion_cast") {
+                code = module.op(cast).operands.first().and_then(|u| def(u.value));
+            }
+            let Some(body) = code.and_then(|o| match Matchers::new(module, self.ctx).attr(o, "value") {
+                Some(AttrValue::SymbolRef(path, _)) => path.last().copied(),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let Some(body) = module.block_ops(module.module_block()).find(|&f| module.op(f).sym_name == body) else { continue };
+            if !self.takes_from(body).contains(&0) {
+                continue;
+            }
+            // one capture is the environment itself; several are kept in a tuple it points at
+            let environment = environment.value;
+            grown.push(environment);
+            if let Some(tuple) = self.stored_in(environment, call).and_then(def).filter(|&o| named(o) == "struct.make") {
+                grown.extend(module.op(tuple).operands.iter().map(|u| u.value));
+            }
+        }
+        grown
+    }
+
+    /// The value last stored in the slot `slot` among the ops written before `before` in its function.
+    fn stored_in(&self, slot: ValueId, before: OpId) -> Option<ValueId> {
+        let module = self.module;
+        let block = module.op(before).parent;
+        let mut found = None;
+        for op in module.block_ops(block) {
+            if op == before {
+                break;
+            }
+            let d = module.op(op);
+            if module.get_string(d.name) == "llvm.store" && d.operands.get(1).is_some_and(|u| u.value == slot) {
+                found = d.operands.first().map(|u| u.value);
+            }
+        }
         found
     }
 

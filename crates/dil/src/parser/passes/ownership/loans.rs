@@ -173,6 +173,14 @@ impl LoanScan<'_, '_> {
 
     /// Whether `op` takes from, resets or divides memory that a region still to be used was opened on.
     fn check_open_regions(&self, op: OpId, live: &AHashSet<ValueId>, found: &mut Vec<rep::Report>) {
+        // a closure run inside a region (`tempScope { .. }`) may not grow what it captured from the scratch memory outside
+        for captured in self.c.grown_in_region(op) {
+            let scratch = self.loans.get(&captured).into_iter().flatten().any(|(_, l)| self.c.memory_of(l.root).is_none());
+            if scratch {
+                found.push(report(rep::Kind::RegionStillOpen, PassLoc::Op(op)));
+                return;
+            }
+        }
         if self.regions.is_empty() {
             return;
         }

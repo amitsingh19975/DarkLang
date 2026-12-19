@@ -418,3 +418,27 @@ fn while_a_child_region_is_open_its_parent_is_not_taken_from() {
     let fine = run("", &format!("{older}\n    context.allocator = r.asDyn(Allocator)\n    w := Vec(i64).new()\n    w.push(1)\n    println(f\"{{v[0]}} {{w[0]}}\")"));
     assert!(fine.starts_with("11 1\n"), "{fine}");
 }
+
+/// `tempScope` opens its region inside itself: what the closure grows of the scratch memory outside is refused at the call.
+#[test]
+fn a_closure_run_in_a_region_does_not_grow_what_is_outside_it() {
+    let run = |body: &str| {
+        dark(&REGION
+            .replace("use std.context.{ context }", "use std.context.{ context, tempScope }")
+            .replace("%MAKE%", "grow :: fn(v: inout Vec(i64)) { v.push(12) }")
+            .replace("%BODY%", &format!("context.allocator = context.tempAllocator\n    v := Vec(i64).new()\n    v.push(11)\n    {body}")))
+    };
+    let refused = [
+        "tempScope { v.push(12) }",
+        "tempScope { grow(&v) }",
+        "u := Vec(i64).new()\n    tempScope { u.push(1)\n        v.push(12) }",
+        "tempScope { tempScope { v.push(12) } }",
+    ];
+    for body in refused {
+        let out = run(body);
+        assert!(out.contains("E371"), "{body}: {out}");
+    }
+    // reading it, and growing what was made inside
+    let fine = run("n := tempScope {\n        w := Vec(i64).new()\n        w.push(v[0])\n        w[0]\n    }\n    println(f\"{n}\")");
+    assert!(fine.starts_with("11\n"), "{fine}");
+}
