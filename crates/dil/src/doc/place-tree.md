@@ -127,6 +127,13 @@ allocator is not being it: taking follows what a value holds (an arena grows fro
 (resetting my arena resets only it). On the region tree's own reset cases, reset and divide agree with what it finds. No rule
 reads the context places yet.
 
+**Why the reset rules (E369) still search for themselves.** A summary has two kinds of place: parameters and the context.
+An allocator that is a global, a local, or read from memory that is neither has no place, so resetting it leaves nothing in
+the summary; and where there is a place, the summary does not say which allocator stands there. E369 needs that: whether what
+is reset is the task's own, or what a running task was handed. Moving it first needs summaries that name allocators (globals,
+those made here, unknown), which is the merge of the two analyses, not a swap. E370 (scratch results) and E366 (thread
+safety) ask what the summary does not record at all.
+
 **In use:** the child-region rule (E371) asks the inferred summary what each call takes from, ends or divides, so a container of your
 own that grows is seen without a mark, as is a raw block taken straight from the parent.
 
