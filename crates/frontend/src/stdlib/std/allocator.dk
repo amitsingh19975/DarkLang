@@ -38,12 +38,17 @@ Allocator :: trait {
     /// earlier blocks stay valid (see `loans.md`, section 4). An implementation that cannot promise this must not
     /// be used as an `Allocator`. `resize` and `free` carry no `@loans`: both take the block by `move`, which
     /// already ends every loan of it.
+    ///
+    /// `@semantics(takes_from_self)`: it takes memory from the allocator. A trait of your own that hands out memory says
+    /// so too, and every implementation and caller has it.
     @loans(keep)
+    @semantics(takes_from_self)
     alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8)
 
     /// Resizes owned block [`buf`] to [`newSize`] bytes (in place if possible, else moving).
     ///
     /// Returns `(buf, succeeded)`; on failure the original owned block is returned unchanged.
+    @semantics(takes_from_self)
     resize :: fn(
         inout self,
         buf: move []u8,

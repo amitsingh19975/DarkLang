@@ -2,10 +2,11 @@
 //! section 4), and printed. It changes nothing and refuses nothing: it is how the inferred summary is compared with the marks
 //! (`invalidates_views`, `stores_arguments`, `opens_region`) before anything is built on it.
 //!
-//! It starts from the fewest leaves: an implementation of `alloc` or `resize` of an allocator takes from its first argument, a
-//! `@loans(end)` call ends it, `opens_region` divides it. Everything else is inferred.
+//! It starts from the fewest leaves, each said on a declaration: `takes_from_self` takes from the first argument (the allocator's
+//! `alloc` and `resize` say it, and their implementations and `Dyn` calls inherit it), a `@loans(end)` call ends it,
+//! `opens_region` divides it. Everything else is inferred.
 
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashMap;
 
 use crate::parser::{
     ir::{
@@ -19,6 +20,9 @@ use crate::parser::{
     pass::{Effect, Pass, PassCx, PassResult},
     passes::{region_tree::Targets, threads::Threads},
 };
+
+/// The word a declaration says it takes memory from `self` with.
+const TAKES: &str = "takes_from_self";
 
 const TAKE: u8 = 1;
 const END: u8 = 2;
@@ -106,11 +110,6 @@ fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
     }
 }
 
-/// What the name of a function (`resize$461$3`) is before its instance numbers.
-fn base(module: &Module, f: OpId) -> &str {
-    module.get_ident(module.op(f).sym_name).split('$').next().unwrap_or_default()
-}
-
 /// What was worked out of a module.
 #[derive(Default)]
 pub(crate) struct Inferred {
@@ -137,7 +136,15 @@ fn at_call(
     if name == "dyn.call" && threads.attr(op, "loans").is_some_and(|a| targets.is_text(a, "end")) {
         *effects.entry(0).or_default() |= END;
     }
+    // through a `Dyn` the trait's word is on the call, and operand 0 is the allocator
+    if name == "dyn.call" && threads.attr(op, "semantics").is_some_and(|a| targets.has_word(a, TAKES)) {
+        *effects.entry(0).or_default() |= TAKE;
+    }
     for &t in &called {
+        // (an allocator of no size has no `self` among its parameters: what stands first there is not an allocator)
+        if threads.says(t, TAKES) && targets.first_is_pointer(t) {
+            *effects.entry(0).or_default() |= TAKE;
+        }
         if threads.says(t, "opens_region") {
             *effects.entry(0).or_default() |= DIVIDE;
         }
@@ -171,32 +178,7 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> Inferred {
             Some(f)
         })
         .collect();
-    // the leaves: `alloc` and `resize` of an allocator, and the thunks its vtable reaches them through
-    let takes = |f: OpId| matches!(base(module, f), "alloc" | "resize");
-    let mut leaves: AHashSet<OpId> = AHashSet::new();
-    for entry in targets.allocator_entries() {
-        let data = module
-            .op(entry)
-            .regions
-            .first()
-            .and_then(|&r| module.region(r).blocks.first().copied())
-            .and_then(|b| module.block(b).args.first().copied());
-        if takes(entry) {
-            leaves.insert(entry);
-        }
-        for op in ops_under(module, entry) {
-            if module.get_string(module.op(op).name) == "func.call"
-                && let Some(callee) = threads.named(op, "callee").filter(|&c| takes(c))
-            {
-                leaves.insert(entry);
-                // (an allocator of no size has no `self`: what its functions are given first is not an allocator)
-                if module.op(op).operands.first().map(|u| u.value) == data {
-                    leaves.insert(callee);
-                }
-            }
-        }
-    }
-    let mut found: AHashMap<OpId, AHashMap<usize, u8>> = leaves.into_iter().map(|f| (f, AHashMap::from_iter([(0, TAKE)]))).collect();
+    let mut found: AHashMap<OpId, AHashMap<usize, u8>> = AHashMap::new();
     // round and round until nothing is added: an effect is only ever added, so it ends
     loop {
         let mut changed = false;
@@ -272,18 +254,17 @@ impl Pass for ExplainPlacesPass {
 mod tests {
     use crate::testing::convert::run;
 
-    /// `@take` is an allocator's `alloc`; `@push` reaches it through a field of what it is given, and `@twice` through `@push`.
+    /// `@grab` says it takes from `self`; `@push` reaches it through a field of what it is given, and `@twice` through `@push`.
     #[test]
     fn what_takes_from_a_parameter_is_inferred_through_calls() {
         let c = run(
-            "llvm.mlir.global private constant @table(0 : i64) {vtable_trait = \"Allocator\", relocs = [{offset = 0, symbol = @alloc, addend = 0}]} : i64
-func.func private @alloc(%self: !llvm.ptr) {
+            "func.func private @grab(%self: !llvm.ptr) attributes {semantics = \"takes_from_self\"} {
   func.return
 }
 func.func private @push(%vec: !llvm.ptr, %x: i64) {
   %field = llvm.getelementptr %vec[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %a = llvm.load %field : !llvm.ptr -> !llvm.ptr
-  func.call @alloc(%a) : (!llvm.ptr) -> ()
+  func.call @grab(%a) : (!llvm.ptr) -> ()
   func.return
 }
 func.func private @twice(%x: i64, %vec: !llvm.ptr) {
@@ -305,6 +286,6 @@ func.func private @reads(%vec: !llvm.ptr) {
             })
             .collect();
         takes.sort();
-        assert_eq!(takes, [("alloc".to_owned(), 0), ("push".to_owned(), 0), ("twice".to_owned(), 1)]);
+        assert_eq!(takes, [("push".to_owned(), 0), ("twice".to_owned(), 1)]);
     }
 }

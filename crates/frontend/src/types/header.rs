@@ -1996,6 +1996,8 @@ pub enum Semantics {
     StoresArguments,
     /// Its result is a region on `self`: until that ends, `self` may not be grown, reset or divided again.
     OpensRegion,
+    /// It takes memory from the allocator `self`: where what takes from an allocator is found from (`alloc`, `resize`).
+    TakesFromSelf,
     /// It takes from `context.tempAllocator` and gives it back before returning.
     RewindsScratch,
     /// The handle it returns may be used from another thread and outlives it: the author's word (`assumeShareable`).
@@ -2037,6 +2039,7 @@ impl Semantics {
             Semantics::ScratchScope => "scratch_scope",
             Semantics::StoresArguments => "stores_arguments",
             Semantics::OpensRegion => "opens_region",
+            Semantics::TakesFromSelf => "takes_from_self",
             Semantics::RewindsScratch => "rewinds_scratch",
             Semantics::AssumeShareable => "assume_shareable",
             Semantics::UserEmpty => "user_empty",
@@ -2262,6 +2265,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "scratch_scope" => Some(Semantics::ScratchScope),
             "stores_arguments" => Some(Semantics::StoresArguments),
             "opens_region" => Some(Semantics::OpensRegion),
+            "takes_from_self" => Some(Semantics::TakesFromSelf),
             "rewinds_scratch" => Some(Semantics::RewindsScratch),
             "assume_shareable" => Some(Semantics::AssumeShareable),
             "user_empty" => Some(Semantics::UserEmpty),
@@ -2327,6 +2331,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "scratch_scope",
                         "stores_arguments",
                         "opens_region",
+                        "takes_from_self",
                         "rewinds_scratch",
                         "assume_shareable",
                         "user_empty",

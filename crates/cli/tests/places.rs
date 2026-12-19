@@ -1,16 +1,16 @@
-//! `explain-places` over IR text: what a function takes from its arguments is found through the vtables of the allocator trait,
-//! which the text holds as typed numbers.
+//! `explain-places` over IR text: what a function takes from its arguments is found through the vtable of a trait of any name
+//! (the text holds the offsets as typed numbers), from the word the declaration says.
 
 use std::process::Command;
 
-const PROGRAM: &str = r#"llvm.mlir.global private constant @table(0 : i64) {vtable_trait = "Allocator", relocs = [{offset = 24 : i64, symbol = @alloc, addend = 0 : i64}]} : i64
-func.func private @alloc(%self: !llvm.ptr) {
+const PROGRAM: &str = r#"llvm.mlir.global private constant @table(0 : i64) {vtable_trait = "Pool", relocs = [{offset = 24 : i64, symbol = @grab, addend = 0 : i64}]} : i64
+func.func private @grab(%self: !llvm.ptr) {
   func.return
 }
 func.func private @push(%vec: !llvm.ptr, %table: !llvm.ptr) {
   %field = llvm.getelementptr %vec[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %a = llvm.load %field : !llvm.ptr -> !llvm.ptr
-  dyn.call %a, %table, "Allocator"[3]() {recv = "mut"} : () -> ()
+  dyn.call %a, %table, "Pool"[3]() {recv = "mut", semantics = "takes_from_self"} : () -> ()
   func.return
 }
 "#;

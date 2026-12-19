@@ -1541,12 +1541,14 @@ impl<'t, 'a> Targets<'t, 'a> {
         self.0.targets(op)
     }
 
-    /// The functions in the vtables of the allocator traits: `Allocator` and those that extend it, which have `alloc` and
-    /// `resize` in their own tables (`TempAllocator`).
-    pub(crate) fn allocator_entries(&self) -> impl Iterator<Item = OpId> + '_ {
-        // (a trait is named with its instance numbers: `Allocator$436`)
-        let allocator = |of: &str| of.split('$').next().is_some_and(|name| name.ends_with("Allocator"));
-        self.0.slots.iter().filter(move |((of, _), _)| allocator(of)).flat_map(|(_, f)| f.iter().copied())
+    /// Whether the comma separated words of `attr` include `word`.
+    pub(crate) fn has_word(&self, attr: &AttrValue, word: &str) -> bool {
+        matches!(attr, AttrValue::Str(s, _) if self.0.module.get_string(*s).split(',').any(|w| w == word))
+    }
+
+    /// Whether the first parameter of `f` is a pointer.
+    pub(crate) fn first_is_pointer(&self, f: OpId) -> bool {
+        self.0.funcs.get(&f).and_then(|f| f.params.first()).is_some_and(|&p| self.0.threads.is_pointer(p))
     }
 
     pub(crate) fn is_text(&self, attr: &AttrValue, word: &str) -> bool {
