@@ -80,17 +80,17 @@ Each is a test. "Today" is what the compiler does now.
 | 3 | return a `Vec` made in a local arena | refused | the arena's end writes its memory | refused |
 | 4 | keep it in an outer variable | refused | same | refused |
 | 5 | push it into an outer or `inout` container | refused | same | refused for containers marked `stores_arguments` |
-| 6 | a raw block of a local arena returned | refused | same | **accepted** |
+| 6 | a raw block of a local arena returned | refused | same | refused |
 | 7 | a raw block of a child region returned | refused | same | refused |
 | 8 | two open child regions of one allocator | refused | both write the cursor | refused |
 | 9 | `reset` of a parent with an open child | refused | the child holds the cursor | refused |
 | 10 | an older scratch `Vec` grown in a child, directly, in a helper, nested | refused | the child holds the cursor | refused |
-| 11 | the same growth by a closure built earlier and passed as a value | refused | same | **accepted** (from reading the code, untested) |
-| 12 | the same growth by a user container with no mark | refused | inferred: it allocates | **accepted** (from reading the code, untested) |
+| 11 | the same growth by a closure built earlier and passed as a value | refused | same | refused |
+| 12 | the same growth by a user container with no mark | refused | inferred: it allocates | refused |
 | 13 | read or write an element of that older `Vec` in the child | accepted | no cursor touched | accepted |
 | 14 | a task resets an allocator it did not make | refused | the task only holds a loan of it | refused |
 | 15 | the owner resets while a task holds it | refused | loaned until joined | refused |
-| 16 | a `reset` after `await` or `join` | accepted | the loan ended at the join | **refused** (no join edges) |
+| 16 | a `reset` after `await` or `join` | accepted | the loan ended at the join | accepted after the join of what was started |
 | 17 | a task or thread returns scratch memory | refused | its region ends at its exit | refused |
 | 18 | a helper, closure or function value returns scratch memory, used after `reset` | refused | the result borrows the caller's memory | refused |
 | 19 | a thread given an arena that is not `Send` and `Sync` | refused | type fact, section 6 | refused |
@@ -125,9 +125,9 @@ only local slots remember what is stored.
 `unknown`, each with a path. A value records what it holds at which offset, so holding an allocator is not being it, and no
 separate rule is needed for that. No rule but the child-region and task rules reads them yet.
 
-**The reset rules (E369)** read the names for what happens inside a task or thread. After a spawn the region tree still
-searches: a name is local to a function, so a parameter and a context handle that are one allocator would pass for two. E370
-(scratch results) and E366 (thread safety) ask what a summary does not record.
+**The reset rules (E369)** read the summary, inside a task or thread and after a spawn. Each name is turned into allocators with
+the region tree's facts at the calling function; the region tree no longer searches for resets itself. A summary also records
+what a function writes into its arguments, so a helper that redirects a field is seen.
 
 **In use:** the child-region rule (E371) asks the inferred summary what each call takes from, ends or divides, so a container of your
 own that grows is seen without a mark, as is a raw block taken straight from the parent.
@@ -208,10 +208,9 @@ reset in a task is refused. "Own" has to be said per kind of region.
 Stop after step 1 if the names disagree in ways that need the region tree's facts to resolve: the two would then be one
 analysis written twice.
 
-**Steps 1 and 2 are built** (`passes/place_infer.rs`, printed by `explain-places`). On reset cases through real front-end
-IR the names agree with the region tree: a thread's or task's default scratch memory is `context.temp`, and an arena of its own,
-held directly or in a field, is `made`. Not compared: resets after a spawn, and `global` / `unknown` names outside the unit
-tests.
+**Where this stands.** Steps 1 and 2 are built. Step 3 has `gives` for blocks (`.block`), used to refuse a block of a local
+arena that is handed back. Deleting `find_scratch_results` is not done: it also gives the loan checker the loans that results of
+calls carry, so it goes only with step 4. Step 4, the loan rules, is not started.
 
 ### 12.5 Decided
 
