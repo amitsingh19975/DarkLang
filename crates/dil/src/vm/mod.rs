@@ -588,6 +588,12 @@ unsafe extern "C" fn c_entry(
             }
         },
         Err(e) => {
+            // a thread native code made has no VM call to give it to: a panic ends the program, as it does in native code there
+            if CALL_DEPTH.with(std::cell::Cell::get) == 0 && !vm.is_compile_time() {
+                eprintln!("{e}");
+                // SAFETY: ends the process
+                unsafe { libc::_exit(1) }
+            }
             // C cannot take an error back: it is reported where the program can see it, and the result is zero
             raise(format!("{}: {e}", data.name));
             *result = 0;
@@ -858,6 +864,11 @@ thread_local! {
     /// The first error of a function that native code called through its boxed entry. The entry cannot return an error (its result is a
     /// slot), so the VM entry stores it here and zeroes the result; [`Vm::call`] looks here when native code returns to it.
     static PENDING_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    /// How many [`Vm::call`]s this thread is inside: none on a thread that native code made, where an error has no call to return to.
+    static CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Records an error from a VM entry that native code called (the first one wins).
@@ -2235,16 +2246,13 @@ impl Vm {
     /// Calls a function by name. When the outermost call on a thread fails (a panic, an error), what it allocated and still has is marked as left by the stop:
     /// nothing is unwound, so the memory report says it apart from the program's own leaks.
     pub fn call(&self, name: &str, args: &[Value]) -> Result<Value, String> {
-        thread_local! {
-            static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-        }
-        let outermost = DEPTH.with(|d| d.replace(d.get() + 1)) == 0;
+        let outermost = CALL_DEPTH.with(|d| d.replace(d.get() + 1)) == 0;
         if outermost {
             isolate::clear_termination();
         }
         let before = (outermost && !self.is_compile_time()).then(|| self.inner.heap.allocation_count());
         let result = self.call_inner(name, args);
-        DEPTH.with(|d| d.set(d.get() - 1));
+        CALL_DEPTH.with(|d| d.set(d.get() - 1));
         if let (Err(error), Some(before)) = (&result, before) {
             self.inner
                 .heap

@@ -194,3 +194,55 @@ fn a_post_clause_cannot_name_a_moved_parameter() {
     let out = dark(MOVED, &[]);
     assert!(out.contains("E367"), "{out}");
 }
+
+const MOVES_RESULT: &str = r#"use std.core.base
+use std.core.ops
+use std.core.index
+use std.collections.vec.{ Vec }
+use std.io.{ println }
+
+eats :: fn(v: move Vec(i64)) -> bool = v.len() > 0usize
+
+make :: fn() -> Vec(i64)
+post eats(result)
+{
+    v := Vec(i64).new()
+    v.push(7)
+    return v
+}
+
+main :: fn() -> i32 {
+    v := make()
+    println(f"{v.len()}")
+    return 0
+}
+"#;
+
+const MOVES_PARAM: &str = r#"use std.core.base
+use std.core.ops
+use std.core.index
+use std.collections.vec.{ Vec }
+use std.io.{ println }
+
+eats :: fn(v: move Vec(i64)) -> bool = v.len() > 0usize
+
+use2 :: fn(v: move Vec(i64)) -> usize
+pre eats(v)
+{
+    return v.len()
+}
+
+main :: fn() -> i32 {
+    return 0
+}
+"#;
+
+#[test]
+fn a_clause_is_held_to_the_modes_like_any_expression() {
+    // `result` is still returned after the clause looked at it
+    let post = dark(MOVES_RESULT, &[]);
+    assert!(post.contains("cannot move `result`"), "{post}");
+    // what a `pre` gives away is gone for the body
+    let pre = dark(MOVES_PARAM, &[]);
+    assert!(pre.contains("use of moved value"), "{pre}");
+}

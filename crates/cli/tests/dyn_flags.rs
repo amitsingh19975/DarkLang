@@ -120,3 +120,64 @@ fn a_thread_is_not_started_with_a_context_allocator_it_cannot_share() {
     let erased_heap = run("    under(heap.asDyn(Allocator))");
     assert!(erased_heap.starts_with("1\n"), "{erased_heap}");
 }
+
+const USER_DATA: &str = r#"use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.ptr.{ Ptr }
+use std.any.{ AnyView }
+use std.context.{ context }
+use std.io.{ println }
+thread :: use std.thread
+
+Id :: struct { n: i64 }
+Raw :: struct: ~Send { n: i64 }
+
+main :: fn() -> i32 {
+    id := Id.{ n = 7i64 }
+    raw := Raw.{ n = 9i64 }
+    a := context.user
+    b := a.with(AnyView.of(id))
+    c := b.with(AnyView.of(raw))
+    context.user = c
+    if context.user.find(Raw) is .some(r) { println(f"here {r.n}") }
+    thread.scope(fn(s) {
+        s.spawn(fn() {
+            if context.user.find(Id) is .some(found) { println(f"id {found.n}") }
+            %CHILD%
+        })
+    })
+    return 0
+}
+"#;
+
+const THREAD_PANIC: &str = r#"use std.core.base
+use std.core.ops
+use std.core.assert.{ panic }
+use std.io.{ println }
+thread :: use std.thread
+
+main :: fn() -> i32 {
+    h := thread.spawn(fn() { println(f"before"); panic("boom in thread") })
+    h.join()
+    println(f"after join")
+    return 0
+}
+"#;
+
+#[test]
+fn a_panic_on_a_spawned_thread_ends_the_program() {
+    let out = dark(THREAD_PANIC);
+    assert!(out.contains("before\n") && out.contains("boom in thread"), "{out}");
+    assert!(!out.contains("after join"), "{out}");
+}
+
+#[test]
+fn user_data_of_another_thread_is_used_only_if_its_type_can_be() {
+    let run = |child: &str| dark(&USER_DATA.replace("%CHILD%", child));
+    // `Id` is `Send + Sync`: the thread reads it. `Raw` is not: fine where it was added, stopped on the other thread
+    let fine = run("println(f\"done\")");
+    assert!(fine.starts_with("here 9\nid 7\ndone\n"), "{fine}");
+    let other = run("if context.user.find(Raw) is .some(r) { println(f\"raw {r.n}\") }");
+    assert!(other.contains("here 9") && other.contains("added by another thread") && !other.contains("raw 9"), "{other}");
+}

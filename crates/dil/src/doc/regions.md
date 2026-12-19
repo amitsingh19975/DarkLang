@@ -172,9 +172,20 @@ names the caller. Test: `crates/cli/tests/pre_clause.rs`.
 every exit: each `return`, the early return of `?`, the final expression and the end of a unit function (`lower_return`/`lower_posts` in
 `lower/expr.rs`; `Body.posts`). A parameter moved into the function cannot be named (E367). Test: `crates/cli/tests/pre_clause.rs`.
 
-**Left:** clauses on declarations with no body (trait requirements, `@compiler` and extern declarations), with a trait's clauses inherited
-by implementations and names bound by position. Only then can `@pre`/`@post` (range conditions and their optimizer facts) move to the
-clauses and the attributes go.
+Clauses are mode-checked like any expression: what a `pre` moves is gone for the body, and `post` cannot move `result`.
+
+**User data across threads (built).** A new thread inherits `context.user`. Each link records the thread that added it
+(`std/context.dk`), and `find(T)` on another thread stops under safety checks unless `T` is `Send + Sync`, which is known at compile time,
+so a thread-safe `T` costs nothing. It does not cover lifetime: an unscoped thread may still hold links into its parent's stack.
+
+**A panic on a spawned thread ends the program** (exit 1), in the interpreter as in native code (`c_entry` in `vm/mod.rs`; before, the error
+was recorded for a VM call that the thread did not have, and lost).
+
+**`AnyView` casts of a known type fold away** in release builds (`AnyView.of(n).get(i64)` is `n`); nothing to add.
+
+**Open:** clauses on declarations with no body (trait requirements, `@compiler`, extern). A range condition can be inherited by position, but
+a general expression written in a trait's file would have to be checked and lowered inside each implementation; that needs a design. Until
+then `@pre`/`@post` stay for those declarations.
 `context.tempAllocator` needs no condition on `spawn`: the thread assigns its own before using any scratch, so the caller's never crosses.
 
 Stages: (1) a context set and then used by a boundary call in the same function; (2) function summaries for context fields and parameters;

@@ -49,6 +49,7 @@ use std.core.fmt.{ Text }
 use std.core.loc.{ Loc }
 use std.core.compiler.{ target, info }
 use std.core.mem.{ Align, copyNonOverlapping }
+use std.core.marker.{ Send, Sync }
 use std.core.slice.{ Slice }
 use std.io.{ stderrWriter }
 use std.any.{ AnyView }
@@ -379,20 +380,38 @@ defaultTemp :: DefaultTempAllocator.{}
 UserData :: struct {
     value: Option(AnyView),
     next: Option(Ptr(UserData)),
+    /// The thread that added this link (`threadTag`).
+    thread: u64,
 }
+
+// its address is different in every thread, which is all it is for
+@(private(file), threadLocal)
+threadMark: u8 = 0u8
+
+@private(file)
+@inline(.always)
+threadTag :: fn() -> u64 = Ptr.of(threadMark).addr()
 
 extend UserData {
     /// A chain with `value` in front of this one.
     with :: fn(inout self, value: AnyView) -> UserData {
-        return .{ value = .some(value), next = .some(Ptr.of(self)) }
+        return .{ value = .some(value), next = .some(Ptr.of(self)), thread = threadTag() }
     }
 
     /// The newest value of type `T`, or `.none`.
+    ///
+    /// A new thread inherits the chain. A value another thread added may be used only if `T` is `Send` and `Sync`: with
+    /// `info().safetyChecks` on, finding one that is not stops the program. For a `T` that is both, nothing is checked.
     find :: fn(in self, $T: type) -> Option(T) {
         link := self
         for {
             if link.value is .some(view) {
                 if view.get(T) is .some(found) {
+                    #if !(Send(T) && Sync(T)) && info().safetyChecks {
+                        if link.thread != threadTag() {
+                            panic("this user data was added by another thread, and its type is not Send + Sync: give the thread its own")
+                        }
+                    }
                     return .some(found)
                 }
             }
@@ -562,7 +581,7 @@ extend Context {
         return .{
             allocator = heap.asDyn(Allocator),
             tempAllocator = defaultTemp.asDyn(TempAllocator),
-            user = .{ value = .none, next = .none },
+            user = .{ value = .none, next = .none, thread = 0u64 },
             logger = .{ write = writeLog, level = .info },
             panicHandler = ignorePanic,
             asyncRuntime = .none,

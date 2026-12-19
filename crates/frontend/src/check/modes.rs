@@ -1144,6 +1144,10 @@ impl<'a> Checker<'a> {
             return matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
                 .then_some(Borrowed::Param(decl));
         }
+        // `result` in a `post` clause only looks at what is being returned
+        if self.tree.kind(decl) == K::ResultName {
+            return Some(Borrowed::Param(decl));
+        }
         let (_, subject, SubjectKind::Match | SubjectKind::Is | SubjectKind::Failure) = self.pattern_subject_of(decl)? else {
             return None;
         };
@@ -1223,6 +1227,11 @@ impl<'a> Checker<'a> {
 
     fn borrowed_move(&mut self, from: Borrowed, at: NodeId) {
         match from {
+            Borrowed::Param(decl) if self.tree.kind(decl) == K::ResultName => {
+                let err = Problem::BadArgMode("cannot move `result` in a `post` condition: the function still returns it".to_string())
+                    .help("read it (`result.len()`), or pass it to an `in` parameter");
+                self.mode_error(at, err);
+            }
             Borrowed::Param(decl) => {
                 let name = self.decl_name(decl);
                 let err = Problem::BadArgMode(format!("cannot move out of borrowed parameter `{name}`"))
@@ -2574,6 +2583,9 @@ impl<'a> Checker<'a> {
                 let subject = t.child(n, 0);
                 self.mode_node(subject, state, closures, linear);
             }
+            // a clause is an expression like any other: what a `pre` moves is gone for the body
+            K::Pre => self.mode_node(t.child(n, 0), state, closures, linear),
+            K::Post => self.mode_node(t.child(n, 1), state, closures, linear),
             K::Form => self.mode_form(n, state, closures, linear),
             _ => {}
         }
