@@ -1,6 +1,6 @@
 # The place tree: one structure for loans and regions
 
-**Status (2026-12-19): design, not built.** It replaces the split between the loan checker (`loans.md`) and the region tree
+**Status (2026-12-20): design; a model of it runs in `passes/place_tree.rs` (tests only, straight-line programs).** It replaces the split between the loan checker (`loans.md`) and the region tree
 (`regions.md`, section 7). The implementation is an experiment: it may be written fresh and the old code deleted.
 
 ## 1. The tree
@@ -28,7 +28,7 @@ program
 
 > A write to a place needs that no one else holds a loan of it, of a place above it, or of a place below it. Reads can share.
 
-A loan lasts to its holder's last use. Ending a scope or a region is a write to its node. A task or a thread holds loans of what it was
+Holding an allocator handle is holding a block of it, so it sits under the region's memory. A loan lasts to its holder's last use. Ending a scope or a region is a write to its node. A task or a thread holds loans of what it was
 handed until it is joined; a detached one holds them for ever.
 
 ## 3. What each operation touches
@@ -107,13 +107,21 @@ Each is a test. "Today" is what the compiler does now.
 
 Error codes stay, chosen from which write failed, so messages remain specific.
 
-## 9. Not proven
+## 9. What the model showed
+
+- The one rule gives the cases for reset, escape, child regions, tasks, threads and unreached functions, with summaries inferred
+  through helpers and recursion. No function is marked.
+- A task or thread must hold the handle it is given, not only what it takes from it: without that the starter could reset under it.
+- A task resetting an allocator **nobody else holds** is accepted. That is looser than "owner only" (case 14), and safe by the rule.
+- Not modeled: branches and loops, function values, `Dyn` handles, `Send`, and a task's blocks across its suspensions.
+
+## 10. Not proven
 
 - That two places per region carry through `Dyn` handles and the context. The bugs found so far were in that plumbing.
 - That summaries converge for recursion and calls through function values at an acceptable cost.
 - What it newly refuses in code that compiles today.
 
-## 10. Related work
+## 11. Related work
 
 From memory, not reread. Region calculus (Tofte and Talpin) has nested regions, regions passed implicitly and inferred effects, but no
 loans, exclusivity or invalidation. Rust has loans, one writer or many readers and `Send` / `Sync`, but written lifetimes and no allocator
