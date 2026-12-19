@@ -158,13 +158,16 @@ region rules can read it instead of searching.
 
 | Name | Is | In a caller it becomes |
 |---|---|---|
-| `param(i)`, `param(i).f` | what argument `i` is or holds; `.f` is one field deep, for a closure's captures | what the caller passed there |
+| `param(i)` and a path into it | what argument `i` is or holds: its fields, a closure's captures, at any depth | what the caller passed there |
 | `context.allocator`, `context.temp` | what the context holds on entry | what the caller's context holds at the call |
 | `global(g)` | an allocator in a global | the same |
 | `made(s)` | one made at site `s` of this function | nothing, unless it is handed back or stored outside; then `made(call)` |
 | `unknown` | read from memory that is none of the above | the same |
 
-A function has finitely many names, and a callee's `made` collapses to the call site, so recursion ends.
+**How far a path goes.** By-value fields, captures and reference parameters are followed: a struct cannot hold itself by
+value, so those paths end. A handle is the end of a path. Anything else behind a pointer is `unknown`. In the IR a raw pointer
+looks like a reference, so the rule is applied where the caller resolves a path: it knows only what it put there, and a path
+also stops after two loads through a pointer. A callee's `made` collapses to the call site, so recursion ends.
 
 ### 12.2 What a summary records
 
@@ -210,9 +213,14 @@ reset in a task is refused. "Own" has to be said per kind of region.
 Stop after step 1 if the names disagree in ways that need the region tree's facts to resolve: the two would then be one
 analysis written twice.
 
-### 12.5 To decide
+**Step 1 is built** (`passes/place_names.rs`, printed by `explain-places`, read by no rule). On reset cases through real front-end
+IR the names agree with the region tree: a thread's or task's default scratch memory is `context.temp`, and an arena of its own,
+held directly or in a field, is `made`. Not compared: resets after a spawn, and `global` / `unknown` names outside the unit
+tests.
 
-1. Is one field deep enough for captures? A closure capturing a struct that holds an arena would give `unknown`, so a refusal.
-2. A reset of `unknown`: refuse (as today), or accept inside `unsafe`?
-3. May a task reset an allocator nobody else holds (section 9), or only one it made (case 14)? 12.3 says only its own.
-4. Join edges (case 16) are separate work. Before step 2 or after?
+### 12.5 Decided
+
+1. ~~Is one field deep enough for captures?~~ Decided: no depth limit on fields, stop at indirection (12.1).
+2. A reset of `unknown`: refused, as today; allowed inside `unsafe`.
+3. A task resets only one it made (case 14), not merely one nobody else holds.
+4. Join edges (case 16) are separate work, after step 2.

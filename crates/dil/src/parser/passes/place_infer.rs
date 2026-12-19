@@ -188,7 +188,7 @@ fn is_local(module: &Module, mut v: ValueId) -> bool {
     false
 }
 
-fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
+pub(crate) fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
     match ctx.get_type(ty.base()) {
         Some(Type::Ptr | Type::Memref { .. } | Type::Unranked { .. }) => true,
         Some(Type::Struct { fields, .. }) => depth > 8 || fields.iter().any(|f| can_point(ctx, f.ty, depth + 1)),
@@ -341,8 +341,12 @@ impl Pass for ExplainPlacesPass {
         }
         let ctx = cx.ctx();
         let found = infer(module, ctx).functions;
+        let named = super::place_names::infer(module, ctx);
         let threads = Threads::new(module, ctx);
         for f in threads.functions() {
+            if let Some(effects) = named.get(&f) {
+                println!("names {} [{}]", module.get_ident(module.op(f).sym_name), super::place_names::show(effects));
+            }
             let mut parts: Vec<(usize, u8)> = found.get(&f).into_iter().flatten().map(|(&p, &e)| (p, e)).collect();
             parts.sort_unstable();
             let inferred: Vec<String> = parts
