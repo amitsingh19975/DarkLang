@@ -103,7 +103,7 @@ impl<'a> Objects<'_, 'a> {
     }
 
     /// Whether operand `at` of the call `op` is where the callee writes its result (`rls`): a write like any other.
-    fn is_result_slot(&self, op: OpId, at: usize) -> bool {
+    pub(crate) fn is_result_slot(&self, op: OpId, at: usize) -> bool {
         let Some(callee) = self.threads.named(op, "callee") else { return false };
         at + self.threads.result_slots(callee) >= self.module.op(op).operands.len()
     }
@@ -168,7 +168,7 @@ impl<'a> Objects<'_, 'a> {
     }
 
     /// The handle at `offset` of the context object `object`, as a load at `user` would read it.
-    fn handle(&self, object: ValueId, offset: usize, user: OpId, depth: u32) -> Option<ValueId> {
+    pub(crate) fn handle(&self, object: ValueId, offset: usize, user: OpId, depth: u32) -> Option<ValueId> {
         if depth > 16 || self.escaped.contains(&object) {
             return None;
         }

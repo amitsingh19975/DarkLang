@@ -121,6 +121,12 @@ allocator's (`inout self` to a `move` block of bytes) has it without saying so, 
 different access. Keeping an argument (`stores_arguments`) is not inferred: a container writes through a raw pointer. Only values that can point are followed, and
 only local slots remember what is stored.
 
+**The allocators of the context** are places of their own, `context.allocator` and `context.tempAllocator`, beside the
+parameters. What a function hands back is followed, so a container made from the context and grown is seen. Holding an
+allocator is not being it: taking follows what a value holds (an arena grows from its backing), ending and dividing do not
+(resetting my arena resets only it). On the region tree's own reset cases, reset and divide agree with what it finds. No rule
+reads the context places yet.
+
 **In use:** the child-region rule (E371) asks the inferred summary what each call takes from, ends or divides, so a container of your
 own that grows is seen without a mark, as is a raw block taken straight from the parent.
 
