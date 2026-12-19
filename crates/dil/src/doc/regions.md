@@ -88,7 +88,7 @@ a child of the thread's arena and suspends, task B opens and suspends, A resumes
 **Context fork.** The context is copied on change (as in Odin). A new thread or task gets a *snapshot*, which the parent's later assignments
 do not reach:
 - `allocator` is inherited if its type is `Send` and `Sync` (checked, below); with `safetyCheck` off it is copied as it is (the user's choice).
-- `temp` is never inherited: the child gets a fresh one.
+- `tempAllocator` is kept too, under the same check; the default one is per thread by itself.
 
 **Two separate checks, both needed.**
 1. *Lifetime (static, loans).* The snapshot holds a view of the parent's allocator, so for an unscoped `spawn` every loan it carries must be
@@ -187,7 +187,14 @@ was recorded for a VM call that the thread did not have, and lost).
 position; anything else there is an error. The clauses are a sixth child of the `Fn` node, after its `None` body. The `@pre` / `@post`
 attributes are gone. An unscoped thread (`spawn`, `spawnWith`) starts with no user data, since the links are on its caller's stack; a scoped
 one keeps the chain.
-`context.tempAllocator` needs no condition on `spawn`: the thread assigns its own before using any scratch, so the caller's never crosses.
+The thread keeps the caller's `context.tempAllocator`, so a program can hand threads its own; `spawn` requires it to be `Send + Sync`
+like `allocator` (a clause, and E366 for each field). The default one is a stateless handle to the calling thread's own arena, so
+inheriting it gives the thread its own scratch.
+
+**Stage 2 (built).** Each function has a summary (`Needs` in `boundary.rs`): whether the allocator of the context it is called with must be
+shareable, and which `Dyn` parameters it assigns to the context must be. It is carried up through direct calls (recursion included) and
+checked where the vtable is known. A later copy of the context keeps the allocator it was copied with. Summaries are computed per module
+and not saved, so a call into a precompiled module, an indirect call and a `Dyn` trait call are left to the run-time check.
 
 Stages: (1) a context set and then used by a boundary call in the same function; (2) function summaries for context fields and parameters;
 (3) which fields a thread reads, then user data and the handlers.

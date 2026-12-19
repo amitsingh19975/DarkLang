@@ -631,8 +631,8 @@ pub mod diganostic_error {
                      "\nan " code("@extern") " function with no body counts as allocating unless it is tagged " code("no_alloc")]
             , class: User
         };
-        ContextNotThreadSafe("E366") {
-            msg: ["this call starts a thread with the context, and the context's allocator is not " code("Send") " and " code("Sync")]
+        ContextNotThreadSafe("E366", field: &str) {
+            msg: ["this call starts a thread with the context, and the context's " code(field) " is not " code("Send") " and " code("Sync")]
             , help: ["give the thread an allocator that is safe to share, such as the heap, or assign the context back before this call"
                      "\nan allocator that is safe says so with " code("extend T: Send {}") " and " code("extend T: Sync {}")]
             , class: User

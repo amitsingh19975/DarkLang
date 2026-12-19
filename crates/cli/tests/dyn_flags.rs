@@ -4,7 +4,11 @@
 use std::process::Command;
 
 fn dark(source: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("dark-dyn-flags-{}-{}", std::process::id(), source.len()));
+    let dir = {
+        static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!("dark-dyn-flags-{}-{run}", std::process::id()))
+    };
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("main.dk");
     std::fs::write(&file, source).unwrap();
@@ -80,9 +84,11 @@ use std.context.{ context }
 use std.io.{ println }
 thread :: use std.thread
 
-// the handle's type is not known here: only the run-time check can tell
-under :: fn(a: Dyn(Allocator)) {
-    context.allocator = a
+// the handle comes out of a struct, which is not followed: only the run-time check can tell
+Holder :: struct { a: Dyn(Allocator) }
+
+under :: fn(h: Holder) {
+    context.allocator = h.a
     g := thread.spawn { 1i64 }
     println(f\"{g.join()}\")
 }
@@ -114,10 +120,10 @@ fn a_thread_is_not_started_with_a_context_allocator_it_cannot_share() {
     assert!(back.starts_with("1\n"), "{back}");
     let plain = run(&format!("    {spawn}"));
     assert!(plain.starts_with("1\n"), "{plain}");
-    // a handle whose type is not known is stopped when it runs
-    let erased = run("    under(arena.asDyn(Allocator))");
+    // a handle that cannot be followed is stopped when it runs
+    let erased = run("    under(Holder.{ a = arena.asDyn(Allocator) })");
     assert!(!erased.contains("E366") && erased.contains("pre context.allocator.isThreadSafe()"), "{erased}");
-    let erased_heap = run("    under(heap.asDyn(Allocator))");
+    let erased_heap = run("    under(Holder.{ a = heap.asDyn(Allocator) })");
     assert!(erased_heap.starts_with("1\n"), "{erased_heap}");
 }
 
@@ -194,4 +200,77 @@ fn a_thread_that_may_outlive_its_caller_starts_with_no_user_data() {
     );
     let out = dark(&source);
     assert!(out.starts_with("here 9\nnothing\n"), "{out}");
+}
+
+const CARRIED: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator, heap }
+use std.arena.{ Arena }
+use std.context.{ context, TempAllocator }
+use std.io.{ println }
+thread :: use std.thread
+
+helper :: fn() {
+    g := thread.spawn { 1i64 }
+    println(f\"{g.join()}\")
+}
+outer :: fn() { helper() }
+under :: fn(a: Dyn(Allocator)) {
+    context.allocator = a
+    helper()
+}
+safe :: fn() {
+    context.allocator = heap.asDyn(Allocator)
+    helper()
+}
+again :: fn(n: i64) {
+    if n > 0i64 { again(n - 1i64) } else { helper() }
+}
+
+main :: fn() -> i32 {
+    arena := Arena.new()
+    n := 3i64
+%BODY%
+    return 0
+}
+";
+
+/// The need is carried up the call graph to where the allocator is known.
+#[test]
+fn a_function_that_starts_a_thread_asks_it_of_its_callers() {
+    let arena = "context.allocator = arena.asDyn(Allocator)";
+    let refused = [
+        format!("    {arena}\n    helper()"),
+        format!("    {arena}\n    outer()"),
+        format!("    {arena}\n    again(n)"),
+        // a later copy of the context keeps the allocator
+        format!("    {arena}\n    if n > 1i64 {{\n        context.tempAllocator = context.tempAllocator\n        helper()\n    }}"),
+        // the handle is a parameter of the function that assigns it
+        "    under(arena.asDyn(Allocator))".to_owned(),
+        // the thread keeps the caller's scratch allocator too
+        "    context.tempAllocator = arena.asDyn(TempAllocator)\n    helper()".to_owned(),
+    ];
+    let accepted = [
+        format!("    {arena}\n    safe()"),
+        format!("    {arena}\n    under(heap.asDyn(Allocator))"),
+        format!("    if n > 1i64 {{\n        {arena}\n    }}\n    outer()"),
+        "    context.tempAllocator = heap.asDyn(TempAllocator)\n    helper()".to_owned(),
+    ];
+    std::thread::scope(|scope| {
+        for body in &refused {
+            scope.spawn(move || {
+                let out = dark(&CARRIED.replace("%BODY%", body));
+                assert!(out.contains("E366"), "{body}: {out}");
+            });
+        }
+        for body in &accepted {
+            scope.spawn(move || {
+                let out = dark(&CARRIED.replace("%BODY%", body));
+                assert!(out.starts_with("1\n"), "{body}: {out}");
+            });
+        }
+    });
 }

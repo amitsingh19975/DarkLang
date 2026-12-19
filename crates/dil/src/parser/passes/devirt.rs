@@ -960,7 +960,7 @@ fn resolve_llvm_field(
 }
 
 /// Computes the constant byte offset of a single-index `llvm.getelementptr`.
-fn gep_const_byte_offset(module: &Module, ctx: &Context, gep_op: OpId) -> Option<u64> {
+pub(in crate::parser::passes) fn gep_const_byte_offset(module: &Module, ctx: &Context, gep_op: OpId) -> Option<u64> {
     let AttrValue::Type(elem_ty, _) = attr_of(ctx, module, gep_op, "elem_type")? else {
         return None;
     };

@@ -207,7 +207,10 @@ pub enum Kind {
         why: &'static str,
     },
     /// A call that hands the context to another thread, where the allocator assigned to it is not `Send + Sync`.
-    ContextNotThreadSafe,
+    ContextNotThreadSafe {
+        /// The context's field: `allocator` or `tempAllocator`.
+        field: &'static str,
+    },
     /// `value` is returned as a view of `root`, a parameter that the result's `from` does not name.
     ReturnsOtherView {
         value: ValueId,
@@ -268,7 +271,7 @@ impl Kind {
             Kind::LoanConflict { .. } => "LoanConflict",
             Kind::ReturnsLocalView { .. } => "ReturnsLocalView",
             Kind::ReturnsOtherView { .. } => "ReturnsOtherView",
-            Kind::ContextNotThreadSafe => "ContextNotThreadSafe",
+            Kind::ContextNotThreadSafe { .. } => "ContextNotThreadSafe",
             Kind::EmptySlot { .. } => "EmptySlot",
             Kind::SlotStillOwns { .. } => "SlotStillOwns",
             Kind::ViewOutlives { .. } => "ViewOutlives",
@@ -657,7 +660,8 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             // the arguments the catalog entry was made with: `{callee}`, `{binding}`, `{param}`...
             args.extend(diag.args.iter().cloned());
         }
-        Kind::BadMode(_) | Kind::ContextNotThreadSafe => {}
+        Kind::ContextNotThreadSafe { field } => args.push(("field", (*field).to_owned())),
+        Kind::BadMode(_) => {}
     }
     args
 }
@@ -1014,7 +1018,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::SlotStillOwns { value, place, how } => {
             SlotStillOwns::diag(&cx.value_name(*value), place, how)
         }
-        Kind::ContextNotThreadSafe => ContextNotThreadSafe::diag(),
+        Kind::ContextNotThreadSafe { field } => ContextNotThreadSafe::diag(field),
         Kind::ReturnsOtherView { value, root, from } => {
             ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)
         }

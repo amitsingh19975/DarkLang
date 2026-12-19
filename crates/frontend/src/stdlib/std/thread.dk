@@ -13,7 +13,7 @@
 
 use std.allocator.{ Align, Allocator, heap }
 use std.collections.vec.{ Vec }
-use std.context.{ Context, TempAllocator, UserData, context, defaultTemp, dropDefaultTempAllocator }
+use std.context.{ Context, UserData, context, dropDefaultTempAllocator }
 use std.core.assert.{ panic }
 use std.core.base
 use std.core.compiler.{ target, info }
@@ -116,6 +116,7 @@ extend JoinHandle($T) {
 spawnWith :: fn(arg: move $A, f: move some fn(move A) -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type)
 pre context.allocator.isThreadSafe()
+pre context.tempAllocator.isThreadSafe()
 {
     F :: f.Type
     Pkt :: ThreadPacket(A, F, R)
@@ -142,8 +143,8 @@ pre context.allocator.isThreadSafe()
         trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
             p := rawPtr.cast(ThreadPacket(A, f.Type, R))
             context = unsafe { p.*.ctx }
-            // its own scratch and no executor: each is an assignment, so the caller's context is untouched
-            context.tempAllocator = defaultTemp.asDyn(TempAllocator)
+            // no executor (an assignment, so the caller's context is untouched). The scratch allocator is the caller's: the default one
+            // is the calling thread's own arena wherever it is used
             context.asyncRuntime = .none
             a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
@@ -170,8 +171,8 @@ pre context.allocator.isThreadSafe()
         trampoline: @contextless fn.thin(Ptr(u8)) -> u32 = fn(rawPtr: Ptr(u8)) -> u32 {
             p := rawPtr.cast(ThreadPacket(A, f.Type, R))
             context = unsafe { p.*.ctx }
-            // its own scratch and no executor: each is an assignment, so the caller's context is untouched
-            context.tempAllocator = defaultTemp.asDyn(TempAllocator)
+            // no executor (an assignment, so the caller's context is untouched). The scratch allocator is the caller's: the default one
+            // is the calling thread's own arena wherever it is used
             context.asyncRuntime = .none
             a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
@@ -225,8 +226,8 @@ where Move(R) {
         trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
             p := rawPtr.cast(ClosurePacket(f.Type, R))
             context = unsafe { p.*.ctx }
-            // its own scratch and no executor: each is an assignment, so the caller's context is untouched
-            context.tempAllocator = defaultTemp.asDyn(TempAllocator)
+            // no executor (an assignment, so the caller's context is untouched). The scratch allocator is the caller's: the default one
+            // is the calling thread's own arena wherever it is used
             context.asyncRuntime = .none
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
@@ -252,8 +253,8 @@ where Move(R) {
         trampoline: @contextless fn.thin(Ptr(u8)) -> u32 = fn(rawPtr: Ptr(u8)) -> u32 {
             p := rawPtr.cast(ClosurePacket(f.Type, R))
             context = unsafe { p.*.ctx }
-            // its own scratch and no executor: each is an assignment, so the caller's context is untouched
-            context.tempAllocator = defaultTemp.asDyn(TempAllocator)
+            // no executor (an assignment, so the caller's context is untouched). The scratch allocator is the caller's: the default one
+            // is the calling thread's own arena wherever it is used
             context.asyncRuntime = .none
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
@@ -290,6 +291,7 @@ where Move(R) {
 spawn :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Send(f.Type) && Move(R) && Send(R)
 pre context.allocator.isThreadSafe()
+pre context.tempAllocator.isThreadSafe()
 {
     // the chain's links are on the caller's stack, which this thread may outlive: it starts with none
     context.user = UserData.empty()
@@ -314,6 +316,7 @@ extend Scope {
     spawn :: fn(inout self, f: move some fn(), at: Loc = #loc)
     where Sync(f.Type)
     pre context.allocator.isThreadSafe()
+    pre context.tempAllocator.isThreadSafe()
     {
         h := spawnClosure(move f, at = at)
         self.handles.push(move h)
