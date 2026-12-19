@@ -1,194 +1,559 @@
-//! `explain-places`: what each function does to the regions of its parameters, worked out from the bodies (`doc/place-tree.md`,
-//! section 4), and printed. It changes nothing and refuses nothing: it is how the inferred summary is compared with the marks
-//! (`invalidates_views`, `stores_arguments`, `opens_region`) before anything is built on it.
+//! What each function does to the allocators it can reach, **by name** (`place-tree.md`, section 12): what it takes memory
+//! from, ends (resets) or divides (opens a child region on). `explain-places` prints it; the child-region rule and the
+//! task rules read it.
 //!
-//! It starts from the fewest leaves, each said on a declaration: `takes_from_self` takes from the first argument (the allocator's
-//! `alloc` and `resize` say it, and their implementations and `Dyn` calls inherit it), a `@loans(end)` call ends it,
-//! `opens_region` divides it. Everything else is inferred.
+//! It starts from the fewest leaves, each said on a declaration: `takes_from_self` takes from the first argument, a
+//! `@loans(end)` call ends it, `opens_region` divides it. Everything else is inferred.
+//!
+//! A name is a root (a parameter, an allocator of the context, a global, something made here, or nothing that can be told)
+//! and a path into it. A path follows fields and at most [`DEREFS`] loads through a pointer (a raw pointer looks like a
+//! reference here); past that, or past [`STEPS`], it is `unknown`. A `Dyn` handle and its data are one name. A value records
+//! what it holds **at which byte offset**, so holding an allocator is not being it: resetting an arena does not reset what
+//! backs it, while taking through the arena does take from that.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use ahash::AHashMap;
+use dark_lang_adt::arena::ArenaKey as _;
 
 use crate::parser::{
     ir::{
+        attr::AttrValue,
         context::Context,
         ids::{OpId, TypeId, ValueId},
+        layout::{field_offsets, layout_of},
         module::Module,
         types::Type,
-        value::ValueDef,
-        walk::ops_under,
     },
     pass::{Effect, Pass, PassCx, PassResult},
     passes::{forward_context::Objects, region_tree::Targets, threads::Threads},
 };
 
+const DEREFS: usize = 2;
+const STEPS: usize = 8;
+/// Names one value may have before their paths are dropped: what is left are the roots.
+const MANY: usize = 64;
 /// The word a declaration says it takes memory from `self` with.
 const TAKES: &str = "takes_from_self";
 
 const TAKE: u8 = 1;
-const END: u8 = 2;
-const DIVIDE: u8 = 4;
+pub(crate) const END: u8 = 2;
+pub(crate) const DIVIDE: u8 = 4;
 
-/// Bit `i`: parameter `i`; the two above them are the allocators of the context the function is handed.
-type Params = u64;
-
-/// The places of the context, by the offset of the handle in it, and the bit each has.
-const CONTEXT: [(&str, usize, usize); 2] = [("context.allocator", 0, 62), ("context.tempAllocator", 16, 63)];
-
-/// Where an effect of a call lands: an operand, or an allocator of the context it is passed.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Landing {
-    Operand(usize),
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum Root {
+    Param(usize),
+    /// An allocator of the context: 0 the default one, 1 the temporary one.
     Context(usize),
+    Global(String),
+    /// A local slot, or what a call made: its op's index.
+    Made(u32),
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum Step {
+    /// A field, by its byte offset.
+    Field(usize),
+    Deref,
+    /// The `Dyn` handle stored there, as against the address: the end of a path.
+    Handle,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct Name {
+    pub root: Root,
+    pub path: Vec<Step>,
+}
+
+impl Name {
+    fn of(root: Root) -> Self {
+        Self { root, path: Vec::new() }
+    }
+
+    fn unknown() -> Self {
+        Self::of(Root::Unknown)
+    }
+
+    fn then(&self, step: Step) -> Self {
+        // a handle of a context is the context's: its name is already the handle
+        // a handle is the end of a path: what is inside what it names is taken to be it
+        if self.path.last() == Some(&Step::Handle) {
+            return self.clone();
+        }
+        if self.root == Root::Unknown || (step == Step::Handle && (matches!(self.root, Root::Context(_)) && self.path.is_empty())) {
+            return self.clone();
+        }
+        let mut out = self.clone();
+        match (out.path.last_mut(), step) {
+            (_, Step::Field(0)) => {}
+            (Some(Step::Field(at)), Step::Field(more)) => *at += more,
+            _ => out.path.push(step),
+        }
+        let derefs = out.path.iter().filter(|&&s| s == Step::Deref).count();
+        if derefs > DEREFS || out.path.len() > STEPS || matches!(out.path.last(), Some(Step::Field(at)) if *at > 1 << 16) {
+            return Self::unknown();
+        }
+        out
+    }
+}
+
+type Names = BTreeSet<Name>;
+
+/// What a value points to, by the byte offset in it that does.
+type Held = BTreeSet<(usize, Name)>;
+
+fn add(into: &mut Names, from: &Names) -> bool {
+    let before = into.len();
+    into.extend(from.iter().cloned());
+    into.len() != before
+}
+
+fn hold(into: &mut Held, from: impl IntoIterator<Item = (usize, Name)>) -> bool {
+    let before = into.len();
+    into.extend(from);
+    if into.len() > MANY {
+        // the roots are kept: what a parameter is taken from stays told
+        *into = into.iter().map(|(at, name)| (*at, Name::of(name.root.clone()))).collect();
+    }
+    into.len() != before
+}
+
+/// What is held at offset 0: what the value, a pointer or a handle, is.
+fn is(held: &Held) -> Names {
+    held.iter().filter(|h| h.0 == 0).map(|h| h.1.clone()).collect()
+}
+
+/// What is held anywhere in it.
+fn any(held: &Held) -> Names {
+    held.iter().map(|h| h.1.clone()).collect()
+}
+
+fn at_start(names: Names) -> Held {
+    names.into_iter().map(|n| (0, n)).collect()
+}
+
+/// How far past `base` the path `path` is, when it is a field of it.
+fn past(base: &[Step], path: &[Step]) -> Option<usize> {
+    if base == path {
+        return Some(0);
+    }
+    let (from, rest) = match base.split_last() {
+        Some((Step::Field(x), rest)) => (*x, rest),
+        _ => (0, base),
+    };
+    match path.strip_prefix(rest)? {
+        [Step::Field(y)] => y.checked_sub(from),
+        _ => None,
+    }
+}
+
+/// What is known of a function, in its own names.
+#[derive(Clone, Default, PartialEq)]
+struct Summary {
+    /// What is done to each, and an op that does it.
+    effects: BTreeMap<Name, (u8, OpId)>,
+    /// What it hands back holds.
+    returns: Held,
 }
 
 struct Function<'t, 'a> {
-    objects: Objects<'t, 'a>,
     op: OpId,
+    objects: Objects<'t, 'a>,
     params: Vec<ValueId>,
-    ops: Vec<OpId>,
-    /// Which parameters each value is, or was taken out of: what ending or dividing it ends or divides.
-    direct: From,
-    /// Those, and what calls hand back of them. A value may hold an allocator without being it (an arena made on the heap):
-    /// what is taken from it may be taken from that, but resetting it resets only itself.
-    held: From,
+    values: AHashMap<ValueId, Held>,
+    /// What was put in each local slot, by the slot and the path into it.
+    memory: AHashMap<(u32, Vec<Step>), Names>,
 }
 
-type From = AHashMap<ValueId, Params>;
+struct Naming<'t, 'a> {
+    module: &'a Module,
+    ctx: &'a Context,
+    threads: &'t Threads<'a>,
+    targets: Targets<'t, 'a>,
+    summaries: AHashMap<OpId, Summary>,
+}
 
-/// What each function hands back comes from: its parameters and the allocators of its context.
-type Returns = AHashMap<OpId, Params>;
-
-/// The values of `f` that are its parameters or were taken out of them: fields, what a handle or a closure's environment holds,
-/// what a local slot was given, and what calls hand back of them. Says whether anything was added.
-/// With `returns` it follows what calls hand back.
-fn derive(module: &Module, ctx: &Context, threads: &Threads<'_>, returns: Option<&Returns>, f: &Function<'_, '_>, from: &mut From) -> bool {
-    // only what can point somewhere can be, or lead to, an allocator: a size or an index never does
-    let points = |v: ValueId| can_point(ctx, module.value(v).ty, 0);
-    // (the context is not a parameter: its allocators are places of their own)
-    let incoming = f.objects.incoming;
-    for (i, &p) in f.params.iter().enumerate().take(CONTEXT[0].2).filter(|(_, p)| points(**p) && incoming != Some(**p)) {
-        *from.entry(p).or_default() |= 1 << i;
+impl Naming<'_, '_> {
+    fn name(&self, op: OpId) -> &str {
+        self.module.get_string(self.module.op(op).name)
     }
-    let mut added = false;
-    let name = |op: OpId| module.get_string(module.op(op).name);
-    loop {
-        let mut changed = false;
-        for &op in &f.ops {
-            let d = module.op(op);
-            let of = |v: ValueId| from.get(&v).copied().unwrap_or(0);
-            // read from a handle of a context, or its address
-            let in_context = match name(op) {
-                "llvm.load" => d.operands.first().and_then(|u| f.objects.places.get(&u.value)),
-                "llvm.getelementptr" => d.results.first().and_then(|r| f.objects.places.get(&r.0)),
-                _ => None,
+
+    fn ty(&self, v: ValueId) -> TypeId {
+        self.module.value(v).ty
+    }
+
+    fn size(&self, ty: TypeId) -> usize {
+        layout_of(self.module, self.ctx, ty).map_or(usize::MAX, |l| usize::try_from(l.size).unwrap_or(usize::MAX))
+    }
+
+    fn is_pointer_like(&self, ty: TypeId) -> bool {
+        matches!(self.ctx.get_type(ty.base()), Some(Type::Ptr | Type::Memref { .. } | Type::Unranked { .. }))
+    }
+
+    /// The fields of a struct type, each with its byte offset.
+    fn fields(&self, ty: TypeId) -> Option<Vec<(usize, TypeId)>> {
+        let Some(Type::Struct { fields, .. }) = self.ctx.get_type(ty.base()) else { return None };
+        let offsets = field_offsets(self.module, self.ctx, ty)?;
+        Some(offsets.iter().zip(fields).map(|(&at, f)| (at as usize, f.ty)).collect())
+    }
+
+    /// Where a value of `ty` can point from: each offset, and whether a handle stands there.
+    fn leaves(&self, ty: TypeId, at: usize, depth: u32, out: &mut Vec<(usize, bool)>) {
+        if self.threads.is_handle_ty(ty) {
+            out.push((at, true));
+        } else if self.is_pointer_like(ty) {
+            out.push((at, false));
+        } else if depth < 4
+            && let Some(fields) = self.fields(ty)
+        {
+            for (offset, field) in fields {
+                self.leaves(field, at + offset, depth + 1, out);
+            }
+        } else if can_point(self.ctx, ty, 0) {
+            out.push((at, false));
+        }
+    }
+
+    fn of(f: &Function<'_, '_>, v: ValueId) -> Held {
+        f.values.get(&v).cloned().unwrap_or_default()
+    }
+
+    /// The value of type `ty` read through a pointer with these names.
+    fn load(&self, f: &Function<'_, '_>, pointer: &Names, ty: TypeId) -> Held {
+        let mut leaves = Vec::new();
+        self.leaves(ty, 0, 0, &mut leaves);
+        let mut out = Held::new();
+        if leaves.is_empty() {
+            return out;
+        }
+        let size = self.size(ty).max(1);
+        for name in pointer {
+            let Root::Made(slot) = name.root else {
+                hold(&mut out, leaves.iter().map(|&(at, handle)| {
+                    let there = name.then(Step::Field(at));
+                    (at, there.then(if handle { Step::Handle } else { Step::Deref }))
+                }));
+                continue;
             };
-            let (into, bits): (Vec<ValueId>, Params) = match name(op) {
-                _ if in_context.is_some_and(|&(_, at)| at < 32) => {
-                    let Some(&(object, at)) = in_context else { continue };
-                    let into = d.results.iter().map(|r| r.0).filter(|&v| points(v)).collect::<Vec<_>>();
-                    (into, context_bits(f, from, Some(object), op, at / 16))
+            // one of ours: what was put there
+            let mut found = false;
+            for ((_, path), held) in f.memory.iter().filter(|(k, _)| k.0 == slot) {
+                if let Some(at) = past(&name.path, path).filter(|&at| at < size) {
+                    found = true;
+                    hold(&mut out, held.iter().map(|n| (at, n.clone())));
                 }
-                "llvm.load" | "llvm.getelementptr" | "struct.extract" | "llvm.extractvalue" => {
-                    (d.results.iter().map(|r| r.0).collect(), d.operands.first().map_or(0, |u| of(u.value)))
+            }
+            // nothing we saw put there: something else did
+            if !found {
+                hold(&mut out, leaves.iter().map(|&(at, _)| (at, Name::unknown())));
+            }
+        }
+        out
+    }
+
+    /// The allocator `which` of the context object `object` as `user` sees it.
+    fn context(f: &Function<'_, '_>, object: Option<ValueId>, user: OpId, which: usize) -> Names {
+        match object.and_then(|o| f.objects.handle(o, which * 16, user, 0)) {
+            Some(v) => is(&Self::of(f, v)),
+            None => Names::from([Name::of(Root::Context(which))]),
+        }
+    }
+
+    fn passed_context(&self, f: &Function<'_, '_>, op: OpId, which: usize) -> Names {
+        let passed = self.threads.context_argument(op).and_then(|c| f.objects.places.get(&c));
+        Self::context(f, passed.filter(|p| p.1 == 0).map(|p| p.0), op, which)
+    }
+
+    /// The operand of the call `op` that is parameter `i` of what it calls.
+    fn operand(&self, op: OpId, skip: usize, i: usize) -> usize {
+        // (a `dyn.call`'s vtable stands after the data, and an indirect call's callee before everything)
+        if self.name(op) == "dyn.call" && i == 0 { 0 } else { i + skip }
+    }
+
+    /// A callee's name, as the caller of `op` knows it.
+    fn substitute(&self, f: &Function<'_, '_>, op: OpId, skip: usize, name: &Name) -> Names {
+        let mut path = name.path.as_slice();
+        let mut names = match name.root {
+            Root::Param(i) => {
+                let Some(u) = self.module.op(op).operands.get(self.operand(op, skip, i)) else { return Names::new() };
+                let held = Self::of(f, u.value);
+                // a field of a value passed whole is picked out of it; of a pointer it is an address
+                match path.first() {
+                    Some(&Step::Field(at)) if !self.is_pointer_like(self.ty(u.value)) => {
+                        path = &path[1..];
+                        held.iter().filter(|h| h.0 == at).map(|h| h.1.clone()).collect()
+                    }
+                    _ => is(&held),
                 }
-                "struct.make" => (d.results.iter().map(|r| r.0).collect(), d.operands.iter().fold(0, |b, u| b | of(u.value))),
-                // a local slot holds what it was given: what is read back from it is that. (What is written into an argument's memory
-                // does not make the argument it)
-                "llvm.store" => match d.operands.as_slice() {
-                    [value, slot] if is_local(module, slot.value) => (vec![slot.value], of(value.value)),
-                    _ => continue,
+            }
+            Root::Context(which) => self.passed_context(f, op, which),
+            Root::Global(_) | Root::Unknown => Names::from([Name::of(name.root.clone())]),
+            // what the callee made is, outside it, what the call made
+            Root::Made(_) => return Names::from([Name::of(Root::Made(op.index()))]),
+        };
+        for &step in path {
+            names = match step {
+                Step::Field(_) => names.iter().map(|n| n.then(step)).collect(),
+                // (what was put there is the handle; an allocator that is its own handle is itself)
+                Step::Handle => {
+                    let mut out = Names::new();
+                    for n in &names {
+                        match n.root {
+                            Root::Made(slot) => match f.memory.get(&(slot, n.path.clone())) {
+                                Some(held) => _ = add(&mut out, held),
+                                None => _ = out.insert(Name::unknown()),
+                            },
+                            _ => _ = out.insert(n.then(Step::Handle)),
+                        }
+                    }
+                    out
+                }
+                // (the callee read a pointer there)
+                Step::Deref => {
+                    let mut out = Names::new();
+                    for n in &names {
+                        match n.root {
+                            Root::Made(slot) => {
+                                let found: Vec<&Names> =
+                                    f.memory.iter().filter(|(k, _)| k.0 == slot && k.1 == n.path).map(|x| x.1).collect();
+                                if found.is_empty() {
+                                    out.insert(Name::unknown());
+                                }
+                                found.into_iter().for_each(|held| _ = add(&mut out, held));
+                            }
+                            _ => _ = out.insert(n.then(Step::Deref)),
+                        }
+                    }
+                    out
+                }
+            };
+        }
+        names
+    }
+
+    /// Puts `held` into the local slots among `into`.
+    fn put(f: &mut Function<'_, '_>, into: &Names, held: &Held) -> bool {
+        let mut changed = false;
+        for name in into {
+            let Root::Made(slot) = name.root else { continue };
+            for (at, what) in held {
+                let path = name.then(Step::Field(*at)).path;
+                let have = f.memory.entry((slot, path)).or_default();
+                changed |= have.insert(what.clone());
+            }
+        }
+        changed
+    }
+
+    /// One round over the values of `f`. Says whether anything was added.
+    fn derive(&self, f: &mut Function<'_, '_>) -> bool {
+        let mut changed = false;
+        for at in 0..f.objects.ops.len() {
+            let op = f.objects.ops[at];
+            let d = self.module.op(op);
+            let first = d.operands.first().map(|u| u.value);
+            // what flows into the arguments of the blocks it goes on to
+            for next in &d.successors {
+                for (arg, passed) in self.module.block(next.block).args.iter().zip(&next.args) {
+                    let held = Self::of(f, passed.value);
+                    changed |= hold(f.values.entry(*arg).or_default(), held);
+                }
+            }
+            let result = d.results.first().map(|r| r.0);
+            let held: Held = match self.name(op) {
+                "llvm.alloca" => Held::from([(0, Name::of(Root::Made(op.index())))]),
+                "llvm.mlir.addressof" => match self.threads.attr(op, "global_name") {
+                    Some(AttrValue::SymbolRef(path, _)) => match self.threads.resolve(op, path) {
+                        // constant data is no allocator: a handle's vtable would otherwise name what the handle is on
+                        Some(global) if self.threads.attr(global, "constant").is_some() => continue,
+                        Some(global) => {
+                            let name = self.module.get_ident(self.module.op(global).sym_name).to_owned();
+                            Held::from([(0, Name::of(Root::Global(name)))])
+                        }
+                        None => Held::from([(0, Name::unknown())]),
+                    },
+                    _ => Held::from([(0, Name::unknown())]),
                 },
-                // the data or the vtable of a handle: a call given one value (and the context) that hands back a pointer to it
-                // the data or the vtable of a handle: a call given one value (and the context) that hands back a pointer to it
-                "func.call" if returns.is_none() => {
-                    if d.operands.len() > 2 || threads.named(op, "callee").is_some_and(|c| threads.says(c, "opens_region")) {
-                        continue;
+                "llvm.getelementptr" => {
+                    let Some(v) = result else { continue };
+                    let (base, offset) = self.threads.field(v);
+                    match f.objects.places.get(&v) {
+                        // the address of a handle of a context is that handle
+                        Some(&(object, at)) if at < 32 && base != v => at_start(Self::context(f, Some(object), op, at / 16)),
+                        _ if base != v => at_start(is(&Self::of(f, base)).iter().map(|n| n.then(Step::Field(offset))).collect()),
+                        // an index that is not known: somewhere in what the base is
+                        _ => first.map_or_else(Held::new, |b| Self::of(f, b)),
                     }
-                    (d.results.iter().map(|r| r.0).collect(), d.operands.first().map_or(0, |u| of(u.value)))
                 }
-                // (a region that was opened is a place of its own, not its parent; a block handed out is not the allocator)
-                "func.call" => {
-                    let own = |c: OpId| threads.says(c, "opens_region") || threads.says(c, TAKES);
-                    let Some(callee) = threads.named(op, "callee").filter(|&c| !own(c)) else { continue };
-                    let back = returns.and_then(|r| r.get(&callee)).copied().unwrap_or(0);
-                    let mut bits = 0;
-                    for i in (0..CONTEXT[0].2).filter(|i| back & (1 << i) != 0) {
-                        bits |= d.operands.get(i).map_or(0, |u| of(u.value));
+                "llvm.load" => {
+                    let (Some(pointer), Some(v)) = (first, result) else { continue };
+                    let ty = self.ty(v);
+                    match f.objects.places.get(&pointer) {
+                        // a handle of a context, or a half of it
+                        Some(&(object, at)) if at < 32 && (self.is_pointer_like(ty) || self.threads.is_handle_ty(ty)) => {
+                            at_start(Self::context(f, Some(object), op, at / 16))
+                        }
+                        _ => self.load(f, &is(&Self::of(f, pointer)), ty),
                     }
-                    for (which, _) in CONTEXT.iter().enumerate().filter(|(_, c)| back & (1 << c.2) != 0) {
-                        bits |= passed_context_bits(threads, f, from, op, which);
+                }
+                "llvm.store" => {
+                    let [value, slot] = d.operands.as_slice() else { continue };
+                    let (held, into) = (Self::of(f, value.value), is(&Self::of(f, slot.value)));
+                    changed |= Self::put(f, &into, &held);
+                    continue;
+                }
+                "llvm.intr.memcpy" | "llvm.intr.memmove" => {
+                    let [to, from, ..] = d.operands.as_slice() else { continue };
+                    let (into, source) = (is(&Self::of(f, to.value)), is(&Self::of(f, from.value)));
+                    let mut held = Held::new();
+                    for name in &source {
+                        match name.root {
+                            Root::Made(slot) => {
+                                for ((_, path), what) in f.memory.iter().filter(|(k, _)| k.0 == slot) {
+                                    if let Some(at) = past(&name.path, path) {
+                                        hold(&mut held, what.iter().map(|n| (at, n.clone())));
+                                    }
+                                }
+                            }
+                            _ => _ = held.insert((0, name.then(Step::Deref))),
+                        }
                     }
-                    let slots = d.operands.iter().enumerate().filter(|(i, _)| f.objects.is_result_slot(op, *i)).map(|(_, u)| u.value);
-                    (d.results.iter().map(|r| r.0).chain(slots).collect(), bits)
+                    changed |= Self::put(f, &into, &held);
+                    continue;
+                }
+                // a struct holds what its fields do, each at its offset
+                "struct.make" => {
+                    let fields = result.and_then(|v| self.fields(self.ty(v))).unwrap_or_default();
+                    let mut held = Held::new();
+                    for (i, u) in d.operands.iter().enumerate() {
+                        let at = fields.get(i).map_or(0, |x| x.0);
+                        hold(&mut held, Self::of(f, u.value).into_iter().map(|(more, n)| (at + more, n)));
+                    }
+                    held
+                }
+                "struct.extract" => {
+                    let Some(whole) = first else { continue };
+                    let held = Self::of(f, whole);
+                    match self.field_of(op, self.ty(whole)) {
+                        // (the two halves of a handle are one name)
+                        _ if self.threads.is_handle_ty(self.ty(whole)) => held,
+                        Some((at, ty)) => {
+                            let size = self.size(ty).max(1);
+                            held.into_iter().filter(|h| h.0 >= at && h.0 - at < size).map(|(o, n)| (o - at, n)).collect()
+                        }
+                        None => at_start(any(&held)),
+                    }
+                }
+                // where in it is not followed
+                "llvm.extractvalue" | "llvm.insertvalue" => {
+                    let mut names = Names::new();
+                    for u in &d.operands {
+                        add(&mut names, &any(&Self::of(f, u.value)));
+                    }
+                    at_start(names)
+                }
+                "func.call" | "func.call_indirect" | "dyn.call" => {
+                    let (called, skip) = self.targets.of(op);
+                    let mut held = Held::new();
+                    for t in called {
+                        // a block handed out is not the allocator, and a region that was opened is a new one
+                        if self.threads.says(t, TAKES) {
+                            continue;
+                        }
+                        if self.threads.says(t, "opens_region") {
+                            held.insert((0, Name::of(Root::Made(op.index()))));
+                            continue;
+                        }
+                        for (offset, name) in self.summaries.get(&t).into_iter().flat_map(|s| &s.returns) {
+                            hold(&mut held, self.substitute(f, op, skip, name).into_iter().map(|n| (*offset, n)));
+                        }
+                    }
+                    // what it writes where the result is wanted is its result too
+                    for (i, u) in d.operands.iter().enumerate() {
+                        if f.objects.is_result_slot(op, i) {
+                            let into = is(&Self::of(f, u.value));
+                            changed |= Self::put(f, &into, &held);
+                        }
+                    }
+                    held
                 }
                 _ => continue,
             };
-            if bits == 0 {
-                continue;
-            }
-            for v in into.into_iter().filter(|&v| points(v)) {
-                let have = from.entry(v).or_default();
-                changed |= *have | bits != *have;
-                *have |= bits;
+            if let Some(v) = result.filter(|_| !held.is_empty()) {
+                changed |= hold(f.values.entry(v).or_default(), held);
             }
         }
-        added |= changed;
-        if !changed {
-            return added;
+        changed
+    }
+
+    /// The offset and type of the field the `struct.extract` `op` takes out of a `whole`.
+    fn field_of(&self, op: OpId, whole: TypeId) -> Option<(usize, TypeId)> {
+        let ty = self.ctx.get_type(whole.base())?;
+        let at = match self.threads.attr(op, "field")? {
+            AttrValue::Str(s, _) => ty.field_index(self.module, self.module.get_string(*s))?,
+            AttrValue::Int(id, _) => usize::try_from(self.module.get_int(*id)?).ok()?,
+            _ => return None,
+        };
+        self.fields(whole)?.get(at).copied()
+    }
+
+    /// The effects of the call `op` on allocators, in the names of `f`.
+    fn effects(&self, f: &Function<'_, '_>, op: OpId) -> (Vec<(Name, u8, OpId)>, Vec<usize>) {
+        let mut operands = BTreeSet::new();
+        if !matches!(self.name(op), "func.call" | "func.call_indirect" | "dyn.call") {
+            return (Vec::new(), Vec::new());
         }
-    }
-}
-
-/// What `f` hands back comes from: what it returns, and what it writes where its caller wants the result.
-fn returned(module: &Module, threads: &Threads<'_>, f: &Function<'_, '_>) -> Params {
-    let slots = &f.params[f.params.len().saturating_sub(threads.result_slots(f.op))..];
-    let of = |v: ValueId| f.held.get(&v).copied().unwrap_or(0);
-    let mut bits = 0;
-    for &op in &f.ops {
-        let d = module.op(op);
-        match (module.get_string(d.name), d.operands.as_slice()) {
-            // (a return nested in the body is the body's own)
-            ("func.return", values) => bits |= values.iter().fold(0, |b, u| b | of(u.value)),
-            ("llvm.store", [value, slot]) if slots.contains(&slot.value) => bits |= of(value.value),
-            _ => {}
+        let (called, skip) = self.targets.of(op);
+        let mut found = Vec::new();
+        let context = self.threads.context_argument(op);
+        // the allocator a call is made on: its first operand, but for one of no size, which is given only the context
+        let receiver = self.module.op(op).operands.first().map(|u| u.value);
+        let mut on_receiver = |effect: u8| {
+            let Some(v) = receiver.filter(|&v| context != Some(v)) else { return };
+            operands.insert(0);
+            found.extend(is(&Self::of(f, v)).into_iter().map(|n| (n, effect, op)));
+        };
+        if self.name(op) == "dyn.call" {
+            if self.threads.attr(op, "loans").is_some_and(|a| self.targets.is_text(a, "end")) {
+                on_receiver(END);
+            }
+            if self.threads.attr(op, "semantics").is_some_and(|a| self.targets.has_word(a, TAKES)) {
+                on_receiver(TAKE);
+            }
         }
-    }
-    bits
-}
-
-/// The allocator `which` of the context the call `op` of `f` passes.
-fn passed_context_bits(threads: &Threads<'_>, f: &Function<'_, '_>, from: &From, op: OpId, which: usize) -> Params {
-    let passed = threads.context_argument(op).and_then(|c| f.objects.places.get(&c));
-    context_bits(f, from, passed.filter(|p| p.1 == 0).map(|p| p.0), op, which)
-}
-
-/// What the handle `which` of the context object `object` is at `user`: what was last put there, or else the one the
-/// function's own context was handed with.
-fn context_bits(f: &Function<'_, '_>, from: &From, object: Option<ValueId>, user: OpId, which: usize) -> Params {
-    let (_, offset, bit) = CONTEXT[which];
-    match object.and_then(|o| f.objects.handle(o, offset, user, 0)) {
-        Some(v) => from.get(&v).copied().unwrap_or(0),
-        None => 1 << bit,
-    }
-}
-
-/// Whether `v` is the address of a local slot, or of something in one.
-fn is_local(module: &Module, mut v: ValueId) -> bool {
-    for _ in 0..8 {
-        let ValueDef::OpResult { op } = module.value(v).def else { return false };
-        match module.get_string(module.op(op).name) {
-            "llvm.alloca" => return true,
-            "llvm.getelementptr" => match module.op(op).operands.first() {
-                Some(u) => v = u.value,
-                None => return false,
-            },
-            _ => return false,
+        for &t in &called {
+            if self.threads.says(t, TAKES) && self.targets.first_is_pointer(t) {
+                on_receiver(TAKE);
+            }
+            if self.threads.says(t, "opens_region") {
+                on_receiver(DIVIDE);
+            }
+            if self.threads.attr(t, "loans").is_some_and(|a| self.targets.is_text(a, "end")) {
+                on_receiver(END);
+            }
         }
+        for t in called {
+            for (name, &(effect, site)) in self.summaries.get(&t).into_iter().flat_map(|s| &s.effects) {
+                // what the callee made for itself ends with it
+                if matches!(name.root, Root::Made(_)) {
+                    continue;
+                }
+                if let Root::Param(i) = name.root {
+                    let at = self.operand(op, skip, i);
+                    // (the context a call is passed is not one of its arguments)
+                    if self.module.op(op).operands.get(at).is_some_and(|u| context != Some(u.value)) {
+                        operands.insert(at);
+                    }
+                }
+                found.extend(self.substitute(f, op, skip, name).into_iter().map(|n| (n, effect, site)));
+            }
+        }
+        (found, operands.into_iter().collect())
     }
-    false
 }
 
-pub(crate) fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
+fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
     match ctx.get_type(ty.base()) {
         Some(Type::Ptr | Type::Memref { .. } | Type::Unranked { .. }) => true,
         Some(Type::Struct { fields, .. }) => depth > 8 || fields.iter().any(|f| can_point(ctx, f.ty, depth + 1)),
@@ -200,125 +565,140 @@ pub(crate) fn can_point(ctx: &Context, ty: TypeId, depth: u32) -> bool {
 /// What was worked out of a module.
 #[derive(Default)]
 pub(crate) struct Inferred {
-    /// Each function's effects on its parameters, by `(function, parameter)`.
-    pub functions: AHashMap<OpId, AHashMap<usize, u8>>,
+    /// What each function does to allocators, and an op that does it.
+    pub functions: AHashMap<OpId, BTreeMap<Name, (u8, OpId)>>,
     /// For each call, the operands it takes from, ends or divides.
     pub calls: AHashMap<OpId, Vec<usize>>,
 }
 
-/// Where the call `op` has effects, and which.
-fn at_call(
-    module: &Module,
-    threads: &Threads<'_>,
-    targets: &Targets<'_, '_>,
-    found: &AHashMap<OpId, AHashMap<usize, u8>>,
-    op: OpId,
-) -> Vec<(Landing, u8)> {
-    let name = module.get_string(module.op(op).name);
-    if !matches!(name, "func.call" | "func.call_indirect" | "dyn.call") {
-        return Vec::new();
+impl Inferred {
+    /// Whether `f` does anything to what its parameter `i` is or holds.
+    pub(crate) fn touches(&self, f: OpId, i: usize) -> bool {
+        self.functions.get(&f).is_some_and(|e| e.keys().any(|n| n.root == Root::Param(i)))
     }
-    let (called, skip) = targets.of(op);
-    let mut effects: AHashMap<usize, u8> = AHashMap::new();
-    let mut of_context = [0u8; 2];
-    if name == "dyn.call" && threads.attr(op, "loans").is_some_and(|a| targets.is_text(a, "end")) {
-        *effects.entry(0).or_default() |= END;
-    }
-    // through a `Dyn` the trait's word is on the call, and operand 0 is the allocator
-    if name == "dyn.call" && threads.attr(op, "semantics").is_some_and(|a| targets.has_word(a, TAKES)) {
-        *effects.entry(0).or_default() |= TAKE;
-    }
-    for &t in &called {
-        // (an allocator of no size has no `self` among its parameters: what stands first there is not an allocator)
-        if threads.says(t, TAKES) && targets.first_is_pointer(t) {
-            *effects.entry(0).or_default() |= TAKE;
-        }
-        if threads.says(t, "opens_region") {
-            *effects.entry(0).or_default() |= DIVIDE;
-        }
-        if threads.attr(t, "loans").is_some_and(|a| targets.is_text(a, "end")) {
-            *effects.entry(0).or_default() |= END;
-        }
-        for (&i, &e) in found.get(&t).into_iter().flatten() {
-            match CONTEXT.iter().position(|c| c.2 == i) {
-                Some(which) => of_context[which] |= e,
-                None => *effects.entry(i).or_default() |= e,
-            }
-        }
-    }
-    // (the context a call is passed is not one of its arguments: what is allocated through it is the caller's too)
-    let context = threads.context_argument(op);
-    let operands = effects
-        .into_iter()
-        // (a `dyn.call`'s vtable and an indirect call's callee stand before the parameters)
-        .map(|(i, e)| (if name == "dyn.call" && i == 0 { 0 } else { i + skip }, e))
-        .filter(|&(i, _)| module.op(op).operands.get(i).is_some_and(|u| context != Some(u.value)))
-        .map(|(i, e)| (Landing::Operand(i), e));
-    operands.chain(of_context.into_iter().enumerate().filter(|x| x.1 != 0).map(|(w, e)| (Landing::Context(w), e))).collect()
 }
 
 pub(crate) fn infer(module: &Module, ctx: &Context) -> Inferred {
     let threads = Threads::new(module, ctx);
-    let targets = Targets::new(module, ctx, &threads);
+    summarize(module, ctx, &threads)
+}
+
+pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -> Inferred {
+    let targets = Targets::new(module, ctx, threads);
+    let mut naming = Naming { module, ctx, threads, targets, summaries: AHashMap::new() };
     let mut functions: Vec<Function> = threads
         .functions()
         .filter_map(|op| {
             let entry = module.op(op).regions.first().and_then(|&r| module.region(r).blocks.first().copied())?;
             let params = module.block(entry).args.to_vec();
-            let objects = Objects::of(&threads, module, op);
-            let mut f = Function { objects, op, params, ops: ops_under(module, op), direct: From::new(), held: From::new() };
-            let mut direct = From::new();
-            derive(module, ctx, &threads, None, &f, &mut direct);
-            f.held = direct.clone();
-            f.direct = direct;
+            let objects = Objects::of(threads, module, op);
+            let mut f = Function { op, objects, params, values: AHashMap::new(), memory: AHashMap::new() };
+            for (i, &p) in f.params.iter().enumerate() {
+                if f.objects.incoming == Some(p) {
+                    continue;
+                }
+                let mut leaves = Vec::new();
+                naming.leaves(naming.ty(p), 0, 0, &mut leaves);
+                let whole = naming.is_pointer_like(naming.ty(p));
+                let held: Held = leaves
+                    .into_iter()
+                    .map(|(at, _)| (at, if whole { Name::of(Root::Param(i)) } else { Name::of(Root::Param(i)).then(Step::Field(at)) }))
+                    .collect();
+                if !held.is_empty() {
+                    f.values.insert(p, held);
+                }
+            }
             Some(f)
         })
         .collect();
-    let mut found: AHashMap<OpId, AHashMap<usize, u8>> = AHashMap::new();
-    let mut returns = Returns::new();
-    // round and round until nothing is added: an effect is only ever added, so it ends
-    loop {
-        let mut changed = false;
-        for f in &mut functions {
-            let mut held = std::mem::take(&mut f.held);
-            changed |= derive(module, ctx, &threads, Some(&returns), f, &mut held);
-            f.held = held;
-            let back = returned(module, &threads, f);
-            if back != 0 {
-                changed |= returns.insert(f.op, back) != Some(back);
+    // until nothing is added. Names are bounded in length and in number, so it ends; the count is a guard
+    // only the callers of what changed are looked at again
+    let mut callers: AHashMap<OpId, Vec<usize>> = AHashMap::new();
+    for (i, f) in functions.iter().enumerate() {
+        for &op in f.objects.ops.iter().filter(|&&op| matches!(naming.name(op), "func.call" | "func.call_indirect" | "dyn.call")) {
+            for t in naming.targets.of(op).0 {
+                let list = callers.entry(t).or_default();
+                if list.last() != Some(&i) {
+                    list.push(i);
+                }
             }
-            for &op in &f.ops {
-                for (landing, e) in at_call(module, &threads, &targets, &found, op) {
-                    let bits = |from: &From| match landing {
-                        Landing::Operand(i) => from.get(&module.op(op).operands[i].value).copied().unwrap_or(0),
-                        Landing::Context(which) => passed_context_bits(&threads, f, from, op, which),
-                    };
-                    let (taken, ended) = (if e & TAKE != 0 { bits(&f.held) } else { 0 }, if e & !TAKE != 0 { bits(&f.direct) } else { 0 });
-                    for p in (0..64).filter(|p| (taken | ended) & (1 << p) != 0) {
-                        let e = if taken & (1 << p) != 0 { e & TAKE } else { 0 } | if ended & (1 << p) != 0 { e & !TAKE } else { 0 };
-                        let have = found.entry(f.op).or_default().entry(p).or_default();
-                        changed |= *have | e != *have;
-                        *have |= e;
+        }
+    }
+    let mut stale = vec![true; functions.len()];
+    for _ in 0..64 {
+        let mut changed = false;
+        for (i, f) in functions.iter_mut().enumerate() {
+            if !std::mem::replace(&mut stale[i], false) {
+                continue;
+            }
+            while naming.derive(f) {
+                changed = true;
+            }
+            let mut summary = naming.summaries.get(&f.op).cloned().unwrap_or_default();
+            let slots = &f.params[f.params.len().saturating_sub(threads.result_slots(f.op))..];
+            for &op in &f.objects.ops {
+                let d = module.op(op);
+                match (module.get_string(d.name), d.operands.as_slice()) {
+                    ("func.return", values) => {
+                        for u in values {
+                            hold(&mut summary.returns, Naming::of(f, u.value));
+                        }
                     }
+                    ("llvm.store", [value, slot]) if slots.contains(&slot.value) => {
+                        _ = hold(&mut summary.returns, Naming::of(f, value.value))
+                    }
+                    _ => {}
+                }
+                for (name, effect, site) in naming.effects(f, op).0 {
+                    summary.effects.entry(name).or_insert((0, site)).0 |= effect;
+                }
+            }
+            if naming.summaries.get(&f.op) != Some(&summary) {
+                naming.summaries.insert(f.op, summary);
+                changed = true;
+                for &caller in callers.get(&f.op).into_iter().flatten() {
+                    stale[caller] = true;
                 }
             }
         }
         if !changed {
-            let calls = functions
-                .iter()
-                .flat_map(|f| &f.ops)
-                .map(|&op| {
-                    let operands = at_call(module, &threads, &targets, &found, op).into_iter().filter_map(|x| match x.0 {
-                        Landing::Operand(i) => Some(i),
-                        Landing::Context(_) => None,
-                    });
-                    (op, operands.collect::<Vec<_>>())
-                })
-                .filter(|(_, operands)| !operands.is_empty())
-                .collect();
-            return Inferred { functions: found, calls };
+            break;
         }
     }
+    let calls = functions
+        .iter()
+        .flat_map(|f| f.objects.ops.iter().map(move |&op| (f, op)))
+        .map(|(f, op)| (op, naming.effects(f, op).1))
+        .filter(|(_, operands)| !operands.is_empty())
+        .collect();
+    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), calls }
+}
+
+/// `end(context.temp) take(param(0).8.*)`, sorted by name.
+pub(crate) fn show(effects: &BTreeMap<Name, (u8, OpId)>) -> String {
+    let mut out: BTreeMap<String, u8> = BTreeMap::new();
+    for (name, &(effect, _)) in effects {
+        let mut text = match &name.root {
+            Root::Param(i) => format!("param({i})"),
+            Root::Context(0) => "context.allocator".to_owned(),
+            Root::Context(_) => "context.temp".to_owned(),
+            Root::Global(global) => format!("global({global})"),
+            Root::Made(_) => "made".to_owned(),
+            Root::Unknown => "unknown".to_owned(),
+        };
+        for step in &name.path {
+            match step {
+                Step::Field(at) => text.push_str(&format!(".{at}")),
+                Step::Deref => text.push_str(".*"),
+                Step::Handle => text.push_str(".dyn"),
+            }
+        }
+        *out.entry(text).or_default() |= effect;
+    }
+    let words = |e: u8| {
+        [(TAKE, "take"), (END, "end"), (DIVIDE, "divide")].iter().filter(|x| e & x.0 != 0).map(|x| x.1).collect::<Vec<_>>().join("+")
+    };
+    out.iter().map(|(name, &e)| format!("{}({name})", words(e))).collect::<Vec<_>>().join(" ")
 }
 
 /// `explain-places` (see the module documentation).
@@ -341,27 +721,13 @@ impl Pass for ExplainPlacesPass {
         }
         let ctx = cx.ctx();
         let found = infer(module, ctx).functions;
-        let named = super::place_names::infer(module, ctx);
         let threads = Threads::new(module, ctx);
         for f in threads.functions() {
-            if let Some(effects) = named.get(&f) {
-                println!("names {} [{}]", module.get_ident(module.op(f).sym_name), super::place_names::show(effects));
-            }
-            let mut parts: Vec<(usize, u8)> = found.get(&f).into_iter().flatten().map(|(&p, &e)| (p, e)).collect();
-            parts.sort_unstable();
-            let inferred: Vec<String> = parts
-                .iter()
-                .map(|&(p, e)| {
-                    let what: Vec<&str> =
-                        [(TAKE, "take"), (END, "end"), (DIVIDE, "divide")].iter().filter(|x| e & x.0 != 0).map(|x| x.1).collect();
-                    let param = CONTEXT.iter().find(|c| c.2 == p).map_or_else(|| p.to_string(), |c| c.0.to_owned());
-                    format!("{}({param})", what.join("+"))
-                })
-                .collect();
+            let inferred = found.get(&f).map(show).unwrap_or_default();
             let marked: Vec<&str> =
                 ["invalidates_views", "stores_arguments", "opens_region"].into_iter().filter(|w| threads.says(f, w)).collect();
             if !inferred.is_empty() || !marked.is_empty() {
-                println!("places {} inferred=[{}] marked=[{}]", module.get_ident(module.op(f).sym_name), inferred.join(" "), marked.join(" "));
+                println!("places {} inferred=[{inferred}] marked=[{}]", module.get_ident(module.op(f).sym_name), marked.join(" "));
             }
         }
         Ok(())
@@ -371,6 +737,63 @@ impl Pass for ExplainPlacesPass {
 #[cfg(test)]
 mod tests {
     use crate::testing::convert::run;
+
+    /// One function resets what it is handed; the callers hand it a global, one they made, one held two fields down, and one
+    /// behind more pointers than a path follows.
+    #[test]
+    fn a_reset_is_named_by_what_the_caller_passed() {
+        let c = run("llvm.mlir.global internal @shared() : !llvm.ptr
+func.func private @wipe(%a: !llvm.ptr) {
+  dyn.call %a, %a, \"Allocator\"[3]() {recv = \"mut\", loans = \"end\", contextless} : () -> ()
+  func.return
+}
+func.func private @global() {
+  %g = llvm.mlir.addressof @shared : !llvm.ptr
+  func.call @wipe(%g) : (!llvm.ptr) -> ()
+  func.return
+}
+func.func private @own() {
+  %one = arith.constant 1 : i64
+  %mine = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+  func.call @wipe(%mine) : (!llvm.ptr) -> ()
+  func.return
+}
+func.func private @field(%h: !llvm.ptr) {
+  %inner = llvm.getelementptr %h[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %arena = llvm.getelementptr %inner[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  func.call @wipe(%arena) : (!llvm.ptr) -> ()
+  func.return
+}
+func.func private @far(%h: !llvm.ptr) {
+  %a = llvm.load %h : !llvm.ptr -> !llvm.ptr
+  %b = llvm.load %a : !llvm.ptr -> !llvm.ptr
+  %c = llvm.load %b : !llvm.ptr -> !llvm.ptr
+  func.call @wipe(%c) : (!llvm.ptr) -> ()
+  func.return
+}");
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let found = super::infer(&c.module, &c.ctx).functions;
+        let of = |name: &str| {
+            let f = found.iter().find(|(f, _)| c.module.get_ident(c.module.op(**f).sym_name) == name);
+            f.map(|(_, e)| super::show(e)).unwrap_or_default()
+        };
+        assert_eq!(of("wipe"), "end(param(0))");
+        assert_eq!(of("global"), "end(global(shared))");
+        assert_eq!(of("own"), "end(made)");
+        assert_eq!(of("field"), "end(param(0).24)");
+        assert_eq!(of("far"), "end(unknown)");
+    }
+
+    fn takes(c: &crate::parser::ir::module::Module, found: &super::Inferred) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = found
+            .functions
+            .iter()
+            .map(|(&f, e)| (c.get_ident(c.op(f).sym_name).to_owned(), super::show(e)))
+            .filter(|x| !x.1.is_empty())
+            .collect();
+        out.sort();
+        out
+    }
 
     /// `@grab` says it takes from `self`; `@push` reaches it through a field of what it is given, and `@twice` through `@push`.
     #[test]
@@ -395,16 +818,9 @@ func.func private @reads(%vec: !llvm.ptr) {
 }",
         );
         assert!(!c.has_error, "{}", c.diagnostics);
-        let found = super::infer(&c.module, &c.ctx).functions;
-        let mut takes: Vec<(String, usize)> = found
-            .iter()
-            .flat_map(|(&f, params)| {
-                let name = c.module.get_ident(c.module.op(f).sym_name).to_owned();
-                params.iter().filter(|(_, e)| **e & super::TAKE != 0).map(move |(&p, _)| (name.clone(), p))
-            })
-            .collect();
-        takes.sort();
-        assert_eq!(takes, [("push".to_owned(), 0), ("twice".to_owned(), 1)]);
+        let found = takes(&c.module, &super::infer(&c.module, &c.ctx));
+        let of = |f: &str, e: &str| (f.to_owned(), e.to_owned());
+        assert_eq!(found, [of("push", "take(param(0).8.*)"), of("twice", "take(param(1).8.*)")]);
     }
 
     /// `@uses` takes from the temporary allocator of its context, so `@calls` does too; `@local` puts an allocator of its own
@@ -440,46 +856,45 @@ func.func private @local(%mine: CTX_HANDLE, %ctx: !llvm.ptr) attributes {context
         .replace("CTX", context);
         let c = run(&text);
         assert!(!c.has_error, "{}", c.diagnostics);
-        let found = super::infer(&c.module, &c.ctx).functions;
-        let mut takes: Vec<(String, usize)> = found
-            .iter()
-            .flat_map(|(&f, params)| {
-                let name = c.module.get_ident(c.module.op(f).sym_name).to_owned();
-                params.iter().filter(|(_, e)| **e & super::TAKE != 0).map(move |(&p, _)| (name.clone(), p))
-            })
-            .collect();
-        takes.sort();
-        let temp = super::CONTEXT[1].2;
-        assert_eq!(takes, [("calls".to_owned(), temp), ("local".to_owned(), 0), ("uses".to_owned(), temp)]);
+        let found = takes(&c.module, &super::infer(&c.module, &c.ctx));
+        let of = |f: &str, e: &str| (f.to_owned(), e.to_owned());
+        assert_eq!(
+            found,
+            [of("calls", "take(context.temp)"), of("local", "take(param(0))"), of("uses", "take(context.temp)")]
+        );
     }
 
-    /// What `@make` hands back holds its parameter: taking from it may take from that, resetting it resets only itself.
+    /// `@grows` and `@resets` hand `@wipe` or `@fill` an arena of their own that holds their parameter: taking through it
+    /// takes from the parameter, resetting it resets only the arena.
     #[test]
     fn what_holds_an_allocator_is_not_it() {
         let c = run(
             "func.func private @grab(%self: !llvm.ptr) attributes {semantics = \"takes_from_self\"} {
   func.return
 }
-func.func private @make(%a: !llvm.ptr, %x: i64, %y: i64) -> !llvm.ptr {
-  func.return %a : !llvm.ptr
-}
-func.func private @grows(%heap: !llvm.ptr, %x: i64) {
-  %mine = func.call @make(%heap, %x, %x) : (!llvm.ptr, i64, i64) -> !llvm.ptr
-  func.call @grab(%mine) : (!llvm.ptr) -> ()
+func.func private @fill(%arena: !llvm.ptr) {
+  %backing = llvm.load %arena : !llvm.ptr -> !llvm.ptr
+  func.call @grab(%backing) : (!llvm.ptr) -> ()
   func.return
 }
-func.func private @resets(%heap: !llvm.ptr, %x: i64) {
-  %mine = func.call @make(%heap, %x, %x) : (!llvm.ptr, i64, i64) -> !llvm.ptr
-  dyn.call %mine, %heap, \"Allocator\"[3]() {recv = \"mut\", loans = \"end\"} : () -> ()
+func.func private @grows(%heap: !llvm.ptr) {
+  %one = arith.constant 1 : i64
+  %mine = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+  llvm.store %heap, %mine : !llvm.ptr, !llvm.ptr
+  func.call @fill(%mine) : (!llvm.ptr) -> ()
+  func.return
+}
+func.func private @resets(%heap: !llvm.ptr) {
+  %one = arith.constant 1 : i64
+  %mine = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+  llvm.store %heap, %mine : !llvm.ptr, !llvm.ptr
+  dyn.call %mine, %heap, \"Allocator\"[3]() {recv = \"mut\", loans = \"end\", contextless} : () -> ()
   func.return
 }",
         );
         assert!(!c.has_error, "{}", c.diagnostics);
-        let found = super::infer(&c.module, &c.ctx).functions;
-        let of = |name: &str| {
-            found.iter().find(|(f, _)| c.module.get_ident(c.module.op(**f).sym_name) == name).map(|(_, params)| params.clone())
-        };
-        assert_eq!(of("grows").and_then(|p| p.get(&0).copied()), Some(super::TAKE));
-        assert_eq!(of("resets"), None);
+        let found = takes(&c.module, &super::infer(&c.module, &c.ctx));
+        let of = |f: &str, e: &str| (f.to_owned(), e.to_owned());
+        assert_eq!(found, [of("fill", "take(param(0).*)"), of("grows", "take(param(0))"), of("resets", "end(made)")]);
     }
 }

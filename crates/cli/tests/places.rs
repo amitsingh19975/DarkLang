@@ -24,5 +24,5 @@ fn growth_is_inferred_through_a_vtable_read_from_text() {
     let out = Command::new(env!("CARGO_BIN_EXE_dark")).arg(&file).args(["--pipeline", "explain-places"]).output().unwrap();
     std::fs::remove_dir_all(&dir).ok();
     let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("places push inferred=[take(0)]"), "{said}");
+    assert!(said.contains("places push inferred=[take(param(0).8.*)]"), "{said}");
 }

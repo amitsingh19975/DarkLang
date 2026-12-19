@@ -1542,7 +1542,7 @@ impl Checks<'_> {
                 continue;
             };
             let Some(body) = module.block_ops(module.module_block()).find(|&f| module.op(f).sym_name == body) else { continue };
-            if !self.inferred().functions.get(&body).is_some_and(|f| f.contains_key(&0)) {
+            if !self.inferred().touches(body, 0) {
                 continue;
             }
             // one capture is the environment itself; several are kept in a tuple it points at

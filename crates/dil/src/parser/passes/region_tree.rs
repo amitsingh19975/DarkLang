@@ -32,7 +32,7 @@ use crate::parser::{
         walk::ops_under,
     },
     pass::{Effect, Pass, PassCx, PassLoc, PassResult},
-    passes::{forward_context::Objects, place_names, threads::Threads},
+    passes::{forward_context::Objects, place_infer, threads::Threads},
     report as rep,
     rewrite::Matchers,
 };
@@ -857,13 +857,13 @@ impl<'t, 'a> Tree<'t, 'a> {
                             && !(task && resets && node.objects.is_empty())
                             && node.objects.iter().all(|&o| o != ELSEWHERE && self.owner(o).is_some_and(|f| inside.contains(&f)))
                     };
-                    let named = named.get_or_insert_with(|| place_names::summarize(self.module, self.ctx, self.threads));
+                    let named = named.get_or_insert_with(|| place_infer::summarize(self.module, self.ctx, self.threads).functions);
                     let foreign = entries.iter().find_map(|&e| {
                         named.get(&e).into_iter().flatten().find(|(name, (effect, _))| {
-                            effect & (place_names::END | place_names::DIVIDE) != 0
+                            effect & (place_infer::END | place_infer::DIVIDE) != 0
                                 && match name.root {
-                                    place_names::Root::Made(_) => false,
-                                    place_names::Root::Context(which) => !own(e, which, effect & place_names::END != 0),
+                                    place_infer::Root::Made(_) => false,
+                                    place_infer::Root::Context(which) => !own(e, which, effect & place_infer::END != 0),
                                     _ => true,
                                 }
                         })
