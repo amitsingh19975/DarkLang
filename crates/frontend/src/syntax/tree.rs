@@ -302,6 +302,10 @@ node_kinds! {
     Where,
     /// `pre c` before a body: what the caller owes, checked on entry. The first statements of the body's `Block`: (`c`).
     Pre,
+    /// `post c` before a body: what the function owes, checked wherever it returns: (`ResultName`, `c`).
+    Post,
+    /// The `result` a `post` clause declares (no token of its own).
+    ResultName,
     /// `[attrs] rewrite(params) [where c] { clauses... }` or `=> clause`:
     /// (attrs | None, `Params` | None, `Where` | None, `RewriteClause`...).
     Rewrite,

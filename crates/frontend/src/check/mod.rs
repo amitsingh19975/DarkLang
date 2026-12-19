@@ -417,6 +417,8 @@ pub enum Problem {
     NoDefault(&'static str),
     NotAValue(String),
     Arguments(String),
+    /// A `post` clause that names a parameter moved into the function.
+    PostNamesMoved(String),
     PinnedMove(String),
     BadArgMode(String),
     BadPositionalParam(String),
@@ -1964,6 +1966,8 @@ impl<'a> Checker<'a> {
             K::Labeled => self.labeled(n),
             K::Defer => Visit::Done(self.unit()),
             K::Pre => self.pre(n),
+            K::Post => self.post(n),
+            K::ResultName => Visit::Done(self.header.result.unwrap_or_else(|| self.unit())),
             K::Unsafe | K::Scoped => self.unsafe_(n),
             K::Is | K::NotIs => self.is(n),
             K::LetElse => self.let_else(n),

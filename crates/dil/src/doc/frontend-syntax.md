@@ -4544,6 +4544,18 @@ pre r.hi <= limit
 without them it is a fact the optimizer may use, and false is undefined behaviour. `pre` is a word only there. A body written `= expr` takes
 clauses too: `half :: fn(n: i64) -> i64 pre n > 0 = n / 2`.
 
+`post cond` is what the function owes, with `result` naming the returned value. It is checked wherever the function returns (`return`, `?`, the
+last expression), and cannot name a parameter passed by `move`.
+
+```dark ignore
+absIt :: fn(n: i64) -> i64
+post result >= 0
+{
+    if n < 0 { return -n }
+    return n
+}
+```
+
 ## 44. Line ends and jumps
 
 There is no required `;`. The parser decides where a statement ends, because it knows what the construct it is in can take next; the lexer

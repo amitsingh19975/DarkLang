@@ -168,10 +168,13 @@ clause and holds each as a `Pre` statement (`syntax/parse/expr.rs`, `clause_bloc
 too (`pre c = e`). An `fn.ir` body and a trait requirement with no body do not yet. A failed check points at the clause; the backtrace
 names the caller. Test: `crates/cli/tests/pre_clause.rs`.
 
-**`post` clauses (next).** `post cond`, with `result` naming the returned value (read only), checked at every exit (`return`, the final
-expression, the early return of `?`); a parameter the body moved cannot be named. When it is built, `@pre`/`@post` (range conditions, with
-their optimizer facts) move to the clauses and the attributes are removed; a trait method's clauses are inherited with names bound by
-position.
+**`post` clauses (built).** `post cond`, with `result` naming what is returned (declared by the clause, in scope only there), checked at
+every exit: each `return`, the early return of `?`, the final expression and the end of a unit function (`lower_return`/`lower_posts` in
+`lower/expr.rs`; `Body.posts`). A parameter moved into the function cannot be named (E367). Test: `crates/cli/tests/pre_clause.rs`.
+
+**Left:** clauses on declarations with no body (trait requirements, `@compiler` and extern declarations), with a trait's clauses inherited
+by implementations and names bound by position. Only then can `@pre`/`@post` (range conditions and their optimizer facts) move to the
+clauses and the attributes go.
 `context.tempAllocator` needs no condition on `spawn`: the thread assigns its own before using any scratch, so the caller's never crosses.
 
 Stages: (1) a context set and then used by a boundary call in the same function; (2) function summaries for context fields and parameters;

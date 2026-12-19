@@ -99,3 +99,98 @@ fn a_body_written_with_eq_takes_clauses_and_the_backtrace_names_the_caller() {
     assert!(out.starts_with("4\n"), "{out}");
     assert!(out.contains("pre n > 0i64") && out.contains("@caller"), "{out}");
 }
+
+const POSTS: &str = r#"use std.core.base
+use std.core.ops
+use std.core.index
+use std.io.{ println }
+
+Big :: struct { a: i64, b: i64, c: i64, d: i64 }
+
+// two exits
+absIt :: fn(n: i64) -> i64
+post result >= 0i64
+{
+    if n < 0i64 { return n }
+    return n
+}
+
+double :: fn(n: i64) -> i64
+post result == n * 2i64
+= n + n
+
+make :: fn(n: i64) -> Big
+post result.a == n
+post result.d >= n
+{
+    return Big.{ a = n, b = 0i64, c = 0i64, d = 10i64 }
+}
+
+say :: fn(n: i64)
+post n > 0i64
+{
+    println(f"say {n}")
+}
+
+half :: fn(n: i64) -> Option(i64) {
+    if n % 2i64 != 0i64 { return .none }
+    return .some(n / 2i64)
+}
+
+quarter :: fn(n: i64) -> Option(i64)
+post n > 0i64
+{
+    h := half(n)?
+    return half(h)
+}
+
+main :: fn() -> i32 {
+    println(f"{absIt(3i64)} {double(4i64)}")
+    println(f"{make(2i64).d}")
+    say(5i64)
+    if quarter(8i64) is .some(q) { println(f"q={q}") }
+    %CALL%
+    return 0
+}
+"#;
+
+const MOVED: &str = r#"use std.core.base
+use std.core.ops
+use std.core.index
+use std.collections.vec.{ Vec }
+
+take :: fn(v: move Vec(i64)) -> usize
+post v.len() == 0usize
+{
+    return v.len()
+}
+
+main :: fn() -> i32 {
+    return 0
+}
+"#;
+
+#[test]
+fn a_post_clause_is_checked_wherever_the_function_returns() {
+    let run = |call: &str| dark(&POSTS.replace("%CALL%", call), &[]);
+    let fine = run("x := 0i64");
+    assert!(fine.starts_with("3 8\n10\nsay 5\nq=2\n"), "{fine}");
+    // an early `return`
+    let early = run("println(f\"{absIt(-3i64)}\")");
+    assert!(early.contains("post result >= 0i64"), "{early}");
+    // an aggregate result
+    let aggregate = run("println(f\"{make(20i64).d}\")");
+    assert!(aggregate.contains("post result.d >= n"), "{aggregate}");
+    // a unit function that falls off its end: the body ran first
+    let unit = run("say(-1i64)");
+    assert!(unit.contains("say -1") && unit.contains("post n > 0i64"), "{unit}");
+    // the early return of `?`
+    let question = run("if quarter(-3i64) is .some(q) { println(f\"q={q}\") }");
+    assert!(question.contains("post n > 0i64"), "{question}");
+}
+
+#[test]
+fn a_post_clause_cannot_name_a_moved_parameter() {
+    let out = dark(MOVED, &[]);
+    assert!(out.contains("E367"), "{out}");
+}

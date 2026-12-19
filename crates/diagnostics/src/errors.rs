@@ -637,6 +637,12 @@ pub mod diganostic_error {
                      "\nan allocator that is safe says so with " code("extend T: Send {}") " and " code("extend T: Sync {}")]
             , class: User
         };
+        PostNamesMoved("E367", name: &str) {
+            msg: [code("post") " cannot name " code(name) ": it is moved into this function"]
+            , help: ["a " code("post") " condition is checked after the body, which may have given the value away"
+                     "\ntake it as " code("in") " or " code("inout") ", or say this of " code("result") " or in a " code("pre") " clause"]
+            , class: User
+        };
         OverwriteOwned("E175", name: &str, field: &str) {
             msg: ["the field " code(field) " of " code(name) " owns a buffer, and this overwrites it"]
             , help: ["nothing freed or moved the buffer in " code(field) ", so replacing it leaks it"

@@ -2103,6 +2103,9 @@ impl Lowerer {
             } else if !b.is_terminated() {
                 let returns_never = h.result.is_some_and(|r| matches!(s.types.get(r), crate::types::ty::Type::Never));
                 if result.is_none() && !returns_never {
+                    if let Err(e) = fx.lower_posts(self, b, source, None, false) {
+                        failed = Some(e);
+                    }
                     b.ret(&[]);
                 } else {
                     b.op("llvm.unreachable").build();
@@ -2416,6 +2419,7 @@ impl Lowerer {
 
 /// The core of a function that has none (a declaration).
 static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyLock::new(|| crate::desugar::core::Body {
+    posts: Box::default(),
     file: FileId::INVALID,
     nodes: vec![crate::desugar::core::Node {
         kind: crate::desugar::core::Kind::Return(None),

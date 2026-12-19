@@ -91,6 +91,7 @@ fn run(
         inst_consts: s.entities.instance_of(e).map_or_else(Vec::new, |of| of.const_binders.to_vec()),
         local_consts: Vec::new(),
         loop_hints: Vec::new(),
+        posts: Vec::new(),
         parallel_reduces: SmallVec::new(),
         in_reduce: false,
         closure_state: None,
@@ -184,6 +185,7 @@ fn run(
         const_args: d.const_args,
         local_consts: d.local_consts.into_boxed_slice(),
         loop_hints: d.loop_hints.into_boxed_slice(),
+        posts: d.posts.into_boxed_slice(),
         root,
     };
     drops::insert_last_use_drops(s, &mut body, &owned_targets, &drop_facts);
@@ -343,6 +345,7 @@ pub(super) struct Desugarer<'a> {
     pub(super) local_consts: Vec<(IdentifierId, NodeId, TypeId)>,
     /// Sparse loop optimization hints recorded for `for`/`while` nodes with `with .{ ... }`.
     pub(super) loop_hints: Vec<(CoreId, core::LoopHints)>,
+    pub(super) posts: Vec<(crate::desugar::core::LocalId, CoreId)>,
     /// Active `for.parallel` reduction targets: `(target_decl, target_local, contrib_local, op, ty)`.
     pub(super) parallel_reduces: SmallVec<[(NodeId, LocalId, LocalId, core::ReduceOp, TypeId); 4]>,
     /// True while desugaring statements directly inside a `for.reduce` block.
@@ -1664,6 +1667,21 @@ impl<'a> Desugarer<'a> {
                     Kind::Assume(cond)
                 };
                 Ok(self.node(kind, unit, n))
+            }
+            // `post c`: lowered at every return, with `result` bound to what is returned
+            K::Post => {
+                let binder = t.child(n, 0);
+                let ty = self.side.ty(binder).unwrap_or(unit);
+                let local = self.local(binder, ty);
+                let cond = self.expr(t.child(n, 1))?;
+                let kind = if self.s.build.safety_checks {
+                    Kind::Assert { cond, msg: None, loc: None, labels: Box::default() }
+                } else {
+                    Kind::Assume(cond)
+                };
+                let check = self.node(kind, unit, n);
+                self.posts.push((local, check));
+                Ok(self.node(Kind::Unit, unit, n))
             }
             K::Return => {
                 let (_, value) = t.return_parts(n);

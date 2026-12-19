@@ -234,6 +234,8 @@ pub struct Body {
     pub const_args: Vec<CtValue>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
     pub local_consts: Box<[(IdentifierId, NodeId, TypeId)]>,
+    /// The `post` clauses: the local `result` names, and the check, run wherever the function returns.
+    pub posts: Box<[(LocalId, CoreId)]>,
     /// Sparse loop optimization hints (`with .{ unroll = ..., vectorize = ... }`) keyed by `CoreId`.
     pub loop_hints: Box<[(CoreId, LoopHints)]>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).

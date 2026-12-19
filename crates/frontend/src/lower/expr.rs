@@ -2492,6 +2492,25 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline(never)]
+    /// The `post` checks of a function about to return `value` (`by_ptr`: it returns a pointer to the value), with `result` bound to it.
+    pub(super) fn lower_posts(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        value: Option<Value>,
+        by_ptr: bool,
+    ) -> Result<(), String> {
+        let core = self.core;
+        for &(local, check) in &core.posts {
+            if let Some(v) = value {
+                self.slots[local.0 as usize] = if by_ptr { Slot::Ptr(v, v.ty()) } else { Slot::Value(v) };
+            }
+            self.lower(lw, b, source, check)?;
+        }
+        Ok(())
+    }
+
     fn lower_return(
         &mut self,
         lw: &mut Lowerer,
@@ -2521,6 +2540,7 @@ impl<'a> FnCx<'a> {
                 None => SmallVec::new(),
             };
             if !b.is_terminated() {
+                self.lower_posts(lw, b, source, values.first().copied(), true)?;
                 b.ret(&values);
             }
             return Ok(None);
@@ -2530,6 +2550,7 @@ impl<'a> FnCx<'a> {
             None => SmallVec::new(),
         };
         if !b.is_terminated() {
+            self.lower_posts(lw, b, source, values.first().copied(), false)?;
             b.ret(&values);
         }
         Ok(None)

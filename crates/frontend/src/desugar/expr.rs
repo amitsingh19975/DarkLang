@@ -3888,6 +3888,7 @@ impl<'a> Desugarer<'a> {
         };
         let available_outer = if is_thin { SmallVec::new() } else { self.snapshot_outer() };
         let mut child = Desugarer {
+            posts: Vec::new(),
             s: self.s,
             me: self.me,
             file: self.file,
@@ -4202,6 +4203,7 @@ impl<'a> Desugarer<'a> {
         let closure_captures: Box<[super::core::ClosureCapture]> = closure_captures_vec.into_boxed_slice();
         let (child_owned, child_facts) = (child.owned_targets, child.drop_facts);
         let mut child_body = super::core::Body {
+            posts: Box::default(),
             file: child.file,
             nodes: child.nodes,
             locals: child.locals,
@@ -4304,6 +4306,7 @@ impl<'a> Desugarer<'a> {
         let none_idx = if some_idx == 1 { 0 } else { 1 };
 
         let mut child = Desugarer {
+            posts: Vec::new(),
             s: self.s,
             me: self.me,
             file: self.file,
@@ -4615,6 +4618,7 @@ impl<'a> Desugarer<'a> {
         let root = child.node(Kind::Block { stmts: stmts_range, value: None }, unit, n);
         let (child_owned, child_facts) = (child.owned_targets, child.drop_facts);
         let mut child_body = super::core::Body {
+            posts: Box::default(),
             file: child.file,
             nodes: child.nodes,
             locals: child.locals,

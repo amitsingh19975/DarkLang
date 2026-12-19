@@ -827,6 +827,7 @@ impl Parser<'_> {
                     || w == self.w.else_
                     || w == self.w.where_
                     || w == self.w.pre
+                    || w == self.w.post
                     || w == self.w.within
                     || w == self.w.in_
                     || w == self.w.return_
@@ -941,13 +942,24 @@ impl Parser<'_> {
         let saved = std::mem::replace(&mut self.items, false);
         self.open_scope();
         let depth = self.open_scopes.len();
-        while self.at_word(self.w.pre) {
+        while self.at_word(self.w.pre) || self.at_word(self.w.post) {
+            let post = self.at_word(self.w.post);
             let clause = self.mark();
             self.bump();
+            if post {
+                // `result`, in scope for this clause only
+                self.open_scope();
+                let binder = self.mark();
+                let binder = self.finish(binder, K::ResultName);
+                self.declare_implicit(binder, self.w.result);
+            }
             let no_brace = std::mem::replace(&mut self.no_brace, true);
             self.expr();
             self.no_brace = no_brace;
-            self.finish(clause, K::Pre);
+            if post {
+                self.close_scope();
+            }
+            self.finish(clause, if post { K::Post } else { K::Pre });
         }
         if self.at(Tok::LBrace) {
             self.within(false, |p| p.statements());

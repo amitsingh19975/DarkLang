@@ -33,6 +33,7 @@ impl Parser<'_> {
                 let w = self.t.get_identifier(self.tok(i));
                 w != self.w.where_
                     && w != self.w.pre
+                    && w != self.w.post
                     && w != self.w.within
                     && w != self.w.is
                     && w != self.w.else_
@@ -219,7 +220,7 @@ impl Parser<'_> {
         self.where_();
         if self.at(Tok::IrFnBegin) {
             self.ir_region();
-        } else if self.at_word(self.w.pre) && !self.no_brace {
+        } else if (self.at_word(self.w.pre) || self.at_word(self.w.post)) && !self.no_brace {
             self.clause_block();
         } else if self.at(Tok::LBrace) && !self.no_brace {
             self.block();

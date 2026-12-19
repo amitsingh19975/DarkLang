@@ -1149,6 +1149,31 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `post c`: a `bool` the function owes. It is checked after the body has run, so it cannot name a parameter the body was given
+    /// by `move` (it may be gone by then).
+    pub(super) fn post(&mut self, n: NodeId) -> Visit {
+        let bool_ty = match self.default_type(super::DefaultType::Bool) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        let cond = self.tree.child(n, 1);
+        if let Err(v) = self.expect(cond, bool_ty) {
+            return v;
+        }
+        use dark_lang_common::index::Index as _;
+        for i in crate::check::first(self.tree, cond).index()..=cond.index() {
+            let node = NodeId::new(i as i32);
+            if self.tree.kind(node) == K::Name
+                && let super::side::Resolution::Param(p) = self.side.res(node)
+                && self.header.params.get(p as usize).is_some_and(|p| p.mode == crate::types::header::Mode::Move)
+            {
+                let name = self.s.stores.identifiers().get(self.header.params[p as usize].name).to_owned();
+                return self.report(node, Problem::PostNamesMoved(name));
+            }
+        }
+        Visit::Done(self.unit())
+    }
+
     fn check_builtin_trap(&mut self, n: NodeId, is_assert: bool) -> Visit {
         let t = self.tree;
         let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();

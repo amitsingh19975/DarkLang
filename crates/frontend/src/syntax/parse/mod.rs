@@ -70,6 +70,8 @@ pub struct Words {
     pub(super) scoped: IdentifierId,
     pub(super) where_: IdentifierId,
     pub(super) pre: IdentifierId,
+    pub(super) post: IdentifierId,
+    pub(super) result: IdentifierId,
     pub(super) is: IdentifierId,
     pub(super) within: IdentifierId,
     pub(super) inout: IdentifierId,
@@ -131,6 +133,8 @@ impl Words {
             scoped: w("scoped"),
             where_: w("where"),
             pre: w("pre"),
+            post: w("post"),
+            result: w("result"),
             is: w("is"),
             within: w("within"),
             inout: w("inout"),
@@ -610,6 +614,18 @@ impl<'t> Parser<'t> {
     // MARK: Scopes
 
     /// A node finished inside a body: a name records its scope, a declaration its name (`Tree::local`).
+    /// Declares `name` as bound by the node `id`, which writes no name of its own (`result` in a `post` clause).
+    pub(super) fn declare_implicit(&mut self, id: NodeId, name: IdentifierId) {
+        let Some(&scope) = self.open_scopes.last() else { return };
+        let idx = self.decls.len() as u32;
+        let sc = &mut self.scopes[scope as usize];
+        let prev = sc.last_decl;
+        sc.last_decl = idx;
+        sc.bloom |= scope_bloom_bit(name);
+        self.decls.push(LocalDecl { name, node: id, scope });
+        self.prev_in_scope.push(prev);
+    }
+
     fn in_scope(&mut self, id: NodeId, kind: K, scope: u32) {
         let name_slot = match kind {
             K::Name => {
