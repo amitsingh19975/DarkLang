@@ -1825,7 +1825,7 @@ impl Checks<'_> {
                 }
             }
         }
-        let found = self.threads.get_or_init(|| crate::parser::passes::region_tree::check(module, self.ctx, &self.in_scratch.borrow()));
+        let found = self.threads.get_or_init(|| crate::parser::passes::region_tree::check(module, self.ctx, &self.in_scratch.borrow(), &self.inferred));
         out.extend(found.iter().filter(|x| x.func == f).map(crate::parser::passes::region_tree::report));
         self.check_local_blocks(f, out);
         let holding_at = env.holding_at.take();

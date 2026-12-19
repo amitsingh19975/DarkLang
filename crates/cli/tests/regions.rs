@@ -171,3 +171,18 @@ fn a_reset_after_the_join_of_what_was_started_is_accepted() {
         (body(&format!("s.launch {{ async.yieldNow() }}\n            println(f\"{{t.await()}}\")\n            {reset}")), "E369"),
     ]);
 }
+
+/// A helper that points a field at the arena a task holds is seen: the reset through the field is of either.
+#[test]
+fn what_a_helper_writes_into_an_argument_is_reset_with_it() {
+    let program = |point: &str| {
+        let body = format!(
+            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            other := Arena.new()\n            context.tempAllocator = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            h := H.{{ a = other.asDyn(TempAllocator) }}\n            {point}\n            h.a.reset()\n        }}\n    }}"
+        );
+        PROGRAM
+            .replace("work :: fn() {", "H :: struct { a: Dyn(TempAllocator) }\npoint :: fn(inout h: H, a: Dyn(TempAllocator)) { h.a = a }\n\nwork :: fn() {")
+            .replace("%BODY%", &body)
+    };
+    let redirected = dark(&program("point(inout h, local.asDyn(TempAllocator))"));
+    assert!(redirected.contains("E369"), "{redirected}");
+}

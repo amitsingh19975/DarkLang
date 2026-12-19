@@ -159,7 +159,11 @@ struct Summary {
     effects: BTreeMap<Name, (u8, OpId)>,
     /// What it hands back holds.
     returns: Held,
+    /// What it puts into what its parameters are: where, and what is held there.
+    writes: Writes,
 }
+
+type Writes = BTreeSet<(Name, usize, Name)>;
 
 struct Function<'t, 'a> {
     op: OpId,
@@ -168,9 +172,37 @@ struct Function<'t, 'a> {
     values: AHashMap<ValueId, Held>,
     /// What was put in each local slot, by the slot and the path into it.
     memory: AHashMap<(OpId, Vec<Step>), Names>,
+    writes: Writes,
+    /// Which value a context holds at an op: finding it goes through the whole function, and never changes.
+    handles: std::cell::RefCell<AHashMap<(ValueId, usize, OpId), Option<ValueId>>>,
+}
+
+/// What a function says of itself, looked up once: an attribute is found by comparing names.
+#[derive(Clone, Copy, Default)]
+struct Words {
+    takes: bool,
+    opens: bool,
+    ends: bool,
+    rewinds: bool,
+    /// It has no body to see what it writes.
+    unseen: bool,
+}
+
+/// A call, looked up once.
+struct Call {
+    targets: std::rc::Rc<[OpId]>,
+    skip: usize,
+    context: Option<ValueId>,
+    /// What a `Dyn` call itself says of the trait method.
+    ends: bool,
+    takes: bool,
 }
 
 struct Naming<'t, 'a> {
+    calls: AHashMap<OpId, Call>,
+    words: AHashMap<OpId, Words>,
+    /// Where each `llvm.getelementptr` points.
+    fields: AHashMap<ValueId, (ValueId, usize)>,
     module: &'a Module,
     ctx: &'a Context,
     threads: &'t Threads<'a>,
@@ -262,14 +294,23 @@ impl Naming<'_, '_> {
 
     /// The allocator `which` of the context object `object` as `user` sees it.
     fn context(f: &Function<'_, '_>, object: Option<ValueId>, user: OpId, which: usize) -> Names {
-        match object.and_then(|o| f.objects.handle(o, which * 16, user, 0)) {
+        let held = object.and_then(|o| {
+            let key = (o, which, user);
+            if let Some(&found) = f.handles.borrow().get(&key) {
+                return found;
+            }
+            let found = f.objects.handle(o, which * 16, user, 0);
+            f.handles.borrow_mut().insert(key, found);
+            found
+        });
+        match held {
             Some(v) => is(&Self::of(f, v)),
             None => Names::from([Name::of(Root::Context(which))]),
         }
     }
 
     fn passed_context(&self, f: &Function<'_, '_>, op: OpId, which: usize) -> Names {
-        let passed = self.threads.context_argument(op).and_then(|c| f.objects.places.get(&c));
+        let passed = self.calls.get(&op).and_then(|c| c.context).and_then(|c| f.objects.places.get(&c));
         Self::context(f, passed.filter(|p| p.1 == 0).map(|p| p.0), op, which)
     }
 
@@ -345,7 +386,21 @@ impl Naming<'_, '_> {
     fn put(f: &mut Function<'_, '_>, into: &Names, held: &Held) -> bool {
         let mut changed = false;
         for name in into {
-            let Root::Made(slot) = name.root else { continue };
+            let Root::Made(slot) = name.root else {
+                for (at, what) in held {
+                    match name.root {
+                        // the caller's memory: told it in the summary
+                        Root::Param(_) if f.writes.len() < MANY => changed |= f.writes.insert((name.clone(), *at, what.clone())),
+                        // a slot whose address is kept where anyone may write through it
+                        _ => {
+                            if let Root::Made(kept) = what.root {
+                                changed |= f.memory.entry((kept, Vec::new())).or_default().insert(Name::unknown());
+                            }
+                        }
+                    }
+                }
+                continue;
+            };
             for (at, what) in held {
                 let path = name.then(Step::Field(*at)).path;
                 let have = f.memory.entry((slot, path)).or_default();
@@ -386,7 +441,7 @@ impl Naming<'_, '_> {
                 },
                 "llvm.getelementptr" => {
                     let Some(v) = result else { continue };
-                    let (base, offset) = self.threads.field(v);
+                    let (base, offset) = self.fields.get(&v).copied().unwrap_or((v, 0));
                     match f.objects.places.get(&v) {
                         // the address of a handle of a context is that handle
                         Some(&(object, at)) if at < 32 && base != v => at_start(Self::context(f, Some(object), op, at / 16)),
@@ -463,25 +518,26 @@ impl Naming<'_, '_> {
                     at_start(names)
                 }
                 "func.call" | "func.call_indirect" | "dyn.call" => {
-                    let (called, skip) = self.targets.of(op);
+                    let Some(call) = self.calls.get(&op) else { continue };
+                    let (called, skip) = (call.targets.clone(), call.skip);
                     let mut held = Held::new();
                     let mut blocks = Names::new();
                     // a block handed out is not the allocator, only of it
-                    let dynamic = self.name(op) == "dyn.call"
-                        && self.threads.attr(op, "semantics").is_some_and(|a| self.targets.has_word(a, TAKES));
+                    let dynamic = call.takes;
                     if let Some(receiver) = first.filter(|_| dynamic) {
                         add(&mut blocks, &is(&Self::of(f, receiver)));
                     }
-                    for t in called {
+                    for &t in called.iter() {
+                        let words = self.words.get(&t).copied().unwrap_or_default();
                         // and a region that was opened is a new one
-                        if self.threads.says(t, TAKES) {
+                        if words.takes {
                             let receiver = first.filter(|_| self.targets.first_is_pointer(t));
                             if let Some(receiver) = receiver.filter(|_| !dynamic) {
                                 add(&mut blocks, &is(&Self::of(f, receiver)));
                             }
                             continue;
                         }
-                        if self.threads.says(t, "opens_region") {
+                        if words.opens {
                             held.insert((0, Name::of(Root::Made(op))));
                             continue;
                         }
@@ -498,9 +554,25 @@ impl Naming<'_, '_> {
                             hold(&mut held, blocks.iter().map(|n| (at, n.then(Step::Block))));
                         }
                     }
+                    // what the callees put into what they were handed is there now; one that cannot be seen may put anything
+                    let unseen = called.is_empty() || called.iter().any(|t| self.words.get(t).is_none_or(|w| w.unseen));
+                    for &t in called.iter() {
+                        let writes = self.summaries.get(&t).map(|s| s.writes.clone()).unwrap_or_default();
+                        for (to, at, what) in writes {
+                            let into = self.substitute(f, op, skip, &to);
+                            let what: Held = self.substitute(f, op, skip, &what).into_iter().map(|n| (at, n)).collect();
+                            changed |= Self::put(f, &into, &what);
+                        }
+                    }
+                    if unseen {
+                        for u in &d.operands {
+                            let into = is(&Self::of(f, u.value));
+                            changed |= Self::put(f, &into, &Held::from([(0, Name::unknown())]));
+                        }
+                    }
                     // through a `Dyn` the block is written where the last argument before the context points
                     if dynamic && d.results.is_empty() {
-                        let after = usize::from(self.threads.context_argument(op).is_some());
+                        let after = usize::from(self.calls.get(&op).is_some_and(|c| c.context.is_some()));
                         if let Some(at) = d.operands.len().checked_sub(after + 1).filter(|&at| at > 1) {
                             let into = is(&Self::of(f, d.operands[at].value));
                             let block: Held = blocks.iter().map(|n| (0, n.then(Step::Block))).collect();
@@ -539,12 +611,9 @@ impl Naming<'_, '_> {
     /// The effects of the call `op` on allocators, in the names of `f`.
     fn effects(&self, f: &Function<'_, '_>, op: OpId) -> (Vec<(Name, u8, OpId)>, Vec<usize>) {
         let mut operands = BTreeSet::new();
-        if !matches!(self.name(op), "func.call" | "func.call_indirect" | "dyn.call") {
-            return (Vec::new(), Vec::new());
-        }
-        let (called, skip) = self.targets.of(op);
+        let Some(call) = self.calls.get(&op) else { return (Vec::new(), Vec::new()) };
+        let (called, skip, context) = (&call.targets, call.skip, call.context);
         let mut found = Vec::new();
-        let context = self.threads.context_argument(op);
         // the allocator a call is made on: its first operand, but for one of no size, which is given only the context
         let receiver = self.module.op(op).operands.first().map(|u| u.value);
         let mut on_receiver = |effect: u8| {
@@ -552,26 +621,25 @@ impl Naming<'_, '_> {
             operands.insert(0);
             found.extend(is(&Self::of(f, v)).into_iter().map(|n| (n, effect, op)));
         };
-        if self.name(op) == "dyn.call" {
-            if self.threads.attr(op, "loans").is_some_and(|a| self.targets.is_text(a, "end")) {
-                on_receiver(END);
-            }
-            if self.threads.attr(op, "semantics").is_some_and(|a| self.targets.has_word(a, TAKES)) {
-                on_receiver(TAKE);
-            }
+        if call.ends {
+            on_receiver(END);
         }
-        for &t in &called {
-            if self.threads.says(t, TAKES) && self.targets.first_is_pointer(t) {
+        if call.takes {
+            on_receiver(TAKE);
+        }
+        for &t in called.iter() {
+            let words = self.words.get(&t).copied().unwrap_or_default();
+            if words.takes && self.targets.first_is_pointer(t) {
                 on_receiver(TAKE);
             }
-            if self.threads.says(t, "opens_region") {
+            if words.opens {
                 on_receiver(DIVIDE);
             }
-            if self.threads.attr(t, "loans").is_some_and(|a| self.targets.is_text(a, "end")) {
+            if words.ends {
                 on_receiver(END);
             }
         }
-        for t in called {
+        for &t in called.iter() {
             for (name, &(effect, site)) in self.summaries.get(&t).into_iter().flat_map(|s| &s.effects) {
                 // what the callee made for itself ends with it
                 if matches!(name.root, Root::Made(_)) {
@@ -585,7 +653,7 @@ impl Naming<'_, '_> {
                     }
                 }
                 // what a function that runs its body in a child region takes, it takes inside one
-                let child = if effect & TAKE != 0 && self.threads.says(t, "rewinds_scratch") { CHILD } else { 0 };
+                let child = if effect & TAKE != 0 && self.words.get(&t).is_some_and(|w| w.rewinds) { CHILD } else { 0 };
                 found.extend(self.substitute(f, op, skip, name).into_iter().map(|n| (n, effect | child, site)));
             }
         }
@@ -635,14 +703,26 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> Inferred {
 
 pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -> Inferred {
     let targets = Targets::new(module, ctx, threads);
-    let mut naming = Naming { module, ctx, threads, targets, summaries: AHashMap::new() };
+    let mut naming =
+        Naming { module, ctx, threads, targets, summaries: AHashMap::new(), calls: AHashMap::new(), words: AHashMap::new(), fields: AHashMap::new() };
+    for f in threads.functions() {
+        let says_end = threads.attr(f, "loans").is_some_and(|a| naming.targets.is_text(a, "end"));
+        let words = Words {
+            takes: threads.says(f, TAKES),
+            opens: threads.says(f, "opens_region"),
+            ends: says_end,
+            rewinds: threads.says(f, "rewinds_scratch"),
+            unseen: module.op(f).regions.first().is_none_or(|&r| module.region(r).blocks.is_empty()),
+        };
+        naming.words.insert(f, words);
+    }
     let mut functions: Vec<Function> = threads
         .functions()
         .filter_map(|op| {
             let entry = module.op(op).regions.first().and_then(|&r| module.region(r).blocks.first().copied())?;
             let params = module.block(entry).args.to_vec();
             let objects = Objects::of(threads, module, op);
-            let mut f = Function { op, objects, params, values: AHashMap::new(), memory: AHashMap::new() };
+            let mut f = Function { op, objects, params, values: AHashMap::new(), memory: AHashMap::new(), writes: Writes::new(), handles: Default::default() };
             for (i, &p) in f.params.iter().enumerate() {
                 if f.objects.incoming == Some(p) {
                     continue;
@@ -662,11 +742,32 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
         })
         .collect();
     // until nothing is added. Names are bounded in length and in number, so it ends; the count is a guard
+    for f in &functions {
+        for &op in &f.objects.ops {
+            let name = naming.name(op);
+            if name == "llvm.getelementptr"
+                && let Some(&(v, _)) = module.op(op).results.first()
+            {
+                naming.fields.insert(v, threads.field(v));
+            } else if matches!(name, "func.call" | "func.call_indirect" | "dyn.call") {
+                let (targets, skip) = naming.targets.of(op);
+                let dynamic = name == "dyn.call";
+                let call = Call {
+                    targets: targets.into(),
+                    skip,
+                    context: threads.context_argument(op),
+                    ends: dynamic && threads.attr(op, "loans").is_some_and(|a| naming.targets.is_text(a, "end")),
+                    takes: dynamic && threads.attr(op, "semantics").is_some_and(|a| naming.targets.has_word(a, TAKES)),
+                };
+                naming.calls.insert(op, call);
+            }
+        }
+    }
     // only the callers of what changed are looked at again
     let mut callers: AHashMap<OpId, Vec<usize>> = AHashMap::new();
     for (i, f) in functions.iter().enumerate() {
-        for &op in f.objects.ops.iter().filter(|&&op| matches!(naming.name(op), "func.call" | "func.call_indirect" | "dyn.call")) {
-            for t in naming.targets.of(op).0 {
+        for call in f.objects.ops.iter().filter_map(|op| naming.calls.get(op)) {
+            for &t in call.targets.iter() {
                 let list = callers.entry(t).or_default();
                 if list.last() != Some(&i) {
                     list.push(i);
@@ -685,6 +786,7 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
                 changed = true;
             }
             let mut summary = naming.summaries.get(&f.op).cloned().unwrap_or_default();
+            summary.writes = f.writes.clone();
             let slots = &f.params[f.params.len().saturating_sub(threads.result_slots(f.op))..];
             for &op in &f.objects.ops {
                 let d = module.op(op);
@@ -971,5 +1073,28 @@ func.func private @resets(%heap: !llvm.ptr) {
         let found = takes(&c.module, &super::infer(&c.module, &c.ctx));
         let of = |f: &str, e: &str| (f.to_owned(), e.to_owned());
         assert_eq!(found, [of("fill", "take(param(0).*)"), of("grows", "take(param(0))"), of("resets", "end(made)")]);
+    }
+
+    /// `@point` puts its second argument into what its first is: `@redirect`'s reset through it is of either.
+    #[test]
+    fn what_a_callee_writes_into_an_argument_is_there_after() {
+        let c = run(
+            "func.func private @point(%h: !llvm.ptr, %p: !llvm.ptr) {
+  llvm.store %p, %h : !llvm.ptr, !llvm.ptr
+  func.return
+}
+func.func private @redirect(%other: !llvm.ptr, %held: !llvm.ptr) {
+  %one = arith.constant 1 : i64
+  %h = llvm.alloca %one x !llvm.ptr : (i64) -> !llvm.ptr
+  llvm.store %other, %h : !llvm.ptr, !llvm.ptr
+  func.call @point(%h, %held) : (!llvm.ptr, !llvm.ptr) -> ()
+  %a = llvm.load %h : !llvm.ptr -> !llvm.ptr
+  dyn.call %a, %a, \"Allocator\"[3]() {recv = \"mut\", loans = \"end\", contextless} : () -> ()
+  func.return
+}",
+        );
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let found = takes(&c.module, &super::infer(&c.module, &c.ctx));
+        assert_eq!(found, [("redirect".to_owned(), "end(param(0)) end(param(1))".to_owned())]);
     }
 }

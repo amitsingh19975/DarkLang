@@ -14,6 +14,7 @@
 //! before its scope ends, not in a frame. What cannot be followed is an error, which `assumeShareable` (`@semantics(assume_shareable)`)
 //! answers.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 use ahash::{AHashMap, AHashSet};
@@ -832,10 +833,10 @@ impl<'t, 'a> Tree<'t, 'a> {
 
     /// The order of invalidations against the regions: a task or thread resets only what it made, and nobody resets what a
     /// running one was handed.
-    fn order_findings(&self, in_scratch: &AHashSet<OpId>) -> Vec<Finding> {
+    fn order_findings(&self, in_scratch: &AHashSet<OpId>, inferred: &OnceCell<place_infer::Inferred>) -> Vec<Finding> {
         let mut found = Vec::new();
-        // worked out once, when something starts a task or a thread
-        let mut named = None;
+        // worked out once for the module, when something starts a task or a thread
+        let named = || inferred.get_or_init(|| place_infer::summarize(self.module, self.ctx, self.threads));
         for func in self.threads.functions() {
             let Some(function) = self.funcs.get(&func) else { continue };
             if self.region_of(func).is_some() {
@@ -875,7 +876,7 @@ impl<'t, 'a> Tree<'t, 'a> {
                             && !(task && resets && node.objects.is_empty())
                             && node.objects.iter().all(|&o| o != ELSEWHERE && self.owner(o).is_some_and(|f| inside.contains(&f)))
                     };
-                    let named = named.get_or_insert_with(|| place_infer::summarize(self.module, self.ctx, self.threads));
+                    let named = named();
                     let foreign = entries.iter().find_map(|&e| {
                         named.functions.get(&e).into_iter().flatten().find(|(name, (effect, _))| {
                             effect & (place_infer::END | place_infer::DIVIDE) != 0
@@ -900,7 +901,7 @@ impl<'t, 'a> Tree<'t, 'a> {
                 if handed.is_empty() {
                     continue;
                 }
-                let named = named.get_or_insert_with(|| place_infer::summarize(self.module, self.ctx, self.threads));
+                let named = named();
                 let joins = self.joins_of(func, call);
                 for &later in &function.objects.ops {
                     // (after it was joined, on every path here, it no longer runs)
@@ -1414,7 +1415,12 @@ pub(crate) fn report(finding: &Finding) -> rep::Report {
 }
 
 /// The calls of `module` that start a thread with a handle it may not have.
-pub(crate) fn check(module: &Module, ctx: &Context, in_scratch: &AHashSet<OpId>) -> Vec<Finding> {
+pub(crate) fn check(
+    module: &Module,
+    ctx: &Context,
+    in_scratch: &AHashSet<OpId>,
+    inferred: &OnceCell<place_infer::Inferred>,
+) -> Vec<Finding> {
     let threads = Threads::new(module, ctx);
     // the program is judged as it was written: a module `rls` has rewritten was checked before it was
     let asks = |f| {
@@ -1430,7 +1436,7 @@ pub(crate) fn check(module: &Module, ctx: &Context, in_scratch: &AHashSet<OpId>)
     let mut tree = Tree::new(module, ctx, &threads);
     tree.flow();
     let mut found = tree.findings();
-    found.extend(tree.order_findings(in_scratch));
+    found.extend(tree.order_findings(in_scratch, inferred));
     found
 }
 
