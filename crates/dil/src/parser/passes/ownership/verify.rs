@@ -19,7 +19,7 @@ pub(super) struct Checks<'a> {
     pub(super) pointees_done: std::cell::RefCell<AHashSet<OpId>>,
     pub(super) returns: std::cell::RefCell<AHashMap<OpId, Option<usize>>>,
     /// What the context tree of the module finds, built once (`context_tree.rs`).
-    pub(super) threads: std::cell::OnceCell<Vec<crate::parser::passes::context_tree::Finding>>,
+    pub(super) threads: std::cell::OnceCell<Vec<crate::parser::passes::region_tree::Finding>>,
     /// For each function: the position of each op, and the stores of a `Dyn` handle through a pointer, in order (`pointers.rs`).
     pub(super) fn_ops: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<FnOps>>>,
 }

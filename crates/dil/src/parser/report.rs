@@ -27,7 +27,7 @@ use dark_lang_diagnostics::errors::{
         AliasInAggregate, AliasInCall, BadOwnershipMode, ConsumeBorrowed, ContextNotThreadSafe, EmptySlot, FreeUnowned,
         LoanConflict, MixedOwnership, OutNotInitialized, OverwriteOwned, OwnershipLeak,
         ReadUninitialized, RegionMismatch, ReturnsLocalView, ReturnsOtherView, SlotStillOwns,
-        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing,
+        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing, TaskInvalidates, TaskResultInScratch,
     },
 };
 
@@ -209,6 +209,12 @@ pub enum Kind {
     /// A call that hands the context to another thread, where the allocator assigned to it is not `Send + Sync`.
     /// A chain of user data is asked for a value that not every path has put there.
     UserDataMissing,
+    /// An allocator is reset or rewound while another task may hold memory of it.
+    TaskInvalidates {
+        why: &'static str,
+    },
+    /// A task's or thread's result may point into scratch memory that ends with it.
+    TaskResultInScratch,
     ContextNotThreadSafe {
         /// The context's field: `allocator` or `tempAllocator`.
         field: &'static str,
@@ -277,6 +283,8 @@ impl Kind {
             Kind::ReturnsOtherView { .. } => "ReturnsOtherView",
             Kind::ContextNotThreadSafe { .. } => "ContextNotThreadSafe",
             Kind::UserDataMissing => "UserDataMissing",
+            Kind::TaskResultInScratch => "TaskResultInScratch",
+            Kind::TaskInvalidates { .. } => "TaskInvalidates",
             Kind::EmptySlot { .. } => "EmptySlot",
             Kind::SlotStillOwns { .. } => "SlotStillOwns",
             Kind::ViewOutlives { .. } => "ViewOutlives",
@@ -666,6 +674,8 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             args.extend(diag.args.iter().cloned());
         }
         Kind::UserDataMissing => {}
+        Kind::TaskResultInScratch => {}
+        Kind::TaskInvalidates { why } => args.push(("why", (*why).to_owned())),
         Kind::ContextNotThreadSafe { field, why } => {
             args.push(("field", (*field).to_owned()));
             args.push(("why", (*why).to_owned()));
@@ -1029,6 +1039,8 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         }
         Kind::ContextNotThreadSafe { field, why } => ContextNotThreadSafe::diag(field, why),
         Kind::UserDataMissing => UserDataMissing::diag(),
+        Kind::TaskResultInScratch => TaskResultInScratch::diag(),
+        Kind::TaskInvalidates { why } => TaskInvalidates::diag(why),
         Kind::ReturnsOtherView { value, root, from } => {
             ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)
         }
@@ -1097,7 +1109,10 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
                     cx.value_name(*value)
                 ),
             ),
-            Role::ContextSet => (Tone::Note, *loc, "the context is given this allocator here".to_owned()),
+            Role::ContextSet => (Tone::Note, *loc, match report.kind {
+                Kind::TaskInvalidates { .. } => "it is reset here".to_owned(),
+                _ => "the context is given this allocator here".to_owned(),
+            }),
             Role::Given { value } => {
                 let n = cx.value_name(*value);
                 let text = match report.kind {

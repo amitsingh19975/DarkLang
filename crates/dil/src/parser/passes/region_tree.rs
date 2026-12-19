@@ -1,4 +1,8 @@
-//! The context tree (`regions.md`, section 7.0): what each version of the context holds, and whether a thread may be given it.
+//! The region tree (`regions.md`, section 7.0): what each region holds, and what may be done with it.
+//!
+//! A region is serial (a context split: a version of the context), unordered (a task, interleaving where it suspends) or parallel (a
+//! thread). An allocator may be reset only in the region that made it, once nothing it was handed to is running; a parallel region
+//! must also be handed only what is `Send + Sync` and outlives it.
 //!
 //! A node is a context version: the one a function is called with, and each copy an assignment makes. For its `allocator`,
 //! `tempAllocator` and chain of `user` data a node knows [`Facts`]: whether the allocator behind it cannot be shared between threads, lives in some function's
@@ -9,6 +13,8 @@
 //! call of a function that `spawns_thread`, every handle the thread uses must be shareable and known, and unless the thread `joins_thread`
 //! before its scope ends, not in a frame. What cannot be followed is an error, which `assumeShareable` (`@semantics(assume_shareable)`)
 //! answers.
+
+use std::collections::BTreeSet;
 
 use ahash::{AHashMap, AHashSet};
 use dark_lang_common::value_store::IdentifierId;
@@ -25,13 +31,28 @@ use crate::parser::{
         value::ValueDef,
         walk::ops_under,
     },
-    pass::{Effect, Pass, PassCx, PassResult},
+    pass::{Effect, Pass, PassCx, PassFailure, PassLoc, PassResult},
     passes::{forward_context::Objects, threads::Threads},
+    report as rep,
     rewrite::Matchers,
 };
 
 /// The handles of a `Context` a thread is given: each one's name and byte offset (`allocator` is first, a `Dyn` is two pointers).
 pub(crate) const HANDLES: [(&str, usize); 2] = [("allocator", 0), ("tempAllocator", 16)];
+
+/// How a region a call starts is ordered against the code that started it. A context split is the third kind, serial: it is a
+/// version of the context, and nothing runs beside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Region {
+    /// A task: on the same thread, interleaving where either suspends.
+    Unordered,
+    /// A thread: at the same time.
+    Parallel,
+}
+
+/// An allocator that cannot be traced to where it was made (captured by a closure, read out of data): every region takes it to be
+/// another's, and the same as any other such.
+const ELSEWHERE: OpId = OpId::INVALID;
 
 /// The index of `user` among the fields of a context a node knows about (the handles come first).
 const USER: usize = 2;
@@ -60,6 +81,8 @@ struct Facts {
     holds: Vec<(IdentifierId, OpId)>,
     /// The types a chain holds on every path to it; `None` while no path is known.
     surely: Option<Vec<IdentifierId>>,
+    /// The allocators a handle may be: the slot each was made in. A default one has none, and each task has its own.
+    objects: Vec<OpId>,
     /// While a function is summarized: which of what it is given this may be (bit 0 and 1 the context's handles, then its parameters).
     from: u64,
 }
@@ -93,6 +116,12 @@ impl Facts {
                 changed = true;
             }
         }
+        for &object in &other.objects {
+            if !self.objects.contains(&object) {
+                self.objects.push(object);
+                changed = true;
+            }
+        }
         match (&mut self.surely, &other.surely) {
             (_, None) => {}
             (into @ None, Some(_)) => {
@@ -119,6 +148,12 @@ pub(crate) enum Why {
     Bound,
     /// A chain of user data is asked for a value that not every path has put there.
     Missing,
+    /// A task resets an allocator it did not make.
+    ResetInTask,
+    /// An allocator tasks were handed is reset while they may be running.
+    ResetWhileShared,
+    /// What a task or thread returns may point into its scratch memory, which ends with it.
+    ScratchResult,
 }
 
 /// A call that starts a thread with a handle it may not have.
@@ -133,7 +168,7 @@ pub(crate) struct Finding {
 }
 
 /// The arguments of the calls being looked through, innermost last: a constructor's `data` is the caller's argument.
-type Frame<'f> = &'f [(OpId, Vec<ValueId>)];
+type Frame<'f> = &'f [(OpId, Vec<ValueId>, OpId)];
 
 struct Function<'t, 'a> {
     objects: Objects<'t, 'a>,
@@ -256,6 +291,8 @@ impl<'t, 'a> Tree<'t, 'a> {
     fn targets(&self, op: OpId) -> (Vec<OpId>, usize) {
         match self.name(op) {
             "func.call" => (self.callee(op).into_iter().collect(), 0),
+            // a resumed function goes on with the context it had: the runtime restores it, which adds nothing
+            "func.call_indirect" if self.owner(op).is_some_and(|f| self.threads.says(f, "resumes")) => (Vec::new(), 1),
             "func.call_indirect" => (self.taken.iter().copied().filter(|&t| self.same_signature(op, t)).collect(), 1),
             "dyn.call" => {
                 let found = trait_of(self.ctx, self.module, op)
@@ -353,8 +390,8 @@ impl<'t, 'a> Tree<'t, 'a> {
         let Some(function) = self.funcs.get(&f) else { return Facts::unknown(at) };
         if let Some(i) = function.params.iter().position(|&p| p == v) {
             return match frame.split_last() {
-                Some(((caller, args), rest)) => {
-                    args.get(i).map_or_else(|| Facts::unknown(at), |&a| self.value(kind, *caller, a, at, rest, depth + 1))
+                Some(((caller, args, call), rest)) => {
+                    args.get(i).map_or_else(|| Facts::unknown(at), |&a| self.value(kind, *caller, a, *call, rest, depth + 1))
                 }
                 None => self.arguments.get(&(f, i)).cloned().unwrap_or_default(),
             };
@@ -394,7 +431,7 @@ impl<'t, 'a> Tree<'t, 'a> {
                     return facts;
                 }
                 let mut inner = frame.to_vec();
-                inner.push((f, args));
+                inner.push((f, args, op));
                 let mut facts = Facts::default();
                 let mut returns = false;
                 for ret in ops_under(self.module, callee) {
@@ -474,6 +511,11 @@ impl<'t, 'a> Tree<'t, 'a> {
         }
         if self.in_a_frame(f, data.value, frame, 0) {
             facts.local = Some(at);
+        }
+        match self.objects_of(f, data.value, frame, 0) {
+            Some(objects) => facts.objects = objects,
+            None if facts.unknown.is_none() => facts.objects = vec![ELSEWHERE],
+            None => {}
         }
         facts
     }
@@ -555,14 +597,14 @@ impl<'t, 'a> Tree<'t, 'a> {
     }
 
     /// The types the thread started by `spawn` searches for that it may not be given.
-    fn searches_of(&self, spawn: OpId) -> AHashSet<IdentifierId> {
-        let mut todo = self.threads.thread_entries(spawn);
+    fn searches_of(&self, mut todo: Vec<OpId>) -> AHashSet<String> {
         let mut seen: AHashSet<OpId> = todo.iter().copied().collect();
         let mut found = AHashSet::new();
         while let Some(f) = todo.pop() {
+            found.extend(self.listed(f, SEARCHES));
             let Some(function) = self.funcs.get(&f) else { continue };
             if let Some((ty, false)) = self.searched(f) {
-                found.insert(ty);
+                found.insert(self.module.get_ident(ty).to_owned());
             }
             for &op in &function.objects.ops {
                 let mut next = match self.name(op) {
@@ -591,7 +633,7 @@ impl<'t, 'a> Tree<'t, 'a> {
         let Some(function) = self.funcs.get(&f) else { return true };
         if let Some(i) = function.params.iter().position(|&p| p == v) {
             return match frame.split_last() {
-                Some(((caller, args), rest)) => args.get(i).is_none_or(|&a| self.in_a_frame(*caller, a, rest, depth + 1)),
+                Some(((caller, args, _), rest)) => args.get(i).is_none_or(|&a| self.in_a_frame(*caller, a, rest, depth + 1)),
                 None => true,
             };
         }
@@ -627,6 +669,236 @@ impl<'t, 'a> Tree<'t, 'a> {
             changed |= into.join(from);
         }
         changed
+    }
+
+    /// The slots the pointer `v` of `f` may point into, none for a global or a value of no size; `None` when it cannot be told.
+    fn objects_of(&self, f: OpId, v: ValueId, frame: Frame<'_>, depth: u32) -> Option<Vec<OpId>> {
+        if depth > 16 {
+            return None;
+        }
+        let function = self.funcs.get(&f)?;
+        if let Some(i) = function.params.iter().position(|&p| p == v) {
+            let ((caller, args, _), rest) = frame.split_last()?;
+            return self.objects_of(*caller, *args.get(i)?, rest, depth + 1);
+        }
+        let op = self.def_op(v)?;
+        match self.name(op) {
+            "llvm.mlir.zero" | "llvm.inttoptr" => Some(Vec::new()),
+            // a global is one object for everyone who names it
+            "llvm.mlir.addressof" => {
+                let empty = self.global_named_by(v).and_then(|g| self.attr(g, "global_type")).is_some_and(|a| {
+                    matches!(a, AttrValue::Type(t, _) if self.empty(*t, 0))
+                });
+                Some(if empty { Vec::new() } else { vec![op] })
+            }
+            "llvm.alloca" => match self.attr(op, "elem_type") {
+                Some(AttrValue::Type(t, _)) if self.empty(*t, 0) => Some(Vec::new()),
+                _ => Some(vec![op]),
+            },
+            "llvm.getelementptr" => self.objects_of(f, self.module.op(op).operands[0].value, frame, depth + 1),
+            // the data of a handle
+            "struct.extract" | "llvm.extractvalue" => {
+                let handle = self.module.op(op).operands.first()?.value;
+                let facts = self.value(Kind::Handle, f, handle, op, frame, depth + 1);
+                facts.unknown.is_none().then_some(facts.objects)
+            }
+            "func.call" => {
+                let callee = self.callee(op)?;
+                let args: Vec<ValueId> = self.module.op(op).operands.iter().map(|u| u.value).collect();
+                let mut inner = frame.to_vec();
+                inner.push((f, args, op));
+                let mut all = Vec::new();
+                for ret in ops_under(self.module, callee) {
+                    if self.name(ret) == "func.return" {
+                        all.extend(self.objects_of(callee, self.module.op(ret).operands.first()?.value, &inner, depth + 1)?);
+                    }
+                }
+                Some(all)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `op` resets or rewinds an allocator: it ends loans of what was handed out. The allocator is its first operand.
+    fn invalidates(&self, op: OpId) -> bool {
+        let ends = |a: Option<&AttrValue>| matches!(a, Some(AttrValue::Str(s, _)) if self.module.get_string(*s) == "end");
+        match self.name(op) {
+            "dyn.call" => ends(self.attr(op, "loans")),
+            "func.call" => self.callee(op).is_some_and(|c| ends(self.attr(c, "loans"))),
+            _ => false,
+        }
+    }
+
+    /// The allocators the invalidation `op` of `f` ends loans of, when that can be told.
+    fn ended(&self, f: OpId, op: OpId) -> Option<Vec<OpId>> {
+        let receiver = self.module.op(op).operands.first()?.value;
+        self.objects_of(f, receiver, &[], 0)
+    }
+
+    /// The function `op` is in.
+    fn owner(&self, mut op: OpId) -> Option<OpId> {
+        loop {
+            let block = self.module.op(op).parent;
+            if !block.is_valid() || block == self.module.module_block() {
+                return None;
+            }
+            op = self.module.region(self.module.block(block).parent).parent;
+            if self.name(op) == "func.func" {
+                return Some(op);
+            }
+        }
+    }
+
+    /// The invalidations in `f` and in what it reaches.
+    fn invalidations_from(&self, f: OpId) -> Vec<(OpId, OpId)> {
+        let mut found = Vec::new();
+        for g in self.reached(f) {
+            let Some(function) = self.funcs.get(&g) else { continue };
+            found.extend(function.objects.ops.iter().filter(|&&op| self.invalidates(op)).map(|&op| (g, op)));
+        }
+        found
+    }
+
+    /// Whether `f` may return with a region it started still running: it starts one, or calls what does, and is not a scope.
+    fn leaves_running(&self, f: OpId, seen: &mut AHashSet<OpId>) -> bool {
+        if let Some(region) = self.region_of(f) {
+            // (a thread joined where it is started is done when the call returns; a task or a scoped thread waits for its scope)
+            return region == Region::Unordered || self.threads.says(f, "joins_thread") || !self.threads.says(f, "joins_tasks");
+        }
+        if self.threads.says(f, "joins_tasks") || !seen.insert(f) {
+            return false;
+        }
+        let Some(function) = self.funcs.get(&f) else { return false };
+        function.objects.ops.iter().any(|&op| self.targets(op).0.into_iter().any(|t| self.leaves_running(t, seen)))
+    }
+
+    /// The order of invalidations against the regions: a task or thread resets only what it made, and nobody resets what a
+    /// running one was handed.
+    fn order_findings(&self) -> Vec<Finding> {
+        let mut found = Vec::new();
+        for func in self.threads.functions() {
+            let Some(function) = self.funcs.get(&func) else { continue };
+            if self.region_of(func).is_some() {
+                continue;
+            }
+            for &call in &function.objects.ops {
+                if !matches!(self.name(call), "func.call" | "func.call_indirect" | "dyn.call") {
+                    continue;
+                }
+                let targets = self.targets(call).0;
+                // what it returns must not be in the scratch memory that ends with it
+                let escapes = targets.iter().any(|&t| {
+                    let ran: Vec<OpId> = match self.region_of(t) {
+                        Some(Region::Unordered) => self.threads.handed(call),
+                        // a thread's closure is built into the library's entry, which calls it
+                        Some(Region::Parallel) => self.threads.thread_entries(t).into_iter().flat_map(|e| self.called_by(e)).collect(),
+                        None => Vec::new(),
+                    };
+                    ran.into_iter().any(|e| self.returns_a_pointer(e) && self.reads_scratch(e))
+                });
+                if escapes {
+                    found.push(Finding { func, call, field: "", why: Why::ScratchResult, given: call });
+                }
+                // inside the task: what it resets must be its own
+                for &spawn in targets.iter().filter(|&&t| self.region_of(t).is_some()) {
+                    let entries = self.threads.entries(call, spawn);
+                    let inside: AHashSet<OpId> = entries.iter().flat_map(|&e| self.reached(e)).collect();
+                    let foreign = entries.iter().flat_map(|&e| self.invalidations_from(e)).find(|&(g, op)| {
+                        self.ended(g, op)
+                            .is_none_or(|ended| {
+                                ended.iter().any(|&o| o == ELSEWHERE || self.owner(o).is_none_or(|f| !inside.contains(&f)))
+                            })
+                    });
+                    if let Some((_, op)) = foreign {
+                        found.push(Finding { func, call, field: "", why: Why::ResetInTask, given: op });
+                    }
+                }
+                // after it: what the task was handed must not be reset while it may run
+                if !targets.iter().any(|&t| self.leaves_running(t, &mut AHashSet::new())) {
+                    continue;
+                }
+                let handed: Vec<OpId> = self.given(func, call).map_or_else(Vec::new, |g| {
+                    g.iter().take(HANDLES.len()).flat_map(|f| f.objects.iter().copied()).collect()
+                });
+                if handed.is_empty() {
+                    continue;
+                }
+                for &later in &function.objects.ops {
+                    if later == call || !function.objects.may_come_before(call, later) {
+                        continue;
+                    }
+                    let direct = self.invalidates(later).then_some((func, later));
+                    let reached = self.targets(later).0.into_iter().filter(|&t| self.region_of(t).is_none());
+                    let shared = direct
+                        .into_iter()
+                        .chain(reached.flat_map(|t| self.invalidations_from(t)))
+                        .find(|&(g, op)| self.ended(g, op).is_none_or(|ended| ended.iter().any(|o| handed.contains(o))));
+                    if let Some((_, op)) = shared {
+                        found.push(Finding { func, call: later, field: "", why: Why::ResetWhileShared, given: op });
+                        break;
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The kind of region a call of `f` starts, if it starts one.
+    fn region_of(&self, f: OpId) -> Option<Region> {
+        if self.threads.says(f, "spawns_task") {
+            Some(Region::Unordered)
+        } else {
+            self.threads.says(f, "spawns_thread").then_some(Region::Parallel)
+        }
+    }
+
+    /// Whether a value of `ty` can point at memory.
+    fn points(&self, ty: TypeId, depth: u32) -> bool {
+        match self.ctx.get_type(ty.base()) {
+            Some(Type::Ptr | Type::Memref { .. } | Type::Unranked { .. }) => true,
+            Some(Type::Struct { fields, .. }) => depth > 16 || fields.iter().any(|f| self.points(f.ty, depth + 1)),
+            Some(Type::Array { elem, .. }) => depth > 16 || self.points(*elem, depth + 1),
+            _ => false,
+        }
+    }
+
+    fn returns_a_pointer(&self, f: OpId) -> bool {
+        let Some(AttrValue::Type(t, _)) = self.attr(f, "function_type") else { return false };
+        let Some(Type::Func(sig)) = self.ctx.get_type(t.base()) else { return false };
+        sig.outputs.iter().any(|&t| self.points(t, 0))
+    }
+
+    /// Whether `f`, or what it calls, reads the scratch allocator out of a context where what it hands out could leave.
+    fn reads_scratch(&self, f: OpId) -> bool {
+        let mut todo = vec![f];
+        let mut seen = AHashSet::from_iter([f]);
+        while let Some(g) = todo.pop() {
+            if self.threads.says(g, "scratch_scope") {
+                continue;
+            }
+            let Some(function) = self.funcs.get(&g) else { continue };
+            for &op in &function.objects.ops {
+                if self.name(op) == "llvm.load"
+                    && let Some(source) = self.module.op(op).operands.first()
+                    && function.objects.places.get(&source.value).is_some_and(|p| p.1 == OFFSETS[1])
+                    && self.module.op(op).results.first().is_some_and(|r| self.threads.is_handle_ty(self.module.value(r.0).ty))
+                {
+                    return true;
+                }
+                for t in self.targets(op).0 {
+                    if self.region_of(t).is_none() && seen.insert(t) {
+                        todo.push(t);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// The functions `f` calls by name.
+    fn called_by(&self, f: OpId) -> Vec<OpId> {
+        let Some(function) = self.funcs.get(&f) else { return Vec::new() };
+        function.objects.ops.iter().filter(|&&op| self.name(op) == "func.call").filter_map(|&op| self.callee(op)).collect()
     }
 
     /// Carries facts down the call graph until nothing changes: it ends because a fact is only ever set, never cleared.
@@ -696,7 +968,12 @@ impl<'t, 'a> Tree<'t, 'a> {
     /// What is wrong with starting a thread by calling `spawn` at `call`, if anything: the first field that is.
     fn spawn_finding(&self, func: OpId, call: OpId, spawn: OpId) -> Option<Finding> {
         let finding = |field, why, given| Some(Finding { func, call, field, why, given });
-        let uses = self.threads.uses(spawn);
+        // (a task runs on its starter's thread: what it may do with what it was handed is a matter of order only)
+        if self.region_of(spawn) != Some(Region::Parallel) {
+            return None;
+        }
+        let entries = self.threads.entries(call, spawn);
+        let uses = self.threads.uses(entries.clone());
         let joined = self.threads.says(spawn, "joins_thread");
         let given = self.given(func, call);
         for (field, &(name, _)) in HANDLES.iter().enumerate() {
@@ -712,12 +989,12 @@ impl<'t, 'a> Tree<'t, 'a> {
         if !joined {
             return None;
         }
-        let searched = self.searches_of(spawn);
+        let searched = self.searches_of(entries);
         if searched.is_empty() {
             return None;
         }
         let facts = given.map_or_else(|| Facts::unknown(call), |g| g[USER].clone());
-        if let Some(&(_, at)) = facts.holds.iter().find(|h| searched.contains(&h.0)) {
+        if let Some(&(_, at)) = facts.holds.iter().find(|h| searched.contains(self.module.get_ident(h.0))) {
             return finding("user", Why::Bound, at);
         }
         facts.unknown.and_then(|at| finding("user", Why::Unknown, at))
@@ -745,7 +1022,7 @@ impl<'t, 'a> Tree<'t, 'a> {
 
     /// What the call `call` of `func` passes as `need` asks about.
     fn needed(&self, func: OpId, call: OpId, need: &Need) -> Facts {
-        match need.atom.checked_sub(HANDLES.len()) {
+        match need.atom.checked_sub(PARAMS) {
             None => self.given(func, call).map_or_else(|| Facts::unknown(call), |g| g[need.atom].clone()),
             Some(param) => match self.module.op(call).operands.get(param) {
                 Some(u) => self.value(Kind::Handle, func, u.value, call, &[], 0),
@@ -770,7 +1047,7 @@ impl<'t, 'a> Tree<'t, 'a> {
             let Some(function) = self.funcs.get(&g) else { continue };
             for &op in &function.objects.ops {
                 for target in self.targets(op).0 {
-                    if !self.threads.says(target, "spawns_thread") && seen.insert(target) {
+                    if !self.threads.spawns(target) && seen.insert(target) {
                         todo.push(target);
                     }
                 }
@@ -780,26 +1057,34 @@ impl<'t, 'a> Tree<'t, 'a> {
     }
 
     /// What `f` needs of whoever calls it: facts about its context and its handle parameters that some thread it leads to rests on.
-    fn summary(&mut self, f: OpId) -> Vec<Need> {
+    fn summary(&mut self, f: OpId) -> Summary {
         let reached = self.reached(f);
+        let mut out = Summary::default();
+        for &g in &reached {
+            if let Some((ty, false)) = self.funcs.get(&g).and_then(|_| self.searched(g)) {
+                out.searches.insert(self.module.get_ident(ty).to_owned());
+            }
+            out.searches.extend(self.listed(g, SEARCHES));
+        }
+        let asks = |t: OpId| {
+            self.threads.spawns(t)
+                || self.threads.says(t, "user_require")
+                || [NEEDS, REQUIRES, THREAD_SEARCHES].iter().any(|k| self.threads.attr(t, k).is_some())
+        };
         let leads = reached.iter().any(|g| {
-            self.funcs.get(g).is_some_and(|x| {
-                x.objects.ops.iter().any(|&op| {
-                    self.targets(op).0.iter().any(|&t| self.threads.says(t, "spawns_thread") || !self.needs_of(t).is_empty())
-                })
-            })
+            self.funcs.get(g).is_some_and(|x| x.objects.ops.iter().any(|&op| self.targets(op).0.into_iter().any(asks)))
         });
         if !leads {
-            return Vec::new();
+            return out;
         }
         self.incoming.clear();
         self.arguments.clear();
         let atom = |bit: usize| Facts { from: 1 << bit, ..Facts::default() };
-        self.incoming.insert(f, [atom(0), atom(1), Facts::default()]);
+        self.incoming.insert(f, [atom(0), atom(1), Facts { surely: Some(Vec::new()), ..atom(USER) }]);
         let params = self.funcs[&f].params.clone();
-        for (i, p) in params.iter().enumerate().take(64 - HANDLES.len()) {
+        for (i, p) in params.iter().enumerate().take(64 - PARAMS) {
             if self.threads.is_handle_ty(self.module.value(*p).ty) {
-                self.arguments.insert((f, i), atom(HANDLES.len() + i));
+                self.arguments.insert((f, i), atom(PARAMS + i));
             }
         }
         self.scope = Some(reached.clone());
@@ -813,21 +1098,40 @@ impl<'t, 'a> Tree<'t, 'a> {
                 }
             }
         };
+        let caller_chain = 1u64 << USER;
         for &g in &reached {
-            if !self.funcs.contains_key(&g) || self.threads.says(g, "spawns_thread") {
+            // (`require` itself is judged where it is called)
+            if !self.funcs.contains_key(&g) || self.threads.spawns(g) || self.threads.says(g, "user_require") {
                 continue;
             }
             for &call in &self.funcs[&g].objects.ops {
                 for target in self.targets(call).0 {
-                    if self.threads.says(target, "spawns_thread") {
-                        let uses = self.threads.uses(target);
+                    if self.threads.spawns(target) {
+                        let entries = self.threads.entries(call, target);
+                        let uses = self.threads.uses(entries.clone());
                         let joined = self.threads.says(target, "joins_thread");
                         let given = self.given(g, call);
                         for (field, facts) in given.iter().flatten().take(HANDLES.len()).enumerate() {
                             if uses[field] {
-                                add(facts.from, field, !joined);
+                                add(facts.from & !caller_chain, field, !joined);
                             }
                         }
+                        if joined && given.is_some_and(|g| g[USER].from & caller_chain != 0) {
+                            out.thread_searches.extend(self.searches_of(entries));
+                        }
+                    }
+                    if self.threads.says(target, "user_require") {
+                        let Some((ty, _)) = self.searched(target) else { continue };
+                        let Some(link) = self.module.op(call).operands.first() else { continue };
+                        let chain = self.read(Kind::Chain, g, link.value, call, &[], 0);
+                        if chain.from & caller_chain != 0 && chain.surely.as_ref().is_some_and(|s| !s.contains(&ty)) {
+                            out.requires.insert(self.module.get_ident(ty).to_owned());
+                        }
+                    }
+                    let passed = |t: &Self| t.given(g, call).is_some_and(|x| x[USER].from & caller_chain != 0);
+                    if passed(self) {
+                        out.requires.extend(self.listed(target, REQUIRES));
+                        out.thread_searches.extend(self.listed(target, THREAD_SEARCHES));
                     }
                     for need in self.needs_of(target) {
                         add(self.needed(g, call, &need).from, need.field, need.outlives);
@@ -836,14 +1140,45 @@ impl<'t, 'a> Tree<'t, 'a> {
             }
         }
         needs.sort_by_key(|n| (n.atom, n.field));
-        needs
+        out.needs = needs;
+        out
+    }
+
+    /// The names the attribute `key` of `f` lists, for a function with no body here.
+    fn listed(&self, f: OpId, key: &str) -> Vec<String> {
+        match self.attr(f, key) {
+            Some(AttrValue::Str(s, _)) if !self.funcs.contains_key(&f) => {
+                self.module.get_string(*s).split(',').map(str::to_owned).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// What `target`, which has no body here, asks of the chain `call` passes it.
+    fn chain_finding(&self, func: OpId, call: OpId, target: OpId) -> Option<Finding> {
+        let (requires, searches) = (self.listed(target, REQUIRES), self.listed(target, THREAD_SEARCHES));
+        if requires.is_empty() && searches.is_empty() {
+            return None;
+        }
+        let chain = self.given(func, call).map_or_else(|| Facts::unknown(call), |g| g[USER].clone());
+        let finding = |why, given| Some(Finding { func, call, field: "user", why, given });
+        let name = |t: &IdentifierId| self.module.get_ident(*t);
+        if let Some(surely) = &chain.surely
+            && requires.iter().any(|r| !surely.iter().any(|t| name(t) == r))
+        {
+            return finding(Why::Missing, chain.unknown.unwrap_or(call));
+        }
+        if let Some(&(_, at)) = chain.holds.iter().find(|h| searches.iter().any(|s| name(&h.0) == s)) {
+            return finding(Why::Bound, at);
+        }
+        chain.unknown.filter(|_| !searches.is_empty()).and_then(|at| finding(Why::Unknown, at))
     }
 
     fn findings(&self) -> Vec<Finding> {
         let mut found = Vec::new();
         for func in self.threads.functions() {
             // (what a spawning function calls is the library's own, checked where it is called)
-            if !self.funcs.contains_key(&func) || self.threads.says(func, "spawns_thread") {
+            if !self.funcs.contains_key(&func) || self.threads.spawns(func) {
                 continue;
             }
             for &call in &self.funcs[&func].objects.ops {
@@ -852,12 +1187,13 @@ impl<'t, 'a> Tree<'t, 'a> {
                 }
                 let (targets, _) = self.targets(call);
                 for &target in &targets {
-                    if self.threads.says(target, "spawns_thread") {
+                    if self.threads.spawns(target) {
                         found.extend(self.spawn_finding(func, call, target));
                     } else if self.threads.says(target, "user_require") {
                         found.extend(self.require_finding(func, call, target));
                     } else {
                         found.extend(self.needs_finding(func, call, target));
+                        found.extend(self.chain_finding(func, call, target));
                     }
                 }
             }
@@ -868,10 +1204,19 @@ impl<'t, 'a> Tree<'t, 'a> {
 
 /// The attribute a function's summary is kept in.
 const NEEDS: &str = "context_needs";
+/// The types (by the symbol of their type information) a function asks its caller's chain to hold.
+const REQUIRES: &str = "context_requires";
+/// The types threads it starts look for in its caller's chain, that they may not be given.
+const THREAD_SEARCHES: &str = "context_thread_searches";
+/// The types it looks for itself, that another thread may not be given.
+const SEARCHES: &str = "context_searches";
+
+/// The first parameter's atom: the context's handles and chain come before.
+const PARAMS: usize = USER + 1;
 
 /// One thing a function needs of its callers: what they give as `atom` reaches the context field `field` of a thread.
 struct Need {
-    /// 0 and 1: the handles of the context it is called with; then, its parameters.
+    /// 0 and 1: the handles of the context it is called with; 2 its chain; then, its parameters.
     atom: usize,
     field: usize,
     /// The thread may outlive the call, so it must not be in a frame.
@@ -892,14 +1237,39 @@ impl Need {
     }
 }
 
+/// What a function asks of whoever calls it, for a unit that has only its declaration.
+#[derive(Default)]
+struct Summary {
+    needs: Vec<Need>,
+    requires: BTreeSet<String>,
+    thread_searches: BTreeSet<String>,
+    searches: BTreeSet<String>,
+}
+
+impl Summary {
+    /// Each part that says something, as an attribute's name and text.
+    fn attributes(&self) -> Vec<(&'static str, String)> {
+        let list = |set: &BTreeSet<String>| set.iter().map(String::as_str).collect::<Vec<_>>().join(",");
+        [
+            (NEEDS, self.needs.iter().map(Need::text).collect::<Vec<_>>().join(",")),
+            (REQUIRES, list(&self.requires)),
+            (THREAD_SEARCHES, list(&self.thread_searches)),
+            (SEARCHES, list(&self.searches)),
+        ]
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .collect()
+    }
+}
+
 /// `context-summary`: writes on each function that leads to a thread what it needs of its callers, so a unit that imports only
 /// the declaration can still be judged. Run before a module is written out.
 #[derive(Default, Clone, Copy)]
-pub struct ContextSummaryPass;
+pub struct RegionSummaryPass;
 
-impl Pass for ContextSummaryPass {
+impl Pass for RegionSummaryPass {
     fn name(&self) -> &'static str {
-        "context-summary"
+        "region-summary"
     }
 
     fn effect(&self) -> Effect {
@@ -911,31 +1281,77 @@ impl Pass for ContextSummaryPass {
         if target != cx.module().root {
             return Ok(());
         }
-        let found: Vec<(OpId, String)> = {
+        let found: Vec<(OpId, &'static str, String)> = {
             let module = cx.module();
             let threads = Threads::new(module, ctx);
             let mut tree = Tree::new(module, ctx, &threads);
             let funcs: Vec<OpId> =
-                threads.functions().filter(|&f| tree.funcs.contains_key(&f) && !threads.says(f, "spawns_thread")).collect();
-            funcs
-                .into_iter()
-                .filter_map(|f| {
-                    let needs = tree.summary(f);
-                    (!needs.is_empty()).then(|| (f, needs.iter().map(Need::text).collect::<Vec<_>>().join(",")))
-                })
-                .collect()
+                threads.functions().filter(|&f| tree.funcs.contains_key(&f) && !threads.spawns(f)).collect();
+            funcs.into_iter().flat_map(|f| tree.summary(f).attributes().into_iter().map(move |(key, text)| (f, key, text))).collect()
         };
         cx.stat("summarized", found.len() as u64);
         if found.is_empty() {
             return Ok(());
         }
-        let ids: Vec<(OpId, _)> = found.into_iter().map(|(f, needs)| (f, cx.module().intern_string(&needs))).collect();
+        let ids: Vec<(OpId, &str, _)> = found.into_iter().map(|(f, key, text)| (f, key, cx.module().intern_string(&text))).collect();
         let mut ed = cx.edit()?;
-        for (f, id) in ids {
+        for (f, key, id) in ids {
             let attr = ctx.intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
-            ed.set_attr(ctx, f, NEEDS, attr);
+            ed.set_attr(ctx, f, key, attr);
         }
         Ok(())
+    }
+}
+
+/// What `finding` says to the user.
+pub(crate) fn report(finding: &Finding) -> rep::Report {
+    let primary = PassLoc::Op(finding.call);
+    let why = match finding.why {
+        Why::Missing => return rep::Report { kind: rep::Kind::UserDataMissing, primary, labels: Vec::new() },
+        Why::ScratchResult => return rep::Report { kind: rep::Kind::TaskResultInScratch, primary, labels: Vec::new() },
+        Why::ResetInTask | Why::ResetWhileShared => {
+            let why = match finding.why {
+                Why::ResetInTask => "that the task or thread started here did not make",
+                _ => "that a task or thread started before may still be using",
+            };
+            let labels = vec![(rep::Role::ContextSet, PassLoc::Op(finding.given))];
+            return rep::Report { kind: rep::Kind::TaskInvalidates { why }, primary, labels };
+        }
+        Why::Unshared => "is not `Send` and `Sync`",
+        Why::Local => "is in a local, and the thread may outlive it",
+        Why::Unknown if finding.field == "user" => "holds what cannot be told here",
+        Why::Unknown => "is of a type that cannot be told here",
+        Why::Bound => "holds a value the thread looks for, of a type that is not `Send` and `Sync`",
+    };
+    let mut labels = Vec::new();
+    if finding.given != finding.call {
+        labels.push((rep::Role::ContextSet, PassLoc::Op(finding.given)));
+    }
+    rep::Report { kind: rep::Kind::ContextNotThreadSafe { field: finding.field, why }, primary, labels }
+}
+
+/// `verify-context`: the context checks alone, for a front end that runs them before it splits coroutines.
+#[derive(Default, Clone, Copy)]
+pub struct VerifyRegionsPass;
+
+impl Pass for VerifyRegionsPass {
+    fn name(&self) -> &'static str {
+        "verify-regions"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::ReadOnly
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        if target != cx.module().root {
+            return Ok(());
+        }
+        let found = check(cx.module(), cx.ctx());
+        for finding in &found {
+            cx.diagnostics().report(&report(finding));
+        }
+        if found.is_empty() { Ok(()) } else { Err(PassFailure) }
     }
 }
 
@@ -943,13 +1359,21 @@ impl Pass for ContextSummaryPass {
 pub(crate) fn check(module: &Module, ctx: &Context) -> Vec<Finding> {
     let threads = Threads::new(module, ctx);
     // the program is judged as it was written: a module `rls` has rewritten was checked before it was
-    let asks = |f| threads.says(f, "spawns_thread") || threads.says(f, "user_require") || threads.attr(f, NEEDS).is_some();
-    if !threads.functions().any(asks) || threads.functions().any(|f| threads.result_slots(f) > 0) {
+    let asks = |f| {
+        threads.spawns(f)
+            || threads.says(f, "user_require")
+            || [NEEDS, REQUIRES, THREAD_SEARCHES].iter().any(|k| threads.attr(f, k).is_some())
+    };
+    // nor can one whose coroutines were split (the context comes out of a frame): it too was checked before
+    let split = threads.functions().any(|f| threads.attr(f, "coro.resume").is_some());
+    if !threads.functions().any(asks) || split || threads.functions().any(|f| threads.result_slots(f) > 0) {
         return Vec::new();
     }
     let mut tree = Tree::new(module, ctx, &threads);
     tree.flow();
-    tree.findings()
+    let mut found = tree.findings();
+    found.extend(tree.order_findings());
+    found
 }
 
 #[cfg(test)]
@@ -997,9 +1421,50 @@ func.func @outer(%ctx: !llvm.ptr) attributes {context_param} {
   func.call @lib(%ctx) : (!llvm.ptr) -> ()
   func.return
 }",
-            "context-summary",
+            "region-summary",
         );
         assert_eq!(text.matches("context_needs = \"0>0!,1>1!\"").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn what_is_asked_of_a_callers_chain_is_said() {
+        let (_, text) = after(
+            "llvm.mlir.global private constant @Req(0 : i64) : i64
+func.func private @note(!llvm.ptr) attributes {semantics = \"user_search\"}
+func.func private @bound(!llvm.ptr) attributes {semantics = \"user_bound\"}
+func.func private @req(%link: !llvm.ptr, %ctx: !llvm.ptr) attributes {context_param, semantics = \"user_require\"} {
+  %t = llvm.mlir.addressof @Req : !llvm.ptr
+  func.call @note(%t) : (!llvm.ptr) -> ()
+  func.call @bound(%t) : (!llvm.ptr) -> ()
+  func.return
+}
+func.func @lib(%ctx: !llvm.ptr) attributes {context_param} {
+  %user = llvm.getelementptr %ctx[32] : (!llvm.ptr) -> !llvm.ptr, i8
+  func.call @req(%user, %ctx) : (!llvm.ptr, !llvm.ptr) -> ()
+  func.return
+}",
+            "region-summary",
+        );
+        assert!(text.contains("context_requires = \"Req\"") && text.contains("context_searches = \"Req\""), "{text}");
+    }
+
+    #[test]
+    fn a_declaration_that_requires_a_value_is_not_given_an_empty_chain() {
+        let context = format!("struct<allocator: {HANDLE}, tempAllocator: {HANDLE}, n: i64>");
+        let (report, _) = after(
+            &format!(
+                "func.func private @none(!llvm.ptr) attributes {{semantics = \"user_empty\"}}
+func.func private @lib(!llvm.ptr) attributes {{context_param, context_requires = \"Req\"}}
+func.func @main() {{
+  %one = arith.constant 1 : i64
+  %own = llvm.alloca %one x {context} : (i64) -> !llvm.ptr
+  func.call @lib(%own) : (!llvm.ptr) -> ()
+  func.return
+}}"
+            ),
+            "verify-ownership",
+        );
+        assert!(report.contains("E368"), "{report}");
     }
 
     #[test]

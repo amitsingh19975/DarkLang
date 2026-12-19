@@ -892,7 +892,7 @@ fn main() {
             let mut registry = PassRegistry::new();
             register_standard(&mut registry);
             let mut summary = PassManager::new();
-            summary.set_pipeline(Pipeline::parse("context-summary", &registry).expect("a known pipeline"));
+            summary.set_pipeline(Pipeline::parse("region-summary", &registry).expect("a known pipeline"));
             has_error = summary.run(&ctx, &mut converted.module, &consumer, &codes).is_err();
             match dark_lang_dil::parser::ir::dilm::write(&ctx, &converted.module) {
                 Ok(bytes) => {

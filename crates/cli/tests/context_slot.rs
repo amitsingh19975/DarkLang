@@ -533,7 +533,8 @@ fn user_data_rides_along_with_the_context() {
 }
 
 // the logger and the panic handler are the context's: what is set there is used, until the block is left
-const LOGGING: &str = r#"use std.context.{ Context, LogLevel }
+const LOGGING: &str = r#"use std.context.{ Context }
+use std.logger.{ LogLevel }
 use std.core.fmt.{ Text }
 use std.core.loc.{ Loc }
 use std.io.{ eprintln }

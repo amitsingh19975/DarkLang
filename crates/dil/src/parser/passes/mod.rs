@@ -39,7 +39,8 @@ mod bufferize;
 pub mod check_access;
 mod cold_outline;
 mod const_fold;
-pub(crate) mod context_tree;
+pub(crate) mod region_tree;
+pub use region_tree::VerifyRegionsPass;
 mod coro;
 mod dead_fields;
 mod devirt;
@@ -185,11 +186,11 @@ pub const LOWER: &str = "semantics-facts, erase-generics, lower-gen, flatten-sym
 /// Optimizing pipeline for devirtualization, hot-loop virtual specialization & inlining,
 /// vtable compaction & deduplication, dead struct field & empty tag struct elimination,
 /// loop-invariant hoisting, and dead-symbol elimination.
-pub const OPT: &str = "semantics-facts, lower-scalable-vectors, flatten-scalable-aggregates, forward-context, devirtualize, tco, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, forward-context, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, forward-context, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, rls-final, symbol-dce";
+pub const OPT: &str = "semantics-facts, lower-scalable-vectors, flatten-scalable-aggregates, forward-context, devirtualize, tco, inline, forward-context, simplify, simplify-cfg, loop-raise, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, forward-context, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, forward-context, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, rls-final, symbol-dce";
 
 /// Like [`OPT`], plus guarded polymorphic inline-cache devirtualization (`speculate-devirt`)
 /// across all call sites (not only hot loops) for closed-world traits with 2 live implementors.
-pub const OPT_SPECULATE: &str = "semantics-facts, lower-scalable-vectors, flatten-scalable-aggregates, forward-context, devirtualize, tco, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, forward-context, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, forward-context, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, rls-final, symbol-dce";
+pub const OPT_SPECULATE: &str = "semantics-facts, lower-scalable-vectors, flatten-scalable-aggregates, forward-context, devirtualize, tco, inline, forward-context, simplify, simplify-cfg, loop-raise, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, forward-context, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, forward-context, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, rls-final, symbol-dce";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
@@ -350,7 +351,8 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("tco", TcoPass::default)
         .register("thread-context", ThreadContextPass::default)
         .register("forward-context", ForwardContextPass::default)
-        .register("context-summary", context_tree::ContextSummaryPass::default)
+        .register("region-summary", region_tree::RegionSummaryPass::default)
+        .register("verify-regions", region_tree::VerifyRegionsPass::default)
         .register("loop-raise", LoopRaisePass::default)
         .register("ipa", IpaPass::default)
         .register("cold-outline", ColdOutlinePass::default)

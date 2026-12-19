@@ -1,0 +1,113 @@
+//! Tasks and threads are regions (`regions.md`, section 7): a region resets only what it made, nobody resets what a running one
+//! was handed, what it returns may not be in its scratch memory, and a suspended function goes on with its own context.
+
+use std::process::Command;
+
+fn dark(source: &str) -> String {
+    static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dark-regions-{}-{run}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.dk");
+    std::fs::write(&file, source).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .arg(&file)
+        .args(["--lib-dir", lib, "--run", "main", "--no-jit"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+}
+
+const PROGRAM: &str = r#"use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.arena.{ Arena }
+use std.context.{ context, tempScope }
+use std.allocator.{ TempAllocator }
+use std.io.{ println }
+use std.collections.{ Vec }
+thread :: use std.thread
+async :: use std.async
+
+work :: fn() {
+    tempScope {
+        u := Vec(i64).new()
+        u.push(1)
+        println(f"{u[0]}")
+    }
+}
+
+main :: fn() -> i32 {
+    arena := Arena.new()
+%BODY%
+    println(f"end")
+    return 0
+}
+"#;
+
+const SHARED: &str = "context.tempAllocator = arena.asDyn(TempAllocator)";
+
+/// The body of `async.run`: `before`, then `tasks` inside a scope, then `after`.
+fn run(before: &str, tasks: &str, after: &str) -> String {
+    format!("    async.run {{\n        {before}\n        async.scope {{ |s|\n            {tasks}\n        }}\n        {after}\n    }}")
+}
+
+fn each(cases: &[(String, &str)]) {
+    std::thread::scope(|scope| {
+        for (body, said) in cases {
+            scope.spawn(move || {
+                let out = dark(&PROGRAM.replace("%BODY%", body));
+                assert!(out.contains(said), "{body}: {out}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_task_resets_only_what_it_made_and_nobody_resets_what_a_task_holds() {
+    let own = "s.launch {\n                mine := Arena.new()\n                context.tempAllocator = mine.asDyn(TempAllocator)\n                work()\n            }";
+    each(&[
+        (run(SHARED, "s.launch { work() }", ""), "E369"),
+        (run(SHARED, "t := s.async { work()\n                1i64 }\n            println(f\"{t.await()}\")", ""), "E369"),
+        (run(SHARED, "s.launch { async.yieldNow() }\n            work()", ""), "E369"),
+        // each task's scratch memory is its own, as is an arena it made; before the tasks and after them nothing runs
+        (run("", "s.launch { work() }\n            work()", ""), "end\n"),
+        (run("", own, ""), "end\n"),
+        (run(&format!("{SHARED}\n        work()"), "s.launch { async.yieldNow() }", ""), "end\n"),
+        (run(SHARED, "s.launch { async.yieldNow() }", "work()"), "end\n"),
+    ]);
+}
+
+#[test]
+fn what_a_task_or_thread_returns_is_not_in_its_scratch_memory() {
+    let made = "context.allocator = context.tempAllocator\n                v := Vec(i64).new()\n                v.push(42)\n                v";
+    let task = |body: &str| run("", &format!("t := s.async {{\n                {body}\n            }}\n            println(f\"{{t.await()[0]}}\")"), "");
+    let thread = format!("    h := thread.spawn {{\n        {made}\n    }}\n    println(f\"{{h.join()[0]}}\")");
+    each(&[
+        (task(made), "E370"),
+        (task(&format!("async.yieldNow()\n                {made}")), "E370"),
+        (thread, "E370"),
+        // on the heap; or scratch work that stays in its `tempScope`
+        (task("v := Vec(i64).new()\n                v.push(42)\n                v"), "42\nend\n"),
+        (
+            task("n := tempScope {\n                    v := Vec(i64).new()\n                    v.push(42)\n                    v[0]\n                }\n                out := Vec(i64).new()\n                out.push(n)\n                out"),
+            "42\nend\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_suspended_function_goes_on_with_the_context_it_had() {
+    // (an allocator's address says which one the context holds)
+    let who = "println(f\"{unsafe { context.tempAllocator.dynData() }.addr()}\")";
+    let out = dark(&PROGRAM.replace(
+        "%BODY%",
+        &run(&format!("{SHARED}\n        {who}"), &format!("s.launch {{\n                async.yieldNow()\n                {who}\n            }}"), who),
+    ));
+    let seen: Vec<&str> = out.lines().take(3).collect();
+    assert!(seen.len() == 3 && seen[0] == seen[1] && seen[0] == seen[2], "{out}");
+}

@@ -25,7 +25,8 @@ use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
 use std.allocator.{ Allocator }
 use std.collections.vec.{ Vec }
-use std.context.{ ArenaMark, TempAllocator, context, defaultTemp, tempScope }
+use std.allocator.{ ArenaMark, TempAllocator, defaultTemp }
+use std.context.{ context, tempScope }
 
 /// Default chunk size in bytes for newly allocated [`Arena`] chunks (4 KiB).
 DEFAULT_CHUNK_SIZE: usize : 4096usize

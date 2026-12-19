@@ -9,7 +9,7 @@
 //! Run with:
 //!   cd examples/ui && dark run
 
-use std.context.{ dropDefaultTempAllocator }
+use std.allocator.{ dropDefaultTempAllocator }
 use .ui.{
     UiSession,
     Signal,

@@ -20,7 +20,7 @@ use crate::parser::{
         value::ValueDef,
         walk::ops_under,
     },
-    passes::{context_tree::HANDLES, devirt::gep_const_byte_offset},
+    passes::{region_tree::HANDLES, devirt::gep_const_byte_offset},
     rewrite::Matchers,
 };
 
@@ -260,9 +260,48 @@ impl<'a> Threads<'a> {
         thread
     }
 
-    /// Whether the thread code that `spawn` starts uses each of [`HANDLES`].
-    pub(crate) fn uses(&self, spawn: OpId) -> [bool; 2] {
-        let mut thread = self.thread_entries(spawn);
+    /// Whether `f` starts a thread or a task.
+    pub(crate) fn spawns(&self, f: OpId) -> bool {
+        self.says(f, "spawns_thread") || self.says(f, "spawns_task")
+    }
+
+    /// The functions the code started by the call `call` of `spawn` begins in. A thread's are the library's own; a task's is
+    /// the function the call hands over.
+    pub(crate) fn entries(&self, call: OpId, spawn: OpId) -> Vec<OpId> {
+        if !self.says(spawn, "spawns_task") {
+            return self.thread_entries(spawn);
+        }
+        self.handed(call)
+    }
+
+    /// The functions the call `call` hands over: what the started code runs of the caller's.
+    pub(crate) fn handed(&self, call: OpId) -> Vec<OpId> {
+        let mut found = Vec::new();
+        for u in &self.module.op(call).operands {
+            self.functions_in(u.value, &mut found, 0);
+        }
+        found
+    }
+
+    /// The functions whose address is part of the value `v`, or of what is stored in the slot it names.
+    fn functions_in(&self, v: ValueId, found: &mut Vec<OpId>, depth: u32) {
+        let ValueDef::OpResult { op } = self.module.value(v).def else { return };
+        if depth > 8 {
+            return;
+        }
+        match self.name(op) {
+            "func.constant" => found.extend(self.named(op, "value")),
+            "llvm.alloca" => {}
+            _ => {
+                for u in &self.module.op(op).operands {
+                    self.functions_in(u.value, found, depth + 1);
+                }
+            }
+        }
+    }
+
+    /// Whether the code that begins in `thread` uses each of [`HANDLES`].
+    pub(crate) fn uses(&self, mut thread: Vec<OpId>) -> [bool; 2] {
         if thread.is_empty() {
             return [true; 2];
         }

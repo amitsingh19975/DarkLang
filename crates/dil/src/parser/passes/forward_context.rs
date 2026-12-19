@@ -72,6 +72,12 @@ impl<'a> Objects<'_, 'a> {
         if self.incoming == Some(p) {
             return Some((p, 0));
         }
+        // a block argument that one branch alone passes in (the inliner leaves a call's result like this)
+        if let ValueDef::BlockArg { block, index } = self.module.value(p).def {
+            let mut passed = self.ops.iter().flat_map(|&op| &self.module.op(op).successors).filter(|s| s.block == block);
+            let (Some(one), None) = (passed.next(), passed.next()) else { return None };
+            return self.resolve(one.args.get(index as usize)?.value, depth + 1);
+        }
         let op = self.def_op(p)?;
         match self.name(op) {
             "llvm.alloca" => self.threads.is_context_alloca(op).then_some((p, 0)),

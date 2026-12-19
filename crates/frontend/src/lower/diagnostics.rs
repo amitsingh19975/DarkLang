@@ -299,6 +299,24 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     ..Mapped::default()
                 }
             }
+            Kind::TaskInvalidates { why } => Mapped {
+                code: Some("E369"),
+                message: (format!("this resets or rewinds an allocator {why}")).into(),
+                helps: vec![
+                    "a task may only reset what it made; whoever shares an allocator with tasks resets it after `async.scope` returns".to_owned(),
+                    "give the task an allocator of its own".to_owned(),
+                ].into_iter().map(Into::into).collect(),
+                ..Mapped::default()
+            },
+            Kind::TaskResultInScratch => Mapped {
+                code: Some("E370"),
+                message: "what this task or thread returns may point into its scratch memory, which ends with it".to_owned().into(),
+                helps: vec!["make the result with `context.allocator`, or keep the scratch work inside `tempScope`".to_owned()]
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+                ..Mapped::default()
+            },
             Kind::UserDataMissing => Mapped {
                 code: Some("E368"),
                 message: "`context.user.require` asks for a value that not every path here has put in the chain".to_owned().into(),
@@ -310,7 +328,7 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
             },
             Kind::ContextNotThreadSafe { field, why } => Mapped {
                 code: Some("E366"),
-                message: (format!("this call starts a thread with a `context.{field}` that {why}")).into(),
+                message: (format!("this call starts a thread or a task with a `context.{field}` that {why}")).into(),
                 helps: vec![
                     if *field == "user" {
                         "give the thread a value of its own, or make the type `Send` and `Sync`".to_owned()
@@ -350,7 +368,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                         (Tone::Note, format!("{v} is used here, so the borrow is still active"))
                     }
                 },
-                Role::ContextSet => (Tone::Note, "the context is given this allocator here".to_owned()),
+                Role::ContextSet => (Tone::Note, match report.kind {
+                    Kind::TaskInvalidates { .. } => "it is reset here".to_owned(),
+                    _ => "the context is given this allocator here".to_owned(),
+                }),
                 Role::Given { value } => {
                     let v = value_or(cx, *value, "this value");
                     let text = match report.kind {

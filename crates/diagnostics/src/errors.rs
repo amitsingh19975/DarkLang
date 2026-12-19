@@ -632,7 +632,7 @@ pub mod diganostic_error {
             , class: User
         };
         ContextNotThreadSafe("E366", field: &str, why: &str) {
-            msg: ["this call starts a thread with the context, and the context's " code(field) " " val(why)]
+            msg: ["this call starts a thread or a task with the context, and the context's " code(field) " " val(why)]
             , help: ["give the thread an allocator that is safe to share, such as the heap, or assign the context back before this call"
                      "\nan allocator that is safe says so with " code("extend T: Send {}") " and " code("extend T: Sync {}")
                      "\nwhen you know it is, say so: " code("unsafe { a.assumeShareable() }")]
@@ -642,6 +642,17 @@ pub mod diganostic_error {
             msg: [code("context.user.require") " asks for a value that not every path here has put in the chain"]
             , help: ["add it before this call with " code("context.user = prev.with(..)")
                      "\nwhen it may be absent, ask with " code("find") " and handle " code(".none")]
+            , class: User
+        };
+        TaskInvalidates("E369", why: &str) {
+            msg: ["this resets or rewinds an allocator " val(why)]
+            , help: ["a task may only reset what it made; whoever shares an allocator with tasks resets it after " code("async.scope") " returns"
+                     "\ngive the task an allocator of its own"]
+            , class: User
+        };
+        TaskResultInScratch("E370") {
+            msg: ["what this task or thread returns may point into its scratch memory, which ends with it"]
+            , help: ["make the result with " code("context.allocator") ", or keep the scratch work inside " code("tempScope")]
             , class: User
         };
         PostNamesMoved("E367", name: &str) {

@@ -38,7 +38,8 @@ use std.allocator.{ Allocator, HeapAllocator, Align, heap }
 use std.core.loc.{ Loc }
 use std.core.option.{ Option }
 use std.arena.{ Arena }
-use std.context.{ context, TempAllocator }
+use std.context.{ context }
+use std.allocator.{ TempAllocator }
 use std.io.{ println }
 thread :: use std.thread
 
@@ -265,6 +266,18 @@ fn a_release_build_reads_user_data_without_searching_the_chain() {
     let main = &ir[ir.find("func.func @\"main").expect("main")..];
     let main = &main[..main.find("\n}").expect("end of main")];
     assert!(!main.contains("llvm.icmp"), "{main}");
+}
+
+/// `require` is inlined, and its search is then answered in the caller.
+#[test]
+fn a_release_build_reads_a_required_value_from_its_link() {
+    let source = USER_DATA.replace("%BODY%", &format!("{WITH_ID}{WITH_RAW}    println(f\"start\")\n    println(f\"{{context.user.require(Id).n}}\")"));
+    let said = dark_with(&source, &["--release"]);
+    assert!(said.starts_with("start\n7\n"), "{said}");
+    let ir = dark_with(&source, &["--release", "--dump-ir"]);
+    let main = &ir[ir.find("func.func @\"main").expect("main")..];
+    let main = &main[..main.find("\n}").expect("end of main")];
+    assert!(!main.contains("llvm.icmp") && !main.contains("@\"require$") && !main.contains("@\"find$"), "{main}");
 }
 
 const THREAD_PANIC: &str = r#"use std.core.base

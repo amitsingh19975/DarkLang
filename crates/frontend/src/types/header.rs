@@ -1986,6 +1986,14 @@ pub enum Semantics {
     SpawnsThread,
     /// With `spawns_thread`: the thread is joined before the scope that starts it ends, so it may borrow from what outlives the scope.
     JoinsThread,
+    /// It starts a task with the function it is given: held to what a thread is, for the handles that function uses.
+    SpawnsTask,
+    /// It returns only when every task spawned inside it is done.
+    JoinsTasks,
+    /// It resumes suspended functions, each with the context it suspended with: nothing of its own reaches them.
+    Resumes,
+    /// Nothing it reads from scratch memory can leave it.
+    ScratchScope,
     /// The handle it returns may be used from another thread and outlives it: the author's word (`assumeShareable`).
     AssumeShareable,
     /// The chain of user data it returns holds nothing.
@@ -2019,6 +2027,10 @@ impl Semantics {
             Semantics::NoAlloc => "no_alloc",
             Semantics::SpawnsThread => "spawns_thread",
             Semantics::JoinsThread => "joins_thread",
+            Semantics::SpawnsTask => "spawns_task",
+            Semantics::JoinsTasks => "joins_tasks",
+            Semantics::Resumes => "resumes",
+            Semantics::ScratchScope => "scratch_scope",
             Semantics::AssumeShareable => "assume_shareable",
             Semantics::UserEmpty => "user_empty",
             Semantics::UserWith => "user_with",
@@ -2237,6 +2249,10 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "no_alloc" => Some(Semantics::NoAlloc),
             "spawns_thread" => Some(Semantics::SpawnsThread),
             "joins_thread" => Some(Semantics::JoinsThread),
+            "spawns_task" => Some(Semantics::SpawnsTask),
+            "joins_tasks" => Some(Semantics::JoinsTasks),
+            "resumes" => Some(Semantics::Resumes),
+            "scratch_scope" => Some(Semantics::ScratchScope),
             "assume_shareable" => Some(Semantics::AssumeShareable),
             "user_empty" => Some(Semantics::UserEmpty),
             "user_with" => Some(Semantics::UserWith),
@@ -2295,6 +2311,10 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "no_alloc",
                         "spawns_thread",
                         "joins_thread",
+                        "spawns_task",
+                        "joins_tasks",
+                        "resumes",
+                        "scratch_scope",
                         "assume_shareable",
                         "user_empty",
                         "user_with",

@@ -13,7 +13,8 @@
 
 use std.allocator.{ Align, Allocator, heap }
 use std.collections.vec.{ Vec }
-use std.context.{ Context, UserData, context, dropDefaultTempAllocator }
+use std.allocator.{ dropDefaultTempAllocator }
+use std.context.{ Context, UserData, context }
 use std.core.assert.{ panic }
 use std.core.base
 use std.core.compiler.{ target, info }

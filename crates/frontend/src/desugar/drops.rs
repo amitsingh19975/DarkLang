@@ -203,7 +203,6 @@ pub(super) fn insert_last_use_drops(
         local_deps: vec![TargetSet::empty(n); num_locals],
         pinned: TargetSet::empty(n),
         pinned_open: TargetSet::empty(n),
-        context_pinned: TargetSet::empty(n),
         exits: FastMap::default(),
     };
 
@@ -247,12 +246,7 @@ struct DropPass<'a> {
     /// Owned targets whose raw address/derived pointer escapes into opaque memory (`#ir`, deref store,
     /// `KeyPathSet`, or outer param): kept live until the end of their declaring block.
     pinned: TargetSet,
-    /// The pinned targets that the context borrows: every call reads it without naming them.
-    context_pinned: TargetSet,
-    /// Those of the blocks being walked: a `return` inside them keeps them alive, and drops them as it leaves.
-    ///
-    /// (Other pinned targets are dropped at their last use before a `return`, as ever: the library counts on that for guards whose
-    /// address is taken.)
+    /// The pinned targets of the blocks being walked: a `return` inside them keeps them alive, and drops them as it leaves.
     pinned_open: TargetSet,
     /// Active `LoopId` -> `(break_live_after, continue_live_after)`.
     exits: FastMap<LoopId, (TargetSet, TargetSet)>,
@@ -563,18 +557,6 @@ impl<'a> DropPass<'a> {
         self.collect_uses_and_moves(id, out, &mut dummy_moves, &mut dummy_cf);
     }
 
-    /// Pins `srcs` as what the context borrows; true when that is news.
-    fn pin_for_context(&mut self, srcs: &TargetSet) -> bool {
-        let pinned = self.pinned.union_with(srcs);
-        self.context_pinned.union_with(srcs) || pinned
-    }
-
-    /// Whether the place `e` computes is a `Context` (or the pointer to one).
-    fn is_context_expr(&self, e: CoreId) -> bool {
-        let ty = self.body.node(e).ty;
-        self.s.context_types().is_some_and(|(context, pointer)| ty == context || ty == pointer)
-    }
-
     /// Whether `local` is a `Context`: the one a block that assigns `context` has of its own.
     fn is_context_local(&self, local: LocalId) -> bool {
         self.s.context_types().is_some_and(|(context, _)| self.body.local(local).ty == context)
@@ -625,7 +607,7 @@ impl<'a> DropPass<'a> {
                         if self.local_deps[local.0 as usize].union_with(&srcs) {
                             changed = true;
                         }
-                        if self.is_context_local(local) && self.pin_for_context(&srcs) {
+                        if self.is_context_local(local) && self.pinned.union_with(&srcs) {
                             changed = true;
                         }
                     }
@@ -637,7 +619,7 @@ impl<'a> DropPass<'a> {
                             match place.root {
                                 Root::Local(l) => {
                                     // every call reads the context without naming it: what it is given lives as long as its block
-                                    if self.is_context_local(l) && self.pin_for_context(&srcs) {
+                                    if self.is_context_local(l) && self.pinned.union_with(&srcs) {
                                         changed = true;
                                     }
                                     if self.is_borrow_carrying_ty(self.body.local(l).ty) {
@@ -650,11 +632,6 @@ impl<'a> DropPass<'a> {
                                     }
                                 }
                                 Root::Param(_) | Root::Global(_) | Root::Expr(_) => {
-                                    // `context.allocator = a.asDyn(..)` writes through the context pointer
-                                    let context = matches!(place.root, Root::Expr(e) if self.is_context_expr(e));
-                                    if context && self.pin_for_context(&srcs) {
-                                        changed = true;
-                                    }
                                     if self.pinned.union_with(&srcs) {
                                         changed = true;
                                     }
@@ -722,7 +699,10 @@ impl<'a> DropPass<'a> {
                                             }
                                         }
                                         Root::Param(_) | Root::Global(_) | Root::Expr(_) => {
-                                            let mut filtered = all_srcs.clone();
+                                            // what is written into is not what is stored there: `g.*.q.push(v)` keeps `v`, not `g`
+                                            let mut own = TargetSet::empty(self.n);
+                                            self.place_target_refs(p, &mut own);
+                                            let mut filtered = all_srcs.diff(&own);
                                             if let Root::Param(pi) = p.root
                                                 && let Some(self_idx) = self.param_idx(pi)
                                             {
@@ -1657,10 +1637,33 @@ impl<'a> DropPass<'a> {
                 };
                 if self.is_control_flow(v) {
                     let (v2, v_live, _) = self.process_node(v, &empty, false);
-                    if v2 != v {
-                        self.body.nodes[id.0 as usize].kind = Kind::Return(Some(v2));
+                    // what stays pinned is dropped once the value is made, unless making it moved it away
+                    let mut uses = TargetSet::empty(self.n);
+                    let mut moves = TargetSet::empty(self.n);
+                    self.collect_uses_and_moves(v2, &mut uses, &mut moves, &mut false);
+                    let dying = empty.diff(&moves);
+                    let vty = self.body.node(v2).ty;
+                    if dying.is_empty() || vty == self.s.types.never() {
+                        if v2 != v {
+                            self.body.nodes[id.0 as usize].kind = Kind::Return(Some(v2));
+                        }
+                        return (id, v_live, false);
                     }
-                    return (id, v_live, false);
+                    let unit = self.unit();
+                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                    let ret_val = if vty != unit {
+                        let tmp = self.hidden_temp(at, vty);
+                        stmts.push(self.push_node(Kind::Let { local: tmp, value: v2 }, unit, at));
+                        Some(self.push_node(Kind::Local(tmp), vty, at))
+                    } else {
+                        stmts.push(v2);
+                        None
+                    };
+                    self.emit_drops(&dying, at, &mut stmts);
+                    stmts.push(self.push_node(Kind::Return(ret_val), unit, at));
+                    let range = self.push_items(&stmts);
+                    let blk = self.push_node(Kind::Block { stmts: range, value: None }, unit, at);
+                    return (blk, v_live, false);
                 }
                 let mut v_uses = TargetSet::empty(self.n);
                 let mut v_moves = TargetSet::empty(self.n);
@@ -2039,7 +2042,7 @@ impl<'a> DropPass<'a> {
                 for &st in &orig_stmts {
                     if let Kind::Let { local, .. } = self.body.node(st).kind
                         && let Some(idx) = self.local_idx(local)
-                        && self.context_pinned.contains(idx)
+                        && self.pinned.contains(idx)
                     {
                         self.pinned_open.insert(idx);
                     }

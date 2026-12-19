@@ -624,6 +624,11 @@ impl LowerSession {
         let tfin = std::time::Instant::now();
         let mut built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
         self.finish_time += tfin.elapsed();
+        if let Some(default) = &context {
+            let roots = named_roots.iter().map(|(_, name)| name.clone()).collect();
+            let pass = dil_context::ThreadContextPass { roots, default: default.clone(), ambient: self.reuse };
+            check_before_split(&built, pass, &s.consumer).map_err(LowerStop::Fail)?;
+        }
         coro_split(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
         if let Some(default) = context {
             let tctx = std::time::Instant::now();
@@ -745,6 +750,28 @@ fn gpu_schedule(built: &mut Built, consumer: &Arc<dyn Consumer>) -> Result<(), S
         .run(&built.ctx, &mut built.module, consumer, &codes)
         .map_err(|_| "gpu_schedule pass failed".to_string())?;
     Ok(())
+}
+
+/// Judges what threads and tasks are given of the context while coroutines are whole: split, a coroutine takes its context
+/// out of its frame, and nothing can say which one that is. Done on a copy, threaded as the program itself will be.
+fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+    // the async runtime's hooks are there when functions may be split to suspend; a generator says `coro.yield`
+    let suspends = built.module.ops.iter().any(|(_, op)| {
+        let name = built.module.get_string(op.name);
+        name == "coro.yield" || (name == "func.func" && built.module.get_ident(op.sym_name) == "dark_async_push_frame")
+    });
+    if !suspends || pass.ambient {
+        return Ok(());
+    }
+    let mut module = built.module.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.add(pass);
+    manager.add(dark_lang_dil::parser::passes::VerifyRegionsPass);
+    manager
+        .run(&built.ctx, &mut module, consumer, &codes)
+        .map(|_| ())
+        .map_err(|_| "a thread or task is started with a context it may not be given".to_owned())
 }
 
 /// Splits any stackless coroutine/generator functions (`coro.yield`) into `cf.switch` state

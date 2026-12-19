@@ -13,8 +13,12 @@
 //!   pay any runtime overhead.
 
 use std.allocator.Align
+use std.allocator.Allocator
+use std.core.dyn.{ Dyn }
 use std.collections.Vec
 use std.context.context
+use std.context.{ Context }
+use std.allocator.{ TempRegion, dropDefaultTempAllocator }
 use std.core.atomic.{ Atomic, Ordering, spinLoopHint }
 use std.core.base
 use std.core.compiler.{ target, info }
@@ -44,6 +48,8 @@ ResumeFn :: struct {
 FrameEntry :: struct {
     resumeFn: ResumeFn,
     frame: Ptr(u8),
+    /// The context it suspended with. A resumed function is handed its resumer's, so this is what it is resumed with.
+    ctx: Context,
 }
 
 /// Internal per-task continuation stack, completion waiter, and cancellation state.
@@ -60,6 +66,8 @@ AsyncTask :: struct: ~Copy, ~Move {
     queued: bool,
     parent: Option(Ptr(u8)),
     waiter: Option(Ptr(u8)),
+    /// Its scratch region while it is not running. It ends with the task.
+    temp: TempRegion,
 }
 
 @private(file)
@@ -67,12 +75,14 @@ AsyncTask :: struct: ~Copy, ~Move {
 emptyFrameEntry :: fn() -> FrameEntry = FrameEntry.{
     resumeFn = unsafe { Ptr.of(dark_async_keep_hooks).cast(ResumeFn).read() },
     frame = unsafe { Ptr(u8).fromAddr(1u64) },
+    ctx = context,
 }
 
 extend AsyncTask {
     @private(file)
     new :: fn(parent: Option(Ptr(u8))) -> Self {
         e := emptyFrameEntry()
+        context.allocator = runtimeAllocator()
         return .{
             inlineFrames = [e, e, e, e],
             inlineLen = 0usize,
@@ -82,6 +92,7 @@ extend AsyncTask {
             queued = false,
             parent = parent,
             waiter = .none,
+            temp = TempRegion.empty(),
         }
     }
 
@@ -91,7 +102,7 @@ extend AsyncTask {
 
     @private(file)
     @inline
-    pushFrame :: fn(inout self, entry: FrameEntry) {
+    pushFrame :: fn(inout self, entry: move FrameEntry) {
         if self.inlineLen < 4usize {
             idx := self.inlineLen
             self.inlineFrames[idx] = entry
@@ -126,7 +137,7 @@ extend AsyncTask {
 
     @private(file)
     @inline
-    setFrame :: fn(inout self, idx: usize, entry: FrameEntry) {
+    setFrame :: fn(inout self, idx: usize, entry: move FrameEntry) {
         if idx < 4usize {
             self.inlineFrames[idx] = entry
         } else {
@@ -202,11 +213,24 @@ AsyncRuntime :: struct: ~Copy, ~Move {
     pool32: u64,
     pool64: u64,
     pool128: u64,
+    /// What `run` was started with. Frames, tasks and results outlive the block that made them, and are freed from another:
+    /// none of them may come from a `context.allocator` set in between.
+    alloc: Dyn(Allocator),
+}
+
+/// The allocator of the running runtime; outside `run`, where nothing suspends, the context's.
+@private(file)
+@inline
+runtimeAllocator :: fn() -> Dyn(Allocator) {
+    if context.asyncRuntime is .some(rtPtr) {
+        return unsafe { rtPtr.cast(AsyncRuntime).*.alloc }
+    }
+    return context.allocator
 }
 
 @private(file)
-freePoolList :: fn(head: u64, slabSize: usize) {
-    alloc := context.allocator
+freePoolList :: fn(head: u64, slabSize: usize, allocator: Dyn(Allocator)) {
+    alloc := allocator
     cur := head
     while cur != 0u64 {
         p := unsafe { Ptr(u8).fromAddr(cur) }
@@ -220,9 +244,9 @@ freePoolList :: fn(head: u64, slabSize: usize) {
 extend AsyncRuntime {
     @drop
     drop :: fn(move self) {
-        freePoolList(self.pool32, 32usize)
-        freePoolList(self.pool64, 64usize)
-        freePoolList(self.pool128, 128usize)
+        freePoolList(self.pool32, 32usize, self.alloc)
+        freePoolList(self.pool64, 64usize, self.alloc)
+        freePoolList(self.pool128, 128usize, self.alloc)
         #if target().isUnix() && info().linkLibc {
             if self.reactorFd >= 0i32 {
                 _ = unsafe { raw.close(self.reactorFd) }
@@ -262,6 +286,7 @@ extend AsyncRuntime {
         pool32 = 0u64,
         pool64 = 0u64,
         pool128 = 0u64,
+        alloc = context.allocator,
     }
 
     /// Idempotently enqueues `task` onto the FIFO ready queue (a task is never queued twice).
@@ -1097,6 +1122,7 @@ extend AsyncRuntime {
     /// again or completes. Takes a raw `Ptr(AsyncRuntime)` rather than `inout self` because
     /// resumed coroutines mutate `rt.suspended`/`rt.parked` through `context.asyncRuntime`.
     @private(file)
+    @semantics(resumes)
     stepTask :: fn(rt: Ptr(AsyncRuntime), taskPtr: Ptr(u8)) {
         task := taskPtr.cast(AsyncTask)
         if unsafe { task.*.done } {
@@ -1107,6 +1133,8 @@ extend AsyncRuntime {
             rt.*.currentTask = .some(taskPtr)
             rt.*.coopBudget = 128u16
         }
+        own := unsafe { task.*.parent.isSome() }
+        outer := if own { unsafe { task.*.temp.swapIn() } } else { TempRegion.empty() }
         while unsafe { task.*.frameLen() } > 0usize {
             entry := match unsafe { task.*.popFrame() } {
                 .some(e) => e,
@@ -1117,7 +1145,10 @@ extend AsyncRuntime {
                 rt.*.parked = false
                 rt.*.unwindStart = task.*.frameLen()
             }
-            (entry.resumeFn.f)(entry.frame)
+            {
+                context = entry.ctx
+                (entry.resumeFn.f)(entry.frame)
+            }
             if unsafe { rt.*.suspended } {
                 unsafe {
                     rt.*.finishUnwind(taskPtr)
@@ -1127,8 +1158,15 @@ extend AsyncRuntime {
                     rt.*.parked = false
                     rt.*.currentTask = prevTask
                 }
+                if own {
+                    unsafe { task.*.temp = outer.swapIn() }
+                }
                 return
             }
+        }
+        if own {
+            dropDefaultTempAllocator()
+            _ = outer.swapIn()
         }
         unsafe {
             rt.*.completeTask(taskPtr)
@@ -1164,7 +1202,7 @@ dark_async_push_frame :: fn(resumeFn: Ptr(u8), frame: Ptr(u8)) {
         if unsafe { rt.*.currentTask } is .some(taskPtr) {
             task := taskPtr.cast(AsyncTask)
             rfn := unsafe { Ptr.of(resumeFn).cast(ResumeFn).read() }
-            unsafe { task.*.pushFrame(FrameEntry.{ resumeFn = rfn, frame = frame }) }
+            unsafe { task.*.pushFrame(FrameEntry.{ resumeFn = rfn, frame = frame, ctx = context }) }
         }
     }
 }
@@ -1202,7 +1240,7 @@ dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
             sz = 128usize
         }
     }
-    alloc := context.allocator
+    alloc := runtimeAllocator()
     got: Option(Ptr(u8)) = alloc.alloc(sz, Align.of(u128))
     if got is .some(p) {
         return p
@@ -1241,7 +1279,7 @@ dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
         return
     }
     buf := unsafe { Slice(u8).fromRaw(frame, sz) }
-    alloc := context.allocator
+    alloc := runtimeAllocator()
     alloc.free(move buf, Align.of(u128))
 }
 
@@ -1636,7 +1674,7 @@ extend Task($T) {
         val := unsafe { taskBoxResultPtr(inout self.boxPtr.*).cast(T).read() }
         unsafe { self.boxPtr.*.task.extraFrames.drop() }
         buf := unsafe { Slice(u8).fromRaw(self.boxPtr.cast(u8), sizeOf(TaskBox(T))) }
-        alloc := context.allocator
+        alloc := runtimeAllocator()
         alloc.free(move buf, Align.of(TaskBox(T)))
         return val
     }
@@ -1663,6 +1701,7 @@ extend Scope {
     }
 
     /// Spawns a fire-and-forget child coroutine owned by this scope.
+    @semantics(spawns_task)
     launch :: fn(inout self, body: fn() -> ()) {
         rtPtr := match context.asyncRuntime {
             .some(p) => p,
@@ -1672,7 +1711,7 @@ extend Scope {
             }
         }
         rt := rtPtr.cast(AsyncRuntime)
-        alloc := context.allocator
+        alloc := runtimeAllocator()
         tPtr := match alloc.alloc(AsyncTask) {
             .some(p) => p,
             .none => {
@@ -1692,11 +1731,13 @@ extend Scope {
             rt.*.parked = false
             rt.*.unwindStart = 0usize
         }
+        outer := TempRegion.empty().swapIn()
         body()
         didSusp := unsafe { rt.*.suspended }
         didPark := unsafe { rt.*.parked }
         if didSusp {
             unsafe {
+                tPtr.*.temp = outer.swapIn()
                 rt.*.finishUnwind(rawMem)
                 if !didPark {
                     rt.*.enqueue(rawMem)
@@ -1704,6 +1745,8 @@ extend Scope {
             }
             self.launched.push(tPtr)
         } else {
+            dropDefaultTempAllocator()
+            _ = outer.swapIn()
             unsafe {
                 tPtr.*.done = true
                 tPtr.*.extraFrames.drop()
@@ -1721,8 +1764,9 @@ extend Scope {
 
     /// Spawns a concurrent child coroutine returning a [`Task`] handle whose result can be
     /// awaited via [`Task.await`].
+    @semantics(spawns_task)
     async :: fn(inout self, body: fn() -> $T) -> Task(T) {
-        alloc := context.allocator
+        alloc := runtimeAllocator()
         boxPtr := match alloc.alloc(TaskBox(T)) {
             .some(p) => p,
             .none => panic("std.async: out of memory allocating TaskBox"),
@@ -1761,17 +1805,21 @@ extend Scope {
             rt.*.unwindStart = 0usize
             rt.*.retSlot = .some(resRaw)
         }
+        outer := TempRegion.empty().swapIn()
         unsafe { resRaw.cast(T).write(body()) }
         didSusp := unsafe { rt.*.suspended }
         didPark := unsafe { rt.*.parked }
         if didSusp {
             unsafe {
+                boxPtr.*.task.temp = outer.swapIn()
                 rt.*.finishUnwind(taskRaw)
                 if !didPark {
                     rt.*.enqueue(taskRaw)
                 }
             }
         } else {
+            dropDefaultTempAllocator()
+            _ = outer.swapIn()
             unsafe {
                 boxPtr.*.hasResult = true
                 boxPtr.*.task.done = true
@@ -1789,21 +1837,26 @@ extend Scope {
 }
 
 /// Runs [`body`] with a structured [`Scope`], waiting for all launched children before returning.
+@semantics(joins_tasks)
 scope :: fn(body: fn(inout Scope) -> $R) -> R {
     parentPtr := match context.asyncRuntime {
         .some(rtPtr) => unsafe { rtPtr.cast(AsyncRuntime).*.currentTask },
         .none => .none,
     }
+    queue := {
+        context.allocator = runtimeAllocator()
+        Vec(Ptr(AsyncTask)).new()
+    }
     s := Scope.{
         scopeTask = AsyncTask.new(parentPtr),
-        launched = Vec(Ptr(AsyncTask)).new(),
+        launched = queue,
     }
     res := body(inout s)
     while s.launched.pop() is .some(tPtr) {
         parkUntilDone(tPtr)
         unsafe { tPtr.*.extraFrames.drop() }
         buf := unsafe { Slice(u8).fromRaw(tPtr.cast(u8), sizeOf(AsyncTask)) }
-        alloc := context.allocator
+        alloc := runtimeAllocator()
         alloc.free(move buf, Align.of(AsyncTask))
     }
     return res

@@ -1,5 +1,4 @@
 use super::*;
-use crate::parser::passes::context_tree::Why;
 
 impl Checks<'_> {
     /// The types of a function's parameters.
@@ -1598,25 +1597,8 @@ impl Checks<'_> {
                 }
             }
         }
-        for found in self.threads.get_or_init(|| crate::parser::passes::context_tree::check(module, self.ctx)).iter().filter(|x| x.func == f) {
-            if found.why == Why::Missing {
-                out.push(report(rep::Kind::UserDataMissing, PassLoc::Op(found.call)));
-                continue;
-            }
-            let why = match found.why {
-                Why::Unshared => "is not `Send` and `Sync`",
-                Why::Local => "is in a local, and the thread may outlive it",
-                Why::Unknown if found.field == "user" => "holds what cannot be told here",
-                Why::Unknown => "is of a type that cannot be told here",
-                Why::Bound => "holds a value the thread looks for, of a type that is not `Send` and `Sync`",
-                Why::Missing => unreachable!("reported above"),
-            };
-            let mut r = report(rep::Kind::ContextNotThreadSafe { field: found.field, why }, PassLoc::Op(found.call));
-            if found.given != found.call {
-                r.labels.push((rep::Role::ContextSet, PassLoc::Op(found.given)));
-            }
-            out.push(r);
-        }
+        let found = self.threads.get_or_init(|| crate::parser::passes::region_tree::check(module, self.ctx));
+        out.extend(found.iter().filter(|x| x.func == f).map(crate::parser::passes::region_tree::report));
         let holding_at = env.holding_at.take();
         self.check_loans(
             &blocks,
