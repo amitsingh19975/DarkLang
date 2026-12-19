@@ -1,10 +1,11 @@
 # Regions: one model for stack scopes and allocator lifetimes
 
-**Status (2026-12-19).** Committed: devirtualization (section 6), the thread and user-data checks (7.4, 7.5), summaries across units (7.7).
-In the working tree, not yet committed: the region tree with tasks and threads
-(7.1, 7.2; E369, E370). Not built: join edges, the "lives forever" fact, `detach`,
-`context.temp` in place of `TempAllocator` (sections 2 to 4). Child regions are built, on the allocators' region protocol. Limitations and how to fix each are in section 9; open questions in section 10. Related: `loans.md` (the
-loan checker this reuses), `ownership-design.md`, `frontend-arch.md` (the front end places drops).
+**Status (2026-12-19).** Committed: devirtualization (section 6), the thread and user-data checks (7.4, 7.5), summaries across units (7.7),
+the region tree with tasks and threads (7.1, 7.2; E369, E370), child regions with their order check (E371), and `mark` / `rewind` gone.
+Not built: join edges, the "lives forever" fact, `detach`, `context.temp` in place of `TempAllocator`. Limitations are in section 9.
+
+**Next: `place-tree.md`**, a design (not built) that makes the region tree and the loan checker one structure with one rule. Related:
+`loans.md` (the loan checker), `ownership-design.md`, `frontend-arch.md` (the front end places drops).
 
 ## 1. The idea
 
@@ -127,7 +128,7 @@ No `detach` exists today: dropping a `JoinHandle` joins, and every task belongs 
 
 **The context is copied on change**, so a new thread needs no fork step: it is given the context by value, keeps the allocators, and assigns
 its own `asyncRuntime`. An unscoped thread starts with no user data (the links are on its caller's stack); a scoped one keeps the chain.
-A suspended coroutine keeps the context it suspended with, and is resumed with it (in the working tree).
+A suspended coroutine keeps the context it suspended with, and is resumed with it.
 
 ### 7.4 What a node holds, and the thread check
 
@@ -170,34 +171,35 @@ thread's allocator and must outlive it; its scratch allocator reaches a thread's
 context handles.
 
 What it searches `context.user` for, and requires of it, is written too (`context_searches`, `context_thread_searches`,
-`context_requires`), by the symbol of each type's type information (in the working tree).
+`context_requires`), by the symbol of each type's type information.
 
 ## 8. Decisions
 
 - Panics abort for now. Unwinding (drops on the cleanup path) comes later.
 - Unknown is an error, with the `assumeShareable` escape. There are no run-time `Send`/`Sync` checks, vtable flags or thread tags.
 - The tree lives in the DIL analysis, computed once per module. It is a region tree, not only a context tree.
+- The region tree and the loan checker are to become one structure (`place-tree.md`).
 - Invalidation is **owner only** to start with. Inferring other safe cases only accepts more programs, so it can come later.
 - `await` and `join` order: a reset right after them is legal.
 - Both joined and detached regions; a detached task is cancelled when `run` returns.
-- Build order: (1) finish the tree with the three kinds; (2) join edges; (3) the "lives forever" fact; (4) `detach`; then child regions,
-  `context.temp`, removal of `TempAllocator`.
+- Still to build: join edges, the "lives forever" fact, `detach`, `context.temp` in place of `TempAllocator`.
 
 ## 9. Limitations, and how to fix each
 
 | Limitation | Effect | Fix |
 |---|---|---|
-| Coroutines are split before the context is threaded, so the check cannot see into them | nothing in async code is checked | Check an unsplit copy of the module first (in the working tree). Cleaner later: split after threading, so a frame holds its context as any other value |
 | Join edges are not built | a `reset` after `await` or `join` is refused | Record the handle each spawn returns; `await`/`join` of it ends that region for the order check |
 | Owner only | safe programs are refused: a `reset` while no sibling holds memory | Combine what each sibling holds across its suspensions (loan information per suspension point), and allow the reset when nothing is held |
 | Unscoped threads are only refused allocators in a stack frame (from reading the code, untested) | a boxed allocator in a local could dangle | The "lives forever" fact: global, zero-sized, never freed, or moved in |
 | Cancellation is cooperative | a detached task that never checks keeps `run` waiting | A destroy path per suspension point, which drops what is live there; `run` can then discard a suspended task. Until then, document that detached tasks check `isCancelled` |
+| `tempScope`'s closure built earlier and passed as a value, or a user container with no `stores_arguments` / `invalidates_views` mark | growth inside a child region is missed (from reading the code, untested) | Infer what a function takes and keeps: `place-tree.md`, section 4 |
+| A raw block of a local arena can be returned | use after free | `place-tree.md`: a block holds a loan of its region's memory |
 | A container grown by one task while another holds a view | dangling view | Captures already may not be mutated. Globals and raw pointers: count them as shared, so growing one is an invalidation |
 | Allocators moved between sibling regions (a channel) | the tree cannot say who owns it | Refuse at first; later, a move through a channel is a join edge for the sender and ownership for the receiver |
 | What cannot be followed is refused | a `Dyn` out of a struct needs `assumeShareable` | Region or thread-safety annotations on the field's type, so the fact is known from the type |
 | Across units, types are named by their type-information symbol | a clash or a rename across units is missed | A stable type identity attribute on the type-information global, once the front end writes units |
 | Reading user data from its link works within one function | a search in a callee still walks the chain | Inline, or pass the value (a specialization), when the link is the same for every caller |
-| Each saved coroutine frame holds a copy of the context (working tree) | about 112 bytes per saved frame | Save it only when it differs from the task's, or keep a pointer to a copy made at each assignment |
+| Each saved coroutine frame holds a copy of the context  | about 112 bytes per saved frame | Save it only when it differs from the task's, or keep a pointer to a copy made at each assignment |
 
 ## 10. Open
 
