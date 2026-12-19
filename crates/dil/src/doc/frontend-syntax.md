@@ -4542,7 +4542,7 @@ pre r.hi <= limit
 
 `cond` is any `bool` expression over the parameters and what is in scope (`context` included). With safety checks on it is an `assert` on entry;
 without them it is a fact the optimizer may use, and false is undefined behaviour. `pre` is a word only there. A body written `= expr` takes
-no clause.
+clauses too: `half :: fn(n: i64) -> i64 pre n > 0 = n / 2`.
 
 ## 44. Line ends and jumps
 

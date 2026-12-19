@@ -951,8 +951,14 @@ impl Parser<'_> {
         }
         if self.at(Tok::LBrace) {
             self.within(false, |p| p.statements());
+        } else if self.at(Tok::Eq) {
+            // `pre c = e`: the body is what `return e` would be, a statement after the clauses
+            self.bump();
+            let ret = self.mark();
+            self.expr();
+            self.finish(ret, K::Return);
         } else {
-            self.unexpected("`{`, a body, after `pre`");
+            self.unexpected("`{` or `=`, a body, after `pre`");
         }
         self.open_scopes.truncate(depth);
         self.close_scope();

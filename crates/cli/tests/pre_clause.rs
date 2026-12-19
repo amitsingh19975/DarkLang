@@ -73,3 +73,29 @@ fn a_clause_is_a_bool() {
     let out = dark(&source, &[]);
     assert!(out.contains("error[") && out.contains("bool"), "{out}");
 }
+
+const EXPRESSION_BODY: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.io.{ println }
+
+half :: fn(n: i64) -> i64
+pre n > 0i64
+= n / 2i64
+
+caller :: fn(n: i64) -> i64 = half(n)
+
+main :: fn() -> i32 {
+    println(f\"{caller(8i64)}\")
+    println(f\"{caller(-2i64)}\")
+    return 0
+}
+";
+
+#[test]
+fn a_body_written_with_eq_takes_clauses_and_the_backtrace_names_the_caller() {
+    let out = dark(EXPRESSION_BODY, &[]);
+    assert!(out.starts_with("4\n"), "{out}");
+    assert!(out.contains("pre n > 0i64") && out.contains("@caller"), "{out}");
+}

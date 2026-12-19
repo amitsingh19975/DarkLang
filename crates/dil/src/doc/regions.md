@@ -164,8 +164,9 @@ check in `thread.dk`. No separate fork: the context is copied by value into the 
 expression over the parameters and what is in scope (`pre r.hi <= limit`, `pre context.allocator.isThreadSafe()`). With safety checks it is an
 `assert` on entry, without them `llvm.intr.assume` (undefined behaviour when false, as `assume`). The body's `Block` starts at the first
 clause and holds each as a `Pre` statement (`syntax/parse/expr.rs`, `clause_block`), so scoping, checking and formatting are the body's own.
-`Dyn.isThreadSafe()` is `isSend() && isSync()`; `spawn`, `spawnWith` and `Scope.spawn` use the clause. A body written `= expr`, a
-`fn.ir` body and a trait requirement with no body take no clause. Test: `crates/cli/tests/pre_clause.rs`.
+`Dyn.isThreadSafe()` is `isSend() && isSync()`; `spawn`, `spawnWith` and `Scope.spawn` use the clause. A body written `= expr` takes them
+too (`pre c = e`). An `fn.ir` body and a trait requirement with no body do not yet. A failed check points at the clause; the backtrace
+names the caller. Test: `crates/cli/tests/pre_clause.rs`.
 
 **`post` clauses (next).** `post cond`, with `result` naming the returned value (read only), checked at every exit (`return`, the final
 expression, the early return of `?`); a parameter the body moved cannot be named. When it is built, `@pre`/`@post` (range conditions, with
