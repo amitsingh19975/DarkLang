@@ -148,3 +148,71 @@ own that grows is seen without a mark, as is a raw block taken straight from the
 From memory, not reread. Region calculus (Tofte and Talpin) has nested regions, regions passed implicitly and inferred effects, but no
 loans, exclusivity or invalidation. Rust has loans, one writer or many readers and `Send` / `Sync`, but written lifetimes and no allocator
 in scope. Cyclone had regions with a safe C, with annotations. The split of an allocator into cursor and memory is this design's own.
+
+## 12. Proposal: summaries that name places (for review, nothing built)
+
+Today a summary says `end(context.tempAllocator)` or `take(0)`. This proposes that it can name every allocator, so that the
+region rules can read it instead of searching.
+
+### 12.1 The names
+
+| Name | Is | In a caller it becomes |
+|---|---|---|
+| `param(i)`, `param(i).f` | what argument `i` is or holds; `.f` is one field deep, for a closure's captures | what the caller passed there |
+| `context.allocator`, `context.temp` | what the context holds on entry | what the caller's context holds at the call |
+| `global(g)` | an allocator in a global | the same |
+| `made(s)` | one made at site `s` of this function | nothing, unless it is handed back or stored outside; then `made(call)` |
+| `unknown` | read from memory that is none of the above | the same |
+
+A function has finitely many names, and a callee's `made` collapses to the call site, so recursion ends.
+
+### 12.2 What a summary records
+
+| Entry | Meaning | Read by |
+|---|---|---|
+| `take(p)` | allocates from `p` | E371 (today) |
+| `end(p)` | resets `p` or ends its region | E369 |
+| `divide(p)` | opens a child of `p` | E369, E371 |
+| `gives(p)` | **new:** what is handed back lies in `p`'s memory | E370, scratch results |
+
+`take` and `gives` follow what a value holds; `end` and `divide` follow only what it is (section 9).
+
+E366 (thread safety) needs no new entry: it needs the names of what a thread is handed, and `Send` / `Sync` stays a type fact.
+
+### 12.3 The reset rules on top of it
+
+- **Inside a task or thread:** every `end(p)` and `divide(p)` of its entry must be on a place that is its own: `made` inside it, or
+  `context.temp` in a thread whose spawn leaves the default, which gives each its own.
+- **After a spawn:** no `end(p)` may run on a place the running task was handed, until it is joined.
+- **`unknown`** is taken to be any handed place, as `ELSEWHERE` is today.
+
+| Program | Entry of the task | Verdict |
+|---|---|---|
+| `spawn { context.temp.reset() }` | `end(context.temp)`, the default | accepted |
+| `context.temp = arena; spawn { context.temp.reset() }` | `end(context.temp)`, holding the starter's arena | refused |
+| `spawn { mine := Arena.new(); mine.reset() }` | nothing | accepted |
+| `spawn { shared.reset() }`, `shared` global | `end(global(shared))` | refused |
+| `spawn { h.arena.reset() }`, `h` read from memory | `end(unknown)` | refused |
+
+The first row holds for a thread, which panics if it cannot start and so always has its own scratch memory. A task is different:
+`launch` runs its body at once, on the starter's scratch memory, when there is no runtime or no memory for the task, so the same
+reset in a task is refused. "Own" has to be said per kind of region.
+
+### 12.4 Order of work, each with its gate
+
+1. Put the names in the summary and print them. No rule reads them. **Gate:** at every reset in the region tests, the named place
+   agrees with what the region tree resolves.
+2. E369 reads the summary; delete its search (`invalidations_from`, `ended`). **Gate:** the region tests pass unchanged, and the
+   standard library and examples gain no refusal.
+3. Add `gives`; scratch results read it; delete `find_scratch_results`. **Gate:** the same.
+4. Only then the loan rules.
+
+Stop after step 1 if the names disagree in ways that need the region tree's facts to resolve: the two would then be one
+analysis written twice.
+
+### 12.5 To decide
+
+1. Is one field deep enough for captures? A closure capturing a struct that holds an arena would give `unknown`, so a refusal.
+2. A reset of `unknown`: refuse (as today), or accept inside `unsafe`?
+3. May a task reset an allocator nobody else holds (section 9), or only one it made (case 14)? 12.3 says only its own.
+4. Join edges (case 16) are separate work. Before step 2 or after?
