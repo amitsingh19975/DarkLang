@@ -10,6 +10,7 @@
 //!
 //! Bypass both caches with `--no-cache` or `DARK_NO_CACHE=1`.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
@@ -385,13 +386,42 @@ fn artifact_hash_path(root: &Path, output_rel: &str) -> PathBuf {
         .join(format!("{}.hash", safe_cache_name(output_rel)))
 }
 
+/// `dil_text` with its value names (`%r2764`) numbered in the order they first appear. A value's number depends on how often lowering
+/// had to wait and start a function again, which differs from build to build of the same source; the code does not. Text in quotes
+/// (symbol names, an `asm` template with its own `%`) is left as it is.
+fn canonical_values(dil_text: &str) -> String {
+    let mut out = String::with_capacity(dil_text.len());
+    let mut numbers: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let bytes = dil_text.as_bytes();
+    let (mut from, mut i, mut quoted) = (0, 0, false);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quoted => i += 1,
+            b'"' => quoted = !quoted,
+            b'%' if !quoted => {
+                let end = (i + 1..bytes.len()).find(|&k| !(bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_')).unwrap_or(bytes.len());
+                let next = numbers.len();
+                let number = *numbers.entry(&dil_text[i + 1..end]).or_insert(next);
+                out.push_str(&dil_text[from..=i]);
+                let _ = write!(out, "{number}");
+                (from, i) = (end, end);
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push_str(&dil_text[from..]);
+    out
+}
+
 /// Computes a content-addressed fingerprint for a lowered DIL module + AOT codegen settings,
 /// used for the Level 3 object cache (`build/.cache/obj/<fp>.o`).
 pub(crate) fn object_fingerprint(dil_text: &str, cfg: &JobConfig) -> String {
     let mut fp = Fingerprint::new();
     fp.update_compiler_identity();
     fp.update_str("aot-obj-v1");
-    fp.update_str(dil_text);
+    fp.update_str(&canonical_values(dil_text));
     fp.update_i64(cfg.mode);
     fp.update_i64(cfg.opt);
     fp.update_i64(cfg.safety);
@@ -548,5 +578,21 @@ pub(crate) fn save_test_cache(
     }
     if std::fs::write(base.with_extension("tests"), meta).is_ok() {
         let _ = std::fs::write(base.with_extension("hash"), fp);
+    }
+}
+
+#[cfg(test)]
+mod canonical_tests {
+    use super::canonical_values;
+
+    #[test]
+    fn value_numbers_do_not_matter_but_which_value_is_which_does() {
+        let module = |x: &str, y: &str, r: &str, call: &str| format!("%r{x} = c 1\n%r{y} = c 2\n%r{r} = {call}\n");
+        let a = module("3", "4", "5", "f(%r3, %r4) \"%eax\"");
+        assert_eq!(canonical_values(&a), canonical_values(&module("7", "8", "9", "f(%r7, %r8) \"%eax\"")));
+        // operands the other way round, another operand, another register inside a string
+        for call in ["f(%r4, %r3) \"%eax\"", "f(%r3, %r3) \"%eax\"", "f(%r3, %r4) \"%ebx\""] {
+            assert_ne!(canonical_values(&a), canonical_values(&module("3", "4", "5", call)), "{call}");
+        }
     }
 }

@@ -3,7 +3,9 @@
 use std::process::Command;
 
 fn dark(name: &str, source: &str, mode: &str, args: &[&str]) -> String {
-    let dir = std::env::temp_dir().join(format!("dark-{name}-{}-{mode}", std::process::id()));
+    static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dark-{name}-{}-{run}{mode}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("main.dk");
     std::fs::write(&file, source).unwrap();
@@ -48,30 +50,45 @@ main :: fn(args: []str) -> i32 {
 }
 "#;
 
+const HELP: &[&str] = &["forge 0.4.2", "USAGE: forge [OPTIONS] <target>", "  -v, --verbose  Say more", "  -o, --output <FILE>  Output path", "--dry-run"];
+
+const REFUSED: [(&[&str], &str); 6] = [
+    (&["-j", "abc", "app"], "error: `-j`: not a number"),
+    (&["--nope", "app"], "error: unknown argument `--nope`"),
+    (&["--output"], "error: `--output` needs a value"),
+    (&["--dry-run=1", "app"], "it takes no value"),
+    (&["app", "extra"], "error: unexpected argument `extra`"),
+    (&[], "error: `target` is required"),
+];
+
 #[test]
 fn a_programs_arguments_are_read_into_its_struct() {
-    for mode in ["--no-jit", "--jit-eager"] {
-        let run = |args: &[&str]| dark("cli-args", FORGE, mode, args);
-        let said = run(&["-vvv", "--output=x.bin", "-j8", "--include", "a", "--include=b", "-v", "--dry-run", "app"]);
-        assert!(said.starts_with("verbose=4 output=x.bin jobs=8 include=2 dry=true target=app\n"), "{mode}: {said}");
-        let said = run(&["--", "-v"]);
-        assert!(said.starts_with("verbose=0 output=- jobs=4 include=0 dry=false target=-v\n"), "{mode}: {said}");
-        let said = run(&["--help"]);
-        for line in ["forge 0.4.2", "USAGE: forge [OPTIONS] <target>", "  -v, --verbose  Say more", "  -o, --output <FILE>  Output path", "--dry-run"] {
-            assert!(said.contains(line), "{mode}: {line}: {said}");
+    // each run compiles the program again, and with the JIT that is most of the time: the runs go side by side
+    std::thread::scope(|scope| {
+        for mode in ["--no-jit", "--jit-eager"] {
+            let run = move |args: &[&str]| dark("cli-args", FORGE, mode, args);
+            scope.spawn(move || {
+                let said = run(&["-vvv", "--output=x.bin", "-j8", "--include", "a", "--include=b", "-v", "--dry-run", "app"]);
+                assert!(said.starts_with("verbose=4 output=x.bin jobs=8 include=2 dry=true target=app\n"), "{mode}: {said}");
+            });
+            scope.spawn(move || {
+                let said = run(&["--", "-v"]);
+                assert!(said.starts_with("verbose=0 output=- jobs=4 include=0 dry=false target=-v\n"), "{mode}: {said}");
+            });
+            scope.spawn(move || {
+                let said = run(&["--help"]);
+                for line in HELP {
+                    assert!(said.contains(line), "{mode}: {line}: {said}");
+                }
+            });
+            for (args, what) in REFUSED {
+                scope.spawn(move || {
+                    let said = run(args);
+                    assert!(said.contains(what), "{mode} {args:?}: {said}");
+                });
+            }
         }
-        for (args, what) in [
-            (&["-j", "abc", "app"][..], "error: `-j`: not a number"),
-            (&["--nope", "app"][..], "error: unknown argument `--nope`"),
-            (&["--output"][..], "error: `--output` needs a value"),
-            (&["--dry-run=1", "app"][..], "it takes no value"),
-            (&["app", "extra"][..], "error: unexpected argument `extra`"),
-            (&[][..], "error: `target` is required"),
-        ] {
-            let said = run(args);
-            assert!(said.contains(what), "{mode} {args:?}: {said}");
-        }
-    }
+    });
 }
 
 #[test]

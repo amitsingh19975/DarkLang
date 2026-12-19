@@ -309,7 +309,10 @@ impl LowerSession {
         }
         let mut missing = Vec::new();
         loop {
-            while let Some(id) = lw.queue.pop_front() {
+            // Instances are lowered strictly in queue order: the order they are emitted in (and the numbers their strings and vtables get)
+            // is then the same whichever parallel task finished first. One that is not ready stops the queue, and everything behind it
+            // waits with it.
+            'queue: while let Some(id) = lw.queue.pop_front() {
                 let (inst, name) = lw.instances[id].clone();
                 // its body checked (an instance's with its arguments) and desugared: every node typed and resolved
                 let body = body_of(s, stages, &inst);
@@ -318,7 +321,7 @@ impl LowerSession {
                     Err(LowerStop::Need(k)) => {
                         push_unique(&mut missing, k);
                         self.deferred.push_back(id);
-                        continue;
+                        break 'queue;
                     }
                     Err(e) => return Err(e),
                 }
@@ -350,7 +353,7 @@ impl LowerSession {
                         Err(LowerStop::Need(k)) => {
                             push_unique(&mut missing, k);
                             self.deferred.push_back(id);
-                            continue;
+                            break 'queue;
                         }
                         Err(e) => return Err(e),
                     }
@@ -401,7 +404,7 @@ impl LowerSession {
                             Err(ks) => {
                                 push_unique(&mut missing, ks);
                                 self.deferred.push_back(id);
-                                continue;
+                                break 'queue;
                             }
                         }
                     }
@@ -416,6 +419,7 @@ impl LowerSession {
                     Err(FnFail::NeedBeforeEmit) => {
                         push_unique(&mut missing, lw.need.drain(..));
                         self.deferred.push_back(id);
+                        break 'queue;
                     }
                     Err(FnFail::NeedDuringEmit) => {
                         // Rare fallback (e.g. an `#ir` type binding waiting on a header): discard partial IR cleanly.
@@ -428,6 +432,14 @@ impl LowerSession {
                 }
             }
             if !missing.is_empty() {
+                // what waits behind the one that stopped the queue: asked for now, so that one wave builds them all
+                while let Some(id) = lw.queue.pop_front() {
+                    let body = body_of(s, stages, &lw.instances[id].0);
+                    if let Err(Some(k)) = stages.check_stage(UnitId::Entity(body), EntityStage::Desugared) {
+                        push_unique(&mut missing, [k]);
+                    }
+                    self.deferred.push_back(id);
+                }
                 return Err(LowerStop::Need(missing));
             }
             // Demand-lower RHS target callees (e.g. `binarySearch`, `mapInPlace`, `sincos`) for active `rewrite` rules.
