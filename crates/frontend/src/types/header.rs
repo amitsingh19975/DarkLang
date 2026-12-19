@@ -1984,6 +1984,9 @@ pub enum Semantics {
     NoAlloc,
     /// Hands the caller's context to another thread: what the context holds must be safe to share (`regions.md`).
     SpawnsThread,
+    /// Uses neither `context.allocator` nor `context.tempAllocator` (a promise, not checked): a thread's use of them is not looked for
+    /// inside it.
+    NoAllocator,
 }
 
 impl Semantics {
@@ -1999,6 +2002,7 @@ impl Semantics {
             Semantics::NoUnwind => "no_unwind",
             Semantics::NoAlloc => "no_alloc",
             Semantics::SpawnsThread => "spawns_thread",
+            Semantics::NoAllocator => "no_allocator",
         }
     }
 }
@@ -2208,6 +2212,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "no_unwind" => Some(Semantics::NoUnwind),
             "no_alloc" => Some(Semantics::NoAlloc),
             "spawns_thread" => Some(Semantics::SpawnsThread),
+            "no_allocator" => Some(Semantics::NoAllocator),
             _ => None,
         };
         if let Some(kind) = simple {
@@ -2257,6 +2262,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "no_unwind",
                         "no_alloc",
                         "spawns_thread",
+                        "no_allocator",
                         "reads(..)",
                         "writes(..)",
                         "frees(..)",

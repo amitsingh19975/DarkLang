@@ -506,6 +506,7 @@ fn run_function(args: &Args, function: &str) -> ! {
             };
             run_with(
                 Job {
+                    optimized: false,
                     file: args.input.clone(),
                     imports: args.imports.clone(),
                     function: function.to_owned(),
@@ -1656,6 +1657,7 @@ fn run_frontend(args: &Args) {
                         function: entry,
                         args: values,
                         mode,
+                        optimized: args.release,
                         level,
                         ulps: args.ulps,
                         ignore: args.ignore.clone(),
@@ -1680,7 +1682,9 @@ fn run_frontend(args: &Args) {
         #[cfg(feature = "run")]
         memory.apply(&vm);
         let t_vm_load = std::time::Instant::now();
-        if let Err(e) = vm.add_built_named(&lowered.built, name) {
+        // a release build was checked before it was optimized
+        let loaded = if args.release { vm.add_optimized_named(&lowered.built, name) } else { vm.add_built_named(&lowered.built, name) };
+        if let Err(e) = loaded {
             // the checks' own diagnostics are printed as they are; anything else gets a line to say what failed
             if e.contains("error[") {
                 eprint!("{e}");

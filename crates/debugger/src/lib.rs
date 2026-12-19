@@ -994,6 +994,7 @@ mod tests {
         let file = dir.join("prog.dil");
         std::fs::write(&file, PROGRAM).unwrap();
         let job = |mode| Job {
+            optimized: false,
             file: file.to_string_lossy().into_owned(),
             imports: vec![],
             function: "main".into(),
@@ -1157,6 +1158,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/dil/stack_threads.dil");
         let job = |mode| Job {
+            optimized: false,
             file: path.to_string_lossy().into_owned(),
             imports: vec![],
             function: "run".into(),

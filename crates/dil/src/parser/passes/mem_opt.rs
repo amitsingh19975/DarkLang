@@ -569,7 +569,7 @@ fn cross_block_dse(
     }
 
     // `None` in the map represents Top (unvisited in must-analysis).
-    let mut blk_in: AHashMap<BlockId, AHashSet<Key>> = AHashMap::new();
+    let mut blk_in: AHashMap<BlockId, Written> = AHashMap::new();
     let mut converged = false;
 
     for _ in 0..ROUNDS {
@@ -606,23 +606,37 @@ fn cross_block_dse(
     removed
 }
 
-fn meet_succs(
-    succ_list: &[BlockId],
-    blk_in: &AHashMap<BlockId, AHashSet<Key>>,
-) -> AHashSet<Key> {
+/// The places that are written again before anything reads them, and how many bytes from each are.
+type Written = AHashMap<Key, u64>;
+
+/// The bytes the store `op` writes. A store is made dead only by one that writes at least as many to the same place: a later store
+/// of a struct's first field to the struct's address leaves the rest of an earlier store of the whole struct standing.
+fn stored_size(module: &Module, ctx: &Context, op: OpId) -> Option<u64> {
+    let value = module.op(op).operands.first()?.value;
+    crate::parser::ir::layout::layout_of(module, ctx, module.value(value).ty).map(|l| l.size)
+}
+
+fn meet_succs(succ_list: &[BlockId], blk_in: &AHashMap<BlockId, Written>) -> Written {
     if succ_list.is_empty() {
-        return AHashSet::new();
+        return Written::default();
     }
     // Only intersect visited successors; if none visited yet, return empty conservatively?
     // Wait: in a must-analysis over a loop, skipping unvisited back-edge successors corresponds
     // to Top, so a loop back-edge doesn't kill a guaranteed overwrite after a branch diamond.
     let mut iter = succ_list.iter().filter_map(|s| blk_in.get(s));
     let Some(first) = iter.next() else {
-        return AHashSet::new();
+        return Written::default();
     };
     let mut res = first.clone();
     for other in iter {
-        res.retain(|k| other.contains(k));
+        // written on every path: as much as the path that writes least
+        res.retain(|k, size| match other.get(k) {
+            Some(&s) => {
+                *size = (*size).min(s);
+                true
+            }
+            None => false,
+        });
     }
     res
 }
@@ -644,9 +658,9 @@ fn transfer_block_backward(
     ctx: &Context,
     b: BlockId,
     roots: &AHashMap<ValueId, Root>,
-    mut must_write: AHashSet<Key>,
+    mut must_write: Written,
     mut dead_out: Option<&mut Vec<OpId>>,
-) -> AHashSet<Key> {
+) -> Written {
     use crate::parser::ir::flags::OpFlags;
     let alias = Alias { module, roots };
     let m = Matchers::new(module, ctx);
@@ -662,12 +676,17 @@ fn transfer_block_backward(
                     continue;
                 }
                 let key = key_of(&m, operands[1], &operands[2..]);
-                if must_write.contains(&key) {
-                    if let Some(dead) = dead_out.as_deref_mut() {
-                        dead.push(op);
+                // (a size that is not known neither is covered nor covers)
+                let Some(size) = stored_size(module, ctx, op) else { continue };
+                match must_write.get(&key) {
+                    Some(&over) if over >= size => {
+                        if let Some(dead) = dead_out.as_deref_mut() {
+                            dead.push(op);
+                        }
                     }
-                } else {
-                    must_write.insert(key);
+                    _ => {
+                        must_write.insert(key, size);
+                    }
                 }
             }
             "memref.load" | "llvm.load" if !operands.is_empty() => {
@@ -676,15 +695,15 @@ fn transfer_block_backward(
                     continue;
                 }
                 let key = key_of(&m, operands[0], &operands[1..]);
-                must_write.retain(|k| !alias.may_alias(k, &key));
+                must_write.retain(|k, _| !alias.may_alias(k, &key));
             }
             "memref.copy" if operands.len() == 2 => {
                 let src = Key(operands[0], Vec::new());
-                must_write.retain(|k| !alias.may_alias_buffer(k, &src));
+                must_write.retain(|k, _| !alias.may_alias_buffer(k, &src));
             }
             // through a value or by name, a call reads only what it can reach
             "func.call" | "func.call_indirect" => {
-                must_write.retain(|k| call_cannot_read(&alias, alias.root(k.0), &operands));
+                must_write.retain(|k, _| call_cannot_read(&alias, alias.root(k.0), &operands));
             }
             _ => {
                 let terminator = d.flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH);
@@ -1222,7 +1241,8 @@ fn block(
                         read: false,
                     },
                 ));
-                if let Some(old) = earlier.filter(|_| edit) {
+                let size = stored_size(ed.module(), ctx, op);
+                if let Some(old) = earlier.filter(|&old| edit && size.is_some_and(|new| stored_size(ed.module(), ctx, old).is_some_and(|o| new >= o))) {
                     ed.erase_op(old);
                     dead += 1;
                 }
@@ -1462,6 +1482,28 @@ mod tests {
             func.call @mystery(%m) : (memref<4xi32>) -> ()\n memref.store %y, %m[%i] : memref<4xi32>\n func.return\n}}"
         ));
         assert_eq!(count(&text, "memref.store"), 2, "{text}");
+    }
+
+    #[test]
+    fn a_smaller_store_to_the_same_address_does_not_make_a_larger_one_dead() {
+        // the second store writes the first 4 bytes of what the first wrote: the other 4 are still the first's
+        let ty = "struct<a: i32, b: i32>";
+        let same_block = format!(
+            "func.func @f(%p: !llvm.ptr, %s: {ty}, %x: i32) {{\n llvm.store %s, %p : {ty}, !llvm.ptr\n llvm.store %x, %p : i32, !llvm.ptr\n func.return\n}}"
+        );
+        let text = after(&same_block);
+        assert_eq!(count(&text, "llvm.store"), 2, "{text}");
+        let across = format!(
+            "func.func @f(%p: !llvm.ptr, %s: {ty}, %x: i32) {{\n llvm.store %s, %p : {ty}, !llvm.ptr\n cf.br ^next\n^next:\n llvm.store %x, %p : i32, !llvm.ptr\n func.return\n}}"
+        );
+        let text = after(&across);
+        assert_eq!(count(&text, "llvm.store"), 2, "{text}");
+        // the other way round the smaller one is wholly written over
+        let larger = format!(
+            "func.func @f(%p: !llvm.ptr, %s: {ty}, %x: i32) {{\n llvm.store %x, %p : i32, !llvm.ptr\n llvm.store %s, %p : {ty}, !llvm.ptr\n func.return\n}}"
+        );
+        let text = after(&larger);
+        assert_eq!(count(&text, "llvm.store"), 1, "{text}");
     }
 
     #[test]

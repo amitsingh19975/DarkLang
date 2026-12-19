@@ -199,3 +199,33 @@ main :: fn() -> i32 {
 ");
     assert!(out.starts_with("3\n"), "{out}");
 }
+
+/// A value a context assignment borrows lives to the end of its block: every call reads the context without naming it. The arena was
+/// dropped right after `context.allocator = arena.asDyn(..)` in a function with a `return`, and what ran next used freed memory.
+#[test]
+fn what_the_context_is_given_is_not_dropped_before_the_block_ends() {
+    let source = "
+use std.core.base
+use std.core.ops
+use std.allocator.{ Allocator }
+use std.arena.{ Arena }
+use std.context.{ context }
+use std.io.{ println }
+
+main :: fn() -> i32 {
+    arena := Arena.new()
+    context.allocator = arena.asDyn(Allocator)
+    println(f\"{1i64}\")
+    println(\"done\")
+    return 0
+}
+";
+    let release = dark_with(source, &["--release"]);
+    assert!(release.starts_with("1\ndone\n"), "{release}");
+    // the drop comes after the last call that runs under the arena
+    let ir = dark_with(source, &["--dump-ir"]);
+    let main = &ir[ir.find("func.func @\"main").expect("main")..];
+    let main = &main[..main.find("\n}").expect("end of main")];
+    let dropped = main.find("drop_glue").expect("the arena is dropped");
+    assert!(dropped > main.rfind("@\"println").expect("println"), "{main}");
+}

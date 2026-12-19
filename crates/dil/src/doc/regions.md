@@ -123,6 +123,14 @@ is `allocator.isSend() && isSync()`, a read of one vtable word, so when the comp
 constant: `true` removes it, `false` is a compile-time error at the spawn. That needs the handle to be visible to forwarding (section 6: a
 context is restored at scope end, so calls do not change it). A handle whose type is erased (a `Dyn` parameter) keeps the runtime check.
 
+**A thread that uses neither allocator asks nothing of them (built).** `passes/thread_checks.rs` looks at the thread code a
+`spawns_thread` function starts: whether anything reads `context.allocator` / `tempAllocator`. An indirect or `Dyn` call that is given the
+context counts as using both; `@semantics(no_allocator)` (on `cleanupThreadLocals`) is a library's promise that it uses neither. The answer
+feeds E366, and `drop-unused-thread-checks` removes the `pre` of an unused handle (the assert, or the assume without safety checks) in the
+pipelines of the VM, the optimizer and native code. In practice a thread of plain computation qualifies; a formatted `println` does not.
+
+**What the context borrows lives to the end of its block**, a `return` included (`desugar/drops.rs`, `context_pinned`).
+
 **Async.**
 - A coroutine moved between threads needs its frame `Send`, by the same rule. A `spawnLocal` on a single-threaded executor skips it.
 - A coroutine frame is allocated from `context.allocator` and holds that `Dyn`, so a future cannot outlive a local arena it was made under

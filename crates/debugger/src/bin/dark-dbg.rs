@@ -72,6 +72,7 @@ fn job() -> Result<Job, String> {
         .map(|a| parse_value(&a))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Job {
+        optimized: false,
         file,
         imports: Vec::new(),
         function,

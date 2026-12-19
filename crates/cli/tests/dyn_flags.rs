@@ -89,7 +89,10 @@ Holder :: struct { a: Dyn(Allocator) }
 
 under :: fn(h: Holder) {
     context.allocator = h.a
-    g := thread.spawn { 1i64 }
+    g := thread.spawn {
+        _ = (context.allocator, context.tempAllocator)
+        1i64
+    }
     println(f\"{g.join()}\")
 }
 
@@ -107,7 +110,7 @@ const JOIN: &str = "        println(f\"{g.join()}\")";
 fn a_thread_is_not_started_with_a_context_allocator_it_cannot_share() {
     let run = |body: &str| dark(&SPAWN.replace("%BODY%", &body.replace("%JOIN%", JOIN)));
     let arena = "context.allocator = arena.asDyn(Allocator)";
-    let spawn = "g := thread.spawn { 1i64 }\n%JOIN%";
+    let spawn = "g := thread.spawn { _ = (context.allocator, context.tempAllocator)\n 1i64 }\n%JOIN%";
     // seen while compiling: assigned in this function, before the call or around it
     let straight = run(&format!("    {arena}\n    {spawn}"));
     assert!(straight.contains("E366"), "{straight}");
@@ -214,7 +217,10 @@ use std.io.{ println }
 thread :: use std.thread
 
 helper :: fn() {
-    g := thread.spawn { 1i64 }
+    g := thread.spawn {
+        _ = (context.allocator, context.tempAllocator)
+        1i64
+    }
     println(f\"{g.join()}\")
 }
 outer :: fn() { helper() }
@@ -273,4 +279,22 @@ fn a_function_that_starts_a_thread_asks_it_of_its_callers() {
             });
         }
     });
+}
+
+/// A thread that uses neither of its caller's allocators asks nothing of them; `println` of a formatted string and a `Vec` do.
+#[test]
+fn a_thread_that_does_not_allocate_takes_any_context() {
+    let source = |set: &str, body: &str| {
+        CARRIED
+            .replace("thread.spawn {\n        _ = (context.allocator, context.tempAllocator)\n        1i64\n    }", &format!("thread.spawn {{ {body} }}"))
+            .replace("%BODY%", &format!("    {set}\n    helper()"))
+    };
+    let arena = "context.allocator = arena.asDyn(Allocator)";
+    let scratch = "context.tempAllocator = arena.asDyn(TempAllocator)";
+    for set in [arena, scratch] {
+        let pure = dark(&source(set, "40i64 + 2i64"));
+        assert!(pure.starts_with("42\n"), "{set}: {pure}");
+    }
+    let formats = dark(&source(scratch, "println(f\"hi {1i64}\")\n        1i64"));
+    assert!(formats.contains("E366"), "{formats}");
 }

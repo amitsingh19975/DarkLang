@@ -401,6 +401,7 @@ tlsHead: usize = 0usize
 ///
 /// Called automatically when any thread spawned via [`spawn`] / [`spawnWith`] / [`Scope.spawn`]
 /// exits. May also be called explicitly on the main thread before process exit.
+@semantics(no_allocator)
 cleanupThreadLocals :: fn() {
     headAddr := tlsHead
     tlsHead = 0usize

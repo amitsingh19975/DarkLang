@@ -13,17 +13,16 @@
 
 use super::*;
 use crate::parser::{
-    analysis::DominanceInfo, dialects::llvm::memory::global_data, ir::value::ValueDef, passes::devirt::gep_const_byte_offset,
+    analysis::DominanceInfo, dialects::llvm::memory::global_data, ir::value::ValueDef, passes::{
+        devirt::gep_const_byte_offset,
+        thread_checks::{HANDLES, Threads},
+    },
 };
 use dark_lang_common::value_store::IdentifierId;
 
 /// The vtable header word with the thread-safety bits, and the bits (the front end's `VTABLE_SLOT_FLAGS`, `VTABLE_FLAG_SEND | _SYNC`).
 const FLAGS_WORD: usize = 3;
 const SEND_AND_SYNC: u8 = 0b11;
-
-/// The allocators a thread is handed with the context: each one's name in `Context` and its byte offset there (`allocator` is first, and a
-/// `Dyn` is two pointers).
-const HANDLES: [(&str, usize); 2] = [("allocator", 0), ("tempAllocator", 16)];
 
 /// What a function asks of its caller for the threads it starts, itself or through what it calls.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -266,7 +265,8 @@ impl Checks<'_> {
         let mut needs = Needs::default();
         let mut wrong = Vec::new();
         if self.is_boundary(f) {
-            needs.context = [true; 2];
+            // only the allocators its thread code uses
+            needs.context = Threads::new(self.module, self.ctx).uses(f);
             return (needs, wrong);
         }
         let module = self.module;

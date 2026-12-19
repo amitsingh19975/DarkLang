@@ -202,6 +202,8 @@ pub struct Job {
     pub function: String,
     pub args: Vec<Value>,
     pub mode: Mode,
+    /// The module was checked and then optimized (a release build), so loading it does not check its ownership again.
+    pub optimized: bool,
     /// The LLVM optimization level of native code (0 to 3).
     pub level: u8,
     pub ulps: u64,
@@ -354,6 +356,11 @@ pub fn run_source_with(source: String, job: Job, format: PanicFormat) -> Result<
     run_job_source(source, job)
 }
 
+/// Loads `built` into `vm`, as what `job` says it is.
+fn load(vm: &Vm, built: &dark_lang_dil::builder::Built, job: &Job) -> Result<(), String> {
+    if job.optimized { vm.add_optimized_named(built, &job.file) } else { vm.add_built_named(built, &job.file) }.map(drop)
+}
+
 /// Runs a pre-built in-memory DIL module directly through the VM / tiered JIT runner without
 /// serializing to text and re-parsing. Falls back to text only for `--native`, `--diff`, and `--debug`.
 pub fn run_built_with(
@@ -381,13 +388,14 @@ pub fn run_built_with(
                 job.level,
                 job.eager,
                 job.memory,
+                job.optimized,
             );
         }
         let vm = Vm::new();
         job.memory.apply(&vm);
         host_functions(&vm)?;
         install_assembler(&vm, None);
-        vm.add_built_named(&built, &job.file)?;
+        load(&vm, &built, &job)?;
         let result = vm.call_traced(&job.function, &job.args).map_err(|e| {
             vm.set_leak_report(false);
             stopped(&vm, &e)
@@ -401,7 +409,7 @@ pub fn run_built_with(
         vm.set_leak_report(false);
         host_functions(&vm)?;
         install_assembler(&vm, None);
-        vm.add_built_named(&built, &job.file)?;
+        load(&vm, &built, &job)?;
         drop(built);
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();
@@ -427,7 +435,7 @@ pub fn run_built_with(
         // Load the in-memory `Built` directly so front-end `.dk` `SourceRegistry` / `Loc::Source`
         // spans stay intact (serializing to DIL text would strip front-end source locations).
         let text_for_jit = built.text();
-        vm.add_built_named(&built, &job.file)?;
+        load(&vm, &built, &job)?;
         drop(built);
         let debugger = crate::Debugger::attach(&vm)?;
         let is_dk = job.file.ends_with(".dk");
@@ -501,6 +509,7 @@ fn run_job_source(source: String, job: Job) -> Result<(), Failure> {
     let Job {
         file,
         imports: _,
+        optimized: _,
         function,
         args: values,
         mode,
@@ -791,6 +800,7 @@ fn run_tiered_built(
     level: u8,
     eager: bool,
     memory: MemoryMode,
+    optimized: bool,
 ) -> Result<(), Failure> {
     use std::sync::Arc;
     let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
@@ -798,7 +808,7 @@ fn run_tiered_built(
     memory.apply(&vm);
     host_functions(&vm)?;
     install_assembler(&vm, None);
-    vm.add_built_named(&built, file)?;
+    if optimized { vm.add_optimized_named(&built, file)? } else { vm.add_built_named(&built, file)? };
     let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(
         runtime,
         &built,

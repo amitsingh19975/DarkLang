@@ -59,7 +59,7 @@ use crate::{
             module::Module,
         },
         pass::{PassManager, PassRegistry, Pipeline},
-        passes::{VM_CHECKS, VM_LOWER, register_standard},
+        passes::{VM_CHECKS, VM_CHECKS_OPTIMIZED, VM_LOWER, register_standard},
     },
 };
 
@@ -1448,6 +1448,12 @@ impl Vm {
         self.add_module(built.ctx.clone(), built.module.clone(), name)
     }
 
+    /// [`Vm::add_built_named`] for a module the caller checked and then optimized: its ownership is not checked again (see
+    /// [`VM_CHECKS_OPTIMIZED`]).
+    pub fn add_optimized_named(&self, built: &crate::builder::Built, name: &str) -> Result<Vec<String>, String> {
+        self.add_module_checked_by(built.ctx.clone(), built.module.clone(), name, VM_CHECKS_OPTIMIZED)
+    }
+
     /// Fast path for loading frontend-lowered comptime functions into the session VM: skips `O(M^2)` symbol
     /// export, redundant frontend-verified `VM_CHECKS`, and libffi C trampoline stub allocation (closures and
     /// vtables still resolve lazily via [`Self::fn_pointer`]).
@@ -1675,12 +1681,22 @@ impl Vm {
     pub fn add_module(
         &self,
         ctx: Arc<Context>,
+        module: Module,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
+        self.add_module_checked_by(ctx, module, name, VM_CHECKS)
+    }
+
+    fn add_module_checked_by(
+        &self,
+        ctx: Arc<Context>,
         mut module: Module,
         name: &str,
+        checks: &str,
     ) -> Result<Vec<String>, String> {
         module.target = host_target().clone();
         module.export_symbols(self.exported_symbols().iter().map(|(n, s)| (n.as_str(), s.clone())));
-        standard_checks(&ctx, &mut module, VM_CHECKS)?;
+        standard_checks(&ctx, &mut module, checks)?;
         self.add_checked(ctx, module, name)
     }
 

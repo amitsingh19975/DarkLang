@@ -202,6 +202,8 @@ pub(super) fn insert_last_use_drops(
         param_to_idx,
         local_deps: vec![TargetSet::empty(n); num_locals],
         pinned: TargetSet::empty(n),
+        pinned_open: TargetSet::empty(n),
+        context_pinned: TargetSet::empty(n),
         exits: FastMap::default(),
     };
 
@@ -245,6 +247,13 @@ struct DropPass<'a> {
     /// Owned targets whose raw address/derived pointer escapes into opaque memory (`#ir`, deref store,
     /// `KeyPathSet`, or outer param): kept live until the end of their declaring block.
     pinned: TargetSet,
+    /// The pinned targets that the context borrows: every call reads it without naming them.
+    context_pinned: TargetSet,
+    /// Those of the blocks being walked: a `return` inside them keeps them alive, and drops them as it leaves.
+    ///
+    /// (Other pinned targets are dropped at their last use before a `return`, as ever: the library counts on that for guards whose
+    /// address is taken.)
+    pinned_open: TargetSet,
     /// Active `LoopId` -> `(break_live_after, continue_live_after)`.
     exits: FastMap<LoopId, (TargetSet, TargetSet)>,
 }
@@ -554,6 +563,23 @@ impl<'a> DropPass<'a> {
         self.collect_uses_and_moves(id, out, &mut dummy_moves, &mut dummy_cf);
     }
 
+    /// Pins `srcs` as what the context borrows; true when that is news.
+    fn pin_for_context(&mut self, srcs: &TargetSet) -> bool {
+        let pinned = self.pinned.union_with(srcs);
+        self.context_pinned.union_with(srcs) || pinned
+    }
+
+    /// Whether the place `e` computes is a `Context` (or the pointer to one).
+    fn is_context_expr(&self, e: CoreId) -> bool {
+        let ty = self.body.node(e).ty;
+        self.s.context_types().is_some_and(|(context, pointer)| ty == context || ty == pointer)
+    }
+
+    /// Whether `local` is a `Context`: the one a block that assigns `context` has of its own.
+    fn is_context_local(&self, local: LocalId) -> bool {
+        self.s.context_types().is_some_and(|(context, _)| self.body.local(local).ty == context)
+    }
+
     /// Fixed-point propagation of borrow/pointer/view/closure dependencies across locals.
     /// Pre-collects only dependency-bearing node indices once by reference (zero `Kind` cloning).
     fn build_deps(&mut self) {
@@ -599,6 +625,9 @@ impl<'a> DropPass<'a> {
                         if self.local_deps[local.0 as usize].union_with(&srcs) {
                             changed = true;
                         }
+                        if self.is_context_local(local) && self.pin_for_context(&srcs) {
+                            changed = true;
+                        }
                     }
                     Kind::Assign { place, value } => {
                         let (place, value) = (*place, *value);
@@ -607,6 +636,10 @@ impl<'a> DropPass<'a> {
                         if !srcs.is_empty() {
                             match place.root {
                                 Root::Local(l) => {
+                                    // every call reads the context without naming it: what it is given lives as long as its block
+                                    if self.is_context_local(l) && self.pin_for_context(&srcs) {
+                                        changed = true;
+                                    }
                                     if self.is_borrow_carrying_ty(self.body.local(l).ty) {
                                         if let Some(self_idx) = self.local_idx(l) {
                                             srcs.remove(self_idx);
@@ -617,6 +650,11 @@ impl<'a> DropPass<'a> {
                                     }
                                 }
                                 Root::Param(_) | Root::Global(_) | Root::Expr(_) => {
+                                    // `context.allocator = a.asDyn(..)` writes through the context pointer
+                                    let context = matches!(place.root, Root::Expr(e) if self.is_context_expr(e));
+                                    if context && self.pin_for_context(&srcs) {
+                                        changed = true;
+                                    }
                                     if self.pinned.union_with(&srcs) {
                                         changed = true;
                                     }
@@ -1603,9 +1641,19 @@ impl<'a> DropPass<'a> {
             Kind::Unreachable => (id, TargetSet::empty(self.n), true),
 
             Kind::Return(val) => {
-                let empty = TargetSet::empty(self.n);
+                // a pinned value outlives its last use: it lives to here, and is dropped before the function is left
+                let empty = self.pinned_open.clone();
                 let Some(v) = val else {
-                    return (id, empty, false);
+                    if empty.is_empty() {
+                        return (id, empty, false);
+                    }
+                    let unit = self.unit();
+                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                    self.emit_drops(&empty, at, &mut stmts);
+                    stmts.push(self.push_node(Kind::Return(None), unit, at));
+                    let range = self.push_items(&stmts);
+                    let blk = self.push_node(Kind::Block { stmts: range, value: None }, unit, at);
+                    return (blk, empty, false);
                 };
                 if self.is_control_flow(v) {
                     let (v2, v_live, _) = self.process_node(v, &empty, false);
@@ -1618,6 +1666,7 @@ impl<'a> DropPass<'a> {
                 let mut v_moves = TargetSet::empty(self.n);
                 let mut has_cf = false;
                 self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves, &mut has_cf);
+                v_uses.union_with(&empty);
                 if has_cf {
                     self.process_nested_in_flat(v, &v_uses);
                 }
@@ -1986,6 +2035,15 @@ impl<'a> DropPass<'a> {
                 }
                 let pinned_dying = pinned_here.diff(live_after);
                 let mut live = live_after.union(&pinned_dying);
+                let pinned_outer = self.pinned_open.clone();
+                for &st in &orig_stmts {
+                    if let Kind::Let { local, .. } = self.body.node(st).kind
+                        && let Some(idx) = self.local_idx(local)
+                        && self.context_pinned.contains(idx)
+                    {
+                        self.pinned_open.insert(idx);
+                    }
+                }
 
                 // Process trailing block value first (backwards!).
                 let mut new_value = value;
@@ -2210,6 +2268,7 @@ impl<'a> DropPass<'a> {
                     }
                 }
 
+                self.pinned_open = pinned_outer;
                 if stmts_changed || new_value != value {
                     let new_range = if stmts_changed {
                         rev_stmts.reverse();
