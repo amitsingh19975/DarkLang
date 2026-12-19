@@ -126,3 +126,15 @@ fn a_thread_resets_its_own_allocator_through_dyn() {
         (run("", "s.launch { context.tempAllocator.reset() }", ""), "E369"),
     ]);
 }
+
+/// An arena's own `reset` ends what it handed out, as the one through `TempAllocator` does: the same arena by either name is
+/// not reset while a task runs on it.
+#[test]
+fn an_arena_is_not_reset_by_its_own_name_while_a_task_runs_on_it() {
+    let program = |reset: &str| {
+        format!(
+            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            context.tempAllocator = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            {reset}\n        }}\n    }}"
+        )
+    };
+    each(&[(program("local.reset()"), "E369"), (program("context.tempAllocator.reset()"), "E369")]);
+}

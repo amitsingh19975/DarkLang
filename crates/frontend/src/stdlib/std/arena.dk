@@ -122,6 +122,7 @@ extend Arena {
     }
 
     /// Resets the arena to empty in O(1) while retaining allocated backing chunks for zero-syscall reuse.
+    @loans(end)
     reset :: fn(inout self) {
         i: usize = 0usize
         while i < self.chunks.len() {
@@ -330,6 +331,7 @@ extend FixedBufferArena {
     }
 
     /// Resets the cursor to 0 in O(1).
+    @loans(end)
     @inline
     reset :: fn(inout self) {
         self.used = 0usize
