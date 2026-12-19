@@ -27,8 +27,8 @@ const STEPS: usize = 8;
 const MANY: usize = 32;
 
 const TAKE: u8 = 1;
-const END: u8 = 2;
-const DIVIDE: u8 = 4;
+pub(crate) const END: u8 = 2;
+pub(crate) const DIVIDE: u8 = 4;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Root {
@@ -95,7 +95,8 @@ fn add(into: &mut Names, from: &Names) -> bool {
 /// What is known of a function, in its own names.
 #[derive(Clone, Default, PartialEq)]
 struct Summary {
-    effects: BTreeMap<Name, u8>,
+    /// What is done to each, and an op that does it.
+    effects: BTreeMap<Name, (u8, OpId)>,
     /// What it hands back points to.
     returns: Names,
 }
@@ -294,7 +295,7 @@ impl Naming<'_, '_> {
     }
 
     /// The effects of the call `op` on allocators, in the names of `f`.
-    fn effects(&self, f: &Function<'_, '_>, op: OpId) -> Vec<(Name, u8)> {
+    fn effects(&self, f: &Function<'_, '_>, op: OpId) -> Vec<(Name, u8, OpId)> {
         if !matches!(self.name(op), "func.call" | "func.call_indirect" | "dyn.call") {
             return Vec::new();
         }
@@ -304,7 +305,7 @@ impl Naming<'_, '_> {
         let receiver = self.module.op(op).operands.first().map(|u| u.value);
         let mut on_receiver = |effect: u8| {
             let Some(v) = receiver.filter(|&v| self.threads.context_argument(op) != Some(v)) else { return };
-            found.extend(Self::of(f, v).into_iter().map(|n| (n, effect)));
+            found.extend(Self::of(f, v).into_iter().map(|n| (n, effect, op)));
         };
         if self.name(op) == "dyn.call" {
             if self.threads.attr(op, "loans").is_some_and(|a| self.targets.is_text(a, "end")) {
@@ -326,29 +327,38 @@ impl Naming<'_, '_> {
             }
         }
         for t in called {
-            for (name, &effect) in self.summaries.get(&t).into_iter().flat_map(|s| &s.effects) {
+            for (name, &(effect, site)) in self.summaries.get(&t).into_iter().flat_map(|s| &s.effects) {
                 // what the callee made for itself ends with it
                 if matches!(name.root, Root::Made(_)) {
                     continue;
                 }
-                found.extend(self.substitute(f, op, skip, name).into_iter().map(|n| (n, effect)));
+                found.extend(self.substitute(f, op, skip, name).into_iter().map(|n| (n, effect, site)));
             }
         }
         found
     }
 }
 
-/// Each function's effects, by name.
+/// Each function's effects, by name, for `explain-places`.
 pub(crate) fn infer(module: &Module, ctx: &Context) -> AHashMap<OpId, BTreeMap<Name, u8>> {
     let threads = Threads::new(module, ctx);
-    let targets = Targets::new(module, ctx, &threads);
-    let mut naming = Naming { module, ctx, threads: &threads, targets, summaries: AHashMap::new() };
+    summarize(module, ctx, &threads)
+        .into_iter()
+        .map(|(f, s)| (f, s.into_iter().map(|(name, (effect, _))| (name, effect)).collect::<BTreeMap<_, _>>()))
+        .filter(|(_, e)| !e.is_empty())
+        .collect()
+}
+
+/// What each function does to allocators, and an op that does it.
+pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -> AHashMap<OpId, BTreeMap<Name, (u8, OpId)>> {
+    let targets = Targets::new(module, ctx, threads);
+    let mut naming = Naming { module, ctx, threads, targets, summaries: AHashMap::new() };
     let mut functions: Vec<Function> = threads
         .functions()
         .filter_map(|op| {
             let entry = module.op(op).regions.first().and_then(|&r| module.region(r).blocks.first().copied())?;
             let params = module.block(entry).args.to_vec();
-            let objects = Objects::of(&threads, module, op);
+            let objects = Objects::of(threads, module, op);
             let mut f = Function { op, objects, params, values: AHashMap::new(), memory: AHashMap::new() };
             for (i, &p) in f.params.iter().enumerate() {
                 if f.objects.incoming != Some(p) && naming.points(p) {
@@ -381,8 +391,8 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> AHashMap<OpId, BTreeMap<N
                     }
                     _ => {}
                 }
-                for (name, effect) in naming.effects(f, op) {
-                    *summary.effects.entry(name).or_default() |= effect;
+                for (name, effect, site) in naming.effects(f, op) {
+                    summary.effects.entry(name).or_insert((0, site)).0 |= effect;
                 }
             }
             if naming.summaries.get(&f.op) != Some(&summary) {
@@ -394,7 +404,7 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> AHashMap<OpId, BTreeMap<N
             break;
         }
     }
-    naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).filter(|(_, e)| !e.is_empty()).collect()
+    naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect()
 }
 
 /// `end(context.temp) take(param(0).8.*)`, sorted by name.

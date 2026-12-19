@@ -32,7 +32,7 @@ use crate::parser::{
         walk::ops_under,
     },
     pass::{Effect, Pass, PassCx, PassLoc, PassResult},
-    passes::{forward_context::Objects, threads::Threads},
+    passes::{forward_context::Objects, place_names, threads::Threads},
     report as rep,
     rewrite::Matchers,
 };
@@ -816,6 +816,8 @@ impl<'t, 'a> Tree<'t, 'a> {
     /// running one was handed.
     fn order_findings(&self, in_scratch: &AHashSet<OpId>) -> Vec<Finding> {
         let mut found = Vec::new();
+        // worked out once, when something starts a task or a thread
+        let mut named = None;
         for func in self.threads.functions() {
             let Some(function) = self.funcs.get(&func) else { continue };
             if self.region_of(func).is_some() {
@@ -839,23 +841,34 @@ impl<'t, 'a> Tree<'t, 'a> {
                 if escapes {
                     found.push(Finding { func, call, field: "", why: Why::ScratchResult, given: call });
                 }
-                // inside the task: what it resets must be its own
+                // inside the task: what it resets or divides must be its own
                 for &spawn in targets.iter().filter(|&&t| self.region_of(t).is_some()) {
-                    let entries = self.threads.entries(call, spawn);
+                    let task = self.region_of(spawn) == Some(Region::Unordered);
+                    let mut entries = self.threads.handed(call);
+                    if entries.is_empty() {
+                        entries = self.threads.entries(call, spawn);
+                    }
                     let inside: AHashSet<OpId> = entries.iter().flat_map(|&e| self.reached(e)).collect();
-                    // A thread's default scratch memory is always its own, and so is what an allocator of no size hands out:
-                    // it has no `self`, so the context stands first. (A task may run at once, on its starter's.)
-                    let own = |op: OpId| {
-                        self.region_of(spawn) == Some(Region::Parallel)
-                            && self.module.op(op).operands.first().is_some_and(|u| self.threads.context_argument(op) == Some(u.value))
+                    // whether what the task's context holds there was made within it (the default one is each one's own)
+                    let own = |entry: OpId, which: usize, resets: bool| {
+                        let Some(node) = self.incoming.get(&entry).map(|n| &n[which]) else { return true };
+                        // (a task may run at once, on its starter's scratch memory: it does not reset even the default)
+                        node.unknown.is_none()
+                            && !(task && resets && node.objects.is_empty())
+                            && node.objects.iter().all(|&o| o != ELSEWHERE && self.owner(o).is_some_and(|f| inside.contains(&f)))
                     };
-                    let foreign = entries.iter().flat_map(|&e| self.invalidations_from(e)).find(|&(g, op)| {
-                        !own(op) && self.ended(g, op)
-                            .is_none_or(|ended| {
-                                ended.iter().any(|&o| o == ELSEWHERE || self.owner(o).is_none_or(|f| !inside.contains(&f)))
-                            })
+                    let named = named.get_or_insert_with(|| place_names::summarize(self.module, self.ctx, self.threads));
+                    let foreign = entries.iter().find_map(|&e| {
+                        named.get(&e).into_iter().flatten().find(|(name, (effect, _))| {
+                            effect & (place_names::END | place_names::DIVIDE) != 0
+                                && match name.root {
+                                    place_names::Root::Made(_) => false,
+                                    place_names::Root::Context(which) => !own(e, which, effect & place_names::END != 0),
+                                    _ => true,
+                                }
+                        })
                     });
-                    if let Some((_, op)) = foreign {
+                    if let Some((_, &(_, op))) = foreign {
                         found.push(Finding { func, call, field: "", why: Why::ResetInTask, given: op });
                     }
                 }
