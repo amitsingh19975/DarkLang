@@ -14,7 +14,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ahash::AHashMap;
-use dark_lang_adt::arena::ArenaKey as _;
 
 use crate::parser::{
     ir::{
@@ -46,8 +45,8 @@ pub(crate) enum Root {
     /// An allocator of the context: 0 the default one, 1 the temporary one.
     Context(usize),
     Global(String),
-    /// A local slot, or what a call made: its op's index.
-    Made(u32),
+    /// A local slot, or what a call made: its op.
+    Made(OpId),
     Unknown,
 }
 
@@ -163,7 +162,7 @@ struct Function<'t, 'a> {
     params: Vec<ValueId>,
     values: AHashMap<ValueId, Held>,
     /// What was put in each local slot, by the slot and the path into it.
-    memory: AHashMap<(u32, Vec<Step>), Names>,
+    memory: AHashMap<(OpId, Vec<Step>), Names>,
 }
 
 struct Naming<'t, 'a> {
@@ -290,7 +289,7 @@ impl Naming<'_, '_> {
             Root::Context(which) => self.passed_context(f, op, which),
             Root::Global(_) | Root::Unknown => Names::from([Name::of(name.root.clone())]),
             // what the callee made is, outside it, what the call made
-            Root::Made(_) => return Names::from([Name::of(Root::Made(op.index()))]),
+            Root::Made(_) => return Names::from([Name::of(Root::Made(op))]),
         };
         for &step in path {
             names = match step {
@@ -362,7 +361,7 @@ impl Naming<'_, '_> {
             }
             let result = d.results.first().map(|r| r.0);
             let held: Held = match self.name(op) {
-                "llvm.alloca" => Held::from([(0, Name::of(Root::Made(op.index())))]),
+                "llvm.alloca" => Held::from([(0, Name::of(Root::Made(op)))]),
                 "llvm.mlir.addressof" => match self.threads.attr(op, "global_name") {
                     Some(AttrValue::SymbolRef(path, _)) => match self.threads.resolve(op, path) {
                         // constant data is no allocator: a handle's vtable would otherwise name what the handle is on
@@ -462,7 +461,7 @@ impl Naming<'_, '_> {
                             continue;
                         }
                         if self.threads.says(t, "opens_region") {
-                            held.insert((0, Name::of(Root::Made(op.index()))));
+                            held.insert((0, Name::of(Root::Made(op))));
                             continue;
                         }
                         for (offset, name) in self.summaries.get(&t).into_iter().flat_map(|s| &s.returns) {
@@ -569,6 +568,8 @@ pub(crate) struct Inferred {
     pub functions: AHashMap<OpId, BTreeMap<Name, (u8, OpId)>>,
     /// For each call, the operands it takes from, ends or divides.
     pub calls: AHashMap<OpId, Vec<usize>>,
+    /// For each call, what it ends or divides, in the names of the function it is in.
+    pub at: AHashMap<OpId, Vec<(Name, OpId)>>,
 }
 
 impl Inferred {
@@ -665,13 +666,22 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             break;
         }
     }
-    let calls = functions
-        .iter()
-        .flat_map(|f| f.objects.ops.iter().map(move |&op| (f, op)))
-        .map(|(f, op)| (op, naming.effects(f, op).1))
-        .filter(|(_, operands)| !operands.is_empty())
-        .collect();
-    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), calls }
+    let mut calls = AHashMap::new();
+    let mut at = AHashMap::new();
+    for f in &functions {
+        for &op in &f.objects.ops {
+            let (effects, operands) = naming.effects(f, op);
+            if !operands.is_empty() {
+                calls.insert(op, operands);
+            }
+            let ended: Vec<(Name, OpId)> =
+                effects.into_iter().filter(|e| e.1 & (END | DIVIDE) != 0).map(|(name, _, site)| (name, site)).collect();
+            if !ended.is_empty() {
+                at.insert(op, ended);
+            }
+        }
+    }
+    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), calls, at }
 }
 
 /// `end(context.temp) take(param(0).8.*)`, sorted by name.

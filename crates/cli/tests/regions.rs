@@ -138,3 +138,20 @@ fn an_arena_is_not_reset_by_its_own_name_while_a_task_runs_on_it() {
     };
     each(&[(program("local.reset()"), "E369"), (program("context.tempAllocator.reset()"), "E369")]);
 }
+
+/// A helper that resets what it is given is judged by what the caller gives it: the arena a task holds, or another.
+#[test]
+fn a_reset_in_a_helper_is_of_the_arena_the_caller_passes() {
+    let body = |passed: &str| {
+        format!(
+            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            other := Arena.new()\n            context.tempAllocator = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            wipe(inout {passed})\n        }}\n    }}"
+        )
+    };
+    let program = |passed: &str| {
+        PROGRAM.replace("work :: fn() {", "wipe :: fn(inout a: Arena) { a.reset() }\n\nwork :: fn() {").replace("%BODY%", &body(passed))
+    };
+    let held = dark(&program("local"));
+    assert!(held.contains("E369"), "{held}");
+    let other = dark(&program("other"));
+    assert!(other.starts_with("end\n"), "{other}");
+}

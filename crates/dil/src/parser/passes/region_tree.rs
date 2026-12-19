@@ -724,49 +724,34 @@ impl<'t, 'a> Tree<'t, 'a> {
         }
     }
 
-    /// Whether `op` opens a child region on an allocator: the child's end will rewind it. (`tempScope`'s own is told by the
-    /// call of `tempScope`, where the caller's context says which allocator that is.)
-    fn opens_child(&self, op: OpId) -> bool {
-        self.name(op) == "func.call"
-            && self.callee(op).is_some_and(|c| self.threads.says(c, "opens_region"))
-            && !self.owner(op).is_some_and(|f| self.threads.says(f, "rewinds_scratch"))
+    /// The allocators a name of `f` may be; `None` when it cannot be told. A region `tempScope` opens is its own to end, so
+    /// it is none of them (the indirect call of its body would otherwise hand that region to every closure like it).
+    fn allocators(&self, f: OpId, name: &place_infer::Name) -> Option<Vec<OpId>> {
+        let mut all = self.named_allocators(f, name)?;
+        all.retain(|&o| o == ELSEWHERE || !self.owner(o).is_some_and(|g| self.threads.says(g, "rewinds_scratch")));
+        Some(all)
     }
 
-    fn rewinds_scratch(&self, op: OpId) -> bool {
-        self.name(op) == "func.call" && self.callee(op).is_some_and(|c| self.threads.says(c, "rewinds_scratch"))
-    }
-
-    /// Whether `op` resets an allocator or will rewind it. The allocator is its first operand.
-    fn invalidates(&self, op: OpId) -> bool {
-        let ends = |a: Option<&AttrValue>| matches!(a, Some(AttrValue::Str(s, _)) if self.module.get_string(*s) == "end");
-        match self.name(op) {
-            "dyn.call" => ends(self.attr(op, "loans")),
-            "func.call" => self.callee(op).is_some_and(|c| ends(self.attr(c, "loans"))) || self.opens_child(op) || self.rewinds_scratch(op),
-            _ => false,
+    fn named_allocators(&self, f: OpId, name: &place_infer::Name) -> Option<Vec<OpId>> {
+        use place_infer::{Root, Step};
+        let whole = name.path.iter().all(|&s| s == Step::Handle);
+        match name.root {
+            // (one made here is its slot; what a call made is no one else's yet)
+            Root::Made(op) if self.name(op) == "llvm.alloca" => {
+                let empty = matches!(self.attr(op, "elem_type"), Some(AttrValue::Type(t, _)) if self.empty(*t, 0));
+                Some(if empty { Vec::new() } else { vec![op] })
+            }
+            Root::Made(_) => Some(Vec::new()),
+            Root::Context(which) if whole => match self.incoming.get(&f) {
+                Some(node) => node[which].unknown.is_none().then(|| node[which].objects.clone()),
+                None => Some(Vec::new()),
+            },
+            Root::Param(i) if whole => {
+                let facts = self.arguments.get(&(f, i))?;
+                facts.unknown.is_none().then(|| facts.objects.clone())
+            }
+            _ => None,
         }
-    }
-
-    /// The allocators the invalidation `op` of `f` ends loans of, when that can be told. A region `tempScope` opens is its
-    /// own to end and counts as scratch memory (the indirect call of its body would otherwise hand that region to every
-    /// closure like it).
-    fn ended(&self, f: OpId, op: OpId) -> Option<Vec<OpId>> {
-        let mut ended = self.ended_by(f, op)?;
-        ended.retain(|&o| o == ELSEWHERE || !self.owner(o).is_some_and(|g| self.threads.says(g, "rewinds_scratch")));
-        Some(ended)
-    }
-
-    fn ended_by(&self, f: OpId, op: OpId) -> Option<Vec<OpId>> {
-        if self.rewinds_scratch(op) {
-            let scratch = self.given(f, op)?[1].clone();
-            return scratch.unknown.is_none().then_some(scratch.objects);
-        }
-        let receiver = self.module.op(op).operands.first()?.value;
-        // `child()` is given the handle by its address, every other the allocator itself
-        if self.opens_child(op) {
-            let handle = self.read(Kind::Handle, f, receiver, op, &[], 0);
-            return handle.unknown.is_none().then_some(handle.objects);
-        }
-        self.objects_of(f, receiver, &[], 0)
     }
 
     /// The function `op` is in.
@@ -781,22 +766,6 @@ impl<'t, 'a> Tree<'t, 'a> {
                 return Some(op);
             }
         }
-    }
-
-    /// The invalidations in `f` and in what it reaches.
-    fn invalidations_from(&self, f: OpId) -> Vec<(OpId, OpId)> {
-        let mut found = Vec::new();
-        for g in self.reached(f) {
-            let Some(function) = self.funcs.get(&g) else { continue };
-            // a vtable's entry handing on what it was given is the `dyn.call` that reached it, which is counted where the
-            // allocator can be told; here it is only a pointer
-            let dispatched = self.slots.values().any(|entries| entries.contains(&g));
-            let forwards = |op: OpId| {
-                dispatched && self.module.op(op).operands.first().is_some_and(|u| Some(&u.value) == function.params.first())
-            };
-            found.extend(function.objects.ops.iter().filter(|&&op| self.invalidates(op) && !forwards(op)).map(|&op| (g, op)));
-        }
-        found
     }
 
     /// Whether `f` may return with a region it started still running: it starts one, or calls what does, and is not a scope.
@@ -857,9 +826,9 @@ impl<'t, 'a> Tree<'t, 'a> {
                             && !(task && resets && node.objects.is_empty())
                             && node.objects.iter().all(|&o| o != ELSEWHERE && self.owner(o).is_some_and(|f| inside.contains(&f)))
                     };
-                    let named = named.get_or_insert_with(|| place_infer::summarize(self.module, self.ctx, self.threads).functions);
+                    let named = named.get_or_insert_with(|| place_infer::summarize(self.module, self.ctx, self.threads));
                     let foreign = entries.iter().find_map(|&e| {
-                        named.get(&e).into_iter().flatten().find(|(name, (effect, _))| {
+                        named.functions.get(&e).into_iter().flatten().find(|(name, (effect, _))| {
                             effect & (place_infer::END | place_infer::DIVIDE) != 0
                                 && match name.root {
                                     place_infer::Root::Made(_) => false,
@@ -882,17 +851,18 @@ impl<'t, 'a> Tree<'t, 'a> {
                 if handed.is_empty() {
                     continue;
                 }
+                let named = named.get_or_insert_with(|| place_infer::summarize(self.module, self.ctx, self.threads));
                 for &later in &function.objects.ops {
-                    if later == call || !function.objects.may_come_before(call, later) {
+                    if later == call
+                        || !function.objects.may_come_before(call, later)
+                        || self.targets(later).0.into_iter().any(|t| self.region_of(t).is_some())
+                    {
                         continue;
                     }
-                    let direct = self.invalidates(later).then_some((func, later));
-                    let reached = self.targets(later).0.into_iter().filter(|&t| self.region_of(t).is_none());
-                    let shared = direct
-                        .into_iter()
-                        .chain(reached.flat_map(|t| self.invalidations_from(t)))
-                        .find(|&(g, op)| self.ended(g, op).is_none_or(|ended| ended.iter().any(|o| handed.contains(o))));
-                    if let Some((_, op)) = shared {
+                    let shared = named.at.get(&later).into_iter().flatten().find(|(name, _)| {
+                        self.allocators(func, name).is_none_or(|all| all.iter().any(|o| handed.contains(o)))
+                    });
+                    if let Some(&(_, op)) = shared {
                         found.push(Finding { func, call: later, field: "", why: Why::ResetWhileShared, given: op });
                         break;
                     }

@@ -791,7 +791,7 @@ impl ArenaKey for DefaultKey {
 macro_rules! new_arena_key {
     ($(#[$meta:meta])* $vis:vis struct $name:ident;) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
         $vis struct $name {
             index: u32,
             generation: u32,
