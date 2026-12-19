@@ -116,8 +116,8 @@ Error codes stay, chosen from which write failed, so messages remain specific.
 - Not modeled: branches and loops, function values, `Dyn` handles, `Send`, and a task's blocks across its suspensions.
 
 **On real IR** (`explain-places`, `passes/place_infer.rs`, a program using the standard containers): `take` is inferred from the bodies
-for every container method that grows (`push`, `insert`, `pushBack`, `pushFront`, `reserve`), with `@semantics(takes_from_self)` on the
-`Allocator` trait's `alloc` and `resize` as the only leaf. `pop`, `clear` and `truncate` are marked `invalidates_views` but take nothing: they write the container, which is a
+for every container method that grows (`push`, `insert`, `pushBack`, `pushFront`, `reserve`), with one kind of leaf, `takes_from_self`: a trait method shaped as an
+allocator's (`inout self` to a `move` block of bytes) has it without saying so, and one of another shape writes it. `pop`, `clear` and `truncate` are marked `invalidates_views` but take nothing: they write the container, which is a
 different access. Keeping an argument (`stores_arguments`) is not inferred: a container writes through a raw pointer. Only values that can point are followed, and
 only local slots remember what is stored.
 

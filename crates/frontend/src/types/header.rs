@@ -1996,7 +1996,8 @@ pub enum Semantics {
     StoresArguments,
     /// Its result is a region on `self`: until that ends, `self` may not be grown, reset or divided again.
     OpensRegion,
-    /// It takes memory from the allocator `self`: where what takes from an allocator is found from (`alloc`, `resize`).
+    /// It takes memory from the allocator `self`. A trait method shaped as an allocator's (`inout self` to a `move` block of
+    /// bytes) says it without the word; one that hands out memory in another shape writes it.
     TakesFromSelf,
     /// It takes from `context.tempAllocator` and gives it back before returning.
     RewindsScratch,
@@ -2470,7 +2471,10 @@ pub fn trait_method_facts(f: &mut Folder<'_>, tr: EntityId, name: IdentifierId) 
     // reading them again is for what they say: a mistake in them is the trait's, reported once there
     let mark = f.problems.len();
     let loans = if has_attrs { parse_fn_loans(f, file, attrs) } else { None };
-    let semantics = if has_attrs { parse_fn_semantics(f, file, attrs, &names) } else { SemanticsDecl::default() };
+    let mut semantics = if has_attrs { parse_fn_semantics(f, file, attrs, &names) } else { SemanticsDecl::default() };
+    if hands_out_a_block(f, file, func) && !semantics.kinds.contains(&Semantics::TakesFromSelf) {
+        semantics.kinds.push(Semantics::TakesFromSelf);
+    }
     let (pre, post) = parse_fn_conditions(f, file, func, &names);
     let contract = if has_attrs { parse_fn_contract(f, file, attrs, &names, true) } else { Contract::default() };
     f.problems.truncate(mark);
@@ -2478,7 +2482,25 @@ pub fn trait_method_facts(f: &mut Folder<'_>, tr: EntityId, name: IdentifierId) 
     (!facts.is_empty()).then_some(facts)
 }
 
-/// `own` with what the trait method this one implements says filled in for each group it leaves unwritten.
+/// Whether the requirement `func` is shaped as an allocator's: `inout self`, giving back a block of bytes that is the caller's
+/// (`-> move Option([]u8)`, `-> move ([]u8, bool)`). Such a method takes from `self` whether it says so or not.
+fn hands_out_a_block(f: &Folder<'_>, file: FileId, func: NodeId) -> bool {
+    let tree = f.tree(file);
+    let (params, result) = (tree.child(func, 1), tree.child(func, 2));
+    if tree.kind(params) != K::Params || mode_spec(f, file, result) != ModeSpec::Fixed(Mode::Move) {
+        return false;
+    }
+    let Some(first) = tree.nodes(params).next() else { return false };
+    let (c0, c1, name, _) = tree.children4(first);
+    let inout = [c0, c1].into_iter().any(|n| mode_spec(f, file, n) == ModeSpec::Fixed(Mode::Inout));
+    inout
+        && tree.kind(name) == K::Name
+        && f.ident(file, name).0 == f.s.common.self_
+        && crate::doc::render::node_text(f.tokens(file), tree, result).contains("[]u8")
+}
+
+/// `own` with what the trait method this one implements says: the words add up, and each other group is the trait's where
+/// the implementation leaves it unwritten.
 fn inherit_facts(f: &mut Folder<'_>, e: EntityId, own: MethodFacts) -> MethodFacts {
     let entity = f.s.entities.get(e);
     let (Some(owner), Some(name)) = (entity.owner, entity.name) else { return own };
@@ -2491,9 +2513,14 @@ fn inherit_facts(f: &mut Folder<'_>, e: EntityId, own: MethodFacts) -> MethodFac
         if out.loans.is_none() {
             out.loans = inherited.loans;
         }
-        if out.semantics == SemanticsDecl::default() {
-            out.semantics = inherited.semantics;
+        // the words add up: a word of the implementation's own takes none of the trait's away
+        for word in inherited.semantics.kinds {
+            if !out.semantics.kinds.contains(&word) {
+                out.semantics.kinds.push(word);
+            }
         }
+        out.semantics.check = out.semantics.check.take().or(inherited.semantics.check);
+        out.semantics.effects = out.semantics.effects.take().or(inherited.semantics.effects);
         if out.contract == Contract::default() {
             out.contract = inherited.contract;
         }

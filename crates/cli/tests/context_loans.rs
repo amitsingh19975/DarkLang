@@ -470,3 +470,35 @@ fn growth_needs_no_mark_to_be_seen() {
     let fine = run(&format!("{made}{close}"));
     assert!(fine.starts_with("0\n"), "{fine}");
 }
+
+/// Neither trait writes `takes_from_self`. `Pool.grab` is shaped as an allocator's; `Raw.more` says it, and the
+/// implementation's own word takes nothing of the trait's away. Neither body allocates anything that could be read.
+const OWN_ALLOCATORS: &str = "
+Pool :: trait { grab :: fn(inout self) -> move Option([]u8) }
+Raw :: trait {
+    @semantics(takes_from_self)
+    more :: fn(inout self)
+}
+Bump :: struct { alloc: Dyn(Allocator) }
+extend Bump: Pool { grab :: fn(inout self) -> move Option([]u8) = .none }
+extend Bump: Raw {
+    @semantics(no_allocator)
+    more :: fn(inout self) {}
+}
+";
+
+#[test]
+fn an_allocator_of_ones_own_is_known_to_take() {
+    let run = |call: &str| {
+        dark(&REGION.replace("%MAKE%", OWN_ALLOCATORS).replace(
+            "%BODY%",
+            &format!("context.allocator = context.tempAllocator\n    b := Bump.{{ alloc = context.allocator }}\n    r := context.tempAllocator.child()\n    {call}\n    println(f\"ok\")\n    _ = r.asDyn(Allocator)"),
+        ))
+    };
+    for call in ["_ = b.grab()", "b.more()"] {
+        let out = run(call);
+        assert!(out.contains("E371"), "{call}: {out}");
+    }
+    let fine = run("_ = 1i64");
+    assert!(fine.starts_with("ok\n"), "{fine}");
+}

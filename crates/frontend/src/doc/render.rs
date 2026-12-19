@@ -3975,7 +3975,7 @@ fn param_name_and_type(tokens: &Tokens, tree: &Tree, node: NodeId) -> (String, S
     }
 }
 
-fn node_text(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
+pub(crate) fn node_text(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
     let cn = tree.cst.node(node);
     if cn.children.is_empty() || !cn.token.is_valid() {
         return String::new();
