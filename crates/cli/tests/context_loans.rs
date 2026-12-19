@@ -229,3 +229,32 @@ main :: fn() -> i32 {
     let dropped = main.find("drop_glue").expect("the arena is dropped");
     assert!(dropped > main.rfind("@\"println").expect("println"), "{main}");
 }
+
+const SCRATCH: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator, heap }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.io.{ println }
+
+main :: fn() -> i32 {
+    context.allocator = context.tempAllocator
+    v := Vec(i64).new()
+    v.push(42)
+    %BODY%
+    return 0
+}
+";
+
+#[test]
+fn what_was_made_in_scratch_memory_cannot_be_used_after_it_is_reset() {
+    let run = |body: &str| dark(&SCRATCH.replace("%BODY%", body));
+    let refused = run("context.tempAllocator.reset()\n    println(f\"{v[0]}\")");
+    assert!(refused.contains("E176"), "{refused}");
+    // what is made after the context was given the heap again holds nothing of the scratch allocator
+    let fine = run("context.allocator = heap.asDyn(Allocator)\n    out := Vec(i64).new()\n    out.push(v[0])\n    context.tempAllocator.reset()\n    println(f\"{out[0]}\")");
+    assert!(fine.starts_with("42\n"), "{fine}");
+}

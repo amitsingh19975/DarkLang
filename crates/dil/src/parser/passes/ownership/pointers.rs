@@ -75,7 +75,7 @@ impl Checks<'_> {
                 }
             }
             let index = ops.iter().enumerate().map(|(i, &o)| (o, i)).collect();
-            self.fn_ops.borrow_mut().insert(f, std::rc::Rc::new(FnOps { index, handle_stores }));
+            self.fn_ops.borrow_mut().insert(f, std::rc::Rc::new(FnOps { index, ops: ops.clone(), handle_stores }));
         }
         let slot_of = |p: ValueId| {
             let (root, path) = place_with(&none, module, self.ctx, p);
@@ -193,8 +193,21 @@ impl Checks<'_> {
         let Some(&at) = info.index.get(&call) else { return Vec::new() };
         let roots = self.roots_of(ctx_arg.value);
         let mut out: Loans = Vec::new();
+        let field = |p: ValueId| static_gep_offset(module, self.ctx, p).map_or(0, |(_, offset)| offset);
+        let block = |position: usize| info.ops.get(position).map(|&op| module.op(op).parent);
         for &(position, handle, into) in &info.handle_stores {
             if position >= at || !self.roots_of(into).iter().any(|r| roots.contains(r)) {
+                continue;
+            }
+            // replaced before the call, by a later store to the same field in the same block: that one is what the call sees
+            let replaced = info.handle_stores.iter().any(|&(later, _, other)| {
+                later > position
+                    && later < at
+                    && block(later) == block(position)
+                    && field(other) == field(into)
+                    && self.roots_of(other).iter().any(|r| roots.contains(r))
+            });
+            if replaced {
                 continue;
             }
             for l in self.brought(&flow.kinds, &flow.loans, handle) {

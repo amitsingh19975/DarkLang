@@ -26,6 +26,8 @@ pub(super) struct Checks<'a> {
 
 pub(super) struct FnOps {
     pub(super) index: AHashMap<OpId, usize>,
+    /// The ops, by that position.
+    pub(super) ops: Vec<OpId>,
     /// `(position, handle stored, pointer stored through)`
     pub(super) handle_stores: Vec<(usize, ValueId, ValueId)>,
 }

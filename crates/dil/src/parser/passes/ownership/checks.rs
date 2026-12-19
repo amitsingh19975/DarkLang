@@ -929,7 +929,10 @@ impl Checks<'_> {
                             let sig = self.sig_of(op);
                             for (i, &(r, _)) in d.results.iter().enumerate() {
                                 // what it returns stores the allocator it was given through the context: it holds what the context holds of it
-                                if self.holds_allocator(module.value(r).ty, 0) {
+                                // (a bare handle that says which parameter it views, `a.asDyn(..)`, is that one and not the context's)
+                                let viewed = self.is_dyn_handle(module.value(r).ty)
+                                    && sig.and_then(|s| s.result_holds.get(i)).is_some_and(|h| !h.is_empty());
+                                if !viewed && self.holds_allocator(module.value(r).ty, 0) {
                                     let held = self.context_loans(f, &flow, op);
                                     flow.set_loans(r, None, held);
                                 }
@@ -1818,7 +1821,9 @@ impl Checks<'_> {
                 // the receiver is the data pointer taken out of a `Dyn` handle: the call is an access to the object the handle is a view of
                 let handle = match operands.first().map(|&v| module.value(v).def) {
                     Some(crate::parser::ir::value::ValueDef::OpResult { op: taken, .. })
-                        if module.get_string(module.op(taken).name) == "func.call" && module.op(taken).operands.len() == 1 =>
+                        // (`dynData(handle)`, which is passed the context too)
+                        if module.get_string(module.op(taken).name) == "func.call"
+                            && module.op(taken).operands.len() == 1 + usize::from(self.context_operand(taken).is_some()) =>
                     {
                         Some(module.op(taken).operands[0].value)
                     }
