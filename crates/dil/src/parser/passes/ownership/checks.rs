@@ -1213,7 +1213,8 @@ impl Checks<'_> {
                                     // The slot holds a view into another root; loading that view copies its
                                     // descriptor and borrows from the underlying root(s), not from the slot itself.
                                     held.extend(stored_loans.into_iter().map(|l| (p.clone(), l)));
-                                } else if kind != Kind::Owned {
+                                } else if kind != Kind::Owned && !self.is_raw_pointer_leaf(rty, p) {
+                                    // (a raw pointer read out of a struct is a copy of an address: it views nothing of the slot)
                                     held.push((
                                         p.clone(),
                                         Loan {
@@ -1358,6 +1359,20 @@ impl Checks<'_> {
             }
         }
         flow
+    }
+
+    /// Whether the leaf `path` of a struct of type `ty` is a raw pointer (not the whole value, not a memref).
+    fn is_raw_pointer_leaf(&self, ty: TypeId, path: &str) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        let mut at = ty;
+        for name in path.split('.') {
+            let Some((_, fields)) = fields_of(self.module, self.ctx, at) else { return false };
+            let Some((_, field)) = fields.iter().find(|(n, _)| n.as_str() == name) else { return false };
+            at = *field;
+        }
+        matches!(self.ctx.get_type(at.base()), Some(Type::Ptr))
     }
 
     /// Whether `ty` is the layout of a `Dyn(Trait)` handle: `struct<data: !llvm.ptr, vtable: !llvm.ptr>`.

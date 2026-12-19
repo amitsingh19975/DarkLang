@@ -935,13 +935,8 @@ impl Parser<'_> {
         self.block_of(false)
     }
 
-    /// `pre c ... { statements }`: the body of a function that says what its caller owes. The `Block` starts at the first clause and
-    /// holds each as a statement of its own, so the parameters are in scope and it is checked as the body is.
-    pub(super) fn clause_block(&mut self) -> NodeId {
-        let m = self.mark();
-        let saved = std::mem::replace(&mut self.items, false);
-        self.open_scope();
-        let depth = self.open_scopes.len();
+    /// `pre c` and `post c`, one after another, in the scope that is open.
+    fn clauses(&mut self) {
         while self.at_word(self.w.pre) || self.at_word(self.w.post) {
             let post = self.at_word(self.w.post);
             let clause = self.mark();
@@ -954,13 +949,67 @@ impl Parser<'_> {
                 self.declare_implicit(binder, self.w.result);
             }
             let no_brace = std::mem::replace(&mut self.no_brace, true);
-            self.expr();
+            // (a `=` after it starts an `= expr` body, not an assignment)
+            pratt::expr_bp(self, &Expr, NO_ASSIGN);
             self.no_brace = no_brace;
             if post {
                 self.close_scope();
             }
             self.finish(clause, if post { K::Post } else { K::Pre });
         }
+    }
+
+    /// The clauses of a declaration with no body.
+    pub(super) fn bodiless_clauses(&mut self) -> NodeId {
+        let m = self.mark();
+        self.open_scope();
+        self.clauses();
+        self.close_scope();
+        self.finish(m, K::Clauses)
+    }
+
+    /// Whether the clauses at this position are followed by a body (`{` or `=`). One that has none ends with its line: at a line that
+    /// starts a name or an attribute after a token that can end an expression.
+    pub(super) fn clauses_have_body(&self) -> bool {
+        let mut depth = 0i32;
+        let mut i = self.pos;
+        loop {
+            let kind = self.kind_at(i);
+            if depth == 0 {
+                if matches!(kind, Tok::LBrace | Tok::Eq) {
+                    return true;
+                }
+                let ends = |k: Tok| matches!(k, Tok::Identifier | Tok::RParen | Tok::RBracket | Tok::IntLiteral | Tok::StringLiteral | Tok::TrueLiteral | Tok::FalseLiteral | Tok::CharLiteral);
+                if i > self.pos
+                    && self.newline_before(i)
+                    && !matches!(self.word_at(i), Some(w) if w == self.w.pre || w == self.w.post)
+                    && matches!(kind, Tok::Identifier | Tok::At)
+                    && ends(self.kind_at(i - 1))
+                {
+                    return false;
+                }
+            }
+            match kind {
+                Tok::FileEnd => return false,
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => depth -= 1,
+                Tok::LBrace => depth += 1,
+                Tok::RBrace if depth == 0 => return false,
+                Tok::RBrace => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    /// `pre c ... { statements }`: the body of a function that says what its caller owes. The `Block` starts at the first clause and
+    /// holds each as a statement of its own, so the parameters are in scope and it is checked as the body is.
+    pub(super) fn clause_block(&mut self) -> NodeId {
+        let m = self.mark();
+        let saved = std::mem::replace(&mut self.items, false);
+        self.open_scope();
+        let depth = self.open_scopes.len();
+        self.clauses();
         if self.at(Tok::LBrace) {
             self.within(false, |p| p.statements());
         } else if self.at(Tok::Eq) {

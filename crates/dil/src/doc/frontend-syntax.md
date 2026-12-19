@@ -4556,6 +4556,9 @@ post result >= 0
 }
 ```
 
+A declaration with no body (a trait requirement, `@compiler`, extern) takes clauses that are comparisons with constants joined by `&&`
+(`fn(self, n: i64) -> i64 pre n > 0`); a trait method's are inherited by its implementations, by parameter position.
+
 ## 44. Line ends and jumps
 
 There is no required `;`. The parser decides where a statement ends, because it knows what the construct it is in can take next; the lexer

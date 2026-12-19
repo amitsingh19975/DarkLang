@@ -13,7 +13,7 @@
 
 use std.allocator.{ Align, Allocator, heap }
 use std.collections.vec.{ Vec }
-use std.context.{ Context, TempAllocator, context, defaultTemp, dropDefaultTempAllocator }
+use std.context.{ Context, TempAllocator, UserData, context, defaultTemp, dropDefaultTempAllocator }
 use std.core.assert.{ panic }
 use std.core.base
 use std.core.compiler.{ target, info }
@@ -119,6 +119,8 @@ pre context.allocator.isThreadSafe()
 {
     F :: f.Type
     Pkt :: ThreadPacket(A, F, R)
+    // the chain's links are on the caller's stack, which this thread may outlive: it starts with none
+    context.user = UserData.empty()
     alloc := context.allocator
     buf := match alloc.alloc(sizeOf(Pkt), Align.of(Pkt), at = at) {
         .some(b) => b,
@@ -289,6 +291,8 @@ spawn :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Send(f.Type) && Move(R) && Send(R)
 pre context.allocator.isThreadSafe()
 {
+    // the chain's links are on the caller's stack, which this thread may outlive: it starts with none
+    context.user = UserData.empty()
     return spawnClosure(move f, at = at)
 }
 

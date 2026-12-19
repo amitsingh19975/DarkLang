@@ -216,9 +216,10 @@ use std.core.base
 use std.core.ops
 
 @inline(never)
-@pre(positive(n))
-@post(nonNegative(result))
-dec :: fn(n: i64) -> i64 = n - 1
+dec :: fn(n: i64) -> i64
+pre n > 0
+post result >= 0
+= n - 1
 
 @export
 export_main :: fn(x: i64) -> i64 {
@@ -240,7 +241,7 @@ fn pre_and_post_are_checked_by_the_vm_and_used_by_the_optimizer() {
     vm.add_built(&built).expect("loads");
     assert_eq!(vm.call(&main, &[Value::Int(5)]).map_err(|e| e.to_string()), Ok(Value::Int(6)));
     let broken = vm.call(&main, &[Value::Int(0)]).expect_err("0 is not positive");
-    assert!(broken.to_string().contains("argument 0"), "{broken}");
+    assert!(broken.to_string().contains("pre n > 0"), "{broken}");
 
     // the result is known to be `>= 0`, so `dec(x) < 0` is false: the branch is gone and the function is `return 2`
     let (built, _) = compile_with_config(FACTS, BuildMode::Release, true);
@@ -258,15 +259,13 @@ fn a_predicate_that_does_not_exist_is_refused() {
     let (_, report) = lowered_text(
         "
 use std.core.base
-@post(positiv(result))
-f :: fn(n: i64) -> i64 = n
-@pre(positive(m))
-g :: fn(n: i64) -> i64 = n
+f :: fn(n: i64) -> i64 post positiv(result) = n
+g :: fn(n: i64) -> i64 pre m > 0 = n
 main :: fn() -> i64 = f(1) + g(1)
 ",
     );
     assert!(report.contains("positiv"), "{report}");
-    assert!(report.contains("`m`") || report.contains("(m)") , "{report}");
+    assert!(report.contains("no m here"), "{report}");
 }
 
 #[test]
@@ -335,14 +334,16 @@ use std.core.base
 use std.core.ops
 
 @inline(never)
-@pre(n > 0 && n <= 100)
-@post(result >= 0 && result < 100)
-dec :: fn(n: i64) -> i64 = n - 1
+dec :: fn(n: i64) -> i64
+pre n > 0 && n <= 100
+post result >= 0 && result < 100
+= n - 1
 
 @inline(never)
-@pre(k >= 1)
-@post(result != 0)
-up :: fn(k: usize) -> usize = k + 1
+up :: fn(k: usize) -> usize
+pre k >= 1
+post result != 0
+= k + 1
 
 main :: fn(n: i64) -> i64 = dec(n) + up(1).to(i64)
 ";
@@ -354,8 +355,8 @@ main :: fn(n: i64) -> i64 = dec(n) + up(1).to(i64)
     let run = |n: i64| vm.call(&main, &[Value::Int(n)]).map_err(|e| e.to_string());
     assert_eq!(run(5), Ok(Value::Int(6)));
     assert_eq!(run(100), Ok(Value::Int(101)));
-    assert!(run(0).unwrap_err().contains("argument 0"));
-    assert!(run(101).unwrap_err().contains("argument 0"));
+    assert!(run(0).unwrap_err().contains("pre n > 0 && n <= 100"));
+    assert!(run(101).unwrap_err().contains("pre n > 0 && n <= 100"));
 }
 
 #[test]
@@ -363,13 +364,18 @@ fn a_condition_that_is_not_a_comparison_with_a_constant_is_refused() {
     let (_, report) = lowered_text(
         "
 use std.core.base
-@pre(a < b)
-f :: fn(a: i64, b: i64) -> i64 = a
-@pre(a < 1 || a > 5)
-g :: fn(a: i64) -> i64 = a
-@post(a > 1)
-h :: fn(a: i64) -> i64 = a
-main :: fn() -> i64 = f(1, 2) + g(1) + h(1)
+Tr :: trait {
+    f :: fn(self, a: i64, b: i64) -> i64 pre a < b
+    g :: fn(self, a: i64) -> i64 pre a < 1 || a > 5
+    h :: fn(self, a: i64) -> i64 post a > 1
+}
+S :: struct { n: i64 }
+extend S: Tr {
+    f :: fn(self, a: i64, b: i64) -> i64 = a
+    g :: fn(self, a: i64) -> i64 = a
+    h :: fn(self, a: i64) -> i64 = a
+}
+main :: fn() -> i64 = S.{ n = 0 }.f(1, 2)
 ",
     );
     assert!(report.contains("comparison of a parameter"), "{report}");
@@ -707,4 +713,30 @@ fn a_rewind_through_a_dyn_handle_ends_only_what_was_made_after_its_mark() {
     // made before the mark: the rewind through the handle leaves it
     let older = run("d := arena.asDyn(Region)\n    bag := Bag.new(d, 1)\n    m := d.mark()\n    d.rewind(m)\n    return bag.size()");
     assert!(older.is_empty(), "{older}");
+}
+
+/// A trait method's ranges are its implementations' too, by position: they have no clauses of their own here.
+#[test]
+fn a_trait_methods_range_clauses_are_inherited() {
+    let src = "
+use std.core.base
+use std.core.ops
+
+Tr :: trait {
+    half :: fn(self, n: i64) -> i64 pre n > 0
+}
+S :: struct { k: i64 }
+extend S: Tr {
+    half :: fn(self, value: i64) -> i64 = value / 2
+}
+main :: fn(n: i64) -> i64 = S.{ k = 0 }.half(n)
+";
+    let (built, report) = compile_with_config(src, BuildMode::Debug, true);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (built, main) = built.expect("lowered");
+    let vm = Vm::new();
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call(&main, &[Value::Int(8)]).map_err(|e| e.to_string()), Ok(Value::Int(4)));
+    let broken = vm.call(&main, &[Value::Int(0)]).expect_err("0 is not positive");
+    assert!(broken.to_string().contains("argument 1"), "{broken}");
 }

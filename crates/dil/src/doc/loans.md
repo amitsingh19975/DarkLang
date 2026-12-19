@@ -154,7 +154,7 @@ access instead of a write: it still conflicts with an exclusive loan, not with s
 
 ### Traits state it once
 
-An attribute on a trait method (`@loans(..)`, `@semantics(..)`, `@contract(..)`, `@pre(..)`, `@post(..)`) is the method's meaning
+An attribute on a trait method (`@loans(..)`, `@semantics(..)`, `@contract(..)`, `pre` / `post` clauses) is the method's meaning
 for everyone who sees only the trait:
 
 - **An implementation inherits it.** `function()` (the header of a method of `extend T: Trait`) fills each group it leaves unwritten from
@@ -294,7 +294,7 @@ on the rewritten module and is not weaker than before.)
 | `@semantics(pure_read)` | recorded only: no pass reads it yet |
 | `@loans(end)` | recorded only: it is what a write already does |
 
-**Built since (checks and effects):** `@semantics(...)` takes several arguments (`@semantics(check(in_bounds), writes(dst), reads(src))`; `@pre` / `@post` are their own attributes);
+**Built since (checks and effects):** `@semantics(...)` takes several arguments (`@semantics(check(in_bounds), writes(dst), reads(src))`; `pre` / `post` range clauses are their own attributes);
 the kinds join into the IR attribute `semantics = "check,allocates"`.
 
 | written | effect today |
@@ -305,7 +305,7 @@ the kinds join into the IR attribute `semantics = "check,allocates"`.
 | `writes(a, ..)`, `frees(a)`, `reads(b, ..)` | the IR attribute `effects = "r:..;w:..;f:.."` (parameter positions). `mem_opt` then lets what is known of any other buffer survive a call to it, and a call that only reads kills nothing. The summary says the function touches no other memory: an unchecked claim. A name that is not a parameter is E263 |
 | `@loans(end, since = m)` | parameter `m` is a mark: the call ends only the loans made after it (`loans = "end"`, `loans_since = "k"`). A loan counts as made after the mark when the op that made it (the `alloc` call that returned the view) can run after an op that made the mark; the mark is traced through loads and slots to its calls, and when it cannot be traced the call ends every loan. Tests `a_release_ends_only_the_loans_made_after_its_mark`, `examples/loans/arena.dk` |
 | `invalidates_views` | on a call that conflicts with a live borrow the error reads "cannot call `push` on `a` because it may reallocate, and `a` is borrowed" |
-| `@pre(cond)`, `@post(cond)` | their own attributes, not part of `@semantics`: what the caller owes and what the function owes. `cond` is a predicate (`nonNegative`, `positive`, `nonZero`) or comparisons of a parameter (`result` in `@post`) with a constant joined by `&&` (`n > 0 && n <= 100`, `result >= 0`, `k != 0`). Written as `{lo, hi}` in `arg_attrs` / `res_attrs` by `semantics-facts` (first pass of `LOWER`, `OPT`, `VM_LOWER`), with the type's own ends and signedness filled in by the front end: `vrp` knows the parameter inside the body and the result at every call, the VM traps when a promise is broken (`argument 0` / `the result` in the message), the JIT gets LLVM's `range`. Trusted by the optimizer, checked only where range checks run (the VM). Anything else (`a < b`, `||`, a call) is refused: use `assume(..)` in the body |
+| `pre cond`, `post cond` | clauses between the signature and the body: what the caller owes and what the function owes (`post` names the value `result`). With a body, any `bool` expression, asserted with safety checks on and `llvm.intr.assume` without. Comparisons with constants joined by `&&` (`n > 0 && n <= 100`) also become `{lo, hi}` in `arg_attrs` / `res_attrs` through `semantics-facts` (`pre` ranges only without safety checks, so the optimizer cannot remove their own check). A declaration with no body (a trait requirement, `@compiler`, extern) takes only such ranges; a trait method's are inherited by position |
 | `assume(cond)` (a macro in `std.core.assert`) | for a block: any expression, `assume(i < n && n % 8 == 0)`. With safety checks it is an `assert`; without, `llvm.intr.assume` (undefined behaviour if false), `a && b` split into two facts so `vrp` can use each. Test `assume_is_an_assert_with_safety_checks_and_a_fact_without` |
 | `no_unwind`, `no_alloc` | `verify-effects` (E364, E365) holds the body to it: no `cf.assert` / `cf.panic` / division / indirect call (resp. `memref.alloc` / `realloc` / indirect call), and only calls to functions that cannot (resp. do not allocate). A function with no body (`@extern`) is taken to unwind and to allocate unless tagged; `allocates` says the second outright, and a tag on it is trusted by callers |
 | `@contract(no_resize(a)) unsafe { ... }` | the same promise for one block and one local: a write to `a` from inside the block is a shared access, so views of `a` survive it. The attribute goes before `unsafe { }` (the `Unsafe` node is `(Attrs, Block)`; the checker skips the attributes). The front end lists the blocks of a function as the IR attribute `no_resize_in = "a:source:first:last;.."` and the ownership pass matches an access by the local's name and the op's source tokens. Test `a_block_that_promises_no_resize_keeps_the_views_of_that_local`, `examples/loans/views.dk` (`blockKept`) |
@@ -322,8 +322,8 @@ message).
   `move []u8`, and an owned value holds none, so `Arena.rewind` / `reset` have nothing to end. The attributes are on the traits and
   inherited; the open decision is whether an allocation borrows from its allocator (build order, step 5). `examples/loans/arena.dk` is
   the working shape for an allocator that returns views.
-- `@pre` / `@post` with a relation between values (`i < n`), `||`, or `nonEmpty(s)` / `nonNull(p)`: the range machinery holds a
-  range per value, not a relation; `@pre` is not checked at call sites by `vrp` (it only seeds the body).
+- `pre` / `post` range clauses with a relation between values (`i < n`), `||`, or `nonEmpty(s)` / `nonNull(p)`: the range machinery holds a
+  range per value, not a relation; a `pre` range is not checked at call sites by `vrp` (it only seeds the body).
 - `@semantics(writes_elements)` on stdlib methods: allowing a write under a live read-only view also needs the optimizer to stop caching loads through views.
 - A `check` that reads memory, merged across blocks.
 - `@invariant` is not yet lowered through `assume` (it emits `llvm.intr.assume` itself); the two should become one path.

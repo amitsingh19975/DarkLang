@@ -221,7 +221,12 @@ impl Parser<'_> {
         if self.at(Tok::IrFnBegin) {
             self.ir_region();
         } else if (self.at_word(self.w.pre) || self.at_word(self.w.post)) && !self.no_brace {
-            self.clause_block();
+            if self.clauses_have_body() {
+                self.clause_block();
+            } else {
+                self.none();
+                self.bodiless_clauses();
+            }
         } else if self.at(Tok::LBrace) && !self.no_brace {
             self.block();
         } else if self.at(Tok::Eq) && !self.no_brace {

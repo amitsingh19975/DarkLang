@@ -404,6 +404,12 @@ fn assemble(f: &mut Folder<'_>, e: EntityId, params: Vec<Generic>, regs: Vec<Reg
     }
     // what a refining trait provides answers what a trait it refines requires
     h.required.retain(|r| !h.provided.contains(&r.name));
+    for r in &h.required {
+        if matches!(r.kind, ReqKind::Method | ReqKind::Function) {
+            let file = f.s.entities.get(r.of).file;
+            crate::types::header::check_requirement_clauses(f, file, r.node);
+        }
+    }
     Ok(Header::Trait(h))
 }
 

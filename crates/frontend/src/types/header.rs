@@ -297,9 +297,9 @@ pub struct FnHeader {
     pub loans_since: Option<u16>,
     /// `@semantics(invalidates_views | writes_elements | pure_read)`: a fact about the function (`loans.md`, section 8).
     pub semantics: SemanticsDecl,
-    /// `@pre(n > 0)`: what the caller owes, as ranges of parameters.
+    /// `pre n > 0`: what the caller owes, as ranges of parameters.
     pub pre: Vec<RangeFact>,
-    /// `@post(result >= 0)`: what the function owes, as ranges of the result.
+    /// `post result >= 0`: what the function owes, as ranges of the result.
     pub post: Vec<RangeFact>,
     /// `@contract(may_overlap(a, b), no_resize(c))`: promises of an `@unsafe` function that the compiler does not check.
     pub contract: Contract,
@@ -1698,7 +1698,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let names: Vec<IdentifierId> = params.iter().map(|p| p.name).collect();
     let (loans, loans_since) = if has_attrs { parse_fn_loans(f, env.file, attrs, &names) } else { (None, None) };
     let semantics = if has_attrs { parse_fn_semantics(f, env.file, attrs, &names) } else { SemanticsDecl::default() };
-    let (pre, post) = if has_attrs { parse_fn_conditions(f, env.file, attrs, &names) } else { (Vec::new(), Vec::new()) };
+    let (pre, post) = parse_fn_conditions(f, env.file, func, &names);
     let contract = if has_attrs { parse_fn_contract(f, env.file, attrs, &names, is_unsafe) } else { Contract::default() };
     // what the trait this method implements says of it is its too: written once there
     let MethodFacts { loans, loans_since, semantics, contract, pre, post } =
@@ -2120,8 +2120,6 @@ fn condition_facts(
 }
 
 /// The predicates `assumes(..)` and `ensures(..)` know: each is a range of an integer.
-const PREDICATES: [&str; 3] = ["nonNegative", "positive", "nonZero"];
-
 /// `a`, `b` or `c`: the words in backticks, joined as the parser's own messages join theirs.
 fn quoted_list(words: &[&str]) -> String {
     dark_lang_dil::parser::utils::humanize_list(
@@ -2132,50 +2130,50 @@ fn quoted_list(words: &[&str]) -> String {
 
 const CHECK_KINDS: [&str; 4] = ["in_bounds", "non_empty", "no_overflow", "non_null"];
 
-/// What `@pre(..)` and `@post(..)` promise: ranges of parameters the caller owes, and of the result the function owes. Each takes a
-/// predicate (`positive(n)`) or comparisons with constants joined by `&&` (`n > 0 && n <= 100`, `result >= 0`). The compiler trusts them
-/// (they are facts for `vrp` and LLVM) and, with safety checks on, the VM checks them.
-fn parse_fn_conditions(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[IdentifierId]) -> (Vec<RangeFact>, Vec<RangeFact>) {
+/// The `pre` and `post` clauses of the function `func`: at the start of its body, or after it when it has none.
+fn clause_nodes(tree: &crate::syntax::Tree, func: NodeId) -> SmallVec<[NodeId; 4]> {
+    let body = tree.child(func, 4);
+    let holder = match tree.kind(body) {
+        K::Block => Some(body),
+        _ => tree.nodes(func).nth(5),
+    };
+    holder.map_or_else(SmallVec::new, |h| tree.nodes(h).filter(|&n| matches!(tree.kind(n), K::Pre | K::Post)).collect())
+}
+
+/// The ranges the clauses of `func` promise, as facts of parameters (`pre`) and of the result (`post`): comparisons with constants joined
+/// by `&&` (`n > 0 && n <= 100`, `result >= 0`). The compiler trusts them (facts for `vrp` and LLVM) and the VM checks them.
+///
+/// A function with a body checks its clauses itself when safety checks are on. Its `pre` ranges are then no facts (the optimizer would use
+/// one to remove the very check of it); its `post` ranges still are, since the result is checked before a caller can see it. A declaration
+/// with no body has nothing but the facts, and takes only conditions that are ranges.
+fn parse_fn_conditions(f: &mut Folder<'_>, file: FileId, func: NodeId, names: &[IdentifierId]) -> (Vec<RangeFact>, Vec<RangeFact>) {
     let mut out = (Vec::new(), Vec::new());
-    for (attr, is_pre) in [(f.s.common.pre, true), (f.s.common.post, false)] {
-        let Some(args) = attr_args(f, file, attrs, attr) else { continue };
-        let head = if is_pre { "pre" } else { "post" };
-        let at = {
+    let (clauses, has_body) = {
+        let tree = f.tree(file);
+        (clause_nodes(tree, func), !matches!(tree.kind(tree.child(func, 4)), K::None))
+    };
+    let checked = has_body && f.s.build.safety_checks;
+    for clause in clauses {
+        let (is_pre, cond, start) = {
             let tree = f.tree(file);
-            find_attr_node(tree, f.tokens(file), attrs, attr).map(|n| (tree.span(n).start_index(), n))
+            let is_pre = tree.kind(clause) == K::Pre;
+            (is_pre, tree.child(clause, usize::from(!is_pre)), tree.span(clause).start_index())
         };
-        let bad = |f: &mut Folder<'_>, what: String| {
-            if let Some((at, node)) = at {
-                f.problems.push(Located { file, at, node: Some(node), problem: Problem::BadArguments { what } });
-            }
-        };
+        if is_pre && checked {
+            continue;
+        }
         let position = |f: &Folder<'_>, n: &str| names.iter().position(|&p| f.s.stores.identifiers().get(p) == n);
-        for (arg, words) in args {
-            let subject = |name: &str| if is_pre { position(f, name) } else { (name == "result").then_some(0) };
-            let list = if is_pre { &mut out.0 } else { &mut out.1 };
-            let is_call = f.tree(file).kind(arg) == K::Call;
-            match words.as_slice() {
-                [pred, subj] if is_call && PREDICATES.contains(&pred.as_str()) => match subject(subj) {
-                    Some(index) => {
-                        let mut fact = RangeFact { index, ..RangeFact::default() };
-                        match pred.as_str() {
-                            "nonNegative" => fact.lo = Some(0),
-                            "positive" => fact.lo = Some(1),
-                            _ => fact.nonzero = true,
-                        }
-                        list.push(fact);
-                    }
-                    None if is_pre => bad(f, format!("a parameter of this function in `@pre({pred}({subj}))`")),
-                    None => bad(f, format!("`result` in `@post({pred}({subj}))`")),
-                },
-                _ => {
-                    let mut facts = Vec::new();
-                    match condition_facts(f, file, arg, &subject, &mut facts) {
-                        Ok(()) => list.extend(facts),
-                        Err(why) => bad(f, format!("{why} in `@{head}(..)`, or a predicate of {}", quoted_list(&PREDICATES))),
-                    }
-                }
-            }
+        let subject = |name: &str| if is_pre { position(f, name) } else { (name == "result").then_some(0) };
+        let mut facts = Vec::new();
+        match condition_facts(f, file, cond, &subject, &mut facts) {
+            Ok(()) => if is_pre { out.0.extend(facts) } else { out.1.extend(facts) },
+            Err(why) if !has_body => f.problems.push(Located {
+                file,
+                at: start,
+                node: Some(clause),
+                problem: Problem::BadArguments { what: format!("{why}: a declaration with no body takes only ranges") },
+            }),
+            Err(_) => {}
         }
     }
     out
@@ -2274,7 +2272,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
     out
 }
 
-/// The facts a method carries from `@loans`, `@semantics`, `@contract`, `@pre` and `@post`: written on it, or inherited from the trait
+/// The facts a method carries from `@loans`, `@semantics`, `@contract` and its `pre` / `post` clauses: written on it, or inherited from the trait
 /// method it implements (a trait states them once, and every implementation and every call through `Dyn(Trait)` has them).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MethodFacts {
@@ -2332,6 +2330,35 @@ pub fn fact_attrs(
     out
 }
 
+/// Reports a clause of the trait requirement at `node` that is not a range: a requirement has no body to check anything else in.
+pub(crate) fn check_requirement_clauses(f: &mut Folder<'_>, file: FileId, node: NodeId) {
+    let (func, names) = {
+        let tree = f.tree(file);
+        if tree.kind(node) != K::Const {
+            return;
+        }
+        let func = tree.child(node, 3);
+        if tree.kind(func) != K::Fn || tree.nodes(func).nth(5).is_none() {
+            return;
+        }
+        let params: SmallVec<[NodeId; 8]> = tree
+            .nodes(tree.child(func, 1))
+            .filter(|&p| matches!(tree.kind(p), K::Param | K::VariadicParam))
+            .collect();
+        (func, params)
+    };
+    let names: Vec<IdentifierId> = names.iter().map(|&p| requirement_param(f, file, p)).collect();
+    parse_fn_conditions(f, file, func, &names);
+}
+
+/// The name of the parameter `p` of a trait requirement.
+fn requirement_param(f: &Folder<'_>, file: FileId, p: NodeId) -> IdentifierId {
+    let tree = f.tree(file);
+    let (_, _, name_node, _) = tree.children4(p);
+    let name_node = if matches!(tree.kind(name_node), K::Binder | K::BakeBinder) { tree.child(name_node, 0) } else { name_node };
+    if tree.kind(name_node) == K::Name { f.ident(file, name_node).0 } else { f.s.common.wildcard }
+}
+
 /// What the requirement `name` of trait `tr` (or of a trait it refines) says through its attributes. The parameters are named as the trait
 /// names them: positions are what carries over to an implementation.
 pub fn trait_method_facts(f: &mut Folder<'_>, tr: EntityId, name: IdentifierId) -> Option<MethodFacts> {
@@ -2349,26 +2376,26 @@ pub fn trait_method_facts(f: &mut Folder<'_>, tr: EntityId, name: IdentifierId) 
         return None;
     }
     let (attrs, func) = (tree.child(r.node, 0), tree.child(r.node, 3));
-    if tree.kind(attrs) != K::Attrs || tree.kind(func) != K::Fn {
+    if tree.kind(func) != K::Fn {
         return None;
     }
+    // a trait method may say things with no attributes at all: its clauses
+    let has_attrs = tree.kind(attrs) == K::Attrs;
     let list = tree.child(func, 1);
     let mut names: Vec<IdentifierId> = Vec::new();
     if tree.kind(list) == K::Params {
         for p in tree.nodes(list) {
             if matches!(tree.kind(p), K::Param | K::VariadicParam) {
-                let (_, _, name_node, _) = tree.children4(p);
-                let name_node = if matches!(tree.kind(name_node), K::Binder | K::BakeBinder) { tree.child(name_node, 0) } else { name_node };
-                names.push(if tree.kind(name_node) == K::Name { f.ident(file, name_node).0 } else { f.s.common.wildcard });
+                names.push(requirement_param(f, file, p));
             }
         }
     }
     // reading them again is for what they say: a mistake in them is the trait's, reported once there
     let mark = f.problems.len();
-    let (loans, loans_since) = parse_fn_loans(f, file, attrs, &names);
-    let semantics = parse_fn_semantics(f, file, attrs, &names);
-    let (pre, post) = parse_fn_conditions(f, file, attrs, &names);
-    let contract = parse_fn_contract(f, file, attrs, &names, true);
+    let (loans, loans_since) = if has_attrs { parse_fn_loans(f, file, attrs, &names) } else { (None, None) };
+    let semantics = if has_attrs { parse_fn_semantics(f, file, attrs, &names) } else { SemanticsDecl::default() };
+    let (pre, post) = parse_fn_conditions(f, file, func, &names);
+    let contract = if has_attrs { parse_fn_contract(f, file, attrs, &names, true) } else { Contract::default() };
     f.problems.truncate(mark);
     let facts = MethodFacts { loans, loans_since, semantics, contract, pre, post };
     (!facts.is_empty()).then_some(facts)

@@ -181,3 +181,17 @@ fn user_data_of_another_thread_is_used_only_if_its_type_can_be() {
     let other = run("if context.user.find(Raw) is .some(r) { println(f\"raw {r.n}\") }");
     assert!(other.contains("here 9") && other.contains("added by another thread") && !other.contains("raw 9"), "{other}");
 }
+
+#[test]
+fn a_thread_that_may_outlive_its_caller_starts_with_no_user_data() {
+    // `spawn` (not a scope): the links are on `main`'s stack
+    let source = USER_DATA.replace(
+        "thread.scope(fn(s) {\n        s.spawn(fn() {",
+        "h := thread.spawn(fn() {",
+    ).replace(
+        "            %CHILD%\n        })\n    })\n",
+        "            if context.user.find(Id) is .none { println(f\"nothing\") }\n    })\n    h.join()\n",
+    );
+    let out = dark(&source);
+    assert!(out.starts_with("here 9\nnothing\n"), "{out}");
+}

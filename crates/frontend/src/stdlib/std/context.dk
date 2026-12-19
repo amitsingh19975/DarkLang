@@ -393,6 +393,9 @@ threadMark: u8 = 0u8
 threadTag :: fn() -> u64 = Ptr.of(threadMark).addr()
 
 extend UserData {
+    /// A chain that holds nothing.
+    empty :: fn() -> UserData = .{ value = .none, next = .none, thread = 0u64 }
+
     /// A chain with `value` in front of this one.
     with :: fn(inout self, value: AnyView) -> UserData {
         return .{ value = .some(value), next = .some(Ptr.of(self)), thread = threadTag() }

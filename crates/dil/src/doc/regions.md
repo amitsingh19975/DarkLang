@@ -183,9 +183,10 @@ was recorded for a VM call that the thread did not have, and lost).
 
 **`AnyView` casts of a known type fold away** in release builds (`AnyView.of(n).get(i64)` is `n`); nothing to add.
 
-**Open:** clauses on declarations with no body (trait requirements, `@compiler`, extern). A range condition can be inherited by position, but
-a general expression written in a trait's file would have to be checked and lowered inside each implementation; that needs a design. Until
-then `@pre`/`@post` stay for those declarations.
+**Declarations with no body** (trait requirements, `@compiler`, extern) take clauses that are ranges, which carry over by parameter
+position; anything else there is an error. The clauses are a sixth child of the `Fn` node, after its `None` body. The `@pre` / `@post`
+attributes are gone. An unscoped thread (`spawn`, `spawnWith`) starts with no user data, since the links are on its caller's stack; a scoped
+one keeps the chain.
 `context.tempAllocator` needs no condition on `spawn`: the thread assigns its own before using any scratch, so the caller's never crosses.
 
 Stages: (1) a context set and then used by a boundary call in the same function; (2) function summaries for context fields and parameters;

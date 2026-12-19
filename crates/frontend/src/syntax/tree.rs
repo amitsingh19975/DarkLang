@@ -304,6 +304,8 @@ node_kinds! {
     Pre,
     /// `post c` before a body: what the function owes, checked wherever it returns: (`ResultName`, `c`).
     Post,
+    /// The clauses of a declaration with no body: a sixth child of its `Fn`, after the `None` body: (`Pre` | `Post` ...).
+    Clauses,
     /// The `result` a `post` clause declares (no token of its own).
     ResultName,
     /// `[attrs] rewrite(params) [where c] { clauses... }` or `=> clause`:

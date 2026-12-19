@@ -172,3 +172,30 @@ fn a_container_made_under_a_context_set_in_a_callee_carries_the_loan_out() {
     let reset_last = declared("n := v.len()\n    arena.reset()");
     assert!(!reset_last.contains("E176") && !reset_last.contains("E178"), "{reset_last}");
 }
+
+/// A raw pointer read out of a struct is a copy of an address: a value that holds one can be bound and returned (it was E177, "borrows
+/// from a local", for a struct whose `Option` uses the pointer as its niche).
+#[test]
+fn a_struct_with_a_raw_pointer_can_be_bound_and_returned() {
+    let out = dark("
+use std.core.base
+use std.core.ops
+use std.core.ptr.{ Ptr }
+use std.any.{ AnyView }
+use std.io.{ println }
+
+Raw :: struct { p: Ptr(u8), n: i64 }
+
+pick :: fn(v: AnyView) -> Option(Raw) {
+    if v.get(Raw) is .some(found) { return .some(found) }
+    return .none
+}
+
+main :: fn() -> i32 {
+    r := Raw.{ p = Ptr(u8).dangling(), n = 3i64 }
+    if pick(AnyView.of(r)) is .some(x) { println(f\"{x.n}\") }
+    return 0
+}
+");
+    assert!(out.starts_with("3\n"), "{out}");
+}
