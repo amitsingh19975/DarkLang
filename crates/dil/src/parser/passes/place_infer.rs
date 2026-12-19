@@ -38,6 +38,8 @@ const TAKES: &str = "takes_from_self";
 const TAKE: u8 = 1;
 pub(crate) const END: u8 = 2;
 pub(crate) const DIVIDE: u8 = 4;
+/// With `TAKE`: it is taken while a child region opened on the way is running.
+const CHILD: u8 = 8;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Root {
@@ -545,7 +547,9 @@ impl Naming<'_, '_> {
                         operands.insert(at);
                     }
                 }
-                found.extend(self.substitute(f, op, skip, name).into_iter().map(|n| (n, effect, site)));
+                // what a function that runs its body in a child region takes, it takes inside one
+                let child = if effect & TAKE != 0 && self.threads.says(t, "rewinds_scratch") { CHILD } else { 0 };
+                found.extend(self.substitute(f, op, skip, name).into_iter().map(|n| (n, effect | child, site)));
             }
         }
         (found, operands.into_iter().collect())
@@ -576,6 +580,11 @@ impl Inferred {
     /// Whether `f` does anything to what its parameter `i` is or holds.
     pub(crate) fn touches(&self, f: OpId, i: usize) -> bool {
         self.functions.get(&f).is_some_and(|e| e.keys().any(|n| n.root == Root::Param(i)))
+    }
+
+    /// Whether `f` takes from what its parameter `i` is or holds while a child region it opened is running.
+    pub(crate) fn takes_in_child(&self, f: OpId, i: usize) -> bool {
+        self.functions.get(&f).is_some_and(|e| e.iter().any(|(n, x)| n.root == Root::Param(i) && x.0 & CHILD != 0))
     }
 }
 
@@ -706,7 +715,7 @@ pub(crate) fn show(effects: &BTreeMap<Name, (u8, OpId)>) -> String {
         *out.entry(text).or_default() |= effect;
     }
     let words = |e: u8| {
-        [(TAKE, "take"), (END, "end"), (DIVIDE, "divide")].iter().filter(|x| e & x.0 != 0).map(|x| x.1).collect::<Vec<_>>().join("+")
+        [(TAKE, "take"), (CHILD, "in_child"), (END, "end"), (DIVIDE, "divide")].iter().filter(|x| e & x.0 != 0).map(|x| x.1).collect::<Vec<_>>().join("+")
     };
     out.iter().map(|(name, &e)| format!("{}({name})", words(e))).collect::<Vec<_>>().join(" ")
 }

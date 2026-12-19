@@ -502,3 +502,17 @@ fn an_allocator_of_ones_own_is_known_to_take() {
     let fine = run("_ = 1i64");
     assert!(fine.starts_with("ok\n"), "{fine}");
 }
+
+/// The closure is built before the child and handed to what opens it: `run2`'s summary says it runs `f` inside one.
+#[test]
+fn a_closure_handed_to_what_opens_a_region_does_not_grow_what_is_outside() {
+    let program = |grow: &str| {
+        REGION
+            .replace("%MAKE%", "use std.context.{ tempScope }\nrun2 :: fn(f: inout fn()) {\n    tempScope {\n        f()\n    }\n}\n")
+            .replace("%BODY%", &format!("context.allocator = context.tempAllocator\n    v := Vec(i64).new()\n    f := fn() {{ {grow} }}\n    run2(inout f)\n    println(f\"{{v.len()}}\")"))
+    };
+    let grown = dark(&program("v.push(1i64)"));
+    assert!(grown.contains("E371"), "{grown}");
+    let read = dark(&program("_ = v.len()"));
+    assert!(read.starts_with("0\n"), "{read}");
+}

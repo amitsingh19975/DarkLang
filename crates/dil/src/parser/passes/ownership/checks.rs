@@ -1506,20 +1506,26 @@ impl Checks<'_> {
             })
     }
 
-    /// For a call that runs a closure inside a region: the captured addresses, when the closure grows any of what it was given.
+    /// For a call that runs a closure inside a region, or hands one on to what does: the captured addresses, when the closure
+    /// grows any of what it was given.
     pub(super) fn grown_in_region(&self, call: OpId) -> Vec<ValueId> {
         let module = self.module;
         let d = module.op(call);
-        if module.get_string(d.name) != "func.call" || !self.callee_op(call).is_some_and(|f| self.runs_in_region(f)) {
+        let Some(callee) = self.callee_op(call).filter(|_| module.get_string(d.name) == "func.call") else {
             return Vec::new();
-        }
+        };
+        // every closure it is handed, when it opens the region itself; else those it is seen to run in one
+        let all = self.runs_in_region(callee);
         let def = |v: ValueId| match module.value(v).def {
             crate::parser::ir::value::ValueDef::OpResult { op } => Some(op),
             _ => None,
         };
         let named = |op: OpId| module.get_string(module.op(op).name);
         let mut grown = Vec::new();
-        for u in &d.operands {
+        for (i, u) in d.operands.iter().enumerate() {
+            if !all && !self.inferred().takes_in_child(callee, i) {
+                continue;
+            }
             // the closure, or the slot it was put in: `struct.make(function, environment)`
             let Some(mut made) = def(u.value) else { continue };
             if named(made) == "llvm.alloca" {
