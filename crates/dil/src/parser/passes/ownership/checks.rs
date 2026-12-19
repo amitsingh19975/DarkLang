@@ -1442,9 +1442,15 @@ impl Checks<'_> {
     ) -> Vec<(ValueId, Vec<Loan>)> {
         let module = self.module;
         let d = module.op(op);
+        // a callee that says it keeps what it is handed: each argument is kept in the first, whatever it was passed as
+        let keeps = module.get_string(d.name) == "func.call" && self.callee_op(op).is_some_and(|c| self.says(c, "stores_arguments"));
         let pairs: Vec<(usize, usize)> = match module.get_string(d.name) {
             "llvm.store" => vec![(1, 0)],
             "func.call" => match self.callee_op(op) {
+                Some(_) if keeps => {
+                    let context = self.context_operand(op);
+                    (1..d.operands.len()).filter(|&i| Some(i) != context).map(|i| (0, i)).collect()
+                }
                 Some(callee) => self.flows(callee).to_vec(),
                 None => Vec::new(),
             },
@@ -1464,7 +1470,11 @@ impl Checks<'_> {
             } else {
                 vec![own]
             };
-            let brought_all = self.brought(kinds, loans, u.value);
+            let brought_all = match loans.get(&u.value) {
+                // (a value handed over in memory: what that memory holds)
+                Some(held) if keeps => held.iter().map(|(_, l)| l.clone()).collect(),
+                _ => self.brought(kinds, loans, u.value),
+            };
             for memory in memories {
                 let mut brought = brought_all.clone();
                 // a loan on a slot that a buffer goes through is not a view of the slot's own storage
@@ -1475,6 +1485,12 @@ impl Checks<'_> {
             }
         }
         found
+    }
+
+    /// Whether the function `f` says `word` of itself (`@semantics`).
+    pub(super) fn says(&self, f: OpId, word: &str) -> bool {
+        matches!(Matchers::new(self.module, self.ctx).attr(f, "semantics"),
+            Some(AttrValue::Str(s, _)) if self.module.get_string(*s).split(',').any(|w| w == word))
     }
 
     /// Which parameters of `f` are stored into the memory another is: `(into, from)`. A function that

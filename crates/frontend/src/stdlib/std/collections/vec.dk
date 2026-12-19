@@ -202,7 +202,7 @@ extend Vec($T) {
     /// Inserts [`value`] at position [`idx`], shifting all elements at and after [`idx`] right by one.
     ///
     /// Traps if `idx > self.len()`.
-    @semantics(invalidates_views)
+    @semantics(stores_arguments, invalidates_views)
     insert :: fn(inout self, idx: usize, value: move T) {
         assert(idx <= self.len, "Vec.insert index out of bounds")
         #if isZst(T) {
@@ -499,7 +499,7 @@ extend Vec($T) {
 
     /// Appends [`value`] to the end of this vector, growing capacity if needed.
     @inline
-    @semantics(invalidates_views)
+    @semantics(stores_arguments, invalidates_views)
     push :: fn(inout self, value: move T) {
         #if isZst(T) {
             forget(move value)

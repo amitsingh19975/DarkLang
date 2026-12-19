@@ -1994,6 +1994,9 @@ pub enum Semantics {
     Resumes,
     /// Nothing it reads from scratch memory can leave it.
     ScratchScope,
+    /// What its arguments borrow, `self` borrows afterwards: a container keeping a value it is handed through a raw pointer,
+    /// where nothing can be read from the body.
+    StoresArguments,
     /// The handle it returns may be used from another thread and outlives it: the author's word (`assumeShareable`).
     AssumeShareable,
     /// The chain of user data it returns holds nothing.
@@ -2031,6 +2034,7 @@ impl Semantics {
             Semantics::JoinsTasks => "joins_tasks",
             Semantics::Resumes => "resumes",
             Semantics::ScratchScope => "scratch_scope",
+            Semantics::StoresArguments => "stores_arguments",
             Semantics::AssumeShareable => "assume_shareable",
             Semantics::UserEmpty => "user_empty",
             Semantics::UserWith => "user_with",
@@ -2253,6 +2257,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "joins_tasks" => Some(Semantics::JoinsTasks),
             "resumes" => Some(Semantics::Resumes),
             "scratch_scope" => Some(Semantics::ScratchScope),
+            "stores_arguments" => Some(Semantics::StoresArguments),
             "assume_shareable" => Some(Semantics::AssumeShareable),
             "user_empty" => Some(Semantics::UserEmpty),
             "user_with" => Some(Semantics::UserWith),
@@ -2315,6 +2320,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "joins_tasks",
                         "resumes",
                         "scratch_scope",
+                        "stores_arguments",
                         "assume_shareable",
                         "user_empty",
                         "user_with",

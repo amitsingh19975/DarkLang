@@ -341,3 +341,19 @@ fn what_was_made_in_a_local_arena_does_not_outlive_it() {
     );
     assert!(looped.starts_with("0\n1\n1\n1\n"), "{looped}");
 }
+
+#[test]
+fn a_container_borrows_what_the_values_it_keeps_borrow() {
+    let run = |make: &str, body: &str| dark(&LOCAL_ARENA.replace("%MAKE%", make).replace("%BODY%", body));
+    let inside = format!("out := Vec(Vec(i64)).new()\n    {{\n    {FILL}\n    out.push(v)\n    }}\n    println(f\"{{out[0][0]}}\")");
+    let refused = run("", &inside);
+    assert!(refused.contains("E176"), "{refused}");
+    let helper = run(
+        &format!("fill :: fn(out: inout Vec(Vec(i64))) {{\n    {FILL}\n    out.push(v)\n}}"),
+        "x := Vec(Vec(i64)).new()\n    fill(&x)\n    println(f\"{x[0][0]}\")",
+    );
+    assert!(helper.contains("E181"), "{helper}");
+    // both in the same arena, which outlives both
+    let same = run("", &format!("{FILL}\n    out := Vec(Vec(i64)).new()\n    out.push(v)\n    println(f\"{{out[0][0]}}\")"));
+    assert!(same.starts_with("42\n"), "{same}");
+}

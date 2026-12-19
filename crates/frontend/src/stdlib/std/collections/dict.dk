@@ -442,6 +442,7 @@ extend Dict($K, $V) {
 
     /// Inserts or replaces [`key`] with [`val`], returning the previous value if one existed.
     @compiler(Dict.insert)
+    @semantics(stores_arguments)
     insert :: fn(inout self, key: move K, val: move V) -> Option(V) {
         if self.growthLeft == 0 {
             self.growForInsert()
@@ -543,6 +544,7 @@ extend Dict($K, $V) {
 
     /// Returns the stored value for [`key`], or inserts [`default`] and returns it if absent.
     @inline
+    @semantics(stores_arguments)
     getOrInsert :: fn(inout self, key: move K, default: V) -> V where Copy(V) {
         idx := self.findSlot(key)
         if idx != NOT_FOUND {

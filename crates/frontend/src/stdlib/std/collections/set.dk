@@ -56,6 +56,7 @@ extend Set($T) where Hash(T) {
 
     /// Inserts [`value`] into this set. Returns `true` if the value was newly inserted, or `false` if already present.
     @inline
+    @semantics(stores_arguments)
     insert :: fn(inout self, value: move T) -> bool = self.inner.insert(move value, ()) is .none
 
     /// Removes [`value`] from this set. Returns `true` if the value was present.
