@@ -4,7 +4,7 @@
 use std::process::Command;
 
 fn dark(source: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("dark-dyn-flags-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("dark-dyn-flags-{}-{}", std::process::id(), source.len()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("main.dk");
     std::fs::write(&file, source).unwrap();
@@ -67,4 +67,56 @@ fn a_dyn_handle_carries_whether_its_type_is_send_and_sync() {
     // read through a function that only has the `Dyn`: the vtable is where the type is still known
     let out = dark(THREAD_FLAGS);
     assert!(out.starts_with("true true\nfalse false\ntrue false\n"), "{out}");
+}
+
+const SPAWN: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator, heap }
+use std.arena.{ Arena }
+use std.context.{ context }
+use std.io.{ println }
+thread :: use std.thread
+
+// the handle's type is not known here: only the run-time check can tell
+under :: fn(a: Dyn(Allocator)) {
+    context.allocator = a
+    g := thread.spawn { 1i64 }
+    println(f\"{g.join()}\")
+}
+
+main :: fn() -> i32 {
+    arena := Arena.new()
+    n := 3i64
+%BODY%
+    return 0
+}
+";
+
+const JOIN: &str = "        println(f\"{g.join()}\")";
+
+#[test]
+fn a_thread_is_not_started_with_a_context_allocator_it_cannot_share() {
+    let run = |body: &str| dark(&SPAWN.replace("%BODY%", &body.replace("%JOIN%", JOIN)));
+    let arena = "context.allocator = arena.asDyn(Allocator)";
+    let spawn = "g := thread.spawn { 1i64 }\n%JOIN%";
+    // seen while compiling: assigned in this function, before the call or around it
+    let straight = run(&format!("    {arena}\n    {spawn}"));
+    assert!(straight.contains("E366"), "{straight}");
+    let inside = run(&format!("    {arena}\n    if n > 1i64 {{\n        {spawn}\n    }}"));
+    assert!(inside.contains("E366"), "{inside}");
+    // the assignment is over, or was replaced, or was never made
+    let ended = run(&format!("    if n > 1i64 {{\n        {arena}\n    }}\n    {spawn}"));
+    assert!(ended.starts_with("1\n"), "{ended}");
+    let back = run(&format!("    {arena}\n    context.allocator = heap.asDyn(Allocator)\n    {spawn}"));
+    assert!(back.starts_with("1\n"), "{back}");
+    let plain = run(&format!("    {spawn}"));
+    assert!(plain.starts_with("1\n"), "{plain}");
+    // a handle whose type is not known is stopped when it runs
+    let erased = run("    under(arena.asDyn(Allocator))");
+    assert!(!erased.contains("E366") && erased.contains("the context allocator is not Send + Sync"), "{erased}");
+    let erased_heap = run("    under(heap.asDyn(Allocator))");
+    assert!(erased_heap.starts_with("1\n"), "{erased_heap}");
 }

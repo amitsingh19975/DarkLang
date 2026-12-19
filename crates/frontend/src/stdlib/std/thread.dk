@@ -13,7 +13,7 @@
 
 use std.allocator.{ Align, Allocator, heap }
 use std.collections.vec.{ Vec }
-use std.context.{ Context, context, dropDefaultTempAllocator }
+use std.context.{ Context, TempAllocator, context, defaultTemp, dropDefaultTempAllocator }
 use std.core.assert.{ panic }
 use std.core.base
 use std.core.compiler.{ target, info }
@@ -110,12 +110,26 @@ extend JoinHandle($T) {
     }
 }
 
+/// Stops a spawn whose context allocator is not `Send` and `Sync` (in builds with `info().safetyChecks`), read from the handle's vtable.
+/// The compiler refuses the cases it can see (`@semantics(spawns_thread)`); this catches a handle whose type it cannot know.
+@private(file)
+@inline
+checkSharedAllocator :: fn(at: Loc) {
+    #if info().safetyChecks {
+        if !(context.allocator.isSend() && context.allocator.isSync()) {
+            panic("the context allocator is not Send + Sync, so a new thread cannot use it (give the thread a thread-safe allocator such as the heap)", at = at)
+        }
+    }
+}
+
 /// Spawns a new OS thread running [`f`] with owned argument [`arg`], returning a [`JoinHandle`].
 @inline
+@semantics(spawns_thread)
 spawnWith :: fn(arg: move $A, f: move some fn(move A) -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type) {
     F :: f.Type
     Pkt :: ThreadPacket(A, F, R)
+    checkSharedAllocator(at)
     alloc := context.allocator
     buf := match alloc.alloc(sizeOf(Pkt), Align.of(Pkt), at = at) {
         .some(b) => b,
@@ -137,6 +151,9 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type) {
         trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
             p := rawPtr.cast(ThreadPacket(A, f.Type, R))
             context = unsafe { p.*.ctx }
+            // its own scratch and no executor: each is an assignment, so the caller's context is untouched
+            context.tempAllocator = defaultTemp.asDyn(TempAllocator)
+            context.asyncRuntime = .none
             a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal(a)
@@ -162,6 +179,9 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type) {
         trampoline: @contextless fn.thin(Ptr(u8)) -> u32 = fn(rawPtr: Ptr(u8)) -> u32 {
             p := rawPtr.cast(ThreadPacket(A, f.Type, R))
             context = unsafe { p.*.ctx }
+            // its own scratch and no executor: each is an assignment, so the caller's context is untouched
+            context.tempAllocator = defaultTemp.asDyn(TempAllocator)
+            context.asyncRuntime = .none
             a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal(a)
@@ -195,6 +215,7 @@ spawnClosure :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Move(R) {
     F :: f.Type
     Pkt :: ClosurePacket(F, R)
+    checkSharedAllocator(at)
     alloc := context.allocator
     buf := match alloc.alloc(sizeOf(Pkt), Align.of(Pkt), at = at) {
         .some(b) => b,
@@ -214,6 +235,9 @@ where Move(R) {
         trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
             p := rawPtr.cast(ClosurePacket(f.Type, R))
             context = unsafe { p.*.ctx }
+            // its own scratch and no executor: each is an assignment, so the caller's context is untouched
+            context.tempAllocator = defaultTemp.asDyn(TempAllocator)
+            context.asyncRuntime = .none
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
@@ -238,6 +262,9 @@ where Move(R) {
         trampoline: @contextless fn.thin(Ptr(u8)) -> u32 = fn(rawPtr: Ptr(u8)) -> u32 {
             p := rawPtr.cast(ClosurePacket(f.Type, R))
             context = unsafe { p.*.ctx }
+            // its own scratch and no executor: each is an assignment, so the caller's context is untouched
+            context.tempAllocator = defaultTemp.asDyn(TempAllocator)
+            context.asyncRuntime = .none
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
@@ -269,6 +296,7 @@ where Move(R) {
 /// Zero-capture closures (`thread.spawn { ... }`) and `move` closures whose captured values
 /// are all `Send` (`thread.spawn move { ... }`) are accepted.
 @inline
+@semantics(spawns_thread)
 spawn :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Send(f.Type) && Move(R) && Send(R) = spawnClosure(move f, at = at)
 
@@ -286,6 +314,7 @@ extend Scope {
     /// Spawns a scoped thread running [`f`]. The thread is automatically joined before the
     /// enclosing [`scope`] call returns.
     @inline
+    @semantics(spawns_thread)
     spawn :: fn(inout self, f: move some fn(), at: Loc = #loc)
     where Sync(f.Type) {
         h := spawnClosure(move f, at = at)

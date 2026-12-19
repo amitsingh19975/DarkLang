@@ -1582,6 +1582,7 @@ impl Checks<'_> {
                 }
             }
         }
+        self.check_thread_boundary(f, out);
         let holding_at = env.holding_at.take();
         self.check_loans(
             &blocks,

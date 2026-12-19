@@ -116,6 +116,13 @@ into the align word was rejected: every reader of `align` would mask, and `compa
 `crates/cli/tests/dyn_flags.rs`. **Not built yet:** the context fork that reads the bits and asserts under `safetyCheck` (it needs the
 `spawn` plumbing in the stdlib), and the optional owner-thread assert in debug builds.
 
+**Where the check runs, and how it goes away.** Only where something crosses a thread: `thread.spawn`/`spawnWith`/`Scope.spawn` (built:
+`forkedContext` in `std/thread.dk`, panics under `info().safetyChecks`, also gives the thread its own `tempAllocator` and clears
+`asyncRuntime`), and the entry that hands a task to a multi-threaded executor (not built; a single-threaded executor needs none). The check
+is `allocator.isSend() && isSync()`, a read of one vtable word, so when the compiler knows the vtable the handle holds, `devirt` folds it to a
+constant: `true` removes it, `false` is a compile-time error at the spawn. That needs the handle to be visible to forwarding (section 6: a
+context is restored at scope end, so calls do not change it). A handle whose type is erased (a `Dyn` parameter) keeps the runtime check.
+
 **Async.**
 - A coroutine moved between threads needs its frame `Send`, by the same rule. A `spawnLocal` on a single-threaded executor skips it.
 - A coroutine frame is allocated from `context.allocator` and holds that `Dyn`, so a future cannot outlive a local arena it was made under
@@ -126,6 +133,45 @@ into the align word was rejected: every reader of `align` would mask, and `compa
   suspend point and end its regions in loan order, so each suspend point needs a destroy path listing its live values. The front end places
   drops, so it has to emit that per suspend. To check what the `coro` lowering gives today.
 - Last-use drops across a yield work: a value's drop follows its last use in the resumed segment, and values live across a yield sit in the frame.
+
+### 7.1 The general rule: a boundary requirement, carried back to where values are made
+
+**Status: agreed, stage 1 built. It replaces field-by-field rules for the context.** The context is an implicit argument that skips the
+checks explicit arguments get (`Send(f.Type)`, loans), and its types are erased (`Dyn`, `AnyView`, function values). So:
+
+1. `spawn` declares it once: what crosses must be `Send`, and loans it carries must be on program-lifetime roots. Captures and context alike.
+2. The compiler finds what crosses: the context fields the thread's code reads, itself and through its callees. A field never read is not
+   passed and needs no check (a thread that never reads `user` gets an empty chain).
+3. Each function gets a summary ("my `context.allocator` must be shareable", "my parameter `a` must be"), carried up the call graph.
+4. It is checked where the concrete value is created: `context.allocator = arena.asDyn(Allocator)` followed by a call that needs it shareable
+   is a compile error. A `Dyn` parameter passes the requirement to the caller; user data is checked at `AnyView.of(x)`; a logger or panic
+   handler closure is checked on its captures; channels, executors and globals declare the same requirement.
+
+The vtable is a constant global holding the `flags` word, so the analysis reads `Send`/`Sync` in the IR. The context is already a real hidden
+parameter (`thread-context`), and the loan checker follows what its fields point to (`ownership/pointers.rs`).
+
+Limits: a function value or `Dyn` trait call has an unknown callee (its type or trait declares the need, or the run-time check in
+`forkedContext` stays as the fallback); summaries must be saved with precompiled modules; an error must show the path from the assignment to
+the `spawn`. Rejected: making functions generic over the context's concrete types (same checks, duplicated code, breaks at function pointers).
+
+**Stage 1 (built).** A boundary function says `@semantics(spawns_thread)` (`spawn`, `spawnWith`, `Scope.spawn`). The ownership pass
+(`passes/ownership/boundary.rs`) follows the dominating stores to the context object and its allocator handle, reads the `flags` word of the
+handle's vtable, and reports E366 with the assignment labelled. A handle whose type is not known (a `Dyn` parameter) is left to the run-time
+check in `thread.dk`. No separate fork: the context is copied by value into the thread's packet, and the thread assigns its own
+`tempAllocator` and clears `asyncRuntime` (assignments make new contexts). Test: `crates/cli/tests/dyn_flags.rs`.
+
+**General `@pre` (next).** `@pre(cond)` for any boolean expression, so the run-time check is part of the signature and others can use it:
+`assert` with safety checks on, an optimizer fact with them off (as `assume`). Today `@pre` takes only range conditions on parameters, and
+attribute position cannot see the parameters (scopes are by position). Plan: the header keeps the expression nodes, the checker types them as
+`bool` resolving names to parameters, the desugarer emits them at the start of the body.
+`@post(cond)` takes the same path, and also: `result` names the returned value (read only, an owned result is not moved); the check runs at
+every exit (each `return`, the final expression, the early return of `?`); a parameter the body moved cannot be named; and conditions a trait
+method declares are inherited with names bound by position, since an implementation may name its parameters differently. Range conditions
+(`n > 0`, `result >= 0`) keep their present form and facts.
+`context.tempAllocator` needs no condition on `spawn`: the thread assigns its own before using any scratch, so the caller's never crosses.
+
+Stages: (1) a context set and then used by a boundary call in the same function; (2) function summaries for context fields and parameters;
+(3) which fields a thread reads, then user data and the handlers.
 
 ## 8. Decisions
 

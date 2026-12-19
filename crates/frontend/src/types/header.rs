@@ -1982,6 +1982,8 @@ pub enum Semantics {
     NoUnwind,
     /// Allocates nothing: `verify-effects` holds the body to it.
     NoAlloc,
+    /// Hands the caller's context to another thread: what the context holds must be safe to share (`regions.md`).
+    SpawnsThread,
 }
 
 impl Semantics {
@@ -1996,6 +1998,7 @@ impl Semantics {
             Semantics::Allocates => "allocates",
             Semantics::NoUnwind => "no_unwind",
             Semantics::NoAlloc => "no_alloc",
+            Semantics::SpawnsThread => "spawns_thread",
         }
     }
 }
@@ -2206,6 +2209,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "allocates" => Some(Semantics::Allocates),
             "no_unwind" => Some(Semantics::NoUnwind),
             "no_alloc" => Some(Semantics::NoAlloc),
+            "spawns_thread" => Some(Semantics::SpawnsThread),
             _ => None,
         };
         if let Some(kind) = simple {
@@ -2254,6 +2258,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "allocates",
                         "no_unwind",
                         "no_alloc",
+                        "spawns_thread",
                         "reads(..)",
                         "writes(..)",
                         "frees(..)",

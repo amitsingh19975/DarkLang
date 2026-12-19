@@ -299,6 +299,14 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     ..Mapped::default()
                 }
             }
+            Kind::ContextNotThreadSafe => Mapped {
+                code: Some("E366"),
+                message: ("this thread would get the context allocator, which is not `Send` and `Sync`").to_owned().into(),
+                helps: vec![
+                    "give the thread a thread-safe allocator such as the heap, or assign the context back before the call".to_owned(),
+                ].into_iter().map(Into::into).collect(),
+                ..Mapped::default()
+            },
             // Leave IR invariants (`BadMode`) and already-formatted catalog diagnostics (`Raw`) to default rendering.
             Kind::BadMode(_) | Kind::Raw(_) => return None,
         };
@@ -328,6 +336,7 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                         (Tone::Note, format!("{v} is used here, so the borrow is still active"))
                     }
                 },
+                Role::ContextSet => (Tone::Note, "the context is given this allocator here".to_owned()),
                 Role::Given { value } => {
                     let v = value_or(cx, *value, "this value");
                     let text = match report.kind {

@@ -24,7 +24,7 @@ use dark_lang_diagnostics::annotated_string::AnnotatedString;
 use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
-        AliasInAggregate, AliasInCall, BadOwnershipMode, ConsumeBorrowed, EmptySlot, FreeUnowned,
+        AliasInAggregate, AliasInCall, BadOwnershipMode, ConsumeBorrowed, ContextNotThreadSafe, EmptySlot, FreeUnowned,
         LoanConflict, MixedOwnership, OutNotInitialized, OverwriteOwned, OwnershipLeak,
         ReadUninitialized, RegionMismatch, ReturnsLocalView, ReturnsOtherView, SlotStillOwns,
         StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow,
@@ -206,6 +206,8 @@ pub enum Kind {
         root: ValueId,
         why: &'static str,
     },
+    /// A call that hands the context to another thread, where the allocator assigned to it is not `Send + Sync`.
+    ContextNotThreadSafe,
     /// `value` is returned as a view of `root`, a parameter that the result's `from` does not name.
     ReturnsOtherView {
         value: ValueId,
@@ -266,6 +268,7 @@ impl Kind {
             Kind::LoanConflict { .. } => "LoanConflict",
             Kind::ReturnsLocalView { .. } => "ReturnsLocalView",
             Kind::ReturnsOtherView { .. } => "ReturnsOtherView",
+            Kind::ContextNotThreadSafe => "ContextNotThreadSafe",
             Kind::EmptySlot { .. } => "EmptySlot",
             Kind::SlotStillOwns { .. } => "SlotStillOwns",
             Kind::ViewOutlives { .. } => "ViewOutlives",
@@ -290,6 +293,8 @@ pub enum Role {
     Given { value: ValueId },
     /// A later use of a value that keeps a loan alive.
     StillUsed { value: ValueId },
+    /// Where the context was given what the report is about.
+    ContextSet,
 }
 
 /// What was found, and where.
@@ -652,7 +657,7 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             // the arguments the catalog entry was made with: `{callee}`, `{binding}`, `{param}`...
             args.extend(diag.args.iter().cloned());
         }
-        Kind::BadMode(_) => {}
+        Kind::BadMode(_) | Kind::ContextNotThreadSafe => {}
     }
     args
 }
@@ -688,12 +693,15 @@ impl DiagnosticMapper for TemplateMapper {
                 Role::OtherUse { value } => ("other_use", *value, Tone::Note),
                 Role::Given { value } => ("given", *value, Tone::Note),
                 Role::StillUsed { value } => ("still_used", *value, Tone::Note),
+                Role::ContextSet => ("context_set", ValueId::INVALID, Tone::Note),
             };
             if let Some((_, text)) = template.labels.iter().find(|(n, _)| *n == name) {
                 // `{value}` in a label is the value the label is about
                 let mut own = args.clone();
                 own.retain(|(k, _)| *k != "value");
-                own.push(("value", cx.value_name(value)));
+                if value.is_valid() {
+                    own.push(("value", cx.value_name(value)));
+                }
                 mapped.labels.push((tone, *loc, fill(text, &own).into()));
             }
         }
@@ -1006,6 +1014,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::SlotStillOwns { value, place, how } => {
             SlotStillOwns::diag(&cx.value_name(*value), place, how)
         }
+        Kind::ContextNotThreadSafe => ContextNotThreadSafe::diag(),
         Kind::ReturnsOtherView { value, root, from } => {
             ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)
         }
@@ -1074,6 +1083,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
                     cx.value_name(*value)
                 ),
             ),
+            Role::ContextSet => (Tone::Note, *loc, "the context is given this allocator here".to_owned()),
             Role::Given { value } => {
                 let n = cx.value_name(*value);
                 let text = match report.kind {
