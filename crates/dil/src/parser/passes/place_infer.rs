@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 
 use crate::parser::{
     ir::{
@@ -726,6 +726,8 @@ pub(crate) struct Inferred {
     pub calls: AHashMap<OpId, Vec<usize>>,
     /// For each function that keeps what it is handed: `(into, from)`, parameters.
     pub keeps: AHashMap<OpId, Vec<(usize, usize)>>,
+    /// The functions whose result holds something of the context they are handed: an allocator of it, or a block of one.
+    pub of_context: AHashSet<OpId>,
     /// The local slots whose blocks a function hands back.
     pub blocks: AHashMap<OpId, Vec<OpId>>,
     /// For each call, what it ends or divides, in the names of the function it is in.
@@ -880,6 +882,12 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             }
         }
     }
+    let of_context = naming
+        .summaries
+        .iter()
+        .filter(|(_, s)| s.returns.iter().any(|(_, name)| matches!(name.root, Root::Context(_))))
+        .map(|(&f, _)| f)
+        .collect();
     let mut blocks = AHashMap::new();
     for f in &functions {
         let Some(summary) = naming.summaries.get(&f.op) else { continue };
@@ -912,7 +920,7 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             keeps.insert(f, pairs);
         }
     }
-    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), keeps, blocks, calls, at }
+    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), keeps, blocks, calls, at, of_context }
 }
 
 /// `end(context.temp) take(param(0).8.*)`, sorted by name.

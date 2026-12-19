@@ -1665,39 +1665,13 @@ impl Checks<'_> {
         }
     }
 
-    /// Which of the candidates do hand out scratch memory: a returned value holds a loan of a context. One found may make
-    /// another so, so this goes round until nothing more is.
+    /// Which of the candidates do hand out scratch memory: their results hold something of the context.
     pub(super) fn find_scratch_results(&self) {
-        let module = self.module;
-        let threads = crate::parser::passes::threads::Threads::new(module, self.ctx);
-        loop {
-            let mut changed = false;
-            for &f in &self.scratch.candidates {
-                if self.in_scratch.borrow().contains(&f) {
-                    continue;
-                }
-                let Some(entry) = module.op(f).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) else { continue };
-                let param = threads.context_position(f).and_then(|at| module.block(entry).args.get(at).copied());
-                let sig = self.sigs.get(&f).cloned().unwrap_or_default();
-                let flow = self.flow_of(f, entry, &sig);
-                let of_context = |root: ValueId| {
-                    Some(root) == param
-                        || matches!(module.value(root).def, crate::parser::ir::value::ValueDef::OpResult { op } if threads.is_context_alloca(op))
-                };
-                let handed = ops_under(module, f)
-                    .into_iter()
-                    .filter(|&op| module.get_string(module.op(op).name) == "func.return")
-                    .flat_map(|op| module.op(op).operands.iter().map(|u| u.value).collect::<Vec<_>>())
-                    .any(|v| flow.loans.get(&v).is_some_and(|l| l.iter().any(|(_, l)| of_context(l.root))));
-                if handed {
-                    self.in_scratch.borrow_mut().insert(f);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
+        if self.scratch.candidates.is_empty() {
+            return;
         }
+        let of_context = &self.inferred().of_context;
+        self.in_scratch.borrow_mut().extend(self.scratch.candidates.iter().copied().filter(|f| of_context.contains(f)));
     }
 
     pub(super) fn function(&self, f: OpId, out: &mut Vec<rep::Report>) {

@@ -208,9 +208,11 @@ reset in a task is refused. "Own" has to be said per kind of region.
 Stop after step 1 if the names disagree in ways that need the region tree's facts to resolve: the two would then be one
 analysis written twice.
 
-**Where this stands.** Steps 1 and 2 are built. Step 3 has `gives` for blocks (`.block`), used to refuse a block of a local
-arena that is handed back. Deleting `find_scratch_results` is not done: it also gives the loan checker the loans that results of
-calls carry, so it goes only with step 4. Step 4, the loan rules, is not started.
+**Where this stands.** Steps 1 and 2 are built. Of step 3 and 4: `gives` for blocks (`.block`) refuses a block of a local arena
+that is handed back; which argument a call keeps in which, and which functions hand out scratch memory, are read from the
+summary. The `stores_arguments` word, the separate scan of `mut` parameters and the scratch-result search are gone. The loan
+checker's own rules (who may read or write while a loan is held) are unchanged, and `invalidates_views` is still a word: a
+`pop` or `clear` takes and ends nothing that a summary could show.
 
 ### 12.5 Decided
 
