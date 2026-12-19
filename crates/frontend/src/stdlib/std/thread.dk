@@ -110,26 +110,15 @@ extend JoinHandle($T) {
     }
 }
 
-/// Stops a spawn whose context allocator is not `Send` and `Sync` (in builds with `info().safetyChecks`), read from the handle's vtable.
-/// The compiler refuses the cases it can see (`@semantics(spawns_thread)`); this catches a handle whose type it cannot know.
-@private(file)
-@inline
-checkSharedAllocator :: fn(at: Loc) {
-    #if info().safetyChecks {
-        if !(context.allocator.isSend() && context.allocator.isSync()) {
-            panic("the context allocator is not Send + Sync, so a new thread cannot use it (give the thread a thread-safe allocator such as the heap)", at = at)
-        }
-    }
-}
-
 /// Spawns a new OS thread running [`f`] with owned argument [`arg`], returning a [`JoinHandle`].
 @inline
 @semantics(spawns_thread)
 spawnWith :: fn(arg: move $A, f: move some fn(move A) -> $R, at: Loc = #loc) -> JoinHandle(R)
-where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type) {
+where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type)
+pre context.allocator.isThreadSafe()
+{
     F :: f.Type
     Pkt :: ThreadPacket(A, F, R)
-    checkSharedAllocator(at)
     alloc := context.allocator
     buf := match alloc.alloc(sizeOf(Pkt), Align.of(Pkt), at = at) {
         .some(b) => b,
@@ -215,7 +204,6 @@ spawnClosure :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Move(R) {
     F :: f.Type
     Pkt :: ClosurePacket(F, R)
-    checkSharedAllocator(at)
     alloc := context.allocator
     buf := match alloc.alloc(sizeOf(Pkt), Align.of(Pkt), at = at) {
         .some(b) => b,
@@ -298,7 +286,11 @@ where Move(R) {
 @inline
 @semantics(spawns_thread)
 spawn :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
-where Send(f.Type) && Move(R) && Send(R) = spawnClosure(move f, at = at)
+where Send(f.Type) && Move(R) && Send(R)
+pre context.allocator.isThreadSafe()
+{
+    return spawnClosure(move f, at = at)
+}
 
 /// A thread scope that automatically joins every thread spawned on it before [`scope`] returns.
 ///
@@ -316,7 +308,9 @@ extend Scope {
     @inline
     @semantics(spawns_thread)
     spawn :: fn(inout self, f: move some fn(), at: Loc = #loc)
-    where Sync(f.Type) {
+    where Sync(f.Type)
+    pre context.allocator.isThreadSafe()
+    {
         h := spawnClosure(move f, at = at)
         self.handles.push(move h)
     }

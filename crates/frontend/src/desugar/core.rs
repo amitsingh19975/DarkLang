@@ -574,6 +574,8 @@ pub enum Kind {
         loc: Option<CtSpanLoc>,
         labels: Box<[AssertLabel]>,
     },
+    /// A `pre` condition in a build without safety checks: `llvm.intr.assume`, undefined behaviour when it is false.
+    Assume(CoreId),
     /// `builtin.panic(msg)` — unconditional trap with `msg` (`cf.panic`).
     Panic { msg: Option<CoreId> },
     /// `builtin.integer.assume(Self, x)`: debug-checks the `Type::Within` range when `safetyChecks` is enabled,

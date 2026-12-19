@@ -1963,6 +1963,7 @@ impl<'a> Checker<'a> {
             K::Continue => self.continue_(n),
             K::Labeled => self.labeled(n),
             K::Defer => Visit::Done(self.unit()),
+            K::Pre => self.pre(n),
             K::Unsafe | K::Scoped => self.unsafe_(n),
             K::Is | K::NotIs => self.is(n),
             K::LetElse => self.let_else(n),

@@ -1655,6 +1655,16 @@ impl<'a> Desugarer<'a> {
                 }
                 Ok(self.node(Kind::Yield(v), self.s.types.unit(), n))
             }
+            // `pre c`: checked on entry with safety checks on; without them it is a fact the optimizer may use
+            K::Pre => {
+                let cond = self.expr(t.child(n, 0))?;
+                let kind = if self.s.build.safety_checks {
+                    Kind::Assert { cond, msg: None, loc: None, labels: Box::default() }
+                } else {
+                    Kind::Assume(cond)
+                };
+                Ok(self.node(kind, unit, n))
+            }
             K::Return => {
                 let (_, value) = t.return_parts(n);
                 let is_caller_ret = self.side.caller_return(n);

@@ -160,14 +160,17 @@ handle's vtable, and reports E366 with the assignment labelled. A handle whose t
 check in `thread.dk`. No separate fork: the context is copied by value into the thread's packet, and the thread assigns its own
 `tempAllocator` and clears `asyncRuntime` (assignments make new contexts). Test: `crates/cli/tests/dyn_flags.rs`.
 
-**General `@pre` (next).** `@pre(cond)` for any boolean expression, so the run-time check is part of the signature and others can use it:
-`assert` with safety checks on, an optimizer fact with them off (as `assume`). Today `@pre` takes only range conditions on parameters, and
-attribute position cannot see the parameters (scopes are by position). Plan: the header keeps the expression nodes, the checker types them as
-`bool` resolving names to parameters, the desugarer emits them at the start of the body.
-`@post(cond)` takes the same path, and also: `result` names the returned value (read only, an owned result is not moved); the check runs at
-every exit (each `return`, the final expression, the early return of `?`); a parameter the body moved cannot be named; and conditions a trait
-method declares are inherited with names bound by position, since an implementation may name its parameters differently. Range conditions
-(`n > 0`, `result >= 0`) keep their present form and facts.
+**`pre` clauses (built).** `pre cond` before a function's body, after `where`, any number of them: what the caller owes, any `bool`
+expression over the parameters and what is in scope (`pre r.hi <= limit`, `pre context.allocator.isThreadSafe()`). With safety checks it is an
+`assert` on entry, without them `llvm.intr.assume` (undefined behaviour when false, as `assume`). The body's `Block` starts at the first
+clause and holds each as a `Pre` statement (`syntax/parse/expr.rs`, `clause_block`), so scoping, checking and formatting are the body's own.
+`Dyn.isThreadSafe()` is `isSend() && isSync()`; `spawn`, `spawnWith` and `Scope.spawn` use the clause. A body written `= expr`, a
+`fn.ir` body and a trait requirement with no body take no clause. Test: `crates/cli/tests/pre_clause.rs`.
+
+**`post` clauses (next).** `post cond`, with `result` naming the returned value (read only), checked at every exit (`return`, the final
+expression, the early return of `?`); a parameter the body moved cannot be named. When it is built, `@pre`/`@post` (range conditions, with
+their optimizer facts) move to the clauses and the attributes are removed; a trait method's clauses are inherited with names bound by
+position.
 `context.tempAllocator` needs no condition on `spawn`: the thread assigns its own before using any scratch, so the caller's never crosses.
 
 Stages: (1) a context set and then used by a boundary call in the same function; (2) function summaries for context fields and parameters;

@@ -1137,6 +1137,18 @@ impl<'a> Checker<'a> {
     }
 
     /// Checks `builtin.assert(cond, msg?, ...)` (returns `()`) and `builtin.panic(msg?, ...)` (returns `never`).
+    /// `pre c`: a `bool` the caller owes.
+    pub(super) fn pre(&mut self, n: NodeId) -> Visit {
+        let bool_ty = match self.default_type(super::DefaultType::Bool) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        match self.expect(self.tree.child(n, 0), bool_ty) {
+            Ok(()) => Visit::Done(self.unit()),
+            Err(v) => v,
+        }
+    }
+
     fn check_builtin_trap(&mut self, n: NodeId, is_assert: bool) -> Visit {
         let t = self.tree;
         let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();

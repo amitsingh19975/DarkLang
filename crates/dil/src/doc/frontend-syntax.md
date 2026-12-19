@@ -4526,6 +4526,24 @@ fact the compiler infers from its body and writes into the IR, where the optimiz
   calls `print` (io)".
 - A library that stops being pure changes its `.dilm` hash, so its dependents are checked again (section 16).
 
+### `pre`: what a caller owes
+
+Between the signature (after `where`) and the body, any number of `pre cond` clauses:
+
+```dark ignore
+width :: fn(r: Range, limit: i64) -> i64
+where Copy(Range)
+pre r.ordered()
+pre r.hi <= limit
+{
+    return r.hi - r.lo
+}
+```
+
+`cond` is any `bool` expression over the parameters and what is in scope (`context` included). With safety checks on it is an `assert` on entry;
+without them it is a fact the optimizer may use, and false is undefined behaviour. `pre` is a word only there. A body written `= expr` takes
+no clause.
+
 ## 44. Line ends and jumps
 
 There is no required `;`. The parser decides where a statement ends, because it knows what the construct it is in can take next; the lexer

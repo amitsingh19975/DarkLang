@@ -1159,6 +1159,11 @@ impl<'a> FnCx<'a> {
                     Ok(Some(b.const_bool(true)))
                 }
             }
+            Kind::Assume(cond) => {
+                let value = self.lower(lw, b, source, *cond)?.ok_or_else(|| self.not_yet(at, "a condition of no value"))?;
+                b.op("llvm.intr.assume").operand(value).build();
+                Ok(None)
+            }
             Kind::IntAssume(val) => self.lower_int_assume(lw, b, source, id, at, ty, *val),
             Kind::TypeInfoField { ty_node, ty_expr, field } => {
                 self.lower_type_info_field(lw, b, source, at, ty, *ty_node, *ty_expr, *field)

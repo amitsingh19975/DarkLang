@@ -116,7 +116,7 @@ fn a_thread_is_not_started_with_a_context_allocator_it_cannot_share() {
     assert!(plain.starts_with("1\n"), "{plain}");
     // a handle whose type is not known is stopped when it runs
     let erased = run("    under(arena.asDyn(Allocator))");
-    assert!(!erased.contains("E366") && erased.contains("the context allocator is not Send + Sync"), "{erased}");
+    assert!(!erased.contains("E366") && erased.contains("pre context.allocator.isThreadSafe()"), "{erased}");
     let erased_heap = run("    under(heap.asDyn(Allocator))");
     assert!(erased_heap.starts_with("1\n"), "{erased_heap}");
 }

@@ -128,6 +128,7 @@ enum CanonOp {
     MarkMoved(u32),
     IfAlive(u32),
     Unreachable,
+    Assume,
     IntAssume(TypeId),
     IntBase(TypeId),
     IntHolds(NodeId, TypeId),
@@ -899,6 +900,7 @@ impl<'a> Desugarer<'a> {
             | Kind::Is { value: base, .. }
             | Kind::Payload { value: base, .. }
             | Kind::IntAssume(base)
+            | Kind::Assume(base)
             | Kind::IntBase(base) => self.prescan_arm(*base, st),
             Kind::ArrayIndex { base, index } => {
                 self.prescan_arm(*base, st) && self.prescan_arm(*index, st)
@@ -1368,6 +1370,10 @@ impl<'a> Desugarer<'a> {
                 self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
             Kind::Unreachable => ops.push(CanonOp::Unreachable),
+            Kind::Assume(v) => {
+                ops.push(CanonOp::Assume);
+                self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
+            }
             Kind::IntAssume(v) => {
                 ops.push(CanonOp::IntAssume(ty));
                 self.canonicalize_node(*v, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
@@ -2051,6 +2057,7 @@ impl<'a> Desugarer<'a> {
                 Kind::Block { stmts: CoreRange { start, len: 2 }, value: None }
             }
             Kind::Unreachable => Kind::Unreachable,
+            Kind::Assume(v) => Kind::Assume(self.clone_arm_into_child(*v, ctx)?),
             Kind::IntAssume(v) => Kind::IntAssume(self.clone_arm_into_child(*v, ctx)?),
             Kind::IntBase(v) => Kind::IntBase(self.clone_arm_into_child(*v, ctx)?),
             Kind::Assert { cond, msg, loc, labels } => {

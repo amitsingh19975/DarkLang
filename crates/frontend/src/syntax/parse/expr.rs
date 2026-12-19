@@ -826,6 +826,7 @@ impl Parser<'_> {
                 !(w == self.w.is
                     || w == self.w.else_
                     || w == self.w.where_
+                    || w == self.w.pre
                     || w == self.w.within
                     || w == self.w.in_
                     || w == self.w.return_
@@ -931,6 +932,32 @@ impl Parser<'_> {
 
     pub(super) fn block(&mut self) -> NodeId {
         self.block_of(false)
+    }
+
+    /// `pre c ... { statements }`: the body of a function that says what its caller owes. The `Block` starts at the first clause and
+    /// holds each as a statement of its own, so the parameters are in scope and it is checked as the body is.
+    pub(super) fn clause_block(&mut self) -> NodeId {
+        let m = self.mark();
+        let saved = std::mem::replace(&mut self.items, false);
+        self.open_scope();
+        let depth = self.open_scopes.len();
+        while self.at_word(self.w.pre) {
+            let clause = self.mark();
+            self.bump();
+            let no_brace = std::mem::replace(&mut self.no_brace, true);
+            self.expr();
+            self.no_brace = no_brace;
+            self.finish(clause, K::Pre);
+        }
+        if self.at(Tok::LBrace) {
+            self.within(false, |p| p.statements());
+        } else {
+            self.unexpected("`{`, a body, after `pre`");
+        }
+        self.open_scopes.truncate(depth);
+        self.close_scope();
+        self.items = saved;
+        self.finish(m, K::Block)
     }
 
     /// The block of `#run { ... }`, built as the call of a `fn()` with no parameters: `(fn() { ... })()`. A block of one
