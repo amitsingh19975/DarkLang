@@ -88,6 +88,7 @@ pub(crate) mod target_eval;
 pub mod to_mlir;
 pub mod trace;
 mod tco;
+mod place_infer;
 // a model of the design in `doc/place-tree.md`, run by its own tests until the compiler is built on it
 #[cfg(test)]
 mod place_tree;
@@ -395,6 +396,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
             ..OwnershipVerifyPass::default()
         })
         .register("audit-ownership", || AuditOwnershipPass)
+        .register("explain-places", place_infer::ExplainPlacesPass::default)
         .register("lower-control", LowerPass::control)
         .register("lower-control-vm", LowerPass::control_for_vm)
         .register("lower-vm", LowerPass::for_vm)

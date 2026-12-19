@@ -225,7 +225,12 @@ impl<'t, 'a> Tree<'t, 'a> {
                 let AttrValue::Dict(items, _) = reloc else { continue };
                 let (mut offset, mut target) = (None, None);
                 for (key, value) in items {
-                    match (module.get_string(*key), ctx.get_attr(*value)) {
+                    // (read from text, a number carries its type)
+                    let value = match ctx.get_attr(*value) {
+                        Some(AttrValue::Typed { value, .. }) => ctx.get_attr(*value),
+                        other => other,
+                    };
+                    match (module.get_string(*key), value) {
                         ("offset", Some(AttrValue::Int(v, _))) => offset = module.get_int(*v).and_then(|v| u32::try_from(v).ok()),
                         ("symbol", Some(AttrValue::SymbolRef(path, _))) => target = threads.resolve(op, path),
                         _ => {}
@@ -1520,6 +1525,30 @@ func.func @main() {{
         assert!(refused.contains("E366"), "{refused}");
         let (accepted, _) = after(&program("send,sync"), "verify-ownership");
         assert!(!accepted.contains("E366"), "{accepted}");
+    }
+}
+
+/// Which functions each call can reach (by name, function value or `Dyn`), as the region tree resolves them.
+pub(crate) struct Targets<'t, 'a>(Tree<'t, 'a>);
+
+impl<'t, 'a> Targets<'t, 'a> {
+    pub(crate) fn new(module: &'a Module, ctx: &'a Context, threads: &'t Threads<'a>) -> Self {
+        Self(Tree::new(module, ctx, threads))
+    }
+
+    /// What the call `op` reaches, and where their parameters start among its operands.
+    pub(crate) fn of(&self, op: OpId) -> (Vec<OpId>, usize) {
+        self.0.targets(op)
+    }
+
+    /// The functions in the vtables of the trait `name`.
+    pub(crate) fn implementations<'s>(&'s self, name: &'s str) -> impl Iterator<Item = OpId> + 's {
+        // (a trait is named with its instance numbers: `Allocator$436`)
+        self.0.slots.iter().filter(move |((of, _), _)| of.split('$').next() == Some(name)).flat_map(|(_, f)| f.iter().copied())
+    }
+
+    pub(crate) fn is_text(&self, attr: &AttrValue, word: &str) -> bool {
+        matches!(attr, AttrValue::Str(s, _) if self.0.module.get_string(*s) == word)
     }
 }
 

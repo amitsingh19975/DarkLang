@@ -115,6 +115,12 @@ Error codes stay, chosen from which write failed, so messages remain specific.
 - A task resetting an allocator **nobody else holds** is accepted. That is looser than "owner only" (case 14), and safe by the rule.
 - Not modeled: branches and loops, function values, `Dyn` handles, `Send`, and a task's blocks across its suspensions.
 
+**On real IR** (`explain-places`, `passes/place_infer.rs`, a program using the standard containers): `take` is inferred from the bodies
+for every container method that grows (`push`, `insert`, `pushBack`, `pushFront`, `reserve`), with only the allocator's own `alloc` /
+`resize` as leaves. `pop`, `clear` and `truncate` are marked `invalidates_views` but take nothing: they write the container, which is a
+different access. Keeping an argument (`stores_arguments`) is not inferred: a container writes through a raw pointer. The inference is
+loose for thunks and `resize` (more parameters than it should), which would refuse more.
+
 ## 10. Not proven
 
 - That two places per region carry through `Dyn` handles and the context. The bugs found so far were in that plumbing.
