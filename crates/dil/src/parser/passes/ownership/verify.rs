@@ -10,8 +10,6 @@ pub(super) struct Checks<'a> {
     pub(super) leaks: bool,
     /// What the check made of each value, as text, when it is asked to say.
     pub(super) explain: Option<std::cell::RefCell<String>>,
-    /// Which parameters each function stores into memory another parameter is, as it is asked for.
-    pub(super) summaries: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<Vec<(usize, usize)>>>>,
     /// The blocks of each function that promise not to resize a local (`no_resize_in`), as it is asked for.
     pub(super) no_resize_blocks: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<Vec<NoResizeBlock>>>>,
     /// The memory the pointers of the functions seen may point at (`pointers.rs`), the functions it was worked out for, and the parameter each function hands back.
@@ -277,7 +275,6 @@ impl Pass for OwnershipVerifyPass {
             symbols,
             leaks: self.leaks,
             explain: self.explain.then(std::cell::RefCell::default),
-            summaries: Default::default(),
             no_resize_blocks: Default::default(),
             pointees: Default::default(),
             pointees_done: Default::default(),

@@ -186,7 +186,6 @@ extend Deque($T) {
 
     /// Prepends [`value`] to the front of this deque in O(1) amortized time.
     @inline
-    @semantics(stores_arguments)
     pushFront :: fn(inout self, value: move T) {
         #if isZst(T) {
             forget(move value)
@@ -209,7 +208,6 @@ extend Deque($T) {
 
     /// Appends [`value`] to the back of this deque in O(1) amortized time.
     @inline
-    @semantics(stores_arguments)
     pushBack :: fn(inout self, value: move T) {
         #if isZst(T) {
             forget(move value)

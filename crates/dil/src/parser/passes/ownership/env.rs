@@ -182,12 +182,8 @@ impl Env<'_, '_> {
                         // or it keeps one in the other, as its body shows
                         let declared = declared
                             || callee.is_some_and(|f| {
-                                // (or says so: what `self`, operand 0, is handed, it keeps)
-                                if first == 0 && c.says(f, "stores_arguments") {
-                                    return true;
-                                }
-                                let flows = c.flows(f);
-                                flows.contains(&(i, first)) || flows.contains(&(first, i))
+                                let kept = c.kept(f);
+                                kept.contains(&(i, first)) || kept.contains(&(first, i))
                             });
                         if exclusive_pair
                             && !declared

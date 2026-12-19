@@ -1991,9 +1991,6 @@ pub enum Semantics {
     Resumes,
     /// Nothing it reads from scratch memory can leave it.
     ScratchScope,
-    /// What its arguments borrow, `self` borrows afterwards: a container keeping a value it is handed through a raw pointer,
-    /// where nothing can be read from the body.
-    StoresArguments,
     /// Its result is a region on `self`: until that ends, `self` may not be grown, reset or divided again.
     OpensRegion,
     /// It takes memory from the allocator `self`. A trait method shaped as an allocator's (`inout self` to a `move` block of
@@ -2040,7 +2037,6 @@ impl Semantics {
             Semantics::JoinsTasks => "joins_tasks",
             Semantics::Resumes => "resumes",
             Semantics::ScratchScope => "scratch_scope",
-            Semantics::StoresArguments => "stores_arguments",
             Semantics::OpensRegion => "opens_region",
             Semantics::TakesFromSelf => "takes_from_self",
             Semantics::Joins => "joins",
@@ -2267,7 +2263,6 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "joins_tasks" => Some(Semantics::JoinsTasks),
             "resumes" => Some(Semantics::Resumes),
             "scratch_scope" => Some(Semantics::ScratchScope),
-            "stores_arguments" => Some(Semantics::StoresArguments),
             "opens_region" => Some(Semantics::OpensRegion),
             "takes_from_self" => Some(Semantics::TakesFromSelf),
             "joins" => Some(Semantics::Joins),
@@ -2334,7 +2329,6 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "joins_tasks",
                         "resumes",
                         "scratch_scope",
-                        "stores_arguments",
                         "opens_region",
                         "takes_from_self",
                         "joins",

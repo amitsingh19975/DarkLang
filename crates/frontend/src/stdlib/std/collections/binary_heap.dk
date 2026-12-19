@@ -87,7 +87,6 @@ extend BinaryHeap($T) where PartialOrd(T) {
     }
 
     /// Pushes [`value`] onto the heap in $O(\log n)$ time.
-    @semantics(stores_arguments)
     push :: fn(inout self, value: move T) {
         pos := self.data.len()
         self.data.push(move value)
@@ -112,7 +111,6 @@ extend BinaryHeap($T) where PartialOrd(T) {
     /// Replaces the greatest element with [`value`] and returns the previous greatest element in a single sift-down ($O(\log n)$).
     ///
     /// If the heap is empty, pushes [`value`] and returns `.none`.
-    @semantics(stores_arguments)
     replace :: fn(inout self, value: move T) -> Option(T) {
         n := self.data.len()
         if n == 0 {

@@ -79,7 +79,7 @@ Each is a test. "Today" is what the compiler does now.
 | 2 | read after `context.tempAllocator.reset()` | refused | same | refused |
 | 3 | return a `Vec` made in a local arena | refused | the arena's end writes its memory | refused |
 | 4 | keep it in an outer variable | refused | same | refused |
-| 5 | push it into an outer or `inout` container | refused | same | refused for containers marked `stores_arguments` |
+| 5 | push it into an outer or `inout` container | refused | same | refused; what a container keeps is read from its body |
 | 6 | a raw block of a local arena returned | refused | same | refused |
 | 7 | a raw block of a child region returned | refused | same | refused |
 | 8 | two open child regions of one allocator | refused | both write the cursor | refused |
@@ -118,7 +118,7 @@ Error codes stay, chosen from which write failed, so messages remain specific.
 **On real IR** (`explain-places`, `passes/place_infer.rs`, a program using the standard containers): `take` is inferred from the bodies
 for every container method that grows (`push`, `insert`, `pushBack`, `pushFront`, `reserve`), with one kind of leaf, `takes_from_self`: a trait method shaped as an
 allocator's (`inout self` to a `move` block of bytes) has it without saying so, and one of another shape writes it. `pop`, `clear` and `truncate` are marked `invalidates_views` but take nothing: they write the container, which is a
-different access. Keeping an argument (`stores_arguments`) is not inferred: a container writes through a raw pointer. Only values that can point are followed, and
+different access. Keeping an argument is read from what the summary records a function writing into its arguments, where what is written can be a view. Only values that can point are followed, and
 only local slots remember what is stored.
 
 **The names** are those of section 12: parameters, `context.allocator`, `context.temp`, globals, what is made here and

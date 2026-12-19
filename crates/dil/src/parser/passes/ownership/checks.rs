@@ -1446,18 +1446,11 @@ impl Checks<'_> {
     ) -> Vec<(ValueId, Vec<Loan>)> {
         let module = self.module;
         let d = module.op(op);
-        // a callee that says it keeps what it is handed: each argument is kept in the first, whatever it was passed as
-        let keeps = module.get_string(d.name) == "func.call" && self.callee_op(op).is_some_and(|c| self.says(c, "stores_arguments"));
+        // what a callee keeps of one argument in another, as its body and what it calls show
+        let keeps = module.get_string(d.name) == "func.call";
         let pairs: Vec<(usize, usize)> = match module.get_string(d.name) {
             "llvm.store" => vec![(1, 0)],
-            "func.call" => match self.callee_op(op) {
-                Some(_) if keeps => {
-                    let context = self.context_operand(op);
-                    (1..d.operands.len()).filter(|&i| Some(i) != context).map(|i| (0, i)).collect()
-                }
-                Some(callee) => self.flows(callee).to_vec(),
-                None => Vec::new(),
-            },
+            "func.call" => self.callee_op(op).map_or_else(Vec::new, |f| self.kept(f)),
             _ => Vec::new(),
         };
         let mut found = Vec::new();
@@ -1646,42 +1639,12 @@ impl Checks<'_> {
             Some(AttrValue::Str(s, _)) if self.module.get_string(*s).split(',').any(|w| w == word))
     }
 
-    /// Which parameters of `f` are stored into the memory another is: `(into, from)`. A function that
-    /// calls itself is taken to store nothing through that call.
-    pub(super) fn flows(&self, f: OpId) -> std::rc::Rc<Vec<(usize, usize)>> {
-        if let Some(found) = self.summaries.borrow().get(&f) {
-            return found.clone();
-        }
-        self.summaries.borrow_mut().insert(f, Default::default());
-        let module = self.module;
-        let mut found = Vec::new();
-        let entry = match module.op(f).regions.as_slice() {
-            [region] => module.region(*region).blocks.first().copied(),
-            _ => None,
-        };
-        if let (Some(entry), Some(sig)) = (entry, self.sigs.get(&f))
-            && sig.params.iter().any(|m| matches!(m, Some(Mode::Mut | Mode::Out)))
-        {
-            let args = &module.block(entry).args;
-            let flow = self.flow_of(f, entry, sig);
-            for (into, arg) in args.iter().enumerate() {
-                if !matches!(sig.params.get(into), Some(Some(Mode::Mut | Mode::Out))) {
-                    continue;
-                }
-                for (key, l) in flow.loans.get(arg).into_iter().flatten() {
-                    if let Some(from) = args.iter().position(|a| *a == l.root)
-                        && from != into
-                        && key.starts_with('@')
-                        && !found.contains(&(into, from))
-                    {
-                        found.push((into, from));
-                    }
-                }
-            }
-        }
-        let found = std::rc::Rc::new(found);
-        self.summaries.borrow_mut().insert(f, found.clone());
-        found
+    /// Which parameters of `f` are kept in the memory another is: `(into, from)`. Only what the caller lends to be written
+    /// (`inout`, `out`) keeps anything: what goes where a large result is wanted is the result, not kept.
+    pub(super) fn kept(&self, f: OpId) -> Vec<(usize, usize)> {
+        let Some(sig) = self.sigs.get(&f) else { return Vec::new() };
+        let lent = |into: usize| matches!(sig.params.get(into), Some(Some(Mode::Mut | Mode::Out)));
+        self.inferred().keeps.get(&f).into_iter().flatten().copied().filter(|&(into, _)| lent(into)).collect()
     }
 
     /// The results of a call that can reach a function handing out scratch memory are in the caller's scratch memory too: they

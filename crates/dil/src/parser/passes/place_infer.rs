@@ -163,7 +163,9 @@ struct Summary {
     writes: Writes,
 }
 
-type Writes = BTreeSet<(Name, usize, Name)>;
+/// Where, at what offset, what is put, and whether what is put can be a view (a slice, a `Dyn` handle, or what holds one):
+/// only that is kept by a container as a borrow. Bytes and raw pointers copied about are not.
+type Writes = BTreeSet<(Name, usize, Name, bool)>;
 
 struct Function<'t, 'a> {
     op: OpId,
@@ -249,6 +251,13 @@ impl Naming<'_, '_> {
         } else if can_point(self.ctx, ty, 0) {
             out.push((at, false));
         }
+    }
+
+    /// Whether a value of `ty` is a view or holds one.
+    fn is_view(&self, ty: TypeId, depth: u32) -> bool {
+        matches!(self.ctx.get_type(ty.base()), Some(Type::Memref { .. } | Type::Unranked { .. }))
+            || self.threads.is_handle_ty(ty)
+            || (depth < 8 && self.fields(ty).is_some_and(|fields| fields.iter().any(|&(_, t)| self.is_view(t, depth + 1))))
     }
 
     fn of(f: &Function<'_, '_>, v: ValueId) -> Held {
@@ -383,14 +392,14 @@ impl Naming<'_, '_> {
     }
 
     /// Puts `held` into the local slots among `into`.
-    fn put(f: &mut Function<'_, '_>, into: &Names, held: &Held) -> bool {
+    fn put(f: &mut Function<'_, '_>, into: &Names, held: &Held, view: bool) -> bool {
         let mut changed = false;
         for name in into {
             let Root::Made(slot) = name.root else {
                 for (at, what) in held {
                     match name.root {
                         // the caller's memory: told it in the summary
-                        Root::Param(_) if f.writes.len() < MANY => changed |= f.writes.insert((name.clone(), *at, what.clone())),
+                        Root::Param(_) if f.writes.len() < MANY => changed |= f.writes.insert((name.clone(), *at, what.clone(), view)),
                         // a slot whose address is kept where anyone may write through it
                         _ => {
                             if let Root::Made(kept) = what.root {
@@ -464,9 +473,46 @@ impl Naming<'_, '_> {
                 "llvm.store" => {
                     let [value, slot] = d.operands.as_slice() else { continue };
                     let (held, into) = (Self::of(f, value.value), is(&Self::of(f, slot.value)));
-                    changed |= Self::put(f, &into, &held);
+                    changed |= Self::put(f, &into, &held, self.is_view(self.ty(value.value), 0));
                     continue;
                 }
+                "memref.alloca" | "memref.alloc" => Held::from([(0, Name::of(Root::Made(op)))]),
+                "memref.load" => {
+                    let (Some(memory), Some(v)) = (first, result) else { continue };
+                    self.load(f, &is(&Self::of(f, memory)), self.ty(v))
+                }
+                "memref.store" => {
+                    let [value, memory, ..] = d.operands.as_slice() else { continue };
+                    let (held, into) = (Self::of(f, value.value), is(&Self::of(f, memory.value)));
+                    changed |= Self::put(f, &into, &held, self.is_view(self.ty(value.value), 0));
+                    continue;
+                }
+                // what a region yields is what the op that holds it gives
+                "scf.yield" => {
+                    let parent = self.module.region(self.module.block(d.parent).parent).parent;
+                    for (&(r, _), u) in self.module.op(parent).results.iter().zip(&d.operands) {
+                        let held = Self::of(f, u.value);
+                        if !held.is_empty() {
+                            changed |= hold(f.values.entry(r).or_default(), held);
+                        }
+                    }
+                    continue;
+                }
+                // an address as a number, and arithmetic on it, is still of the same memory
+                "memref.extract_aligned_pointer_as_index" | "llvm.inttoptr" | "llvm.ptrtoint" | "arith.index_cast" | "arith.index_castui" => {
+                    first.map_or_else(Held::new, |v| Self::of(f, v))
+                }
+                "arith.addi" | "arith.subi" => {
+                    let mut held = Held::new();
+                    for u in &d.operands {
+                        hold(&mut held, Self::of(f, u.value));
+                    }
+                    held
+                }
+                // another view of the same memory
+                "builtin.unrealized_conversion_cast" | "llvm.bitcast" | "llvm.addrspacecast" | "memref.cast" | "memref.subview"
+                | "memref.view" | "memref.reinterpret_cast" | "memref.from_ptr" | "memref.as_ptr" | "memref.field"
+                | "memref.assume_alignment" => first.map_or_else(Held::new, |v| Self::of(f, v)),
                 "llvm.intr.memcpy" | "llvm.intr.memmove" => {
                     let [to, from, ..] = d.operands.as_slice() else { continue };
                     let (into, source) = (is(&Self::of(f, to.value)), is(&Self::of(f, from.value)));
@@ -483,7 +529,7 @@ impl Naming<'_, '_> {
                             _ => _ = held.insert((0, name.then(Step::Deref))),
                         }
                     }
-                    changed |= Self::put(f, &into, &held);
+                    changed |= Self::put(f, &into, &held, false);
                     continue;
                 }
                 // a struct holds what its fields do, each at its offset
@@ -558,16 +604,16 @@ impl Naming<'_, '_> {
                     let unseen = called.is_empty() || called.iter().any(|t| self.words.get(t).is_none_or(|w| w.unseen));
                     for &t in called.iter() {
                         let writes = self.summaries.get(&t).map(|s| s.writes.clone()).unwrap_or_default();
-                        for (to, at, what) in writes {
+                        for (to, at, what, view) in writes {
                             let into = self.substitute(f, op, skip, &to);
                             let what: Held = self.substitute(f, op, skip, &what).into_iter().map(|n| (at, n)).collect();
-                            changed |= Self::put(f, &into, &what);
+                            changed |= Self::put(f, &into, &what, view);
                         }
                     }
                     if unseen {
                         for u in &d.operands {
                             let into = is(&Self::of(f, u.value));
-                            changed |= Self::put(f, &into, &Held::from([(0, Name::unknown())]));
+                            changed |= Self::put(f, &into, &Held::from([(0, Name::unknown())]), false);
                         }
                     }
                     // through a `Dyn` the block is written where the last argument before the context points
@@ -576,14 +622,14 @@ impl Naming<'_, '_> {
                         if let Some(at) = d.operands.len().checked_sub(after + 1).filter(|&at| at > 1) {
                             let into = is(&Self::of(f, d.operands[at].value));
                             let block: Held = blocks.iter().map(|n| (0, n.then(Step::Block))).collect();
-                            changed |= Self::put(f, &into, &block);
+                            changed |= Self::put(f, &into, &block, false);
                         }
                     }
                     // what it writes where the result is wanted is its result too
                     for (i, u) in d.operands.iter().enumerate() {
                         if f.objects.is_result_slot(op, i) {
                             let into = is(&Self::of(f, u.value));
-                            changed |= Self::put(f, &into, &held);
+                            changed |= Self::put(f, &into, &held, false);
                         }
                     }
                     held
@@ -678,6 +724,8 @@ pub(crate) struct Inferred {
     pub functions: AHashMap<OpId, BTreeMap<Name, (u8, OpId)>>,
     /// For each call, the operands it takes from, ends or divides.
     pub calls: AHashMap<OpId, Vec<usize>>,
+    /// For each function that keeps what it is handed: `(into, from)`, parameters.
+    pub keeps: AHashMap<OpId, Vec<(usize, usize)>>,
     /// The local slots whose blocks a function hands back.
     pub blocks: AHashMap<OpId, Vec<OpId>>,
     /// For each call, what it ends or divides, in the names of the function it is in.
@@ -847,7 +895,24 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             blocks.insert(f.op, own);
         }
     }
-    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), blocks, calls, at }
+    let mut keeps = AHashMap::new();
+    for (&f, summary) in &naming.summaries {
+        let mut pairs: Vec<(usize, usize)> = summary
+            .writes
+            .iter()
+            .filter(|w| w.3)
+            .filter_map(|(to, _, what, _)| match (&to.root, &what.root) {
+                (&Root::Param(into), &Root::Param(from)) if into != from => Some((into, from)),
+                _ => None,
+            })
+            .collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        if !pairs.is_empty() {
+            keeps.insert(f, pairs);
+        }
+    }
+    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), keeps, blocks, calls, at }
 }
 
 /// `end(context.temp) take(param(0).8.*)`, sorted by name.
@@ -897,14 +962,19 @@ impl Pass for ExplainPlacesPass {
             return Ok(());
         }
         let ctx = cx.ctx();
-        let found = infer(module, ctx).functions;
+        let inferred_all = infer(module, ctx);
+        let found = &inferred_all.functions;
         let threads = Threads::new(module, ctx);
         for f in threads.functions() {
             let inferred = found.get(&f).map(show).unwrap_or_default();
             let marked: Vec<&str> =
-                ["invalidates_views", "stores_arguments", "opens_region"].into_iter().filter(|w| threads.says(f, w)).collect();
+                ["invalidates_views", "opens_region"].into_iter().filter(|w| threads.says(f, w)).collect();
             if !inferred.is_empty() || !marked.is_empty() {
                 println!("places {} inferred=[{inferred}] marked=[{}]", module.get_ident(module.op(f).sym_name), marked.join(" "));
+            }
+            if let Some(pairs) = inferred_all.keeps.get(&f) {
+                let pairs: Vec<String> = pairs.iter().map(|(into, from)| format!("{from} in {into}")).collect();
+                println!("keeps {} [{}]", module.get_ident(module.op(f).sym_name), pairs.join(", "));
             }
         }
         Ok(())
