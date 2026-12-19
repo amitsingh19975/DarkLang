@@ -187,6 +187,7 @@ What it searches `context.user` for, and requires of it, is written too (`contex
 | Limitation | Effect | Fix |
 |---|---|---|
 | Coroutines are split before the context is threaded, so the check cannot see into them | nothing in async code is checked | Check an unsplit copy of the module first (in the working tree). Cleaner later: split after threading, so a frame holds its context as any other value |
+| `child()` checks what leaves a region, not the order of ends | two open siblings, or a parent `reset` under an open child, free memory still in use | The region tree tracks which children of an allocator are open: a sibling, a parent allocation or `reset` is refused then |
 | Join edges are not built | a `reset` after `await` or `join` is refused | Record the handle each spawn returns; `await`/`join` of it ends that region for the order check |
 | Owner only | safe programs are refused: a `reset` while no sibling holds memory | Combine what each sibling holds across its suspensions (loan information per suspension point), and allow the reset when nothing is held |
 | Unscoped threads are only refused allocators in a stack frame (from reading the code, untested) | a boxed allocator in a local could dangle | The "lives forever" fact: global, zero-sized, never freed, or moved in |

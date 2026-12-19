@@ -710,3 +710,67 @@ extend DefaultTempAllocator: TempAllocator {
 
 /// Immortal zero-sized [`DefaultTempAllocator`] instance backing `Context.default().tempAllocator`.
 defaultTemp :: DefaultTempAllocator.{}
+
+// =================================================================================================
+// MARK: Child regions
+// =================================================================================================
+
+/// A region inside a temp allocator: what is allocated from it lives until it is dropped, and nothing holding any of it may
+/// outlive it. Made by `child()` on a temp allocator.
+///
+/// > [!WARNING]
+/// > Order is not checked yet. Keep one child of an allocator open at a time, and do not allocate from the parent or `reset`
+/// > it while a child is open: the child's end rewinds past what was allocated meanwhile.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// total := {
+///     scratch := context.tempAllocator.child()
+///     context.allocator = scratch.asDyn(Allocator)
+///     items := Vec(i64).new()         // lives in `scratch`
+///     items.push(1)
+///     items.len()                     // a plain value leaves; `items` could not
+/// }
+/// ```
+Region :: struct {
+    @private(file)
+    parent: Dyn(TempAllocator),
+    @private(file)
+    mark: ArenaMark,
+}
+
+extend Dyn(TempAllocator) {
+    /// Opens a region on this allocator. The region borrows it: two children of one allocator are not alive at once, so
+    /// they end last-in, first-out.
+    @borrows(self)
+    child :: fn(inout self) -> Region {
+        return .{ parent = self, mark = self.mark() }
+    }
+}
+
+extend Region: Allocator {
+    @borrows(self)
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        parent := self.parent
+        return parent.alloc(size, align, at)
+    }
+    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) {
+        parent := self.parent
+        block := buf
+        return parent.resize(move block, newSize, align, at)
+    }
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        parent := self.parent
+        block := buf
+        parent.free(move block, align)
+    }
+}
+
+extend Region {
+    @drop
+    drop :: fn(move self) {
+        parent := self.parent
+        parent.rewind(self.mark)
+    }
+}

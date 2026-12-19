@@ -285,8 +285,12 @@ impl Checks<'_> {
             let exclusive = pm == Some(Mode::Mut) && result_mut;
             match flow.loans.get(&u.value) {
                 // a view brings its own loans: what the result is a view of is what that is a view of
-                Some(held) => found.extend(held.iter().map(|(_, l)| l.clone())),
-                None => {
+                Some(held) if !(self.is_local_slot(u.value) && held.iter().all(|(k, _)| k.starts_with('@'))) => {
+                    found.extend(held.iter().map(|(_, l)| l.clone()))
+                }
+                // a pointer to a local that holds views: the result may be of the local itself, and of what it holds
+                held => {
+                    found.extend(held.into_iter().flatten().map(|(_, l)| l.clone()));
                     let (root, mut path) = flow.place(module, self.ctx, u.value);
                     if path.is_empty()
                         && let Some((base, off)) = static_gep_offset(module, self.ctx, u.value)

@@ -357,3 +357,43 @@ fn a_container_borrows_what_the_values_it_keeps_borrow() {
     let same = run("", &format!("{FILL}\n    out := Vec(Vec(i64)).new()\n    out.push(v)\n    println(f\"{{out[0][0]}}\")"));
     assert!(same.starts_with("42\n"), "{same}");
 }
+
+const REGION: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.core.mem.{ Align }
+use std.allocator.{ Allocator, TempAllocator, Region }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.io.{ println }
+
+%MAKE%
+main :: fn() -> i32 {
+    %BODY%
+    return 0
+}
+";
+
+const OPEN: &str = "r := context.tempAllocator.child()\n    context.allocator = r.asDyn(Allocator)\n    v := Vec(i64).new()\n    v.push(42)";
+
+#[test]
+fn nothing_made_in_a_child_region_leaves_it() {
+    let run = |make: &str, body: &str| dark(&REGION.replace("%MAKE%", make).replace("%BODY%", body));
+    let used = run("", &format!("for i in 0..2 {{\n    {OPEN}\n    println(f\"{{v[0]}}\")\n    }}"));
+    assert!(used.starts_with("42\n42\n"), "{used}");
+    let refused = [
+        run(&format!("make :: fn() -> Vec(i64) {{\n    {OPEN}\n    return v\n}}"), "x := make()\n    println(f\"{x[0]}\")"),
+        run("", &format!("out := Vec(i64).new()\n    {{\n    {OPEN}\n    out = v\n    }}\n    println(f\"{{out[0]}}\")")),
+        run("", &format!("out := Vec(Vec(i64)).new()\n    {{\n    {OPEN}\n    out.push(v)\n    }}\n    println(f\"{{out[0][0]}}\")")),
+        // a raw block borrows the region too
+        run(
+            "make :: fn() -> []u8 {\n    r := context.tempAllocator.child()\n    got: Option([]u8) = r.alloc(8usize, Align.of(u8))\n    match got {\n        .some(b) => { return b },\n        .none => { return make() },\n    }\n}",
+            "println(f\"{make().len()}\")",
+        ),
+    ];
+    for out in refused {
+        assert!(out.contains("E176"), "{out}");
+    }
+}
