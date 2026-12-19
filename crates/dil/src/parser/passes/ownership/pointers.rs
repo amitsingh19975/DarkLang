@@ -161,6 +161,13 @@ impl Checks<'_> {
                     .is_some_and(|(_, fields)| fields.iter().any(|(_, t)| self.holds_allocator(*t, depth + 1))))
     }
 
+    /// Whether the slot `alloca` makes holds a context: a struct that starts with the two allocator handles.
+    pub(super) fn is_context_slot(&self, alloca: OpId) -> bool {
+        matches!(Matchers::new(self.module, self.ctx).attr(alloca, "elem_type"), Some(AttrValue::Type(t, _))
+            if fields_of(self.module, self.ctx, *t)
+                .is_some_and(|(_, f)| f.len() > 2 && self.is_dyn_handle(f[0].1) && self.is_dyn_handle(f[1].1)))
+    }
+
     /// Whether `v` is the address of a local slot.
     pub(super) fn is_local_slot(&self, v: ValueId) -> bool {
         let crate::parser::ir::value::ValueDef::OpResult { op } = self.module.value(v).def else { return false };

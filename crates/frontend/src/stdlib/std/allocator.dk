@@ -744,6 +744,7 @@ extend Dyn(TempAllocator) {
     /// Opens a region on this allocator. The region borrows it: two children of one allocator are not alive at once, so
     /// they end last-in, first-out.
     @borrows(self)
+    @semantics(opens_region)
     child :: fn(inout self) -> Region {
         return .{ parent = self, mark = self.mark() }
     }

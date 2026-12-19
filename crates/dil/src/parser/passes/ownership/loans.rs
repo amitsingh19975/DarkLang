@@ -15,6 +15,18 @@ pub(super) struct LoanScan<'a, 'b> {
     /// Where each memory has been given a view, and the memory whose only loans are of that kind.
     pub(super) holding_at: &'b HoldingAt,
     pub(super) stored_only: AHashSet<ValueId>,
+    /// The child regions of this function.
+    pub(super) regions: Vec<OpenRegion>,
+}
+
+/// A region opened on an allocator (`child()`): while it may still be used, its parent may not be grown, reset or given
+/// another child, since the region's end rewinds the parent past whatever was taken meanwhile.
+pub(super) struct OpenRegion {
+    pub(super) opened: OpId,
+    /// Where it is kept.
+    pub(super) slot: ValueId,
+    /// The memory its parent is (see `Checks::memory_of`).
+    pub(super) parents: AHashSet<Option<ValueId>>,
 }
 
 /// Values that hold the same loans.
@@ -156,6 +168,52 @@ impl LoanScan<'_, '_> {
         }
         if let Some(slot) = overwritten {
             live.remove(&slot);
+        }
+    }
+
+    /// Whether `op` takes from, resets or divides memory that a region still to be used was opened on.
+    fn check_open_regions(&self, op: OpId, live: &AHashSet<ValueId>, found: &mut Vec<rep::Report>) {
+        if self.regions.is_empty() {
+            return;
+        }
+        let c = self.c;
+        let d = c.module.op(op);
+        let name = c.module.get_string(d.name);
+        let ends = |key: &str, of: OpId| matches!(Matchers::new(c.module, c.ctx).attr(of, key), Some(AttrValue::Str(s, _)) if c.module.get_string(*s) == "end");
+        // what grows a container, takes from an allocator, ends what it handed out, or opens a region on it
+        let targets: Vec<usize> = match name {
+            "dyn.call" if ends("loans", op) => vec![0],
+            "func.call" => c.callee_op(op).map_or_else(Vec::new, |f| c.takes_from(f).to_vec()),
+            _ => Vec::new(),
+        };
+        for target in targets {
+            let Some(target) = d.operands.get(target).map(|u| u.value) else { continue };
+            self.check_taken(op, target, live, found);
+        }
+    }
+
+    /// `op` takes from the memory `target` is made of.
+    fn check_taken(&self, op: OpId, target: ValueId, live: &AHashSet<ValueId>, found: &mut Vec<rep::Report>) {
+        let c = self.c;
+        // what it borrows, or itself
+        let borrowed: Vec<ValueId> = self.loans.get(&target).map_or_else(
+            || vec![place_with(self.loans, c.module, c.ctx, target).0],
+            |l| l.iter().map(|(_, l)| l.root).collect(),
+        );
+        let memory: Vec<Option<ValueId>> = borrowed.iter().map(|&r| c.memory_of(r)).collect();
+        for region in &self.regions {
+            // (what was made in the region borrows its slot: that is the region's own memory)
+            if region.opened == op
+                || !live.contains(&region.slot)
+                || borrowed.contains(&region.slot)
+                || !memory.iter().any(|m| region.parents.contains(m))
+            {
+                continue;
+            }
+            let mut r = report(rep::Kind::RegionStillOpen, PassLoc::Operand { op, index: 0 });
+            r.labels.push((rep::Role::ContextSet, PassLoc::Op(region.opened)));
+            found.push(r);
+            break;
         }
     }
 
@@ -557,6 +615,7 @@ impl LoanScan<'_, '_> {
             (self.c, self.kinds, self.loans, self.parent, self.origin);
         let module = c.module;
         let d = module.op(op);
+        self.check_open_regions(op, live, found);
         if module.get_string(d.name) == "func.return" {
             for (index, u) in d.operands.iter().enumerate() {
                 let bad = loans.get(&u.value).into_iter().flatten().find_map(|(_, l)| match kinds.get(&l.root) {

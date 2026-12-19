@@ -397,3 +397,24 @@ fn nothing_made_in_a_child_region_leaves_it() {
         assert!(out.contains("E176"), "{out}");
     }
 }
+
+#[test]
+fn while_a_child_region_is_open_its_parent_is_not_taken_from() {
+    let run = |make: &str, body: &str| dark(&REGION.replace("%MAKE%", make).replace("%BODY%", body));
+    let older = "context.allocator = context.tempAllocator\n    v := Vec(i64).new()\n    v.push(11)\n    r := context.tempAllocator.child()";
+    let close = "\n    println(f\"{v[0]}\")\n    _ = r.asDyn(Allocator)";
+    let refused = [
+        // an older container grows, here or in a helper
+        run("", &format!("{older}\n    v.push(12){close}")),
+        run("grow :: fn(v: inout Vec(i64)) { v.push(12) }", &format!("{older}\n    grow(&v){close}")),
+        // a second child, or a reset
+        run("", &format!("{older}\n    s := context.tempAllocator.child(){close}\n    _ = s")),
+        run("", &format!("{older}\n    context.tempAllocator.reset(){close}")),
+    ];
+    for out in refused {
+        assert!(out.contains("E371"), "{out}");
+    }
+    // before it opens, or a container made in the region
+    let fine = run("", &format!("{older}\n    context.allocator = r.asDyn(Allocator)\n    w := Vec(i64).new()\n    w.push(1)\n    println(f\"{{v[0]}} {{w[0]}}\")"));
+    assert!(fine.starts_with("11 1\n"), "{fine}");
+}

@@ -27,7 +27,7 @@ use dark_lang_diagnostics::errors::{
         AliasInAggregate, AliasInCall, BadOwnershipMode, ConsumeBorrowed, ContextNotThreadSafe, EmptySlot, FreeUnowned,
         LoanConflict, MixedOwnership, OutNotInitialized, OverwriteOwned, OwnershipLeak,
         ReadUninitialized, RegionMismatch, ReturnsLocalView, ReturnsOtherView, SlotStillOwns,
-        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing, TaskInvalidates, TaskResultInScratch,
+        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing, TaskInvalidates, TaskResultInScratch, RegionStillOpen,
     },
 };
 
@@ -213,6 +213,8 @@ pub enum Kind {
     TaskInvalidates {
         why: &'static str,
     },
+    /// An allocator is grown, reset or given a second child while a region opened on it may still be used.
+    RegionStillOpen,
     /// A task's or thread's result may point into scratch memory that ends with it.
     TaskResultInScratch,
     ContextNotThreadSafe {
@@ -284,6 +286,7 @@ impl Kind {
             Kind::ContextNotThreadSafe { .. } => "ContextNotThreadSafe",
             Kind::UserDataMissing => "UserDataMissing",
             Kind::TaskResultInScratch => "TaskResultInScratch",
+            Kind::RegionStillOpen => "RegionStillOpen",
             Kind::TaskInvalidates { .. } => "TaskInvalidates",
             Kind::EmptySlot { .. } => "EmptySlot",
             Kind::SlotStillOwns { .. } => "SlotStillOwns",
@@ -675,6 +678,7 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
         }
         Kind::UserDataMissing => {}
         Kind::TaskResultInScratch => {}
+        Kind::RegionStillOpen => {}
         Kind::TaskInvalidates { why } => args.push(("why", (*why).to_owned())),
         Kind::ContextNotThreadSafe { field, why } => {
             args.push(("field", (*field).to_owned()));
@@ -1040,6 +1044,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::ContextNotThreadSafe { field, why } => ContextNotThreadSafe::diag(field, why),
         Kind::UserDataMissing => UserDataMissing::diag(),
         Kind::TaskResultInScratch => TaskResultInScratch::diag(),
+        Kind::RegionStillOpen => RegionStillOpen::diag(),
         Kind::TaskInvalidates { why } => TaskInvalidates::diag(why),
         Kind::ReturnsOtherView { value, root, from } => {
             ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)
@@ -1111,6 +1116,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
             ),
             Role::ContextSet => (Tone::Note, *loc, match report.kind {
                 Kind::TaskInvalidates { .. } => "it is reset here".to_owned(),
+                Kind::RegionStillOpen => "the region is opened here".to_owned(),
                 _ => "the context is given this allocator here".to_owned(),
             }),
             Role::Given { value } => {

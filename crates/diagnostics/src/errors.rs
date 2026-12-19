@@ -602,6 +602,12 @@ pub mod diganostic_error {
             , help: ["make the result with " code("context.allocator") ", or keep the scratch work inside " code("tempScope")]
             , class: User
         };
+        RegionStillOpen("E371") {
+            msg: ["this takes from or resets an allocator while a child region of it is open"]
+            , help: ["the region's end rewinds the allocator, losing what was taken meanwhile"
+                     "\ndo it after the region's last use, make room before opening it, or give the region memory of its own with " code("Arena.new()")]
+            , class: User
+        };
         PostNamesMoved("E367", name: &str) {
             msg: [code("post") " cannot name " code(name) ": it is moved into this function"]
             , help: ["a " code("post") " condition is checked after the body, which may have given the value away"

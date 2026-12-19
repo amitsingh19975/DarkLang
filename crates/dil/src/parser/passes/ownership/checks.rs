@@ -1491,6 +1491,101 @@ impl Checks<'_> {
         found
     }
 
+    /// The parameters of `f` that a call of it takes from: what it grows, resets or divides. A library function says so
+    /// (`invalidates_views`, `stores_arguments`, `opens_region`, `@loans(end)`, all of `self`); of any other it is what its body
+    /// hands to such a function. A function that calls itself is taken to add nothing through that call.
+    pub(super) fn takes_from(&self, f: OpId) -> std::rc::Rc<Vec<usize>> {
+        if let Some(found) = self.takes.borrow().get(&f) {
+            return found.clone();
+        }
+        let ends = |of: OpId| matches!(Matchers::new(self.module, self.ctx).attr(of, "loans"), Some(AttrValue::Str(s, _)) if self.module.get_string(*s) == "end");
+        if ["invalidates_views", "stores_arguments", "opens_region"].iter().any(|w| self.says(f, w)) || ends(f) {
+            let own = std::rc::Rc::new(vec![0]);
+            self.takes.borrow_mut().insert(f, own.clone());
+            return own;
+        }
+        self.takes.borrow_mut().insert(f, Default::default());
+        let module = self.module;
+        let mut found = Vec::new();
+        if let Some(entry) = module.op(f).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) {
+            // the parameters, and the slots a parameter is first put in
+            let params = module.block(entry).args.to_vec();
+            let inside = ops_under(module, f);
+            for &call in inside.iter().filter(|&&o| module.get_string(module.op(o).name) == "func.call") {
+                let Some(callee) = self.callee_op(call) else { continue };
+                for &i in self.takes_from(callee).iter() {
+                    let Some(value) = module.op(call).operands.get(i).map(|u| u.value) else { continue };
+                    let place = place_of(module, self.ctx, value).0;
+                    if let Some(p) = params.iter().position(|&p| p == place)
+                        && !found.contains(&p)
+                    {
+                        found.push(p);
+                    }
+                }
+            }
+        }
+        let found = std::rc::Rc::new(found);
+        self.takes.borrow_mut().insert(f, found.clone());
+        found
+    }
+
+    /// The child regions opened in the function of `blocks`: each call of a function that `opens_region`, where its result is
+    /// kept, and what memory its parent is.
+    fn open_regions(&self, blocks: &[BlockId], loans: &AHashMap<ValueId, Loans>) -> Vec<super::loans::OpenRegion> {
+        let module = self.module;
+        let ops: Vec<OpId> = blocks
+            .iter()
+            .flat_map(|&b| module.block_ops(b))
+            .flat_map(|op| std::iter::once(op).chain(ops_under(module, op).into_iter().filter(move |&inner| inner != op)))
+            .collect();
+        ops.iter()
+            .filter(|&&op| module.get_string(module.op(op).name) == "func.call")
+            .filter(|&&op| self.callee_op(op).is_some_and(|f| self.says(f, "opens_region")))
+            .filter_map(|&opened| {
+                let result = module.op(opened).results.first()?.0;
+                let slot = ops.iter().find_map(|&s| {
+                    let d = module.op(s);
+                    (module.get_string(d.name) == "llvm.store" && d.operands.first()?.value == result)
+                        .then(|| d.operands.get(1).map(|u| u.value))
+                        .flatten()
+                })?;
+                let parents = loans.get(&result).into_iter().flatten().map(|(_, l)| self.memory_of(l.root)).collect();
+                Some(super::loans::OpenRegion { opened, slot, parents })
+            })
+            .collect()
+    }
+
+    /// Which memory a loan's root stands for: `None` for any copy of the context (each assignment of `context` makes one, and
+    /// their allocator handles are the same allocators), else the root itself.
+    pub(super) fn memory_of(&self, root: ValueId) -> Option<ValueId> {
+        (!self.is_context_memory(root, 0)).then_some(root)
+    }
+
+    fn is_context_memory(&self, v: ValueId, depth: u32) -> bool {
+        use crate::parser::ir::value::ValueDef;
+        if depth > 8 {
+            return false;
+        }
+        match self.module.value(v).def {
+            ValueDef::BlockArg { block, index } => {
+                // the context a function is passed is its last parameter
+                let args = &self.module.block(block).args;
+                index as usize + 1 == args.len() && matches!(self.ctx.get_type(self.module.value(v).ty.base()), Some(Type::Ptr))
+            }
+            ValueDef::OpResult { op } => match self.module.get_string(self.module.op(op).name) {
+                "llvm.alloca" => !self.is_local_slot(v) || self.is_context_slot(op),
+                // `currentContext(p)` and `fork(p, ..)` hand on the context they are given
+                "func.call" | "llvm.load" | "llvm.getelementptr" => {
+                    let roots = self.roots_of(v);
+                    roots.iter().any(|&r| r != v && self.is_context_memory(r, depth + 1))
+                        || self.module.op(op).operands.first().is_some_and(|u| self.is_context_memory(u.value, depth + 1))
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Whether the function `f` says `word` of itself (`@semantics`).
     pub(super) fn says(&self, f: OpId, word: &str) -> bool {
         matches!(Matchers::new(self.module, self.ctx).attr(f, "semantics"),
@@ -1712,6 +1807,7 @@ impl Checks<'_> {
         if loans.is_empty() && sig.result_from.iter().all(Option::is_none) {
             return;
         }
+
         let mut same: AHashMap<&Loans, Vec<ValueId>> = AHashMap::new();
         for (holder, held) in loans {
             same.entry(held).or_default().push(*holder);
@@ -1756,6 +1852,7 @@ impl Checks<'_> {
             by_root,
             holding_at,
             stored_only,
+            regions: self.open_regions(blocks, loans),
         };
         scan.cfg(blocks, &AHashSet::new(), Some((out, true)));
     }

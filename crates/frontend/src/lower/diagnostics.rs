@@ -308,6 +308,15 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 ].into_iter().map(Into::into).collect(),
                 ..Mapped::default()
             },
+            Kind::RegionStillOpen => Mapped {
+                code: Some("E371"),
+                message: "this takes from or resets an allocator while a child region of it is open".to_owned().into(),
+                helps: vec![
+                    "the region's end rewinds the allocator, losing what was taken meanwhile".to_owned(),
+                    "do it after the region's last use, make room before opening it, or give the region memory of its own with `Arena.new()`".to_owned(),
+                ].into_iter().map(Into::into).collect(),
+                ..Mapped::default()
+            },
             Kind::TaskResultInScratch => Mapped {
                 code: Some("E370"),
                 message: "what this task or thread returns may point into its scratch memory, which ends with it".to_owned().into(),
@@ -370,6 +379,7 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 },
                 Role::ContextSet => (Tone::Note, match report.kind {
                     Kind::TaskInvalidates { .. } => "it is reset here".to_owned(),
+                    Kind::RegionStillOpen => "the region is opened here".to_owned(),
                     _ => "the context is given this allocator here".to_owned(),
                 }),
                 Role::Given { value } => {
