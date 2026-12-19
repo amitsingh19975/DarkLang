@@ -111,3 +111,18 @@ fn a_suspended_function_goes_on_with_the_context_it_had() {
     let seen: Vec<&str> = out.lines().take(3).collect();
     assert!(seen.len() == 3 && seen[0] == seen[1] && seen[0] == seen[2], "{out}");
 }
+
+/// Through a `Dyn` the reset is seen at the call, where the allocator is known, not again in the vtable's entry, where it is
+/// only a pointer.
+#[test]
+fn a_thread_resets_its_own_allocator_through_dyn() {
+    let thread = |body: &str| format!("    h := thread.spawn {{\n        {body}\n    }}\n    h.join()");
+    let own = "mine := Arena.new()\n        context.tempAllocator = mine.asDyn(TempAllocator)\n        context.tempAllocator.reset()";
+    each(&[
+        (thread("context.tempAllocator.reset()"), "end\n"),
+        (thread(own), "end\n"),
+        (thread("arena.reset()"), "error["),
+        // a task may run at once on its starter's scratch memory, so it does not reset the default one
+        (run("", "s.launch { context.tempAllocator.reset() }", ""), "E369"),
+    ]);
+}

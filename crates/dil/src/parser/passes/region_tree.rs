@@ -788,7 +788,13 @@ impl<'t, 'a> Tree<'t, 'a> {
         let mut found = Vec::new();
         for g in self.reached(f) {
             let Some(function) = self.funcs.get(&g) else { continue };
-            found.extend(function.objects.ops.iter().filter(|&&op| self.invalidates(op)).map(|&op| (g, op)));
+            // a vtable's entry handing on what it was given is the `dyn.call` that reached it, which is counted where the
+            // allocator can be told; here it is only a pointer
+            let dispatched = self.slots.values().any(|entries| entries.contains(&g));
+            let forwards = |op: OpId| {
+                dispatched && self.module.op(op).operands.first().is_some_and(|u| Some(&u.value) == function.params.first())
+            };
+            found.extend(function.objects.ops.iter().filter(|&&op| self.invalidates(op) && !forwards(op)).map(|&op| (g, op)));
         }
         found
     }
@@ -837,8 +843,14 @@ impl<'t, 'a> Tree<'t, 'a> {
                 for &spawn in targets.iter().filter(|&&t| self.region_of(t).is_some()) {
                     let entries = self.threads.entries(call, spawn);
                     let inside: AHashSet<OpId> = entries.iter().flat_map(|&e| self.reached(e)).collect();
+                    // A thread's default scratch memory is always its own, and so is what an allocator of no size hands out:
+                    // it has no `self`, so the context stands first. (A task may run at once, on its starter's.)
+                    let own = |op: OpId| {
+                        self.region_of(spawn) == Some(Region::Parallel)
+                            && self.module.op(op).operands.first().is_some_and(|u| self.threads.context_argument(op) == Some(u.value))
+                    };
                     let foreign = entries.iter().flat_map(|&e| self.invalidations_from(e)).find(|&(g, op)| {
-                        self.ended(g, op)
+                        !own(op) && self.ended(g, op)
                             .is_none_or(|ended| {
                                 ended.iter().any(|&o| o == ELSEWHERE || self.owner(o).is_none_or(|f| !inside.contains(&f)))
                             })
