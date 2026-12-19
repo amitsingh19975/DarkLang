@@ -71,6 +71,7 @@ extend JoinHandle($T): Sync where Send(T) {}
 
 extend JoinHandle($T) {
     /// Blocks until the spawned thread finishes, frees its packet, and returns its result.
+    @semantics(joins)
     @inline
     join :: fn(move self) -> T
     where Move(T) {

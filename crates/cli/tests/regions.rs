@@ -155,3 +155,19 @@ fn a_reset_in_a_helper_is_of_the_arena_the_caller_passes() {
     let other = dark(&program("other"));
     assert!(other.starts_with("end\n"), "{other}");
 }
+
+/// What was joined no longer runs, so what it was handed may be reset; what was not, or was joined on one path only, may.
+#[test]
+fn a_reset_after_the_join_of_what_was_started_is_accepted() {
+    let body = |after: &str| {
+        format!(
+            "    async.run {{\n        local := Arena.new()\n        context.tempAllocator = local.asDyn(TempAllocator)\n        async.scope {{ |s|\n            t := s.async {{ 1i64 }}\n            {after}\n        }}\n    }}"
+        )
+    };
+    let reset = "context.tempAllocator.reset()";
+    each(&[
+        (body(&format!("println(f\"{{t.await()}}\")\n            {reset}")), "1\nend\n"),
+        (body(&format!("{reset}\n            println(f\"{{t.await()}}\")")), "E369"),
+        (body(&format!("s.launch {{ async.yieldNow() }}\n            println(f\"{{t.await()}}\")\n            {reset}")), "E369"),
+    ]);
+}

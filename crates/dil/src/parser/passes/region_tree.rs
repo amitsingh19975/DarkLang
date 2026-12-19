@@ -768,6 +768,55 @@ impl<'t, 'a> Tree<'t, 'a> {
         }
     }
 
+    /// Whether the value `v` of `f` is the handle the call `spawn` handed back, however it was kept.
+    fn handle_of(&self, f: OpId, v: ValueId, spawn: OpId, depth: u32) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let Some(op) = self.def_op(v) else { return false };
+        if op == spawn {
+            return true;
+        }
+        match self.name(op) {
+            "llvm.load" | "struct.extract" | "llvm.extractvalue" => {
+                self.module.op(op).operands.first().is_some_and(|u| self.handle_of(f, u.value, spawn, depth + 1))
+            }
+            // a slot: everything put there is that handle, stored or written there by the call itself
+            "llvm.alloca" => {
+                let mut written = false;
+                for &write in &self.funcs[&f].objects.ops {
+                    let d = self.module.op(write);
+                    if write == spawn && d.operands.iter().any(|u| u.value == v) {
+                        written = true;
+                    } else if self.name(write) == "llvm.store" && d.operands.get(1).is_some_and(|u| u.value == v) {
+                        if !self.handle_of(f, d.operands[0].value, spawn, depth + 1) {
+                            return false;
+                        }
+                        written = true;
+                    }
+                }
+                written
+            }
+            _ => false,
+        }
+    }
+
+    /// The calls in `f` that return only when what the call `spawn` started has finished. None when it may run again (each
+    /// run starts another) or what it started starts more that may outlive it.
+    fn joins_of(&self, f: OpId, spawn: OpId) -> Vec<OpId> {
+        let function = &self.funcs[&f];
+        let more = self.threads.handed(spawn).into_iter().any(|e| self.leaves_running(e, &mut AHashSet::new()));
+        if more || function.objects.may_come_before(spawn, spawn) {
+            return Vec::new();
+        }
+        let joins = |op: &OpId| {
+            self.name(*op) == "func.call"
+                && self.callee(*op).is_some_and(|c| self.threads.says(c, "joins"))
+                && self.module.op(*op).operands.first().is_some_and(|u| self.handle_of(f, u.value, spawn, 0))
+        };
+        function.objects.ops.iter().copied().filter(joins).collect()
+    }
+
     /// Whether `f` may return with a region it started still running: it starts one, or calls what does, and is not a scope.
     fn leaves_running(&self, f: OpId, seen: &mut AHashSet<OpId>) -> bool {
         if let Some(region) = self.region_of(f) {
@@ -852,7 +901,12 @@ impl<'t, 'a> Tree<'t, 'a> {
                     continue;
                 }
                 let named = named.get_or_insert_with(|| place_infer::summarize(self.module, self.ctx, self.threads));
+                let joins = self.joins_of(func, call);
                 for &later in &function.objects.ops {
+                    // (after it was joined, on every path here, it no longer runs)
+                    if joins.iter().any(|&join| function.objects.dom.properly_dominates(self.module, join, later)) {
+                        continue;
+                    }
                     if later == call
                         || !function.objects.may_come_before(call, later)
                         || self.targets(later).0.into_iter().any(|t| self.region_of(t).is_some())

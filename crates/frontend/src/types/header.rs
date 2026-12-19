@@ -1999,6 +1999,8 @@ pub enum Semantics {
     /// It takes memory from the allocator `self`. A trait method shaped as an allocator's (`inout self` to a `move` block of
     /// bytes) says it without the word; one that hands out memory in another shape writes it.
     TakesFromSelf,
+    /// It returns only when the thread or task `self` is the handle of has finished (`join`, `await`).
+    Joins,
     /// It takes from `context.tempAllocator` and gives it back before returning.
     RewindsScratch,
     /// The handle it returns may be used from another thread and outlives it: the author's word (`assumeShareable`).
@@ -2041,6 +2043,7 @@ impl Semantics {
             Semantics::StoresArguments => "stores_arguments",
             Semantics::OpensRegion => "opens_region",
             Semantics::TakesFromSelf => "takes_from_self",
+            Semantics::Joins => "joins",
             Semantics::RewindsScratch => "rewinds_scratch",
             Semantics::AssumeShareable => "assume_shareable",
             Semantics::UserEmpty => "user_empty",
@@ -2267,6 +2270,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "stores_arguments" => Some(Semantics::StoresArguments),
             "opens_region" => Some(Semantics::OpensRegion),
             "takes_from_self" => Some(Semantics::TakesFromSelf),
+            "joins" => Some(Semantics::Joins),
             "rewinds_scratch" => Some(Semantics::RewindsScratch),
             "assume_shareable" => Some(Semantics::AssumeShareable),
             "user_empty" => Some(Semantics::UserEmpty),
@@ -2333,6 +2337,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "stores_arguments",
                         "opens_region",
                         "takes_from_self",
+                        "joins",
                         "rewinds_scratch",
                         "assume_shareable",
                         "user_empty",

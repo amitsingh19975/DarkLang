@@ -1669,6 +1669,7 @@ extend Task($T) {
     }
 
     /// Suspends the current coroutine until this task completes and returns its result.
+    @semantics(joins)
     await :: fn(move self) -> T {
         parkUntilDone(self.boxPtr.cast(AsyncTask))
         val := unsafe { taskBoxResultPtr(inout self.boxPtr.*).cast(T).read() }
