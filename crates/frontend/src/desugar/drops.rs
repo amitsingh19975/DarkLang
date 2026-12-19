@@ -2091,6 +2091,10 @@ impl<'a> DropPass<'a> {
                     let s_at = self.body.node(s).at;
                     match self.body.node(s).kind {
                         Kind::Let { local, value: rhs } => {
+                            // walking backwards: a `return` before this statement has no such value to drop
+                            if let Some(idx) = self.local_idx(local) {
+                                self.pinned_open.remove(idx);
+                            }
                             let mut dying = TargetSet::empty(self.n);
                             if let Some(idx) = self.local_idx(local) {
                                 if !live.contains(idx) {

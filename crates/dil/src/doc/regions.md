@@ -1,6 +1,7 @@
 # Regions: one model for stack scopes and allocator lifetimes
 
-**Status: design, agreed in discussion (2026-12-19), nothing built.** Open questions are at the end. Related: `loans.md` (the loan checker this
+**Status: design, agreed in discussion (2026-12-19). Built: devirtualization (section 6) and the context tree (section 7.0); the rest is not.**
+Open questions are at the end. Related: `loans.md` (the loan checker this
 reuses), `ownership-design.md`, `frontend-arch.md` (the front end places drops).
 
 ## 1. The idea
@@ -70,159 +71,59 @@ itself.
 - `Allocator.alloc` returns an owned block. For `Arena.rewind/reset` with `since` to be checked, blocks must carry a loan of their allocator;
   child regions replace `since` (a child ends exactly what was allocated in it), which removes that open item.
 
-## 6. Devirtualization (audit, 2026-12-19; not fixed)
+## 6. Devirtualization (built)
 
-With the default heap allocator, `--release` leaves no `dyn.call` in a `Vec` program. With `context.allocator = arena.asDyn(Allocator)` the
-calls stay: the handle is stored into the context object (an `alloca` passed to every call) and loaded back through a pointer slot, which
-`mem2reg`/`sroa` cannot forward, and the whole-program single-implementor rule does not fire because `Allocator` has several implementors.
-Idea: a context is restored when its scope ends, so a call never changes it by the time it returns. Loads of the context's fields can be
-forwarded across calls (the `thread-context` pass marks the object). To do after this change.
+`context.allocator = arena.asDyn(Allocator)` stores the handle into the block's context object, which every call is passed. Because a call never
+changes the context it is given, `forward-context` forwards that store to later loads across calls, and `devirtualize` then calls the arena
+directly. A `Vec`'s own stored allocator is a struct field and is not forwarded.
 
 ## 7. Threads and async
 
-**`temp` belongs to the current sequential flow, not to the OS thread.** On a plain thread `start`/`spawn` makes `temp` an owned child of the
-heap, held by that thread. Inside a task or coroutine `temp` is the task's own region, created lazily at spawn and kept in the coroutine
-frame. So scratch memory is always owned by whatever can suspend, and LIFO ends hold because one task is sequential. (Otherwise task A opens
-a child of the thread's arena and suspends, task B opens and suspends, A resumes and ends its child: A's rewind frees B's live memory.)
+**`temp` belongs to the current sequential flow.** A thread keeps the caller's `context.tempAllocator`; the default one is a stateless handle to
+the calling thread's own arena. Inside a task or coroutine `temp` is the task's own region (not built), so scratch is owned by whatever can
+suspend and LIFO ends hold.
 
-**Context fork.** The context is copied on change (as in Odin). A new thread or task gets a *snapshot*, which the parent's later assignments
-do not reach:
-- `allocator` is inherited if its type is `Send` and `Sync` (checked, below); with `safetyCheck` off it is copied as it is (the user's choice).
-- `tempAllocator` is kept too, under the same check; the default one is per thread by itself.
+**The context is copied on change**, so a new thread needs no fork step: it is given the context by value, keeps the allocators, and assigns
+its own `asyncRuntime`. An unscoped thread starts with no user data (the links are on its caller's stack); a scoped one keeps the chain, and
+`context.user.find(T)` on a link another thread added stops under safety checks unless `T` is `Send + Sync`.
 
-**Two separate checks, both needed.**
-1. *Lifetime (static, loans).* The snapshot holds a view of the parent's allocator, so for an unscoped `spawn` every loan it carries must be
-   on a program-lifetime root (the heap). `context.allocator = arena.asDyn(..)` then `spawn(..)` is a compile error even for a locked arena:
-   the thread may outlive the arena. A scoped spawn (`thread.scope { |s| s.spawn(..) }`, joined before the scope ends) may hold loans on
-   regions that outlive the scope. Needs an attribute on `spawn` ("captured loans on program-lifetime roots only") and the checker already
-   follows the hidden context argument.
-2. *Thread safety (`Send`/`Sync`).* Whether a value may move to, or be used from, another thread. Static for a concrete type; `Dyn(Allocator)`
-   erases the type, so the information has to come from the vtable.
+**Async (not built).** A coroutine moved between threads needs its frame `Send`; a live loan on a thread-affine root across a suspend point is
+an error; dropping a pending task must drop what is live at its suspend point (a destroy path per suspend point).
 
-**`Send`/`Sync` stay separate marker traits; `Allocator` does not inherit them.** Inheriting would make a plain bump arena not an
-`Allocator` (it would need a lock or an unsafe mark), and would make every `Dyn(Allocator)` `Send + Sync` by construction, so the fork check
-could never fail. Each allocator type opts in (`extend T: Send {}`, `extend T: Sync {}`); structs derive them from their fields as the
-stdlib `marker.dk` says. A user who marks a type has taken the responsibility. An API that needs a thread-safe allocator can say so in its
-signature (`Dyn(Allocator + Sync)`, if the front end supports a combined bound; to check).
+### 7.0 The context tree (the model; replaces every per-field rule)
 
-**Flags in `Dyn` (built).** The vtable header is four words: size (0), align (1), type info (2), `flags` (3: `VTABLE_HEADER_WORDS = 4`,
-`frontend/src/types/traits.rs`, which also has `VTABLE_SLOT_*` and `VTABLE_FLAG_SEND = 1` / `VTABLE_FLAG_SYNC = 2`). `intern_vtable`
-(`lower/dyn_.rs`, `vtable_thread_flags`) writes the bits from `satisfies_trait(Send / Sync)` on the concrete type; a type whose answer cannot
-be found is not claimed thread-safe. The stdlib reads it with `VTable.flags()` (`@compiler`, `std/core/dyn.dk`) and the safe accessors
-`Dyn.isSend()` / `Dyn.isSync()`; the bit constants are `VTABLE_FLAG_SEND` / `VTABLE_FLAG_SYNC` there too. It is read through `dyn.slot_word`
-like slot 2, so `compact-vtables` keeps the word only where something reads it, and with the check off nothing does. A packed flags struct
-was not used: it would need a `transmute` from a one-byte struct to the `usize` word (or padding that breaks 32-bit targets). Packing the bits
-into the align word was rejected: every reader of `align` would mask, and `compact-vtables` prunes header words one at a time. Test:
-`crates/cli/tests/dyn_flags.rs`. **Not built yet:** the context fork that reads the bits and asserts under `safetyCheck` (it needs the
-`spawn` plumbing in the stdlib), and the optional owner-thread assert in debug builds.
+**Status: built.** One compile-time analysis (`passes/context_tree.rs`) over the lowered, unoptimized module. No run-time check of the
+allocators and no flags in vtables.
 
-**Where the check runs, and how it goes away.** Only where something crosses a thread: `thread.spawn`/`spawnWith`/`Scope.spawn` (built:
-`forkedContext` in `std/thread.dk`, panics under `info().safetyChecks`, also gives the thread its own `tempAllocator` and clears
-`asyncRuntime`), and the entry that hands a task to a multi-threaded executor (not built; a single-threaded executor needs none). The check
-is `allocator.isSend() && isSync()`, a read of one vtable word, so when the compiler knows the vtable the handle holds, `devirt` folds it to a
-constant: `true` removes it, `false` is a compile-time error at the spawn. That needs the handle to be visible to forwarding (section 6: a
-context is restored at scope end, so calls do not change it). A handle whose type is erased (a `Dyn` parameter) keeps the runtime check.
+- **Nodes** are context versions: the one a function is called with, and each copy an assignment (`fork`) makes (and, once built, a `child()` region). A node
+  holds facts for its handles (`allocator`, `tempAllocator`): *not shareable* (the type is not `Send + Sync`), *local* (the object is in some
+  function's frame), *unknown* (the type cannot be told). Each keeps the op that gave it, for the diagnostic.
+- **Facts only flow down.** A callee cannot change its caller's context, so a function's incoming node is the union over its callers, and no
+  function is monomorphized or duplicated. `Dyn` parameters assigned to a context take the union of the arguments passed.
+- **Where types come from.** A handle is followed to the `struct.make` that paired its data with a vtable; the vtable global says
+  `thread = "send,sync"` (front end metadata, compile time only). The object is *local* when its data is a stack slot; a zero-sized one (the
+  heap) and a global are not.
+- **At a thread boundary** (`@semantics(spawns_thread)`), each handle the thread's code reads must be shareable and known; unless the thread is
+  joined in its scope (`joins_thread`), it must not be local either. **Unknown is an error.**
+- **Indirect and `Dyn` calls** pass their context to every function they can reach: by trait and slot for `Dyn`, by signature for function values.
+- **Escape hatch.** `unsafe { h.assumeShareable() }` promises that this handle may be used from another thread and outlives it. For a handle
+  out of data, an opaque function, or a context a C callback was given: reassign the context field with it before spawning.
 
-**A thread that uses neither allocator asks nothing of them (built).** `passes/thread_checks.rs` looks at the thread code a
-`spawns_thread` function starts: whether anything reads `context.allocator` / `tempAllocator`. An indirect or `Dyn` call that is given the
-context counts as using both; `@semantics(no_allocator)` (on `cleanupThreadLocals`) is a library's promise that it uses neither. The answer
-feeds E366, and `drop-unused-thread-checks` removes the `pre` of an unused handle (the assert, or the assume without safety checks) in the
-pipelines of the VM, the optimizer and native code. In practice a thread of plain computation qualifies; a formatted `println` does not.
-
-**What the context borrows lives to the end of its block**, a `return` included (`desugar/drops.rs`, `context_pinned`).
-
-**Async.**
-- A coroutine moved between threads needs its frame `Send`, by the same rule. A `spawnLocal` on a single-threaded executor skips it.
-- A coroutine frame is allocated from `context.allocator` and holds that `Dyn`, so a future cannot outlive a local arena it was made under
-  (the loan rule, no new machinery).
-- A live loan on a thread-affine root across a suspend point is an error (the task could resume elsewhere, or after other tasks used the
-  scratch): the loan checker has liveness, so this is a root class plus a rule at `coro.suspend`.
-- *Cancellation* is a normal path (panics abort, cancellation does not). Dropping a pending task must drop what is live at its current
-  suspend point and end its regions in loan order, so each suspend point needs a destroy path listing its live values. The front end places
-  drops, so it has to emit that per suspend. To check what the `coro` lowering gives today.
-- Last-use drops across a yield work: a value's drop follows its last use in the resumed segment, and values live across a yield sit in the frame.
-
-### 7.1 The general rule: a boundary requirement, carried back to where values are made
-
-**Status: agreed, stage 1 built. It replaces field-by-field rules for the context.** The context is an implicit argument that skips the
-checks explicit arguments get (`Send(f.Type)`, loans), and its types are erased (`Dyn`, `AnyView`, function values). So:
-
-1. `spawn` declares it once: what crosses must be `Send`, and loans it carries must be on program-lifetime roots. Captures and context alike.
-2. The compiler finds what crosses: the context fields the thread's code reads, itself and through its callees. A field never read is not
-   passed and needs no check (a thread that never reads `user` gets an empty chain).
-3. Each function gets a summary ("my `context.allocator` must be shareable", "my parameter `a` must be"), carried up the call graph.
-4. It is checked where the concrete value is created: `context.allocator = arena.asDyn(Allocator)` followed by a call that needs it shareable
-   is a compile error. A `Dyn` parameter passes the requirement to the caller; user data is checked at `AnyView.of(x)`; a logger or panic
-   handler closure is checked on its captures; channels, executors and globals declare the same requirement.
-
-The vtable is a constant global holding the `flags` word, so the analysis reads `Send`/`Sync` in the IR. The context is already a real hidden
-parameter (`thread-context`), and the loan checker follows what its fields point to (`ownership/pointers.rs`).
-
-Limits: a function value or `Dyn` trait call has an unknown callee (its type or trait declares the need, or the run-time check in
-`forkedContext` stays as the fallback); summaries must be saved with precompiled modules; an error must show the path from the assignment to
-the `spawn`. Rejected: making functions generic over the context's concrete types (same checks, duplicated code, breaks at function pointers).
-
-**Stage 1 (built).** A boundary function says `@semantics(spawns_thread)` (`spawn`, `spawnWith`, `Scope.spawn`). The ownership pass
-(`passes/ownership/boundary.rs`) follows the dominating stores to the context object and its allocator handle, reads the `flags` word of the
-handle's vtable, and reports E366 with the assignment labelled. A handle whose type is not known (a `Dyn` parameter) is left to the run-time
-check in `thread.dk`. No separate fork: the context is copied by value into the thread's packet, and the thread assigns its own
-`tempAllocator` and clears `asyncRuntime` (assignments make new contexts). Test: `crates/cli/tests/dyn_flags.rs`.
-
-**`pre` clauses (built).** `pre cond` before a function's body, after `where`, any number of them: what the caller owes, any `bool`
-expression over the parameters and what is in scope (`pre r.hi <= limit`, `pre context.allocator.isThreadSafe()`). With safety checks it is an
-`assert` on entry, without them `llvm.intr.assume` (undefined behaviour when false, as `assume`). The body's `Block` starts at the first
-clause and holds each as a `Pre` statement (`syntax/parse/expr.rs`, `clause_block`), so scoping, checking and formatting are the body's own.
-`Dyn.isThreadSafe()` is `isSend() && isSync()`; `spawn`, `spawnWith` and `Scope.spawn` use the clause. A body written `= expr` takes them
-too (`pre c = e`). An `fn.ir` body and a trait requirement with no body do not yet. A failed check points at the clause; the backtrace
-names the caller. Test: `crates/cli/tests/pre_clause.rs`.
-
-**`post` clauses (built).** `post cond`, with `result` naming what is returned (declared by the clause, in scope only there), checked at
-every exit: each `return`, the early return of `?`, the final expression and the end of a unit function (`lower_return`/`lower_posts` in
-`lower/expr.rs`; `Body.posts`). A parameter moved into the function cannot be named (E367). Test: `crates/cli/tests/pre_clause.rs`.
-
-Clauses are mode-checked like any expression: what a `pre` moves is gone for the body, and `post` cannot move `result`.
-
-**User data across threads (built).** A new thread inherits `context.user`. Each link records the thread that added it
-(`std/context.dk`), and `find(T)` on another thread stops under safety checks unless `T` is `Send + Sync`, which is known at compile time,
-so a thread-safe `T` costs nothing. It does not cover lifetime: an unscoped thread may still hold links into its parent's stack.
-
-**A panic on a spawned thread ends the program** (exit 1), in the interpreter as in native code (`c_entry` in `vm/mod.rs`; before, the error
-was recorded for a VM call that the thread did not have, and lost).
-
-**`AnyView` casts of a known type fold away** in release builds (`AnyView.of(n).get(i64)` is `n`); nothing to add.
-
-**Declarations with no body** (trait requirements, `@compiler`, extern) take clauses that are ranges, which carry over by parameter
-position; anything else there is an error. The clauses are a sixth child of the `Fn` node, after its `None` body. The `@pre` / `@post`
-attributes are gone. An unscoped thread (`spawn`, `spawnWith`) starts with no user data, since the links are on its caller's stack; a scoped
-one keeps the chain.
-The thread keeps the caller's `context.tempAllocator`, so a program can hand threads its own; `spawn` requires it to be `Send + Sync`
-like `allocator` (a clause, and E366 for each field). The default one is a stateless handle to the calling thread's own arena, so
-inheriting it gives the thread its own scratch.
-
-**Stage 2 (built).** Each function has a summary (`Needs` in `boundary.rs`): whether the allocator of the context it is called with must be
-shareable, and which `Dyn` parameters it assigns to the context must be. It is carried up through direct calls (recursion included) and
-checked where the vtable is known. A later copy of the context keeps the allocator it was copied with. Summaries are computed per module
-and not saved, so a call into a precompiled module, an indirect call and a `Dyn` trait call are left to the run-time check.
-
-Stages: (1) a context set and then used by a boundary call in the same function; (2) function summaries for context fields and parameters;
-(3) which fields a thread reads, then user data and the handlers.
+**Not covered.** `context.user` is still checked when it is read (above); `context.logger` and `panicHandler` are not checked; a spawning
+function called through a function value is not checked; a module read back precompiled was checked when it was compiled.
 
 ## 8. Decisions
 
 - Panics abort for now. Unwinding (drops on the cleanup path) comes later.
-- Escaping closures that hold a view into a region follow the same loan rule as `tempScope` does today.
-- Stdlib and front-end edits are made by the user, or by me when they ask. The IR side is done first.
-- Build order: (1) root classes in the loan checker (program-lifetime, thread-affine, local) and the `spawn` attribute; (2) vtable
-  `flags` word (built) and the fork assert; (3) the suspend rule; (4) stdlib: `Region`/`child`, `context.temp`, removal of `TempAllocator`; (5) the
-  coroutine destroy path; (6) devirtualization of `context.allocator` (section 6).
+- Unknown thread safety is a compile error, with the `assumeShareable` escape. There are no run-time `Send`/`Sync` checks and no vtable flags.
+- The context tree lives in the DIL analysis, computed once per module.
+- Next: (1) the suspend rule; (2) stdlib: `Region`/`child`, `context.temp`, removal of `TempAllocator`; (3) the coroutine destroy path.
 
 ## 9. Open
 
 1. Where `child` lives: a method on `Allocator`, or a `Region: Allocator` supertrait.
-2. Whether `Dyn(A + B)` exists in the front end, and whether `Send`/`Sync` can be queried for a concrete type at vtable-building time.
-3. Whether the spawn-boundary assert stays in release builds (one flag test per spawn).
-4. **Objects owned by the region** (the allocator drops them itself, newest first, from a list kept in its own memory; a type with no drop
+2. **Objects owned by the region** (the allocator drops them itself, newest first, from a list kept in its own memory; a type with no drop
    gets no record): only needed for something allocated and never given an owner. Not part of the plan unless needed.
-5. A value stored inside arena memory that owns a non-memory resource (a `File` in an arena-made struct) is dropped by its owner only.
-6. Single-threaded `spawnLocal`: wanted, or only `spawn`.
-7. How `context` reaches a coroutine: stored in the frame at creation, or passed on every resume.
+3. A value stored inside arena memory that owns a non-memory resource (a `File` in an arena-made struct) is dropped by its owner only.
+4. Single-threaded `spawnLocal`: wanted, or only `spawn`.
+5. How `context` reaches a coroutine: stored in the frame at creation, or passed on every resume.

@@ -3795,23 +3795,15 @@ impl<'a> Desugarer<'a> {
         args: &[NodeId],
     ) -> Result<Option<CoreId>, String> {
         let wk = &self.s.well_known;
-        if (Some(f) == wk.vtable_size
-            || Some(f) == wk.vtable_align
-            || Some(f) == wk.vtable_info
-            || Some(f) == wk.vtable_flags)
-            && args.len() == 1
-        {
+        if (Some(f) == wk.vtable_size || Some(f) == wk.vtable_align || Some(f) == wk.vtable_info) && args.len() == 1 {
             let vtable = self.expr(args[0])?;
             let ty = self.ty(n)?;
-            use crate::types::traits::{VTABLE_SLOT_ALIGN, VTABLE_SLOT_FLAGS, VTABLE_SLOT_INFO, VTABLE_SLOT_SIZE};
             let slot = if Some(f) == wk.vtable_size {
-                VTABLE_SLOT_SIZE
+                0
             } else if Some(f) == wk.vtable_align {
-                VTABLE_SLOT_ALIGN
-            } else if Some(f) == wk.vtable_flags {
-                VTABLE_SLOT_FLAGS
+                1
             } else {
-                VTABLE_SLOT_INFO
+                2
             };
             return Ok(Some(self.node(Kind::VTableMeta { vtable, slot }, ty, n)));
         }

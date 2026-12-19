@@ -17,12 +17,6 @@ use std.core.fmt.{ Debug, Writer, Format }
 /// Always referenced via `Ptr(VTable(Tr))` (one pointer word, deduplicated per `(T, Tr)`).
 VTable :: struct.opaque($Tr: type)
 
-/// `VTable.flags` bit: the concrete type is `Send`. Written by the compiler (`VTABLE_FLAG_SEND`, `frontend/src/types/traits.rs`).
-VTABLE_FLAG_SEND :: 1usize
-
-/// `VTable.flags` bit: the concrete type is `Sync` (`VTABLE_FLAG_SYNC`).
-VTABLE_FLAG_SYNC :: 2usize
-
 extend Ptr(VTable($Tr)) {
     /// Returns the runtime size in bytes of the concrete type behind this vtable.
     @compiler(VTable.size)
@@ -35,10 +29,6 @@ extend Ptr(VTable($Tr)) {
     /// Returns the concrete type's static [`TypeInfo`] descriptor pointer.
     @compiler(VTable.info)
     info :: fn(self) -> Ptr(TypeInfo)
-
-    /// Returns the thread-safety bits of the concrete type: [`VTABLE_FLAG_SEND`] when it is `Send`, [`VTABLE_FLAG_SYNC`] when it is `Sync`.
-    @compiler(VTable.flags)
-    flags :: fn(self) -> usize
 }
 
 /// Compile-time witness handed to [`FromDyn`] and [`FromDynOwned`] hooks when concrete `T` satisfies `Tr`.
@@ -167,18 +157,18 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     @borrows(self)
     dynVTable :: fn(self) -> Ptr(VTable(Tr)) = self.vtable
 
-    /// Whether the concrete type behind this handle is `Send` (read from the vtable, where the type is no longer known).
+    /// This handle, taken to be safe for another thread: what it views may be used from it and outlives it.
+    ///
+    /// For a handle the compiler cannot follow (out of a struct, from an opaque function, a context a C callback was given) before a thread
+    /// is started with it in the context.
+    ///
+    /// > [!SAFETY]
+    /// > The caller promises both. Breaking it is a data race or a use of freed memory.
     @inline(.always)
-    isSend :: fn(self) -> bool = unsafe { (self.vtable.flags() & VTABLE_FLAG_SEND) != 0usize }
-
-    /// Whether the concrete type behind this handle is `Sync` (read from the vtable).
-    @inline(.always)
-    isSync :: fn(self) -> bool = unsafe { (self.vtable.flags() & VTABLE_FLAG_SYNC) != 0usize }
-
-    /// Whether the concrete type behind this handle may be used from another thread: `Send` and `Sync`. What a function that hands a
-    /// handle to a thread asks of it (`pre a.isThreadSafe()`).
-    @inline(.always)
-    isThreadSafe :: fn(self) -> bool = self.isSend() && self.isSync()
+    @unsafe
+    @borrows(self)
+    @semantics(assume_shareable)
+    assumeShareable :: fn(self) -> Self = self
 }
 
 extend Dyn($Tr): Debug {

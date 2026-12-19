@@ -1,4 +1,5 @@
 use super::*;
+use crate::parser::passes::context_tree::Why;
 
 impl Checks<'_> {
     /// The types of a function's parameters.
@@ -1597,7 +1598,18 @@ impl Checks<'_> {
                 }
             }
         }
-        self.check_thread_boundary(f, out);
+        for found in self.threads.get_or_init(|| crate::parser::passes::context_tree::check(module, self.ctx)).iter().filter(|x| x.func == f) {
+            let why = match found.why {
+                Why::Unshared => "is not `Send` and `Sync`",
+                Why::Local => "is in a local, and the thread may outlive it",
+                Why::Unknown => "is of a type that cannot be told here",
+            };
+            let mut r = report(rep::Kind::ContextNotThreadSafe { field: found.field, why }, PassLoc::Op(found.call));
+            if found.given != found.call {
+                r.labels.push((rep::Role::ContextSet, PassLoc::Op(found.given)));
+            }
+            out.push(r);
+        }
         let holding_at = env.holding_at.take();
         self.check_loans(
             &blocks,

@@ -18,8 +18,8 @@ pub(super) struct Checks<'a> {
     pub(super) pointees: std::cell::RefCell<AHashMap<ValueId, Vec<ValueId>>>,
     pub(super) pointees_done: std::cell::RefCell<AHashSet<OpId>>,
     pub(super) returns: std::cell::RefCell<AHashMap<OpId, Option<usize>>>,
-    /// What each function needs of its caller for the threads it starts (`boundary.rs`).
-    pub(super) needs: std::cell::RefCell<AHashMap<OpId, super::boundary::Needs>>,
+    /// What the context tree of the module finds, built once (`context_tree.rs`).
+    pub(super) threads: std::cell::OnceCell<Vec<crate::parser::passes::context_tree::Finding>>,
     /// For each function: the position of each op, and the stores of a `Dyn` handle through a pointer, in order (`pointers.rs`).
     pub(super) fn_ops: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<FnOps>>>,
 }
@@ -277,7 +277,7 @@ impl Pass for OwnershipVerifyPass {
             pointees: Default::default(),
             pointees_done: Default::default(),
             returns: Default::default(),
-            needs: Default::default(),
+            threads: Default::default(),
             fn_ops: Default::default(),
         };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances

@@ -130,7 +130,6 @@ impl Default for OwnershipVerifyPass {
 }
 
 mod audit;
-mod boundary;
 mod checks;
 mod env;
 mod leaves;

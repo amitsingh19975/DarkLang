@@ -1984,6 +1984,10 @@ pub enum Semantics {
     NoAlloc,
     /// Hands the caller's context to another thread: what the context holds must be safe to share (`regions.md`).
     SpawnsThread,
+    /// With `spawns_thread`: the thread is joined before the scope that starts it ends, so it may borrow from what outlives the scope.
+    JoinsThread,
+    /// The handle it returns may be used from another thread and outlives it: the author's word (`assumeShareable`).
+    AssumeShareable,
     /// Uses neither `context.allocator` nor `context.tempAllocator` (a promise, not checked): a thread's use of them is not looked for
     /// inside it.
     NoAllocator,
@@ -2002,6 +2006,8 @@ impl Semantics {
             Semantics::NoUnwind => "no_unwind",
             Semantics::NoAlloc => "no_alloc",
             Semantics::SpawnsThread => "spawns_thread",
+            Semantics::JoinsThread => "joins_thread",
+            Semantics::AssumeShareable => "assume_shareable",
             Semantics::NoAllocator => "no_allocator",
         }
     }
@@ -2212,6 +2218,8 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "no_unwind" => Some(Semantics::NoUnwind),
             "no_alloc" => Some(Semantics::NoAlloc),
             "spawns_thread" => Some(Semantics::SpawnsThread),
+            "joins_thread" => Some(Semantics::JoinsThread),
+            "assume_shareable" => Some(Semantics::AssumeShareable),
             "no_allocator" => Some(Semantics::NoAllocator),
             _ => None,
         };
@@ -2262,6 +2270,8 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "no_unwind",
                         "no_alloc",
                         "spawns_thread",
+                        "joins_thread",
+                        "assume_shareable",
                         "no_allocator",
                         "reads(..)",
                         "writes(..)",

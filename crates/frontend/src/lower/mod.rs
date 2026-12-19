@@ -558,6 +558,9 @@ impl LowerSession {
             if g.align > 1 {
                 op = op.attr("alignment", Attr::TypedInt(i64::from(g.align).into(), i64_ty));
             }
+            if let Some(marks) = &g.thread {
+                op = op.attr("thread", Attr::str(marks));
+            }
             if let Some(tr) = &g.vtable_trait {
                 op = op
                     .attr("linkage", Attr::str("private"))
@@ -922,6 +925,8 @@ pub(super) struct ConstGlobal {
     pub(super) thread_local: bool,
     /// When `Some`, marks this constant global as a `private` trait vtable for devirtualization & compaction.
     pub(super) vtable_trait: Option<String>,
+    /// A vtable's `thread` marks (`send`, `sync`) of its concrete type.
+    pub(super) thread: Option<String>,
 }
 
 /// A thin private `inline` wrapper adapting a plain function `@target_sym(T0, ...) -> R`
@@ -1168,6 +1173,7 @@ impl Lowerer {
             constant: true,
             thread_local: false,
             vtable_trait: None,
+            thread: None,
         });
         self.arenas.insert(arena.clone(), name.clone());
         name
@@ -1176,7 +1182,7 @@ impl Lowerer {
     /// Adds a custom relocatable constant global blob and returns its symbol name.
     pub(super) fn add_global(&mut self, bytes: Vec<u8>, align: u32, relocs: Vec<(u32, String, i64)>) -> String {
         let name = format!("ct${}${}", self.module, self.globals.len());
-        self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs, constant: true, thread_local: false, vtable_trait: None });
+        self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs, constant: true, thread_local: false, vtable_trait: None, thread: None });
         name
     }
 
@@ -1200,6 +1206,7 @@ impl Lowerer {
             constant: true,
             thread_local: false,
             vtable_trait: None,
+            thread: None,
         });
         self.const_globals.insert(key, name.clone());
         name
@@ -1219,7 +1226,7 @@ impl Lowerer {
             existing.relocs = relocs;
             return;
         }
-        self.globals.push(ConstGlobal { name, bytes, align, relocs, constant: true, thread_local: false, vtable_trait: None });
+        self.globals.push(ConstGlobal { name, bytes, align, relocs, constant: true, thread_local: false, vtable_trait: None, thread: None });
     }
 
     /// Adds a `private` constant trait vtable global tagged with `vtable_trait` and returns its symbol name.
@@ -1229,6 +1236,7 @@ impl Lowerer {
         bytes: Vec<u8>,
         align: u32,
         relocs: Vec<(u32, String, i64)>,
+        thread: String,
     ) -> String {
         let name = format!("vt${}${}", self.module, self.globals.len());
         self.globals.push(ConstGlobal {
@@ -1239,6 +1247,7 @@ impl Lowerer {
             constant: true,
             thread_local: false,
             vtable_trait: Some(trait_key),
+            thread: Some(thread),
         });
         name
     }
@@ -1266,6 +1275,7 @@ impl Lowerer {
             constant: false,
             thread_local,
             vtable_trait: None,
+            thread: None,
         });
         self.static_globals.insert(gref, name.clone());
         name

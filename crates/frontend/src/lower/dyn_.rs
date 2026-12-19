@@ -17,10 +17,7 @@ use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
 use crate::types::header::{Header, ParamKind};
 use crate::types::layout::SizeStop;
-use crate::types::traits::{
-    VTABLE_FLAG_SEND, VTABLE_FLAG_SYNC, VTABLE_SLOT_ALIGN, VTABLE_SLOT_FLAGS, VTABLE_SLOT_INFO, VTABLE_SLOT_SIZE, VTableLayout, VTableMethod,
-    dyn_container_info, members_of, satisfies_trait, vtable_layout,
-};
+use crate::types::traits::{VTableLayout, VTableMethod, dyn_container_info, members_of, satisfies_trait, vtable_layout};
 use crate::types::ty::Type;
 
 /// True if `ty` can cross a vtable function pointer directly as a scalar or pointer in the DIL VM.
@@ -492,14 +489,12 @@ impl<'a> FnCx<'a> {
             let le = val.to_le_bytes();
             buf[off..off + pw].copy_from_slice(&le[..pw]);
         };
-        write_word(&mut bytes, VTABLE_SLOT_SIZE, obj_layout.size);
-        write_word(&mut bytes, VTABLE_SLOT_ALIGN, obj_layout.align);
-        let flags = self.vtable_thread_flags(lw, concrete)?;
-        write_word(&mut bytes, VTABLE_SLOT_FLAGS, flags);
+        write_word(&mut bytes, 0, obj_layout.size);
+        write_word(&mut bytes, 1, obj_layout.align);
         if self.s.build.info_level != crate::workspace::InfoLevel::None {
             match self.type_info_const(lw, at, concrete)? {
                 CtPtr::Symbol { name, offset } => relocs.push((2 * pw as u32, name.to_string(), offset)),
-                CtPtr::Vm(record) => write_word(&mut bytes, VTABLE_SLOT_INFO, record as u64),
+                CtPtr::Vm(record) => write_word(&mut bytes, 2, record as u64),
                 _ => return Err(self.not_yet(at, "a vtable's type record")),
             }
         }
@@ -520,21 +515,22 @@ impl<'a> FnCx<'a> {
             relocs.push((vs.slot * pw as u32, super_vt_sym, 0));
         }
         let trait_key = self.trait_vtable_key(trait_entity);
-        let sym = lw.add_vtable_global(trait_key, bytes, pw as u32, relocs);
+        let thread = self.thread_marks(lw, concrete)?;
+        let sym = lw.add_vtable_global(trait_key, bytes, pw as u32, relocs, thread);
         lw.vtables.insert(key, sym.clone());
         Ok(sym)
     }
 
-    /// The `flags` word of `concrete`'s vtables: which of `Send` / `Sync` it implements. A `Dyn` erases the type, so this is how
-    /// the context fork (and any check at a thread boundary) learns what is behind a handle.
-    fn vtable_thread_flags(&self, lw: &mut Lowerer, concrete: TypeId) -> Result<u64, String> {
+    /// Which of `Send` / `Sync` `concrete` implements, as its vtables say it (`thread = "send,sync"`): compile-time only. A `Dyn`
+    /// erases the type, and the context tree reads this where a handle is made.
+    fn thread_marks(&self, lw: &mut Lowerer, concrete: TypeId) -> Result<String, String> {
         let wk = &self.s.well_known;
-        let mut flags = 0;
-        for (tr, bit) in [(wk.send_trait, VTABLE_FLAG_SEND), (wk.sync_trait, VTABLE_FLAG_SYNC)] {
+        let mut marks: Vec<&str> = Vec::new();
+        for (tr, mark) in [(wk.send_trait, "send"), (wk.sync_trait, "sync")] {
             let Some(tr) = tr else { continue };
             let mut folder = Folder::new(self.s, self.stages);
             match satisfies_trait(&mut folder, self.s.entities.get(self.me).file, tr, concrete) {
-                Ok(true) => flags |= bit,
+                Ok(true) => marks.push(mark),
                 Ok(false) => {}
                 Err(Stop::Wait(k)) => {
                     if !lw.need.contains(&k) {
@@ -546,7 +542,7 @@ impl<'a> FnCx<'a> {
                 Err(_) => {}
             }
         }
-        Ok(flags)
+        Ok(marks.join(","))
     }
 
     /// Finds the `Type::Param` index belonging to `owner` inside `ty` (including nested binders like `Witness($T, Tr)`).
@@ -1401,7 +1397,7 @@ impl<'a> FnCx<'a> {
         let vt_ptr = self
             .lower(lw, b, source, vtable)?
             .ok_or_else(|| self.not_yet(at, "`VTable` pointer of no value"))?;
-        if slot == VTABLE_SLOT_INFO {
+        if slot == 2 {
             // Load `Ptr(TypeInfo)` directly as `!llvm.ptr` to preserve pointer provenance.
             // Emit `dyn.slot_word` when the trait entity is known so `compact-vtables` keeps
             // slot 2 alive and remaps its index if earlier header slots are compacted.
@@ -1413,7 +1409,7 @@ impl<'a> FnCx<'a> {
                     .operand(vt_ptr)
                     .result(ptr_ty)
                     .attr("trait", Attr::str(&trait_key))
-                    .attr("slot", Attr::Int(i64::from(VTABLE_SLOT_INFO).into()))
+                    .attr("slot", Attr::Int(2.into()))
                     .build()
                     .iter()
                     .next()

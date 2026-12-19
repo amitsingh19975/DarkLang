@@ -23,17 +23,17 @@ use dark_lang_dil::{
 /// `asm.block` is `llvm.inline_asm`, and `ptr` and `struct` are the `llvm` dialect. Nothing else is lowered or optimized
 /// here: MLIR does that. A generic function MLIR can hold generically stays generic (`specialize-for-mlir` made instances of the
 /// others), and MLIR's `gen-specialize` makes its instances once MLIR's passes have optimized it.
-pub const FOR_MLIR: &str = "flatten-symbols, flatten-modules, drop-unused-thread-checks, lower-scalable-vectors, flatten-scalable-aggregates, lower-packed, erase-generics, promote-allocs, licm-early, devirtualize, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, purity, export-facts, strip-ownership, lower-asserts, assume-ranges, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, dead-fields, elim-empty-structs, licm, symbol-dce, check-mlir";
+pub const FOR_MLIR: &str = "flatten-symbols, flatten-modules, lower-scalable-vectors, flatten-scalable-aggregates, lower-packed, erase-generics, promote-allocs, licm-early, forward-context, devirtualize, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, purity, export-facts, strip-ownership, lower-asserts, assume-ranges, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, dead-fields, elim-empty-structs, licm, symbol-dce, check-mlir";
 
 /// Open-world library variant of [`FOR_MLIR`]: preserves generic templates MLIR can hold and avoids
 /// closed-world assumptions (`compact-vtables`, `dedup-vtables`, `speculate-devirt-loops`, and
 /// global `devirtualize`).
-pub const FOR_MLIR_LIBRARY: &str = "flatten-symbols, flatten-modules, drop-unused-thread-checks, lower-scalable-vectors, flatten-scalable-aggregates, lower-packed, erase-generics-for-library, promote-allocs, licm-early, devirtualize-local, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, purity, export-facts, strip-ownership, lower-asserts, assume-ranges, dead-fields, elim-empty-structs, licm, symbol-dce, check-mlir";
+pub const FOR_MLIR_LIBRARY: &str = "flatten-symbols, flatten-modules, lower-scalable-vectors, flatten-scalable-aggregates, lower-packed, erase-generics-for-library, promote-allocs, licm-early, forward-context, devirtualize-local, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, purity, export-facts, strip-ownership, lower-asserts, assume-ranges, dead-fields, elim-empty-structs, licm, symbol-dce, check-mlir";
 
 /// [`FOR_MLIR`] for code that runs beside the VM on the same memory (tiering): without the passes that lay a datum out
 /// again from what this build alone sees (`compact-vtables`, `dedup-vtables`, `dead-fields`, `elim-empty-structs`).
 /// The VM keeps the layouts as they were written, and both sides read each other's tables and structs.
-pub const FOR_MLIR_BESIDE_VM: &str = "flatten-symbols, flatten-modules, drop-unused-thread-checks, lower-scalable-vectors, flatten-scalable-aggregates, lower-packed, erase-generics, promote-allocs, licm-early, devirtualize, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, purity, export-facts, strip-ownership, lower-asserts, assume-ranges, devirtualize, speculate-devirt-loops, licm, symbol-dce, check-mlir";
+pub const FOR_MLIR_BESIDE_VM: &str = "flatten-symbols, flatten-modules, lower-scalable-vectors, flatten-scalable-aggregates, lower-packed, erase-generics, promote-allocs, licm-early, forward-context, devirtualize, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, purity, export-facts, strip-ownership, lower-asserts, assume-ranges, devirtualize, speculate-devirt-loops, licm, symbol-dce, check-mlir";
 
 /// A module that went through the passes.
 pub struct Compiled {

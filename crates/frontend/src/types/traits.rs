@@ -4276,18 +4276,8 @@ pub struct VTableField {
     pub ty: TypeId,
 }
 
-/// Fixed word header at the start of every vtable: `[size: usize, align: usize, info: Ptr(TypeInfo), flags: usize]`.
-pub const VTABLE_HEADER_WORDS: u32 = 4;
-
-/// Header word indices (`VTable.size`, `VTable.align`, `VTable.info`, `VTable.flags`).
-pub const VTABLE_SLOT_SIZE: u32 = 0;
-pub const VTABLE_SLOT_ALIGN: u32 = 1;
-pub const VTABLE_SLOT_INFO: u32 = 2;
-pub const VTABLE_SLOT_FLAGS: u32 = 3;
-
-/// `flags` bits: the concrete type implements `Send` / `Sync` (what a `Dyn` hides once the type is erased).
-pub const VTABLE_FLAG_SEND: u64 = 1;
-pub const VTABLE_FLAG_SYNC: u64 = 2;
+/// Fixed word header at the start of every vtable: `[size: usize, align: usize, info: Ptr(TypeInfo)]`.
+pub const VTABLE_HEADER_WORDS: u32 = 3;
 
 /// One supertrait vtable pointer slot in a subtrait's vtable (enabling O(1) covariant upcasting
 /// `Dyn(Sub) -> Dyn(Super)` for single, multiple, and transitive trait refinement `C : B : A`).

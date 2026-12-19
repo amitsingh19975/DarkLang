@@ -1,14 +1,11 @@
-//! Which of its caller's allocators a thread uses (`regions.md`, section 7.1), and `drop-unused-thread-checks`, which removes the run-time
-//! check of one it does not.
+//! What a module's functions are to a thread: what each says of itself, whom it calls, and which of its caller's allocators the thread a
+//! function starts uses (`regions.md`, section 7.0).
 //!
 //! A function that says `@semantics(spawns_thread)` starts a thread: its thread code is what the functions it takes the address of
 //! (`func.constant`, the entry given to the C library) reach. The thread is handed the context, so it uses `context.allocator` or
 //! `context.tempAllocator` when something there reads that handle from a context. Anything that cannot be followed (an indirect or `Dyn`
 //! call that is given the context, a body that is not here) counts as using both. A function that says `@semantics(no_allocator)` is not
 //! looked into: its author promises it uses neither.
-//!
-//! The answer is what `verify-ownership` checks at compile time, and the `pre` clauses of the spawning function that ask for an unused
-//! handle to be thread-safe are removed (the `assert`, or the `assume` it is without safety checks). That function is compiled for each thread it starts, so what is removed is that thread's check.
 
 use ahash::{AHashMap, AHashSet};
 use dark_lang_common::value_store::IdentifierId;
@@ -23,13 +20,9 @@ use crate::parser::{
         value::ValueDef,
         walk::ops_under,
     },
-    pass::{Effect, Pass, PassCx, PassResult},
-    passes::devirt::gep_const_byte_offset,
+    passes::{context_tree::HANDLES, devirt::gep_const_byte_offset},
     rewrite::Matchers,
 };
-
-/// The handles of a `Context` a thread is given: `allocator` first, then `tempAllocator` (a `Dyn` is two pointers).
-pub(crate) const HANDLES: [(&str, usize); 2] = [("allocator", 0), ("tempAllocator", 16)];
 
 /// The functions of a module by name, and what is asked of them here.
 pub(crate) struct Threads<'a> {
@@ -57,6 +50,44 @@ impl<'a> Threads<'a> {
         Matchers::new(self.module, self.ctx).attr(op, key)
     }
 
+    pub(crate) fn functions(&self) -> impl Iterator<Item = OpId> {
+        // (in the order they are written)
+        let mut all: Vec<OpId> = self.funcs.values().copied().collect();
+        use dark_lang_adt::arena::ArenaKey as _;
+        all.sort_by_key(|f| f.index());
+        all.into_iter()
+    }
+
+    pub(crate) fn is_pointer(&self, v: ValueId) -> bool {
+        matches!(self.ctx.get_type(self.module.value(v).ty.base()), Some(Type::Ptr))
+    }
+
+    /// Whether the `llvm.alloca` `op` is a context object.
+    pub(crate) fn is_context_alloca(&self, op: OpId) -> bool {
+        matches!(self.attr(op, "elem_type"), Some(AttrValue::Type(t, _)) if self.is_context_ty(*t))
+    }
+
+
+    /// The argument `call` hands back, when every return of its callee returns that parameter (`currentContext(p)`).
+    pub(crate) fn returned_argument(&self, call: OpId) -> Option<ValueId> {
+        let f = self.named(call, "callee")?;
+        let entry = self.module.op(f).regions.first().and_then(|&r| self.module.region(r).blocks.first().copied())?;
+        let args = &self.module.block(entry).args;
+        let mut which = None;
+        for op in ops_under(self.module, f) {
+            if self.name(op) != "func.return" {
+                continue;
+            }
+            let [value] = self.module.op(op).operands.as_slice() else { return None };
+            let at = args.iter().position(|a| *a == value.value)?;
+            if which.is_some_and(|w| w != at) {
+                return None;
+            }
+            which = Some(at);
+        }
+        self.module.op(call).operands.get(which?).map(|u| u.value)
+    }
+
     /// Whether `f` says `word` in `@semantics(..)`.
     pub(crate) fn says(&self, f: OpId, word: &str) -> bool {
         match self.attr(f, "semantics") {
@@ -66,15 +97,53 @@ impl<'a> Threads<'a> {
     }
 
     /// The function `op` names in its attribute `key` (`callee`, or `value` of a `func.constant`).
-    fn named(&self, op: OpId, key: &str) -> Option<OpId> {
+    pub(crate) fn named(&self, op: OpId, key: &str) -> Option<OpId> {
         match self.attr(op, key)? {
             AttrValue::SymbolRef(path, _) => self.funcs.get(path.last()?).copied(),
             _ => None,
         }
     }
 
-    fn takes_context(&self, f: OpId) -> bool {
+    pub(crate) fn takes_context(&self, f: OpId) -> bool {
         self.attr(f, "context_param").is_some()
+    }
+
+    /// The position of the context among the parameters of `f`: the last, not counting the result slots `rls` adds after it.
+    pub(crate) fn context_position(&self, f: OpId) -> Option<usize> {
+        if !self.takes_context(f) {
+            return None;
+        }
+        // the signature says how many, also for a function with no body
+        let Some(AttrValue::Type(ty, _)) = self.attr(f, "function_type") else { return None };
+        let Some(Type::Func(sig)) = self.ctx.get_type(ty.base()) else { return None };
+        sig.inputs.len().checked_sub(1 + self.result_slots(f))
+    }
+
+    /// How many of `f`'s parameters are result slots (`rls`).
+    pub(crate) fn result_slots(&self, f: OpId) -> usize {
+        let Some(AttrValue::List(items, _)) = self.attr(f, "arg_attrs") else { return 0 };
+        let key = self.module.attr_key("result_slot");
+        items.iter().filter(|item| matches!(item, AttrValue::Dict(entries, _) if entries.iter().any(|(k, _)| *k == key))).count()
+    }
+
+    /// Whether the call `op` hands its operand `at` to a parameter the callee may only read through (`in`).
+    pub(crate) fn reads_only(&self, op: OpId, at: usize) -> bool {
+        let Some(callee) = self.named(op, "callee") else { return false };
+        let Some(AttrValue::List(items, _)) = self.attr(callee, "arg_attrs") else { return false };
+        let key = self.module.attr_key("borrow");
+        matches!(items.get(at), Some(AttrValue::Dict(entries, _)) if entries.iter().any(|(k, _)| *k == key))
+    }
+
+    /// The operand of the call `op` that is the context, when it passes one.
+    pub(crate) fn context_argument(&self, op: OpId) -> Option<ValueId> {
+        let operands = &self.module.op(op).operands;
+        match self.name(op) {
+            "func.call" => operands.get(self.context_position(self.named(op, "callee")?)?).map(|u| u.value),
+            "func.call_indirect" | "dyn.call" => {
+                self.attr(op, "contextless").is_none().then(|| operands.last().map(|u| u.value)).flatten()
+            }
+            _ => None,
+        }
     }
 
     /// The fields of a struct type that are handles, when it is a context: its first two fields are `Dyn`s.
@@ -84,7 +153,7 @@ impl<'a> Threads<'a> {
     }
 
     /// `struct<data: !llvm.ptr, vtable: !llvm.ptr>`.
-    fn is_handle_ty(&self, ty: TypeId) -> bool {
+    pub(crate) fn is_handle_ty(&self, ty: TypeId) -> bool {
         matches!(self.ctx.get_type(ty.base()), Some(Type::Struct { fields, .. })
             if matches!(fields.as_slice(), [a, b] if self.module.get_string(a.name) == "data" && self.module.get_string(b.name) == "vtable"))
     }
@@ -97,7 +166,7 @@ impl<'a> Threads<'a> {
         match self.module.value(p).def {
             ValueDef::BlockArg { .. } => {
                 let entry = self.module.op(f).regions.first().and_then(|&r| self.module.region(r).blocks.first().copied());
-                self.takes_context(f) && entry.is_some_and(|b| self.module.block(b).args.last() == Some(&p))
+                entry.zip(self.context_position(f)).is_some_and(|(b, at)| self.module.block(b).args.get(at) == Some(&p))
             }
             ValueDef::OpResult { op } => match self.name(op) {
                 "llvm.alloca" => match self.attr(op, "elem_type") {
@@ -124,9 +193,8 @@ impl<'a> Threads<'a> {
         }
     }
 
-    /// Whether the thread code that `spawn` starts uses each of [`HANDLES`].
-    pub(crate) fn uses(&self, spawn: OpId) -> [bool; 2] {
-        // the entries: what the functions `spawn` calls directly take the address of
+    /// The functions the thread `spawn` starts begins in: what the functions `spawn` calls directly take the address of.
+    pub(crate) fn thread_entries(&self, spawn: OpId) -> Vec<OpId> {
         let mut spawning = vec![spawn];
         let mut seen: AHashSet<OpId> = AHashSet::from_iter([spawn]);
         let mut thread = Vec::new();
@@ -145,6 +213,12 @@ impl<'a> Threads<'a> {
                 }
             }
         }
+        thread
+    }
+
+    /// Whether the thread code that `spawn` starts uses each of [`HANDLES`].
+    pub(crate) fn uses(&self, spawn: OpId) -> [bool; 2] {
+        let mut thread = self.thread_entries(spawn);
         if thread.is_empty() {
             return [true; 2];
         }
@@ -174,7 +248,7 @@ impl<'a> Threads<'a> {
                         }
                     }
                     "func.call_indirect" | "dyn.call" => {
-                        if data.operands.last().is_some_and(|u| self.is_context(f, &ops, u.value, 0)) {
+                        if self.context_argument(op).is_some_and(|v| self.is_context(f, &ops, v, 0)) {
                             return [true; 2];
                         }
                     }
@@ -207,7 +281,7 @@ impl<'a> Threads<'a> {
     }
 
     /// The pointer and the constant byte offset `p` adds to it.
-    fn field(&self, p: ValueId) -> (ValueId, usize) {
+    pub(crate) fn field(&self, p: ValueId) -> (ValueId, usize) {
         if let ValueDef::OpResult { op } = self.module.value(p).def
             && self.name(op) == "llvm.getelementptr"
             && let Some(base) = self.module.op(op).operands.first()
@@ -216,74 +290,5 @@ impl<'a> Threads<'a> {
             return (base.value, offset);
         }
         (p, 0)
-    }
-
-    /// The asserts of the spawning function `spawn` that check a handle of the context its thread does not use: the condition is a call
-    /// on the handle as loaded from that field.
-    fn unused_checks(&self, spawn: OpId) -> Vec<OpId> {
-        let used = self.uses(spawn);
-        if used == [true; 2] {
-            return Vec::new();
-        }
-        let ops = ops_under(self.module, spawn);
-        ops.iter()
-            .copied()
-            // (without safety checks a clause is an `llvm.intr.assume`, which must go too: what it would assume is not true)
-            .filter(|&op| matches!(self.name(op), "cf.assert" | "llvm.intr.assume"))
-            .filter(|&op| {
-                let handle = || {
-                    let condition = self.module.op(op).operands.first()?.value;
-                    let ValueDef::OpResult { op: call } = self.module.value(condition).def else { return None };
-                    if self.name(call) != "func.call" {
-                        return None;
-                    }
-                    let argument = self.module.op(call).operands.first()?.value;
-                    let ValueDef::OpResult { op: load } = self.module.value(argument).def else { return None };
-                    if self.name(load) != "llvm.load" || !self.is_handle_ty(self.module.value(argument).ty) {
-                        return None;
-                    }
-                    let (base, offset) = self.field(self.module.op(load).operands.first()?.value);
-                    self.is_context(spawn, &ops, base, 0).then_some(offset)
-                };
-                handle().is_some_and(|offset| HANDLES.iter().enumerate().any(|(i, &(_, at))| at == offset && !used[i]))
-            })
-            .collect()
-    }
-}
-
-/// `drop-unused-thread-checks` (see the module documentation).
-#[derive(Default, Clone, Copy)]
-pub struct DropUnusedThreadChecksPass;
-
-impl Pass for DropUnusedThreadChecksPass {
-    fn name(&self) -> &'static str {
-        "drop-unused-thread-checks"
-    }
-
-    fn effect(&self) -> Effect {
-        Effect::Mutates
-    }
-
-    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        let ctx = cx.ctx_shared();
-        if target != cx.module().root {
-            return Ok(());
-        }
-        let unused: Vec<OpId> = {
-            let threads = Threads::new(cx.module(), ctx);
-            threads
-                .funcs
-                .values()
-                .filter(|&&f| threads.says(f, "spawns_thread"))
-                .flat_map(|&f| threads.unused_checks(f))
-                .collect()
-        };
-        if !unused.is_empty() {
-            let mut ed = cx.edit()?;
-            for op in unused {
-                ed.erase_op(op);
-            }
-        }
-        Ok(())
     }
 }

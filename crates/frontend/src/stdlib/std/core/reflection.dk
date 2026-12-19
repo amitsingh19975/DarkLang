@@ -496,8 +496,6 @@ VTableHeader :: struct {
     align: usize,
     /// Concrete [`TypeInfo`] descriptor pointer.
     info: Ptr(TypeInfo),
-    /// Bit 0: the concrete type is `Send`; bit 1: it is `Sync` (what `VTable.flags` reads).
-    flags: usize,
 }
 
 /// The [`TypeInfo`] record of `T`, which is what `T.Info` means. A `T` known while compiling gives its static record; one

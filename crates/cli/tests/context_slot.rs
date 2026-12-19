@@ -592,3 +592,58 @@ fn logging_and_panics_go_where_the_context_says() {
     assert!(said.starts_with("panic: no context"), "{said}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A release build calls the context's allocator directly: the handle stored by the assignment is the one read back after other calls
+/// (`forward-context`), so `devirt` sees which allocator it is.
+#[test]
+fn a_release_build_calls_the_context_allocator_directly() {
+    let dir = std::env::temp_dir().join(format!("dark-forward-context-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.dk");
+    std::fs::write(
+        &file,
+        r#"use std.core.base
+use std.core.ops
+use std.core.dyn.{ Dyn }
+use std.core.mem.{ Align }
+use std.allocator.{ Allocator }
+use std.arena.{ Arena }
+use std.context.{ context }
+use std.io.{ println }
+
+@inline(never)
+other :: fn() { println("other") }
+
+main :: fn() -> i32 {
+    arena := Arena.new()
+    context.allocator = arena.asDyn(Allocator)
+    other()
+    a: Option(Slice(u8)) = context.allocator.alloc(64usize, Align.of(u8))
+    if a is .some(b) { println(f"{b.len()}") }
+    other()
+    c: Option(Slice(u8)) = context.allocator.alloc(32usize, Align.of(u8))
+    if c is .some(d) { println(f"{d.len()}") }
+    return 0
+}
+"#,
+    )
+    .unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let run = |extra: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--run", "main", "--release"])
+            .args(extra)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let said = run(&[]);
+    assert!(said.starts_with("other\n64\nother\n32\n"), "{said}");
+    let ir = run(&["--dump-ir"]);
+    let main = &ir[ir.find("func.func @\"main").expect("main")..];
+    let main = &main[..main.find("\n}").expect("end of main")];
+    // slot 0 of the allocator is `alloc`
+    assert!(!main.lines().any(|l| l.contains("dyn.call") && l.contains("\"Allocator") && l.contains("\"[0]")), "{main}");
+    std::fs::remove_dir_all(&dir).ok();
+}

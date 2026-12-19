@@ -299,11 +299,12 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     ..Mapped::default()
                 }
             }
-            Kind::ContextNotThreadSafe { field } => Mapped {
+            Kind::ContextNotThreadSafe { field, why } => Mapped {
                 code: Some("E366"),
-                message: (format!("this call starts a thread with a `context.{field}` that is not `Send` and `Sync`")).into(),
+                message: (format!("this call starts a thread with a `context.{field}` that {why}")).into(),
                 helps: vec![
                     "give the thread a thread-safe allocator such as the heap, or assign the context back before the call".to_owned(),
+                    "when you know it is safe, say so: `unsafe { a.assumeShareable() }`".to_owned(),
                 ].into_iter().map(Into::into).collect(),
                 ..Mapped::default()
             },

@@ -115,8 +115,6 @@ extend JoinHandle($T) {
 @semantics(spawns_thread)
 spawnWith :: fn(arg: move $A, f: move some fn(move A) -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type)
-pre context.allocator.isThreadSafe()
-pre context.tempAllocator.isThreadSafe()
 {
     F :: f.Type
     Pkt :: ThreadPacket(A, F, R)
@@ -290,8 +288,6 @@ where Move(R) {
 @semantics(spawns_thread)
 spawn :: fn(f: move some fn() -> $R, at: Loc = #loc) -> JoinHandle(R)
 where Send(f.Type) && Move(R) && Send(R)
-pre context.allocator.isThreadSafe()
-pre context.tempAllocator.isThreadSafe()
 {
     // the chain's links are on the caller's stack, which this thread may outlive: it starts with none
     context.user = UserData.empty()
@@ -312,12 +308,9 @@ extend Scope {
     /// Spawns a scoped thread running [`f`]. The thread is automatically joined before the
     /// enclosing [`scope`] call returns.
     @inline
-    @semantics(spawns_thread)
+    @semantics(spawns_thread, joins_thread)
     spawn :: fn(inout self, f: move some fn(), at: Loc = #loc)
-    where Sync(f.Type)
-    pre context.allocator.isThreadSafe()
-    pre context.tempAllocator.isThreadSafe()
-    {
+    where Sync(f.Type) {
         h := spawnClosure(move f, at = at)
         self.handles.push(move h)
     }

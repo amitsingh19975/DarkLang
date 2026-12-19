@@ -210,6 +210,8 @@ pub enum Kind {
     ContextNotThreadSafe {
         /// The context's field: `allocator` or `tempAllocator`.
         field: &'static str,
+        /// What is wrong with what it holds.
+        why: &'static str,
     },
     /// `value` is returned as a view of `root`, a parameter that the result's `from` does not name.
     ReturnsOtherView {
@@ -660,7 +662,10 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             // the arguments the catalog entry was made with: `{callee}`, `{binding}`, `{param}`...
             args.extend(diag.args.iter().cloned());
         }
-        Kind::ContextNotThreadSafe { field } => args.push(("field", (*field).to_owned())),
+        Kind::ContextNotThreadSafe { field, why } => {
+            args.push(("field", (*field).to_owned()));
+            args.push(("why", (*why).to_owned()));
+        }
         Kind::BadMode(_) => {}
     }
     args
@@ -1018,7 +1023,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::SlotStillOwns { value, place, how } => {
             SlotStillOwns::diag(&cx.value_name(*value), place, how)
         }
-        Kind::ContextNotThreadSafe { field } => ContextNotThreadSafe::diag(field),
+        Kind::ContextNotThreadSafe { field, why } => ContextNotThreadSafe::diag(field, why),
         Kind::ReturnsOtherView { value, root, from } => {
             ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)
         }
