@@ -20,6 +20,9 @@ pub(super) struct Checks<'a> {
     pub(super) returns: std::cell::RefCell<AHashMap<OpId, Option<usize>>>,
     /// What the context tree of the module finds, built once (`context_tree.rs`).
     pub(super) threads: std::cell::OnceCell<Vec<crate::parser::passes::region_tree::Finding>>,
+    /// Where scratch memory can come out of a function, and which functions it does come out of.
+    pub(super) scratch: crate::parser::passes::region_tree::Scratch,
+    pub(super) in_scratch: std::cell::RefCell<AHashSet<OpId>>,
     /// For each function: the position of each op, and the stores of a `Dyn` handle through a pointer, in order (`pointers.rs`).
     pub(super) fn_ops: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<FnOps>>>,
 }
@@ -281,6 +284,8 @@ impl Pass for OwnershipVerifyPass {
             pointees_done: Default::default(),
             returns: Default::default(),
             threads: Default::default(),
+            scratch: crate::parser::passes::region_tree::scratch(module, ctx),
+            in_scratch: Default::default(),
             fn_ops: Default::default(),
         };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances
@@ -289,6 +294,7 @@ impl Pass for OwnershipVerifyPass {
         } else {
             AHashSet::new()
         };
+        checks.find_scratch_results();
         for &f in functions
             .iter()
             .filter(|&&f| (!self.instances || wanted.contains(&f)) && m.attr(f, "coro.resume").is_none())

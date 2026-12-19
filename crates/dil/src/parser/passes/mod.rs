@@ -40,7 +40,6 @@ pub mod check_access;
 mod cold_outline;
 mod const_fold;
 pub(crate) mod region_tree;
-pub use region_tree::VerifyRegionsPass;
 mod coro;
 mod dead_fields;
 mod devirt;
@@ -352,7 +351,6 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("thread-context", ThreadContextPass::default)
         .register("forward-context", ForwardContextPass::default)
         .register("region-summary", region_tree::RegionSummaryPass::default)
-        .register("verify-regions", region_tree::VerifyRegionsPass::default)
         .register("loop-raise", LoopRaisePass::default)
         .register("ipa", IpaPass::default)
         .register("cold-outline", ColdOutlinePass::default)

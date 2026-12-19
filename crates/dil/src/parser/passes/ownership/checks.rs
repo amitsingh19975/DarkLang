@@ -916,6 +916,7 @@ impl Checks<'_> {
                         // a call through a function value is passed the context (unless it is a contextless function's): what it returns
                         // that stores an allocator holds what the context holds
                         "func.call_indirect" => {
+                            self.scratch_results(&mut flow, op);
                             if Matchers::new(module, self.ctx).attr(op, "contextless").is_none() {
                                 for &(r, _) in &d.results {
                                     if self.holds_allocator(module.value(r).ty, 0) {
@@ -926,6 +927,7 @@ impl Checks<'_> {
                             }
                         }
                         "func.call" => {
+                            self.scratch_results(&mut flow, op);
                             let sig = self.sig_of(op);
                             for (i, &(r, _)) in d.results.iter().enumerate() {
                                 // what it returns stores the allocator it was given through the context: it holds what the context holds of it
@@ -1235,6 +1237,7 @@ impl Checks<'_> {
                             }
                             flow.set_loans(r, Some(container), held);
                         }
+                        "dyn.call" => self.scratch_results(&mut flow, op),
                         "llvm.load" => {
                             if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first())
                                 && self.is_view_ty(module.value(r).ty, 0)
@@ -1512,6 +1515,59 @@ impl Checks<'_> {
         found
     }
 
+    /// The results of a call that can reach a function handing out scratch memory are in the caller's scratch memory too: they
+    /// hold a loan of the context the call is given, which `reset` and `rewind` end.
+    fn scratch_results(&self, flow: &mut Flow, call: OpId) {
+        let Some(reached) = self.scratch.calls.get(&call) else { return };
+        if !reached.iter().any(|t| self.in_scratch.borrow().contains(t)) {
+            return;
+        }
+        let Some(context) = self.module.op(call).operands.last().map(|u| u.value) else { return };
+        let held: Loans = self
+            .roots_of(context)
+            .into_iter()
+            .map(|root| (String::new(), Loan { root, path: Vec::new(), exclusive: false }))
+            .collect();
+        for &(r, _) in &self.module.op(call).results {
+            flow.set_loans(r, None, held.clone());
+        }
+    }
+
+    /// Which of the candidates do hand out scratch memory: a returned value holds a loan of a context. One found may make
+    /// another so, so this goes round until nothing more is.
+    pub(super) fn find_scratch_results(&self) {
+        let module = self.module;
+        let threads = crate::parser::passes::threads::Threads::new(module, self.ctx);
+        loop {
+            let mut changed = false;
+            for &f in &self.scratch.candidates {
+                if self.in_scratch.borrow().contains(&f) {
+                    continue;
+                }
+                let Some(entry) = module.op(f).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) else { continue };
+                let param = threads.context_position(f).and_then(|at| module.block(entry).args.get(at).copied());
+                let sig = self.sigs.get(&f).cloned().unwrap_or_default();
+                let flow = self.flow_of(f, entry, &sig);
+                let of_context = |root: ValueId| {
+                    Some(root) == param
+                        || matches!(module.value(root).def, crate::parser::ir::value::ValueDef::OpResult { op } if threads.is_context_alloca(op))
+                };
+                let handed = ops_under(module, f)
+                    .into_iter()
+                    .filter(|&op| module.get_string(module.op(op).name) == "func.return")
+                    .flat_map(|op| module.op(op).operands.iter().map(|u| u.value).collect::<Vec<_>>())
+                    .any(|v| flow.loans.get(&v).is_some_and(|l| l.iter().any(|(_, l)| of_context(l.root))));
+                if handed {
+                    self.in_scratch.borrow_mut().insert(f);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     pub(super) fn function(&self, f: OpId, out: &mut Vec<rep::Report>) {
         let module = self.module;
         let data = module.op(f);
@@ -1600,7 +1656,7 @@ impl Checks<'_> {
                 }
             }
         }
-        let found = self.threads.get_or_init(|| crate::parser::passes::region_tree::check(module, self.ctx));
+        let found = self.threads.get_or_init(|| crate::parser::passes::region_tree::check(module, self.ctx, &self.in_scratch.borrow()));
         out.extend(found.iter().filter(|x| x.func == f).map(crate::parser::passes::region_tree::report));
         let holding_at = env.holding_at.take();
         self.check_loans(

@@ -752,8 +752,8 @@ fn gpu_schedule(built: &mut Built, consumer: &Arc<dyn Consumer>) -> Result<(), S
     Ok(())
 }
 
-/// Judges what threads and tasks are given of the context while coroutines are whole: split, a coroutine takes its context
-/// out of its frame, and nothing can say which one that is. Done on a copy, threaded as the program itself will be.
+/// Checks ownership, loans and regions while coroutines are whole: split, a coroutine's values and its context live in its frame,
+/// which the checker does not follow. Done on a copy, threaded as the program itself will be.
 fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
     // the async runtime's hooks are there when functions may be split to suspend; a generator says `coro.yield`
     let suspends = built.module.ops.iter().any(|(_, op)| {
@@ -767,7 +767,7 @@ fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consu
     let codes = dark_lang_diagnostics::code_registry();
     let mut manager = PassManager::new();
     manager.add(pass);
-    manager.add(dark_lang_dil::parser::passes::VerifyRegionsPass);
+    manager.add(dark_lang_dil::parser::passes::OwnershipVerifyPass::default());
     manager
         .run(&built.ctx, &mut module, consumer, &codes)
         .map(|_| ())

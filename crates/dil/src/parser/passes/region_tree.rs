@@ -31,7 +31,7 @@ use crate::parser::{
         value::ValueDef,
         walk::ops_under,
     },
-    pass::{Effect, Pass, PassCx, PassFailure, PassLoc, PassResult},
+    pass::{Effect, Pass, PassCx, PassLoc, PassResult},
     passes::{forward_context::Objects, threads::Threads},
     report as rep,
     rewrite::Matchers,
@@ -774,7 +774,7 @@ impl<'t, 'a> Tree<'t, 'a> {
 
     /// The order of invalidations against the regions: a task or thread resets only what it made, and nobody resets what a
     /// running one was handed.
-    fn order_findings(&self) -> Vec<Finding> {
+    fn order_findings(&self, in_scratch: &AHashSet<OpId>) -> Vec<Finding> {
         let mut found = Vec::new();
         for func in self.threads.functions() {
             let Some(function) = self.funcs.get(&func) else { continue };
@@ -794,7 +794,7 @@ impl<'t, 'a> Tree<'t, 'a> {
                         Some(Region::Parallel) => self.threads.thread_entries(t).into_iter().flat_map(|e| self.called_by(e)).collect(),
                         None => Vec::new(),
                     };
-                    ran.into_iter().any(|e| self.returns_a_pointer(e) && self.reads_scratch(e))
+                    ran.into_iter().any(|e| in_scratch.contains(&e))
                 });
                 if escapes {
                     found.push(Finding { func, call, field: "", why: Why::ScratchResult, given: call });
@@ -1330,33 +1330,8 @@ pub(crate) fn report(finding: &Finding) -> rep::Report {
     rep::Report { kind: rep::Kind::ContextNotThreadSafe { field: finding.field, why }, primary, labels }
 }
 
-/// `verify-context`: the context checks alone, for a front end that runs them before it splits coroutines.
-#[derive(Default, Clone, Copy)]
-pub struct VerifyRegionsPass;
-
-impl Pass for VerifyRegionsPass {
-    fn name(&self) -> &'static str {
-        "verify-regions"
-    }
-
-    fn effect(&self) -> Effect {
-        Effect::ReadOnly
-    }
-
-    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        if target != cx.module().root {
-            return Ok(());
-        }
-        let found = check(cx.module(), cx.ctx());
-        for finding in &found {
-            cx.diagnostics().report(&report(finding));
-        }
-        if found.is_empty() { Ok(()) } else { Err(PassFailure) }
-    }
-}
-
 /// The calls of `module` that start a thread with a handle it may not have.
-pub(crate) fn check(module: &Module, ctx: &Context) -> Vec<Finding> {
+pub(crate) fn check(module: &Module, ctx: &Context, in_scratch: &AHashSet<OpId>) -> Vec<Finding> {
     let threads = Threads::new(module, ctx);
     // the program is judged as it was written: a module `rls` has rewritten was checked before it was
     let asks = |f| {
@@ -1372,7 +1347,7 @@ pub(crate) fn check(module: &Module, ctx: &Context) -> Vec<Finding> {
     let mut tree = Tree::new(module, ctx, &threads);
     tree.flow();
     let mut found = tree.findings();
-    found.extend(tree.order_findings());
+    found.extend(tree.order_findings(in_scratch));
     found
 }
 
@@ -1517,4 +1492,37 @@ func.func @main() {{
         let (accepted, _) = after(&program("send,sync"), "verify-ownership");
         assert!(!accepted.contains("E366"), "{accepted}");
     }
+}
+
+/// What the loan checker needs to follow scratch memory out of functions.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    /// The functions that could hand out scratch memory: they read the scratch allocator and return something that can point.
+    pub candidates: Vec<OpId>,
+    /// For each call, the candidates it can reach, directly or through a function value or a `Dyn`.
+    pub calls: AHashMap<OpId, Vec<OpId>>,
+}
+
+pub(crate) fn scratch(module: &Module, ctx: &Context) -> Scratch {
+    let threads = Threads::new(module, ctx);
+    // (split coroutines were judged before they were split, as the tree's own checks were)
+    if threads.functions().any(|f| threads.attr(f, "coro.resume").is_some()) {
+        return Scratch::default();
+    }
+    let tree = Tree::new(module, ctx, &threads);
+    let candidates: Vec<OpId> =
+        threads.functions().filter(|&f| tree.returns_a_pointer(f) && !threads.says(f, "scratch_scope") && tree.reads_scratch(f)).collect();
+    let mut calls = AHashMap::new();
+    if !candidates.is_empty() {
+        let set: AHashSet<OpId> = candidates.iter().copied().collect();
+        for function in tree.funcs.values() {
+            for &op in &function.objects.ops {
+                let reached: Vec<OpId> = tree.targets(op).0.into_iter().filter(|t| set.contains(t)).collect();
+                if !reached.is_empty() {
+                    calls.insert(op, reached);
+                }
+            }
+        }
+    }
+    Scratch { candidates, calls }
 }

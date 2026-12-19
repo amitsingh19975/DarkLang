@@ -108,6 +108,10 @@ of a region, not another kind. A thread that shares earlier nodes shares them as
 A task may not reset what it did not make (E369), and whoever shares an allocator with tasks or threads resets it after they join.
 Tasks on one thread need no `Send` + `Sync`: there is no data race, only an order to keep.
 
+**Scratch results.** A function that returns a value in scratch memory is found by its loans, and each call that reaches it (directly,
+through a function value or a `Dyn`) gives its result a loan of the caller's context, which `reset` and `rewind` end (E176). A task or thread
+may not return such a value (E370). Coroutines are ownership-checked on an unsplit copy of the module.
+
 ### 7.3 Detached regions (not built)
 
 An orphan: nothing can interact with it once started, so nothing is ever ordered after it.
@@ -187,8 +191,6 @@ What it searches `context.user` for, and requires of it, is written too (`contex
 | Owner only | safe programs are refused: a `reset` while no sibling holds memory | Combine what each sibling holds across its suspensions (loan information per suspension point), and allow the reset when nothing is held |
 | Unscoped threads are only refused allocators in a stack frame (from reading the code, untested) | a boxed allocator in a local could dangle | The "lives forever" fact: global, zero-sized, never freed, or moved in |
 | Cancellation is cooperative | a detached task that never checks keeps `run` waiting | A destroy path per suspension point, which drops what is live there; `run` can then discard a suspended task. Until then, document that detached tasks check `isCancelled` |
-| A task or thread that reads scratch memory may not return anything pointer-bearing (E370), though the result may not point there | safe programs are refused | Scratch allocations hold loans now, so end them at a region's exit and let the loan checker find what still holds one (E176) |
-| A closure that points `context.allocator` at scratch memory itself hands out a result with no loan | use after `reset` in the caller is accepted | The same: end scratch loans at the closure's exit |
 | Rewinding to a stale mark can move the cursor forward | dead bytes count as used again; whether the loan checker refuses it is untested | `rewind` to a mark ends every newer mark |
 | A container grown by one task while another holds a view | dangling view | Captures already may not be mutated. Globals and raw pointers: count them as shared, so growing one is an invalidation |
 | Allocators moved between sibling regions (a channel) | the tree cannot say who owns it | Refuse at first; later, a move through a channel is a join edge for the sender and ownership for the receiver |

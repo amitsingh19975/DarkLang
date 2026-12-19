@@ -258,3 +258,49 @@ fn what_was_made_in_scratch_memory_cannot_be_used_after_it_is_reset() {
     let fine = run("context.allocator = heap.asDyn(Allocator)\n    out := Vec(i64).new()\n    out.push(v[0])\n    context.tempAllocator.reset()\n    println(f\"{out[0]}\")");
     assert!(fine.starts_with("42\n"), "{fine}");
 }
+
+const HELPERS: &str = "
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.io.{ println }
+async :: use std.async
+
+make :: fn() -> Vec(i64) {
+    context.allocator = context.tempAllocator
+    v := Vec(i64).new()
+    v.push(42)
+    return v
+}
+wrap :: fn() -> Vec(i64) = make()
+
+main :: fn() -> i32 {
+    %BODY%
+    return 0
+}
+";
+
+#[test]
+fn a_result_made_in_scratch_memory_is_followed_to_the_caller() {
+    let run = |body: &str| dark(&HELPERS.replace("%BODY%", body));
+    for call in ["make()", "wrap()", "g()"] {
+        let body = format!("g: fn() -> Vec(i64) = make\n    r := {call}\n    context.tempAllocator.reset()\n    println(f\"{{r[0]}}\")");
+        let refused = run(&body);
+        assert!(refused.contains("E176"), "{call}: {refused}");
+    }
+    // not used after the reset, or only what was copied out of it
+    let fine = run("r := make()\n    println(f\"{r[0]}\")");
+    assert!(fine.starts_with("42\n"), "{fine}");
+}
+
+/// A coroutine is checked before it is split: what it does after it suspends is checked like any other code.
+#[test]
+fn async_code_is_loan_checked() {
+    let refused = dark(&HELPERS.replace(
+        "%BODY%",
+        "async.run {\n        r := make()\n        async.yieldNow()\n        context.tempAllocator.reset()\n        println(f\"{r[0]}\")\n    }",
+    ));
+    assert!(refused.contains("E176"), "{refused}");
+}
