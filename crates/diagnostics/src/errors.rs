@@ -202,13 +202,9 @@ pub mod diganostic_error {
         };
         UnsupportedLfCrLineEnding("E023") { msg: ["the LF+CR line ending is not supported; use LF or CR+LF"] };
         UnsupportedCrLineEnding("E024") { msg: ["a raw CR line ending is not supported; use LF or CR+LF"] };
-        TrailingComment("E025") { msg: ["trailing comments are not permitted — a comment must be the only non-whitespace on its line"] };
         NoSpaceAfterCommentSlashes("E026") { msg: ["whitespace is required after " code("//")] };
         UnterminatedBlockComment("E027") { msg: ["unterminated block comment; expected closing " code("*/")] };
         EmptyCharLiteral("E028") { msg: ["character literal must contain exactly one character, but is empty"] };
-        MultipleCharsInCharLiteral("E029", count: usize) {
-            msg: ["character literal must contain exactly one character, but contains " val(count)]
-        };
         UnterminatedString("E030", type_: &str) {
             msg: [val(type_) " literal is missing its terminator"]
         };
@@ -219,7 +215,6 @@ pub mod diganostic_error {
         CharLiteralHexEscape("E033", code_point: String) {
             msg: [code("\\x") " escape in character literal; write it as " code("\\u{") code(code_point) code("}")]
         };
-        CharLiteralUnderflow("E034") { msg: ["incomplete UTF-8 sequence in character literal"] };
         CharLiteralOverflow("E035") { msg: ["too many characters in character literal"] };
         CharLiteralInvalidUTF8("E036") { msg: ["invalid UTF-8 in character literal"] };
         ByteLiteralNotAscii("E342", ch: String) {
@@ -231,21 +226,12 @@ pub mod diganostic_error {
         UnmatchedOpening("E038") { msg: ["opening symbol without a corresponding closing symbol"] };
         UnmatchedClosing("E039") { msg: ["closing symbol without a corresponding opening symbol"] };
         UnrecognizedCharacters("E040") { msg: ["unrecognized characters while parsing"] };
-        UnexpectedCharWidth("E041", w: u16) { msg: ["unexpected width " val(w) " — " code("char") " does not support a width"] };
-        UnexpectedBoolWidth("E042", w: u16) { msg: ["unexpected width " val(w) " — " code("bool") " does not support a width"] };
-        UnexpectedToken("E043", token: &str) { msg: ["unexpected token " code(token) " here"] };
         ExpectedToken("E044", expected: &str, found: &str) {
             msg: ["expected " expected(expected) ", found " found(found)]
         };
-        ExpectedKeyword("E045", keyword: &str) { msg: ["expected keyword " code(keyword)] };
         UnknownOp("E046", name: &str) { msg: ["unknown op " code(name) "; no handler registered for this dialect"] };
-        UnterminatedRegion("E047") { msg: ["unterminated region; expected closing " code("}")] };
-        UnterminatedBlock("E048") { msg: ["block has no terminator op"] };
         Unterminated("E049", what: &str, closing: &str) {
             msg: ["unterminated " val(what) "; expected closing " code(closing)]
-        };
-        InvalidRegisterName("E050", name: &str, arch: &str) {
-            msg: [code(name) " is not a valid " val(arch) " register"]
         };
         OperandTypeMismatch("E051", operand: &str, op: &str, expected: &str, found: &str) {
             msg: [ident(operand) " of " code(op) " must be " expected(expected) ", found " found(found)]
@@ -256,10 +242,6 @@ pub mod diganostic_error {
         };
         DuplicateSsaDefinition("E053", name: &str) { msg: ["duplicate SSA value definition " ident(name)] };
         UndefinedSsaValue("E054", name: &str) { msg: ["use of undefined SSA value " ident(name)] };
-        UnexpectedModuleItem("E055", item: &str) { msg: ["unexpected module-level item " code(item)] };
-        ImmediateOutOfRange("E056", value: &str, bits: u32) {
-            msg: ["immediate " code(value) " is out of range for a " val(bits) "-bit instruction encoding"]
-        };
         ReturnTypeMismatch("E057", found: &str, expected: &str) {
             msg: [code("func.return") " returns " found(found) ", but the function returns " expected(expected)]
             , help: ["a function's result type is a promise to its callers, and every return keeps it"
@@ -284,9 +266,6 @@ pub mod diganostic_error {
         CannotInferType("E060", name: &str, op: &str) {
             msg: ["cannot infer type for result " ident(name) " of " code(op) "; add an explicit type annotation"]
         };
-        DuplicateAggregateField("E061", name: &str, agg: &str) {
-            msg: ["duplicate member " code(name) " in " code(agg) "; member names must be unique"]
-        };
         InfiniteType("E062", name: &str) {
             msg: ["infinitely-sized recursive type " code(name) "; recursion must pass through a pointer (" code("!ptr") ")"]
         };
@@ -304,7 +283,6 @@ pub mod diganostic_error {
         CallTypeMismatch("E066", what: &str, callee: &str, expected: &str, found: &str) {
             msg: [val(what) " in call to " ident(callee) ": expected " expected(expected) ", found " found(found)]
         };
-        MissingTerminator("E067", label: &str) { msg: ["block " ident(label) " does not end in a terminator"] };
         BranchArgArity("E068", label: &str, got: usize, expected: usize) {
             msg: ["branch to " ident(label) " passes " found(got) " argument(s), but the block declares " expected(expected)]
             , help: ["a block's arguments are its inputs: every branch to it supplies each one"
@@ -321,25 +299,9 @@ pub mod diganostic_error {
                      "\nto carry it across other paths, pass it as a block argument"]
         };
         UnknownField("E071", field: &str, agg: &str) { msg: ["no field " code(field) " on " code(agg)] };
-        FieldTypeMismatch("E072", field: &str, agg: &str, actual: &str, expected: &str) {
-            msg: ["field " code(field) " of " code(agg) " has type " found(actual) ", not " expected(expected)]
-        };
-        NotAUnionMember("E073", ty: &str, agg: &str) { msg: [code(ty) " is not a member of union " code(agg)] };
-        ComptimeNotEvaluable("E074", func: &str, reason: &str) {
-            msg: [ident(func) " is required at compile time but cannot be evaluated: " val(reason)]
-        };
-        AsmBindingArity("E075", binding: &str, listed: usize, actual: usize, kind: &str) {
-            msg: [code("asm.block") " " code(binding) " binds " found(listed) " register(s) but the op has " expected(actual) " " val(kind)]
-        };
-        AsmBlockArgs("E076", label: &str) {
-            msg: [code("asm.block") " body block " ident(label) " cannot declare arguments; pass values through the " code("in") " register interface instead"]
-        };
         DuplicateBlockLabel("E077", label: &str) {
             msg: ["duplicate block label " ident(label)]
             , help: ["block labels are unique within a region; rename one label or update its branches"]
-        };
-        FirstBlockLabel("E078", label: &str) {
-            msg: ["first block label " ident(label) " is here"]
         };
         UnknownBlockLabel("E079", label: &str) {
             msg: ["unknown block label " ident(label)]
@@ -357,9 +319,6 @@ pub mod diganostic_error {
         WrongAliasKind("E083", name: &str, expected: &str, found: &str) {
             msg: ["alias " ident(name) " is a " found(found) " alias, but this position expects a " expected(expected) " alias"]
         };
-        AliasArity("E084", name: &str, expected: usize, got: usize) {
-            msg: ["alias " ident(name) " expects " expected(expected) " argument(s), got " found(got)]
-        };
         ResultArityMismatch("E085", op: &str, got: usize, expected: usize) {
             msg: [code(op) " binds " found(got) " result(s) but its signature declares " expected(expected)]
         };
@@ -375,20 +334,8 @@ pub mod diganostic_error {
         IntegerLiteralOutOfRange("E089", value: &str, ty: &str) {
             msg: ["integer literal " code(value) " does not fit in " expected(ty)]
         };
-        FloatBitPatternOutOfRange("E090", value: &str, ty: &str) {
-            msg: ["hexadecimal floating-point bit pattern " code(value) " does not fit in " expected(ty)]
-        };
         InvalidConstantLiteral("E091", literal: &str, ty: &str) {
             msg: ["literal " code(literal) " cannot be used to construct a value of type " expected(ty)]
-        };
-        AggregateInitArity("E092", agg: &str, expected: usize, got: usize) {
-            msg: [code("agg.make") " of " code(agg) " needs " expected(expected) " field value(s), got " found(got)]
-        };
-        ConstQualifierPosition("E093") {
-            msg: [code("!const") " may only qualify a parameter type"]
-        };
-        CyclicDataflowRegion("E094", op: &str) {
-            msg: ["dataflow region of " code(op) " contains a cycle, so its operations cannot be ordered"]
         };
         UnknownAsmArch("E095", name: &str) {
             msg: ["unknown assembly architecture " code(name)]
@@ -725,18 +672,6 @@ pub mod diganostic_error {
             msg: [code(op) " has an unusable " code("align") ": " val(why)]
             , help: ["" code("align") " is the number of bytes the address is a multiple of: a power of two, 1 when the access may be at any address"
                      "\nleave it out for the alignment of the type, and give an atomic access no less than that"]
-            , class: User
-        };
-        AsmNotLowered("E187", arch: &str, why: &str) {
-            msg: ["this " code(arch) " asm block cannot become LLVM inline assembly: " val(why)]
-            , help: ["the block is written out as the assembly string of an " code("llvm.inline_asm") " whose constraints come from " code("ins") ", " code("outs") " and " code("clobbers")
-                     "\nLLVM assembles it, so the architecture must be one LLVM has an assembler for, and a register class must have an LLVM constraint letter"]
-            , class: User
-        };
-        AsmWritesInput("E188", reg: &str) {
-            msg: ["this asm block writes " code(reg) ", which is only an input"]
-            , help: ["LLVM assumes an input register still holds its value after the block, so a write to it can corrupt what the caller keeps there"
-                     "\nbind it as an output too (" code("ins(gp64 $v = %a) outs(gp64 $v : i64)") ", one tied register), or copy it into a register of its own first"]
             , class: User
         };
         MlirAttrsFailed("E189", op: &str, why: &str) {
