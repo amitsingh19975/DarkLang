@@ -4,6 +4,10 @@
 use std::process::Command;
 
 fn dark(source: &str) -> String {
+    dark_with(source, &[])
+}
+
+fn dark_with(source: &str, extra: &[&str]) -> String {
     let dir = {
         static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -16,6 +20,7 @@ fn dark(source: &str) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_dark"))
         .arg(&file)
         .args(["--lib-dir", lib, "--run", "main", "--no-jit"])
+        .args(extra)
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -134,6 +139,8 @@ fn a_context_that_can_be_shared_starts_the_thread() {
         format!("    {ARENA}\n    context.allocator = heap.asDyn(Allocator)\n    helper()"),
         format!("    if n > 1i64 {{\n        {ARENA}\n    }}\n    outer()"),
         "    under(heap.asDyn(Allocator))".to_owned(),
+        // assigned after the thread was started: it was not handed that one
+        format!("    context.allocator = heap.asDyn(Allocator)\n    helper()\n    {ARENA}"),
         // the author's word
         "    promised(Holder.{ a = arena.asDyn(Allocator) })".to_owned(),
     ];
@@ -175,8 +182,6 @@ fn a_thread_that_does_not_allocate_takes_any_context() {
 
 const USER_DATA: &str = r#"use std.core.base
 use std.core.ops
-use std.core.index
-use std.core.ptr.{ Ptr }
 use std.any.{ AnyView }
 use std.context.{ context }
 use std.io.{ println }
@@ -185,23 +190,82 @@ thread :: use std.thread
 Id :: struct { n: i64 }
 Raw :: struct: ~Send { n: i64 }
 
+read :: fn() -> i64 = context.user.require(Id).n
+peek :: fn() {
+    thread.scope(fn(s) {
+        s.spawn(fn() { if context.user.find(Raw) is .some(r) { println(f"raw {r.n}") } })
+    })
+}
+
 main :: fn() -> i32 {
     id := Id.{ n = 7i64 }
     raw := Raw.{ n = 9i64 }
-    a := context.user
-    b := a.with(AnyView.of(id))
-    c := b.with(AnyView.of(raw))
-    context.user = c
-    if context.user.find(Raw) is .some(r) { println(f"here {r.n}") }
-    thread.scope(fn(s) {
-        s.spawn(fn() {
-            if context.user.find(Id) is .some(found) { println(f"id {found.n}") }
-            %CHILD%
-        })
-    })
+    n := 3i64
+%BODY%
     return 0
 }
 "#;
+
+const WITH_ID: &str = "    a := context.user\n    context.user = a.with(AnyView.of(id))\n";
+const WITH_RAW: &str = "    b := context.user\n    context.user = b.with(AnyView.of(raw))\n";
+
+fn scoped(body: &str) -> String {
+    format!("    thread.scope(fn(s) {{\n        s.spawn(fn() {{ {body} }})\n    }})\n")
+}
+
+fn user_data(cases: &[(String, &str)]) {
+    std::thread::scope(|scope| {
+        for (body, said) in cases {
+            scope.spawn(move || {
+                let out = dark(&USER_DATA.replace("%BODY%", body));
+                assert!(out.contains(said), "{body}: {out}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_thread_does_not_search_for_user_data_it_may_not_be_given() {
+    let found = "if context.user.find(Raw) is .some(r) { println(f\"{r.n}\") }";
+    user_data(&[
+        (format!("{WITH_RAW}{}", scoped(found)), "E366"),
+        (format!("{WITH_RAW}    peek()"), "E366"),
+        // the spawning function is called through a value
+        (format!("{WITH_RAW}    f := peek\n    f()"), "E366"),
+        // a scoped thread's own scoped thread is handed the same chain
+        (format!("{WITH_RAW}{}", scoped(&format!("println(f\"x\")\n            thread.scope(fn(t) {{ t.spawn(fn() {{ {found} }}) }})"))), "E366"),
+        // `Id` is `Send + Sync`; `Raw` is searched for where it was added; nothing added it; the thread may outlive the chain
+        (format!("{WITH_ID}{WITH_RAW}{}", scoped("if context.user.find(Id) is .some(r) { println(f\"{r.n}\") }")), "7\n"),
+        (format!("{WITH_RAW}    {found}"), "9\n"),
+        (format!("{WITH_ID}    peek()\n    println(f\"done\")"), "done\n"),
+        (format!("{WITH_RAW}    h := thread.spawn(fn() {{ {found} }})\n    h.join()\n    println(f\"done\")"), "done\n"),
+    ]);
+}
+
+#[test]
+fn a_required_value_is_there_on_every_path() {
+    let read = "    println(f\"{read()}\")";
+    user_data(&[
+        (format!("{WITH_ID}{read}"), "7\n"),
+        (format!("{WITH_ID}{}", scoped("println(f\"{context.user.require(Id).n}\")")), "7\n"),
+        (read.to_owned(), "E368"),
+        (format!("    if n > 1i64 {{\n{WITH_ID}    println(f\"in\")\n    }}\n{read}"), "E368"),
+        (scoped("println(f\"{context.user.require(Id).n}\")"), "E368"),
+    ]);
+}
+
+/// The link that holds the type was made here: a release build reads it, with no walk along the chain.
+#[test]
+fn a_release_build_reads_user_data_without_searching_the_chain() {
+    let body = format!("{WITH_ID}{WITH_RAW}    println(f\"start\")\n    if context.user.find(Id) is .some(r) {{ println(f\"{{r.n}}\") }}");
+    let source = USER_DATA.replace("%BODY%", &body);
+    let said = dark_with(&source, &["--release"]);
+    assert!(said.starts_with("start\n7\n"), "{said}");
+    let ir = dark_with(&source, &["--release", "--dump-ir"]);
+    let main = &ir[ir.find("func.func @\"main").expect("main")..];
+    let main = &main[..main.find("\n}").expect("end of main")];
+    assert!(!main.contains("llvm.icmp"), "{main}");
+}
 
 const THREAD_PANIC: &str = r#"use std.core.base
 use std.core.ops
@@ -222,28 +286,4 @@ fn a_panic_on_a_spawned_thread_ends_the_program() {
     let out = dark(THREAD_PANIC);
     assert!(out.contains("before\n") && out.contains("boom in thread"), "{out}");
     assert!(!out.contains("after join"), "{out}");
-}
-
-#[test]
-fn user_data_of_another_thread_is_used_only_if_its_type_can_be() {
-    let run = |child: &str| dark(&USER_DATA.replace("%CHILD%", child));
-    // `Id` is `Send + Sync`: the thread reads it. `Raw` is not: fine where it was added, stopped on the other thread
-    let fine = run("println(f\"done\")");
-    assert!(fine.starts_with("here 9\nid 7\ndone\n"), "{fine}");
-    let other = run("if context.user.find(Raw) is .some(r) { println(f\"raw {r.n}\") }");
-    assert!(other.contains("here 9") && other.contains("added by another thread") && !other.contains("raw 9"), "{other}");
-}
-
-#[test]
-fn a_thread_that_may_outlive_its_caller_starts_with_no_user_data() {
-    // `spawn` (not a scope): the links are on `main`'s stack
-    let source = USER_DATA.replace(
-        "thread.scope(fn(s) {\n        s.spawn(fn() {",
-        "h := thread.spawn(fn() {",
-    ).replace(
-        "            %CHILD%\n        })\n    })\n",
-        "            if context.user.find(Id) is .none { println(f\"nothing\") }\n    })\n    h.join()\n",
-    );
-    let out = dark(&source);
-    assert!(out.starts_with("here 9\nnothing\n"), "{out}");
 }

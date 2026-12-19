@@ -1,0 +1,42 @@
+// Values carried in the context (`context.user`). The compiler knows which types each chain holds.
+//
+// * `find(T)` asks: the value may be absent.
+// * `require(T)` insists: a compile error (E368) unless every path to the call has added one.
+// * A scoped thread may not search for a value that is not `Send` and `Sync` when the chain holds one (E366).
+//
+//   cargo run --bin dark -- --lib-dir crates/frontend/src/stdlib examples/context/user_data.dk --run main
+
+use std.core.base
+use std.core.ops
+use std.any.{ AnyView }
+use std.context.{ context }
+use std.io.{ println }
+thread :: use std.thread
+
+Request :: struct { id: i64 }
+Cache :: struct: ~Send { hits: i64 }
+
+// Nothing is passed down to here: the request comes with the context.
+handle :: fn() -> i64 = context.user.require(Request).id
+
+main :: fn() -> i32 {
+    request := Request.{ id = 7i64 }
+    cache := Cache.{ hits = 3i64 }
+
+    // a link borrows the value and the chain before it: both are locals
+    empty := context.user
+    withRequest := empty.with(AnyView.of(request))
+    context.user = withRequest.with(AnyView.of(cache))
+
+    println(f"request {handle()}")
+    if context.user.find(Cache) is .some(found) { println(f"cache hits {found.hits}") }
+
+    thread.scope(fn(s) {
+        s.spawn(fn() {
+            println(f"in the thread: request {handle()}")
+            // Refused (E366): `Cache` is not `Send`, and this chain holds one.
+            // if context.user.find(Cache) is .some(found) { println(f"{found.hits}") }
+        })
+    })
+    return 0
+}

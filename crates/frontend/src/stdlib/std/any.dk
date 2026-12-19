@@ -117,6 +117,7 @@ extend AnyView {
 
     /// Copies out the erased value as `T` if its dynamic type is `T` and `T` is `Copy`, else `.none`.
     @inline(.always)
+    @semantics(view_get)
     get :: fn(self, $T: type) -> Option(T)
     where Copy(T) {
         if !self.is(T) { return .none }

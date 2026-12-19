@@ -47,6 +47,7 @@ use std.core.ptr.{ Ptr }
 use std.core.option.{ Option }
 use std.core.fmt.{ Text }
 use std.core.loc.{ Loc }
+use std.core.reflection.{ TypeInfo }
 use std.core.compiler.{ target, info }
 use std.core.mem.{ Align, copyNonOverlapping }
 use std.core.marker.{ Send, Sync }
@@ -378,43 +379,79 @@ defaultTemp :: DefaultTempAllocator.{}
 /// Values are found by type, so each library uses its own, and a later one of a type hides an earlier. A link borrows the
 /// value and the link before it: keep both in locals that live as long as the context that holds it.
 UserData :: struct {
+    // private: a chain is made by `empty` and `with` only, so the compiler knows what is in it
+    @private(file)
     value: Option(AnyView),
+    @private(file)
     next: Option(Ptr(UserData)),
-    /// The thread that added this link (`threadTag`).
-    thread: u64,
 }
 
-// its address is different in every thread, which is all it is for
-@(private(file), threadLocal)
-threadMark: u8 = 0u8
+// what a search looks for, and that it is not one another thread's value may be handed to: both say it to the compiler
+@private(file)
+@inline(.never)
+@semantics(user_search)
+searches :: fn(info: Ptr(TypeInfo)) { _ = info }
 
 @private(file)
-@inline(.always)
-threadTag :: fn() -> u64 = Ptr.of(threadMark).addr()
+@inline(.never)
+@semantics(user_bound)
+threadBound :: fn(info: Ptr(TypeInfo)) { _ = info }
 
 extend UserData {
     /// A chain that holds nothing.
-    empty :: fn() -> UserData = .{ value = .none, next = .none, thread = 0u64 }
+    @contextless
+    @semantics(user_empty)
+    empty :: fn() -> UserData = .{ value = .none, next = .none }
 
     /// A chain with `value` in front of this one.
+    @semantics(user_with)
     with :: fn(inout self, value: AnyView) -> UserData {
-        return .{ value = .some(value), next = .some(Ptr.of(self)), thread = threadTag() }
+        return .{ value = .some(value), next = .some(Ptr.of(self)) }
+    }
+
+    /// This chain, taken to hold nothing another thread may not be given.
+    ///
+    /// For a chain the compiler cannot follow before a scoped thread that searches it is started.
+    ///
+    /// > [!SAFETY]
+    /// > The caller promises it. Breaking it is a data race.
+    @inline(.always)
+    @unsafe
+    @semantics(assume_shareable)
+    assumeShareable :: fn(self) -> Self = self
+
+    /// The newest value of type `T`, which must be there: a compile error unless every path to this call has put one in
+    /// the chain.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// context.user = prev.with(AnyView.of(info))
+    /// id := context.user.require(RequestInfo).id
+    /// ```
+    @inline(.never)
+    @semantics(user_require)
+    require :: fn(in self, $T: type) -> T {
+        searches(Ptr.of(T.Info))
+        match self.find(T) {
+            .some(found) => { return found },
+            .none => { panic("a value the compiler saw added is not in the chain") },
+        }
     }
 
     /// The newest value of type `T`, or `.none`.
     ///
-    /// A new thread inherits the chain. A value another thread added may be used only if `T` is `Send` and `Sync`: with
-    /// `info().safetyChecks` on, finding one that is not stops the program. For a `T` that is both, nothing is checked.
+    /// A scoped thread inherits the chain. Searching it there for a `T` that is not `Send` and `Sync`, when the chain holds
+    /// one, is a compile error (`regions.md`, section 7.0).
     find :: fn(in self, $T: type) -> Option(T) {
+        searches(Ptr.of(T.Info))
+        #if !(Send(T) && Sync(T)) {
+            threadBound(Ptr.of(T.Info))
+        }
         link := self
         for {
             if link.value is .some(view) {
                 if view.get(T) is .some(found) {
-                    #if !(Send(T) && Sync(T)) && info().safetyChecks {
-                        if link.thread != threadTag() {
-                            panic("this user data was added by another thread, and its type is not Send + Sync: give the thread its own")
-                        }
-                    }
                     return .some(found)
                 }
             }
@@ -584,7 +621,7 @@ extend Context {
         return .{
             allocator = heap.asDyn(Allocator),
             tempAllocator = defaultTemp.asDyn(TempAllocator),
-            user = .{ value = .none, next = .none, thread = 0u64 },
+            user = UserData.empty(),
             logger = .{ write = writeLog, level = .info },
             panicHandler = ignorePanic,
             asyncRuntime = .none,

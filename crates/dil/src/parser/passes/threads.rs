@@ -14,7 +14,7 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
-        ids::{OpId, TypeId, ValueId},
+        ids::{BlockId, OpId, TypeId, ValueId},
         module::Module,
         types::Type,
         value::ValueDef,
@@ -28,34 +28,78 @@ use crate::parser::{
 pub(crate) struct Threads<'a> {
     module: &'a Module,
     ctx: &'a Context,
-    funcs: AHashMap<IdentifierId, OpId>,
+    /// The functions and globals of every module, by the path of their name from the top.
+    symbols: AHashMap<Vec<IdentifierId>, OpId>,
+    /// The functions, in the order they are written.
+    funcs: Vec<OpId>,
 }
 
 impl<'a> Threads<'a> {
     pub(crate) fn new(module: &'a Module, ctx: &'a Context) -> Self {
-        let funcs = module
-            .block_ops(module.module_block())
-            .into_iter()
-            .filter(|&op| module.get_string(module.op(op).name) == "func.func")
-            .map(|op| (module.op(op).sym_name, op))
-            .collect();
-        Self { module, ctx, funcs }
+        let mut threads = Self { module, ctx, symbols: AHashMap::new(), funcs: Vec::new() };
+        threads.collect(module.module_block(), &mut Vec::new());
+        threads
     }
 
-    fn name(&self, op: OpId) -> &str {
+    fn collect(&mut self, block: BlockId, path: &mut Vec<IdentifierId>) {
+        for op in self.module.block_ops(block) {
+            let name = self.name(op);
+            match name {
+                "func.func" | "llvm.mlir.global" => {
+                    path.push(self.module.op(op).sym_name);
+                    self.symbols.insert(path.clone(), op);
+                    path.pop();
+                    if name == "func.func" {
+                        self.funcs.push(op);
+                    }
+                }
+                "builtin.module" | "module" => {
+                    let inner = self.module.op(op).regions.first().and_then(|&r| self.module.region(r).blocks.first().copied());
+                    if let Some(inner) = inner {
+                        path.push(self.module.op(op).sym_name);
+                        self.collect(inner, path);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The symbol `path` names where `from` stands: in its own module, or else in one around it.
+    pub(crate) fn resolve(&self, from: OpId, path: &[IdentifierId]) -> Option<OpId> {
+        let mut scope = Vec::new();
+        let mut op = from;
+        loop {
+            let block = self.module.op(op).parent;
+            if !block.is_valid() || block == self.module.module_block() {
+                break;
+            }
+            op = self.module.region(self.module.block(block).parent).parent;
+            if matches!(self.name(op), "builtin.module" | "module") {
+                scope.insert(0, self.module.op(op).sym_name);
+            }
+        }
+        (0..=scope.len()).rev().find_map(|n| {
+            let full: Vec<IdentifierId> = scope[..n].iter().chain(path).copied().collect();
+            self.symbols.get(&full).copied()
+        })
+    }
+
+    pub(crate) fn name(&self, op: OpId) -> &'a str {
         self.module.get_string(self.module.op(op).name)
     }
 
-    fn attr(&self, op: OpId, key: &str) -> Option<&AttrValue> {
+    pub(crate) fn attr(&self, op: OpId, key: &str) -> Option<&'a AttrValue> {
         Matchers::new(self.module, self.ctx).attr(op, key)
     }
 
-    pub(crate) fn functions(&self) -> impl Iterator<Item = OpId> {
-        // (in the order they are written)
-        let mut all: Vec<OpId> = self.funcs.values().copied().collect();
-        use dark_lang_adt::arena::ArenaKey as _;
-        all.sort_by_key(|f| f.index());
-        all.into_iter()
+    pub(crate) fn functions(&self) -> impl Iterator<Item = OpId> + use<'_> {
+        self.funcs.iter().copied()
+    }
+
+    pub(crate) fn globals(&self) -> impl Iterator<Item = OpId> + use<'_> {
+        self.symbols.values().copied().filter(|&op| self.name(op) == "llvm.mlir.global")
     }
 
     pub(crate) fn is_pointer(&self, v: ValueId) -> bool {
@@ -99,7 +143,7 @@ impl<'a> Threads<'a> {
     /// The function `op` names in its attribute `key` (`callee`, or `value` of a `func.constant`).
     pub(crate) fn named(&self, op: OpId, key: &str) -> Option<OpId> {
         match self.attr(op, key)? {
-            AttrValue::SymbolRef(path, _) => self.funcs.get(path.last()?).copied(),
+            AttrValue::SymbolRef(path, _) => self.resolve(op, path).filter(|&f| self.name(f) == "func.func"),
             _ => None,
         }
     }

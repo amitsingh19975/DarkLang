@@ -350,6 +350,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("tco", TcoPass::default)
         .register("thread-context", ThreadContextPass::default)
         .register("forward-context", ForwardContextPass::default)
+        .register("context-summary", context_tree::ContextSummaryPass::default)
         .register("loop-raise", LoopRaisePass::default)
         .register("ipa", IpaPass::default)
         .register("cold-outline", ColdOutlinePass::default)

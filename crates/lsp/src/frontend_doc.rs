@@ -2387,7 +2387,8 @@ main :: fn() {
         let off = src.find("assert(x").unwrap() + 2;
         let h = a.hover(a.line_index.position(src, off)).expect("hover");
         let HoverContents::Markup(m) = h.contents else { panic!() };
-        assert!(m.value.contains("Expands to") && m.value.contains("builtin.assert"), "{}", m.value);
+        // (a comparison expands to the check that also says both sides)
+        assert!(m.value.contains("Expands to") && m.value.contains("assertEq("), "{}", m.value);
         // A code action on the call opens the expansion; elsewhere there is none.
         let pos = a.line_index.position(src, off);
         let acts = a.code_actions(lsp_types::Range::new(pos, pos));

@@ -27,7 +27,7 @@ use dark_lang_diagnostics::errors::{
         AliasInAggregate, AliasInCall, BadOwnershipMode, ConsumeBorrowed, ContextNotThreadSafe, EmptySlot, FreeUnowned,
         LoanConflict, MixedOwnership, OutNotInitialized, OverwriteOwned, OwnershipLeak,
         ReadUninitialized, RegionMismatch, ReturnsLocalView, ReturnsOtherView, SlotStillOwns,
-        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow,
+        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing,
     },
 };
 
@@ -207,6 +207,8 @@ pub enum Kind {
         why: &'static str,
     },
     /// A call that hands the context to another thread, where the allocator assigned to it is not `Send + Sync`.
+    /// A chain of user data is asked for a value that not every path has put there.
+    UserDataMissing,
     ContextNotThreadSafe {
         /// The context's field: `allocator` or `tempAllocator`.
         field: &'static str,
@@ -274,6 +276,7 @@ impl Kind {
             Kind::ReturnsLocalView { .. } => "ReturnsLocalView",
             Kind::ReturnsOtherView { .. } => "ReturnsOtherView",
             Kind::ContextNotThreadSafe { .. } => "ContextNotThreadSafe",
+            Kind::UserDataMissing => "UserDataMissing",
             Kind::EmptySlot { .. } => "EmptySlot",
             Kind::SlotStillOwns { .. } => "SlotStillOwns",
             Kind::ViewOutlives { .. } => "ViewOutlives",
@@ -662,6 +665,7 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             // the arguments the catalog entry was made with: `{callee}`, `{binding}`, `{param}`...
             args.extend(diag.args.iter().cloned());
         }
+        Kind::UserDataMissing => {}
         Kind::ContextNotThreadSafe { field, why } => {
             args.push(("field", (*field).to_owned()));
             args.push(("why", (*why).to_owned()));
@@ -1024,6 +1028,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
             SlotStillOwns::diag(&cx.value_name(*value), place, how)
         }
         Kind::ContextNotThreadSafe { field, why } => ContextNotThreadSafe::diag(field, why),
+        Kind::UserDataMissing => UserDataMissing::diag(),
         Kind::ReturnsOtherView { value, root, from } => {
             ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)
         }

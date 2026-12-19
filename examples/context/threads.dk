@@ -1,0 +1,58 @@
+// A thread is handed the context, so what the context holds must be safe to hand over. The compiler follows each version
+// of the context from where it is assigned to where a thread starts; nothing is checked while the program runs.
+//
+//   cargo run --bin dark -- --lib-dir crates/frontend/src/stdlib examples/context/threads.dk --run main
+
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator, heap }
+use std.arena.{ Arena }
+use std.context.{ context }
+use std.io.{ println }
+thread :: use std.thread
+
+worker :: fn() -> i64 {
+    h := thread.spawn {
+        _ = context.allocator
+        40i64
+    }
+    return h.join()
+}
+
+// The heap is `Send` and `Sync`: the thread may have it, however far down the calls it starts.
+onHeap :: fn() -> i64 {
+    context.allocator = heap.asDyn(Allocator)
+    return worker()
+}
+
+// An arena is neither. Used here, and replaced before the thread starts.
+arenaThenHeap :: fn() -> i64 {
+    arena := Arena.new()
+    context.allocator = arena.asDyn(Allocator)
+    used := arena.usedBytes()
+    context.allocator = heap.asDyn(Allocator)
+    return worker() + used.to(i64, .wrap)
+}
+
+// A handle read out of a struct cannot be followed. Saying it is safe is the author's promise.
+Holder :: struct { allocator: Dyn(Allocator) }
+
+promised :: fn(holder: Holder) -> i64 {
+    context.allocator = unsafe { holder.allocator.assumeShareable() }
+    return worker()
+}
+
+// Refused (E366): the context's allocator is the arena when the thread starts. Uncomment to see the report.
+//
+// onArena :: fn() -> i64 {
+//     arena := Arena.new()
+//     context.allocator = arena.asDyn(Allocator)
+//     return worker()
+// }
+
+main :: fn() -> i32 {
+    println(f"heap {onHeap()}, arena then heap {arenaThenHeap()}, promised {promised(Holder.{ allocator = heap.asDyn(Allocator) })}")
+    return 0
+}

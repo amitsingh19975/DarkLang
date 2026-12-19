@@ -4,14 +4,18 @@
 //! passed. Nothing general can forward the store to a later load across those calls, so `devirt` never sees which allocator it is. The
 //! language says more: an assignment to `context` makes a copy of its own, so **a call never changes the context it is passed**.
 //!
+//! A search of the chain of user data (`context.user.find`) whose link was made in the same function reads the value from that link.
+//!
 //! A load is forwarded only when every use of the context object is one that cannot write it (a load, a copy from it, being passed as
 //! the context) and every write to the field comes before the load on every path.
 
 use ahash::{AHashMap, AHashSet};
+use dark_lang_common::value_store::IdentifierId;
 
 use crate::parser::{
     analysis::DominanceInfo,
     ir::{
+        attr::AttrValue,
         context::Context,
         ids::{OpId, ValueId},
         module::Module,
@@ -92,6 +96,39 @@ impl<'a> Objects<'_, 'a> {
         }
     }
 
+    /// Whether operand `at` of the call `op` is where the callee writes its result (`rls`): a write like any other.
+    fn is_result_slot(&self, op: OpId, at: usize) -> bool {
+        let Some(callee) = self.threads.named(op, "callee") else { return false };
+        at + self.threads.result_slots(callee) >= self.module.op(op).operands.len()
+    }
+
+    /// Whether some path runs `write` and later `user`. A write after it in its block, or on another branch, cannot be seen.
+    pub(crate) fn may_come_before(&self, write: OpId, user: OpId) -> bool {
+        if self.dom.properly_dominates(self.module, write, user) {
+            return true;
+        }
+        let (from, to) = (self.module.op(write).parent, self.module.op(user).parent);
+        let region = self.module.block(from).parent;
+        // only the blocks of the function body say where control goes; a nested region may run again
+        if region != self.module.block(to).parent || self.name(self.module.region(region).parent) != "func.func" {
+            return true;
+        }
+        let mut seen = AHashSet::new();
+        let mut todo = vec![from];
+        while let Some(block) = todo.pop() {
+            let Some(end) = self.module.block_ops(block).last() else { continue };
+            for next in &self.module.op(end).successors {
+                if next.block == to {
+                    return true;
+                }
+                if seen.insert(next.block) {
+                    todo.push(next.block);
+                }
+            }
+        }
+        false
+    }
+
     /// Marks the objects used in a way that could write them.
     fn find_escapes(&mut self) {
         let mut escaped = AHashSet::new();
@@ -109,7 +146,10 @@ impl<'a> Objects<'_, 'a> {
                     // passed as the context, which a callee never changes (not as a result slot, which it writes)
                     "dyn.call" | "func.call_indirect" => context == Some(u.value),
                     "func.call" => {
-                        context == Some(u.value) || self.threads.returned_argument(op) == Some(u.value) || self.threads.reads_only(op, i)
+                        context == Some(u.value)
+                            || self.threads.returned_argument(op) == Some(u.value)
+                            || self.threads.reads_only(op, i)
+                            || self.is_result_slot(op, i)
                     }
                     _ => false,
                 };
@@ -126,20 +166,25 @@ impl<'a> Objects<'_, 'a> {
         if depth > 16 || self.escaped.contains(&object) {
             return None;
         }
-        let mut last = None;
+        let mut last: Option<OpId> = None;
         for op in self.writes(object, offset) {
-            // a write that does not come before the load on every path could be seen by it on some path
-            if !self.dom.properly_dominates(self.module, op, user) {
+            if self.dom.properly_dominates(self.module, op, user) {
+                if last.is_none_or(|l| self.dom.properly_dominates(self.module, l, op)) {
+                    last = Some(op);
+                }
+            } else if self.may_come_before(op, user) {
+                // a write that only some paths to the load make could be seen by it
                 return None;
             }
-            last = Some(op);
         }
         let write = last?;
         let operands = &self.module.op(write).operands;
         match self.name(write) {
             "llvm.store" => {
                 let value = operands[0].value;
-                if self.threads.is_handle_ty(self.module.value(value).ty) {
+                // a store to the field itself, or a handle at the start
+                let field = self.places.get(&operands[1].value).is_some_and(|p| p.1 != 0);
+                if field || self.threads.is_handle_ty(self.module.value(value).ty) {
                     return Some(value);
                 }
                 // a whole context stored over the object: a copy of another one
@@ -154,6 +199,121 @@ impl<'a> Objects<'_, 'a> {
             "llvm.intr.memcpy" => {
                 let &(from, at) = self.places.get(&operands.get(1)?.value)?;
                 (at == 0).then(|| self.handle(from, offset, write, depth + 1))?
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The byte offset of the chain of user data in a context: after the two handles.
+const USER: usize = 32;
+
+/// The searches of `f` whose answer is a link made in `f`: each call, the view that link holds, and the function that reads a
+/// view as the type searched for.
+fn found_searches<'a>(threads: &Threads<'a>, module: &'a Module, f: OpId) -> Vec<(OpId, ValueId, &'a AttrValue)> {
+    let calls: Vec<(OpId, IdentifierId, &'a AttrValue)> = ops_under(module, f)
+        .into_iter()
+        .filter(|&op| threads.name(op) == "func.call")
+        .filter_map(|op| {
+            let (ty, getter) = finder(threads, module, threads.named(op, "callee")?)?;
+            Some((op, ty, getter))
+        })
+        .collect();
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    let objects = Objects::of(threads, module, f);
+    calls
+        .into_iter()
+        .filter_map(|(call, ty, getter)| {
+            let link = module.op(call).operands.first()?.value;
+            Some((call, objects.view_of(link, ty, call, 0)?, getter))
+        })
+        .collect()
+}
+
+/// For an instance of a search of the user data chain, the symbol of the type it looks for and the callee that reads a view as it.
+fn finder<'a>(threads: &Threads<'a>, module: &'a Module, search: OpId) -> Option<(IdentifierId, &'a AttrValue)> {
+    let (mut ty, mut getter) = (None, None);
+    for op in ops_under(module, search) {
+        if threads.name(op) != "func.call" {
+            continue;
+        }
+        let Some(callee) = threads.named(op, "callee") else { continue };
+        if threads.says(callee, "user_search") {
+            ty = module.op(op).operands.first().and_then(|u| global_of(threads, module, u.value));
+        } else if threads.says(callee, "view_get") {
+            getter = threads.attr(op, "callee");
+        }
+    }
+    Some((ty?, getter?))
+}
+
+/// The global `v` is the address of.
+fn global_of(threads: &Threads<'_>, module: &Module, v: ValueId) -> Option<IdentifierId> {
+    let ValueDef::OpResult { op } = module.value(v).def else { return None };
+    if threads.name(op) != "llvm.mlir.addressof" {
+        return None;
+    }
+    match threads.attr(op, "global_name")? {
+        AttrValue::SymbolRef(path, _) => path.last().copied(),
+        _ => None,
+    }
+}
+
+impl Objects<'_, '_> {
+    /// Whether the call `op` puts a link in front of a chain.
+    fn links(&self, op: OpId) -> bool {
+        self.threads.named(op, "callee").is_some_and(|c| self.threads.says(c, "user_with"))
+    }
+
+    /// The view the newest link of type `ty` holds, in the chain `link` points at as read at `user`.
+    fn view_of(&self, link: ValueId, ty: IdentifierId, user: OpId, depth: u32) -> Option<ValueId> {
+        if depth > 16 {
+            return None;
+        }
+        let chain = match self.places.get(&link) {
+            Some(&(object, USER)) => Ok(self.handle(object, USER, user, 0)?),
+            // a local slot holding a chain: written once (by a store, or as the result of a link), and otherwise only read
+            _ => {
+                let mut writers = Vec::new();
+                for &op in &self.ops {
+                    for (i, u) in self.module.op(op).operands.iter().enumerate() {
+                        if u.value != link {
+                            continue;
+                        }
+                        match (self.name(op), i) {
+                            ("llvm.load", 0) => {}
+                            ("llvm.store", 1) => writers.push(op),
+                            ("func.call", _) if self.is_result_slot(op, i) => writers.push(op),
+                            ("func.call", 0) if self.links(op) => {}
+                            ("func.call", _) if self.threads.reads_only(op, i) => {}
+                            _ => return None,
+                        }
+                    }
+                }
+                let &[writer] = writers.as_slice() else { return None };
+                if !self.dom.properly_dominates(self.module, writer, user) {
+                    return None;
+                }
+                match self.name(writer) {
+                    "llvm.store" => Ok(self.module.op(writer).operands.first()?.value),
+                    _ => Err(writer),
+                }
+            }
+        };
+        let made = match chain {
+            Ok(value) => self.def_op(value)?,
+            Err(call) => call,
+        };
+        match self.name(made) {
+            "llvm.load" => self.view_of(self.module.op(made).operands.first()?.value, ty, made, depth + 1),
+            "func.call" if self.links(made) => {
+                let operands = &self.module.op(made).operands;
+                let (before, view) = (operands.first()?.value, operands.get(1)?.value);
+                let pair = self.def_op(view).filter(|&d| self.name(d) == "struct.make")?;
+                let held = global_of(self.threads, self.module, self.module.op(pair).operands.get(1)?.value)?;
+                if held == ty { Some(view) } else { self.view_of(before, ty, made, depth + 1) }
             }
             _ => None,
         }
@@ -203,6 +363,11 @@ impl<'t, 'a> Objects<'t, 'a> {
     pub(crate) fn writes(&self, object: ValueId, offset: usize) -> impl Iterator<Item = OpId> + '_ {
         self.ops.iter().copied().filter(move |&op| {
             let name = self.name(op);
+            if name == "func.call" {
+                return self.module.op(op).operands.iter().enumerate().any(|(i, u)| {
+                    self.is_result_slot(op, i) && self.places.get(&u.value).is_some_and(|&(o, at)| o == object && at <= offset)
+                });
+            }
             let into = match name {
                 "llvm.store" => 1,
                 "llvm.intr.memcpy" | "llvm.intr.memmove" | "llvm.intr.memset" => 0,
@@ -263,16 +428,32 @@ impl Pass for ForwardContextPass {
         if target != cx.module().root {
             return Ok(());
         }
-        let found: Vec<(OpId, ValueId)> = {
+        let (found, searches) = {
             let module = cx.module();
             let threads = Threads::new(module, ctx);
-            threads.functions().flat_map(|f| forwards(&threads, module, f)).collect()
+            let found: Vec<(OpId, ValueId)> = threads.functions().flat_map(|f| forwards(&threads, module, f)).collect();
+            let searches: Vec<(OpId, ValueId, AttrValue)> = threads
+                .functions()
+                .flat_map(|f| found_searches(&threads, module, f))
+                .map(|(call, view, getter)| (call, view, getter.clone()))
+                .collect();
+            (found, searches)
         };
         cx.stat("forwarded", found.len() as u64);
-        if found.is_empty() {
+        cx.stat("searches-answered", searches.len() as u64);
+        if found.is_empty() && searches.is_empty() {
             return Ok(());
         }
         let mut ed = cx.edit()?;
+        // the value is read straight out of the link that has it: no walk along the chain
+        for (call, view, getter) in searches {
+            let mut operands: Vec<ValueId> = ed.module().op(call).operands.iter().map(|u| u.value).collect();
+            let Some(first) = operands.first_mut() else { continue };
+            *first = view;
+            let callee = ctx.intern_attr(getter);
+            ed.set_attr(ctx, call, "callee", callee);
+            ed.set_operands(call, &operands);
+        }
         // a forwarded value may itself have been a load that is forwarded: follow it to the end
         let mut replaced: AHashMap<ValueId, ValueId> = AHashMap::new();
         for (load, mut value) in found {

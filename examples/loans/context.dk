@@ -1,0 +1,52 @@
+// What is made while `context.allocator` is an arena holds the arena's loan, though nothing in the code says so: the
+// container keeps the allocator it was made with. Resetting or rewinding the arena ends the loan, and using the
+// container after that is refused (E176).
+//
+//   cargo run --bin dark -- --lib-dir crates/frontend/src/stdlib examples/loans/context.dk --run main
+
+use std.core.base
+use std.core.ops
+use std.core.index
+use std.core.dyn.{ Dyn }
+use std.allocator.{ Allocator }
+use std.arena.{ Arena }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.io.{ println }
+
+// The arena's memory is used, and the `Vec` with it, before the reset.
+inArena :: fn() -> usize {
+    arena := Arena.new()
+    context.allocator = arena.asDyn(Allocator)
+    items := Vec(i64).new()
+    items.push(7)
+    n := items.len()
+    arena.reset()
+    return n
+}
+
+// Made before the context was assigned: it holds the heap, not the arena, and outlives the reset.
+beforeArena :: fn() -> usize {
+    arena := Arena.new()
+    items := Vec(i64).new()
+    items.push(7)
+    context.allocator = arena.asDyn(Allocator)
+    arena.reset()
+    return items.len()
+}
+
+// Refused (E176): `items` is read after the arena it lives in was reset. Uncomment to see the report.
+//
+// afterReset :: fn() -> usize {
+//     arena := Arena.new()
+//     context.allocator = arena.asDyn(Allocator)
+//     items := Vec(i64).new()
+//     items.push(7)
+//     arena.reset()
+//     return items.len()
+// }
+
+main :: fn() -> i32 {
+    println(f"in arena {inArena()}, before arena {beforeArena()}")
+    return 0
+}

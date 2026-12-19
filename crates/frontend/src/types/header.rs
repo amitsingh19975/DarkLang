@@ -1988,6 +1988,18 @@ pub enum Semantics {
     JoinsThread,
     /// The handle it returns may be used from another thread and outlives it: the author's word (`assumeShareable`).
     AssumeShareable,
+    /// The chain of user data it returns holds nothing.
+    UserEmpty,
+    /// It returns the chain `self` with `value` in front.
+    UserWith,
+    /// Says which type a search of the user data chain is for.
+    UserSearch,
+    /// Says that the type a search is for may not be handed between threads.
+    UserBound,
+    /// It returns a value the chain must hold: every path to the call has put one there.
+    UserRequire,
+    /// Reads an erased view as a type.
+    ViewGet,
     /// Uses neither `context.allocator` nor `context.tempAllocator` (a promise, not checked): a thread's use of them is not looked for
     /// inside it.
     NoAllocator,
@@ -2008,6 +2020,12 @@ impl Semantics {
             Semantics::SpawnsThread => "spawns_thread",
             Semantics::JoinsThread => "joins_thread",
             Semantics::AssumeShareable => "assume_shareable",
+            Semantics::UserEmpty => "user_empty",
+            Semantics::UserWith => "user_with",
+            Semantics::UserSearch => "user_search",
+            Semantics::UserBound => "user_bound",
+            Semantics::UserRequire => "user_require",
+            Semantics::ViewGet => "view_get",
             Semantics::NoAllocator => "no_allocator",
         }
     }
@@ -2220,6 +2238,12 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "spawns_thread" => Some(Semantics::SpawnsThread),
             "joins_thread" => Some(Semantics::JoinsThread),
             "assume_shareable" => Some(Semantics::AssumeShareable),
+            "user_empty" => Some(Semantics::UserEmpty),
+            "user_with" => Some(Semantics::UserWith),
+            "user_search" => Some(Semantics::UserSearch),
+            "user_bound" => Some(Semantics::UserBound),
+            "user_require" => Some(Semantics::UserRequire),
+            "view_get" => Some(Semantics::ViewGet),
             "no_allocator" => Some(Semantics::NoAllocator),
             _ => None,
         };
@@ -2272,6 +2296,12 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "spawns_thread",
                         "joins_thread",
                         "assume_shareable",
+                        "user_empty",
+                        "user_with",
+                        "user_search",
+                        "user_bound",
+                        "user_require",
+                        "view_get",
                         "no_allocator",
                         "reads(..)",
                         "writes(..)",

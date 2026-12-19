@@ -638,6 +638,12 @@ pub mod diganostic_error {
                      "\nwhen you know it is, say so: " code("unsafe { a.assumeShareable() }")]
             , class: User
         };
+        UserDataMissing("E368") {
+            msg: [code("context.user.require") " asks for a value that not every path here has put in the chain"]
+            , help: ["add it before this call with " code("context.user = prev.with(..)")
+                     "\nwhen it may be absent, ask with " code("find") " and handle " code(".none")]
+            , class: User
+        };
         PostNamesMoved("E367", name: &str) {
             msg: [code("post") " cannot name " code(name) ": it is moved into this function"]
             , help: ["a " code("post") " condition is checked after the body, which may have given the value away"

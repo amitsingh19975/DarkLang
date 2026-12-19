@@ -75,7 +75,8 @@ impl Pass for OwnershipVerifyPass {
                 || op.name == alloca
                 || op.name == global
                 || (op.name == func
-                    && (m.attr(id, "arg_attrs").is_some() || m.attr(id, "res_attrs").is_some()))
+                    // (`semantics` and `context_needs`: a function the thread check is about)
+                    && ["arg_attrs", "res_attrs", "semantics", "context_needs"].iter().any(|k| m.attr(id, k).is_some()))
         });
         if !used {
             return Ok(());

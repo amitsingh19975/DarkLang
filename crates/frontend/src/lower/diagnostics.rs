@@ -299,11 +299,24 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     ..Mapped::default()
                 }
             }
+            Kind::UserDataMissing => Mapped {
+                code: Some("E368"),
+                message: "`context.user.require` asks for a value that not every path here has put in the chain".to_owned().into(),
+                helps: vec![
+                    "add it before this call: `context.user = prev.with(..)`".to_owned(),
+                    "when it may be absent, ask with `find` and handle `.none`".to_owned(),
+                ].into_iter().map(Into::into).collect(),
+                ..Mapped::default()
+            },
             Kind::ContextNotThreadSafe { field, why } => Mapped {
                 code: Some("E366"),
                 message: (format!("this call starts a thread with a `context.{field}` that {why}")).into(),
                 helps: vec![
-                    "give the thread a thread-safe allocator such as the heap, or assign the context back before the call".to_owned(),
+                    if *field == "user" {
+                        "give the thread a value of its own, or make the type `Send` and `Sync`".to_owned()
+                    } else {
+                        "give the thread a thread-safe allocator such as the heap, or assign the context back before the call".to_owned()
+                    },
                     "when you know it is safe, say so: `unsafe { a.assumeShareable() }`".to_owned(),
                 ].into_iter().map(Into::into).collect(),
                 ..Mapped::default()

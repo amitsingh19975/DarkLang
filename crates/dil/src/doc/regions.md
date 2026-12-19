@@ -84,8 +84,7 @@ the calling thread's own arena. Inside a task or coroutine `temp` is the task's 
 suspend and LIFO ends hold.
 
 **The context is copied on change**, so a new thread needs no fork step: it is given the context by value, keeps the allocators, and assigns
-its own `asyncRuntime`. An unscoped thread starts with no user data (the links are on its caller's stack); a scoped one keeps the chain, and
-`context.user.find(T)` on a link another thread added stops under safety checks unless `T` is `Send + Sync`.
+its own `asyncRuntime`. An unscoped thread starts with no user data (the links are on its caller's stack); a scoped one keeps the chain.
 
 **Async (not built).** A coroutine moved between threads needs its frame `Send`; a live loan on a thread-affine root across a suspend point is
 an error; dropping a pending task must drop what is live at its suspend point (a destroy path per suspend point).
@@ -109,13 +108,37 @@ allocators and no flags in vtables.
 - **Escape hatch.** `unsafe { h.assumeShareable() }` promises that this handle may be used from another thread and outlives it. For a handle
   out of data, an opaque function, or a context a C callback was given: reassign the context field with it before spawning.
 
-**Not covered.** `context.user` is still checked when it is read (above); `context.logger` and `panicHandler` are not checked; a spawning
-function called through a function value is not checked; a module read back precompiled was checked when it was compiled.
+### 7.1 User data (`context.user`)
+
+A node also holds the chain: the types its links may have, and the types on every path to it. `UserData` is made by `empty` and `with` only
+(its fields are private), and each `find` names its type, so both are known.
+
+- A scoped thread that searches for a type that is not `Send + Sync`, started with a chain that may hold one, is refused (E366), transitively
+  through the scoped threads it starts. No tag or check is left in the program.
+- `context.user.require(T)` is a compile error (E368) unless every path to the call added a `T`. `find` stays optional.
+- A chain that cannot be followed: `unsafe { chain.assumeShareable() }`.
+
+`logger.write` and `panicHandler` are bare `fn` pointers: they carry no state, so there is nothing to hand over.
+
+### 7.2 What the knowledge also does
+
+`forward-context` forwards a handle assigned to the context to later loads, so `devirtualize` calls the allocator directly; and a
+`find` whose link was made in the same function reads that link's value, with no walk along the chain.
+
+### 7.3 Across units
+
+A unit that imports a body analyzes it with its own code, as one module. For a declaration without a body, `context-summary` (run when a
+`.dilm` is written) leaves on the function what its callers must give: `context_needs = "0>0!,1>1"` reads "the caller's allocator reaches a
+thread's allocator and must outlive it; its scratch allocator reaches a thread's". Parameters that are handles are numbered after the two
+context handles.
+
+**Not covered across units:** what a body-less function searches `context.user` for, or requires of it (type identities are local to a unit).
 
 ## 8. Decisions
 
 - Panics abort for now. Unwinding (drops on the cleanup path) comes later.
-- Unknown thread safety is a compile error, with the `assumeShareable` escape. There are no run-time `Send`/`Sync` checks and no vtable flags.
+- Unknown thread safety is a compile error, with the `assumeShareable` escape. There are no run-time `Send`/`Sync` checks, vtable flags or
+  thread tags.
 - The context tree lives in the DIL analysis, computed once per module.
 - Next: (1) the suspend rule; (2) stdlib: `Region`/`child`, `context.temp`, removal of `TempAllocator`; (3) the coroutine destroy path.
 
