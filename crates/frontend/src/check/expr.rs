@@ -775,6 +775,18 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
             Val::Typed(t) => {
+                if matches!(
+                    (self.s.types.get(t), self.s.types.get(expected)),
+                    (
+                        Type::Tuple { elems: fe, names: fn_ },
+                        Type::Tuple { elems: ee, names: en },
+                    ) if fe.len() == ee.len()
+                        && fn_ == en
+                        && fe.iter().zip(ee.iter()).all(|(&a, &b)| self.fits(Val::Typed(a), b))
+                ) {
+                    self.side.set(n, NodeState::Done, Some(expected));
+                    return Ok(());
+                }
                 if self.fit_view(n, t, expected, false)? {
                     return Ok(());
                 }
@@ -1511,6 +1523,15 @@ impl<'a> Checker<'a> {
                             Type::Fn { params: fp, result: fr, thin: false, contextless: a, once: false },
                             Type::Fn { params: ep, result: er, thin: true, contextless: b, once: false },
                         ) if fp == ep && fr == er && a == b
+                    )
+                    || matches!(
+                        (self.s.types.get(t), self.s.types.get(ty)),
+                        (
+                            Type::Tuple { elems: fe, names: fn_ },
+                            Type::Tuple { elems: ee, names: en },
+                        ) if fe.len() == ee.len()
+                            && fn_ == en
+                            && fe.iter().zip(ee.iter()).all(|(&a, &b)| self.fits(Val::Typed(a), b))
                     )
                     || self.dyn_coerces_candidate(t, ty)
             }

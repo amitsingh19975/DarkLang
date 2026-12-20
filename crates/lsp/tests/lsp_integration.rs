@@ -2308,6 +2308,28 @@ fn stdlib_build_workspace_has_zero_lsp_errors() {
     );
 }
 
+#[test]
+fn stdlib_core_algo_has_zero_lsp_errors() {
+    let algo_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../frontend/src/stdlib/std/core/algo.dk")
+        .canonicalize()
+        .unwrap();
+    let uri = lsp_types::Uri::from_str(&format!("file://{}", algo_path.display())).unwrap();
+    let text = std::fs::read_to_string(&algo_path).unwrap();
+    let analysis = dark_lang_lsp::frontend_doc::DkAnalysis::analyze(uri, &text);
+    let errors: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected 0 LSP errors in std/core/algo.dk, got {}:\n{:#?}",
+        errors.len(),
+        errors
+    );
+}
+
 
 
 #[test]
