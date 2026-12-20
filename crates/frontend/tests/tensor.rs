@@ -203,3 +203,58 @@ main :: fn() -> i32 {
     assert!(ir.contains("memref<2x2x3xf32>"), "expected memref<2x2x3xf32> in IR:\n{ir}");
     assert!(ir.contains("memref<?x?x?xf32>"), "expected memref<?x?x?xf32> in IR:\n{ir}");
 }
+
+#[test]
+fn tensor_nd_array_literal_initialization_and_ragged_rejection() {
+    let (got, ir) = lower_and_run_tensor(
+        "
+main :: fn() -> i32 {
+    // 1D slice & 1D dynamic tensor
+    s1: []f32 = [1.0, 2.0, 3.0, 4.0, 5.0]
+    t1: [?]f32 = [1.0, 2.0, 3.0, 4.0]
+    if s1.len() != 5 || t1.dim(0) != 4 || t1[3] != 4.0 { return 1 }
+
+    // 2D static tensor `[2, 4]f32`
+    t2s: [2, 4]f32 = [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]]
+    if t2s[0, 3] != 4.0 || t2s[1, 0] != 5.0 || t2s[1, 3] != 8.0 { return 2 }
+
+    // 2D dynamic tensor `[?, ?]f32`
+    t2d: [?, ?]f32 = [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]]
+    if t2d.dim(0) != 2 || t2d.dim(1) != 4 || t2d[1, 2] != 7.0 { return 3 }
+
+    // 2D mixed static/dynamic `[?, 3]i32` with runtime variable inside
+    k: i32 = 40
+    t2m: [?, 3]i32 = [[10, 20, 30], [k, 50, 60]]
+    if t2m.dim(0) != 2 || t2m.dim(1) != 3 || t2m[1, 0] != 40 || t2m[1, 2] != 60 { return 4 }
+
+    // 3D dynamic tensor `[?, ?, ?]i32`
+    t3d: [?, ?, ?]i32 = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+    if t3d.dim(0) != 2 || t3d.dim(1) != 2 || t3d.dim(2) != 2 { return 5 }
+    if t3d[0, 1, 1] != 4 || t3d[1, 1, 1] != 8 { return 6 }
+
+    return 0
+}
+",
+    )
+    .expect("tensor_nd_array_literal_initialization");
+    assert_eq!(got, Value::Int(0));
+    assert!(ir.contains("memref<2x4xf32>"), "expected memref<2x4xf32> in IR:\n{ir}");
+    assert!(ir.contains("memref<?x?xf32>"), "expected memref<?x?xf32> in IR:\n{ir}");
+    assert!(ir.contains("memref<?x?x?xi32>"), "expected memref<?x?x?xi32> in IR:\n{ir}");
+
+    // Ragged 2D array literal must be rejected at compile time
+    let (mut fe, consumer, main) = build_with_std(
+        "
+main :: fn() -> i32 {
+    bad: [?, ?]i32 = [[1, 2], [3]]
+    return bad[0, 0]
+}
+",
+    );
+    let _ = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    assert!(
+        report.contains("all rows must have equal length"),
+        "expected ragged row mismatch error, got:\n{report}"
+    );
+}

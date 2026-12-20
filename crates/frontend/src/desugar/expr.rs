@@ -728,6 +728,104 @@ impl<'a> Desugarer<'a> {
             }
             K::Array => {
                 let ty = self.ty(n)?;
+                // Generalized 1D / N-D `Tensor(T, Dims)` literal (`[2, 4]f32`, `[?, ?]f32`, `[2, ?, 3]i32`):
+                // flatten row-major elements into a `Slice(T)` and invoke `Tensor.fromSlice(flat, ...dynDims)`.
+                if let Some(tensor_e) = self.s.tensor_entity()
+                    && let Type::Nominal { entity, args } = self.s.types.get(ty).clone()
+                    && entity == tensor_e
+                    && let [CtValue::Type(elem_ty), CtValue::Array(dim_vals)] = &args[..]
+                    && !dim_vals.is_empty()
+                {
+                    let slice_e = self
+                        .s
+                        .well_known
+                        .slice
+                        .ok_or_else(|| self.not_yet(n, "`Tensor` literal without `Slice`"))?;
+                    let from_slice = self
+                        .s
+                        .tensor_from_slice_entity()
+                        .ok_or_else(|| self.not_yet(n, "`Tensor` literal without `Tensor.fromSlice`"))?;
+                    let dims: SmallVec<[i64; 4]> = dim_vals
+                        .iter()
+                        .map(|d| match *d {
+                            CtValue::Int(v) => v as i64,
+                            _ => -1,
+                        })
+                        .collect();
+                    let mut shape: SmallVec<[u64; 4]> = dims.iter().map(|&d| if d >= 0 { d as u64 } else { 0 }).collect();
+                    let mut flat_elems = SmallVec::<[CoreId; 16]>::new();
+
+                    fn flatten_tensor_array(
+                        ds: &mut Desugarer<'_>,
+                        node: NodeId,
+                        rank: usize,
+                        axis: usize,
+                        shape: &mut [u64],
+                        flat: &mut SmallVec<[CoreId; 16]>,
+                    ) -> Result<(), String> {
+                        let items: SmallVec<[NodeId; 8]> = ds.tree.nodes(node).collect();
+                        if shape[axis] == 0 {
+                            shape[axis] = items.len() as u64;
+                        }
+                        if axis + 1 == rank {
+                            for e in items {
+                                let v = ds.expr(e)?;
+                                flat.push(ds.consume_moved(v, e));
+                            }
+                        } else {
+                            for sub in items {
+                                flatten_tensor_array(ds, sub, rank, axis + 1, shape, flat)?;
+                            }
+                        }
+                        Ok(())
+                    }
+
+                    flatten_tensor_array(self, n, dims.len(), 0, &mut shape, &mut flat_elems)?;
+                    let slice_ty = self.s.types.intern(Type::Nominal {
+                        entity: slice_e,
+                        args: Box::new([CtValue::Type(*elem_ty)]),
+                    });
+                    let total_len = flat_elems.len() as u64;
+                    let array = if flat_elems.is_empty() {
+                        None
+                    } else {
+                        let arr_ty = match self.s.well_known.fixed_array {
+                            Some(fa) => self.s.types.intern(Type::Nominal {
+                                entity: fa,
+                                args: Box::new([CtValue::Type(*elem_ty), CtValue::Int(i128::from(total_len))]),
+                            }),
+                            None => self.s.types.intern(Type::Array {
+                                elem: *elem_ty,
+                                len: CtValue::Int(i128::from(total_len)),
+                            }),
+                        };
+                        let items = self.push_items(&flat_elems);
+                        Some(self.node(Kind::Array(items), arr_ty, n))
+                    };
+                    let slice_val = self.node(Kind::SliceFromArray { array, elem_ty: *elem_ty, len: total_len }, slice_ty, n);
+                    let usize_ty = self.s.types.intern(Type::Index { signed: false });
+                    let mut dyn_items = SmallVec::<[CoreId; 4]>::new();
+                    for (ax, &d) in dims.iter().enumerate() {
+                        if d < 0 {
+                            dyn_items.push(self.node(Kind::Int(i128::from(shape[ax])), usize_ty, n));
+                        }
+                    }
+                    let dyn_count = dyn_items.len() as u64;
+                    let dyn_arr_ty = match self.s.well_known.fixed_array {
+                        Some(fa) => self.s.types.intern(Type::Nominal {
+                            entity: fa,
+                            args: Box::new([CtValue::Type(usize_ty), CtValue::Int(i128::from(dyn_count))]),
+                        }),
+                        None => self.s.types.intern(Type::Array {
+                            elem: usize_ty,
+                            len: CtValue::Int(i128::from(dyn_count)),
+                        }),
+                    };
+                    let dyn_items_range = self.push_items(&dyn_items);
+                    let dyn_arr_val = self.node(Kind::Array(dyn_items_range), dyn_arr_ty, n);
+                    let call_args = self.push_args(&[Arg::Value(slice_val), Arg::Value(dyn_arr_val)]);
+                    return Ok(self.node(Kind::Call { f: from_slice, args: call_args }, ty, n));
+                }
                 let is_fixed = matches!(
                     self.s.types.get(ty),
                     Type::Array { .. }

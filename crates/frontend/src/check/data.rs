@@ -224,7 +224,114 @@ impl<'a> Checker<'a> {
         Visit::Done(self.array_type(elem, elems.len() as u64))
     }
 
+    /// Extracts `(elem_ty, dims)` from a `std.tensor.Tensor(T, Dims)` type (`-1` = `?` dynamic dim).
+    pub(super) fn tensor_parts(&self, ty: TypeId) -> Option<(TypeId, SmallVec<[i64; 4]>)> {
+        let tensor_e = self.s.tensor_entity()?;
+        let Type::Nominal { entity, args } = self.s.types.get(ty) else {
+            return None;
+        };
+        if *entity != tensor_e {
+            return None;
+        }
+        let [CtValue::Type(elem), CtValue::Array(dim_vals)] = &args[..] else {
+            return None;
+        };
+        if dim_vals.is_empty() {
+            return None;
+        }
+        let mut dims = SmallVec::<[i64; 4]>::with_capacity(dim_vals.len());
+        for d in dim_vals.iter() {
+            let CtValue::Int(v) = *d else { return None };
+            dims.push(v as i64);
+        }
+        Some((*elem, dims))
+    }
+
+    /// Recursively checks an N-D nested array literal (`[[1, 2], [3, 4]]`) against a `Tensor(elem, dims)` type.
+    fn fit_nd_tensor_array(
+        &mut self,
+        at: NodeId,
+        n: NodeId,
+        expected: TypeId,
+        elem: TypeId,
+        dims: &[i64],
+    ) -> Result<(), Visit> {
+        if let Some(from_slice) = self.s.tensor_from_slice_entity() {
+            self.header(from_slice)?;
+        }
+        let mut inferred: SmallVec<[Option<u64>; 4]> = dims.iter().map(|&d| (d >= 0).then_some(d as u64)).collect();
+        let mut failed = false;
+
+        fn walk_axis(
+            c: &mut Checker<'_>,
+            node: NodeId,
+            expected: TypeId,
+            elem: TypeId,
+            dims: &[i64],
+            axis: usize,
+            inferred: &mut [Option<u64>],
+            failed: &mut bool,
+        ) -> Result<(), Visit> {
+            if c.tree.kind(node) != K::Array {
+                let exp = format!("a nested array for axis {axis} of {}", c.ty_name(expected));
+                c.report(node, Problem::Mismatch { expected: exp, found: "a scalar element".into() });
+                *failed = true;
+                return Ok(());
+            }
+            let items: SmallVec<[NodeId; 8]> = c.tree.nodes(node).collect();
+            let count = items.len() as u64;
+            match inferred[axis] {
+                Some(want) if count != want => {
+                    let exp = if dims[axis] >= 0 {
+                        format!("{want} element(s) along axis {axis} of {}", c.ty_name(expected))
+                    } else {
+                        format!("{want} element(s) along axis {axis} (all rows must have equal length)")
+                    };
+                    c.report(node, Problem::Mismatch { expected: exp, found: format!("{count} element(s)") });
+                    *failed = true;
+                    return Ok(());
+                }
+                None => inferred[axis] = Some(count),
+                _ => {}
+            }
+            if axis + 1 == dims.len() {
+                for &e in &items {
+                    let v = c.value(e)?;
+                    match c.fit(e, v, elem) {
+                        Ok(()) => {
+                            if let Err(v) = c.check_not_pinned_move(e, elem) {
+                                match v {
+                                    Visit::Wait(_) | Visit::Blocked => return Err(v),
+                                    _ => *failed = true,
+                                }
+                            }
+                        }
+                        Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                        Err(_) => *failed = true,
+                    }
+                }
+            } else {
+                for &sub in &items {
+                    walk_axis(c, sub, expected, elem, dims, axis + 1, inferred, failed)?;
+                }
+            }
+            c.side.set(node, NodeState::Done, Some(expected));
+            Ok(())
+        }
+
+        walk_axis(self, n, expected, elem, dims, 0, &mut inferred, &mut failed)?;
+        if failed {
+            return Err(Visit::Error);
+        }
+        let _ = at;
+        self.side.set(n, NodeState::Done, Some(expected));
+        Ok(())
+    }
+
     pub(super) fn fit_array(&mut self, at: NodeId, n: NodeId, expected: TypeId) -> Result<(), Visit> {
+        if let Some((elem, dims)) = self.tensor_parts(expected) {
+            return self.fit_nd_tensor_array(at, n, expected, elem, &dims);
+        }
         let elems: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
         let (elem, expected_len) = match self.array_parts(expected) {
             Some((elem, len)) => (elem, Some(len)),

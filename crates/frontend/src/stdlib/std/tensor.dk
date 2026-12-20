@@ -45,6 +45,7 @@ use std.core.view.{ View }
 /// t[1, 2] = 9.0
 /// assert(t[1, 2] == 9.0)
 /// ```
+@compiler(Tensor)
 Tensor :: struct($T: type, $Dims: []isize) {
     /// Underlying N-D `memref<...xT>` descriptor owning its heap buffer.
     @private(file)
@@ -119,6 +120,7 @@ extend Tensor($T, $Dims) {
 
     /// Allocates an owning tensor initialized from row-major [`src`], taking only the dynamic (`?`) dimensions.
     @inline
+    @compiler(Tensor.fromSlice)
     fromSlice :: fn(src: []T, ...[dynCount(Dims)] dynDims: usize) -> Self where Copy(T) {
         dynSlice := dynDims.asSlice()
         total := countElems(Dims, dynSlice)

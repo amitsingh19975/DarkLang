@@ -227,6 +227,8 @@ pub struct WellKnownBindings {
     pub parallel_options: Option<EntityId>,
     pub vec: Option<EntityId>,
     pub vec_from_slice: Option<EntityId>,
+    pub tensor: Option<EntityId>,
+    pub tensor_from_slice: Option<EntityId>,
     pub dict: Option<EntityId>,
     pub dict_new: Option<EntityId>,
     pub dict_insert: Option<EntityId>,
@@ -793,6 +795,18 @@ impl Session {
             .or_else(|| self.std_extension_method("collections.vec", "fromSlice"))
     }
 
+    /// Resolves `std.tensor.Tensor`.
+    pub fn tensor_entity(&self) -> Option<EntityId> {
+        self.well_known.tensor
+    }
+
+    /// Resolves `std.tensor.Tensor.fromSlice`.
+    pub fn tensor_from_slice_entity(&self) -> Option<EntityId> {
+        self.well_known
+            .tensor_from_slice
+            .or_else(|| self.std_extension_method("tensor", "fromSlice"))
+    }
+
     /// Resolves `std.collections.dict.Dict.new`.
     pub fn dict_new_entity(&self) -> Option<EntityId> {
         self.well_known
@@ -1012,6 +1026,13 @@ impl Session {
                 self.well_known.vec_from_slice = Some(id);
                 if self.well_known.vec.is_none() {
                     self.well_known.vec = self.extend_target_entity(id);
+                }
+            }
+            "Tensor" => self.well_known.tensor = Some(id),
+            "Tensor.fromSlice" => {
+                self.well_known.tensor_from_slice = Some(id);
+                if self.well_known.tensor.is_none() {
+                    self.well_known.tensor = self.extend_target_entity(id);
                 }
             }
             "Dict" => self.well_known.dict = Some(id),
