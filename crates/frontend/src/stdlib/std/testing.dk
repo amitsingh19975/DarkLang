@@ -271,8 +271,8 @@ renderTopProgressLine :: fn(
     }
 }
 
-/// Prints the initial top progress bar line + a breathing line below it (interactive TTY only).
-printTopProgress :: fn(
+/// Updates the live progress bar in place on the current line (interactive TTY only; no-op when piped).
+printLiveProgress :: fn(
     passed: usize,
     failed: usize,
     skipped: usize,
@@ -280,41 +280,21 @@ printTopProgress :: fn(
     elapsedNanos: u64,
     frame: usize,
     label: str,
-    isDone: bool,
     caps: term.Capabilities = term.stdoutCaps(),
 ) {
     if !caps.isTty {
         return
     }
-    renderTopProgressLine(passed, failed, skipped, total, elapsedNanos, frame, label, isDone, caps)
-    print("\n\n")
+    renderTopProgressLine(passed, failed, skipped, total, elapsedNanos, frame, label, false, caps)
 }
 
-/// Updates the pinned top progress bar in place by moving up `linesBelow + 2` rows and back down (interactive TTY only).
-updateTopProgress :: fn(
-    passed: usize,
-    failed: usize,
-    skipped: usize,
-    total: usize,
-    elapsedNanos: u64,
-    frame: usize,
-    label: str,
-    isDone: bool,
-    linesBelow: usize,
-    caps: term.Capabilities = term.stdoutCaps(),
-) {
+/// Clears the live progress bar line (interactive TTY only; no-op when piped).
+clearLiveProgress :: fn(caps: term.Capabilities = term.stdoutCaps()) {
     if !caps.isTty {
-        return
-    }
-    up := linesBelow + 2
-    maxRows := caps.size.rows.to(usize)
-    if maxRows > 4 && up >= maxRows - 2 {
         return
     }
     sink := stdout()
-    term.moveUp(&sink, up, caps)
-    renderTopProgressLine(passed, failed, skipped, total, elapsedNanos, frame, label, isDone, caps)
-    term.moveDown(&sink, up, caps)
+    term.clearLine(&sink, caps)
 }
 
 /// Prints the top border and padding line of a grouped module test card.

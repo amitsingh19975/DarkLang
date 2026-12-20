@@ -1635,7 +1635,6 @@ runTestSuite :: fn(
     failed: usize = 0
     skipped: usize = 0
     sawHeader := false
-    linesBelow: usize = 0
     failedIndices := Vec(usize).new()
 
     // Buffered rows for the currently-running module group so each module renders as one rounded card.
@@ -1697,14 +1696,14 @@ runTestSuite :: fn(
                 }
                 testing.printBanner(bannerTarget, count, modCount, caps)
                 firstLabel := if count > 0 { job.testModule(0) } else { "" }
-                testing.printTopProgress(0, 0, 0, count, 0u64, 0, firstLabel, false, caps)
+                testing.printLiveProgress(0, 0, 0, count, 0u64, 0, firstLabel, caps)
                 suiteTimer.reset()
             },
             .testStarting(i) => {
                 activeLabel = f"{job.testModule(i)}"
                 spinFrame += 1
                 liveNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
-                testing.updateTopProgress(
+                testing.printLiveProgress(
                     passed,
                     failed,
                     skipped,
@@ -1712,8 +1711,6 @@ runTestSuite :: fn(
                     liveNanos,
                     spinFrame,
                     activeLabel.view(),
-                    false,
-                    linesBelow,
                     caps,
                 )
             },
@@ -1721,7 +1718,7 @@ runTestSuite :: fn(
                 spinFrame += 1
                 if sawHeader {
                     liveNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
-                    testing.updateTopProgress(
+                    testing.printLiveProgress(
                         passed,
                         failed,
                         skipped,
@@ -1729,8 +1726,6 @@ runTestSuite :: fn(
                         liveNanos,
                         spinFrame,
                         activeLabel.view(),
-                        false,
-                        linesBelow,
                         caps,
                     )
                 } else {
@@ -1741,6 +1736,7 @@ runTestSuite :: fn(
                 m := job.testModule(i)
                 modName := if !m.isEmpty() { m } else { artifact.entry }
                 if !curGroupMod.isEmpty() && curGroupMod.view() != modName {
+                    testing.clearLiveProgress(caps)
                     testing.printGroupHeader(
                         curGroupMod.view(),
                         groupPassed,
@@ -1759,7 +1755,6 @@ runTestSuite :: fn(
                         testing.printGroupRow(rname, rcode, rreason, rns, cardWidth, timeWidth, caps)
                     }
                     testing.printGroupFooter(groupFailed, cardWidth, caps)
-                    linesBelow += 2 + groupRowIndices.len() + 3
                     groupRowIndices.clear()
                     groupRowCodes.clear()
                     groupRowNanos.clear()
@@ -1778,8 +1773,7 @@ runTestSuite :: fn(
 
                 spinFrame += 1
                 liveNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
-                isLast := (passed + failed + skipped) >= totalTests
-                testing.updateTopProgress(
+                testing.printLiveProgress(
                     passed,
                     failed,
                     skipped,
@@ -1787,8 +1781,6 @@ runTestSuite :: fn(
                     liveNanos,
                     spinFrame,
                     modName,
-                    isLast,
-                    linesBelow,
                     caps,
                 )
             },
@@ -1796,6 +1788,7 @@ runTestSuite :: fn(
                 m := job.testModule(i)
                 modName := if !m.isEmpty() { m } else { artifact.entry }
                 if !curGroupMod.isEmpty() && curGroupMod.view() != modName {
+                    testing.clearLiveProgress(caps)
                     testing.printGroupHeader(
                         curGroupMod.view(),
                         groupPassed,
@@ -1814,7 +1807,6 @@ runTestSuite :: fn(
                         testing.printGroupRow(rname, rcode, rreason, rns, cardWidth, timeWidth, caps)
                     }
                     testing.printGroupFooter(groupFailed, cardWidth, caps)
-                    linesBelow += 2 + groupRowIndices.len() + 3
                     groupRowIndices.clear()
                     groupRowCodes.clear()
                     groupRowNanos.clear()
@@ -1843,8 +1835,7 @@ runTestSuite :: fn(
 
                 spinFrame += 1
                 liveNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
-                isLast := (passed + failed + skipped) >= totalTests
-                testing.updateTopProgress(
+                testing.printLiveProgress(
                     passed,
                     failed,
                     skipped,
@@ -1852,8 +1843,6 @@ runTestSuite :: fn(
                     liveNanos,
                     spinFrame,
                     modName,
-                    isLast,
-                    linesBelow,
                     caps,
                 )
             },
@@ -1871,6 +1860,9 @@ runTestSuite :: fn(
         job.cleanup()
         return false
     }
+
+    // Clear the live progress line completely before printing the final module card & summary
+    testing.clearLiveProgress(caps)
 
     // Flush the final module group card
     if !groupRowIndices.isEmpty() {
@@ -1892,7 +1884,6 @@ runTestSuite :: fn(
             testing.printGroupRow(rname, rcode, rreason, rns, cardWidth, timeWidth, caps)
         }
         testing.printGroupFooter(groupFailed, cardWidth, caps)
-        linesBelow += 2 + groupRowIndices.len() + 3
     }
 
     // Print failure callout cards for any failed tests.
