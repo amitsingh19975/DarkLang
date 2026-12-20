@@ -4,18 +4,17 @@
 //! Covers six algorithm families on [`Slice`] (with named-parameter overloads `by =` and `key =`
 //! that pair directly with trailing closure syntax, e.g. `sort(&xs) by = { |a, b| a > b }`):
 //!
-//! 1. **Queries & searches**: [`allOf`], [`anyOf`], [`noneOf`], [`count`], [`countIf`], [`find`],
-//!    [`findLast`], [`findIf`], [`findIfNot`], [`adjacentFind`], [`mismatch`], [`equal`],
-//!    [`lexicographicalCompare`], [`search`], [`contains`].
+//! 1. **Queries & searches**: [`all`], [`any`], [`none`], [`count`], [`find`], [`findLast`],
+//!    [`adjacentFind`], [`mismatch`], [`equal`], [`lexicographicalCompare`], [`search`], [`contains`].
 //! 2. **Sorting & order statistics**: [`sort`], [`stableSort`], [`isSorted`], [`isSortedUntil`],
 //!    [`nthElement`], [`partialSort`].
 //! 3. **Binary search & sorted-range operations**: [`lowerBound`], [`upperBound`], [`equalRange`],
 //!    [`binarySearch`], [`partitionPoint`], [`merge`], [`includes`], [`setUnion`],
 //!    [`setIntersection`], [`setDifference`], [`setSymmetricDifference`].
 //! 4. **Partitioning, mutating & min/max**: [`partition`], [`stablePartition`], [`isPartitioned`],
-//!    [`reverse`], [`rotateLeft`], [`rotateRight`], [`dedup`], [`removeIf`], [`fill`],
-//!    [`generate`], [`iota`], [`transform`], [`replace`], [`replaceIf`], [`clamp`],
-//!    [`min`], [`max`], [`minMax`], [`minIndex`], [`maxIndex`], [`minMaxIndex`].
+//!    [`reverse`], [`rotate`], [`dedup`], [`remove`], [`fill`], [`generate`], [`iota`],
+//!    [`transform`], [`replace`], [`clamp`], [`min`], [`max`], [`minMax`], [`minIndex`],
+//!    [`maxIndex`], [`minMaxIndex`].
 //! 5. **Binary heap operations**: [`makeHeap`], [`pushHeap`], [`popHeap`], [`sortHeap`],
 //!    [`isHeap`], [`isHeapUntil`].
 //! 6. **Permutations & numeric reductions/scans**: [`nextPermutation`], [`prevPermutation`],
@@ -80,9 +79,20 @@ algoLaws :: rewrite(xs: Slice($T), needle: T) {
 // 1. Non-Modifying Queries & Searches
 // ============================================================================
 
-/// Returns `true` if `pred(x)` holds for every element of `xs` (vacuously `true` when empty).
+/// Returns `true` if every element of `xs` is `true` (vacuously `true` when empty).
 @cost(work = .linear)
-allOf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
+all :: fn(xs: Slice(bool)) -> bool {
+    for i in 0..xs.len() {
+        if !unsafe { xs.getUnchecked(i) } {
+            return false
+        }
+    }
+    return true
+}
+
+/// Returns `true` if `by(x)` holds for every element of `xs` (vacuously `true` when empty).
+@cost(work = .linear)
+all :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
     for i in 0..xs.len() {
         if !by(unsafe { xs.getUnchecked(i) }) {
             return false
@@ -91,9 +101,20 @@ allOf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
     return true
 }
 
-/// Returns `true` if `pred(x)` holds for at least one element of `xs`.
+/// Returns `true` if at least one element of `xs` is `true`.
 @cost(work = .linear)
-anyOf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
+any :: fn(xs: Slice(bool)) -> bool {
+    for i in 0..xs.len() {
+        if unsafe { xs.getUnchecked(i) } {
+            return true
+        }
+    }
+    return false
+}
+
+/// Returns `true` if `by(x)` holds for at least one element of `xs`.
+@cost(work = .linear)
+any :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
     for i in 0..xs.len() {
         if by(unsafe { xs.getUnchecked(i) }) {
             return true
@@ -102,9 +123,13 @@ anyOf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
     return false
 }
 
-/// Returns `true` if `pred(x)` holds for no element of `xs`.
+/// Returns `true` if every element of `xs` is `false`.
 @cost(work = .linear)
-noneOf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool = !anyOf(xs, by = by)
+none :: fn(xs: Slice(bool)) -> bool = !any(xs)
+
+/// Returns `true` if `by(x)` holds for no element of `xs`.
+@cost(work = .linear)
+none :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool = !any(xs, by = by)
 
 /// Counts elements equal to `value`.
 @cost(work = .linear)
@@ -120,7 +145,7 @@ count :: fn(xs: Slice($T), value: in T) -> usize where PartialEq(T) {
 
 /// Counts elements satisfying `by`.
 @cost(work = .linear)
-countIf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> usize {
+count :: fn(xs: Slice($T), by: fn(in T) -> bool) -> usize {
     total: usize = 0
     for i in 0..xs.len() {
         if by(unsafe { xs.getUnchecked(i) }) {
@@ -141,6 +166,17 @@ find :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialEq(T) {
     return .none
 }
 
+/// Returns the first index where `by(xs[i])` is `true`, or `.none`.
+@cost(work = .linear)
+find :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
+    for i in 0..xs.len() {
+        if by(unsafe { xs.getUnchecked(i) }) {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
 /// Returns the last index of `needle` in `xs`, or `.none` if absent.
 @cost(work = .linear)
 findLast :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialEq(T) {
@@ -152,22 +188,11 @@ findLast :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialEq(T) 
     return .none
 }
 
-/// Returns the first index where `by(xs[i])` is `true`, or `.none`.
+/// Returns the last index where `by(xs[i])` is `true`, or `.none`.
 @cost(work = .linear)
-findIf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
-    for i in 0..xs.len() {
+findLast :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
+    for i in 0..xs.len():-1 {
         if by(unsafe { xs.getUnchecked(i) }) {
-            return .some(i)
-        }
-    }
-    return .none
-}
-
-/// Returns the first index where `by(xs[i])` is `false`, or `.none`.
-@cost(work = .linear)
-findIfNot :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
-    for i in 0..xs.len() {
-        if !by(unsafe { xs.getUnchecked(i) }) {
             return .some(i)
         }
     }
@@ -179,6 +204,10 @@ findIfNot :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
 contains :: fn(xs: Slice($T), needle: in T) -> bool where PartialEq(T) {
     return find(xs, needle) is .some(_)
 }
+
+/// Returns `true` if any element of `xs` satisfies `by`.
+@cost(work = .linear)
+contains :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool = any(xs, by = by)
 
 /// Returns the first index `i` such that `xs[i] == xs[i + 1]`, or `.none`.
 @cost(work = .linear)
@@ -976,16 +1005,16 @@ reverse :: fn(inout xs: Slice($T)) {
     xs.reverse()
 }
 
-/// Rotates `xs` left by `mid` positions in place.
+/// Rotates `xs` left by `left` positions in place.
 @cost(work = .linear)
-rotateLeft :: fn(inout xs: Slice($T), mid: usize) {
-    xs.rotateLeft(mid)
+rotate :: fn(inout xs: Slice($T), left: usize) {
+    xs.rotateLeft(left)
 }
 
-/// Rotates `xs` right by `k` positions in place.
+/// Rotates `xs` right by `right` positions in place.
 @cost(work = .linear)
-rotateRight :: fn(inout xs: Slice($T), k: usize) {
-    xs.rotateRight(k)
+rotate :: fn(inout xs: Slice($T), right: usize) {
+    xs.rotateRight(right)
 }
 
 /// Removes consecutive duplicate elements in place and returns the new logical length.
@@ -1026,9 +1055,25 @@ dedup :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) -> usize where Copy
     return write
 }
 
+/// Compacts `xs` in place by removing all elements equal to `value`, returning the new logical length.
+@cost(work = .linear)
+remove :: fn(inout xs: Slice($T), value: in T) -> usize where PartialEq(T) && Copy(T) {
+    write: usize = 0
+    for read in 0..xs.len() {
+        v := unsafe { xs.getUnchecked(read) }
+        if v != value {
+            if write != read {
+                xs[write] = v
+            }
+            write = write +% 1
+        }
+    }
+    return write
+}
+
 /// Compacts `xs` in place by removing all elements where `by(x)` is `true`, returning the new logical length.
 @cost(work = .linear)
-removeIf :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize where Copy(T) {
+remove :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize where Copy(T) {
     write: usize = 0
     for read in 0..xs.len() {
         v := unsafe { xs.getUnchecked(read) }
@@ -1096,7 +1141,7 @@ replace :: fn(inout xs: Slice($T), oldVal: in T, newVal: T) where PartialEq(T) &
 
 /// Replaces all elements in `xs` satisfying `by` with `newVal`.
 @cost(work = .linear)
-replaceIf :: fn(inout xs: Slice($T), newVal: T, by: fn(in T) -> bool) where Copy(T) {
+replace :: fn(inout xs: Slice($T), newVal: T, by: fn(in T) -> bool) where Copy(T) {
     for i in 0..xs.len() {
         if by(unsafe { xs.getUnchecked(i) }) {
             xs[i] = newVal
@@ -1134,6 +1179,23 @@ min :: fn(xs: Slice($T)) -> Option(T) where PartialOrd(T) && Copy(T) {
     return .some(best)
 }
 
+/// Returns the minimum element of `xs` according to `by(a, b)` (`a < b`), or `.none` if empty.
+@cost(work = .linear)
+min :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> Option(T) where Copy(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    best := unsafe { xs.getUnchecked(0) }
+    for i in 1..n {
+        v := unsafe { xs.getUnchecked(i) }
+        if by(v, best) {
+            best = v
+        }
+    }
+    return .some(best)
+}
+
 /// Returns the maximum element of `xs`, or `.none` if empty.
 @cost(work = .linear)
 max :: fn(xs: Slice($T)) -> Option(T) where PartialOrd(T) && Copy(T) {
@@ -1145,6 +1207,23 @@ max :: fn(xs: Slice($T)) -> Option(T) where PartialOrd(T) && Copy(T) {
     for i in 1..n {
         v := unsafe { xs.getUnchecked(i) }
         if best < v {
+            best = v
+        }
+    }
+    return .some(best)
+}
+
+/// Returns the maximum element of `xs` according to `by(a, b)` (`a < b`), or `.none` if empty.
+@cost(work = .linear)
+max :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> Option(T) where Copy(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    best := unsafe { xs.getUnchecked(0) }
+    for i in 1..n {
+        v := unsafe { xs.getUnchecked(i) }
+        if by(best, v) {
             best = v
         }
     }
@@ -1477,18 +1556,21 @@ adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && S
     a := [3i32, 1, 4, 1, 5, 9, 2, 6]
     xs: Slice(i32) = a
 
-    assert(allOf(xs) by = { |x| x > 0 }, "all positive")
-    assert(anyOf(xs) by = { |x| x == 9 }, "has 9")
-    assert(noneOf(xs) by = { |x| x < 0 }, "none negative")
+    assert(all(xs) by = { |x| x > 0 }, "all positive")
+    assert(any(xs) by = { |x| x == 9 }, "has 9")
+    assert(none(xs) by = { |x| x < 0 }, "none negative")
+    flags := [true, true, true]
+    assert(all(flags) && any(flags) && !none(flags), "bool slice all/any/none")
     assert(count(xs, 1) == 2, "count of 1")
-    assert(countIf(xs) by = { |x| x > 4 } == 3, "countIf > 4")
+    assert(count(xs) by = { |x| x > 4 } == 3, "count by > 4")
 
     assert(find(xs, 1) is .some(1), "find first 1")
     assert(findLast(xs, 1) is .some(3), "findLast 1")
     assert(find(xs, 42) is .none, "find missing")
-    assert(findIf(xs) by = { |x| x > 5 } is .some(5), "findIf > 5")
-    assert(findIfNot(xs) by = { |x| x < 5 } is .some(4), "findIfNot < 5")
+    assert(find(xs) by = { |x| x > 5 } is .some(5), "find by > 5")
+    assert(findLast(xs) by = { |x| x > 5 } is .some(7), "findLast by > 5")
     assert(contains(xs, 5), "contains 5")
+    assert(contains(xs) by = { |x| x == 9 }, "contains by")
 
     dup := [1i32, 2, 2, 3]
     assert(adjacentFind(dup) is .some(1), "adjacentFind")
@@ -1587,15 +1669,26 @@ adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && S
     assert(pt == 3 && isPartitioned(s) by = { |x| x % 2 == 0 }, "stablePartition")
     assert(s[0] == 2 && s[1] == 4 && s[2] == 6 && s[3] == 1 && s[4] == 3 && s[5] == 5, "stable order")
 
-    // dedup & removeIf
+    // dedup, remove, replace, rotate
     d := [1i32, 1, 2, 2, 2, 3, 1, 1]
     sd: Slice(i32) = d
     dn := dedup(&sd)
     assert(dn == 4 && sd[0] == 1 && sd[1] == 2 && sd[2] == 3 && sd[3] == 1, "dedup")
     r := [1i32, 2, 1, 3, 1, 4]
     sr: Slice(i32) = r
-    rn := removeIf(&sr) by = { |x| x == 1 }
-    assert(rn == 3 && sr[0] == 2 && sr[1] == 3 && sr[2] == 4, "removeIf")
+    rn := remove(&sr) by = { |x| x == 1 }
+    assert(rn == 3 && sr[0] == 2 && sr[1] == 3 && sr[2] == 4, "remove by")
+    r2 := [1i32, 2, 1, 3]
+    sr2: Slice(i32) = r2
+    assert(remove(&sr2, 1) == 2 && sr2[0] == 2 && sr2[1] == 3, "remove value")
+    replace(&sr2, 99) by = { |x| x > 2 }
+    assert(sr2[0] == 2 && sr2[1] == 99, "replace by")
+    rot := [1i32, 2, 3, 4]
+    srot: Slice(i32) = rot
+    rotate(&srot, left = 1)
+    assert(srot[0] == 2 && srot[3] == 1, "rotate left")
+    rotate(&srot, right = 1)
+    assert(srot[0] == 1 && srot[3] == 4, "rotate right")
 
     // min / max / minMax / clamp
     mm := minMax(s)
