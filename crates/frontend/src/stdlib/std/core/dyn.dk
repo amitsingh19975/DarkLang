@@ -168,6 +168,18 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     @borrows(self)
     @semantics(assume_shareable)
     assumeShareable :: fn(self) -> Self = self
+
+    /// This handle, taken to live forever (`Static`): what it views will not be freed while any detached task or thread uses it.
+    ///
+    /// Unlike [`Dyn.assumeShareable`], the type's `Send + Sync` requirement is still checked.
+    ///
+    /// > [!SAFETY]
+    /// > The caller promises the backing memory outlives every task or thread given this handle.
+    @inline(.always)
+    @unsafe
+    @borrows(self)
+    @semantics(lives_forever)
+    assumeStatic :: fn(self) -> Self = self
 }
 
 extend Dyn($Tr): Debug {

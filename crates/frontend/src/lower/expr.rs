@@ -3724,7 +3724,7 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline]
-    fn set_drop_flag(&self, b: &mut Builder, target: DropTarget, alive: bool) {
+    pub(super) fn set_drop_flag(&self, b: &mut Builder, target: DropTarget, alive: bool) {
         if let Some(&flag) = self.drop_flags.get(&target)
             && !b.is_terminated()
         {
@@ -6405,7 +6405,7 @@ impl<'a> FnCx<'a> {
                 let core = self.core;
                 let closure = &core.closures[closure_idx as usize];
                 let heap = closure_on_heap(closure);
-                let owns = heap || self.closure_drop_hook(lw, at, closure)?.is_some();
+                let owns = !closure.called_once && (heap || self.closure_drop_hook(lw, at, closure)?.is_some());
                 let header = self.env_header(b, at, owns.then(|| format!("{cl_sym}$drop")))?;
                 let env_struct_ty = self.env_ir_type(ptr_ty, &env_tys);
                 env_vals.insert(0, header);
@@ -6476,7 +6476,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// What an environment starts with: the function that drops what it owns, or null.
-    fn env_header(&mut self, b: &mut Builder, at: NodeId, hook: Option<String>) -> Result<Value, String> {
+    pub(super) fn env_header(&mut self, b: &mut Builder, at: NodeId, hook: Option<String>) -> Result<Value, String> {
         let ptr_ty = b.ptr();
         let made = match hook {
             Some(sym) => {
@@ -7219,6 +7219,7 @@ pub(super) fn ir_only(t: &crate::syntax::Tree, body: NodeId) -> bool {
 /// Whether the environment of `closure` is on the heap: it owns all it captures, so it may outlive the function that made it.
 pub(super) fn closure_on_heap(closure: &crate::desugar::core::ClosureBody) -> bool {
     closure.owned
+        && closure.escapes
         && !closure.is_thin
         && !closure.contextless
         && !closure.captures.is_empty()

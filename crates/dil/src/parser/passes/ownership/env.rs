@@ -1,7 +1,7 @@
 use super::*;
 
 /// Where a value was written: the order the holders of a loan are looked at in.
-pub(super) fn module_value_order(
+pub(in crate::parser::passes) fn module_value_order(
     module: &Module,
     v: ValueId,
 ) -> crate::parser::ir::loc::TokenSpanIndex {
@@ -9,12 +9,14 @@ pub(super) fn module_value_order(
 }
 
 /// A use of memory: through which operand, of which part of which root.
-pub(super) struct Access {
-    pub(super) value: ValueId,
-    pub(super) index: usize,
-    pub(super) place: (ValueId, Path),
-    pub(super) exclusive: bool,
-    pub(super) what: &'static str,
+pub(in crate::parser::passes) struct Access {
+    pub(in crate::parser::passes) value: ValueId,
+    pub(in crate::parser::passes) index: usize,
+    pub(in crate::parser::passes) place: (ValueId, Path),
+    pub(in crate::parser::passes) exclusive: bool,
+    /// Whether this access ends the place (drop, move, free, region end, reset).
+    pub(in crate::parser::passes) ends: bool,
+    pub(in crate::parser::passes) what: &'static str,
 }
 
 /// What running the blocks of a region found.
@@ -26,7 +28,7 @@ pub(super) struct CfgRun {
 }
 
 /// Whether an op ends a region by handing control and values to the op that owns it.
-pub(super) fn is_region_exit(name: &str) -> bool {
+pub(in crate::parser::passes) fn is_region_exit(name: &str) -> bool {
     matches!(
         name,
         "scf.yield"
@@ -40,7 +42,7 @@ pub(super) fn is_region_exit(name: &str) -> bool {
 }
 
 /// The loans each memory holds before each op.
-pub(super) type HoldingAt = AHashMap<OpId, AHashMap<ValueId, Vec<Loan>>>;
+pub(in crate::parser::passes) type HoldingAt = AHashMap<OpId, AHashMap<ValueId, Vec<Loan>>>;
 
 pub(super) struct Env<'a, 'b> {
     pub(super) checks: &'b Checks<'a>,
@@ -1148,6 +1150,7 @@ impl Env<'_, '_> {
                         root,
                         path,
                         exclusive: k == Kind::Exclusive,
+                        ends_only: false,
                     }]
                 }
                 _ => Vec::new(),

@@ -3,7 +3,7 @@
 //!
 //! A function that says `@semantics(spawns_thread)` starts a thread: its thread code is what the functions it takes the address of
 //! (`func.constant`, the entry given to the C library) reach. The thread is handed the context, so it uses `context.allocator` or
-//! `context.tempAllocator` when something there reads that handle from a context. Anything that cannot be followed (an indirect or `Dyn`
+//! `context.temp` when something there reads that handle from a context. Anything that cannot be followed (an indirect or `Dyn`
 //! call that is given the context, a body that is not here) counts as using both. A function that says `@semantics(no_allocator)` is not
 //! looked into: its author promises it uses neither.
 
@@ -260,15 +260,15 @@ impl<'a> Threads<'a> {
         thread
     }
 
-    /// Whether `f` starts a thread or a task.
+    /// Whether `f` starts a thread, a task, or a detached task.
     pub(crate) fn spawns(&self, f: OpId) -> bool {
-        self.says(f, "spawns_thread") || self.says(f, "spawns_task")
+        self.says(f, "spawns_thread") || self.says(f, "spawns_task") || self.says(f, "spawns_detached")
     }
 
     /// The functions the code started by the call `call` of `spawn` begins in. A thread's are the library's own; a task's is
     /// the function the call hands over.
     pub(crate) fn entries(&self, call: OpId, spawn: OpId) -> Vec<OpId> {
-        if !self.says(spawn, "spawns_task") {
+        if !self.says(spawn, "spawns_task") && !self.says(spawn, "spawns_detached") {
             return self.thread_entries(spawn);
         }
         self.handed(call)

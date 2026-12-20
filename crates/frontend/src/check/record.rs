@@ -1268,6 +1268,14 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         match t.kind(n) {
             K::Paren => self.place_in(t.child(n, 0), ctx),
+            K::WithMode
+                if self
+                    .arg_mode_marker(n)
+                    .is_some_and(|(m, _)| matches!(m, super::expr::CallArgMarker::Inout))
+                    && self.in_closure_body(n) =>
+            {
+                self.place_in(t.child(n, 0), ctx)
+            }
             K::Name => {
                 let id = self.tokens.get_identifier(t.token(n).expect("a name"));
                 if let Some(decl) = t.local(id, n) {

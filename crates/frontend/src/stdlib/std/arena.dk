@@ -7,7 +7,7 @@
 //! ```dark ignore
 //! use std.arena.{ tempAllocator, tempScope, tempReset }
 //!
-//! context.tempAllocator = tempAllocator()
+//! context.temp = tempAllocator()
 //! sum := tempScope {
 //!     v := Vec(i64).new()
 //!     v.push(10i64)
@@ -424,12 +424,12 @@ extend FixedBufferArena: TempAllocator {}
 
 /// Returns a borrowed `Dyn(TempAllocator)` backed by the calling thread's default bump scratch arena.
 ///
-/// This is the same allocator installed in `Context.default().tempAllocator`.
+/// This is the same allocator installed in `Context.default().temp`.
 @inline
 tempAllocator :: fn() -> Dyn(TempAllocator) = defaultTemp.asDyn(TempAllocator)
 
-/// Resets `context.tempAllocator` in O(1), retaining chunks for reuse.
+/// Resets `context.temp` in O(1), retaining chunks for reuse.
 @inline
 tempReset :: fn() {
-    context.tempAllocator.reset()
+    context.temp.reset()
 }

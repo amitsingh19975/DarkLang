@@ -188,8 +188,329 @@ fn run(
         posts: d.posts.into_boxed_slice(),
         root,
     };
+    mark_closure_escapes(s, &mut body);
     drops::insert_last_use_drops(s, &mut body, &owned_targets, &drop_facts);
     Ok(body)
+}
+
+/// Determines which [`ClosureBody`]s in `body` may escape their defining function.
+/// A closure that is only called locally or passed to `in`/`inout` parameters of direct calls
+/// does not escape (`escapes = false`) and keeps its environment on the stack with zero heap allocation.
+pub(super) fn mark_closure_escapes(s: &Session, body: &mut Body) {
+    if body.closures.is_empty() {
+        return;
+    }
+    let n_cl = body.closures.len();
+    let mut escapes = vec![false; n_cl];
+    let mut local_to_cl: dark_lang_adt::map::FastMap<LocalId, usize> = dark_lang_adt::map::FastMap::default();
+
+    let unwrap_block = |mut id: CoreId| -> CoreId {
+        while let Kind::Block { value: Some(v), .. } = body.nodes[id.0 as usize].kind {
+            id = v;
+        }
+        id
+    };
+
+    // Pass 1: map non-reassigned locals initialized directly from a `MakeClosure`.
+    for node in &body.nodes {
+        if let Kind::Let { local, value } = node.kind {
+            let v = unwrap_block(value);
+            if let Kind::MakeClosure { closure, .. } = body.nodes[v.0 as usize].kind {
+                let ci = closure as usize;
+                if body.locals[local.0 as usize].assigned {
+                    escapes[ci] = true;
+                } else {
+                    local_to_cl.insert(local, ci);
+                }
+            }
+        }
+    }
+
+    let mark_core = |id: CoreId, escapes: &mut [bool]| {
+        let v = unwrap_block(id);
+        match body.nodes[v.0 as usize].kind {
+            Kind::MakeClosure { closure, .. } => escapes[closure as usize] = true,
+            Kind::Local(l) => {
+                if let Some(&ci) = local_to_cl.get(&l) {
+                    escapes[ci] = true;
+                }
+            }
+            _ => {}
+        }
+    };
+    let mark_arg = |a: &Arg, escapes: &mut [bool]| match *a {
+        Arg::Value(v) => mark_core(v, escapes),
+        Arg::Place(p) => {
+            if let Root::Local(l) = p.root
+                && let Some(&ci) = local_to_cl.get(&l)
+            {
+                escapes[ci] = true;
+            }
+        }
+        _ => {}
+    };
+
+    // Pass 2: mark any closure used in an escaping position.
+    mark_core(body.root, &mut escapes);
+    for idx in 0..body.nodes.len() {
+        match &body.nodes[idx].kind {
+            Kind::Let { local, value } => {
+                let v = unwrap_block(*value);
+                if matches!(body.nodes[v.0 as usize].kind, Kind::Local(src) if src != *local) {
+                    mark_core(v, &mut escapes);
+                }
+            }
+            Kind::IndirectCall { args, .. } => {
+                for a in body.args(*args) {
+                    mark_arg(a, &mut escapes);
+                }
+            }
+            Kind::Call { f, args, .. } => {
+                let run_modes: Option<SmallVec<[(Mode, bool); 8]>> =
+                    match s.entities.header(*f) {
+                        Some(Header::Function(h)) => Some(
+                            h.params
+                                .iter()
+                                .filter(|p| matches!(p.kind, crate::types::header::ParamKind::Run))
+                                .map(|p| (p.mode, p.mode_binder.is_some() || p.variadic.is_some()))
+                                .collect(),
+                        ),
+                        _ => None,
+                    };
+                let mut run_i = 0usize;
+                for a in body.args(*args) {
+                    if !matches!(a, Arg::Value(_) | Arg::Place(_)) {
+                        continue;
+                    }
+                    let non_escaping_param = run_modes.as_ref().and_then(|ms| ms.get(run_i)).is_some_and(
+                        |&(mode, dynamic)| {
+                            !dynamic && matches!(mode, Mode::Default | Mode::In | Mode::Inout)
+                        },
+                    );
+                    run_i += 1;
+                    if !non_escaping_param {
+                        mark_arg(a, &mut escapes);
+                    }
+                }
+            }
+            Kind::Block { .. }
+            | Kind::Drop { .. }
+            | Kind::MarkMoved(_)
+            | Kind::IfAlive { .. }
+            | Kind::Local(_)
+            | Kind::Param(_)
+            | Kind::Global(_)
+            | Kind::Unit
+            | Kind::Int(_)
+            | Kind::BigInt(_)
+            | Kind::Real(_)
+            | Kind::Bool(_)
+            | Kind::Const(_)
+            | Kind::Bytes(_)
+            | Kind::Unreachable
+            | Kind::Continue(_) => {}
+            Kind::Return(Some(v)) | Kind::Yield(Some(v)) | Kind::Break { value: Some(v), .. } => {
+                mark_core(*v, &mut escapes);
+            }
+            Kind::Assign { value, .. } => mark_core(*value, &mut escapes),
+            Kind::Struct(items)
+            | Kind::Tuple(items)
+            | Kind::Array(items)
+            | Kind::Variant { payload: items, .. } => {
+                for &it in body.items(*items) {
+                    mark_core(it, &mut escapes);
+                }
+            }
+            Kind::Union { value, .. }
+            | Kind::Field { base: value, .. }
+            | Kind::Element { base: value, .. }
+            | Kind::ArrayElem { base: value, .. }
+            | Kind::Payload { value, .. }
+            | Kind::AddrOf(value)
+            | Kind::Deref(value)
+            | Kind::KeyPathSet { value, .. } => mark_core(*value, &mut escapes),
+            Kind::If { then, otherwise, .. } => {
+                mark_core(*then, &mut escapes);
+                if let Some(els) = otherwise {
+                    mark_core(*els, &mut escapes);
+                }
+            }
+            Kind::Scope { body: inner, .. } => mark_core(*inner, &mut escapes),
+            Kind::MakeClosure { captures, .. } | Kind::CallClosure { args: captures, .. } => {
+                for a in body.args(*captures) {
+                    mark_arg(a, &mut escapes);
+                }
+            }
+            Kind::DynCall { receiver, args, .. } => {
+                mark_core(*receiver, &mut escapes);
+                for a in body.args(*args) {
+                    mark_arg(a, &mut escapes);
+                }
+            }
+            Kind::MakeDyn { source, .. } => match source {
+                core::DynSource::Value(v) => mark_core(*v, &mut escapes),
+                core::DynSource::Place(p) => {
+                    if let Root::Local(l) = p.root
+                        && let Some(&ci) = local_to_cl.get(&l)
+                    {
+                        escapes[ci] = true;
+                    }
+                }
+            },
+            Kind::Ir { values, .. } => {
+                for &(_, v) in values.iter() {
+                    mark_core(v, &mut escapes);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for (cl, esc) in body.closures.iter_mut().zip(escapes.iter().copied()) {
+        cl.escapes = esc;
+    }
+
+    // Pass 3: if a non-escaping closure bound to a local is called unconditionally exactly once
+    // on every path, drop its by-value captures at last use inside its own body so the closure
+    // needs no `$drop` hook or `drop_glue` call.
+    fn has_early_exit_or_branch(body: &Body, id: CoreId) -> bool {
+        match &body.nodes[id.0 as usize].kind {
+            Kind::Return(_)
+            | Kind::Break { .. }
+            | Kind::Continue(_)
+            | Kind::Unreachable
+            | Kind::If { .. }
+            | Kind::While { .. }
+            | Kind::Counted { .. }
+            | Kind::Parallel(_)
+            | Kind::Scope { .. }
+            | Kind::IfAlive { .. }
+            | Kind::Yield(_) => true,
+            Kind::Block { stmts, value } => {
+                body.items(*stmts).iter().any(|&s| has_early_exit_or_branch(body, s))
+                    || value.is_some_and(|v| has_early_exit_or_branch(body, v))
+            }
+            Kind::Let { value, .. } | Kind::Assign { value, .. } => has_early_exit_or_branch(body, *value),
+            Kind::Call { args, .. } | Kind::IndirectCall { args, .. } => body.args(*args).iter().any(|a| match a {
+                Arg::Value(v) => has_early_exit_or_branch(body, *v),
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
+    fn evaluates_unconditionally(body: &Body, id: CoreId, target: CoreId) -> bool {
+        if id == target {
+            return true;
+        }
+        match &body.nodes[id.0 as usize].kind {
+            Kind::Let { value, .. }
+            | Kind::Assign { value, .. }
+            | Kind::Return(Some(value))
+            | Kind::Union { value, .. }
+            | Kind::Field { base: value, .. }
+            | Kind::Element { base: value, .. }
+            | Kind::ArrayElem { base: value, .. }
+            | Kind::Payload { value, .. }
+            | Kind::Deref(value)
+            | Kind::AddrOf(value)
+            | Kind::Not(value) => evaluates_unconditionally(body, *value, target),
+            Kind::Struct(items) | Kind::Tuple(items) | Kind::Array(items) | Kind::Variant { payload: items, .. } => {
+                body.items(*items).iter().any(|&it| evaluates_unconditionally(body, it, target))
+            }
+            Kind::Call { args, .. } | Kind::MakeClosure { captures: args, .. } => body.args(*args).iter().any(|a| match a {
+                Arg::Value(v) => evaluates_unconditionally(body, *v, target),
+                _ => false,
+            }),
+            Kind::IndirectCall { callee, args, .. } => {
+                evaluates_unconditionally(body, *callee, target)
+                    || body.args(*args).iter().any(|a| match a {
+                        Arg::Value(v) => evaluates_unconditionally(body, *v, target),
+                        _ => false,
+                    })
+            }
+            Kind::Block { stmts, value } => {
+                for &st in body.items(*stmts) {
+                    if evaluates_unconditionally(body, st, target) {
+                        return true;
+                    }
+                    if has_early_exit_or_branch(body, st) {
+                        return false;
+                    }
+                }
+                value.is_some_and(|v| evaluates_unconditionally(body, v, target))
+            }
+            _ => false,
+        }
+    }
+
+    let mut called_once_cls: SmallVec<[usize; 4]> = SmallVec::new();
+    for (&local, &ci) in &local_to_cl {
+        if escapes[ci]
+            || body.closures[ci].is_thin
+            || !body.closures[ci].captures.iter().any(|c| !c.by_ref)
+        {
+            continue;
+        }
+        // Must have exactly one `Kind::Local(local)` reference in the entire body, used as `IndirectCall.callee`.
+        let mut use_node: Option<CoreId> = None;
+        let mut multiple = false;
+        for (idx, node) in body.nodes.iter().enumerate() {
+            if matches!(node.kind, Kind::Local(l) if l == local) {
+                if use_node.is_some() {
+                    multiple = true;
+                    break;
+                }
+                use_node = Some(CoreId(idx as u32));
+            }
+        }
+        if multiple {
+            continue;
+        }
+        let Some(use_id) = use_node else { continue };
+        let call_id = body.nodes.iter().enumerate().find_map(|(idx, node)| {
+            matches!(node.kind, Kind::IndirectCall { callee, .. } if callee == use_id).then_some(CoreId(idx as u32))
+        });
+        let Some(call_id) = call_id else { continue };
+
+        // Find the `Kind::Block` containing `Let { local, .. }` and check that `call_id` runs unconditionally after it.
+        let guaranteed = body.nodes.iter().any(|node| {
+            let Kind::Block { stmts, value } = node.kind else { return false };
+            let list = body.items(stmts);
+            let Some(pos) = list
+                .iter()
+                .position(|&st| matches!(body.nodes[st.0 as usize].kind, Kind::Let { local: l, .. } if l == local))
+            else {
+                return false;
+            };
+            for &st in &list[pos + 1..] {
+                if evaluates_unconditionally(body, st, call_id) {
+                    return true;
+                }
+                if has_early_exit_or_branch(body, st) {
+                    return false;
+                }
+            }
+            value.is_some_and(|v| evaluates_unconditionally(body, v, call_id))
+        });
+        if guaranteed {
+            called_once_cls.push(ci);
+        }
+    }
+
+    for ci in called_once_cls {
+        let cl = &mut body.closures[ci];
+        cl.called_once = true;
+        if !cl.consumes_captures {
+            let cap_targets: SmallVec<[(DropTarget, TypeId); 4]> = cl
+                .captures
+                .iter()
+                .filter(|c| !c.by_ref)
+                .map(|c| (DropTarget::Local(c.local), c.ty))
+                .collect();
+            drops::insert_last_use_drops(s, &mut cl.body, &cap_targets, &drops::DropFacts::default());
+        }
+    }
 }
 
 /// A loop or a labeled block being desugared: what `break` and `continue` find.
@@ -300,6 +621,8 @@ pub(super) struct OuterSource {
     pub(super) ty: TypeId,
     /// True when the outer binding is addressable (`Local` or `inout`/`out` `Param`).
     pub(super) addressable: bool,
+    /// True when the outer binding may be mutated inside the closure or after the closure is created.
+    pub(super) written: bool,
 }
 
 /// Per-closure desugaring state active while desugaring a lambda-lifted [`ClosureBody`].
@@ -311,6 +634,12 @@ pub(super) struct ClosureState {
     pub(super) param_decls: SmallVec<[(NodeId, u16, TypeId); 4]>,
     /// Outer bindings visible from the enclosing function / outer closures.
     pub(super) available_outer: SmallVec<[OuterSource; 16]>,
+    /// Outer bindings explicitly forced to by-ref via body shorthands (`in v` / `inout v`).
+    pub(super) forced_by_ref: SmallVec<[OuterKey; 4]>,
+    /// `K::Var` statements (`a := v.clone()`) bubbled up to owned init-captures.
+    pub(super) bubbled_vars: SmallVec<[NodeId; 4]>,
+    /// Standalone `v.clone()` call nodes bubbled up to owned init-captures: `(call_node, cap_local, ty)`.
+    pub(super) bubbled_clones: SmallVec<[(NodeId, LocalId, TypeId); 4]>,
     /// Captured outer bindings accumulated on demand during closure body desugaring.
     pub(super) captures: Vec<(OuterKey, ClosureCapture)>,
 }
@@ -507,10 +836,14 @@ impl<'a> Desugarer<'a> {
             return Some((cap.local, cap.ty, cap.by_ref));
         }
         let src = state.available_outer.iter().find(|s| s.key == key).copied()?;
-        let escape_copy_val = state.escape_copy
-            && crate::types::header::is_copy(self.s, src.ty)
+        let forced = state.forced_by_ref.contains(&key);
+        let can_copy = crate::types::header::is_copy(self.s, src.ty)
             && !crate::types::header::is_pinned(self.s, src.ty);
-        let by_ref = !state.is_move && !escape_copy_val && src.addressable;
+        let small_copy = can_copy
+            && !src.written
+            && !crate::lower::types::type_pass_by_ptr_with(self.s, self.stages, src.ty, false);
+        let copy_val = (state.escape_copy && can_copy) || small_copy;
+        let by_ref = (forced || (!state.is_move && !copy_val)) && src.addressable;
         let slot_ty = if by_ref {
             self.s.types.intern(Type::Ptr { pointee: src.ty })
         } else {
@@ -534,11 +867,11 @@ impl<'a> Desugarer<'a> {
             }
         };
         for &(sc, decl, _, elem_ty) in &self.ref_locals {
-            push_unique(OuterSource { key: OuterKey::Local(sc, decl), ty: elem_ty, addressable: true });
+            push_unique(OuterSource { key: OuterKey::Local(sc, decl), ty: elem_ty, addressable: true, written: false });
         }
         for &(sc, decl, l) in &self.local_of {
             let ty = self.locals[l.0 as usize].ty;
-            push_unique(OuterSource { key: OuterKey::Local(sc, decl), ty, addressable: true });
+            push_unique(OuterSource { key: OuterKey::Local(sc, decl), ty, addressable: true, written: false });
         }
         if let Some(cs) = &self.closure_state {
             for &(decl, _, ty) in &cs.param_decls {
@@ -546,6 +879,7 @@ impl<'a> Desugarer<'a> {
                     key: OuterKey::Local(self.current_scope, decl),
                     ty,
                     addressable: false,
+                    written: false,
                 });
                 if let Some(caller) = self.quote_frames.first()
                     && caller.scope != self.current_scope
@@ -554,6 +888,7 @@ impl<'a> Desugarer<'a> {
                         key: OuterKey::Local(caller.scope, decl),
                         ty,
                         addressable: false,
+                        written: false,
                     });
                 }
             }
@@ -566,7 +901,7 @@ impl<'a> Desugarer<'a> {
                     continue;
                 }
                 let addressable = matches!(p.mode, Mode::Inout | Mode::Out) || p.mode_binder.is_some();
-                push_unique(OuterSource { key: OuterKey::Param(i as u16), ty: p.ty, addressable });
+                push_unique(OuterSource { key: OuterKey::Param(i as u16), ty: p.ty, addressable, written: false });
             }
         }
         out
@@ -899,7 +1234,7 @@ impl<'a> Desugarer<'a> {
             return Ok(body_ty);
         }
         let t = match self.tree.kind(n) {
-            K::Paren => return self.ty(self.tree.child(n, 0)),
+            K::Paren | K::WithMode => return self.ty(self.tree.child(n, 0)),
             K::Name => match self.side.res(n) {
                 Resolution::Local(decl) => {
                     if self.side.contains(decl) {
@@ -1572,6 +1907,9 @@ impl<'a> Desugarer<'a> {
         }
         match t.kind(n) {
             K::Var => {
+                if self.closure_state.as_ref().is_some_and(|cs| cs.bubbled_vars.contains(&n)) {
+                    return Ok(self.node(Kind::Unit, unit, n));
+                }
                 if self.side.static_local(n).is_some() {
                     // Function-local `@static` / `@threadLocal`: initialized in static `.data`/`.tbss`, no stack local.
                     return Ok(self.node(Kind::Unit, unit, n));
@@ -1904,7 +2242,24 @@ impl<'a> Desugarer<'a> {
         let mut deref_root: Option<(CoreId, TypeId)> = None;
         loop {
             match self.tree.kind(cur) {
-                K::Paren => cur = self.tree.child(cur, 0),
+                K::Paren | K::WithMode => cur = self.tree.child(cur, 0),
+                K::Call
+                    if self
+                        .closure_state
+                        .as_ref()
+                        .is_some_and(|cs| cs.bubbled_clones.iter().any(|&(c, _, _)| c == cur)) =>
+                {
+                    let &(_, l, ty) = self
+                        .closure_state
+                        .as_ref()
+                        .unwrap()
+                        .bubbled_clones
+                        .iter()
+                        .find(|&&(c, _, _)| c == cur)
+                        .unwrap();
+                    let range = self.push_fields(&fields);
+                    return Ok(Place { root: Root::Local(l), fields: range, ty });
+                }
                 K::Member => {
                     let name = self
                         .ident(self.tree.child(cur, 1))
@@ -2091,7 +2446,24 @@ impl<'a> Desugarer<'a> {
         let mut deref_root: Option<(CoreId, TypeId)> = None;
         loop {
             match self.tree.kind(cur) {
-                K::Paren => cur = self.tree.child(cur, 0),
+                K::Paren | K::WithMode => cur = self.tree.child(cur, 0),
+                K::Call
+                    if self
+                        .closure_state
+                        .as_ref()
+                        .is_some_and(|cs| cs.bubbled_clones.iter().any(|&(c, _, _)| c == cur)) =>
+                {
+                    let &(_, l, ty) = self
+                        .closure_state
+                        .as_ref()
+                        .unwrap()
+                        .bubbled_clones
+                        .iter()
+                        .find(|&&(c, _, _)| c == cur)
+                        .unwrap();
+                    let range = self.push_fields(&fields);
+                    return Some(Place { root: Root::Local(l), fields: range, ty });
+                }
                 K::Member => {
                     let name = self.ident(self.tree.child(cur, 1))?;
                     fields.push(name);

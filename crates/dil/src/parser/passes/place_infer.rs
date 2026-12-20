@@ -765,6 +765,18 @@ impl Inferred {
     pub(crate) fn takes_in_child(&self, f: OpId, i: usize) -> bool {
         self.functions.get(&f).is_some_and(|e| e.iter().any(|(n, x)| n.root == Root::Param(i) && x.0 & CHILD != 0))
     }
+
+    /// Whether `f` ends (resets, rewinds, drops) what its parameter `i` is or holds.
+    pub(crate) fn ends(&self, f: OpId, i: usize) -> bool {
+        self.functions.get(&f).is_some_and(|e| e.iter().any(|(n, x)| n.root == Root::Param(i) && x.0 & END != 0))
+    }
+
+    /// Whether `f` takes from an allocator held inside parameter `i` (i.e. may grow/reallocate the container).
+    pub(crate) fn reallocates(&self, f: OpId, i: usize) -> bool {
+        self.functions
+            .get(&f)
+            .is_some_and(|e| e.iter().any(|(n, x)| n.root == Root::Param(i) && !n.path.is_empty() && x.0 & TAKE != 0))
+    }
 }
 
 pub(crate) fn infer(module: &Module, ctx: &Context) -> Inferred {
@@ -1130,7 +1142,7 @@ func.func private @reads(%vec: !llvm.ptr) {
     /// there first, so what `@uses` takes under it is that one's.
     #[test]
     fn the_allocators_of_the_context_are_places_of_their_own() {
-        let context = "struct<allocator: struct<data: !llvm.ptr, vtable: !llvm.ptr>, tempAllocator: struct<data: !llvm.ptr, vtable: !llvm.ptr>, n: i64>";
+        let context = "struct<allocator: struct<data: !llvm.ptr, vtable: !llvm.ptr>, temp: struct<data: !llvm.ptr, vtable: !llvm.ptr>, n: i64>";
         let text = "func.func private @grab(%self: !llvm.ptr) attributes {semantics = \"takes_from_self\"} {
   func.return
 }

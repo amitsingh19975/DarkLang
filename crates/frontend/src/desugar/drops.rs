@@ -144,7 +144,13 @@ pub(super) fn owns_nothing(s: &Session, nodes: &[Node], closures: &[ClosureBody]
     }
     let Kind::MakeClosure { closure, .. } = nodes[value.0 as usize].kind else { return false };
     let closure = &closures[closure as usize];
-    let on_heap = closure.owned && !closure.captures.is_empty() && closure.captures.iter().all(|c| !c.by_ref);
+    if closure.called_once {
+        return true;
+    }
+    let on_heap = closure.owned
+        && closure.escapes
+        && !closure.captures.is_empty()
+        && closure.captures.iter().all(|c| !c.by_ref);
     !on_heap && closure.captures.iter().all(|c| c.by_ref || crate::types::header::is_copy(s, c.ty))
 }
 
@@ -2063,20 +2069,23 @@ impl<'a> DropPass<'a> {
             Kind::Block { stmts: stmt_range, value } => {
                 let orig_stmts: SmallVec<[CoreId; 8]> = self.body.items(stmt_range).iter().copied().collect();
 
-                // Any address-escaped target declared in this block stays pinned until block exit.
+                // Locals declared inside this block cannot live past the end of the block, even if
+                // flow-insensitive borrow deps link them to an outer variable (e.g. `f = { v.len() }`).
+                let mut block_locals = TargetSet::empty(self.n);
                 let mut pinned_here = TargetSet::empty(self.n);
-                if !self.pinned.is_empty() {
-                    for &st in &orig_stmts {
-                        if let Kind::Let { local, .. } = self.body.node(st).kind
-                            && let Some(idx) = self.local_idx(local)
-                            && self.pinned.contains(idx)
-                        {
+                for &st in &orig_stmts {
+                    if let Kind::Let { local, .. } = self.body.node(st).kind
+                        && let Some(idx) = self.local_idx(local)
+                    {
+                        block_locals.insert(idx);
+                        if self.pinned.contains(idx) {
                             pinned_here.insert(idx);
                         }
                     }
                 }
-                let pinned_dying = pinned_here.diff(live_after);
-                let mut live = live_after.union(&pinned_dying);
+                let live_after_block = live_after.diff(&block_locals);
+                let pinned_dying = pinned_here.diff(&live_after_block);
+                let mut live = live_after_block.union(&pinned_dying);
                 let pinned_outer = self.pinned_open.clone();
                 for &st in &orig_stmts {
                     if let Kind::Let { local, .. } = self.body.node(st).kind

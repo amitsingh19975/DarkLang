@@ -51,7 +51,7 @@ use std.allocator.{ Allocator, TempAllocator, Region }
 
 // `tempScope` without `scoped`: the loan alone decides what may come out
 myScope :: fn(body: inout fn() -> $R) -> R {
-    region := context.tempAllocator.child()
+    region := context.temp.child()
     context.allocator = region.asDyn(Allocator)
     return body()
 }
@@ -241,7 +241,7 @@ use std.context.{ context }
 use std.io.{ println }
 
 main :: fn() -> i32 {
-    context.allocator = context.tempAllocator
+    context.allocator = context.temp
     v := Vec(i64).new()
     v.push(42)
     %BODY%
@@ -252,10 +252,10 @@ main :: fn() -> i32 {
 #[test]
 fn what_was_made_in_scratch_memory_cannot_be_used_after_it_is_reset() {
     let run = |body: &str| dark(&SCRATCH.replace("%BODY%", body));
-    let refused = run("context.tempAllocator.reset()\n    println(f\"{v[0]}\")");
+    let refused = run("context.temp.reset()\n    println(f\"{v[0]}\")");
     assert!(refused.contains("E176"), "{refused}");
     // what is made after the context was given the heap again holds nothing of the scratch allocator
-    let fine = run("context.allocator = heap.asDyn(Allocator)\n    out := Vec(i64).new()\n    out.push(v[0])\n    context.tempAllocator.reset()\n    println(f\"{out[0]}\")");
+    let fine = run("context.allocator = heap.asDyn(Allocator)\n    out := Vec(i64).new()\n    out.push(v[0])\n    context.temp.reset()\n    println(f\"{out[0]}\")");
     assert!(fine.starts_with("42\n"), "{fine}");
 }
 
@@ -269,7 +269,7 @@ use std.io.{ println }
 async :: use std.async
 
 make :: fn() -> Vec(i64) {
-    context.allocator = context.tempAllocator
+    context.allocator = context.temp
     v := Vec(i64).new()
     v.push(42)
     return v
@@ -286,7 +286,7 @@ main :: fn() -> i32 {
 fn a_result_made_in_scratch_memory_is_followed_to_the_caller() {
     let run = |body: &str| dark(&HELPERS.replace("%BODY%", body));
     for call in ["make()", "wrap()", "g()"] {
-        let body = format!("g: fn() -> Vec(i64) = make\n    r := {call}\n    context.tempAllocator.reset()\n    println(f\"{{r[0]}}\")");
+        let body = format!("g: fn() -> Vec(i64) = make\n    r := {call}\n    context.temp.reset()\n    println(f\"{{r[0]}}\")");
         let refused = run(&body);
         assert!(refused.contains("E176"), "{call}: {refused}");
     }
@@ -300,7 +300,7 @@ fn a_result_made_in_scratch_memory_is_followed_to_the_caller() {
 fn async_code_is_loan_checked() {
     let refused = dark(&HELPERS.replace(
         "%BODY%",
-        "async.run {\n        r := make()\n        async.yieldNow()\n        context.tempAllocator.reset()\n        println(f\"{r[0]}\")\n    }",
+        "async.run {\n        r := make()\n        async.yieldNow()\n        context.temp.reset()\n        println(f\"{r[0]}\")\n    }",
     ));
     assert!(refused.contains("E176"), "{refused}");
 }
@@ -376,7 +376,7 @@ main :: fn() -> i32 {
 }
 ";
 
-const OPEN: &str = "r := context.tempAllocator.child()\n    context.allocator = r.asDyn(Allocator)\n    v := Vec(i64).new()\n    v.push(42)";
+const OPEN: &str = "r := context.temp.child()\n    context.allocator = r.asDyn(Allocator)\n    v := Vec(i64).new()\n    v.push(42)";
 
 #[test]
 fn nothing_made_in_a_child_region_leaves_it() {
@@ -389,7 +389,7 @@ fn nothing_made_in_a_child_region_leaves_it() {
         run("", &format!("out := Vec(Vec(i64)).new()\n    {{\n    {OPEN}\n    out.push(v)\n    }}\n    println(f\"{{out[0][0]}}\")")),
         // a raw block borrows the region too
         run(
-            "make :: fn() -> []u8 {\n    r := context.tempAllocator.child()\n    got: Option([]u8) = r.alloc(8usize, Align.of(u8))\n    match got {\n        .some(b) => { return b },\n        .none => { return make() },\n    }\n}",
+            "make :: fn() -> []u8 {\n    r := context.temp.child()\n    got: Option([]u8) = r.alloc(8usize, Align.of(u8))\n    match got {\n        .some(b) => { return b },\n        .none => { return make() },\n    }\n}",
             "println(f\"{make().len()}\")",
         ),
     ];
@@ -401,15 +401,15 @@ fn nothing_made_in_a_child_region_leaves_it() {
 #[test]
 fn while_a_child_region_is_open_its_parent_is_not_taken_from() {
     let run = |make: &str, body: &str| dark(&REGION.replace("%MAKE%", make).replace("%BODY%", body));
-    let older = "context.allocator = context.tempAllocator\n    v := Vec(i64).new()\n    v.push(11)\n    r := context.tempAllocator.child()";
+    let older = "context.allocator = context.temp\n    v := Vec(i64).new()\n    v.push(11)\n    r := context.temp.child()";
     let close = "\n    println(f\"{v[0]}\")\n    _ = r.asDyn(Allocator)";
     let refused = [
         // an older container grows, here or in a helper
         run("", &format!("{older}\n    v.push(12){close}")),
         run("grow :: fn(v: inout Vec(i64)) { v.push(12) }", &format!("{older}\n    grow(&v){close}")),
         // a second child, or a reset
-        run("", &format!("{older}\n    s := context.tempAllocator.child(){close}\n    _ = s")),
-        run("", &format!("{older}\n    context.tempAllocator.reset(){close}")),
+        run("", &format!("{older}\n    s := context.temp.child(){close}\n    _ = s")),
+        run("", &format!("{older}\n    context.temp.reset(){close}")),
     ];
     for out in refused {
         assert!(out.contains("E371"), "{out}");
@@ -426,7 +426,7 @@ fn a_closure_run_in_a_region_does_not_grow_what_is_outside_it() {
         dark(&REGION
             .replace("use std.context.{ context }", "use std.context.{ context, tempScope }")
             .replace("%MAKE%", "grow :: fn(v: inout Vec(i64)) { v.push(12) }")
-            .replace("%BODY%", &format!("context.allocator = context.tempAllocator\n    v := Vec(i64).new()\n    v.push(11)\n    {body}")))
+            .replace("%BODY%", &format!("context.allocator = context.temp\n    v := Vec(i64).new()\n    v.push(11)\n    {body}")))
     };
     let refused = [
         "tempScope { v.push(12) }",
@@ -460,12 +460,12 @@ extend Stack {
 #[test]
 fn growth_needs_no_mark_to_be_seen() {
     let run = |body: &str| dark(&REGION.replace("%MAKE%", OWN_CONTAINER).replace("%BODY%", body));
-    let made = "context.allocator = context.tempAllocator\n    s := Stack.{ alloc = context.allocator, len = 0usize }\n    r := context.tempAllocator.child()";
+    let made = "context.allocator = context.temp\n    s := Stack.{ alloc = context.allocator, len = 0usize }\n    r := context.temp.child()";
     let close = "\n    println(f\"{s.size()}\")\n    _ = r.asDyn(Allocator)";
     let grown = run(&format!("{made}\n    s.add(){close}"));
     assert!(grown.contains("E371"), "{grown}");
     // a raw block taken from the parent is lost at the child's end as well
-    let raw = run(&format!("{made}\n    a := context.tempAllocator\n    got: Option([]u8) = a.alloc(8usize, Align.of(u8), #loc)\n    _ = got{close}"));
+    let raw = run(&format!("{made}\n    a := context.temp\n    got: Option([]u8) = a.alloc(8usize, Align.of(u8), #loc)\n    _ = got{close}"));
     assert!(raw.contains("E371"), "{raw}");
     let fine = run(&format!("{made}{close}"));
     assert!(fine.starts_with("0\n"), "{fine}");
@@ -492,7 +492,7 @@ fn an_allocator_of_ones_own_is_known_to_take() {
     let run = |call: &str| {
         dark(&REGION.replace("%MAKE%", OWN_ALLOCATORS).replace(
             "%BODY%",
-            &format!("context.allocator = context.tempAllocator\n    b := Bump.{{ alloc = context.allocator }}\n    r := context.tempAllocator.child()\n    {call}\n    println(f\"ok\")\n    _ = r.asDyn(Allocator)"),
+            &format!("context.allocator = context.temp\n    b := Bump.{{ alloc = context.allocator }}\n    r := context.temp.child()\n    {call}\n    println(f\"ok\")\n    _ = r.asDyn(Allocator)"),
         ))
     };
     for call in ["_ = b.grab()", "b.more()"] {
@@ -509,7 +509,7 @@ fn a_closure_handed_to_what_opens_a_region_does_not_grow_what_is_outside() {
     let program = |grow: &str| {
         REGION
             .replace("%MAKE%", "use std.context.{ tempScope }\nrun2 :: fn(f: inout fn()) {\n    tempScope {\n        f()\n    }\n}\n")
-            .replace("%BODY%", &format!("context.allocator = context.tempAllocator\n    v := Vec(i64).new()\n    f := fn() {{ {grow} }}\n    run2(inout f)\n    println(f\"{{v.len()}}\")"))
+            .replace("%BODY%", &format!("context.allocator = context.temp\n    v := Vec(i64).new()\n    f := fn() {{ {grow} }}\n    run2(inout f)\n    println(f\"{{v.len()}}\")"))
     };
     let grown = dark(&program("v.push(1i64)"));
     assert!(grown.contains("E371"), "{grown}");

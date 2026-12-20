@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Mode {
+pub(in crate::parser::passes) enum Mode {
     Own,
     Borrow,
     Mut,
@@ -29,7 +29,7 @@ impl Mode {
 
 /// What a value is, for the checks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Kind {
+pub(in crate::parser::passes) enum Kind {
     Owned,
     Borrowed,
     Exclusive,
@@ -70,23 +70,25 @@ impl Kind {
 
 /// The modes of a function's parameters and results.
 #[derive(Default, Clone)]
-pub(super) struct Sig {
-    pub(super) params: Vec<Option<Mode>>,
+pub(in crate::parser::passes) struct Sig {
+    pub(in crate::parser::passes) params: Vec<Option<Mode>>,
     pub(super) results: Vec<Option<Mode>>,
     /// For a result that is a view: the parameters it is a view of (`{borrow, from = [0]}`), when written.
-    pub(super) result_from: Vec<Option<Vec<usize>>>,
+    pub(in crate::parser::passes) result_from: Vec<Option<Vec<usize>>>,
     /// The modes of fields of a struct parameter or result (`{own = ["a"], borrow = ["b"]}`): the
     /// field and its mode. A field not listed has the mode of the whole, if there is one.
     pub(super) param_paths: Vec<Vec<(String, Mode)>>,
     pub(super) result_paths: Vec<Vec<(String, Mode)>>,
     /// The region each parameter is, and the regions each parameter's views are of.
-    pub(super) param_region: Vec<Option<String>>,
+    pub(in crate::parser::passes) param_region: Vec<Option<String>>,
     pub(super) param_holds: Vec<Vec<String>>,
     pub(super) param_holds_paths: Vec<Vec<(String, Vec<String>)>>,
     pub(super) result_holds: Vec<Vec<String>>,
     pub(super) result_holds_paths: Vec<Vec<(String, Vec<String>)>>,
     /// `loans = "keep"` (`@loans(keep)`): the call changes what it is given and loans of it stay valid. A claim the compiler does not check.
     pub(super) keeps_loans: bool,
+    /// `loans = "end"` (`@loans(end)`): the call ends loans of what it is given (e.g. `reset`, `rewind`).
+    pub(super) ends_loans: bool,
     /// `may_overlap = "i,j;..."` (`@contract(may_overlap(a, b))`): parameter pairs the caller may pass aliasing; the body handles it.
     pub(super) may_overlap: Vec<(usize, usize)>,
     /// `no_resize = "i,j"` (`@contract(no_resize(a))`): parameters whose storage the function never moves or frees, so loans of them stay valid.
@@ -120,7 +122,7 @@ impl Sig {
     }
 
     /// Every region parameter `i` holds anything of.
-    pub(super) fn holds_any(&self, i: usize) -> Vec<String> {
+    pub(in crate::parser::passes) fn holds_any(&self, i: usize) -> Vec<String> {
         let mut found: Vec<String> = self.param_holds.get(i).cloned().unwrap_or_default();
         found.extend(
             self.param_holds_paths
@@ -134,7 +136,7 @@ impl Sig {
 
     /// The parameters the leaf `leaf` of result `i` is a view of: those its regions name, else those `from` says,
     /// else (when there are none) all of them.
-    pub(super) fn result_sources(&self, i: usize, leaf: &str) -> Option<Vec<usize>> {
+    pub(in crate::parser::passes) fn result_sources(&self, i: usize, leaf: &str) -> Option<Vec<usize>> {
         let names = holds_for(
             self.result_holds.get(i).map_or(&[], |h| h.as_slice()),
             self.result_holds_paths.get(i).map_or(&[], |h| h.as_slice()),

@@ -2455,6 +2455,7 @@ impl Lowerer {
                     }
                 }
             }
+            let heap = !used_as_some_fn && expr::closure_on_heap(cl);
             let cl_ref = f.define(|b, values| {
                 let mut given = values.iter().copied();
                 fx.params = param_ir_tys.iter().map(|t| t.and_then(|_| given.next())).collect();
@@ -2488,7 +2489,16 @@ impl Lowerer {
                                     .ok_or_else(|| fx.not_yet(cl.at, "closure env field load"))?;
                                 fx.store_local_slot(b, cap_local, loaded);
                             }
+                            if (cl.consumes_captures || cl.called_once) && !cap.by_ref {
+                                fx.set_drop_flag(b, crate::desugar::core::DropTarget::Local(cap_local), true);
+                            }
                             field_idx += 1;
+                        }
+                        if cl.consumes_captures && !cl.called_once && !used_as_some_fn && !cl.is_thin {
+                            // This one-shot body now owns all by-value captures (dropping any unmoved ones
+                            // itself). Swap the env's drop hook so `drop_glue` only frees the heap block.
+                            let next_hook = fx.env_header(b, cl.at, heap.then(|| format!("{cl_sym}$free")))?;
+                            b.op("llvm.store").operand(next_hook).operand(env_ptr).build();
                         }
                     }
                     fx.lower(self, b, source, cl.body.root)
@@ -2559,8 +2569,7 @@ impl Lowerer {
                 }));
             }
             // what drops the values its environment holds: a `fn` value calls it, a `some fn` value is dropped by its type
-            let heap = !used_as_some_fn && expr::closure_on_heap(cl);
-            let hook = if used_as_some_fn || failed.is_some() {
+            let hook = if used_as_some_fn || cl.called_once || failed.is_some() {
                 None
             } else {
                 let held = fx.closure_drop_hook(self, cl.at, cl).map_err(|e| if self.need.is_empty() { FnFail::Fail(e) } else { FnFail::NeedDuringEmit })?;
@@ -2598,6 +2607,29 @@ impl Lowerer {
                     b.ret(&[]);
                     Values::new()
                 }));
+                if cl.consumes_captures && heap {
+                    let mut free_fn = b.func(&format!("{cl_sym}$free"));
+                    free_fn
+                        .private()
+                        .args(&[("env", ptr_ty)])
+                        .returns(&[])
+                        .attr("inline", Attr::unit())
+                        .attr("env_drop", Attr::unit())
+                        .attr("arg_attrs", Attr::List(vec![Attr::dict(vec![("mut", Attr::Unit)])]));
+                    if cl.contextless {
+                        free_fn.attr("contextless", Attr::unit());
+                    }
+                    emitted.push(free_fn.define(|b, values| {
+                        let i8_ty = b.i8();
+                        let bytes = b.memref(&[-1i64], i8_ty);
+                        let len = b.const_index(env_size as i64);
+                        let block = b.op("memref.from_ptr").operand(values[0]).operand(len).result(bytes).build();
+                        let block = block.iter().next().copied().unwrap_or(Value::POISON);
+                        b.op("memref.dealloc").operand(block).attr("unchecked", Attr::unit()).build();
+                        b.ret(&[]);
+                        Values::new()
+                    }));
+                }
             }
             match failed {
                 Some(_) if !self.need.is_empty() => return Err(FnFail::NeedDuringEmit),

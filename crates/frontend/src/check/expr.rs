@@ -104,7 +104,10 @@ impl<'a> Checker<'a> {
                 }
             }
             K::WithMode => {
-                if let Some((marker, _)) = self.arg_mode_marker(n) {
+                if let Some((marker, inner)) = self.arg_mode_marker(n) {
+                    if matches!(marker, CallArgMarker::In | CallArgMarker::Inout) && self.in_closure_body(n) {
+                        return self.value(inner);
+                    }
                     return self.report_mode_outside_call(n, marker);
                 }
                 Err(Visit::Error)
@@ -1864,6 +1867,21 @@ impl<'a> Checker<'a> {
                 _ => return false,
             }
         }
+    }
+
+    /// True if `n` lies inside the body of an enclosing closure (not just the outer function).
+    pub(super) fn in_closure_body(&mut self, n: NodeId) -> bool {
+        let mut cur = n;
+        while let Some(p) = self.parent(cur) {
+            if p.index() >= self.walk.end {
+                break;
+            }
+            if self.is_inline_closure_expr(p) {
+                return true;
+            }
+            cur = p;
+        }
+        false
     }
 
     /// True if `n` is an inline closure literal (`{ ... }`, `{ |x| ... }`, `move { ... }`, `fn(x) = ...`).

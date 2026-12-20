@@ -30,19 +30,32 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     "moved" => "move out of",
                     _ => "use",
                 };
-                // a callee that says it may move or free what it is given (`@semantics(invalidates_views)`): say why it conflicts
-                let invalidates = via.is_some_and(|f| {
-                    dark_lang_dil::parser::rewrite::Matchers::new(cx.module, cx.ctx)
-                        .attr(f, "semantics")
-                        .is_some_and(|a| matches!(a, dark_lang_dil::parser::ir::attr::AttrValue::Str(s, _)
-                            if cx.module.get_string(*s).split(',').any(|w| w == "invalidates_views")))
-                });
+                // a callee that may move or free what it is given (inferred by place_infer, or `@semantics(invalidates_views)`): say why it conflicts
+                let invalidates = *access == "reallocated"
+                    || via.is_some_and(|f| {
+                        dark_lang_dil::parser::rewrite::Matchers::new(cx.module, cx.ctx)
+                            .attr(f, "semantics")
+                            .is_some_and(|a| matches!(a, dark_lang_dil::parser::ir::attr::AttrValue::Str(s, _)
+                                if cx.module.get_string(*s).split(',').any(|w| w == "invalidates_views")))
+                    });
                 // names are styled (`ident`) and the verb and reason stay plain, so a terminal shows what is being talked about
                 match (invalidates, dark_symbol_name(cx, *via)) {
                     (true, Some(callee)) => Mapped {
                         code: Some("E176"),
                         message: diag_msg!(
                             "cannot call " ident(&callee) " on " ident(&target) " because it may reallocate, and "
+                            ident(&target) " is " val(borrowed)
+                        ),
+                        helps: vec![diag_msg!(
+                            "finish using the borrow of " ident(&target) " before " ident(&callee)
+                            ", or borrow again after it"
+                        )],
+                        ..Mapped::default()
+                    },
+                    (false, Some(callee)) => Mapped {
+                        code: Some("E176"),
+                        message: diag_msg!(
+                            "cannot call " ident(&callee) " on " ident(&target) " because "
                             ident(&target) " is " val(borrowed)
                         ),
                         helps: vec![diag_msg!(

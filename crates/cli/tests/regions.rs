@@ -49,7 +49,7 @@ main :: fn() -> i32 {
 }
 "#;
 
-const SHARED: &str = "context.tempAllocator = arena.asDyn(TempAllocator)";
+const SHARED: &str = "context.temp = arena.asDyn(TempAllocator)";
 
 /// The body of `async.run`: `before`, then `tasks` inside a scope, then `after`.
 fn run(before: &str, tasks: &str, after: &str) -> String {
@@ -69,7 +69,7 @@ fn each(cases: &[(String, &str)]) {
 
 #[test]
 fn a_task_resets_only_what_it_made_and_nobody_resets_what_a_task_holds() {
-    let own = "s.launch {\n                mine := Arena.new()\n                context.tempAllocator = mine.asDyn(TempAllocator)\n                work()\n            }";
+    let own = "s.launch {\n                mine := Arena.new()\n                context.temp = mine.asDyn(TempAllocator)\n                work()\n            }";
     each(&[
         (run(SHARED, "s.launch { work() }", ""), "E369"),
         (run(SHARED, "t := s.async { work()\n                1i64 }\n            println(f\"{t.await()}\")", ""), "E369"),
@@ -84,7 +84,7 @@ fn a_task_resets_only_what_it_made_and_nobody_resets_what_a_task_holds() {
 
 #[test]
 fn what_a_task_or_thread_returns_is_not_in_its_scratch_memory() {
-    let made = "context.allocator = context.tempAllocator\n                v := Vec(i64).new()\n                v.push(42)\n                v";
+    let made = "context.allocator = context.temp\n                v := Vec(i64).new()\n                v.push(42)\n                v";
     let task = |body: &str| run("", &format!("t := s.async {{\n                {body}\n            }}\n            println(f\"{{t.await()[0]}}\")"), "");
     let thread = format!("    h := thread.spawn {{\n        {made}\n    }}\n    println(f\"{{h.join()[0]}}\")");
     each(&[
@@ -103,7 +103,7 @@ fn what_a_task_or_thread_returns_is_not_in_its_scratch_memory() {
 #[test]
 fn a_suspended_function_goes_on_with_the_context_it_had() {
     // (an allocator's address says which one the context holds)
-    let who = "println(f\"{unsafe { context.tempAllocator.dynData() }.addr()}\")";
+    let who = "println(f\"{unsafe { context.temp.dynData() }.addr()}\")";
     let out = dark(&PROGRAM.replace(
         "%BODY%",
         &run(&format!("{SHARED}\n        {who}"), &format!("s.launch {{\n                async.yieldNow()\n                {who}\n            }}"), who),
@@ -117,13 +117,13 @@ fn a_suspended_function_goes_on_with_the_context_it_had() {
 #[test]
 fn a_thread_resets_its_own_allocator_through_dyn() {
     let thread = |body: &str| format!("    h := thread.spawn {{\n        {body}\n    }}\n    h.join()");
-    let own = "mine := Arena.new()\n        context.tempAllocator = mine.asDyn(TempAllocator)\n        context.tempAllocator.reset()";
+    let own = "mine := Arena.new()\n        context.temp = mine.asDyn(TempAllocator)\n        context.temp.reset()";
     each(&[
-        (thread("context.tempAllocator.reset()"), "end\n"),
+        (thread("context.temp.reset()"), "end\n"),
         (thread(own), "end\n"),
         (thread("arena.reset()"), "error["),
         // a task may run at once on its starter's scratch memory, so it does not reset the default one
-        (run("", "s.launch { context.tempAllocator.reset() }", ""), "E369"),
+        (run("", "s.launch { context.temp.reset() }", ""), "E369"),
     ]);
 }
 
@@ -133,10 +133,10 @@ fn a_thread_resets_its_own_allocator_through_dyn() {
 fn an_arena_is_not_reset_by_its_own_name_while_a_task_runs_on_it() {
     let program = |reset: &str| {
         format!(
-            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            context.tempAllocator = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            {reset}\n        }}\n    }}"
+            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            context.temp = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            {reset}\n        }}\n    }}"
         )
     };
-    each(&[(program("local.reset()"), "E369"), (program("context.tempAllocator.reset()"), "E369")]);
+    each(&[(program("local.reset()"), "E369"), (program("context.temp.reset()"), "E369")]);
 }
 
 /// A helper that resets what it is given is judged by what the caller gives it: the arena a task holds, or another.
@@ -144,7 +144,7 @@ fn an_arena_is_not_reset_by_its_own_name_while_a_task_runs_on_it() {
 fn a_reset_in_a_helper_is_of_the_arena_the_caller_passes() {
     let body = |passed: &str| {
         format!(
-            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            other := Arena.new()\n            context.tempAllocator = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            wipe(inout {passed})\n        }}\n    }}"
+            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            other := Arena.new()\n            context.temp = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            wipe(inout {passed})\n        }}\n    }}"
         )
     };
     let program = |passed: &str| {
@@ -161,10 +161,10 @@ fn a_reset_in_a_helper_is_of_the_arena_the_caller_passes() {
 fn a_reset_after_the_join_of_what_was_started_is_accepted() {
     let body = |after: &str| {
         format!(
-            "    async.run {{\n        local := Arena.new()\n        context.tempAllocator = local.asDyn(TempAllocator)\n        async.scope {{ |s|\n            t := s.async {{ 1i64 }}\n            {after}\n        }}\n    }}"
+            "    async.run {{\n        local := Arena.new()\n        context.temp = local.asDyn(TempAllocator)\n        async.scope {{ |s|\n            t := s.async {{ 1i64 }}\n            {after}\n        }}\n    }}"
         )
     };
-    let reset = "context.tempAllocator.reset()";
+    let reset = "context.temp.reset()";
     each(&[
         (body(&format!("println(f\"{{t.await()}}\")\n            {reset}")), "1\nend\n"),
         (body(&format!("{reset}\n            println(f\"{{t.await()}}\")")), "E369"),
@@ -177,7 +177,7 @@ fn a_reset_after_the_join_of_what_was_started_is_accepted() {
 fn what_a_helper_writes_into_an_argument_is_reset_with_it() {
     let program = |point: &str| {
         let body = format!(
-            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            other := Arena.new()\n            context.tempAllocator = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            h := H.{{ a = other.asDyn(TempAllocator) }}\n            {point}\n            h.a.reset()\n        }}\n    }}"
+            "    async.run {{\n        async.scope {{ |s|\n            local := Arena.new()\n            other := Arena.new()\n            context.temp = local.asDyn(TempAllocator)\n            s.launch {{ async.yieldNow() }}\n            h := H.{{ a = other.asDyn(TempAllocator) }}\n            {point}\n            h.a.reset()\n        }}\n    }}"
         );
         PROGRAM
             .replace("work :: fn() {", "H :: struct { a: Dyn(TempAllocator) }\npoint :: fn(inout h: H, a: Dyn(TempAllocator)) { h.a = a }\n\nwork :: fn() {")
@@ -185,4 +185,20 @@ fn what_a_helper_writes_into_an_argument_is_reset_with_it() {
     };
     let redirected = dark(&program("point(inout h, local.asDyn(TempAllocator))"));
     assert!(redirected.contains("E369"), "{redirected}");
+}
+
+/// Detached tasks require a static, `Send + Sync` context and are cancelled and drained when `async.run` returns.
+#[test]
+fn detached_tasks_require_static_send_sync_and_drain_on_run_exit() {
+    let runs = dark(&PROGRAM.replace(
+        "%BODY%",
+        "    async.run {\n        async.detach {\n            while !async.isCancelled() {\n                async.yieldNow()\n            }\n            println(f\"cancelled\")\n        }\n        async.yieldNow()\n        println(f\"main\")\n    }",
+    ));
+    assert!(runs.contains("main\ncancelled\nend\n"), "{runs}");
+
+    let local_refused = dark(&PROGRAM.replace(
+        "%BODY%",
+        "    async.run {\n        local := Arena.new()\n        context.allocator = local.asDyn(Allocator)\n        async.detach {\n            _ = context.allocator\n        }\n    }",
+    ));
+    assert!(local_refused.contains("E366"), "{local_refused}");
 }

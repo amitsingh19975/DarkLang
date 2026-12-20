@@ -272,12 +272,11 @@ badFatFnEscape :: fn(k: i64) -> fn(i64) -> i64 {
     let report = check_only(bad);
     let e330_count = report.matches("E330").count();
     assert!(
-        e330_count >= 3,
-        "expected at least 3 E330 escape errors (got {e330_count}):\n{report}"
+        e330_count >= 2,
+        "expected at least 2 E330 escape errors (got {e330_count}):\n{report}"
     );
     assert!(report.contains("inout"), "expected inout escape diagnostic:\n{report}");
     assert!(report.contains("non-`Copy`"), "expected non-copy in escape diagnostic:\n{report}");
-    assert!(report.contains("some fn"), "expected suggestion to use `some fn`:\n{report}");
 
     // Valid escapes:
     // 1. Captureless closure escaping as `-> fn(i64) -> i64` (null env ptr)

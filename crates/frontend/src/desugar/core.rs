@@ -70,6 +70,16 @@ pub struct ClosureBody {
     pub captures: Box<[ClosureCapture]>,
     /// Written `move { .. }`, or with a `[move x]` capture: it owns what it captures, and may leave the function.
     pub owned: bool,
+    /// True when the closure may escape its defining function (returned, stored in a struct/global,
+    /// or passed to a `move` parameter). Non-escaping closures keep their env on the stack.
+    pub escapes: bool,
+    /// True when the closure body moves at least one by-value capture out (one-shot consuming closure):
+    /// the body owns and drops any unmoved captures on call, and swaps the env's drop hook so `drop_glue`
+    /// only frees the heap env without re-dropping moved captures.
+    pub consumes_captures: bool,
+    /// True when this non-escaping closure is called exactly once on every path: its by-value captures
+    /// are dropped at last use inside its body, so the closure value itself needs no drop hook.
+    pub called_once: bool,
     /// True when lowered for a thin function pointer (`fn.thin(...)`): emits no `%env` parameter and no captures.
     pub is_thin: bool,
     /// True when its type is a `@contextless fn(...)`: it is given no context.

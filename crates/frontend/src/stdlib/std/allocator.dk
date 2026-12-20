@@ -405,7 +405,7 @@ ArenaMark :: struct {
 /// Scratch/temporary allocator trait refining [`Allocator`] with child regions (`child()`) and bulk reset (`reset`).
 ///
 /// Because `TempAllocator` refines `Allocator`, any `Dyn(TempAllocator)` (such as
-/// `context.tempAllocator`) covariantly upcasts to `Dyn(Allocator)`.
+/// `context.temp`) covariantly upcasts to `Dyn(Allocator)`.
 TempAllocator :: trait: Allocator {
     // what a `Region` is made of: `child()` is how a program uses it, and what is checked
     /// Where the cursor stands.
@@ -439,7 +439,7 @@ extend HeapAllocator: TempAllocator {
 }
 
 // =================================================================================================
-// MARK: Thread-Local Virtual Reserve-and-Commit Scratch Arena (Context.default().tempAllocator)
+// MARK: Thread-Local Virtual Reserve-and-Commit Scratch Arena (Context.default().temp)
 // =================================================================================================
 
 /// Virtual address space reserved per thread on first use (64 MiB — zero physical RAM until committed).
@@ -604,7 +604,7 @@ extend TempRegion {
 ///
 /// Reserves virtual address space on first use with zero physical RAM cost (`mmap(PROT_NONE)` on
 /// POSIX, `VirtualAlloc(MEM_RESERVE)` on Windows) and commits 64 KiB pages on demand as memory
-/// is bumped. Used as `Context.default().tempAllocator`.
+/// is bumped. Used as `Context.default().temp`.
 DefaultTempAllocator :: struct {}
 
 extend DefaultTempAllocator: Allocator {
@@ -708,7 +708,7 @@ extend DefaultTempAllocator: TempAllocator {
     }
 }
 
-/// Immortal zero-sized [`DefaultTempAllocator`] instance backing `Context.default().tempAllocator`.
+/// Immortal zero-sized [`DefaultTempAllocator`] instance backing `Context.default().temp`.
 defaultTemp :: DefaultTempAllocator.{}
 
 // =================================================================================================
@@ -725,7 +725,7 @@ defaultTemp :: DefaultTempAllocator.{}
 ///
 /// ```dark ignore
 /// total := {
-///     scratch := context.tempAllocator.child()
+///     scratch := context.temp.child()
 ///     context.allocator = scratch.asDyn(Allocator)
 ///     items := Vec(i64).new()         // lives in `scratch`
 ///     items.push(1)

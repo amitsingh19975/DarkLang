@@ -92,7 +92,7 @@ impl Checks<'_> {
 
     /// The operands of the ops that end a region by yielding or forwarding (`scf.yield`, `scf.condition`),
     /// one list per such op in the region's blocks.
-    pub(super) fn exit_operands(&self, op: OpId, region: usize) -> Vec<Vec<ValueId>> {
+    pub(in crate::parser::passes) fn exit_operands(&self, op: OpId, region: usize) -> Vec<Vec<ValueId>> {
         let module = self.module;
         let Some(&r) = module.op(op).regions.get(region) else {
             return Vec::new();
@@ -192,7 +192,7 @@ impl Checks<'_> {
 
     /// The values that flow from one place to another through a structured op: what a loop is given
     /// to what its body receives, what the body yields to what the loop returns and receives next time.
-    pub(super) fn region_flow(&self, op: OpId) -> Vec<(ValueId, ValueId)> {
+    pub(in crate::parser::passes) fn region_flow(&self, op: OpId) -> Vec<(ValueId, ValueId)> {
         let module = self.module;
         let data = module.op(op);
         let entry = |region: usize| {
@@ -303,6 +303,7 @@ impl Checks<'_> {
                         root,
                         path,
                         exclusive,
+                        ends_only: false,
                     });
                 }
             }
@@ -538,6 +539,7 @@ impl Checks<'_> {
                                     root,
                                     path,
                                     exclusive,
+                                    ends_only: false,
                                 })
                             }
                             None => None,
@@ -551,6 +553,7 @@ impl Checks<'_> {
                         held.extend(inner.iter().map(|(p, l)| (join(&field, p), l.clone())));
                     }
                 }
+                held.extend(self.closure_loans(op, flow));
                 if leaves.iter().any(|(_, k)| *k == Kind::Owned) {
                     flow.kind(
                         r,
@@ -573,6 +576,14 @@ impl Checks<'_> {
                     return;
                 };
                 let Some(all) = flow.leaves.get(&s.value).cloned() else {
+                    if let Some(held) = flow.loans.get(&s.value) {
+                        let extracted: Loans = held
+                            .iter()
+                            .filter(|(p, _)| *p == field || p.is_empty())
+                            .map(|(_, l)| (String::new(), l.clone()))
+                            .collect();
+                        flow.set_loans(r, Some(s.value), extracted);
+                    }
                     return;
                 };
                 let parts = under(&all, &field);
@@ -589,6 +600,16 @@ impl Checks<'_> {
                     return;
                 };
                 let Some(all) = flow.leaves.get(&s.value).cloned() else {
+                    if let Some(held) = flow.loans.get(&s.value).cloned() {
+                        for (&(r, _), (field, _)) in data.results.iter().zip(&fields) {
+                            let extracted: Loans = held
+                                .iter()
+                                .filter(|(p, _)| *p == *field || p.is_empty())
+                                .map(|(_, l)| (String::new(), l.clone()))
+                                .collect();
+                            flow.set_loans(r, Some(s.value), extracted);
+                        }
+                    }
                     return;
                 };
                 for (&(r, _), (field, _)) in data.results.iter().zip(&fields) {
@@ -647,6 +668,7 @@ impl Checks<'_> {
                         root,
                         path,
                         exclusive: mode == Some(Mode::Mut),
+                        ends_only: false,
                     })
                 }
                 _ => None,
@@ -681,7 +703,7 @@ impl Checks<'_> {
 
     /// The function a call names, when it is defined here: the path is looked up from the call, so a
     /// name in a nested module is the one of that module.
-    pub(super) fn callee_op(&self, op: OpId) -> Option<OpId> {
+    pub(in crate::parser::passes) fn callee_op(&self, op: OpId) -> Option<OpId> {
         match Matchers::new(self.module, self.ctx).attr(op, "callee")? {
             AttrValue::SymbolRef(path, _) => self.symbols.resolve_from(self.module, op, path),
             _ => None,
@@ -689,7 +711,7 @@ impl Checks<'_> {
     }
 
     /// The modes of the function a call names, when it has any.
-    pub(super) fn sig_of(&self, op: OpId) -> Option<&Sig> {
+    pub(in crate::parser::passes) fn sig_of(&self, op: OpId) -> Option<&Sig> {
         self.callee_op(op).and_then(|f| self.sigs.get(&f))
     }
 
@@ -832,6 +854,7 @@ impl Checks<'_> {
                                         root,
                                         path: Vec::new(),
                                         exclusive: *k == Kind::Exclusive,
+                                        ends_only: false,
                                     },
                                 )
                             }),
@@ -854,6 +877,7 @@ impl Checks<'_> {
                                 root,
                                 path: Vec::new(),
                                 exclusive: false,
+                                ends_only: false,
                             },
                         )
                     }));
@@ -865,6 +889,7 @@ impl Checks<'_> {
                                 root,
                                 path: Vec::new(),
                                 exclusive: k == Kind::Exclusive,
+                                ends_only: false,
                             },
                         )
                     }));
@@ -1066,6 +1091,7 @@ impl Checks<'_> {
                                                 root,
                                                 path,
                                                 exclusive,
+                                                ends_only: false,
                                             },
                                         )],
                                     );
@@ -1142,6 +1168,7 @@ impl Checks<'_> {
                                                     root,
                                                     path,
                                                     exclusive,
+                                                    ends_only: false,
                                                 },
                                             )],
                                         );
@@ -1235,6 +1262,7 @@ impl Checks<'_> {
                                                 .chain(segments(p))
                                                 .collect(),
                                             exclusive,
+                                            ends_only: false,
                                         },
                                     ));
                                 }
@@ -1243,27 +1271,26 @@ impl Checks<'_> {
                         }
                         "dyn.call" => self.scratch_results(&mut flow, op),
                         "llvm.load" => {
-                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first())
-                                && self.is_view_ty(module.value(r).ty, 0)
-                            {
+                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
+                                let is_view = self.is_view_ty(module.value(r).ty, 0);
                                 let memory = flow.place(module, self.ctx, u.value).0;
                                 let mut held: Loans = flow
                                     .loans
                                     .get(&memory)
                                     .into_iter()
                                     .flatten()
-                                    .filter(|(k, _)| k.starts_with('@'))
+                                    .filter(|(k, l)| k.starts_with('@') && (is_view || l.ends_only))
                                     .map(|(_, l)| (String::new(), l.clone()))
                                     .collect();
-                                // a `Dyn` handle read out of memory nothing here put it in (`context.tempAllocator`, from the caller's context):
+                                // a `Dyn` handle read out of memory nothing here put it in (`context.temp`, from the caller's context):
                                 // it is a view of what that place points at, and the place is what two reads of it have in common
-                                if held.is_empty() && self.is_dyn_handle(module.value(r).ty) {
+                                if is_view && held.is_empty() && self.is_dyn_handle(module.value(r).ty) {
                                     let (root, path) = flow.place(module, self.ctx, u.value);
                                     // (only memory reached through a pointer the context analysis followed: a handle read out of any other
                                     // struct is whatever the struct holds)
                                     if self.pointees.borrow().contains_key(&root) {
                                         for root in self.roots_of(root) {
-                                            held.push((String::new(), Loan { root, path: path.clone(), exclusive: false }));
+                                            held.push((String::new(), Loan { root, path: path.clone(), exclusive: false, ends_only: false }));
                                         }
                                     }
                                 }
@@ -1294,6 +1321,7 @@ impl Checks<'_> {
                                             root,
                                             path,
                                             exclusive: k == Kind::Exclusive,
+                                            ends_only: false,
                                         },
                                     ));
                                 }
@@ -1410,6 +1438,94 @@ impl Checks<'_> {
         }
     }
 
+    /// The loans a borrowing closure (`struct.make %code, %env_alloca`) holds on the locals its
+    /// environment captures by reference, and on any loans those locals or by-value captures hold.
+    fn closure_loans(&self, op: OpId, flow: &Flow) -> Loans {
+        let module = self.module;
+        if module.get_string(module.op(op).name) != "struct.make" {
+            return Vec::new();
+        }
+        let def = |v: ValueId| match module.value(v).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => Some(op),
+            _ => None,
+        };
+        let named = |o: OpId| module.get_string(module.op(o).name);
+        let [code, environment] = module.op(op).operands.as_slice() else {
+            return Vec::new();
+        };
+        let Some(cast) = def(code.value).filter(|&o| named(o) == "builtin.unrealized_conversion_cast") else {
+            return Vec::new();
+        };
+        if !module
+            .op(cast)
+            .operands
+            .first()
+            .and_then(|u| def(u.value))
+            .is_some_and(|o| named(o) == "func.constant")
+        {
+            return Vec::new();
+        }
+        if !def(environment.value).is_some_and(|o| named(o) == "llvm.alloca") {
+            return Vec::new();
+        }
+        let Some(env_val) = self.stored_in(environment.value, op) else {
+            return Vec::new();
+        };
+        let Some(env_make) = def(env_val).filter(|&o| named(o) == "struct.make") else {
+            return Vec::new();
+        };
+        let mut out: Loans = Vec::new();
+        let mut push_unique = |loan: Loan| {
+            if !out.iter().any(|(_, l)| *l == loan) {
+                out.push((String::new(), loan));
+            }
+        };
+        // Operand 0 of the env struct is the drop function pointer; operands 1.. are the captures.
+        for u in module.op(env_make).operands.iter().skip(1) {
+            let cap = u.value;
+            let (root, path) = flow.place(module, self.ctx, cap);
+            let is_by_ref = matches!(self.ctx.get_type(module.value(cap).ty.base()), Some(Type::Ptr))
+                && match module.value(root).def {
+                    crate::parser::ir::value::ValueDef::OpResult { op: def_op } => named(def_op) == "llvm.alloca",
+                    crate::parser::ir::value::ValueDef::BlockArg { .. } => {
+                        matches!(self.ctx.get_type(module.value(root).ty.base()), Some(Type::Ptr))
+                    }
+                    _ => false,
+                };
+            if is_by_ref {
+                push_unique(Loan {
+                    root,
+                    path,
+                    exclusive: false,
+                    ends_only: true,
+                });
+                if let Some(held) = flow.loans.get(&root) {
+                    for (_, l) in held {
+                        push_unique(Loan {
+                            root: l.root,
+                            path: l.path.clone(),
+                            exclusive: false,
+                            ends_only: true,
+                        });
+                    }
+                }
+            }
+            if let Some(held) = flow.loans.get(&cap) {
+                for (k, l) in held {
+                    if !k.starts_with('@') {
+                        push_unique(Loan {
+                            root: l.root,
+                            path: l.path.clone(),
+                            exclusive: false,
+                            ends_only: true,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The loans memory takes on when `v` is put in it: those `v` holds, or one on what it is a view of.
     pub(super) fn brought(
         &self,
@@ -1417,22 +1533,34 @@ impl Checks<'_> {
         loans: &AHashMap<ValueId, Loans>,
         v: ValueId,
     ) -> Vec<Loan> {
-        if !self.is_view_ty(self.module.value(v).ty, 0) {
+        let is_view = self.is_view_ty(self.module.value(v).ty, 0);
+        if let Some(held) = loans.get(&v) {
+            if is_view {
+                return held.iter().map(|(_, l)| l.clone()).collect();
+            }
+            let closure_loans: Vec<Loan> = held
+                .iter()
+                .filter(|(k, l)| !k.starts_with('@') && l.ends_only)
+                .map(|(_, l)| l.clone())
+                .collect();
+            if !closure_loans.is_empty() {
+                return closure_loans;
+            }
+        }
+        if !is_view {
             return Vec::new();
         }
-        match loans.get(&v) {
-            Some(held) => held.iter().map(|(_, l)| l.clone()).collect(),
-            None => match kinds.get(&v) {
-                Some(&k @ (Kind::Borrowed | Kind::Exclusive)) => {
-                    let (root, path) = place_with(loans, self.module, self.ctx, v);
-                    vec![Loan {
-                        root,
-                        path,
-                        exclusive: k == Kind::Exclusive,
-                    }]
-                }
-                _ => Vec::new(),
-            },
+        match kinds.get(&v) {
+            Some(&k @ (Kind::Borrowed | Kind::Exclusive)) => {
+                let (root, path) = place_with(loans, self.module, self.ctx, v);
+                vec![Loan {
+                    root,
+                    path,
+                    exclusive: k == Kind::Exclusive,
+                    ends_only: false,
+                }]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -1485,82 +1613,17 @@ impl Checks<'_> {
     }
 
     /// Whether a value of `ty` can point at memory.
-    pub(super) fn can_point(&self, ty: TypeId) -> bool {
+    pub(in crate::parser::passes) fn can_point(&self, ty: TypeId) -> bool {
         crate::parser::passes::place_infer::can_point(self.ctx, ty, 0)
     }
 
     /// What each function and call takes from, ends or divides, worked out once when a rule asks.
-    pub(super) fn inferred(&self) -> &crate::parser::passes::place_infer::Inferred {
+    pub(in crate::parser::passes) fn inferred(&self) -> &crate::parser::passes::place_infer::Inferred {
         self.inferred.get_or_init(|| crate::parser::passes::place_infer::infer(self.module, self.ctx))
     }
 
-    /// Whether `f` runs a function it is handed inside a region it opens on the scratch memory (`tempScope`, or a function
-    /// shaped like it).
-    fn runs_in_region(&self, f: OpId) -> bool {
-        self.says(f, "rewinds_scratch")
-            || ops_under(self.module, f).into_iter().any(|o| {
-                self.module.get_string(self.module.op(o).name) == "func.call"
-                    && self.callee_op(o).is_some_and(|c| self.says(c, "opens_region"))
-            })
-    }
-
-    /// For a call that runs a closure inside a region, or hands one on to what does: the captured addresses, when the closure
-    /// grows any of what it was given.
-    pub(super) fn grown_in_region(&self, call: OpId) -> Vec<ValueId> {
-        let module = self.module;
-        let d = module.op(call);
-        let Some(callee) = self.callee_op(call).filter(|_| module.get_string(d.name) == "func.call") else {
-            return Vec::new();
-        };
-        // every closure it is handed, when it opens the region itself; else those it is seen to run in one
-        let all = self.runs_in_region(callee);
-        let def = |v: ValueId| match module.value(v).def {
-            crate::parser::ir::value::ValueDef::OpResult { op } => Some(op),
-            _ => None,
-        };
-        let named = |op: OpId| module.get_string(module.op(op).name);
-        let mut grown = Vec::new();
-        for (i, u) in d.operands.iter().enumerate() {
-            if !all && !self.inferred().takes_in_child(callee, i) {
-                continue;
-            }
-            // the closure, or the slot it was put in: `struct.make(function, environment)`
-            let Some(mut made) = def(u.value) else { continue };
-            if named(made) == "llvm.alloca" {
-                let stored = self.stored_in(u.value, call);
-                let Some(value) = stored.and_then(def) else { continue };
-                made = value;
-            }
-            if named(made) != "struct.make" {
-                continue;
-            }
-            let [code, environment] = module.op(made).operands.as_slice() else { continue };
-            let mut code = def(code.value);
-            if let Some(cast) = code.filter(|&o| named(o) == "builtin.unrealized_conversion_cast") {
-                code = module.op(cast).operands.first().and_then(|u| def(u.value));
-            }
-            let Some(body) = code.and_then(|o| match Matchers::new(module, self.ctx).attr(o, "value") {
-                Some(AttrValue::SymbolRef(path, _)) => path.last().copied(),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let Some(body) = module.block_ops(module.module_block()).find(|&f| module.op(f).sym_name == body) else { continue };
-            if !self.inferred().touches(body, 0) {
-                continue;
-            }
-            // one capture is the environment itself; several are kept in a tuple it points at
-            let environment = environment.value;
-            grown.push(environment);
-            if let Some(tuple) = self.stored_in(environment, call).and_then(def).filter(|&o| named(o) == "struct.make") {
-                grown.extend(module.op(tuple).operands.iter().map(|u| u.value));
-            }
-        }
-        grown
-    }
-
-    /// The value last stored in the slot `slot` among the ops written before `before` in its function.
-    fn stored_in(&self, slot: ValueId, before: OpId) -> Option<ValueId> {
+    /// The value last stored in the slot `slot` among the ops written before `before` in its block.
+    pub(in crate::parser::passes) fn stored_in(&self, slot: ValueId, before: OpId) -> Option<ValueId> {
         let module = self.module;
         let block = module.op(before).parent;
         let mut found = None;
@@ -1576,65 +1639,8 @@ impl Checks<'_> {
         found
     }
 
-    /// The child regions opened in the function of `blocks`: each call of a function that `opens_region`, where its result is
-    /// kept, and what memory its parent is.
-    fn open_regions(&self, blocks: &[BlockId], loans: &AHashMap<ValueId, Loans>) -> Vec<super::loans::OpenRegion> {
-        let module = self.module;
-        let ops: Vec<OpId> = blocks
-            .iter()
-            .flat_map(|&b| module.block_ops(b))
-            .flat_map(|op| std::iter::once(op).chain(ops_under(module, op).into_iter().filter(move |&inner| inner != op)))
-            .collect();
-        ops.iter()
-            .filter(|&&op| module.get_string(module.op(op).name) == "func.call")
-            .filter(|&&op| self.callee_op(op).is_some_and(|f| self.says(f, "opens_region")))
-            .filter_map(|&opened| {
-                let result = module.op(opened).results.first()?.0;
-                let slot = ops.iter().find_map(|&s| {
-                    let d = module.op(s);
-                    (module.get_string(d.name) == "llvm.store" && d.operands.first()?.value == result)
-                        .then(|| d.operands.get(1).map(|u| u.value))
-                        .flatten()
-                })?;
-                let parents = loans.get(&result).into_iter().flatten().map(|(_, l)| self.memory_of(l.root)).collect();
-                Some(super::loans::OpenRegion { opened, slot, parents })
-            })
-            .collect()
-    }
-
-    /// Which memory a loan's root stands for: `None` for any copy of the context (each assignment of `context` makes one, and
-    /// their allocator handles are the same allocators), else the root itself.
-    pub(super) fn memory_of(&self, root: ValueId) -> Option<ValueId> {
-        (!self.is_context_memory(root, 0)).then_some(root)
-    }
-
-    fn is_context_memory(&self, v: ValueId, depth: u32) -> bool {
-        use crate::parser::ir::value::ValueDef;
-        if depth > 8 {
-            return false;
-        }
-        match self.module.value(v).def {
-            ValueDef::BlockArg { block, index } => {
-                // the context a function is passed is its last parameter
-                let args = &self.module.block(block).args;
-                index as usize + 1 == args.len() && matches!(self.ctx.get_type(self.module.value(v).ty.base()), Some(Type::Ptr))
-            }
-            ValueDef::OpResult { op } => match self.module.get_string(self.module.op(op).name) {
-                "llvm.alloca" => !self.is_local_slot(v) || self.is_context_slot(op),
-                // `currentContext(p)` and `fork(p, ..)` hand on the context they are given
-                "func.call" | "llvm.load" | "llvm.getelementptr" => {
-                    let roots = self.roots_of(v);
-                    roots.iter().any(|&r| r != v && self.is_context_memory(r, depth + 1))
-                        || self.module.op(op).operands.first().is_some_and(|u| self.is_context_memory(u.value, depth + 1))
-                }
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
     /// Whether the function `f` says `word` of itself (`@semantics`).
-    pub(super) fn says(&self, f: OpId, word: &str) -> bool {
+    pub(in crate::parser::passes) fn says(&self, f: OpId, word: &str) -> bool {
         matches!(Matchers::new(self.module, self.ctx).attr(f, "semantics"),
             Some(AttrValue::Str(s, _)) if self.module.get_string(*s).split(',').any(|w| w == word))
     }
@@ -1658,7 +1664,7 @@ impl Checks<'_> {
         let held: Loans = self
             .roots_of(context)
             .into_iter()
-            .map(|root| (String::new(), Loan { root, path: Vec::new(), exclusive: false }))
+            .map(|root| (String::new(), Loan { root, path: Vec::new(), exclusive: false, ends_only: false }))
             .collect();
         for &(r, _) in &self.module.op(call).results {
             flow.set_loans(r, None, held.clone());
@@ -1764,9 +1770,10 @@ impl Checks<'_> {
         }
         let found = self.threads.get_or_init(|| crate::parser::passes::region_tree::check(module, self.ctx, &self.in_scratch.borrow(), &self.inferred));
         out.extend(found.iter().filter(|x| x.func == f).map(crate::parser::passes::region_tree::report));
-        self.check_local_blocks(f, out);
         let holding_at = env.holding_at.take();
-        self.check_loans(
+        crate::parser::passes::place_tree::check_function(
+            self,
+            f,
             &blocks,
             &kinds,
             &loans,
@@ -1779,142 +1786,8 @@ impl Checks<'_> {
         );
     }
 
-    /// A block of an allocator that is the function's own, handed back: it goes with the allocator. The block is owned,
-    /// so no loan says this; the summary does.
-    fn check_local_blocks(&self, f: OpId, out: &mut Vec<rep::Report>) {
-        let module = self.module;
-        let ops = ops_under(module, f);
-        // (only a function with a slot of its own that hands something back can: the summary is not asked for others)
-        if !ops.iter().any(|&op| module.get_string(module.op(op).name) == "llvm.alloca") {
-            return;
-        }
-        let returns = ops.iter().copied().find(|&op| {
-            module.get_string(module.op(op).name) == "func.return"
-                && module.op(op).operands.iter().any(|u| self.can_point(module.value(u.value).ty))
-        });
-        let Some(op) = returns else { return };
-        if let Some(&env) = self.inferred().escaping.get(&f).and_then(|envs| envs.first())
-            && let Some(&(root, _)) = module.op(env).results.first()
-        {
-            // (what the closure borrows is what to name: the address put in its environment)
-            let captured = ops
-                .iter()
-                .filter(|&&o| module.get_string(module.op(o).name) == "llvm.store")
-                .filter(|&&o| module.op(o).operands.get(1).is_some_and(|u| u.value == root))
-                .filter_map(|&o| match module.value(module.op(o).operands[0].value).def {
-                    crate::parser::ir::value::ValueDef::OpResult { op: made } => Some(made),
-                    _ => None,
-                })
-                .flat_map(|made| module.op(made).operands.iter().map(|u| u.value))
-                .find(|&v| matches!(module.value(v).def, crate::parser::ir::value::ValueDef::OpResult { op } if module.get_string(module.op(op).name) == "llvm.alloca"));
-            let borrowed = captured.unwrap_or(root);
-            let mut found = report(rep::Kind::ClosureEscapes { root: borrowed }, PassLoc::Operand { op, index: 0 });
-            // (a local is set up at the head of the function: where it was declared is where it was first written)
-            if let Some(declared) = captured
-                && let Some(&written) = ops.iter().find(|&&o| {
-                    module.get_string(module.op(o).name) == "llvm.store" && module.op(o).operands.get(1).is_some_and(|u| u.value == declared)
-                })
-            {
-                found.labels.push((rep::Role::Declared { value: declared }, PassLoc::Op(written)));
-            }
-            // the closure value: the code, and the environment
-            let made = ops.iter().copied().find(|&o| {
-                module.get_string(module.op(o).name) == "struct.make" && module.op(o).operands.get(1).is_some_and(|u| u.value == root)
-            });
-            if let Some(made) = made {
-                found.labels.push((rep::Role::Borrowed { value: borrowed }, PassLoc::Op(made)));
-            }
-            out.push(found);
-            return;
-        }
-        let Some(&slot) = self.inferred().blocks.get(&f).and_then(|slots| slots.first()) else { return };
-        let (Some(value), Some(root)) = (module.op(op).operands.first(), module.op(slot).results.first()) else { return };
-        // one that is read whole is moved out, and takes its memory with it
-        let moved = ops.iter().any(|&o| {
-            let d = module.op(o);
-            module.get_string(d.name) == "llvm.load"
-                && d.operands.first().is_some_and(|u| u.value == root.0)
-                && d.results.first().is_some_and(|r| matches!(self.ctx.get_type(module.value(r.0).ty.base()), Some(Type::Struct { .. })))
-        });
-        if moved {
-            return;
-        }
-        let why = "it is an allocator of this function: the block handed back lies in its memory, which goes with it";
-        out.push(report(rep::Kind::ReturnsLocalView { value: value.value, root: root.0, why }, PassLoc::Operand { op, index: 0 }));
-    }
-
-    /// A loan lasts as long as what holds it lives. Wherever memory is used, any loan of the same
-    /// memory that is still held (its holder is used later, or by this op) has to allow it: a loan
-    /// that is exclusive allows nothing else, and one that is read only allows only reads.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_loans(
-        &self,
-        blocks: &[BlockId],
-        kinds: &AHashMap<ValueId, Kind>,
-        loans: &AHashMap<ValueId, Loans>,
-        parent: &AHashMap<ValueId, ValueId>,
-        origin: &AHashMap<ValueId, (PassLoc, rep::Origin)>,
-        sig: &Sig,
-        params: &[ValueId],
-        holding_at: &HoldingAt,
-        out: &mut Vec<rep::Report>,
-    ) {
-        // nothing to hold against anything, and no result that says what it is a view of
-        if loans.is_empty() && sig.result_from.iter().all(Option::is_none) {
-            return;
-        }
-
-        let mut same: AHashMap<&Loans, Vec<ValueId>> = AHashMap::new();
-        for (holder, held) in loans {
-            same.entry(held).or_default().push(*holder);
-        }
-        let mut by_root: AHashMap<ValueId, RootIndex> = AHashMap::new();
-        for (held, mut holders) in same {
-            holders.sort_by_key(|v| module_value_order(self.module, *v));
-            let mut roots: Vec<ValueId> = held.iter().map(|(_, l)| l.root).collect();
-            roots.sort_by_key(|v| module_value_order(self.module, *v));
-            roots.dedup();
-            for root in roots {
-                let index = by_root.entry(root).or_default();
-                let at = index.groups.len();
-                index.groups.push(Group {
-                    loans: held.clone(),
-                    holders: holders.clone(),
-                });
-                // where each loan of this memory begins
-                for (_, l) in held.iter().filter(|(_, l)| l.root == root) {
-                    match key_of(&l.path) {
-                        Key::Field(f) => index.fields.entry(f).or_default().push(at),
-                        Key::Span(lo, hi) => index.spans.push((lo, hi, at)),
-                        Key::Whole | Key::Wild => index.wild.push(at),
-                    }
-                }
-            }
-        }
-        by_root.values_mut().for_each(RootIndex::finish);
-        let stored_only: AHashSet<ValueId> = loans
-            .iter()
-            .filter(|(_, l)| l.iter().all(|(k, _)| k.starts_with('@')))
-            .map(|(v, _)| *v)
-            .collect();
-        let scan = LoanScan {
-            c: self,
-            kinds,
-            loans,
-            parent,
-            origin,
-            sig,
-            params,
-            by_root,
-            holding_at,
-            stored_only,
-            regions: self.open_regions(blocks, loans),
-        };
-        scan.cfg(blocks, &AHashSet::new(), Some((out, true)));
-    }
-
     /// The memory `op` uses, and how: shared (read, borrowed) or exclusive (written, moved, freed, lent mutably).
-    pub(super) fn accesses(
+    pub(in crate::parser::passes) fn accesses(
         &self,
         op: OpId,
         kinds: &AHashMap<ValueId, Kind>,
@@ -1934,6 +1807,7 @@ impl Checks<'_> {
                 index,
                 place: place_with(loans, module, self.ctx, value),
                 exclusive,
+                ends: matches!(what, "moved" | "freed" | "dropped"),
                 what,
             })
         };
@@ -1955,6 +1829,7 @@ impl Checks<'_> {
                 index: container,
                 place,
                 exclusive,
+                ends: matches!(what, "moved" | "freed" | "dropped"),
                 what,
             })
         };
@@ -1967,6 +1842,12 @@ impl Checks<'_> {
         match name {
             "func.call" => {
                 let sig = self.sig_of(op);
+                let callee = self.callee_op(op);
+                let is_drop = callee.is_some_and(|f| {
+                    let s = module.get_ident(module.op(f).sym_name);
+                    s.starts_with("drop$") || s.starts_with("drop_glue$")
+                });
+                let ends_loans = sig.is_some_and(|s| s.ends_loans);
                 for i in 0..operands.len() {
                     // a struct with modes on its fields: exclusive if the callee takes or changes any of them
                     if let Some(paths) = sig
@@ -1998,7 +1879,19 @@ impl Checks<'_> {
                         // `@loans(keep)`: the callee changes values but never moves or frees what a loan points at,
                         // so the argument conflicts only with an exclusive loan
                         Some(Mode::Mut) if sig.is_some_and(|s| s.keeps_loans || s.no_resize.contains(&i)) => at(i, false, "read"),
-                        Some(Mode::Mut | Mode::Out) => at(i, true, "written"),
+                        Some(Mode::Mut) if i == 0 && is_drop => at(i, true, "dropped"),
+                        Some(Mode::Mut | Mode::Out) => {
+                            let mut a = at(i, true, "written");
+                            if let Some(ref mut a) = a {
+                                if ends_loans || callee.is_some_and(|f| self.inferred().ends(f, i)) {
+                                    a.ends = true;
+                                }
+                                if callee.is_some_and(|f| self.inferred().reallocates(f, i)) {
+                                    a.what = "reallocated";
+                                }
+                            }
+                            a
+                        }
                         Some(Mode::Borrow) | None => at(i, false, "read"),
                         // shared with others, and the callee promises nothing: there is nothing to hold it to
                         Some(Mode::Alias) => None,
@@ -2057,6 +1950,7 @@ impl Checks<'_> {
                                 index: 0,
                                 place: (l.root, l.path.clone()),
                                 exclusive,
+                                ends: true,
                                 what,
                             }));
                         }
@@ -2175,6 +2069,7 @@ impl Checks<'_> {
                             index: 0,
                             place: (l.root, l.path.clone()),
                             exclusive: l.exclusive,
+                            ends: false,
                             what,
                         }));
                     }

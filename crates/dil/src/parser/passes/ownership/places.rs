@@ -58,17 +58,17 @@ pub(super) fn place_of(
 /// Where a window starts in a dimension: a number of elements past a value known only at run time
 /// (`base` is a stand-in for it, 0 for none), such as `%i + 2`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Off {
-    pub(super) base: u64,
-    pub(super) k: i64,
+pub(in crate::parser::passes) struct Off {
+    pub(in crate::parser::passes) base: u64,
+    pub(in crate::parser::passes) k: i64,
 }
 
 /// One dimension of a window: where it starts, how many it has and the step, each when it is known.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Dim {
-    pub(super) offset: Option<Off>,
-    pub(super) size: Option<i64>,
-    pub(super) stride: Option<i64>,
+pub(in crate::parser::passes) struct Dim {
+    pub(in crate::parser::passes) offset: Option<Off>,
+    pub(in crate::parser::passes) size: Option<i64>,
+    pub(in crate::parser::passes) stride: Option<i64>,
 }
 
 /// An `index` value as a base and a constant: a constant, `x + constant`, or the value itself.
@@ -226,7 +226,7 @@ pub(super) fn static_gep_offset(
     }
 }
 
-pub(super) fn window_dims(segment: &str) -> Option<Vec<Dim>> {
+pub(in crate::parser::passes) fn window_dims(segment: &str) -> Option<Vec<Dim>> {
     let body = segment.strip_prefix('#')?;
     let num = |t: &str| t.parse::<i64>().ok();
     let off = |t: &str| match t.strip_prefix('b') {
@@ -270,7 +270,7 @@ pub(super) fn window_text(dims: &[Dim]) -> String {
 }
 
 /// The indices of an element segment (`[1,2]`), with `None` for one only known at run time (`[*]`).
-pub(super) fn index_of(segment: &str) -> Option<Vec<i64>> {
+pub(in crate::parser::passes) fn index_of(segment: &str) -> Option<Vec<i64>> {
     let body = segment.strip_prefix('[')?.strip_suffix(']')?;
     body.split(',')
         .map(|t| t.trim().parse::<i64>().ok())
@@ -437,10 +437,10 @@ pub(super) fn places_overlap(module: &Module, ctx: &Context, a: ValueId, b: Valu
 }
 
 /// The fields (and elements and windows) from a root to a part of it.
-pub(super) type Path = Vec<String>;
+pub(in crate::parser::passes) type Path = Vec<String>;
 
 /// Whether two parts of one root can be the same memory.
-pub(super) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
+pub(in crate::parser::passes) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
     for (x, y) in pa.iter().zip(pb) {
         // windows onto the same buffer: apart when no element is in both
         if let (Some(a), Some(b)) = (window_dims(&x), window_dims(&y)) {
@@ -505,7 +505,7 @@ pub(super) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
 
 /// The part of the memory `v` is: the root it was taken from and the fields to it, through the loan
 /// it holds when it is a view of a field of a struct.
-pub(super) fn place_with(
+pub(in crate::parser::passes) fn place_with(
     loans: &AHashMap<ValueId, Loans>,
     module: &Module,
     ctx: &Context,
@@ -527,14 +527,17 @@ pub(super) fn place_with(
 /// What a view or a struct field holds on the memory it was taken from, for as long as the view or the
 /// struct lives.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Loan {
-    pub(super) root: ValueId,
-    pub(super) path: Path,
-    pub(super) exclusive: bool,
+pub(in crate::parser::passes) struct Loan {
+    pub(in crate::parser::passes) root: ValueId,
+    pub(in crate::parser::passes) path: Path,
+    pub(in crate::parser::passes) exclusive: bool,
+    /// A borrowing closure's loan: objects only when the borrowed place ends (drop, move, free,
+    /// region end, reset), not to reads or writes.
+    pub(in crate::parser::passes) ends_only: bool,
 }
 
 /// The loans a value holds, each with the path of the leaf that holds it (`""` for a view itself).
-pub(super) type Loans = Vec<(String, Loan)>;
+pub(in crate::parser::passes) type Loans = Vec<(String, Loan)>;
 
 /// How a message names a slot: `its slot` for the memory itself, else the field.
 pub(super) fn place_text(key: &str) -> String {

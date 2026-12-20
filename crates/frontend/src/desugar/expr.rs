@@ -502,9 +502,17 @@ impl<'a> Desugarer<'a> {
         if let Some(exp) = self.side.expansion(n) {
             return self.desugar_expansion(n, exp);
         }
+        if let Some(&(local, ty)) = self
+            .closure_state
+            .as_ref()
+            .and_then(|cs| cs.bubbled_clones.iter().find(|&&(node, _, _)| node == n).map(|&(_, l, ty)| (l, ty)))
+            .as_ref()
+        {
+            return Ok(self.node(Kind::Local(local), ty, n));
+        }
         let t = self.tree;
         match t.kind(n) {
-            K::Paren => self.expr(t.child(n, 0)),
+            K::Paren | K::WithMode => self.expr(t.child(n, 0)),
             K::Insert => self.desugar_splice(n),
             K::Char => {
                 let at = t.token(n).expect("a char literal's token");
@@ -1059,6 +1067,14 @@ impl<'a> Desugarer<'a> {
     fn name(&mut self, n: NodeId) -> Result<CoreId, String> {
         if let Some(exp) = self.side.expansion(n) {
             return self.desugar_expansion(n, exp);
+        }
+        if let Some(&(local, ty)) = self
+            .closure_state
+            .as_ref()
+            .and_then(|cs| cs.bubbled_clones.iter().find(|&&(node, _, _)| node == n).map(|&(_, l, ty)| (l, ty)))
+            .as_ref()
+        {
+            return Ok(self.node(Kind::Local(local), ty, n));
         }
         let ty = self.ty(n)?;
         match self.side.res(n) {
@@ -4039,7 +4055,15 @@ impl<'a> Desugarer<'a> {
             Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, result),
             _ => return Err(self.not_yet(n, "a closure with non-function type")),
         };
-        let available_outer = if is_thin { SmallVec::new() } else { self.snapshot_outer() };
+        let mut available_outer = if is_thin { SmallVec::new() } else { self.snapshot_outer() };
+        if !is_thin && !is_move && !escape_copy && !available_outer.is_empty() {
+            self.mark_written_outer_sources(n, &mut available_outer);
+        }
+        let forced_by_ref = if is_thin || available_outer.is_empty() {
+            SmallVec::new()
+        } else {
+            self.collect_forced_by_ref_in_body(inner, &available_outer)
+        };
         let mut child = Desugarer {
             posts: Vec::new(),
             s: self.s,
@@ -4070,6 +4094,9 @@ impl<'a> Desugarer<'a> {
                 escape_copy,
                 param_decls: SmallVec::new(),
                 available_outer,
+                forced_by_ref,
+                bubbled_vars: SmallVec::new(),
+                bubbled_clones: SmallVec::new(),
                 captures: Vec::new(),
             }),
             local_of: SmallVec::new(),
@@ -4102,7 +4129,7 @@ impl<'a> Desugarer<'a> {
             need: self.need,
         };
 
-        let mut owned = is_move;
+        let mut owned = is_move || escape_copy;
         let mut explicit_captures: SmallVec<[(super::core::ClosureCapture, Arg); 4]> = SmallVec::new();
         if t.kind(inner) == K::Closure {
             let cap_list = t.child(inner, 0);
@@ -4115,6 +4142,7 @@ impl<'a> Desugarer<'a> {
                     let (mode_node, name_node, init_node) = t.children3(item);
                     let cap_ty = self.ty(item)?;
                     if t.kind(init_node) != K::None {
+                        owned = true;
                         let val = self.expr(init_node)?;
                         let local = child.hidden(item, cap_ty, false);
                         child.local_of.push((child.current_scope, item, local));
@@ -4176,6 +4204,34 @@ impl<'a> Desugarer<'a> {
                             ));
                         }
                     }
+                }
+            }
+        }
+
+        // Bubble `v.clone()` on outer variables (including `a := v.clone()`) up to owned init-captures.
+        if !is_thin {
+            let mut bubbled: SmallVec<[(Option<NodeId>, NodeId); 4]> = SmallVec::new();
+            let avail = &child.closure_state.as_ref().unwrap().available_outer;
+            self.collect_bubbled_clones_in_body(inner, avail, &mut bubbled);
+            for (var_decl, clone_call) in bubbled {
+                let cap_ty = self.ty(clone_call)?;
+                let val = self.expr(clone_call)?;
+                owned = true;
+                if let Some(vd) = var_decl {
+                    let local = child.hidden(vd, cap_ty, false);
+                    child.local_of.push((child.current_scope, vd, local));
+                    child.closure_state.as_mut().unwrap().bubbled_vars.push(vd);
+                    explicit_captures.push((
+                        super::core::ClosureCapture { local, ty: cap_ty, by_ref: false },
+                        Arg::Value(val),
+                    ));
+                } else {
+                    let local = child.hidden(clone_call, cap_ty, false);
+                    child.closure_state.as_mut().unwrap().bubbled_clones.push((clone_call, local, cap_ty));
+                    explicit_captures.push((
+                        super::core::ClosureCapture { local, ty: cap_ty, by_ref: false },
+                        Arg::Value(val),
+                    ));
                 }
             }
         }
@@ -4359,7 +4415,19 @@ impl<'a> Desugarer<'a> {
             parent_args.push(self.materialize_capture(n, key, cap.ty, cap.by_ref)?);
         }
         let closure_captures: Box<[super::core::ClosureCapture]> = closure_captures_vec.into_boxed_slice();
-        let (child_owned, child_facts) = (child.owned_targets, child.drop_facts);
+        let (mut child_owned, child_facts) = (child.owned_targets, child.drop_facts);
+        let consumes_captures = child.nodes.iter().any(|node| {
+            matches!(
+                node.kind,
+                Kind::MarkMoved(super::core::DropTarget::Local(l))
+                    if closure_captures.iter().any(|c| !c.by_ref && c.local == l)
+            )
+        });
+        if consumes_captures {
+            for cap in closure_captures.iter().filter(|c| !c.by_ref) {
+                child_owned.push((super::core::DropTarget::Local(cap.local), cap.ty));
+            }
+        }
         let mut child_body = super::core::Body {
             posts: Box::default(),
             file: child.file,
@@ -4378,6 +4446,7 @@ impl<'a> Desugarer<'a> {
             loop_hints: child.loop_hints.into_boxed_slice(),
             root,
         };
+        super::mark_closure_escapes(self.s, &mut child_body);
         super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned, &child_facts);
         let closure_idx = self.closures.len() as u32;
         self.closures.push(super::core::ClosureBody {
@@ -4387,6 +4456,9 @@ impl<'a> Desugarer<'a> {
             result,
             captures: closure_captures,
             owned,
+            escapes: true,
+            consumes_captures,
+            called_once: false,
             is_thin,
             contextless,
             inline_hint: false,
@@ -4396,6 +4468,283 @@ impl<'a> Desugarer<'a> {
 
         let captures_range = self.push_args(&parent_args);
         Ok(self.node(Kind::MakeClosure { closure: closure_idx, captures: captures_range }, fn_ty, n))
+    }
+
+    /// Marks any [`OuterSource`] in `available` that may be written inside closure `closure_node`,
+    /// after `closure_node` is created, or inside a loop enclosing `closure_node`.
+    fn mark_written_outer_sources(&self, closure_node: NodeId, available: &mut [super::OuterSource]) {
+        let entity = self.s.entities.get(self.me);
+        if entity.file != self.file {
+            for src in available.iter_mut() {
+                src.written = true;
+            }
+            return;
+        }
+        let t = self.tree;
+        let root = if self.s.entities.is_computed(self.me) {
+            entity.node
+        } else {
+            t.child(t.child(entity.node, 3), 4)
+        };
+        let closure_start = t.span(closure_node).start_index().index();
+        let closure_end = t.span(closure_node).end_index().index();
+
+        fn root_res(t: &crate::syntax::Tree, side: &crate::check::side::Side, mut e: NodeId) -> Resolution {
+            loop {
+                match t.kind(e) {
+                    K::Paren | K::WithMode | K::Ascribe | K::Member | K::Index | K::Postfix => {
+                        e = t.child(e, 0);
+                    }
+                    _ => return side.res(e),
+                }
+            }
+        }
+
+        let mark_res = |res: Resolution, available: &mut [super::OuterSource]| {
+            for src in available.iter_mut() {
+                let hit = match (res, src.key) {
+                    (Resolution::Local(d), super::OuterKey::Local(_, sd)) => d == sd,
+                    (Resolution::Param(p), super::OuterKey::Param(sp)) => p == sp,
+                    _ => false,
+                };
+                if hit {
+                    src.written = true;
+                }
+            }
+        };
+
+        fn scan(
+            this: &Desugarer<'_>,
+            node: NodeId,
+            closure_start: usize,
+            closure_end: usize,
+            in_enclosing_loop: bool,
+            available: &mut [super::OuterSource],
+            mark_res: &impl Fn(Resolution, &mut [super::OuterSource]),
+        ) {
+            let t = this.tree;
+            let k = t.kind(node);
+            if k == K::None {
+                return;
+            }
+            let sp = t.span(node);
+            let encloses_closure = sp.start_index().index() <= closure_start && sp.end_index().index() >= closure_end;
+            let next_in_loop = in_enclosing_loop
+                || (encloses_closure
+                    && matches!(
+                        t.builtin_form(node),
+                        Some(BuiltinForm::While | BuiltinForm::For | BuiltinForm::Loop)
+                    ));
+            let relevant = in_enclosing_loop || sp.end_index().index() >= closure_start;
+            if relevant {
+                match k {
+                    K::Assign => {
+                        let lhs = t.child(node, 0);
+                        mark_res(root_res(t, this.side, lhs), available);
+                    }
+                    K::Prefix => {
+                        if let Some(tok) = t.token(node)
+                            && this.tokens.get_token_text(tok) == "&"
+                        {
+                            let inner = t.child(node, 0);
+                            mark_res(root_res(t, this.side, inner), available);
+                        }
+                    }
+                    K::WithMode => {
+                        if let Some(tok) = t.token(node) {
+                            let id = this.tokens.get_identifier(tok);
+                            if id == this.s.common.inout || id == this.s.common.out {
+                                mark_res(root_res(t, this.side, t.child(node, 0)), available);
+                            }
+                        }
+                    }
+                    K::Call => {
+                        let callee = t.child(node, 0);
+                        let res = this.side.res(callee);
+                        let fn_hdr = match res {
+                            Resolution::Entity(f) => match this.s.entities.header(f) {
+                                Some(Header::Function(h)) => Some(h),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let mut param_idx = 0usize;
+                        if t.kind(callee) == K::Member {
+                            let recv = t.child(callee, 0);
+                            if fn_hdr
+                                .and_then(|h| h.params.first())
+                                .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out))
+                            {
+                                mark_res(root_res(t, this.side, recv), available);
+                            }
+                            param_idx = 1;
+                        }
+                        for arg in t.nodes(node).skip(1) {
+                            let expr = if t.kind(arg) == K::NamedArg { t.child(arg, 1) } else { arg };
+                            if fn_hdr
+                                .and_then(|h| h.params.get(param_idx))
+                                .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out))
+                            {
+                                mark_res(root_res(t, this.side, expr), available);
+                            }
+                            param_idx += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for child in t.nodes(node) {
+                scan(this, child, closure_start, closure_end, next_in_loop, available, mark_res);
+            }
+        }
+
+        scan(self, root, closure_start, closure_end, false, available, &mark_res);
+    }
+
+    /// Scans the closure body of `inner` (skipping nested closures) for `in v` / `inout v`
+    /// body shorthands referencing an outer binding, forcing those bindings to be captured by-ref.
+    fn collect_forced_by_ref_in_body(
+        &self,
+        inner: NodeId,
+        available: &[super::OuterSource],
+    ) -> SmallVec<[super::OuterKey; 4]> {
+        let t = self.tree;
+        let body = match t.kind(inner) {
+            K::Closure => t.child(inner, 3),
+            K::Fn => t.child(inner, 4),
+            _ => inner,
+        };
+        let mut out = SmallVec::new();
+        fn walk(
+            this: &Desugarer<'_>,
+            node: NodeId,
+            root_body: NodeId,
+            available: &[super::OuterSource],
+            out: &mut SmallVec<[super::OuterKey; 4]>,
+        ) {
+            let t = this.tree;
+            match t.kind(node) {
+                K::None => return,
+                K::Closure | K::MoveClosure | K::Fn if node != root_body => return,
+                K::Block if node != root_body && this.side.ty(node).is_some_and(|ty| {
+                    matches!(this.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. })
+                }) => return,
+                K::WithMode => {
+                    if let Some(tok) = t.token(node) {
+                        let id = this.tokens.get_identifier(tok);
+                        if id == this.s.common.in_ || id == this.s.common.inout {
+                            let mut target = t.child(node, 0);
+                            loop {
+                                match t.kind(target) {
+                                    K::Paren | K::Member | K::Index | K::Postfix => target = t.child(target, 0),
+                                    K::Call if t.kind(t.child(target, 0)) == K::Member => {
+                                        target = t.child(t.child(target, 0), 0);
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            let res = this.side.res(target);
+                            for src in available {
+                                let hit = match (res, src.key) {
+                                    (Resolution::Local(d), super::OuterKey::Local(_, sd)) => d == sd,
+                                    (Resolution::Param(p), super::OuterKey::Param(sp)) => p == sp,
+                                    _ => false,
+                                };
+                                if hit && !out.contains(&src.key) {
+                                    out.push(src.key);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for c in t.nodes(node) {
+                walk(this, c, root_body, available, out);
+            }
+        }
+        walk(self, body, body, available, &mut out);
+        out
+    }
+
+    /// Scans the closure body of `inner` (skipping nested closures and loops) for `v.clone()` on
+    /// outer variables (`a := v.clone()` or standalone `v.clone()`).
+    fn collect_bubbled_clones_in_body(
+        &self,
+        inner: NodeId,
+        available: &[super::OuterSource],
+        out: &mut SmallVec<[(Option<NodeId>, NodeId); 4]>,
+    ) {
+        let t = self.tree;
+        let body = match t.kind(inner) {
+            K::Closure => t.child(inner, 3),
+            K::Fn => t.child(inner, 4),
+            _ => inner,
+        };
+        let is_outer_clone = |node: NodeId| -> bool {
+            if t.kind(node) != K::Call || t.nodes(node).count() != 1 {
+                return false;
+            }
+            let callee = t.child(node, 0);
+            if t.kind(callee) != K::Member {
+                return false;
+            }
+            let Some(mtok) = t.token(t.child(callee, 1)) else {
+                return false;
+            };
+            if self.tokens.get_token_text(mtok) != "clone" {
+                return false;
+            }
+            let base = t.child(callee, 0);
+            let res = self.side.res(base);
+            available.iter().any(|src| match (res, src.key) {
+                (Resolution::Local(d), super::OuterKey::Local(_, sd)) => d == sd,
+                (Resolution::Param(p), super::OuterKey::Param(sp)) => p == sp,
+                _ => false,
+            })
+        };
+        fn walk(
+            this: &Desugarer<'_>,
+            node: NodeId,
+            root_body: NodeId,
+            is_outer_clone: &impl Fn(NodeId) -> bool,
+            out: &mut SmallVec<[(Option<NodeId>, NodeId); 4]>,
+        ) {
+            let t = this.tree;
+            match t.kind(node) {
+                K::None => return,
+                K::Closure | K::MoveClosure | K::Fn if node != root_body => return,
+                K::Block if node != root_body && this.side.ty(node).is_some_and(|ty| {
+                    matches!(this.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. })
+                }) => return,
+                K::Form
+                    if matches!(
+                        t.builtin_form(node),
+                        Some(BuiltinForm::While | BuiltinForm::For | BuiltinForm::Loop)
+                    ) =>
+                {
+                    return;
+                }
+                K::Var => {
+                    let init = t.child(node, 3);
+                    if is_outer_clone(init) {
+                        out.push((Some(node), init));
+                        return;
+                    }
+                }
+                K::Call => {
+                    if is_outer_clone(node) {
+                        out.push((None, node));
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            for c in t.nodes(node) {
+                walk(this, c, root_body, is_outer_clone, out);
+            }
+        }
+        walk(self, body, body, &is_outer_clone, out);
     }
 
     /// Desugars a runtime interpolated string (`f"hello {x:04x}"`) into a zero-allocation stack
@@ -4804,6 +5153,9 @@ impl<'a> Desugarer<'a> {
             result: unit,
             captures: closure_captures.into_boxed_slice(),
             owned: false,
+            escapes: false,
+            consumes_captures: false,
+            called_once: false,
             is_thin: false,
             contextless: false,
             inline_hint: false,

@@ -222,7 +222,7 @@ pub enum Kind {
     /// A task's or thread's result may point into scratch memory that ends with it.
     TaskResultInScratch,
     ContextNotThreadSafe {
-        /// The context's field: `allocator` or `tempAllocator`.
+        /// The context's field: `allocator` or `temp`.
         field: &'static str,
         /// What is wrong with what it holds.
         why: &'static str,

@@ -2629,10 +2629,21 @@ impl Vm {
                 backtrace::record(&e, backtrace::Backtrace::capture(&acts, &regs));
                 // the error goes out through each caller, which puts its name in front (the outermost name is added by `interpret`); the
                 // activations end innermost first, so their allocas are released in order
+                let mut names: Vec<std::sync::Arc<str>> = Vec::with_capacity(acts.len().saturating_sub(1));
                 while acts.len() > 1 {
                     let a = acts.pop().expect("more than one");
-                    e = format!("{}: {e}", a.name);
+                    names.push(a.name);
                     regs.truncate(a.base);
+                }
+                if !names.is_empty() {
+                    let cap = names.iter().map(|n| n.len() + 2).sum::<usize>() + e.len();
+                    let mut out = String::with_capacity(cap);
+                    for name in names.iter().rev() {
+                        out.push_str(name);
+                        out.push_str(": ");
+                    }
+                    out.push_str(&e);
+                    e = out;
                 }
                 return Err(e);
             }

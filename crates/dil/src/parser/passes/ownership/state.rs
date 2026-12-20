@@ -78,7 +78,7 @@ impl State {
 }
 
 /// A report with no places yet.
-pub(super) fn report(kind: rep::Kind, primary: PassLoc) -> rep::Report {
+pub(in crate::parser::passes) fn report(kind: rep::Kind, primary: PassLoc) -> rep::Report {
     rep::Report {
         kind,
         primary,

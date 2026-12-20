@@ -56,7 +56,7 @@ extend Counted: Allocator {
 
 helper :: fn() {
     g := thread.spawn {
-        _ = (context.allocator, context.tempAllocator)
+        _ = (context.allocator, context.temp)
         1i64
     }
     println(f\"{g.join()}\")
@@ -119,11 +119,11 @@ fn a_thread_is_not_started_with_a_context_allocator_it_cannot_share() {
         format!("    {ARENA}\n    helper()"),
         format!("    {ARENA}\n    outer()"),
         format!("    {ARENA}\n    again(n)"),
-        format!("    {ARENA}\n    if n > 1i64 {{\n        context.tempAllocator = context.tempAllocator\n        helper()\n    }}"),
+        format!("    {ARENA}\n    if n > 1i64 {{\n        context.temp = context.temp\n        helper()\n    }}"),
         // the handle is a parameter of the function that assigns it
         "    under(arena.asDyn(Allocator))".to_owned(),
         // the thread keeps the caller's scratch allocator too
-        "    context.tempAllocator = arena.asDyn(TempAllocator)\n    helper()".to_owned(),
+        "    context.temp = arena.asDyn(TempAllocator)\n    helper()".to_owned(),
         format!("    {ARENA}\n    g := thread.spawn {{ _ = context.allocator\n        1i64 }}\n    println(f\"{{g.join()}}\")"),
         format!("    {ARENA}\n    thread.scope(fn(s) {{\n        s.spawn(fn() {{ _ = context.allocator }})\n    }})"),
     ];
@@ -135,7 +135,7 @@ fn a_context_that_can_be_shared_starts_the_thread() {
     let accepted = [
         "    helper()".to_owned(),
         "    context.allocator = heap.asDyn(Allocator)\n    helper()".to_owned(),
-        "    context.tempAllocator = heap.asDyn(TempAllocator)\n    helper()".to_owned(),
+        "    context.temp = heap.asDyn(TempAllocator)\n    helper()".to_owned(),
         format!("    {ARENA}\n    safe()"),
         format!("    {ARENA}\n    context.allocator = heap.asDyn(Allocator)\n    helper()"),
         format!("    if n > 1i64 {{\n        {ARENA}\n    }}\n    outer()"),
@@ -169,10 +169,10 @@ fn an_allocator_in_a_local_goes_only_to_a_thread_that_is_joined_in_its_scope() {
 fn a_thread_that_does_not_allocate_takes_any_context() {
     let source = |set: &str, body: &str| {
         PROGRAM
-            .replace("thread.spawn {\n        _ = (context.allocator, context.tempAllocator)\n        1i64\n    }", &format!("thread.spawn {{ {body} }}"))
+            .replace("thread.spawn {\n        _ = (context.allocator, context.temp)\n        1i64\n    }", &format!("thread.spawn {{ {body} }}"))
             .replace("%BODY%", &format!("    {set}\n    helper()"))
     };
-    let scratch = "context.tempAllocator = arena.asDyn(TempAllocator)";
+    let scratch = "context.temp = arena.asDyn(TempAllocator)";
     for set in [ARENA, scratch] {
         let pure = dark(&source(set, "40i64 + 2i64"));
         assert!(pure.starts_with("42\n"), "{set}: {pure}");

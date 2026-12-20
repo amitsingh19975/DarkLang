@@ -210,8 +210,8 @@ Context :: struct {
     ///
     /// Defaults to [`heap`]; override with [`std.arena.tempAllocator`] (per-thread bump arena)
     /// or a local [`std.arena.Arena`] / [`std.arena.FixedBufferArena`]. Covariantly upcasts to
-    /// `Dyn(Allocator)` (e.g. `context.allocator = context.tempAllocator`).
-    tempAllocator: Dyn(TempAllocator),
+    /// `Dyn(Allocator)` (e.g. `context.allocator = context.temp`).
+    temp: Dyn(TempAllocator),
     /// The program's own values: see [`UserData`].
     user: UserData,
     /// Where log messages go: see [`Logger`].
@@ -252,7 +252,7 @@ extend Context {
     default :: fn() -> Self {
         return .{
             allocator = heap.asDyn(Allocator),
-            tempAllocator = defaultTemp.asDyn(TempAllocator),
+            temp = defaultTemp.asDyn(TempAllocator),
             user = UserData.empty(),
             logger = Logger.default(),
             panicHandler = ignorePanic,
@@ -262,7 +262,7 @@ extend Context {
 
 }
 
-/// Runs [`body`] with `context.allocator` temporarily redirected to `context.tempAllocator`.
+/// Runs [`body`] with `context.allocator` temporarily redirected to `context.temp`.
 ///
 /// Any container or helper allocating via `context.allocator` inside [`body`] allocates from
 /// the current scratch allocator; the previous `context.allocator` is restored automatically
@@ -270,18 +270,18 @@ extend Context {
 @inline
 @semantics(scratch_scope)
 usingTemp :: fn(body: inout fn() -> $R) -> R {
-    context.allocator = context.tempAllocator
+    context.allocator = context.temp
     return scoped { body() }
 }
 
-/// Runs [`body`] in a child region of `context.tempAllocator`: it allocates from the region by default and as scratch, and
+/// Runs [`body`] in a child region of `context.temp`: it allocates from the region by default and as scratch, and
 /// all of it is given back when [`body`] returns.
 @inline
 @semantics(scratch_scope, rewinds_scratch)
 tempScope :: fn(body: inout fn() -> $R) -> R {
-    region := context.tempAllocator.child()
+    region := context.temp.child()
     context.allocator = region.asDyn(Allocator)
-    context.tempAllocator = region.asDyn(TempAllocator)
+    context.temp = region.asDyn(TempAllocator)
     return scoped { body() }
 }
 

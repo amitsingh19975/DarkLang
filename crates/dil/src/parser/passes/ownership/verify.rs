@@ -1,8 +1,8 @@
 use super::*;
 
-pub(super) struct Checks<'a> {
-    pub(super) module: &'a Module,
-    pub(super) ctx: &'a Context,
+pub(in crate::parser::passes) struct Checks<'a> {
+    pub(in crate::parser::passes) module: &'a Module,
+    pub(in crate::parser::passes) ctx: &'a Context,
     /// The modes of the functions that name any, by function.
     pub(super) sigs: AHashMap<OpId, Sig>,
     /// What a call's callee path names, from where the call is made.
@@ -16,10 +16,10 @@ pub(super) struct Checks<'a> {
     pub(super) pointees: std::cell::RefCell<AHashMap<ValueId, Vec<ValueId>>>,
     pub(super) pointees_done: std::cell::RefCell<AHashSet<OpId>>,
     pub(super) returns: std::cell::RefCell<AHashMap<OpId, Option<usize>>>,
-    /// What the context tree of the module finds, built once (`context_tree.rs`).
+    /// What the context tree and place tree find across the module, built once.
     pub(super) threads: std::cell::OnceCell<Vec<crate::parser::passes::region_tree::Finding>>,
     /// Where scratch memory can come out of a function, and which functions it does come out of.
-    pub(super) scratch: crate::parser::passes::region_tree::Scratch,
+    pub(super) scratch: crate::parser::passes::place_tree::Scratch,
     pub(super) in_scratch: std::cell::RefCell<AHashSet<OpId>>,
     /// What functions and calls do to the regions of their arguments (`Checks::inferred`).
     pub(super) inferred: std::cell::OnceCell<crate::parser::passes::place_infer::Inferred>,
@@ -202,6 +202,7 @@ impl Pass for OwnershipVerifyPass {
                 _ => None,
             };
             let keeps_loans = text("loans").as_deref() == Some("keep") || text("semantics").is_some_and(|s| s.split(',').any(|w| w == "writes_elements"));
+            let ends_loans = text("loans").as_deref() == Some("end");
             let may_overlap: Vec<(usize, usize)> = text("may_overlap")
                 .iter()
                 .flat_map(|t| t.split(';'))
@@ -211,6 +212,7 @@ impl Pass for OwnershipVerifyPass {
             let no_resize: Vec<usize> = text("no_resize").iter().flat_map(|t| t.split(',')).filter_map(|n| n.parse().ok()).collect();
             if regional
                 || keeps_loans
+                || ends_loans
                 || params.iter().any(|d| d.result_slot)
                 || !may_overlap.is_empty()
                 || !no_resize.is_empty()
@@ -258,6 +260,7 @@ impl Pass for OwnershipVerifyPass {
                         result_holds: results.iter().map(|d| d.holds.clone()).collect(),
                         result_holds_paths: results.iter().map(|d| d.holds_paths.clone()).collect(),
                         keeps_loans,
+                        ends_loans,
                         may_overlap,
                         no_resize,
                         result_slot: params.iter().map(|d| d.result_slot).collect(),
@@ -280,7 +283,7 @@ impl Pass for OwnershipVerifyPass {
             pointees_done: Default::default(),
             returns: Default::default(),
             threads: Default::default(),
-            scratch: crate::parser::passes::region_tree::scratch(module, ctx),
+            scratch: crate::parser::passes::place_tree::scratch(module, ctx),
             in_scratch: Default::default(),
             inferred: Default::default(),
             fn_ops: Default::default(),

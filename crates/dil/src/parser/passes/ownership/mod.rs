@@ -133,7 +133,6 @@ mod audit;
 mod checks;
 mod env;
 mod leaves;
-mod loans;
 mod modes;
 mod places;
 mod pointers;
@@ -145,13 +144,19 @@ mod verify;
 
 pub use self::audit::AuditOwnershipPass;
 use self::audit::EXPLAINED;
+pub(in crate::parser::passes) use self::env::{HoldingAt, is_region_exit, module_value_order};
 use self::env::*;
 use self::leaves::*;
-use self::loans::*;
 pub(super) use self::modes::parameter_modes;
+pub(in crate::parser::passes) use self::modes::{Kind, Mode, Sig};
 use self::modes::*;
+pub(in crate::parser::passes) use self::places::{
+    Dim, Loan, Loans, Off, Path, index_of, paths_overlap, place_with, window_dims,
+};
 use self::places::*;
+pub(in crate::parser::passes) use self::state::report;
 use self::state::*;
 pub use self::strip::StripOwnershipPass;
 pub(in crate::parser::passes) use self::strip::{callees, function_hints};
+pub(in crate::parser::passes) use self::verify::Checks;
 use self::verify::*;

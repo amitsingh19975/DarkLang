@@ -511,7 +511,7 @@ mod tests {
 
     /// `@f` makes a context of its own, stores a handle in its first field, does `body`, and loads the field again.
     fn program(params: &str, body: &str) -> String {
-        let ctx = format!("struct<allocator: {HANDLE}, tempAllocator: {HANDLE}, n: i64>");
+        let ctx = format!("struct<allocator: {HANDLE}, temp: {HANDLE}, n: i64>");
         format!(
             "func.func private @takes(!llvm.ptr) attributes {{context_param}}
 func.func private @writes(!llvm.ptr, !llvm.ptr) attributes {{context_param}}

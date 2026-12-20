@@ -45,7 +45,7 @@ impl Checks<'_> {
     }
 
     /// The memory the pointer `v` may point at: what [`Self::compute_pointees`] found, else the root it is taken from.
-    pub(super) fn roots_of(&self, v: ValueId) -> Vec<ValueId> {
+    pub(in crate::parser::passes) fn roots_of(&self, v: ValueId) -> Vec<ValueId> {
         // a field of what a call handed back is a field of what that points at
         let root = place_with(&AHashMap::new(), self.module, self.ctx, v).0;
         let map = self.pointees.borrow();
@@ -154,7 +154,7 @@ impl Checks<'_> {
     }
 
     /// Whether a value of `ty` stores an allocator handle (a `Dyn` somewhere in it): a `Vec`, a `String`, a `Box`.
-    pub(super) fn holds_allocator(&self, ty: TypeId, depth: u32) -> bool {
+    pub(in crate::parser::passes) fn holds_allocator(&self, ty: TypeId, depth: u32) -> bool {
         self.is_dyn_handle(ty)
             || (depth < 8
                 && fields_of(self.module, self.ctx, ty)
@@ -162,14 +162,14 @@ impl Checks<'_> {
     }
 
     /// Whether the slot `alloca` makes holds a context: a struct that starts with the two allocator handles.
-    pub(super) fn is_context_slot(&self, alloca: OpId) -> bool {
+    pub(in crate::parser::passes) fn is_context_slot(&self, alloca: OpId) -> bool {
         matches!(Matchers::new(self.module, self.ctx).attr(alloca, "elem_type"), Some(AttrValue::Type(t, _))
             if fields_of(self.module, self.ctx, *t)
                 .is_some_and(|(_, f)| f.len() > 2 && self.is_dyn_handle(f[0].1) && self.is_dyn_handle(f[1].1)))
     }
 
     /// Whether `v` is the address of a local slot.
-    pub(super) fn is_local_slot(&self, v: ValueId) -> bool {
+    pub(in crate::parser::passes) fn is_local_slot(&self, v: ValueId) -> bool {
         let crate::parser::ir::value::ValueDef::OpResult { op } = self.module.value(v).def else { return false };
         self.module.get_string(self.module.op(op).name) == "llvm.alloca"
     }

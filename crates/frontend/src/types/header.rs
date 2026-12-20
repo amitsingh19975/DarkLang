@@ -2002,10 +2002,14 @@ pub enum Semantics {
     TakesFromSelf,
     /// It returns only when the thread or task `self` is the handle of has finished (`join`, `await`).
     Joins,
-    /// It takes from `context.tempAllocator` and gives it back before returning.
+    /// It takes from `context.temp` and gives it back before returning.
     RewindsScratch,
     /// The handle it returns may be used from another thread and outlives it: the author's word (`assumeShareable`).
     AssumeShareable,
+    /// The handle it returns lives forever (`Static`): outlives every task and thread (`assumeStatic`), while still checking `Send + Sync`.
+    LivesForever,
+    /// It starts a detached task that requires a static, `Send + Sync` context and is cancelled when the runtime exits.
+    SpawnsDetached,
     /// The chain of user data it returns holds nothing.
     UserEmpty,
     /// It returns the chain `self` with `value` in front.
@@ -2018,7 +2022,7 @@ pub enum Semantics {
     UserRequire,
     /// Reads an erased view as a type.
     ViewGet,
-    /// Uses neither `context.allocator` nor `context.tempAllocator` (a promise, not checked): a thread's use of them is not looked for
+    /// Uses neither `context.allocator` nor `context.temp` (a promise, not checked): a thread's use of them is not looked for
     /// inside it.
     NoAllocator,
 }
@@ -2038,6 +2042,7 @@ impl Semantics {
             Semantics::SpawnsThread => "spawns_thread",
             Semantics::JoinsThread => "joins_thread",
             Semantics::SpawnsTask => "spawns_task",
+            Semantics::SpawnsDetached => "spawns_detached",
             Semantics::JoinsTasks => "joins_tasks",
             Semantics::Resumes => "resumes",
             Semantics::ScratchScope => "scratch_scope",
@@ -2046,6 +2051,7 @@ impl Semantics {
             Semantics::Joins => "joins",
             Semantics::RewindsScratch => "rewinds_scratch",
             Semantics::AssumeShareable => "assume_shareable",
+            Semantics::LivesForever => "lives_forever",
             Semantics::UserEmpty => "user_empty",
             Semantics::UserWith => "user_with",
             Semantics::UserSearch => "user_search",
@@ -2264,6 +2270,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "spawns_thread" => Some(Semantics::SpawnsThread),
             "joins_thread" => Some(Semantics::JoinsThread),
             "spawns_task" => Some(Semantics::SpawnsTask),
+            "spawns_detached" => Some(Semantics::SpawnsDetached),
             "joins_tasks" => Some(Semantics::JoinsTasks),
             "resumes" => Some(Semantics::Resumes),
             "scratch_scope" => Some(Semantics::ScratchScope),
@@ -2272,6 +2279,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
             "joins" => Some(Semantics::Joins),
             "rewinds_scratch" => Some(Semantics::RewindsScratch),
             "assume_shareable" => Some(Semantics::AssumeShareable),
+            "lives_forever" => Some(Semantics::LivesForever),
             "user_empty" => Some(Semantics::UserEmpty),
             "user_with" => Some(Semantics::UserWith),
             "user_search" => Some(Semantics::UserSearch),
@@ -2330,6 +2338,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "spawns_thread",
                         "joins_thread",
                         "spawns_task",
+                        "spawns_detached",
                         "joins_tasks",
                         "resumes",
                         "scratch_scope",
@@ -2338,6 +2347,7 @@ fn parse_fn_semantics(f: &mut Folder<'_>, file: FileId, attrs: NodeId, names: &[
                         "joins",
                         "rewinds_scratch",
                         "assume_shareable",
+                        "lives_forever",
                         "user_empty",
                         "user_with",
                         "user_search",

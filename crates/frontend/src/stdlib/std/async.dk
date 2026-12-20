@@ -216,6 +216,8 @@ AsyncRuntime :: struct: ~Copy, ~Move {
     /// What `run` was started with. Frames, tasks and results outlive the block that made them, and are freed from another:
     /// none of them may come from a `context.allocator` set in between.
     alloc: Dyn(Allocator),
+    /// Detached background tasks started via [`detach`]; cancelled and drained when [`run`] returns.
+    detached: Vec(Ptr(AsyncTask)),
 }
 
 /// The allocator of the running runtime; outside `run`, where nothing suspends, the context's.
@@ -287,6 +289,55 @@ extend AsyncRuntime {
         pool64 = 0u64,
         pool128 = 0u64,
         alloc = context.allocator,
+        detached = Vec(Ptr(AsyncTask)).new(),
+    }
+
+    /// Cancels all running detached tasks, drives them to completion, and frees their task blocks.
+    @private(file)
+    drainDetached :: fn(inout self) {
+        if self.detached.len() == 0usize {
+            return
+        }
+        i := 0usize
+        while i < self.detached.len() {
+            tPtr := self.detached[i]
+            unsafe { tPtr.*.cancelled = true }
+            i += 1usize
+        }
+        self.wakeCancelled()
+        for {
+            anyAlive := false
+            j := 0usize
+            while j < self.detached.len() {
+                if !unsafe { self.detached[j].*.done } {
+                    anyAlive = true
+                    break
+                }
+                j += 1usize
+            }
+            if !anyAlive {
+                break
+            }
+            self.tick += 1u32
+            if self.tick >= 61u32 {
+                self.tick = 0u32
+                self.pollEventsNonBlocking()
+            }
+            match self.dequeue() {
+                .some(nextTask) => AsyncRuntime.stepTask(Ptr.of(self), nextTask),
+                .none => {
+                    if !self.waitForEvents() {
+                        break
+                    }
+                }
+            }
+        }
+        while self.detached.pop() is .some(tPtr) {
+            unsafe { tPtr.*.extraFrames.drop() }
+            buf := unsafe { Slice(u8).fromRaw(tPtr.cast(u8), sizeOf(AsyncTask)) }
+            alloc := self.alloc
+            alloc.free(move buf, Align.of(AsyncTask))
+        }
     }
 
     /// Idempotently enqueues `task` onto the FIFO ready queue (a task is never queued twice).
@@ -1562,6 +1613,7 @@ run :: fn(body: fn() -> $R) -> R {
     direct := body()
     if !rt.suspended {
         rootTask.done = true
+        rt.drainDetached()
         context.asyncRuntime = prevRuntime
         return direct
     }
@@ -1586,8 +1638,74 @@ run :: fn(body: fn() -> $R) -> R {
             }
         }
     }
+    rt.drainDetached()
     context.asyncRuntime = prevRuntime
     return unsafe { res.assumeInit() }
+}
+
+/// Spawns a detached background coroutine on the current async runtime.
+///
+/// Detached tasks require a static, `Send + Sync` context (no local stack allocators)
+/// and are cooperatively cancelled and drained when [`run`] returns.
+@semantics(spawns_detached)
+detach :: fn(body: move fn() -> ()) {
+    rtPtr := match context.asyncRuntime {
+        .some(p) => p,
+        .none => {
+            body()
+            return
+        }
+    }
+    rt := rtPtr.cast(AsyncRuntime)
+    alloc := runtimeAllocator()
+    tPtr := match alloc.alloc(AsyncTask) {
+        .some(p) => p,
+        .none => {
+            body()
+            return
+        }
+    }
+    rawMem := tPtr.cast(u8)
+    unsafe { tPtr.write(AsyncTask.new(.none)) }
+    prevTask := unsafe { rt.*.currentTask }
+    prevSusp := unsafe { rt.*.suspended }
+    prevParked := unsafe { rt.*.parked }
+    prevUnwind := unsafe { rt.*.unwindStart }
+    unsafe {
+        rt.*.currentTask = .some(rawMem)
+        rt.*.suspended = false
+        rt.*.parked = false
+        rt.*.unwindStart = 0usize
+    }
+    outer := TempRegion.empty().swapIn()
+    body()
+    didSusp := unsafe { rt.*.suspended }
+    didPark := unsafe { rt.*.parked }
+    if didSusp {
+        unsafe {
+            tPtr.*.temp = outer.swapIn()
+            rt.*.finishUnwind(rawMem)
+            if !didPark {
+                rt.*.enqueue(rawMem)
+            }
+            rt.*.detached.push(tPtr)
+        }
+    } else {
+        dropDefaultTempAllocator()
+        _ = outer.swapIn()
+        unsafe {
+            tPtr.*.done = true
+            tPtr.*.extraFrames.drop()
+        }
+        buf := unsafe { Slice(u8).fromRaw(rawMem, sizeOf(AsyncTask)) }
+        alloc.free(move buf, Align.of(AsyncTask))
+    }
+    unsafe {
+        rt.*.currentTask = prevTask
+        rt.*.suspended = prevSusp
+        rt.*.parked = prevParked
+        rt.*.unwindStart = prevUnwind
+    }
 }
 
 // =================================================================================================

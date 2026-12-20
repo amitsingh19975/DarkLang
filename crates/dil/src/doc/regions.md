@@ -102,7 +102,7 @@ of a region, not another kind. A thread that shares earlier nodes shares them as
 
 - Only the region that made an allocator may invalidate it, and only once every region it was handed to has joined.
 - Join edges add order: the scope's end, `await`, `join`. After `t.await()` that task cannot run again.
-- Scratch memory (`context.tempAllocator`, as it is by default) is owned by whichever region is using it: every task and thread has its own.
+- Scratch memory (`context.temp`, as it is by default) is owned by whichever region is using it: every task and thread has its own.
 - What cannot be followed (a raw pointer, an opaque call, a function value nobody can list) counts as handing everything to everyone.
 - A child region (`child()`) borrows its parent: while it is open the parent takes no second child, is not `reset` and does not grow
   what was made from it (E371).
@@ -119,7 +119,7 @@ may not return such a value (E370). Coroutines are ownership-checked on an unspl
 An orphan: nothing can interact with it once started, so nothing is ever ordered after it.
 
 - Everything it takes is `Send` + `Sync`, a detached task too, and lives forever (a global, the heap, a zero-sized value) or is moved in.
-- Per context field: `allocator` is the heap, a global, or moved in; `tempAllocator` is its own; `user` is empty unless every link and value
+- Per context field: `allocator` is the heap, a global, or moved in; `temp` is its own; `user` is empty unless every link and value
   is static or moved in; `logger` and `panicHandler` are bare function pointers, always static; `asyncRuntime` is its own or none.
 - It may reset what it owns, never what it shares.
 - A detached task is cancelled when `async.run` returns.
@@ -133,7 +133,7 @@ A suspended coroutine keeps the context it suspended with, and is resumed with i
 ### 7.4 What a node holds, and the thread check
 
 - **Nodes** are context versions: the one a function is called with, and each copy an assignment makes. A node holds facts for its handles
-  (`allocator`, `tempAllocator`): *not shareable* (the type is not `Send + Sync`), *local* (the object is in some function's frame),
+  (`allocator`, `temp`): *not shareable* (the type is not `Send + Sync`), *local* (the object is in some function's frame),
   *unknown* (the type cannot be told). Each keeps the op that gave it, for the diagnostic.
 - **Facts only flow down.** A callee cannot change its caller's context, so a function's incoming node is the union over its callers, and no
   function is monomorphized or duplicated. `Dyn` parameters assigned to a context take the union of the arguments passed.

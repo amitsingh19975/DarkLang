@@ -1,7 +1,6 @@
 # The place tree: one structure for loans and regions
 
-**Status (2026-12-20): design; a model of it runs in `passes/place_tree.rs` (tests only, straight-line programs).** It replaces the split between the loan checker (`loans.md`) and the region tree
-(`regions.md`, section 7). The implementation is an experiment: it may be written fresh and the old code deleted.
+**Status (2026-12-20): implemented in `passes/place_tree/` (real IR + model tests).** It replaces `ownership/loans.rs` and the region-ordering/reset/scratch logic of `region_tree.rs`.
 
 ## 1. The tree
 
@@ -21,7 +20,7 @@ program
                   └─ memory
 ```
 
-`context` is not a node. It is a hidden parameter, and `context.allocator` / `context.tempAllocator` name nodes. An assignment to
+`context` is not a node. It is a hidden parameter, and `context.allocator` / `context.temp` name nodes. An assignment to
 `context` changes which node a name stands for, not the tree.
 
 ## 2. One rule
@@ -76,7 +75,7 @@ Each is a test. "Today" is what the compiler does now.
 | # | Case | Must be | Why, in the tree | Today |
 |---|---|---|---|---|
 | 1 | read after `arena.reset()` | refused | write to memory that is loaned | refused |
-| 2 | read after `context.tempAllocator.reset()` | refused | same | refused |
+| 2 | read after `context.temp.reset()` | refused | same | refused |
 | 3 | return a `Vec` made in a local arena | refused | the arena's end writes its memory | refused |
 | 4 | keep it in an outer variable | refused | same | refused |
 | 5 | push it into an outer or `inout` container | refused | same | refused; what a container keeps is read from its body |
@@ -146,7 +145,7 @@ in scope. Cyclone had regions with a safe C, with annotations. The split of an a
 
 ## 12. Proposal: summaries that name places (for review, nothing built)
 
-Today a summary says `end(context.tempAllocator)` or `take(0)`. This proposes that it can name every allocator, so that the
+Today a summary says `end(context.temp)` or `take(0)`. This proposes that it can name every allocator, so that the
 region rules can read it instead of searching.
 
 ### 12.1 The names
@@ -210,9 +209,9 @@ analysis written twice.
 
 **Where this stands.** Steps 1 and 2 are built. Of step 3 and 4: `gives` for blocks (`.block`) refuses a block of a local arena
 that is handed back; which argument a call keeps in which, and which functions hand out scratch memory, are read from the
-summary. The `stores_arguments` word, the separate scan of `mut` parameters and the scratch-result search are gone. The loan
-checker's own rules (who may read or write while a loan is held) are unchanged, and `invalidates_views` is still a word: a
-`pop` or `clear` takes and ends nothing that a summary could show.
+summary. The `stores_arguments` word, the separate scan of `mut` parameters, the scratch-result search, and the
+`@semantics(invalidates_views)` tags on `Vec` are gone: loan conflicts read `ends` (e.g. wrappers around `reset`/`rewind`)
+and `reallocates` (taking from a held allocator) directly from the summary.
 
 ### 12.5 Decided
 

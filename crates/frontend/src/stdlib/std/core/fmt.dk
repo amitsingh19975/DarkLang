@@ -496,7 +496,7 @@ Text :: struct {
 extend Text {
     /// Wraps a formatting closure [`render`] as a lazy [`Text`] value.
     @inline(.always)
-    fromFn :: fn(render: fn(w: Dyn(Writer))) -> Self = .{ render = render }
+    fromFn :: fn(render: move fn(w: Dyn(Writer))) -> Self = .{ render = render }
 
     /// Formats and writes every piece of this interpolated text into [`w`].
     @inline

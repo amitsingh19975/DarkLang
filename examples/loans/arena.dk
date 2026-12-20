@@ -16,7 +16,7 @@ use std.io.{ println }
 
 // The `Vec` lives in the region; the number read from it leaves.
 total :: fn() -> i64 {
-    region := context.tempAllocator.child()
+    region := context.temp.child()
     context.allocator = region.asDyn(Allocator)
     items := Vec(i64).new()
     items.push(40)
@@ -27,7 +27,7 @@ total :: fn() -> i64 {
 // Refused (E176): `items` lives in the region, which ends here. Uncomment to see the report.
 //
 // leaks :: fn() -> Vec(i64) {
-//     region := context.tempAllocator.child()
+//     region := context.temp.child()
 //     context.allocator = region.asDyn(Allocator)
 //     items := Vec(i64).new()
 //     items.push(1)
@@ -37,10 +37,10 @@ total :: fn() -> i64 {
 // Refused (E371): `older` was made from the parent, and grows while the child is open.
 //
 // grows :: fn() -> i64 {
-//     context.allocator = context.tempAllocator
+//     context.allocator = context.temp
 //     older := Vec(i64).new()
 //     older.push(1)
-//     region := context.tempAllocator.child()
+//     region := context.temp.child()
 //     older.push(2)
 //     _ = region.asDyn(Allocator)
 //     return older[1]

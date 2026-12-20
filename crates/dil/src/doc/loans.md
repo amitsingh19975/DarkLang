@@ -120,7 +120,7 @@ extend Arena {
 }
 ```
 
-A part of an allocator that ends on its own is a **child region** (`regions.md`): `r := context.tempAllocator.child()`, which ends where
+A part of an allocator that ends on its own is a **child region** (`regions.md`): `r := context.temp.child()`, which ends where
 `r` does. There is no mark to pass back.
 
 The attributes are written on the trait methods too, so a call through `Dyn(Allocator)` keeps their meaning.
@@ -184,7 +184,7 @@ function (`context_loans`). The origin is value-level: a `Vec` made under the he
 assignment is not the arena's. Tests: `crates/frontend/tests/context_loans.rs`.
 
 **Through a closure (built).** A call through a function value is passed the context, so its result takes the loans of the handles stored
-through it before the call (`context_loans` for `func.call_indirect`). A `Dyn` handle read out of the context (`context.tempAllocator`)
+through it before the call (`context_loans` for `func.call_indirect`). A `Dyn` handle read out of the context (`context.temp`)
 borrows the place it was read from. Tests: `crates/cli/tests/context_loans.rs` (they run `dark`: the checks see the program as lowered,
 which a library harness does not reproduce). Details that matter: `dynData` / `dynVTable` are `@borrows(self)` (an upcast builds a handle
 from them); a pointer put in an aggregate brings its loans; a slot load uses the last store in its block; a `dyn.call`'s own receiver
@@ -247,7 +247,7 @@ on the rewritten module and is not weaker than before.)
 5. Context and allocator origins (see `regions.md`); `std/context.dk` and `std/allocator.dk` updated. **Not started.** Blocked on a
    decision: `Allocator.alloc` returns an owned `move []u8`, and an owned value can't carry a loan today, so `reset` and
    `rewind` have nothing to conflict with. The library already has `TempAllocator` with `mark`/`rewind`/`reset`
-   (`context.tempAllocator`), which are the names to use in place of section 4's `release` and `context.temp`.
+   (`context.temp`), which are the names to use in place of section 4's `release` and `context.temp`.
 
 ## 7. Open questions
 

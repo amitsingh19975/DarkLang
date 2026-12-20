@@ -108,14 +108,36 @@ impl Desugarer<'_> {
         let t = self.tree;
         let new_or_leaves = |e: NodeId| self.ty(e).is_ok_and(|ty| ty == self.s.types.never()) || self.is_new_value(e);
         match t.kind(n) {
-            K::Paren => self.is_new_value(t.child(n, 0)),
-            K::StructLit | K::ImplicitStruct => true,
+            K::Paren | K::WithMode => self.is_new_value(t.child(n, 0)),
+            K::StructLit | K::ImplicitStruct | K::MoveClosure => true,
+            K::Closure => {
+                // Only lift a `{ [captures] ... }` literal to a droppable temp when it explicitly owns captures.
+                let cap_list = t.child(n, 0);
+                t.kind(cap_list) != K::None
+                    && t.nodes(cap_list).any(|item| {
+                        t.kind(item) == K::CaptureItem && {
+                            let (mode_node, _, init_node) = t.children3(item);
+                            t.kind(init_node) != K::None
+                                || t.token(mode_node)
+                                    .is_some_and(|tok| self.tokens.get_token_text(tok) == "move")
+                        }
+                    })
+            }
             // a function that gives a place (`-> in T`) gives part of what it borrowed
-            K::Call => match self.called(n) {
-                Some(h) => gives_a_value(h),
-                // `.some(x)`: a variant takes what it is given, so it is new when its payload was new or is moved in
-                None => t.kind(t.child(n, 0)) == K::ImplicitMember && t.nodes(n).skip(1).all(|a| self.is_taken(a)),
-            },
+            K::Call => {
+                if self
+                    .closure_state
+                    .as_ref()
+                    .is_some_and(|cs| cs.bubbled_clones.iter().any(|&(c, _, _)| c == n))
+                {
+                    return false;
+                }
+                match self.called(n) {
+                    Some(h) => gives_a_value(h),
+                    // `.some(x)`: a variant takes what it is given, so it is new when its payload was new or is moved in
+                    None => t.kind(t.child(n, 0)) == K::ImplicitMember && t.nodes(n).skip(1).all(|a| self.is_taken(a)),
+                }
+            }
             K::Block => t.nodes(n).last().is_some_and(new_or_leaves),
             K::Binary if t.is_coalesce(self.tokens, n) => {
                 self.is_new_value(t.child(n, 0)) && new_or_leaves(t.child(n, 1))
@@ -143,10 +165,15 @@ impl Desugarer<'_> {
     pub(super) fn reads_a_place(&self, n: NodeId) -> bool {
         let t = self.tree;
         match t.kind(n) {
-            K::Paren => self.reads_a_place(t.child(n, 0)),
+            K::Paren | K::WithMode => self.reads_a_place(t.child(n, 0)),
             K::Name | K::Member | K::Index => true,
             K::Postfix => self.ident(n) == Some(self.s.common.dot_star),
-            K::Call => self.called(n).is_some_and(|h| !gives_a_value(h)),
+            K::Call => {
+                self.closure_state
+                    .as_ref()
+                    .is_some_and(|cs| cs.bubbled_clones.iter().any(|&(c, _, _)| c == n))
+                    || self.called(n).is_some_and(|h| !gives_a_value(h))
+            }
             _ => false,
         }
     }

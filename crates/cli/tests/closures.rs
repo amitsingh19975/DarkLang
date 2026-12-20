@@ -72,10 +72,165 @@ fn what_a_closure_owns_is_dropped_once_wherever_it_goes() {
 }
 
 /// A struct field declared `in` only borrows the closure: dropping the struct leaves it to its owner.
+/// Without `in`, storing a borrowed `in` parameter into an owning struct field is refused.
 #[test]
 fn a_field_that_borrows_a_closure_does_not_drop_it() {
     says(
         &format!("{HEAD}Holds :: struct {{ f: in fn() -> usize }}\nkeep :: fn(f: fn() -> usize) -> usize {{\n    h := Holds.{{ f = f }}\n    return h.f()\n}}\nmain :: fn() -> i64 {{\n    v: [..]i64 = [1, 2, 3]\n    g: fn() -> usize = move {{ v.len() }}\n    println(f\"{{keep(g)}}\")\n    println(f\"{{g()}}\")\n    return 0\n}}\n"),
         "3\n3\n",
+    );
+    let moved = dark(&format!(
+        "{HEAD}Holds :: struct {{ f: fn() -> usize }}\nkeep :: fn(f: fn() -> usize) -> usize {{\n    h := Holds.{{ f = f }}\n    return h.f()\n}}\nmain :: fn() -> i64 {{\n    v: [..]i64 = [1, 2, 3]\n    g: fn() -> usize = move {{ v.len() }}\n    println(f\"{{keep(g)}}\")\n    return 0\n}}\n"
+    ));
+    assert!(moved[0].contains("cannot move out of borrowed parameter `f`"), "{}", moved[0]);
+}
+
+/// A borrowing closure objects when what it borrows ends (drop at block end, move, reset),
+/// but allows reads and writes to the borrowed local while it is live.
+#[test]
+fn a_borrowing_closure_objects_when_what_it_borrows_ends() {
+    // dropped at end of `if` block while outer `f` still borrows it
+    let block_drop = dark(&format!(
+        "{HEAD}main :: fn() -> i64 {{\n    a: usize = 0\n    f: fn() -> usize = {{ a }}\n    if true {{\n        v: [..]i64 = [1, 2, 3]\n        f = {{ v.len() }}\n    }}\n    println(f\"{{f()}}\")\n    return 0\n}}\n"
+    ));
+    assert!(block_drop[0].contains("E176"), "{}", block_drop[0]);
+
+    // moved while `f` still borrows it
+    let moved = dark(&format!(
+        "{HEAD}consume :: fn(move v: [..]i64) {{}}\nmain :: fn() -> i64 {{\n    v: [..]i64 = [1, 2, 3]\n    f: fn() -> usize = {{ v.len() }}\n    consume(v)\n    println(f\"{{f()}}\")\n    return 0\n}}\n"
+    ));
+    assert!(moved[0].contains("E324"), "{}", moved[0]);
+
+    // arena reset while `f` borrows a Vec allocated from it
+    let reset = dark(&format!(
+        "{HEAD}use std.core.dyn.{{ Dyn }}\nuse std.allocator.{{ Allocator }}\nuse std.arena.{{ Arena }}\nuse std.context.{{ context }}\nmain :: fn() -> i64 {{\n    arena := Arena.new()\n    context.allocator = arena.asDyn(Allocator)\n    v := Vec(i64).new()\n    v.push(7)\n    f: fn() -> usize = {{ v.len() }}\n    arena.reset()\n    println(f\"{{f()}}\")\n    return 0\n}}\n"
+    ));
+    assert!(reset[0].contains("E176"), "{}", reset[0]);
+
+    // reads and writes to the borrowed local are allowed
+    says(
+        &format!("{HEAD}main :: fn() -> i64 {{\n    v: [..]i64 = [1, 2, 3]\n    f: fn() -> usize = {{ v.len() }}\n    v.push(4)\n    println(f\"{{v.len()}} {{f()}}\")\n    a: i64 = 10\n    g: fn() -> i64 = {{ a }}\n    a = 20\n    println(f\"{{g()}}\")\n    return 0\n}}\n"),
+        "4 4\n20\n",
+    );
+}
+
+/// A consuming `move f: fn()` whose body moves a capture out drops it once when called,
+/// drops it when never called, and drops it on the branch that did not move it.
+#[test]
+fn a_consuming_closure_drops_each_capture_once() {
+    says(
+        &format!(
+            "{HEAD}consume :: fn(move v: [..]i64) -> usize = v.len()\nrun :: fn(do_call: bool, move f: fn() -> usize) -> usize {{\n    if do_call {{ return f() }}\n    return 0\n}}\nmain :: fn() -> i64 {{\n    v1: [..]i64 = [1, 2, 3]\n    println(f\"{{run(true, move {{ consume(v1) }})}}\")\n    v2: [..]i64 = [1, 2, 3, 4]\n    println(f\"{{run(false, move {{ consume(v2) }})}}\")\n    v3: [..]i64 = [1, 2]\n    println(f\"{{run(true, move {{ if true {{ v3.len() }} else {{ consume(v3) }} }})}}\")\n    return 0\n}}\n"
+        ),
+        "3\n0\n2\n",
+    );
+}
+
+/// Escaping closures copy `Copy` captures and own `[v = expr]` init-captures; non-escaping closures
+/// borrow variables written after creation or in the body, and copy small read-only `Copy` captures.
+#[test]
+fn escaping_copy_and_init_captures_and_non_escaping_policy() {
+    // escaping implicit `i64` capture and `[v = v.clone()]` init-capture as `fn()`
+    says(
+        &format!(
+            "{HEAD}makeNum :: fn() -> fn() -> i64 {{\n    n: i64 = 41\n    return {{ n + 1 }}\n}}\nmakeClone :: fn() -> fn() -> usize {{\n    v: [..]i64 = [1, 2, 3]\n    return {{ [v = v.clone()] v.len() }}\n}}\nmain :: fn() -> i64 {{\n    f := makeNum()\n    g := makeClone()\n    println(f\"{{f()}} {{g()}}\")\n    return 0\n}}\n"
+        ),
+        "42 3\n",
+    );
+    // non-escaping: variable written after creation stays by-ref; body-mutated stays by-ref; large Copy stays by-ref
+    says(
+        &format!(
+            "{HEAD}Big :: struct {{ a: i64, b: i64, c: i64, d: i64 }}\napply :: fn(f: inout fn() -> i64) -> i64 = f()\nmain :: fn() -> i64 {{\n    a: i64 = 10\n    g: fn() -> i64 = {{ a }}\n    a = 25\n    big := Big.{{ a = 1, b = 2, c = 3, d = 4 }}\n    h: fn() -> i64 = {{ big.a + big.d }}\n    mut_n: i64 = 0\n    _ = apply({{ mut_n = mut_n + 7; mut_n }})\n    println(f\"{{g()}} {{h()}} {{mut_n}}\")\n    return 0\n}}\n"
+        ),
+        "25 5 7\n",
+    );
+}
+
+/// Body shorthands `in v` / `inout v` act like `[in v]` / `[inout v]` for outer captures.
+#[test]
+fn body_shorthands_in_and_inout_borrow_outer_captures() {
+    says(
+        &format!(
+            "{HEAD}apply :: fn(f: inout fn() -> usize) -> usize = f()\nmain :: fn() -> i64 {{\n    v: [..]i64 = [1, 2, 3]\n    w: [..]i64 = [4, 5]\n    f: fn() -> usize = move {{ in v.len() + w.len() }}\n    println(f\"{{f()}} {{v.len()}}\")\n    x: usize = 10\n    _ = apply(move {{ inout x = x + 5; x }})\n    println(f\"{{x}}\")\n    return 0\n}}\n"
+        ),
+        "5 3\n15\n",
+    );
+}
+
+/// `v.clone()` on an outer variable inside a closure body (including `a := v.clone()`)
+/// bubbles up to an owned init-capture so the closure can escape and be called repeatedly.
+#[test]
+fn clone_in_closure_body_bubbles_to_capture_list() {
+    says(
+        &format!(
+            "{HEAD}makeBind :: fn() -> fn() -> usize {{\n    v: [..]i64 = [1, 2, 3]\n    return {{ a := v.clone(); return a.len() }}\n}}\nmakeInline :: fn() -> fn() -> usize {{\n    v: [..]i64 = [10, 20, 30, 40]\n    return {{ v.clone().len() }}\n}}\nmain :: fn() -> i64 {{\n    f := makeBind()\n    g := makeInline()\n    println(f\"{{f()}} {{f()}} {{g()}} {{g()}}\")\n    return 0\n}}\n"
+        ),
+        "3 3 4 4\n",
+    );
+}
+
+/// A non-escaping `move` closure (passed to an `in` parameter or only called locally) keeps its
+/// environment on the stack with zero heap allocation, and still drops its owned captures once.
+#[test]
+fn non_escaping_move_closure_uses_stack_env_without_alloc() {
+    let src = format!(
+        "{HEAD}apply :: fn(f: fn() -> usize) -> usize = f()\nmain :: fn() -> i64 {{\n    n: usize = 5\n    v: [..]i64 = [1, 2, 3]\n    w: [..]i64 = [10, 20, 30, 40]\n    a := apply(move {{ n + 1 }})\n    b := apply(move {{ v.len() }})\n    f: fn() -> usize = move {{ w.len() }}\n    println(f\"{{a}} {{b}} {{f()}}\")\n    return 0\n}}\n"
+    );
+    says(&src, "6 3 4\n");
+    let dir = std::env::temp_dir().join(format!("dark-closures-noalloc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.dk");
+    std::fs::write(&file, &src).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .arg("--dump-ir")
+        .arg(&file)
+        .args(["--lib-dir", lib, "--run", "main", "--no-jit"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let ir = String::from_utf8_lossy(&out.stdout);
+    let main_ir: String = ir
+        .lines()
+        .skip_while(|l| !l.starts_with("func.func @\"main"))
+        .take_while(|l| !l.starts_with('}'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!main_ir.contains("memref.alloc"), "non-escaping move closure heap-allocated:\n{main_ir}");
+}
+
+/// A non-escaping closure called unconditionally once on every path drops its by-value captures
+/// inside its own body and needs no `drop_glue` or `$drop` hook; one with an early-return path
+/// keeps its drop hook so the uncalled path still frees its captures.
+#[test]
+fn single_call_closure_drops_in_body_without_drop_glue() {
+    let src = format!(
+        "{HEAD}early :: fn(bail: bool) -> usize {{\n    v: [..]i64 = [1, 2, 3, 4]\n    f: fn() -> usize = move {{ v.len() }}\n    if bail {{ return 0 }}\n    return f()\n}}\nmain :: fn() -> i64 {{\n    v: [..]i64 = [1, 2, 3]\n    f: fn() -> usize = move {{ v.len() }}\n    println(f\"{{f()}} {{early(true)}} {{early(false)}}\")\n    return 0\n}}\n"
+    );
+    says(&src, "3 0 4\n");
+    let dir = std::env::temp_dir().join(format!("dark-closures-once-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.dk");
+    std::fs::write(&file, &src).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .arg("--dump-ir")
+        .arg(&file)
+        .args(["--lib-dir", lib, "--run", "main", "--no-jit"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let ir = String::from_utf8_lossy(&out.stdout);
+    let main_ir: String = ir
+        .lines()
+        .skip_while(|l| !l.starts_with("func.func @\"main"))
+        .take_while(|l| !l.starts_with('}'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !main_ir.contains("drop_glue") && !main_ir.contains("memref.alloc"),
+        "called-once closure emitted drop_glue or heap alloc:\n{main_ir}"
     );
 }

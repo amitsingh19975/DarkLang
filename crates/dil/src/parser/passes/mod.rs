@@ -89,9 +89,7 @@ pub mod to_mlir;
 pub mod trace;
 mod tco;
 pub(crate) mod place_infer;
-// a model of the design in `doc/place-tree.md`, run by its own tests until the compiler is built on it
-#[cfg(test)]
-mod place_tree;
+pub(crate) mod place_tree;
 mod threads;
 mod thread_context;
 pub use forward_context::ForwardContextPass;

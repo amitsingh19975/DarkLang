@@ -260,6 +260,8 @@ struct ModeState {
     moved_fields: SmallMap<(NodeId, LinearFieldKey), VarState>,
     /// Active borrowed views (`view_decl -> owner_decl`, e.g. `v := s.view()` -> `v -> s`).
     view_owners: SmallMap<NodeId, NodeId>,
+    /// Active borrowing closures (`closure_decl -> borrowed_decls`): invalidated only on move, not mutation.
+    closure_borrows: SmallMap<NodeId, SmallVec<[NodeId; 4]>>,
     /// Borrowed views whose owning container was mutated or moved (`view_decl -> (owner_decl, at_node, is_move)`).
     /// Checked lazily on read (NLL / last-use precise: mutating `s` after the last use of `v` is allowed).
     invalidated_views: SmallMap<NodeId, (NodeId, NodeId, bool)>,
@@ -277,6 +279,9 @@ impl ModeState {
         if !self.view_owners.is_empty() {
             self.view_owners.remove(&decl);
         }
+        if !self.closure_borrows.is_empty() {
+            self.closure_borrows.remove(&decl);
+        }
         if !self.invalidated_views.is_empty() {
             self.invalidated_views.remove(&decl);
         }
@@ -284,17 +289,28 @@ impl ModeState {
 
     #[inline]
     fn invalidate_views_of(&mut self, owner: NodeId, at: NodeId, is_move: bool) {
-        if self.view_owners.is_empty() {
-            return;
+        if !self.view_owners.is_empty() {
+            let to_inv: SmallVec<[NodeId; 4]> = self
+                .view_owners
+                .iter()
+                .filter_map(|(&v, &o)| (o == owner && v != owner).then_some(v))
+                .collect();
+            for v in to_inv {
+                if self.invalidated_views.get(&v).is_none() {
+                    self.invalidated_views.insert(v, (owner, at, is_move));
+                }
+            }
         }
-        let to_inv: SmallVec<[NodeId; 4]> = self
-            .view_owners
-            .iter()
-            .filter_map(|(&v, &o)| (o == owner && v != owner).then_some(v))
-            .collect();
-        for v in to_inv {
-            if self.invalidated_views.get(&v).is_none() {
-                self.invalidated_views.insert(v, (owner, at, is_move));
+        if is_move && !self.closure_borrows.is_empty() {
+            let to_inv: SmallVec<[NodeId; 4]> = self
+                .closure_borrows
+                .iter()
+                .filter_map(|(&v, owners)| (v != owner && owners.contains(&owner)).then_some(v))
+                .collect();
+            for v in to_inv {
+                if self.invalidated_views.get(&v).is_none() {
+                    self.invalidated_views.insert(v, (owner, at, true));
+                }
             }
         }
     }
@@ -319,6 +335,7 @@ impl ModeState {
                 vars: SmallMap::default(),
                 moved_fields: SmallMap::default(),
                 view_owners: SmallMap::default(),
+                closure_borrows: SmallMap::default(),
                 invalidated_views: SmallMap::default(),
                 diverged: true,
             },
@@ -331,6 +348,8 @@ impl ModeState {
                     && b.moved_fields.is_empty()
                     && a.view_owners.is_empty()
                     && b.view_owners.is_empty()
+                    && a.closure_borrows.is_empty()
+                    && b.closure_borrows.is_empty()
                     && a.invalidated_views.is_empty()
                     && b.invalidated_views.is_empty()
                 {
@@ -368,13 +387,25 @@ impl ModeState {
                         view_owners.0.push((v, o));
                     }
                 }
+                let mut closure_borrows = a.closure_borrows.clone();
+                for (v, owners) in b.closure_borrows.iter() {
+                    if let Some((_, existing)) = closure_borrows.0.iter_mut().find(|(k, _)| k == v) {
+                        for &o in owners {
+                            if !existing.contains(&o) {
+                                existing.push(o);
+                            }
+                        }
+                    } else {
+                        closure_borrows.0.push((*v, owners.clone()));
+                    }
+                }
                 let mut invalidated_views = a.invalidated_views.clone();
                 for (&v, &info) in b.invalidated_views.iter() {
                     if invalidated_views.get(&v).is_none() {
                         invalidated_views.0.push((v, info));
                     }
                 }
-                ModeState { vars, moved_fields, view_owners, invalidated_views, diverged: false }
+                ModeState { vars, moved_fields, view_owners, closure_borrows, invalidated_views, diverged: false }
             }
         }
     }
@@ -603,7 +634,8 @@ impl<'a> Checker<'a> {
             | Type::Mask { .. }
             | Type::Ptr { .. }
             | Type::MemRef { .. }
-            | Type::Fn { .. }
+            | Type::Fn { thin: true, .. }
+            | Type::Fn { contextless: true, .. }
             | Type::Unit
             | Type::Never
             | Type::Error
@@ -1223,6 +1255,27 @@ impl<'a> Checker<'a> {
                 .help("call it where it is needed: `{ |x| use(first(x)) }`");
             self.mode_error(n, err);
         }
+    }
+
+    fn is_borrowed_struct_field(&self, struct_lit: NodeId, field_init: NodeId) -> bool {
+        let Some(ty) = self.expr_type(struct_lit) else {
+            return false;
+        };
+        let Type::Nominal { entity, .. } = *self.s.types.get(ty) else {
+            return false;
+        };
+        let Some(Header::Record(rec)) = self.s.entities.header(entity) else {
+            return false;
+        };
+        let fname_node = self.tree.child(field_init, 0);
+        let Some(tok) = self.tree.token(fname_node) else {
+            return false;
+        };
+        let name = self.tokens.get_identifier(tok);
+        rec.fields
+            .iter()
+            .find(|f| f.name == name)
+            .is_some_and(|f| matches!(f.mode, Mode::In | Mode::Inout))
     }
 
     fn borrowed_move(&mut self, from: Borrowed, at: NodeId) {
@@ -2235,6 +2288,17 @@ impl<'a> Checker<'a> {
                     }
                     if let Some(cl) = self.resolve_closure_node(value, closures) {
                         closures.var_closures.insert(n, cl);
+                        if let Some(sum) = closures.summaries.get(&cl) {
+                            let borrowed: SmallVec<[NodeId; 4]> = sum
+                                .captures
+                                .iter()
+                                .filter(|c| matches!(c.kind, CaptureKind::InBorrow | CaptureKind::InoutBorrow))
+                                .map(|c| c.outer_decl)
+                                .collect();
+                            if !borrowed.is_empty() {
+                                state.closure_borrows.insert(n, borrowed);
+                            }
+                        }
                     }
                 }
                 if let Some(ty) = self.side.ty(n)
@@ -2333,6 +2397,17 @@ impl<'a> Checker<'a> {
                         self.check_closure_escape(rhs, false, closures);
                     } else if let Some(cl) = self.resolve_closure_node(rhs, closures) {
                         closures.var_closures.insert(decl, cl);
+                        if let Some(sum) = closures.summaries.get(&cl) {
+                            let borrowed: SmallVec<[NodeId; 4]> = sum
+                                .captures
+                                .iter()
+                                .filter(|c| matches!(c.kind, CaptureKind::InBorrow | CaptureKind::InoutBorrow))
+                                .map(|c| c.outer_decl)
+                                .collect();
+                            if !borrowed.is_empty() {
+                                state.closure_borrows.insert(decl, borrowed);
+                            }
+                        }
                     } else {
                         closures.var_closures.remove(&decl);
                     }
@@ -2572,7 +2647,9 @@ impl<'a> Checker<'a> {
                     if t.kind(c) == K::FieldInit {
                         let val = t.child(c, 1);
                         self.mode_node(val, state, closures, linear);
-                        self.mark_expr_moved(val, val, state, linear);
+                        if !self.is_borrowed_struct_field(n, c) {
+                            self.mark_expr_moved(val, val, state, linear);
+                        }
                     } else if t.kind(c) == K::StructBase {
                         let base = t.child(c, 0);
                         self.mode_node(base, state, closures, linear);
@@ -3724,6 +3801,45 @@ impl<'a> Checker<'a> {
         } else {
             0u8
         };
+        // Body shorthands `in v` / `inout v` act like `[in v]` / `[inout v]` for outer variables.
+        if closed_policy == 0 {
+            let mut body_modes: SmallVec<[(NodeId, NodeId, TypeId, CaptureKind); 4]> = SmallVec::new();
+            self.collect_body_capture_modes(body_node, body_node, lo, hi, &mut body_modes);
+            for (decl, wm_node, ty, kind) in body_modes {
+                if explicit_items.values().any(|&(_, d, _)| d == decl) {
+                    continue;
+                }
+                self.check_readable(wm_node, decl, outer_state);
+                summary.has_any_capture = true;
+                if kind == CaptureKind::InoutBorrow {
+                    summary.bump_mode(ClosureReqMode::Inout, wm_node);
+                }
+                summary.captures.push(CaptureFact { outer_decl: decl, at: wm_node, ty, kind });
+                explicit_items.insert(decl, (kind, decl, ty));
+            }
+        }
+
+        // Bubble `v.clone()` on outer variables (including `a := v.clone()`) up to owned init-captures.
+        if closed_policy == 0 {
+            let mut bubbled: SmallVec<[(Option<NodeId>, NodeId, NodeId, TypeId); 4]> = SmallVec::new();
+            self.collect_bubbled_clones(body_node, body_node, lo, hi, &explicit_items, &mut bubbled);
+            for (var_decl, clone_call, outer_decl, clone_ty) in bubbled {
+                self.check_readable(clone_call, outer_decl, outer_state);
+                summary.has_any_capture = true;
+                let key = var_decl.unwrap_or(clone_call);
+                summary.captures.push(CaptureFact {
+                    outer_decl: key,
+                    at: clone_call,
+                    ty: clone_ty,
+                    kind: CaptureKind::ByValue,
+                });
+                explicit_items.insert(clone_call, (CaptureKind::ByValue, key, clone_ty));
+                if let Some(vd) = var_decl {
+                    explicit_items.insert(vd, (CaptureKind::ByValue, vd, clone_ty));
+                }
+            }
+        }
+
         if t.kind(body_node) == K::Block {
             let stmts: SmallVec<[NodeId; 8]> = t.nodes(body_node).collect();
             for stmt in stmts {
@@ -4109,6 +4225,9 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 }
+                if explicit_items.contains_key(&n) {
+                    return;
+                }
                 let res = match self.side.res(n) {
                     Resolution::None => self.side.res(callee),
                     r => r,
@@ -4329,6 +4448,147 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Collects `v.clone()` calls on outer variables inside a closure body (skipping nested closures and loops)
+    /// so they bubble up to owned init-captures (`[a = v.clone()]` for `a := v.clone()`, or anonymous `[__c = v.clone()]`).
+    fn collect_bubbled_clones(
+        &self,
+        n: NodeId,
+        root_body: NodeId,
+        lo: usize,
+        hi: usize,
+        explicit_items: &FastMap<NodeId, (CaptureKind, NodeId, TypeId)>,
+        out: &mut SmallVec<[(Option<NodeId>, NodeId, NodeId, TypeId); 4]>,
+    ) {
+        let t = self.tree;
+        match t.kind(n) {
+            K::None => return,
+            K::Closure | K::MoveClosure | K::Fn if n != root_body => return,
+            K::Block
+                if n != root_body
+                    && (self.walk.shorthand_blocks.contains_key(&n) || self.walk.closure_ret.contains_key(&n)) =>
+            {
+                return;
+            }
+            K::Form
+                if matches!(
+                    t.builtin_form(n),
+                    Some(BuiltinForm::While | BuiltinForm::For | BuiltinForm::Loop)
+                ) =>
+            {
+                return;
+            }
+            K::Var => {
+                let init = t.child(n, 3);
+                if let Some((outer_decl, clone_ty)) = self.outer_clone_call(init, lo, hi, explicit_items) {
+                    out.push((Some(n), init, outer_decl, clone_ty));
+                    return;
+                }
+            }
+            K::Call => {
+                if let Some((outer_decl, clone_ty)) = self.outer_clone_call(n, lo, hi, explicit_items) {
+                    out.push((None, n, outer_decl, clone_ty));
+                    return;
+                }
+            }
+            _ => {}
+        }
+        for c in t.nodes(n) {
+            self.collect_bubbled_clones(c, root_body, lo, hi, explicit_items, out);
+        }
+    }
+
+    fn outer_clone_call(
+        &self,
+        n: NodeId,
+        lo: usize,
+        hi: usize,
+        explicit_items: &FastMap<NodeId, (CaptureKind, NodeId, TypeId)>,
+    ) -> Option<(NodeId, TypeId)> {
+        let t = self.tree;
+        if t.kind(n) != K::Call || t.nodes(n).count() != 1 {
+            return None;
+        }
+        let callee = t.child(n, 0);
+        if t.kind(callee) != K::Member || self.text(t.child(callee, 1)) != "clone" {
+            return None;
+        }
+        let base = t.child(callee, 0);
+        let (decl, true, _) = self.resolve_decl_for_capture(base)? else {
+            return None;
+        };
+        if (decl.index() >= lo && decl.index() <= hi)
+            || t.kind(decl) == K::Const
+            || explicit_items.values().any(|&(_, d, _)| d == decl)
+        {
+            return None;
+        }
+        let clone_ty = self.expr_type(n)?;
+        Some((decl, clone_ty))
+    }
+
+    /// Collects body capture shorthands (`in v` / `inout v`) inside a closure body, skipping nested closures.
+    fn collect_body_capture_modes(
+        &self,
+        n: NodeId,
+        root_body: NodeId,
+        lo: usize,
+        hi: usize,
+        out: &mut SmallVec<[(NodeId, NodeId, TypeId, CaptureKind); 4]>,
+    ) {
+        let t = self.tree;
+        match t.kind(n) {
+            K::None => return,
+            K::Closure | K::MoveClosure | K::Fn if n != root_body => return,
+            K::Block
+                if n != root_body
+                    && (self.walk.shorthand_blocks.contains_key(&n) || self.walk.closure_ret.contains_key(&n)) =>
+            {
+                return;
+            }
+            K::WithMode => {
+                if let Some(tok) = t.token(n) {
+                    let id = self.tokens.get_identifier(tok);
+                    let kind = if id == self.s.common.in_ {
+                        Some(CaptureKind::InBorrow)
+                    } else if id == self.s.common.inout {
+                        Some(CaptureKind::InoutBorrow)
+                    } else {
+                        None
+                    };
+                    if let Some(kind) = kind {
+                        let mut target = t.child(n, 0);
+                        loop {
+                            match t.kind(target) {
+                                K::Paren | K::Member | K::Index | K::Postfix => target = t.child(target, 0),
+                                K::Call if t.kind(t.child(target, 0)) == K::Member => {
+                                    target = t.child(t.child(target, 0), 0);
+                                }
+                                _ => break,
+                            }
+                        }
+                        if let Some((decl, _, _)) = self.resolve_decl_for_capture(target)
+                            && (decl.index() < lo || decl.index() > hi)
+                            && t.kind(decl) != K::Const
+                        {
+                            let ty = self.expr_type(target).unwrap_or_else(|| self.s.types.error());
+                            if let Some(existing) = out.iter_mut().find(|(d, _, _, _)| *d == decl) {
+                                if kind == CaptureKind::InoutBorrow {
+                                    existing.3 = CaptureKind::InoutBorrow;
+                                }
+                            } else {
+                                out.push((decl, n, ty, kind));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for c in t.nodes(n) {
+            self.collect_body_capture_modes(c, root_body, lo, hi, out);
+        }
+    }
+
     /// Resolves `n` to `(decl, is_whole, param_idx)` including `K::CaptureItem` bindings.
     fn resolve_decl_for_capture(&self, mut n: NodeId) -> Option<(NodeId, bool, Option<usize>)> {
         let t = self.tree;
@@ -4450,7 +4710,11 @@ impl<'a> Checker<'a> {
         if let Some(&(cap_kind, _, _)) = explicit_items.get(&decl) {
             if mutated {
                 if cap_kind == CaptureKind::InBorrow {
-                    let name = self.text(self.tree.child(decl, 1));
+                    let name = if self.tree.kind(decl) == K::CaptureItem {
+                        self.text(self.tree.child(decl, 1))
+                    } else {
+                        self.decl_name(decl)
+                    };
                     self.mode_error(
                         use_node,
                         Problem::ClosureModeViolation(format!(
@@ -4463,7 +4727,11 @@ impl<'a> Checker<'a> {
             }
             if moved_non_copy {
                 if cap_kind != CaptureKind::ByValue {
-                    let name = self.text(self.tree.child(decl, 1));
+                    let name = if self.tree.kind(decl) == K::CaptureItem {
+                        self.text(self.tree.child(decl, 1))
+                    } else {
+                        self.decl_name(decl)
+                    };
                     self.mode_error(
                         use_node,
                         Problem::ClosureModeViolation(format!(
@@ -4506,11 +4774,14 @@ impl<'a> Checker<'a> {
             return;
         }
 
-        self.check_readable(use_node, decl, outer_state);
+        let already_captured = recorded_outer.contains_key(&decl);
+        if !already_captured {
+            self.check_readable(use_node, decl, outer_state);
+        }
         summary.has_any_capture = true;
 
         let kind = if is_move {
-            if !self.is_copy_in_fn(ty) {
+            if !already_captured && !self.is_copy_in_fn(ty) {
                 if let Some(pi) = self.param_nodes.iter().position(|&p| p == decl)
                     && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
                 {
@@ -4887,31 +5158,15 @@ impl<'a> Checker<'a> {
                 CaptureKind::ByValue => {}
             }
         }
-                    if needs_escape_copy {
-                        self.side.set_closure_flag(cl, CLOSURE_ESCAPE_COPY);
-                        let unwrapped = self.unwrap_closure(cl);
-                        if unwrapped != cl {
-                            self.side.set_closure_flag(unwrapped, CLOSURE_ESCAPE_COPY);
-                        }
-                        self.record_closure_captures(cl, unwrapped, sum, true);
-                    }
-        // 2. A capturing closure cannot escape as a borrowed 16-byte `fn(...)` view (`{ fn_ptr, env_ptr }`),
-        //    because `env_ptr` points to this function's stack frame. It MUST escape as `some fn(...)`!
-        let escaping_ty = if is_return {
-            Some(self.result())
-        } else {
-            self.expr_type(cur)
-        };
-        if !had_capture_err
-            && escaping_ty.is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { .. }))
-        {
-            self.mode_error(
-                cur,
-                Problem::ClosureEscape(
-                    "capturing closure cannot escape as a borrowed `fn(...)` view".into(),
-                )
-                .help("return `some fn(...)` so the closure escapes by value with its captures inline, or make it captureless (`{ [] ... }`)"),
-            );
+        if !had_capture_err {
+            self.side.set_closure_flag(cl, CLOSURE_ESCAPE_COPY);
+            let unwrapped = self.unwrap_closure(cl);
+            if unwrapped != cl {
+                self.side.set_closure_flag(unwrapped, CLOSURE_ESCAPE_COPY);
+            }
+            if needs_escape_copy {
+                self.record_closure_captures(cl, unwrapped, sum, true);
+            }
         }
     }
 
@@ -6022,7 +6277,9 @@ impl<'a> LinearInstChecker<'a> {
                     if t.kind(c) == K::FieldInit {
                         let v = t.child(c, 1);
                         self.walk(v, state, linear);
-                        self.mark_moved(v, v, state, linear);
+                        if !self.is_borrowed_struct_field(n, c) {
+                            self.mark_moved(v, v, state, linear);
+                        }
                     } else if t.kind(c) == K::StructBase {
                         self.walk(t.child(c, 0), state, linear);
                     }
@@ -6420,5 +6677,26 @@ impl<'a> LinearInstChecker<'a> {
             }
             _ => {}
         }
+    }
+
+    fn is_borrowed_struct_field(&self, struct_lit: NodeId, field_init: NodeId) -> bool {
+        let Some(ty) = self.expr_ty(struct_lit) else {
+            return false;
+        };
+        let Type::Nominal { entity, .. } = *self.s.types.get(ty) else {
+            return false;
+        };
+        let Some(Header::Record(rec)) = self.s.entities.header(entity) else {
+            return false;
+        };
+        let fname_node = self.tree.child(field_init, 0);
+        let Some(tok) = self.tree.token(fname_node) else {
+            return false;
+        };
+        let name = self.tokens.get_identifier(tok);
+        rec.fields
+            .iter()
+            .find(|f| f.name == name)
+            .is_some_and(|f| matches!(f.mode, Mode::In | Mode::Inout))
     }
 }
