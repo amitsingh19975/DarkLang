@@ -492,6 +492,20 @@ moveHome :: fn(w: inout Dyn(Writer), caps: Capabilities) {
     }
 }
 
+/// Moves the terminal cursor up by [`lines`] rows and returns to column 0 (no-op if `!caps.isTty` or `lines == 0`).
+moveUp :: fn(w: inout Dyn(Writer), lines: usize, caps: Capabilities) {
+    if caps.isTty && lines > 0 {
+        w.print(f"\x1b[{lines}A\r")
+    }
+}
+
+/// Moves the terminal cursor down by [`lines`] rows and returns to column 0 (no-op if `!caps.isTty` or `lines == 0`).
+moveDown :: fn(w: inout Dyn(Writer), lines: usize, caps: Capabilities) {
+    if caps.isTty && lines > 0 {
+        w.print(f"\x1b[{lines}B\r")
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Interactive Raw Mode & Keyboard Input
 // ---------------------------------------------------------------------------------------------------------------------

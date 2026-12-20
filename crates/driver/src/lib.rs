@@ -49,11 +49,12 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
     cache::set_disabled(no_cache);
     let mut root = std::env::current_dir().map_err(|e| format!("can't read the current folder: {e}"))?;
     // If the first positional argument before `--` is an existing directory, run the command in that project folder
-    // (except for `fmt`, where positional arguments are target files/directories to format).
+    // (except for `fmt`, where positional arguments are targets, and `test` on a stdlib path, which is passed to `build.dk`).
     if command != "fmt" {
         if let Some(pos) = rest.iter().take_while(|w| w.as_str() != "--").position(|w| !w.starts_with('-')) {
             let candidate = root.join(&rest[pos]);
-            if candidate.is_dir() {
+            let is_stdlib_test = command == "test" && find_stdlib_root(&candidate).is_some();
+            if candidate.is_dir() && !is_stdlib_test {
                 root = candidate.canonicalize().unwrap_or(candidate);
                 rest.remove(pos);
             }
@@ -104,6 +105,27 @@ fn is_build_script_text(text: &str) -> bool {
         l.strip_prefix("main").is_some_and(|r| r.trim_start().starts_with("::"))
             || l.strip_prefix("build").is_some_and(|r| r.trim_start().starts_with("::"))
     })
+}
+
+/// If `path` is the stdlib root (`.../stdlib` or `.../stdlib/std`) or any file/directory inside it,
+/// returns the `.../std` directory containing `core/base.dk`.
+fn find_stdlib_root(path: &Path) -> Option<PathBuf> {
+    let canon = path.canonicalize().ok()?;
+    if canon.join("std/core/base.dk").is_file() {
+        return Some(canon.join("std"));
+    }
+    if canon.join("core/base.dk").is_file() {
+        return Some(canon);
+    }
+    let mut cur = if canon.is_file() { canon.parent()?.to_path_buf() } else { canon };
+    loop {
+        if cur.join("core/base.dk").is_file() {
+            return Some(cur);
+        }
+        if !cur.pop() {
+            return None;
+        }
+    }
 }
 
 fn has_custom_build_script(root: &Path) -> bool {
@@ -295,11 +317,12 @@ fn prepare(root: &Path) -> Result<Program, String> {
 
 /// One discovered test case held by the host for a test job (all timing and UI live in Dark).
 pub(crate) struct TestEntry {
-    name: String,
-    slow: bool,
-    ignore: Option<String>,
-    panics: Option<String>,
-    detail: Option<String>,
+    pub(crate) name: String,
+    pub(crate) module: String,
+    pub(crate) slow: bool,
+    pub(crate) ignore: Option<String>,
+    pub(crate) panics: Option<String>,
+    pub(crate) detail: Option<String>,
 }
 
 /// Event delivered from the compiler / VM host to `std.build` over a job's unified event channel.
@@ -1298,6 +1321,19 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let base_bg = base.clone();
         let lib_bg = lib_for_test.clone();
         std::thread::spawn(move || {
+            let candidate = base_bg.join(&source);
+            if let Some(std_root) = find_stdlib_root(&candidate) {
+                compile::run_stdlib_tests_events(
+                    &std_root,
+                    &candidate,
+                    &cfg,
+                    skip_slow,
+                    &state_bg,
+                    id,
+                    &tx,
+                );
+                return;
+            }
             let entries = match compile::compile_test_binary_in_process(
                 &cfg,
                 &base_bg,
@@ -1467,6 +1503,20 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
             .map(|t| t.name.clone())
             .unwrap_or_default();
         Ok(rust_str_to_vm(&mut guard.string_arena, &name))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_test_module", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let tidx = args.get(1).ok_or("missing index")?.int()? as usize;
+        let mut guard = state.lock().expect("not poisoned");
+        let module = guard
+            .jobs
+            .get(id)
+            .and_then(|j| j.tests.get(tidx))
+            .map(|t| t.module.clone())
+            .unwrap_or_default();
+        Ok(rust_str_to_vm(&mut guard.string_arena, &module))
     })?;
 
     let state = asked.clone();

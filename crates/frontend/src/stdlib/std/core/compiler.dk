@@ -1319,6 +1319,10 @@ extend Job {
     @compiler(Build.Job.testName)
     testName :: fn(self, index: usize) -> str
 
+    /// Returns the module or file group label for discovered test [`index`] (e.g. `"std.core.geom.vec"` or `"main.dk"`).
+    @compiler(Build.Job.testModule)
+    testModule :: fn(self, index: usize) -> str
+
     /// Returns the `ignore` reason for test [`index`], if skipped via `#[test(ignore = "...")]`.
     @compiler(Build.Job.testIgnore)
     testIgnore :: fn(self, index: usize) -> Option(str)

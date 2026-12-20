@@ -171,59 +171,430 @@ printResult :: fn(
 /// Prints a bordered failure box for a failing test using `std.term.drawBox`.
 printFailureBox :: fn(name: str, detail: str, caps: term.Capabilities = term.stdoutCaps()) {
     sink := stdout()
-    title := f"FAIL  {name}"
+    title := f" FAIL · {name} "
+    print("\n")
     term.drawBox(
         &sink,
-        [detail],
+        ["", detail, ""],
         .{
             title = .some(title.view()),
             border = .rounded,
             borderStyle = .{ fg = .red },
             titleStyle = .{ fg = .red, bold = true },
+            paddingX = 2,
         },
         caps,
     )
 }
 
-/// Prints the final test summary rule, counts, and total elapsed time.
+/// Formats a nanosecond count as an adaptive human-readable duration (`450.2µs`, `1.25ms`, `1.04s`).
+@private
+formatNanos :: fn(nanos: u64) -> String = formatDuration(Duration.fromNanos(nanos.to(u128)))
+
+/// Prints the top `DARK TEST` suite banner with breathing space.
+printBanner :: fn(
+    target: str,
+    testCount: usize,
+    moduleCount: usize,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    sink := stdout()
+    term.clearLine(&sink, caps)
+    testNoun := if testCount == 1 { "test" } else { "tests" }
+    modNoun := if moduleCount == 1 { "module" } else { "modules" }
+    print("\n  ")
+    term.drawBadge(&sink, "DARK TEST", .{ fg = .black, bg = .cyan, bold = true }, caps.color)
+    print("  ")
+    term.writeStyled(&sink, target, .{ fg = .cyan, bold = true }, caps.color)
+    meta := f"  ·  {testCount} {testNoun} across {moduleCount} {modNoun}"
+    term.writeStyled(&sink, meta.view(), .{ dim = true }, caps.color)
+    print("\n\n")
+}
+
+/// Renders the live top progress bar line (`⠋ Running  ████░░░░  4/9  44%  ·  6.2ms  ·  <label>`).
+@private
+renderTopProgressLine :: fn(
+    passed: usize,
+    failed: usize,
+    skipped: usize,
+    total: usize,
+    elapsedNanos: u64,
+    frame: usize,
+    label: str,
+    isDone: bool,
+    caps: term.Capabilities,
+) {
+    sink := stdout()
+    doneCount := passed + failed + skipped
+    barW: usize = 24
+    passBlocks := if total > 0 { (passed * barW + total / 2) / total } else { 0 }
+    rawFailBlocks := if total > 0 { (failed * barW + total / 2) / total } else { 0 }
+    failBlocks := if passBlocks + rawFailBlocks > barW { barW - passBlocks } else { rawFailBlocks }
+    rawSkipBlocks := if total > 0 { (skipped * barW + total / 2) / total } else { 0 }
+    skipBlocks := if passBlocks + failBlocks + rawSkipBlocks > barW { barW - passBlocks - failBlocks } else { rawSkipBlocks }
+    remBlocks := barW - passBlocks - failBlocks - skipBlocks
+    pct := if total > 0 { (doneCount * 100) / total } else { 100 }
+    fullCh := if caps.unicode { "█" } else { "#" }
+    emptyCh := if caps.unicode { "░" } else { "-" }
+
+    term.clearLine(&sink, caps)
+    print("  ")
+    if isDone {
+        if failed == 0 {
+            okMark := if caps.unicode { "✓ Done   " } else { "OK       " }
+            term.writeStyled(&sink, okMark, .{ fg = .green, bold = true }, caps.color)
+        } else {
+            failMark := if caps.unicode { "✗ Failed " } else { "FAIL     " }
+            term.writeStyled(&sink, failMark, .{ fg = .red, bold = true }, caps.color)
+        }
+    } else {
+        term.writeStyled(&sink, spinnerGlyph(frame, caps.unicode), .{ fg = .cyan, bold = true }, caps.color)
+        term.writeStyled(&sink, " Running", .{ fg = .cyan }, caps.color)
+    }
+
+    print("  ")
+    for _ in 0..passBlocks { term.writeStyled(&sink, fullCh, .{ fg = .green }, caps.color) }
+    for _ in 0..failBlocks { term.writeStyled(&sink, fullCh, .{ fg = .red }, caps.color) }
+    for _ in 0..skipBlocks { term.writeStyled(&sink, fullCh, .{ fg = .yellow }, caps.color) }
+    for _ in 0..remBlocks { term.writeStyled(&sink, emptyCh, .{ dim = true }, caps.color) }
+
+    countStr := f"  {doneCount}/{total}"
+    pctStr := f" ({pct}%)"
+    dur := formatNanos(elapsedNanos)
+    term.writeStyled(&sink, countStr.view(), .{ bold = true }, caps.color)
+    term.writeStyled(&sink, pctStr.view(), .{ dim = true }, caps.color)
+    term.writeStyled(&sink, "  ·  ", .{ dim = true }, caps.color)
+    term.writeStyled(&sink, dur.view(), .{ fg = .cyan }, caps.color)
+    if !isDone && !label.isEmpty() {
+        term.writeStyled(&sink, "  ·  ", .{ dim = true }, caps.color)
+        term.writeStyled(&sink, label, .{ dim = true }, caps.color)
+    }
+}
+
+/// Prints the initial top progress bar line + a breathing line below it (interactive TTY only).
+printTopProgress :: fn(
+    passed: usize,
+    failed: usize,
+    skipped: usize,
+    total: usize,
+    elapsedNanos: u64,
+    frame: usize,
+    label: str,
+    isDone: bool,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    if !caps.isTty {
+        return
+    }
+    renderTopProgressLine(passed, failed, skipped, total, elapsedNanos, frame, label, isDone, caps)
+    print("\n\n")
+}
+
+/// Updates the pinned top progress bar in place by moving up `linesBelow + 2` rows and back down (interactive TTY only).
+updateTopProgress :: fn(
+    passed: usize,
+    failed: usize,
+    skipped: usize,
+    total: usize,
+    elapsedNanos: u64,
+    frame: usize,
+    label: str,
+    isDone: bool,
+    linesBelow: usize,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    if !caps.isTty {
+        return
+    }
+    up := linesBelow + 2
+    maxRows := caps.size.rows.to(usize)
+    if maxRows > 4 && up >= maxRows - 2 {
+        return
+    }
+    sink := stdout()
+    term.moveUp(&sink, up, caps)
+    renderTopProgressLine(passed, failed, skipped, total, elapsedNanos, frame, label, isDone, caps)
+    term.moveDown(&sink, up, caps)
+}
+
+/// Prints the top border and padding line of a grouped module test card.
+printGroupHeader :: fn(
+    moduleName: str,
+    passed: usize,
+    total: usize,
+    failed: usize,
+    elapsedNanos: u64,
+    cardWidth: usize = 74,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    sink := stdout()
+    bc := term.borderChars(.rounded, caps.unicode)
+    borderStyle: term.Style = if failed > 0 { .{ fg = .red } } else { .{ fg = .white, dim = true } }
+    titleStyle: term.Style = if failed > 0 { .{ fg = .red, bold = true } } else { .{ fg = .cyan, bold = true } }
+    countStyle: term.Style = if failed > 0 { .{ fg = .red, bold = true } } else { .{ fg = .green } }
+
+    leftTitle := f" {moduleName} "
+    dur := formatNanos(elapsedNanos)
+    countStr := f"{passed}/{total}"
+    rightPlain := f" {countStr} · {dur} "
+
+    leftW := term.visibleWidth(leftTitle.view())
+    rightW := term.visibleWidth(rightPlain.view())
+    fill := if cardWidth > leftW + rightW + 2 { cardWidth - leftW - rightW - 2 } else { 1 }
+
+    print("  ")
+    term.writeStyled(&sink, bc.topLeft, borderStyle, caps.color)
+    term.writeStyled(&sink, bc.horizontal, borderStyle, caps.color)
+    term.writeStyled(&sink, leftTitle.view(), titleStyle, caps.color)
+    for _ in 0..fill {
+        term.writeStyled(&sink, bc.horizontal, borderStyle, caps.color)
+    }
+    print(" ")
+    term.writeStyled(&sink, countStr.view(), countStyle, caps.color)
+    term.writeStyled(&sink, " · ", .{ dim = true }, caps.color)
+    term.writeStyled(&sink, dur.view(), .{ dim = true }, caps.color)
+    print(" ")
+    term.writeStyled(&sink, bc.horizontal, borderStyle, caps.color)
+    term.writeStyled(&sink, bc.topRight, borderStyle, caps.color)
+    print("\n")
+
+    // Top inner breathing line
+    print("  ")
+    term.writeStyled(&sink, bc.vertical, borderStyle, caps.color)
+    term.writeRepeat(&sink, " ", cardWidth)
+    term.writeStyled(&sink, bc.vertical, borderStyle, caps.color)
+    print("\n")
+}
+
+/// Prints a single aligned test row inside a grouped module card (`outcomeCode`: 0 = pass, 1 = fail, 2 = skip).
+printGroupRow :: fn(
+    name: str,
+    outcomeCode: u8,
+    reason: str,
+    elapsedNanos: u64,
+    cardWidth: usize = 74,
+    timeWidth: usize = 8,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    sink := stdout()
+    bc := term.borderChars(.rounded, caps.unicode)
+    borderStyle: term.Style = .{ fg = .white, dim = true }
+    statusW: usize = 6 // "✓ PASS" / "✗ FAIL" / "○ SKIP"
+    fixedW := 2 + statusW + 3 + 4 + timeWidth + 2
+    nameColW := if cardWidth > fixedW { cardWidth - fixedW } else { 16 }
+
+    print("  ")
+    term.writeStyled(&sink, bc.vertical, borderStyle, caps.color)
+    print("  ")
+
+    if outcomeCode == 0u8 {
+        badge := if caps.unicode { "✓ PASS" } else { "  PASS" }
+        term.writeStyled(&sink, badge, .{ fg = .green, bold = true }, caps.color)
+        print("   ")
+        print(name)
+        nw := term.visibleWidth(name)
+        if nameColW > nw { term.writeRepeat(&sink, " ", nameColW - nw) }
+    } else if outcomeCode == 1u8 {
+        badge := if caps.unicode { "✗ FAIL" } else { "  FAIL" }
+        term.writeStyled(&sink, badge, .{ fg = .red, bold = true }, caps.color)
+        print("   ")
+        term.writeStyled(&sink, name, .{ fg = .red, bold = true }, caps.color)
+        nw := term.visibleWidth(name)
+        if nameColW > nw { term.writeRepeat(&sink, " ", nameColW - nw) }
+    } else {
+        badge := if caps.unicode { "○ SKIP" } else { "  SKIP" }
+        term.writeStyled(&sink, badge, .{ fg = .yellow, bold = true }, caps.color)
+        print("   ")
+        if reason.isEmpty() {
+            term.writeStyled(&sink, name, .{ dim = true }, caps.color)
+            nw := term.visibleWidth(name)
+            if nameColW > nw { term.writeRepeat(&sink, " ", nameColW - nw) }
+        } else {
+            full := f"{name} — {reason}"
+            term.writeStyled(&sink, full.view(), .{ dim = true }, caps.color)
+            nw := term.visibleWidth(full.view())
+            if nameColW > nw { term.writeRepeat(&sink, " ", nameColW - nw) }
+        }
+    }
+
+    print("    ")
+    if outcomeCode == 2u8 {
+        dash := if caps.unicode { "—" } else { "-" }
+        dw := term.visibleWidth(dash)
+        if timeWidth > dw { term.writeRepeat(&sink, " ", timeWidth - dw) }
+        term.writeStyled(&sink, dash, .{ dim = true }, caps.color)
+    } else {
+        dur := formatNanos(elapsedNanos)
+        dw := term.visibleWidth(dur.view())
+        if timeWidth > dw { term.writeRepeat(&sink, " ", timeWidth - dw) }
+        durStyle: term.Style = if elapsedNanos >= 50_000_000u64 { .{ fg = .yellow } } else { .{ dim = true } }
+        term.writeStyled(&sink, dur.view(), durStyle, caps.color)
+    }
+
+    print("  ")
+    term.writeStyled(&sink, bc.vertical, borderStyle, caps.color)
+    print("\n")
+}
+
+/// Prints the bottom padding line and closing border of a grouped module test card.
+printGroupFooter :: fn(
+    failed: usize,
+    cardWidth: usize = 74,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    sink := stdout()
+    bc := term.borderChars(.rounded, caps.unicode)
+    borderStyle: term.Style = if failed > 0 { .{ fg = .red } } else { .{ fg = .white, dim = true } }
+
+    print("  ")
+    term.writeStyled(&sink, bc.vertical, borderStyle, caps.color)
+    term.writeRepeat(&sink, " ", cardWidth)
+    term.writeStyled(&sink, bc.vertical, borderStyle, caps.color)
+    print("\n  ")
+    term.writeStyled(&sink, bc.bottomLeft, borderStyle, caps.color)
+    for _ in 0..cardWidth {
+        term.writeStyled(&sink, bc.horizontal, borderStyle, caps.color)
+    }
+    term.writeStyled(&sink, bc.bottomRight, borderStyle, caps.color)
+    print("\n\n")
+}
+
+/// Prints a rounded failure callout card for a failing test.
+printFailureCard :: fn(
+    moduleName: str,
+    name: str,
+    detail: str,
+    cardWidth: usize = 74,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    sink := stdout()
+    title := f" FAIL · {moduleName} :: {name} "
+    term.drawBox(
+        &sink,
+        ["", detail, ""],
+        .{
+            title = .some(title.view()),
+            border = .rounded,
+            borderStyle = .{ fg = .red },
+            titleStyle = .{ fg = .red, bold = true },
+            paddingX = 2,
+            minWidth = cardWidth,
+        },
+        caps,
+    )
+    print("\n")
+}
+
+/// Prints the final rounded summary card with pass/fail progress bar, counts, and total time.
+printSummaryCard :: fn(
+    passed: usize,
+    failed: usize,
+    skipped: usize,
+    elapsedNanos: u64,
+    cardWidth: usize = 74,
+    caps: term.Capabilities = term.stdoutCaps(),
+) {
+    sink := stdout()
+    bc := term.borderChars(.rounded, caps.unicode)
+    total := passed + failed + skipped
+    accent: term.Style = if failed == 0 { .{ fg = .green } } else { .{ fg = .red } }
+    titleStyle: term.Style = if failed == 0 { .{ fg = .green, bold = true } } else { .{ fg = .red, bold = true } }
+    title := if failed == 0 { " Summary · ALL PASSED " } else { " Summary · FAILED " }
+    titleW := term.visibleWidth(title)
+    topFill := if cardWidth > titleW + 1 { cardWidth - titleW - 1 } else { 1 }
+
+    // Top border
+    print("  ")
+    term.writeStyled(&sink, bc.topLeft, accent, caps.color)
+    term.writeStyled(&sink, bc.horizontal, accent, caps.color)
+    term.writeStyled(&sink, title, titleStyle, caps.color)
+    for _ in 0..topFill {
+        term.writeStyled(&sink, bc.horizontal, accent, caps.color)
+    }
+    term.writeStyled(&sink, bc.topRight, accent, caps.color)
+    print("\n")
+
+    // Top inner padding
+    print("  ")
+    term.writeStyled(&sink, bc.vertical, accent, caps.color)
+    term.writeRepeat(&sink, " ", cardWidth)
+    term.writeStyled(&sink, bc.vertical, accent, caps.color)
+    print("\n")
+
+    // Metrics line
+    pStr := f"{passed} passed"
+    fStr := f"{failed} failed"
+    sStr := f"{skipped} skipped"
+    tStr := f"{total} total"
+    metricsPlain := f"  {pStr}   ·   {fStr}   ·   {sStr}   ·   {tStr}"
+    mw := term.visibleWidth(metricsPlain.view())
+    print("  ")
+    term.writeStyled(&sink, bc.vertical, accent, caps.color)
+    print("  ")
+    term.writeStyled(&sink, pStr.view(), .{ fg = .green, bold = true }, caps.color)
+    term.writeStyled(&sink, "   ·   ", .{ dim = true }, caps.color)
+    term.writeStyled(&sink, fStr.view(), if failed > 0 { .{ fg = .red, bold = true } } else { .{ dim = true } }, caps.color)
+    term.writeStyled(&sink, "   ·   ", .{ dim = true }, caps.color)
+    term.writeStyled(&sink, sStr.view(), if skipped > 0 { .{ fg = .yellow, bold = true } } else { .{ dim = true } }, caps.color)
+    term.writeStyled(&sink, "   ·   ", .{ dim = true }, caps.color)
+    term.writeStyled(&sink, tStr.view(), .{ dim = true }, caps.color)
+    if cardWidth > mw { term.writeRepeat(&sink, " ", cardWidth - mw) }
+    term.writeStyled(&sink, bc.vertical, accent, caps.color)
+    print("\n")
+
+    // Progress bar + total time line
+    barW: usize = 24
+    passBlocks := if total > 0 { (passed * barW + total / 2) / total } else { barW }
+    rawFailBlocks := if total > 0 { (failed * barW + total / 2) / total } else { 0 }
+    failBlocks := if passBlocks + rawFailBlocks > barW { barW - passBlocks } else { rawFailBlocks }
+    skipBlocks := barW - passBlocks - failBlocks
+    pct := if total > 0 { (passed * 100) / total } else { 100 }
+    fullCh := if caps.unicode { "█" } else { "#" }
+    emptyCh := if caps.unicode { "░" } else { "-" }
+    pctStr := f"{pct}%"
+    dur := formatNanos(elapsedNanos)
+
+    print("  ")
+    term.writeStyled(&sink, bc.vertical, accent, caps.color)
+    print("  ")
+    for _ in 0..passBlocks { term.writeStyled(&sink, fullCh, .{ fg = .green }, caps.color) }
+    for _ in 0..failBlocks { term.writeStyled(&sink, fullCh, .{ fg = .red }, caps.color) }
+    for _ in 0..skipBlocks { term.writeStyled(&sink, emptyCh, .{ dim = true }, caps.color) }
+    print("  ")
+    term.writeStyled(&sink, pctStr.view(), titleStyle, caps.color)
+    print("   ")
+    term.writeStyled(&sink, "Time: ", .{ dim = true }, caps.color)
+    term.writeStyled(&sink, dur.view(), .{ bold = true }, caps.color)
+    used := 2 + barW + 2 + term.visibleWidth(pctStr.view()) + 3 + 6 + term.visibleWidth(dur.view())
+    if cardWidth > used { term.writeRepeat(&sink, " ", cardWidth - used) }
+    term.writeStyled(&sink, bc.vertical, accent, caps.color)
+    print("\n")
+
+    // Bottom inner padding
+    print("  ")
+    term.writeStyled(&sink, bc.vertical, accent, caps.color)
+    term.writeRepeat(&sink, " ", cardWidth)
+    term.writeStyled(&sink, bc.vertical, accent, caps.color)
+    print("\n  ")
+
+    // Bottom border
+    term.writeStyled(&sink, bc.bottomLeft, accent, caps.color)
+    for _ in 0..cardWidth {
+        term.writeStyled(&sink, bc.horizontal, accent, caps.color)
+    }
+    term.writeStyled(&sink, bc.bottomRight, accent, caps.color)
+    print("\n\n")
+}
+
+/// Prints the final test summary card, counts, and total elapsed time.
 printSummary :: fn(
     passed: usize,
     failed: usize,
     skipped: usize,
     elapsed: Duration = Duration.zero(),
-    ruleWidth: usize = 48,
+    ruleWidth: usize = 64,
     caps: term.Capabilities = term.stdoutCaps(),
 ) {
-    sink := stdout()
-    total := passed + failed + skipped
-    print("\n ")
-    term.drawRule(&sink, title = .none, width = ruleWidth, border = .light, caps = caps)
-    print(" ")
-    term.writeStyled(&sink, "Tests", .{ dim = true }, caps.color)
-    print("  ")
-    needDot := false
-    if passed > 0 || (failed == 0 && skipped == 0) {
-        pStr := f"{passed} passed"
-        term.writeStyled(&sink, pStr.view(), .{ fg = .green, bold = true }, caps.color)
-        needDot = true
-    }
-    if failed > 0 {
-        if needDot { term.writeStyled(&sink, " · ", .{ dim = true }, caps.color) }
-        fStr := f"{failed} failed"
-        term.writeStyled(&sink, fStr.view(), .{ fg = .red, bold = true }, caps.color)
-        needDot = true
-    }
-    if skipped > 0 {
-        if needDot { term.writeStyled(&sink, " · ", .{ dim = true }, caps.color) }
-        sStr := f"{skipped} skipped"
-        term.writeStyled(&sink, sStr.view(), .{ fg = .yellow }, caps.color)
-    }
-    tStr := f" ({total} total)"
-    term.writeStyled(&sink, tStr.view(), .{ dim = true }, caps.color)
-    print("\n ")
-    term.writeStyled(&sink, "Time", .{ dim = true }, caps.color)
-    print("   ")
-    dur := formatDuration(elapsed)
-    print(dur.view())
-    print("\n\n")
+    w := if ruleWidth < 64 { 64 } else { ruleWidth }
+    printSummaryCard(passed, failed, skipped, elapsed.asNanos().to(u64, .wrap), w, caps)
 }

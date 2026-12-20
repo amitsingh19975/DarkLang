@@ -533,8 +533,10 @@ pub(crate) fn load_test_cache(
         let slow = parts[1] == "1";
         let ignore = parts[2].strip_prefix('S').map(unescape_field);
         let panics = parts[3].strip_prefix('S').map(unescape_field);
+        let module = parts.get(4).map(|s| unescape_field(s)).unwrap_or_default();
         tests.push(TestEntry {
             name,
+            module,
             slow,
             ignore,
             panics,
@@ -569,11 +571,12 @@ pub(crate) fn save_test_cache(
             None => "N".to_owned(),
         };
         meta.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\n",
             escape_field(&t.name),
             u8::from(t.slow),
             ign,
-            pan
+            pan,
+            escape_field(&t.module)
         ));
     }
     if std::fs::write(base.with_extension("tests"), meta).is_ok() {

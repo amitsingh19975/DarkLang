@@ -1627,12 +1627,25 @@ runTestSuite :: fn(
 
     job.startTest(srcPath.view(), sourcesDir, binPath.view())
 
-    maxLabel: usize = 28
+    totalTests: usize = 0
+    maxLabel: usize = 24
+    cardWidth: usize = 74
+    timeWidth: usize = 8
     passed: usize = 0
     failed: usize = 0
     skipped: usize = 0
     sawHeader := false
+    linesBelow: usize = 0
     failedIndices := Vec(usize).new()
+
+    // Buffered rows for the currently-running module group so each module renders as one rounded card.
+    curGroupMod := String.new()
+    groupRowIndices := Vec(usize).new()
+    groupRowCodes := Vec(u8).new()
+    groupRowNanos := Vec(u64).new()
+    groupPassed: usize = 0
+    groupFailed: usize = 0
+    groupNanos: u64 = 0u64
 
     suiteTimer := Stopwatch.start()
     spinFrame: usize = 0
@@ -1650,64 +1663,199 @@ runTestSuite :: fn(
             },
             .testsReady(count) => {
                 sawHeader = true
+                totalTests = count
+                modCount: usize = 0
+                prevMod := String.new()
                 for i in 0..count {
                     name := job.testName(i)
-                    slow := job.testIsSlow(i)
-                    hasPanics := job.testPanics(i).isSome()
-                    extra: usize = if slow { 7 } else if hasPanics { 9 } else { 0 }
-                    w := name.len() + extra
+                    m := job.testModule(i)
+                    if m != prevMod.view() {
+                        modCount += 1
+                        prevMod.clear()
+                        prevMod.pushStr(m)
+                    }
+                    extra: usize = if job.testIgnore(i) is .some(r) {
+                        if r.isEmpty() { 0 } else { 3 + r.len() }
+                    } else if job.testIsSlow(i) {
+                        7
+                    } else if job.testPanics(i).isSome() {
+                        9
+                    } else {
+                        0
+                    }
+                    w := term.visibleWidth(name) + extra
                     if w > maxLabel { maxLabel = w }
                 }
-                testing.printHeader(artifact.entry, count, caps)
+                if modCount == 0 { modCount = 1 }
+                computed := 2 + 6 + 3 + maxLabel + 4 + timeWidth + 2
+                cardWidth = if computed > 68 { computed } else { 68 }
+
+                bannerTarget := if count > 0 && modCount == 1 && !job.testModule(0).isEmpty() {
+                    job.testModule(0)
+                } else {
+                    artifact.entry
+                }
+                testing.printBanner(bannerTarget, count, modCount, caps)
+                firstLabel := if count > 0 { job.testModule(0) } else { "" }
+                testing.printTopProgress(0, 0, 0, count, 0u64, 0, firstLabel, false, caps)
                 suiteTimer.reset()
             },
             .testStarting(i) => {
-                activeLabel = f"{job.testName(i)}"
-                spinFrame = 0
-                testing.printRunning(activeLabel.view(), spinFrame, caps)
+                activeLabel = f"{job.testModule(i)}"
+                spinFrame += 1
+                liveNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
+                testing.updateTopProgress(
+                    passed,
+                    failed,
+                    skipped,
+                    totalTests,
+                    liveNanos,
+                    spinFrame,
+                    activeLabel.view(),
+                    false,
+                    linesBelow,
+                    caps,
+                )
             },
             .tick => {
                 spinFrame += 1
-                testing.printSpinner(activeLabel.view(), spinFrame, caps)
+                if sawHeader {
+                    liveNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
+                    testing.updateTopProgress(
+                        passed,
+                        failed,
+                        skipped,
+                        totalTests,
+                        liveNanos,
+                        spinFrame,
+                        activeLabel.view(),
+                        false,
+                        linesBelow,
+                        caps,
+                    )
+                } else {
+                    testing.printSpinner(activeLabel.view(), spinFrame, caps)
+                }
             },
             .testSkipped(i) => {
+                m := job.testModule(i)
+                modName := if !m.isEmpty() { m } else { artifact.entry }
+                if !curGroupMod.isEmpty() && curGroupMod.view() != modName {
+                    testing.printGroupHeader(
+                        curGroupMod.view(),
+                        groupPassed,
+                        groupRowIndices.len(),
+                        groupFailed,
+                        groupNanos,
+                        cardWidth,
+                        caps,
+                    )
+                    for ri in 0..groupRowIndices.len() {
+                        ridx := groupRowIndices[ri]
+                        rcode := groupRowCodes[ri]
+                        rns := groupRowNanos[ri]
+                        rname := job.testName(ridx)
+                        rreason := if rcode == 2u8 { job.testIgnore(ridx).unwrapOr("slow") } else { "" }
+                        testing.printGroupRow(rname, rcode, rreason, rns, cardWidth, timeWidth, caps)
+                    }
+                    testing.printGroupFooter(groupFailed, cardWidth, caps)
+                    linesBelow += 2 + groupRowIndices.len() + 3
+                    groupRowIndices.clear()
+                    groupRowCodes.clear()
+                    groupRowNanos.clear()
+                    groupPassed = 0
+                    groupFailed = 0
+                    groupNanos = 0u64
+                }
+                if curGroupMod.isEmpty() || curGroupMod.view() != modName {
+                    curGroupMod.clear()
+                    curGroupMod.pushStr(modName)
+                }
                 skipped += 1
-                name := job.testName(i)
-                reason := job.testIgnore(i).unwrapOr("slow")
-                testing.printResult(
-                    name,
-                    .skipped,
-                    reason = reason,
-                    padWidth = maxLabel,
-                    caps = caps,
+                groupRowIndices.push(i)
+                groupRowCodes.push(2u8)
+                groupRowNanos.push(0u64)
+
+                spinFrame += 1
+                liveNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
+                isLast := (passed + failed + skipped) >= totalTests
+                testing.updateTopProgress(
+                    passed,
+                    failed,
+                    skipped,
+                    totalTests,
+                    liveNanos,
+                    spinFrame,
+                    modName,
+                    isLast,
+                    linesBelow,
+                    caps,
                 )
             },
             .testFinished((i, ok, elapsed)) => {
-                name := job.testName(i)
-                slow := job.testIsSlow(i)
-                hasPanics := job.testPanics(i).isSome()
-                tag := if slow { " (slow)" } else if hasPanics { " (panics)" } else { "" }
+                m := job.testModule(i)
+                modName := if !m.isEmpty() { m } else { artifact.entry }
+                if !curGroupMod.isEmpty() && curGroupMod.view() != modName {
+                    testing.printGroupHeader(
+                        curGroupMod.view(),
+                        groupPassed,
+                        groupRowIndices.len(),
+                        groupFailed,
+                        groupNanos,
+                        cardWidth,
+                        caps,
+                    )
+                    for ri in 0..groupRowIndices.len() {
+                        ridx := groupRowIndices[ri]
+                        rcode := groupRowCodes[ri]
+                        rns := groupRowNanos[ri]
+                        rname := job.testName(ridx)
+                        rreason := if rcode == 2u8 { job.testIgnore(ridx).unwrapOr("slow") } else { "" }
+                        testing.printGroupRow(rname, rcode, rreason, rns, cardWidth, timeWidth, caps)
+                    }
+                    testing.printGroupFooter(groupFailed, cardWidth, caps)
+                    linesBelow += 2 + groupRowIndices.len() + 3
+                    groupRowIndices.clear()
+                    groupRowCodes.clear()
+                    groupRowNanos.clear()
+                    groupPassed = 0
+                    groupFailed = 0
+                    groupNanos = 0u64
+                }
+                if curGroupMod.isEmpty() || curGroupMod.view() != modName {
+                    curGroupMod.clear()
+                    curGroupMod.pushStr(modName)
+                }
+                ns := elapsed.asNanos().to(u64, .wrap)
+                groupNanos += ns
+                groupRowIndices.push(i)
+                groupRowNanos.push(ns)
                 if ok {
                     passed += 1
-                    testing.printResult(
-                        name,
-                        .passed,
-                        tag = tag,
-                        elapsed = elapsed,
-                        padWidth = maxLabel,
-                        caps = caps,
-                    )
+                    groupPassed += 1
+                    groupRowCodes.push(0u8)
                 } else {
                     failed += 1
+                    groupFailed += 1
                     failedIndices.push(i)
-                    testing.printResult(
-                        name,
-                        .failed,
-                        elapsed = elapsed,
-                        padWidth = maxLabel,
-                        caps = caps,
-                    )
+                    groupRowCodes.push(1u8)
                 }
+
+                spinFrame += 1
+                liveNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
+                isLast := (passed + failed + skipped) >= totalTests
+                testing.updateTopProgress(
+                    passed,
+                    failed,
+                    skipped,
+                    totalTests,
+                    liveNanos,
+                    spinFrame,
+                    modName,
+                    isLast,
+                    linesBelow,
+                    caps,
+                )
             },
             .done(st) => {
                 doneStatus = st
@@ -1724,19 +1872,44 @@ runTestSuite :: fn(
         return false
     }
 
-    // Print failure boxes for any failed tests.
+    // Flush the final module group card
+    if !groupRowIndices.isEmpty() {
+        testing.printGroupHeader(
+            curGroupMod.view(),
+            groupPassed,
+            groupRowIndices.len(),
+            groupFailed,
+            groupNanos,
+            cardWidth,
+            caps,
+        )
+        for ri in 0..groupRowIndices.len() {
+            ridx := groupRowIndices[ri]
+            rcode := groupRowCodes[ri]
+            rns := groupRowNanos[ri]
+            rname := job.testName(ridx)
+            rreason := if rcode == 2u8 { job.testIgnore(ridx).unwrapOr("slow") } else { "" }
+            testing.printGroupRow(rname, rcode, rreason, rns, cardWidth, timeWidth, caps)
+        }
+        testing.printGroupFooter(groupFailed, cardWidth, caps)
+        linesBelow += 2 + groupRowIndices.len() + 3
+    }
+
+    // Print failure callout cards for any failed tests.
     for fi in 0..failedIndices.len() {
         idx := failedIndices[fi]
         name := job.testName(idx)
+        m := job.testModule(idx)
+        modName := if !m.isEmpty() { m } else { artifact.entry }
         if job.testDetail(idx) is .some(detail) {
             if !name.isEmpty() && !detail.isEmpty() {
-                testing.printFailureBox(name, detail, caps)
+                testing.printFailureCard(modName, name, detail, cardWidth, caps)
             }
         }
     }
 
-    ruleW := if maxLabel + 14 > 48 { maxLabel + 14 } else { 48 }
-    testing.printSummary(passed, failed, skipped, suiteTimer.elapsed(), ruleW, caps)
+    totalNanos := suiteTimer.elapsed().asNanos().to(u64, .wrap)
+    testing.printSummaryCard(passed, failed, skipped, totalNanos, cardWidth, caps)
     job.cleanup()
     return failed == 0 && doneStatus == 0
 }

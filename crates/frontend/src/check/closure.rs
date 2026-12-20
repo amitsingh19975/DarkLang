@@ -1993,6 +1993,7 @@ impl<'a> Checker<'a> {
         };
         let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(eff_ty) {
             Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, *result),
+            Type::Param { .. } => return Visit::Done(self.s.types.deferred()),
             _ => {
                 if ty == self.s.types.error() {
                     return Visit::Error;

@@ -239,7 +239,10 @@ TestCmdFlags :: struct {
     using base: BuildFlags,
     /// Skip tests marked `#[test(slow = true)]`.
     skipSlow: bool = false,
-    /// Optional substring test filter or `.dk` file path.
+    /// Optional substring test filter, `.dk` file path, or directory path.
+    #[cli.pos]
+    target: Option(str) = .none,
+    /// Optional substring test filter when `target` is a file or directory path.
     #[cli.pos]
     filter: Option(str) = .none,
 }
@@ -249,6 +252,11 @@ TestPlugin :: struct {}
 
 /// Ready-to-use `test` plugin instance (`w.plugin(b.plugin.test)`).
 test :: TestPlugin.{}
+
+@private
+isPathTarget :: fn(s: str) -> bool {
+    return s.endsWith(".dk") || s.contains("/") || s.contains("\\") || s == "." || s == ".."
+}
 
 @private
 runTestCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
@@ -261,16 +269,40 @@ runTestCommand :: fn(w: inout Workspace, ctx: CommandContext) -> i32 {
     w.options.mode = .test
     w.options.safety = .on
 
-    flt: Option(str) = match flags.filter {
-        .some(n) if !n.endsWith(".dk") => .some(n),
+    pathTarget: Option(str) = match flags.target {
+        .some(t) if isPathTarget(t) => .some(t),
         _ => .none,
     }
+    flt: Option(str) = match pathTarget {
+        .some(_) => flags.filter,
+        .none => flags.target,
+    }
     testOpts := TestOptions.{ filter = flt, skipSlow = flags.skipSlow }
+    outDir := w.outDir()
+
+    if pathTarget is .some(targetPath) {
+        art := Artifact.{
+            name = "target",
+            entry = targetPath,
+            rootDir = ".",
+            options = w.options,
+        }
+        if !runTestSuite(
+            art,
+            outDir.view(),
+            pkg = w.pkg,
+            hostTarget = w.hostTarget,
+            extraLinkArgs = w.linkArgs.asSlice(),
+            testOpts = testOpts,
+        ) {
+            return 1
+        }
+        return 0
+    }
 
     if !w.ensureDefaultArtifact() {
         return 1
     }
-    outDir := w.outDir()
     for i in 0..w.artifacts.len() {
         art := w.artifacts[i]
         if !runTestSuite(

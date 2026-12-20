@@ -1669,6 +1669,7 @@ pub(crate) fn compile_test_binary_in_process(
         discovered.push((
             TestEntry {
                 name: fn_name,
+                module: file_name.to_owned(),
                 slow,
                 ignore,
                 panics,
@@ -1711,7 +1712,7 @@ pub(crate) fn compile_test_binary_in_process(
                      match `{}`() {{\n\
                          .ok(_) => {{ rc = 0 }},\n\
                          .err(e) => {{\n\
-                             __dark_test_io.eprintln(f\"test returned error: {{e:?}}\")\n\
+                             __dark_test_io.eprintln(f\"test returned error: {{e}}\")\n\
                              rc = 1\n\
                          }}\n\
                      }}\n\
@@ -1832,4 +1833,277 @@ pub(crate) fn compile_test_binary_in_process(
         }
         Ok(entries)
     }
+}
+
+/// Runs inline `#[test]` functions inside `std_root` (filtered to `target_path` and `cfg.test_filter`)
+/// on the DIL VM, streaming standard [`HostEvent`]s so `default/build.dk` (`std.build` + `std.testing`)
+/// drives 100% of the TUI rendering in Dark.
+pub(crate) fn run_stdlib_tests_events(
+    std_root: &Path,
+    target_path: &Path,
+    cfg: &JobConfig,
+    skip_slow: bool,
+    state_bg: &Arc<std::sync::Mutex<crate::Asked>>,
+    job_id: usize,
+    event_tx: &Sender<HostEvent>,
+) {
+    let std_canon = std_root.canonicalize().unwrap_or_else(|_| std_root.to_path_buf());
+    let target_canon = target_path.canonicalize().unwrap_or_else(|_| target_path.to_path_buf());
+    let is_file_target = target_canon.is_file();
+    let module_filter: Option<String> = if target_canon == std_canon || std_canon.starts_with(&target_canon) {
+        None
+    } else if let Ok(rel) = target_canon.strip_prefix(&std_canon) {
+        let mut parts: Vec<String> = Vec::new();
+        for comp in rel.components() {
+            let s = comp.as_os_str().to_string_lossy();
+            let s = s.strip_suffix(".dk").unwrap_or(&s);
+            if !s.is_empty() {
+                parts.push(s.to_owned());
+            }
+        }
+        Some(parts.join("."))
+    } else {
+        None
+    };
+
+    let target_label = module_filter
+        .as_deref()
+        .map(|m| format!("std.{m}"))
+        .unwrap_or_else(|| "std".to_owned());
+    emit_phase(Some(event_tx), 0, &target_label);
+
+    let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
+    let mut fe = Frontend::new(consumer.clone());
+    fe.session.build.info_level = dark_lang_frontend::workspace::InfoLevel::Full;
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    let std_files = match fe.add_dir(std_pkg, &std_canon) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: can't load stdlib from {}: {e}", std_canon.display());
+            state_bg.lock().expect("not poisoned").status = 1;
+            let _ = event_tx.send(HostEvent::Done(1));
+            return;
+        }
+    };
+
+    emit_phase(Some(event_tx), 2, &target_label);
+    let keys: Vec<_> = std_files
+        .iter()
+        .map(|&f| fe.key(UnitId::File(f), FileStage::Imported))
+        .collect();
+    if let Outcome::Stuck(report) = fe.run(&keys) {
+        eprintln!("error: stdlib test scan stuck: {report:?}");
+        state_bg.lock().expect("not poisoned").status = 1;
+        let _ = event_tx.send(HostEvent::Done(1));
+        return;
+    }
+
+    let mut discovered: Vec<(EntityId, TestEntry)> = Vec::new();
+    for i in 0..fe.session.entities.len() {
+        let e = EntityId::new(i as i32);
+        let ent = fe.session.entities.get(e);
+        if !matches!(ent.kind, EntityKind::Function(_)) {
+            continue;
+        }
+        let module = fe.session.sources.get(ent.file).module.clone();
+        if let Some(ref mf) = module_filter {
+            let matches_mod = if is_file_target {
+                module == *mf
+            } else {
+                module == *mf || module.starts_with(&format!("{mf}."))
+            };
+            if !matches_mod {
+                continue;
+            }
+        }
+        let tree = fe.session.sources.tree(ent.file);
+        let tokens = fe.session.sources.lexed(ent.file);
+        let attrs = tree.child(ent.node, 0);
+        if tree.kind(attrs) != K::Attrs {
+            continue;
+        }
+        let mut found_test = false;
+        let mut slow = false;
+        let mut ignore: Option<String> = None;
+        let mut panics: Option<String> = None;
+        for group in tree.nodes(attrs).filter(|&g| tree.kind(g) == K::MetaAttrs) {
+            for mark in tree.nodes(group) {
+                let path = if tree.kind(mark) == K::Call { tree.child(mark, 0) } else { mark };
+                let mark_name = match tree.kind(path) {
+                    K::Name => tree.token(path).map(|t| tokens.get_identifier(t)),
+                    K::Member => tree.token(tree.child(path, 1)).map(|t| tokens.get_identifier(t)),
+                    _ => None,
+                };
+                if mark_name.map(|id| fe.session.stores.identifiers().get(id)) != Some("test") {
+                    continue;
+                }
+                found_test = true;
+                if tree.kind(mark) == K::Call {
+                    for arg in tree.nodes(mark).skip(1) {
+                        if tree.kind(arg) == K::NamedArg {
+                            let aname = tree
+                                .token(tree.child(arg, 0))
+                                .map(|t| fe.session.stores.identifiers().get(tokens.get_identifier(t)));
+                            let aval = tree.child(arg, 1);
+                            match aname {
+                                Some("slow") => {
+                                    if tree.kind(aval) == K::Bool {
+                                        slow = tree.token(aval).is_some_and(|t| {
+                                            tokens.get_kind(t) == dark_lang_dil::lexer::Tok::TrueLiteral
+                                        });
+                                    }
+                                }
+                                Some("ignore") => {
+                                    if tree.kind(aval) == K::Str {
+                                        ignore = tree.token(aval).map(|t| {
+                                            fe.session
+                                                .stores
+                                                .string_literals()
+                                                .get(tokens.get_string_literal(t))
+                                                .to_owned()
+                                        });
+                                    }
+                                }
+                                Some("panics") => {
+                                    if tree.kind(aval) == K::Str {
+                                        panics = tree.token(aval).map(|t| {
+                                            fe.session
+                                                .stores
+                                                .string_literals()
+                                                .get(tokens.get_string_literal(t))
+                                                .to_owned()
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !found_test {
+            continue;
+        }
+        let name = ent
+            .name
+            .map(|n| fe.session.stores.identifiers().get(n).to_owned())
+            .unwrap_or_else(|| format!("entity#{i}"));
+        if let Some(ref flt) = cfg.test_filter {
+            if !name.contains(flt.as_str()) && !module.contains(flt.as_str()) {
+                continue;
+            }
+        }
+        discovered.push((
+            e,
+            TestEntry {
+                name,
+                module: format!("std.{module}"),
+                slow,
+                ignore,
+                panics,
+                detail: None,
+            },
+        ));
+    }
+
+    // Group tests contiguously by module so streaming group cards in `workspace.dk` stay cleanly grouped.
+    let mut mod_order: Vec<String> = Vec::new();
+    for (_, entry) in &discovered {
+        if !mod_order.contains(&entry.module) {
+            mod_order.push(entry.module.clone());
+        }
+    }
+    discovered.sort_by_key(|(_, entry)| mod_order.iter().position(|m| m == &entry.module).unwrap_or(0));
+
+    let mut run_indices: Vec<usize> = Vec::new();
+    for (idx, (_, t)) in discovered.iter().enumerate() {
+        if t.ignore.is_none() && !(skip_slow && t.slow) {
+            run_indices.push(idx);
+        }
+    }
+
+    emit_phase(Some(event_tx), 3, &target_label);
+    let roots: Vec<EntityId> = run_indices.iter().map(|&idx| discovered[idx].0).collect();
+    let lowered = match dark_lang_frontend::lower::lower(&mut fe, &roots) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("error: stdlib test lowering failed: {e}");
+            state_bg.lock().expect("not poisoned").status = 1;
+            let _ = event_tx.send(HostEvent::Done(1));
+            return;
+        }
+    };
+    if consumer.seen_error() {
+        state_bg.lock().expect("not poisoned").status = 1;
+        let _ = event_tx.send(HostEvent::Done(1));
+        return;
+    }
+
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    if let Err(e) = vm.add_built(&lowered.built) {
+        eprintln!("error: VM load failed: {e}");
+        state_bg.lock().expect("not poisoned").status = 1;
+        let _ = event_tx.send(HostEvent::Done(1));
+        return;
+    }
+
+    let mut sym_for_idx: Vec<Option<String>> = vec![None; discovered.len()];
+    for (root_pos, &disc_idx) in run_indices.iter().enumerate() {
+        sym_for_idx[disc_idx] = Some(lowered.roots[root_pos].1.clone());
+    }
+
+    let plan: Vec<(usize, bool, bool, Option<String>)> = discovered
+        .iter()
+        .enumerate()
+        .map(|(idx, (_, t))| (idx, t.ignore.is_some(), t.slow, t.panics.clone()))
+        .collect();
+    let count = discovered.len();
+    {
+        let mut guard = state_bg.lock().expect("not poisoned");
+        if let Some(job) = guard.jobs.get_mut(job_id) {
+            job.tests = discovered.into_iter().map(|(_, t)| t).collect();
+        }
+    }
+    let _ = event_tx.send(HostEvent::TestsReady(count));
+
+    let mut any_failed = false;
+    for (tidx, is_ignored, is_slow, panics) in plan {
+        if is_ignored || (skip_slow && is_slow) {
+            let _ = event_tx.send(HostEvent::TestSkipped(tidx));
+            continue;
+        }
+        let _ = event_tx.send(HostEvent::TestStarting(tidx));
+        let sym = sym_for_idx[tidx].as_deref().expect("runnable test symbol");
+        let t0 = std::time::Instant::now();
+        let res = vm.call(sym, &[]);
+        let duration_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let (passed, detail) = match (&res, &panics) {
+            (Ok(_), None) => (true, None),
+            (Err(err), Some(want)) if err.to_string().contains(want.as_str()) => (true, None),
+            (Ok(_), Some(want)) => (
+                false,
+                Some(format!("expected panic containing `{want}`, but test passed")),
+            ),
+            (Err(err), Some(want)) => (
+                false,
+                Some(format!("expected panic containing `{want}`, got: {err}")),
+            ),
+            (Err(err), None) => (false, Some(format!("{err}"))),
+        };
+        if !passed {
+            any_failed = true;
+            let mut guard = state_bg.lock().expect("not poisoned");
+            guard.status = 1;
+            if let Some(job) = guard.jobs.get_mut(job_id)
+                && let Some(t) = job.tests.get_mut(tidx)
+            {
+                t.detail = detail;
+            }
+        }
+        let _ = event_tx.send(HostEvent::TestFinished(tidx, passed, duration_ns));
+    }
+    let _ = event_tx.send(HostEvent::Done(if any_failed { 1 } else { 0 }));
 }
