@@ -92,10 +92,13 @@ AxisSlice :: struct {
 }
 
 extend Range($T) where Integer(T) {
-    /// Attaches a step size (`a..b:step` or `(a..b).step(step)`). Signed ranges may use negative steps.
+    /// Attaches a step size (`a..b:step` or `(a..b).step(step)`).
+    ///
+    /// Signed steps may be negative: `0..n:-1` iterates `n - 1, n - 2, ..., 0` (reverse half-open `[0, n)`),
+    /// and `hi..lo:-1` iterates `hi, hi - 1, ..., lo + 1`.
     @inline(.always)
-    step :: fn(self, by: T) -> Step(Self, T) {
-        #if Signed(T) {
+    step :: fn(self, by: $S) -> Step(Self, S) where Integer(S) {
+        #if Signed(S) {
             assert(by != 0, "range step must be non-zero")
         } else {
             assert(by > 0, "range step must be positive")
@@ -107,8 +110,8 @@ extend Range($T) where Integer(T) {
 extend RangeInclusive($T) where Integer(T) {
     /// Attaches a step size (`a..=b:step` or `(a..=b).step(step)`). Signed ranges may use negative steps.
     @inline(.always)
-    step :: fn(self, by: T) -> Step(Self, T) {
-        #if Signed(T) {
+    step :: fn(self, by: $S) -> Step(Self, S) where Integer(S) {
+        #if Signed(S) {
             assert(by != 0, "range step must be non-zero")
         } else {
             assert(by > 0, "range step must be positive")
@@ -153,19 +156,31 @@ extend RangeToInclusive($T) where Integer(T) {
     }
 }
 
-extend Step(Range($T), T): Iterator, FastIterator where Integer(T) {
+extend Step(Range($T), $S): Iterator, FastIterator where Integer(T) && Integer(S) {
     @inline(.always)
     next :: fn(inout self) -> Option(T) {
-        #if Signed(T) {
+        #if Signed(S) {
             if self.step < 0 {
+                mag := (0 -% self.step).to(T, .wrap)
+                // Reverse half-open `[start, end)` (`0..n:-1` yields `n - 1, n - 2, ..., 0`).
+                if self.range.start < self.range.end {
+                    v := self.range.end -% 1
+                    rem := self.range.end -% self.range.start
+                    if rem <= mag {
+                        self.range.end = self.range.start
+                    } else {
+                        self.range.end = self.range.end -% mag
+                    }
+                    return .some(v)
+                }
+                // Descending half-open `(end, start]` (`10..0:-2` yields `10, 8, 6, 4, 2`).
                 if self.range.start > self.range.end {
                     v := self.range.start
                     rem := v -% self.range.end
-                    mag := 0 -% self.step
                     if rem <= mag {
                         self.range.start = self.range.end
                     } else {
-                        self.range.start = v +% self.step
+                        self.range.start = v -% mag
                     }
                     return .some(v)
                 }
@@ -173,12 +188,13 @@ extend Step(Range($T), T): Iterator, FastIterator where Integer(T) {
             }
         }
         if self.range.start < self.range.end {
+            mag := self.step.to(T, .wrap)
             v := self.range.start
             rem := self.range.end -% v
-            if rem <= self.step {
+            if rem <= mag {
                 self.range.start = self.range.end
             } else {
-                self.range.start = v +% self.step
+                self.range.start = v +% mag
             }
             return .some(v)
         }
@@ -191,47 +207,59 @@ extend Step(Range($T), T): Iterator, FastIterator where Integer(T) {
         i := self.range.start
         end := self.range.end
         st := self.step
-        #if Signed(T) {
+        #if Signed(S) {
             if st < 0 {
-                mag := 0 -% st
+                mag := (0 -% st).to(T, .wrap)
+                if i < end {
+                    cur := end
+                    while i < cur {
+                        acc = f(acc, cur -% 1)
+                        if cur -% i <= mag {
+                            break
+                        }
+                        cur = cur -% mag
+                    }
+                    return acc
+                }
                 while i > end {
                     acc = f(acc, i)
                     if i -% end <= mag {
                         break
                     }
-                    i = i +% st
+                    i = i -% mag
                 }
                 return acc
             }
         }
+        mag := st.to(T, .wrap)
         while i < end {
             acc = f(acc, i)
-            if end -% i <= st {
+            if end -% i <= mag {
                 break
             }
-            i = i +% st
+            i = i +% mag
         }
         return acc
     }
 }
 
-extend Step(RangeInclusive($T), T): Iterator, FastIterator where Integer(T) {
+extend Step(RangeInclusive($T), $S): Iterator, FastIterator where Integer(T) && Integer(S) {
     @inline(.always)
     next :: fn(inout self) -> Option(T) {
         if self.range.done {
             return .none
         }
-        #if Signed(T) {
+        #if Signed(S) {
             if self.step < 0 {
                 if self.range.start < self.range.end {
                     return .none
                 }
+                mag := (0 -% self.step).to(T, .wrap)
                 v := self.range.start
-                mag := 0 -% self.step
                 if v -% self.range.end < mag {
                     self.range.done = true
                 } else {
-                    self.range.start = v +% self.step
+                    self.range.start = v -% mag
                 }
                 return .some(v)
             }
@@ -239,11 +267,12 @@ extend Step(RangeInclusive($T), T): Iterator, FastIterator where Integer(T) {
         if self.range.start > self.range.end {
             return .none
         }
+        mag := self.step.to(T, .wrap)
         v := self.range.start
-        if self.range.end -% v < self.step {
+        if self.range.end -% v < mag {
             self.range.done = true
         } else {
-            self.range.start = v +% self.step
+            self.range.start = v +% mag
         }
         return .some(v)
     }
@@ -257,18 +286,18 @@ extend Step(RangeInclusive($T), T): Iterator, FastIterator where Integer(T) {
         i := self.range.start
         end := self.range.end
         st := self.step
-        #if Signed(T) {
+        #if Signed(S) {
             if st < 0 {
                 if i < end {
                     return init
                 }
-                mag := 0 -% st
+                mag := (0 -% st).to(T, .wrap)
                 while true {
                     acc = f(acc, i)
                     if i -% end < mag {
                         break
                     }
-                    i = i +% st
+                    i = i -% mag
                 }
                 return acc
             }
@@ -276,12 +305,13 @@ extend Step(RangeInclusive($T), T): Iterator, FastIterator where Integer(T) {
         if i > end {
             return init
         }
+        mag := st.to(T, .wrap)
         while true {
             acc = f(acc, i)
-            if end -% i < st {
+            if end -% i < mag {
                 break
             }
-            i = i +% st
+            i = i +% mag
         }
         return acc
     }
@@ -317,14 +347,24 @@ extend RangeToInclusive(usize): View(AxisSlice) {
     asView :: fn(in self) -> AxisSlice = .{ start = 0usize, hasEnd = true, end = self.end +% 1usize, step = 1usize }
 }
 
-extend Step(Range(usize), usize): View(AxisSlice) {
+extend Step(Range(usize), $S): View(AxisSlice) where Integer(S) {
     @inline(.always)
-    asView :: fn(in self) -> AxisSlice = .{ start = self.range.start, hasEnd = true, end = self.range.end, step = self.step }
+    asView :: fn(in self) -> AxisSlice {
+        #if Signed(S) {
+            assert(self.step > 0, "tensor slice step must be positive")
+        }
+        return .{ start = self.range.start, hasEnd = true, end = self.range.end, step = self.step.to(usize, .wrap) }
+    }
 }
 
-extend Step(RangeInclusive(usize), usize): View(AxisSlice) {
+extend Step(RangeInclusive(usize), $S): View(AxisSlice) where Integer(S) {
     @inline(.always)
-    asView :: fn(in self) -> AxisSlice = .{ start = self.range.start, hasEnd = true, end = self.range.end +% 1usize, step = self.step }
+    asView :: fn(in self) -> AxisSlice {
+        #if Signed(S) {
+            assert(self.step > 0, "tensor slice step must be positive")
+        }
+        return .{ start = self.range.start, hasEnd = true, end = self.range.end +% 1usize, step = self.step.to(usize, .wrap) }
+    }
 }
 
 extend Step(RangeFull, usize): View(AxisSlice) {

@@ -14,7 +14,7 @@ use .base
 use .cmp
 use .cmp.{ PartialEq, Eq, PartialOrd, Ordering }
 use .index
-use .iter.{ Shaped }
+use .iter.{ Shaped, MutableIndexed, Contiguous }
 use .marker.{ Copy, Send, Sync }
 mem :: use .mem
 use .option.{ Option }
@@ -687,6 +687,27 @@ extend Slice($T): Shaped {
     Rank :: 1
     @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) = [self.len()]
+}
+
+extend Slice($T): MutableIndexed {
+    @inline
+    setAt :: fn(inout self, i: usize, value: move T) {
+        assert(i < self.len(), "index out of bounds")
+        self.raw[i] = value
+    }
+
+    @inline
+    swapAt :: fn(inout self, i: usize, j: usize) {
+        self.swap(i, j)
+    }
+}
+
+extend Slice($T): Contiguous {
+    @inline(.always)
+    asContiguousPtr :: fn(in self) -> Ptr(T) = self.asPtr()
+
+    @inline(.always)
+    contiguousLen :: fn(in self) -> usize = self.len()
 }
 
 /// Element-wise structural equality for [`Slice`].

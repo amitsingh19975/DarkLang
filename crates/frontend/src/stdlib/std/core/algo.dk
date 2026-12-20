@@ -1,0 +1,1638 @@
+//! Comprehensive, zero-allocation sequence algorithms inspired by C++ `<algorithm>` / `<numeric>`
+//! and Rust's slice algorithms, designed natively for Dark.
+//!
+//! Covers six algorithm families on [`Slice`] (with named-parameter overloads `by =` and `key =`
+//! that pair directly with trailing closure syntax, e.g. `sort(&xs) by = { |a, b| a > b }`):
+//!
+//! 1. **Queries & searches**: [`allOf`], [`anyOf`], [`noneOf`], [`count`], [`countIf`], [`find`],
+//!    [`findLast`], [`findIf`], [`findIfNot`], [`adjacentFind`], [`mismatch`], [`equal`],
+//!    [`lexicographicalCompare`], [`search`], [`contains`].
+//! 2. **Sorting & order statistics**: [`sort`], [`stableSort`], [`isSorted`], [`isSortedUntil`],
+//!    [`nthElement`], [`partialSort`].
+//! 3. **Binary search & sorted-range operations**: [`lowerBound`], [`upperBound`], [`equalRange`],
+//!    [`binarySearch`], [`partitionPoint`], [`merge`], [`includes`], [`setUnion`],
+//!    [`setIntersection`], [`setDifference`], [`setSymmetricDifference`].
+//! 4. **Partitioning, mutating & min/max**: [`partition`], [`stablePartition`], [`isPartitioned`],
+//!    [`reverse`], [`rotateLeft`], [`rotateRight`], [`dedup`], [`removeIf`], [`fill`],
+//!    [`generate`], [`iota`], [`transform`], [`replace`], [`replaceIf`], [`clamp`],
+//!    [`min`], [`max`], [`minMax`], [`minIndex`], [`maxIndex`], [`minMaxIndex`].
+//! 5. **Binary heap operations**: [`makeHeap`], [`pushHeap`], [`popHeap`], [`sortHeap`],
+//!    [`isHeap`], [`isHeapUntil`].
+//! 6. **Permutations & numeric reductions/scans**: [`nextPermutation`], [`prevPermutation`],
+//!    [`fold`], [`reduce`], [`innerProduct`], [`adjacentDifference`], [`inclusiveScan`],
+//!    [`exclusiveScan`].
+//!
+//! Compiler optimization integration: [`Sorted`] (`@fact`), `@cost(work = ...)`, and [`algoLaws`]
+//! (`rewrite`) allow Stage 1 `hl-egraph` to automatically upgrade linear searches on proven-sorted
+//! slices to `O(log n)` binary search.
+
+use .assert.{ assert }
+use .base
+use .cmp.{ PartialEq, PartialOrd, Ordering }
+use .marker.{ Copy }
+use .ops
+use .option.{ Option }
+use .range
+use .result.{ Result }
+use .slice.{ Slice }
+use .test.{ test }
+use.syntax .syntax
+
+// ============================================================================
+// Compiler Facts & Rewrite Laws
+// ============================================================================
+
+/// Compile-time dataflow fact asserting that `xs` is sorted in non-decreasing order.
+@fact Sorted :: fn(xs: Slice($T)) -> bool
+
+/// Returns `xs` unchanged after asserting it is sorted; establishes `Sorted(xs)` for `hl-egraph`.
+@cost(work = .linear)
+assumeSorted :: fn(xs: Slice($T)) -> Slice(T) where PartialOrd(T) {
+    for i in 1..xs.len() {
+        assert(!(unsafe { xs.getUnchecked(i) } < unsafe { xs.getUnchecked(i -% 1) }), "assumeSorted: slice is not sorted")
+    }
+    return xs
+}
+
+/// Returns `true` if `needle` is present in a sorted slice in `O(log n)` time.
+@cost(work = .logN)
+containsSorted :: fn(xs: Slice($T), needle: in T) -> bool where PartialOrd(T) {
+    return binarySearch(xs, needle) is .ok(_)
+}
+
+/// Returns the index of `needle` in a sorted slice in `O(log n)` time, or `.none` if absent.
+@cost(work = .logN)
+findSorted :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialOrd(T) {
+    return match binarySearch(xs, needle) {
+        .ok(idx) => .some(idx),
+        .err(_) => .none,
+    }
+}
+
+/// High-level algebraic rewrite laws specialized per concrete element type by `hl-egraph`.
+algoLaws :: rewrite(xs: Slice($T), needle: T) {
+    Sorted(assumeSorted(xs)) => true
+    contains(xs, needle) => containsSorted(xs, needle) if Sorted(xs)
+    find(xs, needle) => findSorted(xs, needle) if Sorted(xs)
+}
+
+// ============================================================================
+// 1. Non-Modifying Queries & Searches
+// ============================================================================
+
+/// Returns `true` if `pred(x)` holds for every element of `xs` (vacuously `true` when empty).
+@cost(work = .linear)
+allOf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
+    for i in 0..xs.len() {
+        if !by(unsafe { xs.getUnchecked(i) }) {
+            return false
+        }
+    }
+    return true
+}
+
+/// Returns `true` if `pred(x)` holds for at least one element of `xs`.
+@cost(work = .linear)
+anyOf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
+    for i in 0..xs.len() {
+        if by(unsafe { xs.getUnchecked(i) }) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Returns `true` if `pred(x)` holds for no element of `xs`.
+@cost(work = .linear)
+noneOf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool = !anyOf(xs, by = by)
+
+/// Counts elements equal to `value`.
+@cost(work = .linear)
+count :: fn(xs: Slice($T), value: in T) -> usize where PartialEq(T) {
+    total: usize = 0
+    for i in 0..xs.len() {
+        if unsafe { xs.getUnchecked(i) } == value {
+            total = total +% 1
+        }
+    }
+    return total
+}
+
+/// Counts elements satisfying `by`.
+@cost(work = .linear)
+countIf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> usize {
+    total: usize = 0
+    for i in 0..xs.len() {
+        if by(unsafe { xs.getUnchecked(i) }) {
+            total = total +% 1
+        }
+    }
+    return total
+}
+
+/// Returns the first index of `needle` in `xs`, or `.none` if absent.
+@cost(work = .linear)
+find :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialEq(T) {
+    for i in 0..xs.len() {
+        if unsafe { xs.getUnchecked(i) } == needle {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+/// Returns the last index of `needle` in `xs`, or `.none` if absent.
+@cost(work = .linear)
+findLast :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialEq(T) {
+    for i in 0..xs.len():-1 {
+        if unsafe { xs.getUnchecked(i) } == needle {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+/// Returns the first index where `by(xs[i])` is `true`, or `.none`.
+@cost(work = .linear)
+findIf :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
+    for i in 0..xs.len() {
+        if by(unsafe { xs.getUnchecked(i) }) {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+/// Returns the first index where `by(xs[i])` is `false`, or `.none`.
+@cost(work = .linear)
+findIfNot :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
+    for i in 0..xs.len() {
+        if !by(unsafe { xs.getUnchecked(i) }) {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+/// Returns `true` if `xs` contains an element equal to `needle`.
+@cost(work = .linear)
+contains :: fn(xs: Slice($T), needle: in T) -> bool where PartialEq(T) {
+    return find(xs, needle) is .some(_)
+}
+
+/// Returns the first index `i` such that `xs[i] == xs[i + 1]`, or `.none`.
+@cost(work = .linear)
+adjacentFind :: fn(xs: Slice($T)) -> Option(usize) where PartialEq(T) {
+    n := xs.len()
+    if n < 2 {
+        return .none
+    }
+    for i in 0..(n -% 1) {
+        if unsafe { xs.getUnchecked(i) } == unsafe { xs.getUnchecked(i +% 1) } {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+/// Returns the first index `i` such that `by(xs[i], xs[i + 1])` is `true`, or `.none`.
+@cost(work = .linear)
+adjacentFind :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> Option(usize) {
+    n := xs.len()
+    if n < 2 {
+        return .none
+    }
+    for i in 0..(n -% 1) {
+        if by(unsafe { xs.getUnchecked(i) }, unsafe { xs.getUnchecked(i +% 1) }) {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+/// Returns the first index where `a` and `b` differ, or `min(a.len(), b.len())` if one is a prefix of the other.
+@cost(work = .linear)
+mismatch :: fn(a: Slice($T), b: Slice(T)) -> usize where PartialEq(T) {
+    limit := if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..limit {
+        if unsafe { a.getUnchecked(i) } != unsafe { b.getUnchecked(i) } {
+            return i
+        }
+    }
+    return limit
+}
+
+/// Returns `true` if `a` and `b` have the same length and equal elements (uses SIMD fast path via `Slice.eq`).
+@cost(work = .linear)
+equal :: fn(a: Slice($T), b: Slice(T)) -> bool where PartialEq(T) = a == b
+
+/// Returns `true` if `a` is lexicographically strictly less than `b`.
+@cost(work = .linear)
+lexicographicalCompare :: fn(a: Slice($T), b: Slice(T)) -> bool where PartialOrd(T) {
+    limit := if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..limit {
+        av := unsafe { a.getUnchecked(i) }
+        bv := unsafe { b.getUnchecked(i) }
+        if av < bv {
+            return true
+        }
+        if bv < av {
+            return false
+        }
+    }
+    return a.len() < b.len()
+}
+
+/// Searches for the first occurrence of contiguous subsequence `pattern` in `haystack`.
+@cost(work = .linear)
+search :: fn(haystack: Slice($T), pattern: Slice(T)) -> Option(usize) where PartialEq(T) {
+    plen := pattern.len()
+    hlen := haystack.len()
+    if plen == 0 {
+        return .some(0)
+    }
+    if plen > hlen {
+        return .none
+    }
+    for i in 0..=(hlen -% plen) {
+        j: usize = 0
+        while j < plen && unsafe { haystack.getUnchecked(i +% j) } == unsafe { pattern.getUnchecked(j) } {
+            j = j +% 1
+        }
+        if j == plen {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+// ============================================================================
+// 2. Sorting & Order Statistics
+// ============================================================================
+
+/// Returns `true` if `xs` is sorted in non-decreasing order.
+@cost(work = .linear)
+isSorted :: fn(xs: Slice($T)) -> bool where PartialOrd(T) = xs.isSorted()
+
+/// Returns `true` if `xs` is sorted according to strict-weak-order predicate `by(a, b)` (`a < b`).
+@cost(work = .linear)
+isSorted :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> bool {
+    for i in 1..xs.len() {
+        if by(unsafe { xs.getUnchecked(i) }, unsafe { xs.getUnchecked(i -% 1) }) {
+            return false
+        }
+    }
+    return true
+}
+
+/// Returns the length of the longest sorted prefix of `xs`.
+@cost(work = .linear)
+isSortedUntil :: fn(xs: Slice($T)) -> usize where PartialOrd(T) {
+    n := xs.len()
+    for i in 1..n {
+        if unsafe { xs.getUnchecked(i) } < unsafe { xs.getUnchecked(i -% 1) } {
+            return i
+        }
+    }
+    return n
+}
+
+/// Returns the length of the longest prefix of `xs` sorted according to `by(a, b)`.
+@cost(work = .linear)
+isSortedUntil :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> usize {
+    n := xs.len()
+    for i in 1..n {
+        if by(unsafe { xs.getUnchecked(i) }, unsafe { xs.getUnchecked(i -% 1) }) {
+            return i
+        }
+    }
+    return n
+}
+
+/// Sorts `xs` in place in ascending order (`O(n log n)` worst-case introsort, zero allocations).
+@cost(work = .nLogN)
+sort :: fn(inout xs: Slice($T)) where PartialOrd(T) {
+    xs.sort()
+}
+
+/// Sorts `xs` in place using strict-weak-order comparator `by(a, b)` (`true` iff `a` comes before `b`).
+@cost(work = .nLogN)
+sort :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
+    n := xs.len()
+    if n < 2 {
+        return
+    }
+    depth: usize = 0
+    rem := n
+    while rem > 0 {
+        depth = depth +% 1
+        rem = rem >> 1
+    }
+    introsortBy(&xs, 0, n, depth *% 2, by)
+}
+
+/// Sorts `xs` in place by key extracted with `key(x)`.
+@cost(work = .nLogN)
+sort :: fn(inout xs: Slice($T), key: fn(in T) -> $K) where PartialOrd(K) {
+    sort(&xs, by = { |a, b| key(a) < key(b) })
+}
+
+@private(file)
+insertionSortBy :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T, in T) -> bool) {
+    for i in (lo +% 1)..hi {
+        j := i
+        while j > lo && by(unsafe { xs.getUnchecked(j) }, unsafe { xs.getUnchecked(j -% 1) }) {
+            xs.swap(j, j -% 1)
+            j = j -% 1
+        }
+    }
+}
+
+@private(file)
+siftDownBy :: fn(inout xs: Slice($T), base: usize, start: usize, len: usize, by: fn(in T, in T) -> bool) {
+    root := start
+    while root *% 2 +% 1 < len {
+        child := root *% 2 +% 1
+        best := root
+        if by(unsafe { xs.getUnchecked(base +% best) }, unsafe { xs.getUnchecked(base +% child) }) {
+            best = child
+        }
+        if child +% 1 < len
+            && by(unsafe { xs.getUnchecked(base +% best) }, unsafe { xs.getUnchecked(base +% child +% 1) })
+        {
+            best = child +% 1
+        }
+        if best == root {
+            return
+        }
+        xs.swap(base +% root, base +% best)
+        root = best
+    }
+}
+
+@private(file)
+heapSortRangeBy :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T, in T) -> bool) {
+    len := hi -% lo
+    if len < 2 {
+        return
+    }
+    for i in 0..(len / 2):-1 {
+        siftDownBy(&xs, lo, i, len, by)
+    }
+    for end in 1..len:-1 {
+        xs.swap(lo, lo +% end)
+        siftDownBy(&xs, lo, 0, end, by)
+    }
+}
+
+@private(file)
+introsortBy :: fn(inout xs: Slice($T), loIn: usize, hiIn: usize, depthIn: usize, by: fn(in T, in T) -> bool) {
+    lo := loIn
+    hi := hiIn
+    depth := depthIn
+    while hi -% lo > 16 {
+        if depth == 0 {
+            heapSortRangeBy(&xs, lo, hi, by)
+            return
+        }
+        depth = depth -% 1
+        mid := lo +% (hi -% lo) / 2
+        last := hi -% 1
+        // Median-of-three pivot into `mid`
+        if by(unsafe { xs.getUnchecked(mid) }, unsafe { xs.getUnchecked(lo) }) {
+            xs.swap(lo, mid)
+        }
+        if by(unsafe { xs.getUnchecked(last) }, unsafe { xs.getUnchecked(lo) }) {
+            xs.swap(lo, last)
+        }
+        if by(unsafe { xs.getUnchecked(last) }, unsafe { xs.getUnchecked(mid) }) {
+            xs.swap(mid, last)
+        }
+        xs.swap(mid, last)
+        // Lomuto-style partition around pivot at `last`
+        store := lo
+        scan := lo
+        while scan < last {
+            if by(unsafe { xs.getUnchecked(scan) }, unsafe { xs.getUnchecked(last) }) {
+                xs.swap(store, scan)
+                store = store +% 1
+            }
+            scan = scan +% 1
+        }
+        xs.swap(store, last)
+        if store -% lo < hi -% (store +% 1) {
+            introsortBy(&xs, lo, store, depth, by)
+            lo = store +% 1
+        } else {
+            introsortBy(&xs, store +% 1, hi, depth, by)
+            hi = store
+        }
+    }
+    if hi -% lo > 1 {
+        insertionSortBy(&xs, lo, hi, by)
+    }
+}
+
+/// In-place stable merge of adjacent sorted ranges `xs[lo..mid]` and `xs[mid..hi]` using rotation (zero alloc).
+@private(file)
+inplaceMergeBy :: fn(inout xs: Slice($T), lo: usize, mid: usize, hi: usize, by: fn(in T, in T) -> bool) {
+    len1 := mid -% lo
+    len2 := hi -% mid
+    if len1 == 0 || len2 == 0 {
+        return
+    }
+    if len1 +% len2 == 2 {
+        if by(unsafe { xs.getUnchecked(mid) }, unsafe { xs.getUnchecked(lo) }) {
+            xs.swap(lo, mid)
+        }
+        return
+    }
+    // Already ordered across the boundary
+    if !by(unsafe { xs.getUnchecked(mid) }, unsafe { xs.getUnchecked(mid -% 1) }) {
+        return
+    }
+    firstCut: usize = 0
+    secondCut: usize = 0
+    if len1 > len2 {
+        firstCut = lo +% len1 / 2
+        // lower_bound of xs[firstCut] in xs[mid..hi]
+        l := mid
+        r := hi
+        while l < r {
+            m := l +% (r -% l) / 2
+            if by(unsafe { xs.getUnchecked(m) }, unsafe { xs.getUnchecked(firstCut) }) {
+                l = m +% 1
+            } else {
+                r = m
+            }
+        }
+        secondCut = l
+    } else {
+        secondCut = mid +% len2 / 2
+        // upper_bound of xs[secondCut] in xs[lo..mid]
+        l := lo
+        r := mid
+        while l < r {
+            m := l +% (r -% l) / 2
+            if !by(unsafe { xs.getUnchecked(secondCut) }, unsafe { xs.getUnchecked(m) }) {
+                l = m +% 1
+            } else {
+                r = m
+            }
+        }
+        firstCut = l
+    }
+    // Rotate xs[firstCut..secondCut] so xs[mid..secondCut] moves before xs[firstCut..mid]
+    rotLen := secondCut -% firstCut
+    rotMid := mid -% firstCut
+    if rotMid > 0 && rotMid < rotLen {
+        sub := xs.slice(firstCut, secondCut)
+        sub.rotateLeft(rotMid)
+    }
+    newMid := firstCut +% (secondCut -% mid)
+    inplaceMergeBy(&xs, lo, firstCut, newMid, by)
+    inplaceMergeBy(&xs, newMid, secondCut, hi, by)
+}
+
+@private(file)
+stableSortRangeBy :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T, in T) -> bool) {
+    if hi -% lo <= 16 {
+        if hi -% lo > 1 {
+            insertionSortBy(&xs, lo, hi, by)
+        }
+        return
+    }
+    mid := lo +% (hi -% lo) / 2
+    stableSortRangeBy(&xs, lo, mid, by)
+    stableSortRangeBy(&xs, mid, hi, by)
+    inplaceMergeBy(&xs, lo, mid, hi, by)
+}
+
+/// Sorts `xs` in place while preserving the relative order of equal elements (zero heap allocations).
+@cost(work = .nLogN)
+stableSort :: fn(inout xs: Slice($T)) where PartialOrd(T) {
+    stableSort(&xs, by = { |a, b| a < b })
+}
+
+/// Sorts `xs` stably in place using comparator `by(a, b)` (zero heap allocations).
+@cost(work = .nLogN)
+stableSort :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
+    n := xs.len()
+    if n < 2 {
+        return
+    }
+    stableSortRangeBy(&xs, 0, n, by)
+}
+
+/// Rearranges `xs` so that `xs[nth]` holds the element that would be at `nth` in a sorted slice,
+/// with all elements before `nth` `<= xs[nth]` and all elements after `nth` `>= xs[nth]` (`O(n)` average).
+@cost(work = .linear)
+nthElement :: fn(inout xs: Slice($T), nth: usize) where PartialOrd(T) {
+    nthElement(&xs, nth, by = { |a, b| a < b })
+}
+
+/// Rearranges `xs` around `nth` using comparator `by(a, b)` (`O(n)` average).
+@cost(work = .linear)
+nthElement :: fn(inout xs: Slice($T), nth: usize, by: fn(in T, in T) -> bool) {
+    n := xs.len()
+    if n < 2 || nth >= n {
+        return
+    }
+    lo: usize = 0
+    hi := n
+    while hi -% lo > 16 {
+        mid := lo +% (hi -% lo) / 2
+        last := hi -% 1
+        if by(unsafe { xs.getUnchecked(mid) }, unsafe { xs.getUnchecked(lo) }) {
+            xs.swap(lo, mid)
+        }
+        if by(unsafe { xs.getUnchecked(last) }, unsafe { xs.getUnchecked(lo) }) {
+            xs.swap(lo, last)
+        }
+        if by(unsafe { xs.getUnchecked(last) }, unsafe { xs.getUnchecked(mid) }) {
+            xs.swap(mid, last)
+        }
+        xs.swap(mid, last)
+        store := lo
+        scan := lo
+        while scan < last {
+            if by(unsafe { xs.getUnchecked(scan) }, unsafe { xs.getUnchecked(last) }) {
+                xs.swap(store, scan)
+                store = store +% 1
+            }
+            scan = scan +% 1
+        }
+        xs.swap(store, last)
+        if store == nth {
+            return
+        }
+        if nth < store {
+            hi = store
+        } else {
+            lo = store +% 1
+        }
+    }
+    insertionSortBy(&xs, lo, hi, by)
+}
+
+/// Sorts the smallest `k` elements into `xs[0..k]` in ascending order (`O(n log k)`).
+@cost(work = .nLogN)
+partialSort :: fn(inout xs: Slice($T), k: usize) where PartialOrd(T) {
+    partialSort(&xs, k, by = { |a, b| a < b })
+}
+
+/// Sorts the first `k` elements into `xs[0..k]` according to `by(a, b)` (`O(n log k)`).
+@cost(work = .nLogN)
+partialSort :: fn(inout xs: Slice($T), k: usize, by: fn(in T, in T) -> bool) {
+    n := xs.len()
+    if k == 0 || n < 2 {
+        return
+    }
+    if k >= n {
+        sort(&xs, by = by)
+        return
+    }
+    // Build max-heap on xs[0..k]
+    for i in 0..(k / 2):-1 {
+        siftDownBy(&xs, 0, i, k, by)
+    }
+    // Any element smaller than the heap root replaces it
+    for j in k..n {
+        if by(unsafe { xs.getUnchecked(j) }, unsafe { xs.getUnchecked(0) }) {
+            xs.swap(0, j)
+            siftDownBy(&xs, 0, 0, k, by)
+        }
+    }
+    // Sort the k-element max-heap in place
+    for end in 1..k:-1 {
+        xs.swap(0, end)
+        siftDownBy(&xs, 0, 0, end, by)
+    }
+}
+
+// ============================================================================
+// 3. Binary Search & Sorted-Range Operations
+// ============================================================================
+
+/// Returns the first index `i` in `0..=xs.len()` where `xs[i] >= target` (for sorted `xs`).
+@cost(work = .logN)
+lowerBound :: fn(xs: Slice($T), target: in T) -> usize where PartialOrd(T) {
+    lo: usize = 0
+    hi := xs.len()
+    while lo < hi {
+        mid := lo +% (hi -% lo) / 2
+        if unsafe { xs.getUnchecked(mid) } < target {
+            lo = mid +% 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+/// Returns the first index `i` in `0..=xs.len()` where `!by(xs[i], target)`.
+@cost(work = .logN)
+lowerBound :: fn(xs: Slice($T), target: in T, by: fn(in T, in T) -> bool) -> usize {
+    lo: usize = 0
+    hi := xs.len()
+    while lo < hi {
+        mid := lo +% (hi -% lo) / 2
+        if by(unsafe { xs.getUnchecked(mid) }, target) {
+            lo = mid +% 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+/// Returns the first index `i` in `0..=xs.len()` where `target < xs[i]` (for sorted `xs`).
+@cost(work = .logN)
+upperBound :: fn(xs: Slice($T), target: in T) -> usize where PartialOrd(T) {
+    lo: usize = 0
+    hi := xs.len()
+    while lo < hi {
+        mid := lo +% (hi -% lo) / 2
+        if !(target < unsafe { xs.getUnchecked(mid) }) {
+            lo = mid +% 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+/// Returns the first index `i` in `0..=xs.len()` where `by(target, xs[i])`.
+@cost(work = .logN)
+upperBound :: fn(xs: Slice($T), target: in T, by: fn(in T, in T) -> bool) -> usize {
+    lo: usize = 0
+    hi := xs.len()
+    while lo < hi {
+        mid := lo +% (hi -% lo) / 2
+        if !by(target, unsafe { xs.getUnchecked(mid) }) {
+            lo = mid +% 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+/// Returns `(lowerBound, upperBound)` delimiting all elements equal to `target` in sorted `xs`.
+@cost(work = .logN)
+equalRange :: fn(xs: Slice($T), target: in T) -> (usize, usize) where PartialOrd(T) {
+    return (lowerBound(xs, target), upperBound(xs, target))
+}
+
+/// Returns `(lowerBound, upperBound)` using comparator `by(a, b)`.
+@cost(work = .logN)
+equalRange :: fn(xs: Slice($T), target: in T, by: fn(in T, in T) -> bool) -> (usize, usize) {
+    return (lowerBound(xs, target, by = by), upperBound(xs, target, by = by))
+}
+
+/// Binary searches sorted `xs` for `target`: returns `.ok(idx)` if found or `.err(insertPos)` if absent.
+@cost(work = .logN)
+binarySearch :: fn(xs: Slice($T), target: in T) -> Result(usize, usize) where PartialOrd(T) {
+    return xs.binarySearch(target)
+}
+
+/// Binary searches `xs` using comparator `by(a, b)` (`a < b`).
+@cost(work = .logN)
+binarySearch :: fn(xs: Slice($T), target: in T, by: fn(in T, in T) -> bool) -> Result(usize, usize) {
+    pos := lowerBound(xs, target, by = by)
+    if pos < xs.len() && !by(target, unsafe { xs.getUnchecked(pos) }) {
+        return .ok(pos)
+    }
+    return .err(pos)
+}
+
+/// Generalized binary search: returns the first index where `pred(xs[i])` becomes `false`
+/// (requires `xs` to be partitioned by `pred`).
+@cost(work = .logN)
+partitionPoint :: fn(xs: Slice($T), by: fn(in T) -> bool) -> usize {
+    lo: usize = 0
+    hi := xs.len()
+    while lo < hi {
+        mid := lo +% (hi -% lo) / 2
+        if by(unsafe { xs.getUnchecked(mid) }) {
+            lo = mid +% 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+/// Merges sorted slices `a` and `b` into `dst` (must have `dst.len() >= a.len() + b.len()`),
+/// returning the number of elements written.
+@cost(work = .linear)
+merge :: fn(a: Slice($T), b: Slice(T), inout dst: Slice(T)) -> usize where PartialOrd(T) && Copy(T) {
+    na := a.len()
+    nb := b.len()
+    assert(dst.len() >= na +% nb, "merge: destination slice too small")
+    ia: usize = 0
+    ib: usize = 0
+    out: usize = 0
+    while ia < na && ib < nb {
+        av := unsafe { a.getUnchecked(ia) }
+        bv := unsafe { b.getUnchecked(ib) }
+        if bv < av {
+            dst[out] = bv
+            ib = ib +% 1
+        } else {
+            dst[out] = av
+            ia = ia +% 1
+        }
+        out = out +% 1
+    }
+    while ia < na {
+        dst[out] = unsafe { a.getUnchecked(ia) }
+        ia = ia +% 1
+        out = out +% 1
+    }
+    while ib < nb {
+        dst[out] = unsafe { b.getUnchecked(ib) }
+        ib = ib +% 1
+        out = out +% 1
+    }
+    return out
+}
+
+/// Returns `true` if every element of sorted `sub` occurs in sorted `sup` (multiset inclusion).
+@cost(work = .linear)
+includes :: fn(sup: Slice($T), sub: Slice(T)) -> bool where PartialOrd(T) {
+    i: usize = 0
+    j: usize = 0
+    ns := sup.len()
+    nb := sub.len()
+    while j < nb {
+        if i == ns || unsafe { sub.getUnchecked(j) } < unsafe { sup.getUnchecked(i) } {
+            return false
+        }
+        if !(unsafe { sup.getUnchecked(i) } < unsafe { sub.getUnchecked(j) }) {
+            j = j +% 1
+        }
+        i = i +% 1
+    }
+    return true
+}
+
+/// Writes the sorted set union of sorted `a` and `b` into `dst`, returning the number of elements written.
+@cost(work = .linear)
+setUnion :: fn(a: Slice($T), b: Slice(T), inout dst: Slice(T)) -> usize where PartialOrd(T) && Copy(T) {
+    na := a.len()
+    nb := b.len()
+    ia: usize = 0
+    ib: usize = 0
+    out: usize = 0
+    while ia < na && ib < nb {
+        av := unsafe { a.getUnchecked(ia) }
+        bv := unsafe { b.getUnchecked(ib) }
+        if av < bv {
+            dst[out] = av
+            ia = ia +% 1
+        } else if bv < av {
+            dst[out] = bv
+            ib = ib +% 1
+        } else {
+            dst[out] = av
+            ia = ia +% 1
+            ib = ib +% 1
+        }
+        out = out +% 1
+    }
+    while ia < na {
+        dst[out] = unsafe { a.getUnchecked(ia) }
+        ia = ia +% 1
+        out = out +% 1
+    }
+    while ib < nb {
+        dst[out] = unsafe { b.getUnchecked(ib) }
+        ib = ib +% 1
+        out = out +% 1
+    }
+    return out
+}
+
+/// Writes the sorted set intersection of sorted `a` and `b` into `dst`, returning the number of elements written.
+@cost(work = .linear)
+setIntersection :: fn(a: Slice($T), b: Slice(T), inout dst: Slice(T)) -> usize where PartialOrd(T) && Copy(T) {
+    na := a.len()
+    nb := b.len()
+    ia: usize = 0
+    ib: usize = 0
+    out: usize = 0
+    while ia < na && ib < nb {
+        av := unsafe { a.getUnchecked(ia) }
+        bv := unsafe { b.getUnchecked(ib) }
+        if av < bv {
+            ia = ia +% 1
+        } else if bv < av {
+            ib = ib +% 1
+        } else {
+            dst[out] = av
+            ia = ia +% 1
+            ib = ib +% 1
+            out = out +% 1
+        }
+    }
+    return out
+}
+
+/// Writes elements in sorted `a` that are not in sorted `b` into `dst`, returning the count written.
+@cost(work = .linear)
+setDifference :: fn(a: Slice($T), b: Slice(T), inout dst: Slice(T)) -> usize where PartialOrd(T) && Copy(T) {
+    na := a.len()
+    nb := b.len()
+    ia: usize = 0
+    ib: usize = 0
+    out: usize = 0
+    while ia < na && ib < nb {
+        av := unsafe { a.getUnchecked(ia) }
+        bv := unsafe { b.getUnchecked(ib) }
+        if av < bv {
+            dst[out] = av
+            ia = ia +% 1
+            out = out +% 1
+        } else if bv < av {
+            ib = ib +% 1
+        } else {
+            ia = ia +% 1
+            ib = ib +% 1
+        }
+    }
+    while ia < na {
+        dst[out] = unsafe { a.getUnchecked(ia) }
+        ia = ia +% 1
+        out = out +% 1
+    }
+    return out
+}
+
+/// Writes elements in exactly one of sorted `a` or `b` into `dst`, returning the count written.
+@cost(work = .linear)
+setSymmetricDifference :: fn(a: Slice($T), b: Slice(T), inout dst: Slice(T)) -> usize where PartialOrd(T) && Copy(T) {
+    na := a.len()
+    nb := b.len()
+    ia: usize = 0
+    ib: usize = 0
+    out: usize = 0
+    while ia < na && ib < nb {
+        av := unsafe { a.getUnchecked(ia) }
+        bv := unsafe { b.getUnchecked(ib) }
+        if av < bv {
+            dst[out] = av
+            ia = ia +% 1
+            out = out +% 1
+        } else if bv < av {
+            dst[out] = bv
+            ib = ib +% 1
+            out = out +% 1
+        } else {
+            ia = ia +% 1
+            ib = ib +% 1
+        }
+    }
+    while ia < na {
+        dst[out] = unsafe { a.getUnchecked(ia) }
+        ia = ia +% 1
+        out = out +% 1
+    }
+    while ib < nb {
+        dst[out] = unsafe { b.getUnchecked(ib) }
+        ib = ib +% 1
+        out = out +% 1
+    }
+    return out
+}
+
+// ============================================================================
+// 4. Partitioning, Mutating Transforms & Min/Max
+// ============================================================================
+
+/// Returns `true` if all elements satisfying `by` precede all elements that do not.
+@cost(work = .linear)
+isPartitioned :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
+    n := xs.len()
+    i: usize = 0
+    while i < n && by(unsafe { xs.getUnchecked(i) }) {
+        i = i +% 1
+    }
+    while i < n {
+        if by(unsafe { xs.getUnchecked(i) }) {
+            return false
+        }
+        i = i +% 1
+    }
+    return true
+}
+
+/// Partitions `xs` in place so elements satisfying `by` come first; returns the partition point index.
+@cost(work = .linear)
+partition :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize {
+    store: usize = 0
+    for i in 0..xs.len() {
+        if by(unsafe { xs.getUnchecked(i) }) {
+            if store != i {
+                xs.swap(store, i)
+            }
+            store = store +% 1
+        }
+    }
+    return store
+}
+
+@private(file)
+stablePartitionRange :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T) -> bool) -> usize {
+    len := hi -% lo
+    if len == 0 {
+        return lo
+    }
+    if len == 1 {
+        return if by(unsafe { xs.getUnchecked(lo) }) { hi } else { lo }
+    }
+    mid := lo +% len / 2
+    p1 := stablePartitionRange(&xs, lo, mid, by)
+    p2 := stablePartitionRange(&xs, mid, hi, by)
+    // Rotate xs[p1..p2] left by (mid - p1) to bring xs[mid..p2] immediately after xs[lo..p1]
+    rotMid := mid -% p1
+    rotLen := p2 -% p1
+    if rotMid > 0 && rotMid < rotLen {
+        sub := xs.slice(p1, p2)
+        sub.rotateLeft(rotMid)
+    }
+    return p1 +% (p2 -% mid)
+}
+
+/// Partitions `xs` in place while preserving relative order in both groups (zero alloc); returns partition point.
+@cost(work = .nLogN)
+stablePartition :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize {
+    return stablePartitionRange(&xs, 0, xs.len(), by)
+}
+
+/// Reverses `xs` in place.
+@cost(work = .linear)
+reverse :: fn(inout xs: Slice($T)) {
+    xs.reverse()
+}
+
+/// Rotates `xs` left by `mid` positions in place.
+@cost(work = .linear)
+rotateLeft :: fn(inout xs: Slice($T), mid: usize) {
+    xs.rotateLeft(mid)
+}
+
+/// Rotates `xs` right by `k` positions in place.
+@cost(work = .linear)
+rotateRight :: fn(inout xs: Slice($T), k: usize) {
+    xs.rotateRight(k)
+}
+
+/// Removes consecutive duplicate elements in place and returns the new logical length.
+@cost(work = .linear)
+dedup :: fn(inout xs: Slice($T)) -> usize where PartialEq(T) && Copy(T) {
+    n := xs.len()
+    if n < 2 {
+        return n
+    }
+    write: usize = 1
+    for read in 1..n {
+        if unsafe { xs.getUnchecked(read) } != unsafe { xs.getUnchecked(write -% 1) } {
+            if write != read {
+                xs[write] = unsafe { xs.getUnchecked(read) }
+            }
+            write = write +% 1
+        }
+    }
+    return write
+}
+
+/// Removes consecutive elements for which `by(prev, cur)` is `true` and returns the new logical length.
+@cost(work = .linear)
+dedup :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) -> usize where Copy(T) {
+    n := xs.len()
+    if n < 2 {
+        return n
+    }
+    write: usize = 1
+    for read in 1..n {
+        if !by(unsafe { xs.getUnchecked(write -% 1) }, unsafe { xs.getUnchecked(read) }) {
+            if write != read {
+                xs[write] = unsafe { xs.getUnchecked(read) }
+            }
+            write = write +% 1
+        }
+    }
+    return write
+}
+
+/// Compacts `xs` in place by removing all elements where `by(x)` is `true`, returning the new logical length.
+@cost(work = .linear)
+removeIf :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize where Copy(T) {
+    write: usize = 0
+    for read in 0..xs.len() {
+        v := unsafe { xs.getUnchecked(read) }
+        if !by(v) {
+            if write != read {
+                xs[write] = v
+            }
+            write = write +% 1
+        }
+    }
+    return write
+}
+
+/// Fills every element of `xs` with `value`.
+@cost(work = .linear)
+fill :: fn(inout xs: Slice($T), value: T) where Copy(T) {
+    xs.fill(value)
+}
+
+/// Fills `xs` by invoking `by(index)` for each index `0..xs.len()`.
+@cost(work = .linear)
+generate :: fn(inout xs: Slice($T), by: fn(usize) -> T) {
+    for i in 0..xs.len() {
+        xs[i] = by(i)
+    }
+}
+
+/// Fills `xs` with consecutive values starting from `start` (`start, start + 1, ...`).
+@cost(work = .linear)
+iota :: fn(inout xs: Slice($T), start: T) where Integer(T) && Copy(T) {
+    cur := start
+    for i in 0..xs.len() {
+        xs[i] = cur
+        cur = cur +% 1
+    }
+}
+
+/// Transforms each element of `xs` in place using `by`.
+@cost(work = .linear)
+transform :: fn(inout xs: Slice($T), by: fn(in T) -> T) {
+    for i in 0..xs.len() {
+        xs[i] = by(unsafe { xs.getUnchecked(i) })
+    }
+}
+
+/// Transforms elements of `src` into `dst` using `by` (requires `dst.len() >= src.len()`).
+@cost(work = .linear)
+transform :: fn(src: Slice($T), inout dst: Slice($U), by: fn(in T) -> U) {
+    n := src.len()
+    assert(dst.len() >= n, "transform: destination slice too small")
+    for i in 0..n {
+        dst[i] = by(unsafe { src.getUnchecked(i) })
+    }
+}
+
+/// Replaces all occurrences of `oldVal` in `xs` with `newVal`.
+@cost(work = .linear)
+replace :: fn(inout xs: Slice($T), oldVal: in T, newVal: T) where PartialEq(T) && Copy(T) {
+    for i in 0..xs.len() {
+        if unsafe { xs.getUnchecked(i) } == oldVal {
+            xs[i] = newVal
+        }
+    }
+}
+
+/// Replaces all elements in `xs` satisfying `by` with `newVal`.
+@cost(work = .linear)
+replaceIf :: fn(inout xs: Slice($T), newVal: T, by: fn(in T) -> bool) where Copy(T) {
+    for i in 0..xs.len() {
+        if by(unsafe { xs.getUnchecked(i) }) {
+            xs[i] = newVal
+        }
+    }
+}
+
+/// Clamps `v` into `[lo, hi]`.
+@inline
+clamp :: fn(v: $T, lo: T, hi: T) -> T where PartialOrd(T) && Copy(T) {
+    assert(!(hi < lo), "clamp: hi < lo")
+    if v < lo {
+        return lo
+    }
+    if hi < v {
+        return hi
+    }
+    return v
+}
+
+/// Returns the minimum element of `xs`, or `.none` if empty.
+@cost(work = .linear)
+min :: fn(xs: Slice($T)) -> Option(T) where PartialOrd(T) && Copy(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    best := unsafe { xs.getUnchecked(0) }
+    for i in 1..n {
+        v := unsafe { xs.getUnchecked(i) }
+        if v < best {
+            best = v
+        }
+    }
+    return .some(best)
+}
+
+/// Returns the maximum element of `xs`, or `.none` if empty.
+@cost(work = .linear)
+max :: fn(xs: Slice($T)) -> Option(T) where PartialOrd(T) && Copy(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    best := unsafe { xs.getUnchecked(0) }
+    for i in 1..n {
+        v := unsafe { xs.getUnchecked(i) }
+        if best < v {
+            best = v
+        }
+    }
+    return .some(best)
+}
+
+/// Returns `(min, max)` of `xs` in a single pass using at most `1.5n` comparisons, or `.none` if empty.
+@cost(work = .linear)
+minMax :: fn(xs: Slice($T)) -> Option((T, T)) where PartialOrd(T) && Copy(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    lo := unsafe { xs.getUnchecked(0) }
+    hi := lo
+    i: usize = 1
+    while i +% 1 < n {
+        a := unsafe { xs.getUnchecked(i) }
+        b := unsafe { xs.getUnchecked(i +% 1) }
+        if b < a {
+            if b < lo { lo = b }
+            if hi < a { hi = a }
+        } else {
+            if a < lo { lo = a }
+            if hi < b { hi = b }
+        }
+        i = i +% 2
+    }
+    if i < n {
+        last := unsafe { xs.getUnchecked(i) }
+        if last < lo { lo = last }
+        if hi < last { hi = last }
+    }
+    return .some((lo, hi))
+}
+
+/// Returns the index of the first minimum element of `xs`, or `.none` if empty.
+@cost(work = .linear)
+minIndex :: fn(xs: Slice($T)) -> Option(usize) where PartialOrd(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    best: usize = 0
+    for i in 1..n {
+        if unsafe { xs.getUnchecked(i) } < unsafe { xs.getUnchecked(best) } {
+            best = i
+        }
+    }
+    return .some(best)
+}
+
+/// Returns the index of the first maximum element of `xs`, or `.none` if empty.
+@cost(work = .linear)
+maxIndex :: fn(xs: Slice($T)) -> Option(usize) where PartialOrd(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    best: usize = 0
+    for i in 1..n {
+        if unsafe { xs.getUnchecked(best) } < unsafe { xs.getUnchecked(i) } {
+            best = i
+        }
+    }
+    return .some(best)
+}
+
+/// Returns `(minIndex, maxIndex)` of `xs` in a single pass, or `.none` if empty.
+@cost(work = .linear)
+minMaxIndex :: fn(xs: Slice($T)) -> Option((usize, usize)) where PartialOrd(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    loIdx: usize = 0
+    hiIdx: usize = 0
+    for i in 1..n {
+        if unsafe { xs.getUnchecked(i) } < unsafe { xs.getUnchecked(loIdx) } {
+            loIdx = i
+        }
+        if unsafe { xs.getUnchecked(hiIdx) } < unsafe { xs.getUnchecked(i) } {
+            hiIdx = i
+        }
+    }
+    return .some((loIdx, hiIdx))
+}
+
+// ============================================================================
+// 5. Binary Heap Operations (Max-Heap by default; custom comparator via `by =`)
+// ============================================================================
+
+/// Returns the length of the longest prefix of `xs` that forms a valid max-heap.
+@cost(work = .linear)
+isHeapUntil :: fn(xs: Slice($T)) -> usize where PartialOrd(T) {
+    n := xs.len()
+    for i in 1..n {
+        parent := (i -% 1) / 2
+        if unsafe { xs.getUnchecked(parent) } < unsafe { xs.getUnchecked(i) } {
+            return i
+        }
+    }
+    return n
+}
+
+/// Returns `true` if `xs` is a valid max-heap.
+@cost(work = .linear)
+isHeap :: fn(xs: Slice($T)) -> bool where PartialOrd(T) = isHeapUntil(xs) == xs.len()
+
+/// Rearranges `xs` into a max-heap in `O(n)` time.
+@cost(work = .linear)
+makeHeap :: fn(inout xs: Slice($T)) where PartialOrd(T) {
+    makeHeap(&xs, by = { |a, b| a < b })
+}
+
+/// Rearranges `xs` into a heap ordered by `by(a, b)` in `O(n)` time.
+@cost(work = .linear)
+makeHeap :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
+    n := xs.len()
+    if n < 2 {
+        return
+    }
+    for i in 0..(n / 2):-1 {
+        siftDownBy(&xs, 0, i, n, by)
+    }
+}
+
+/// Sifts the last element `xs[n - 1]` up into the max-heap `xs[0..n - 1]` in `O(log n)` time.
+@cost(work = .logN)
+pushHeap :: fn(inout xs: Slice($T)) where PartialOrd(T) {
+    pushHeap(&xs, by = { |a, b| a < b })
+}
+
+/// Sifts `xs[n - 1]` up into the heap `xs[0..n - 1]` ordered by `by(a, b)`.
+@cost(work = .logN)
+pushHeap :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
+    n := xs.len()
+    if n < 2 {
+        return
+    }
+    child := n -% 1
+    while child > 0 {
+        parent := (child -% 1) / 2
+        if by(unsafe { xs.getUnchecked(parent) }, unsafe { xs.getUnchecked(child) }) {
+            xs.swap(parent, child)
+            child = parent
+        } else {
+            return
+        }
+    }
+}
+
+/// Moves the heap root `xs[0]` to `xs[n - 1]` and restores the heap on `xs[0..n - 1]` in `O(log n)` time.
+@cost(work = .logN)
+popHeap :: fn(inout xs: Slice($T)) where PartialOrd(T) {
+    popHeap(&xs, by = { |a, b| a < b })
+}
+
+/// Moves the heap root `xs[0]` to `xs[n - 1]` and restores the heap ordered by `by(a, b)`.
+@cost(work = .logN)
+popHeap :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
+    n := xs.len()
+    if n < 2 {
+        return
+    }
+    xs.swap(0, n -% 1)
+    siftDownBy(&xs, 0, 0, n -% 1, by)
+}
+
+/// Sorts a max-heap `xs` in ascending order in place in `O(n log n)` time.
+@cost(work = .nLogN)
+sortHeap :: fn(inout xs: Slice($T)) where PartialOrd(T) {
+    sortHeap(&xs, by = { |a, b| a < b })
+}
+
+/// Sorts a heap `xs` ordered by `by(a, b)` in place in `O(n log n)` time.
+@cost(work = .nLogN)
+sortHeap :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
+    for end in 1..xs.len():-1 {
+        xs.swap(0, end)
+        siftDownBy(&xs, 0, 0, end, by)
+    }
+}
+
+// ============================================================================
+// 6. Permutations & Numeric Reductions / Scans
+// ============================================================================
+
+/// Transforms `xs` into the next lexicographically greater permutation.
+/// Returns `true` if such a permutation exists, or `false` after wrapping back to ascending order.
+@cost(work = .linear)
+nextPermutation :: fn(inout xs: Slice($T)) -> bool where PartialOrd(T) {
+    n := xs.len()
+    if n < 2 {
+        return false
+    }
+    i := n -% 1
+    while i > 0 && !(unsafe { xs.getUnchecked(i -% 1) } < unsafe { xs.getUnchecked(i) }) {
+        i = i -% 1
+    }
+    if i == 0 {
+        xs.reverse()
+        return false
+    }
+    pivot := i -% 1
+    j := n -% 1
+    while !(unsafe { xs.getUnchecked(pivot) } < unsafe { xs.getUnchecked(j) }) {
+        j = j -% 1
+    }
+    xs.swap(pivot, j)
+    tail := xs.slice(i, n)
+    tail.reverse()
+    return true
+}
+
+/// Transforms `xs` into the previous lexicographically smaller permutation.
+/// Returns `true` if such a permutation exists, or `false` after wrapping back to descending order.
+@cost(work = .linear)
+prevPermutation :: fn(inout xs: Slice($T)) -> bool where PartialOrd(T) {
+    n := xs.len()
+    if n < 2 {
+        return false
+    }
+    i := n -% 1
+    while i > 0 && !(unsafe { xs.getUnchecked(i) } < unsafe { xs.getUnchecked(i -% 1) }) {
+        i = i -% 1
+    }
+    if i == 0 {
+        xs.reverse()
+        return false
+    }
+    pivot := i -% 1
+    j := n -% 1
+    while !(unsafe { xs.getUnchecked(j) } < unsafe { xs.getUnchecked(pivot) }) {
+        j = j -% 1
+    }
+    xs.swap(pivot, j)
+    tail := xs.slice(i, n)
+    tail.reverse()
+    return true
+}
+
+/// Left fold over `xs` starting from `init` using `by(acc, elem)`.
+@cost(work = .linear)
+fold :: fn(xs: Slice($T), init: $Acc, by: fn(Acc, in T) -> Acc) -> Acc {
+    acc := init
+    for i in 0..xs.len() {
+        acc = by(acc, unsafe { xs.getUnchecked(i) })
+    }
+    return acc
+}
+
+/// Reduces `xs` using `by(acc, elem)` without an initial seed; returns `.none` if empty.
+@cost(work = .linear)
+reduce :: fn(xs: Slice($T), by: fn(T, in T) -> T) -> Option(T) where Copy(T) {
+    n := xs.len()
+    if n == 0 {
+        return .none
+    }
+    acc := unsafe { xs.getUnchecked(0) }
+    for i in 1..n {
+        acc = by(acc, unsafe { xs.getUnchecked(i) })
+    }
+    return .some(acc)
+}
+
+/// Computes `init + sum(a[i] * b[i])` over `0..min(a.len(), b.len())`.
+@cost(work = .linear)
+innerProduct :: fn(a: Slice($T), b: Slice(T), init: T) -> T where Copy(T) && Add(T) && Mul(T) {
+    limit := if a.len() < b.len() { a.len() } else { b.len() }
+    acc := init
+    for i in 0..limit {
+        acc = acc + unsafe { a.getUnchecked(i) } * unsafe { b.getUnchecked(i) }
+    }
+    return acc
+}
+
+/// Computes inclusive prefix sums of `src` into `dst` (`dst[i] = src[0] + ... + src[i]`).
+@cost(work = .linear)
+inclusiveScan :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && Add(T) {
+    n := src.len()
+    assert(dst.len() >= n, "inclusiveScan: destination slice too small")
+    if n == 0 {
+        return
+    }
+    acc := unsafe { src.getUnchecked(0) }
+    dst[0] = acc
+    for i in 1..n {
+        acc = acc + unsafe { src.getUnchecked(i) }
+        dst[i] = acc
+    }
+}
+
+/// Computes exclusive prefix sums of `src` into `dst` (`dst[0] = init`, `dst[i] = init + src[0] + ... + src[i - 1]`).
+@cost(work = .linear)
+exclusiveScan :: fn(src: Slice($T), inout dst: Slice(T), init: T) where Copy(T) && Add(T) {
+    n := src.len()
+    assert(dst.len() >= n, "exclusiveScan: destination slice too small")
+    acc := init
+    for i in 0..n {
+        v := unsafe { src.getUnchecked(i) }
+        dst[i] = acc
+        acc = acc + v
+    }
+}
+
+/// Writes `dst[0] = src[0]` and `dst[i] = src[i] - src[i - 1]` for `i >= 1`.
+@cost(work = .linear)
+adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && Sub(T) {
+    n := src.len()
+    assert(dst.len() >= n, "adjacentDifference: destination slice too small")
+    if n == 0 {
+        return
+    }
+    prev := unsafe { src.getUnchecked(0) }
+    dst[0] = prev
+    for i in 1..n {
+        cur := unsafe { src.getUnchecked(i) }
+        dst[i] = cur - prev
+        prev = cur
+    }
+}
+
+// ============================================================================
+// Inline Tests
+// ============================================================================
+
+#[test]
+`testing queries, searches, and named trailing closures` :: fn() {
+    a := [3i32, 1, 4, 1, 5, 9, 2, 6]
+    xs: Slice(i32) = a
+
+    assert(allOf(xs) by = { |x| x > 0 }, "all positive")
+    assert(anyOf(xs) by = { |x| x == 9 }, "has 9")
+    assert(noneOf(xs) by = { |x| x < 0 }, "none negative")
+    assert(count(xs, 1) == 2, "count of 1")
+    assert(countIf(xs) by = { |x| x > 4 } == 3, "countIf > 4")
+
+    assert(find(xs, 1) is .some(1), "find first 1")
+    assert(findLast(xs, 1) is .some(3), "findLast 1")
+    assert(find(xs, 42) is .none, "find missing")
+    assert(findIf(xs) by = { |x| x > 5 } is .some(5), "findIf > 5")
+    assert(findIfNot(xs) by = { |x| x < 5 } is .some(4), "findIfNot < 5")
+    assert(contains(xs, 5), "contains 5")
+
+    dup := [1i32, 2, 2, 3]
+    assert(adjacentFind(dup) is .some(1), "adjacentFind")
+
+    pat := [1i32, 5, 9]
+    assert(search(xs, pat) is .some(3), "subsequence search")
+
+    b := [3i32, 1, 4, 2]
+    assert(mismatch(xs, b) == 3, "mismatch index")
+    assert(lexicographicalCompare(xs, b), "xs < b lexicographically")
+    assert(equal(xs, xs), "equal")
+}
+
+#[test]
+`testing sort, stableSort, nthElement, and partialSort` :: fn() {
+    a := [5i32, 2, 8, 1, 9, 3, 7, 4, 6, 0]
+    s: Slice(i32) = a
+    sort(&s)
+    assert(isSorted(s), "ascending sort")
+    assert(s[0] == 0 && s[9] == 9, "sorted endpoints")
+
+    // Descending via named trailing closure
+    sort(&s) by = { |x, y| x > y }
+    assert(isSorted(s) by = { |x, y| x > y }, "descending sort")
+    assert(s[0] == 9 && s[9] == 0, "descending endpoints")
+
+    // Stable sort preserves order of equal keys
+    ps := [
+        (2i32, 1i32),
+        (1i32, 2i32),
+        (2i32, 3i32),
+        (1i32, 4i32),
+        (2i32, 5i32),
+    ]
+    sp: Slice((i32, i32)) = ps
+    stableSort(&sp) by = { |x, y| x.0 < y.0 }
+    assert(sp[0].1 == 2 && sp[1].1 == 4, "stable key 1 order")
+    assert(sp[2].1 == 1 && sp[3].1 == 3 && sp[4].1 == 5, "stable key 2 order")
+
+    // nthElement finds exact median
+    m := [9i32, 1, 7, 3, 5, 2, 8, 4, 6]
+    sm: Slice(i32) = m
+    nthElement(&sm, 4)
+    assert(sm[4] == 5, "median is 5")
+
+    // partialSort finds top-3 smallest
+    p := [9i32, 4, 7, 1, 8, 2, 6, 3, 5]
+    sp2: Slice(i32) = p
+    partialSort(&sp2, 3)
+    assert(sp2[0] == 1 && sp2[1] == 2 && sp2[2] == 3, "partialSort top 3")
+}
+
+#[test]
+`testing binarySearch, bounds, merge, and set operations` :: fn() {
+    a := [1i32, 2, 2, 2, 4, 7, 9]
+    s: Slice(i32) = a
+    assert(lowerBound(s, 2) == 1, "lowerBound")
+    assert(upperBound(s, 2) == 4, "upperBound")
+    er := equalRange(s, 2)
+    assert(er.0 == 1 && er.1 == 4, "equalRange")
+    assert(binarySearch(s, 7) is .ok(5), "binarySearch hit")
+    assert(binarySearch(s, 5) is .err(5), "binarySearch miss")
+    assert(partitionPoint(s) by = { |x| x < 4 } == 4, "partitionPoint")
+
+    // Sorted set operations
+    x := [1i32, 2, 4, 6]
+    y := [2i32, 3, 4, 5]
+    buf := [0i32, 0, 0, 0, 0, 0, 0, 0]
+    dst: Slice(i32) = buf
+
+    mlen := merge(x, y, &dst)
+    assert(mlen == 8 && dst[0] == 1 && dst[7] == 6, "merge")
+
+    ulen := setUnion(x, y, &dst)
+    assert(ulen == 6 && dst[0] == 1 && dst[5] == 6, "setUnion")
+
+    ilen := setIntersection(x, y, &dst)
+    assert(ilen == 2 && dst[0] == 2 && dst[1] == 4, "setIntersection")
+
+    dlen := setDifference(x, y, &dst)
+    assert(dlen == 2 && dst[0] == 1 && dst[1] == 6, "setDifference")
+
+    sdlen := setSymmetricDifference(x, y, &dst)
+    assert(sdlen == 4 && dst[0] == 1 && dst[1] == 3 && dst[2] == 5 && dst[3] == 6, "setSymmetricDifference")
+
+    sub := [2i32, 4]
+    assert(includes(x, sub), "includes")
+}
+
+#[test]
+`testing partition, dedup, removeIf, minMax, heap, permutations, and scans` :: fn() {
+    // Partition & stablePartition
+    a := [1i32, 2, 3, 4, 5, 6]
+    s: Slice(i32) = a
+    pt := stablePartition(&s) by = { |x| x % 2 == 0 }
+    assert(pt == 3 && isPartitioned(s) by = { |x| x % 2 == 0 }, "stablePartition")
+    assert(s[0] == 2 && s[1] == 4 && s[2] == 6 && s[3] == 1 && s[4] == 3 && s[5] == 5, "stable order")
+
+    // dedup & removeIf
+    d := [1i32, 1, 2, 2, 2, 3, 1, 1]
+    sd: Slice(i32) = d
+    dn := dedup(&sd)
+    assert(dn == 4 && sd[0] == 1 && sd[1] == 2 && sd[2] == 3 && sd[3] == 1, "dedup")
+    r := [1i32, 2, 1, 3, 1, 4]
+    sr: Slice(i32) = r
+    rn := removeIf(&sr) by = { |x| x == 1 }
+    assert(rn == 3 && sr[0] == 2 && sr[1] == 3 && sr[2] == 4, "removeIf")
+
+    // min / max / minMax / clamp
+    mm := minMax(s)
+    assert(mm is .some((1, 6)), "minMax")
+    assert(clamp(10i32, 0, 5) == 5 && clamp(-2i32, 0, 5) == 0 && clamp(3i32, 0, 5) == 3, "clamp")
+
+    // Heap
+    h := [3i32, 1, 6, 5, 2, 4]
+    sh: Slice(i32) = h
+    makeHeap(&sh)
+    assert(isHeap(sh) && sh[0] == 6, "makeHeap")
+    sortHeap(&sh)
+    assert(isSorted(sh) && sh[0] == 1 && sh[5] == 6, "sortHeap")
+
+    // Permutations: 3! = 6 permutations of [1, 2, 3]
+    perm := [1i32, 2, 3]
+    sp: Slice(i32) = perm
+    perms: usize = 1
+    while nextPermutation(&sp) {
+        perms = perms +% 1
+    }
+    assert(perms == 6 && sp[0] == 1 && sp[1] == 2 && sp[2] == 3, "nextPermutation wraps")
+    assert(!prevPermutation(&sp) && sp[0] == 3 && sp[2] == 1, "prevPermutation wraps")
+
+    // Numeric reductions & scans
+    nums := [1i32, 2, 3, 4]
+    sn: Slice(i32) = nums
+    assert(fold(sn, 0i32) by = { |acc, x| acc + x } == 10, "fold sum")
+    assert(reduce(sn) by = { |acc, x| acc * x } is .some(24), "reduce product")
+    assert(innerProduct(sn, sn, 0i32) == 30, "innerProduct")
+
+    out := [0i32, 0, 0, 0]
+    sout: Slice(i32) = out
+    inclusiveScan(sn, &sout)
+    assert(sout[0] == 1 && sout[1] == 3 && sout[2] == 6 && sout[3] == 10, "inclusiveScan")
+    exclusiveScan(sn, &sout, 0i32)
+    assert(sout[0] == 0 && sout[1] == 1 && sout[2] == 3 && sout[3] == 6, "exclusiveScan")
+    adjacentDifference(sn, &sout)
+    assert(sout[0] == 1 && sout[1] == 1 && sout[2] == 1 && sout[3] == 1, "adjacentDifference")
+}

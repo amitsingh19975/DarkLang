@@ -562,4 +562,133 @@ main :: fn() -> i64 {
     assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(104));
 }
 
+#[test]
+fn rewrite_generic_fact_and_demand_lowered_rhs_end_to_end() {
+    let src = r#"
+use std.core.base
+use std.core.cmp.{ PartialOrd, PartialEq }
+use std.core.slice.{ Slice }
+
+@fact Sorted :: fn(xs: Slice($T)) -> bool
+
+@cost(work = .nLogN)
+markSorted :: fn(xs: Slice($T)) -> Slice(T) where PartialOrd(T) {
+    if xs.len() > 1 && xs[1] < xs[0] {
+        return xs
+    }
+    return xs
+}
+
+@cost(work = .linear)
+findLinear :: fn(xs: Slice($T), k: T) -> i64 where PartialEq(T) {
+    i: usize = 0
+    while i < xs.len() {
+        if xs[i] == k { return i.to(i64, .wrap) }
+        i = i + 1
+    }
+    return -1
+}
+
+@cost(work = .logN)
+findBinary :: fn(xs: Slice($T), k: T) -> i64 where PartialOrd(T) {
+    lo: usize = 0
+    hi: usize = xs.len()
+    while lo < hi {
+        mid := lo + (hi - lo) / 2
+        if xs[mid] < k {
+            lo = mid + 1
+        } else if k < xs[mid] {
+            hi = mid
+        } else {
+            return mid.to(i64, .wrap)
+        }
+    }
+    return -1
+}
+
+genericSearchLaws :: rewrite(xs: Slice($T), k: T) {
+    Sorted(markSorted(xs)) => true
+    findLinear(xs, k) => findBinary(xs, k) if Sorted(xs)
+}
+
+searchSorted :: fn(xs: Slice(i32), k: i32) -> i64 {
+    return findLinear(markSorted(xs), k)
+}
+
+main :: fn() -> i64 {
+    a := [10i32, 20, 30, 40, 50]
+    s: Slice(i32) = a
+    return searchSorted(s, 40)
+}
+"#;
+    let mut prog = lower_roots(src, &["main", "searchSorted"], BuildMode::Release).expect("lower");
+    let main_sym = prog.roots[0].1.clone();
+    let search_sym = prog.roots[1].1.clone();
+    let before = prog.built.text();
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(3));
+    assert!(before.contains("\"rewrite.fact\""), "expected rewrite.fact:\n{before}");
+    assert!(
+        before.contains("findBinary"),
+        "expected generic findBinary to be demand-lowered for i32:\n{before}"
+    );
+    assert_eq!(count_calls(fn_section(&before, &search_sym), "findLinear"), 1, "{before}");
+
+    run_pipeline(&mut prog, "hl-egraph").expect("hl-egraph");
+    let after = prog.built.text();
+    let search_after = fn_section(&after, &search_sym);
+    assert_eq!(
+        count_calls(search_after, "findBinary"),
+        1,
+        "expected findLinear upgraded to generic findBinary:\n{search_after}"
+    );
+    assert_eq!(
+        count_calls(search_after, "findLinear"),
+        0,
+        "expected findLinear replaced:\n{search_after}"
+    );
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(3));
+}
+
+#[test]
+fn rewrite_stdlib_algo_contains_upgrades_to_binary_search_end_to_end() {
+    let src = r#"
+use std.core.algo.{ assumeSorted, contains }
+use std.core.slice.{ Slice }
+
+checkPresent :: fn(xs: Slice(i32), k: i32) -> bool {
+    return contains(assumeSorted(xs), k)
+}
+
+main :: fn() -> i64 {
+    a := [2i32, 5, 9, 14, 27, 42]
+    s: Slice(i32) = a
+    hit := if checkPresent(s, 27) { 1i64 } else { 0i64 }
+    miss := if checkPresent(s, 13) { 10i64 } else { 0i64 }
+    return hit + miss
+}
+"#;
+    let mut prog = lower_roots(src, &["main", "checkPresent"], BuildMode::Release).expect("lower");
+    let main_sym = prog.roots[0].1.clone();
+    let check_sym = prog.roots[1].1.clone();
+    let before = prog.built.text();
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(1));
+    assert!(before.contains("containsSorted"), "expected std.core.algo.containsSorted demand-lowered:\n{before}");
+    assert_eq!(count_calls(fn_section(&before, &check_sym), "contains"), 1, "{before}");
+
+    run_pipeline(&mut prog, "hl-egraph").expect("hl-egraph");
+    let after = prog.built.text();
+    let check_after = fn_section(&after, &check_sym);
+    assert_eq!(
+        count_calls(check_after, "containsSorted"),
+        1,
+        "expected std.core.algo.contains upgraded to O(log n) containsSorted:\n{check_after}"
+    );
+    assert_eq!(
+        count_calls(check_after, "contains$"),
+        0,
+        "expected linear contains eliminated:\n{check_after}"
+    );
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(1));
+}
+
 

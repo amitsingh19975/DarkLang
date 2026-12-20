@@ -242,6 +242,11 @@ fn dil_generic_type_supported(s: &Session, ty: TypeId, owner: EntityId) -> bool 
 /// Returns the parameter owner entity (`f` for a generic function, or `ext_e` for a method on a
 /// generic struct extension) when `f` is eligible for DIL generic lowering.
 pub(super) fn param_owner(s: &Session, f: EntityId, h: &FnHeader) -> Option<EntityId> {
+    // Functions annotated with `@cost(...)` participate in Stage 1 `hl-egraph` rewrites,
+    // which match concrete monomorphic `func.call` symbols rather than generic `@f<T>` calls.
+    if h.cost.is_some() {
+        return None;
+    }
     let entity = s.entities.get(f);
     match entity.owner {
         None if h.has_generic_params => Some(f),

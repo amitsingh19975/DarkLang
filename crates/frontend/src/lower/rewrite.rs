@@ -10,10 +10,12 @@ use std::collections::{HashMap, HashSet};
 
 use dark_lang_dil::builder::prelude::*;
 
-use super::{FnSigInfo, Instance, Lowerer};
+use super::{FnSigInfo, Instance, LowerStop, Lowerer};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::session::Session;
+use crate::units::stages::Stages;
+use crate::units::{EntityStage, Key, UnitId};
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::{FnCost, Header};
 use crate::types::ty::Type;
@@ -174,12 +176,13 @@ struct LoweredFn {
     sig: Option<FnSigInfo>,
 }
 
-/// Maps bare function/method names to all their lowered concrete instances, declared plain functions, and `@fact`s.
+/// Maps bare function/method names to all their lowered concrete instances, declared functions, and `@fact`s.
 struct SymbolMap {
     /// All lowered concrete instances grouped by bare function/method name (sorted by symbol for determinism).
     by_name: HashMap<String, Vec<LoweredFn>>,
-    /// All non-generic declared functions in touched files (for demand-lowering plain RHS callees like `binarySearch`).
-    declared_plain: HashMap<String, EntityId>,
+    /// All declared functions & `extend` methods in touched files (plain or generic, excluding `@fact`s),
+    /// for demand-lowering RHS callees like `binarySearch(xs, k)` or `binarySearch(xs: Slice($T), k: T)`.
+    declared_by_name: HashMap<String, Vec<EntityId>>,
     /// Declared `@fact` names in touched files.
     facts: HashMap<String, String>,
 }
@@ -204,7 +207,7 @@ impl SymbolMap {
         for list in by_name.values_mut() {
             list.sort_by(|a, b| a.sym.cmp(&b.sym));
         }
-        let mut declared_plain = HashMap::new();
+        let mut declared_by_name: HashMap<String, Vec<EntityId>> = HashMap::new();
         for i in 0..s.entities.len() {
             let e = EntityId::new(i as i32);
             let ent = s.entities.get(e);
@@ -213,18 +216,17 @@ impl SymbolMap {
             }
             let Some(name) = ent.name else { continue };
             let name_str = ids.get(name).to_owned();
-            // Skip `@fact` bodyless declarations and generic functions.
-            if let Some(Header::Function(h)) = s.entities.header(e) {
-                if h.fact_join.is_some() || h.has_generic_params {
-                    continue;
-                }
-            }
-            if ent.owner.is_some_and(|o| matches!(s.entities.header(o), Some(Header::Extension { binders, .. }) if !binders.is_empty())) {
+            if facts.contains_key(&name_str) {
                 continue;
             }
-            declared_plain.entry(name_str).or_insert(e);
+            if let Some(Header::Function(h)) = s.entities.header(e)
+                && h.fact_join.is_some()
+            {
+                continue;
+            }
+            declared_by_name.entry(name_str).or_default().push(e);
         }
-        Self { by_name, declared_plain, facts }
+        Self { by_name, declared_by_name, facts }
     }
 
     fn matches_sig(&self, f: &LoweredFn, arity: usize, want_ty: Option<ValTy>) -> bool {
@@ -705,10 +707,184 @@ fn collect_rhs_demand(
     }
 }
 
+/// Unifies a generic parameter type `pat` (which may contain `Type::Param` / `CtValue::Param` owned by `fn_ent` or
+/// `ext_owner`) against a concrete Dark `TypeId`, recording inferred bindings into `fn_binders`, `fn_consts`, and
+/// `ext_binders`.
+fn unify_generic_param(
+    s: &Session,
+    fn_ent: EntityId,
+    ext_owner: Option<EntityId>,
+    pat: TypeId,
+    concrete: TypeId,
+    fn_binders: &mut HashMap<u16, TypeId>,
+    fn_consts: &mut HashMap<u16, CtValue>,
+    ext_binders: &mut HashMap<u16, CtValue>,
+) -> bool {
+    let unify_ct = |p: &CtValue,
+                    c: &CtValue,
+                    fb: &mut HashMap<u16, TypeId>,
+                    fc: &mut HashMap<u16, CtValue>,
+                    eb: &mut HashMap<u16, CtValue>|
+     -> bool {
+        match (p, c) {
+            (CtValue::Type(pt), CtValue::Type(ct)) => {
+                unify_generic_param(s, fn_ent, ext_owner, *pt, *ct, fb, fc, eb)
+            }
+            (CtValue::Param { owner, index }, val) if *owner == fn_ent => match fc.get(index) {
+                Some(prev) => prev == val,
+                None => {
+                    fc.insert(*index, val.clone());
+                    true
+                }
+            },
+            (CtValue::Param { owner, index }, val) if Some(*owner) == ext_owner => match eb.get(index) {
+                Some(prev) => prev == val,
+                None => {
+                    eb.insert(*index, val.clone());
+                    true
+                }
+            },
+            _ => p == c,
+        }
+    };
+    match (s.types.get(pat).clone(), s.types.get(concrete).clone()) {
+        (Type::Param { owner, index }, _) if owner == fn_ent => match fn_binders.get(&index) {
+            Some(&prev) => prev == concrete,
+            None => {
+                fn_binders.insert(index, concrete);
+                true
+            }
+        },
+        (Type::Param { owner, index }, _) if Some(owner) == ext_owner => {
+            let val = CtValue::Type(concrete);
+            match ext_binders.get(&index) {
+                Some(prev) => *prev == val,
+                None => {
+                    ext_binders.insert(index, val);
+                    true
+                }
+            }
+        }
+        (
+            Type::Nominal { entity: e1, args: a1 },
+            Type::Nominal { entity: e2, args: a2 },
+        ) if e1 == e2 && a1.len() == a2.len() => a1
+            .iter()
+            .zip(a2.iter())
+            .all(|(p, c)| unify_ct(p, c, fn_binders, fn_consts, ext_binders)),
+        (Type::Ptr { pointee: p1 }, Type::Ptr { pointee: p2 }) => {
+            unify_generic_param(s, fn_ent, ext_owner, p1, p2, fn_binders, fn_consts, ext_binders)
+        }
+        (Type::MemRef { elem: e1, dims: d1 }, Type::MemRef { elem: e2, dims: d2 }) => {
+            unify_generic_param(s, fn_ent, ext_owner, e1, e2, fn_binders, fn_consts, ext_binders)
+                && match (&d1, &d2) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => unify_ct(a, b, fn_binders, fn_consts, ext_binders),
+                    _ => false,
+                }
+        }
+        (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => {
+            unify_generic_param(s, fn_ent, ext_owner, e1, e2, fn_binders, fn_consts, ext_binders)
+                && unify_ct(&l1, &l2, fn_binders, fn_consts, ext_binders)
+        }
+        (
+            Type::Tuple { elems: e1, names: n1 },
+            Type::Tuple { elems: e2, names: n2 },
+        ) if e1.len() == e2.len() && n1 == n2 => e1.iter().zip(e2.iter()).all(|(&p, &c)| {
+            unify_generic_param(s, fn_ent, ext_owner, p, c, fn_binders, fn_consts, ext_binders)
+        }),
+        (
+            Type::Within { base: b1, lo: l1, hi: h1 },
+            Type::Within { base: b2, lo: l2, hi: h2 },
+        ) => {
+            unify_generic_param(s, fn_ent, ext_owner, b1, b2, fn_binders, fn_consts, ext_binders)
+                && unify_ct(&l1, &l2, fn_binders, fn_consts, ext_binders)
+                && unify_ct(&h1, &h2, fn_binders, fn_consts, ext_binders)
+        }
+        _ => pat == concrete,
+    }
+}
+
+/// Attempts to instantiate a declared generic function or `extend` method `ent` for concrete runtime `arg_tys`.
+fn instantiate_generic_rhs(s: &Session, ent: EntityId, arg_tys: &[ValTy]) -> Option<Instance> {
+    let Header::Function(h) = s.entities.header(ent)? else {
+        return None;
+    };
+    let run_params: Vec<&crate::types::header::Param> = h
+        .params
+        .iter()
+        .filter(|p| p.kind == crate::types::header::ParamKind::Run)
+        .collect();
+    if run_params.len() != arg_tys.len() {
+        return None;
+    }
+    let ext_owner = s.entities.get(ent).owner;
+    let ext_len = ext_owner
+        .and_then(|o| match s.entities.header(o) {
+            Some(Header::Extension { binders, .. }) => Some(binders.len()),
+            _ => None,
+        })
+        .unwrap_or(0);
+    let mut fn_binders: HashMap<u16, TypeId> = HashMap::new();
+    let mut fn_consts: HashMap<u16, CtValue> = HashMap::new();
+    let mut ext_binders: HashMap<u16, CtValue> = HashMap::new();
+    for (p, aty) in run_params.iter().zip(arg_tys.iter()) {
+        let concrete = aty.dark?;
+        if s.types.is_open(concrete) {
+            return None;
+        }
+        if !unify_generic_param(
+            s,
+            ent,
+            ext_owner,
+            p.ty,
+            concrete,
+            &mut fn_binders,
+            &mut fn_consts,
+            &mut ext_binders,
+        ) {
+            return None;
+        }
+    }
+    // Build `binders` vector sized to the highest bound index.
+    let binders: Box<[Option<TypeId>]> = if let Some(&max_idx) = fn_binders.keys().max() {
+        let mut v = vec![None; max_idx as usize + 1];
+        for (idx, ty) in fn_binders {
+            v[idx as usize] = Some(ty);
+        }
+        v.into_boxed_slice()
+    } else {
+        Box::new([])
+    };
+    let mut const_binders: Vec<(u16, CtValue)> = fn_consts.into_iter().collect();
+    const_binders.sort_by_key(|(k, _)| *k);
+    // Build `ext` vector if owned by a generic `extend`.
+    let ext: Box<[CtValue]> = if ext_len > 0 {
+        let mut v = Vec::with_capacity(ext_len);
+        for i in 0..ext_len {
+            v.push(ext_binders.remove(&(i as u16))?);
+        }
+        v.into_boxed_slice()
+    } else {
+        Box::new([])
+    };
+    Some(Instance {
+        f: ent,
+        binders,
+        const_binders: const_binders.into_boxed_slice(),
+        ext,
+    })
+}
+
 /// Demand-enqueues RHS target callees (plain functions such as `binarySearch`/`mapInPlace`/`sincos`,
-/// AND generic 1-binder `extend` specializations such as `xs.sum()` from `xs.rev().sum()`) into
-/// `lw.queue` whenever an active rewrite rule's LHS matches lowered instances.
-pub(super) fn demand_rhs_callees(s: &Session, lw: &mut Lowerer) -> Result<bool, String> {
+/// generic top-level functions such as `binarySearch(xs: Slice($T), k: T)`, AND generic `extend`
+/// method specializations such as `xs.sum()` from `xs.rev().sum()`) into `lw.queue` whenever an
+/// active rewrite rule's LHS matches lowered instances.
+pub(super) fn demand_rhs_callees(
+    s: &Session,
+    stages: &Stages,
+    lw: &mut Lowerer,
+) -> Result<bool, LowerStop> {
     let files = touched_files(s, lw);
     if files.is_empty() {
         return Ok(false);
@@ -726,6 +902,7 @@ pub(super) fn demand_rhs_callees(s: &Session, lw: &mut Lowerer) -> Result<bool, 
     let facts = collect_facts(s, &files);
     let syms = SymbolMap::build(s, lw, &files, facts);
     let mut enqueued = false;
+    let mut need_headers: Vec<Key> = Vec::new();
 
     for (file, rws) in all_rewrites {
         let tree = s.sources.tree(file);
@@ -787,21 +964,70 @@ pub(super) fn demand_rhs_callees(s: &Session, lw: &mut Lowerer) -> Result<bool, 
                     let mut missing = Vec::new();
                     let _ = collect_rhs_demand(s, file, rhs, &vars, &var_tys, &syms, &mut missing);
                     for (rc, arg_tys) in missing {
-                        // 1. Plain non-generic RHS function (e.g., `binarySearch`, `mapInPlace`, `mySinCos`).
-                        if let Some(&ent) = syms.declared_plain.get(&rc) {
-                            let inst = Instance {
-                                f: ent,
-                                binders: Box::new([]),
-                                const_binders: Box::new([]),
-                                ext: Box::new([]),
-                            };
-                            if !lw.names.contains_key(&inst) {
-                                let _ = lw.name(s, inst)?;
-                                enqueued = true;
+                        // 1. Declared plain or generic function / `extend` method in touched files.
+                        if let Some(cands) = syms.declared_by_name.get(&rc) {
+                            let mut matched_any = false;
+                            for &ent in cands {
+                                // Ensure candidate's header (and enclosing `extend` header) is built before matching.
+                                let mut waiting = false;
+                                if let Some(owner) = s.entities.get(ent).owner
+                                    && s.entities.header(owner).is_none()
+                                {
+                                    if let Err(Some(k)) = stages.check_stage(UnitId::Entity(owner), EntityStage::Header) {
+                                        if !need_headers.contains(&k) {
+                                            need_headers.push(k);
+                                        }
+                                        waiting = true;
+                                    }
+                                }
+                                if s.entities.header(ent).is_none() {
+                                    if let Err(Some(k)) = stages.check_stage(UnitId::Entity(ent), EntityStage::Header) {
+                                        if !need_headers.contains(&k) {
+                                            need_headers.push(k);
+                                        }
+                                        waiting = true;
+                                    }
+                                }
+                                if waiting {
+                                    continue;
+                                }
+                                let Some(Header::Function(h)) = s.entities.header(ent) else {
+                                    continue;
+                                };
+                                if h.fact_join.is_some() {
+                                    continue;
+                                }
+                                let has_ext_binders = s.entities.get(ent).owner.is_some_and(|o| {
+                                    matches!(s.entities.header(o), Some(Header::Extension { binders, .. }) if !binders.is_empty())
+                                });
+                                if !h.has_generic_params && !has_ext_binders {
+                                    let inst = Instance {
+                                        f: ent,
+                                        binders: Box::new([]),
+                                        const_binders: Box::new([]),
+                                        ext: Box::new([]),
+                                    };
+                                    if !lw.names.contains_key(&inst) {
+                                        let _ = lw.name(s, inst).map_err(LowerStop::Fail)?;
+                                        enqueued = true;
+                                    }
+                                    matched_any = true;
+                                    break;
+                                }
+                                if let Some(cand) = instantiate_generic_rhs(s, ent, &arg_tys) {
+                                    if !lw.names.contains_key(&cand) {
+                                        let _ = lw.name(s, cand).map_err(LowerStop::Fail)?;
+                                        enqueued = true;
+                                    }
+                                    matched_any = true;
+                                    break;
+                                }
                             }
-                            continue;
+                            if matched_any {
+                                continue;
+                            }
                         }
-                        // 2. Generic 1-binder `extend $T` method specialization (e.g., `xs.sum()` from `xs.rev().sum()`).
+                        // 2. Fallback: generic 1-binder `extend $T` method specialization from an already-lowered sibling.
                         if let Some(Some(recv_dark)) = arg_tys.first().map(|t| t.dark)
                             && !s.types.is_open(recv_dark)
                             && let Some(existing_list) = syms.by_name.get(&rc)
@@ -825,7 +1051,7 @@ pub(super) fn demand_rhs_callees(s: &Session, lw: &mut Lowerer) -> Result<bool, 
                                         ext: Box::new([CtValue::Type(recv_dark)]),
                                     };
                                     if !lw.names.contains_key(&cand) {
-                                        let _ = lw.name(s, cand)?;
+                                        let _ = lw.name(s, cand).map_err(LowerStop::Fail)?;
                                         enqueued = true;
                                     }
                                     break;
@@ -836,6 +1062,9 @@ pub(super) fn demand_rhs_callees(s: &Session, lw: &mut Lowerer) -> Result<bool, 
                 }
             }
         }
+    }
+    if !need_headers.is_empty() {
+        return Err(LowerStop::Need(need_headers));
     }
     Ok(enqueued)
 }

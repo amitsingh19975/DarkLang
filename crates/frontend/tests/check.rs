@@ -3108,3 +3108,58 @@ test :: fn(s: SafeOverlay, u: UnsafeUnion, p: Plain) {
         "expected E294 on non-AllBitsValid union read and E280 on non-DynamicMember type:\n{rep}"
     );
 }
+
+#[test]
+fn named_and_multi_trailing_closures() {
+    let src = r#"
+use std.core.base
+
+Boxed :: struct { v: i32 }
+extend Boxed {
+    apply :: fn(self, by: fn(i32) -> i32) -> i32 = by(self.v)
+}
+
+combine :: fn(a: i32, b: i32, first: fn(i32) -> i32, second: fn(i32) -> i32) -> i32 =
+    first(a) + second(b)
+
+outer :: fn(x: i32, onDone: fn(i32) -> i32) -> i32 = onDone(x)
+
+noop :: fn(x: i32) -> i32 = x
+
+test :: fn(b: Boxed) -> i32 {
+    // 1. Bare callee + named trailing closure
+    r1 := b.apply by = { |x| x + 1 }
+
+    // 2. Call with parens + multiple comma-separated named trailing closures (single-line)
+    r2 := combine(10, 20) first = { |x| x + 1 }, second = { |y| y * 2 }
+
+    // 3. Multi-line continuation after comma
+    r3 := combine(10, 20) first = { |x|
+        x + 2
+    },
+    second = { |y|
+        y * 3
+    }
+
+    // 4. Anonymous first trailing closure + named follow-up
+    r4 := combine(10, 20) { |x| x + 1 }, second = { |y| y * 2 }
+
+    // 5. `move` trailing closure
+    k: i32 = 5
+    r5 := b.apply by = move { |x| x + k }
+
+    // 6. Inside an outer call's paren list, `, onDone = { ... }` stays outer's argument
+    r6 := outer(b.apply by = { |x| x + 1 }, onDone = { |v| v * 2 })
+
+    // 7. Newline without comma is a separate statement (local assignment), not a trailing closure
+    f: fn(i32) -> i32 = { |x| x }
+    _ = noop(1)
+    f = { |x| x + 1 }
+    r7 := f(1)
+
+    return r1 + r2 + r3 + r4 + r5 + r6 + r7
+}
+"#;
+    let rep = check_with_core(&[("trailing_named.dk", src)]);
+    assert!(rep.is_empty(), "unexpected diagnostics:\n{rep}");
+}

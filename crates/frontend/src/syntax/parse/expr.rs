@@ -107,11 +107,38 @@ impl Parser<'_> {
             && self.kind_at(at + 2) == Tok::LBrace
     }
 
-    /// `{` or `label@{` after a call's `)`: its trailing closure, unless in a head where `{` is the body.
+    /// Whether `at` starts a `move { ... }` or `move label@{ ... }` closure.
+    #[inline]
+    pub(super) fn at_move_closure(&self, at: usize) -> bool {
+        self.kind_at(at) == Tok::Identifier
+            && self.word_at(at) == Some(self.w.move_)
+            && (self.kind_at(at + 1) == Tok::LBrace || self.at_labeled_block(at + 1))
+    }
+
+    /// Whether `at` starts a closure/block body (`{ ... }`, `label@{ ... }`, or `move { ... }`).
+    #[inline]
+    fn at_closure_body(&self, at: usize) -> bool {
+        self.kind_at(at) == Tok::LBrace || self.at_labeled_block(at) || self.at_move_closure(at)
+    }
+
+    /// Whether `at` starts a named trailing closure (`name = { ... }`, `name = move { ... }`, `name = label@{ ... }`).
+    #[inline]
+    fn at_named_trailing_closure(&self, at: usize) -> bool {
+        matches!(self.kind_at(at), Tok::Identifier | Tok::RawIdentifier)
+            && self.kind_at(at + 1) == Tok::Eq
+            && self.at_closure_body(at + 2)
+    }
+
+    /// `{`, `label@{`, `move {`, or `name = {` after a call's `)`: its trailing closure(s), unless in a head where `{`
+    /// is the body. Named trailing closures require the same line so they never steal a subsequent line's assignment.
     fn trailing_closure_here(&self) -> bool {
-        (self.at(Tok::LBrace) || self.at_labeled_block(self.pos))
-            && !self.no_brace
-            && (self.free_lines || !self.newline_before(self.pos))
+        if self.no_brace {
+            return false;
+        }
+        if self.at_named_trailing_closure(self.pos) {
+            return !self.newline_before(self.pos);
+        }
+        self.at_closure_body(self.pos) && (self.free_lines || !self.newline_before(self.pos))
     }
 
     /// Parses either `label@{ ... }` (supporting blocks and closures) or a plain `{ ... }` brace expression.
@@ -124,6 +151,44 @@ impl Parser<'_> {
             self.finish(m, K::Labeled)
         } else {
             self.brace_expr()
+        }
+    }
+
+    /// Parses `{ ... }`, `label@{ ... }`, or `move { ... }` / `move label@{ ... }`.
+    fn closure_body_expr(&mut self) -> NodeId {
+        if self.at_move_closure(self.pos) {
+            let m = self.mark();
+            self.bump(); // `move`
+            self.labeled_or_brace_expr();
+            self.finish(m, K::MoveClosure)
+        } else {
+            self.labeled_or_brace_expr()
+        }
+    }
+
+    /// Parses one trailing closure argument (anonymous or `name = { ... }`).
+    fn trailing_closure_arg(&mut self) {
+        if self.at_named_trailing_closure(self.pos) {
+            let m = self.mark();
+            self.leaf(K::Name);
+            self.bump(); // `=`
+            self.closure_body_expr();
+            self.finish(m, K::NamedArg);
+        } else {
+            self.closure_body_expr();
+        }
+    }
+
+    /// Parses one trailing closure and, outside comma-separated lists, any comma-continued named trailing closures
+    /// (`a.f(1, 2) by = { ... }, f2 = { ... }` or `a.f(1, 2) { ... }, onDone = { ... }`).
+    fn trailing_closures(&mut self) {
+        self.trailing_closure_arg();
+        while !self.free_lines
+            && self.at(Tok::Comma)
+            && self.at_named_trailing_closure(self.pos + 1)
+        {
+            self.bump(); // `,`
+            self.trailing_closure_arg();
         }
     }
 
@@ -1430,7 +1495,21 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             Tok::LBrace if !p.no_brace && p.takes_trailing_closure(lhs) => {
                 Some(Postfix::new(POSTFIX, 0).node(K::Call))
             }
-            Tok::Identifier if !p.no_brace && p.at_labeled_block(i) && p.takes_trailing_closure(lhs) => {
+            Tok::Identifier
+                if !p.no_brace
+                    && p.takes_trailing_closure(lhs)
+                    && (p.at_labeled_block(i)
+                        || p.at_move_closure(i)
+                        || (p.at_named_trailing_closure(i) && !p.newline_before(i))) =>
+            {
+                Some(Postfix::new(POSTFIX, 0).node(K::Call))
+            }
+            Tok::RawIdentifier
+                if !p.no_brace
+                    && p.takes_trailing_closure(lhs)
+                    && p.at_named_trailing_closure(i)
+                    && !p.newline_before(i) =>
+            {
                 Some(Postfix::new(POSTFIX, 0).node(K::Call))
             }
             Tok::Operator => {
@@ -1493,7 +1572,7 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             Tok::LParen => {
                 p.within(true, |p| p.list(|p| p.arg()));
                 if p.trailing_closure_here() {
-                    p.labeled_or_brace_expr();
+                    p.trailing_closures();
                 }
             }
             Tok::LBracket => {
@@ -1510,11 +1589,8 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                     })
                 });
             }
-            Tok::LBrace => {
-                p.brace_expr();
-            }
-            Tok::Identifier => {
-                p.labeled_or_brace_expr();
+            Tok::LBrace | Tok::Identifier | Tok::RawIdentifier => {
+                p.trailing_closures();
             }
             Tok::Colon => {
                 pratt::expr_bp(p, self, super::RANGE);

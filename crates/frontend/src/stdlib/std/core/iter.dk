@@ -60,6 +60,27 @@ IndexedIterator :: trait: Shaped {
     at :: fn(in self, ...[Self.Rank] i: usize) -> Self.Elem
 }
 
+/// Mutable 1D random-access sequence supporting in-place element writes and swaps.
+MutableIndexed :: trait: IndexedIterator {
+    /// Overwrites the element at index [`i`] with [`value`].
+    setAt :: fn(inout self, i: usize, value: move Self.Elem)
+
+    /// Swaps the elements at indices [`i`] and [`j`] in place.
+    swapAt :: fn(inout self, i: usize, j: usize)
+}
+
+/// Contiguous 1D memory-backed sequence exposing its raw base pointer and element count.
+///
+/// Algorithms in [`std.core.algo`] can inspect `#if Contiguous(S)` to dispatch to SIMD or
+/// unchecked slice fast paths while remaining generic over any [`IndexedIterator`].
+Contiguous :: trait: IndexedIterator {
+    /// Returns the raw pointer to the first element.
+    asContiguousPtr :: fn(in self) -> Ptr(Self.Elem)
+
+    /// Returns the number of contiguous elements.
+    contiguousLen :: fn(in self) -> usize
+}
+
 /// Mode-polymorphic iterable containers (`for x in xs`, `for inout x in xs`, `for move x in xs`).
 ///
 /// Parameterized by [`Access`]:

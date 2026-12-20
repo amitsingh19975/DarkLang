@@ -447,7 +447,7 @@ impl LowerSession {
                 return Err(LowerStop::Need(missing));
             }
             // Demand-lower RHS target callees (e.g. `binarySearch`, `mapInPlace`, `sincos`) for active `rewrite` rules.
-            if !rewrite::demand_rhs_callees(s, lw)?
+            if !rewrite::demand_rhs_callees(s, stages, lw)?
                 && !lw.demand_default_context(s, self.reuse)?
                 && !lw.demand_gpu_rt(s, b, self.reuse)?
             {
