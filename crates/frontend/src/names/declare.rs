@@ -1083,6 +1083,21 @@ impl Declarer<'_> {
                 _ => Visibility::Package,
             };
         }
+        // `#[test]` / `#[test(...)]` functions are file-private by default so they don't need `@private`
+        // and never leak into module exports or public API docs.
+        for group in t.nodes(attrs).filter(|&g| t.kind(g) == K::MetaAttrs) {
+            for mark in t.nodes(group) {
+                let path = if t.kind(mark) == K::Call { t.child(mark, 0) } else { mark };
+                let tok = match t.kind(path) {
+                    K::Name => t.token(path),
+                    K::Member => t.token(t.child(path, 1)),
+                    _ => None,
+                };
+                if tok.is_some_and(|tk| self.tokens.get_token_text(tk) == "test") {
+                    return Visibility::File;
+                }
+            }
+        }
         Visibility::Public
     }
 

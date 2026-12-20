@@ -139,7 +139,6 @@ extend Angle: Display {
 // =====================================================================================================================
 
 #[test]
-@private
 `testing angle conversions and operators` :: fn() {
     a := Angle.deg(90)
     assert((a + a).degrees() == 180.0)

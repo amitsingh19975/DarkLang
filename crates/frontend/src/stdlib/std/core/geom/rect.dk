@@ -290,7 +290,6 @@ extend Rect($T): Display where Display(T) {
 // =====================================================================================================================
 
 #[test]
-@private
 `testing size, insets, and rect operations` :: fn() {
     s1: Size = .{ w = 4.0, h = 3.0 }
     s2: Size = .{ w = 2.0, h = 5.0 }

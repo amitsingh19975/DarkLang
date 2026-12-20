@@ -755,7 +755,6 @@ extend Mat($T, $R, $C): PartialEq where PartialEq(T) {
 // =====================================================================================================================
 
 #[test]
-@private
 `testing mat arithmetic and inverse` :: fn() {
     id := Mat4.identity()
     assert(id * id == id)
@@ -775,7 +774,6 @@ extend Mat($T, $R, $C): PartialEq where PartialEq(T) {
 }
 
 #[test]
-@private
 `testing mat bounded index and rectangular multiply` :: fn() {
     m: Mat2(f32) = Mat2.fromCols(Vec2.new(1.0, 2.0), Vec2.new(3.0, 4.0))
     assert(m[0, 0] == 1.0 && m[1, 0] == 2.0 && m[0, 1] == 3.0 && m[1, 1] == 4.0)

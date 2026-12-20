@@ -450,7 +450,6 @@ extend ManualClock: Clock {
 // =====================================================================================================================
 
 #[test]
-@private
 `testing duration arithmetic and manual clock` :: fn() {
     d := 250ms + 500us + 20ns
     assert(d.asMicros() == 250_500u128)

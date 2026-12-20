@@ -655,7 +655,6 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 // =====================================================================================================================
 
 #[test]
-@private
 `testing string push and int formatting` :: fn() {
     s := String.from("hello")
     s.pushStr(", world")
