@@ -500,7 +500,7 @@ impl<'a> Folder<'a> {
         Ok(self.s.types.intern(Type::Nominal { entity: p.target, args }))
     }
 
-    fn partial_with_defaults(
+    pub(crate) fn partial_with_defaults(
         &mut self,
         env: &Env,
         n: NodeId,

@@ -2855,6 +2855,14 @@ impl<'a> Desugarer<'a> {
                 _ => return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter")),
             },
             K::Index | K::Call | K::Postfix => {
+                if self.tree.kind(cur) == K::Call
+                    && let Resolution::Entity(f) = self.side.res(cur)
+                    && let Some(Header::Function(h)) = self.s.entities.header(f)
+                    && h.result_mode == Mode::Default
+                    && h.result_mode_binder.is_none()
+                {
+                    return Err(self.not_yet(cur, "a value-returning call is not a place"));
+                }
                 let expr = if cur == n
                     && (self.side.view_coerce(cur).is_some()
                         || matches!(
@@ -3058,6 +3066,14 @@ impl<'a> Desugarer<'a> {
                 _ => return None,
             },
             K::Index | K::Call | K::Postfix => {
+                if self.tree.kind(cur) == K::Call
+                    && let Resolution::Entity(f) = self.side.res(cur)
+                    && let Some(Header::Function(h)) = self.s.entities.header(f)
+                    && h.result_mode == Mode::Default
+                    && h.result_mode_binder.is_none()
+                {
+                    return None;
+                }
                 let expr = if cur == n
                     && (self.side.view_coerce(cur).is_some()
                         || matches!(

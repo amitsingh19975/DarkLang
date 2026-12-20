@@ -122,13 +122,17 @@ extend Affine2 {
 
     /// [`p`] transformed (a point: the move applies).
     @inline apply :: fn(self, p: Vec2) -> Vec2 = .{
-        x = self.a * p.x + self.c * p.y + self.tx,
-        y = self.b * p.x + self.d * p.y + self.ty,
+        data = [
+            self.a * p.x + self.c * p.y + self.tx,
+            self.b * p.x + self.d * p.y + self.ty,
+        ],
     }
     /// [`v`] transformed as a direction (the move doesn't apply).
     @inline applyVector :: fn(self, v: Vec2) -> Vec2 = .{
-        x = self.a * v.x + self.c * v.y,
-        y = self.b * v.x + self.d * v.y,
+        data = [
+            self.a * v.x + self.c * v.y,
+            self.b * v.x + self.d * v.y,
+        ],
     }
     /// The smallest axis-aligned rectangle holding [`r`] transformed.
     applyRect :: fn(self, r: Rect) -> Rect {
@@ -257,17 +261,21 @@ extend Mat4 {
     @inline at :: fn(self, r: usize, c: usize) -> f32 = self.m[c * 4 + r]
     /// Column [`c`].
     @inline col :: fn(self, c: usize) -> Vec4 = .{
-        x = self.m[c * 4],
-        y = self.m[c * 4 + 1],
-        z = self.m[c * 4 + 2],
-        w = self.m[c * 4 + 3],
+        data = [
+            self.m[c * 4],
+            self.m[c * 4 + 1],
+            self.m[c * 4 + 2],
+            self.m[c * 4 + 3],
+        ],
     }
     /// Row [`r`].
     @inline row :: fn(self, r: usize) -> Vec4 = .{
-        x = self.m[r],
-        y = self.m[4 + r],
-        z = self.m[8 + r],
-        w = self.m[12 + r],
+        data = [
+            self.m[r],
+            self.m[4 + r],
+            self.m[8 + r],
+            self.m[12 + r],
+        ],
     }
 
     /// The product `self · o` (`o` applies first).
@@ -292,21 +300,23 @@ extend Mat4 {
 
     /// [`v`] times the matrix (`M · v`).
     @inline apply :: fn(self, v: Vec4) -> Vec4 = .{
-        x = self.row(0).dot(v),
-        y = self.row(1).dot(v),
-        z = self.row(2).dot(v),
-        w = self.row(3).dot(v),
+        data = [
+            self.row(0).dot(v),
+            self.row(1).dot(v),
+            self.row(2).dot(v),
+            self.row(3).dot(v),
+        ],
     }
     /// [`p`] transformed as a point (`w = 1`), divided by the result's `w` (what a projection needs).
     applyPoint :: fn(self, p: Vec3) -> Vec3 {
         r := self.apply(Vec4.fromVec3(p, 1))
         if r.w == 0 || r.w == 1 {
-            return r.xyz()
+            return r.xyz
         }
-        return r.xyz() / r.w
+        return r.xyz / r.w
     }
     /// [`v`] transformed as a direction (`w = 0`: no move).
-    @inline applyVector :: fn(self, v: Vec3) -> Vec3 = self.apply(Vec4.fromVec3(v, 0)).xyz()
+    @inline applyVector :: fn(self, v: Vec3) -> Vec3 = self.apply(Vec4.fromVec3(v, 0)).xyz
 
     * :: fn.op(a: Self, b: Self) -> Self = a.mul(b)
     * :: fn.op(a: Self, v: Vec4) -> Vec4 = a.apply(v)

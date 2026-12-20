@@ -56,7 +56,7 @@ fn vectors_add_scale_measure_and_turn() {
     let src = r#"
 use std.core.geom.{ Vec2, Vec3, Vec4, Angle }
 main :: fn() -> i64 {
-    a: Vec2 = .{ x = 3, y = 4 }
+    a := Vec2.new(3, 4)
     assert(a.length() == 5 && a.lengthSquared() == 25)
     assert(a + Vec2.one() == Vec2.new(4, 5) && a - a == Vec2.zero())
     assert(a * 2 == Vec2.new(6, 8) && 2 * a == a * 2 && a / 2 == Vec2.new(1.5, 2) && -a == Vec2.new(-3, -4))
@@ -73,9 +73,15 @@ main :: fn() -> i64 {
     assert(i + i == Vec2(i32).new(2, 4) && i.dot(i) == 5 && i * 3 == Vec2(i32).new(3, 6))
 
     assert(Vec3.unitX().cross(Vec3.unitY()) == Vec3.unitZ() && Vec3.new(1, 2, 2).length() == 3)
-    assert(Vec3.fromVec2(a, 1).xy() == a)
+    assert(Vec3.fromVec2(a, 1).xy == a)
     q := Vec4.new(1, 2, 3, 4)
-    assert(q.dot(q) == 30 && Vec4.fromVec3(Vec3.one(), 0).xyz() == Vec3.one())
+    assert(q.dot(q) == 30 && Vec4.fromVec3(Vec3.one(), 0).xyz == Vec3.one())
+    assert(q.bgr == Vec3.new(3, 2, 1) && q.xxxx == Vec4.splat(1))
+    assert(q.sum() == 10 && q.product() == 24 && q.minElement() == 1 && q.maxElement() == 4)
+    assert(Vec3.new(1, -2, 3).abs() == Vec3.new(1, 2, 3))
+    assert(Vec2.new(1, -1).reflect(Vec2.unitY()) == Vec2.new(1, 1))
+    assert(Vec2.new(3, 4).project(Vec2.unitX()) == Vec2.new(3, 0))
+    assert(Vec2.new(1.25, 2.75).fract().approxEq(Vec2.new(0.25, 0.75), 0.0001))
     return 1
 }
 "#;

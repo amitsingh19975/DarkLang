@@ -3357,6 +3357,16 @@ fn param_type(
             f.cache_type_name(env, inner, t);
             Ok((f.with_defaults(t)?, None, Box::new([]), None))
         }
+        Ok(CtValue::Partial(p)) => {
+            let t = f.partial_with_defaults(env, inner, &p)?;
+            if has_some && tree.kind(inner) != K::FnType {
+                let at = tree.span(node).start_index();
+                let ty = crate::types::display::name(f.s, t);
+                f.problems.push(Located { file: env.file, at, node: Some(node), problem: Problem::SomeNeedsBound { ty } });
+                return Ok((f.s.types.error(), None, Box::new([]), None));
+            }
+            Ok((t, None, Box::new([]), None))
+        }
         Ok(CtValue::Function(p)) => Ok(finish_bound(f, p, Box::new([]), super::traits::is_trait(f.s.entities.get(p).kind))),
         Ok(_) => {
             let at = tree.span(inner).start_index();
