@@ -1233,6 +1233,17 @@ impl<'a> FnCx<'a> {
                 }
             }
         }
+        if file == self.file {
+            let type_ty = self.s.types.type_type();
+            for loc in &self.core.locals {
+                if let Some(name) = loc.name
+                    && loc.ty != type_ty
+                    && env.get(name).is_none()
+                {
+                    env.bind(name, CtValue::Typed(self.concrete(loc.ty)));
+                }
+            }
+        }
         for &(cname, cnode, cty) in &self.core.local_consts {
             let concrete_ty = self.concrete(cty);
             let mut folder = Folder::new(self.s, self.stages);

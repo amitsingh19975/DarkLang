@@ -1992,6 +1992,12 @@ impl<'a> Desugarer<'a> {
                 return self.type_info_lookup(n, arg);
             }
             let ty = self.ty(n)?;
+            if t.kind(arg) == K::Member
+                && self.ident(t.child(arg, 1)) == Some(self.s.common.type_field)
+                && let Ok(target_ty) = self.ty(t.child(arg, 0))
+            {
+                return Ok(self.node(Kind::TypeInfo { ty_node: None, target_ty }, ty, n));
+            }
             return Ok(self.node(
                 Kind::TypeInfo { ty_node: Some(arg), target_ty: crate::ids::TypeId::INVALID },
                 ty,
@@ -3266,6 +3272,12 @@ impl<'a> Desugarer<'a> {
         }
         // `T.Info`: whole `TypeInfo` descriptor (for `ptrOf(T.Info)`, `T.Info.detail`, or `in TypeInfo`).
         if self.ident(field) == Some(self.s.common.info) && bty == self.s.types.type_type() {
+            if t.kind(base) == K::Member
+                && self.ident(t.child(base, 1)) == Some(self.s.common.type_field)
+                && let Ok(target_ty) = self.ty(t.child(base, 0))
+            {
+                return Ok(self.node(Kind::TypeInfo { ty_node: None, target_ty }, ty, n));
+            }
             return Ok(self.node(
                 Kind::TypeInfo { ty_node: Some(base), target_ty: crate::ids::TypeId::INVALID },
                 ty,
@@ -5003,7 +5015,7 @@ impl<'a> Desugarer<'a> {
                         });
                         type_name = Some(match resolved_ty {
                             Some(of) => {
-                                let decl = crate::types::display::type_decl(self.s, of, parsed.pretty);
+                                let decl = crate::types::display::type_decl(self.s, self.stages, of, parsed.pretty);
                                 self.node(Kind::Const(CtValue::Bytes(Arc::from(decl.as_bytes()))), str_ty, expr_node)
                             }
                             None => {
@@ -5154,7 +5166,7 @@ impl<'a> Desugarer<'a> {
                     let custom_bytes = child.node(Kind::Bytes(Arc::from(&*parsed.custom)), slice_u8_ty, c);
                     let custom_items = child.push_items(&[custom_bytes]);
                     let custom_val = child.node(Kind::Struct(custom_items), fmt_str_ty, c);
-                    let nested_val = child.node(Kind::Bool(parsed.nested), bool_ty, c);
+                    let nested_val = child.node(Kind::Bool(parsed.nested && type_name.is_none()), bool_ty, c);
                     let depth_val = child.node(Kind::Int(0), u8_ty, c);
                     let max_depth_val = child.node(Kind::Int(16), u8_ty, c);
                     let fmt_fields = child.push_items(&[

@@ -2464,7 +2464,13 @@ impl<'a> FnCx<'a> {
     ) -> Result<Option<Value>, String> {
         use crate::types::layout::{SizeStop, Unsized, eval_type_info_field, type_info_field_tag};
         let c = &self.s.common;
-        let folded = self.fold_type(ty_node);
+        let folded = self.fold_type(ty_node).or_else(|e| match ty_expr {
+            Some(cid) => match self.core.node(cid).kind {
+                Kind::Const(CtValue::Type(t)) => Ok(self.concrete(t)),
+                _ => Err(e),
+            },
+            None => Err(e),
+        });
         if let Ok(target_ty) = folded {
             if field == c.name {
                 let display = crate::types::display::name(self.s, target_ty);

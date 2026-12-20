@@ -219,11 +219,16 @@ main :: fn() -> i64 {
         .some(t) => if t != "Node :: struct { val: i32, next: Ptr(Node) }" { return 6 },
         .none => return 7,
     }
-    // Pretty multiline type declaration with `{Point:#}`
+    // Pretty multiline type declaration with `{Point:#}` and `{p.Type=}` (not quoted like a `str`)
     sp := bufPrint(out buf, f"{Point:#}")
     match sp {
         .some(t) => if t != "Point :: struct {\n    x: i32,\n    y: i32,\n}" { return 8 },
         .none => return 9,
+    }
+    speq := bufPrint(out buf, f"{p.Type=}")
+    match speq {
+        .some(t) => if t != "p.Type = Point :: struct { x: i32, y: i32 }" { return 15 },
+        .none => return 16,
     }
     // `Point.Info` is a TypeInfo struct value, so it prints its fields!
     si := bufPrint(out buf, f"{Point.Info}")
@@ -231,6 +236,13 @@ main :: fn() -> i64 {
         .some(t) => if !t.startsWith("TypeInfo { ") || !t.contains("name: \"Point\"") { return 10 },
         .none => return 11,
     }
+    // `p.Type.Info` and `p.Type.Info.name` on a local variable
+    sli := bufPrint(out buf, f"{p.Type.Info}")
+    match sli {
+        .some(t) => if !t.startsWith("TypeInfo { ") || !t.contains("name: \"Point\"") { return 12 },
+        .none => return 13,
+    }
+    if p.Type.Info.name != "Point" { return 14 }
     return 0
 }
 "#;

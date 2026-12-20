@@ -12,12 +12,48 @@ use crate::types::ty::{FloatFormat, Type};
 ///
 /// Tracks `seen` [`TypeId`]s so self-referential or repeated types print their short name without
 /// infinite recursion.
-pub fn type_decl(s: &Session, t: TypeId, pretty: bool) -> String {
+pub fn type_decl(s: &Session, stages: &crate::units::Stages, t: TypeId, pretty: bool) -> String {
     let mut seen = Vec::new();
-    type_decl_inner(s, t, pretty, &mut seen)
+    type_decl_inner(s, stages, t, pretty, &mut seen)
 }
 
-fn type_decl_inner(s: &Session, t: TypeId, pretty: bool, seen: &mut Vec<TypeId>) -> String {
+fn resolve_member_ty(
+    s: &Session,
+    stages: &crate::units::Stages,
+    entity: crate::ids::EntityId,
+    params: &[crate::types::header::Generic],
+    args: &[CtValue],
+    self_ty: TypeId,
+    ty: TypeId,
+) -> TypeId {
+    if let Type::Dependent { owner, node } = *s.types.get(ty)
+        && owner == entity
+        && !args.is_empty()
+    {
+        let mut env = crate::comptime::fold::Env::new(s.entities.get(entity).file);
+        env.bind(s.common.self_type, CtValue::Type(self_ty));
+        for (p, a) in params.iter().zip(args.iter()) {
+            env.bind(p.name, a.clone());
+        }
+        let mut folder = crate::comptime::fold::Folder::new(s, stages);
+        if let Ok(resolved) = folder.ty(&env, node) {
+            return resolved;
+        }
+    }
+    if args.is_empty() {
+        ty
+    } else {
+        crate::types::subst::subst(s, ty, entity, args)
+    }
+}
+
+fn type_decl_inner(
+    s: &Session,
+    stages: &crate::units::Stages,
+    t: TypeId,
+    pretty: bool,
+    seen: &mut Vec<TypeId>,
+) -> String {
     if seen.contains(&t) {
         return name(s, t);
     }
@@ -53,11 +89,7 @@ fn type_decl_inner(s: &Session, t: TypeId, pretty: bool, seen: &mut Vec<TypeId>)
                 }
                 out.push_str(ids.get(fld.name));
                 out.push_str(": ");
-                let fty = if args.is_empty() {
-                    fld.ty
-                } else {
-                    crate::types::subst::subst(s, fld.ty, entity, &args)
-                };
+                let fty = resolve_member_ty(s, stages, entity, &rh.params, &args, t, fld.ty);
                 out.push_str(&name(s, fty));
             }
             out.push_str(if pretty { ",\n}" } else { " }" });
@@ -84,11 +116,7 @@ fn type_decl_inner(s: &Session, t: TypeId, pretty: bool, seen: &mut Vec<TypeId>)
                         if j > 0 {
                             out.push_str(", ");
                         }
-                        let sub = if args.is_empty() {
-                            pty
-                        } else {
-                            crate::types::subst::subst(s, pty, entity, &args)
-                        };
+                        let sub = resolve_member_ty(s, stages, entity, &eh.params, &args, t, pty);
                         out.push_str(&name(s, sub));
                     }
                     out.push(')');
