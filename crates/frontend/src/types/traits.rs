@@ -918,13 +918,7 @@ fn matching_extensions<'a>(
             let relevant = members
                 .iter()
                 .any(|&(m, _)| h.required.iter().any(|r| r.name == m) || h.ops.contains(&m))
-                || (h.has_drop
-                    && members.iter().any(|&(_, e)| {
-                        let entity = s.entities.get(e);
-                        let tree = s.sources.tree(entity.file);
-                        tree.attr(s.sources.lexed(entity.file), tree.child(entity.node, 0), s.common.drop)
-                            .is_some()
-                    }));
+                || (h.has_drop && scope.drop_members().iter().any(|&(dext, _, _, _)| dext == *ext));
             if !relevant {
                 continue;
             }
@@ -5054,28 +5048,29 @@ pub enum OpFixity {
     Subscript,
 }
 
-/// Determines the declared fixity of an `EntityKind::Function(Flavour::Op)` from its AST flavour (`fn.op`,
-/// `fn.op.prefix`, `fn.op.postfix`, `fn.op.subscript`).
-fn fn_op_fixity(s: &crate::session::Session, e: EntityId) -> OpFixity {
+/// Determines the explicitly declared fixity of an `EntityKind::Function(Flavour::Op)` from its AST flavour
+/// (`fn.op.prefix`, `fn.op.postfix`, `fn.op.subscript`), or `None` for bare `fn.op` (which matches infix for
+/// binary ops and prefix/postfix for unary ops like `?`, matching `check/call.rs`).
+fn fn_op_fixity(s: &crate::session::Session, e: EntityId) -> Option<OpFixity> {
     let ent = s.entities.get(e);
     let tree = s.sources.tree(ent.file);
     let lexed = s.sources.lexed(ent.file);
     let func = if tree.kind(ent.node) == K::Const { tree.child(ent.node, 3) } else { ent.node };
     if tree.kind(func) != K::Fn {
-        return OpFixity::Infix;
+        return Some(OpFixity::Infix);
     }
     let flav = tree.child(func, 0);
     for c in tree.nodes(flav) {
         if let Some(tok) = tree.token(c) {
             match lexed.get_token_text(tok).as_ref() {
-                "prefix" => return OpFixity::Prefix,
-                "postfix" => return OpFixity::Postfix,
-                "subscript" => return OpFixity::Subscript,
+                "prefix" => return Some(OpFixity::Prefix),
+                "postfix" => return Some(OpFixity::Postfix),
+                "subscript" => return Some(OpFixity::Subscript),
                 _ => {}
             }
         }
     }
-    OpFixity::Infix
+    None
 }
 
 /// Checks whether operator `op_name` with `fixity` is implemented for `operands` (searching both extension
@@ -5177,7 +5172,15 @@ fn op_candidate_matches(
     if !matches!(s.entities.get(e).kind, EntityKind::Function(crate::units::entity::Flavour::Op)) {
         return Ok(false);
     }
-    if fn_op_fixity(s, e) != fixity {
+    let fixity_ok = match fn_op_fixity(s, e) {
+        Some(decl) => decl == fixity,
+        None => match fixity {
+            OpFixity::Infix => operands.len() == 2,
+            OpFixity::Prefix | OpFixity::Postfix => operands.len() == 1,
+            OpFixity::Subscript => false,
+        },
+    };
+    if !fixity_ok {
         return Ok(false);
     }
     let Header::Function(h) = f.header(e)? else {

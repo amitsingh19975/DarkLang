@@ -132,9 +132,28 @@ extend Insets($T): Add {
     }
 }
 
+extend Insets($T): Sub {
+    Output :: Self
+    @inline sub :: fn(in self, rhs: in Self) -> Self = .{
+        top = self.top - rhs.top,
+        right = self.right - rhs.right,
+        bottom = self.bottom - rhs.bottom,
+        left = self.left - rhs.left,
+    }
+}
+
 extend Insets($T): PartialEq where PartialEq(T) {
     @inline eq :: fn(in self, other: in Self) -> bool {
         return self.top == other.top && self.right == other.right && self.bottom == other.bottom && self.left == other.left
+    }
+}
+
+extend Insets($T): Eq where Eq(T) {}
+
+extend Insets($T): Display where Display(T) {
+    /// Writes `insets(top, right, bottom, left)`.
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"insets({self.top}, {self.right}, {self.bottom}, {self.left})")
     }
 }
 
@@ -277,6 +296,8 @@ extend Rect($T): PartialEq where PartialEq(T) {
         return self.x == other.x && self.y == other.y && self.w == other.w && self.h == other.h
     }
 }
+
+extend Rect($T): Eq where Eq(T) {}
 
 extend Rect($T): Display where Display(T) {
     /// Writes `(x, y) w×h`.

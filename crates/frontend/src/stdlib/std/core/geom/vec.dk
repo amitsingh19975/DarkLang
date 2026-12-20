@@ -452,6 +452,8 @@ extend Vec($T, $D): PartialEq where PartialEq(T) {
     }
 }
 
+extend Vec($T, $D): Eq where Eq(T) {}
+
 extend Vec($T, $D): Display where Display(T) {
     /// Writes `(x, y)`, `(x, y, z)`, or `(x, y, z, w)`.
     show :: fn(self, w: inout Dyn(Writer), f: Format) {

@@ -4,6 +4,7 @@
 
 use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
+use std.core.default.{ Default }
 use std.core.marker.{ Clone, Copy }
 use std.hash.{ Hash }
 use .dict.{ Dict, DictKeys }
@@ -183,4 +184,10 @@ extend Set($T): Clone where Hash(T) && Clone(T) {
     /// Returns a freshly allocated set containing cloned elements from `self`.
     @inline
     clone :: fn(in self) -> Self = .{ inner = self.inner.clone() }
+}
+
+extend Set($T): Default where Hash(T) {
+    /// Returns an empty [`Set`] with no heap allocation.
+    @inline
+    default :: fn() -> Self = Self.new()
 }

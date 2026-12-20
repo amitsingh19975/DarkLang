@@ -9,10 +9,12 @@
 use .context.{ context }
 use std.core.base
 use std.core.assert.{ panic }
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.default.{ Default }
 use std.core.deref.{ Deref }
 use std.core.dyn.{ Dyn }
 use std.core.loc.{ Loc }
-use std.core.marker.{ Move }
+use std.core.marker.{ Clone, Move }
 use std.core.mem.{ sizeOf, isZst, forget, dropFn }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -137,3 +139,23 @@ extend Box($T): Deref {
     @inline
     deref :: fn(move self) -> T = self.intoInner()
 }
+
+extend Box($T): Clone where Clone(T) && !T.Info.flags.explicitDrop && Move(T) {
+    /// Allocates a new [`Box`] containing a clone of the inner value.
+    @inline
+    clone :: fn(in self) -> Self = Self.new(unsafe { self.ptr.*.clone() })
+}
+
+extend Box($T): Default where Default(T) && !T.Info.flags.explicitDrop && Move(T) {
+    /// Allocates a new [`Box`] initialized with `T.default()`.
+    @inline
+    default :: fn() -> Self = Self.new(T.default())
+}
+
+extend Box($T): PartialEq where PartialEq(T) {
+    /// Compares the inner values of two boxes for equality.
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = unsafe { self.ptr.* == other.ptr.* }
+}
+
+extend Box($T): Eq where Eq(T) {}

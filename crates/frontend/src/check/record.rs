@@ -1076,11 +1076,14 @@ impl<'a> Checker<'a> {
         let field = self.tree.child(lhs, 1);
         let Some(at) = self.tree.token(field) else { return Ok(None) };
         let name = self.tokens.get_identifier(at);
-        let base_ty = match self.value(base) {
+        let mut base_ty = match self.value(base) {
             Ok(Val::Typed(t)) => t,
             Ok(_) => return Ok(None),
             Err(v) => return Err(v),
         };
+        while let Type::Ptr { pointee } = *self.s.types.get(base_ty) {
+            base_ty = pointee;
+        }
         if base_ty == self.s.types.error()
             || base_ty == self.s.types.type_type()
             || base_ty == self.s.types.deferred()

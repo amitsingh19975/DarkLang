@@ -9,6 +9,7 @@
 
 use std.core.base
 use std.core.cmp.{ PartialOrd }
+use std.core.default.{ Default }
 use std.core.marker.{ Clone, Copy }
 use std.core.mem.{ isZst, copyNonOverlapping }
 use std.core.option.{ Option }
@@ -204,4 +205,10 @@ extend BinaryHeap($T): Clone where PartialOrd(T) && Clone(T) {
     /// Returns a freshly allocated heap containing clones of all elements in `self`.
     @inline
     clone :: fn(in self) -> Self = .{ data = self.data.clone() }
+}
+
+extend BinaryHeap($T): Default where PartialOrd(T) {
+    /// Returns an empty [`BinaryHeap`] with no heap allocation.
+    @inline
+    default :: fn() -> Self = Self.new()
 }

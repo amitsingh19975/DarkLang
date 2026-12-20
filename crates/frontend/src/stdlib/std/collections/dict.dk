@@ -8,6 +8,7 @@ use std.context.{ context }
 use std.core.base
 use std.core.compiler.{ target }
 use std.core.cmp.{ PartialEq, Eq }
+use std.core.default.{ Default }
 use std.core.assert.{ panic }
 use std.core.dyn.{ Dyn }
 use std.core.iter.{ Iterator }
@@ -775,4 +776,10 @@ extend Dict($K, $V): Clone where Hash(K) && Clone(K) && Clone(V) {
         }
         return res
     }
+}
+
+extend Dict($K, $V): Default where Hash(K) {
+    /// Returns an empty [`Dict`] with no heap allocation.
+    @inline
+    default :: fn() -> Self = Self.new()
 }

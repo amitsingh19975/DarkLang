@@ -728,6 +728,17 @@ extend Mat($T, $R, $C): Mul(T) {
     }
 }
 
+extend Mat($T, $R, $C): Div(T) where Div(T) {
+    Output :: Self
+    @inline div :: fn(in self, rhs: in T) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = self.cols[c] / rhs
+        }
+        return out
+    }
+}
+
 extend Mat($T, $R, $C): Neg where Neg(T) {
     Output :: Self
     @inline neg :: fn(in self) -> Self {
@@ -749,6 +760,8 @@ extend Mat($T, $R, $C): PartialEq where PartialEq(T) {
         return true
     }
 }
+
+extend Mat($T, $R, $C): Eq where Eq(T) {}
 
 // =====================================================================================================================
 // MARK: Tests
