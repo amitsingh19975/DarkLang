@@ -395,8 +395,8 @@ impl DeclareTask {
         self.state = Some(Box::new(DeclarePhase::Checks(declared.checks)));
     }
 
-    /// Expands pending top-level `using #if` item blocks; returns `Some(Step::Wait(..))` if a condition needs another
-    /// unit, or `None` once all `using #if` blocks are expanded and `FileStage::Declared` has been advanced.
+    /// Expands pending top-level `using #if` item blocks and `#[macro]` hooks; returns `Some(Step::Wait(..))` if
+    /// evaluation needs another unit, or `None` once all expansions finish and `FileStage::Declared` has been advanced.
     pub(crate) fn step_ct_ifs(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Option<Step> {
         loop {
             let next_ct_if = match self.state.as_deref() {
@@ -404,6 +404,9 @@ impl DeclareTask {
                 _ => return None,
             };
             let Some(ct_if) = next_ct_if else {
+                if let Some(step) = self.step_macros(s, cx) {
+                    return Some(step);
+                }
                 let Some(box_state) = self.state.take() else { return None };
                 let DeclarePhase::CtIfs(declared) = *box_state else { unreachable!() };
                 self.finalize_declared(s, cx, declared);
@@ -466,6 +469,252 @@ impl DeclareTask {
         }
     }
 
+    /// Expands pending declaration-attached `#[macro]` hooks on top-level declarations (struct, enum, union,
+    /// function, trait, constant). Runs after `using #if` expansion and before `FileStage::Declared` finalization.
+    fn step_macros(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Option<Step> {
+        loop {
+            let next_macro = match self.state.as_deref() {
+                Some(DeclarePhase::CtIfs(d)) => d.pending.as_ref().and_then(|p| p.macros.front().copied()),
+                _ => return None,
+            };
+            let Some((subject, mark_file, mark_node)) = next_macro else {
+                return None;
+            };
+            let pop_current = |state: &mut Option<Box<DeclarePhase>>| {
+                if let Some(DeclarePhase::CtIfs(d)) = state.as_deref_mut()
+                    && let Some(p) = d.pending.as_mut()
+                {
+                    p.macros.pop_front();
+                }
+            };
+
+            let tree = s.sources.tree(mark_file);
+            let is_call = tree.kind(mark_node) == NodeKind::Call;
+            let path = if is_call { tree.child(mark_node, 0) } else { mark_node };
+            let macro_fn = match resolve_macro_path(s, mark_file, path) {
+                MacroPath::Wait(file) => {
+                    let key = cx.stages().key(UnitId::File(file), FileStage::Declared);
+                    match cx.need(key) {
+                        Need::Ready => continue,
+                        Need::Wait => return Some(Step::wait(key)),
+                        Need::Failed => {
+                            pop_current(&mut self.state);
+                            continue;
+                        }
+                    }
+                }
+                MacroPath::NotMacro => {
+                    pop_current(&mut self.state);
+                    continue;
+                }
+                MacroPath::Fn(f) => f,
+            };
+
+            // Require macro function header to inspect event parameter and return type.
+            let fn_header_key = cx.stages().key(UnitId::Entity(macro_fn), EntityStage::Header);
+            match cx.need(fn_header_key) {
+                Need::Ready => {}
+                Need::Wait => return Some(Step::wait(fn_header_key)),
+                Need::Failed => {
+                    pop_current(&mut self.state);
+                    continue;
+                }
+            }
+            let Some(Header::Function(fh)) = s.entities.header(macro_fn) else {
+                pop_current(&mut self.state);
+                continue;
+            };
+            let m = &s.well_known.meta;
+            let is_change_ret = fh.result.is_some_and(|rt| {
+                matches!(
+                    s.types.get(rt),
+                    crate::types::ty::Type::Nominal { entity, .. } if Some(*entity) == m.change
+                )
+            });
+            if !is_change_ret || fh.params.is_empty() {
+                pop_current(&mut self.state);
+                continue;
+            }
+            let ev_param_ty = fh.params[0].ty;
+            let (ev_entity, ev_args) = match s.types.get(ev_param_ty) {
+                crate::types::ty::Type::Nominal { entity, args } => (*entity, args.clone()),
+                _ => {
+                    pop_current(&mut self.state);
+                    continue;
+                }
+            };
+            enum MacroEvKind {
+                Declared,
+                Header,
+                Sized,
+            }
+            let ev_kind = if Some(ev_entity) == m.declared {
+                MacroEvKind::Declared
+            } else if Some(ev_entity) == m.header {
+                MacroEvKind::Header
+            } else if Some(ev_entity) == m.sized {
+                MacroEvKind::Sized
+            } else {
+                pop_current(&mut self.state);
+                continue;
+            };
+            if let Some(crate::comptime::value::CtValue::Variant { index, .. }) = ev_args.first()
+                && !decl_kind_matches(*index, s.entities.get(subject).kind)
+            {
+                let span = s.sources.tree(mark_file).span(mark_node);
+                let at = span.start_index();
+                let len = crate::report::single_line_len(s.sources.lexed(mark_file), at, span.end_index());
+                let msg = "this macro does not apply to this kind of declaration";
+                s.emit(subject, |emitter| {
+                    crate::report::with_primary_label(
+                        emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(msg)),
+                        at,
+                        len,
+                        diag_msg!(found(msg)),
+                    )
+                });
+                pop_current(&mut self.state);
+                continue;
+            }
+
+            // For `Header` and `Sized` events, ensure the subject declaration's Header is resolved first.
+            if matches!(ev_kind, MacroEvKind::Header | MacroEvKind::Sized) {
+                let subj_hdr = cx.stages().key(UnitId::Entity(subject), EntityStage::Header);
+                match cx.need(subj_hdr) {
+                    Need::Ready => {}
+                    Need::Wait => return Some(Step::wait(subj_hdr)),
+                    Need::Failed => {
+                        pop_current(&mut self.state);
+                        continue;
+                    }
+                }
+            }
+
+            // Ensure the macro function is compiled & loaded into the comptime VM.
+            let fn_run_key = cx.stages().key(UnitId::Entity(macro_fn), EntityStage::Runnable);
+            match cx.need(fn_run_key) {
+                Need::Ready => {}
+                Need::Wait => return Some(Step::wait(fn_run_key)),
+                Need::Failed => {
+                    pop_current(&mut self.state);
+                    continue;
+                }
+            }
+
+            // Build arg 0 (event value) and args 1.. (extra macro arguments).
+            let ev_val = match ev_kind {
+                MacroEvKind::Declared => {
+                    let Some(decl_ent) = m.declared else {
+                        pop_current(&mut self.state);
+                        continue;
+                    };
+                    let decl_hdr_key = cx.stages().key(UnitId::Entity(decl_ent), EntityStage::Header);
+                    match cx.need(decl_hdr_key) {
+                        Need::Ready => {}
+                        Need::Wait => return Some(Step::wait(decl_hdr_key)),
+                        Need::Failed => {
+                            pop_current(&mut self.state);
+                            continue;
+                        }
+                    }
+                    let ent = *s.entities.get(subject);
+                    let decl_id = s.stores.identifiers().intern("decl");
+                    let code_id = s.stores.identifiers().intern("code");
+                    crate::comptime::value::CtValue::Record(Arc::from([
+                        (decl_id, crate::comptime::value::CtValue::Decl(subject)),
+                        (
+                            code_id,
+                            crate::comptime::value::CtValue::Code(Box::new(
+                                crate::comptime::value::CtCode::Node {
+                                    file: ent.file,
+                                    node: ent.node,
+                                },
+                            )),
+                        ),
+                    ]))
+                }
+                MacroEvKind::Header | MacroEvKind::Sized => crate::comptime::value::CtValue::Decl(subject),
+            };
+
+            let mut arg_vals: Vec<crate::comptime::value::CtValue> = Vec::with_capacity(fh.params.len());
+            arg_vals.push(ev_val);
+            let param_tys: Vec<Option<crate::ids::TypeId>> = fh.params.iter().map(|p| Some(p.ty)).collect();
+            let extra_args_result = fold_macro_extra_args(s, cx.stages(), macro_fn, mark_file, mark_node, is_call, &fh);
+            match extra_args_result {
+                Ok(extras) => arg_vals.extend(extras),
+                Err(Stop::Wait(key)) => match cx.need(key) {
+                    Need::Ready => continue,
+                    Need::Wait => return Some(Step::wait(key)),
+                    Need::Failed => {
+                        pop_current(&mut self.state);
+                        continue;
+                    }
+                },
+                Err(Stop::Failed | Stop::Generic) => {
+                    pop_current(&mut self.state);
+                    continue;
+                }
+            }
+
+            let Some(entry) = s.vm.loaded().fn_entries.get(&macro_fn).map(|e| e.clone()) else {
+                pop_current(&mut self.state);
+                continue;
+            };
+            let ret_ty = fh.result.unwrap();
+            let call_at = s.sources.tree(mark_file).span(mark_node).start_index();
+            let call_res = crate::comptime::run::call_loaded_fn(
+                s,
+                cx.stages(),
+                macro_fn,
+                &fh,
+                &entry,
+                &param_tys,
+                &arg_vals,
+                ret_ty,
+                mark_file,
+                call_at,
+            );
+            match call_res {
+                Err(crate::comptime::run::CallError::Wait(key)) => match cx.need(key) {
+                    Need::Ready => continue,
+                    Need::Wait => return Some(Step::wait(key)),
+                    Need::Failed => {
+                        pop_current(&mut self.state);
+                        continue;
+                    }
+                },
+                Err(crate::comptime::run::CallError::VmTrap(why) | crate::comptime::run::CallError::Marshal(why)) => {
+                    let span = s.sources.tree(mark_file).span(mark_node);
+                    let at = span.start_index();
+                    let len = crate::report::single_line_len(s.sources.lexed(mark_file), at, span.end_index());
+                    s.emit(subject, |emitter| {
+                        crate::report::with_primary_label(
+                            emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(&why)),
+                            at,
+                            len,
+                            diag_msg!("macro evaluation failed: " found(&why)),
+                        )
+                    });
+                    pop_current(&mut self.state);
+                    continue;
+                }
+                Err(crate::comptime::run::CallError::Generic) => {
+                    pop_current(&mut self.state);
+                    continue;
+                }
+                Ok((change_val, emitted)) => {
+                    for d in emitted {
+                        crate::comptime::diag::emit_user_diag(s, d.fallback_file, d.fallback_at, &d.diag);
+                    }
+                    pop_current(&mut self.state);
+                    if let Some(DeclarePhase::CtIfs(declared)) = self.state.as_deref_mut() {
+                        apply_macro_change(s, cx, self.file, declared, &change_val);
+                    }
+                }
+            }
+        }
+    }
+
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         let unit = UnitId::File(self.file);
         if self.state.is_none() {
@@ -478,7 +727,7 @@ impl DeclareTask {
             let mut made = Vec::new();
             let file_pkg = s.sources.get(self.file).package;
             let stages = cx.stages();
-            let declared = declare::declare(
+            let mut declared = declare::declare(
                 &s.sources,
                 &s.common,
                 self.file,
@@ -497,6 +746,11 @@ impl DeclareTask {
                 cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
             }
             if declared.pending.is_some() {
+                if s.workspace.trusted.contains(&file_pkg) {
+                    for (path, id) in std::mem::take(&mut declared.bindings) {
+                        s.register_binding(path, id);
+                    }
+                }
                 s.sources
                     .get(self.file)
                     .set_staging_scope(Some(Arc::new(declared.scope.clone())));
@@ -894,18 +1148,24 @@ impl CheckTask {
         // the trusted packages' declarations: their bindings give the literals' default types
         if !s.trusted_declared {
             let mut wait: SmallVec<[Key; 4]> = SmallVec::new();
+            let mut all_final = true;
             for &p in &s.workspace.trusted {
                 for f in s.sources.files_of(p) {
                     let key = cx.stages().key(UnitId::File(f), FileStage::Declared);
                     if cx.need(key) == Need::Wait {
-                        wait.push(key);
+                        all_final = false;
+                        if s.sources.get(f).lookup_scope().is_none() {
+                            wait.push(key);
+                        }
                     }
                 }
             }
             if !wait.is_empty() {
                 return Step::Wait(wait);
             }
-            s.trusted_declared = true;
+            if all_final {
+                s.trusted_declared = true;
+            }
         }
 
         let file = entity.file;
@@ -1296,5 +1556,267 @@ impl RunTask {
             )
         });
         Step::Fail
+    }
+}
+
+enum MacroPath {
+    Fn(EntityId),
+    Wait(FileId),
+    NotMacro,
+}
+
+fn resolve_macro_path(s: &Session, file: FileId, path: crate::syntax::NodeId) -> MacroPath {
+    let tree = s.sources.tree(file);
+    let tokens = s.sources.lexed(file);
+    let (lookup_file, name_node) = match tree.kind(path) {
+        NodeKind::Name => (file, path),
+        NodeKind::Member => match resolve_macro_path_entity(s, file, tree.child(path, 0)) {
+            Ok(Some(mod_ent)) => match s.entities.get(mod_ent).kind {
+                EntityKind::Import(Import::Module(mfile)) => (mfile, tree.child(path, 1)),
+                _ => return MacroPath::NotMacro,
+            },
+            Ok(None) => return MacroPath::NotMacro,
+            Err(wait_file) => return MacroPath::Wait(wait_file),
+        },
+        _ => return MacroPath::NotMacro,
+    };
+    let Some(tok) = tree.token(name_node) else {
+        return MacroPath::NotMacro;
+    };
+    let id = tokens.get_identifier(tok);
+    match crate::names::scope::lookup(&s.sources, &s.entities, lookup_file, id) {
+        crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => {
+            let e = ids[0];
+            if matches!(s.entities.get(e).kind, EntityKind::Function(_)) {
+                MacroPath::Fn(e)
+            } else {
+                MacroPath::NotMacro
+            }
+        }
+        crate::names::scope::Lookup::Wait(wait_file) => MacroPath::Wait(wait_file),
+        _ => MacroPath::NotMacro,
+    }
+}
+
+fn resolve_macro_path_entity(s: &Session, file: FileId, path: crate::syntax::NodeId) -> Result<Option<EntityId>, FileId> {
+    let tree = s.sources.tree(file);
+    let tokens = s.sources.lexed(file);
+    let (lookup_file, name_node) = match tree.kind(path) {
+        NodeKind::Name => (file, path),
+        NodeKind::Member => match resolve_macro_path_entity(s, file, tree.child(path, 0))? {
+            Some(mod_ent) => match s.entities.get(mod_ent).kind {
+                EntityKind::Import(Import::Module(mfile)) => (mfile, tree.child(path, 1)),
+                _ => return Ok(None),
+            },
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let Some(tok) = tree.token(name_node) else {
+        return Ok(None);
+    };
+    let id = tokens.get_identifier(tok);
+    match crate::names::scope::lookup(&s.sources, &s.entities, lookup_file, id) {
+        crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Ok(Some(ids[0])),
+        crate::names::scope::Lookup::Wait(wait_file) => Err(wait_file),
+        _ => Ok(None),
+    }
+}
+
+/// Matches `std.core.meta.DeclKind` variant index against `EntityKind`.
+fn decl_kind_matches(decl_kind_index: u32, kind: EntityKind) -> bool {
+    match decl_kind_index {
+        0 => matches!(kind, EntityKind::Function(_)),
+        1 => matches!(kind, EntityKind::Struct | EntityKind::Union),
+        2 => matches!(kind, EntityKind::Enum),
+        3 => matches!(kind, EntityKind::Struct | EntityKind::Union | EntityKind::Enum | EntityKind::Trait),
+        4 => matches!(kind, EntityKind::Constant | EntityKind::Variable),
+        5 => true, // `.any`
+        _ => true,
+    }
+}
+
+fn fold_macro_extra_args(
+    s: &Session,
+    stages: &crate::units::Stages,
+    macro_fn: EntityId,
+    mark_file: FileId,
+    mark_node: crate::syntax::NodeId,
+    is_call: bool,
+    fh: &crate::types::header::FnHeader,
+) -> Result<Vec<crate::comptime::value::CtValue>, Stop> {
+    let extra_params = &fh.params[1..];
+    if extra_params.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tree = s.sources.tree(mark_file);
+    let tokens = s.sources.lexed(mark_file);
+    let call_args: SmallVec<[crate::syntax::NodeId; 8]> = if is_call {
+        tree.nodes(mark_node).skip(1).collect()
+    } else {
+        SmallVec::new()
+    };
+    let mut folder = Folder::new(s, stages);
+    let env = crate::comptime::fold::Env::new(mark_file);
+    let mut out: Vec<Option<crate::comptime::value::CtValue>> = vec![None; extra_params.len()];
+    let mut pos = 0usize;
+    for arg in call_args {
+        let (slot, val_node) = if tree.kind(arg) == NodeKind::NamedArg {
+            let key = tree.child(arg, 0);
+            let Some(tok) = tree.token(key) else {
+                return Err(Stop::Failed);
+            };
+            let id = tokens.get_identifier(tok);
+            let Some(idx) = extra_params.iter().position(|p| p.name == id) else {
+                return Err(Stop::Failed);
+            };
+            (idx, tree.child(arg, 1))
+        } else {
+            if pos >= extra_params.len() {
+                return Err(Stop::Failed);
+            }
+            let idx = pos;
+            pos += 1;
+            (idx, arg)
+        };
+        let v = folder.fold_expected(&env, val_node, Some(extra_params[slot].ty))?;
+        out[slot] = Some(v);
+    }
+    let mut final_args = Vec::with_capacity(extra_params.len());
+    for (i, p) in extra_params.iter().enumerate() {
+        if let Some(v) = out[i].take() {
+            final_args.push(v);
+        } else if let Some(crate::comptime::value::CtDefault::Value(v)) = &p.default_val {
+            final_args.push((**v).clone());
+        } else if let Some(def_node) = p.default {
+            let def_env = crate::comptime::fold::Env::new(s.entities.get(macro_fn).file);
+            let v = folder.fold_expected(&def_env, def_node, Some(p.ty))?;
+            final_args.push(v);
+        } else {
+            return Err(Stop::Failed);
+        }
+    }
+    Ok(final_args)
+}
+
+fn render_macro_code(s: &Session, code: &crate::comptime::value::CtCode) -> String {
+    use crate::comptime::value::CtCode;
+    match code {
+        CtCode::Empty => String::new(),
+        CtCode::Node { file, node } => {
+            let tree = s.sources.tree(*file);
+            let tokens = s.sources.lexed(*file);
+            let src = s.sources.get(*file).text.as_str();
+            let sp = tree.span(*node);
+            let start = tokens.get_token_offset(sp.start_index()) as usize;
+            let end_tok = sp.end_index();
+            let end = (tokens.get_token_offset(end_tok) as usize + tokens.get_token_text(end_tok).len()).min(src.len());
+            let raw = src.get(start..end).unwrap_or("").trim();
+            if tree.kind(*node) == NodeKind::Block && raw.starts_with('{') && raw.ends_with('}') {
+                raw[1..raw.len() - 1].trim().to_owned()
+            } else {
+                raw.to_owned()
+            }
+        }
+        CtCode::Quote { file, body, splices } => {
+            let (rendered, _) = crate::comptime::expansion::render_quote_expansion(s, *file, *body, splices);
+            let trimmed = rendered.trim();
+            if s.sources.tree(*file).kind(*body) == NodeKind::Block
+                && trimmed.starts_with('{')
+                && trimmed.ends_with('}')
+            {
+                trimmed[1..trimmed.len() - 1].trim().to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        }
+    }
+}
+
+fn apply_macro_change(
+    s: &mut Session,
+    cx: &mut Cx<'_>,
+    host_file: FileId,
+    declared: &mut Declared,
+    change: &crate::comptime::value::CtValue,
+) {
+    use crate::comptime::value::CtValue;
+    match change {
+        // `Change.none`
+        CtValue::Variant { index: 0, .. } => {}
+        // `Change.add(Code)`
+        CtValue::VariantOf { index: 1, payload, .. } => {
+            let Some(CtValue::Code(code)) = payload.first() else {
+                return;
+            };
+            let src_text = render_macro_code(s, code);
+            if src_text.trim().is_empty() {
+                return;
+            }
+            let host_src = s.sources.get(host_file);
+            let pkg = host_src.package;
+            let forms = s.sources.tree(host_file).forms.clone();
+            let text = Arc::new(dark_lang_common::lexer::source_manager::SourceManager::from_string(
+                format!("<macro:{}>", host_src.text.id()),
+                src_text,
+            ));
+            let lexed = Arc::new(crate::syntax::lex::lex(
+                s.stores.clone(),
+                &text,
+                s.consumer.clone(),
+                s.codes.clone(),
+            ));
+            let (tree, had_err) = crate::syntax::parse(
+                &lexed,
+                crate::syntax::ParseCx {
+                    ops: &s.ops,
+                    words: &s.words,
+                    forms: &forms,
+                    vm: &s.vm,
+                    consumer: s.consumer.clone(),
+                    codes: s.codes.clone(),
+                },
+            );
+            if had_err {
+                return;
+            }
+            let mut syn_scope = declared.scope.clone();
+            syn_scope.add_glob(host_file);
+            let syn_file = s
+                .sources
+                .add_synthetic_macro_file(cx.stages(), pkg, text, lexed, tree, syn_scope);
+            let mut made = Vec::new();
+            let stages = cx.stages();
+            declare::declare_macro_items(
+                &s.sources,
+                &s.common,
+                syn_file,
+                declared,
+                s.consumer.clone(),
+                s.codes.clone(),
+                |entity| {
+                    let id = stages.add_entity();
+                    s.entities.push(id, entity);
+                    made.push(id);
+                    id
+                },
+                &mut |spec| s.resolve_c_import(stages, pkg, spec),
+            );
+            for id in made {
+                cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
+            }
+            s.sources
+                .get(host_file)
+                .set_staging_scope(Some(Arc::new(declared.scope.clone())));
+        }
+        // `Change.many(Slice(Change))`
+        CtValue::VariantOf { index: 13, payload, .. } => {
+            if let Some(CtValue::Array(items)) = payload.first() {
+                for item in items.iter() {
+                    apply_macro_change(s, cx, host_file, declared, item);
+                }
+            }
+        }
+        _ => {}
     }
 }

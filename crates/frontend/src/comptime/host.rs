@@ -749,6 +749,19 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == wk.meta.decl_loc
         || some == wk.meta.decl_doc
         || some == wk.meta.decl_is_public
+        || wk.meta.event_decl.contains(&f)
+        || wk.meta.event_value.contains(&f)
+        || wk.meta.event_type.contains(&f)
+        || wk.meta.event_info.contains(&f)
+        || wk.meta.event_members.contains(&f)
+        || wk.meta.event_sig.contains(&f)
+        || some == wk.meta.event_size
+        || some == wk.meta.event_align
+        || some == wk.meta.member_name
+        || some == wk.meta.member_ident
+        || some == wk.meta.member_type
+        || some == wk.meta.member_span
+        || some == wk.meta.member_offset
         || some == wk.default_can_auto
         || some == wk.default_is_zero
         || some == sk.default_of
@@ -1553,6 +1566,169 @@ pub(crate) fn dispatch_compiler_binding(
             s.entities.get(*e).visibility == crate::units::entity::Visibility::Public,
         ));
     }
+    if m.event_decl.contains(&f) {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.decl expects an event handle".into());
+        };
+        return Ok(CtValue::Decl(*e));
+    }
+    if m.event_value.contains(&f) {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.value expects an event handle".into());
+        };
+        let ent = s.entities.get(*e);
+        return Ok(CtValue::Code(Box::new(super::value::CtCode::Node {
+            file: ent.file,
+            node: ent.node,
+        })));
+    }
+    if m.event_type.contains(&f) {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.type expects an event handle".into());
+        };
+        let ty = s.types.intern(Type::Nominal {
+            entity: *e,
+            args: Box::new([]),
+        });
+        return Ok(CtValue::Type(ty));
+    }
+    if m.event_info.contains(&f) {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.info expects an event handle".into());
+        };
+        let ty = s.types.intern(Type::Nominal {
+            entity: *e,
+            args: Box::new([]),
+        });
+        return match super::run::type_record(s, stages, ty) {
+            Ok(addr) => Ok(CtValue::Ptr(super::value::CtPtr::Vm(addr))),
+            Err(super::run::NoRecord::Wait(key)) => {
+                WAIT_KEY.with(|w| w.set(Some(key)));
+                Err(WAIT_SENTINEL.to_owned())
+            }
+            Err(super::run::NoRecord::Failed(why)) => Err(why),
+        };
+    }
+    if m.event_members.contains(&f) {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.members expects an event handle".into());
+        };
+        let count = match s.entities.header(*e) {
+            Some(crate::types::header::Header::Record(rh)) => rh.fields.len(),
+            Some(crate::types::header::Header::Enum(eh)) => eh.variants.len(),
+            _ => 0,
+        };
+        let items: Vec<CtValue> = (0..count)
+            .map(|i| CtValue::MemberDecl { owner: *e, index: i as u32 })
+            .collect();
+        return Ok(CtValue::Array(items.into()));
+    }
+    if m.event_sig.contains(&f) {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.sig expects an event handle".into());
+        };
+        let Some(crate::types::header::Header::Function(fh)) = s.entities.header(*e) else {
+            return Err("Meta.sig: declaration is not a function".into());
+        };
+        return super::meta::build_signature(s, stages, fh)
+            .map_err(|stop| match stop {
+                super::fold::Stop::Wait(key) => {
+                    WAIT_KEY.with(|w| w.set(Some(key)));
+                    WAIT_SENTINEL.to_owned()
+                }
+                super::fold::Stop::Failed | super::fold::Stop::Generic => {
+                    "Meta.sig: failed to build signature".into()
+                }
+            });
+    }
+    if some == m.event_size || some == m.event_align {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.size/align expects a Sized handle".into());
+        };
+        let ty = s.types.intern(Type::Nominal {
+            entity: *e,
+            args: Box::new([]),
+        });
+        let sizer = crate::types::layout::Sizer::eager(s, stages);
+        let ir = sizer.ir(ty).map_err(|_| "Meta.size/align: type has no layout".to_owned())?;
+        let layout = dark_lang_dil::parser::ir::layout::layout_for(s.rules, s.vm.context(), ir)
+            .ok_or_else(|| "Meta.size/align: layout unavailable".to_owned())?;
+        let val = if some == m.event_size { layout.size } else { layout.align };
+        return Ok(CtValue::Int(i128::from(val)));
+    }
+    if some == m.member_name {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.name expects a MemberDecl".into());
+        };
+        let name_id = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Record(rh)) => rh.fields.get(*index as usize).map(|f| f.name),
+            Some(crate::types::header::Header::Enum(eh)) => eh.variants.get(*index as usize).map(|v| v.name),
+            _ => None,
+        };
+        let name = name_id.map_or("", |id| s.stores.identifiers().get(id));
+        return Ok(CtValue::Bytes(std::sync::Arc::from(name.as_bytes())));
+    }
+    if some == m.member_ident {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.ident expects a MemberDecl".into());
+        };
+        let name_id = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Record(rh)) => rh.fields.get(*index as usize).map(|f| f.name),
+            Some(crate::types::header::Header::Enum(eh)) => eh.variants.get(*index as usize).map(|v| v.name),
+            _ => None,
+        };
+        let id = name_id.unwrap_or_else(|| s.stores.identifiers().intern(""));
+        return Ok(CtValue::Ident(id));
+    }
+    if some == m.member_type {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.type expects a MemberDecl".into());
+        };
+        let ty = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Record(rh)) => rh
+                .fields
+                .get(*index as usize)
+                .map(|f| f.ty)
+                .unwrap_or_else(|| s.types.unit()),
+            Some(crate::types::header::Header::Enum(eh)) => match eh.variants.get(*index as usize) {
+                Some(v) if v.payload.len() == 1 => v.payload[0],
+                Some(v) if v.payload.len() > 1 => s.types.intern(Type::Tuple {
+                    elems: v.payload.clone().into(),
+                    names: Box::new([]),
+                }),
+                _ => s.types.unit(),
+            },
+            _ => s.types.unit(),
+        };
+        return Ok(CtValue::Type(ty));
+    }
+    if some == m.member_span {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.span expects a MemberDecl".into());
+        };
+        let ent = s.entities.get(*owner);
+        let sp = s.sources.tree(ent.file).span(ent.node);
+        let _ = index;
+        return Ok(CtValue::Span { file: ent.file, start: sp.start_index(), end: sp.end_index() });
+    }
+    if some == m.member_offset {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.offset expects a MemberDecl".into());
+        };
+        let ty = s.types.intern(Type::Nominal {
+            entity: *owner,
+            args: Box::new([]),
+        });
+        let sizer = crate::types::layout::Sizer::eager(s, stages);
+        let off = sizer.ir(ty).ok().and_then(|ir| {
+            let offs = dark_lang_dil::parser::ir::layout::bit_offsets_for(s.rules, s.vm.context(), ir)?;
+            offs.get(*index as usize).map(|&b| b / 8)
+        });
+        return Ok(match off {
+            Some(o) => option_some(s, CtValue::Int(i128::from(o))),
+            None => option_none(s),
+        });
+    }
     if some == d.new {
         let [lv, mv] = args else {
             return Err("Diag.new expects (level, msg)".into());
@@ -2158,11 +2334,12 @@ fn parse_code_fragment(
         })));
     }
     let imported_key = stages.key(crate::units::UnitId::File(call_file), crate::units::FileStage::Imported);
-    let Some(call_scope) = stages
-        .reached(imported_key)
-        .then(|| s.sources.get(call_file).scope.get())
-        .flatten()
-    else {
+    let call_scope = if stages.reached(imported_key) {
+        s.sources.get(call_file).scope.get().cloned()
+    } else {
+        s.sources.get(call_file).lookup_scope().map(|sc| (*sc).clone())
+    };
+    let Some(call_scope) = call_scope else {
         WAIT_KEY.with(|w| w.set(Some(imported_key)));
         return Err(WAIT_SENTINEL.to_owned());
     };

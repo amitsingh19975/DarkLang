@@ -827,6 +827,7 @@ Symbol :: struct {
 ///
 /// Applied before the corresponding compilation stage is published. Returning a variant
 /// incompatible with the current event stage is a compile-time error.
+@compiler(Meta.Change)
 Change :: enum.comptime {
     /// Make no modification.
     none,

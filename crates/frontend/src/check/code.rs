@@ -354,7 +354,7 @@ impl<'a> Checker<'a> {
         raw_splices: &[(NodeId, CtValue, Option<TypeId>)],
         macro_name: &str,
     ) -> Result<CheckedQuote, Visit> {
-        let Some(quote_scope) = self.s.sources.get(quote_file).scope.get() else {
+        let Some(quote_scope) = self.s.sources.get(quote_file).lookup_scope() else {
             return Err(Visit::Wait(self.declared_key(quote_file)));
         };
         // the types the caller's typed arguments have: a sibling with no type of its own (`.some(3)` beside an

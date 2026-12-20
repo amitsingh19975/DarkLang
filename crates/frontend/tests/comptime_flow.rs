@@ -1606,3 +1606,83 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
 }
+
+#[test]
+fn declaration_macros_run_on_struct_enum_union_and_fn() {
+    let src = r#"
+use std.core.meta.{Declared, Header, Sized, Change}
+
+addSum :: fn(s: Header(.record)) -> Change {
+    name := s.decl().ident()
+    nFields := s.members().len()
+    return .add(#code {
+        extend #insert(name) {
+            sum :: fn(self) -> i64 = self.x + self.y
+            fieldCount :: fn() -> usize = #insert(nFields)
+        }
+    })
+}
+
+addEnumTag :: fn(e: Header(.variants), val: i64) -> Change {
+    name := e.decl().ident()
+    nVars := e.members().len()
+    return .add(#code {
+        extend #insert(name) {
+            magic :: fn() -> i64 = #insert(val)
+            variantCount :: fn() -> usize = #insert(nVars)
+        }
+    })
+}
+
+addUnionSize :: fn(u: Sized(.record)) -> Change {
+    name := u.decl().ident()
+    sz := u.size()
+    return .add(#code {
+        extend #insert(name) {
+            byteSize :: fn() -> u64 = #insert(sz)
+        }
+    })
+}
+
+addCompanion :: fn(f: Declared(.function)) -> Change {
+    return .add(#code {
+        fnCompanion :: fn() -> i64 = 123
+    })
+}
+
+#[addSum]
+Point :: struct {
+    x: i64,
+    y: i64,
+}
+
+#[addEnumTag(77)]
+Color :: enum {
+    red,
+    green,
+    blue,
+}
+
+#[addUnionSize]
+Bits :: union {
+    i: i64,
+    f: f64,
+}
+
+#[addCompanion]
+dummy :: fn() -> i64 = 0
+
+main :: fn() -> i64 {
+    p := Point.{ x = 10, y = 32 }
+    if p.sum() != 42 { return 1 }
+    if Point.fieldCount() != 2 { return 2 }
+    if Color.magic() != 77 { return 3 }
+    if Color.variantCount() != 3 { return 4 }
+    if Bits.byteSize() != 8 { return 5 }
+    if fnCompanion() != 123 { return 6 }
+    return dummy()
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}

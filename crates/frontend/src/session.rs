@@ -52,6 +52,24 @@ pub struct MetaBindings {
     /// `@compiler(Meta.Tag)`: the type of a tag, `Tag(T)`.
     pub tag_type: Option<EntityId>,
     pub declared: Option<EntityId>,
+    pub header: Option<EntityId>,
+    pub sized: Option<EntityId>,
+    pub checked: Option<EntityId>,
+    pub change: Option<EntityId>,
+    pub member_decl: Option<EntityId>,
+    pub event_decl: Vec<EntityId>,
+    pub event_value: Vec<EntityId>,
+    pub event_type: Vec<EntityId>,
+    pub event_info: Vec<EntityId>,
+    pub event_members: Vec<EntityId>,
+    pub event_sig: Vec<EntityId>,
+    pub event_size: Option<EntityId>,
+    pub event_align: Option<EntityId>,
+    pub member_name: Option<EntityId>,
+    pub member_ident: Option<EntityId>,
+    pub member_type: Option<EntityId>,
+    pub member_span: Option<EntityId>,
+    pub member_offset: Option<EntityId>,
     pub lowered: Option<EntityId>,
     pub missing: Option<EntityId>,
     pub diagnostic: Option<EntityId>,
@@ -940,6 +958,25 @@ impl Session {
             self.bindings.entry(path).or_insert(id);
             return;
         }
+        if matches!(
+            path.as_str(),
+            "Meta.decl" | "Meta.value" | "Meta.type" | "Meta.info" | "Meta.members" | "Meta.sig"
+        ) {
+            let list = match path.as_str() {
+                "Meta.decl" => &mut self.well_known.meta.event_decl,
+                "Meta.value" => &mut self.well_known.meta.event_value,
+                "Meta.type" => &mut self.well_known.meta.event_type,
+                "Meta.info" => &mut self.well_known.meta.event_info,
+                "Meta.members" => &mut self.well_known.meta.event_members,
+                "Meta.sig" => &mut self.well_known.meta.event_sig,
+                _ => unreachable!(),
+            };
+            if !list.contains(&id) {
+                list.push(id);
+            }
+            self.bindings.entry(path).or_insert(id);
+            return;
+        }
         if self.bindings.contains_key(&path) {
             return;
         }
@@ -1311,6 +1348,18 @@ impl Session {
             "Target.define" => self.well_known.target_define = Some(id),
             "Meta.Package" => self.well_known.meta.package = Some(id),
             "Meta.Declared" => self.well_known.meta.declared = Some(id),
+            "Meta.Header" => self.well_known.meta.header = Some(id),
+            "Meta.Sized" => self.well_known.meta.sized = Some(id),
+            "Meta.Checked" => self.well_known.meta.checked = Some(id),
+            "Meta.Change" => self.well_known.meta.change = Some(id),
+            "Meta.MemberDecl" => self.well_known.meta.member_decl = Some(id),
+            "Meta.size" => self.well_known.meta.event_size = Some(id),
+            "Meta.align" => self.well_known.meta.event_align = Some(id),
+            "Meta.MemberDecl.name" => self.well_known.meta.member_name = Some(id),
+            "Meta.MemberDecl.ident" => self.well_known.meta.member_ident = Some(id),
+            "Meta.MemberDecl.type" => self.well_known.meta.member_type = Some(id),
+            "Meta.MemberDecl.span" => self.well_known.meta.member_span = Some(id),
+            "Meta.MemberDecl.offset" => self.well_known.meta.member_offset = Some(id),
             "Meta.Lowered" => self.well_known.meta.lowered = Some(id),
             "Meta.Missing" => self.well_known.meta.missing = Some(id),
             "Meta.Diagnostic" => self.well_known.meta.diagnostic = Some(id),

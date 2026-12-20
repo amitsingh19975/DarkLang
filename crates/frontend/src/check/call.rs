@@ -1345,7 +1345,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             seen.push(f);
-            let Some(scope) = s.sources.get(f).scope.get() else {
+            let Some(scope) = s.sources.get(f).lookup_scope() else {
                 return Err(Visit::Wait(self.declared_key(f)));
             };
             if !scope.may_have_ext_member(name) {
@@ -1402,18 +1402,24 @@ impl<'a> Checker<'a> {
         }
         let mut found = SmallVec::new();
         let mut seen: SmallVec<[FileId; 4]> = SmallVec::new();
+        let mut all_final = true;
         for f in files {
             if seen.contains(&f) {
                 continue;
             }
             seen.push(f);
-            let Some(scope) = s.sources.get(f).scope.get() else {
+            let Some(scope) = s.sources.get(f).lookup_scope() else {
                 return Err(Visit::Wait(self.declared_key(f)));
             };
+            if !scope.is_final() {
+                all_final = false;
+            }
             if !scope.may_have_ext_member(name) {
                 continue;
             }
-            if let Some(mod_hit) = self.caches.module_methods.get(&(f, ty, name)) {
+            if scope.is_final()
+                && let Some(mod_hit) = self.caches.module_methods.get(&(f, ty, name))
+            {
                 found.extend(mod_hit.iter().cloned());
                 continue;
             }
@@ -1489,9 +1495,11 @@ impl<'a> Checker<'a> {
                 );
             }
             found.extend(mod_found.iter().cloned());
-            self.caches.module_methods.insert((f, ty, name), mod_found);
+            if scope.is_final() {
+                self.caches.module_methods.insert((f, ty, name), mod_found);
+            }
         }
-        if extra_files.is_empty() {
+        if extra_files.is_empty() && all_final {
             self.caches.methods.insert(key, found.clone());
         }
         Ok(found)

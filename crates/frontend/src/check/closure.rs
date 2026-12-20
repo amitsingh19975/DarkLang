@@ -1514,7 +1514,7 @@ impl<'a> Checker<'a> {
             files.push(s.entities.get(*entity).file);
         }
         for f in files {
-            let Some(scope) = s.sources.get(f).scope.get() else {
+            let Some(scope) = s.sources.get(f).lookup_scope() else {
                 continue;
             };
             if !scope.may_have_ext_member(name) {

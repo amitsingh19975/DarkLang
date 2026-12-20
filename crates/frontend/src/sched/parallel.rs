@@ -585,6 +585,11 @@ impl ParallelDriver for Session {
                     for (_, id) in &mut declared.bindings {
                         *id = EntityId::new(id.value() + base);
                     }
+                    if let Some(pending) = declared.pending.as_mut() {
+                        for (subject, _, _) in &mut pending.macros {
+                            *subject = EntityId::new(subject.value() + base);
+                        }
+                    }
                 }
                 for id in made {
                     cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
@@ -594,6 +599,11 @@ impl ParallelDriver for Session {
                     unreachable!("DeclarePhase1 commit on non-Declare task");
                 };
                 if declared.pending.is_some() {
+                    if self.workspace.trusted.contains(&self.sources.get(file).package) {
+                        for (path, id) in std::mem::take(&mut declared.bindings) {
+                            self.register_binding(path, id);
+                        }
+                    }
                     self.sources
                         .get(file)
                         .set_staging_scope(Some(Arc::new(declared.scope.clone())));
@@ -1022,7 +1032,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         for &p in &s.workspace.trusted {
             for f in s.sources.files_of(p) {
                 let key = stages.key(UnitId::File(f), FileStage::Declared);
-                if stages.status(key) == (false, false) {
+                if stages.status(key) == (false, false) && s.sources.get(f).lookup_scope().is_none() {
                     wait.push(key);
                 }
             }
