@@ -532,7 +532,7 @@ main :: fn() -> i64 {
     assert!(run_main(oob_vec2).is_err(), "Vec2[2] must be rejected at compile time (u1)");
 
     let oob_vec3 = r#"
-use std.core.geom.{ Vec3 }
+use std.core.geom.{ Vec3, Mat }
 main :: fn() -> i64 {
     v := Vec3.new(1.0, 2.0, 3.0)
     _ = v[3]
@@ -575,7 +575,7 @@ main :: fn() -> i64 {
 #[test]
 fn has_op_and_operator_traits() {
     let src = r#"
-use std.core.geom.{ Vec3 }
+use std.core.geom.{ Vec3, Mat }
 
 Point :: struct {
     x: i64,
@@ -629,6 +629,8 @@ main :: fn() -> i64 {
     assert(!hasOp(Vec3(f32), %))
     assert(hasOp(Vec3(f32), [], u2 within 0..=2))
     assert(!hasOp(Vec3(f32), [], bool))
+    assert(hasOp(Mat(f32, 2, 3), *, Mat(f32, 3, 2)))
+    assert(!hasOp(Mat(f32, 2, 3), *, Mat(f32, 2, 2)))
 
     // Operator traits (like PartialEq)
     assert(Add(i32))

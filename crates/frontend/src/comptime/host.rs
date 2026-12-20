@@ -2821,6 +2821,7 @@ fn parse_code_fragment(
             ops: &s.ops,
             words: &s.words,
             forms: &forms,
+            import_groups: &[],
             vm: &s.vm,
             consumer: silent,
             codes: s.codes.clone(),

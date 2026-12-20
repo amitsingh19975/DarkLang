@@ -484,7 +484,7 @@ extend TensorView($T, [$D0, $D1, $D2]): RangeIndex {
     sliceRange :: fn(in self, start: usize, end: usize) -> TensorView(T, [DYN, D1, D2]) = self.subview(start, end)
 }
 
-extend TensorView($T, $Dims): PartialEq, Eq where PartialEq(T) {
+extend TensorView($T, $Dims): PartialEq where PartialEq(T) {
     @inline
     eq :: fn(in self, other: in Self) -> bool {
         R :: Dims.len()
@@ -496,6 +496,8 @@ extend TensorView($T, $Dims): PartialEq, Eq where PartialEq(T) {
         return self.asSlice() == other.asSlice()
     }
 }
+
+extend TensorView($T, $Dims): Eq where Eq(T) {}
 
 extend Slice($T) {
     /// Views this 1D [`Slice`] as a zero-copy 1D [`TensorView`] (`TensorView(T, [-1])`).

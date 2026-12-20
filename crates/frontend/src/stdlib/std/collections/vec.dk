@@ -622,11 +622,13 @@ extend Vec($T): View(Slice(T)) {
 }
 
 /// Element-wise structural equality for [`Vec`].
-extend Vec($T): PartialEq, Eq where PartialEq(T) {
+extend Vec($T): PartialEq where PartialEq(T) {
     /// Returns `true` when `self` and [`other`] have the same length and equal elements.
     @inline
     eq :: fn(in self, other: in Self) -> bool = self.asSlice() == other.asSlice()
 }
+
+extend Vec($T): Eq where Eq(T) {}
 
 /// Cross-type equality between [`Vec`] and `Slice` (`vec == slice` and `slice == vec`).
 extend Vec($T): PartialEq(Slice(T)) where PartialEq(T) {

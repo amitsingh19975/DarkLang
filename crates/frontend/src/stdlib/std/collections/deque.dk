@@ -434,7 +434,7 @@ extend Deque($T): Shaped {
 }
 
 /// Element-wise structural equality for [`Deque`].
-extend Deque($T): PartialEq, Eq where PartialEq(T) {
+extend Deque($T): PartialEq where PartialEq(T) {
     /// Returns `true` when `self` and [`other`] have the same length and equal elements in logical order.
     eq :: fn(in self, other: in Self) -> bool {
         if self.len != other.len {
@@ -481,6 +481,8 @@ extend Deque($T): PartialEq(Slice(T)) where PartialEq(T) {
         return slices.1 == unsafe { other.sliceUnchecked(firstLen, self.len) }
     }
 }
+
+extend Deque($T): Eq where Eq(T) {}
 
 /// Deep copy of [`Deque`] into a freshly allocated contiguous ring buffer.
 extend Deque($T): Clone where Clone(T) {

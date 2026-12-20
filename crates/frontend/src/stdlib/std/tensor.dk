@@ -163,7 +163,8 @@ extend Tensor($T, $Dims) {
         bytes := if nbytes == 0 {
             Slice(u8).empty()
         } else {
-            match alloc.alloc(nbytes, Align.of(T), #loc) {
+            layout := Self.tensorAllocLayout(nbytes)
+            match alloc.alloc(layout.0, layout.1, #loc) {
                 .some(b) => b,
                 .none => panic("Tensor allocation failed (out of memory)"),
             }

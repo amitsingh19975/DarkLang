@@ -48,12 +48,13 @@ pub(super) fn dil_gen_unsigned_mask(const_binders: &[(u16, CtValue)]) -> Option<
     }
 }
 
-/// Returns `true` if `ty` is an unsigned scalar integer (`u8`..`u64`, `usize`).
+/// Returns `true` if `ty` is an unsigned scalar integer (`u8`..`u64`, `usize`, or a `within` of one).
 pub(super) fn is_unsigned_int(s: &Session, ty: TypeId) -> bool {
-    matches!(
-        s.types.get(ty),
-        Type::Int { signed: false, lanes: 1, .. } | Type::Index { .. }
-    )
+    match *s.types.get(ty) {
+        Type::Int { signed: false, lanes: 1, .. } | Type::Index { signed: false } => true,
+        Type::Within { base, .. } => is_unsigned_int(s, base),
+        _ => false,
+    }
 }
 
 /// One generic parameter slot of a DIL-generic function or generic extension method:
@@ -358,7 +359,8 @@ fn collect_param_usages(
                 let Some(Ok(callee_core)) = s.cores.get(callee) else {
                     continue;
                 };
-                let callee_usages = param_usages(s, callee_core, *callee);
+                let mut callee_usages: SmallVec<[(u16, ParamUsage); 4]> = SmallVec::new();
+                collect_param_usages(s, callee_core, *callee, &mut callee_usages, visited);
                 if callee_usages.is_empty() {
                     continue;
                 }
@@ -369,7 +371,7 @@ fn collect_param_usages(
                         && let Some((_, cu)) = callee_usages.iter().find(|&&(i, _)| i == ci)
                         && let Arg::Value(v) = a
                         && let Type::Param { owner: fo, index: fi } = *s.types.get(core.node(*v).ty)
-                        && fo == f
+                        && fo == expected_owner
                     {
                         record_usage(out, fi, *cu);
                     }

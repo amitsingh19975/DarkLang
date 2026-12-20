@@ -82,6 +82,7 @@ pub fn highlight_lines(source_text: &str) -> Vec<Vec<(usize, usize, HighlightKin
             ops: &ops,
             words: &words,
             forms: &forms,
+            import_groups: &[],
             vm: &vm,
             consumer,
             codes,

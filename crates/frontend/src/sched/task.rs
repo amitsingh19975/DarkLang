@@ -98,8 +98,12 @@ pub struct ParseTask {
 impl ParseTask {
     /// The forms this file is parsed with, or the files to wait for. Group 0 is the trusted packages' (kept for the
     /// session, for the files that import no syntax), group `i + 1` the file's `i`-th syntax import.
-    /// Returns `(forms, cacheable)` where `cacheable` is true when `forms` is the shared trusted-only table.
-    pub(crate) fn forms_readonly(&self, s: &Session, stages: &crate::units::Stages) -> Result<(Arc<Forms>, bool), Step> {
+    /// Returns `(forms, import_groups, cacheable)` where `cacheable` is true when `forms` is the shared trusted-only table.
+    pub(crate) fn forms_readonly(
+        &self,
+        s: &Session,
+        stages: &crate::units::Stages,
+    ) -> Result<(Arc<Forms>, SmallVec<[(usize, Option<u8>); 4]>, bool), Step> {
         let file = s.sources.get(self.file);
         let trusted = &s.workspace.trusted;
         // a trusted package sees only the trusted packages listed before it
@@ -114,7 +118,7 @@ impl ParseTask {
             && syntax_pos.is_none()
             && let Some(forms) = &s.forms
         {
-            return Ok((forms.clone(), false));
+            return Ok((forms.clone(), SmallVec::new(), false));
         }
 
         // which trusted files export syntax is read from their tokens: they are lexed first.
@@ -188,26 +192,38 @@ impl ParseTask {
             return Err(Step::Wait(wait));
         }
 
-        // Fast path: single non-namespaced syntax import with no implicit trusted forms (e.g. every `core/*.dk`
-        // file with `use.syntax .syntax`): compile the syntax file's forms once per session and reuse them.
+        // Fast path 1: single non-namespaced syntax import with no implicit trusted forms (e.g. every `core/*.dk`
+        // file with `use.syntax .syntax`): share one `Arc<Forms>` with zero cloning and pass `import_groups` out-of-band.
         if implicit.is_empty()
             && imports.len() == 1
             && !imports[0].namespaced
             && let [Some(target_file)] = &targets[..]
         {
             let target_sf = s.sources.get(*target_file);
-            let mut forms = target_sf
-                .exported_forms_g1
-                .get_or_init(|| {
-                    let mut f = Forms::default();
-                    if let (Some(tree), Some(tokens)) = (target_sf.tree.get(), target_sf.lexed.get()) {
-                        f.add_file(*target_file, tree, tokens, 1, false);
-                    }
-                    f
-                })
-                .clone();
-            forms.set_imports(vec![(imports[0].at, Some(1))]);
-            return Ok((Arc::new(forms), false));
+            let forms = Arc::clone(target_sf.exported_forms_g1.get_or_init(|| {
+                let mut f = Forms::default();
+                if let (Some(tree), Some(tokens)) = (target_sf.tree.get(), target_sf.lexed.get()) {
+                    f.add_file(*target_file, tree, tokens, 1, false);
+                }
+                Arc::new(f)
+            }));
+            return Ok((forms, smallvec::smallvec![(imports[0].at, Some(1))], false));
+        }
+
+        // Fast path 2: no explicit `use.syntax` imports and a single implicit syntax file (e.g. all 80+ non-core
+        // `std/*.dk` files sharing `core/syntax.dk` as group 0): share one `Arc<Forms>` with zero rebuild/clone.
+        if imports.is_empty() && implicit.len() == 1 {
+            let target_file = implicit[0];
+            let target_sf = s.sources.get(target_file);
+            let forms = Arc::clone(target_sf.exported_forms_g0.get_or_init(|| {
+                let mut f = Forms::default();
+                if let (Some(tree), Some(tokens)) = (target_sf.tree.get(), target_sf.lexed.get()) {
+                    f.add_file(target_file, tree, tokens, 0, false);
+                }
+                Arc::new(f)
+            }));
+            let cacheable = upto == trusted.len() && syntax_pos.is_none();
+            return Ok((forms, SmallVec::new(), cacheable));
         }
 
         let mut forms = Forms::default();
@@ -221,7 +237,7 @@ impl ParseTask {
         for &f in &implicit {
             add(&mut forms, f, 0, false);
         }
-        let mut groups = Vec::with_capacity(imports.len());
+        let mut groups: SmallVec<[(usize, Option<u8>); 4]> = SmallVec::with_capacity(imports.len());
         for (i, (import, target)) in imports.iter().zip(&targets).enumerate() {
             let group = (i + 1).min(MAX_GROUP as usize) as u8;
             if let Some(f) = *target {
@@ -229,18 +245,17 @@ impl ParseTask {
             }
             groups.push((import.at, target.map(|_| group)));
         }
-        forms.set_imports(groups);
         let forms = Arc::new(forms);
         let cacheable = imports.is_empty() && upto == trusted.len() && syntax_pos.is_none();
-        Ok((forms, cacheable))
+        Ok((forms, groups, cacheable))
     }
 
-    fn forms(&self, s: &mut Session, cx: &mut Cx<'_>) -> Result<Arc<Forms>, Step> {
-        let (forms, cacheable) = self.forms_readonly(s, cx.stages())?;
+    fn forms(&self, s: &mut Session, cx: &mut Cx<'_>) -> Result<(Arc<Forms>, SmallVec<[(usize, Option<u8>); 4]>), Step> {
+        let (forms, groups, cacheable) = self.forms_readonly(s, cx.stages())?;
         if cacheable {
             s.forms = Some(forms.clone());
         }
-        Ok(forms)
+        Ok((forms, groups))
     }
 
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
@@ -251,8 +266,8 @@ impl ParseTask {
             Need::Wait => return Step::wait(lexed),
             Need::Failed => return Step::Fail,
         }
-        let forms = match self.forms(s, cx) {
-            Ok(forms) => forms,
+        let (forms, import_groups) = match self.forms(s, cx) {
+            Ok(res) => res,
             Err(wait) => return wait,
         };
         let file = s.sources.get(self.file);
@@ -261,6 +276,7 @@ impl ParseTask {
             ops: &s.ops,
             words: &s.words,
             forms: &forms,
+            import_groups: &import_groups,
             vm: &s.vm,
             consumer: s.consumer.clone(),
             codes: s.codes.clone(),
@@ -1986,6 +2002,7 @@ fn apply_macro_change(
                     ops: &s.ops,
                     words: &s.words,
                     forms: &forms,
+                    import_groups: &[],
                     vm: &s.vm,
                     consumer: s.consumer.clone(),
                     codes: s.codes.clone(),

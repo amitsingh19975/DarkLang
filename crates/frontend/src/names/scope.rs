@@ -49,6 +49,8 @@ pub struct Scope {
     drop_members: SmallVec<[(EntityId, EntityId, IdentifierId, bool); 2]>,
     /// 64-bit Bloom mask over all member `IdentifierId`s across `extensions`, skipping modules without `name` in 1 op.
     ext_bloom: u64,
+    /// O(1) index from member `IdentifierId` -> indices into `extensions` declaring that member.
+    ext_by_member: FastMap<IdentifierId, SmallVec<[u32; 2]>>,
     /// True if this file has a `use @compiler(builtin)` import (so `is_builtin_path` is O(1) false in normal files).
     has_builtin: bool,
 }
@@ -127,6 +129,15 @@ impl Scope {
         &self.extensions
     }
 
+    /// O(1) lookup of indices into `self.extensions()` that declare a member named `name`.
+    #[inline]
+    pub fn ext_indices_for_member(&self, name: IdentifierId) -> &[u32] {
+        if self.ext_bloom & name_bloom_bit(name) == 0 {
+            return &[];
+        }
+        self.ext_by_member.get(&name).map_or(&[], |v| v.as_slice())
+    }
+
     #[inline]
     pub fn drop_members(&self) -> &[(EntityId, EntityId, IdentifierId, bool)] {
         &self.drop_members
@@ -142,8 +153,13 @@ impl Scope {
     }
 
     pub(crate) fn add_extension(&mut self, ext: EntityId, members: SmallVec<[(IdentifierId, EntityId); 4]>) {
+        let idx = self.extensions.len() as u32;
         for &(name, _) in &members {
             self.ext_bloom |= name_bloom_bit(name);
+            let slot = self.ext_by_member.entry(name).or_default();
+            if slot.last() != Some(&idx) {
+                slot.push(idx);
+            }
         }
         self.extensions.push((ext, members));
     }

@@ -631,6 +631,14 @@ impl DerefStep {
 #[derive(Default)]
 pub struct TraitCache {
     pub satisfies: dark_lang_adt::map::ConcurrentMap<(crate::ids::FileId, EntityId, TypeId), bool>,
+    pub satisfies_args: dark_lang_adt::map::ConcurrentMap<
+        (crate::ids::FileId, EntityId, TypeId, smallvec::SmallVec<[CtValue; 2]>),
+        bool,
+    >,
+    pub has_op: dark_lang_adt::map::ConcurrentMap<
+        (crate::ids::FileId, IdentifierId, OpFixity, smallvec::SmallVec<[TypeId; 2]>),
+        bool,
+    >,
     pub ext_where: dark_lang_adt::map::ConcurrentMap<(crate::ids::FileId, EntityId, TypeId), bool>,
     pub inferred_assocs: dark_lang_adt::map::ConcurrentMap<(crate::ids::FileId, TypeId, IdentifierId), Option<CtValue>>,
     pub ext_members: dark_lang_adt::map::ConcurrentMap<
@@ -1027,15 +1035,21 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
             }
             seen.push(file);
             let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
-            if let Some(n) = name
-                && !scope.may_have_ext_member(n)
-            {
-                continue;
-            }
-            for (ext, members) in scope.extensions() {
-                if name.is_some_and(|n| !members.iter().any(|&(m, _)| m == n)) {
+            let exts = scope.extensions();
+            let mut indexed_storage: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
+            let use_index = if let Some(n) = name {
+                let idxs = scope.ext_indices_for_member(n);
+                if idxs.is_empty() {
                     continue;
                 }
+                indexed_storage.extend(idxs.iter().map(|&i| i as usize));
+                true
+            } else {
+                false
+            };
+            let count = if use_index { indexed_storage.len() } else { exts.len() };
+            for pos in 0..count {
+                let (ext, members) = &exts[if use_index { indexed_storage[pos] } else { pos }];
                 let header = match f.header(*ext) {
                     Ok(h) => h,
                     Err(_) if name.is_none() => continue,
@@ -2980,9 +2994,9 @@ pub fn satisfies_trait(f: &mut Folder<'_>, from: crate::ids::FileId, tr: EntityI
 }
 
 thread_local! {
-    /// Thread-local active `(tr, t)` trait-satisfaction stack. Survives `Folder` <-> comptime VM
+    /// Thread-local active `(tr, t, trait_args)` trait-satisfaction stack. Survives `Folder` <-> comptime VM
     /// re-entry (`host::dispatch_compiler_binding` creates a fresh `Folder` for `satisfies(...)`).
-    static ACTIVE_TRAIT_CHECKS: std::cell::RefCell<Vec<(EntityId, TypeId)>> =
+    static ACTIVE_TRAIT_CHECKS: std::cell::RefCell<Vec<(EntityId, TypeId, smallvec::SmallVec<[CtValue; 2]>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -3011,45 +3025,55 @@ pub fn satisfies_trait_args(
         return Ok(false);
     }
     let is_auto_thread = Some(tr) == f.s.well_known.send_trait || Some(tr) == f.s.well_known.sync_trait;
-    let cacheable = trait_args.is_empty() && !f.s.types.is_open(t) && f.assoc_overrides.is_empty();
+    let args_closed = trait_args.iter().all(|a| !matches!(a, CtValue::Type(ty) if f.s.types.is_open(*ty)));
+    let cacheable = !f.s.types.is_open(t) && args_closed && f.assoc_overrides.is_empty();
+    let args_key: Option<smallvec::SmallVec<[CtValue; 2]>> =
+        if !trait_args.is_empty() { Some(trait_args.iter().cloned().collect()) } else { None };
     if cacheable {
-        if let Some(caches) = f.caches.as_deref()
-            && let Some(&known) = caches.satisfies.get(&(from, tr, t))
-        {
-            return Ok(known);
-        }
-        if let Some(known) = f.s.trait_cache.satisfies.get(&(from, tr, t)).map(|v| *v) {
-            if let Some(caches) = f.caches.as_deref_mut() {
-                caches.satisfies.insert((from, tr, t), known);
+        if let Some(ref ak) = args_key {
+            if let Some(known) = f.s.trait_cache.satisfies_args.get(&(from, tr, t, ak.clone())).map(|v| *v) {
+                return Ok(known);
             }
-            return Ok(known);
+        } else {
+            if let Some(caches) = f.caches.as_deref()
+                && let Some(&known) = caches.satisfies.get(&(from, tr, t))
+            {
+                return Ok(known);
+            }
+            if let Some(known) = f.s.trait_cache.satisfies.get(&(from, tr, t)).map(|v| *v) {
+                if let Some(caches) = f.caches.as_deref_mut() {
+                    caches.satisfies.insert((from, tr, t), known);
+                }
+                return Ok(known);
+            }
         }
     }
-    if trait_args.is_empty() {
-        let cyclic = ACTIVE_TRAIT_CHECKS.with(|stack| stack.borrow().contains(&(tr, t)));
-        if cyclic {
-            f.cycle_hit = true;
-            return Ok(is_auto_thread);
-        }
-        ACTIVE_TRAIT_CHECKS.with(|stack| stack.borrow_mut().push((tr, t)));
+    let cycle_key = (tr, t, args_key.clone().unwrap_or_default());
+    let cyclic = ACTIVE_TRAIT_CHECKS.with(|stack| stack.borrow().contains(&cycle_key));
+    if cyclic {
+        f.cycle_hit = true;
+        return Ok(is_auto_thread);
     }
+    ACTIVE_TRAIT_CHECKS.with(|stack| stack.borrow_mut().push(cycle_key));
     let prev_cycle_hit = f.cycle_hit;
     f.cycle_hit = false;
     let res = satisfies_trait_inner(f, from, tr, trait_args, t);
-    if trait_args.is_empty() {
-        ACTIVE_TRAIT_CHECKS.with(|stack| {
-            stack.borrow_mut().pop();
-        });
-    }
+    ACTIVE_TRAIT_CHECKS.with(|stack| {
+        stack.borrow_mut().pop();
+    });
     let hit = f.cycle_hit;
     f.cycle_hit |= prev_cycle_hit;
     if cacheable
         && let Ok(val) = res
         && (val || !hit)
     {
-        f.s.trait_cache.satisfies.insert((from, tr, t), val);
-        if let Some(caches) = f.caches.as_deref_mut() {
-            caches.satisfies.insert((from, tr, t), val);
+        if let Some(ak) = args_key {
+            f.s.trait_cache.satisfies_args.insert((from, tr, t, ak), val);
+        } else {
+            f.s.trait_cache.satisfies.insert((from, tr, t), val);
+            if let Some(caches) = f.caches.as_deref_mut() {
+                caches.satisfies.insert((from, tr, t), val);
+            }
         }
     }
     res
@@ -5022,7 +5046,7 @@ pub fn concrete_ext_target(
 }
 
 /// Fixity of an operator queried by `hasOp` or a trait operator requirement.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum OpFixity {
     Infix,
     Prefix,
@@ -5067,6 +5091,30 @@ pub fn has_operator(
     if operands.is_empty() {
         return Ok(false);
     }
+    let cacheable = f.assoc_overrides.is_empty() && operands.iter().all(|&ty| !f.s.types.is_open(ty));
+    let cache_key = if cacheable {
+        let key = (from, op_name, fixity, operands.iter().copied().collect::<smallvec::SmallVec<[TypeId; 2]>>());
+        if let Some(known) = f.s.trait_cache.has_op.get(&key).map(|v| *v) {
+            return Ok(known);
+        }
+        Some(key)
+    } else {
+        None
+    };
+    let res = has_operator_inner(f, from, op_name, fixity, operands)?;
+    if let Some(key) = cache_key {
+        f.s.trait_cache.has_op.insert(key, res);
+    }
+    Ok(res)
+}
+
+fn has_operator_inner(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    op_name: IdentifierId,
+    fixity: OpFixity,
+    operands: &[TypeId],
+) -> Result<bool, Stop> {
     let s = f.s;
     let mut checked: smallvec::SmallVec<[EntityId; 8]> = smallvec::SmallVec::new();
 
@@ -5077,9 +5125,10 @@ pub fn has_operator(
         }
         let members = members_of(f, from, op_ty, Some(op_name))?;
         for (m, ext_args) in members {
-            if !checked.contains(&m) {
-                checked.push(m);
+            if checked.contains(&m) {
+                continue;
             }
+            checked.push(m);
             if op_candidate_matches(f, from, m, &ext_args, fixity, operands)? {
                 return Ok(true);
             }
@@ -5134,6 +5183,13 @@ fn op_candidate_matches(
     let Header::Function(h) = f.header(e)? else {
         return Ok(false);
     };
+    let has_variadic = h.params.iter().any(|p| p.variadic.is_some());
+    if !has_variadic && h.params.len() != operands.len() {
+        return Ok(false);
+    }
+    if has_variadic && operands.len() < h.params.len().saturating_sub(1) {
+        return Ok(false);
+    }
     let h_params: smallvec::SmallVec<
         [(
             IdentifierId,
@@ -5148,15 +5204,14 @@ fn op_candidate_matches(
         .iter()
         .map(|p| (p.name, p.ty, p.variadic, p.binder, p.bound, p.bound_args.clone()))
         .collect();
+    let h_nested: smallvec::SmallVec<[(u16, IdentifierId); 4]> = h
+        .nested_binders
+        .iter()
+        .enumerate()
+        .map(|(k, b)| (super::header::NESTED_BINDERS + k as u16, *b))
+        .collect();
     let h_where = h.where_.clone();
     let ext = s.entities.get(e).owner;
-    let has_variadic = h_params.iter().any(|p| p.2.is_some());
-    if !has_variadic && h_params.len() != operands.len() {
-        return Ok(false);
-    }
-    if has_variadic && operands.len() < h_params.len().saturating_sub(1) {
-        return Ok(false);
-    }
 
     let decl_file = s.entities.get(e).file;
     let mut env = match ext {
@@ -5235,11 +5290,18 @@ fn op_candidate_matches(
                 }
             }
             _ if s.types.has_param(pty) => {
-                // Unify structural generic param (e.g. `Mat(T, C, $K)`).
-                let mut ubinds: smallvec::SmallVec<[Option<CtValue>; 4]> = binders
-                    .iter()
-                    .map(|b| b.map(CtValue::Type))
-                    .collect();
+                // Unify structural generic param (e.g. `Mat(T, C, $K)` with nested binders >= NESTED_BINDERS).
+                let need_len = if h_nested.is_empty() {
+                    binders.len()
+                } else {
+                    (super::header::NESTED_BINDERS as usize) + h_nested.len()
+                };
+                let mut ubinds: Vec<Option<CtValue>> = vec![None; need_len];
+                for (j, b) in binders.iter().enumerate() {
+                    if let Some(t) = *b {
+                        ubinds[j] = Some(CtValue::Type(t));
+                    }
+                }
                 for &(ci, ref cv) in &const_binders {
                     if (ci as usize) < ubinds.len() {
                         ubinds[ci as usize] = Some(cv.clone());
@@ -5253,10 +5315,15 @@ fn op_candidate_matches(
                         && j < binders.len()
                     {
                         binders[j] = Some(t);
-                    } else if let Some(v) = slot
-                        && !const_binders.iter().any(|&(ci, _)| ci == j as u16)
-                    {
-                        const_binders.push((j as u16, v));
+                    } else if let Some(v) = slot {
+                        if let Some(existing) = const_binders.iter_mut().find(|(ci, _)| *ci == j as u16) {
+                            existing.1 = v.clone();
+                        } else {
+                            const_binders.push((j as u16, v.clone()));
+                        }
+                        if let Some(&(_, nb_name)) = h_nested.iter().find(|&&(ni, _)| ni as usize == j) {
+                            env.bind(nb_name, v);
+                        }
                     }
                 }
             }
@@ -5292,16 +5359,16 @@ fn op_candidate_matches(
         }
     }
 
-    // Check `where` clauses (e.g. `where PartialEq(T) && !primitiveEq(T)`).
+    // Check `where` clauses (e.g. `where PartialEq(T) && !primitiveEq(T)` or `T == A | B`).
     if !h_where.is_empty() {
         let prev_cs = f.call_site_file;
         f.call_site_file = Some(from);
         let saved = f.problems.len();
         let mut all_ok = true;
         for w in h_where {
-            match f.fold_constant(&env, w) {
-                Ok(CtValue::Bool(true)) => {}
-                Ok(CtValue::Bool(false)) => {
+            match eval_where_node(f, from, &env, w) {
+                Ok(true) => {}
+                Ok(false) => {
                     all_ok = false;
                     break;
                 }

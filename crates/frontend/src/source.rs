@@ -25,9 +25,12 @@ pub struct SourceFile {
     pub(crate) staging_scope: RwLock<Option<Arc<Scope>>>,
     /// Cached transitive `visible_modules` closure once this file and all reachable scopes are declared.
     pub(crate) visible_modules_cache: OnceLock<Box<[FileId]>>,
+    /// Cached compiled `Forms` exported by this file for `(group=0, namespaced=false)` (reused by all files with
+    /// this file as their sole implicit syntax provider, e.g. 80+ non-core `std/*.dk` files).
+    pub(crate) exported_forms_g0: OnceLock<Arc<crate::syntax::forms::Forms>>,
     /// Cached compiled `Forms` exported by this file for `(group=1, namespaced=false)` (reused by all files importing
-    /// this syntax module via `use.syntax .syntax`, e.g. 15 `core/*.dk` files importing `core/syntax.dk`).
-    pub(crate) exported_forms_g1: OnceLock<crate::syntax::forms::Forms>,
+    /// this syntax module via `use.syntax .syntax`, e.g. `core/*.dk` files importing `core/syntax.dk`).
+    pub(crate) exported_forms_g1: OnceLock<Arc<crate::syntax::forms::Forms>>,
     /// What a scan of its tokens found, once they are lexed: whether it exports syntax, and its syntax imports.
     scan: OnceLock<Scan>,
 }
@@ -252,6 +255,7 @@ impl Sources {
             scope: OnceLock::new(),
             staging_scope: RwLock::new(None),
             visible_modules_cache: OnceLock::new(),
+            exported_forms_g0: OnceLock::new(),
             exported_forms_g1: OnceLock::new(),
             scan: OnceLock::new(),
         });
@@ -308,6 +312,7 @@ impl Sources {
             scope: scope_cell,
             staging_scope: RwLock::new(None),
             visible_modules_cache: OnceLock::new(),
+            exported_forms_g0: OnceLock::new(),
             exported_forms_g1: OnceLock::new(),
             scan: OnceLock::new(),
         });
@@ -344,6 +349,7 @@ impl Sources {
             scope: scope_cell,
             staging_scope: RwLock::new(None),
             visible_modules_cache: OnceLock::new(),
+            exported_forms_g0: OnceLock::new(),
             exported_forms_g1: OnceLock::new(),
             scan: OnceLock::new(),
         });

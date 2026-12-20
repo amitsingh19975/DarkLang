@@ -64,6 +64,9 @@ pub struct WorkerScratch {
     seeded_type_names: usize,
     seeded_ops: usize,
     seeded_module_methods: usize,
+    merged_type_names: usize,
+    merged_ops: usize,
+    merged_module_methods: usize,
     walk_pool: Vec<Walk>,
     /// Reusable working `Side` buffer for a `CheckTask` inside this worker (avoiding per-function heap allocs).
     side_buf: Side,
@@ -83,6 +86,9 @@ impl Default for WorkerScratch {
             seeded_type_names: 0,
             seeded_ops: 0,
             seeded_module_methods: 0,
+            merged_type_names: 0,
+            merged_ops: 0,
+            merged_module_methods: 0,
             walk_pool: Vec::new(),
             side_buf: Side::slice(0, 0),
             headers: Vec::new(),
@@ -412,24 +418,34 @@ impl ParallelDriver for Session {
         std::mem::take(&mut self.parallel_scratches)
     }
 
-    fn put_scratches(&mut self, scratches: Vec<WorkerScratch>) {
+    fn put_scratches(&mut self, mut scratches: Vec<WorkerScratch>) {
         // Merge hot read-only resolution caches discovered by workers back into `self.check_caches`
         // so sibling workers in subsequent waves reuse them instead of re-resolving stdlib methods/ops.
-        for s in &scratches {
-            for (&k, v) in &s.caches.resolved_ops {
-                self.check_caches
-                    .resolved_ops
-                    .entry(k)
-                    .or_insert_with(|| v.clone());
+        // Skip maps that didn't grow since the worker's last sync/merge to avoid O(Waves * Workers * N) scans.
+        for s in &mut scratches {
+            if s.caches.resolved_ops.len() > s.merged_ops {
+                for (&k, v) in &s.caches.resolved_ops {
+                    self.check_caches
+                        .resolved_ops
+                        .entry(k)
+                        .or_insert_with(|| *v);
+                }
+                s.merged_ops = s.caches.resolved_ops.len();
             }
-            for (&k, v) in &s.caches.module_methods {
-                self.check_caches
-                    .module_methods
-                    .entry(k)
-                    .or_insert_with(|| v.clone());
+            if s.caches.module_methods.len() > s.merged_module_methods {
+                for (&k, v) in &s.caches.module_methods {
+                    self.check_caches
+                        .module_methods
+                        .entry(k)
+                        .or_insert_with(|| v.clone());
+                }
+                s.merged_module_methods = s.caches.module_methods.len();
             }
-            for (&k, &v) in &s.caches.type_names {
-                self.check_caches.type_names.entry(k).or_insert(v);
+            if s.caches.type_names.len() > s.merged_type_names {
+                for (&k, &v) in &s.caches.type_names {
+                    self.check_caches.type_names.entry(k).or_insert(v);
+                }
+                s.merged_type_names = s.caches.type_names.len();
             }
         }
         self.parallel_scratches = scratches;
@@ -440,8 +456,9 @@ impl ParallelDriver for Session {
     }
 
     fn sync_scratch(&self, scratch: &mut WorkerScratch) {
+        const RESYNC_DELTA: usize = 32;
         let lookups_len = self.check_caches.lookups.len();
-        if lookups_len > scratch.seeded_lookups {
+        if (scratch.seeded_lookups == 0 && lookups_len > 0) || lookups_len >= scratch.seeded_lookups + RESYNC_DELTA {
             let extra = lookups_len.saturating_sub(scratch.caches.lookups.len());
             scratch.caches.lookups.reserve(extra);
             for (&k, v) in &self.check_caches.lookups {
@@ -450,25 +467,31 @@ impl ParallelDriver for Session {
             scratch.seeded_lookups = lookups_len;
         }
         let type_names_len = self.check_caches.type_names.len();
-        if type_names_len > scratch.seeded_type_names {
+        if (scratch.seeded_type_names == 0 && type_names_len > 0)
+            || type_names_len >= scratch.seeded_type_names + RESYNC_DELTA
+        {
             let extra = type_names_len.saturating_sub(scratch.caches.type_names.len());
             scratch.caches.type_names.reserve(extra);
-            for (&k, v) in &self.check_caches.type_names {
-                scratch.caches.type_names.entry(k).or_insert_with(|| v.clone());
+            for (&k, &v) in &self.check_caches.type_names {
+                scratch.caches.type_names.entry(k).or_insert(v);
             }
             scratch.seeded_type_names = type_names_len;
+            scratch.merged_type_names = scratch.caches.type_names.len();
         }
         let ops_len = self.check_caches.resolved_ops.len();
-        if ops_len > scratch.seeded_ops {
+        if (scratch.seeded_ops == 0 && ops_len > 0) || ops_len >= scratch.seeded_ops + RESYNC_DELTA {
             let extra = ops_len.saturating_sub(scratch.caches.resolved_ops.len());
             scratch.caches.resolved_ops.reserve(extra);
-            for (&k, v) in &self.check_caches.resolved_ops {
-                scratch.caches.resolved_ops.entry(k).or_insert_with(|| v.clone());
+            for (&k, &v) in &self.check_caches.resolved_ops {
+                scratch.caches.resolved_ops.entry(k).or_insert(v);
             }
             scratch.seeded_ops = ops_len;
+            scratch.merged_ops = scratch.caches.resolved_ops.len();
         }
         let mm_len = self.check_caches.module_methods.len();
-        if mm_len > scratch.seeded_module_methods {
+        if (scratch.seeded_module_methods == 0 && mm_len > 0)
+            || mm_len >= scratch.seeded_module_methods + RESYNC_DELTA
+        {
             let extra = mm_len.saturating_sub(scratch.caches.module_methods.len());
             scratch.caches.module_methods.reserve(extra);
             for (&k, v) in &self.check_caches.module_methods {
@@ -479,6 +502,7 @@ impl ParallelDriver for Session {
                     .or_insert_with(|| v.clone());
             }
             scratch.seeded_module_methods = mm_len;
+            scratch.merged_module_methods = scratch.caches.module_methods.len();
         }
     }
 
@@ -876,7 +900,7 @@ fn parse_parallel(s: &Session, stages: &Stages, t: &ParseTask) -> TaskOut {
         (false, false) => return TaskOut::Step(Step::wait(lexed)),
         (false, true) => return TaskOut::Step(Step::Fail),
     }
-    let (forms, cacheable) = match t.forms_readonly(s, stages) {
+    let (forms, import_groups, cacheable) = match t.forms_readonly(s, stages) {
         Ok(res) => res,
         Err(wait) => return TaskOut::Step(wait),
     };
@@ -887,6 +911,7 @@ fn parse_parallel(s: &Session, stages: &Stages, t: &ParseTask) -> TaskOut {
         ops: &s.ops,
         words: &s.words,
         forms: &forms,
+        import_groups: &import_groups,
         vm: &s.vm,
         consumer: buf.clone(),
         codes: s.codes.clone(),

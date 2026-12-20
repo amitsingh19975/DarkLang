@@ -249,7 +249,7 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
         let key = (
             text.len(),
             tokens.source.content_hash(),
-            forms.fingerprint(),
+            forms.fingerprint_with_imports(cx.import_groups),
         );
         let cache = PARSE_CACHE.get_or_init(dark_lang_adt::map::ConcurrentMap::default);
         if let Some(entry) = cache.get(&key) {
@@ -341,6 +341,9 @@ pub struct ParseCx<'t> {
     pub words: &'t Words,
     /// The forms the statements and operands are matched against (`forms.rs`): the workspace's syntax files'.
     pub forms: &'t Arc<Forms>,
+    /// Per-file `use.syntax` token offsets and their activated form groups (kept out-of-band so `forms` can be
+    /// shared via `Arc::clone` without cloning the `Forms` table).
+    pub import_groups: &'t [(usize, Option<u8>)],
     /// The session's compile-time VM, for code that runs while parsing.
     pub vm: &'t CompileVm,
     pub consumer: Arc<dyn Consumer>,

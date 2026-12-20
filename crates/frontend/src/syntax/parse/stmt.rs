@@ -468,7 +468,14 @@ impl Parser<'_> {
         let namespace = (at >= 2 && self.kind_at(at - 1) == Tok::ColonColon)
             .then(|| self.word_at(at - 2))
             .flatten();
-        match self.forms.import_at(at) {
+        let found_group = self
+            .cx
+            .import_groups
+            .iter()
+            .find(|(i, _)| *i == at)
+            .map(|(_, g)| *g)
+            .or_else(|| self.forms.import_at(at));
+        match found_group {
             Some(Some(group)) => match namespace {
                 Some(name) => self.namespaces.push((name, group)),
                 None => self.active |= 1 << group,

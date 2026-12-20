@@ -874,6 +874,21 @@ impl Forms {
         self.fingerprint
     }
 
+    /// Deterministic store-independent fingerprint combining this table's forms with out-of-band per-file
+    /// syntax import groups (so callers share one `Arc<Forms>` without cloning).
+    #[inline]
+    pub fn fingerprint_with_imports(&self, imports: &[(usize, Option<u8>)]) -> u64 {
+        if imports.is_empty() {
+            return self.fingerprint;
+        }
+        let mut h = fnv_u64(self.fingerprint, imports.len() as u64);
+        for &(at, grp) in imports {
+            h = fnv_u64(h, at as u64);
+            h = fnv_u64(h, grp.map_or(255, u64::from));
+        }
+        h
+    }
+
     /// The syntax import whose `use` is at token `at`: `Some(group)`, or `None` when its module doesn't exist.
     pub fn import_at(&self, at: usize) -> Option<Option<u8>> {
         self.imports.iter().find(|(i, _)| *i == at).map(|(_, g)| *g)
