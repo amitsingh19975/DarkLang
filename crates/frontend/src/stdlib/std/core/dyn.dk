@@ -112,7 +112,6 @@ DynDispatch :: trait($Tr: type) {
 /// measure :: fn(s: Dyn(Shape)) -> i32 = s.area()
 /// assert(measure(Rect.{ w = 3, h = 4 }) == 12)
 /// ```
-@repr(c)
 @compiler(Dyn)
 Dyn :: struct($Tr: type) {
     @private(file)

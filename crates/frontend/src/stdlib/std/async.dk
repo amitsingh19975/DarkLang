@@ -1594,7 +1594,6 @@ run :: fn(body: fn() -> $R) -> R {
 // MARK: Structured Concurrency (`Scope`, `Task`, `scope`)
 // =================================================================================================
 
-@repr(c)
 @private(file)
 TaskBox :: struct($T: type): ~Copy, ~Move {
     task: AsyncTask,

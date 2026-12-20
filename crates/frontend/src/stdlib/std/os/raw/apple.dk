@@ -260,7 +260,6 @@ EV_ERROR :: 0x4000u16
 EV_EOF :: 0x8000u16
 
 /// Darwin `struct kevent` descriptor for `kevent(2)`.
-@repr(c)
 Kevent :: struct {
     /// Event identifier (typically file descriptor).
     ident: usize,

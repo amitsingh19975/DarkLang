@@ -16,14 +16,12 @@ use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
 
 /// A read-only byte slice embedded as a constant global (`len == 0` when absent).
-@repr(c)
 KernelBlob :: struct {
     ptr: Option(Ptr(u8)),
     len: usize,
 }
 
 /// Static per-kernel descriptor emitted once as a read-only global per `gpu.launch` site.
-@repr(c)
 KernelArtifact :: struct {
     /// Stable compile-time hash used as the runtime pipeline cache key.
     id: u64,
@@ -42,7 +40,6 @@ KernelArtifact :: struct {
 }
 
 /// One buffer argument from `gpu.launch ... buffers(%ptr[%bytes], ...)`.
-@repr(c)
 BufArg :: struct {
     ptr: Ptr(u8),
     bytes: usize,
@@ -60,7 +57,6 @@ TargetKind :: enum: u8 {
 }
 
 /// Per-launch grid/block geometry and scheduling options.
-@repr(c)
 LaunchConfig :: struct {
     grid: [3]usize,
     block: [3]usize,
@@ -119,7 +115,6 @@ using #if target().isApple() {
     objcMsgSend :: fn(obj: Ptr(u8), sel: Ptr(u8)) -> Ptr(u8)
 
     @private(file)
-    @repr(c)
     MTLSize :: struct {
         w: usize,
         h: usize,
@@ -135,7 +130,6 @@ using #if target().isApple() {
     /// Process-wide cached Metal device, default command queue, ObjC selectors,
     /// pipeline state cache, zero-copy `MTLBuffer` cache, and active batch encoder.
     @private(file)
-    @repr(c)
     MetalState :: struct {
         dev: Ptr(u8),
         queue: Ptr(u8),
@@ -167,7 +161,6 @@ using #if target().isApple() {
 
     /// In-flight asynchronous Metal command buffer and its retained buffer write-back list.
     @private(file)
-    @repr(c)
     AsyncLaunch :: struct {
         cmdBuf: Ptr(u8),
         paramBuf: Ptr(u8),
@@ -772,7 +765,6 @@ using #if target().os == .linux || target().isWindows() {
     CUDA_CACHE_CAP :: 64usize
 
     @private(file)
-    @repr(c)
     CudaState :: struct {
         lib: Ptr(u8),
         ctx: Ptr(u8),

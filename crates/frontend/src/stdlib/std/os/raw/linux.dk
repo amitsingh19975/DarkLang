@@ -277,7 +277,6 @@ EPOLLONESHOT :: 0x4000_0000u32
 
 using #if target().arch == .x86_64 {
     /// Linux `x86_64` packed `struct epoll_event` (12 bytes: `events: u32`, `data: u64`).
-    @repr(c)
     EpollEvent :: struct {
         /// Event bitmask (`EPOLLIN`, `EPOLLOUT`, etc.).
         events: u32,
@@ -288,7 +287,6 @@ using #if target().arch == .x86_64 {
     }
 } else {
     /// Linux non-`x86_64` `struct epoll_event` (16 bytes: `events: u32`, pad, `data: u64`).
-    @repr(c)
     EpollEvent :: struct {
         /// Event bitmask (`EPOLLIN`, `EPOLLOUT`, etc.).
         events: u32,

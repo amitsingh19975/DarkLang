@@ -340,7 +340,6 @@ POLLRDNORM :: 0x0100i16
 POLLWRNORM :: 0x0010i16
 
 /// Winsock `WSAPOLLFD` descriptor passed to [`WSAPoll`].
-@repr(c)
 WsaPollFd :: struct {
     /// Socket handle (`SOCKET`, pointer-sized unsigned integer).
     fd: usize,

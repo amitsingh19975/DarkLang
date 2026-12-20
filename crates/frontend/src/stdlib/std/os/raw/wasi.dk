@@ -127,7 +127,6 @@ RIGHTS_ALL_FILE :: 0x0fffffffu64
 // MARK: WASI ABI Structs
 
 /// WASI scatter/gather I/O vector (`ciovec` / `iovec`).
-@repr(c)
 Iovec :: struct {
     /// Pointer to byte buffer.
     buf: Ptr(u8),
@@ -136,7 +135,6 @@ Iovec :: struct {
 }
 
 /// WASI file metadata (`filestat`, 64 bytes).
-@repr(c)
 Filestat :: struct {
     /// Device ID.
     dev: u64,
@@ -157,7 +155,6 @@ Filestat :: struct {
 }
 
 /// WASI preopened descriptor info (`prestat`).
-@repr(c)
 Prestat :: struct {
     /// Tag (`0` = preopened directory).
     tag: u8,
@@ -166,7 +163,6 @@ Prestat :: struct {
 }
 
 /// WASI `poll_oneoff` clock subscription (`subscription`, 48 bytes).
-@repr(c)
 SubscriptionClock :: struct {
     /// User-defined opaque tag.
     userdata: u64,
@@ -193,7 +189,6 @@ EVENTTYPE_FD_WRITE :: 2u8
 
 /// WASI `poll_oneoff` unified 48-byte subscription (`subscription`), supporting both clock
 /// (`EVENTTYPE_CLOCK`) and FD readiness (`EVENTTYPE_FD_READ` / `EVENTTYPE_FD_WRITE`).
-@repr(c)
 Subscription :: struct {
     /// User-defined opaque tag echoed back in [`Event.userdata`].
     userdata: u64,
@@ -216,7 +211,6 @@ Subscription :: struct {
 }
 
 /// WASI `poll_oneoff` output event (`event`, 32 bytes).
-@repr(c)
 Event :: struct {
     /// Userdata echoed from subscription.
     userdata: u64,

@@ -179,7 +179,6 @@ TypeFlags :: struct {
 /// i32.Info.lanes             // 1
 /// f64.Info.format            // .f64
 /// ```
-@repr(c)
 TypeInfo :: struct {
     /// Byte size of this type on the current target (`0` for ZSTs and unsized types).
     size: usize,
@@ -209,7 +208,6 @@ TypeInfo :: struct {
 /// Percent :: i32 within 1..=100
 /// // the `.intRange(r)` arm for `Percent`: r.lo == 1, r.hi == 100
 /// ```
-@repr(c)
 IntRangeInfo :: struct {
     /// Inclusive lower bound.
     lo: i128,
@@ -226,7 +224,6 @@ IntRangeInfo :: struct {
 /// a.len                      // 3
 /// unsafe { a.elem.* }.size   // 4
 /// ```
-@repr(c)
 ArrayInfo :: struct {
     /// Element type descriptor.
     elem: Ptr(TypeInfo),
@@ -249,7 +246,6 @@ ArrayInfo :: struct {
 ///     unsafe { m.type.asType() }   // i32, at compile time
 /// }
 /// ```
-@repr(c)
 Member :: struct {
     /// Field name (or positional index `"0"`, `"1"`, … for unnamed tuples).
     name: str,
@@ -277,7 +273,6 @@ Member :: struct {
 /// Point :: struct { x: i32, y: i32 }
 /// // the `.record(r)` arm for `Point`: r.members.len() == 2, r.isUnion == false
 /// ```
-@repr(c)
 RecordInfo :: struct {
     /// Contiguous slice of field descriptors ([`Member`]).
     members: Slice(Member),
@@ -328,7 +323,6 @@ EnumLayoutKind :: enum: u8 {
 ///     v.payload.len()    // 0, 1, 2
 /// }
 /// ```
-@repr(c)
 Variant :: struct {
     /// Variant name.
     name: str,
@@ -357,7 +351,6 @@ Variant :: struct {
 /// // `Option(*i32)` needs no tag: a pointer is never null, so null stands for `.none`
 /// // in its `.variants(e)` arm: e.hasNiche == true, e.niche.isPointer == true
 /// ```
-@repr(c)
 NicheInfo :: struct {
     /// Byte offset from the start of the enum value of the integer or pointer that holds the pattern.
     offset: usize,
@@ -381,7 +374,6 @@ NicheInfo :: struct {
 /// Dir :: enum: u8 { north, south }
 /// // the `.variants(e)` arm for `Dir`: e.variants.len() == 2, e.hasPayload == false, e.layout == .unitTag
 /// ```
-@repr(c)
 VariantsInfo :: struct {
     /// Contiguous slice of variant descriptors ([`Variant`]).
     variants: Slice(Variant),
@@ -413,7 +405,6 @@ VariantsInfo :: struct {
 ///
 /// A function type keeps only its parameters' types, so `name` is `"p0"`, `"p1"`, ... and `mode` is
 /// `.in` whatever the function declares.
-@repr(c)
 Param :: struct {
     /// Parameter name.
     name: str,
@@ -436,7 +427,6 @@ Param :: struct {
 /// ```
 ///
 /// `isUnsafe` and `isVariadic` are not recorded on a function type yet, and are `false`.
-@repr(c)
 FunctionInfo :: struct {
     /// Contiguous slice of parameter descriptors ([`Param`]).
     params: Slice(Param),
@@ -488,7 +478,6 @@ TypeDetail :: enum: u8 {
 }
 
 /// Runtime vtable header preceding trait-object (`Dyn`) method pointers.
-@repr(c)
 VTableHeader :: struct {
     /// Concrete type size in bytes.
     size: usize,

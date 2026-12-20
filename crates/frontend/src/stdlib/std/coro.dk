@@ -25,7 +25,6 @@ suspend :: fn() {
     }
 }
 
-@repr(c)
 @private(file)
 CoroFrame :: struct($FrameWords: usize): ~Copy, ~Move {
     state: i32,
