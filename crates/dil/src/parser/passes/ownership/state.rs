@@ -45,6 +45,9 @@ pub(super) struct State {
     pub(super) viewed: AHashSet<(ValueId, String)>,
     /// The loans of the views that may already have been stored in memory: until one is, the memory holds none.
     pub(super) holding: AHashMap<ValueId, Vec<Loan>>,
+    /// Per-field breakdown of `holding` for local `llvm.alloca` structs (`(root, field_path) -> loans`),
+    /// so overwriting one field (`w.s = v2.asSlice()`) clears only that field's old loans.
+    pub(super) field_holding: AHashMap<(ValueId, String), Vec<Loan>>,
     /// Memory whose slots are not followed any more: it was given away, or lent to be changed.
     pub(super) opaque: AHashSet<ValueId>,
 }
@@ -65,6 +68,14 @@ impl State {
         self.viewed.extend(other.viewed.iter().cloned());
         for (memory, loans) in &other.holding {
             let mine = self.holding.entry(*memory).or_default();
+            for l in loans {
+                if !mine.contains(l) {
+                    mine.push(l.clone());
+                }
+            }
+        }
+        for (k, loans) in &other.field_holding {
+            let mine = self.field_holding.entry(k.clone()).or_default();
             for l in loans {
                 if !mine.contains(l) {
                     mine.push(l.clone());

@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ahash::{AHashMap, AHashSet};
+use smallvec::SmallVec;
 
 use crate::parser::{
     ir::{
@@ -69,12 +70,12 @@ pub(crate) enum Step {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) struct Name {
     pub root: Root,
-    pub path: Vec<Step>,
+    pub path: SmallVec<[Step; 4]>,
 }
 
 impl Name {
     fn of(root: Root) -> Self {
-        Self { root, path: Vec::new() }
+        Self { root, path: SmallVec::new() }
     }
 
     fn unknown() -> Self {
@@ -176,7 +177,7 @@ struct Function<'t, 'a> {
     params: Vec<ValueId>,
     values: AHashMap<ValueId, Held>,
     /// What was put in each local slot, by the slot and the path into it.
-    memory: BTreeMap<(OpId, Vec<Step>), Names>,
+    memory: BTreeMap<(OpId, SmallVec<[Step; 4]>), Names>,
     writes: Writes,
     /// Which value a context holds at an op: finding it goes through the whole function, and never changes.
     handles: std::cell::RefCell<AHashMap<(ValueId, usize, OpId), Option<ValueId>>>,
@@ -406,7 +407,7 @@ impl Naming<'_, '_> {
                         // a slot whose address is kept where anyone may write through it
                         _ => {
                             if let Root::Made(kept) = what.root {
-                                changed |= f.memory.entry((kept, Vec::new())).or_default().insert(Name::unknown());
+                                changed |= f.memory.entry((kept, SmallVec::new())).or_default().insert(Name::unknown());
                             }
                         }
                     }
@@ -415,8 +416,8 @@ impl Naming<'_, '_> {
             };
             for (at, what) in held {
                 // past too many places in one slot, the rest is the slot's as a whole
-                let many = f.memory.range((slot, Vec::new())..).take_while(|(k, _)| k.0 == slot).take(MANY).count() == MANY;
-                let path = if many { Vec::new() } else { name.then(Step::Field(*at)).path };
+                let many = f.memory.range((slot, SmallVec::new())..).take_while(|(k, _)| k.0 == slot).take(MANY).count() == MANY;
+                let path = if many { SmallVec::new() } else { name.then(Step::Field(*at)).path };
                 let have = f.memory.entry((slot, path)).or_default();
                 let what = if have.len() >= MANY { Name::of(what.root.clone()) } else { what.clone() };
                 changed |= have.insert(what);
@@ -818,6 +819,34 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
         .filter_map(|op| {
             let entry = module.op(op).regions.first().and_then(|&r| module.region(r).blocks.first().copied())?;
             let params = module.block(entry).args.to_vec();
+            // Fast skip for pure scalar leaf functions (no pointer-like params, no calls, no memory ops).
+            let any_ptr_param = params.iter().any(|&p| can_point(ctx, module.value(p).ty, 0));
+            if !any_ptr_param {
+                let mut has_mem_or_call = false;
+                for inner in crate::parser::ir::walk::ops_under(module, op) {
+                    if inner == op {
+                        continue;
+                    }
+                    let n = module.get_string(module.op(inner).name);
+                    if matches!(
+                        n,
+                        "func.call"
+                            | "func.call_indirect"
+                            | "dyn.call"
+                            | "llvm.alloca"
+                            | "llvm.load"
+                            | "llvm.store"
+                            | "memref.alloc"
+                            | "memref.alloca"
+                    ) {
+                        has_mem_or_call = true;
+                        break;
+                    }
+                }
+                if !has_mem_or_call {
+                    return None;
+                }
+            }
             let objects = Objects::of(threads, module, op);
             let mut f = Function { op, objects, params, values: AHashMap::new(), memory: BTreeMap::new(), writes: Writes::new(), handles: Default::default() };
             for (i, &p) in f.params.iter().enumerate() {

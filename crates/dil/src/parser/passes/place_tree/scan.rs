@@ -25,6 +25,8 @@ use crate::parser::{
 /// and what that op does to the places they hold loans on.
 pub(super) struct PlaceScan<'a, 'b> {
     pub(super) c: &'b Checks<'a>,
+    pub(super) func: OpId,
+    pub(super) func_ops: &'b [OpId],
     pub(super) tree: PlaceTree,
     pub(super) kinds: &'b AHashMap<ValueId, Kind>,
     pub(super) loans: &'b AHashMap<ValueId, Loans>,
@@ -176,9 +178,8 @@ fn grown_in_region(c: &Checks<'_>, call: OpId) -> Vec<ValueId> {
 
 /// A borrowing closure or a block of an allocator that is the function's own, handed back: it goes with the function's
 /// `Stack` scope when `func.return` runs.
-pub(super) fn check_local_escapes(c: &Checks<'_>, f: OpId, out: &mut Vec<rep::Report>) {
+pub(super) fn check_local_escapes(c: &Checks<'_>, f: OpId, ops: &[OpId], out: &mut Vec<rep::Report>) {
     let module = c.module;
-    let ops = ops_under(module, f);
     // only a function with a slot of its own that hands something back can: the summary is not asked for others
     if !ops.iter().any(|&op| module.get_string(module.op(op).name) == "llvm.alloca") {
         return;
@@ -280,12 +281,16 @@ impl PlaceScan<'_, '_> {
                 .c
                 .callee_op(op)
                 .is_some_and(|f| self.c.module.get_ident(self.c.module.op(f).sym_name).starts_with("drop_glue$"));
-        // a view stored into a whole slot replaces the view the slot held
+        // a view stored into a whole local slot replaces the view the slot held
         let whole_slot = |v: ValueId| {
-            name == "memref.store"
-                || Matchers::new(self.c.module, self.c.ctx)
-                    .defining_op(v)
-                    .is_some_and(|d| self.c.module.get_string(self.c.module.op(d).name) == "llvm.alloca")
+            Matchers::new(self.c.module, self.c.ctx)
+                .defining_op(v)
+                .is_some_and(|d| {
+                    matches!(
+                        self.c.module.get_string(self.c.module.op(d).name),
+                        "llvm.alloca" | "memref.alloca"
+                    )
+                })
         };
         let overwritten = (matches!(name, "memref.store" | "llvm.store")
             && d.operands.len() == 2
@@ -798,10 +803,8 @@ impl PlaceScan<'_, '_> {
             }
             _ => return,
         };
-        let Some(func) = enclosing_func(module, op) else {
-            return;
-        };
-        let mut func_ops_cache: Option<Vec<OpId>> = None;
+        let func = self.func;
+        let all_ops = self.func_ops;
         for &h in live {
             let loans_here: Vec<&Loan> = if let Some(held) = self.holding_at.get(&op).and_then(|m| m.get(&h)) {
                 held.iter().collect()
@@ -824,7 +827,6 @@ impl PlaceScan<'_, '_> {
                 if !is_local_alloca {
                     continue;
                 }
-                let all_ops = func_ops_cache.get_or_insert_with(|| ops_under(module, func));
                 let mut store_blocks: AHashSet<BlockId> = AHashSet::new();
                 for &o in all_ops.iter() {
                     let od = module.op(o);

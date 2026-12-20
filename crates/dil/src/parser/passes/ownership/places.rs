@@ -68,6 +68,7 @@ pub(in crate::parser::passes) struct Off {
 pub(in crate::parser::passes) struct Dim {
     pub(in crate::parser::passes) offset: Option<Off>,
     pub(in crate::parser::passes) size: Option<i64>,
+    pub(in crate::parser::passes) size_sym: Option<Off>,
     pub(in crate::parser::passes) stride: Option<i64>,
 }
 
@@ -147,14 +148,29 @@ pub(super) fn window_segment(module: &Module, ctx: &Context, op: OpId) -> String
         _ => None,
     };
     let dims: Vec<Dim> = (0..o.len().max(s.len()).max(t.len()))
-        .map(|i| Dim {
-            offset: match o.get(i).copied().flatten() {
-                Some((Some(k), _)) => Some(Off { base: 0, k }),
-                Some((None, Some(v))) => Some(symbolic(&m, module, v, 0)),
-                _ => None,
-            },
-            size: number(s.get(i)),
-            stride: number(t.get(i)),
+        .map(|i| {
+            let (size, size_sym) = match s.get(i).copied().flatten() {
+                Some((Some(n), _)) => (Some(n), None),
+                Some((None, Some(v))) => {
+                    let sym = symbolic(&m, module, v, 0);
+                    if sym.base == 0 {
+                        (Some(sym.k), None)
+                    } else {
+                        (None, Some(sym))
+                    }
+                }
+                _ => (None, None),
+            };
+            Dim {
+                offset: match o.get(i).copied().flatten() {
+                    Some((Some(k), _)) => Some(Off { base: 0, k }),
+                    Some((None, Some(v))) => Some(symbolic(&m, module, v, 0)),
+                    _ => None,
+                },
+                size,
+                size_sym,
+                stride: number(t.get(i)),
+            }
         })
         .collect();
     window_text(&dims)
@@ -165,6 +181,7 @@ pub(super) fn byte_window_segment(offset: i64, size: i64) -> String {
     window_text(&[Dim {
         offset: Some(Off { base: 0, k: offset }),
         size: Some(size),
+        size_sym: None,
         stride: Some(1),
     }])
 }
@@ -243,9 +260,17 @@ pub(in crate::parser::passes) fn window_dims(segment: &str) -> Option<Vec<Dim>> 
         body.split(';')
             .map(|d| {
                 let mut p = d.split(':');
+                let offset = p.next().and_then(off);
+                let raw_size = p.next().and_then(off);
+                let (size, size_sym) = match raw_size {
+                    Some(Off { base: 0, k }) => (Some(k), None),
+                    Some(sym) => (None, Some(sym)),
+                    None => (None, None),
+                };
                 Dim {
-                    offset: p.next().and_then(off),
-                    size: p.next().and_then(num),
+                    offset,
+                    size,
+                    size_sym,
                     stride: p.next().and_then(num),
                 }
             })
@@ -260,10 +285,15 @@ pub(super) fn window_text(dims: &[Dim]) -> String {
         Some(Off { base, k }) => format!("b{base:x}+{k}"),
         None => "?".to_owned(),
     };
+    let size_txt = |d: &Dim| match (d.size, d.size_sym) {
+        (Some(n), _) => n.to_string(),
+        (None, Some(sym)) => format!("b{:x}+{}", sym.base, sym.k),
+        (None, None) => "?".to_owned(),
+    };
     format!(
         "#{}",
         dims.iter()
-            .map(|d| format!("{}:{}:{}", at(d.offset), show(d.size), show(d.stride)))
+            .map(|d| format!("{}:{}:{}", at(d.offset), size_txt(d), show(d.stride)))
             .collect::<Vec<_>>()
             .join(";")
     )
@@ -381,6 +411,7 @@ pub(super) fn compose_windows(path: Path) -> Path {
                             })
                         })(),
                         size: i.size,
+                        size_sym: i.size_sym,
                         stride: o.stride.zip(i.stride).and_then(|(a, b)| a.checked_mul(b)),
                     })
                     .collect();
@@ -397,7 +428,24 @@ pub(super) fn compose_windows(path: Path) -> Path {
 /// same base) and their ranges do not meet, or they step the same way and start at different offsets
 /// of the step.
 pub(super) fn windows_disjoint(a: &[Dim], b: &[Dim]) -> bool {
+    let sym_split = |left: &Dim, right: &Dim| -> bool {
+        // `[xk .. sym + xk + xs)` vs `[sym + yk ..)` with unit stride: disjoint when `xk + xs <= yk`.
+        let (
+            Some(Off { base: 0, k: xk }),
+            Some(Off { base: sym, k: xs }),
+            Some(1),
+            Some(Off { base: ybase, k: yk }),
+            Some(1),
+        ) = (left.offset, left.size_sym, left.stride, right.offset, right.stride)
+        else {
+            return false;
+        };
+        sym != 0 && sym == ybase && xk.checked_add(xs).is_some_and(|end_off| end_off <= yk)
+    };
     a.iter().zip(b).any(|(x, y)| {
+        if sym_split(x, y) || sym_split(y, x) {
+            return true;
+        }
         let (Some(xo), Some(yo), Some(xs), Some(ys), Some(xt), Some(yt)) =
             (x.offset, y.offset, x.size, y.size, x.stride, y.stride)
         else {
@@ -473,6 +521,7 @@ pub(in crate::parser::passes) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
                         offset: Some(o),
                         size: Some(n),
                         stride: Some(t),
+                        ..
                     },
                 ] if o.base == base && *t != 0 && *n >= 0 => {
                     let rel = k - o.k;

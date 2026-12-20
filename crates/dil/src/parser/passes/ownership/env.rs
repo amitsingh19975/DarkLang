@@ -628,6 +628,7 @@ impl Env<'_, '_> {
         st.maybe_empty.retain(|k| !inner.contains(&k.0));
         st.viewed.retain(|k| !inner.contains(&k.0));
         st.holding.retain(|v, _| !inner.contains(v));
+        st.field_holding.retain(|(v, _), _| !inner.contains(v));
         st.opaque.retain(|v| !inner.contains(v));
     }
 
@@ -1095,17 +1096,119 @@ impl Env<'_, '_> {
     pub(super) fn view_effects(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
         let matchers = Matchers::new(c.module, c.ctx);
-        // Overwriting a whole local `llvm.alloca` slot replaces any views/loans it previously held,
-        // even when the new value holds no views (e.g. `f = { 42usize }` replacing `f = { v.len() }`).
+        // Track per-field overwrites on local `llvm.alloca` slots (`w.s = v2.asSlice()` or
+        // `f = { 42usize }`) so replacing one field clears only that field's old loans.
+        let mut handled_local_field: Option<ValueId> = None;
         if c.module.get_string(c.module.op(op).name) == "llvm.store"
-            && let Some(dst) = c.module.op(op).operands.get(1)
-            && matchers
-                .defining_op(dst.value)
-                .is_some_and(|d| c.module.get_string(c.module.op(d).name) == "llvm.alloca")
+            && let [val_u, dst_u] = c.module.op(op).operands.as_slice()
         {
-            st.holding.remove(&dst.value);
+            let (root, path) = place_with(&AHashMap::new(), c.module, c.ctx, dst_u.value);
+            if let Some(alloca_op) = matchers
+                .defining_op(root)
+                .filter(|&d| c.module.get_string(c.module.op(d).name) == "llvm.alloca")
+            {
+                let mut key = path.join(".");
+                // If `dst_u` is a GEP into a struct `llvm.alloca` (including field 0 / byte offset 0!),
+                // resolve the struct field name so overwriting field 0 does not wipe sibling fields.
+                if key.is_empty() && dst_u.value != root
+                    && let Some(gep_op) = matchers.defining_op(dst_u.value)
+                    && c.module.get_string(c.module.op(gep_op).name) == "llvm.getelementptr"
+                    && let Some(AttrValue::Type(alloca_ty, _)) = matchers.attr(alloca_op, "elem_type")
+                    && let Some(Type::Struct { fields, .. }) = c.ctx.get_type(alloca_ty.base())
+                {
+                    let idx_vals: Option<Vec<i64>> = match matchers.attr(gep_op, "rawConstantIndices") {
+                        Some(AttrValue::DenseArray { values, .. } | AttrValue::List(values, _)) => values
+                            .iter()
+                            .map(|v| match v {
+                                AttrValue::Int(id, _) => c.module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => None,
+                    };
+                    if let Some(idxs) = idx_vals {
+                        let field_idx = if idxs.len() == 2 && idxs[0] == 0 {
+                            usize::try_from(idxs[1]).ok()
+                        } else if idxs.len() == 1
+                            && let Some(AttrValue::Type(et, _)) = matchers.attr(gep_op, "elem_type")
+                            && matches!(c.ctx.get_type(et.base()), Some(Type::Integer(8)))
+                            && let Some(offs) = crate::parser::ir::layout::field_offsets(c.module, c.ctx, alloca_ty.base())
+                        {
+                            offs.iter().position(|&o| o == idxs[0] as u64)
+                        } else {
+                            None
+                        };
+                        if let Some(fi) = field_idx
+                            && let Some(f) = fields.get(fi)
+                        {
+                            key = if f.name.is_valid() {
+                                c.module.get_string(f.name).to_owned()
+                            } else {
+                                fi.to_string()
+                            };
+                        }
+                    }
+                }
+                if key.is_empty() && dst_u.value == root {
+                    st.holding.remove(&root);
+                    st.field_holding.retain(|(v, _), _| *v != root);
+                    if let Some(held) = self.loans.get(&val_u.value) {
+                        for (fname, l) in held {
+                            let fkey = fname.trim_start_matches('@').to_owned();
+                            let entry = st.field_holding.entry((root, fkey)).or_default();
+                            if !entry.contains(l) {
+                                entry.push(l.clone());
+                            }
+                        }
+                    }
+                } else if !key.is_empty() {
+                    let prefix = format!("{key}.");
+                    st.field_holding
+                        .retain(|(v, f), _| *v != root || (f != &key && !f.starts_with(&prefix)));
+                    let mut new_loans: Vec<Loan> = Vec::new();
+                    if let Some(held) = self.loans.get(&val_u.value) {
+                        for (_, l) in held {
+                            if !new_loans.contains(l) {
+                                new_loans.push(l.clone());
+                            }
+                        }
+                    } else if let Some(&k @ (Kind::Borrowed | Kind::Exclusive)) =
+                        self.kinds.get(&val_u.value)
+                    {
+                        let (lroot, lpath) = place_with(self.loans, c.module, c.ctx, val_u.value);
+                        new_loans.push(Loan {
+                            root: lroot,
+                            path: lpath,
+                            exclusive: k == Kind::Exclusive,
+                            ends_only: false,
+                        });
+                    }
+                    if !new_loans.is_empty() {
+                        st.field_holding.insert((root, key), new_loans);
+                    }
+                    let mut merged: Vec<Loan> = Vec::new();
+                    for ((v, _), ls) in &st.field_holding {
+                        if *v == root {
+                            for l in ls {
+                                if !merged.contains(l) {
+                                    merged.push(l.clone());
+                                }
+                            }
+                        }
+                    }
+                    if merged.is_empty() {
+                        st.holding.remove(&root);
+                    } else {
+                        st.holding.insert(root, merged);
+                    }
+                    handled_local_field = Some(root);
+                }
+            }
         }
         for (memory, brought) in c.stored_views(op, self.kinds, self.loans) {
+            if handled_local_field == Some(memory) {
+                continue;
+            }
             if self.params.contains(&memory) {
                 let local = brought.iter().find(|l| {
                     matches!(self.kinds.get(&l.root), Some(Kind::Owned | Kind::Stack))

@@ -3225,3 +3225,112 @@ fn a_view_stored_over_a_pointer_slot_each_round_does_not_hold_the_buffer_at_the_
     )));
     fails(&f(""), "E176");
 }
+
+/// Symbolic split subviews (`[0..%mid)` vs `[%mid..%rem)`) are provably disjoint, whereas
+/// `[0..%mid+1)` vs `[%mid..%rem)` overlap and are refused.
+#[test]
+fn symbolic_split_subviews_are_disjoint() {
+    const V: &str = "memref<?xi32, strided<[1], offset: ?>>";
+    let ok_src = format!(
+        "func.func private @fill_sub({V} {{mut}})\n\
+         func.func @f(%x: memref<?xi32> {{mut}}, %mid: index, %rem: index) -> i32 {{\n \
+         %c0 = arith.constant 0 : index\n \
+         %left = memref.subview %x[0][%mid][1] : memref<?xi32> to {V}\n \
+         %right = memref.subview %x[%mid][%rem][1] : memref<?xi32> to {V}\n \
+         func.call @fill_sub(%left) : ({V}) -> ()\n \
+         %r = memref.load %right[%c0] : {V}\n \
+         func.return %r : i32\n}}"
+    );
+    ok(&ok_src);
+    let bad_src = format!(
+        "func.func private @fill_sub({V} {{mut}})\n\
+         func.func @f(%x: memref<?xi32> {{mut}}, %mid: index, %rem: index) -> i32 {{\n \
+         %c0 = arith.constant 0 : index\n \
+         %c1 = arith.constant 1 : index\n \
+         %mid1 = arith.addi %mid, %c1 : index\n \
+         %left = memref.subview %x[0][%mid1][1] : memref<?xi32> to {V}\n \
+         %right = memref.subview %x[%mid][%rem][1] : memref<?xi32> to {V}\n \
+         func.call @fill_sub(%left) : ({V}) -> ()\n \
+         %r = memref.load %right[%c0] : {V}\n \
+         func.return %r : i32\n}}"
+    );
+    fails(&bad_src, "E176");
+}
+
+/// Overwriting a single field of a local struct holding views releases only that field's old loan
+/// while keeping sibling fields' loans intact.
+#[test]
+fn overwriting_one_struct_field_releases_only_that_fields_loan() {
+    const V: &str = "memref<2xi32, strided<[1], offset: ?>>";
+    const W: &str = "struct<s: memref<2xi32, strided<[1], offset: ?>>, other: memref<2xi32, strided<[1], offset: ?>>>";
+    let make = |mutate: &str| {
+        format!(
+            "func.func @f(%a: memref<4xi32> {{mut}}, %b: memref<4xi32> {{mut}}, %c: memref<4xi32> {{mut}}) -> i32 {{\n \
+             %c0 = arith.constant 0 : index\n \
+             %one = arith.constant 1 : i32\n \
+             %n = arith.constant 1 : i64\n \
+             %w = llvm.alloca %n x {W} : (i64) -> !llvm.ptr\n \
+             %va = memref.subview %a[0][2][1] : memref<4xi32> to {V}\n \
+             %vb = memref.subview %b[0][2][1] : memref<4xi32> to {V}\n \
+             %vc = memref.subview %c[0][2][1] : memref<4xi32> to {V}\n \
+             %init = struct.make %va, %vb : {W}\n \
+             llvm.store %init, %w : {W}, !llvm.ptr\n \
+             %ps = llvm.getelementptr %w[0, 0] {{inbounds}} : (!llvm.ptr) -> !llvm.ptr, {W}\n \
+             llvm.store %vc, %ps : {V}, !llvm.ptr\n \
+             memref.store %one, {mutate}[%c0] : memref<4xi32>\n \
+             %cur = llvm.load %w : !llvm.ptr -> {W}\n \
+             %s = struct.extract %cur, s : {W}\n \
+             %r1 = memref.load %s[%c0] : {V}\n \
+             %o = struct.extract %cur, other : {W}\n \
+             %r2 = memref.load %o[%c0] : {V}\n \
+             %sum = arith.addi %r1, %r2 : i32\n \
+             func.return %sum : i32\n}}"
+        )
+    };
+    ok(&make("%a"));
+    fails(&make("%b"), "E176");
+    fails(&make("%c"), "E176");
+}
+
+/// A borrowing closure capturing a loop-local scalar (`llvm.alloca` only initialized inside `scf.for`)
+/// and stored into an outer slot called after the loop is refused with `E372`.
+#[test]
+fn borrowing_closure_escaping_scf_for_body_is_refused() {
+    let src = r#"
+func.func private @cl(%env: !llvm.ptr, %ctx: !llvm.ptr) -> i64 {
+  %p = llvm.getelementptr %env[8] {inbounds} : (!llvm.ptr) -> !llvm.ptr, i8
+  %xp = llvm.load %p : !llvm.ptr -> !llvm.ptr
+  %v = llvm.load %xp : !llvm.ptr -> i64
+  func.return %v : i64
+}
+func.func @f(%ctx: !llvm.ptr) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c2 = arith.constant 2 : index
+  %c1 = arith.constant 1 : index
+  %n = arith.constant 1 : i64
+  %fslot = llvm.alloca %n x tuple<!llvm.ptr, !llvm.ptr> : (i64) -> !llvm.ptr
+  %eslot = llvm.alloca %n x tuple<!llvm.ptr, !llvm.ptr> : (i64) -> !llvm.ptr
+  %x = llvm.alloca %n x i64 : (i64) -> !llvm.ptr
+  %null = llvm.mlir.zero : !llvm.ptr
+  %cf = func.constant @cl : (!llvm.ptr, !llvm.ptr) -> (i64)
+  %cp = builtin.unrealized_conversion_cast %cf : (!llvm.ptr, !llvm.ptr) -> (i64) to !llvm.ptr
+  scf.for %i = %c0 to %c2 step %c1 {
+    %k = arith.constant 7 : i64
+    llvm.store %k, %x : i64, !llvm.ptr
+    llvm.store %null, %eslot : !llvm.ptr, !llvm.ptr
+    %ep = llvm.getelementptr %eslot[8] {inbounds} : (!llvm.ptr) -> !llvm.ptr, i8
+    llvm.store %x, %ep : !llvm.ptr, !llvm.ptr
+    %pair = struct.make %cp, %eslot : tuple<!llvm.ptr, !llvm.ptr>
+    llvm.store %pair, %fslot : tuple<!llvm.ptr, !llvm.ptr>, !llvm.ptr
+    scf.yield
+  }
+  %cur = llvm.load %fslot : !llvm.ptr -> tuple<!llvm.ptr, !llvm.ptr>
+  %code = struct.extract %cur, 0 : tuple<!llvm.ptr, !llvm.ptr>
+  %env = struct.extract %cur, 1 : tuple<!llvm.ptr, !llvm.ptr>
+  %fn = builtin.unrealized_conversion_cast %code : !llvm.ptr to (!llvm.ptr, !llvm.ptr) -> (i64)
+  %r = func.call_indirect %fn(%env, %ctx) : (!llvm.ptr, !llvm.ptr) -> (i64)
+  func.return %r : i64
+}
+"#;
+    fails(src, "E372");
+}

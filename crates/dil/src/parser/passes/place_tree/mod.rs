@@ -98,6 +98,7 @@ pub(crate) fn key_of(path: &Path) -> Key {
                 offset: Some(Off { base: 0, k }),
                 size: Some(n),
                 stride: Some(t),
+                ..
             }) if *n >= 1 && *t != 0 => {
                 match (n - 1).checked_mul(*t).and_then(|d| k.checked_add(d)) {
                     Some(end) => Key::Span((*k).min(end), (*k).max(end)),
@@ -370,7 +371,8 @@ pub(in crate::parser::passes) fn check_function(
     holding_at: &HoldingAt,
     out: &mut Vec<rep::Report>,
 ) {
-    scan::check_local_escapes(c, f, out);
+    let func_ops = ops_under(c.module, f);
+    scan::check_local_escapes(c, f, &func_ops, out);
     if loans.is_empty() && sig.result_from.iter().all(Option::is_none) {
         return;
     }
@@ -382,6 +384,8 @@ pub(in crate::parser::passes) fn check_function(
         .collect();
     let scan = scan::PlaceScan {
         c,
+        func: f,
+        func_ops: &func_ops,
         tree,
         kinds,
         loans,

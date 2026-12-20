@@ -34,7 +34,7 @@ use crate::parser::{
         walk::ops_under,
     },
     pass::{Editor, Effect, Pass, PassCx, PassResult, Place, UseSlot},
-    passes::{place_infer, purity::callee_name},
+    passes::purity::callee_name,
     rewrite::Matchers,
 };
 
@@ -52,10 +52,9 @@ impl Pass for ClosureOptPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let inferred = place_infer::infer(cx.module(), ctx);
         let mut ed = cx.edit()?;
 
-        let promoted = promote_heap_closure_envs(&mut ed, ctx, target, &inferred);
+        let promoted = promote_heap_closure_envs(&mut ed, ctx, target);
         let forwarded = forward_env_drop_headers(&mut ed, ctx, target);
         let lifted = lambda_lift_direct_closures(&mut ed, ctx, target);
 
@@ -141,23 +140,20 @@ fn func_constant_sym(ctx: &Context, m: &Module, mut v: ValueId) -> Option<Identi
 }
 
 /// Computes `(func_sym, param_idx)` pairs that are provably non-escaping across all defined
-/// functions in `module` (combining `place_infer::Inferred.keeps` with a sound fixed-point).
+/// functions in `module` via a sound interprocedural fixed-point.
 fn compute_non_escaping_params(
     ed: &Editor<'_>,
     ctx: &Context,
-    inferred: &place_infer::Inferred,
 ) -> AHashMap<IdentifierId, Vec<bool>> {
     let m = ed.module();
     let func_sym = m.intern_string("func.func");
     let mut funcs: Vec<(IdentifierId, OpId, usize)> = Vec::new();
-    let mut sym_to_op: AHashMap<IdentifierId, OpId> = AHashMap::new();
     for op in ops_under(m, m.root) {
         let d = m.op(op);
         if d.name == func_sym && d.sym_name.is_valid() && !d.regions.is_empty() {
             let entry = m.region(d.regions[0]).blocks[0];
             let nparams = m.block(entry).args.len();
             funcs.push((d.sym_name, op, nparams));
-            sym_to_op.insert(d.sym_name, op);
         }
     }
 
@@ -165,18 +161,7 @@ fn compute_non_escaping_params(
     // mark escaping (`false`) until fixed-point. Unknown/extern callees are always escaping.
     let mut non_esc: AHashMap<IdentifierId, Vec<bool>> = funcs
         .iter()
-        .map(|&(sym, fop, n)| {
-            let mut flags = vec![true; n];
-            // If `place_infer` says param `from` is kept in any other param, it escapes.
-            if let Some(keeps) = inferred.keeps.get(&fop) {
-                for &(_, from) in keeps {
-                    if from < n {
-                        flags[from] = false;
-                    }
-                }
-            }
-            (sym, flags)
-        })
+        .map(|&(sym, _, n)| (sym, vec![true; n]))
         .collect();
 
     let mut changed = true;
@@ -373,11 +358,16 @@ fn promote_heap_closure_envs(
     ed: &mut Editor<'_>,
     ctx: &Context,
     target: OpId,
-    inferred: &place_infer::Inferred,
 ) -> u64 {
     const MAX_STACK_BYTES: u64 = 4096;
 
-    let non_esc = compute_non_escaping_params(ed, ctx, inferred);
+    // Fast early exit when the module has no `memref.alloc` at all.
+    let alloc_sym = ed.module().intern_string("memref.alloc");
+    if !ed.module().ops.iter().any(|(_, op)| op.name == alloc_sym) {
+        return 0;
+    }
+
+    let non_esc = compute_non_escaping_params(ed, ctx);
 
     struct Plan {
         alloc_op: OpId,
