@@ -4591,6 +4591,7 @@ impl<'a> Folder<'a> {
                         || Some(entity) == self.s.well_known.token_stream.token
                         || Some(entity) == self.s.well_known.schema.schema
                         || Some(entity) == self.s.well_known.schema.ct_val
+                        || Some(entity) == self.s.well_known.meta.decl
                     {
                         continue;
                     }

@@ -1430,3 +1430,45 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(42));
 }
+
+#[test]
+fn meta_decl_of_and_decl_queries() {
+    let src = r#"
+use std.core.meta.{ declOf, DeclKind }
+use std.core.fmt.{ CountingWriter, Format }
+
+/// A documented 2D widget.
+Widget :: struct { x: i64, y: i64 }
+
+@private(file)
+Mode :: enum { a, b }
+
+inspect :: fn() -> usize {
+    d1 := declOf(Widget) ?? { return 1 }
+    d2 := declOf(Mode) ?? { return 2 }
+    if d1.name() != "Widget" { return 3 }
+    if d1.ident().text() != "Widget" { return 4 }
+    if d1.kind() != .record { return 5 }
+    if !d1.isPublic() { return 6 }
+    if d1.doc().len() == 0 { return 7 }
+
+    if d2.name() != "Mode" { return 8 }
+    if d2.kind() != .variants { return 9 }
+    if d2.isPublic() { return 10 }
+
+    cw := CountingWriter.new()
+    d1.show(&cw, Format.{})
+    d1.debug(&cw, Format.{})
+    // "Widget" (6) + "\"Widget\"" (8) = 14
+    if cw.count() != 14 { return 11 }
+    if declOf(i64) is .some(_) { return 12 }
+    return 0
+}
+
+RES :: inspect()
+
+main :: fn() -> usize = RES
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}

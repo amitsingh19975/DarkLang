@@ -741,6 +741,14 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == wk.variant_ident
         || some == wk.param_ident
         || some == wk.ident_text
+        || some == wk.meta.decl_of
+        || some == wk.meta.decl_name
+        || some == wk.meta.decl_ident
+        || some == wk.meta.decl_kind_fn
+        || some == wk.meta.decl_span
+        || some == wk.meta.decl_loc
+        || some == wk.meta.decl_doc
+        || some == wk.meta.decl_is_public
         || some == sk.default_of
         || some == sk.empty
         || some == sk.from
@@ -1437,6 +1445,82 @@ pub(crate) fn dispatch_compiler_binding(
         return Ok(CtValue::Bytes(std::sync::Arc::from(
             s.stores.identifiers().get(*id).as_bytes(),
         )));
+    }
+    let m = &s.well_known.meta;
+    if some == m.decl_of {
+        let entity = match args {
+            [CtValue::Type(t)] => match s.types.get(*t) {
+                Type::Nominal { entity, .. } => Some(*entity),
+                _ => None,
+            },
+            [CtValue::Function(e)] => Some(*e),
+            _ => None,
+        };
+        return Ok(match entity {
+            Some(e) => option_some(s, CtValue::Decl(e)),
+            None => option_none(s),
+        });
+    }
+    if some == m.decl_name {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.name expects a Decl".into());
+        };
+        let name = s.entities.get(*e).name.map_or("", |id| s.stores.identifiers().get(id));
+        return Ok(CtValue::Bytes(std::sync::Arc::from(name.as_bytes())));
+    }
+    if some == m.decl_ident {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.ident expects a Decl".into());
+        };
+        let id = s.entities.get(*e).name.unwrap_or_else(|| s.stores.identifiers().intern(""));
+        return Ok(CtValue::Ident(id));
+    }
+    if some == m.decl_kind_fn {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.kind expects a Decl".into());
+        };
+        let dk_ty = m.decl_kind.ok_or("Meta.Decl.kind: missing DeclKind enum")?;
+        use crate::units::entity::EntityKind;
+        let index = match s.entities.get(*e).kind {
+            EntityKind::Function(_) => 0,
+            EntityKind::Struct | EntityKind::Union => 1,
+            EntityKind::Enum => 2,
+            EntityKind::Trait => 3,
+            EntityKind::Constant | EntityKind::Variable => 4,
+            _ => 5,
+        };
+        return Ok(CtValue::Variant { ty: dk_ty, index });
+    }
+    if some == m.decl_span {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.span expects a Decl".into());
+        };
+        let ent = s.entities.get(*e);
+        let sp = s.sources.tree(ent.file).span(ent.node);
+        return Ok(CtValue::Span { file: ent.file, start: sp.start_index(), end: sp.end_index() });
+    }
+    if some == m.decl_loc {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.loc expects a Decl".into());
+        };
+        let ent = s.entities.get(*e);
+        let sp = s.sources.tree(ent.file).span(ent.node);
+        return Ok(CtValue::Loc { file: ent.file, start: sp.start_index(), end: sp.end_index() });
+    }
+    if some == m.decl_doc {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.doc expects a Decl".into());
+        };
+        let doc = s.entity_doc(*e).map(|d| d.raw_markdown.clone()).unwrap_or_default();
+        return Ok(CtValue::Bytes(std::sync::Arc::from(doc.as_bytes())));
+    }
+    if some == m.decl_is_public {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.isPublic expects a Decl".into());
+        };
+        return Ok(CtValue::Bool(
+            s.entities.get(*e).visibility == crate::units::entity::Visibility::Public,
+        ));
     }
     if some == d.new {
         let [lv, mv] = args else {

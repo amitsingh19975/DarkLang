@@ -36,6 +36,16 @@ use crate::workspace::{BuildConfig, Workspace};
 /// Cached `@compiler(Meta.*)` struct entities for metaprogramming events and AST nodes.
 #[derive(Default)]
 pub struct MetaBindings {
+    pub decl: Option<EntityId>,
+    pub decl_kind: Option<EntityId>,
+    pub decl_of: Option<EntityId>,
+    pub decl_name: Option<EntityId>,
+    pub decl_ident: Option<EntityId>,
+    pub decl_kind_fn: Option<EntityId>,
+    pub decl_span: Option<EntityId>,
+    pub decl_loc: Option<EntityId>,
+    pub decl_doc: Option<EntityId>,
+    pub decl_is_public: Option<EntityId>,
     pub package: Option<EntityId>,
     /// `@compiler(Meta.tag)`: what declares a tag.
     pub tag: Option<EntityId>,
@@ -1209,6 +1219,16 @@ impl Session {
             "Diag.fix" => self.well_known.diag.fix = Some(id),
             "Diag.emit" => self.well_known.diag.emit = Some(id),
             "Meta.report" => self.well_known.diag.meta_report = Some(id),
+            "Meta.Decl" => self.well_known.meta.decl = Some(id),
+            "Meta.DeclKind" => self.well_known.meta.decl_kind = Some(id),
+            "Meta.declOf" => self.well_known.meta.decl_of = Some(id),
+            "Meta.Decl.name" => self.well_known.meta.decl_name = Some(id),
+            "Meta.Decl.ident" => self.well_known.meta.decl_ident = Some(id),
+            "Meta.Decl.kind" => self.well_known.meta.decl_kind_fn = Some(id),
+            "Meta.Decl.span" => self.well_known.meta.decl_span = Some(id),
+            "Meta.Decl.loc" => self.well_known.meta.decl_loc = Some(id),
+            "Meta.Decl.doc" => self.well_known.meta.decl_doc = Some(id),
+            "Meta.Decl.isPublic" => self.well_known.meta.decl_is_public = Some(id),
             "Meta.tag" => self.well_known.meta.tag = Some(id),
             "Meta.Tag" => self.well_known.meta.tag_type = Some(id),
             "Span" => self.well_known.span = Some(id),

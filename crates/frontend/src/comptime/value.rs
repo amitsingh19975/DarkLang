@@ -730,6 +730,8 @@ pub enum CtValue {
     Code(Box<CtCode>),
     /// An interned compile-time identifier (`std.core.syntax.Ident`, from `Member.ident`, `Variant.ident`, `Param.ident`).
     Ident(IdentifierId),
+    /// An opaque compile-time declaration handle (`std.core.meta.Decl`, from `Meta.declOf`).
+    Decl(EntityId),
     /// A lightweight compile-time `Span` handle (`cond.span()`): preserves full `(start..=end)` token span.
     Span { file: FileId, start: TokenIndex, end: TokenIndex },
     /// A byte-level compile-time `Span` handle (for `TokenStream.lex` / `"""lang ... """` blocks and LSP).

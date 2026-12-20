@@ -70,7 +70,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 ### Procedural Traits, Syntax, Meta & Build
 - [x] **`Requires.*`** procedural trait bindings (compile-time-only opaque trait builder handled declaratively by `traits::builder` in `crates/frontend/src/types/traits.rs`)
 - [x] **`{Ident, ShapeId, Builder, Token, Code}.{show, debug}`** (implemented in pure Dark in `crates/frontend/src/stdlib/std/core/syntax.dk` + `@compiler(Ident.text)` in `session.rs` / `comptime/host.rs`)
-- [ ] **Remaining `Meta.*` bindings** (~70 bindings in `crates/frontend/src/stdlib/core/meta.dk`; only `Meta.report` wired)
+- [ ] **Remaining `Meta.*` bindings** (`Meta.report`, `Meta.declOf`, and `Decl.{name, ident, kind, span, loc, doc, isPublic, show, debug}` wired; pipeline event/AST `Meta.*` bindings in `std/core/meta.dk` remaining)
 - [ ] **Remaining `Build.*` bindings** (~35 bindings in `crates/frontend/src/stdlib/core/compiler.dk`)
 
 ---
@@ -89,7 +89,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
   - [x] `Type::SomeFn` (`closure_captures` by-val check in `crates/frontend/src/comptime/fold.rs`)
   - [ ] Scalable SIMD types (if VM adds scalable vector support)
   - [x] Structs with deferred `..Schema` splices (`self.s.resolve_record_fields_cached` in `crates/frontend/src/comptime/fold.rs`)
-- [ ] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs`):
+- [x] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs`):
   - [x] `CtPtr::Arena` in `Writer::write` (`write_arena` with relocation patching in `crates/frontend/src/comptime/run.rs`)
   - [x] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write` (both thin pointers and synthesized VM closure wrappers in `crates/frontend/src/comptime/run.rs` + `fold.rs`)
   - [x] Wide integers > 128 bits in `Reader::read` & `Writer::write` (`CtValue::WideInt(Arc<IntValue>)` in `comptime/value.rs`, `comptime/run.rs`, `lower/constant.rs`, `dil/src/builder/attr.rs`)

@@ -33,6 +33,7 @@ use .option.{ Option }
 // =====================================================================================================================
 
 /// Category of top-level declaration targeted by a meta event.
+@compiler(Meta.DeclKind)
 DeclKind :: enum {
     /// A `fn` declaration.
     function,
@@ -68,9 +69,9 @@ Decl :: struct.opaque
 
 extend Decl {
     /// Formats this declaration handle for display.
-    @compiler(Meta.Decl.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().show(inout w, f)
     /// Formats this declaration handle for debugging.
-    @compiler(Meta.Decl.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().debug(inout w, f)
 
     /// Returns the declaration's unqualified name.
     @compiler(Meta.Decl.name) name :: fn(self) -> str
