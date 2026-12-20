@@ -99,7 +99,15 @@ impl<'a> FnCx<'a> {
     /// True while lowering a generic template once using DIL's `gen` dialect (`!gen.t<pos>`).
     #[inline]
     pub(super) fn is_dil_generic(&self) -> bool {
-        !self.dil_generic_params.is_empty()
+        !self.dil_generic_params.is_empty() || !self.dil_value_params.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn dil_generic_owner(&self) -> Option<EntityId> {
+        self.dil_generic_params
+            .first()
+            .map(|&(o, _, _)| o)
+            .or_else(|| self.dil_value_params.first().map(|&(o, _, _)| o))
     }
 
     /// The IR type of `ty` in this instance; none for `()` and `never` (no value). Cached in `lw.ir_types`.
@@ -108,8 +116,7 @@ impl<'a> FnCx<'a> {
             Type::Dependent { owner, .. } if *owner == self.me => self.solve(ty, self.h.params.len())?,
             _ => self.concrete(ty),
         };
-        if self.is_dil_generic()
-            && let Some(&(owner, _, _)) = self.dil_generic_params.first()
+        if let Some(owner) = self.dil_generic_owner()
             && super::generic::contains_owner_param(self.s, ty, owner)
         {
             return self.ir_generic(lw, n, ty);
@@ -193,6 +200,45 @@ impl<'a> FnCx<'a> {
                 }))))
             }
             Type::Nominal { entity, args } => {
+                if Some(entity) == self.s.well_known.slice
+                    && let [CtValue::Type(elem)] = args.as_ref()
+                {
+                    let Some(et) = self.ir(lw, n, *elem)? else {
+                        return Ok(None);
+                    };
+                    let ctx = self.s.vm.context();
+                    return Ok(Some(Ty::from_ir(ctx.intern_type(DilType::Memref {
+                        elem: et.ir(),
+                        dims: smallvec::smallvec![Dim::Dynamic],
+                        attrs: dark_lang_dil::parser::ir::ids::AttrId::INVALID,
+                    }))));
+                }
+                if Some(entity) == self.s.well_known.fixed_array
+                    && let [CtValue::Type(elem), len] = args.as_ref()
+                {
+                    let Some(et) = self.ir(lw, n, *elem)? else {
+                        return Ok(None);
+                    };
+                    let dim = match len {
+                        CtValue::Int(k) if *k >= 0 => Dim::Fixed(*k as u64),
+                        CtValue::Param { owner, index } => {
+                            let Some(&(_, _, var)) = self
+                                .dil_value_params
+                                .iter()
+                                .find(|&&(o, idx, _)| o == *owner && idx == *index)
+                            else {
+                                return Err(self.not_yet(n, "unbound generic value parameter in FixedArray"));
+                            };
+                            Dim::Param(var)
+                        }
+                        _ => return Err(self.not_yet(n, "unsupported generic FixedArray length")),
+                    };
+                    let ctx = self.s.vm.context();
+                    return Ok(Some(Ty::from_ir(ctx.intern_type(DilType::Array {
+                        elem: et.ir(),
+                        len: dim,
+                    }))));
+                }
                 let Some(crate::types::header::Header::Record(rh)) = self.s.entities.header(entity) else {
                     return Err(self.not_yet(n, "a generic nominal type that needs its instance checked"));
                 };
@@ -223,14 +269,28 @@ impl<'a> FnCx<'a> {
                     layout,
                 }))))
             }
-            Type::Array { elem, len: CtValue::Int(len) } if len >= 0 => {
+            Type::Array { elem, len } => {
                 let Some(et) = self.ir(lw, n, elem)? else {
                     return Ok(None);
+                };
+                let dim = match len {
+                    CtValue::Int(k) if k >= 0 => Dim::Fixed(k as u64),
+                    CtValue::Param { owner, index } => {
+                        let Some(&(_, _, var)) = self
+                            .dil_value_params
+                            .iter()
+                            .find(|&&(o, idx, _)| o == owner && idx == index)
+                        else {
+                            return Err(self.not_yet(n, "unbound generic value parameter in Array"));
+                        };
+                        Dim::Param(var)
+                    }
+                    _ => return Err(self.not_yet(n, "a generic array length that needs its instance checked")),
                 };
                 let ctx = self.s.vm.context();
                 Ok(Some(Ty::from_ir(ctx.intern_type(DilType::Array {
                     elem: et.ir(),
-                    len: Dim::Fixed(len as u64),
+                    len: dim,
                 }))))
             }
             _ => Err(self.not_yet(n, "a generic body that needs its instance checked")),

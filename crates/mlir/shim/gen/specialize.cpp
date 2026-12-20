@@ -701,7 +701,8 @@ int dark_mlir_gen_specialize(MlirOperation module, const DarkGenRules *asked, ch
       instance->removeAttr("generics");
       instance.setPrivate();
       // the same instance may be made in several modules (a program's and an imported item's): they are one function, so the linker keeps one
-      instance->setAttr("llvm.linkage", LLVM::LinkageAttr::get(top.getContext(), LLVM::Linkage::LinkonceODR));
+      if (!instance.isExternal())
+        instance->setAttr("llvm.linkage", LLVM::LinkageAttr::get(top.getContext(), LLVM::Linkage::LinkonceODR));
       Concrete concrete{bound, values, rules};
       auto i64 = IntegerType::get(top.getContext(), 64);
       auto number = [&](int64_t n) { return IntegerAttr::get(i64, n); };

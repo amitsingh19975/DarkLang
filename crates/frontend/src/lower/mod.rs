@@ -919,7 +919,7 @@ fn agree(s: &Session, symbol: &str, a: EntityId, b: EntityId) -> Result<(), Stri
 /// The entity whose core is lowered for `inst`: the instance of a generic function made for its arguments (its body
 /// checked with them, nothing left open), made the first time; or the function itself (a plain one, a computed one).
 fn body_of(s: &Session, stages: &Stages, inst: &Instance) -> EntityId {
-    if inst.binders.is_empty() && inst.const_binders.is_empty() && inst.ext.is_empty() {
+    if inst.binders.is_empty() && generic::dil_gen_unsigned_mask(&inst.const_binders).is_some() && inst.ext.is_empty() {
         return inst.f;
     }
     let entity = *s.entities.get(inst.f);
@@ -1684,6 +1684,8 @@ impl Lowerer {
             in_generator_step: false,
             comptime_vm: self.reuse,
             dil_generic_params: smallvec::SmallVec::new(),
+            dil_value_params: smallvec::SmallVec::new(),
+            dil_unsigned_mask: 0,
             closure_param_by_ptr: None,
             core,
             params: Vec::new(),
@@ -1707,10 +1709,11 @@ impl Lowerer {
         };
         // a computed argument (section 3) is a function of no parameters whose body is its expression
         let comptime = s.entities.is_computed(inst.f);
+        let dil_unsigned_mask = generic::dil_gen_unsigned_mask(&inst.const_binders);
         let dil_generic_map = if !comptime
             && !self.reuse
             && inst.binders.is_empty()
-            && inst.const_binders.is_empty()
+            && dil_unsigned_mask.is_some()
             && inst.ext.is_empty()
         {
             generic::generic_param_map(s, inst.f, h)
@@ -1718,12 +1721,19 @@ impl Lowerer {
             None
         };
         if let Some(ref gmap) = dil_generic_map {
+            fx.dil_unsigned_mask = dil_unsigned_mask.unwrap_or(0);
             let ctx = s.vm.context();
+            let idx_ty = b.index().ir();
             for gp in gmap {
-                let constraint = generic::dil_constraint_for(s, core, inst.f, gp.dark_index);
-                let var = dark_lang_dil::parser::ir::types::GenericVar::of_trait(ctx, gp.dil_pos, constraint);
-                let ty = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Generic(var)));
-                fx.dil_generic_params.push((gp.owner, gp.dark_index, ty));
+                if gp.is_value {
+                    let var = dark_lang_dil::parser::ir::types::GenericVar::of_value(gp.dil_pos, idx_ty);
+                    fx.dil_value_params.push((gp.owner, gp.dark_index, var));
+                } else {
+                    let constraint = generic::dil_constraint_for(s, core, inst.f, gp.dark_index);
+                    let var = dark_lang_dil::parser::ir::types::GenericVar::of_trait(ctx, gp.dil_pos, constraint);
+                    let ty = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Generic(var)));
+                    fx.dil_generic_params.push((gp.owner, gp.dark_index, ty));
+                }
             }
             self.has_dil_generics = true;
         }
@@ -1887,6 +1897,7 @@ impl Lowerer {
         fx.locate(b, source, func);
         let ckpt = b.func_checkpoint();
         let mut emitted: smallvec::SmallVec<[dark_lang_dil::builder::FuncRef; 4]> = smallvec::SmallVec::new();
+        let idx_ty = b.index();
         let mut f = b.func(name);
         if !self.reuse && h.export.is_none() && !self.root_entities.contains(&inst.f) {
             f.private();
@@ -1897,9 +1908,13 @@ impl Lowerer {
                     .params
                     .get(gp.dark_index as usize)
                     .map(|p| ids.get(p.name))
-                    .unwrap_or("T");
-                let constraint = generic::dil_constraint_for(s, core, inst.f, gp.dark_index);
-                f.generic(pname, constraint);
+                    .unwrap_or(if gp.is_value { "N" } else { "T" });
+                if gp.is_value {
+                    f.const_generic(pname, idx_ty);
+                } else {
+                    let constraint = generic::dil_constraint_for(s, core, inst.f, gp.dark_index);
+                    f.generic(pname, constraint);
+                }
             }
         }
         f.args(&args).returns(&returns);
@@ -2284,6 +2299,8 @@ impl Lowerer {
                 in_generator_step: false,
                 comptime_vm: self.reuse,
                 dil_generic_params: smallvec::SmallVec::new(),
+            dil_value_params: smallvec::SmallVec::new(),
+            dil_unsigned_mask: 0,
                 closure_param_by_ptr: None,
                 core: &cl.body,
                 params: Vec::new(),
@@ -2688,6 +2705,9 @@ pub(super) struct FnCx<'a> {
     pub(super) comptime_vm: bool,
     /// Active DIL `!gen.t<pos: bound>` parameters when lowering a generic template once (`(owner, dark_param_index, dil_ty)`).
     pub(super) dil_generic_params: smallvec::SmallVec<[(EntityId, u16, Ty); 4]>,
+    pub(super) dil_value_params:
+        smallvec::SmallVec<[(EntityId, u16, dark_lang_dil::parser::ir::types::GenericVar); 2]>,
+    pub(super) dil_unsigned_mask: u64,
     /// Per-parameter by-ptr flags when lowering a [`ClosureBody`] (`param 0 = %env` is `false`).
     pub(super) closure_param_by_ptr: Option<smallvec::SmallVec<[bool; 4]>>,
     /// The body without its sugar: what is lowered.

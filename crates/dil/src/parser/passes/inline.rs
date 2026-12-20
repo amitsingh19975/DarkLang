@@ -136,7 +136,8 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
         module.attr_key("alwaysinline"),
         module.attr_key("noinline"),
     );
-    // the functions that may be inlined: a body, not generic, not marked `noinline`
+    // the functions that may be inlined: a body, not marked `noinline`
+    // (generic callees are only inlined into generic callers with identical type parameter bindings)
     let mut eligible: AHashMap<IdentifierId, OpId> = AHashMap::new();
     for (id, op) in module.ops.iter() {
         if op.name != func
@@ -145,7 +146,6 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
             // a copy left behind by an earlier inlining has no parent and no blocks
             || !op.parent.is_valid()
             || module.region(op.regions[0]).blocks.is_empty()
-            || has_key(module, ctx, id, generics)
             || has_key(module, ctx, id, never)
         {
             continue;
@@ -295,6 +295,39 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
                 let (owner, structured_loop) = enclosing_func(module, o)?;
                 if owner == callee {
                     return None;
+                }
+                // A generic callee can only be inlined into a generic caller when the call binds
+                // every generic parameter to the caller's own parameter at the same position
+                // (`bindings[i] == !gen.t<i>`) and the signature types match verbatim.
+                if has_key(module, ctx, callee, generics) {
+                    if !has_key(module, ctx, owner, generics) {
+                        return None;
+                    }
+                    let Some(AttrValue::List(callee_params, _)) = m_attr(module, ctx, callee, "generics") else {
+                        return None;
+                    };
+                    let Some(AttrValue::List(owner_params, _)) = m_attr(module, ctx, owner, "generics") else {
+                        return None;
+                    };
+                    if callee_params.len() > owner_params.len() {
+                        return None;
+                    }
+                    if let Some(AttrValue::List(binds, _)) = m_attr(module, ctx, o, "bindings") {
+                        let identity = binds.len() == callee_params.len()
+                            && binds.iter().enumerate().all(|(i, b)| {
+                                matches!(
+                                    b,
+                                    AttrValue::Type(ty, _)
+                                        if matches!(
+                                            ctx.get_type(ty.base()),
+                                            Some(Type::Generic(v)) if !v.is_value() && v.index == i as u32
+                                        )
+                                )
+                            });
+                        if !identity {
+                            return None;
+                        }
+                    }
                 }
                 // the call must agree with the function it names
                 let Some(AttrValue::Type(ty, _)) = m_attr(module, ctx, callee, "function_type") else {

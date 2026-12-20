@@ -658,6 +658,8 @@ impl<'a> FnCx<'a> {
             }
             Kind::Int(v) => Ok(self.ir(lw, at, ty)?.map(|t| match self.s.types.get(self.concrete(ty)) {
                 Type::Float { .. } => b.const_float(t, *v as f64),
+                Type::Param { .. } if self.is_dil_generic() && *v == 0 => b.gen_zero(t),
+                Type::Param { .. } if self.is_dil_generic() && *v == 1 => b.gen_one(t),
                 _ => b.const_int(t, *v),
             })),
             Kind::BigInt(n) => self.big_int(lw, b, *n, ty),
@@ -991,6 +993,10 @@ impl<'a> FnCx<'a> {
                 use crate::desugar::core::GenOp;
                 let l = self.lower(lw, b, source, *lhs)?.ok_or_else(|| self.not_yet(at, "missing lhs in generic op"))?;
                 let r = self.lower(lw, b, source, *rhs)?.ok_or_else(|| self.not_yet(at, "missing rhs in generic op"))?;
+                let unsigned = matches!(
+                    self.s.types.get(self.core.node(*lhs).ty),
+                    Type::Param { index, .. } if *index < 64 && (self.dil_unsigned_mask & (1u64 << *index)) != 0
+                );
                 self.locate_core(b, source, id, at);
                 let out = match op {
                     GenOp::Add | GenOp::CheckedAdd => b.gen_add(l, r),
@@ -1001,10 +1007,10 @@ impl<'a> FnCx<'a> {
                     GenOp::Xor => b.gen_xor(l, r),
                     GenOp::Eq => b.gen_eq(l, r),
                     GenOp::Ne => b.gen_ne(l, r),
-                    GenOp::Lt => b.gen_lt(l, r, false),
-                    GenOp::Le => b.gen_le(l, r, false),
-                    GenOp::Gt => b.gen_gt(l, r, false),
-                    GenOp::Ge => b.gen_ge(l, r, false),
+                    GenOp::Lt => b.gen_lt(l, r, unsigned),
+                    GenOp::Le => b.gen_le(l, r, unsigned),
+                    GenOp::Gt => b.gen_gt(l, r, unsigned),
+                    GenOp::Ge => b.gen_ge(l, r, unsigned),
                 };
                 Ok(Some(out))
             }
@@ -1476,6 +1482,44 @@ impl<'a> FnCx<'a> {
             return Ok(None);
         };
         let bty = self.concrete(core.node(base).ty);
+        if self.is_dil_generic()
+            && matches!(self.s.types.get(bty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.slice)
+        {
+            let memref_val = self
+                .lower(lw, b, source, base)?
+                .ok_or_else(|| self.not_yet(at, "a generic slice of no run-time value"))?;
+            let idx_val = self
+                .lower(lw, b, source, index)?
+                .ok_or_else(|| self.not_yet(at, "an index of no run-time value"))?;
+            let idx_ty = b.index();
+            let idx = if idx_val.ty() == idx_ty {
+                idx_val
+            } else {
+                b.index_castui(idx_val, idx_ty)
+            };
+            self.locate(b, source, at);
+            let c0 = b.const_index(0);
+            let len = b
+                .op("memref.dim")
+                .operand(memref_val)
+                .operand(c0)
+                .result(idx_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "generic slice memref.dim"))?;
+            let in_bounds = b.cmpi(dark_lang_dil::builder::prelude::IntPredicate::Ult, idx, len);
+            let tmpl = dark_lang_dil::builder::prelude::Template::new().text("index out of bounds");
+            b.assert(in_bounds, &tmpl, &[], &[]);
+            let out = b
+                .op("memref.load")
+                .operand(memref_val)
+                .operand(idx)
+                .result(elem_ir)
+                .build();
+            return Ok(out.iter().next().copied());
+        }
         if matches!(self.s.types.get(bty), Type::MemRef { .. }) {
             let memref_val = self
                 .lower(lw, b, source, base)?
@@ -3322,6 +3366,109 @@ impl<'a> FnCx<'a> {
             let idx = if is_sizeof { b.gen_sizeof(ir_t) } else { b.gen_alignof(ir_t) };
             return Ok((Some(idx), false));
         }
+        // Inside a DIL-generic template, lower `Slice($T)` `len` / `getUnchecked` / `index`
+        // directly to `memref.dim` / `memref.load` on `memref<?x!gen.t<pos>>`.
+        if self.is_dil_generic()
+            && let Some(slice_op) = super::generic::is_slice_method(self.s, f)
+            && let Some(&(owner, _, _)) = self.dil_generic_params.first()
+        {
+            let mut val_args = args.iter().filter_map(|a| match a {
+                Arg::Value(v) => Some(*v),
+                _ => None,
+            });
+            if let Some(recv) = val_args.next()
+                && let Type::Nominal { entity, args: sargs } = self.s.types.get(self.concrete(self.core.node(recv).ty)).clone()
+                && Some(entity) == self.s.well_known.slice
+                && let [CtValue::Type(elem_ty)] = sargs.as_ref()
+                && super::generic::contains_owner_param(self.s, *elem_ty, owner)
+            {
+                let recv_v = self
+                    .lower(lw, b, source, recv)?
+                    .ok_or_else(|| self.not_yet(at, "generic slice receiver"))?;
+                let idx_ty = b.index();
+                match slice_op {
+                    super::generic::GenericSliceOp::Len => {
+                        self.locate_core(b, source, id, at);
+                        let c0 = b.const_index(0);
+                        let len = b
+                            .op("memref.dim")
+                            .operand(recv_v)
+                            .operand(c0)
+                            .result(idx_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| self.not_yet(at, "generic slice memref.dim"))?;
+                        return Ok((Some(len), false));
+                    }
+                    super::generic::GenericSliceOp::GetUnchecked
+                    | super::generic::GenericSliceOp::Index
+                    | super::generic::GenericSliceOp::Subscript => {
+                        if let Some(idx_node) = val_args.next() {
+                            let idx_raw = self
+                                .lower(lw, b, source, idx_node)?
+                                .ok_or_else(|| self.not_yet(at, "generic slice index"))?;
+                            let idx_scalar = if matches!(
+                                self.s.vm.context().get_type(idx_raw.ty().ir().base()),
+                                Some(dark_lang_dil::parser::ir::types::Type::Array { .. })
+                            ) {
+                                b.op("array.extract")
+                                    .operand(idx_raw)
+                                    .attr("index", Attr::int(0))
+                                    .result(idx_ty)
+                                    .build()
+                                    .iter()
+                                    .next()
+                                    .copied()
+                                    .ok_or_else(|| self.not_yet(at, "generic slice index extract"))?
+                            } else {
+                                idx_raw
+                            };
+                            let idx_v = if idx_scalar.ty() == idx_ty {
+                                idx_scalar
+                            } else {
+                                b.index_castui(idx_scalar, idx_ty)
+                            };
+                            let Some(elem_ir) = self.ir(lw, at, *elem_ty)? else {
+                                return Ok((None, false));
+                            };
+                            self.locate_core(b, source, id, at);
+                            if matches!(
+                                slice_op,
+                                super::generic::GenericSliceOp::Index | super::generic::GenericSliceOp::Subscript
+                            ) {
+                                let c0 = b.const_index(0);
+                                let len = b
+                                    .op("memref.dim")
+                                    .operand(recv_v)
+                                    .operand(c0)
+                                    .result(idx_ty)
+                                    .build()
+                                    .iter()
+                                    .next()
+                                    .copied()
+                                    .ok_or_else(|| self.not_yet(at, "generic slice memref.dim"))?;
+                                let in_bounds = b.cmpi(dark_lang_dil::builder::prelude::IntPredicate::Ult, idx_v, len);
+                                let tmpl = dark_lang_dil::builder::prelude::Template::new().text("index out of bounds");
+                                b.assert(in_bounds, &tmpl, &[], &[]);
+                            }
+                            let loaded = b
+                                .op("memref.load")
+                                .operand(recv_v)
+                                .operand(idx_v)
+                                .result(elem_ir)
+                                .build()
+                                .iter()
+                                .next()
+                                .copied()
+                                .ok_or_else(|| self.not_yet(at, "generic slice memref.load"))?;
+                            return Ok((Some(loaded), false));
+                        }
+                    }
+                }
+            }
+        }
         // the instance: each binder's type from its arguments (including nested binders) and return type,
         // the extension's from the receiver or static return type
         let (binders, const_binders): (Box<[Option<TypeId>]>, Box<[(u16, CtValue)]>) = if h.is_plain {
@@ -3514,8 +3661,7 @@ impl<'a> FnCx<'a> {
         };
         let mut dil_gen_bindings: Option<Vec<Attr>> = None;
         let call_inst = if !self.comptime_vm
-            && (!binders.is_empty() || !ext.is_empty())
-            && const_binders.is_empty()
+            && (!binders.is_empty() || !const_binders.is_empty() || !ext.is_empty())
             && let Some(pmap) = super::generic::generic_param_map(self.s, f, h)
         {
             if self.s.cores.get(&f).is_none() {
@@ -3552,7 +3698,31 @@ impl<'a> FnCx<'a> {
             if eligible {
                 let mut bound_attrs = Vec::with_capacity(pmap.len());
                 let mut all_ok = true;
+                let callee_usages = self
+                    .s
+                    .cores
+                    .get(&f)
+                    .and_then(|res| res.as_ref().ok())
+                    .map(|c| super::generic::param_usages(self.s, c, f))
+                    .unwrap_or_default();
+                let mut unsigned_mask: u64 = 0;
                 for gp in &pmap {
+                    if gp.is_value {
+                        let val = if is_ext_call {
+                            ext.get(gp.dark_index as usize)
+                        } else {
+                            const_binders.iter().find(|&&(i, _)| i == gp.dark_index).map(|(_, v)| v)
+                        };
+                        if let Some(CtValue::Int(n)) = val
+                            && *n >= 0
+                        {
+                            bound_attrs.push(Attr::int(*n));
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                        continue;
+                    }
                     let arg_ty = if is_ext_call {
                         match ext.get(gp.dark_index as usize) {
                             Some(CtValue::Type(t)) => Some(*t),
@@ -3564,6 +3734,19 @@ impl<'a> FnCx<'a> {
                     if let Some(cty) = arg_ty
                         && let Some(ir_t) = self.ir(lw, at, cty)?
                     {
+                        if gp.dark_index < 64
+                            && callee_usages.iter().any(|&(i, u)| i == gp.dark_index && u.uses_ordered_cmp)
+                        {
+                            let is_u = match self.s.types.get(cty) {
+                                Type::Param { index, .. } if self.is_dil_generic() => {
+                                    *index < 64 && (self.dil_unsigned_mask & (1u64 << *index)) != 0
+                                }
+                                _ => super::generic::is_unsigned_int(self.s, cty),
+                            };
+                            if is_u {
+                                unsigned_mask |= 1u64 << gp.dark_index;
+                            }
+                        }
                         bound_attrs.push(Attr::Type(ir_t));
                     } else {
                         all_ok = false;
@@ -3573,10 +3756,18 @@ impl<'a> FnCx<'a> {
                 if all_ok {
                     dil_gen_bindings = Some(bound_attrs);
                     lw.has_dil_generics = true;
+                    let inst_consts: Box<[(u16, CtValue)]> = if unsigned_mask != 0 {
+                        Box::new([(
+                            super::generic::DIL_GEN_UNSIGNED_MARKER,
+                            CtValue::Int(i128::from(unsigned_mask)),
+                        )])
+                    } else {
+                        Box::new([])
+                    };
                     Instance {
                         f,
                         binders: Box::new([]),
-                        const_binders: Box::new([]),
+                        const_binders: inst_consts,
                         ext: Box::new([]),
                     }
                 } else {

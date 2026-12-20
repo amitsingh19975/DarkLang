@@ -33,13 +33,37 @@ use crate::types::header::{FnHeader, Mode, ParamKind};
 use crate::types::ty::Type;
 use crate::units::Stages;
 
-/// One generic type parameter slot of a DIL-generic function or generic extension method:
-/// `(owner_entity, dark_param_index, dil_gen_position)`.
+/// Sentinel `const_binders` index marking an unsigned-variant DIL-generic template instance
+/// (`const_binders = [(DIL_GEN_UNSIGNED_MARKER, CtValue::Int(mask))]`), where bit `dark_index`
+/// is set when parameter `dark_index` requires `{unsigned}` on ordered `gen.*` comparisons.
+pub(super) const DIL_GEN_UNSIGNED_MARKER: u16 = u16::MAX;
+
+/// Extracts the unsigned-parameter bitmask if `const_binders` is a DIL-generic template marker
+/// (empty -> `Some(0)`, `[(DIL_GEN_UNSIGNED_MARKER, CtValue::Int(m))]` -> `Some(m as u64)`).
+pub(super) fn dil_gen_unsigned_mask(const_binders: &[(u16, CtValue)]) -> Option<u64> {
+    match const_binders {
+        [] => Some(0),
+        [(k, CtValue::Int(m))] if *k == DIL_GEN_UNSIGNED_MARKER => Some(*m as u64),
+        _ => None,
+    }
+}
+
+/// Returns `true` if `ty` is an unsigned scalar integer (`u8`..`u64`, `usize`).
+pub(super) fn is_unsigned_int(s: &Session, ty: TypeId) -> bool {
+    matches!(
+        s.types.get(ty),
+        Type::Int { signed: false, lanes: 1, .. } | Type::Index { .. }
+    )
+}
+
+/// One generic parameter slot of a DIL-generic function or generic extension method:
+/// `(owner_entity, dark_param_index, dil_gen_position, is_value)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GenericParamMap {
     pub(super) owner: EntityId,
     pub(super) dark_index: u16,
     pub(super) dil_pos: u32,
+    pub(super) is_value: bool,
 }
 
 /// Frontend hook attached to DIL's [`Context`] when generic DIL functions are emitted.
@@ -86,9 +110,13 @@ pub(super) fn contains_owner_param(s: &Session, ty: TypeId, owner: EntityId) -> 
     match s.types.get(ty) {
         Type::Param { owner: o, .. } => *o == owner,
         Type::Tuple { elems, .. } => elems.iter().any(|&e| contains_owner_param(s, e, owner)),
-        Type::Array { elem, .. } => contains_owner_param(s, *elem, owner),
+        Type::Array { elem, len } => {
+            contains_owner_param(s, *elem, owner)
+                || matches!(len, CtValue::Param { owner: o, .. } if *o == owner)
+        }
         Type::Nominal { args, .. } => args.iter().any(|a| match a {
             CtValue::Type(t) => contains_owner_param(s, *t, owner),
+            CtValue::Param { owner: o, .. } => *o == owner,
             _ => false,
         }),
         Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => {
@@ -99,14 +127,14 @@ pub(super) fn contains_owner_param(s: &Session, ty: TypeId, owner: EntityId) -> 
     }
 }
 
-fn collect_owner_params(s: &Session, ty: TypeId, owner: EntityId, out: &mut SmallVec<[u16; 4]>) {
+fn collect_owner_params(s: &Session, ty: TypeId, owner: EntityId, out: &mut SmallVec<[(u16, bool); 4]>) {
     if !ty.is_valid() {
         return;
     }
     match s.types.get(ty) {
         Type::Param { owner: o, index } if *o == owner => {
-            if !out.contains(index) {
-                out.push(*index);
+            if !out.iter().any(|&(i, _)| i == *index) {
+                out.push((*index, false));
             }
         }
         Type::Tuple { elems, .. } => {
@@ -115,20 +143,36 @@ fn collect_owner_params(s: &Session, ty: TypeId, owner: EntityId, out: &mut Smal
                 collect_owner_params(s, e, owner, out);
             }
         }
-        Type::Array { elem, .. } => {
+        Type::Array { elem, len } => {
             let elem = *elem;
+            let len_param = match len {
+                CtValue::Param { owner: o, index } if *o == owner => Some(*index),
+                _ => None,
+            };
             collect_owner_params(s, elem, owner, out);
+            if let Some(idx) = len_param
+                && !out.iter().any(|&(i, _)| i == idx)
+            {
+                out.push((idx, true));
+            }
         }
         Type::Nominal { args, .. } => {
-            let args: SmallVec<[TypeId; 4]> = args
-                .iter()
-                .filter_map(|a| match a {
-                    CtValue::Type(t) => Some(*t),
-                    _ => None,
-                })
-                .collect();
-            for t in args {
+            let mut ty_args = SmallVec::<[TypeId; 4]>::new();
+            let mut val_params = SmallVec::<[u16; 2]>::new();
+            for a in args.iter() {
+                match a {
+                    CtValue::Type(t) => ty_args.push(*t),
+                    CtValue::Param { owner: o, index } if *o == owner => val_params.push(*index),
+                    _ => {}
+                }
+            }
+            for t in ty_args {
                 collect_owner_params(s, t, owner, out);
+            }
+            for idx in val_params {
+                if !out.iter().any(|&(i, _)| i == idx) {
+                    out.push((idx, true));
+                }
             }
         }
         _ => {}
@@ -152,7 +196,24 @@ fn dil_generic_type_supported(s: &Session, ty: TypeId, owner: EntityId) -> bool 
         Type::Array { elem, len: CtValue::Int(n) } if n >= 0 => {
             dil_generic_type_supported(s, elem, owner)
         }
+        Type::Array { elem, len: CtValue::Param { owner: o, .. } } if o == owner => {
+            dil_generic_type_supported(s, elem, owner)
+        }
         Type::Nominal { entity, args } => {
+            if Some(entity) == s.well_known.slice {
+                return matches!(args.as_ref(), [CtValue::Type(elem)] if dil_generic_type_supported(s, *elem, owner));
+            }
+            if Some(entity) == s.well_known.fixed_array {
+                return match args.as_ref() {
+                    [CtValue::Type(elem), CtValue::Int(n)] if *n >= 0 => {
+                        dil_generic_type_supported(s, *elem, owner)
+                    }
+                    [CtValue::Type(elem), CtValue::Param { owner: o, .. }] if *o == owner => {
+                        dil_generic_type_supported(s, *elem, owner)
+                    }
+                    _ => false,
+                };
+            }
             if s.entities.get(entity).kind != crate::units::entity::EntityKind::Struct {
                 return false;
             }
@@ -253,11 +314,15 @@ fn collect_param_usages(
         return;
     }
     visited.push(f);
+    let expected_owner = match s.entities.header(f) {
+        Some(crate::types::header::Header::Function(fh)) => param_owner(s, f, fh).unwrap_or(f),
+        _ => f,
+    };
     for node in &core.nodes {
         match &node.kind {
             Kind::GenOp { op, lhs, .. } => {
                 if let Type::Param { owner, index } = *s.types.get(core.node(*lhs).ty)
-                    && owner == f
+                    && owner == expected_owner
                 {
                     let mut u = ParamUsage::default();
                     match op {
@@ -269,8 +334,22 @@ fn collect_param_usages(
                     record_usage(out, index, u);
                 }
             }
+            Kind::Int(0 | 1) => {
+                if let Type::Param { owner, index } = *s.types.get(node.ty)
+                    && owner == expected_owner
+                {
+                    record_usage(
+                        out,
+                        index,
+                        ParamUsage { uses_arith_or_eq: true, ..Default::default() },
+                    );
+                }
+            }
             Kind::Call { f: callee, args } => {
-                if *callee == f || is_sizeof_or_alignof(s, *callee).is_some() {
+                if *callee == f
+                    || is_sizeof_or_alignof(s, *callee).is_some()
+                    || is_slice_method(s, *callee).is_some()
+                {
                     continue;
                 }
                 let Some(crate::types::header::Header::Function(ch)) = s.entities.header(*callee) else {
@@ -313,7 +392,14 @@ pub(super) fn dil_constraint_for(s: &Session, core: &Body, f: EntityId, dark_ind
 /// Header-level eligibility check: returns the ordered mapping of Dark `Type::Param` indices to
 /// DIL `!gen.t<pos>` positions if `f` can be lowered once as a generic DIL function or extension method.
 pub(super) fn generic_param_map(s: &Session, f: EntityId, h: &FnHeader) -> Option<SmallVec<[GenericParamMap; 4]>> {
-    if h.extern_.is_some() || h.export.is_some() || h.is_naked() {
+    if h.extern_.is_some()
+        || h.export.is_some()
+        || h.is_naked()
+        || matches!(
+            h.inline,
+            crate::types::header::InlineMode::Always | crate::types::header::InlineMode::Hint
+        )
+    {
         return None;
     }
     if !h.packs.is_empty() || !h.mode_binders.is_empty() || h.result_bound.is_some() {
@@ -329,17 +415,13 @@ pub(super) fn generic_param_map(s: &Session, f: EntityId, h: &FnHeader) -> Optio
     if !matches!(tree.kind(body), K::Block | K::ExprBody) {
         return None;
     }
-    // Reject bodies containing compile-time control flow, local `::` comptime bindings, `#ir` snippets,
-    // or nodes skipped during generic template checking (those must be instantiated per concrete argument).
+    // Reject bodies containing compile-time control flow, local `::` comptime bindings, or `#ir` snippets
+    // (those must be instantiated per concrete argument).
     let start = crate::check::first(tree, body).index();
-    let side = s.sides.get(&entity.file);
     for j in start..=body.index() {
         let m = NodeId::new(j as i32);
-        if side.is_some_and(|sd| sd.state(m) == crate::check::side::NodeState::Skipped) {
-            return None;
-        }
         match tree.kind(m) {
-            K::Run | K::IrBody | K::Insert | K::Const => return None,
+            K::Run | K::IrBody | K::Insert | K::Const | K::ConstElse => return None,
             K::Form
                 if matches!(
                     tree.builtin_form(m),
@@ -351,7 +433,8 @@ pub(super) fn generic_param_map(s: &Session, f: EntityId, h: &FnHeader) -> Optio
             _ => {}
         }
     }
-    let mut param_indices = SmallVec::<[u16; 4]>::new();
+    let mut param_indices = SmallVec::<[(u16, bool); 4]>::new();
+    let mut const_val_indices = SmallVec::<[u16; 2]>::new();
     for (i, p) in h.params.iter().enumerate() {
         if p.mode_binder.is_some() || matches!(p.mode, Mode::Inout | Mode::Out) || p.bound.is_some() {
             return None;
@@ -364,12 +447,22 @@ pub(super) fn generic_param_map(s: &Session, f: EntityId, h: &FnHeader) -> Optio
                 collect_owner_params(s, p.ty, owner, &mut param_indices);
             }
             ParamKind::Const => {
-                if owner != f || !matches!(s.types.get(p.ty), Type::Type) {
+                if owner != f {
                     return None;
                 }
-                let idx = i as u16;
-                if !param_indices.contains(&idx) {
-                    param_indices.push(idx);
+                match s.types.get(p.ty) {
+                    Type::Type => {
+                        let idx = i as u16;
+                        if !param_indices.iter().any(|&(k, _)| k == idx) {
+                            param_indices.push((idx, false));
+                        }
+                    }
+                    Type::Index { .. } => {
+                        // Value parameter (`$N: usize`): only eligible if used as an array extent
+                        // in the function signature (collected below) and never read as a runtime value.
+                        const_val_indices.push(i as u16);
+                    }
+                    _ => return None,
                 }
             }
             ParamKind::Bake | ParamKind::Pack => return None,
@@ -381,21 +474,61 @@ pub(super) fn generic_param_map(s: &Session, f: EntityId, h: &FnHeader) -> Optio
         }
         collect_owner_params(s, res, owner, &mut param_indices);
     }
+    // Every `$N: usize` const parameter must actually appear as an array extent in the signature.
+    for idx in const_val_indices {
+        if !param_indices.iter().any(|&(k, is_val)| k == idx && is_val) {
+            return None;
+        }
+    }
     if param_indices.is_empty() {
         return None;
     }
-    param_indices.sort_unstable();
+    param_indices.sort_unstable_by_key(|&(idx, _)| idx);
     Some(
         param_indices
             .into_iter()
             .enumerate()
-            .map(|(pos, dark_index)| GenericParamMap {
+            .map(|(pos, (dark_index, is_value))| GenericParamMap {
                 owner,
                 dark_index,
                 dil_pos: pos as u32,
+                is_value,
             })
             .collect(),
     )
+}
+
+/// `Slice($T)` method recognized for direct DIL `memref` lowering inside a DIL-generic template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GenericSliceOp {
+    Len,
+    GetUnchecked,
+    Index,
+    Subscript,
+}
+
+/// Returns `Some(op)` for `Slice.len`, `Slice.getUnchecked`, `Slice.index` from `std/core/slice.dk`,
+/// or `[]` subscript from `std/core/index.dk`.
+pub(super) fn is_slice_method(s: &Session, f: EntityId) -> Option<GenericSliceOp> {
+    if Some(f) == s.well_known.slice_len {
+        return Some(GenericSliceOp::Len);
+    }
+    let entity = s.entities.get(f);
+    let name = entity.name.map(|n| s.stores.identifiers().get(n))?;
+    let path = s.sources.lexed(entity.file).source().id();
+    if name == "[]" && (path.ends_with("core/index.dk") || path.ends_with("core\\index.dk")) {
+        return Some(GenericSliceOp::Subscript);
+    }
+    let op = match name {
+        "getUnchecked" => GenericSliceOp::GetUnchecked,
+        "index" => GenericSliceOp::Index,
+        _ => return None,
+    };
+    if path.ends_with("core/slice.dk") || path.ends_with("core\\slice.dk") {
+        Some(op)
+    } else {
+        None
+    }
 }
 
 /// Returns `Some(true)` for `std.core.mem.sizeOf`, `Some(false)` for `std.core.mem.alignOf`.
@@ -451,8 +584,12 @@ fn can_lower_generic_core_inner(
             return false;
         }
         match &node.kind {
-            Kind::Param(_)
-            | Kind::Local(_)
+            Kind::Param(idx) => {
+                if fh.params.get(*idx as usize).is_some_and(|p| !matches!(p.kind, ParamKind::Run)) {
+                    return false;
+                }
+            }
+            Kind::Local(_)
             | Kind::Unit
             | Kind::Bool(_)
             | Kind::Block { .. }
@@ -465,19 +602,31 @@ fn can_lower_generic_core_inner(
             | Kind::Struct(_)
             | Kind::Field { .. }
             | Kind::Array(_)
+            | Kind::ArrayIndex { .. }
             | Kind::If { .. }
+            | Kind::While { .. }
+            | Kind::Counted { .. }
             | Kind::Break { .. }
+            | Kind::Continue(_)
+            | Kind::Assert { .. }
             | Kind::Compare { .. }
             | Kind::GenOp { .. }
             | Kind::Not(_)
             | Kind::MarkMoved(_) => {}
+            Kind::Int(0 | 1) => {
+                if contains_owner_param(s, node.ty, owner)
+                    && !matches!(s.types.get(node.ty), Type::Param { owner: o, .. } if *o == owner)
+                {
+                    return false;
+                }
+            }
             Kind::Int(_) | Kind::Real(_) | Kind::Const(_) => {
                 if contains_owner_param(s, node.ty, owner) {
                     return false;
                 }
             }
             Kind::Call { f: callee, args } => {
-                if is_sizeof_or_alignof(s, *callee).is_some() {
+                if is_sizeof_or_alignof(s, *callee).is_some() || is_slice_method(s, *callee).is_some() {
                     continue;
                 }
                 let callee_args = &core.args[args.as_usize_range()];
@@ -528,7 +677,10 @@ pub(super) fn missing_generic_callee_cores(
 ) {
     for node in &core.nodes {
         if let Kind::Call { f: callee, .. } = &node.kind {
-            if *callee == f || is_sizeof_or_alignof(s, *callee).is_some() {
+            if *callee == f
+                || is_sizeof_or_alignof(s, *callee).is_some()
+                || is_slice_method(s, *callee).is_some()
+            {
                 continue;
             }
             if let Some(crate::types::header::Header::Function(ch)) = s.entities.header(*callee)
@@ -554,7 +706,7 @@ pub(super) fn can_call_generic_dil(
     ext: &[CtValue],
     comptime_vm: bool,
 ) -> bool {
-    if comptime_vm || !const_binders.is_empty() {
+    if comptime_vm {
         return false;
     }
     let Some(param_map) = generic_param_map(s, f, h) else {
@@ -562,11 +714,17 @@ pub(super) fn can_call_generic_dil(
     };
     let owner = param_map[0].owner;
     let is_ext = owner != f;
-    if is_ext && (!binders.is_empty() || ext.is_empty()) {
+    if is_ext && (!binders.is_empty() || !const_binders.is_empty() || ext.is_empty()) {
         return false;
     }
-    if !is_ext && (!ext.is_empty() || binders.is_empty()) {
+    if !is_ext && (!ext.is_empty() || (binders.is_empty() && const_binders.is_empty())) {
         return false;
+    }
+    // Any const_binder passed at the call site must correspond to a value parameter in `param_map`.
+    for &(cb_idx, _) in const_binders {
+        if !param_map.iter().any(|gp| gp.is_value && gp.dark_index == cb_idx) {
+            return false;
+        }
     }
     // Check that the template's desugared core is already ready and eligible.
     let Some(Ok(core)) = s.cores.get(&f) else {
@@ -576,9 +734,20 @@ pub(super) fn can_call_generic_dil(
         return false;
     }
     let usages = param_usages(s, core, f);
-    // Every type parameter must be bound to a concrete, non-ZST, pass-by-value, non-Drop type
-    // that satisfies any `Kind::GenOp` constraints in the body.
+    // Every parameter must be bound to a concrete non-negative extent (for value params) or
+    // concrete, non-ZST, pass-by-value, non-Drop type (for type params).
     for gp in &param_map {
+        if gp.is_value {
+            let val = if is_ext {
+                ext.get(gp.dark_index as usize)
+            } else {
+                const_binders.iter().find(|&&(i, _)| i == gp.dark_index).map(|(_, v)| v)
+            };
+            if !matches!(val, Some(CtValue::Int(n)) if *n >= 0) {
+                return false;
+            }
+            continue;
+        }
         let ty = if is_ext {
             match ext.get(gp.dark_index as usize) {
                 Some(CtValue::Type(t)) => *t,
@@ -600,7 +769,6 @@ pub(super) fn can_call_generic_dil(
         }
         if let Some((_, u)) = usages.iter().find(|&&(i, _)| i == gp.dark_index) {
             let is_int = matches!(s.types.get(ty), Type::Int { lanes: 1, .. } | Type::Index { .. });
-            let is_signed_int = matches!(s.types.get(ty), Type::Int { signed: true, lanes: 1, .. });
             let is_float = matches!(s.types.get(ty), Type::Float { lanes: 1, .. });
             if u.uses_bitwise && !is_int {
                 return false;
@@ -608,7 +776,7 @@ pub(super) fn can_call_generic_dil(
             if u.uses_arith_or_eq && !(is_int || is_float) {
                 return false;
             }
-            if u.uses_ordered_cmp && !(is_signed_int || is_float) {
+            if u.uses_ordered_cmp && !(is_int || is_float) {
                 return false;
             }
             if u.uses_checked_arith && !is_float {
@@ -640,7 +808,10 @@ pub(super) fn can_call_generic_dil(
     }
     for p in &h.params {
         if matches!(p.kind, ParamKind::Run) && contains_owner_param(s, p.ty, owner) {
-            let concrete = crate::types::subst::subst(s, p.ty, owner, &sub_args);
+            let mut concrete = crate::types::subst::subst(s, p.ty, owner, &sub_args);
+            if !const_binders.is_empty() {
+                concrete = crate::types::subst::subst_const(s, concrete, owner, const_binders);
+            }
             if super::types::type_pass_by_ptr_with(s, stages, concrete, comptime_vm) {
                 return false;
             }
@@ -649,7 +820,10 @@ pub(super) fn can_call_generic_dil(
     if let Some(res) = h.result
         && contains_owner_param(s, res, owner)
     {
-        let concrete = crate::types::subst::subst(s, res, owner, &sub_args);
+        let mut concrete = crate::types::subst::subst(s, res, owner, &sub_args);
+        if !const_binders.is_empty() {
+            concrete = crate::types::subst::subst_const(s, concrete, owner, const_binders);
+        }
         if super::types::result_mode_by_ptr_with_mode(s, stages, h, h.result_mode, concrete, comptime_vm) {
             return false;
         }

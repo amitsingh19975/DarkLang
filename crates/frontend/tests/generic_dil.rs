@@ -42,7 +42,10 @@ fn lower_program(src: &str) -> Result<(lower::Program, String), String> {
                 && ent.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
         })
         .ok_or_else(|| "no `main` function".to_owned())?;
-    let prog = lower::lower(&mut fe, &[main])?;
+    let prog = lower::lower(&mut fe, &[main]).map_err(|e| {
+        let diags = capture.take();
+        if diags.is_empty() { e } else { format!("{e}\ndiagnostics:\n{diags}") }
+    })?;
     let diags = capture.take();
     if !diags.is_empty() {
         return Err(format!("diagnostics:\n{diags}"));
@@ -254,4 +257,140 @@ main :: fn() -> i64 {
     // 40 + 2 + 40 + 1 = 83
     let val = run_vm(&prog).unwrap_or_else(|e| panic!("VM failed: {e}"));
     assert_eq!(val, Value::Int(83));
+}
+
+#[test]
+fn generic_slice_loops_zero_one_and_unsigned_cmp_lower_once() {
+    let src = r#"
+sumSlice :: fn(xs: Slice($T)) -> T {
+    acc: T = 0
+    for i in 0..xs.len() {
+        acc = acc +% xs[i]
+    }
+    return acc
+}
+
+sumSliceFloat :: fn(xs: Slice($T)) -> T {
+    acc: T = 0
+    for i in 0..xs.len() {
+        acc = acc + xs[i]
+    }
+    return acc
+}
+
+addOne :: fn(x: $T) -> T = x +% 1
+addOneF :: fn(x: $T) -> T = x + 1
+
+minVal :: fn(a: $T, b: T) -> T = if a < b { a } else { b }
+maxVal :: fn(a: $T, b: T) -> T = if a > b { a } else { b }
+
+main :: fn() -> i64 {
+    a1: Slice(i32) = [1i32, 2i32, 3i32, 4i32]
+    a2: Slice(i64) = [10i64, 20i64]
+    a3: Slice(u8) = [5u8, 10u8, 15u8]
+    a4: Slice(f64) = [1.5f64, 2.5f64]
+    s1 := sumSlice(a1)
+    s2 := sumSlice(a2)
+    s3 := sumSlice(a3)
+    s4 := sumSliceFloat(a4)
+    o1 := addOne(9i64)
+    o2 := addOneF(2.0f64)
+    // Unsigned comparisons with high bit set (200u8 > 50u8, whereas signed i8(-56) < 50).
+    u_min := minVal(200u8, 50u8)
+    u_max := maxVal(200u8, 50u8)
+    s_min := minVal(-5i64, 10i64)
+    bonus: i64 = if s4 > 3.9 && o2 > 2.9 { 1 } else { 0 }
+    // 10 + 30 + 30 + 10 + 50 + 200 + (-5) + 1 = 326
+    return s1.to(i64, .wrap) + s2 + s3.to(i64, .wrap) + o1 + u_min.to(i64, .wrap) + u_max.to(i64, .wrap) + s_min + bonus
+}
+"#;
+    let (mut prog, ir) = lower_program(src).unwrap_or_else(|e| panic!("{e}"));
+
+    assert!(ir.contains("gen.zero"), "expected `gen.zero` in IR:\n{ir}");
+    assert!(ir.contains("gen.one"), "expected `gen.one` in IR:\n{ir}");
+    assert!(ir.contains("memref<?x!gen.t<0"), "expected `memref<?x!gen.t<0` in IR:\n{ir}");
+    assert!(ir.contains("unsigned"), "expected `{{unsigned}}` on unsigned `gen.lt`/`gen.gt` in IR:\n{ir}");
+    let sum_defs: Vec<&str> = ir.lines().filter(|l| l.contains("func.func") && l.contains("@\"sumSlice$")).collect();
+    assert_eq!(sum_defs.len(), 1, "expected 1 generic `sumSlice`:\n{ir}");
+
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(
+        "verify-structure, verify-types, ownership, specialize, ownership-instances, verify-dialects",
+        &registry,
+    )
+    .expect("valid pipeline");
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    manager
+        .run(&prog.built.ctx, &mut prog.built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("DIL specialize pipeline failed:\n{}", capture.take()));
+
+    let val = run_vm(&prog).unwrap_or_else(|e| panic!("VM failed: {e}"));
+    assert_eq!(val, Value::Int(326));
+}
+
+#[test]
+fn generic_fixed_array_value_params_and_pre_specialize_inlining() {
+    let src = r#"
+idArr :: fn($T: type, $N: usize, a: [N]T) -> [N]T = a
+
+addWrap :: fn(a: $T, b: T) -> T = a +% b
+quadWrap :: fn(x: $T) -> T = addWrap(addWrap(x, x), addWrap(x, x))
+
+main :: fn() -> i64 {
+    a1: [2]i32 = [3i32, 7i32]
+    a2: [4]u8 = [1u8, 2u8, 3u8, 4u8]
+    b1 := idArr(i32, 2, a1)
+    b2 := idArr(u8, 4, a2)
+    q1 := quadWrap(5i64)
+    q2 := quadWrap(3i32)
+    // (3 + 7) + (1 + 4) + 20 + 12 = 47
+    return b1[0].to(i64, .wrap) + b1[1].to(i64, .wrap) + b2[0].to(i64, .wrap) + b2[3].to(i64, .wrap) + q1 + q2.to(i64, .wrap)
+}
+"#;
+    let (mut prog, ir) = lower_program(src).unwrap_or_else(|e| panic!("{e}"));
+
+    let arr_defs: Vec<&str> = ir.lines().filter(|l| l.contains("func.func") && l.contains("@\"idArr$")).collect();
+    assert_eq!(arr_defs.len(), 1, "expected 1 generic `idArr` with value param:\n{ir}");
+
+    // Run `inline` BEFORE `specialize`: `addWrap` should be inlined into `quadWrap` while still generic!
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pre_inline = Pipeline::parse("verify-structure, verify-types, inline", &registry).expect("valid pipeline");
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pre_inline).keep_going(true);
+    manager
+        .run(&prog.built.ctx, &mut prog.built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("DIL pre-specialize inline failed:\n{}", capture.take()));
+
+    let after_inline = prog.built.text();
+    // `quadWrap` should still be generic and have its `addWrap` calls inlined directly as `gen.add`.
+    let quad_idx = after_inline.find("func.func private @\"quadWrap$").expect("quadWrap def present");
+    let quad_end = after_inline[quad_idx..].find("\n}").map(|o| quad_idx + o).unwrap_or(after_inline.len());
+    let quad_body = &after_inline[quad_idx..quad_end];
+    assert!(
+        !quad_body.contains("func.call") && quad_body.contains("gen.add"),
+        "expected `addWrap` to be inlined into generic `quadWrap` before specialization:\n{quad_body}"
+    );
+
+    // Finish specialization and execute on VM.
+    let spec_pipe = Pipeline::parse(
+        "ownership, specialize, ownership-instances, verify-dialects",
+        &registry,
+    )
+    .expect("valid pipeline");
+    manager.set_pipeline(spec_pipe).keep_going(true);
+    manager
+        .run(&prog.built.ctx, &mut prog.built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("DIL specialize pipeline failed:\n{}", capture.take()));
+
+    let val = run_vm(&prog).unwrap_or_else(|e| panic!("VM failed: {e}"));
+    assert_eq!(val, Value::Int(47));
 }
