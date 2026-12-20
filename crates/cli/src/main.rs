@@ -1558,13 +1558,25 @@ fn run_frontend(args: &Args) {
             }
         }
         if args.release {
-            // a debug run is checked once more when it is loaded, after `rls` has written results straight into their slots (what some
-            // of the checks read a returned view from); a release build is optimized first, so it is checked that way here, before
-            // the optimizer inlines the functions the checks are about
+            // Optimize generic bodies once (`simplify`) before specializing. When targeting the
+            // MLIR runner (`!args.no_jit`), use `specialize-for-mlir` so MLIR-compatible generic
+            // functions stay generic through DIL and are specialized by MLIR's `gen-specialize`.
+            let targeting_mlir = !args.no_jit
+                || args.native
+                || args.diff
+                || args.dap
+                || args.debug
+                || args.jit_eager
+                || args.check_memory;
             {
                 let mut registry = PassRegistry::new();
                 register_standard(&mut registry);
-                let pipeline = Pipeline::parse("rls, verify-structure, verify-types, ownership, specialize, ownership-instances", &registry)
+                let check_spec = if targeting_mlir {
+                    "rls, verify-structure, verify-types, ownership, simplify, specialize-for-mlir, ownership-instances"
+                } else {
+                    "rls, verify-structure, verify-types, ownership, simplify, specialize, erase-generics, ownership-instances"
+                };
+                let pipeline = Pipeline::parse(check_spec, &registry)
                     .expect("valid check pipeline");
                 let mut manager = PassManager::new();
                 manager.set_pipeline(pipeline).keep_going(true);

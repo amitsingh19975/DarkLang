@@ -1082,3 +1082,186 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for GenDialect {
 
 #[cfg(test)]
 mod tests;
+
+/// Returns `true` when `ty` (or its element type) is guaranteed to be an integer (either a
+/// concrete integer/`index` or a generic parameter bounded by `integer`), so integer-exact
+/// identities (`x + 0 = x`, `x - x = 0`, `x * 0 = 0`, `x == x = true`, etc.) hold without
+/// violating IEEE-754 `NaN`/`-0.0` semantics.
+fn is_integer_only(ctx: &Context, ty: TypeId) -> bool {
+    match ctx.get_type(element(ctx, ty).base()) {
+        Some(Type::Integer(_) | Type::Index) => true,
+        Some(Type::Generic(var)) => var.trait_name(ctx) == Some("integer"),
+        _ => false,
+    }
+}
+
+/// Algebraic and identity canonicalization patterns for `gen` dialect ops, run during `simplify`
+/// **before** specialization so generic bodies are simplified once regardless of instance count.
+pub fn algebra_patterns(patterns: &mut crate::parser::rewrite::PatternSet) {
+    // `gen.cast %x : T to T` -> `%x`
+    patterns.on("gen.cast").named("gen-cast-identity").run(|rw, op| {
+        let [x] = rw.operands::<1>(op)?;
+        let res = *rw.results(op).first()?;
+        if rw.module().value(x).ty == rw.module().value(res).ty {
+            rw.replace(op, &[x])
+        } else {
+            None
+        }
+    });
+
+    // `gen.neg (gen.neg %x)` -> `%x` (exact for both integers and IEEE-754 floats)
+    patterns.on("gen.neg").named("gen-neg-neg").run(|rw, op| {
+        let [x] = rw.operands::<1>(op)?;
+        let inner = rw.m().defined_by(x, "gen.neg")?;
+        let orig = rw.m().operand(inner, 0)?;
+        rw.replace(op, &[orig])
+    });
+
+    // `gen.mul %x, (gen.one)` / `gen.mul (gen.one), %x` -> `%x` (exact for ints and floats)
+    // `gen.mul %x, (gen.zero)` / `gen.mul (gen.zero), %x` -> `gen.zero` (integer-only)
+    patterns.on("gen.mul").named("gen-mul-identity").run(|rw, op| {
+        let [a, b] = rw.operands::<2>(op)?;
+        if rw.m().defined_by(b, "gen.one").is_some() {
+            return rw.replace(op, &[a]);
+        }
+        if rw.m().defined_by(a, "gen.one").is_some() {
+            return rw.replace(op, &[b]);
+        }
+        let ty = rw.module().value(a).ty;
+        if is_integer_only(rw.ctx(), ty) {
+            if rw.m().defined_by(b, "gen.zero").is_some() {
+                return rw.replace(op, &[b]);
+            }
+            if rw.m().defined_by(a, "gen.zero").is_some() {
+                return rw.replace(op, &[a]);
+            }
+        }
+        None
+    });
+
+    // `gen.div %x, (gen.one)` -> `%x` (exact for ints and floats)
+    patterns.on("gen.div").named("gen-div-one").run(|rw, op| {
+        let [a, b] = rw.operands::<2>(op)?;
+        if rw.m().defined_by(b, "gen.one").is_some() {
+            rw.replace(op, &[a])
+        } else {
+            None
+        }
+    });
+
+    // `gen.add %x, (gen.zero)` / `gen.add (gen.zero), %x` -> `%x` (integer-only)
+    patterns.on("gen.add").named("gen-add-zero").run(|rw, op| {
+        let [a, b] = rw.operands::<2>(op)?;
+        let ty = rw.module().value(a).ty;
+        if !is_integer_only(rw.ctx(), ty) {
+            return None;
+        }
+        if rw.m().defined_by(b, "gen.zero").is_some() {
+            return rw.replace(op, &[a]);
+        }
+        if rw.m().defined_by(a, "gen.zero").is_some() {
+            return rw.replace(op, &[b]);
+        }
+        None
+    });
+
+    // `gen.sub %x, (gen.zero)` -> `%x`, `gen.sub %x, %x` -> `gen.zero` (integer-only)
+    patterns.on("gen.sub").named("gen-sub-identity").run(|rw, op| {
+        let [a, b] = rw.operands::<2>(op)?;
+        let ty = rw.module().value(a).ty;
+        if !is_integer_only(rw.ctx(), ty) {
+            return None;
+        }
+        if rw.m().defined_by(b, "gen.zero").is_some() {
+            return rw.replace(op, &[a]);
+        }
+        if a == b {
+            return rw.replace_with(op, crate::parser::rewrite::OpSpec::new("gen.zero").result(ty));
+        }
+        None
+    });
+
+    // Bitwise identities (always integer-only):
+    // `gen.and %x, %x` -> `%x`, `gen.and %x, 0` / `0, %x` -> `0`
+    patterns.on("gen.and").named("gen-and-identity").run(|rw, op| {
+        let [a, b] = rw.operands::<2>(op)?;
+        if a == b {
+            return rw.replace(op, &[a]);
+        }
+        if rw.m().defined_by(b, "gen.zero").is_some() {
+            return rw.replace(op, &[b]);
+        }
+        if rw.m().defined_by(a, "gen.zero").is_some() {
+            return rw.replace(op, &[a]);
+        }
+        None
+    });
+
+    // `gen.or %x, %x` -> `%x`, `gen.or %x, 0` / `0, %x` -> `%x`
+    patterns.on("gen.or").named("gen-or-identity").run(|rw, op| {
+        let [a, b] = rw.operands::<2>(op)?;
+        if a == b || rw.m().defined_by(b, "gen.zero").is_some() {
+            return rw.replace(op, &[a]);
+        }
+        if rw.m().defined_by(a, "gen.zero").is_some() {
+            return rw.replace(op, &[b]);
+        }
+        None
+    });
+
+    // `gen.xor %x, %x` -> `gen.zero`, `gen.xor %x, 0` / `0, %x` -> `%x`
+    patterns.on("gen.xor").named("gen-xor-identity").run(|rw, op| {
+        let [a, b] = rw.operands::<2>(op)?;
+        if rw.m().defined_by(b, "gen.zero").is_some() {
+            return rw.replace(op, &[a]);
+        }
+        if rw.m().defined_by(a, "gen.zero").is_some() {
+            return rw.replace(op, &[b]);
+        }
+        if a == b {
+            let ty = rw.module().value(a).ty;
+            return rw.replace_with(op, crate::parser::rewrite::OpSpec::new("gen.zero").result(ty));
+        }
+        None
+    });
+
+    // `gen.shl %x, 0` / `gen.shr %x, 0` -> `%x`
+    for op_name in ["gen.shl", "gen.shr"] {
+        patterns.on(op_name).named("gen-shift-zero").run(|rw, op| {
+            let [a, b] = rw.operands::<2>(op)?;
+            if rw.m().defined_by(b, "gen.zero").is_some() {
+                rw.replace(op, &[a])
+            } else {
+                None
+            }
+        });
+    }
+
+    // Reflexive scalar integer comparisons (`x == x` -> `true`, `x < x` -> `false`, etc.)
+    for (op_name, truth) in [
+        ("gen.eq", true),
+        ("gen.ne", false),
+        ("gen.lt", false),
+        ("gen.gt", false),
+        ("gen.le", true),
+        ("gen.ge", true),
+    ] {
+        patterns.on(op_name).named("gen-cmp-reflexive").run(move |rw, op| {
+            let [a, b] = rw.operands::<2>(op)?;
+            if a != b {
+                return None;
+            }
+            let res_ty = rw.module().value(*rw.results(op).first()?).ty;
+            if !matches!(rw.ctx().get_type(res_ty.base()), Some(Type::Integer(1))) {
+                return None;
+            }
+            let ty = rw.module().value(a).ty;
+            if !is_integer_only(rw.ctx(), ty) {
+                return None;
+            }
+            let attr = rw.ctx().intern_attr(AttrValue::Bool(truth, TokenSpanIndex::INVALID));
+            let val = rw.constant(op, attr, res_ty);
+            rw.replace(op, &[val])
+        });
+    }
+}

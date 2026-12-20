@@ -58,6 +58,7 @@ pub(super) struct Key(pub(super) ValueId, pub(super) Vec<Idx>);
 
 struct CallFact {
     callee: IdentifierId,
+    attrs: crate::parser::ir::ids::AttrId,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
     reads_memory: bool,
@@ -1265,8 +1266,10 @@ fn block(
                 if let Some(c) = callee.filter(|c| pure.contains(c)) {
                     // the same call again, with nothing written in between, has the same results
                     let results: Vec<ValueId> = data.results.iter().map(|(r, _)| *r).collect();
+                    let call_attrs = data.attrs;
                     let same = calls.iter().find(|e| {
                         e.callee == c
+                            && e.attrs == call_attrs
                             && e.operands == operands
                             && e.results.len() == results.len()
                             && e.results
@@ -1295,6 +1298,7 @@ fn block(
                     let reads_memory = operands.iter().any(|&v| points_at_memory(module, ctx, v));
                     calls.push(CallFact {
                         callee: c,
+                        attrs: call_attrs,
                         operands: operands.clone(),
                         results,
                         reads_memory,

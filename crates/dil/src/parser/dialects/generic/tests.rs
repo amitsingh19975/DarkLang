@@ -291,3 +291,40 @@ fn specialize_hook_observes_instantiation_and_can_override_meaning() {
     manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("specialize runs");
     assert_eq!(hook.0.load(Ordering::Relaxed), 1);
 }
+
+/// `simplify` applies algebraic identities to `gen` ops on generic bodies BEFORE specialization.
+#[test]
+fn generic_algebra_simplifies_before_specialization() {
+    let src = "func.func @simp(%x: !gen.t<0: integer>) -> !gen.t<0: integer> {\n\
+                 %one = gen.one : !gen.t<0: integer>\n\
+                 %a = gen.mul %x, %one : !gen.t<0: integer>\n\
+                 %n1 = gen.neg %a : !gen.t<0: integer>\n\
+                 %n2 = gen.neg %n1 : !gen.t<0: integer>\n\
+                 %c = gen.cast %n2 : !gen.t<0: integer> to !gen.t<0: integer>\n\
+                 %z = gen.xor %c, %c : !gen.t<0: integer>\n\
+                 %r = gen.add %c, %z : !gen.t<0: integer>\n\
+                 %r2 = gen.and %r, %r : !gen.t<0: integer>\n\
+                 func.return %r2 : !gen.t<0: integer>\n\
+               }";
+    let mut c = run(src);
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let mut manager = PassManager::new();
+    manager.set_pipeline(Pipeline::parse("simplify", &registry).unwrap());
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture;
+    let codes = dark_lang_diagnostics::code_registry();
+    manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("simplify runs");
+    let mut text = String::new();
+    crate::parser::ir::dumper::Writer::new(&mut text)
+        .write_module(&c.ctx, &c.module)
+        .expect("prints");
+    // Everything folded down to `func.return %x` before any specialization!
+    assert!(!text.contains("gen.mul"), "gen.mul should fold:\n{text}");
+    assert!(!text.contains("gen.neg"), "gen.neg should fold:\n{text}");
+    assert!(!text.contains("gen.cast"), "gen.cast should fold:\n{text}");
+    assert!(!text.contains("gen.xor"), "gen.xor should fold:\n{text}");
+    assert!(!text.contains("gen.add"), "gen.add should fold:\n{text}");
+    assert!(!text.contains("gen.and"), "gen.and should fold:\n{text}");
+    assert!(text.contains("func.return %x : !gen.t<0: integer>"), "expected `func.return %x`:\n{text}");
+}

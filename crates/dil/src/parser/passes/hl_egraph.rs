@@ -2001,6 +2001,14 @@ fn ingest_op_into_egraph(
 
     let enode = match oname {
         "func.call" => {
+            // Skip generic calls carrying explicit `bindings` (`@f<T>(...)`) so calls with
+            // different type arguments are never conflated into one `ENode::Call`.
+            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                let bk = m.attr_key("bindings");
+                if items.iter().any(|(k, _)| *k == bk) {
+                    return;
+                }
+            }
             let Some(cal_id) = callee_name(m, ctx, op) else { return };
             let callee = m.get_ident(cal_id).to_owned();
             if as_ancestor {
