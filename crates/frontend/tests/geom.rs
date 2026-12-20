@@ -141,7 +141,7 @@ main :: fn() -> i64 {
 #[test]
 fn transforms_compose_invert_and_project() {
     let src = r#"
-use std.core.geom.{ Vec2, Vec3, Vec4, Rect, Affine2, Mat4, Angle }
+use std.core.geom.{ Vec2, Vec3, Vec4, Rect, Affine2, Mat, Mat2, Mat3, Mat4, Angle }
 near :: fn(a: Vec3, b: Vec3) -> bool = (a - b).length() < 0.00001
 main :: fn() -> i64 {
     t := Affine2.scale(2, 2).then(Affine2.translate(10, 0))
@@ -161,6 +161,25 @@ main :: fn() -> i64 {
     assert(near(Mat4.lookAt(Vec3.new(0, 0, 5), Vec3.zero(), Vec3.unitY()).applyPoint(Vec3.zero()), Vec3.new(0, 0, -5)))
     assert(Mat4.fromAffine2(t).applyPoint(Vec3.new(1, 1, 0)) == Vec3.new(12, 2, 0))
     assert(m * Vec4.new(1, 1, 1, 1) == Vec4.new(3, 2, 2, 1))
+
+    // Mat2, Mat3, Mat4 determinant, invert, trace, transpose, and rectangular Mat multiplication
+    m2 := Mat2.fromCols(Vec2.new(4, 2), Vec2.new(7, 6))
+    assert(m2.determinant() == 10 && m2.trace() == 10)
+    m2inv := m2.invert() ?? Mat2.identity()
+    assert((m2 * m2inv * Vec2.new(3, 5) - Vec2.new(3, 5)).length() < 0.0001)
+
+    m3 := Mat3.rotate(Vec3.unitZ(), Angle.deg(90))
+    assert(near(m3 * Vec3.unitX(), Vec3.unitY()))
+    m3inv := m3.invert() ?? Mat3.identity()
+    assert(near(m3 * m3inv * Vec3.new(1, 2, 3), Vec3.new(1, 2, 3)))
+
+    minv := m.invert() ?? Mat4.identity()
+    assert(near((m * minv).applyPoint(Vec3.new(3, 4, 5)), Vec3.new(3, 4, 5)))
+
+    rect_a := Mat(f32, 2, 3).fromCols(Vec2.new(1, 4), Vec2.new(2, 5), Vec2.new(3, 6))
+    rect_b := rect_a.transpose()
+    prod := rect_a * rect_b
+    assert(prod.at(0, 0) == 14 && prod.at(0, 1) == 32 && prod.at(1, 0) == 32 && prod.at(1, 1) == 77)
     return 1
 }
 "#;

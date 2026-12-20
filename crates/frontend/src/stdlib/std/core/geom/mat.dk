@@ -1,21 +1,23 @@
-//! Transforms: [`Affine2`] for 2D (translate, scale, rotate, skew) and [`Mat4`] for 3D and projections.
+//! Transforms and small fixed matrices: [`Affine2`] for compact 2D transforms and [`Mat`] ([`Mat2`], [`Mat3`], [`Mat4`])
+//! for column-major SIMD-backed linear algebra and 3D projections.
 //!
-//! Both are `f32` and laid out as C does: [`Affine2`] is `CGAffineTransform`'s shape, [`Mat4`] is column major as GPU
-//! shaders read it.
+//! [`Affine2`] matches `CGAffineTransform`'s 6-float layout; [`Mat`] stores `C` column vectors of `Vec(T, R)` in
+//! column-major order matching GPU shaders (Metal, Vulkan, WebGPU, GLSL).
 
 use std.core.base
-use std.core.array.{ FixedArray }
-use std.core.cmp.{ PartialEq }
+use std.core.cmp
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
 use std.core.index
+use std.core.mem.{ zeroed }
 use std.core.ops
 use std.core.option.{ Option }
 use std.core.range
+use std.core.simd
 use.syntax std.core.syntax
 use .angle.{ Angle }
 use .rect.{ Rect }
-use .vec.{ Vec2, Vec3, Vec4 }
+use .vec.{ Vec, Vec2, Vec3, Vec4 }
 
 // MARK: Affine2
 
@@ -30,7 +32,6 @@ use .vec.{ Vec2, Vec3, Vec4 }
 /// assert(t.apply(Vec2.new(1, 1)) == Vec2.new(12, 2))
 /// assert((t.invert() ?? Affine2.identity()).apply(Vec2.new(12, 2)) == Vec2.new(1, 1))
 /// ```
-@repr(c)
 Affine2 :: struct {
     /// How much `x` adds to `x'`.
     a: f32,
@@ -140,8 +141,8 @@ extend Affine2 {
         p1 := self.apply(Vec2.new(r.maxX(), r.y))
         p2 := self.apply(Vec2.new(r.x, r.maxY()))
         p3 := self.apply(r.end())
-        lo := p0.min(p1).min(p2.min(p3))
-        hi := p0.max(p1).max(p2.max(p3))
+        lo := p0.min(p1).min(p2).min(p3)
+        hi := p0.max(p1).max(p2).max(p3)
         return Rect.fromPoints(lo, hi)
     }
 }
@@ -152,161 +153,513 @@ extend Affine2: PartialEq {
     }
 }
 
-// MARK: Mat4
+// MARK: Mat
 
-/// A 4x4 `f32` matrix, column major: element (row `r`, column `c`) is `m[c * 4 + r]`.
+/// A column-major `R x C` matrix (`2 <= R <= 4`, `2 <= C <= 4`), stored as `C` SIMD-backed columns of `Vec(T, R)`.
 ///
-/// `p.then(q)` applies `p` first and `q` after (the product `q · p`), as [`Affine2.then`] does.
+/// `p.then(q)` applies `p` first and `q` after (the product `q · p`), matching [`Affine2.then`].
 ///
 /// ```dark
-/// use std.core.geom.{ Mat4, Vec3 }
+/// use std.core.geom.{ Mat2, Mat3, Mat4, Vec3 }
 ///
 /// t := Mat4.scale(Vec3.splat(2)).then(Mat4.translate(Vec3.new(1, 0, 0)))
 /// assert(t.applyPoint(Vec3.new(1, 1, 1)) == Vec3.new(3, 2, 2))
 /// ```
-@repr(c)
-Mat4 :: struct {
-    /// The 16 elements, column by column.
-    m: FixedArray(f32, 16),
+Mat :: struct($T: type = f32, $R: usize where R >= 2 && R <= 4, $C: usize where C >= 2 && C <= 4 = R) {
+    /// The `C` column vectors, each a `Vec(T, R)`.
+    cols: [C]Vec(T, R),
 }
 
-extend Mat4 {
-    /// The matrix that changes nothing.
-    @inline identity :: fn() -> Self = .{ m = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }
-    /// The matrix of four columns.
-    @inline fromCols :: fn(c0: Vec4, c1: Vec4, c2: Vec4, c3: Vec4) -> Self = .{
-        m = [
-            c0.x,
-            c0.y,
-            c0.z,
-            c0.w,
-            c1.x,
-            c1.y,
-            c1.z,
-            c1.w,
-            c2.x,
-            c2.y,
-            c2.z,
-            c2.w,
-            c3.x,
-            c3.y,
-            c3.z,
-            c3.w,
-        ],
+/// A 2x2 matrix (`Mat(T, 2, 2)`), defaulting to `f32`.
+Mat2 :: Mat(_, 2, 2)
+
+/// A 3x3 matrix (`Mat(T, 3, 3)`), defaulting to `f32`.
+Mat3 :: Mat(_, 3, 3)
+
+/// A 4x4 matrix (`Mat(T, 4, 4)`), defaulting to `f32`.
+Mat4 :: Mat(_, 4, 4)
+
+extend Mat($T, $R, $C) {
+    /// Returns the zero matrix.
+    @inline zero :: fn() -> Self {
+        out: Self = unsafe { zeroed(_) }
+        return out
     }
-    /// A move by [`d`].
-    @inline translate :: fn(d: Vec3) -> Self = .{
-        m = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, d.x, d.y, d.z, 1]
+
+    /// Returns the identity matrix (`1` on the main diagonal, `0` elsewhere).
+    @inline identity :: fn() -> Self where R == C {
+        #if R == 2 {
+            return .{ cols = [Vec(T, 2).new(1, 0), Vec(T, 2).new(0, 1)] }
+        } else #if R == 3 {
+            return .{ cols = [Vec(T, 3).new(1, 0, 0), Vec(T, 3).new(0, 1, 0), Vec(T, 3).new(0, 0, 1)] }
+        } else {
+            return .{
+                cols = [
+                    Vec(T, 4).new(1, 0, 0, 0),
+                    Vec(T, 4).new(0, 1, 0, 0),
+                    Vec(T, 4).new(0, 0, 1, 0),
+                    Vec(T, 4).new(0, 0, 0, 1),
+                ],
+            }
+        }
     }
-    /// A scale by [`s`] along each axis.
-    @inline scale :: fn(s: Vec3) -> Self = .{
-        m = [s.x, 0, 0, 0, 0, s.y, 0, 0, 0, 0, s.z, 0, 0, 0, 0, 1]
+
+    /// Constructs a diagonal square matrix from [`d`].
+    @inline fromDiagonal :: fn(d: Vec(T, R)) -> Self where R == C {
+        #if R == 2 {
+            return .{
+                cols = [
+                    Vec(T, 2).new(unsafe { d.data.getUnchecked(0) }, 0),
+                    Vec(T, 2).new(0, unsafe { d.data.getUnchecked(1) }),
+                ],
+            }
+        } else #if R == 3 {
+            return .{
+                cols = [
+                    Vec(T, 3).new(unsafe { d.data.getUnchecked(0) }, 0, 0),
+                    Vec(T, 3).new(0, unsafe { d.data.getUnchecked(1) }, 0),
+                    Vec(T, 3).new(0, 0, unsafe { d.data.getUnchecked(2) }),
+                ],
+            }
+        } else {
+            return .{
+                cols = [
+                    Vec(T, 4).new(unsafe { d.data.getUnchecked(0) }, 0, 0, 0),
+                    Vec(T, 4).new(0, unsafe { d.data.getUnchecked(1) }, 0, 0),
+                    Vec(T, 4).new(0, 0, unsafe { d.data.getUnchecked(2) }, 0),
+                    Vec(T, 4).new(0, 0, 0, unsafe { d.data.getUnchecked(3) }),
+                ],
+            }
+        }
     }
-    /// A turn by [`angle`] about the unit [`axis`] (right-handed).
+
+    /// The element at row [`r`], column [`c`].
+    @inline at :: fn(self, r: usize, c: usize) -> T = self.cols[c].data.get(r)
+
+    /// Column [`c`].
+    @inline col :: fn(self, c: usize) -> Vec(T, R) = self.cols[c]
+
+    /// Row [`r`].
+    @inline row :: fn(self, r: usize) -> Vec(T, C) {
+        #if C == 2 {
+            return .{ data = [self.cols[0].data.get(r), self.cols[1].data.get(r)] }
+        } else #if C == 3 {
+            return .{
+                data = [
+                    self.cols[0].data.get(r),
+                    self.cols[1].data.get(r),
+                    self.cols[2].data.get(r),
+                ],
+            }
+        } else {
+            return .{
+                data = [
+                    self.cols[0].data.get(r),
+                    self.cols[1].data.get(r),
+                    self.cols[2].data.get(r),
+                    self.cols[3].data.get(r),
+                ],
+            }
+        }
+    }
+
+    /// Returns the transposed `C x R` matrix (rows and columns swapped).
+    transpose :: fn(self) -> Mat(T, C, R) {
+        #if R == 2 {
+            return .{ cols = [self.row(0), self.row(1)] }
+        } else #if R == 3 {
+            return .{ cols = [self.row(0), self.row(1), self.row(2)] }
+        } else {
+            return .{ cols = [self.row(0), self.row(1), self.row(2), self.row(3)] }
+        }
+    }
+
+    /// The sum of the main diagonal entries.
+    @inline trace :: fn(self) -> T where R == C {
+        acc: T = unsafe { self.cols[0].data.getUnchecked(0) }
+        #for i in 1usize..R {
+            acc = acc + unsafe { self.cols[i].data.getUnchecked(i) }
+        }
+        return acc
+    }
+
+    /// Whether this square matrix equals the identity matrix.
+    @inline isIdentity :: fn(self) -> bool where R == C = self == Self.identity()
+
+    /// Transforms vector [`v`] (`M · v`) using a SIMD linear combination of columns.
+    @inline apply :: fn(self, v: Vec(T, C)) -> Vec(T, R) {
+        acc := self.cols[0] * unsafe { v.data.getUnchecked(0) }
+        #for c in 1usize..C {
+            acc = acc + self.cols[c] * unsafe { v.data.getUnchecked(c) }
+        }
+        return acc
+    }
+
+    /// Matrix product `self · o` (`R x C` times `C x K` yields `R x K`).
+    mul :: fn(self, o: Mat(T, C, $K)) -> Mat(T, R, K) {
+        out: Mat(T, R, K) = unsafe { zeroed(_) }
+        #for c in 0usize..K {
+            out.cols[c] = self.apply(o.cols[c])
+        }
+        return out
+    }
+
+    /// `self`, then [`next`] (the product `next · self`).
+    @inline then :: fn(self, next: Self) -> Self where R == C = next.mul(self)
+
+    /// The determinant of a 2x2, 3x3, or 4x4 square matrix.
+    determinant :: fn(self) -> T where R == C {
+        #if R == 2 {
+            a00 := unsafe { self.cols[0].data.getUnchecked(0) }
+            a10 := unsafe { self.cols[0].data.getUnchecked(1) }
+            a01 := unsafe { self.cols[1].data.getUnchecked(0) }
+            a11 := unsafe { self.cols[1].data.getUnchecked(1) }
+            return a00 * a11 - a01 * a10
+        } else #if R == 3 {
+            c0 := self.cols[0]
+            c1 := self.cols[1]
+            c2 := self.cols[2]
+            return c0.dot(c1.cross(c2))
+        } else {
+            m00 := unsafe { self.cols[0].data.getUnchecked(0) }
+            m10 := unsafe { self.cols[0].data.getUnchecked(1) }
+            m20 := unsafe { self.cols[0].data.getUnchecked(2) }
+            m30 := unsafe { self.cols[0].data.getUnchecked(3) }
+            m01 := unsafe { self.cols[1].data.getUnchecked(0) }
+            m11 := unsafe { self.cols[1].data.getUnchecked(1) }
+            m21 := unsafe { self.cols[1].data.getUnchecked(2) }
+            m31 := unsafe { self.cols[1].data.getUnchecked(3) }
+            m02 := unsafe { self.cols[2].data.getUnchecked(0) }
+            m12 := unsafe { self.cols[2].data.getUnchecked(1) }
+            m22 := unsafe { self.cols[2].data.getUnchecked(2) }
+            m32 := unsafe { self.cols[2].data.getUnchecked(3) }
+            m03 := unsafe { self.cols[3].data.getUnchecked(0) }
+            m13 := unsafe { self.cols[3].data.getUnchecked(1) }
+            m23 := unsafe { self.cols[3].data.getUnchecked(2) }
+            m33 := unsafe { self.cols[3].data.getUnchecked(3) }
+
+            s0 := m00 * m11 - m10 * m01
+            s1 := m00 * m21 - m20 * m01
+            s2 := m00 * m31 - m30 * m01
+            s3 := m10 * m21 - m20 * m11
+            s4 := m10 * m31 - m30 * m11
+            s5 := m20 * m31 - m30 * m21
+
+            c5 := m22 * m33 - m32 * m23
+            c4 := m12 * m33 - m32 * m13
+            c3 := m12 * m23 - m22 * m13
+            c2 := m02 * m33 - m32 * m03
+            c1 := m02 * m23 - m22 * m03
+            c0 := m02 * m13 - m12 * m03
+
+            return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
+        }
+    }
+
+    /// Returns the inverse of a square floating-point matrix, or `.none` if singular (determinant `0`).
+    invert :: fn(self) -> Option(Self) where R == C && Floating(T) {
+        #if R == 2 {
+            a00 := unsafe { self.cols[0].data.getUnchecked(0) }
+            a10 := unsafe { self.cols[0].data.getUnchecked(1) }
+            a01 := unsafe { self.cols[1].data.getUnchecked(0) }
+            a11 := unsafe { self.cols[1].data.getUnchecked(1) }
+            det := a00 * a11 - a01 * a10
+            if det == 0 {
+                return .none
+            }
+            inv := 1 / det
+            return .some(.{
+                cols = [
+                    Vec(T, 2).new(a11 * inv, -a10 * inv),
+                    Vec(T, 2).new(-a01 * inv, a00 * inv),
+                ],
+            })
+        } else #if R == 3 {
+            c0 := self.cols[0]
+            c1 := self.cols[1]
+            c2 := self.cols[2]
+            r0 := c1.cross(c2)
+            r1 := c2.cross(c0)
+            r2 := c0.cross(c1)
+            det := c0.dot(r0)
+            if det == 0 {
+                return .none
+            }
+            inv := 1 / det
+            return .some(Mat(T, 3, 3).fromCols(r0 * inv, r1 * inv, r2 * inv).transpose())
+        } else {
+            m00 := unsafe { self.cols[0].data.getUnchecked(0) }
+            m10 := unsafe { self.cols[0].data.getUnchecked(1) }
+            m20 := unsafe { self.cols[0].data.getUnchecked(2) }
+            m30 := unsafe { self.cols[0].data.getUnchecked(3) }
+            m01 := unsafe { self.cols[1].data.getUnchecked(0) }
+            m11 := unsafe { self.cols[1].data.getUnchecked(1) }
+            m21 := unsafe { self.cols[1].data.getUnchecked(2) }
+            m31 := unsafe { self.cols[1].data.getUnchecked(3) }
+            m02 := unsafe { self.cols[2].data.getUnchecked(0) }
+            m12 := unsafe { self.cols[2].data.getUnchecked(1) }
+            m22 := unsafe { self.cols[2].data.getUnchecked(2) }
+            m32 := unsafe { self.cols[2].data.getUnchecked(3) }
+            m03 := unsafe { self.cols[3].data.getUnchecked(0) }
+            m13 := unsafe { self.cols[3].data.getUnchecked(1) }
+            m23 := unsafe { self.cols[3].data.getUnchecked(2) }
+            m33 := unsafe { self.cols[3].data.getUnchecked(3) }
+
+            s0 := m00 * m11 - m10 * m01
+            s1 := m00 * m21 - m20 * m01
+            s2 := m00 * m31 - m30 * m01
+            s3 := m10 * m21 - m20 * m11
+            s4 := m10 * m31 - m30 * m11
+            s5 := m20 * m31 - m30 * m21
+
+            c5 := m22 * m33 - m32 * m23
+            c4 := m12 * m33 - m32 * m13
+            c3 := m12 * m23 - m22 * m13
+            c2 := m02 * m33 - m32 * m03
+            c1 := m02 * m23 - m22 * m03
+            c0 := m02 * m13 - m12 * m03
+
+            det := s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
+            if det == 0 {
+                return .none
+            }
+            inv := 1 / det
+
+            col0 := Vec(T, 4).new(
+                (m11 * c5 - m21 * c4 + m31 * c3) * inv,
+                (-m10 * c5 + m20 * c4 - m30 * c3) * inv,
+                (m13 * s5 - m23 * s4 + m33 * s3) * inv,
+                (-m12 * s5 + m22 * s4 - m32 * s3) * inv,
+            )
+            col1 := Vec(T, 4).new(
+                (-m01 * c5 + m21 * c2 - m31 * c1) * inv,
+                (m00 * c5 - m20 * c2 + m30 * c1) * inv,
+                (-m03 * s5 + m23 * s2 - m33 * s1) * inv,
+                (m02 * s5 - m22 * s2 + m32 * s1) * inv,
+            )
+            col2 := Vec(T, 4).new(
+                (m01 * c4 - m11 * c2 + m31 * c0) * inv,
+                (-m00 * c4 + m10 * c2 - m30 * c0) * inv,
+                (m03 * s4 - m13 * s2 + m33 * s0) * inv,
+                (-m02 * s4 + m12 * s2 - m32 * s0) * inv,
+            )
+            col3 := Vec(T, 4).new(
+                (-m01 * c3 + m11 * c1 - m21 * c0) * inv,
+                (m00 * c3 - m10 * c1 + m20 * c0) * inv,
+                (-m03 * s3 + m13 * s1 - m23 * s0) * inv,
+                (m02 * s3 - m12 * s1 + m22 * s0) * inv,
+            )
+            return .some(.{ cols = [col0, col1, col2, col3] })
+        }
+    }
+
+    // --- Operators ---
+
+    + :: fn.op(a: Self, b: Self) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = a.cols[c] + b.cols[c]
+        }
+        return out
+    }
+    - :: fn.op(a: Self, b: Self) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = a.cols[c] - b.cols[c]
+        }
+        return out
+    }
+    * :: fn.op(a: Self, k: T) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = a.cols[c] * k
+        }
+        return out
+    }
+    * :: fn.op(k: T, a: Self) -> Self = a * k
+    - :: fn.op.prefix(a: Self) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = -a.cols[c]
+        }
+        return out
+    }
+    * :: fn.op(a: Self, b: Mat(T, C, $K)) -> Mat(T, R, K) = a.mul(b)
+    * :: fn.op(a: Self, v: Vec(T, C)) -> Vec(T, R) = a.apply(v)
+}
+
+// --- Dimension-specific constructors & graphics transforms ---
+
+extend Mat($T, $R, 2) {
+    /// Constructs a 2-column matrix from [`c0`] and [`c1`].
+    @inline fromCols :: fn(c0: Vec(T, R), c1: Vec(T, R)) -> Self = .{ cols = [c0, c1] }
+}
+
+extend Mat($T, $R, 3) {
+    /// Constructs a 3-column matrix from [`c0`], [`c1`], and [`c2`].
+    @inline fromCols :: fn(c0: Vec(T, R), c1: Vec(T, R), c2: Vec(T, R)) -> Self = .{ cols = [c0, c1, c2] }
+}
+
+extend Mat($T, $R, 4) {
+    /// Constructs a 4-column matrix from [`c0`], [`c1`], [`c2`], and [`c3`].
+    @inline fromCols :: fn(c0: Vec(T, R), c1: Vec(T, R), c2: Vec(T, R), c3: Vec(T, R)) -> Self = .{
+        cols = [c0, c1, c2, c3],
+    }
+}
+
+extend Mat($T, 3, 3) {
+    /// Extracts the upper-left 3x3 submatrix of a 4x4 matrix.
+    @inline fromMat4 :: fn(m: Mat(T, 4, 4)) -> Self {
+        c0: Vec(T, 3) = .{
+            data = [
+                unsafe { m.cols[0].data.getUnchecked(0) },
+                unsafe { m.cols[0].data.getUnchecked(1) },
+                unsafe { m.cols[0].data.getUnchecked(2) },
+            ],
+        }
+        c1: Vec(T, 3) = .{
+            data = [
+                unsafe { m.cols[1].data.getUnchecked(0) },
+                unsafe { m.cols[1].data.getUnchecked(1) },
+                unsafe { m.cols[1].data.getUnchecked(2) },
+            ],
+        }
+        c2: Vec(T, 3) = .{
+            data = [
+                unsafe { m.cols[2].data.getUnchecked(0) },
+                unsafe { m.cols[2].data.getUnchecked(1) },
+                unsafe { m.cols[2].data.getUnchecked(2) },
+            ],
+        }
+        return .{ cols = [c0, c1, c2] }
+    }
+}
+
+extend Mat(f32, 2, 2) {
+    /// A 2D rotation matrix by [`angle`] (clockwise on a y-down screen).
+    rotate :: fn(angle: Angle) -> Self {
+        s := angle.sin()
+        k := angle.cos()
+        return .{ cols = [Vec2.new(k, s), Vec2.new(-s, k)] }
+    }
+
+    /// A 2D scale matrix along X and Y.
+    @inline scale :: fn(s: Vec2) -> Self = Self.fromDiagonal(s)
+}
+
+extend Mat(f32, 3, 3) {
+    /// A 3D rotation matrix by [`angle`] about the unit [`axis`] (right-handed).
     rotate :: fn(axis: Vec3, angle: Angle) -> Self {
         n := axis.normalize()
         s := angle.sin()
         k := angle.cos()
         t := 1 - k
-        return .{ m = [
-            t * n.x * n.x + k, t * n.x * n.y + s * n.z, t * n.x * n.z - s * n.y, 0,
-            t * n.x * n.y - s * n.z, t * n.y * n.y + k, t * n.y * n.z + s * n.x, 0,
-            t * n.x * n.z + s * n.y, t * n.y * n.z - s * n.x, t * n.z * n.z + k, 0,
-            0, 0, 0, 1,
-        ] }
+        return .{
+            cols = [
+                Vec3.new(t * n.x * n.x + k, t * n.x * n.y + s * n.z, t * n.x * n.z - s * n.y),
+                Vec3.new(t * n.x * n.y - s * n.z, t * n.y * n.y + k, t * n.y * n.z + s * n.x),
+                Vec3.new(t * n.x * n.z + s * n.y, t * n.y * n.z - s * n.x, t * n.z * n.z + k),
+            ],
+        }
     }
+
+    /// A 3D scale matrix along X, Y, and Z.
+    @inline scale :: fn(s: Vec3) -> Self = Self.fromDiagonal(s)
+}
+
+extend Mat(f32, 4, 4) {
+    /// A 4x4 translation matrix by [`d`].
+    @inline translate :: fn(d: Vec3) -> Self = .{
+        cols = [
+            Vec4.new(1, 0, 0, 0),
+            Vec4.new(0, 1, 0, 0),
+            Vec4.new(0, 0, 1, 0),
+            Vec4.new(d.x, d.y, d.z, 1),
+        ],
+    }
+
+    /// A 4x4 scale matrix by [`s`] along each axis.
+    @inline scale :: fn(s: Vec3) -> Self = .{
+        cols = [
+            Vec4.new(s.x, 0, 0, 0),
+            Vec4.new(0, s.y, 0, 0),
+            Vec4.new(0, 0, s.z, 0),
+            Vec4.new(0, 0, 0, 1),
+        ],
+    }
+
+    /// A 4x4 rotation matrix by [`angle`] about the unit [`axis`] (right-handed).
+    rotate :: fn(axis: Vec3, angle: Angle) -> Self {
+        n := axis.normalize()
+        s := angle.sin()
+        k := angle.cos()
+        t := 1 - k
+        return .{
+            cols = [
+                Vec4.new(t * n.x * n.x + k, t * n.x * n.y + s * n.z, t * n.x * n.z - s * n.y, 0),
+                Vec4.new(t * n.x * n.y - s * n.z, t * n.y * n.y + k, t * n.y * n.z + s * n.x, 0),
+                Vec4.new(t * n.x * n.z + s * n.y, t * n.y * n.z - s * n.x, t * n.z * n.z + k, 0),
+                Vec4.new(0, 0, 0, 1),
+            ],
+        }
+    }
+
     /// An orthographic projection of the box [`left`]..[`right`], [`bottom`]..[`top`], [`near`]..[`far`] onto clip
     /// space (x and y in `-1..1`, z in `0..1`, as Metal, Vulkan and WebGPU have it).
     ortho :: fn(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
         w := right - left
         h := top - bottom
         d := far - near
-        return .{ m = [
-            2 / w, 0, 0, 0,
-            0, 2 / h, 0, 0,
-            0, 0, -1 / d, 0,
-            -(right + left) / w, -(top + bottom) / h, -near / d, 1,
-        ] }
+        return .{
+            cols = [
+                Vec4.new(2 / w, 0, 0, 0),
+                Vec4.new(0, 2 / h, 0, 0),
+                Vec4.new(0, 0, -1 / d, 0),
+                Vec4.new(-(right + left) / w, -(top + bottom) / h, -near / d, 1),
+            ],
+        }
     }
+
     /// A perspective projection: vertical field of view [`fovY`], [`aspect`] (width over height), depth [`near`]..
     /// [`far`] onto z `0..1`, looking down -z (right-handed).
     perspective :: fn(fovY: Angle, aspect: f32, near: f32, far: f32) -> Self {
         f := 1 / (fovY / 2).tan()
         d := near - far
-        return .{ m = [
-            f / aspect, 0, 0, 0,
-            0, f, 0, 0,
-            0, 0, far / d, -1,
-            0, 0, near * far / d, 0,
-        ] }
+        return .{
+            cols = [
+                Vec4.new(f / aspect, 0, 0, 0),
+                Vec4.new(0, f, 0, 0),
+                Vec4.new(0, 0, far / d, -1),
+                Vec4.new(0, 0, near * far / d, 0),
+            ],
+        }
     }
+
     /// The view from [`eye`] toward [`target`], with [`up`] pointing up (right-handed: the camera looks down -z).
     lookAt :: fn(eye: Vec3, target: Vec3, up: Vec3) -> Self {
         f := (target - eye).normalize()
         s := f.cross(up).normalize()
         u := s.cross(f)
-        return .{ m = [
-            s.x, u.x, -f.x, 0,
-            s.y, u.y, -f.y, 0,
-            s.z, u.z, -f.z, 0,
-            -s.dot(eye), -u.dot(eye), f.dot(eye), 1,
-        ] }
-    }
-    /// The 2D transform [`t`] in the xy plane.
-    @inline fromAffine2 :: fn(t: Affine2) -> Self = .{
-        m = [t.a, t.b, 0, 0, t.c, t.d, 0, 0, 0, 0, 1, 0, t.tx, t.ty, 0, 1]
-    }
-
-    /// The element at row [`r`], column [`c`].
-    @inline at :: fn(self, r: usize, c: usize) -> f32 = self.m[c * 4 + r]
-    /// Column [`c`].
-    @inline col :: fn(self, c: usize) -> Vec4 = .{
-        data = [
-            self.m[c * 4],
-            self.m[c * 4 + 1],
-            self.m[c * 4 + 2],
-            self.m[c * 4 + 3],
-        ],
-    }
-    /// Row [`r`].
-    @inline row :: fn(self, r: usize) -> Vec4 = .{
-        data = [
-            self.m[r],
-            self.m[4 + r],
-            self.m[8 + r],
-            self.m[12 + r],
-        ],
-    }
-
-    /// The product `self · o` (`o` applies first).
-    mul :: fn(self, o: Self) -> Self {
-        out := Self.identity()
-        for c in 0..4usize {
-            for r in 0..4usize {
-                out.m[c * 4 + r] = self.row(r).dot(o.col(c))
-            }
+        return .{
+            cols = [
+                Vec4.new(s.x, u.x, -f.x, 0),
+                Vec4.new(s.y, u.y, -f.y, 0),
+                Vec4.new(s.z, u.z, -f.z, 0),
+                Vec4.new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1),
+            ],
         }
-        return out
     }
-    /// `self`, then [`next`] (the product `next · self`).
-    @inline then :: fn(self, next: Self) -> Self = next.mul(self)
-    /// Rows and columns swapped.
-    transpose :: fn(self) -> Self = Self.fromCols(
-        self.row(0),
-        self.row(1),
-        self.row(2),
-        self.row(3),
-    )
 
-    /// [`v`] times the matrix (`M · v`).
-    @inline apply :: fn(self, v: Vec4) -> Vec4 = .{
-        data = [
-            self.row(0).dot(v),
-            self.row(1).dot(v),
-            self.row(2).dot(v),
-            self.row(3).dot(v),
+    /// The 2D transform [`t`] embedded in the xy plane.
+    @inline fromAffine2 :: fn(t: Affine2) -> Self = .{
+        cols = [
+            Vec4.new(t.a, t.b, 0, 0),
+            Vec4.new(t.c, t.d, 0, 0),
+            Vec4.new(0, 0, 1, 0),
+            Vec4.new(t.tx, t.ty, 0, 1),
         ],
     }
+
     /// [`p`] transformed as a point (`w = 1`), divided by the result's `w` (what a projection needs).
     applyPoint :: fn(self, p: Vec3) -> Vec3 {
         r := self.apply(Vec4.fromVec3(p, 1))
@@ -315,17 +668,15 @@ extend Mat4 {
         }
         return r.xyz / r.w
     }
-    /// [`v`] transformed as a direction (`w = 0`: no move).
-    @inline applyVector :: fn(self, v: Vec3) -> Vec3 = self.apply(Vec4.fromVec3(v, 0)).xyz
 
-    * :: fn.op(a: Self, b: Self) -> Self = a.mul(b)
-    * :: fn.op(a: Self, v: Vec4) -> Vec4 = a.apply(v)
+    /// [`v`] transformed as a direction (`w = 0`: no translation).
+    @inline applyVector :: fn(self, v: Vec3) -> Vec3 = self.apply(Vec4.fromVec3(v, 0)).xyz
 }
 
-extend Mat4: PartialEq {
-    eq :: fn(in self, o: in Self) -> bool {
-        for i in 0..16usize {
-            if self.m[i] != o.m[i] {
+extend Mat($T, $R, $C): PartialEq where PartialEq(T) {
+    @inline eq :: fn(in self, o: in Self) -> bool {
+        #for c in 0usize..C {
+            if self.cols[c] != o.cols[c] {
                 return false
             }
         }
