@@ -571,3 +571,124 @@ main :: fn() -> i64 {
 "#;
     assert!(run_main(oob_rect_mat).is_err(), "Mat(f32, 2, 3)[0, 3] must be rejected at compile time (u2 within 0..=2)");
 }
+
+#[test]
+fn has_op_and_operator_traits() {
+    let src = r#"
+use std.core.geom.{ Vec3 }
+
+Point :: struct {
+    x: i64,
+    y: i64,
+}
+
+extend Point: Add {
+    Output :: Self
+    add :: fn(in self, rhs: in Self) -> Self = .{ x = self.x + rhs.x, y = self.y + rhs.y }
+}
+
+extend Point: Neg {
+    Output :: Self
+    neg :: fn(in self) -> Self = .{ x = -self.x, y = -self.y }
+}
+
+extend Point: Mul(i64) {
+    Output :: Self
+    mul :: fn(in self, rhs: in i64) -> Self = .{ x = self.x * rhs, y = self.y * rhs }
+}
+
+sumViaTrait :: fn(a: $T, b: T) -> T.Output where Add(T) = a + b
+
+addViaHasOp :: fn(a: $T, b: T) -> T where hasOp(T, +) = a + b
+
+addOrKeep :: fn(a: $T, b: T) -> T {
+    #if hasOp(T, (+)) {
+        return a + b
+    } else {
+        return a
+    }
+}
+
+main :: fn() -> i64 {
+    // Direct operator queries (both bare `+` and parenthesized `(+)`)
+    assert(hasOp(i32, +))
+    assert(hasOp(i32, (+)))
+    assert(!hasOp(bool, +))
+    assert(!hasOp(bool, (+)))
+    assert(hasOp(i32, -))
+    assert(hasOp(u32, -))
+    assert(hasOp(i32, -, fixity = .prefix))
+    assert(!hasOp(u32, -, fixity = .prefix))
+    assert(hasOp(bool, !))
+    assert(!hasOp(i32, !))
+    assert(hasOp(i32, ~))
+    assert(!hasOp(f32, ~))
+    assert(hasOp(Vec3(f32), +))
+    assert(hasOp(Vec3(f32), *, f32))
+    assert(!hasOp(Vec3(f32), *, bool))
+    assert(!hasOp(Vec3(f32), %))
+    assert(hasOp(Vec3(f32), [], u2 within 0..=2))
+    assert(!hasOp(Vec3(f32), [], bool))
+
+    // Operator traits (like PartialEq)
+    assert(Add(i32))
+    assert(Add(f32))
+    assert(!Add(bool))
+    assert(Neg(i32))
+    assert(!Neg(u32))
+    assert(BitAnd(i32))
+    assert(!BitAnd(f32))
+
+    // User type implementing Add / Neg / Mul(i64) gets +, -, * operators automatically
+    assert(Add(Point))
+    assert(Neg(Point))
+    assert(Mul(Point, i64))
+    assert(!Div(Point))
+    assert(hasOp(Point, +))
+    assert(hasOp(Point, -, fixity = .prefix))
+    assert(hasOp(Point, *, i64))
+    assert(!hasOp(Point, /))
+
+    p1 := Point.{ x = 3, y = 4 }
+    p2 := Point.{ x = 10, y = 20 }
+    p3 := p1 + p2
+    assert(p3.x == 13 && p3.y == 24)
+    p4 := -p1
+    assert(p4.x == -3 && p4.y == -4)
+    p5 := p1 * 2.(i64)
+    assert(p5.x == 6 && p5.y == 8)
+
+    // Generic functions constrained by Add(T), hasOp(T, +), and #if hasOp(T, (+))
+    assert(sumViaTrait(10, 32) == 42)
+    ps := sumViaTrait(p1, p2)
+    assert(ps.x == 13 && ps.y == 24)
+    assert(addViaHasOp(20, 22) == 42)
+    assert(addOrKeep(5, 7) == 12)
+    assert(addOrKeep(true, false) == true)
+
+    return p3.x + p5.y
+}
+"#;
+    let res = run_main(src).unwrap_or_else(|e| panic!("has_op_and_operator_traits failed:\n{e}"));
+    assert_eq!(res, Value::Int(21));
+
+    // Reject calling `where hasOp(T, +)` with a type that lacks `+`
+    let bad_has_op = r#"
+addOnly :: fn(a: $T, b: T) -> T where hasOp(T, +) = a + b
+main :: fn() -> i64 {
+    _ = addOnly(true, false)
+    return 0
+}
+"#;
+    assert!(run_main(bad_has_op).is_err(), "addOnly(bool, bool) must be rejected by where hasOp(T, +)");
+
+    // Reject calling `where Add(T)` with a type that lacks `Add`
+    let bad_trait = r#"
+sumOnly :: fn(a: $T, b: T) -> T.Output where Add(T) = a + b
+main :: fn() -> i64 {
+    _ = sumOnly(true, false)
+    return 0
+}
+"#;
+    assert!(run_main(bad_trait).is_err(), "sumOnly(bool, bool) must be rejected by where Add(T)");
+}

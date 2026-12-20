@@ -247,14 +247,7 @@ extend Vec($T, $D) {
     /// The largest lane value.
     @inline maxElement :: fn(self) -> T = self.data.reduceMax()
 
-    + :: fn.op(a: Self, b: Self) -> Self = .{ data = a.data + b.data }
-    - :: fn.op(a: Self, b: Self) -> Self = .{ data = a.data - b.data }
-    * :: fn.op(a: Self, b: Self) -> Self = .{ data = a.data * b.data }
-    / :: fn.op(a: Self, b: Self) -> Self = .{ data = a.data / b.data }
-    * :: fn.op(a: Self, k: T) -> Self = .{ data = a.data * Self.data.Type.splat(k) }
     * :: fn.op(k: T, a: Self) -> Self = .{ data = Self.data.Type.splat(k) * a.data }
-    / :: fn.op(a: Self, k: T) -> Self = .{ data = a.data / Self.data.Type.splat(k) }
-    - :: fn.op.prefix(a: Self) -> Self = .{ data = -a.data }
 
     // --- Floating-point methods ---
 
@@ -413,6 +406,41 @@ extend Vec($T, $D): Index {
         }
         return unsafe { Ptr.of(self.data).cast(T).add(idx).* }
     }
+}
+
+extend Vec($T, $D): Add {
+    Output :: Self
+    @inline add :: fn(in self, rhs: in Self) -> Self = .{ data = self.data + rhs.data }
+}
+
+extend Vec($T, $D): Sub {
+    Output :: Self
+    @inline sub :: fn(in self, rhs: in Self) -> Self = .{ data = self.data - rhs.data }
+}
+
+extend Vec($T, $D): Mul {
+    Output :: Self
+    @inline mul :: fn(in self, rhs: in Self) -> Self = .{ data = self.data * rhs.data }
+}
+
+extend Vec($T, $D): Div {
+    Output :: Self
+    @inline div :: fn(in self, rhs: in Self) -> Self = .{ data = self.data / rhs.data }
+}
+
+extend Vec($T, $D): Mul(T) {
+    Output :: Self
+    @inline mul :: fn(in self, rhs: in T) -> Self = .{ data = self.data * Self.data.Type.splat(rhs) }
+}
+
+extend Vec($T, $D): Div(T) {
+    Output :: Self
+    @inline div :: fn(in self, rhs: in T) -> Self = .{ data = self.data / Self.data.Type.splat(rhs) }
+}
+
+extend Vec($T, $D): Neg where Neg(T) {
+    Output :: Self
+    @inline neg :: fn(in self) -> Self = .{ data = -self.data }
 }
 
 extend Vec($T, $D): PartialEq where PartialEq(T) {

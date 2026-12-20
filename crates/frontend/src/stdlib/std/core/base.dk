@@ -5,6 +5,7 @@
 //! [`std.core.float`] (`use.export .float`), and math functions in [`std.core.math`] (`use.export .math`).
 
 builtin :: use @compiler(builtin)
+use.export .arith
 use.export .int
 use.export .float
 use.export .math

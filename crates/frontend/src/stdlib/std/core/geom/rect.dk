@@ -48,11 +48,27 @@ extend Size($T) {
     /// The larger of each side.
     @inline max :: fn(self, o: Self) -> Self = .{ w = self.w.max(o.w), h = self.h.max(o.h) }
 
-    + :: fn.op(a: Self, b: Self) -> Self = .{ w = a.w + b.w, h = a.h + b.h }
-    - :: fn.op(a: Self, b: Self) -> Self = .{ w = a.w - b.w, h = a.h - b.h }
-    * :: fn.op(a: Self, k: T) -> Self = .{ w = a.w * k, h = a.h * k }
     * :: fn.op(k: T, a: Self) -> Self = .{ w = a.w * k, h = a.h * k }
-    / :: fn.op(a: Self, k: T) -> Self = .{ w = a.w / k, h = a.h / k }
+}
+
+extend Size($T): Add {
+    Output :: Self
+    @inline add :: fn(in self, rhs: in Self) -> Self = .{ w = self.w + rhs.w, h = self.h + rhs.h }
+}
+
+extend Size($T): Sub {
+    Output :: Self
+    @inline sub :: fn(in self, rhs: in Self) -> Self = .{ w = self.w - rhs.w, h = self.h - rhs.h }
+}
+
+extend Size($T): Mul(T) {
+    Output :: Self
+    @inline mul :: fn(in self, rhs: in T) -> Self = .{ w = self.w * rhs, h = self.h * rhs }
+}
+
+extend Size($T): Div(T) {
+    Output :: Self
+    @inline div :: fn(in self, rhs: in T) -> Self = .{ w = self.w / rhs, h = self.h / rhs }
 }
 
 extend Size($T): PartialEq where PartialEq(T) {
@@ -102,12 +118,15 @@ extend Insets($T) {
     @inline vertical :: fn(self) -> T = self.top + self.bottom
     /// The room the insets take (`horizontal() × vertical()`).
     @inline size :: fn(self) -> Size(T) = .{ w = self.horizontal(), h = self.vertical() }
+}
 
-    + :: fn.op(a: Self, b: Self) -> Self = .{
-        top = a.top + b.top,
-        right = a.right + b.right,
-        bottom = a.bottom + b.bottom,
-        left = a.left + b.left,
+extend Insets($T): Add {
+    Output :: Self
+    @inline add :: fn(in self, rhs: in Self) -> Self = .{
+        top = self.top + rhs.top,
+        right = self.right + rhs.right,
+        bottom = self.bottom + rhs.bottom,
+        left = self.left + rhs.left,
     }
 }
 

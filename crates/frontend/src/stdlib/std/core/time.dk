@@ -222,14 +222,6 @@ extend Duration {
     @inline
     clamp :: fn(self, lo: Self, hi: Self) -> Self = self.max(lo).min(hi)
 
-    /// Duration addition (`a + b`).
-    @inline
-    + :: fn.op(a: Self, b: Self) -> Self = .{ totalNanos = a.totalNanos + b.totalNanos }
-
-    /// Duration subtraction (`a - b`, saturating at [`Duration.zero`]).
-    @inline
-    - :: fn.op(a: Self, b: Self) -> Self = a.saturatingSub(b)
-
     /// Saturating duration addition (`a +| b`).
     @inline
     +| :: fn.op(a: Self, b: Self) -> Self = a.saturatingAdd(b)
@@ -238,10 +230,6 @@ extend Duration {
     @inline
     -| :: fn.op(a: Self, b: Self) -> Self = a.saturatingSub(b)
 
-    /// Scalar multiplication (`d * n`).
-    @inline
-    * :: fn.op(a: Self, n: u64) -> Self = .{ totalNanos = a.totalNanos * n.to(u128) }
-
     /// Compares [`self`] and [`other`], returning an [`Ordering`].
     @inline
     cmp :: fn(in self, other: in Self) -> Ordering {
@@ -249,10 +237,26 @@ extend Duration {
         if self.totalNanos > other.totalNanos { return .greater }
         return .equal
     }
+}
 
-    /// Scalar division (`d / n`).
-    @inline
-    / :: fn.op(a: Self, n: u64) -> Self = .{ totalNanos = a.totalNanos / n.to(u128) }
+extend Duration: Add {
+    Output :: Self
+    @inline add :: fn(in self, rhs: in Self) -> Self = .{ totalNanos = self.totalNanos + rhs.totalNanos }
+}
+
+extend Duration: Sub {
+    Output :: Self
+    @inline sub :: fn(in self, rhs: in Self) -> Self = self.saturatingSub(rhs)
+}
+
+extend Duration: Mul(u64) {
+    Output :: Self
+    @inline mul :: fn(in self, rhs: in u64) -> Self = .{ totalNanos = self.totalNanos * rhs.to(u128) }
+}
+
+extend Duration: Div(u64) {
+    Output :: Self
+    @inline div :: fn(in self, rhs: in u64) -> Self = .{ totalNanos = self.totalNanos / rhs.to(u128) }
 }
 
 extend Duration: PartialEq {
@@ -380,10 +384,6 @@ extend Instant {
         return .some(.{ totalNanos = self.ticksNanos - earlier.ticksNanos })
     }
 
-    /// Advances this instant by [`d`] (saturating on overflow).
-    @inline
-    + :: fn.op(a: Self, d: Duration) -> Self = .{ ticksNanos = a.ticksNanos +| d.totalNanos }
-
     /// Compares [`self`] and [`other`], returning an [`Ordering`].
     @inline
     cmp :: fn(in self, other: in Self) -> Ordering {
@@ -391,10 +391,16 @@ extend Instant {
         if self.ticksNanos > other.ticksNanos { return .greater }
         return .equal
     }
+}
 
-    /// Moves this instant backward by [`d`] (saturating at 0).
-    @inline
-    - :: fn.op(a: Self, d: Duration) -> Self = .{ ticksNanos = a.ticksNanos -| d.totalNanos }
+extend Instant: Add(Duration) {
+    Output :: Self
+    @inline add :: fn(in self, rhs: in Duration) -> Self = .{ ticksNanos = self.ticksNanos +| rhs.totalNanos }
+}
+
+extend Instant: Sub(Duration) {
+    Output :: Self
+    @inline sub :: fn(in self, rhs: in Duration) -> Self = .{ ticksNanos = self.ticksNanos -| rhs.totalNanos }
 }
 
 extend Instant: PartialEq {

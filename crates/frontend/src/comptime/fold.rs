@@ -3940,6 +3940,92 @@ impl<'a> Folder<'a> {
     }
 
     /// `f` applied to `args` by position (the rest take their defaults): how the checker tests a bound (`Integer(T)`).
+    /// Evaluates `@compiler(Ops.hasOp) hasOp($T: type, $op: Code, $Rhs: type = T, $fixity: OpFixity = .auto) -> bool`.
+    fn eval_has_op(&mut self, env: &Env, n: NodeId, args: &[CtValue]) -> Result<CtValue, Stop> {
+        // Only check genericness on type/fixity args (skip arg 1 which is raw `Code`).
+        for (idx, a) in args.iter().enumerate() {
+            if idx != 1 && self.is_generic(a) {
+                return Err(Stop::Generic);
+            }
+        }
+        let Some(CtValue::Type(lhs)) = args.first() else {
+            return self.fail(env, n, Problem::NotAType);
+        };
+        let Some((op_id, is_subscript)) = args.get(1).and_then(|v| self.extract_op_from_code(v)) else {
+            return self.fail(env, n, Problem::BadArguments { what: "an operator (e.g. `+` or `(+)`)".into() });
+        };
+        let rhs = match args.get(2) {
+            Some(CtValue::Type(r)) => *r,
+            _ => *lhs,
+        };
+        let fixity_idx = match args.get(3) {
+            Some(CtValue::Variant { index, .. }) => *index,
+            Some(CtValue::Int(i)) => *i as u32,
+            _ => 0,
+        };
+        use crate::types::traits::OpFixity as F;
+        let from = self.call_site_file.unwrap_or(env.file);
+        let ok = match fixity_idx {
+            1 => crate::types::traits::has_operator(self, from, op_id, F::Infix, &[*lhs, rhs])?,
+            2 => crate::types::traits::has_operator(self, from, op_id, F::Prefix, &[*lhs])?,
+            3 => crate::types::traits::has_operator(self, from, op_id, F::Postfix, &[*lhs])?,
+            4 => crate::types::traits::has_operator(self, from, op_id, F::Subscript, &[*lhs, rhs])?,
+            _ => {
+                if is_subscript {
+                    crate::types::traits::has_operator(self, from, op_id, F::Subscript, &[*lhs, rhs])?
+                } else {
+                    let info = self.s.ops.get(op_id);
+                    let op_text = self.s.stores.identifiers().get(op_id);
+                    if op_text == "!" || (info.infix.is_none() && info.prefix) {
+                        crate::types::traits::has_operator(self, from, op_id, F::Prefix, &[*lhs])?
+                    } else if info.infix.is_none() && info.postfix {
+                        crate::types::traits::has_operator(self, from, op_id, F::Postfix, &[*lhs])?
+                    } else {
+                        crate::types::traits::has_operator(self, from, op_id, F::Infix, &[*lhs, rhs])?
+                    }
+                }
+            }
+        };
+        self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+        Ok(CtValue::Bool(ok))
+    }
+
+    /// Extracts an operator spelling (`+`, `(+)`, `-`, `**`, `..`, `[]`, ...) from a `$op: Code` argument.
+    /// Returns `(op_id, is_subscript)`.
+    fn extract_op_from_code(&self, val: &CtValue) -> Option<(IdentifierId, bool)> {
+        let CtValue::Code(code) = val else {
+            return None;
+        };
+        match code.as_ref() {
+            crate::comptime::value::CtCode::Node { file, node } => {
+                let t = self.tree(*file);
+                let tokens = self.tokens(*file);
+                let mut cur = *node;
+                while t.kind(cur) == K::Paren {
+                    let Some(inner) = t.nodes(cur).next() else {
+                        return None;
+                    };
+                    cur = inner;
+                }
+                match t.kind(cur) {
+                    K::Name => {
+                        let tok = t.token(cur)?;
+                        Some((tokens.get_identifier(tok), false))
+                    }
+                    K::Prefix if t.nodes(cur).next().is_none() => {
+                        let tok = t.token(cur)?;
+                        Some((tokens.get_identifier(tok), false))
+                    }
+                    K::Array if t.nodes(cur).next().is_none() => {
+                        Some((self.s.stores.identifiers().intern("[]"), true))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub fn apply(
         &mut self,
         env: &Env,
@@ -3958,6 +4044,9 @@ impl<'a> Folder<'a> {
             self.generic_stop(args)?;
             if Some(f) == self.s.well_known.loc_of {
                 return self.eval_loc_of(env, n, args);
+            }
+            if Some(f) == self.s.well_known.has_op {
+                return self.eval_has_op(env, n, args);
             }
             if crate::comptime::host::is_vm_compiler_binding(self.s, f) {
                 let call_at = self.tree(env.file).span(n).start_index();
@@ -4161,6 +4250,7 @@ impl<'a> Folder<'a> {
             && given.len() == h.params.len()
             && given.iter().all(Option::is_some)
             && Some(f) != self.s.well_known.loc_of
+            && Some(f) != self.s.well_known.has_op
             && !crate::comptime::target::is_target_binding(self.s, f)
             && h.result.is_none_or(|rt| {
                 !self.s.types.has_param(rt)
@@ -4302,6 +4392,9 @@ impl<'a> Folder<'a> {
         }
         if Some(f) == self.s.well_known.loc_of {
             return self.eval_loc_of(env, n, &values);
+        }
+        if Some(f) == self.s.well_known.has_op {
+            return self.eval_has_op(env, n, &values);
         }
         if crate::comptime::host::is_vm_compiler_binding(self.s, f) {
             let call_at = self.tree(env.file).span(n).start_index();

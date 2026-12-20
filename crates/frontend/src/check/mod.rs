@@ -1131,6 +1131,21 @@ impl Walk {
                     if tree.kind(callee) == K::Member {
                         side.set(callee, NodeState::Skipped, None);
                     }
+                    // `hasOp(T, +, ...)` / `hasOp(T, (+), ...)`: skip argument subtrees so raw operator tokens
+                    // and type expressions aren't typechecked as runtime values before `check_call` folds `hasOp`.
+                    let is_has_op = match tree.kind(callee) {
+                        K::Name => tree.token(callee).is_some_and(|tok| tokens.get_token_text(tok) == "hasOp"),
+                        K::Member => tree
+                            .token(tree.child(callee, 1))
+                            .is_some_and(|tok| tokens.get_token_text(tok) == "hasOp"),
+                        _ => false,
+                    };
+                    if is_has_op {
+                        for arg in tree.nodes(n).skip(1) {
+                            skip_descendants(tree, side, arg);
+                            side.set(arg, NodeState::Skipped, None);
+                        }
+                    }
                 }
                 // `x is p`: its pattern is checked whole against `x`
                 K::Is | K::NotIs => {

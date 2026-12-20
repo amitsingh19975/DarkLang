@@ -220,6 +220,28 @@ impl<'a> Checker<'a> {
         {
             return v;
         }
+        // Compile-time `hasOp(T, +, Rhs = T, fixity = .auto) -> bool`: folds directly without typechecking the raw operator token.
+        if Some(f) == self.s.well_known.has_op {
+            let bool_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
+            let env = self.env();
+            let (folded, mut problems) = {
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                let res = folder.fold_expected(&env, n, Some(bool_ty));
+                (res, folder.problems)
+            };
+            return match folded {
+                Ok(value) => {
+                    self.side.set_expansion(n, super::side::ExpandedCode::Const(value));
+                    Visit::Done(bool_ty)
+                }
+                Err(Stop::Wait(k)) => Visit::Wait(k),
+                Err(Stop::Generic) => Visit::Done(bool_ty),
+                Err(_) => {
+                    self.walk.foreign.append(&mut problems);
+                    Visit::Error
+                }
+            };
+        }
         // a generic, variadic, value-matched, or spread/splice call is solved as an overload set of one
         let has_spread = t.nodes(n).skip(1).any(|a| matches!(t.kind(a), K::Spread | K::ArgSplice));
         if h.has_generic_params || h.has_variadic() || has_spread || h.params.iter().any(|p| p.value_match.is_some()) {

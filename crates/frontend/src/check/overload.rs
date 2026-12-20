@@ -1540,6 +1540,75 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // `where Mul(T, Rhs)` with concrete `T` and literal `$Rhs` (e.g. `angle * 2`, `vec * 3`, `dur * 2`):
+        // seed `tries` with the concrete type arguments of trait conformances declared on `T`.
+        if !h.where_.is_empty() {
+            let mut ext_files: SmallVec<[crate::ids::FileId; 4]> = smallvec::smallvec![self.walk.file];
+            let mut concrete_tys: SmallVec<[TypeId; 4]> = SmallVec::new();
+            for &(_, v) in args {
+                if let Val::Typed(t) = v {
+                    if !concrete_tys.contains(&t) {
+                        concrete_tys.push(t);
+                    }
+                    if let Type::Nominal { entity, .. } = *self.s.types.get(t) {
+                        let ef = self.s.entities.get(entity).file;
+                        if !ext_files.contains(&ef) {
+                            ext_files.push(ef);
+                        }
+                    }
+                }
+            }
+            for &ef in &ext_files {
+                let Some(scope) = self.s.sources.get(ef).lookup_scope() else {
+                    continue;
+                };
+                for &(ext_id, _) in scope.extensions() {
+                    let Ok(crate::types::header::Header::Extension {
+                        target,
+                        binders: ext_binders,
+                        traits: ext_traits,
+                        ..
+                    }) = self.header(ext_id)
+                    else {
+                        continue;
+                    };
+                    if ext_traits.is_empty() {
+                        continue;
+                    }
+                    for &ct in &concrete_tys {
+                        let mut ubinds: SmallVec<[Option<CtValue>; 4]> = smallvec::smallvec![None; ext_binders.len()];
+                        if *target != ct && !crate::types::subst::unify(self.s, *target, ct, ext_id, &mut ubinds) {
+                            continue;
+                        }
+                        let ct_args: SmallVec<[CtValue; 4]> = ubinds
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, v)| {
+                                v.unwrap_or_else(|| {
+                                    CtValue::Type(self.s.types.intern(Type::Param { owner: ext_id, index: idx as u16 }))
+                                })
+                            })
+                            .collect();
+                        for &tr_ty in ext_traits {
+                            if let Type::Nominal { args: tr_args, .. } = self.s.types.get(tr_ty) {
+                                for a in tr_args.iter() {
+                                    if let CtValue::Type(arg_ty) = *a {
+                                        let sub = if ct_args.is_empty() {
+                                            arg_ty
+                                        } else {
+                                            crate::types::subst::subst(self.s, arg_ty, ext_id, &ct_args)
+                                        };
+                                        if !self.s.types.is_open(sub) && !tries.contains(&sub) {
+                                            tries.push(sub);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for &t in &tries {
             let mut b = binders.clone();
             for &i in &literal_only {

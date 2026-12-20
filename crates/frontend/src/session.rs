@@ -304,6 +304,8 @@ pub struct WellKnownBindings {
     pub variant_ident: Option<EntityId>,
     /// `satisfies(T, Trait)`: whether `T` satisfies `Trait`, asked by code running at compile time (`core.base`).
     pub satisfies: Option<EntityId>,
+    /// `hasOp(T, op, Rhs)`: whether operator `op` is defined for `(T)` or `(T, Rhs)` (`core.ops`).
+    pub has_op: Option<EntityId>,
     /// `record.asType()`: the type a record pointer stands for (`core.reflection`).
     pub type_of_record: Option<EntityId>,
     pub param_ident: Option<EntityId>,
@@ -1209,6 +1211,7 @@ impl Session {
             "Member.ident" => self.well_known.member_ident = Some(id),
             "Variant.ident" => self.well_known.variant_ident = Some(id),
             "Type.satisfies" => self.well_known.satisfies = Some(id),
+            "Ops.hasOp" => self.well_known.has_op = Some(id),
             "Type.ofRecord" => self.well_known.type_of_record = Some(id),
             "Param.ident" => self.well_known.param_ident = Some(id),
             "Ident.text" => self.well_known.ident_text = Some(id),

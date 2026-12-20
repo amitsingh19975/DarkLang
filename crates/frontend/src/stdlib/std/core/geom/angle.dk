@@ -67,12 +67,32 @@ extend Angle {
         t: f32,
     ) -> Self = .{ rad = self.rad + (other.rad - self.rad) * t }
 
-    + :: fn.op(a: Self, b: Self) -> Self = .{ rad = a.rad + b.rad }
-    - :: fn.op(a: Self, b: Self) -> Self = .{ rad = a.rad - b.rad }
-    * :: fn.op(a: Self, k: f32) -> Self = .{ rad = a.rad * k }
     * :: fn.op(k: f32, a: Self) -> Self = .{ rad = a.rad * k }
-    / :: fn.op(a: Self, k: f32) -> Self = .{ rad = a.rad / k }
-    - :: fn.op.prefix(a: Self) -> Self = .{ rad = -a.rad }
+}
+
+extend Angle: Add {
+    Output :: Self
+    @inline add :: fn(in self, rhs: in Self) -> Self = .{ rad = self.rad + rhs.rad }
+}
+
+extend Angle: Sub {
+    Output :: Self
+    @inline sub :: fn(in self, rhs: in Self) -> Self = .{ rad = self.rad - rhs.rad }
+}
+
+extend Angle: Mul(f32) {
+    Output :: Self
+    @inline mul :: fn(in self, rhs: in f32) -> Self = .{ rad = self.rad * rhs }
+}
+
+extend Angle: Div(f32) {
+    Output :: Self
+    @inline div :: fn(in self, rhs: in f32) -> Self = .{ rad = self.rad / rhs }
+}
+
+extend Angle: Neg {
+    Output :: Self
+    @inline neg :: fn(in self) -> Self = .{ rad = -self.rad }
 }
 
 extend Angle: PartialEq {

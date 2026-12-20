@@ -422,101 +422,119 @@ extend $T where Floating(T) {
 // ---- floats: strict IEEE unless the build says otherwise (`#ir` ops take the build's fast-math flags) ----
 
 /// IEEE 754 floating-point addition (strict unless `--fast-math`).
-@inline
-+ :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
-        return softfloat.f128Add(a, b)
-    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
-        return softfloat.f16Add(a, b)
-    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
-        return softfloat.bf16Add(a, b)
-    } else {
-        return #ir(!T = a.Type) {
-            %r = arith.addf %a, %b : T
-            scf.yield %r : T
+extend $T: Add where Floating(T) {
+    Output :: Self
+    @inline
+    add :: fn(in self, rhs: in Self) -> Self {
+        #if Self == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128Add(self, rhs)
+        } else #if Self == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16Add(self, rhs)
+        } else #if Self == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16Add(self, rhs)
+        } else {
+            return #ir(!T = Self, %a = self, %b = rhs) {
+                %r = arith.addf %a, %b : T
+                scf.yield %r : T
+            }
         }
     }
 }
 
 /// IEEE 754 floating-point subtraction (strict unless `--fast-math`).
-@inline
-- :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
-        return softfloat.f128Sub(a, b)
-    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
-        return softfloat.f16Sub(a, b)
-    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
-        return softfloat.bf16Sub(a, b)
-    } else {
-        return #ir(!T = a.Type) {
-            %r = arith.subf %a, %b : T
-            scf.yield %r : T
+extend $T: Sub where Floating(T) {
+    Output :: Self
+    @inline
+    sub :: fn(in self, rhs: in Self) -> Self {
+        #if Self == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128Sub(self, rhs)
+        } else #if Self == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16Sub(self, rhs)
+        } else #if Self == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16Sub(self, rhs)
+        } else {
+            return #ir(!T = Self, %a = self, %b = rhs) {
+                %r = arith.subf %a, %b : T
+                scf.yield %r : T
+            }
         }
     }
 }
 
 /// IEEE 754 floating-point multiplication (strict unless `--fast-math`).
-@inline
-* :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
-        return softfloat.f128Mul(a, b)
-    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
-        return softfloat.f16Mul(a, b)
-    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
-        return softfloat.bf16Mul(a, b)
-    } else {
-        return #ir(!T = a.Type) {
-            %r = arith.mulf %a, %b : T
-            scf.yield %r : T
+extend $T: Mul where Floating(T) {
+    Output :: Self
+    @inline
+    mul :: fn(in self, rhs: in Self) -> Self {
+        #if Self == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128Mul(self, rhs)
+        } else #if Self == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16Mul(self, rhs)
+        } else #if Self == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16Mul(self, rhs)
+        } else {
+            return #ir(!T = Self, %a = self, %b = rhs) {
+                %r = arith.mulf %a, %b : T
+                scf.yield %r : T
+            }
         }
     }
 }
 
 /// IEEE 754 floating-point division (strict unless `--fast-math`).
-@inline
-/ :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
-        return softfloat.f128Div(a, b)
-    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
-        return softfloat.f16Div(a, b)
-    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
-        return softfloat.bf16Div(a, b)
-    } else {
-        return #ir(!T = a.Type) {
-            %r = arith.divf %a, %b : T
-            scf.yield %r : T
+extend $T: Div where Floating(T) {
+    Output :: Self
+    @inline
+    div :: fn(in self, rhs: in Self) -> Self {
+        #if Self == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128Div(self, rhs)
+        } else #if Self == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16Div(self, rhs)
+        } else #if Self == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16Div(self, rhs)
+        } else {
+            return #ir(!T = Self, %a = self, %b = rhs) {
+                %r = arith.divf %a, %b : T
+                scf.yield %r : T
+            }
         }
     }
 }
 
 /// IEEE 754 floating-point remainder (strict unless `--fast-math`).
-@inline
-% :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
-        return softfloat.f16Rem(a, b)
-    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
-        return softfloat.bf16Rem(a, b)
-    } else {
-        return #ir(!T = a.Type) {
-            %r = arith.remf %a, %b : T
-            scf.yield %r : T
+extend $T: Rem where Floating(T) {
+    Output :: Self
+    @inline
+    rem :: fn(in self, rhs: in Self) -> Self {
+        #if Self == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16Rem(self, rhs)
+        } else #if Self == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16Rem(self, rhs)
+        } else {
+            return #ir(!T = Self, %a = self, %b = rhs) {
+                %r = arith.remf %a, %b : T
+                scf.yield %r : T
+            }
         }
     }
 }
 
 /// IEEE 754 floating-point negation (strict unless `--fast-math`).
-@inline
-- :: fn.op.prefix(a: some Floating) -> a.Type {
-    #if a.Type == f128 && !info().target.hasNativeFloat(f128) {
-        return softfloat.f128Neg(a)
-    } else #if a.Type == f16 && !info().target.hasNativeFloat(f16) {
-        return softfloat.f16Neg(a)
-    } else #if a.Type == bf16 && !info().target.hasNativeFloat(bf16) {
-        return softfloat.bf16Neg(a)
-    } else {
-        return #ir(!T = a.Type) {
-            %r = arith.negf %a : T
-            scf.yield %r : T
+extend $T: Neg where Floating(T) {
+    Output :: Self
+    @inline
+    neg :: fn(in self) -> Self {
+        #if Self == f128 && !info().target.hasNativeFloat(f128) {
+            return softfloat.f128Neg(self)
+        } else #if Self == f16 && !info().target.hasNativeFloat(f16) {
+            return softfloat.f16Neg(self)
+        } else #if Self == bf16 && !info().target.hasNativeFloat(bf16) {
+            return softfloat.bf16Neg(self)
+        } else {
+            return #ir(!T = Self, %a = self) {
+                %r = arith.negf %a : T
+                scf.yield %r : T
+            }
         }
     }
 }

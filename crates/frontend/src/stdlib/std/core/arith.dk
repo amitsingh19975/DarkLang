@@ -1,0 +1,222 @@
+//! Operator traits ([`Add`], [`Sub`], [`Mul`], [`Div`], [`Rem`], [`Neg`], [`BitAnd`], [`BitOr`],
+//! [`BitXor`], [`BitNot`], [`Shl`], [`Shr`]) and compile-time operator introspection ([`hasOp`]).
+//!
+//! All standard arithmetic and bitwise operators (`+`, `-`, `*`, `/`, `%`, unary `-`, `&`, `|`,
+//! `^`, `~`, `<<`, `>>`) dispatch directly through these traits. Primitive integer and floating-point
+//! conformances live in [`std.core.int`] and [`std.core.float`].
+
+use .base.{ bool }
+use .ops
+use .syntax.{ Code }
+
+// =====================================================================================================================
+// MARK: Compile-time operator query
+// =====================================================================================================================
+
+/// Operator fixity selector for [`hasOp`].
+///
+/// The default `.auto` selects `.subscript` for `[]`, `.infix` for operators with an infix
+/// declaration (including `-`), and `.prefix` / `.postfix` for unary-only operators (`!`, `~`).
+/// Pass `fixity = .prefix` or `fixity = .postfix` to disambiguate operators with multiple fixities
+/// such as unary negation (`hasOp(T, -, fixity = .prefix)`).
+OpFixity :: enum {
+    auto,
+    infix,
+    prefix,
+    postfix,
+    subscript,
+}
+
+/// Compile-time query returning `true` iff operator `op` is implemented for `T` (and `Rhs` for binary/subscript ops).
+///
+/// Pass the operator directly (bare or parenthesized):
+/// - `hasOp(i32, +)` / `hasOp(i32, (+))` -> `true`
+/// - `hasOp(Vec3(f32), *, f32)` -> `true`
+/// - `hasOp(bool, !)` -> `true`
+/// - `hasOp(u32, -, fixity = .prefix)` -> `false`
+/// - `hasOp(Vec3(f32), [], u2 within 0..=2)` -> `true`
+/// - `hasOp(T, **)` -> works for custom `@operator` declarations too
+@compiler(Ops.hasOp)
+hasOp :: fn($T: type, $op: Code, $Rhs: type = T, $fixity: OpFixity = .auto) -> bool = false
+
+// =====================================================================================================================
+// MARK: Arithmetic & bitwise operator traits
+// =====================================================================================================================
+
+/// Addition (`a + b`).
+Add :: trait($Rhs: type = Self) {
+    /// Result type of `self + rhs`.
+    Output: type
+    /// Returns the sum of `self` and `rhs`.
+    add :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Subtraction (`a - b`).
+Sub :: trait($Rhs: type = Self) {
+    /// Result type of `self - rhs`.
+    Output: type
+    /// Returns the difference `self - rhs`.
+    sub :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Multiplication (`a * b`).
+Mul :: trait($Rhs: type = Self) {
+    /// Result type of `self * rhs`.
+    Output: type
+    /// Returns the product `self * rhs`.
+    mul :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Division (`a / b`).
+Div :: trait($Rhs: type = Self) {
+    /// Result type of `self / rhs`.
+    Output: type
+    /// Returns the quotient `self / rhs`.
+    div :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Remainder (`a % b`).
+Rem :: trait($Rhs: type = Self) {
+    /// Result type of `self % rhs`.
+    Output: type
+    /// Returns the remainder `self % rhs`.
+    rem :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Unary negation (`-a`).
+Neg :: trait {
+    /// Result type of `-self`.
+    Output: type
+    /// Returns the negation `-self`.
+    neg :: fn(in self) -> Self.Output
+}
+
+/// Bitwise AND (`a & b`).
+BitAnd :: trait($Rhs: type = Self) {
+    /// Result type of `self & rhs`.
+    Output: type
+    /// Returns the bitwise AND `self & rhs`.
+    bitAnd :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Bitwise OR (`a | b`).
+BitOr :: trait($Rhs: type = Self) {
+    /// Result type of `self | rhs`.
+    Output: type
+    /// Returns the bitwise OR `self | rhs`.
+    bitOr :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Bitwise XOR (`a ^ b`).
+BitXor :: trait($Rhs: type = Self) {
+    /// Result type of `self ^ rhs`.
+    Output: type
+    /// Returns the bitwise XOR `self ^ rhs`.
+    bitXor :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Bitwise complement (`~a`).
+BitNot :: trait {
+    /// Result type of `~self`.
+    Output: type
+    /// Returns the bitwise complement `~self`.
+    bitNot :: fn(in self) -> Self.Output
+}
+
+/// Left shift (`a << b`).
+Shl :: trait($Rhs: type = Self) {
+    /// Result type of `self << rhs`.
+    Output: type
+    /// Returns `self` shifted left by `rhs`.
+    shl :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+/// Right shift (`a >> b`).
+Shr :: trait($Rhs: type = Self) {
+    /// Result type of `self >> rhs`.
+    Output: type
+    /// Returns `self` shifted right by `rhs`.
+    shr :: fn(in self, rhs: in Rhs) -> Self.Output
+}
+
+// =====================================================================================================================
+// MARK: Operator dispatch through traits
+// =====================================================================================================================
+
+/// Addition operator (`a + b`) dispatching to [`Add`].
+@inline(.always)
++ :: fn.op(a: in $T where Add(T), b: in T) -> T.Output = a.add(b)
+/// Cross-type addition operator (`a + b`) dispatching to [`Add`].
+@inline(.always)
++ :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && Add(T, Rhs) = a.add(b)
+
+/// Subtraction operator (`a - b`) dispatching to [`Sub`].
+@inline(.always)
+- :: fn.op(a: in $T where Sub(T), b: in T) -> T.Output = a.sub(b)
+/// Cross-type subtraction operator (`a - b`) dispatching to [`Sub`].
+@inline(.always)
+- :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && Sub(T, Rhs) = a.sub(b)
+
+/// Multiplication operator (`a * b`) dispatching to [`Mul`].
+@inline(.always)
+* :: fn.op(a: in $T where Mul(T), b: in T) -> T.Output = a.mul(b)
+/// Cross-type multiplication operator (`a * b`) dispatching to [`Mul`].
+@inline(.always)
+* :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && Mul(T, Rhs) = a.mul(b)
+
+/// Division operator (`a / b`) dispatching to [`Div`].
+@inline(.always)
+/ :: fn.op(a: in $T where Div(T), b: in T) -> T.Output = a.div(b)
+/// Cross-type division operator (`a / b`) dispatching to [`Div`].
+@inline(.always)
+/ :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && Div(T, Rhs) = a.div(b)
+
+/// Remainder operator (`a % b`) dispatching to [`Rem`].
+@inline(.always)
+% :: fn.op(a: in $T where Rem(T), b: in T) -> T.Output = a.rem(b)
+/// Cross-type remainder operator (`a % b`) dispatching to [`Rem`].
+@inline(.always)
+% :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && Rem(T, Rhs) = a.rem(b)
+
+/// Unary negation operator (`-a`) dispatching to [`Neg`].
+@inline(.always)
+- :: fn.op.prefix(a: in $T where Neg(T)) -> T.Output = a.neg()
+
+/// Bitwise AND operator (`a & b`) dispatching to [`BitAnd`].
+@inline(.always)
+& :: fn.op(a: in $T where BitAnd(T), b: in T) -> T.Output = a.bitAnd(b)
+/// Cross-type bitwise AND operator (`a & b`) dispatching to [`BitAnd`].
+@inline(.always)
+& :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && BitAnd(T, Rhs) = a.bitAnd(b)
+
+/// Bitwise OR operator (`a | b`) dispatching to [`BitOr`].
+@inline(.always)
+| :: fn.op(a: in $T where BitOr(T), b: in T) -> T.Output = a.bitOr(b)
+/// Cross-type bitwise OR operator (`a | b`) dispatching to [`BitOr`].
+@inline(.always)
+| :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && BitOr(T, Rhs) = a.bitOr(b)
+
+/// Bitwise XOR operator (`a ^ b`) dispatching to [`BitXor`].
+@inline(.always)
+^ :: fn.op(a: in $T where BitXor(T), b: in T) -> T.Output = a.bitXor(b)
+/// Cross-type bitwise XOR operator (`a ^ b`) dispatching to [`BitXor`].
+@inline(.always)
+^ :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && BitXor(T, Rhs) = a.bitXor(b)
+
+/// Bitwise complement operator (`~a`) dispatching to [`BitNot`].
+@inline(.always)
+~ :: fn.op.prefix(a: in $T where BitNot(T)) -> T.Output = a.bitNot()
+
+/// Left shift operator (`a << b`) dispatching to [`Shl`].
+@inline(.always)
+<< :: fn.op(a: in $T where Shl(T), b: in T) -> T.Output = a.shl(b)
+/// Cross-type left shift operator (`a << b`) dispatching to [`Shl`].
+@inline(.always)
+<< :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && Shl(T, Rhs) = a.shl(b)
+
+/// Right shift operator (`a >> b`) dispatching to [`Shr`].
+@inline(.always)
+>> :: fn.op(a: in $T where Shr(T), b: in T) -> T.Output = a.shr(b)
+/// Cross-type right shift operator (`a >> b`) dispatching to [`Shr`].
+@inline(.always)
+>> :: fn.op(a: in $T, b: in $Rhs) -> T.Output where T != Rhs && Shr(T, Rhs) = a.shr(b)

@@ -159,6 +159,17 @@ pub(super) fn sugar(f: &mut Folder<'_>, e: EntityId, env: &Env, value: NodeId) -
                     regs.push(Reg::Provide(name));
                     continue;
                 }
+                // `+ :: fn.op(...)`: operator requirement inside a declarative trait.
+                let flav = tree.child(v, 0);
+                let is_op_fn = tree.kind(flav) == K::Member
+                    && tree
+                        .nodes(flav)
+                        .nth(1)
+                        .is_some_and(|ch| f.tokens(env.file).get_token_text(tree.token(ch).unwrap_or_default()) == "op");
+                if is_op_fn && tree.kind(tree.child(v, 4)) == K::None {
+                    regs.push(Reg::Op(name));
+                    continue;
+                }
                 let receiver = tree
                     .nodes(tree.child(v, 1))
                     .next()
@@ -3423,26 +3434,11 @@ fn satisfies_trait_inner(
     }
 
     for &op in &h.ops {
-        let has_member = exts.iter().any(|(_, members)| members.iter().any(|&(m, _)| m == op));
-        if has_member {
-            continue;
-        }
-        let has_function = match crate::names::scope::lookup_overloads(&s.sources, &s.entities, from, op) {
-            crate::names::scope::Lookup::Found(ids) => {
-                let mut any = false;
-                for e in ids {
-                    if let Header::Function(fh) = f.header(e)? {
-                        if fh.params.first().is_some_and(|p| p.ty == t || s.types.is_open(p.ty)) {
-                            any = true;
-                            break;
-                        }
-                    }
-                }
-                any
-            }
-            _ => false,
-        };
-        if !has_function {
+        let has_binary = has_operator(f, from, op, OpFixity::Infix, &[t, t])?;
+        let has_unary = !has_binary
+            && (has_operator(f, from, op, OpFixity::Prefix, &[t])?
+                || has_operator(f, from, op, OpFixity::Postfix, &[t])?);
+        if !has_binary && !has_unary {
             return Ok(false);
         }
     }
@@ -3644,27 +3640,11 @@ pub fn lacks(
         }
     }
     for &op in &h.ops {
-        let has_member = exts.iter().any(|(_, members)| members.iter().any(|&(m, _)| m == op));
-        let has_function = if has_member {
-            false
-        } else {
-            match crate::names::scope::lookup_overloads(&s.sources, &s.entities, from, op) {
-                crate::names::scope::Lookup::Found(ids) => {
-                    let mut any = false;
-                    for e in ids {
-                        if let Header::Function(fh) = f.header(e)? {
-                            if fh.params.first().is_some_and(|p| p.ty == t || s.types.is_open(p.ty)) {
-                                any = true;
-                                break;
-                            }
-                        }
-                    }
-                    any
-                }
-                _ => false,
-            }
-        };
-        if !has_member && !has_function {
+        let has_binary = has_operator(f, from, op, OpFixity::Infix, &[t, t])?;
+        let has_unary = !has_binary
+            && (has_operator(f, from, op, OpFixity::Prefix, &[t])?
+                || has_operator(f, from, op, OpFixity::Postfix, &[t])?);
+        if !has_binary && !has_unary {
             out.ops.push(s.stores.identifiers().get(op).to_string());
         }
     }
@@ -5039,4 +5019,307 @@ pub fn concrete_ext_target(
         return folder.ty(&env, node).ok();
     }
     Some(crate::types::subst::subst(s, target, ext, ext_args))
+}
+
+/// Fixity of an operator queried by `hasOp` or a trait operator requirement.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OpFixity {
+    Infix,
+    Prefix,
+    Postfix,
+    Subscript,
+}
+
+/// Determines the declared fixity of an `EntityKind::Function(Flavour::Op)` from its AST flavour (`fn.op`,
+/// `fn.op.prefix`, `fn.op.postfix`, `fn.op.subscript`).
+fn fn_op_fixity(s: &crate::session::Session, e: EntityId) -> OpFixity {
+    let ent = s.entities.get(e);
+    let tree = s.sources.tree(ent.file);
+    let lexed = s.sources.lexed(ent.file);
+    let func = if tree.kind(ent.node) == K::Const { tree.child(ent.node, 3) } else { ent.node };
+    if tree.kind(func) != K::Fn {
+        return OpFixity::Infix;
+    }
+    let flav = tree.child(func, 0);
+    for c in tree.nodes(flav) {
+        if let Some(tok) = tree.token(c) {
+            match lexed.get_token_text(tok).as_ref() {
+                "prefix" => return OpFixity::Prefix,
+                "postfix" => return OpFixity::Postfix,
+                "subscript" => return OpFixity::Subscript,
+                _ => {}
+            }
+        }
+    }
+    OpFixity::Infix
+}
+
+/// Checks whether operator `op_name` with `fixity` is implemented for `operands` (searching both extension
+/// `fn.op` members on the operand types and free `fn.op` overloads visible from `from`, verifying parameter
+/// types, trait/predicate bounds, and `where` clauses).
+pub fn has_operator(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    op_name: IdentifierId,
+    fixity: OpFixity,
+    operands: &[TypeId],
+) -> Result<bool, Stop> {
+    if operands.is_empty() {
+        return Ok(false);
+    }
+    let s = f.s;
+    let mut checked: smallvec::SmallVec<[EntityId; 8]> = smallvec::SmallVec::new();
+
+    // 1. Extension operators on `operands[0]` (and `operands[1]` if distinct, e.g. `k * vec` in `extend Vec`).
+    for (idx, &op_ty) in operands.iter().enumerate() {
+        if idx > 0 && operands[..idx].contains(&op_ty) {
+            continue;
+        }
+        let members = members_of(f, from, op_ty, Some(op_name))?;
+        for (m, ext_args) in members {
+            if !checked.contains(&m) {
+                checked.push(m);
+            }
+            if op_candidate_matches(f, from, m, &ext_args, fixity, operands)? {
+                return Ok(true);
+            }
+        }
+    }
+
+    // 2. Free `fn.op` overloads visible from `from` (plus operand declaring files and core operator modules).
+    let mut search_files: smallvec::SmallVec<[crate::ids::FileId; 4]> = smallvec::smallvec![from];
+    for &op_ty in operands {
+        if let Type::Nominal { entity, .. } = *s.types.get(op_ty) {
+            let ef = s.entities.get(entity).file;
+            if !search_files.contains(&ef) {
+                search_files.push(ef);
+            }
+        }
+    }
+    for file in search_files {
+        match crate::names::scope::lookup_overloads(&s.sources, &s.entities, file, op_name) {
+            crate::names::scope::Lookup::Found(ids) => {
+                for e in ids {
+                    if checked.contains(&e) {
+                        continue;
+                    }
+                    checked.push(e);
+                    if op_candidate_matches(f, from, e, &[], fixity, operands)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            crate::names::scope::Lookup::Wait(w) => return Err(f.wait_declared(w)),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+fn op_candidate_matches(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    e: EntityId,
+    ext_args: &[CtValue],
+    fixity: OpFixity,
+    operands: &[TypeId],
+) -> Result<bool, Stop> {
+    let s = f.s;
+    if !matches!(s.entities.get(e).kind, EntityKind::Function(crate::units::entity::Flavour::Op)) {
+        return Ok(false);
+    }
+    if fn_op_fixity(s, e) != fixity {
+        return Ok(false);
+    }
+    let Header::Function(h) = f.header(e)? else {
+        return Ok(false);
+    };
+    let h_params: smallvec::SmallVec<
+        [(
+            IdentifierId,
+            TypeId,
+            Option<super::header::Variadic>,
+            Option<IdentifierId>,
+            Option<EntityId>,
+            Box<[CtValue]>,
+        ); 4],
+    > = h
+        .params
+        .iter()
+        .map(|p| (p.name, p.ty, p.variadic, p.binder, p.bound, p.bound_args.clone()))
+        .collect();
+    let h_where = h.where_.clone();
+    let ext = s.entities.get(e).owner;
+    let has_variadic = h_params.iter().any(|p| p.2.is_some());
+    if !has_variadic && h_params.len() != operands.len() {
+        return Ok(false);
+    }
+    if has_variadic && operands.len() < h_params.len().saturating_sub(1) {
+        return Ok(false);
+    }
+
+    let decl_file = s.entities.get(e).file;
+    let mut env = match ext {
+        Some(_) if !ext_args.is_empty() => member_ext_env(f, e, ext_args)?.unwrap_or_else(|| Env::new(decl_file)),
+        _ => Env::new(decl_file),
+    };
+    let mut binders: smallvec::SmallVec<[Option<TypeId>; 4]> = smallvec::smallvec![None; h_params.len()];
+    let mut const_binders: smallvec::SmallVec<[(u16, CtValue); 2]> = smallvec::SmallVec::new();
+
+    for (i, &(p_name, p_ty, p_variadic, p_binder, p_bound, ref p_bound_args)) in h_params.iter().enumerate() {
+        if let Some(variadic) = p_variadic {
+            // Variadic subscript `[]` (e.g. `...[item.Type.Rank] i: item.Type.Idx`):
+            let elem_ty = match *s.types.get(variadic.elem()) {
+                Type::Dependent { node, .. } => {
+                    let saved = f.problems.len();
+                    match f.ty(&env, node) {
+                        Ok(t) => t,
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        Err(_) => {
+                            f.problems.truncate(saved);
+                            return Ok(false);
+                        }
+                    }
+                }
+                _ => match ext {
+                    Some(x) if !ext_args.is_empty() => crate::types::subst::subst(s, variadic.elem(), x, ext_args),
+                    _ => variadic.elem(),
+                },
+            };
+            let rest = &operands[i..];
+            if let super::header::Variadic::Fixed { count, count_node, .. } = variadic {
+                let expected = match count {
+                    Some(n) => n as usize,
+                    None => match f.fold(&env, count_node) {
+                        Ok(CtValue::Int(v)) if v >= 0 => v as usize,
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        _ => return Ok(false),
+                    },
+                };
+                if rest.len() != expected {
+                    return Ok(false);
+                }
+            }
+            for &op_ty in rest {
+                if op_ty != elem_ty {
+                    return Ok(false);
+                }
+            }
+            break;
+        }
+        let op_ty = operands[i];
+        let mut pty = match ext {
+            Some(x) if !ext_args.is_empty() => crate::types::subst::subst(s, p_ty, x, ext_args),
+            _ => p_ty,
+        };
+        if let Type::Dependent { node, .. } = *s.types.get(pty) {
+            let saved = f.problems.len();
+            match f.ty(&env, node) {
+                Ok(t) => pty = t,
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                Err(_) => {
+                    f.problems.truncate(saved);
+                    return Ok(false);
+                }
+            }
+        }
+        match *s.types.get(pty) {
+            Type::Param { owner, index } if owner == e => {
+                let idx = index as usize;
+                if let Some(prev) = binders.get(idx).copied().flatten() {
+                    if prev != op_ty {
+                        return Ok(false);
+                    }
+                } else if idx < binders.len() {
+                    binders[idx] = Some(op_ty);
+                }
+            }
+            _ if s.types.has_param(pty) => {
+                // Unify structural generic param (e.g. `Mat(T, C, $K)`).
+                let mut ubinds: smallvec::SmallVec<[Option<CtValue>; 4]> = binders
+                    .iter()
+                    .map(|b| b.map(CtValue::Type))
+                    .collect();
+                for &(ci, ref cv) in &const_binders {
+                    if (ci as usize) < ubinds.len() {
+                        ubinds[ci as usize] = Some(cv.clone());
+                    }
+                }
+                if !crate::types::subst::unify(s, pty, op_ty, e, &mut ubinds) {
+                    return Ok(false);
+                }
+                for (j, slot) in ubinds.into_iter().enumerate() {
+                    if let Some(CtValue::Type(t)) = slot
+                        && j < binders.len()
+                    {
+                        binders[j] = Some(t);
+                    } else if let Some(v) = slot
+                        && !const_binders.iter().any(|&(ci, _)| ci == j as u16)
+                    {
+                        const_binders.push((j as u16, v));
+                    }
+                }
+            }
+            _ => {
+                if pty != op_ty {
+                    return Ok(false);
+                }
+            }
+        }
+        env.bind(p_name, CtValue::Typed(op_ty));
+        if let Some(b) = p_binder {
+            env.bind(b, CtValue::Type(op_ty));
+        }
+        // Check parameter trait/predicate bound (`a: some Signed`, `a: some Floating`, `item: in some Index`).
+        if let Some(pred) = p_bound {
+            let ok = if is_trait(s.entities.get(pred).kind) {
+                satisfies_trait_args(f, from, pred, p_bound_args, op_ty)?
+            } else {
+                let pred_env = Env::new(decl_file);
+                let saved = f.problems.len();
+                match f.apply(&pred_env, s.entities.get(e).node, pred, &[CtValue::Type(op_ty)]) {
+                    Ok(CtValue::Bool(b)) => b,
+                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                    _ => {
+                        f.problems.truncate(saved);
+                        false
+                    }
+                }
+            };
+            if !ok {
+                return Ok(false);
+            }
+        }
+    }
+
+    // Check `where` clauses (e.g. `where PartialEq(T) && !primitiveEq(T)`).
+    if !h_where.is_empty() {
+        let prev_cs = f.call_site_file;
+        f.call_site_file = Some(from);
+        let saved = f.problems.len();
+        let mut all_ok = true;
+        for w in h_where {
+            match f.fold_constant(&env, w) {
+                Ok(CtValue::Bool(true)) => {}
+                Ok(CtValue::Bool(false)) => {
+                    all_ok = false;
+                    break;
+                }
+                Err(Stop::Wait(k)) => {
+                    f.call_site_file = prev_cs;
+                    return Err(Stop::Wait(k));
+                }
+                _ => {
+                    f.problems.truncate(saved);
+                    all_ok = false;
+                    break;
+                }
+            }
+        }
+        f.call_site_file = prev_cs;
+        if !all_ok {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

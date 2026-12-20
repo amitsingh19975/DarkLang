@@ -455,36 +455,8 @@ extend Mat($T, $R, $C) {
 
     // --- Operators ---
 
-    + :: fn.op(a: Self, b: Self) -> Self {
-        out: Self = unsafe { zeroed(_) }
-        #for c in 0usize..C {
-            out.cols[c] = a.cols[c] + b.cols[c]
-        }
-        return out
-    }
-    - :: fn.op(a: Self, b: Self) -> Self {
-        out: Self = unsafe { zeroed(_) }
-        #for c in 0usize..C {
-            out.cols[c] = a.cols[c] - b.cols[c]
-        }
-        return out
-    }
-    * :: fn.op(a: Self, k: T) -> Self {
-        out: Self = unsafe { zeroed(_) }
-        #for c in 0usize..C {
-            out.cols[c] = a.cols[c] * k
-        }
-        return out
-    }
     * :: fn.op(k: T, a: Self) -> Self = a * k
-    - :: fn.op.prefix(a: Self) -> Self {
-        out: Self = unsafe { zeroed(_) }
-        #for c in 0usize..C {
-            out.cols[c] = -a.cols[c]
-        }
-        return out
-    }
-    * :: fn.op(a: Self, b: Mat(T, C, $K)) -> Mat(T, R, K) = a.mul(b)
+    * :: fn.op(a: Self, b: Mat(T, C, $K)) -> Mat(T, R, K) where R != C || C != K = a.mul(b)
     * :: fn.op(a: Self, v: Vec(T, C)) -> Vec(T, R) = a.apply(v)
 
     /// Subscript read `m[r, c]` for rectangular matrices with exact per-axis bounds (`LaneIdx(R)`, `LaneIdx(C)`).
@@ -707,6 +679,50 @@ extend Mat($T, $R, $C): Index where R == C {
             scf.yield %r : index
         }
         return self.cols[ci][r]
+    }
+}
+
+extend Mat($T, $R, $C): Add {
+    Output :: Self
+    @inline add :: fn(in self, rhs: in Self) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = self.cols[c] + rhs.cols[c]
+        }
+        return out
+    }
+}
+
+extend Mat($T, $R, $C): Sub {
+    Output :: Self
+    @inline sub :: fn(in self, rhs: in Self) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = self.cols[c] - rhs.cols[c]
+        }
+        return out
+    }
+}
+
+extend Mat($T, $R, $C): Mul(T) {
+    Output :: Self
+    @inline mul :: fn(in self, rhs: in T) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = self.cols[c] * rhs
+        }
+        return out
+    }
+}
+
+extend Mat($T, $R, $C): Neg where Neg(T) {
+    Output :: Self
+    @inline neg :: fn(in self) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = -self.cols[c]
+        }
+        return out
     }
 }
 

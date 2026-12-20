@@ -1821,33 +1821,36 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 /// a: u8 = 100
 /// assert(a + 55 == 155)
 /// ```
-@inline
-+ :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.uadd.with.overflow %a, %b : T
-                %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, f"integer overflow: {%a:u} + {%b:u} wraps to {%v:u}"
-                %r = arith.addi %a, %b {overflowFlags = "nuw"} : T
-                scf.yield %r : T
+extend $T: Add where Unsigned(T) {
+    Output :: Base(Self)
+    @inline
+    add :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.uadd.with.overflow %a, %b : T
+                    %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, f"integer overflow: {%a:u} + {%b:u} wraps to {%v:u}"
+                    %r = arith.addi %a, %b {overflowFlags = "nuw"} : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.uadd.with.overflow %a, %b : T
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, "integer overflow"
+                    %r = arith.addi %a, %b {overflowFlags = "nuw"} : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.uadd.with.overflow %a, %b : T
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, "integer overflow"
-                %r = arith.addi %a, %b {overflowFlags = "nuw"} : T
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                %r = arith.addi %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.addi %a, %b : T
-            scf.yield %r : T
         }
     }
 }
@@ -1866,168 +1869,186 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 /// max: i32 = 2147483647
 /// _ := max + 1
 /// ```
-@inline
-+ :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.sadd.with.overflow %a, %b : T
-                %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, f"integer overflow: {%a} + {%b} wraps to {%v}"
-                %r = arith.addi %a, %b {overflowFlags = "nsw"} : T
-                scf.yield %r : T
+extend $T: Add where Signed(T) {
+    Output :: Base(Self)
+    @inline
+    add :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.sadd.with.overflow %a, %b : T
+                    %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, f"integer overflow: {%a} + {%b} wraps to {%v}"
+                    %r = arith.addi %a, %b {overflowFlags = "nsw"} : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.sadd.with.overflow %a, %b : T
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, "integer overflow"
+                    %r = arith.addi %a, %b {overflowFlags = "nsw"} : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.sadd.with.overflow %a, %b : T
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, "integer overflow"
-                %r = arith.addi %a, %b {overflowFlags = "nsw"} : T
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                %r = arith.addi %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.addi %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked unsigned integer subtraction; traps on underflow in debug/test builds.
-@inline
-- :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.usub.with.overflow %a, %b : T
-                %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, f"integer overflow: {%a:u} - {%b:u} wraps to {%v:u}"
-                %r = arith.subi %a, %b {overflowFlags = "nuw"} : T
-                scf.yield %r : T
+extend $T: Sub where Unsigned(T) {
+    Output :: Base(Self)
+    @inline
+    sub :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.usub.with.overflow %a, %b : T
+                    %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, f"integer overflow: {%a:u} - {%b:u} wraps to {%v:u}"
+                    %r = arith.subi %a, %b {overflowFlags = "nuw"} : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.usub.with.overflow %a, %b : T
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, "integer overflow"
+                    %r = arith.subi %a, %b {overflowFlags = "nuw"} : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.usub.with.overflow %a, %b : T
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, "integer overflow"
-                %r = arith.subi %a, %b {overflowFlags = "nuw"} : T
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                %r = arith.subi %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.subi %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked signed integer subtraction; traps on overflow in debug/test builds.
-@inline
-- :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.ssub.with.overflow %a, %b : T
-                %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, f"integer overflow: {%a} - {%b} wraps to {%v}"
-                %r = arith.subi %a, %b {overflowFlags = "nsw"} : T
-                scf.yield %r : T
+extend $T: Sub where Signed(T) {
+    Output :: Base(Self)
+    @inline
+    sub :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.ssub.with.overflow %a, %b : T
+                    %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, f"integer overflow: {%a} - {%b} wraps to {%v}"
+                    %r = arith.subi %a, %b {overflowFlags = "nsw"} : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.ssub.with.overflow %a, %b : T
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, "integer overflow"
+                    %r = arith.subi %a, %b {overflowFlags = "nsw"} : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.ssub.with.overflow %a, %b : T
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, "integer overflow"
-                %r = arith.subi %a, %b {overflowFlags = "nsw"} : T
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                %r = arith.subi %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.subi %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked unsigned integer multiplication; traps on overflow in debug/test builds.
-@inline
-* :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.umul.with.overflow %a, %b : T
-                %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, f"integer overflow: {%a:u} * {%b:u} wraps to {%v:u}"
-                %r = arith.muli %a, %b {overflowFlags = "nuw"} : T
-                scf.yield %r : T
+extend $T: Mul where Unsigned(T) {
+    Output :: Base(Self)
+    @inline
+    mul :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.umul.with.overflow %a, %b : T
+                    %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, f"integer overflow: {%a:u} * {%b:u} wraps to {%v:u}"
+                    %r = arith.muli %a, %b {overflowFlags = "nuw"} : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.umul.with.overflow %a, %b : T
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, "integer overflow"
+                    %r = arith.muli %a, %b {overflowFlags = "nuw"} : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.umul.with.overflow %a, %b : T
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, "integer overflow"
-                %r = arith.muli %a, %b {overflowFlags = "nuw"} : T
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                %r = arith.muli %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.muli %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked signed integer multiplication; traps on overflow in debug/test builds.
-@inline
-* :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.smul.with.overflow %a, %b : T
-                %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, f"integer overflow: {%a} * {%b} wraps to {%v}"
-                %r = arith.muli %a, %b {overflowFlags = "nsw"} : T
-                scf.yield %r : T
+extend $T: Mul where Signed(T) {
+    Output :: Base(Self)
+    @inline
+    mul :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.smul.with.overflow %a, %b : T
+                    %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, f"integer overflow: {%a} * {%b} wraps to {%v}"
+                    %r = arith.muli %a, %b {overflowFlags = "nsw"} : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
+                    %p = llvm.intr.smul.with.overflow %a, %b : T
+                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
+                    %ok = arith.xori %o, %t : i1
+                    cf.assert %ok, "integer overflow"
+                    %r = arith.muli %a, %b {overflowFlags = "nsw"} : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %t = true) {
-                %p = llvm.intr.smul.with.overflow %a, %b : T
-                %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                %ok = arith.xori %o, %t : i1
-                cf.assert %ok, "integer overflow"
-                %r = arith.muli %a, %b {overflowFlags = "nsw"} : T
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                %r = arith.muli %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.muli %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked unary negation of a signed integer; traps on `MIN`.
-@inline
-- :: fn.op.prefix(a: some Signed) -> Base(a.Type) = 0 - a
+extend $T: Neg where Signed(T) {
+    Output :: Base(Self)
+    @inline
+    neg :: fn(in self) -> Base(Self) = 0 - self
+}
 
 // ---- saturating: LLVM's own intrinsics (the CPU's instruction where it has one); the VM runs them as arith ----
 
@@ -2138,149 +2159,161 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 // ---- division and remainder: trap on zero, and on MIN / -1 when signed ----
 
 /// Checked unsigned integer division; traps on division by zero in debug/test builds.
-@inline
-/ :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type)) {
-                %zero = arith.constant 0 : T
-                %nz = arith.cmpi ne, %b, %zero : T
-                cf.assert %nz, f"division by zero: {%a:u} / {%b:u}"
-                %r = arith.divui %a, %b : T
-                scf.yield %r : T
+extend $T: Div where Unsigned(T) {
+    Output :: Base(Self)
+    @inline
+    div :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                    %zero = arith.constant 0 : T
+                    %nz = arith.cmpi ne, %b, %zero : T
+                    cf.assert %nz, f"division by zero: {%a:u} / {%b:u}"
+                    %r = arith.divui %a, %b : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                    %zero = arith.constant 0 : T
+                    %nz = arith.cmpi ne, %b, %zero : T
+                    cf.assert %nz, "division by zero"
+                    %r = arith.divui %a, %b : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type)) {
-                %zero = arith.constant 0 : T
-                %nz = arith.cmpi ne, %b, %zero : T
-                cf.assert %nz, "division by zero"
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
                 %r = arith.divui %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.divui %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked signed integer division; traps on zero or `MIN / -1` in debug/test builds.
-@inline
-/ :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap), %t = true) {
-                %zero = arith.constant 0 : T
-                %one = arith.constant 1 : T
-                %ones = arith.constant -1 : T
-                %min = arith.shli %one, %bm1 : T
-                %nz = arith.cmpi ne, %b, %zero : T
-                cf.assert %nz, f"division by zero: {%a} / {%b}"
-                %is_min = arith.cmpi eq, %a, %min : T
-                %is_m1 = arith.cmpi eq, %b, %ones : T
-                %bad = arith.andi %is_min, %is_m1 : i1
-                %ok = arith.xori %bad, %t : i1
-                cf.assert %ok, f"integer overflow: {%a} / {%b}"
-                %r = arith.divsi %a, %b : T
-                scf.yield %r : T
+extend $T: Div where Signed(T) {
+    Output :: Base(Self)
+    @inline
+    div :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bm1 = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                    %zero = arith.constant 0 : T
+                    %one = arith.constant 1 : T
+                    %ones = arith.constant -1 : T
+                    %min = arith.shli %one, %bm1 : T
+                    %nz = arith.cmpi ne, %b, %zero : T
+                    cf.assert %nz, f"division by zero: {%a} / {%b}"
+                    %is_min = arith.cmpi eq, %a, %min : T
+                    %is_m1 = arith.cmpi eq, %b, %ones : T
+                    %bad = arith.andi %is_min, %is_m1 : i1
+                    %ok = arith.xori %bad, %t : i1
+                    cf.assert %ok, f"integer overflow: {%a} / {%b}"
+                    %r = arith.divsi %a, %b : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bm1 = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                    %zero = arith.constant 0 : T
+                    %one = arith.constant 1 : T
+                    %ones = arith.constant -1 : T
+                    %min = arith.shli %one, %bm1 : T
+                    %nz = arith.cmpi ne, %b, %zero : T
+                    cf.assert %nz, "division by zero"
+                    %is_min = arith.cmpi eq, %a, %min : T
+                    %is_m1 = arith.cmpi eq, %b, %ones : T
+                    %bad = arith.andi %is_min, %is_m1 : i1
+                    %ok = arith.xori %bad, %t : i1
+                    cf.assert %ok, "integer overflow"
+                    %r = arith.divsi %a, %b : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap), %t = true) {
-                %zero = arith.constant 0 : T
-                %one = arith.constant 1 : T
-                %ones = arith.constant -1 : T
-                %min = arith.shli %one, %bm1 : T
-                %nz = arith.cmpi ne, %b, %zero : T
-                cf.assert %nz, "division by zero"
-                %is_min = arith.cmpi eq, %a, %min : T
-                %is_m1 = arith.cmpi eq, %b, %ones : T
-                %bad = arith.andi %is_min, %is_m1 : i1
-                %ok = arith.xori %bad, %t : i1
-                cf.assert %ok, "integer overflow"
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
                 %r = arith.divsi %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.divsi %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked unsigned integer remainder; traps on division by zero in debug/test builds.
-@inline
-% :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type)) {
-                %zero = arith.constant 0 : T
-                %nz = arith.cmpi ne, %b, %zero : T
-                cf.assert %nz, f"remainder by zero: {%a:u} % {%b:u}"
-                %r = arith.remui %a, %b : T
-                scf.yield %r : T
+extend $T: Rem where Unsigned(T) {
+    Output :: Base(Self)
+    @inline
+    rem :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                    %zero = arith.constant 0 : T
+                    %nz = arith.cmpi ne, %b, %zero : T
+                    cf.assert %nz, f"remainder by zero: {%a:u} % {%b:u}"
+                    %r = arith.remui %a, %b : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                    %zero = arith.constant 0 : T
+                    %nz = arith.cmpi ne, %b, %zero : T
+                    cf.assert %nz, "remainder by zero"
+                    %r = arith.remui %a, %b : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type)) {
-                %zero = arith.constant 0 : T
-                %nz = arith.cmpi ne, %b, %zero : T
-                cf.assert %nz, "remainder by zero"
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
                 %r = arith.remui %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.remui %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked signed integer remainder; traps on zero or `MIN % -1` in debug/test builds.
-@inline
-% :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap), %t = true) {
-                %zero = arith.constant 0 : T
-                %one = arith.constant 1 : T
-                %ones = arith.constant -1 : T
-                %min = arith.shli %one, %bm1 : T
-                %nz = arith.cmpi ne, %b, %zero : T
-                cf.assert %nz, f"remainder by zero: {%a} % {%b}"
-                %is_min = arith.cmpi eq, %a, %min : T
-                %is_m1 = arith.cmpi eq, %b, %ones : T
-                %bad = arith.andi %is_min, %is_m1 : i1
-                %ok = arith.xori %bad, %t : i1
-                cf.assert %ok, f"integer overflow: {%a} % {%b}"
-                %r = arith.remsi %a, %b : T
-                scf.yield %r : T
+extend $T: Rem where Signed(T) {
+    Output :: Base(Self)
+    @inline
+    rem :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bm1 = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                    %zero = arith.constant 0 : T
+                    %one = arith.constant 1 : T
+                    %ones = arith.constant -1 : T
+                    %min = arith.shli %one, %bm1 : T
+                    %nz = arith.cmpi ne, %b, %zero : T
+                    cf.assert %nz, f"remainder by zero: {%a} % {%b}"
+                    %is_min = arith.cmpi eq, %a, %min : T
+                    %is_m1 = arith.cmpi eq, %b, %ones : T
+                    %bad = arith.andi %is_min, %is_m1 : i1
+                    %ok = arith.xori %bad, %t : i1
+                    cf.assert %ok, f"integer overflow: {%a} % {%b}"
+                    %r = arith.remsi %a, %b : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bm1 = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                    %zero = arith.constant 0 : T
+                    %one = arith.constant 1 : T
+                    %ones = arith.constant -1 : T
+                    %min = arith.shli %one, %bm1 : T
+                    %nz = arith.cmpi ne, %b, %zero : T
+                    cf.assert %nz, "remainder by zero"
+                    %is_min = arith.cmpi eq, %a, %min : T
+                    %is_m1 = arith.cmpi eq, %b, %ones : T
+                    %bad = arith.andi %is_min, %is_m1 : i1
+                    %ok = arith.xori %bad, %t : i1
+                    cf.assert %ok, "integer overflow"
+                    %r = arith.remsi %a, %b : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap), %t = true) {
-                %zero = arith.constant 0 : T
-                %one = arith.constant 1 : T
-                %ones = arith.constant -1 : T
-                %min = arith.shli %one, %bm1 : T
-                %nz = arith.cmpi ne, %b, %zero : T
-                cf.assert %nz, "remainder by zero"
-                %is_min = arith.cmpi eq, %a, %min : T
-                %is_m1 = arith.cmpi eq, %b, %ones : T
-                %bad = arith.andi %is_min, %is_m1 : i1
-                %ok = arith.xori %bad, %t : i1
-                cf.assert %ok, "integer overflow"
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
                 %r = arith.remsi %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.remsi %a, %b : T
-            scf.yield %r : T
         }
     }
 }
@@ -2288,94 +2321,112 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 // ---- bit operations ----
 
 /// Bitwise AND of two integers (scalar or SIMD vector).
-@inline
-& :: fn.op(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type)) {
-        %r = arith.andi %a, %b : T
-        scf.yield %r : T
+extend $T: BitAnd where Integer(T) {
+    Output :: Base(Self)
+    @inline
+    bitAnd :: fn(in self, rhs: in Self) -> Base(Self) {
+        return #ir(!T = Base(Self), %a = self, %b = rhs) {
+            %r = arith.andi %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// Bitwise OR of two integers (scalar or SIMD vector).
-@inline
-| :: fn.op(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type)) {
-        %r = arith.ori %a, %b : T
-        scf.yield %r : T
+extend $T: BitOr where Integer(T) {
+    Output :: Base(Self)
+    @inline
+    bitOr :: fn(in self, rhs: in Self) -> Base(Self) {
+        return #ir(!T = Base(Self), %a = self, %b = rhs) {
+            %r = arith.ori %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// Bitwise XOR of two integers (scalar or SIMD vector).
-@inline
-^ :: fn.op(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type)) {
-        %r = arith.xori %a, %b : T
-        scf.yield %r : T
+extend $T: BitXor where Integer(T) {
+    Output :: Base(Self)
+    @inline
+    bitXor :: fn(in self, rhs: in Self) -> Base(Self) {
+        return #ir(!T = Base(Self), %a = self, %b = rhs) {
+            %r = arith.xori %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// Bitwise complement (inverts every bit).
-@inline
-~ :: fn.op.prefix(a: some Integer) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type)) {
-        %ones = arith.constant -1 : T
-        %r = arith.xori %a, %ones : T
-        scf.yield %r : T
+extend $T: BitNot where Integer(T) {
+    Output :: Base(Self)
+    @inline
+    bitNot :: fn(in self) -> Base(Self) {
+        return #ir(!T = Base(Self), %a = self) {
+            %ones = arith.constant -1 : T
+            %r = arith.xori %a, %ones : T
+            scf.yield %r : T
+        }
     }
 }
 
 // ---- shifts: `<<` and `>>` trap on an amount >= bits, `<<%` and `>>%` mask the amount ----
 
 /// Checked unsigned left shift; traps if shift amount `>= bits` in debug/test builds.
-@inline
-<< :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
-                %ok = arith.cmpi ult, %b, %bits : T
-                cf.assert %ok, f"shift amount out of range: {%a:u} << {%b:u} (width {%bits:u})"
-                %r = arith.shli %a, %b : T
-                scf.yield %r : T
+extend $T: Shl where Unsigned(T) {
+    Output :: Base(Self)
+    @inline
+    shl :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %ok = arith.cmpi ult, %b, %bits : T
+                    cf.assert %ok, f"shift amount out of range: {%a:u} << {%b:u} (width {%bits:u})"
+                    %r = arith.shli %a, %b : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %ok = arith.cmpi ult, %b, %bits : T
+                    cf.assert %ok, "shift amount out of range"
+                    %r = arith.shli %a, %b : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
-                %ok = arith.cmpi ult, %b, %bits : T
-                cf.assert %ok, "shift amount out of range"
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
                 %r = arith.shli %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.shli %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked signed left shift; traps if shift amount `>= bits` in debug/test builds.
-@inline
-<< :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
-                %ok = arith.cmpi ult, %b, %bits : T
-                cf.assert %ok, f"shift amount out of range: {%a} << {%b} (width {%bits})"
-                %r = arith.shli %a, %b : T
-                scf.yield %r : T
+extend $T: Shl where Signed(T) {
+    Output :: Base(Self)
+    @inline
+    shl :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %ok = arith.cmpi ult, %b, %bits : T
+                    cf.assert %ok, f"shift amount out of range: {%a} << {%b} (width {%bits})"
+                    %r = arith.shli %a, %b : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %ok = arith.cmpi ult, %b, %bits : T
+                    cf.assert %ok, "shift amount out of range"
+                    %r = arith.shli %a, %b : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
-                %ok = arith.cmpi ult, %b, %bits : T
-                cf.assert %ok, "shift amount out of range"
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
                 %r = arith.shli %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.shli %a, %b : T
-            scf.yield %r : T
         }
     }
 }
@@ -2400,55 +2451,61 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 }
 
 /// Checked logical right shift; traps if shift amount `>= bits` in debug/test builds.
-@inline
->> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
-                %ok = arith.cmpi ult, %b, %bits : T
-                cf.assert %ok, f"shift amount out of range: {%a:u} >> {%b:u} (width {%bits:u})"
-                %r = arith.shrui %a, %b : T
-                scf.yield %r : T
+extend $T: Shr where Unsigned(T) {
+    Output :: Base(Self)
+    @inline
+    shr :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %ok = arith.cmpi ult, %b, %bits : T
+                    cf.assert %ok, f"shift amount out of range: {%a:u} >> {%b:u} (width {%bits:u})"
+                    %r = arith.shrui %a, %b : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %ok = arith.cmpi ult, %b, %bits : T
+                    cf.assert %ok, "shift amount out of range"
+                    %r = arith.shrui %a, %b : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
-                %ok = arith.cmpi ult, %b, %bits : T
-                cf.assert %ok, "shift amount out of range"
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
                 %r = arith.shrui %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.shrui %a, %b : T
-            scf.yield %r : T
         }
     }
 }
 
 /// Checked arithmetic right shift; traps if shift amount `>= bits` in debug/test builds.
-@inline
->> :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
-                %ok = arith.cmpi ult, %b, %bits : T
-                cf.assert %ok, f"shift amount out of range: {%a} >> {%b} (width {%bits})"
-                %r = arith.shrsi %a, %b : T
-                scf.yield %r : T
+extend $T: Shr where Signed(T) {
+    Output :: Base(Self)
+    @inline
+    shr :: fn(in self, rhs: in Self) -> Base(Self) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+            #if Self.Info.bits <= 128 {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %ok = arith.cmpi ult, %b, %bits : T
+                    cf.assert %ok, f"shift amount out of range: {%a} >> {%b} (width {%bits})"
+                    %r = arith.shrsi %a, %b : T
+                    scf.yield %r : T
+                }
+            } else {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %ok = arith.cmpi ult, %b, %bits : T
+                    cf.assert %ok, "shift amount out of range"
+                    %r = arith.shrsi %a, %b : T
+                    scf.yield %r : T
+                }
             }
         } else {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
-                %ok = arith.cmpi ult, %b, %bits : T
-                cf.assert %ok, "shift amount out of range"
+            return #ir(!T = Base(Self), %a = self, %b = rhs) {
                 %r = arith.shrsi %a, %b : T
                 scf.yield %r : T
             }
-        }
-    } else {
-        return #ir(!T = Base(a.Type)) {
-            %r = arith.shrsi %a, %b : T
-            scf.yield %r : T
         }
     }
 }
