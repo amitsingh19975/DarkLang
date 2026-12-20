@@ -21,11 +21,13 @@ use .view.{ View }
 Index :: trait($mode: Access = .in) {
     /// Element type returned by indexing.
     Elem: type
-    /// Number of `usize` coordinate indices (1 for slices/arrays, 2 for matrices, `N` for tensors).
+    /// Number of coordinate indices (1 for slices/arrays/vectors, 2 for matrices, `N` for tensors).
     Rank: usize
+    /// Coordinate index type (`usize` for slices/arrays/tensors, or a bounded type like `u1`/`u2 within 0..=2` for fixed vectors/matrices).
+    Idx: type
 
     /// Returns a borrowed view or mutable reference to the element at coordinates [`i`].
-    index :: fn(mode self, ...[Self.Rank] i: usize) -> mode Self.Elem
+    index :: fn(mode self, ...[Self.Rank] i: Self.Idx) -> mode Self.Elem
 }
 
 /// Range slicing by `a..b`, `a..=b`, `..`, `..b`, `..=b`, and `a..` `usize` ranges.
@@ -58,14 +60,14 @@ MultiRangeIndex :: trait {
 @inline(.always)
 [] :: fn.op.subscript(
     item: in some Index,
-    ...[item.Type.Rank] i: usize,
+    ...[item.Type.Rank] i: item.Type.Idx,
 ) -> in item.Type.Elem = item.index(...i)
 
 /// Subscript mutable-place operator (`item[i] = v`, `&item[i]`) dispatching to [`Index.index`] with `.inout`.
 @inline(.always)
 [] :: fn.op.subscript(
     item: inout some Index(_),
-    ...[item.Type.Rank] i: usize,
+    ...[item.Type.Rank] i: item.Type.Idx,
 ) -> inout item.Type.Elem = item.index(...i)
 
 /// Half-open range subscript (`item[start..end]`) dispatching to [`RangeIndex.sliceRange`].

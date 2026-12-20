@@ -13,6 +13,6 @@
 //! "up": `std.gfx` puts y down.
 
 use.export std.core.geom.angle.{ Angle }
-use.export std.core.geom.vec.{ Vec, Vec2, Vec3, Vec4 }
+use.export std.core.geom.vec.{ Vec, Vec2, Vec3, Vec4, LaneIdx }
 use.export std.core.geom.rect.{ Size, Rect, Insets }
 use.export std.core.geom.mat.{ Affine2, Mat, Mat2, Mat3, Mat4 }

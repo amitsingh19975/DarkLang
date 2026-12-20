@@ -19,7 +19,7 @@ impl<'a> FnCx<'a> {
     #[inline]
     pub(super) fn concrete(&self, ty: TypeId) -> TypeId {
         if (self.inst.binders.is_empty() && self.inst.const_binders.is_empty() && self.inst.ext.is_empty())
-            || !self.s.types.has_param(ty)
+            || !self.s.types.is_open(ty)
         {
             return ty;
         }
@@ -67,6 +67,27 @@ impl<'a> FnCx<'a> {
             let mut folder = Folder::new(self.s, self.stages);
             if let Ok(resolved) = folder.ty(&env, node) {
                 return resolved;
+            }
+        }
+        if let Type::Nominal { entity, args } = self.s.types.get(t).clone()
+            && args.iter().any(|a| matches!(a, CtValue::Type(at) if self.s.types.is_open(*at)))
+        {
+            let mut changed = false;
+            let new_args: Box<[CtValue]> = args
+                .iter()
+                .map(|a| match a {
+                    CtValue::Type(at) if self.s.types.is_open(*at) => {
+                        let c = self.concrete(*at);
+                        if c != *at {
+                            changed = true;
+                        }
+                        CtValue::Type(c)
+                    }
+                    other => other.clone(),
+                })
+                .collect();
+            if changed {
+                return self.s.types.intern(Type::Nominal { entity, args: new_args });
             }
         }
         t
@@ -1188,7 +1209,9 @@ impl<'a> FnCx<'a> {
     fn fold_env_in(&self, file: FileId) -> Env {
         let mut env = Env::new(file);
         for (i, p) in self.h.params.iter().enumerate() {
-            let pt = self.solve(p.ty, i).unwrap_or(p.ty);
+            let is_dep = matches!(self.s.types.get(p.ty), Type::Dependent { .. })
+                || p.variadic.is_some_and(|v| matches!(self.s.types.get(v.elem()), Type::Dependent { .. }));
+            let pt = if is_dep { p.ty } else { self.solve(p.ty, i).unwrap_or(p.ty) };
             match p.kind {
                 ParamKind::Run | ParamKind::Pack => env.bind(p.name, CtValue::Typed(pt)),
                 _ => {

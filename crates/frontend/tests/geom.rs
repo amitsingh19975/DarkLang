@@ -474,3 +474,100 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_main(src).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn vec_and_mat_bounded_index_read_write_and_oob_rejection() {
+    let src = r#"
+use std.core.geom.{ Vec2, Vec3, Vec4, Mat, Mat2, Mat3, Mat4 }
+
+main :: fn() -> i64 {
+    v2 := Vec2.new(10.0, 20.0)
+    assert(v2[0] == 10.0 && v2[1] == 20.0)
+    v2[1] = 25.0
+    assert(v2.y == 25.0)
+
+    v3 := Vec3.new(1.0, 2.0, 3.0)
+    assert(v3[0] == 1.0 && v3[1] == 2.0 && v3[2] == 3.0)
+    v3[2] = 9.0
+    assert(v3.z == 9.0)
+
+    v4 := Vec4.new(4.0, 5.0, 6.0, 7.0)
+    assert(v4[0] == 4.0 && v4[3] == 7.0)
+    v4[3] = 42.0
+    assert(v4.w == 42.0)
+
+    m2 := Mat2.fromCols(Vec2.new(1.0, 2.0), Vec2.new(3.0, 4.0))
+    assert(m2[0, 0] == 1.0 && m2[1, 0] == 2.0 && m2[0, 1] == 3.0 && m2[1, 1] == 4.0)
+    m2[1, 0] = 99.0
+    assert(m2.at(1, 0) == 99.0)
+
+    m3 := Mat3.identity()
+    assert(m3[0, 0] == 1.0 && m3[2, 2] == 1.0 && m3[1, 2] == 0.0)
+    m3[1, 2] = 7.0
+    assert(m3[1, 2] == 7.0)
+
+    m4 := Mat4.translate(Vec3.new(10.0, 20.0, 30.0))
+    assert(m4[0, 3] == 10.0 && m4[1, 3] == 20.0 && m4[2, 3] == 30.0 && m4[3, 3] == 1.0)
+    m4[2, 3] = 55.0
+    assert(m4[2, 3] == 55.0)
+
+    rm := Mat(f32, 2, 3).fromCols(Vec2.new(1.0, 4.0), Vec2.new(2.0, 5.0), Vec2.new(3.0, 6.0))
+    assert(rm[0, 0] == 1.0 && rm[1, 2] == 6.0)
+    rm[1, 2] = 88.0
+    assert(rm[1, 2] == 88.0)
+
+    return 0
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(0));
+
+    let oob_vec2 = r#"
+use std.core.geom.{ Vec2 }
+main :: fn() -> i64 {
+    v := Vec2.new(1.0, 2.0)
+    _ = v[2]
+    return 0
+}
+"#;
+    assert!(run_main(oob_vec2).is_err(), "Vec2[2] must be rejected at compile time (u1)");
+
+    let oob_vec3 = r#"
+use std.core.geom.{ Vec3 }
+main :: fn() -> i64 {
+    v := Vec3.new(1.0, 2.0, 3.0)
+    _ = v[3]
+    return 0
+}
+"#;
+    assert!(run_main(oob_vec3).is_err(), "Vec3[3] must be rejected at compile time (u2 within 0..=2)");
+
+    let oob_vec4 = r#"
+use std.core.geom.{ Vec4 }
+main :: fn() -> i64 {
+    v := Vec4.new(1.0, 2.0, 3.0, 4.0)
+    _ = v[4]
+    return 0
+}
+"#;
+    assert!(run_main(oob_vec4).is_err(), "Vec4[4] must be rejected at compile time (u2)");
+
+    let oob_mat2 = r#"
+use std.core.geom.{ Mat2 }
+main :: fn() -> i64 {
+    m := Mat2.identity()
+    _ = m[2, 0]
+    return 0
+}
+"#;
+    assert!(run_main(oob_mat2).is_err(), "Mat2[2, 0] must be rejected at compile time (u1)");
+
+    let oob_rect_mat = r#"
+use std.core.geom.{ Mat, Vec2 }
+main :: fn() -> i64 {
+    rm := Mat(f32, 2, 3).fromCols(Vec2.new(1.0, 4.0), Vec2.new(2.0, 5.0), Vec2.new(3.0, 6.0))
+    _ = rm[0, 3]
+    return 0
+}
+"#;
+    assert!(run_main(oob_rect_mat).is_err(), "Mat(f32, 2, 3)[0, 3] must be rejected at compile time (u2 within 0..=2)");
+}

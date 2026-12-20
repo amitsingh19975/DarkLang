@@ -6696,13 +6696,19 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         }
     }
     for (i, p) in g.params.iter().enumerate() {
+        let resolve_elem = |f: &mut Folder<'_>, env: &Env, elem: TypeId| -> Result<TypeId, Stop> {
+            match *s.types.get(elem) {
+                Type::Dependent { node, .. } => f.ty(env, node),
+                _ => Ok(concrete(elem)),
+            }
+        };
         let (ty, variadic) = match p.variadic {
             Some(Variadic::Slice { elem }) => {
-                let elem = concrete(elem);
+                let elem = resolve_elem(f, &env, elem)?;
                 (slice_type(s, elem), Some(Variadic::Slice { elem }))
             }
             Some(Variadic::Fixed { elem, count, count_node }) => {
-                let elem = concrete(elem);
+                let elem = resolve_elem(f, &env, elem)?;
                 let n = match count {
                     Some(n) => n,
                     None => match f.fold(&env, count_node)? {
@@ -6716,7 +6722,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 )
             }
             Some(Variadic::Inferred { elem, count_name, count_binder }) => {
-                let elem = concrete(elem);
+                let elem = resolve_elem(f, &env, elem)?;
                 let n_val = of
                     .const_binders
                     .iter()

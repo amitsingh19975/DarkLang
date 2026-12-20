@@ -2284,7 +2284,7 @@ fn member_sig(f: &mut Folder<'_>, m: EntityId, args: &[CtValue]) -> Result<Optio
                 inferred = Some((std::mem::take(&mut fixed), elem, smallvec::SmallVec::new()));
             }
             Some(super::header::Variadic::Slice { .. }) | None => {
-                let pt = concrete(p.ty);
+                let pt = resolve_member_ty(f, m, args, p.ty)?;
                 if s.types.is_open(pt) {
                     return Ok(None);
                 }

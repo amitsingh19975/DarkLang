@@ -9,7 +9,9 @@ use std.core.base
 use std.core.cmp
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
+use std.core.index.{ Index }
 use std.core.marker.{ DynamicMember }
+use std.core.ptr.{ Ptr }
 use std.core.range
 use std.core.simd
 use std.core.str.{ str }
@@ -47,6 +49,20 @@ Vec3 :: Vec(_, 3)
 
 /// A 4D vector (`Vec(T, 4)`), defaulting to `f32`.
 Vec4 :: Vec(_, 4)
+
+/// Exact bounded lane index type for a fixed `D`-element vector or matrix axis (`2 <= D <= 4`):
+/// - `D == 2`: `u1` (`0..=1`)
+/// - `D == 3`: `u2 within 0..=2` (`0..=2`)
+/// - `D == 4`: `u2` (`0..=3`)
+LaneIdx :: fn($D: usize where D >= 2 && D <= 4) -> type {
+    #if D == 2 {
+        return u1
+    } else #if D == 3 {
+        return u2 within 0..=2
+    } else {
+        return u2
+    }
+}
 
 // MARK: Swizzle helpers
 
@@ -379,6 +395,23 @@ extend Vec($T, $D): DynamicMember {
                 self.data = unsafe { self.data.withUnchecked(dst, val.data.getUnchecked(k)) }
             }
         }
+    }
+}
+
+extend Vec($T, $D): Index {
+    Elem :: T
+    Rank :: 1
+    Idx :: LaneIdx(D)
+
+    /// Returns a borrowed (`in`) or mutable (`inout`) reference to lane [`i`].
+    /// Bounds are enforced at compile time by [`LaneIdx`] (`u1`, `u2 within 0..=2`, or `u2`).
+    @inline(.always)
+    index :: fn($m self, i: LaneIdx(D)) -> m T where m != .move {
+        idx: usize = #ir(!I = Base(LaneIdx(D)), %v = i) {
+            %r = arith.extui %v : I to index
+            scf.yield %r : index
+        }
+        return unsafe { Ptr.of(self.data).cast(T).add(idx).* }
     }
 }
 

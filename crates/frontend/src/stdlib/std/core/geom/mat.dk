@@ -17,7 +17,7 @@ use std.core.simd
 use.syntax std.core.syntax
 use .angle.{ Angle }
 use .rect.{ Rect }
-use .vec.{ Vec, Vec2, Vec3, Vec4 }
+use .vec.{ Vec, Vec2, Vec3, Vec4, LaneIdx }
 
 // MARK: Affine2
 
@@ -486,6 +486,26 @@ extend Mat($T, $R, $C) {
     }
     * :: fn.op(a: Self, b: Mat(T, C, $K)) -> Mat(T, R, K) = a.mul(b)
     * :: fn.op(a: Self, v: Vec(T, C)) -> Vec(T, R) = a.apply(v)
+
+    /// Subscript read `m[r, c]` for rectangular matrices with exact per-axis bounds (`LaneIdx(R)`, `LaneIdx(C)`).
+    @inline(.always)
+    [] :: fn.op.subscript(item: in Self, r: LaneIdx(R), c: LaneIdx(C)) -> in T where R != C {
+        ci: usize = #ir(!I = Base(LaneIdx(C)), %v = c) {
+            %r = arith.extui %v : I to index
+            scf.yield %r : index
+        }
+        return item.cols[ci][r]
+    }
+
+    /// Subscript mutable place `m[r, c] = v` for rectangular matrices with exact per-axis bounds (`LaneIdx(R)`, `LaneIdx(C)`).
+    @inline(.always)
+    [] :: fn.op.subscript(item: inout Self, r: LaneIdx(R), c: LaneIdx(C)) -> inout T where R != C {
+        ci: usize = #ir(!I = Base(LaneIdx(C)), %v = c) {
+            %r = arith.extui %v : I to index
+            scf.yield %r : index
+        }
+        return item.cols[ci][r]
+    }
 }
 
 // --- Dimension-specific constructors & graphics transforms ---
@@ -671,6 +691,23 @@ extend Mat(f32, 4, 4) {
 
     /// [`v`] transformed as a direction (`w = 0`: no translation).
     @inline applyVector :: fn(self, v: Vec3) -> Vec3 = self.apply(Vec4.fromVec3(v, 0)).xyz
+}
+
+extend Mat($T, $R, $C): Index where R == C {
+    Elem :: T
+    Rank :: 2
+    Idx :: LaneIdx(R)
+
+    /// Returns a borrowed (`in`) or mutable (`inout`) reference to element `(r, c)`.
+    /// Bounds are enforced at compile time by [`LaneIdx`] (`u1`, `u2 within 0..=2`, or `u2`).
+    @inline(.always)
+    index :: fn($m self, r: LaneIdx(R), c: LaneIdx(R)) -> m T where m != .move {
+        ci: usize = #ir(!I = Base(LaneIdx(R)), %v = c) {
+            %r = arith.extui %v : I to index
+            scf.yield %r : index
+        }
+        return self.cols[ci][r]
+    }
 }
 
 extend Mat($T, $R, $C): PartialEq where PartialEq(T) {
