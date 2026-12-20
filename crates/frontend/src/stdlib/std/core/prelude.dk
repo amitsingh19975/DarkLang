@@ -17,7 +17,7 @@ use .enum
 use .error.{ Error }
 use .index
 use .iter.{ Iterator, Iterable }
-use .marker.{ Sized, Copy, Move, Send, Sync, NeedsDrop, Pod, Zst, Clone }
+use .marker.{ Sized, Copy, Move, Send, Sync, NeedsDrop, Pod, Zst, Clone, DynamicMember }
 use .mem.{ ZeroValid, NoPadding, AllBitPatternsValid }
 use .num.{ FromStr, ParseIntError, ParseIntErrorKind, ParseFloatError, ParseFloatErrorKind, FloatNotation, Radix, Parsed, IntBuf, BufferTooSmall }
 use .option

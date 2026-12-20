@@ -28,14 +28,14 @@ canAutoDefault :: fn($T: type) -> bool
 @compiler(Default.isTrivialZero)
 isTrivialZeroDefault :: fn($T: type) -> bool
 
-/// Scalar integers default to `0`.
-extend $T: Default where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+/// Scalar and SIMD integers default to `0`.
+extend $T: Default where Integer(T) {
     @inline
     default :: fn() -> Self = 0
 }
 
-/// Scalar floats default to `0.0`.
-extend $T: Default where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+/// Scalar and SIMD floats default to `0.0`.
+extend $T: Default where Floating(T) {
     @inline
     default :: fn() -> Self = 0.0
 }

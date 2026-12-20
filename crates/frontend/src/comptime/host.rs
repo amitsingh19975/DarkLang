@@ -1812,6 +1812,14 @@ fn can_auto_default(
             {
                 return Ok(false);
             }
+            if s.entities.get(entity).kind == EntityKind::Union {
+                let sizer = crate::types::layout::Sizer::new(s, stages);
+                return match sizer.all_bits_valid(ty) {
+                    Ok(valid) => Ok(valid),
+                    Err(crate::types::layout::SizeStop::Wait(k)) => Err(Stop::Wait(k)),
+                    Err(_) => Ok(false),
+                };
+            }
             if s.entities.get(entity).kind != EntityKind::Struct {
                 return Ok(false);
             }
@@ -1896,6 +1904,15 @@ fn is_trivial_zero_default(
                     && *str_ty == ty
                 {
                     continue;
+                }
+                if s.entities.get(entity).kind == EntityKind::Union {
+                    let sizer = crate::types::layout::Sizer::new(s, stages);
+                    match sizer.all_bits_valid(ty) {
+                        Ok(true) => continue,
+                        Ok(false) => return Ok(false),
+                        Err(crate::types::layout::SizeStop::Wait(k)) => return Err(Stop::Wait(k)),
+                        Err(_) => return Ok(false),
+                    }
                 }
                 if s.entities.get(entity).kind != EntityKind::Struct {
                     return Ok(false);

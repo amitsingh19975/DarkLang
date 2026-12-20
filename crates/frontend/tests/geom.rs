@@ -219,3 +219,122 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_main(src).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn anon_using_union_and_dynamic_member_swizzle() {
+    let src = r#"
+use std.core.simd.{ Simd }
+
+Packet :: struct {
+    header: u32
+    using union {
+        raw: u32
+        using struct { lo: u16, hi: u16 }
+    }
+}
+
+OverlayVec4 :: struct($T: type = f32) {
+    using union {
+        data: Simd(T, .fixed(4))
+        using struct { x: T, y: T, z: T, w: T }
+        using struct { r: T, g: T, b: T, a: T }
+    }
+}
+
+laneIndex :: fn(ch: u8) -> i64 {
+    if ch == 120 || ch == 114 { return 0 }
+    if ch == 121 || ch == 103 { return 1 }
+    if ch == 122 || ch == 98  { return 2 }
+    if ch == 119 || ch == 97  { return 3 }
+    return -1
+}
+
+isValidSwizzle :: fn(dims: usize, name: str) -> bool {
+    n := name.len()
+    if n < 1 || n > 4 { return false }
+    i: usize = 0
+    while i < n {
+        idx := laneIndex(name.asBytes()[i])
+        if idx < 0 || idx >= dims.to(i64) { return false }
+        i += 1
+    }
+    return true
+}
+
+isValidSingleSwizzle :: fn(dims: usize, name: str) -> bool = name.len() == 1 && isValidSwizzle(dims, name)
+
+SwizzleRet :: fn($T: type, $D: usize, $name: str) -> type {
+    #if name.len() == 1 {
+        return T
+    } else {
+        return SwizVec(T, name.len())
+    }
+}
+
+SwizVec :: struct($T: type = f32, $D: usize where D <= 4 && D > 1) {
+    data: Simd(T, .fixed(D))
+}
+
+extend SwizVec($T, $D): DynamicMember {}
+
+extend SwizVec($T, $D) {
+    getMember :: fn(self, $name: str) -> SwizzleRet(T, D, name) where isValidSwizzle(D, name) {
+        #if name.len() == 1 {
+            idx :: laneIndex(name.asBytes()[0]).to(usize)
+            return self.data.get(idx)
+        } else #if name.len() == 2 {
+            i0 :: laneIndex(name.asBytes()[0]).to(usize)
+            i1 :: laneIndex(name.asBytes()[1]).to(usize)
+            return SwizVec(T, 2).{ data = [self.data.get(i0), self.data.get(i1)] }
+        } else #if name.len() == 3 {
+            i0 :: laneIndex(name.asBytes()[0]).to(usize)
+            i1 :: laneIndex(name.asBytes()[1]).to(usize)
+            i2 :: laneIndex(name.asBytes()[2]).to(usize)
+            return SwizVec(T, 3).{ data = [self.data.get(i0), self.data.get(i1), self.data.get(i2)] }
+        } else {
+            i0 :: laneIndex(name.asBytes()[0]).to(usize)
+            i1 :: laneIndex(name.asBytes()[1]).to(usize)
+            i2 :: laneIndex(name.asBytes()[2]).to(usize)
+            i3 :: laneIndex(name.asBytes()[3]).to(usize)
+            return SwizVec(T, 4).{ data = [self.data.get(i0), self.data.get(i1), self.data.get(i2), self.data.get(i3)] }
+        }
+    }
+
+    setMember :: fn(inout self, $name: str, val: T) where isValidSingleSwizzle(D, name) {
+        idx :: laneIndex(name.asBytes()[0]).to(usize)
+        self.data = self.data.with(idx, val)
+    }
+}
+
+main :: fn() -> i64 {
+    p := Packet.{}
+    p.header = 7
+    p.raw = 0x0002_0001u32
+    if p.header != 7 { return 1 }
+    if p.lo != 1u16 || p.hi != 2u16 { return 2 }
+    p.lo = 0x0005u16
+    if p.raw != 0x0002_0005u32 { return 3 }
+
+    v4 := OverlayVec4(f32).{}
+    v4.data = [1.0, 2.0, 3.0, 4.0]
+    if v4.x != 1.0 || v4.y != 2.0 || v4.z != 3.0 || v4.w != 4.0 { return 4 }
+    if v4.r != 1.0 || v4.a != 4.0 { return 5 }
+    v4.y = 9.0
+    if v4.data.get(1) != 9.0 { return 6 }
+
+    v := SwizVec(f32, 4).{ data = [10.0, 20.0, 30.0, 40.0] }
+    if v.x != 10.0 || v.y != 20.0 || v.z != 30.0 || v.w != 40.0 { return 7 }
+    yx := v.yx
+    if yx.x != 20.0 || yx.y != 10.0 { return 8 }
+    bgr := v.bgr
+    if bgr.x != 30.0 || bgr.y != 20.0 || bgr.z != 10.0 { return 9 }
+    xxyy := v.xxyy
+    if xxyy.x != 10.0 || xxyy.y != 10.0 || xxyy.z != 20.0 || xxyy.w != 20.0 { return 10 }
+    v.y = 99.0
+    if v.y != 99.0 || v.data.get(1) != 99.0 { return 11 }
+
+    return 0
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(0));
+}

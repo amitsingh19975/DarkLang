@@ -2620,6 +2620,36 @@ impl<'a> Desugarer<'a> {
                         return Ok(kp_set);
                     }
                 }
+                if t.kind(lhs) == K::Member
+                    && let Resolution::Entity(f) = self.side.res(n)
+                    && self.s.entities.get(f).name == Some(self.s.common.set_member)
+                {
+                    let base = t.child(lhs, 0);
+                    let field = t.child(lhs, 1);
+                    if let Some(fname) = self.ident(field) {
+                        let base_place = self.place(base)?;
+                        let raw = self.expr(rhs)?;
+                        let rhs_val = self.consume_moved(raw, n);
+                        let name_bytes = self.s.stores.identifiers().get(fname).as_bytes().to_vec();
+                        let pre_idx = self.const_args.len() as u32;
+                        self.const_args.push(CtValue::Bytes(std::sync::Arc::from(name_bytes.into_boxed_slice())));
+                        let str_ty = self
+                            .s
+                            .well_known
+                            .default_string
+                            .and_then(|e| match self.s.entities.header(e) {
+                                Some(Header::Constant(CtValue::Type(t))) => Some(*t),
+                                _ => Some(self.s.entities.nominal_type(e, &self.s.types)),
+                            })
+                            .unwrap_or(self.s.types.error());
+                        let args = self.push_args(&[
+                            Arg::Place(base_place),
+                            Arg::Const { file: self.file, node: field, ty: str_ty, pre: Some(pre_idx) },
+                            Arg::Value(rhs_val),
+                        ]);
+                        return Ok(self.node(Kind::Call { f, args }, unit, n));
+                    }
+                }
                 let place = self.place(lhs)?;
                 let raw = self.expr(rhs)?;
                 let v = self.consume_moved(raw, n);

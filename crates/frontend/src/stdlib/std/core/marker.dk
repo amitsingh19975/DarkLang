@@ -94,3 +94,12 @@ Clone :: trait {
 extend $T: Clone where Copy(T) {
     clone :: fn(self) -> Self = self
 }
+
+/// Opt-in marker trait enabling compile-time member lookup (`x.foo` -> `x.getMember("foo")`,
+/// `x.foo = v` -> `x.setMember("foo", v)`) when `foo` is not a declared field or method.
+///
+/// Types that conform to `DynamicMember` (for example `Vec($T, $D): DynamicMember` for SIMD
+/// swizzles like `v.zyx` or `v.xy = other`) implement `getMember :: fn(in self, $name: str) -> ...`
+/// and optionally `setMember :: fn(inout self, $name: str, value: ...)`.
+@compiler(DynamicMember)
+DynamicMember :: trait {}

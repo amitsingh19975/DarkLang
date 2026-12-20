@@ -625,6 +625,14 @@ impl Parser<'_> {
         let mut kind = K::Field;
         if self.at_word(self.w.using) {
             self.bump();
+            if self.at_word(self.w.struct_) || self.at_word(self.w.union_) {
+                let rec_kind = if self.at_word(self.w.union_) { K::Union } else { K::Struct };
+                self.none();
+                self.record(rec_kind);
+                self.none();
+                self.finish(m, K::UsingField);
+                return;
+            }
             kind = K::UsingField;
         } else if self.at(Tok::Dollar) {
             self.bump();

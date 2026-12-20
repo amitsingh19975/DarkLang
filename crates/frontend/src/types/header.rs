@@ -4012,6 +4012,18 @@ fn find_copy_clause_node(s: &crate::session::Session, file: FileId, decl: NodeId
 /// `@repr(c)` / `struct($T: type): ~Copy, Pinned { fields }`, `struct.opaque`, `union { ... }`: its parameters, reprs, variant and fields.
 fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: NodeId) -> Result<Header, Stop> {
     let (params, variant) = generic_params(f, e, &mut env, rec)?;
+    record_with_params(f, e, env, decl, rec, params, variant)
+}
+
+fn record_with_params(
+    f: &mut Folder<'_>,
+    e: EntityId,
+    env: Env,
+    decl: NodeId,
+    rec: NodeId,
+    params: Vec<Generic>,
+    variant: Option<IdentifierId>,
+) -> Result<Header, Stop> {
     let repr = repr_attrs(f, env.file, decl);
     let is_generic = !params.is_empty();
     let (struct_align, struct_align_expr, struct_align_node) =
@@ -4081,7 +4093,73 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
             K::UsingField => (false, true),
             _ => continue,
         };
+        let mut anon_counter = 0usize;
         let name = tree.child(field, 1);
+        let ty_node = tree.child(field, 2);
+        // Anonymous inline `using struct { ... }` or `using union { ... }`: synthesize a nested record entity
+        // inheriting the enclosing record's generic parameters and emit a `using` field of that type.
+        if using
+            && tree.kind(name) == K::None
+            && matches!(tree.kind(ty_node), K::Struct | K::Union)
+        {
+            let inner_kind = if tree.kind(ty_node) == K::Union {
+                EntityKind::Union
+            } else {
+                EntityKind::Struct
+            };
+            let parent_vis = f.s.entities.get(e).visibility;
+            let anon_e = f.s.entities.get_or_create_anon_record(
+                f.stages,
+                env.file,
+                ty_node,
+                inner_kind,
+                parent_vis,
+            );
+            let mut inner_env = Env::new(env.file);
+            let type_ty = f.s.types.type_type();
+            let mut parent_args: Vec<CtValue> = Vec::with_capacity(params.len());
+            for (i, p) in params.iter().enumerate() {
+                if p.ty == type_ty {
+                    let inner_pt = f.s.types.intern(Type::Param { owner: anon_e, index: i as u16 });
+                    inner_env.bind(p.name, CtValue::Type(inner_pt));
+                    let outer_pt = f.s.types.intern(Type::Param { owner: e, index: i as u16 });
+                    parent_args.push(CtValue::Type(outer_pt));
+                } else {
+                    inner_env.bind_typed(p.name, CtValue::Param { owner: anon_e, index: i as u16 }, p.ty);
+                    parent_args.push(CtValue::Param { owner: e, index: i as u16 });
+                }
+            }
+            let inner_header = record_with_params(f, anon_e, inner_env, field, ty_node, params.clone(), None)?;
+            f.s.entities.set_header(anon_e, inner_header);
+            f.stages.advance(f.stages.key(crate::units::UnitId::Entity(anon_e), crate::units::EntityStage::Header));
+            let anon_ty = f.s.types.intern(Type::Nominal {
+                entity: anon_e,
+                args: parent_args.into_boxed_slice(),
+            });
+            let attrs = tree.child(field, 0);
+            let visibility = field_visibility(tree, tokens, attrs, f.s.common.private, f.s.common.file);
+            let private = visibility != crate::comptime::value::CtVisibility::Public;
+            let (field_align, field_align_expr, _) = parse_align_attr(f, &env, attrs, is_generic)?;
+            let synth_name = f.s.stores.identifiers().intern(&format!("__anon_{}_{}", fields.len(), anon_counter));
+            anon_counter += 1;
+            let _ = anon_counter;
+            fields.push(Field {
+                name: synth_name,
+                ty: anon_ty,
+                default: None,
+                default_file: None,
+                default_val: None,
+                compile_time: false,
+                using: true,
+                private,
+                visibility,
+                mode: Mode::Default,
+                binding: None,
+                align: field_align,
+                align_expr: field_align_expr,
+            });
+            continue;
+        }
         let name = match tree.kind(name) {
             K::Binder => tree.child(name, 0),
             _ => name,
@@ -4089,10 +4167,15 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         if tree.kind(name) != K::Name {
             continue;
         }
-        let ty_node = tree.child(field, 2);
         let field_mode = mode(f, env.file, ty_node);
         let ty = if is_generic {
-            match f.ty(&env, ty_node) {
+            let saved_generic = f.generic;
+            if f.s.entities.is_anon_record(e) {
+                f.generic = true;
+            }
+            let res = f.ty(&env, ty_node);
+            f.generic = saved_generic;
+            match res {
                 Ok(t) => t,
                 Err(Stop::Generic) => f.s.types.intern(Type::Dependent { owner: e, node: ty_node }),
                 Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),

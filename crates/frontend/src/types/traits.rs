@@ -3317,7 +3317,9 @@ fn satisfies_trait_inner(
         return satisfies_auto_thread_trait(f, from, tr, t);
     }
     let Header::Trait(h) = f.header(tr)? else { return Ok(true) };
-    if h.explicit && !has_explicit_conformance(f, from, tr, trait_args, t)? {
+    if (h.explicit || Some(tr) == s.well_known.dynamic_member)
+        && !has_explicit_conformance(f, from, tr, trait_args, t)?
+    {
         return Ok(false);
     }
     let need_exts = !h.required.is_empty() || !h.ops.is_empty() || h.has_drop;

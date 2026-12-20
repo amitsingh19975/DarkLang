@@ -5565,10 +5565,56 @@ impl<'a> FnCx<'a> {
         Ok(())
     }
 
-    /// `base` (a struct of type `ty`) with the field at `path` replaced by `v`.
+    /// `base` (a struct or union of type `ty`) with the field at `path` replaced by `v`.
     #[allow(clippy::too_many_arguments)]
     fn replace_field(&mut self, lw: &mut Lowerer, b: &mut Builder, at: NodeId, base: Value, ty: TypeId, path: &[IdentifierId], v: Value) -> Result<Value, String> {
         let Some((&name, rest)) = path.split_first() else { return Ok(v) };
+        if let Type::Nominal { entity, args } = self.s.types.get(ty).clone()
+            && self.s.entities.get(entity).kind == EntityKind::Union
+            && let Some(Header::Record(h)) = self.s.entities.header(entity)
+        {
+            let f = h.fields.iter().find(|f| f.name == name).ok_or_else(|| self.not_yet(at, "a field the union doesn't have"))?;
+            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+            let union_ir = self.ir(lw, at, ty)?.ok_or_else(|| self.not_yet(at, "union of no IR type"))?;
+            let ptr_ty = b.ptr();
+            let one = b.const_int(b.i64(), 1);
+            let slot = b
+                .op("llvm.alloca")
+                .operand(one)
+                .attr("elem_type", Attr::ty(union_ir))
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "union alloca"))?;
+            b.op("llvm.store").operand(base).operand(slot).build();
+            let inner = if rest.is_empty() {
+                v
+            } else {
+                let field_ir = self.ir(lw, at, fty)?.ok_or_else(|| self.not_yet(at, "union field of no IR type"))?;
+                let sub = b
+                    .op("llvm.load")
+                    .operand(slot)
+                    .result(field_ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "union field load"))?;
+                self.replace_field(lw, b, at, sub, fty, rest, v)?
+            };
+            b.op("llvm.store").operand(inner).operand(slot).build();
+            return b
+                .op("llvm.load")
+                .operand(slot)
+                .result(union_ir)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "union reload"));
+        }
         let (entity, h, args) = self.record(ty).ok_or_else(|| self.not_yet(at, "a field of a value that is no struct"))?;
         let f = h.fields.iter().find(|f| f.name == name).ok_or_else(|| self.not_yet(at, "a field the struct doesn't have"))?;
         let fty = crate::types::subst::subst(self.s, f.ty, entity, args);

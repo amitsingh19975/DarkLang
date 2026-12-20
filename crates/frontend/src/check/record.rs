@@ -265,6 +265,35 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Whether reading `name` from `t` traverses a `union` that is NOT `AllBitsValid`
+    /// (so reading it requires an `unsafe` block). Concrete `AllBitsValid` unions (every field
+    /// is `AllBitsValid` and covers the full union size, e.g. `f32x4` / `{ x, y, z, w }`) are safe to read.
+    fn union_read_needs_unsafe(&self, t: TypeId, name: IdentifierId) -> Result<bool, Visit> {
+        let Some((owner, h, args)) = self.record_of(t)? else { return Ok(false) };
+        let is_union = self.s.entities.get(owner).kind == EntityKind::Union;
+        let union_unsafe = if is_union && !self.s.types.is_open(t) {
+            let sizer = crate::types::layout::Sizer::new(self.s, self.stages);
+            match sizer.all_bits_valid(t) {
+                Ok(valid) => !valid,
+                Err(crate::types::layout::SizeStop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(_) => false,
+            }
+        } else {
+            false
+        };
+        let fields = self.record_fields_of(owner, h, args)?;
+        if fields.iter().any(|f| f.name == name) {
+            return Ok(union_unsafe);
+        }
+        for f in fields.iter().filter(|f| f.using) {
+            let fty = self.subst(f.ty, owner, args);
+            if matches!(self.field_lookup(fty, name)?, FieldLookup::Found(_)) {
+                return Ok(union_unsafe || self.union_read_needs_unsafe(fty, name)?);
+            }
+        }
+        Ok(false)
+    }
+
     /// The type of the visible field `name` of a value of type `t`: none when `t` has no such visible field.
     pub(super) fn field_type(&self, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
         match self.field_lookup(t, name)? {
@@ -682,7 +711,22 @@ impl<'a> Checker<'a> {
         // `UnsafeDeref` if a dereferenced target exposes a visible field of that name.
         let mut own_private: Option<(TypeId, CtVisibility)> = None;
         match self.field_lookup(ty, name) {
-            Ok(FieldLookup::Found(f)) => return Visit::Done(f),
+            Ok(FieldLookup::Found(f)) => {
+                if !self.in_unsafe(n) {
+                    match self.union_read_needs_unsafe(ty, name) {
+                        Ok(true) => {
+                            let help = "reading a union whose fields are not all-bits-valid can observe an invalid bit pattern; wrap it in `unsafe { ... }`";
+                            return match self.needs_unsafe::<TypeId>(n, "reading a union field", help) {
+                                Ok(t) => Visit::Done(t),
+                                Err(v) => v,
+                            };
+                        }
+                        Ok(false) => {}
+                        Err(v) => return v,
+                    }
+                }
+                return Visit::Done(f);
+            }
             Ok(FieldLookup::Private { vis }) => {
                 own_private = Some((ty, vis));
             }
@@ -751,6 +795,19 @@ impl<'a> Checker<'a> {
             }
             match self.field_lookup(cur_ty, name) {
                 Ok(FieldLookup::Found(f)) => {
+                    if !self.in_unsafe(n) {
+                        match self.union_read_needs_unsafe(cur_ty, name) {
+                            Ok(true) => {
+                                let help = "reading a union whose fields are not all-bits-valid can observe an invalid bit pattern; wrap it in `unsafe { ... }`";
+                                return match self.needs_unsafe::<TypeId>(n, "reading a union field", help) {
+                                    Ok(t) => Visit::Done(t),
+                                    Err(v) => v,
+                                };
+                            }
+                            Ok(false) => {}
+                            Err(v) => return v,
+                        }
+                    }
                     self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
                     return Visit::Done(f);
                 }
@@ -825,8 +882,247 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        // Compile-time dynamic member read (`x.foo` -> `x.getMember("foo")`) for types conforming to `DynamicMember`.
+        match self.dynamic_member_read(n, derefed, name) {
+            Ok(Some(ret_ty)) => {
+                if !deref_steps.is_empty() {
+                    self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                }
+                return Visit::Done(ret_ty);
+            }
+            Ok(None) => {}
+            Err(v) => return v,
+        }
         let p = self.no_field_problem(derefed, name);
         self.report(field, p)
+    }
+
+    /// Resolves `x.foo` via `getMember :: fn(in self, $name: str) -> ...` when `ty` conforms to
+    /// `@compiler(DynamicMember)`. Returns `Ok(None)` when `ty` does not conform or no `getMember`
+    /// overload satisfies its `where` clause for `name`.
+    fn dynamic_member_read(&mut self, n: NodeId, ty: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
+        use crate::comptime::fold::{Env, Folder, Stop};
+        use crate::types::header::ParamKind;
+        let Some(dm_tr) = self.s.well_known.dynamic_member else {
+            return Ok(None);
+        };
+        if ty == self.s.types.error()
+            || ty == self.s.types.type_type()
+            || ty == self.s.types.deferred()
+            || matches!(self.s.types.get(ty), Type::Param { .. })
+        {
+            return Ok(None);
+        }
+        let conforms = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            match crate::types::traits::satisfies_trait(&mut folder, self.walk.file, dm_tr, ty) {
+                Ok(h) => h,
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(_) => false,
+            }
+        };
+        if !conforms {
+            return Ok(None);
+        }
+        let ms = self.methods(ty, self.s.common.get_member)?;
+        if ms.is_empty() {
+            return Ok(None);
+        }
+        let name_text = self.s.stores.identifiers().get(name).to_owned();
+        let name_val = CtValue::Bytes(std::sync::Arc::from(name_text.as_bytes()));
+        let str_ty = self.s.well_known.default_string.and_then(|e| match self.s.entities.header(e) {
+            Some(Header::Constant(CtValue::Type(t))) => Some(*t),
+            _ => Some(self.s.entities.nominal_type(e, &self.s.types)),
+        });
+        for m in ms {
+            let Header::Function(h) = self.header(m.f)? else { continue };
+            if h.params.len() != 2 || h.params[1].kind == ParamKind::Run {
+                continue;
+            }
+            let f_ent = self.s.entities.get(m.f);
+            let mut env = Env::new(f_ent.file);
+            if let Some((ext, ref ext_args)) = m.inst {
+                if let Header::Extension { target, binders, .. } = self.header(ext)? {
+                    let target_ty = self.subst(*target, ext, ext_args);
+                    env.bind(self.s.common.self_type, CtValue::Type(target_ty));
+                    for (i, &b) in binders.iter().enumerate() {
+                        if let Some(v) = ext_args.get(i) {
+                            env.bind(b, v.clone());
+                        }
+                    }
+                }
+            }
+            env.bind(h.params[0].name, CtValue::Typed(ty));
+            if let Some(st) = str_ty {
+                env.bind_typed(h.params[1].name, name_val.clone(), st);
+            } else {
+                env.bind(h.params[1].name, name_val.clone());
+            }
+            let mut folder = Folder::new(self.s, self.stages);
+            folder.silent = true;
+            let mut where_ok = true;
+            for &w in &h.where_ {
+                match self.where_holds(&mut folder, &env, w, Some(&h.params))? {
+                    Ok(true) => {}
+                    Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                    _ => {
+                        where_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !where_ok {
+                continue;
+            }
+            drop(folder);
+            let ret_ty = match h.result {
+                Some(r) => {
+                    let sub = match &m.inst {
+                        Some((ext, ext_args)) => self.subst(r, *ext, ext_args),
+                        None => r,
+                    };
+                    if let Type::Dependent { node, .. } = *self.s.types.get(sub) {
+                        let mut f2 = Folder::with_caches(self.s, self.stages, self.caches);
+                        f2.silent = true;
+                        match f2.ty(&env, node) {
+                            Ok(t) => t,
+                            Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                            Err(_) => continue,
+                        }
+                    } else {
+                        sub
+                    }
+                }
+                None => self.unit(),
+            };
+            self.side.resolve(n, Resolution::Entity(m.f));
+            return Ok(Some(ret_ty));
+        }
+        Ok(None)
+    }
+
+    /// Resolves `x.foo = val` via `setMember :: fn(inout self, $name: str, value: V)` when `x.Type`
+    /// conforms to `@compiler(DynamicMember)` and `foo` is not a real field.
+    fn dynamic_member_assign(
+        &mut self,
+        n: NodeId,
+        lhs: NodeId,
+        rhs: NodeId,
+        rhs_val: Val,
+    ) -> Result<Option<Visit>, Visit> {
+        use crate::comptime::fold::{Env, Folder, Stop};
+        use crate::types::header::ParamKind;
+        let Some(dm_tr) = self.s.well_known.dynamic_member else {
+            return Ok(None);
+        };
+        if self.tree.kind(lhs) != K::Member {
+            return Ok(None);
+        }
+        let base = self.tree.child(lhs, 0);
+        let field = self.tree.child(lhs, 1);
+        let Some(at) = self.tree.token(field) else { return Ok(None) };
+        let name = self.tokens.get_identifier(at);
+        let base_ty = match self.value(base) {
+            Ok(Val::Typed(t)) => t,
+            Ok(_) => return Ok(None),
+            Err(v) => return Err(v),
+        };
+        if base_ty == self.s.types.error()
+            || base_ty == self.s.types.type_type()
+            || base_ty == self.s.types.deferred()
+            || matches!(self.s.types.get(base_ty), Type::Param { .. })
+        {
+            return Ok(None);
+        }
+        // Real fields always take precedence over `DynamicMember`.
+        if !matches!(self.field_lookup(base_ty, name)?, FieldLookup::Missing) {
+            return Ok(None);
+        }
+        let conforms = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            match crate::types::traits::satisfies_trait(&mut folder, self.walk.file, dm_tr, base_ty) {
+                Ok(h) => h,
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(_) => false,
+            }
+        };
+        if !conforms {
+            return Ok(None);
+        }
+        let ms = self.methods(base_ty, self.s.common.set_member)?;
+        if ms.is_empty() {
+            return Ok(None);
+        }
+        // Ensure `base` is a writable place before dispatching `setMember(inout self, ...)`.
+        let _ = self.place(base)?;
+        let name_text = self.s.stores.identifiers().get(name).to_owned();
+        let name_val = CtValue::Bytes(std::sync::Arc::from(name_text.as_bytes()));
+        let str_ty = self.s.well_known.default_string.and_then(|e| match self.s.entities.header(e) {
+            Some(Header::Constant(CtValue::Type(t))) => Some(*t),
+            _ => Some(self.s.entities.nominal_type(e, &self.s.types)),
+        });
+        for m in ms {
+            let Header::Function(h) = self.header(m.f)? else { continue };
+            if h.params.len() != 3 || h.params[1].kind == ParamKind::Run {
+                continue;
+            }
+            let f_ent = self.s.entities.get(m.f);
+            let mut env = Env::new(f_ent.file);
+            if let Some((ext, ref ext_args)) = m.inst {
+                if let Header::Extension { target, binders, .. } = self.header(ext)? {
+                    let target_ty = self.subst(*target, ext, ext_args);
+                    env.bind(self.s.common.self_type, CtValue::Type(target_ty));
+                    for (i, &b) in binders.iter().enumerate() {
+                        if let Some(v) = ext_args.get(i) {
+                            env.bind(b, v.clone());
+                        }
+                    }
+                }
+            }
+            env.bind(h.params[0].name, CtValue::Typed(base_ty));
+            if let Some(st) = str_ty {
+                env.bind_typed(h.params[1].name, name_val.clone(), st);
+            } else {
+                env.bind(h.params[1].name, name_val.clone());
+            }
+            let mut folder = Folder::new(self.s, self.stages);
+            folder.silent = true;
+            let mut where_ok = true;
+            for &w in &h.where_ {
+                match self.where_holds(&mut folder, &env, w, Some(&h.params))? {
+                    Ok(true) => {}
+                    Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                    _ => {
+                        where_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !where_ok {
+                continue;
+            }
+            drop(folder);
+            let sub_val_ty = match &m.inst {
+                Some((ext, ext_args)) => self.subst(h.params[2].ty, *ext, ext_args),
+                None => h.params[2].ty,
+            };
+            let val_ty = if let Type::Dependent { node, .. } = *self.s.types.get(sub_val_ty) {
+                let mut f2 = Folder::with_caches(self.s, self.stages, self.caches);
+                f2.silent = true;
+                match f2.ty(&env, node) {
+                    Ok(t) => t,
+                    Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                    Err(_) => continue,
+                }
+            } else {
+                sub_val_ty
+            };
+            self.fit(rhs, rhs_val, val_ty)?;
+            self.check_not_pinned_move(rhs, val_ty)?;
+            self.side.resolve(n, Resolution::Entity(m.f));
+            return Ok(Some(Visit::Done(self.unit())));
+        }
+        Ok(None)
     }
 
     /// The type `T.Info` gives: the result of the library's `@compiler(Type.info)` function.
@@ -2306,6 +2602,11 @@ impl<'a> Checker<'a> {
             Ok(v) => v,
             Err(v) => return v,
         };
+        match self.dynamic_member_assign(n, lhs, rhs, v) {
+            Ok(Some(done)) => return done,
+            Ok(None) => {}
+            Err(err) => return err,
+        }
         let ty = match self.place(lhs) {
             Ok(ty) => ty,
             Err(v) => return v,

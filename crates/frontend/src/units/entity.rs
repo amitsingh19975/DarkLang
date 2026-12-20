@@ -133,6 +133,9 @@ pub struct Entities {
     computed: dark_lang_adt::map::ConcurrentMap<(FileId, NodeId), EntityId>,
     /// Implicit `Comptime` entities synthesized as VM fallbacks for `::` constants (fail quietly on lower error).
     implicit_comptime: dark_lang_adt::map::ConcurrentMap<EntityId, ()>,
+    /// Anonymous inline `using struct { ... }` / `using union { ... }` entities, keyed by `(file, record_node)`.
+    anon_records: dark_lang_adt::map::ConcurrentMap<(FileId, NodeId), EntityId>,
+    anon_record_ids: dark_lang_adt::map::ConcurrentMap<EntityId, ()>,
     /// Each one's header, set once by its `HeaderTask` (its `Header` stage says it is there).
     headers: AppendVec<OnceLock<Header>>,
     /// Each type's layout, set once by its `SizeTask` (its `Sized` stage).
@@ -293,6 +296,46 @@ impl Entities {
         );
         stages.advance(stages.key(crate::units::UnitId::Entity(id), crate::units::EntityStage::Declared));
         id
+    }
+
+    /// Creates or retrieves an anonymous `EntityKind::Struct` / `EntityKind::Union` entity
+    /// for an inline `using struct { ... }` or `using union { ... }` field.
+    pub(crate) fn get_or_create_anon_record(
+        &self,
+        stages: &crate::units::Stages,
+        file: FileId,
+        node: NodeId,
+        kind: EntityKind,
+        visibility: Visibility,
+    ) -> EntityId {
+        if let Some(e) = self.anon_records.get(&(file, node)).map(|r| *r) {
+            return e;
+        }
+        let _guard = self.create_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = self.anon_records.get(&(file, node)).map(|r| *r) {
+            return e;
+        }
+        let id = stages.add_entity();
+        self.push(
+            id,
+            Entity {
+                kind,
+                name: None,
+                file,
+                node,
+                visibility,
+                owner: None,
+            },
+        );
+        self.anon_records.insert((file, node), id);
+        self.anon_record_ids.insert(id, ());
+        stages.advance(stages.key(crate::units::UnitId::Entity(id), crate::units::EntityStage::Declared));
+        id
+    }
+
+    #[inline]
+    pub fn is_anon_record(&self, e: EntityId) -> bool {
+        self.anon_record_ids.contains_key(&e)
     }
 
     /// Creates or retrieves an implicit `EntityKind::Comptime` entity for a `::` constant expression

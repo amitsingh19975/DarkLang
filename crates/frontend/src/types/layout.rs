@@ -499,7 +499,29 @@ impl<'a> Sizer<'a> {
             }
             None => return Err(SizeStop::Unsized(Unsized::Error, None)),
         };
-        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
+        let sub = |t: TypeId| {
+            if let Type::Dependent { owner, node } = *self.s.types.get(t)
+                && owner == e
+                && !args.is_empty()
+                && let Some(Header::Record(rh)) = self.s.entities.header(owner)
+            {
+                let mut env = crate::comptime::fold::Env::new(self.s.entities.get(e).file);
+                let self_ty = self.s.types.intern(Type::Nominal { entity: e, args: args.to_vec().into_boxed_slice() });
+                env.bind(self.s.common.self_type, CtValue::Type(self_ty));
+                for (p, a) in rh.params.iter().zip(args.iter()) {
+                    if p.ty == self.s.types.type_type() {
+                        env.bind(p.name, a.clone());
+                    } else {
+                        env.bind_typed(p.name, a.clone(), p.ty);
+                    }
+                }
+                let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                if let Ok(resolved) = folder.ty(&env, node) {
+                    return resolved;
+                }
+            }
+            crate::types::subst::subst(self.s, t, e, args)
+        };
         let c = &self.s.common;
         match (entity.kind, header) {
             (EntityKind::Constant, Header::Constant(crate::comptime::value::CtValue::Type(t))) => {
@@ -598,7 +620,29 @@ impl<'a> Sizer<'a> {
             }
             None => return Err(SizeStop::Unsized(Unsized::Error, None)),
         };
-        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
+        let sub = |t: TypeId| {
+            if let Type::Dependent { owner, node } = *self.s.types.get(t)
+                && owner == e
+                && !args.is_empty()
+                && let Some(Header::Record(rh)) = self.s.entities.header(owner)
+            {
+                let mut env = crate::comptime::fold::Env::new(self.s.entities.get(e).file);
+                let self_ty = self.s.types.intern(Type::Nominal { entity: e, args: args.to_vec().into_boxed_slice() });
+                env.bind(self.s.common.self_type, CtValue::Type(self_ty));
+                for (p, a) in rh.params.iter().zip(args.iter()) {
+                    if p.ty == self.s.types.type_type() {
+                        env.bind(p.name, a.clone());
+                    } else {
+                        env.bind_typed(p.name, a.clone(), p.ty);
+                    }
+                }
+                let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                if let Ok(resolved) = folder.ty(&env, node) {
+                    return resolved;
+                }
+            }
+            crate::types::subst::subst(self.s, t, e, args)
+        };
         let c = &self.s.common;
         let ir = match (entity.kind, header) {
             (EntityKind::Constant, Header::Constant(crate::comptime::value::CtValue::Type(t))) => {
@@ -798,6 +842,9 @@ impl<'a> Sizer<'a> {
                 ctx.intern_type(Ir::Array { elem, len: Dim::Fixed(len) })
             }
             Type::Nominal { entity, args } if args.is_empty() => {
+                if self.s.entities.is_anon_record(*entity) {
+                    return self.ir_instance(*entity, &[]);
+                }
                 if self.comptime_vm {
                     if is_ct_handle_entity(self.s, *entity) {
                         return Ok(self.ctx.intern_type(Ir::Integer(64)));
@@ -910,7 +957,29 @@ impl<'a> Sizer<'a> {
                         }
                         None => continue,
                     };
-                    let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, args);
+                    let sub = |t: TypeId| {
+                    if let Type::Dependent { owner, node } = *self.s.types.get(t)
+                        && owner == entity
+                        && !args.is_empty()
+                        && let Some(Header::Record(rh)) = self.s.entities.header(owner)
+                    {
+                        let mut env = crate::comptime::fold::Env::new(self.s.entities.get(entity).file);
+                        let self_ty = self.s.types.intern(Type::Nominal { entity, args: args.to_vec().into_boxed_slice() });
+                        env.bind(self.s.common.self_type, CtValue::Type(self_ty));
+                        for (p, a) in rh.params.iter().zip(args.iter()) {
+                            if p.ty == self.s.types.type_type() {
+                                env.bind(p.name, a.clone());
+                            } else {
+                                env.bind_typed(p.name, a.clone(), p.ty);
+                            }
+                        }
+                        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                        if let Ok(resolved) = folder.ty(&env, node) {
+                            return resolved;
+                        }
+                    }
+                    crate::types::subst::subst(self.s, t, entity, args)
+                };
                     match header {
                         Header::Constant(CtValue::Type(t)) => {
                             let t = sub(*t);
@@ -1093,7 +1162,29 @@ impl<'a> Sizer<'a> {
     ) -> Result<(IrType, Option<Layout>), SizeStop> {
         let c = &self.s.common;
         let has = |w: IdentifierId| h.repr.contains(&w);
-        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
+        let sub = |t: TypeId| {
+            if let Type::Dependent { owner, node } = *self.s.types.get(t)
+                && owner == e
+                && !args.is_empty()
+                && let Some(Header::Record(rh)) = self.s.entities.header(owner)
+            {
+                let mut env = crate::comptime::fold::Env::new(self.s.entities.get(e).file);
+                let self_ty = self.s.types.intern(Type::Nominal { entity: e, args: args.to_vec().into_boxed_slice() });
+                env.bind(self.s.common.self_type, CtValue::Type(self_ty));
+                for (p, a) in rh.params.iter().zip(args.iter()) {
+                    if p.ty == self.s.types.type_type() {
+                        env.bind(p.name, a.clone());
+                    } else {
+                        env.bind_typed(p.name, a.clone(), p.ty);
+                    }
+                }
+                let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                if let Ok(resolved) = folder.ty(&env, node) {
+                    return resolved;
+                }
+            }
+            crate::types::subst::subst(self.s, t, e, args)
+        };
         let fields: SmallVec<[&crate::types::header::Field; 8]> =
             resolved_fields.iter().filter(|f| !f.compile_time).collect();
 
@@ -1316,7 +1407,29 @@ impl<'a> Sizer<'a> {
         let is_repr_c = header.repr.contains(&c.c);
         let has_explicit_tag = header.tag.is_some();
         let has_explicit_values = header.variants.iter().any(|v| v.explicit);
-        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
+        let sub = |t: TypeId| {
+            if let Type::Dependent { owner, node } = *self.s.types.get(t)
+                && owner == e
+                && !args.is_empty()
+                && let Some(Header::Record(rh)) = self.s.entities.header(owner)
+            {
+                let mut env = crate::comptime::fold::Env::new(self.s.entities.get(e).file);
+                let self_ty = self.s.types.intern(Type::Nominal { entity: e, args: args.to_vec().into_boxed_slice() });
+                env.bind(self.s.common.self_type, CtValue::Type(self_ty));
+                for (p, a) in rh.params.iter().zip(args.iter()) {
+                    if p.ty == self.s.types.type_type() {
+                        env.bind(p.name, a.clone());
+                    } else {
+                        env.bind_typed(p.name, a.clone(), p.ty);
+                    }
+                }
+                let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                if let Ok(resolved) = folder.ty(&env, node) {
+                    return resolved;
+                }
+            }
+            crate::types::subst::subst(self.s, t, e, args)
+        };
 
         let (tag_ir, tag_bits) = {
             let ir = self.ir(crate::types::header::enum_tag_type(self.s, header))?;
@@ -2244,7 +2357,29 @@ impl<'a> Sizer<'a> {
                 let kind = self.s.entities.get(entity).kind;
                 let header = self.header_eager(entity)?;
                 let c = &self.s.common;
-                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, args);
+                let sub = |t: TypeId| {
+                    if let Type::Dependent { owner, node } = *self.s.types.get(t)
+                        && owner == entity
+                        && !args.is_empty()
+                        && let Some(Header::Record(rh)) = self.s.entities.header(owner)
+                    {
+                        let mut env = crate::comptime::fold::Env::new(self.s.entities.get(entity).file);
+                        let self_ty = self.s.types.intern(Type::Nominal { entity, args: args.to_vec().into_boxed_slice() });
+                        env.bind(self.s.common.self_type, CtValue::Type(self_ty));
+                        for (p, a) in rh.params.iter().zip(args.iter()) {
+                            if p.ty == self.s.types.type_type() {
+                                env.bind(p.name, a.clone());
+                            } else {
+                                env.bind_typed(p.name, a.clone(), p.ty);
+                            }
+                        }
+                        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                        if let Ok(resolved) = folder.ty(&env, node) {
+                            return resolved;
+                        }
+                    }
+                    crate::types::subst::subst(self.s, t, entity, args)
+                };
                 match (kind, header) {
                     (EntityKind::Struct, Header::Record(h)) => {
                         if (!h.params.is_empty() && args.is_empty())
@@ -2387,7 +2522,29 @@ impl<'a> Sizer<'a> {
                 let kind = self.s.entities.get(entity).kind;
                 let header = self.header_eager(entity)?;
                 let c = &self.s.common;
-                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, args);
+                let sub = |t: TypeId| {
+                    if let Type::Dependent { owner, node } = *self.s.types.get(t)
+                        && owner == entity
+                        && !args.is_empty()
+                        && let Some(Header::Record(rh)) = self.s.entities.header(owner)
+                    {
+                        let mut env = crate::comptime::fold::Env::new(self.s.entities.get(entity).file);
+                        let self_ty = self.s.types.intern(Type::Nominal { entity, args: args.to_vec().into_boxed_slice() });
+                        env.bind(self.s.common.self_type, CtValue::Type(self_ty));
+                        for (p, a) in rh.params.iter().zip(args.iter()) {
+                            if p.ty == self.s.types.type_type() {
+                                env.bind(p.name, a.clone());
+                            } else {
+                                env.bind_typed(p.name, a.clone(), p.ty);
+                            }
+                        }
+                        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                        if let Ok(resolved) = folder.ty(&env, node) {
+                            return resolved;
+                        }
+                    }
+                    crate::types::subst::subst(self.s, t, entity, args)
+                };
                 match (kind, header) {
                     (EntityKind::Struct, Header::Record(h)) => {
                         if (!h.params.is_empty() && args.is_empty())
@@ -2524,7 +2681,29 @@ impl<'a> Sizer<'a> {
                 let kind = self.s.entities.get(entity).kind;
                 let header = self.header_eager(entity)?;
                 let c = &self.s.common;
-                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, args);
+                let sub = |t: TypeId| {
+                    if let Type::Dependent { owner, node } = *self.s.types.get(t)
+                        && owner == entity
+                        && !args.is_empty()
+                        && let Some(Header::Record(rh)) = self.s.entities.header(owner)
+                    {
+                        let mut env = crate::comptime::fold::Env::new(self.s.entities.get(entity).file);
+                        let self_ty = self.s.types.intern(Type::Nominal { entity, args: args.to_vec().into_boxed_slice() });
+                        env.bind(self.s.common.self_type, CtValue::Type(self_ty));
+                        for (p, a) in rh.params.iter().zip(args.iter()) {
+                            if p.ty == self.s.types.type_type() {
+                                env.bind(p.name, a.clone());
+                            } else {
+                                env.bind_typed(p.name, a.clone(), p.ty);
+                            }
+                        }
+                        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                        if let Ok(resolved) = folder.ty(&env, node) {
+                            return resolved;
+                        }
+                    }
+                    crate::types::subst::subst(self.s, t, entity, args)
+                };
                 match (kind, header) {
                     (EntityKind::Struct, Header::Record(h)) => {
                         if (!h.params.is_empty() && args.is_empty())

@@ -3199,6 +3199,37 @@ impl<'a> Desugarer<'a> {
             let receiver = self.expr(base)?;
             return Ok(self.node(Kind::DynField { receiver, trait_entity, slot }, ty, n));
         }
+        // `DynamicMember` read (`x.foo` -> `x.getMember("foo")`).
+        if let Resolution::Entity(f) = self.side.res(n)
+            && self.s.entities.get(f).name == Some(self.s.common.get_member)
+            && let Some(fname) = self.ident(field)
+        {
+            let ty = self.ty(n)?;
+            let recv_core = if let Some(plan) = self.side.deref_plan(n).cloned()
+                && !plan.steps.is_empty()
+            {
+                self.apply_deref_steps_expr(base, &plan.steps, n, false)?
+            } else {
+                self.expr(base)?
+            };
+            let name_bytes = self.s.stores.identifiers().get(fname).as_bytes().to_vec();
+            let pre_idx = self.const_args.len() as u32;
+            self.const_args.push(CtValue::Bytes(Arc::from(name_bytes.into_boxed_slice())));
+            let str_ty = self
+                .s
+                .well_known
+                .default_string
+                .and_then(|e| match self.s.entities.header(e) {
+                    Some(Header::Constant(CtValue::Type(t))) => Some(*t),
+                    _ => Some(self.s.entities.nominal_type(e, &self.s.types)),
+                })
+                .unwrap_or(self.s.types.error());
+            let args = self.push_args(&[
+                Arg::Value(recv_core),
+                Arg::Const { file: self.file, node: field, ty: str_ty, pre: Some(pre_idx) },
+            ]);
+            return Ok(self.node(Kind::Call { f, args }, ty, n));
+        }
         // Module-qualified entity read (`mod.CONST`, `mod.Type`, `mod.fnVal`)
         if matches!(self.side.res(n), Resolution::Entity(_)) {
             return self.name(n);

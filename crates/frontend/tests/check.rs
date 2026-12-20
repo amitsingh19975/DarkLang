@@ -3066,3 +3066,45 @@ f :: fn($T: type, $D: usize) {
         "expected rich literal and generic array mismatch diagnostics:\n{rep}"
     );
 }
+
+#[test]
+fn union_all_bits_valid_safety_and_dynamic_member_bounds() {
+    let src = r#"
+use std.core.base
+
+// AllBitsValid union: safe to read without `unsafe`
+SafeOverlay :: union {
+    raw: u32
+    using struct { lo: u16, hi: u16 }
+}
+
+// Non-AllBitsValid union (`bool` has invalid bit patterns): reading requires `unsafe`
+UnsafeUnion :: union {
+    flag: bool
+    bits: u8
+}
+
+// Non-conforming type with `getMember` must NOT trigger dynamic member lookup
+Plain :: struct { v: i32 }
+extend Plain {
+    getMember :: fn(self, $name: str) -> i32 = self.v
+}
+
+test :: fn(s: SafeOverlay, u: UnsafeUnion, p: Plain) {
+    _ = s.raw
+    _ = s.lo
+    _ = unsafe { u.flag }
+    _ = u.flag
+    _ = p.anything
+}
+"#;
+    let rep = check_with_core(&[("union_dm.dk", src)]);
+    assert!(
+        rep.contains("error[E294]")
+            && rep.contains("reading a union field")
+            && rep.contains("error[E280]: Plain has no field anything")
+            && !rep.contains("s.raw")
+            && !rep.contains("s.lo"),
+        "expected E294 on non-AllBitsValid union read and E280 on non-DynamicMember type:\n{rep}"
+    );
+}

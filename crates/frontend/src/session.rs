@@ -290,6 +290,8 @@ pub struct WellKnownBindings {
     pub sync_trait: Option<EntityId>,
     /// `@compiler(Default)`: the `Default` trait.
     pub default_trait: Option<EntityId>,
+    /// `@compiler(DynamicMember)`: marker trait enabling `getMember` / `setMember` compile-time member hooks.
+    pub dynamic_member: Option<EntityId>,
     /// `@compiler(Default.canAuto)`: comptime predicate whether `T` gets automatic structural `Default`.
     pub default_can_auto: Option<EntityId>,
     /// `@compiler(Default.isTrivialZero)`: comptime predicate whether `T`'s auto `Default` is all-zero bytes (`memset(0)`).
@@ -1175,6 +1177,7 @@ impl Session {
             "Send" => self.well_known.send_trait = Some(id),
             "Sync" => self.well_known.sync_trait = Some(id),
             "Default" => self.well_known.default_trait = Some(id),
+            "DynamicMember" => self.well_known.dynamic_member = Some(id),
             "Default.canAuto" => self.well_known.default_can_auto = Some(id),
             "Default.isTrivialZero" => self.well_known.default_is_zero = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
