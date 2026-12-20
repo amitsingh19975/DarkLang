@@ -187,11 +187,13 @@ mod extra;
 mod tests;
 mod fold;
 mod more;
+mod algebra;
 mod reduction;
 
-/// Registers the folds that read through the lanes of a vector.
+/// Registers the folds and algebraic/swizzle-fusion rewrites on vector ops.
 pub fn fold_patterns(set: &mut crate::parser::rewrite::PatternSet) {
     fold::register(set);
+    algebra::add_patterns(set);
 }
 
 mod mlir;

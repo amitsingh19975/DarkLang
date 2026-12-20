@@ -605,7 +605,7 @@ mod tests {
         assert!(fn_attrs.get("readonly").is_none());
 
         // 1b. `inlinehint` and `alwaysinline` map to LLVM `passthrough` and are stripped (defined pure
-        // functions also receive `willreturn` + `nounwind`).
+        // non-allocating functions also receive `nounwind`, `nofree`, and `willreturn`).
         let hint_attrs = asked(
             "func.func @h(%x: i64) -> i64 attributes {inlinehint} {\n func.return %x : i64\n}",
             "func.func",
@@ -614,8 +614,9 @@ mod tests {
             hint_attrs.get("passthrough"),
             Some(&MlirAttr::Array(vec![
                 MlirAttr::Str("inlinehint".into()),
-                MlirAttr::Str("willreturn".into()),
                 MlirAttr::Str("nounwind".into()),
+                MlirAttr::Str("nofree".into()),
+                MlirAttr::Str("willreturn".into()),
             ]))
         );
         assert!(hint_attrs.get("inlinehint").is_none());
@@ -628,11 +629,25 @@ mod tests {
             always_attrs.get("passthrough"),
             Some(&MlirAttr::Array(vec![
                 MlirAttr::Str("alwaysinline".into()),
-                MlirAttr::Str("willreturn".into()),
                 MlirAttr::Str("nounwind".into()),
+                MlirAttr::Str("nofree".into()),
+                MlirAttr::Str("willreturn".into()),
             ]))
         );
         assert!(always_attrs.get("alwaysinline").is_none());
+
+        // 1c. Bodyless `@extern` with `@semantics(no_alloc, no_unwind)` propagates `nounwind` + `nofree`.
+        let ext_attrs = asked(
+            "func.func private @ext_math(f64) -> f64 attributes {semantics = \"no_alloc,no_unwind\"}",
+            "func.func",
+        );
+        assert_eq!(
+            ext_attrs.get("passthrough"),
+            Some(&MlirAttr::Array(vec![
+                MlirAttr::Str("nounwind".into()),
+                MlirAttr::Str("nofree".into()),
+            ]))
+        );
 
         // 2. `arith.cmpf` with `fastmath` converts BOTH `fastmath` AND `predicate`.
         let cmpf = asked(
@@ -680,10 +695,11 @@ mod tests {
         assert_eq!(
             sme_swift.get("passthrough"),
             Some(&MlirAttr::Array(vec![
+                MlirAttr::Str("nounwind".into()),
+                MlirAttr::Str("nofree".into()),
                 MlirAttr::Str("aarch64_pstate_sm_enabled".into()),
                 MlirAttr::Str("aarch64_out_za".into()),
                 MlirAttr::Str("willreturn".into()),
-                MlirAttr::Str("nounwind".into()),
             ]))
         );
     }

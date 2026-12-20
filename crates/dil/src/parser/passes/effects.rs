@@ -85,6 +85,18 @@ fn may(module: &Module, ctx: &Context, what: Effect2) -> AHashSet<IdentifierId> 
     }
 }
 
+/// Whole-program set of functions that may unwind (including bodyless `@extern` functions not tagged
+/// `@semantics(no_unwind)`).
+pub fn may_unwind_functions(module: &Module, ctx: &Context) -> AHashSet<IdentifierId> {
+    may(module, ctx, Effect2::Unwind)
+}
+
+/// Whole-program set of functions that may allocate/free memory (including bodyless `@extern` functions
+/// not tagged `@semantics(no_alloc)`).
+pub fn may_alloc_functions(module: &Module, ctx: &Context) -> AHashSet<IdentifierId> {
+    may(module, ctx, Effect2::Alloc)
+}
+
 impl Pass for VerifyEffectsPass {
     fn name(&self) -> &'static str {
         "verify-effects"

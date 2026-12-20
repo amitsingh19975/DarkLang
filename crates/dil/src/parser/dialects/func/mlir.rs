@@ -406,6 +406,7 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
         ("minsize", "minsize"),
         ("willreturn", "willreturn"),
         ("nounwind", "nounwind"),
+        ("nofree", "nofree"),
         ("noreturn", "noreturn"),
         ("aarch64_pstate_sm_enabled", "aarch64_pstate_sm_enabled"),
         ("aarch64_pstate_sm_body", "aarch64_pstate_sm_body"),

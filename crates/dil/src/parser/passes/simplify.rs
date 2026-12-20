@@ -51,6 +51,7 @@ fn simplify_with(use_egraph: bool) -> Simplify {
     super::sroa::add_patterns(&mut patterns);
     crate::parser::dialects::aggregate::add_layout_patterns(&mut patterns);
     crate::parser::dialects::arith::algebra_patterns(&mut patterns);
+    crate::parser::dialects::vector::fold_patterns(&mut patterns);
     crate::parser::dialects::generic::algebra_patterns(&mut patterns);
     // Forward `llvm.load` from a non-escaping local `llvm.alloca` (directly or through
     // constant-offset `llvm.getelementptr` chains into `struct.make` / `array.make`), including

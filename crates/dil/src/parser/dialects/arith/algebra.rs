@@ -397,7 +397,7 @@ pub fn add_patterns(set: &mut PatternSet) {
     // `contract`: a product and a sum may be one fused op, rounded once
     set.on("arith.addf").named("arith-float-contract").run(|rw, op| {
         use super::fastmath::FastMath;
-        let (x, y, z, ty) = {
+        let (x, y, z, ty, is_vec) = {
             let m = rw.m();
             let contract = |o| FastMath::of(m.module(), m.attr(o, "fastmath")).has(FastMath::CONTRACT);
             contract(op).then_some(())?;
@@ -407,9 +407,11 @@ pub fn add_patterns(set: &mut PatternSet) {
                 m.has_one_use(p) && m.defined_by(p, "arith.mulf").is_some_and(contract)
             })?;
             let [x, y] = m.operands::<2>(m.defined_by(product, "arith.mulf")?)?;
-            (x, y, other, ty)
+            let is_vec = matches!(m.ctx.get_type(ty.base()), Some(Type::Vector { .. }));
+            (x, y, other, ty, is_vec)
         };
-        rw.replace_with(op, OpSpec::new("math.fma").operands(&[x, y, z]).result(ty))
+        let fma_op = if is_vec { "vector.fma" } else { "math.fma" };
+        rw.replace_with(op, OpSpec::new(fma_op).operands(&[x, y, z]).result(ty))
     });
     // `reassoc`: a constant in the middle of a chain goes to the outside, where the rule above folds it with the next (`(x + c1) + y` is `(x + y) + c1`)
     for name in ["arith.addf", "arith.mulf"] {
