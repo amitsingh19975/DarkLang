@@ -1942,3 +1942,91 @@ main :: fn() -> i64 {
         "unconstrained `zeroed(_)` without expected type should be rejected"
     );
 }
+
+#[test]
+fn universal_display_and_trait_opt_out() {
+    let src = r#"
+use std.core.simd.{Simd}
+use std.core.dyn.{Dyn}
+use std.core.fmt.{Display, Writer, Format, FixedWriter}
+
+MyVec :: struct($T: type, $D: usize) {
+    data: Simd(T, .fixed(D)),
+}
+
+MyUnion :: union {
+    i: i32,
+    f: f32,
+}
+
+Custom :: struct {
+    x: i32,
+}
+
+extend Custom: Display {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"Custom({self.x})")
+    }
+}
+
+add1 :: fn(x: i32) -> i32 = x + 1
+
+render :: fn(x: $T, buf: inout [256]u8) -> str {
+    view := buf.asView()
+    w := FixedWriter.fromBuf(out view)
+    x.show(&w, Format.{})
+    return w.asStr()
+}
+
+main :: fn() -> i64 {
+    buf: [256]u8 = unsafe { std.core.mem.zeroed(_) }
+
+    vf: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    vi: i32x4 = [10, 20, 30, 40]
+    vm: boolx4 = [true, false, true, false]
+    if render(vf, inout buf) != "[1.0, 2.0, 3.0, 4.0]" { return 1 }
+    if render(vi, inout buf) != "[10, 20, 30, 40]" { return 2 }
+    if render(vm, inout buf) != "[true, false, true, false]" { return 3 }
+
+    mv := MyVec(f32, 4).{ data = [1.0, 2.0, 3.0, 4.0] }
+    if render(mv, inout buf) != "MyVec(f32, 4) { data: [1.0, 2.0, 3.0, 4.0] }" { return 4 }
+
+    u: () = ()
+    if render(u, inout buf) != "()" { return 5 }
+
+    un := MyUnion.{ i = 42 }
+    if render(un, inout buf) != "MyUnion { <union> }" { return 6 }
+
+    fp: fn(i32) -> i32 = add1
+    if render(fp, inout buf).len() == 0 { return 7 }
+
+    c := Custom.{ x = 7 }
+    if render(c, inout buf) != "Custom(7)" { return 8 }
+
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+
+    let opt_out_src = r#"
+use std.core.fmt.{Display, Format, FixedWriter}
+
+Secret :: struct: ~Display {
+    token: i32,
+}
+
+main :: fn() -> i64 {
+    buf: [64]u8 = unsafe { std.core.mem.zeroed(_) }
+    view := buf.asView()
+    w := FixedWriter.fromBuf(out view)
+    s := Secret.{ token = 123 }
+    s.show(&w, Format.{})
+    return 0
+}
+"#;
+    assert!(
+        run_main(opt_out_src).is_err(),
+        "struct opting out with `: ~Display` should not satisfy Display or inherit blanket `.show`"
+    );
+}

@@ -17,6 +17,7 @@ use .ptr.{ Ptr }
 use .range
 use .reflection
 use .result.{ Result }
+use .simd.{ SimdType, SimdMaskType }
 use .slice.{ Slice }
 use .str.{ str }
 use std.core.assert.{ assert }
@@ -351,9 +352,19 @@ showNested :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
     }
 }
 
-/// Any struct, tuple, or enum without a custom [`Display`] automatically uses compile-time reflection formatting
-/// ([`showFields`]).
-extend $T: Display where T.Info.kind == .record || T.Info.kind == .tuple || T.Info.kind == .variants {
+/// Any struct, tuple, enum, union, unit, function, key-path, opaque, or never type without a custom [`Display`]
+/// automatically uses compile-time reflection formatting ([`showFields`]).
+/// Types can opt out with `: ~Display` or override with their own `extend MyType: Display`.
+extend $T: Display where T.Info.kind == .record
+    || T.Info.kind == .tuple
+    || T.Info.kind == .variants
+    || T.Info.kind == .unit
+    || T.Info.kind == .`union`
+    || T.Info.kind == .function
+    || T.Info.kind == .keyPath
+    || T.Info.kind == .opaque
+    || T.Info.kind == .never
+{
     /// Formats `self` by its parts (see [`showFields`]).
     show :: fn(self, w: inout Dyn(Writer), f: Format) { showFields(self, inout w, f) }
 }
@@ -414,6 +425,11 @@ showFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
             showNested(x.#insert(m.index), inout w, f)
         }
         w.write(")".asBytes())
+    } else #if T.Info.kind == .`union` {
+        w.write(T.Info.name.asBytes())
+        w.write(" { <union> }".asBytes())
+    } else #if T.Info.kind == .function || T.Info.kind == .keyPath || T.Info.kind == .opaque || T.Info.kind == .never {
+        w.write(T.Info.name.asBytes())
     } else {
         if f.maxDepth > 0 && f.depth >= f.maxDepth {
             w.write(T.Info.name.asBytes())
@@ -1613,6 +1629,34 @@ extend FixedArray($T, $N): Display where Display(T) {
     @inline
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
         self.asView().show(inout w, f)
+    }
+}
+
+extend $T: Display where SimdType(T) || SimdMaskType(T) {
+    /// Formats a SIMD vector or mask's lanes as `[e0, e1, ...]`.
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        n := Self.lanes()
+        if n == 0 {
+            w.write("[]".asBytes())
+            return
+        }
+        if f.maxDepth > 0 && f.depth >= f.maxDepth {
+            w.write("[...]".asBytes())
+            return
+        }
+        w.write(if f.pretty { "[\n".asBytes() } else { "[".asBytes() })
+        i: usize = 0
+        while i < n {
+            if i > 0 {
+                w.write(if f.pretty { ",\n".asBytes() } else { ", ".asBytes() })
+            }
+            if f.pretty {
+                w.write("  ".asBytes())
+            }
+            showNested(unsafe { self.getUnchecked(i) }, inout w, f)
+            i = i +% 1
+        }
+        w.write(if f.pretty { "\n]".asBytes() } else { "]".asBytes() })
     }
 }
 

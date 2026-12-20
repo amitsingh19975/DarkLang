@@ -1030,10 +1030,31 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
                     Err(_) if name.is_none() => continue,
                     Err(stop) => return Err(stop),
                 };
-                let Header::Extension { target, binders, where_, .. } = header else { continue };
+                let Header::Extension { target, binders, where_, traits } = header else { continue };
                 let target = *target;
                 let binders = binders.clone();
                 let where_ = *where_;
+                let traits = traits.clone();
+                let mut opted_out = false;
+                for &tr_ty in &traits {
+                    if let Type::Nominal { entity: tr, .. } = *s.types.get(tr_ty) {
+                        match is_trait_opted_out(f, ty, tr) {
+                            Ok(true) => {
+                                opted_out = true;
+                                break;
+                            }
+                            Ok(false) => {}
+                            Err(_) if name.is_none() => {
+                                opted_out = true;
+                                break;
+                            }
+                            Err(stop) => return Err(stop),
+                        }
+                    }
+                }
+                if opted_out {
+                    continue;
+                }
                 let Some(args) = (match match_extension_target(f, *ext, target, ty, &binders) {
                     Ok(a) => a.map(|v| v.to_vec()),
                     Err(_) if name.is_none() => continue,
@@ -2954,6 +2975,18 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Whether nominal type `ty` explicitly opted out of trait `tr` via `: ~Trait` (e.g. `: ~Display`).
+fn is_trait_opted_out(f: &Folder<'_>, ty: TypeId, tr: EntityId) -> Result<bool, Stop> {
+    let Type::Nominal { entity, .. } = *f.s.types.get(ty) else {
+        return Ok(false);
+    };
+    match f.header(entity)? {
+        Header::Record(h) => Ok(h.opted_out_traits.contains(&tr)),
+        Header::Enum(h) => Ok(h.opted_out_traits.contains(&tr)),
+        _ => Ok(false),
+    }
+}
+
 /// Fast short-circuit trait satisfaction check for `tr(t, trait_args...)` with zero diagnostic
 /// `String` or stub allocations and a single extension-graph scan.
 pub fn satisfies_trait_args(
@@ -2963,6 +2996,9 @@ pub fn satisfies_trait_args(
     trait_args: &[CtValue],
     t: TypeId,
 ) -> Result<bool, Stop> {
+    if is_trait_opted_out(f, t, tr)? {
+        return Ok(false);
+    }
     let is_auto_thread = Some(tr) == f.s.well_known.send_trait || Some(tr) == f.s.well_known.sync_trait;
     let cacheable = trait_args.is_empty() && !f.s.types.is_open(t) && f.assoc_overrides.is_empty();
     if cacheable {

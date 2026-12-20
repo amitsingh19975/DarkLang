@@ -1780,6 +1780,11 @@ pub(crate) fn dispatch_compiler_binding(
                     if rh.no_send { push(&mut items, "Send"); }
                     if rh.no_sync { push(&mut items, "Sync"); }
                     if rh.no_default { push(&mut items, "Default"); }
+                    for &tr in &rh.opted_out_traits {
+                        if let Some(n) = s.entities.get(tr).name {
+                            push(&mut items, s.stores.identifiers().get(n));
+                        }
+                    }
                 }
             }
             Some(crate::types::header::Header::Enum(eh)) => {
@@ -1791,6 +1796,11 @@ pub(crate) fn dispatch_compiler_binding(
                     if eh.no_send { push(&mut items, "Send"); }
                     if eh.no_sync { push(&mut items, "Sync"); }
                     if eh.no_default { push(&mut items, "Default"); }
+                    for &tr in &eh.opted_out_traits {
+                        if let Some(n) = s.entities.get(tr).name {
+                            push(&mut items, s.stores.identifiers().get(n));
+                        }
+                    }
                 }
             }
             _ => {}

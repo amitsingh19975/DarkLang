@@ -602,6 +602,8 @@ pub struct RecordHeader {
     pub no_sync: bool,
     /// Explicit `: ~Default` opt-out on the declaration (no automatic `Default` impl).
     pub no_default: bool,
+    /// Explicit `: ~Trait` opt-outs on the declaration (suppresses blanket `extend $T: Trait` impls such as `~Display`).
+    pub opted_out_traits: Vec<EntityId>,
     /// Additional marker assertions checked once layout/flags are computed at `EntityStage::Sized`.
     pub marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     pub fields: Vec<Field>,
@@ -771,6 +773,8 @@ pub struct EnumHeader {
     pub no_sync: bool,
     /// Explicit `: ~Default` opt-out on the declaration (no automatic `Default` impl).
     pub no_default: bool,
+    /// Explicit `: ~Trait` opt-outs on the declaration (suppresses blanket `extend $T: Trait` impls such as `~Display`).
+    pub opted_out_traits: Vec<EntityId>,
     /// Additional marker assertions checked once layout/flags are computed at `EntityStage::Sized`.
     pub marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     pub variants: Vec<Variant>,
@@ -3432,6 +3436,7 @@ struct TypeClauses {
     no_sync_node: Option<NodeId>,
     no_default: bool,
     no_default_node: Option<NodeId>,
+    opted_out_traits: Vec<EntityId>,
     marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     tag: Option<TypeId>,
     raw: Option<TypeId>,
@@ -3609,6 +3614,7 @@ fn parse_type_clauses(
         no_sync_node: None,
         no_default: false,
         no_default_node: None,
+        opted_out_traits: Vec::new(),
         marker_checks: SmallVec::new(),
         tag: None,
         raw: None,
@@ -3697,6 +3703,24 @@ fn parse_type_clauses(
                 out.no_default = true;
                 out.no_default_node = Some(item);
             } else {
+                let mut opted_trait = None;
+                match f.ty(env, inner) {
+                    Ok(tr_ty) => {
+                        if let Type::Nominal { entity: tr, .. } = *f.s.types.get(tr_ty)
+                            && crate::types::traits::is_trait(f.s.entities.get(tr).kind)
+                        {
+                            opted_trait = Some(tr);
+                        }
+                    }
+                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                    Err(_) => {}
+                }
+                if let Some(tr) = opted_trait {
+                    if !out.opted_out_traits.contains(&tr) {
+                        out.opted_out_traits.push(tr);
+                    }
+                    continue;
+                }
                 let at = f.tree(env.file).span(item).start_index();
                 f.problems.push(Located {
                     file: env.file,
@@ -4342,6 +4366,7 @@ fn record_with_params(
         no_send: clauses.no_send,
         no_sync: clauses.no_sync,
         no_default: clauses.no_default,
+        opted_out_traits: clauses.opted_out_traits,
         marker_checks: clauses.marker_checks,
         fields,
         splices,
@@ -4971,6 +4996,7 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
         no_send: clauses.no_send,
         no_sync: clauses.no_sync,
         no_default: clauses.no_default,
+        opted_out_traits: clauses.opted_out_traits,
         marker_checks: clauses.marker_checks,
         variants,
     }))

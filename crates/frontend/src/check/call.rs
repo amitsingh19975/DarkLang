@@ -1428,10 +1428,27 @@ impl<'a> Checker<'a> {
                 if !members.iter().any(|&(n, _)| n == name) {
                     continue;
                 }
-                let Header::Extension { target, binders, where_, .. } = self.header(*ext)? else { continue };
+                let Header::Extension { target, binders, where_, traits } = self.header(*ext)? else { continue };
                 let target_ty = *target;
                 let binders_vec = binders.clone();
                 let w_opt = *where_;
+                let ext_traits = traits.clone();
+                if !ext_traits.is_empty()
+                    && let Type::Nominal { entity: recv_e, .. } = *s.types.get(ty)
+                {
+                    let opted_out = match self.header(recv_e)? {
+                        Header::Record(rh) => ext_traits.iter().any(|&tr_ty| {
+                            matches!(*s.types.get(tr_ty), Type::Nominal { entity: tr, .. } if rh.opted_out_traits.contains(&tr))
+                        }),
+                        Header::Enum(eh) => ext_traits.iter().any(|&tr_ty| {
+                            matches!(*s.types.get(tr_ty), Type::Nominal { entity: tr, .. } if eh.opted_out_traits.contains(&tr))
+                        }),
+                        _ => false,
+                    };
+                    if opted_out {
+                        continue;
+                    }
+                }
                 let has_binders = !binders_vec.is_empty();
                 // the target against the type: its binders get the type's parts (`Pair($T)` and `Pair(u8)`: `T = u8`)
                 let args = {
