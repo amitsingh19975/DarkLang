@@ -140,10 +140,11 @@ impl<'a> Desugarer<'a> {
         Some(crate::types::subst::subst(self.s, p, *entity, args))
     }
 
-    /// `-1`: the literal's value.
+    /// `-1` / `-1i8`: the literal's value.
     pub(super) fn negative(&self, n: NodeId) -> Option<i128> {
         let t = self.tree;
-        let operand = t.nodes(n).next()?;
+        let raw = t.nodes(n).next()?;
+        let operand = if t.kind(raw) == K::Suffixed { t.child(raw, 0) } else { raw };
         if t.kind(operand) != K::Int || self.tokens.get_identifier(t.token(n)?) != self.s.common.minus {
             return None;
         }

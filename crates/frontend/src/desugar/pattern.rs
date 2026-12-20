@@ -252,18 +252,24 @@ impl<'a> Desugarer<'a> {
                     None => Ok(self.node(Kind::BigInt(n), ty, n)),
                 }
             }
+            K::Suffixed => self.literal(t.child(n, 0), ty),
             K::Real => Ok(self.node(Kind::Real(n), ty, n)),
             K::Prefix => match self.negative(n) {
                 Some(v) => Ok(self.node(Kind::Int(v), ty, n)),
-                None if t.nodes(n).next().is_some_and(|op| t.kind(op) == K::Int)
-                    && t.token(n).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.minus) =>
+                None if t.nodes(n).next().is_some_and(|op| {
+                    let inner = if t.kind(op) == K::Suffixed { t.child(op, 0) } else { op };
+                    t.kind(inner) == K::Int
+                }) && t.token(n).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.minus) =>
                 {
                     Ok(self.node(Kind::BigInt(n), ty, n))
                 }
-                None if t.nodes(n).next().is_some_and(|op| t.kind(op) == K::Real)
-                    && t.token(n).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.minus) =>
+                None if t.nodes(n).next().is_some_and(|op| {
+                    let inner = if t.kind(op) == K::Suffixed { t.child(op, 0) } else { op };
+                    t.kind(inner) == K::Real
+                }) && t.token(n).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.minus) =>
                 {
                     let op = t.nodes(n).next().unwrap();
+                    let op = if t.kind(op) == K::Suffixed { t.child(op, 0) } else { op };
                     let at = t.token(op).expect("a real literal's token");
                     let r = self.tokens.value_store.get_real(&self.tokens.get_real_literal(at));
                     let f = dark_lang_dil::vm::num::literal(

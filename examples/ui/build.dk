@@ -6,4 +6,5 @@ build :: fn(w: inout b.Workspace) {
     b.default(&w)
     w.addFile("ui.dk")
     w.addFile("tui_renderer.dk")
+    w.addFile("ppm_renderer.dk")
 }

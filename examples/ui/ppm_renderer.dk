@@ -1,0 +1,510 @@
+//! Image `Renderer` backend for `ui.dk` that rasterizes the exact same `UiTree` into a
+//! binary `P6` PPM image file (with a built-in 5×7 pixel bitmap font and optional smooth-shaded
+//! Mandelbrot set backdrop).
+
+use std.fs.{ write }
+use std.io.{ println }
+
+use .ui.{
+    Rect,
+    Color,
+    TextStyle,
+    UiTree,
+    UiSession,
+    Renderer,
+    composeAndRender,
+}
+
+// =================================================================================================
+// MARK: RGB Colors & Dark Theme Palette
+// =================================================================================================
+
+Rgb :: struct {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+extend Rgb {
+    new :: fn(r: u8, g: u8, b: u8) -> Rgb = .{ r = r, g = g, b = b }
+
+    blend :: fn(dst: Rgb, src: Rgb, alpha: u8) -> Rgb {
+        a := alpha.to(u32)
+        inv := 255u32 - a
+        r := ((src.r.to(u32) * a + dst.r.to(u32) * inv) / 255u32).to(u8, .wrap)
+        g := ((src.g.to(u32) * a + dst.g.to(u32) * inv) / 255u32).to(u8, .wrap)
+        b := ((src.b.to(u32) * a + dst.b.to(u32) * inv) / 255u32).to(u8, .wrap)
+        return .{ r = r, g = g, b = b }
+    }
+}
+
+@private(file)
+BG_COLOR :: Rgb.{ r = 17u8, g = 19u8, b = 28u8 }
+@private(file)
+PANEL_BG :: Rgb.{ r = 26u8, g = 30u8, b = 46u8 }
+@private(file)
+TRACK_BG :: Rgb.{ r = 46u8, g = 52u8, b = 74u8 }
+@private(file)
+DIM_TEXT :: Rgb.{ r = 148u8, g = 158u8, b = 186u8 }
+
+@private(file)
+toRgb :: fn(c: Color) -> Rgb = match c {
+    .default => Rgb.new(232u8, 236u8, 248u8),
+    .black => Rgb.new(24u8, 26u8, 38u8),
+    .red => Rgb.new(247u8, 118u8, 142u8),
+    .green => Rgb.new(158u8, 206u8, 106u8),
+    .yellow => Rgb.new(224u8, 175u8, 104u8),
+    .blue => Rgb.new(122u8, 162u8, 247u8),
+    .magenta => Rgb.new(187u8, 154u8, 247u8),
+    .cyan => Rgb.new(125u8, 207u8, 255u8),
+    .white => Rgb.new(238u8, 242u8, 252u8),
+    .brightBlack => Rgb.new(102u8, 112u8, 142u8),
+    .brightCyan => Rgb.new(150u8, 224u8, 255u8),
+    .brightGreen => Rgb.new(180u8, 230u8, 128u8),
+    .brightYellow => Rgb.new(242u8, 204u8, 128u8),
+    .brightWhite => Rgb.new(255u8, 255u8, 255u8),
+}
+
+// =================================================================================================
+// MARK: Built-in 5×7 Bitmap Font (ASCII + Bullet)
+// =================================================================================================
+
+/// Returns the 5-bit row mask (`bit 4` = leftmost pixel, `bit 0` = rightmost) for row `0..7`.
+@private(file)
+glyphRows :: fn(ch: char) -> [7]u8 {
+    // Normalize lowercase ASCII to crisp uppercase for compact, legible HUD rendering
+    code := ch.to(u32)
+    c := if code >= 97u32 && code <= 122u32 { (code - 32u32).to(u8, .wrap) } else if code < 128u32 { code.to(u8, .wrap) } else if code == 0x2022u32 { 7u8 } else { 63u8 }
+    return match c {
+        b' ' => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        7u8  => [0u8, 0u8, 14u8, 14u8, 14u8, 0u8, 0u8],    // '•'
+        b'!' => [4u8, 4u8, 4u8, 4u8, 4u8, 0u8, 4u8],
+        b'%' => [25u8, 25u8, 2u8, 4u8, 8u8, 19u8, 19u8],
+        b'(' => [2u8, 4u8, 8u8, 8u8, 8u8, 4u8, 2u8],
+        b')' => [8u8, 4u8, 2u8, 2u8, 2u8, 4u8, 8u8],
+        b'+' => [0u8, 4u8, 4u8, 31u8, 4u8, 4u8, 0u8],
+        b',' => [0u8, 0u8, 0u8, 0u8, 4u8, 4u8, 8u8],
+        b'-' => [0u8, 0u8, 0u8, 31u8, 0u8, 0u8, 0u8],
+        b'.' => [0u8, 0u8, 0u8, 0u8, 0u8, 12u8, 12u8],
+        b'/' => [1u8, 1u8, 2u8, 4u8, 8u8, 16u8, 16u8],
+        b'0' => [14u8, 17u8, 19u8, 21u8, 25u8, 17u8, 14u8],
+        b'1' => [4u8, 12u8, 4u8, 4u8, 4u8, 4u8, 14u8],
+        b'2' => [14u8, 17u8, 1u8, 2u8, 4u8, 8u8, 31u8],
+        b'3' => [31u8, 2u8, 4u8, 2u8, 1u8, 17u8, 14u8],
+        b'4' => [2u8, 6u8, 10u8, 18u8, 31u8, 2u8, 2u8],
+        b'5' => [31u8, 16u8, 30u8, 1u8, 1u8, 17u8, 14u8],
+        b'6' => [6u8, 8u8, 16u8, 30u8, 17u8, 17u8, 14u8],
+        b'7' => [31u8, 1u8, 2u8, 4u8, 8u8, 8u8, 8u8],
+        b'8' => [14u8, 17u8, 17u8, 14u8, 17u8, 17u8, 14u8],
+        b'9' => [14u8, 17u8, 17u8, 15u8, 1u8, 2u8, 12u8],
+        b':' => [0u8, 12u8, 12u8, 0u8, 12u8, 12u8, 0u8],
+        b';' => [0u8, 12u8, 12u8, 0u8, 12u8, 4u8, 8u8],
+        b'=' => [0u8, 0u8, 31u8, 0u8, 31u8, 0u8, 0u8],
+        b'?' => [14u8, 17u8, 1u8, 2u8, 4u8, 0u8, 4u8],
+        b'A' => [14u8, 17u8, 17u8, 31u8, 17u8, 17u8, 17u8],
+        b'B' => [30u8, 17u8, 17u8, 30u8, 17u8, 17u8, 30u8],
+        b'C' => [14u8, 17u8, 16u8, 16u8, 16u8, 17u8, 14u8],
+        b'D' => [28u8, 18u8, 17u8, 17u8, 17u8, 18u8, 28u8],
+        b'E' => [31u8, 16u8, 16u8, 30u8, 16u8, 16u8, 31u8],
+        b'F' => [31u8, 16u8, 16u8, 30u8, 16u8, 16u8, 16u8],
+        b'G' => [14u8, 17u8, 16u8, 23u8, 17u8, 17u8, 15u8],
+        b'H' => [17u8, 17u8, 17u8, 31u8, 17u8, 17u8, 17u8],
+        b'I' => [14u8, 4u8, 4u8, 4u8, 4u8, 4u8, 14u8],
+        b'J' => [7u8, 2u8, 2u8, 2u8, 2u8, 18u8, 12u8],
+        b'K' => [17u8, 18u8, 20u8, 24u8, 20u8, 18u8, 17u8],
+        b'L' => [16u8, 16u8, 16u8, 16u8, 16u8, 16u8, 31u8],
+        b'M' => [17u8, 27u8, 21u8, 21u8, 17u8, 17u8, 17u8],
+        b'N' => [17u8, 17u8, 25u8, 21u8, 19u8, 17u8, 17u8],
+        b'O' => [14u8, 17u8, 17u8, 17u8, 17u8, 17u8, 14u8],
+        b'P' => [30u8, 17u8, 17u8, 30u8, 16u8, 16u8, 16u8],
+        b'Q' => [14u8, 17u8, 17u8, 17u8, 21u8, 18u8, 13u8],
+        b'R' => [30u8, 17u8, 17u8, 30u8, 20u8, 18u8, 17u8],
+        b'S' => [15u8, 16u8, 16u8, 14u8, 1u8, 1u8, 30u8],
+        b'T' => [31u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8],
+        b'U' => [17u8, 17u8, 17u8, 17u8, 17u8, 17u8, 14u8],
+        b'V' => [17u8, 17u8, 17u8, 17u8, 17u8, 10u8, 4u8],
+        b'W' => [17u8, 17u8, 17u8, 21u8, 21u8, 27u8, 17u8],
+        b'X' => [17u8, 17u8, 10u8, 4u8, 10u8, 17u8, 17u8],
+        b'Y' => [17u8, 17u8, 10u8, 4u8, 4u8, 4u8, 4u8],
+        b'Z' => [31u8, 1u8, 2u8, 4u8, 8u8, 16u8, 31u8],
+        b'[' => [14u8, 8u8, 8u8, 8u8, 8u8, 8u8, 14u8],
+        b']' => [14u8, 2u8, 2u8, 2u8, 2u8, 2u8, 14u8],
+        b'_' => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 31u8],
+        b'`' => [8u8, 4u8, 2u8, 0u8, 0u8, 0u8, 0u8],
+        _    => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    }
+}
+
+// =================================================================================================
+// MARK: RGB24 Pixel Framebuffer & Mandelbrot Rasterizer
+// =================================================================================================
+
+PixelBuffer :: struct {
+    width: usize,
+    height: usize,
+    pixels: Vec(u8),
+}
+
+extend PixelBuffer {
+    new :: fn(width: usize, height: usize, bg: Rgb) -> PixelBuffer {
+        total := width * height * 3usize
+        pixels := Vec(u8).withCapacity(total)
+        n := width * height
+        for _ in 0..n {
+            pixels.push(bg.r)
+            pixels.push(bg.g)
+            pixels.push(bg.b)
+        }
+        return .{ width = width, height = height, pixels = pixels }
+    }
+
+    setPixel :: fn(inout self, x: usize, y: usize, color: Rgb) {
+        if x >= self.width || y >= self.height {
+            return
+        }
+        off := (y * self.width + x) * 3usize
+        self.pixels[off] = color.r
+        self.pixels[off + 1usize] = color.g
+        self.pixels[off + 2usize] = color.b
+    }
+
+    blendPixel :: fn(inout self, x: usize, y: usize, color: Rgb, alpha: u8) {
+        if x >= self.width || y >= self.height {
+            return
+        }
+        off := (y * self.width + x) * 3usize
+        dst := Rgb.new(self.pixels[off], self.pixels[off + 1usize], self.pixels[off + 2usize])
+        out := Rgb.blend(dst, color, alpha)
+        self.pixels[off] = out.r
+        self.pixels[off + 1usize] = out.g
+        self.pixels[off + 2usize] = out.b
+    }
+
+    fillRect :: fn(inout self, x: usize, y: usize, w: usize, h: usize, color: Rgb) {
+        xEnd := if x + w < self.width { x + w } else { self.width }
+        yEnd := if y + h < self.height { y + h } else { self.height }
+        for py in y..yEnd {
+            for px in x..xEnd {
+                self.setPixel(px, py, color)
+            }
+        }
+    }
+
+    blendRect :: fn(inout self, x: usize, y: usize, w: usize, h: usize, color: Rgb, alpha: u8) {
+        xEnd := if x + w < self.width { x + w } else { self.width }
+        yEnd := if y + h < self.height { y + h } else { self.height }
+        for py in y..yEnd {
+            for px in x..xEnd {
+                self.blendPixel(px, py, color, alpha)
+            }
+        }
+    }
+
+    strokeRect :: fn(inout self, x: usize, y: usize, w: usize, h: usize, thickness: usize, color: Rgb) {
+        if w == 0usize || h == 0usize {
+            return
+        }
+        t := if thickness == 0usize { 1usize } else { thickness }
+        self.fillRect(x, y, w, t, color)
+        if h > t {
+            self.fillRect(x, y + h - t, w, t, color)
+        }
+        self.fillRect(x, y, t, h, color)
+        if w > t {
+            self.fillRect(x + w - t, y, t, h, color)
+        }
+    }
+
+    drawChar :: fn(inout self, x: usize, y: usize, ch: char, scale: usize, color: Rgb, bold: bool) {
+        rows := glyphRows(ch)
+        for ry in 0..7usize {
+            mask := rows[ry]
+            for rx in 0..5usize {
+                bit := 1u8 << (4usize - rx).to(u8, .wrap)
+                if (mask & bit) != 0u8 {
+                    px := x + rx * scale
+                    py := y + ry * scale
+                    self.fillRect(px, py, scale, scale, color)
+                    if bold {
+                        self.fillRect(px + 1usize, py, scale, scale, color)
+                    }
+                }
+            }
+        }
+    }
+
+    drawText :: fn(inout self, x: usize, y: usize, maxPx: usize, s: str, scale: usize, color: Rgb, bold: bool) {
+        step := 6usize * scale
+        cursor := 0usize
+        for ch in s.chars() {
+            if cursor + 5usize * scale > maxPx {
+                break
+            }
+            self.drawChar(x + cursor, y, ch, scale, color, bold)
+            cursor += step
+        }
+    }
+
+    /// Fills the entire framebuffer with a smooth-colored Mandelbrot set.
+    drawMandelbrot :: fn(inout self, centerX: f64, centerY: f64, zoom: f64, maxIter: u32) {
+        wf := self.width.to(f64)
+        hf := self.height.to(f64)
+        aspect := wf / hf
+        scaleY := 2.6 / zoom
+        scaleX := scaleY * aspect
+        xMin := centerX - scaleX * 0.5
+        yMin := centerY - scaleY * 0.5
+
+        for py in 0..self.height {
+            ci := yMin + (py.to(f64) / hf) * scaleY
+            for px in 0..self.width {
+                cr := xMin + (px.to(f64) / wf) * scaleX
+                zr := 0.0
+                zi := 0.0
+                iter := 0u32
+                while iter < maxIter {
+                    zr2 := zr * zr
+                    zi2 := zi * zi
+                    if zr2 + zi2 > 4.0 {
+                        break
+                    }
+                    zi = 2.0 * zr * zi + ci
+                    zr = zr2 - zi2 + cr
+                    iter += 1u32
+                }
+                color := if iter == maxIter {
+                    Rgb.new(12u8, 14u8, 22u8)
+                } else {
+                    t := iter.to(f64) / maxIter.to(f64)
+                    // Smooth deep-blue → cyan → magenta → gold escape palette
+                    inv := 1.0 - t
+                    r := (9.0 * inv * t * t * t * 255.0).to(u8, .clamp)
+                    g := (15.0 * inv * inv * t * t * 255.0).to(u8, .clamp)
+                    b := (8.5 * inv * inv * inv * t * 255.0 + 36.0).to(u8, .clamp)
+                    Rgb.new(r, g, b)
+                }
+                self.setPixel(px, py, color)
+            }
+        }
+    }
+
+    /// Writes this framebuffer as a binary `P6` PPM file to [`path`].
+    writePpm :: fn(in self, path: str) -> bool {
+        header := f"P6\n{self.width} {self.height}\n255\n"
+        hBytes := header.asBytes()
+        out := Vec(u8).withCapacity(hBytes.len() + self.pixels.len())
+        for b in hBytes {
+            out.push(b)
+        }
+        for b in self.pixels.asSlice() {
+            out.push(b)
+        }
+        return match write(path, out.asSlice()) {
+            .ok(_) => true,
+            .err(_) => false,
+        }
+    }
+}
+
+// =================================================================================================
+// MARK: PpmRenderer (Implements `ui.Renderer`)
+// =================================================================================================
+
+@private(file)
+toUsize :: fn(v: f32) -> usize {
+    if v <= 0.0 {
+        return 0usize
+    }
+    return v.to(usize)
+}
+
+@private(file)
+paintUiNode :: fn(
+    inout fb: PixelBuffer,
+    in tree: UiTree,
+    idx: usize,
+    cellW: usize,
+    cellH: usize,
+    margin: usize,
+    translucent: bool,
+) {
+    rect := tree.nodes[idx].rect
+    x := margin + toUsize(rect.x) * cellW
+    y := margin + toUsize(rect.y) * cellH
+    w := toUsize(rect.w) * cellW
+    h := toUsize(rect.h) * cellH
+    scale := 2usize
+    textOffY := if cellH > 14usize { (cellH - 14usize) / 2usize } else { 0usize }
+
+    match tree.nodes[idx].kind {
+        .vstack | .hstack => {
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                paintUiNode(&fb, tree, c, cellW, cellH, margin, translucent)
+                cur = tree.nodes[c].nextSibling
+            }
+        },
+        .panel => {
+            accent := toRgb(tree.nodes[idx].accent)
+            if translucent {
+                fb.blendRect(x, y, w, h, PANEL_BG, 215u8)
+            } else {
+                fb.fillRect(x, y, w, h, PANEL_BG)
+            }
+            fb.strokeRect(x, y, w, h, 2usize, accent)
+            title := tree.nodes[idx].label.view()
+            if title.len() > 0usize && w > 24usize {
+                titleW := title.len() * 6usize * scale + 16usize
+                pillW := if titleW + 24usize < w { titleW } else { w - 24usize }
+                fb.fillRect(x + 12usize, y, pillW, 18usize, BG_COLOR)
+                fb.drawText(x + 20usize, y + 2usize, pillW - 8usize, title, scale, accent, true)
+            }
+            cur := tree.nodes[idx].firstChild
+            while cur is .some(c) {
+                paintUiNode(&fb, tree, c, cellW, cellH, margin, translucent)
+                cur = tree.nodes[c].nextSibling
+            }
+        },
+        .text => {
+            st := tree.nodes[idx].style
+            fg := if st.dim { DIM_TEXT } else { toRgb(st.fg) }
+            fb.drawText(x, y + textOffY, w, tree.nodes[idx].label.view(), scale, fg, st.bold)
+        },
+        .badge => {
+            tag := tree.nodes[idx].label.view()
+            val := tree.nodes[idx].secondary.view()
+            accent := toRgb(tree.nodes[idx].accent)
+            pillW := (tag.len() + 2usize) * 6usize * scale
+            pillH := if cellH >= 4usize { cellH - 4usize } else { cellH }
+            fb.fillRect(x, y + 2usize, pillW, pillH, accent)
+            fb.drawText(x + 6usize * scale, y + textOffY, pillW, tag, scale, Rgb.new(17u8, 19u8, 28u8), true)
+            valX := x + pillW + 10usize
+            if valX < x + w {
+                fb.drawText(valX, y + textOffY, (x + w) - valX, val, scale, toRgb(.white), false)
+            }
+        },
+        .progress => {
+            lbl := tree.nodes[idx].label.view()
+            ratio := tree.nodes[idx].ratio
+            accent := toRgb(tree.nodes[idx].accent)
+            labelPx := (lbl.len() + 1usize) * 6usize * scale
+            fb.drawText(x, y + textOffY, w, lbl, scale, toRgb(.white), true)
+            pctPx := 5usize * 6usize * scale
+            if w > labelPx + pctPx + 20usize {
+                barX := x + labelPx + 6usize
+                barW := w - labelPx - pctPx - 12usize
+                barH := 12usize
+                barY := y + (cellH - barH) / 2usize
+                fb.fillRect(barX, barY, barW, barH, TRACK_BG)
+                filled := (ratio * barW.to(f32)).to(usize)
+                if filled > 0usize {
+                    fb.fillRect(barX, barY, if filled <= barW { filled } else { barW }, barH, accent)
+                }
+                pct := (ratio * 100.0).to(usize)
+                pctText := f"{pct}%"
+                fb.drawText(barX + barW + 8usize, y + textOffY, pctPx, pctText.view(), scale, accent, true)
+            }
+        },
+        .divider => {
+            accent := toRgb(tree.nodes[idx].accent)
+            midY := y + cellH / 2usize
+            fb.fillRect(x, midY, w, 2usize, accent)
+            title := tree.nodes[idx].label.view()
+            if title.len() > 0usize && w > 40usize {
+                titleW := title.len() * 6usize * scale + 16usize
+                fb.fillRect(x + 16usize, y + 2usize, titleW, cellH - 4usize, BG_COLOR)
+                fb.drawText(x + 24usize, y + textOffY, titleW - 8usize, title, scale, accent, true)
+            }
+        },
+        .spacer => {},
+    }
+}
+
+/// Image renderer implementing [`Renderer`] that writes a binary `P6` PPM image file.
+PpmRenderer :: struct {
+    path: String,
+    cellW: usize,
+    cellH: usize,
+    margin: usize,
+    mandelbrotBg: bool,
+    wroteOk: bool,
+}
+
+extend PpmRenderer {
+    new :: fn(
+        path: str,
+        cellW: usize = 12usize,
+        cellH: usize = 24usize,
+        margin: usize = 24usize,
+        mandelbrotBg: bool = false,
+    ) -> PpmRenderer = .{
+        path = String.from(path),
+        cellW = cellW,
+        cellH = cellH,
+        margin = margin,
+        mandelbrotBg = mandelbrotBg,
+        wroteOk = false,
+    }
+}
+
+extend PpmRenderer: Renderer {
+    render :: fn(inout self, in tree: UiTree, viewport: Rect) {
+        cols := toUsize(viewport.w)
+        rows := toUsize(viewport.h)
+        if cols == 0usize || rows == 0usize {
+            return
+        }
+        imgW := cols * self.cellW + self.margin * 2usize
+        imgH := rows * self.cellH + self.margin * 2usize
+        fb := PixelBuffer.new(imgW, imgH, BG_COLOR)
+        if self.mandelbrotBg {
+            fb.drawMandelbrot(-0.55, 0.0, 1.05, 96u32)
+        }
+        if tree.root is .some(r) {
+            paintUiNode(&fb, tree, r, self.cellW, self.cellH, self.margin, self.mandelbrotBg)
+        }
+        self.wroteOk = fb.writePpm(self.path.view())
+        if self.wroteOk {
+            msg := f"wrote PPM image ({imgW}x{imgH}) -> {self.path.view()}"
+            println(msg.view())
+        } else {
+            msg := f"error: failed to write PPM image to {self.path.view()}"
+            println(msg.view())
+        }
+    }
+}
+
+/// Renders one frame of a reactive `UiSession` UI directly to a PPM image file using [`PpmRenderer`].
+renderPpm :: fn(
+    inout session: UiSession,
+    in state: $S,
+    buildUi: inout fn(in S),
+    path: str = "ui_frame.ppm",
+    width: f32 = 76.0,
+    height: f32 = 18.0,
+    mandelbrotBg: bool = false,
+) {
+    renderer := PpmRenderer.new(path, mandelbrotBg = mandelbrotBg)
+    composeAndRender(&session, &renderer, Rect.new(0.0, 0.0, width, height), { buildUi(state) })
+}
+
+/// Renders a standalone smooth-shaded Mandelbrot set directly to a binary `P6` PPM file.
+renderMandelbrotPpm :: fn(
+    path: str = "mandelbrot.ppm",
+    width: usize = 800usize,
+    height: usize = 600usize,
+    centerX: f64 = -0.55,
+    centerY: f64 = 0.0,
+    zoom: f64 = 1.0,
+    maxIter: u32 = 128u32,
+) {
+    fb := PixelBuffer.new(width, height, BG_COLOR)
+    fb.drawMandelbrot(centerX, centerY, zoom, maxIter)
+    if fb.writePpm(path) {
+        msg := f"wrote Mandelbrot PPM ({width}x{height}, maxIter={maxIter}) -> {path}"
+        println(msg.view())
+    } else {
+        msg := f"error: failed to write Mandelbrot PPM to {path}"
+        println(msg.view())
+    }
+}

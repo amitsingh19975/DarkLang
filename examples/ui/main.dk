@@ -1,13 +1,16 @@
-//! Reactive Emitter + Signals UI demo (renderer-agnostic components + TuiRenderer).
+//! Reactive Emitter + Signals UI demo (renderer-agnostic components + pluggable `TuiRenderer` / `PpmRenderer`).
 //!
 //! Highlights:
 //! - `UiSession` lives in `context.user` (`Ptr(UiSession)`) — zero bloat in `std.context.Context`
 //! - Per-frame `UiTree` + strings + render canvas live inside `tempScope` (O(1) rewind per frame)
 //! - Fine-grained `Signal(T)` triggers recomposition only when state changes
-//! - Components emit pure `f32` layout nodes; `TuiRenderer` implements `Renderer` on top of `std.term`
+//! - Components emit pure `f32` layout nodes; swap `TuiRenderer` (`std.term`) or `PpmRenderer` (RGB24 PPM) via `Renderer`
 //!
 //! Run with:
-//!   cd examples/ui && dark run
+//!   dark run ./examples/ui                                # interactive TUI (`[p]` snapshots to `ui_frame.ppm`)
+//!   dark run ./examples/ui -- --ppm ui_frame.ppm          # render UI dashboard directly to a PPM image
+//!   dark run ./examples/ui -- --ppm-mandelbrot hud.ppm    # render UI HUD overlaid on a Mandelbrot set
+//!   dark run ./examples/ui -- --mandelbrot mandelbrot.ppm # render a standalone 800x600 Mandelbrot set PPM
 
 use std.allocator.{ dropDefaultTempAllocator }
 use .ui.{
@@ -24,6 +27,7 @@ use .ui.{
     spacer,
 }
 use .tui_renderer.{ TuiEvent, runTui }
+use .ppm_renderer.{ renderPpm, renderMandelbrotPpm }
 
 AppState :: struct {
     count: Signal(i64),
@@ -32,7 +36,47 @@ AppState :: struct {
     paused: Signal(bool),
 }
 
-main :: fn() {
+buildDashboard :: fn(in s: AppState, backendName: str) {
+    c := s.count.get()
+    cpuVal := s.cpu.get()
+    memVal := s.mem.get()
+    isPaused := s.paused.get()
+
+    vstack(gap = 1.0) {
+        panel(title = "Dark UI  •  Emitter + Signals + context.user + tempScope", accent = .cyan) {
+            text("Renderer-agnostic f32 layout tree; zero bloat in std.context.Context", bold = true)
+            if isPaused {
+                text("PAUSED  •  Press [Space] resume, [+/-] counter, [p] PPM, [q] quit", fg = .yellow)
+            } else {
+                text("LIVE    •  Press [+/-] counter, [Space] pause, [p] PPM, [q] quit", dim = true)
+            }
+        }
+
+        hstack(gap = 2.0) {
+            panel(title = "Reactive Signals", accent = .green, flex = 1.0) {
+                counterMsg := f"counter = {c}"
+                badge("SIGNAL", counterMsg.view(), accent = .green)
+                badge("FRAME ", "tempScope rewound in O(1)", accent = .cyan)
+                text("Only dirty frames recompose", dim = true)
+            }
+
+            panel(title = "Telemetry (f32)", accent = .magenta, flex = 1.0) {
+                progressBar("CPU", cpuVal, accent = .cyan)
+                progressBar("MEM", memVal, accent = .yellow)
+                progressBar("TMP", 0.12f32, accent = .green)
+            }
+        }
+
+        divider(title = "Pluggable Renderer", accent = .brightBlack)
+        hstack(gap = 1.0) {
+            badge("BACKEND", backendName, accent = .yellow)
+            spacer()
+            text("Swap TUI / PPM / Metal via `Renderer`", dim = true)
+        }
+    }
+}
+
+main :: fn(args: []str) {
     session := UiSession.new()
 
     // Create reactive signals bound to `session` via `context.user`
@@ -45,48 +89,69 @@ main :: fn() {
         }
     }
 
+    mode := "tui"
+    outPath := ""
+    i := 1usize
+    while i < args.len() {
+        arg := args[i]
+        if arg == "--ppm" {
+            mode = "ppm"
+            if i + 1usize < args.len() {
+                outPath = args[i + 1usize]
+                i += 1usize
+            }
+        } else if arg == "--ppm-mandelbrot" {
+            mode = "ppm-mandelbrot"
+            if i + 1usize < args.len() {
+                outPath = args[i + 1usize]
+                i += 1usize
+            }
+        } else if arg == "--mandelbrot" {
+            mode = "mandelbrot"
+            if i + 1usize < args.len() {
+                outPath = args[i + 1usize]
+                i += 1usize
+            }
+        }
+        i += 1usize
+    }
+
+    if mode == "ppm" {
+        target := if outPath.len() > 0usize { outPath } else { "ui_frame.ppm" }
+        renderPpm(
+            &session,
+            state,
+            buildUi = { |s| buildDashboard(s, "PpmRenderer (RGB24 PPM)") },
+            path = target,
+        )
+        dropDefaultTempAllocator()
+        return
+    }
+
+    if mode == "ppm-mandelbrot" {
+        target := if outPath.len() > 0usize { outPath } else { "ui_mandelbrot.ppm" }
+        renderPpm(
+            &session,
+            state,
+            buildUi = { |s| buildDashboard(s, "PpmRenderer + Mandelbrot") },
+            path = target,
+            mandelbrotBg = true,
+        )
+        dropDefaultTempAllocator()
+        return
+    }
+
+    if mode == "mandelbrot" {
+        target := if outPath.len() > 0usize { outPath } else { "mandelbrot.ppm" }
+        renderMandelbrotPpm(path = target)
+        dropDefaultTempAllocator()
+        return
+    }
+
     runTui(
         &session,
         &state,
-        buildUi = { |s|
-            c := s.count.get()
-            cpuVal := s.cpu.get()
-            memVal := s.mem.get()
-            isPaused := s.paused.get()
-
-            vstack(gap = 1.0) {
-                panel(title = "Dark UI  •  Emitter + Signals + context.user + tempScope", accent = .cyan) {
-                    text("Renderer-agnostic f32 layout tree; zero bloat in std.context.Context", bold = true)
-                    if isPaused {
-                        text("PAUSED  •  Press [Space] to resume, [+/-] counter, [q] quit", fg = .yellow)
-                    } else {
-                        text("LIVE    •  Press [+/-] counter, [Space] pause, [q] quit", dim = true)
-                    }
-                }
-
-                hstack(gap = 2.0) {
-                    panel(title = "Reactive Signals", accent = .green, flex = 1.0) {
-                        counterMsg := f"counter = {c}"
-                        badge("SIGNAL", counterMsg.view(), accent = .green)
-                        badge("FRAME ", "tempScope rewound in O(1)", accent = .cyan)
-                        text("Only dirty frames recompose", dim = true)
-                    }
-
-                    panel(title = "Telemetry (f32)", accent = .magenta, flex = 1.0) {
-                        progressBar("CPU", cpuVal, accent = .cyan)
-                        progressBar("MEM", memVal, accent = .yellow)
-                        progressBar("TMP", 0.12f32, accent = .green)
-                    }
-                }
-
-                divider(title = "Pluggable Renderer", accent = .brightBlack)
-                hstack(gap = 1.0) {
-                    badge("BACKEND", "TuiRenderer (std.term)", accent = .yellow)
-                    spacer()
-                    text("Swap Metal / WebGPU via `Renderer`", dim = true)
-                }
-            }
-        },
+        buildUi = { |s| buildDashboard(s, "TuiRenderer (std.term)") },
         onEvent = { |s, ev|
             match ev {
                 .key(k) => match k {
@@ -99,6 +164,15 @@ main :: fn() {
                     },
                     .char(' ') => {
                         s.paused.set(!s.paused.get())
+                    },
+                    .char('p') | .char('P') => {
+                        snap := UiSession.new()
+                        renderPpm(
+                            &snap,
+                            s,
+                            buildUi = { |st| buildDashboard(st, "PpmRenderer (Snapshot)") },
+                            path = "ui_frame.ppm",
+                        )
                     },
                     _ => {},
                 },

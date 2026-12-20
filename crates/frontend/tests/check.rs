@@ -3214,3 +3214,43 @@ bad :: fn() {
         "expected needs-type diagnostic when return type is unannotated:\n{err_rep}"
     );
 }
+
+#[test]
+fn suffixed_literal_patterns_check() {
+    let ok_src = r#"
+use std.core.base
+
+classifyByte :: fn(b: u8) -> i32 = match b {
+    0u8 => 0,
+    1u8..=10u8 => 1,
+    32u8 => 2,
+    _ => 3,
+}
+
+classifySigned :: fn(x: i8) -> i32 = match x {
+    -10i8 ..= -1i8 => -1,
+    0i8 => 0,
+    1i8 => 1,
+    _ => 2,
+}
+
+classifyFloat :: fn(x: f32) -> i32 = match x {
+    -1.5f32 => -1,
+    0.0f32 => 0,
+    _ => 1,
+}
+"#;
+    let rep = check_with_core(&[("suffixed_pat.dk", ok_src)]);
+    assert!(rep.is_empty(), "unexpected diagnostics for suffixed literal patterns:\n{rep}");
+
+    let err_src = r#"
+use std.core.base
+
+bad :: fn(b: u8) -> i32 = match b {
+    32u16 => 1,
+    _ => 0,
+}
+"#;
+    let err_rep = check_with_core(&[("suffixed_pat_err.dk", err_src)]);
+    assert!(!err_rep.is_empty(), "expected mismatch diagnostic for 32u16 against u8");
+}

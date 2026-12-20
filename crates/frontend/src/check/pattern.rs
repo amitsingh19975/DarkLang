@@ -167,16 +167,83 @@ impl<'a> Checker<'a> {
                 _ => false,
             }),
             K::Real => Ok(matches!(self.s.types.get(ty), Type::Float { lanes: 1, scalable: false, .. })),
-            K::Prefix => match self.negative_literal_val(lit) {
-                Some(Val::Int(i)) => Ok(self.literal_fits(i, ty) == Some(true)),
-                Some(Val::BigInt(b)) => Ok(self.big_literal_fits(b, ty) == Some(true)),
-                _ if t.nodes(lit).next().is_some_and(|op| t.kind(op) == K::Real)
-                    && t.token(lit).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.minus) =>
-                {
-                    Ok(matches!(self.s.types.get(ty), Type::Float { lanes: 1, scalable: false, .. }))
+            K::Suffixed => {
+                let inner = t.child(lit, 0);
+                let name = t.child(lit, 1);
+                match self.resolve_suffix_target(name)? {
+                    super::SuffixTarget::Type(suffix_ty) => {
+                        if suffix_ty != ty {
+                            return Ok(false);
+                        }
+                        let ok = self.pat_value_fits(pat, inner, ty)?;
+                        if ok {
+                            self.side.set(lit, NodeState::Done, Some(ty));
+                        }
+                        Ok(ok)
+                    }
+                    super::SuffixTarget::Fns(_) | super::SuffixTarget::Unknown => {
+                        Err(self.unchecked(pat, "this pattern"))
+                    }
                 }
-                _ => Err(self.unchecked(pat, "this pattern")),
-            },
+            }
+            K::Prefix => {
+                if t.token(lit).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.minus)
+                    && let Some(suffixed) = t.nodes(lit).next()
+                    && t.kind(suffixed) == K::Suffixed
+                    && t.kind(t.child(suffixed, 0)) == K::Int
+                {
+                    let int_node = t.child(suffixed, 0);
+                    let name = t.child(suffixed, 1);
+                    match self.resolve_suffix_target(name)? {
+                        super::SuffixTarget::Type(suffix_ty) if suffix_ty != ty => return Ok(false),
+                        super::SuffixTarget::Type(_) => {
+                            let at = t.token(int_node).expect("an integer literal's token");
+                            let ok = match self
+                                .tokens
+                                .value_store
+                                .get_int(&self.tokens.get_int_literal(at))
+                                .to_i128()
+                                .and_then(i128::checked_neg)
+                            {
+                                Some(v) => self.literal_fits(v, ty) == Some(true),
+                                None => self.big_literal_fits(lit, ty) == Some(true),
+                            };
+                            if ok {
+                                self.side.set(suffixed, NodeState::Done, Some(ty));
+                            }
+                            return Ok(ok);
+                        }
+                        super::SuffixTarget::Fns(_) | super::SuffixTarget::Unknown => {
+                            return Err(self.unchecked(pat, "this pattern"));
+                        }
+                    }
+                }
+                match self.negative_literal_val(lit) {
+                    Some(Val::Int(i)) => Ok(self.literal_fits(i, ty) == Some(true)),
+                    Some(Val::BigInt(b)) => Ok(self.big_literal_fits(b, ty) == Some(true)),
+                    _ if t.nodes(lit).next().is_some_and(|op| {
+                        let inner = if t.kind(op) == K::Suffixed { t.child(op, 0) } else { op };
+                        t.kind(inner) == K::Real
+                    }) && t
+                        .token(lit)
+                        .is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.minus) =>
+                    {
+                        if let Some(op) = t.nodes(lit).next()
+                            && t.kind(op) == K::Suffixed
+                        {
+                            match self.resolve_suffix_target(t.child(op, 1))? {
+                                super::SuffixTarget::Type(suffix_ty) if suffix_ty != ty => return Ok(false),
+                                super::SuffixTarget::Type(_) => {}
+                                super::SuffixTarget::Fns(_) | super::SuffixTarget::Unknown => {
+                                    return Err(self.unchecked(pat, "this pattern"));
+                                }
+                            }
+                        }
+                        Ok(matches!(self.s.types.get(ty), Type::Float { lanes: 1, scalable: false, .. }))
+                    }
+                    _ => Err(self.unchecked(pat, "this pattern")),
+                }
+            }
             K::Char => {
                 let at = t.token(lit).expect("a char literal's token");
                 let ch = self.tokens.get_char_literal(at);
@@ -218,7 +285,7 @@ impl<'a> Checker<'a> {
                     while t.kind(n) == K::Paren {
                         n = t.child(n, 0);
                     }
-                    matches!(t.kind(n), K::Int | K::Real | K::Prefix | K::Char | K::Name)
+                    matches!(t.kind(n), K::Int | K::Real | K::Suffixed | K::Prefix | K::Char | K::Name)
                 };
                 if !is_range_bound(lo) || !is_range_bound(hi) {
                     return Err(self.unchecked(pat, "this range pattern"));
