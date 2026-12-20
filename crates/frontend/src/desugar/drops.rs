@@ -530,6 +530,7 @@ impl<'a> DropPass<'a> {
             | Kind::SliceFromArray { array: None, .. }
             | Kind::Is { .. }
             | Kind::Compare { .. }
+            | Kind::GenOp { .. }
             | Kind::Not(_)
             | Kind::KeyPathOffset(_)
             | Kind::KeyPathInfo(_)
@@ -957,6 +958,7 @@ impl<'a> DropPass<'a> {
             }
             Kind::ArrayIndex { base: a, index: b }
             | Kind::Compare { a, b, .. }
+            | Kind::GenOp { lhs: a, rhs: b, .. }
             | Kind::TypeCmp { lhs: a, rhs: b, .. }
             | Kind::KeyPathGet { base: a, kp: b } => {
                 self.collect_uses_and_moves(*a, uses, moves, has_cf);
@@ -1414,6 +1416,13 @@ impl<'a> DropPass<'a> {
                 let b2 = self.process_subexpr(b, keep_live);
                 if a2 != a || b2 != b {
                     self.body.nodes[id.0 as usize].kind = Kind::Compare { op, a: a2, b: b2 };
+                }
+            }
+            Kind::GenOp { op, lhs, rhs } => {
+                let l2 = self.process_subexpr(lhs, keep_live);
+                let r2 = self.process_subexpr(rhs, keep_live);
+                if l2 != lhs || r2 != rhs {
+                    self.body.nodes[id.0 as usize].kind = Kind::GenOp { op, lhs: l2, rhs: r2 };
                 }
             }
             Kind::Assert { cond, msg, loc, labels } => {

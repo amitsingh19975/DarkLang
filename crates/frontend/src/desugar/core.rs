@@ -440,6 +440,30 @@ impl CtBuiltinOp {
     }
 }
 
+/// A binary arithmetic/bitwise/comparison operator on a generic `Type::Param`, lowered to DIL's
+/// `gen` dialect (`gen.add`, `gen.lt`, etc.) when the enclosing function is lowered generically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenOp {
+    Add,
+    Sub,
+    Mul,
+    /// `+` (overflow-checked on integers, exact `gen.add` on floats).
+    CheckedAdd,
+    /// `-` (overflow-checked on integers, exact `gen.sub` on floats).
+    CheckedSub,
+    /// `*` (overflow-checked on integers, exact `gen.mul` on floats).
+    CheckedMul,
+    And,
+    Or,
+    Xor,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
 #[derive(Clone, Debug)]
 pub enum Kind {
     /// `()`: no run-time value.
@@ -502,6 +526,8 @@ pub enum Kind {
     Payload { value: CoreId, index: u32, field: u32 },
     /// `a == b`, `a <= b`, `a >= b` of integers or `bool`s (a pattern's literal or range).
     Compare { op: Cmp, a: CoreId, b: CoreId },
+    /// Deferred operator on a generic `Type::Param` lowered to DIL's `gen` dialect.
+    GenOp { op: GenOp, lhs: CoreId, rhs: CoreId },
     Not(CoreId),
     /// A key path lowered to its runtime `usize` byte offset (or variant index for `CasePath`).
     KeyPathOffset(Box<CtKeyPath>),

@@ -1235,6 +1235,55 @@ impl<'a> Desugarer<'a> {
             _ => false,
         };
         if !compound {
+            // In a generic template body (not an instance), an operator on an open `Type::Param`
+            // (whether deferred with `Resolution::None` or resolved to a generic `fn.op` in stdlib)
+            // emits `Kind::GenOp` so eligible generic functions lower directly to DIL's `gen` dialect.
+            if operands.len() == 2
+                && self.s.entities.instance_of(self.me).is_none()
+                && self.h.has_generic_params
+                && let Some(op_id) = id
+                && let Ok(raw_l) = self.ty(operands[0])
+                && let Ok(raw_r) = self.ty(operands[1])
+                && (matches!(self.s.types.get(raw_l), Type::Param { owner, .. } if *owner == self.me)
+                    || matches!(self.s.types.get(raw_r), Type::Param { owner, .. } if *owner == self.me))
+            {
+                use super::core::GenOp;
+                let op_text = self.s.stores.identifiers().get(op_id);
+                let gen_op = match op_text {
+                    "+%" => Some((GenOp::Add, false)),
+                    "-%" => Some((GenOp::Sub, false)),
+                    "*%" => Some((GenOp::Mul, false)),
+                    "+" => Some((GenOp::CheckedAdd, false)),
+                    "-" => Some((GenOp::CheckedSub, false)),
+                    "*" => Some((GenOp::CheckedMul, false)),
+                    "&" => Some((GenOp::And, false)),
+                    "|" => Some((GenOp::Or, false)),
+                    "^" => Some((GenOp::Xor, false)),
+                    "==" => Some((GenOp::Eq, true)),
+                    "!=" => Some((GenOp::Ne, true)),
+                    "<" => Some((GenOp::Lt, true)),
+                    "<=" => Some((GenOp::Le, true)),
+                    ">" => Some((GenOp::Gt, true)),
+                    ">=" => Some((GenOp::Ge, true)),
+                    _ => None,
+                };
+                if let Some((op, is_cmp)) = gen_op {
+                    let lhs = self.expr(operands[0])?;
+                    let rhs = self.expr(operands[1])?;
+                    let lhs_ty = self.ty_of(lhs);
+                    let rhs_ty = self.ty_of(rhs);
+                    if lhs_ty == rhs_ty
+                        && matches!(self.s.types.get(lhs_ty), Type::Param { owner, .. } if *owner == self.me)
+                    {
+                        let res_ty = if is_cmp {
+                            self.s.types.intern(Type::Int { bits: 1, lanes: 1, signed: false, scalable: false })
+                        } else {
+                            lhs_ty
+                        };
+                        return Ok(self.node(Kind::GenOp { op, lhs, rhs }, res_ty, n));
+                    }
+                }
+            }
             return self.call_resolved(n, n, &operands);
         }
         let mut place = if self.in_reduce

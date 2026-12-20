@@ -137,3 +137,121 @@ main :: fn() -> i64 {
     let val = run_vm(&prog).unwrap_or_else(|e| panic!("VM failed: {e}"));
     assert_eq!(val, Value::Int(307));
 }
+
+#[test]
+fn generic_to_generic_calls_and_gen_dialect_ops_lower_once() {
+    let src = r#"
+use std.core.mem.{ sizeOf }
+
+id :: fn(x: $T) -> T = x
+outerId :: fn(x: $T) -> T = id(x)
+
+sizeOnly :: fn($T: type) -> usize = sizeOf(T)
+outerSize :: fn($T: type) -> usize = sizeOnly(T)
+
+addWrap :: fn(a: $T, b: T) -> T = a +% b
+bitXor :: fn(a: $T, b: T) -> T = a ^ b
+minVal :: fn(a: $T, b: T) -> T = if a < b { a } else { b }
+poly :: fn(x: $T, a: T, b: T) -> T = a * x * x + b
+
+main :: fn() -> i64 {
+    x := outerId(10i64)
+    y := outerId(2.5f64)
+    sz := outerSize(i64)
+    w1 := addWrap(20i64, 5i64)
+    w2 := addWrap(250u8, 10u8)
+    bx := bitXor(15i64, 6i64)
+    m1 := minVal(30i64, 12i64)
+    m2 := minVal(4.5f64, 1.5f64)
+    pf := poly(2.0f64, 3.0f64, 1.0f64)
+    pi := poly(2i64, 3i64, 1i64)
+    fbonus: i64 = if y > 2.0 && m2 < 2.0 && pf > 12.5 { 1 } else { 0 }
+    // 10 + 8 + 25 + 4 + 9 + 12 + 13 + 1 = 82
+    return x + sz.to(i64, .wrap) + w1 + w2.to(i64, .wrap) + bx + m1 + pi + fbonus
+}
+"#;
+    let (mut prog, ir) = lower_program(src).unwrap_or_else(|e| panic!("{e}"));
+
+    // Generic-to-generic calls and generic arithmetic/comparison/bitwise ops all lower once via `gen` dialect.
+    assert!(ir.contains("gen.add"), "expected `gen.add` in IR:\n{ir}");
+    assert!(ir.contains("gen.xor"), "expected `gen.xor` in IR:\n{ir}");
+    assert!(ir.contains("gen.lt"), "expected `gen.lt` in IR:\n{ir}");
+    assert!(ir.contains("gen.mul"), "expected `gen.mul` in IR:\n{ir}");
+    let outer_defs: Vec<&str> = ir.lines().filter(|l| l.contains("func.func") && l.contains("@\"outerId$")).collect();
+    assert_eq!(outer_defs.len(), 1, "expected 1 generic `outerId`:\n{ir}");
+    let add_defs: Vec<&str> = ir.lines().filter(|l| l.contains("func.func") && l.contains("@\"addWrap$")).collect();
+    assert_eq!(add_defs.len(), 1, "expected 1 generic `addWrap`:\n{ir}");
+    let min_defs: Vec<&str> = ir.lines().filter(|l| l.contains("func.func") && l.contains("@\"minVal$")).collect();
+    assert_eq!(min_defs.len(), 1, "expected 1 generic `minVal`:\n{ir}");
+
+    // Full DIL verify + specialize pipeline passes cleanly.
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(
+        "verify-structure, verify-types, ownership, specialize, ownership-instances, verify-dialects",
+        &registry,
+    )
+    .expect("valid pipeline");
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    manager
+        .run(&prog.built.ctx, &mut prog.built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("DIL specialize pipeline failed:\n{}", capture.take()));
+
+    let val = run_vm(&prog).unwrap_or_else(|e| panic!("VM failed: {e}"));
+    assert_eq!(val, Value::Int(82));
+}
+
+#[test]
+fn generic_struct_extension_methods_lower_once_via_gen_dialect() {
+    let src = r#"
+Pair :: struct($A: type, $B: type) {
+    a: A,
+    b: B,
+}
+
+extend Pair($A, $B) {
+    first :: fn(self) -> A = self.a
+    second :: fn(self) -> B = self.b
+    flipped :: fn(self) -> Pair(B, A) = Pair(B, A).{ a = self.b, b = self.a }
+}
+
+main :: fn() -> i64 {
+    p1 := Pair(i64, bool).{ a = 40i64, b = true }
+    p2 := Pair(f64, i64).{ a = 3.5f64, b = 2i64 }
+    f1 := p1.first()
+    s2 := p2.second()
+    fl := p1.flipped()
+    bonus: i64 = if fl.first() && p2.first() > 3.0 { 1 } else { 0 }
+    return f1 + s2 + fl.second() + bonus
+}
+"#;
+    let (mut prog, ir) = lower_program(src).unwrap_or_else(|e| panic!("{e}"));
+
+    let first_defs: Vec<&str> = ir.lines().filter(|l| l.contains("func.func") && l.contains("@\"first$")).collect();
+    assert_eq!(first_defs.len(), 1, "expected 1 generic DIL `first` method:\n{ir}");
+    assert!(ir.contains("!gen.t<0"), "expected `!gen.t<0` in generic extension IR:\n{ir}");
+
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(
+        "verify-structure, verify-types, ownership, specialize, ownership-instances, verify-dialects",
+        &registry,
+    )
+    .expect("valid pipeline");
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    manager
+        .run(&prog.built.ctx, &mut prog.built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("DIL specialize pipeline failed:\n{}", capture.take()));
+
+    // 40 + 2 + 40 + 1 = 83
+    let val = run_vm(&prog).unwrap_or_else(|e| panic!("VM failed: {e}"));
+    assert_eq!(val, Value::Int(83));
+}

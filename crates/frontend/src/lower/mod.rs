@@ -1712,7 +1712,6 @@ impl Lowerer {
             && inst.binders.is_empty()
             && inst.const_binders.is_empty()
             && inst.ext.is_empty()
-            && h.has_generic_params
         {
             generic::generic_param_map(s, inst.f, h)
         } else {
@@ -1721,9 +1720,10 @@ impl Lowerer {
         if let Some(ref gmap) = dil_generic_map {
             let ctx = s.vm.context();
             for gp in gmap {
-                let var = dark_lang_dil::parser::ir::types::GenericVar::of_trait(ctx, gp.dil_pos, "type");
+                let constraint = generic::dil_constraint_for(s, core, inst.f, gp.dark_index);
+                let var = dark_lang_dil::parser::ir::types::GenericVar::of_trait(ctx, gp.dil_pos, constraint);
                 let ty = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Generic(var)));
-                fx.dil_generic_params.push((gp.dark_index, ty));
+                fx.dil_generic_params.push((gp.owner, gp.dark_index, ty));
             }
             self.has_dil_generics = true;
         }
@@ -1898,7 +1898,8 @@ impl Lowerer {
                     .get(gp.dark_index as usize)
                     .map(|p| ids.get(p.name))
                     .unwrap_or("T");
-                f.generic(pname, "type");
+                let constraint = generic::dil_constraint_for(s, core, inst.f, gp.dark_index);
+                f.generic(pname, constraint);
             }
         }
         f.args(&args).returns(&returns);
@@ -2653,8 +2654,8 @@ pub(super) struct FnCx<'a> {
     pub(super) in_generator_step: bool,
     /// True when lowering for the comptime DIL VM (`Lowerer::reuse == true`).
     pub(super) comptime_vm: bool,
-    /// Active DIL `!gen.t<pos: type>` parameters when lowering a generic template once (`(dark_param_index, dil_ty)`).
-    pub(super) dil_generic_params: smallvec::SmallVec<[(u16, Ty); 4]>,
+    /// Active DIL `!gen.t<pos: bound>` parameters when lowering a generic template once (`(owner, dark_param_index, dil_ty)`).
+    pub(super) dil_generic_params: smallvec::SmallVec<[(EntityId, u16, Ty); 4]>,
     /// Per-parameter by-ptr flags when lowering a [`ClosureBody`] (`param 0 = %env` is `false`).
     pub(super) closure_param_by_ptr: Option<smallvec::SmallVec<[bool; 4]>>,
     /// The body without its sugar: what is lowered.

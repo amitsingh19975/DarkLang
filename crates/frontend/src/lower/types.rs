@@ -108,7 +108,10 @@ impl<'a> FnCx<'a> {
             Type::Dependent { owner, .. } if *owner == self.me => self.solve(ty, self.h.params.len())?,
             _ => self.concrete(ty),
         };
-        if self.is_dil_generic() && super::generic::contains_owner_param(self.s, ty, self.me) {
+        if self.is_dil_generic()
+            && let Some(&(owner, _, _)) = self.dil_generic_params.first()
+            && super::generic::contains_owner_param(self.s, ty, owner)
+        {
             return self.ir_generic(lw, n, ty);
         }
         if let Some(&cached) = lw.ir_types.get(&ty) {
@@ -155,14 +158,18 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    /// Lowers a type mentioning `self.me`'s `Type::Param` into DIL's `gen` dialect (`!gen.t<pos>`,
-    /// generic structs/tuples, generic arrays). Never cached in `lw.ir_types` because `!gen.t<pos>`
-    /// positions are scoped to the enclosing generic function.
+    /// Lowers a type mentioning active DIL-generic `Type::Param`s into DIL's `gen` dialect
+    /// (`!gen.t<pos>`, generic structs/tuples, generic arrays). Never cached in `lw.ir_types`
+    /// because `!gen.t<pos>` positions are scoped to the enclosing generic function.
     fn ir_generic(&self, lw: &mut Lowerer, n: NodeId, ty: TypeId) -> Result<Option<Ty>, String> {
         use dark_lang_dil::parser::ir::types::{Dim, Field, StructLayout, Type as DilType};
         match self.s.types.get(ty).clone() {
-            Type::Param { owner, index } if owner == self.me => {
-                if let Some(&(_, dil_ty)) = self.dil_generic_params.iter().find(|&&(idx, _)| idx == index) {
+            Type::Param { owner, index } => {
+                if let Some(&(_, _, dil_ty)) = self
+                    .dil_generic_params
+                    .iter()
+                    .find(|&&(o, idx, _)| o == owner && idx == index)
+                {
                     return Ok(Some(dil_ty));
                 }
                 Err(self.not_yet(n, "unbound generic parameter in DIL generic lowering"))
@@ -183,6 +190,37 @@ impl<'a> FnCx<'a> {
                 Ok(Some(Ty::from_ir(ctx.intern_type(DilType::Struct {
                     fields: fields.into(),
                     layout: StructLayout::empty(),
+                }))))
+            }
+            Type::Nominal { entity, args } => {
+                let Some(crate::types::header::Header::Record(rh)) = self.s.entities.header(entity) else {
+                    return Err(self.not_yet(n, "a generic nominal type that needs its instance checked"));
+                };
+                let ctx = self.s.vm.context();
+                let ids = self.s.stores.identifiers();
+                let mut fields = Vec::with_capacity(rh.fields.len());
+                for fld in &rh.fields {
+                    if fld.compile_time {
+                        continue;
+                    }
+                    let fty = crate::types::subst::subst(self.s, fld.ty, entity, &args);
+                    let Some(ft) = self.ir(lw, n, fty)? else {
+                        continue;
+                    };
+                    let name = ctx.value_store().string_literals().intern(ids.get(fld.name));
+                    fields.push(Field { name, ty: ft.ir() });
+                }
+                if fields.is_empty() {
+                    return Ok(None);
+                }
+                let layout = if rh.repr.contains(&self.s.common.reorder) {
+                    StructLayout::REORDER
+                } else {
+                    StructLayout::empty()
+                };
+                Ok(Some(Ty::from_ir(ctx.intern_type(DilType::Struct {
+                    fields: fields.into(),
+                    layout,
                 }))))
             }
             Type::Array { elem, len: CtValue::Int(len) } if len >= 0 => {

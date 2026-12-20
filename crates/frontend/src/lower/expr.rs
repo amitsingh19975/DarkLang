@@ -987,6 +987,27 @@ impl<'a> FnCx<'a> {
                 let v = self.lower(lw, b, source, *value)?.ok_or_else(|| self.not_yet(at, "an enum of no run-time value"))?;
                 Ok(self.payload(lw, b, at, ety, v, *index, *field, ty)?.map(|pv| self.emit_range_hint(b, ty, pv)))
             }
+            Kind::GenOp { op, lhs, rhs } => {
+                use crate::desugar::core::GenOp;
+                let l = self.lower(lw, b, source, *lhs)?.ok_or_else(|| self.not_yet(at, "missing lhs in generic op"))?;
+                let r = self.lower(lw, b, source, *rhs)?.ok_or_else(|| self.not_yet(at, "missing rhs in generic op"))?;
+                self.locate_core(b, source, id, at);
+                let out = match op {
+                    GenOp::Add | GenOp::CheckedAdd => b.gen_add(l, r),
+                    GenOp::Sub | GenOp::CheckedSub => b.gen_sub(l, r),
+                    GenOp::Mul | GenOp::CheckedMul => b.gen_mul(l, r),
+                    GenOp::And => b.gen_and(l, r),
+                    GenOp::Or => b.gen_or(l, r),
+                    GenOp::Xor => b.gen_xor(l, r),
+                    GenOp::Eq => b.gen_eq(l, r),
+                    GenOp::Ne => b.gen_ne(l, r),
+                    GenOp::Lt => b.gen_lt(l, r, false),
+                    GenOp::Le => b.gen_le(l, r, false),
+                    GenOp::Gt => b.gen_gt(l, r, false),
+                    GenOp::Ge => b.gen_ge(l, r, false),
+                };
+                Ok(Some(out))
+            }
             Kind::Compare { op, a, b: rhs } => {
                 // Constant string pattern equality (`s == "literal"` / `s is "literal"`):
                 // compare length and bytes directly on the `@repr(transparent)` `memref<?xi8>`!
@@ -3345,7 +3366,22 @@ impl<'a> FnCx<'a> {
                     }
                     // `$U: type`: the type the argument names is the instance's
                     Arg::Type(n) => {
-                        binders[i] = Some(self.fold_type(*n)?);
+                        let ty = if self.is_dil_generic()
+                            && let Some(param_ty) = self.tree.token(*n).and_then(|tok| {
+                                let name = self.tokens.get_token_text(tok);
+                                let ids = self.s.stores.identifiers();
+                                self.h.params.iter().enumerate().find_map(|(j, p)| {
+                                    (ids.get(p.name) == name).then(|| {
+                                        self.s.types.intern(Type::Param { owner: self.me, index: j as u16 })
+                                    })
+                                })
+                            })
+                        {
+                            param_ty
+                        } else {
+                            self.fold_type(*n)?
+                        };
+                        binders[i] = Some(ty);
                         generic = true;
                     }
                     Arg::KnownType(ty) => {
@@ -3478,31 +3514,55 @@ impl<'a> FnCx<'a> {
         };
         let mut dil_gen_bindings: Option<Vec<Attr>> = None;
         let call_inst = if !self.comptime_vm
-            && !self.is_dil_generic()
-            && !binders.is_empty()
+            && (!binders.is_empty() || !ext.is_empty())
             && const_binders.is_empty()
-            && ext.is_empty()
             && let Some(pmap) = super::generic::generic_param_map(self.s, f, h)
         {
             if self.s.cores.get(&f).is_none() {
                 lw.need.push(self.stages.key(crate::units::UnitId::Entity(f), crate::units::EntityStage::Desugared));
                 return Err("waits on generic template desugaring".to_owned());
             }
-            if super::generic::can_call_generic_dil(
-                self.s,
-                self.stages,
-                f,
-                h,
-                &binders,
-                &const_binders,
-                &ext,
-                self.comptime_vm,
-            ) {
+            if let Some(Ok(callee_core)) = self.s.cores.get(&f) {
+                let mut missing = Vec::new();
+                super::generic::missing_generic_callee_cores(self.s, callee_core, f, &mut missing);
+                if !missing.is_empty() {
+                    for mc in missing {
+                        lw.need.push(self.stages.key(crate::units::UnitId::Entity(mc), crate::units::EntityStage::Desugared));
+                    }
+                    return Err("waits on nested generic template desugaring".to_owned());
+                }
+            }
+            let is_ext_call = pmap[0].owner != f;
+            let eligible = if self.is_dil_generic() {
+                self.s.cores.get(&f).is_some_and(|res| {
+                    res.as_ref().is_ok_and(|c| super::generic::can_lower_generic_core(self.s, c, f))
+                })
+            } else {
+                super::generic::can_call_generic_dil(
+                    self.s,
+                    self.stages,
+                    f,
+                    h,
+                    &binders,
+                    &const_binders,
+                    &ext,
+                    self.comptime_vm,
+                )
+            };
+            if eligible {
                 let mut bound_attrs = Vec::with_capacity(pmap.len());
                 let mut all_ok = true;
                 for gp in &pmap {
-                    if let Some(Some(cty)) = binders.get(gp.dark_index as usize)
-                        && let Some(ir_t) = self.ir(lw, at, *cty)?
+                    let arg_ty = if is_ext_call {
+                        match ext.get(gp.dark_index as usize) {
+                            Some(CtValue::Type(t)) => Some(*t),
+                            _ => None,
+                        }
+                    } else {
+                        binders.get(gp.dark_index as usize).and_then(|o| *o)
+                    };
+                    if let Some(cty) = arg_ty
+                        && let Some(ir_t) = self.ir(lw, at, cty)?
                     {
                         bound_attrs.push(Attr::Type(ir_t));
                     } else {
@@ -4810,6 +4870,9 @@ impl<'a> FnCx<'a> {
                 }
                 Kind::Compare { a, b, .. } => {
                     scan(core, *a, target, depth + 1) || scan(core, *b, target, depth + 1)
+                }
+                Kind::GenOp { lhs, rhs, .. } => {
+                    scan(core, *lhs, target, depth + 1) || scan(core, *rhs, target, depth + 1)
                 }
                 Kind::Int(_) | Kind::BigInt(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold { .. } | Kind::TraitHolds { .. } | Kind::Unit => false,
                 Kind::TypeCmp { lhs, rhs, .. } => {
