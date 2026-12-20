@@ -3601,8 +3601,12 @@ impl<'a> FnCx<'a> {
                             }
                         }
                     }
-                    // `$U: type`: the type the argument names is the instance's
+                    // `$U: type`: the type the argument names is the instance's (`_` is solved from other args / return type)
                     Arg::Type(n) => {
+                        if self.tree.kind(*n) == K::Hole {
+                            generic = true;
+                            continue;
+                        }
                         let ty = if self.is_dil_generic()
                             && let Some(param_ty) = self.tree.token(*n).and_then(|tok| {
                                 let name = self.tokens.get_token_text(tok);

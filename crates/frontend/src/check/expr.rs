@@ -146,6 +146,7 @@ impl<'a> Checker<'a> {
                     Ok(Val::Block(n))
                 }
             }
+            K::Unsafe | K::Scoped if self.side.state(n) == NodeState::Soft => Ok(Val::Block(n)),
             _ => match self.side.state(n) {
                 NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
                 // not reached yet: a loop's pattern reads its iterable, which comes after it

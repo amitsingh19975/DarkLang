@@ -1871,3 +1871,74 @@ main :: fn() -> i64 {
         "bare local `X :: p.x` without `.Type` should be rejected"
     );
 }
+
+#[test]
+fn return_type_inference_through_unsafe_and_type_hole_disambiguation() {
+    let src = r#"
+use std.core.simd.{Simd}
+use std.core.mem.{zeroed}
+
+makeZero :: fn() -> $T {
+    return unsafe { zeroed(T) }
+}
+
+MyVec :: struct($T: type, $D: usize) {
+    data: Simd(T, .fixed(D)),
+}
+
+extend MyVec($T, $D) {
+    zero1 :: fn() -> Self = unsafe { makeZero() }
+    zero2 :: fn() -> Self = unsafe { zeroed(_) }
+
+    check_array_hole :: fn(self) -> usize {
+        v: [D]T = unsafe { zeroed(_) }
+        self.data.store(&v, 0)
+        return D
+    }
+}
+
+pick :: fn($T: type) -> T {
+    return unsafe { zeroed(T) }
+}
+pick :: fn(x: i32) -> i32 = x + 10
+
+add :: fn(a: i32, b: i32) -> i32 = a + b
+
+main :: fn() -> i64 {
+    a: i32 = unsafe { makeZero() }
+    b: i32 = unsafe { zeroed(_) }
+    if a != 0 || b != 0 { return 1 }
+
+    v1 := MyVec(f32, 4).zero1()
+    v2 := MyVec(f32, 4).zero2()
+    if v1.check_array_hole() != 4 { return 2 }
+    if v2.check_array_hole() != 4 { return 3 }
+
+    p_val: i64 = pick(_)
+    if p_val != 0 { return 4 }
+
+    p_fn: fn(i32) -> i32 = pick(_)
+    if p_fn(5) != 15 { return 5 }
+
+    inc := add(_, 1)
+    if inc(41) != 42 { return 6 }
+
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+
+    let unconstrained = r#"
+use std.core.mem.{zeroed}
+main :: fn() -> i64 {
+    x := unsafe { zeroed(_) }
+    _ = x
+    return 0
+}
+"#;
+    assert!(
+        run_main(unconstrained).is_err(),
+        "unconstrained `zeroed(_)` without expected type should be rejected"
+    );
+}

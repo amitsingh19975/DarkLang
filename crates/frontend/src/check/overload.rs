@@ -1304,6 +1304,9 @@ impl<'a> Checker<'a> {
         let type_ty = self.s.types.type_type();
         for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
             if p.kind != ParamKind::Run && p.ty == type_ty {
+                if self.tree.kind(node) == K::Hole {
+                    continue;
+                }
                 match self.fold_type_quiet(node)? {
                     Some(t) => binders[i] = Some(t),
                     None => return Ok(None),
@@ -2679,6 +2682,9 @@ impl<'a> Checker<'a> {
         for (i, &(node, _)) in pre.iter().enumerate() {
             let p = &h.params[i];
             if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty {
+                if self.tree.kind(node) == K::Hole {
+                    continue;
+                }
                 match self.fold_type_quiet(node)? {
                     Some(t) => binders[i] = Some(t),
                     None => return Ok(None),
@@ -2689,6 +2695,9 @@ impl<'a> Checker<'a> {
             let i = v_idx + 1 + off;
             let p = &h.params[i];
             if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty {
+                if self.tree.kind(node) == K::Hole {
+                    continue;
+                }
                 match self.fold_type_quiet(node)? {
                     Some(t) => binders[i] = Some(t),
                     None => return Ok(None),
@@ -3452,6 +3461,9 @@ impl<'a> Checker<'a> {
             // Bind `$U: type`, structural `Val::Typed`, plain `Val::Typed`, and literal-only fallback
             for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
                 if p.kind != ParamKind::Run && p.ty == type_ty {
+                    if self.tree.kind(node) == K::Hole {
+                        continue;
+                    }
                     if let Some(t) = self.fold_type_quiet(node)? {
                         binders[i] = Some(t);
                     }
@@ -3699,6 +3711,9 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if p.kind != ParamKind::Run && p.ty == type_ty {
+                if self.tree.kind(node) == K::Hole {
+                    continue;
+                }
                 match self.fold_type_quiet(node)? {
                     Some(t) => binders[i] = Some(t),
                     None => return Ok(false),

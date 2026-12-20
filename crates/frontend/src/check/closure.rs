@@ -602,6 +602,9 @@ impl<'a> Checker<'a> {
     /// resolve immediately without needing an expected function type.
     pub(super) fn visit_curried_expr(&mut self, n: NodeId) -> Visit {
         if self.walk.partial_calls.contains(&n) && self.tree.kind(n) == K::Call {
+            if let Some(v) = self.try_type_hole_call(n, true) {
+                return v;
+            }
             if let Some(v) = self.try_resolve_partial_call(n) {
                 return v;
             }
@@ -664,6 +667,139 @@ impl<'a> Checker<'a> {
                 Visit::Done(self.intern_closure_type(n, tys, body_ty))
             }
             other => other,
+        }
+    }
+
+    /// Checks whether a `K::Call` containing `_` (`K::Hole`) arguments (and no `..`) is a call with
+    /// inferred comptime type-argument holes (e.g. `zeroed(_)`, `cast(_, x)`) rather than a partial-application
+    /// closure. When `require_all_candidates` is true (unconstrained expression position), every matching
+    /// candidate must take a comptime `type` parameter at each `_` position; when false (disambiguated by a
+    /// non-function expected type in `finish_closure`), any matching candidate suffices.
+    fn try_type_hole_call(&mut self, call: NodeId, require_all_candidates: bool) -> Option<Visit> {
+        let t = self.tree;
+        let callee = t.child(call, 0);
+        let raw_args: SmallVec<[NodeId; 6]> = t.nodes(call).skip(1).collect();
+        if raw_args.iter().any(|&a| t.kind(a) == K::Rest) {
+            return None;
+        }
+        let mut hole_nodes = SmallVec::<[NodeId; 2]>::new();
+        let mut hole_pos = SmallVec::<[usize; 2]>::new();
+        let mut hole_named = SmallVec::<[dark_lang_common::value_store::IdentifierId; 2]>::new();
+        for (idx, &a) in raw_args.iter().enumerate() {
+            match t.kind(a) {
+                K::Hole => {
+                    hole_nodes.push(a);
+                    hole_pos.push(idx);
+                }
+                K::NamedArg if t.kind(t.child(a, 1)) == K::Hole => {
+                    let name_node = t.child(a, 0);
+                    let tok = t.token(name_node)?;
+                    hole_nodes.push(t.child(a, 1));
+                    hole_named.push(self.tokens.get_identifier(tok));
+                }
+                _ => {}
+            }
+        }
+        if hole_nodes.is_empty() {
+            return None;
+        }
+
+        let candidates: SmallVec<[EntityId; 4]> = match t.kind(callee) {
+            K::Name => {
+                let at = t.token(callee)?;
+                let id = self.tokens.get_identifier(at);
+                if t.local(id, callee).is_some() {
+                    return None;
+                }
+                if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
+                    hit.iter().copied().collect()
+                } else {
+                    match self.lookup_module(id) {
+                        Lookup::Found(ids) => ids.into_iter().collect(),
+                        Lookup::Wait(file) => return Some(Visit::Wait(self.declared_key(file))),
+                        _ => return None,
+                    }
+                }
+            }
+            K::Member => {
+                let Some(ids) = self.module_member_candidates(callee) else {
+                    return None;
+                };
+                match ids {
+                    Ok(ids) => ids,
+                    Err(v) => return Some(v),
+                }
+            }
+            _ => return None,
+        };
+        if candidates.is_empty() {
+            return None;
+        }
+
+        let type_ty = self.s.types.type_type();
+        let mut matched_any = false;
+        for &f in &candidates {
+            if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
+                if require_all_candidates {
+                    return None;
+                }
+                continue;
+            }
+            let h = match self.header(f) {
+                Ok(Header::Function(h)) => h,
+                Ok(_) => {
+                    if require_all_candidates {
+                        return None;
+                    }
+                    continue;
+                }
+                Err(v) => return Some(v),
+            };
+            let pos_ok = hole_pos.iter().all(|&i| {
+                h.params
+                    .get(i)
+                    .is_some_and(|p| p.kind != ParamKind::Run && p.ty == type_ty)
+            });
+            let named_ok = hole_named.iter().all(|&id| {
+                h.params
+                    .iter()
+                    .any(|p| p.name == id && p.kind != ParamKind::Run && p.ty == type_ty)
+            });
+            if pos_ok && named_ok {
+                matched_any = true;
+            } else if require_all_candidates {
+                return None;
+            }
+        }
+        if !matched_any {
+            return None;
+        }
+
+        self.walk.partial_calls.remove(&call);
+        self.walk.shorthand_blocks.remove(&call);
+        self.walk.curried_exprs.remove(&call);
+        self.walk.deferred.retain(|d| !hole_nodes.contains(d));
+        for h in hole_nodes {
+            self.walk.pos_owners.remove(&h);
+            self.side.set(h, NodeState::Done, Some(type_ty));
+        }
+        Some(self.call(call))
+    }
+
+    fn module_member_candidates(&mut self, member: NodeId) -> Option<Result<SmallVec<[EntityId; 4]>, Visit>> {
+        let t = self.tree;
+        let (base, field) = (t.child(member, 0), t.child(member, 1));
+        let tok = t.token(field)?;
+        let name = self.tokens.get_identifier(tok);
+        let module = match self.resolve_module_path(base) {
+            Ok(Some(m)) => m,
+            Ok(None) => return None,
+            Err(v) => return Some(Err(v)),
+        };
+        match crate::names::scope::offered(&self.s.sources, &self.s.entities, module, name, self.walk.file) {
+            crate::names::scope::Offered::Found(ids) => Some(Ok(ids.into_iter().collect())),
+            crate::names::scope::Offered::Wait(w) => Some(Err(Visit::Wait(self.declared_key(w)))),
+            _ => None,
         }
     }
 
@@ -1233,6 +1369,21 @@ impl<'a> Checker<'a> {
         let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(expected) {
             Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, *result),
             _ => {
+                // Disambiguate `f(_)` when a non-function expected type is provided (e.g. `x: i32 = h(_)`
+                // where `h` has an overload taking `$T: type`): treat `_` as an inferred type hole.
+                if self.walk.partial_calls.contains(&c)
+                    && self.tree.kind(c) == K::Call
+                    && let Some(visit) = self.try_type_hole_call(c, false)
+                {
+                    return match visit {
+                        Visit::Soft if self.walk.deferred_calls.contains_key(&c) => {
+                            self.fit_deferred_call(at, c, expected)
+                        }
+                        Visit::Done(ty) => self.fit(at, Val::Typed(ty), expected),
+                        Visit::Soft => Ok(()),
+                        v @ (Visit::Wait(_) | Visit::Blocked | Visit::Error) => Err(v),
+                    };
+                }
                 self.poison_closure(c);
                 return self.emit_mismatch(at, expected, None, Some("a closure".into()), None);
             }
@@ -1559,13 +1710,17 @@ impl<'a> Checker<'a> {
     /// any type implementing `FromBlock`, or checks its tail expression against any non-`Fn` type as an eager
     /// block expression.
     pub(super) fn block_fits(&self, b: NodeId, ty: TypeId) -> bool {
-        if let Type::Fn { params, .. } | Type::SomeFn { params, .. } = self.s.types.get(ty) {
-            return params.is_empty();
+        let is_wrapper = matches!(self.tree.kind(b), K::Unsafe | K::Scoped);
+        let inner_b = if is_wrapper { self.tree.contained(b) } else { b };
+        if !is_wrapper {
+            if let Type::Fn { params, .. } | Type::SomeFn { params, .. } = self.s.types.get(ty) {
+                return params.is_empty();
+            }
+            if self.walk.active_from_block.is_none() && self.has_from_block_hook(ty) {
+                return true;
+            }
         }
-        if self.walk.active_from_block.is_none() && self.has_from_block_hook(ty) {
-            return true;
-        }
-        let Some(last) = self.tree.nodes(b).last() else {
+        let Some(last) = self.tree.nodes(inner_b).last() else {
             return ty == self.unit() || ty == self.s.types.error();
         };
         if matches!(
@@ -1599,6 +1754,12 @@ impl<'a> Checker<'a> {
     /// via `FromBlock.fromBlock(Code) -> Code` when `expected` implements `FromBlock`, or as an eager block
     /// expression otherwise.
     pub(super) fn fit_block(&mut self, at: NodeId, b: NodeId, expected: TypeId) -> Result<(), Visit> {
+        if matches!(self.tree.kind(b), K::Unsafe | K::Scoped) {
+            let inner = self.tree.contained(b);
+            self.eager_block(inner, expected)?;
+            self.side.set(b, NodeState::Done, Some(expected));
+            return Ok(());
+        }
         if matches!(self.s.types.get(expected), Type::Fn { .. } | Type::SomeFn { .. }) {
             return self.finish_closure(at, b, expected);
         }
@@ -1652,6 +1813,12 @@ impl<'a> Checker<'a> {
 
     /// Settles an unconstrained plain `{ ... }` value block as an eager block expression.
     pub(super) fn settle_block(&mut self, b: NodeId) -> Result<TypeId, Visit> {
+        if matches!(self.tree.kind(b), K::Unsafe | K::Scoped) {
+            let inner = self.tree.contained(b);
+            let ty = self.settle_block(inner)?;
+            self.side.set(b, NodeState::Done, Some(ty));
+            return Ok(ty);
+        }
         self.walk.eager_blocks.insert(b);
         let ty = match self.branch_value(b)? {
             Some(v) => {

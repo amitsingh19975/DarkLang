@@ -808,15 +808,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `unsafe { ... }`: its block's value.
+    /// `unsafe { ... }`: its block's value (propagates soft/deferred tail values to the outer expected type).
     pub(super) fn unsafe_(&mut self, n: NodeId) -> Visit {
         let block = self.tree.contained(n);
-        let last = self.tree.nodes(block).last();
         match self.branch_value(block) {
-            Ok(Some(v)) => match self.settle(last.unwrap_or(block), v) {
-                Ok(t) => Visit::Done(t),
-                Err(v) => v,
-            },
+            Ok(Some(Val::Typed(t))) => Visit::Done(t),
+            Ok(Some(_)) => Visit::Soft,
             Ok(None) => Visit::Done(self.unit()),
             Err(v) => v,
         }

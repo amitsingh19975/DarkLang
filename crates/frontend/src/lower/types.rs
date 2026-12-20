@@ -1069,7 +1069,11 @@ impl<'a> FnCx<'a> {
     pub(super) fn fold_type_in(&self, file: FileId, n: NodeId) -> Result<TypeId, String> {
         let env = self.fold_env_in(file);
         let mut folder = Folder::new(self.s, self.stages);
-        folder.ty(&env, n).map_err(|_| self.not_yet_in(file, n, "a type its instance can't fold"))
+        folder.ty(&env, n).map_err(|_| {
+            let span = self.s.sources.tree(file).span(n);
+            let expr = crate::report::source_text(self.s.sources.lexed(file), span.start_index(), span.end_index());
+            self.not_yet_in(file, n, &format!("type `{expr}` its instance can't fold"))
+        })
     }
 
     /// A value written in the body that this instance knows at compile time (`intSpec(a.Type).bits`).
@@ -1080,7 +1084,11 @@ impl<'a> FnCx<'a> {
     pub(super) fn fold_value_in(&self, file: FileId, n: NodeId) -> Result<CtValue, String> {
         let env = self.fold_env_in(file);
         let mut folder = Folder::new(self.s, self.stages);
-        folder.fold(&env, n).map_err(|_| self.not_yet_in(file, n, "a compile-time value its instance can't fold"))
+        folder.fold(&env, n).map_err(|_| {
+            let span = self.s.sources.tree(file).span(n);
+            let expr = crate::report::source_text(self.s.sources.lexed(file), span.start_index(), span.end_index());
+            self.not_yet_in(file, n, &format!("compile-time value `{expr}` its instance can't fold"))
+        })
     }
 
     /// Like [`Self::fold_value`], recording any unreached stage dependency in `lw.need` so lowering retries once ready.
