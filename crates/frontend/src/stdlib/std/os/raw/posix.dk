@@ -38,7 +38,7 @@ SEEK_END :: 2i32
 // MARK: ABI Structs
 
 /// POSIX scatter/gather I/O buffer descriptor (`struct iovec`).
-@repr(C)
+@repr(c)
 IoVec :: struct {
     /// Starting address of the byte buffer.
     base: Ptr(u8),
@@ -205,7 +205,7 @@ setenv :: fn(name: Ptr(u8), value: Ptr(u8), overwrite: i32) -> i32
 unsetenv :: fn(name: Ptr(u8)) -> i32
 
 /// POSIX terminal window size structure (`struct winsize`).
-@repr(C)
+@repr(c)
 Winsize :: struct {
     row: u16,
     col: u16,
@@ -223,7 +223,7 @@ Winsize :: struct {
 ioctl :: fn(fd: i32, request: usize, arg: Ptr(u8)) -> i32
 
 /// POSIX nanosecond-resolution timestamp (`struct timespec`).
-@repr(C)
+@repr(c)
 Timespec :: struct {
     sec: i64,
     nsec: i64,

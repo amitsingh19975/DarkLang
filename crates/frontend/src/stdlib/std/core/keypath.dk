@@ -121,7 +121,6 @@ extend FieldPath($Root) {
 /// # Examples
 ///
 /// ```dark
-/// @repr(c)
 /// Pair :: struct { a: i32, b: i32 }
 /// assert(offsetOf(\Pair.b) == 4)
 /// ```

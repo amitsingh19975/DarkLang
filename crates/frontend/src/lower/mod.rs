@@ -1479,7 +1479,7 @@ impl Lowerer {
                 .enumerate()
                 .map(|(i, t)| Field { name: strs.intern(i.to_string()), ty: t.ir() })
                 .collect();
-            Some(Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER })))
+            Some(Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout: StructLayout::empty() })))
         };
         let layout = SomeFnLayout { cl_sym, env_ty, owned, params, result };
         self.some_fn_layouts.insert(ty, layout.clone());

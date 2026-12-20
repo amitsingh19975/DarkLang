@@ -386,8 +386,8 @@ where
                     };
                     let is_union = kind == EntityKind::Union;
                     let is_reordered = !is_union
+                        && h.repr.contains(&c.reorder)
                         && !h.repr.contains(&c.c)
-                        && !h.repr.contains(&c.packed)
                         && !h.repr.contains(&c.transparent);
                     let offsets = if is_union || h.repr.contains(&c.transparent) || h.repr.contains(&c.packed) {
                         None

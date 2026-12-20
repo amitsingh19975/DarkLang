@@ -337,9 +337,9 @@ impl<'a> FnCx<'a> {
         result_mode_by_ptr_with_mode(self.s, self.stages, self.h, self.inst_result_mode(), ty, self.comptime_vm)
     }
 
-    /// Builds a positional `struct<reorder, 0: T0, 1: T1, ...>` DIL type (used for closure env structs and fat fn pairs).
+    /// Builds a positional `struct<0: T0, 1: T1, ...>` DIL type (used for closure env structs and fat fn pairs).
     pub(super) fn tuple_ir_type(&self, elems: &[Ty]) -> Ty {
-        self.tuple_with(elems, dark_lang_dil::parser::ir::types::StructLayout::REORDER)
+        self.tuple_with(elems, dark_lang_dil::parser::ir::types::StructLayout::empty())
     }
 
     /// A captured environment: what drops it (a function, or null), then the captures, in order.

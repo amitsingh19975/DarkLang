@@ -1747,7 +1747,8 @@ CAddr :: struct {
     zip: i32,
 }
 
-// Default reordered struct (`b: i32` reordered to offset 0, `a: u8` to offset 4, `c: u8` to offset 5)
+// Explicitly reordered struct (`b: i32` reordered to offset 0, `a: u8` to offset 4, `c: u8` to offset 5)
+@repr(reorder)
 Reordered :: struct {
     a: u8,
     b: i32,

@@ -283,7 +283,7 @@ RecordInfo :: struct {
     members: Slice(Member),
     /// `true` for a `union`, `false` for a `struct` or `tuple`.
     isUnion: bool,
-    /// `true` if the compiler may reorder fields to minimize padding.
+    /// `true` if the struct is declared `@repr(reorder)` (fields sorted by decreasing alignment).
     isReordered: bool,
 }
 

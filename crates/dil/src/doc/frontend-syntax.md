@@ -186,10 +186,10 @@ S :: struct { a: i3, b: i5 }
   | `X(...)` | generic parameters of a type or function (strictly parameters, matching `fn(...)`) | `struct($T: type, $N: usize)`, `enum($T: type, $E: type)`, `struct.opaque($T: type = ())` |
   | `enum: T` | an enum's explicit backing discriminant integer type (matching `trait: Super`) | `enum: u8`, `enum: u2`, `enum($T: type): u8` |
   | `X.name` | a variant of the construct (its grammar or kind differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `fn.gpu`, `for.parallel`, `struct.opaque`, `struct.comptime`, `enum.comptime`; a part: `for.reduce` |
-  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@align(N)`, `@align(.cacheline)`, `@align(.page)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@noexit`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
+  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(reorder)`, `@repr(packed)`, `@repr(reorder, packed)`, `@repr(transparent)`, `@repr(open)`, `@align(N)`, `@align(.cacheline)`, `@align(.page)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@noexit`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
   | `#X`, `#[ ]` | compile time: a construct (a run, a quote, a splice), functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#run fib(30)`, `#code { x + 1 }`, `#insert(e)`, `#loc`, `#known(p)`, `price#p` (a capture); `#[flags]` (section 40) |
 
-  Inside `X(...)` every item is a generic parameter (`$T: type`, `$N: usize`), matching `fn(...)`; memory layout and ABI choices live on `@repr(...)` (e.g. `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`), and an enum's backing integer type is written with `:` (`enum: u8`, `enum($T: type): u8`).
+  Inside `X(...)` every item is a generic parameter (`$T: type`, `$N: usize`), matching `fn(...)`; memory layout and ABI choices live on `@repr(...)` (e.g. `@repr(c)`, `@repr(reorder)`, `@repr(packed)`, `@repr(reorder, packed)`, `@repr(transparent)`, `@repr(open)`), and an enum's backing integer type is written with `:` (`enum: u8`, `enum($T: type): u8`).
   An `@attr` is read by the compiler (what it means is the compiler's; its arguments may call any function, at compile time, as above);
   `#[f]` runs the compile-time function `f` on the declaration (section 40).
   The test between a variant and an attribute is whether it changes what you may write: `for.parallel` takes a `reduce` clause that `for`
@@ -214,8 +214,9 @@ Language types lower to IR types one to one, and IR types (`i64`, `index`, `!llv
 language types. IR code can see layout, so the mapping is a contract.
 
 ```text
-struct { a: A }            struct<reorder, a: A>    the language's layout: the front end writes `reorder`; `@repr(c)` writes no word (C's)
-@repr(packed) struct { … } struct<packed, ...>      one integer of the fields' bits (Zig's packed struct)
+struct { a: A }            struct<a: A>             C (declaration) field order by default (`@repr(c)` is the same)
+@repr(reorder) struct { … } struct<reorder, ...>    fields sorted by decreasing alignment to minimize padding
+@repr(packed) struct { … } struct<packed, ...>      one integer of the fields' bits (Zig's packed struct); `@repr(reorder, packed)` sorts by decreasing bit width
 union { ... }              iN or array<k x iA>      its storage (the IR has no union): a field is stored into a slot of it and loaded back
 enum with payloads         struct<tag: iN, payload: storage>   a tag and the payloads' storage, plain fields (Zig's tagged union); no niche
 @repr(packed) enum         iN                       the tag's bits and the widest payload's in one integer, a free pattern used for the tag
@@ -231,9 +232,10 @@ compile-time-only types    no IR type: an error in any IR signature (below)
 ```
 
 - Layout is declared, never guessed: a type's layout follows a fixed, documented rule, and `fn.ir` code that touches a
-  type uses `layout.offsetOf`. The IR lays a struct out as C does unless its type says otherwise (`struct<reorder, …>`,
-  `struct<packed, …>`, `struct<[reorder, packed], …>`), so the language's choices are written into each type: a plain `struct`
-  is `reorder` (fields by decreasing alignment), `@repr(c)` has no word, and `!llvm.struct` is C's. A generic struct keeps its
+  type uses `layout.offsetOf`. Plain structs and tuples use C (declaration) field order by default (`struct<a: A, b: B>`,
+  same as `@repr(c)` and `!llvm.struct`). Explicit layout modifiers opt into reordering or bit-packing: `@repr(reorder)`
+  emits `struct<reorder, …>` (fields by decreasing alignment), `@repr(packed)` emits `struct<packed, …>`, and
+  `@repr(reorder, packed)` emits `struct<[reorder, packed], …>` (fields by decreasing bit width). A generic struct keeps its
   word, so each instance is placed by its own types. A tuple is the struct of positional fields (`tuple<A, B>` is
   `struct<0: A, 1: B>`), laid out and optimized as any struct is.
 - **Empty types take no room**, as Rust's: `struct { }`, `()` and a one-variant enum of no payload have size 0 and
@@ -4377,12 +4379,15 @@ task := move { send(buf, count) }         // owns its captures
     mutably; `name = expr` evaluates `expr` in the enclosing scope and stores the result as an owned closure field; bare `x` snapshots a copy
     if `@copy` or borrows `in` otherwise; `..` opts back into default capture for unlisted locals.
   - **`move { ... }`** is shorthand for capturing every referenced outer local by value (`move` / copy).
-- **Escape analysis (`E330`):**
+- **Escape & lifetime rules (`E330`, `E372`, `E176`):**
   - `inout` captures always borrow the caller's stack slot and **cannot escape** their defining scope.
   - `in` captures borrow without copying when non-escaping; when a closure escapes, `@copy` `in` captures auto-copy into the closure's value
     environment, while non-`@copy` `in` captures are an error (`E330`) suggesting `move` or `.clone()`.
-  - A capturing 16-byte borrowed `fn(...)` view (`{ fn_ptr, env_ptr }`) cannot escape its stack frame (`E330`); return or store a concrete
-    value closure (`some fn(...)`) instead.
+  - A borrowing closure (one whose environment lives on the stack because it borrows a local) cannot leave its function (`E372`, pointing at
+    where the local is declared, where it is borrowed, and where it escapes), nor can what it borrows end (drop, move, region end, or reset)
+    while the closure is still used (`E176` / `E324`). Reads and writes to the borrowed local remain allowed while the closure is live.
+  - A closure written `move { ... }` or with only by-value captures (such as `[move x]`) allocates its environment on the heap when coerced
+    to `fn(...)`, so it **can escape** its defining function (returned, stored in a struct, or spawned on a thread).
 
 ### Types & Representation (3-Tier Model)
 
@@ -4390,16 +4395,22 @@ Capture mutability is controlled directly by Dark's existing `in` / `inout` / `m
 
 | Parameter mode | Allowed captures | Typical APIs |
 |---|---|---|
-| `in f: ...` *(default)* | Read-only captures only (`E329` on mutating or consuming capture) | `map`, `filter`, `sortBy`, `for.parallel` |
+| `in f: ...` *(default)* | Read-only captures only (`E329` on mutating or consuming capture); borrows the closure without taking ownership | `map`, `filter`, `sortBy`, `for.parallel` |
 | `inout f: ...` | May mutate captured locals (`forEach`, stateful callbacks); inline `{ ... }` literals omit `&`, named closure locals write `&cb` | `forEach`, `inspect`, stateful generators |
-| `move f: ...` | One-shot consuming call; may `move` non-`@copy` captures out | `unwrapOrElse`, `mapErr`, thread spawn |
+| `move f: ...` | One-shot consuming call; takes ownership and may `move` non-`@copy` captures out | `unwrapOrElse`, `mapErr`, thread spawn |
 
 Three runtime representations with automatic one-way coercion:
 1. **Concrete value closure (`some fn(A) -> R`):** unique anonymous inline struct holding captures directly (`0 B` if captureless, inline
-   `N B` when capturing). Direct monomorphized calls, zero heap allocations, **escapes safely by value** (`makeAdder :: fn(k: i64) -> some fn(i64) -> i64 = move { $0 + k }`).
-2. **Borrowed closure view (`fn(A) -> R`):** uniform 16-byte `{ fn_ptr, env_ptr }` pair, non-escaping unless captureless (`env_ptr == null`).
-   Any concrete closure coerces to `fn(...)` for non-escaping calls.
-3. **Thin C function pointer (`cc = .c`):** 8-byte raw pointer with no `%env` argument. Captureless closures and plain functions coerce directly.
+   `N B` when capturing). Direct monomorphized calls, zero heap allocations, dropped field by field, **escapes safely by value**
+   (`makeAdder :: fn(k: i64) -> some fn(i64) -> i64 = move { $0 + k }`). Coerces to `fn(...)` through a forwarder.
+2. **Owned closure (`fn(A) -> R`):** uniform 16-byte `{ code, env }` pair, **not copyable**. The environment's first member is its drop
+   function (null when nothing is owned, e.g. for stack-borrowing closures or captureless closures). When the `fn` value is dropped, it runs
+   that drop function to drop any by-value captures and free its heap environment. A borrowing closure uses a stack environment and cannot
+   escape (`E372`); a `move` closure (or one with only by-value captures) uses a heap environment and may escape freely. A closure literal
+   that owns nothing gets no drop. A struct field declared `in fn(...)` only borrows the closure (dropping the struct does not drop it); an
+   unqualified `fn(...)` field owns it and cannot be initialized from a borrowed `in` parameter.
+3. **Thin function pointer (`fn.thin(A) -> R`, or `cc = .c`):** 8-byte raw pointer with no captures and no environment pointer (copyable).
+   Captureless closures and plain functions coerce directly.
 
 ### Control
 

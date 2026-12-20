@@ -2,10 +2,10 @@
 //! laid out by DIL's own rules (`dil::parser::ir::layout`) for the target, so the front end and the IR agree on every
 //! offset.
 //!
-//! Layout rules mirror Rust's `#[repr(Rust)]` / `#[repr(C)]` / `#[repr(transparent)]`, plus Zig-style `@repr(packed)`:
-//! - Plain `struct` / tuple: unpacked `struct<reorder, ...>` (fields sorted by decreasing alignment).
-//! - `@repr(c)` `struct` / `enum`: fixed C field order, no reordering, no niche optimization.
-//! - `@repr(packed)` `struct`: bit-packed integer of its fields' bits (orthogonal to enum niche optimization).
+//! Layout rules use C (declaration) field order by default, with explicit `@repr(reorder)` and Zig-style `@repr(packed)`:
+//! - Plain `struct` / tuple / `@repr(c)`: fixed C field order (`StructLayout::empty()`), no reordering.
+//! - `@repr(reorder)` `struct`: unpacked `struct<reorder, ...>` (fields sorted by decreasing alignment).
+//! - `@repr(packed)` `struct`: bit-packed integer of its fields' bits; `@repr(reorder, packed)` sorts by decreasing bit width.
 //! - Plain `enum` (including `Option(T)`): unpacked default layout with Rust-style niche optimization (reusing invalid
 //!   bit patterns in non-null pointers, `Slice`, `str`, `bool`, `NonZero` / `within` integers, sub-byte/packed ints,
 //!   enums, and structs/tuples containing them), single-variant tag elision, and `reorder`/tag-flattened variant storage.
@@ -958,9 +958,9 @@ impl<'a> Sizer<'a> {
         self.ctx.intern_type(Ir::Vector { elem, dims: smallvec![VecDim::Fixed(lanes)] })
     }
 
-    /// Positional fields, the language's layout (a tuple, a payload of several values).
+    /// Positional fields, declaration order (a tuple, a payload of several values).
     fn tuple(&self, elems: &[IrType]) -> IrType {
-        self.tuple_with(elems, StructLayout::REORDER)
+        self.tuple_with(elems, StructLayout::empty())
     }
 
     fn tuple_with(&self, elems: &[IrType], layout: StructLayout) -> IrType {
@@ -1143,13 +1143,13 @@ impl<'a> Sizer<'a> {
         let strs = self.s.stores.string_literals();
 
         if !any_overaligned || has(c.packed) {
-            let layout = if has(c.packed) {
-                StructLayout::PACKED
-            } else if has(c.c) {
-                StructLayout::empty()
-            } else {
-                StructLayout::REORDER
-            };
+            let mut layout = StructLayout::empty();
+            if has(c.packed) {
+                layout |= StructLayout::PACKED;
+            }
+            if has(c.reorder) && !has(c.c) {
+                layout |= StructLayout::REORDER;
+            }
             let mut ir_fields = SmallVec::with_capacity(fields.len());
             for (f, &fir) in fields.iter().zip(&field_irs) {
                 ir_fields.push(IrField {
@@ -1196,7 +1196,7 @@ impl<'a> Sizer<'a> {
         }
 
         let mut order: SmallVec<[usize; 8]> = (0..n).collect();
-        if !has(c.c) {
+        if has(c.reorder) && !has(c.c) {
             order.sort_by(|&a, &b| eff_aligns[b].cmp(&eff_aligns[a]));
         }
 
@@ -1263,12 +1263,16 @@ impl<'a> Sizer<'a> {
     /// Computes byte offsets for every element of tuple type `ty` in one pass (O(N)).
     pub fn tuple_offsets(&self, ty: TypeId) -> Option<Vec<u64>> {
         let ir = self.ir(ty).ok()?;
-        Some(self.of(ir, Some(StructLayout::REORDER)).ok()?.offsets)
+        Some(self.of(ir, Some(StructLayout::empty())).ok()?.offsets)
     }
 
     /// Byte offsets of the fields of the IR struct or tuple type `ir`, in field order (`None` if it has no layout).
     pub fn ir_offsets(&self, ir: IrType) -> Option<Vec<u64>> {
-        Some(self.of(ir, Some(StructLayout::REORDER)).ok()?.offsets)
+        let layout = match self.ctx.get_type(ir) {
+            Some(Ir::Struct { layout, .. }) => *layout,
+            _ => StructLayout::empty(),
+        };
+        Some(self.of(ir, Some(layout)).ok()?.offsets)
     }
 
     /// Computes the full physical [`EnumLayout`] for an enum `TypeId` (`Type::Nominal`).
@@ -2073,7 +2077,7 @@ impl<'a> Sizer<'a> {
                     };
                     let next = *elems.get(idx as usize).ok_or(KeyPathOffsetErr::Invalid)?;
                     let ir = self.ir(cur)?;
-                    let layout = self.of(ir, Some(StructLayout::REORDER))?;
+                    let layout = self.of(ir, Some(StructLayout::empty()))?;
                     total += *layout.offsets.get(idx as usize).ok_or(KeyPathOffsetErr::Invalid)?;
                     cur = next;
                 }

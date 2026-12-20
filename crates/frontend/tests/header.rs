@@ -267,27 +267,38 @@ fn layout(fe: &Frontend, file: FileId, name: &str) -> (u64, u64, Vec<u64>) {
 }
 
 #[test]
-fn a_struct_is_reordered_unless_it_says_c() {
+fn a_struct_keeps_c_order_unless_repr_reorder() {
     let (fe, f, report) = sized(
         "S :: struct { a: u8, b: i32, c: u8 }
 @repr(c)
 C :: struct { a: u8, b: i32, c: u8 }
+@repr(reorder)
+R :: struct { a: u8, b: i32, c: u8 }
 B :: struct { flag: bool, x: u8 }
 ",
     );
     assert!(report.is_empty(), "{report}");
-    // the most aligned first, the offsets by position as written
-    assert_eq!(layout(&fe, f, "S"), (8, 4, vec![4, 0, 5]));
+    // plain structs and `@repr(c)` use declaration (C) field order; `@repr(reorder)` sorts by decreasing alignment
+    assert_eq!(layout(&fe, f, "S"), (12, 4, vec![0, 4, 8]));
     assert_eq!(layout(&fe, f, "C"), (12, 4, vec![0, 4, 8]));
+    assert_eq!(layout(&fe, f, "R"), (8, 4, vec![4, 0, 5]));
     assert_eq!(layout(&fe, f, "B"), (2, 1, vec![0, 1]));
 }
 
 #[test]
 fn a_packed_struct_is_one_integer_of_its_bits() {
-    let (fe, f, report) = sized("@repr(packed)\nP :: struct { a: UInt(3), b: UInt(5), c: u8 }\n");
+    let (fe, f, report) = sized(
+        "@repr(packed)
+P :: struct { a: UInt(3), b: UInt(5), c: u8 }
+@repr(reorder, packed)
+RP :: struct { a: UInt(3), b: UInt(5), c: u8 }
+",
+    );
     assert!(report.is_empty(), "{report}");
     // bit offsets, from the least significant bit
     assert_eq!(layout(&fe, f, "P"), (2, 2, vec![0, 3, 8]));
+    // `@repr(reorder, packed)` sorts fields by decreasing bit width (c: 8b @ 0, b: 5b @ 8, a: 3b @ 13)
+    assert_eq!(layout(&fe, f, "RP"), (2, 2, vec![13, 8, 0]));
 }
 
 #[test]
