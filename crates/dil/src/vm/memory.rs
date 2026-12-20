@@ -158,6 +158,9 @@ pub fn make_vector(ctx: &Context, ty: TypeId, lanes: Vec<Value>) -> Value {
 
 /// The size of a type in bytes.
 pub fn size_of(module: &Module, ctx: &Context, ty: TypeId) -> Result<usize, String> {
+    if let Some(l) = layout_of(module, ctx, ty) {
+        return Ok(l.size as usize);
+    }
     if let Some((n, elem)) = lanes(ctx, ty) {
         return Ok(n * size_of(module, ctx, elem)?);
     }
@@ -169,11 +172,7 @@ pub fn size_of(module: &Module, ctx: &Context, ty: TypeId) -> Result<usize, Stri
     ) {
         return Ok(16);
     }
-    layout_of(module, ctx, ty)
-        .map(|l| l.size as usize)
-        .ok_or_else(|| {
-            "a type with no size in memory (memref values, generics, functions)".to_owned()
-        })
+    Err("a type with no size in memory (memref values, generics, functions)".to_owned())
 }
 
 /// An integer of `bits` (more than 128) from memory: its bytes in the machine's order (what the target holds an integer as).

@@ -108,9 +108,11 @@ fn layout_and_offsets_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<(Ty
                     _ => return None,
                 }
             }
-            let size = lane.size.checked_mul(lanes)?;
-            let align = if size == 16 { size.min(rules.max_align) } else { size };
-            size.is_power_of_two().then_some((TypeLayout { size, align }, None))
+            let raw = lane.size.checked_mul(lanes)?;
+            // Match LLVM DataLayout: non-power-of-two fixed vectors (e.g. `vector<3xf32>`) pad to the next power of two.
+            let size = if raw == 0 { 0 } else { raw.checked_next_power_of_two()? };
+            let align = if size == 16 { size.min(rules.max_align) } else { size.max(1) };
+            Some((TypeLayout { size, align }, None))
         })(),
         Type::Complex(inner) => layout_for(rules, ctx, inner)
             .map(|l| (TypeLayout { size: 2 * l.size, align: l.align }, None)),
@@ -514,9 +516,9 @@ mod tests {
         assert_eq!(of("vector<2xi64>").0, Some(TypeLayout { size: 16, align: 16 }));
         assert_eq!(of("vector<2xi256>").0, Some(TypeLayout { size: 64, align: 64 }));
         assert_eq!(of("vector<2x4xf32>").0, Some(TypeLayout { size: 32, align: 32 }));
-        // LLVM pads any other size to the next power of two, which is a layout nothing here agrees on: no layout
-        assert_eq!(of("vector<3xi32>").0, None);
-        assert_eq!(of("vector<3xi256>").0, None);
+        // LLVM pads non-power-of-two fixed vectors to the next power of two (`vector<3xi32>` -> 16 bytes, align 16)
+        assert_eq!(of("vector<3xi32>").0, Some(TypeLayout { size: 16, align: 16 }));
+        assert_eq!(of("vector<3xi256>").0, Some(TypeLayout { size: 128, align: 128 }));
         // a scalable vector has no size until it runs
         assert_eq!(of("vector<[4]xi32>").0, None);
         // a vector in a struct sits at its alignment: a 0, v 16, 32 in all
