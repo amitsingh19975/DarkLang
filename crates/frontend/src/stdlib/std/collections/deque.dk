@@ -13,7 +13,7 @@ use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.dyn.{ Dyn }
 use std.core.index.{ Index }
-use std.core.iter.{ Shaped }
+use std.core.iter.{ Shaped, MutableIndexed }
 use std.core.default.{ Default }
 use std.core.marker.{ Clone, Copy }
 use std.core.mem.{ copyNonOverlapping, dropFn, forget, isZst, sizeOf }
@@ -433,6 +433,24 @@ extend Deque($T): Shaped {
     Rank :: 1
     @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) = [self.len]
+}
+
+extend Deque($T): MutableIndexed {
+    @inline
+    setAt :: fn(inout self, i: usize, value: move T) {
+        self[i] = value
+    }
+
+    @inline
+    swapAt :: fn(inout self, i: usize, j: usize) {
+        assert(i < self.len && j < self.len, "Deque.swapAt index out of bounds")
+        if i == j || isZst(T) {
+            return
+        }
+        pi := (self.head +% i) & self.mask()
+        pj := (self.head +% j) & self.mask()
+        self.buf.swap(pi, pj)
+    }
 }
 
 /// Element-wise structural equality for [`Deque`].

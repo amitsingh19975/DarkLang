@@ -4,22 +4,23 @@
 //! Covers six algorithm families on [`Slice`] (with named-parameter overloads `by =` and `key =`
 //! that pair directly with trailing closure syntax, e.g. `sort(&xs) by = { |a, b| a > b }`):
 //!
-//! 1. **Queries & searches**: [`all`], [`any`], [`none`], [`count`], [`find`], [`findLast`],
-//!    [`adjacentFind`], [`mismatch`], [`equal`], [`lexicographicalCompare`], [`search`], [`contains`].
+//! 1. **Queries & searches**: [`count`], [`find`], [`findLast`], [`contains`], [`adjacentFind`],
+//!    [`mismatch`], [`lexicographicalCompare`], [`search`].
 //! 2. **Sorting & order statistics**: [`sort`], [`stableSort`], [`isSorted`], [`isSortedUntil`],
 //!    [`nthElement`], [`partialSort`].
 //! 3. **Binary search & sorted-range operations**: [`lowerBound`], [`upperBound`], [`equalRange`],
 //!    [`binarySearch`], [`partitionPoint`], [`merge`], [`includes`], [`setUnion`],
 //!    [`setIntersection`], [`setDifference`], [`setSymmetricDifference`].
-//! 4. **Partitioning, mutating & min/max**: [`partition`], [`stablePartition`], [`isPartitioned`],
-//!    [`reverse`], [`rotate`], [`dedup`], [`remove`], [`fill`], [`generate`], [`iota`],
-//!    [`transform`], [`replace`], [`clamp`], [`min`], [`max`], [`minMax`], [`minIndex`],
-//!    [`maxIndex`], [`minMaxIndex`].
+//! 4. **Partitioning, mutating & extrema**: [`partition`], [`stablePartition`], [`isPartitioned`],
+//!    [`reverse`], [`rotate`], [`dedup`], [`remove`], [`generate`], [`iota`], [`replace`],
+//!    [`min`], [`max`], [`minMax`], [`minIndex`], [`maxIndex`], [`minMaxIndex`].
 //! 5. **Binary heap operations**: [`makeHeap`], [`pushHeap`], [`popHeap`], [`sortHeap`],
 //!    [`isHeap`], [`isHeapUntil`].
 //! 6. **Permutations & numeric reductions/scans**: [`nextPermutation`], [`prevPermutation`],
-//!    [`fold`], [`reduce`], [`innerProduct`], [`adjacentDifference`], [`inclusiveScan`],
-//!    [`exclusiveScan`].
+//!    [`reduce`], [`innerProduct`], [`adjacentDifference`], [`inclusiveScan`], [`exclusiveScan`].
+//!
+//! *(For `.all`, `.any`, `.fold`, `.map`, `.min`, `.max`, `.sum`, `.product`, see [`std.core.iter`];
+//! for `xs.fill` and `a == b`, see [`std.core.slice`]; for `x.clamp`, see numeric types.)*
 //!
 //! Compiler optimization integration: [`Sorted`] (`@fact`), `@cost(work = ...)`, and [`algoLaws`]
 //! (`rewrite`) allow Stage 1 `hl-egraph` to automatically upgrade linear searches on proven-sorted
@@ -28,6 +29,7 @@
 use .assert.{ assert }
 use .base
 use .cmp.{ PartialEq, PartialOrd, Ordering }
+use .iter.{ IndexedIterator, MutableIndexed, Contiguous }
 use .marker.{ Copy }
 mem :: use .mem
 use .mem.{ sizeOf }
@@ -92,66 +94,6 @@ algoLaws :: rewrite(xs: Slice($T), needle: T) {
 // ============================================================================
 // 1. Non-Modifying Queries & Searches
 // ============================================================================
-
-/// Returns `true` if every element of `xs` is `true` (vacuously `true` when empty).
-@cost(work = .linear)
-all :: fn(xs: Slice(bool)) -> bool {
-    for i in 0..xs.len() {
-        if !unsafe { xs.getUnchecked(i) } {
-            return false
-        }
-    }
-    return true
-}
-
-/// Returns `true` if `by(x)` holds for every element of `xs` (vacuously `true` when empty).
-///
-/// # Examples
-///
-/// ```dark
-/// algo :: use std.core.algo
-/// a := [2i32, 4, 6]
-/// assert(algo.all(a) by = { |x| x % 2 == 0 })
-/// ```
-@cost(work = .linear)
-all :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
-    for i in 0..xs.len() {
-        if !by(unsafe { xs.getUnchecked(i) }) {
-            return false
-        }
-    }
-    return true
-}
-
-/// Returns `true` if at least one element of `xs` is `true`.
-@cost(work = .linear)
-any :: fn(xs: Slice(bool)) -> bool {
-    for i in 0..xs.len() {
-        if unsafe { xs.getUnchecked(i) } {
-            return true
-        }
-    }
-    return false
-}
-
-/// Returns `true` if `by(x)` holds for at least one element of `xs`.
-@cost(work = .linear)
-any :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
-    for i in 0..xs.len() {
-        if by(unsafe { xs.getUnchecked(i) }) {
-            return true
-        }
-    }
-    return false
-}
-
-/// Returns `true` if every element of `xs` is `false`.
-@cost(work = .linear)
-none :: fn(xs: Slice(bool)) -> bool = !any(xs)
-
-/// Returns `true` if `by(x)` holds for no element of `xs`.
-@cost(work = .linear)
-none :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool = !any(xs, by = by)
 
 /// Counts elements equal to `value`.
 @cost(work = .linear)
@@ -267,7 +209,7 @@ contains :: fn(xs: Slice($T), needle: in T) -> bool where PartialEq(T) {
 
 /// Returns `true` if any element of `xs` satisfies `by`.
 @cost(work = .linear)
-contains :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool = any(xs, by = by)
+contains :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool = find(xs, by = by) is .some(_)
 
 /// Returns the first index `i` such that `xs[i] == xs[i + 1]`, or `.none`.
 @cost(work = .linear)
@@ -310,10 +252,6 @@ mismatch :: fn(a: Slice($T), b: Slice(T)) -> usize where PartialEq(T) {
     }
     return limit
 }
-
-/// Returns `true` if `a` and `b` have the same length and equal elements (uses SIMD fast path via `Slice.eq`).
-@cost(work = .linear)
-equal :: fn(a: Slice($T), b: Slice(T)) -> bool where PartialEq(T) = a == b
 
 /// Returns `true` if `a` is lexicographically strictly less than `b`.
 @cost(work = .linear)
@@ -1329,12 +1267,6 @@ remove :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize where Copy(T) {
     return write
 }
 
-/// Fills every element of `xs` with `value`.
-@cost(work = .linear)
-fill :: fn(inout xs: Slice($T), value: T) where Copy(T) {
-    xs.fill(value)
-}
-
 /// Fills `xs` by invoking `by(index)` for each index `0..xs.len()`.
 @cost(work = .linear)
 generate :: fn(inout xs: Slice($T), by: fn(usize) -> T) {
@@ -1350,24 +1282,6 @@ iota :: fn(inout xs: Slice($T), start: T) where Integer(T) && Copy(T) {
     for i in 0..xs.len() {
         xs[i] = cur
         cur = cur +% 1
-    }
-}
-
-/// Transforms each element of `xs` in place using `by`.
-@cost(work = .linear)
-transform :: fn(inout xs: Slice($T), by: fn(in T) -> T) {
-    for i in 0..xs.len() {
-        xs[i] = by(unsafe { xs.getUnchecked(i) })
-    }
-}
-
-/// Transforms elements of `src` into `dst` using `by` (requires `dst.len() >= src.len()`).
-@cost(work = .linear)
-transform :: fn(src: Slice($T), inout dst: Slice($U), by: fn(in T) -> U) {
-    n := src.len()
-    assert(dst.len() >= n, "transform: destination slice too small")
-    for i in 0..n {
-        dst[i] = by(unsafe { src.getUnchecked(i) })
     }
 }
 
@@ -1391,36 +1305,6 @@ replace :: fn(inout xs: Slice($T), newVal: T, by: fn(in T) -> bool) where Copy(T
     }
 }
 
-/// Clamps `v` into `[lo, hi]`.
-@inline
-clamp :: fn(v: $T, lo: T, hi: T) -> T where PartialOrd(T) && Copy(T) {
-    assert(!(hi < lo), "clamp: hi < lo")
-    if v < lo {
-        return lo
-    }
-    if hi < v {
-        return hi
-    }
-    return v
-}
-
-/// Returns the minimum element of `xs`, or `.none` if empty.
-@cost(work = .linear)
-min :: fn(xs: Slice($T)) -> Option(T) where PartialOrd(T) && Copy(T) {
-    n := xs.len()
-    if n == 0 {
-        return .none
-    }
-    best := unsafe { xs.getUnchecked(0) }
-    for i in 1..n {
-        v := unsafe { xs.getUnchecked(i) }
-        if v < best {
-            best = v
-        }
-    }
-    return .some(best)
-}
-
 /// Returns the minimum element of `xs` according to `by(a, b)` (`a < b`), or `.none` if empty.
 @cost(work = .linear)
 min :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> Option(T) where Copy(T) {
@@ -1432,23 +1316,6 @@ min :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> Option(T) where Copy(T) 
     for i in 1..n {
         v := unsafe { xs.getUnchecked(i) }
         if by(v, best) {
-            best = v
-        }
-    }
-    return .some(best)
-}
-
-/// Returns the maximum element of `xs`, or `.none` if empty.
-@cost(work = .linear)
-max :: fn(xs: Slice($T)) -> Option(T) where PartialOrd(T) && Copy(T) {
-    n := xs.len()
-    if n == 0 {
-        return .none
-    }
-    best := unsafe { xs.getUnchecked(0) }
-    for i in 1..n {
-        v := unsafe { xs.getUnchecked(i) }
-        if best < v {
             best = v
         }
     }
@@ -1726,25 +1593,15 @@ prevPermutation :: fn(inout xs: Slice($T)) -> bool where PartialOrd(T) {
     return true
 }
 
-/// Left fold over `xs` starting from `init` using `by(acc, elem)`.
+/// Reduces `xs` using `by(acc, elem)` without an initial seed; returns `.none` if empty.
 ///
 /// # Examples
 ///
 /// ```dark
 /// algo :: use std.core.algo
 /// a := [1i32, 2, 3, 4]
-/// assert(algo.fold(a, 0i32) by = { |acc, x| acc + x } == 10)
+/// assert(algo.reduce(a) by = { |acc, x| acc * x } is .some(24))
 /// ```
-@cost(work = .linear)
-fold :: fn(xs: Slice($T), init: $Acc, by: fn(Acc, in T) -> Acc) -> Acc {
-    acc := init
-    for i in 0..xs.len() {
-        acc = by(acc, unsafe { xs.getUnchecked(i) })
-    }
-    return acc
-}
-
-/// Reduces `xs` using `by(acc, elem)` without an initial seed; returns `.none` if empty.
 @cost(work = .linear)
 reduce :: fn(xs: Slice($T), by: fn(T, in T) -> T) -> Option(T) where Copy(T) {
     n := xs.len()
@@ -1827,6 +1684,433 @@ adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && S
 }
 
 // ============================================================================
+// 7. Iterator & Container Extension Methods (`IndexedIterator`, `MutableIndexed`)
+// ============================================================================
+
+/// Helper: reverses subrange `xs[lo..hi]` on any rank-1 [`MutableIndexed`] sequence via `swapAt`.
+@private(file)
+reverseRangeMut :: fn(inout xs: some MutableIndexed, loIn: usize, hiIn: usize) where xs.Type.Rank == 1 {
+    if hiIn <= loIn +% 1 {
+        return
+    }
+    lo := loIn
+    hi := hiIn -% 1
+    while lo < hi {
+        xs.swapAt(lo, hi)
+        lo = lo +% 1
+        hi = hi -% 1
+    }
+}
+
+/// Helper: in-place heapsort on any rank-1 [`MutableIndexed`] sequence via `at`/`swapAt` (used for
+/// non-contiguous containers like `Deque`; `Contiguous` sequences dispatch directly to `Slice` introsort).
+@private(file)
+sortMutBy :: fn(inout xs: some MutableIndexed, by: fn(in xs.Type.Elem, in xs.Type.Elem) -> bool) where xs.Type.Rank == 1 {
+    n := xs.shape()[0]
+    if n < 2 {
+        return
+    }
+    // Build max-heap
+    for start in 0..(n / 2):-1 {
+        root := start
+        while root *% 2 +% 1 < n {
+            child := root *% 2 +% 1
+            best := root
+            if by(xs.at(best), xs.at(child)) {
+                best = child
+            }
+            if child +% 1 < n && by(xs.at(best), xs.at(child +% 1)) {
+                best = child +% 1
+            }
+            if best == root {
+                break
+            }
+            xs.swapAt(root, best)
+            root = best
+        }
+    }
+    // Extract elements
+    for end in 1..n:-1 {
+        xs.swapAt(0, end)
+        root: usize = 0
+        while root *% 2 +% 1 < end {
+            child := root *% 2 +% 1
+            best := root
+            if by(xs.at(best), xs.at(child)) {
+                best = child
+            }
+            if child +% 1 < end && by(xs.at(best), xs.at(child +% 1)) {
+                best = child +% 1
+            }
+            if best == root {
+                break
+            }
+            xs.swapAt(root, best)
+            root = best
+        }
+    }
+}
+
+/// Read-only algorithm methods on any 1D [`IndexedIterator`] (`Slice`, `FixedArray`, `Vec`, `Deque`,
+/// and lazy adapters like `.rev()`, `.map(...)`, `.take(...)`, `.skip(...)`, `.chain(...)`).
+///
+/// When `Contiguous(S)` holds, methods dispatch directly to the unchecked/SIMD `Slice` implementations.
+extend $S where IndexedIterator(S) && S.Rank == 1 {
+    /// Returns the first index of `needle`, or `.none` if absent (SIMD `mem.findByte` when `Contiguous` `u8`).
+    @inline
+    position :: fn(in self, needle: in S.Elem) -> Option(usize) where PartialEq(S.Elem) {
+        #if Contiguous(S) {
+            return find(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, needle)
+        }
+        for i in 0..self.shape()[0] {
+            if self.at(i) == needle {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    /// Returns the first index where `by(x)` is `true`, or `.none`.
+    @inline
+    position :: fn(in self, by: fn(in S.Elem) -> bool) -> Option(usize) {
+        #if Contiguous(S) {
+            return find(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, by = by)
+        }
+        for i in 0..self.shape()[0] {
+            if by(self.at(i)) {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    /// Returns the last index of `needle`, or `.none` if absent.
+    @inline
+    positionLast :: fn(in self, needle: in S.Elem) -> Option(usize) where PartialEq(S.Elem) {
+        #if Contiguous(S) {
+            return findLast(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, needle)
+        }
+        for i in 0..self.shape()[0]:-1 {
+            if self.at(i) == needle {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    /// Counts elements equal to `value`.
+    @inline
+    count :: fn(in self, value: in S.Elem) -> usize where PartialEq(S.Elem) {
+        #if Contiguous(S) {
+            return count(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, value)
+        }
+        total: usize = 0
+        for i in 0..self.shape()[0] {
+            if self.at(i) == value {
+                total = total +% 1
+            }
+        }
+        return total
+    }
+
+    /// Counts elements satisfying `by`.
+    @inline
+    count :: fn(in self, by: fn(in S.Elem) -> bool) -> usize {
+        #if Contiguous(S) {
+            return count(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, by = by)
+        }
+        total: usize = 0
+        for i in 0..self.shape()[0] {
+            if by(self.at(i)) {
+                total = total +% 1
+            }
+        }
+        return total
+    }
+
+    /// Returns `true` if `self` contains an element equal to `needle`.
+    @inline
+    contains :: fn(in self, needle: in S.Elem) -> bool where PartialEq(S.Elem) = self.position(needle) is .some(_)
+
+    /// Returns `true` if `self` is sorted in non-decreasing order.
+    @inline
+    isSorted :: fn(in self) -> bool where PartialOrd(S.Elem) {
+        #if Contiguous(S) {
+            return isSorted(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) })
+        }
+        for i in 1..self.shape()[0] {
+            if self.at(i) < self.at(i -% 1) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Returns `true` if `self` is sorted according to `by(a, b)`.
+    @inline
+    isSorted :: fn(in self, by: fn(in S.Elem, in S.Elem) -> bool) -> bool {
+        #if Contiguous(S) {
+            return isSorted(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, by = by)
+        }
+        for i in 1..self.shape()[0] {
+            if by(self.at(i), self.at(i -% 1)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Returns the first index where `self[i] >= target` in `O(log n)` time (works on lazy views too).
+    @inline
+    lowerBound :: fn(in self, target: in S.Elem) -> usize where PartialOrd(S.Elem) {
+        #if Contiguous(S) {
+            return lowerBound(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, target)
+        }
+        lo: usize = 0
+        hi := self.shape()[0]
+        while lo < hi {
+            mid := lo +% (hi -% lo) / 2
+            if self.at(mid) < target {
+                lo = mid +% 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Returns the first index where `target < self[i]` in `O(log n)` time.
+    @inline
+    upperBound :: fn(in self, target: in S.Elem) -> usize where PartialOrd(S.Elem) {
+        #if Contiguous(S) {
+            return upperBound(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, target)
+        }
+        lo: usize = 0
+        hi := self.shape()[0]
+        while lo < hi {
+            mid := lo +% (hi -% lo) / 2
+            if !(target < self.at(mid)) {
+                lo = mid +% 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Returns `(lowerBound, upperBound)` for `target` in `O(log n)` time.
+    @inline
+    equalRange :: fn(in self, target: in S.Elem) -> (usize, usize) where PartialOrd(S.Elem) {
+        return (self.lowerBound(target), self.upperBound(target))
+    }
+
+    /// Binary searches `self` in `O(log n)` time (works directly on lazy views like `xs.map(f).binarySearch(k)`).
+    @inline
+    binarySearch :: fn(in self, target: in S.Elem) -> Result(usize, usize) where PartialOrd(S.Elem) {
+        #if Contiguous(S) {
+            return binarySearch(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, target)
+        }
+        lo: usize = 0
+        hi := self.shape()[0]
+        while lo < hi {
+            mid := lo +% ((hi -% lo) >>% 1)
+            v := self.at(mid)
+            if v < target {
+                lo = mid +% 1
+            } else if target < v {
+                hi = mid
+            } else {
+                return .ok(mid)
+            }
+        }
+        return .err(lo)
+    }
+
+    /// Generalized binary search: first index where `by(self[i])` becomes `false`.
+    @inline
+    partitionPoint :: fn(in self, by: fn(in S.Elem) -> bool) -> usize {
+        #if Contiguous(S) {
+            return partitionPoint(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, by = by)
+        }
+        lo: usize = 0
+        hi := self.shape()[0]
+        while lo < hi {
+            mid := lo +% (hi -% lo) / 2
+            if by(self.at(mid)) {
+                lo = mid +% 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Returns `(min, max)` in a single pass, or `.none` if empty.
+    @inline
+    minMax :: fn(in self) -> Option((S.Elem, S.Elem)) where PartialOrd(S.Elem) && Copy(S.Elem) {
+        #if Contiguous(S) {
+            return minMax(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) })
+        }
+        n := self.shape()[0]
+        if n == 0 {
+            return .none
+        }
+        lo := self.at(0)
+        hi := lo
+        for i in 1..n {
+            v := self.at(i)
+            if v < lo { lo = v }
+            if hi < v { hi = v }
+        }
+        return .some((lo, hi))
+    }
+
+    /// Reduces elements without an initial seed; returns `.none` if empty.
+    @inline
+    reduce :: fn(in self, by: fn(S.Elem, in S.Elem) -> S.Elem) -> Option(S.Elem) where Copy(S.Elem) {
+        #if Contiguous(S) {
+            return reduce(unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }, by = by)
+        }
+        n := self.shape()[0]
+        if n == 0 {
+            return .none
+        }
+        acc := self.at(0)
+        for i in 1..n {
+            acc = by(acc, self.at(i))
+        }
+        return .some(acc)
+    }
+}
+
+/// In-place mutating algorithm methods on any 1D [`MutableIndexed`] container (`Slice`, `FixedArray`, `Vec`, `Deque`).
+///
+/// Dispatches directly to the `Slice` fast path when `Contiguous(S)` holds.
+extend $S where MutableIndexed(S) && S.Rank == 1 {
+    /// Sorts `self` in ascending order in place.
+    @inline
+    sort :: fn(inout self) where PartialOrd(S.Elem) {
+        #if Contiguous(S) {
+            s := unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }
+            sort(&s)
+            return
+        }
+        sortMutBy(&self, by = { |a, b| a < b })
+    }
+
+    /// Sorts `self` in place using comparator `by(a, b)`.
+    @inline
+    sort :: fn(inout self, by: fn(in S.Elem, in S.Elem) -> bool) {
+        #if Contiguous(S) {
+            s := unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }
+            sort(&s, by = by)
+            return
+        }
+        sortMutBy(&self, by = by)
+    }
+
+    /// Sorts `self` in place by key extracted with `key(x)`.
+    @inline
+    sort :: fn(inout self, key: fn(in S.Elem) -> $K) where PartialOrd(K) {
+        self.sort(by = { |a, b| key(a) < key(b) })
+    }
+
+    /// Sorts `self` stably in place (zero allocations).
+    @inline
+    stableSort :: fn(inout self) where PartialOrd(S.Elem) && Contiguous(S) {
+        s := unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }
+        stableSort(&s)
+    }
+
+    /// Sorts `self` stably in place using comparator `by(a, b)` (zero allocations).
+    @inline
+    stableSort :: fn(inout self, by: fn(in S.Elem, in S.Elem) -> bool) where Contiguous(S) {
+        s := unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }
+        stableSort(&s, by = by)
+    }
+
+    /// Partitions `self` in place so elements satisfying `by` come first; returns the partition point.
+    @inline
+    partition :: fn(inout self, by: fn(in S.Elem) -> bool) -> usize {
+        #if Contiguous(S) {
+            s := unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }
+            return partition(&s, by = by)
+        }
+        store: usize = 0
+        for i in 0..self.shape()[0] {
+            if by(self.at(i)) {
+                if store != i {
+                    self.swapAt(store, i)
+                }
+                store = store +% 1
+            }
+        }
+        return store
+    }
+
+    /// Reverses `self` in place.
+    @inline
+    reverse :: fn(inout self) {
+        #if Contiguous(S) {
+            s := unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }
+            reverse(&s)
+            return
+        }
+        reverseRangeMut(&self, 0, self.shape()[0])
+    }
+
+    /// Rotates `self` left by `left` positions in place.
+    @inline
+    rotate :: fn(inout self, left: usize) {
+        #if Contiguous(S) {
+            s := unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }
+            rotate(&s, left = left)
+            return
+        }
+        n := self.shape()[0]
+        assert(left <= n, "rotate left index out of bounds")
+        if left == 0 || left == n {
+            return
+        }
+        reverseRangeMut(&self, 0, left)
+        reverseRangeMut(&self, left, n)
+        reverseRangeMut(&self, 0, n)
+    }
+
+    /// Rotates `self` right by `right` positions in place.
+    @inline
+    rotate :: fn(inout self, right: usize) {
+        n := self.shape()[0]
+        assert(right <= n, "rotate right count out of bounds")
+        self.rotate(left = n -% right)
+    }
+
+    /// Removes consecutive duplicates in place and returns the new logical length.
+    @inline
+    dedup :: fn(inout self) -> usize where PartialEq(S.Elem) && Copy(S.Elem) {
+        #if Contiguous(S) {
+            s := unsafe { Slice(S.Elem).fromRaw(self.asContiguousPtr(), self.contiguousLen()) }
+            return dedup(&s)
+        }
+        n := self.shape()[0]
+        if n < 2 {
+            return n
+        }
+        write: usize = 1
+        for read in 1..n {
+            v := self.at(read)
+            if v != self.at(write -% 1) {
+                if write != read {
+                    self.setAt(write, v)
+                }
+                write = write +% 1
+            }
+        }
+        return write
+    }
+}
+
+// ============================================================================
 // Inline Tests
 // ============================================================================
 
@@ -1835,11 +2119,6 @@ adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && S
     a := [3i32, 1, 4, 1, 5, 9, 2, 6]
     xs: Slice(i32) = a
 
-    assert(all(xs) by = { |x| x > 0 }, "all positive")
-    assert(any(xs) by = { |x| x == 9 }, "has 9")
-    assert(none(xs) by = { |x| x < 0 }, "none negative")
-    flags := [true, true, true]
-    assert(all(flags) && any(flags) && !none(flags), "bool slice all/any/none")
     assert(count(xs, 1) == 2, "count of 1")
     assert(count(xs) by = { |x| x > 4 } == 3, "count by > 4")
 
@@ -1860,7 +2139,6 @@ adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && S
     b := [3i32, 1, 4, 2]
     assert(mismatch(xs, b) == 3, "mismatch index")
     assert(lexicographicalCompare(xs, b), "xs < b lexicographically")
-    assert(equal(xs, xs), "equal")
 }
 
 #[test]
@@ -1969,10 +2247,11 @@ adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && S
     rotate(&srot, right = 1)
     assert(srot[0] == 1 && srot[3] == 4, "rotate right")
 
-    // min / max / minMax / clamp
+    // minMax & custom comparator min/max
     mm := minMax(s)
     assert(mm is .some((1, 6)), "minMax")
-    assert(clamp(10i32, 0, 5) == 5 && clamp(-2i32, 0, 5) == 0 && clamp(3i32, 0, 5) == 3, "clamp")
+    assert(min(s) by = { |x, y| x > y } is .some(6), "min by descending")
+    assert(max(s) by = { |x, y| x > y } is .some(1), "max by descending")
 
     // Heap
     h := [3i32, 1, 6, 5, 2, 4]
@@ -1995,7 +2274,6 @@ adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && S
     // Numeric reductions & scans
     nums := [1i32, 2, 3, 4]
     sn: Slice(i32) = nums
-    assert(fold(sn, 0i32) by = { |acc, x| acc + x } == 10, "fold sum")
     assert(reduce(sn) by = { |acc, x| acc * x } is .some(24), "reduce product")
     assert(innerProduct(sn, sn, 0i32) == 30, "innerProduct")
 
@@ -2007,4 +2285,26 @@ adjacentDifference :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && S
     assert(sout[0] == 0 && sout[1] == 1 && sout[2] == 3 && sout[3] == 6, "exclusiveScan")
     adjacentDifference(sn, &sout)
     assert(sout[0] == 1 && sout[1] == 1 && sout[2] == 1 && sout[3] == 1, "adjacentDifference")
+}
+
+#[test]
+`testing iterator adapter and container extension methods` :: fn() {
+    // Lazy IndexedIterator adapters: map, rev, take, skip + algo methods with zero allocation
+    base := [1i32, 3, 5, 7, 9, 11]
+    s: Slice(i32) = base
+    assert(s.map({ |x| x * 2 }).binarySearch(10) is .ok(2), "lazy map binarySearch hit")
+    assert(s.map({ |x| x * 2 }).binarySearch(12) is .err(3), "lazy map binarySearch miss")
+    assert(s.map({ |x| x * 2 }).isSorted(), "lazy map isSorted")
+    assert(s.rev().position(3) is .some(4), "lazy rev position")
+    assert(s.take(4).minMax() is .some((1, 7)), "lazy take minMax")
+    assert(s.skip(2).reduce by = { |acc, x| acc + x } is .some(32), "lazy skip reduce")
+
+    // Direct method syntax on FixedArray (MutableIndexed + Contiguous)
+    arr := [4i32, 1, 5, 2, 3]
+    arr.sort by = { |a, b| a > b }
+    assert(arr[0] == 5 && arr[4] == 1, "FixedArray sort by")
+    arr.reverse()
+    assert(arr.isSorted() && arr[0] == 1 && arr[4] == 5, "FixedArray reverse + isSorted")
+    arr.rotate(left = 2)
+    assert(arr[0] == 3 && arr[4] == 2, "FixedArray rotate left")
 }

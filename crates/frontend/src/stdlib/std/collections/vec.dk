@@ -10,7 +10,7 @@ use std.core.array.{ FixedArray }
 use std.core.cmp.{ PartialEq, Eq, PartialOrd }
 use std.core.dyn.{ Dyn }
 use std.core.index.{ Index, RangeIndex }
-use std.core.iter.{ Shaped }
+use std.core.iter.{ Shaped, MutableIndexed, Contiguous }
 use std.core.marker.{ Clone, Copy, Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -587,6 +587,26 @@ extend Vec($T): Shaped {
     Rank :: 1
     @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) = [self.len]
+}
+
+extend Vec($T): MutableIndexed {
+    @inline
+    setAt :: fn(inout self, i: usize, value: move T) {
+        self[i] = value
+    }
+
+    @inline
+    swapAt :: fn(inout self, i: usize, j: usize) {
+        self.swap(i, j)
+    }
+}
+
+extend Vec($T): Contiguous {
+    @inline(.always)
+    asContiguousPtr :: fn(in self) -> Ptr(T) = self.buf.asPtr()
+
+    @inline(.always)
+    contiguousLen :: fn(in self) -> usize = self.len
 }
 
 extend Vec($T) {

@@ -12,7 +12,7 @@ use .int.{ UInt }
 use .mem.{ sizeOf, alignOf, eqBytes }
 use.syntax .syntax
 use .index
-use .iter.{ Shaped }
+use .iter.{ Shaped, MutableIndexed, Contiguous }
 use .marker.{ Copy }
 use .option.{ Option }
 use .ptr.{ Ptr }
@@ -126,6 +126,27 @@ extend FixedArray($T, $N): Shaped {
     Rank :: 1
     @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) = [N]
+}
+
+extend FixedArray($T, $N): MutableIndexed {
+    @inline
+    setAt :: fn(inout self, i: usize, value: move T) {
+        self[i] = value
+    }
+
+    @inline
+    swapAt :: fn(inout self, i: usize, j: usize) {
+        s := self.asSlice()
+        s.swap(i, j)
+    }
+}
+
+extend FixedArray($T, $N): Contiguous {
+    @inline(.always)
+    asContiguousPtr :: fn(in self) -> Ptr(T) = self.asPtr()
+
+    @inline(.always)
+    contiguousLen :: fn(in self) -> usize = N
 }
 
 extend FixedArray($T, $N): View(Slice(T)) {
