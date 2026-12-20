@@ -659,9 +659,10 @@ fn promote_heap_closure_envs(
     promoted
 }
 
-/// Phase 2: Forward constant `env[0]` drop-hook stores on local `llvm.alloca` environments to
-/// direct `llvm.load %slot : !llvm.ptr -> !llvm.ptr`, exposing dead `drop_glue` branches and
-/// direct `{env_drop}` calls to `simplify`.
+/// Phase 2: Forward constant `env[0]` drop-hook stores and immutable entry-block capture stores
+/// on local `llvm.alloca` closure environments to their `llvm.load`s (including inside nested
+/// `scf.for` / `scf.execute_region` loops), exposing dead `drop_glue` branches and direct closure
+/// calls to `simplify` and `inline`.
 fn forward_env_drop_headers(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
     let plans: Vec<(OpId, ValueId)> = {
         let m = ed.module();
@@ -683,10 +684,13 @@ fn forward_env_drop_headers(ed: &mut Editor<'_>, ctx: &Context, target: OpId) ->
                     continue;
                 };
                 // Find unique offset-0 store whose value is `llvm.mlir.zero` or `func.constant`
-                // (defined in `entry_blk` or dominating any `llvm.load`).
+                // (defined in `entry_blk`), plus immutable entry-block stores at nonzero offsets.
                 let mut hdr_val: Option<(ValueId, BlockId)> = None;
                 let mut loads: SmallVec<[OpId; 4]> = SmallVec::new();
+                let mut field_stores: AHashMap<u64, Option<ValueId>> = AHashMap::new();
+                let mut field_loads: SmallVec<[(OpId, u64); 4]> = SmallVec::new();
                 let mut safe = true;
+                let mut fields_safe = true;
                 for site in ed.uses().uses_of(slot_val) {
                     let uname = m.get_string(m.op(site.op).name);
                     match (uname, site.slot) {
@@ -725,25 +729,61 @@ fn forward_env_drop_headers(ed: &mut Editor<'_>, ctx: &Context, target: OpId) ->
                                 loads.push(site.op);
                             }
                         }
-                        // GEPs with nonzero offset cannot overwrite offset 0.
+                        // GEPs with nonzero offset cannot overwrite offset 0; track immutable capture fields.
                         ("llvm.getelementptr", UseSlot::Operand(0)) => {
-                            if gep_byte_offset(ctx, m, site.op).is_none_or(|(_, off)| off == 0) {
+                            let Some((_, off)) = gep_byte_offset(ctx, m, site.op) else {
+                                safe = false;
+                                break;
+                            };
+                            if off == 0 {
                                 safe = false;
                                 break;
                             }
+                            let Some(&(gval, _)) = m.op(site.op).results.first() else {
+                                fields_safe = false;
+                                continue;
+                            };
+                            for gsite in ed.uses().uses_of(gval) {
+                                let gname = m.get_string(m.op(gsite.op).name);
+                                match (gname, gsite.slot) {
+                                    ("llvm.store", UseSlot::Operand(1)) => {
+                                        let sv = m.op(gsite.op).operands[0].value;
+                                        let sv_dominates = match m.value(sv).def {
+                                            ValueDef::OpResult { op: def } => m.op(def).parent == entry_blk,
+                                            ValueDef::BlockArg { block, .. } => block == entry_blk,
+                                            ValueDef::FuncParam { .. } => true,
+                                            ValueDef::Undefined => false,
+                                        };
+                                        if m.op(gsite.op).parent == entry_blk && sv_dominates {
+                                            field_stores
+                                                .entry(off)
+                                                .and_modify(|e| *e = None)
+                                                .or_insert(Some(sv));
+                                        } else {
+                                            field_stores.insert(off, None);
+                                        }
+                                    }
+                                    ("llvm.load", UseSlot::Operand(0)) => {
+                                        field_loads.push((gsite.op, off));
+                                    }
+                                    _ => {
+                                        field_stores.insert(off, None);
+                                    }
+                                }
+                            }
                         }
-                        // Pure checks or calls that only read/invoke the closure do not overwrite offset 0.
-                        ("llvm.icmp", _)
-                        | ("llvm.ptrtoint", UseSlot::Operand(0))
-                        | ("struct.make", _)
-                        | ("func.call_indirect", UseSlot::Operand(1)) => {}
+                        // Pure checks do not overwrite any field.
+                        ("llvm.icmp", _) | ("llvm.ptrtoint", UseSlot::Operand(0)) => {}
+                        // `struct.make` or closure calls do not overwrite offset 0, but may read/mutate fields.
+                        ("struct.make", _) | ("func.call_indirect", UseSlot::Operand(1)) => {
+                            fields_safe = false;
+                        }
                         ("func.call", UseSlot::Operand(0)) => {
-                            // Closure body call `func.call @cl(%env, ...)`: `%env` is `nocapture` and read-only on header.
                             if let Some(csym) = callee_name(m, ctx, site.op)
                                 && m.get_ident(csym).contains("$cl")
                                 && !m.get_ident(csym).contains("$drop")
                             {
-                                // Safe.
+                                fields_safe = false;
                             } else {
                                 safe = false;
                                 break;
@@ -758,6 +798,18 @@ fn forward_env_drop_headers(ed: &mut Editor<'_>, ctx: &Context, target: OpId) ->
                 if safe && let Some((hv, _)) = hdr_val {
                     for ld in loads {
                         out.push((ld, hv));
+                    }
+                    if fields_safe {
+                        for (ld_op, off) in field_loads {
+                            if let Some(&Some(sv)) = field_stores.get(&off)
+                                && m.op(ld_op)
+                                    .results
+                                    .first()
+                                    .is_some_and(|&(r, _)| m.value(r).ty == m.value(sv).ty)
+                            {
+                                out.push((ld_op, sv));
+                            }
+                        }
                     }
                 }
             }
