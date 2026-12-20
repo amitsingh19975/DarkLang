@@ -195,6 +195,16 @@ writeStyled :: fn(w: inout Dyn(Writer), text: str, style: Style, level: ColorLev
     style.writeReset(&w, level)
 }
 
+/// Writes `text` repeated `count` times wrapped in a single ANSI style open/reset sequence.
+writeStyledRepeat :: fn(w: inout Dyn(Writer), text: str, count: usize, style: Style, level: ColorLevel = .truecolor) {
+    if count == 0 {
+        return
+    }
+    style.writeOpen(&w, level)
+    writeRepeat(&w, text, count)
+    style.writeReset(&w, level)
+}
+
 /// A displayable styled string slice for embedding directly in `f"..."` strings.
 Styled :: struct {
     text: str,

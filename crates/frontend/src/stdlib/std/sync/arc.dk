@@ -13,7 +13,7 @@ use std.core.base
 use std.core.deref.{ Deref }
 use std.core.dyn.{ Dyn }
 use std.core.loc.{ Loc }
-use std.core.marker.{ Move }
+use std.core.marker.{ Clone, Move }
 use std.core.mem.{ sizeOf, forget, dropFn }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -250,3 +250,6 @@ extend Weak($T) {
         }
     }
 }
+
+extend Arc($T): Clone {}
+extend Weak($T): Clone {}

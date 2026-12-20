@@ -1610,8 +1610,13 @@ extend str {
         if m == 0 {
             return self
         }
-        start: usize = 0
         n := self.bytes.len()
+        if m == 1 {
+            b := unsafe { pat.bytes.getUnchecked(0usize) }
+            start := mem.findNotByte(self.bytes, b) ?? n
+            return unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, n)) }
+        }
+        start: usize = 0
         while start +% m <= n && mem.eqBytes(unsafe { self.bytes.sliceUnchecked(start, start +% m) }, pat.bytes) {
             start = start +% m
         }

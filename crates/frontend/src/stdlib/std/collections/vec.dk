@@ -649,12 +649,22 @@ extend Vec($T): Clone where Clone(T) {
     /// Returns a freshly allocated vector containing clones of all elements in `self`.
     clone :: fn(in self) -> Self {
         res := Self.withCapacity(self.len)
-        i: usize = 0
-        while i < self.len {
-            res.push(self[i].clone())
-            i = i +% 1
+        #if Copy(T) {
+            if self.len > 0 {
+                #if !isZst(T) {
+                    unsafe { copyNonOverlapping(res.buf.asPtr(), self.buf.asPtr(), self.len) }
+                }
+                res.len = self.len
+            }
+            return res
+        } else {
+            i: usize = 0
+            while i < self.len {
+                res.push(self[i].clone())
+                i = i +% 1
+            }
+            return res
         }
-        return res
     }
 }
 

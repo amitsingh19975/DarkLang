@@ -11,7 +11,9 @@
 //! ```
 
 use std.core.base
-use std.core.cmp.{ Ordering }
+use std.core.cmp.{ Ordering, PartialEq, Eq, PartialOrd }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Display, Format, Writer }
 mem :: use std.core.mem
 use std.core.option.{ Option }
 use std.core.result.{ Result }
@@ -144,6 +146,30 @@ extend Version {
             return f"{self.major}.{self.minor}.{self.patch}-{p}"
         }
         return f"{self.major}.{self.minor}.{self.patch}"
+    }
+}
+
+extend Version: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.cmp(other) == .equal
+}
+
+extend Version: PartialOrd {
+    @inline
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) = .some(self.cmp(other))
+}
+
+extend Version: Display {
+    show :: fn(self, w: inout Dyn(Writer), fmt: Format) {
+        self.major.show(inout w, fmt)
+        w.writeStr(".")
+        self.minor.show(inout w, fmt)
+        w.writeStr(".")
+        self.patch.show(inout w, fmt)
+        if self.pre is .some(p) {
+            w.writeStr("-")
+            w.writeStr(p)
+        }
     }
 }
 

@@ -253,10 +253,10 @@ renderTopProgressLine :: fn(
     }
 
     print("  ")
-    for _ in 0..passBlocks { term.writeStyled(&sink, fullCh, .{ fg = .green }, caps.color) }
-    for _ in 0..failBlocks { term.writeStyled(&sink, fullCh, .{ fg = .red }, caps.color) }
-    for _ in 0..skipBlocks { term.writeStyled(&sink, fullCh, .{ fg = .yellow }, caps.color) }
-    for _ in 0..remBlocks { term.writeStyled(&sink, emptyCh, .{ dim = true }, caps.color) }
+    term.writeStyledRepeat(&sink, fullCh, passBlocks, .{ fg = .green }, caps.color)
+    term.writeStyledRepeat(&sink, fullCh, failBlocks, .{ fg = .red }, caps.color)
+    term.writeStyledRepeat(&sink, fullCh, skipBlocks, .{ fg = .yellow }, caps.color)
+    term.writeStyledRepeat(&sink, emptyCh, remBlocks, .{ dim = true }, caps.color)
 
     countStr := f"  {doneCount}/{total}"
     pctStr := f" ({pct}%)"
@@ -326,9 +326,7 @@ printGroupHeader :: fn(
     term.writeStyled(&sink, bc.topLeft, borderStyle, caps.color)
     term.writeStyled(&sink, bc.horizontal, borderStyle, caps.color)
     term.writeStyled(&sink, leftTitle.view(), titleStyle, caps.color)
-    for _ in 0..fill {
-        term.writeStyled(&sink, bc.horizontal, borderStyle, caps.color)
-    }
+    term.writeStyledRepeat(&sink, bc.horizontal, fill, borderStyle, caps.color)
     print(" ")
     term.writeStyled(&sink, countStr.view(), countStyle, caps.color)
     term.writeStyled(&sink, " · ", .{ dim = true }, caps.color)
@@ -432,9 +430,7 @@ printGroupFooter :: fn(
     term.writeStyled(&sink, bc.vertical, borderStyle, caps.color)
     print("\n  ")
     term.writeStyled(&sink, bc.bottomLeft, borderStyle, caps.color)
-    for _ in 0..cardWidth {
-        term.writeStyled(&sink, bc.horizontal, borderStyle, caps.color)
-    }
+    term.writeStyledRepeat(&sink, bc.horizontal, cardWidth, borderStyle, caps.color)
     term.writeStyled(&sink, bc.bottomRight, borderStyle, caps.color)
     print("\n\n")
 }
@@ -488,9 +484,7 @@ printSummaryCard :: fn(
     term.writeStyled(&sink, bc.topLeft, accent, caps.color)
     term.writeStyled(&sink, bc.horizontal, accent, caps.color)
     term.writeStyled(&sink, title, titleStyle, caps.color)
-    for _ in 0..topFill {
-        term.writeStyled(&sink, bc.horizontal, accent, caps.color)
-    }
+    term.writeStyledRepeat(&sink, bc.horizontal, topFill, accent, caps.color)
     term.writeStyled(&sink, bc.topRight, accent, caps.color)
     print("\n")
 
@@ -537,9 +531,9 @@ printSummaryCard :: fn(
     print("  ")
     term.writeStyled(&sink, bc.vertical, accent, caps.color)
     print("  ")
-    for _ in 0..passBlocks { term.writeStyled(&sink, fullCh, .{ fg = .green }, caps.color) }
-    for _ in 0..failBlocks { term.writeStyled(&sink, fullCh, .{ fg = .red }, caps.color) }
-    for _ in 0..skipBlocks { term.writeStyled(&sink, emptyCh, .{ dim = true }, caps.color) }
+    term.writeStyledRepeat(&sink, fullCh, passBlocks, .{ fg = .green }, caps.color)
+    term.writeStyledRepeat(&sink, fullCh, failBlocks, .{ fg = .red }, caps.color)
+    term.writeStyledRepeat(&sink, emptyCh, skipBlocks, .{ dim = true }, caps.color)
     print("  ")
     term.writeStyled(&sink, pctStr.view(), titleStyle, caps.color)
     print("   ")
@@ -559,9 +553,7 @@ printSummaryCard :: fn(
 
     // Bottom border
     term.writeStyled(&sink, bc.bottomLeft, accent, caps.color)
-    for _ in 0..cardWidth {
-        term.writeStyled(&sink, bc.horizontal, accent, caps.color)
-    }
+    term.writeStyledRepeat(&sink, bc.horizontal, cardWidth, accent, caps.color)
     term.writeStyled(&sink, bc.bottomRight, accent, caps.color)
     print("\n\n")
 }

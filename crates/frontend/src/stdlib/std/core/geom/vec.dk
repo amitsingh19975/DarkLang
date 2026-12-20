@@ -249,7 +249,7 @@ extend Vec($T, $D) {
     /// The largest lane value.
     @inline maxElement :: fn(self) -> T = self.data.reduceMax()
 
-    * :: fn.op(k: T, a: Self) -> Self = .{ data = Self.data.Type.splat(k) * a.data }
+    @inline * :: fn.op(k: T, a: Self) -> Self = .{ data = Self.data.Type.splat(k) * a.data }
 
     // --- Floating-point methods ---
 
@@ -258,12 +258,13 @@ extend Vec($T, $D) {
     /// The Euclidean distance to [`o`].
     @inline distance :: fn(self, o: Self) -> T where Floating(T) = (o - self).length()
     /// `self` scaled to length 1; the zero vector stays zero.
+    @inline
     normalize :: fn(self) -> Self where Floating(T) {
         len := self.length()
         if len == 0 {
             return self
         }
-        return self / len
+        return self * (1 / len)
     }
     /// Linearly interpolates between `self` and [`o`] at [`t`] (`0` is `self`, `1` is [`o`]).
     @inline lerp :: fn(self, o: Self, t: T) -> Self where Floating(T) = .{

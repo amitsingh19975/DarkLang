@@ -13,6 +13,7 @@ use std.core.cmp.{ PartialEq, Eq }
 use std.core.dyn.{ Dyn }
 use std.core.index.{ Index }
 use std.core.iter.{ Shaped }
+use std.core.default.{ Default }
 use std.core.marker.{ Clone, Copy }
 use std.core.mem.{ copyNonOverlapping, dropFn, forget, isZst, sizeOf }
 use std.core.option.{ Option }
@@ -489,11 +490,35 @@ extend Deque($T): Clone where Clone(T) {
     /// Returns a freshly allocated deque containing clones of all elements in logical order.
     clone :: fn(in self) -> Self {
         res := Self.withCapacity(self.len)
-        i: usize = 0
-        while i < self.len {
-            res.pushBack(self[i].clone())
-            i = i +% 1
+        #if Copy(T) {
+            if self.len > 0 {
+                #if !isZst(T) {
+                    slices := self.asSlices()
+                    n0 := slices.0.len()
+                    if n0 > 0 {
+                        unsafe { copyNonOverlapping(res.buf.asPtr(), slices.0.asPtr(), n0) }
+                    }
+                    n1 := slices.1.len()
+                    if n1 > 0 {
+                        unsafe { copyNonOverlapping(res.buf.asPtr().add(n0), slices.1.asPtr(), n1) }
+                    }
+                }
+                res.len = self.len
+            }
+            return res
+        } else {
+            i: usize = 0
+            while i < self.len {
+                res.pushBack(self[i].clone())
+                i = i +% 1
+            }
+            return res
         }
-        return res
     }
+}
+
+extend Deque($T): Default {
+    /// Returns an empty [`Deque`] with no heap allocation.
+    @inline
+    default :: fn() -> Self = Self.new()
 }

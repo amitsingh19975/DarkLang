@@ -222,6 +222,13 @@ extend String {
     /// Appends a single Unicode scalar [`c`] encoded as UTF-8 to the end of this string.
     @inline
     pushChar :: fn(inout self, c: char) {
+        cp := c.toU32()
+        if cp < 128u32 {
+            self.reserve(1usize)
+            unsafe { self.buf.asPtr().add(self.len).write(cp.to(u8)) }
+            self.len = self.len +% 1usize
+            return
+        }
         tmp: [4]u8 = [0u8, 0u8, 0u8, 0u8]
         sl: []u8 = tmp
         n := c.encodeUtf8(inout sl)
@@ -561,8 +568,13 @@ extend str {
         if from.len() == 0 {
             return String.fromStr(self)
         }
+        first := self.find(from) ?? {
+            return String.fromStr(self)
+        }
         res := String.withCapacity(self.len())
-        rem := self
+        res.pushStr(unsafe { self.sliceUnchecked(0usize, first) })
+        res.pushStr(to)
+        rem := unsafe { self.sliceUnchecked(first +% from.len(), self.len()) }
         while rem.find(from) is .some(idx) {
             res.pushStr(unsafe { rem.sliceUnchecked(0, idx) })
             res.pushStr(to)

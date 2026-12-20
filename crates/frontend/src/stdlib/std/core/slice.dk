@@ -347,14 +347,7 @@ extend Slice($T) {
         if m > self.len() {
             return false
         }
-        i: usize = 0
-        while i < m {
-            if self[i] != prefix[i] {
-                return false
-            }
-            i = i +% 1
-        }
-        return true
+        return unsafe { self.sliceUnchecked(0usize, m) } == prefix
     }
 
     /// Returns `true` if `self` ends with elements equal to [`suffix`].
@@ -365,15 +358,7 @@ extend Slice($T) {
         if m > n {
             return false
         }
-        off := n -% m
-        i: usize = 0
-        while i < m {
-            if self[off +% i] != suffix[i] {
-                return false
-            }
-            i = i +% 1
-        }
-        return true
+        return unsafe { self.sliceUnchecked(n -% m, n) } == suffix
     }
 
     /// Returns the subslice after removing leading [`prefix`], or `.none` if `self` does not start with [`prefix`].

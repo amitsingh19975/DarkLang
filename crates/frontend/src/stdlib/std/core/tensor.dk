@@ -242,9 +242,7 @@ extend TensorView($T, $Dims) {
     @inline
     fill :: fn(inout self, value: T) where Copy(T) {
         s := self.asSlice()
-        for i in 0usize..s.len() {
-            s[i] = value
-        }
+        s.fill(value)
     }
 
     /// Copies all elements from [`src`] into this view (shapes must match).
