@@ -184,7 +184,7 @@ extend Mutex($T) {
 
     /// Acquires the lock, invokes [`f`] with mutable access to the protected value, and unlocks on exit.
     @inline
-    with :: fn(in self, f: inout fn(inout T) -> $R) -> R {
+    with :: fn(in self, f: move fn.once(inout T) -> $R) -> R {
         self.raw.lock()
         defer self.raw.unlock()
         data := Ptr.of(self.value)

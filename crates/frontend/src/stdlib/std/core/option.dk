@@ -76,6 +76,27 @@ extend Option($T) {
     /// ```
     @inline(.always)
     unwrapOr :: fn(self, default: T) -> T = match self { .some(v) => v, .none => default }
+
+    /// Returns the contained value, or computes it from [`f`] if this option is [`Option.none`].
+    @inline(.always)
+    unwrapOrElse :: fn(move self, f: move fn.once() -> T) -> T = match self {
+        .some(v) => v,
+        .none => f(),
+    }
+
+    /// Maps an `Option(T)` to `Option(U)` by applying [`f`] to a contained value.
+    @inline(.always)
+    map :: fn(move self, f: move fn.once(T) -> $U) -> Option(U) = match self {
+        .some(v) => .some(f(v)),
+        .none => .none,
+    }
+
+    /// Returns `.none` if the option is `.none`, otherwise calls [`f`] with the wrapped value and returns the result.
+    @inline(.always)
+    andThen :: fn(move self, f: move fn.once(T) -> Option($U)) -> Option(U) = match self {
+        .some(v) => f(v),
+        .none => .none,
+    }
 }
 
 extend $T within $Lo..=$Hi {

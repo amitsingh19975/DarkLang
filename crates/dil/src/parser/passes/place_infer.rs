@@ -54,8 +54,10 @@ pub(crate) enum Root {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Step {
-    /// A field, by its byte offset.
+    /// A field, by its byte offset (pointer GEP).
     Field(usize),
+    /// A field extracted by value from a non-pointer struct parameter.
+    Extract(usize),
     Deref,
     /// The `Dyn` handle stored there, as against the address: the end of a path.
     Handle,
@@ -339,7 +341,7 @@ impl Naming<'_, '_> {
                 let held = Self::of(f, u.value);
                 // a field of a value passed whole is picked out of it; of a pointer it is an address
                 match path.first() {
-                    Some(&Step::Field(at)) if !self.is_pointer_like(self.ty(u.value)) => {
+                    Some(&Step::Extract(at) | &Step::Field(at)) if !self.is_pointer_like(self.ty(u.value)) => {
                         path = &path[1..];
                         held.iter().filter(|h| h.0 == at).map(|h| h.1.clone()).collect()
                     }
@@ -353,7 +355,7 @@ impl Naming<'_, '_> {
         };
         for &step in path {
             names = match step {
-                Step::Field(_) => names.iter().map(|n| n.then(step)).collect(),
+                Step::Field(_) | Step::Extract(_) => names.iter().map(|n| n.then(step)).collect(),
                 // (what was put there is the handle; an allocator that is its own handle is itself)
                 Step::Handle => {
                     let mut out = Names::new();
@@ -554,7 +556,19 @@ impl Naming<'_, '_> {
                         _ if self.threads.is_handle_ty(self.ty(whole)) => held,
                         Some((at, ty)) => {
                             let size = self.size(ty).max(1);
-                            held.into_iter().filter(|h| h.0 >= at && h.0 - at < size).map(|(o, n)| (o - at, n)).collect()
+                            let mut out: Held = held
+                                .iter()
+                                .filter(|h| h.0 >= at && h.0 - at < size)
+                                .map(|(o, n)| (o - at, n.clone()))
+                                .collect();
+                            if out.is_empty() && at > 0 {
+                                for &(o, ref n) in &held {
+                                    if o == 0 && matches!(n.root, Root::Param(_) | Root::Global(_) | Root::Unknown) {
+                                        out.insert((0, n.then(Step::Field(at))));
+                                    }
+                                }
+                            }
+                            out
                         }
                         None => at_start(any(&held)),
                     }
@@ -815,7 +829,7 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
                 let whole = naming.is_pointer_like(naming.ty(p));
                 let held: Held = leaves
                     .into_iter()
-                    .map(|(at, _)| (at, if whole { Name::of(Root::Param(i)) } else { Name::of(Root::Param(i)).then(Step::Field(at)) }))
+                    .map(|(at, _)| (at, if whole { Name::of(Root::Param(i)) } else { Name::of(Root::Param(i)).then(Step::Extract(at)) }))
                     .collect();
                 if !held.is_empty() {
                     f.values.insert(p, held);
@@ -997,7 +1011,7 @@ pub(crate) fn show(effects: &BTreeMap<Name, (u8, OpId)>) -> String {
         };
         for step in &name.path {
             match step {
-                Step::Field(at) => text.push_str(&format!(".{at}")),
+                Step::Field(at) | Step::Extract(at) => text.push_str(&format!(".{at}")),
                 Step::Deref => text.push_str(".*"),
                 Step::Handle => text.push_str(".dyn"),
                 Step::Block => text.push_str(".block"),

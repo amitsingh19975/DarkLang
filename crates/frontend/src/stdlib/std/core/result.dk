@@ -38,6 +38,36 @@ Result :: enum($T: type, $E: type) {
     err(E),
 }
 
+extend Result($T, $E) {
+    /// Maps a `Result(T, E)` to `Result(U, E)` by applying [`f`] to a contained `ok` value.
+    @inline(.always)
+    map :: fn(move self, f: move fn.once(T) -> $U) -> Result(U, E) = match self {
+        .ok(v) => .ok(f(v)),
+        .err(e) => .err(e),
+    }
+
+    /// Maps a `Result(T, E)` to `Result(T, F)` by applying [`f`] to a contained `err` value.
+    @inline(.always)
+    mapErr :: fn(move self, f: move fn.once(E) -> $F) -> Result(T, F) = match self {
+        .ok(v) => .ok(v),
+        .err(e) => .err(f(e)),
+    }
+
+    /// Calls [`f`] if the result is `ok`, otherwise returns the `err` value of `self`.
+    @inline(.always)
+    andThen :: fn(move self, f: move fn.once(T) -> Result($U, E)) -> Result(U, E) = match self {
+        .ok(v) => f(v),
+        .err(e) => .err(e),
+    }
+
+    /// Returns the contained `ok` value or computes it from [`f`] applied to the `err` value.
+    @inline(.always)
+    unwrapOrElse :: fn(move self, f: move fn.once(E) -> T) -> T = match self {
+        .ok(v) => v,
+        .err(e) => f(e),
+    }
+}
+
 /// Unwraps a [`Result.ok`] value, or propagates the [`Result.err`] directly to the caller
 /// when the caller returns `Result(_, E)`.
 @inline

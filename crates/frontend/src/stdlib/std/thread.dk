@@ -329,7 +329,7 @@ extend Scope {
 /// Runs [`f`] with a [`Scope`] for spawning stack-borrowing threads, joining every spawned
 /// thread before returning [`f`]'s result.
 @inline
-scope :: fn(f: fn(inout Scope) -> $R) -> R
+scope :: fn(f: move fn.once(inout Scope) -> $R) -> R
 where Move(R) {
     s := Scope.{ handles = Vec(JoinHandle(())).new() }
     res := f(inout s)
@@ -506,7 +506,7 @@ extend ThreadLocal($T) {
 
     /// Borrows this thread's value mutably and passes it to [`f`], returning `f`'s result.
     @inline
-    with :: fn(in self, f: fn(inout T) -> $R) -> R {
+    with :: fn(in self, f: move fn.once(inout T) -> $R) -> R {
         p := self.getPtr()
         return unsafe { f(inout p.*) }
     }

@@ -261,7 +261,7 @@ extend RwLock($T) {
 
     /// Acquires a shared read lock, invokes [`f`] with immutable access, and unlocks on exit.
     @inline
-    readWith :: fn(in self, f: inout fn(in T) -> $R) -> R {
+    readWith :: fn(in self, f: move fn.once(in T) -> $R) -> R {
         self.raw.readLock()
         defer self.raw.readUnlock()
         return f(self.value)
@@ -269,7 +269,7 @@ extend RwLock($T) {
 
     /// Acquires an exclusive write lock, invokes [`f`] with mutable access, and unlocks on exit.
     @inline
-    writeWith :: fn(in self, f: inout fn(inout T) -> $R) -> R {
+    writeWith :: fn(in self, f: move fn.once(inout T) -> $R) -> R {
         self.raw.writeLock()
         defer self.raw.writeUnlock()
         data := Ptr.of(self.value)

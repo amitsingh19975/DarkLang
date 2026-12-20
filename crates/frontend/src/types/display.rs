@@ -113,12 +113,14 @@ pub fn name(s: &Session, t: TypeId) -> String {
             }
             Some(_) => format!("memref({}, ?)", name(s, *elem)),
         },
-        Type::Fn { params, result, thin, contextless } => {
-            let kw = match (*thin, *contextless) {
-                (true, true) => "@contextless fn.thin",
-                (true, false) => "fn.thin",
-                (false, true) => "@contextless fn",
-                (false, false) => "fn",
+        Type::Fn { params, result, thin, contextless, once } => {
+            let kw = match (*thin, *once, *contextless) {
+                (true, _, true) => "@contextless fn.thin",
+                (true, _, false) => "fn.thin",
+                (false, true, true) => "@contextless fn.once",
+                (false, true, false) => "fn.once",
+                (false, false, true) => "@contextless fn",
+                (false, false, false) => "fn",
             };
             let params: Vec<String> = params.iter().map(|&p| name(s, p)).collect();
             match s.types.get(*result) {

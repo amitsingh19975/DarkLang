@@ -292,6 +292,31 @@ extend Option($T): Iterable {
     iter :: fn(in self) -> OptionIter(T) = .{ value = self }
 }
 
+/// Iterator that lazily invokes a one-shot closure at most once and yields its result.
+OnceWith :: struct($T: type) {
+    @private(file)
+    f: Option(fn.once() -> T),
+}
+
+extend OnceWith($T): Iterator {
+    Item :: T
+
+    @inline
+    next :: fn(inout self) -> Option(T) {
+        slot := Ptr.of(self.f)
+        cur := unsafe { slot.read() }
+        unsafe { slot.write(.none) }
+        return match cur {
+            .some(f) => .some(f()),
+            .none => .none,
+        }
+    }
+}
+
+/// Creates an iterator that lazily computes a single element by calling [`f`] once.
+@inline
+onceWith :: fn(f: move fn.once() -> $T) -> OnceWith(T) = .{ f = .some(f) }
+
 extend IndexedIter1D($S): Iterator, FastIterator where IndexedIterator(S) && S.Rank == 1 {
     @inline(.always)
     next :: fn(inout self) -> Option(S.Elem) {

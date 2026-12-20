@@ -2753,6 +2753,13 @@ impl<'a> Checker<'a> {
         } else if !matches!(res, Resolution::Entity(_)) {
             // Indirect call through function value: check callee expression itself.
             self.mode_node(callee, state, closures, linear);
+            // Calling a `fn.once(...)` consumes the closure value so it cannot be called twice.
+            if self
+                .expr_type(callee)
+                .is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { once: true, .. }))
+            {
+                self.mark_expr_moved(callee, n, state, linear);
+            }
         }
         all_args.extend_from_slice(&raw_args);
 

@@ -861,7 +861,7 @@ launchAsync :: fn(
 /// }
 /// ```
 @compiler(Gpu.run)
-run :: fn(body: move fn()) {
+run :: fn(body: move fn.once()) {
     body()
     wait()
 }

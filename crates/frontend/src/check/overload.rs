@@ -1334,6 +1334,7 @@ impl<'a> Checker<'a> {
                         result: arg_result,
                         thin: false,
                         contextless: false,
+                        once: false,
                     });
                     if self.holds_param_of(p_ty, f) && !self.bind_structural(p_ty, match_ty, f, &mut binders) {
                         return Ok(None);
@@ -2168,7 +2169,7 @@ impl<'a> Checker<'a> {
                 let mut env_ty = ty;
                 if let Some(cargs) = call_args
                     && let Some(&(an, _)) = cargs.get(index)
-                    && let Type::Fn { params: fp, result: fr, thin: false, contextless } =
+                    && let Type::Fn { params: fp, result: fr, thin: false, contextless, .. } =
                         self.s.types.get(ty).clone()
                 {
                     let inner = self.unwrap_arg_for_some_fn(an);
@@ -2191,6 +2192,7 @@ impl<'a> Checker<'a> {
                             result: fr,
                             thin: true,
                             contextless,
+                            once: false,
                         });
                     }
                 }

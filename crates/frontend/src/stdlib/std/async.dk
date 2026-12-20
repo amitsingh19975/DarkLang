@@ -1595,7 +1595,7 @@ consumeBudget :: fn() {
 }
 
 /// Executes [`body`] on a stackless cooperative async runtime until completion and returns its result.
-run :: fn(body: fn() -> $R) -> R {
+run :: fn(body: move fn.once() -> $R) -> R {
     rt := AsyncRuntime.new()
     if rt.readyHead == 999999999usize {
         dark_async_keep_hooks()
@@ -1648,7 +1648,7 @@ run :: fn(body: fn() -> $R) -> R {
 /// Detached tasks require a static, `Send + Sync` context (no local stack allocators)
 /// and are cooperatively cancelled and drained when [`run`] returns.
 @semantics(spawns_detached)
-detach :: fn(body: move fn() -> ()) {
+detach :: fn(body: move fn.once() -> ()) {
     rtPtr := match context.asyncRuntime {
         .some(p) => p,
         .none => {
@@ -1820,7 +1820,7 @@ extend Scope {
 
     /// Spawns a fire-and-forget child coroutine owned by this scope.
     @semantics(spawns_task)
-    launch :: fn(inout self, body: fn() -> ()) {
+    launch :: fn(inout self, body: move fn.once() -> ()) {
         rtPtr := match context.asyncRuntime {
             .some(p) => p,
             .none => {
@@ -1883,7 +1883,7 @@ extend Scope {
     /// Spawns a concurrent child coroutine returning a [`Task`] handle whose result can be
     /// awaited via [`Task.await`].
     @semantics(spawns_task)
-    async :: fn(inout self, body: fn() -> $T) -> Task(T) {
+    async :: fn(inout self, body: move fn.once() -> $T) -> Task(T) {
         alloc := runtimeAllocator()
         boxPtr := match alloc.alloc(TaskBox(T)) {
             .some(p) => p,
@@ -1956,7 +1956,7 @@ extend Scope {
 
 /// Runs [`body`] with a structured [`Scope`], waiting for all launched children before returning.
 @semantics(joins_tasks)
-scope :: fn(body: fn(inout Scope) -> $R) -> R {
+scope :: fn(body: move fn.once(inout Scope) -> $R) -> R {
     parentPtr := match context.asyncRuntime {
         .some(rtPtr) => unsafe { rtPtr.cast(AsyncRuntime).*.currentTask },
         .none => .none,
@@ -1985,10 +1985,10 @@ scope :: fn(body: fn(inout Scope) -> $R) -> R {
 // =================================================================================================
 
 /// Runs [`a`] and [`b`] concurrently in a structured scope and returns both results `(A, B)`.
-all :: fn(a: fn() -> $A, b: fn() -> $B) -> (A, B) {
+all :: fn(a: move fn.once() -> $A, b: move fn.once() -> $B) -> (A, B) {
     return scope { |s|
-        ta := s.async(a)
-        tb := s.async(b)
+        ta := s.async(move a)
+        tb := s.async(move b)
         va := ta.await()
         vb := tb.await()
         return (va, vb)
@@ -1996,10 +1996,10 @@ all :: fn(a: fn() -> $A, b: fn() -> $B) -> (A, B) {
 }
 
 /// Runs fallible [`a`] and [`b`] concurrently; cancels the sibling on the first `.err`.
-tryAll :: fn(a: fn() -> Result($A, $E), b: fn() -> Result($B, $E)) -> Result((A, B), E) {
+tryAll :: fn(a: move fn.once() -> Result($A, $E), b: move fn.once() -> Result($B, $E)) -> Result((A, B), E) {
     return scope { |s|
-        ta := s.async(a)
-        tb := s.async(b)
+        ta := s.async(move a)
+        tb := s.async(move b)
         parkUntilEitherDone(ta.boxPtr.cast(AsyncTask), tb.boxPtr.cast(AsyncTask))
         if ta.isDone() {
             ra := ta.await()
@@ -2038,10 +2038,10 @@ tryAll :: fn(a: fn() -> Result($A, $E), b: fn() -> Result($B, $E)) -> Result((A,
 }
 
 /// Races [`a`] and [`b`] concurrently, cancelling the slower branch once the first finishes.
-race :: fn(a: fn() -> $T, b: fn() -> $T) -> T {
+race :: fn(a: move fn.once() -> $T, b: move fn.once() -> $T) -> T {
     return scope { |s|
-        ta := s.async(a)
-        tb := s.async(b)
+        ta := s.async(move a)
+        tb := s.async(move b)
         parkUntilEitherDone(ta.boxPtr.cast(AsyncTask), tb.boxPtr.cast(AsyncTask))
         winner := if ta.isDone() {
             tb.cancel()
@@ -2060,9 +2060,9 @@ race :: fn(a: fn() -> $T, b: fn() -> $T) -> T {
 
 /// Runs [`body`] with a deadline of [`dur`], returning `.some(result)` if it completes in time
 /// or `.none` after cancelling [`body`] when the deadline expires.
-timeout :: fn(dur: Duration, body: fn() -> $T) -> Option(T) {
+timeout :: fn(dur: Duration, body: move fn.once() -> $T) -> Option(T) {
     return scope { |s|
-        work := s.async(body)
+        work := s.async(move body)
         timer := s.async {
             sleep(dur)
         }
@@ -2474,7 +2474,7 @@ extend Pool {
 
 /// Runs [`body`] inside an async runtime paired with a reusable [`Pool`] of [`workers`] OS threads
 /// (`0` defaults to `thread.availableParallelism()`), shutting down the pool cleanly on exit.
-runMulti :: fn(workers: usize, body: fn(in Pool) -> $R) -> R {
+runMulti :: fn(workers: usize, body: move fn.once(in Pool) -> $R) -> R {
     pool := Pool.new(workers)
     return run {
         body(pool)

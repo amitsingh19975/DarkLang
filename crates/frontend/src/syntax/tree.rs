@@ -480,6 +480,13 @@ impl Tree {
         node.kind == NodeKind::FnType && node.data.is_some_and(|d| d.get() & 2 != 0)
     }
 
+    /// Whether a `K::FnType` node was parsed with the `.once` flavour (`fn.once(...) -> ...`).
+    #[inline]
+    pub fn is_once_fn_type(&self, n: NodeId) -> bool {
+        let node = self.cst.node(n);
+        node.kind == NodeKind::FnType && node.data.is_some_and(|d| d.get() & 4 != 0)
+    }
+
     #[inline]
     pub fn form(&self, n: NodeId) -> Option<&Form> {
         let node = self.cst.node(n);

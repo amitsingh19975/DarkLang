@@ -53,8 +53,9 @@ pub enum Type {
     /// `dims = None` is 1D dynamic (`Slice(T)`); `dims = Some(d)` holds a `CtValue::Array` of `isize` (`-1` = dynamic `?`, `>= 0` = fixed)
     /// or `CtValue::Param` inside generic `Tensor($T, $Dims)`.
     MemRef { elem: TypeId, dims: Option<CtValue> },
-    /// `fn(A, B) -> R` (`thin: false`, 16B `{ fn_ptr, env_ptr }`) or `fn.thin(A, B) -> R` (`thin: true`, 8B `!llvm.ptr`).
-    Fn { params: Box<[TypeId]>, result: TypeId, thin: bool, contextless: bool },
+    /// `fn(A, B) -> R` (`thin: false`, 16B `{ fn_ptr, env_ptr }`), `fn.thin(A, B) -> R` (`thin: true`, 8B `!llvm.ptr`),
+    /// or `fn.once(A, B) -> R` (`once: true`, 16B `{ fn_ptr, env_ptr }`, consumed on call).
+    Fn { params: Box<[TypeId]>, result: TypeId, thin: bool, contextless: bool, once: bool },
     /// `some fn(A, B) -> R`: concrete value-closure opaque return/parameter type owned by `owner`.
     /// Stored inline by value (0 bytes if captureless, inline env struct if capturing); escapes safely by value
     /// and coerces to a non-escaping 16-byte `Type::Fn` view.

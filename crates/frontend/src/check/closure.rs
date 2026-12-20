@@ -105,8 +105,10 @@ impl<'a> Checker<'a> {
             return some_ty;
         }
         let thin = self.walk.closure_thin.contains(&owner);
-        if self.walk.closure_contextless.contains(&owner) {
-            return self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin, contextless: true });
+        let once = self.walk.closure_once.contains(&owner);
+        if self.walk.closure_contextless.contains(&owner) || once {
+            let contextless = self.walk.closure_contextless.contains(&owner);
+            return self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin, contextless, once });
         }
         self.intern_fn_type_with_thin(tys, result, thin)
     }
@@ -120,12 +122,12 @@ impl<'a> Checker<'a> {
     fn intern_fn_type_with_thin(&mut self, tys: SmallVec<[TypeId; 4]>, result: TypeId, thin: bool) -> TypeId {
         match tys.as_slice() {
             [] => *self.caches.fn1_types.entry((TypeId::INVALID, result, thin)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([]), result, thin, contextless: false })
+                self.s.types.intern(Type::Fn { params: Box::new([]), result, thin, contextless: false, once: false })
             }),
             [p0] => *self.caches.fn1_types.entry((*p0, result, thin)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, thin, contextless: false })
+                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, thin, contextless: false, once: false })
             }),
-            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin, contextless: false }),
+            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin, contextless: false, once: false }),
         }
     }
 
@@ -1243,6 +1245,9 @@ impl<'a> Checker<'a> {
             if matches!(self.s.types.get(expected), Type::Fn { thin: true, .. }) {
                 self.walk.closure_thin.insert(inner);
             }
+            if matches!(self.s.types.get(expected), Type::Fn { once: true, .. }) {
+                self.walk.closure_once.insert(inner);
+            }
             if matches!(self.s.types.get(expected), Type::Fn { contextless: true, .. }) {
                 self.walk.closure_contextless.insert(inner);
             }
@@ -1793,7 +1798,7 @@ impl<'a> Checker<'a> {
         } else {
             h.result.unwrap_or_else(|| self.unit())
         };
-        Ok(Some(self.s.types.intern(Type::Fn { params, result, thin: false, contextless: h.contextless })))
+        Ok(Some(self.s.types.intern(Type::Fn { params, result, thin: false, contextless: h.contextless, once: false })))
     }
 
     /// A call of a value of function type (a local, a parameter, a call's result): its arguments by position.

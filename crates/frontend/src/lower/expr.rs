@@ -3611,6 +3611,7 @@ impl<'a> FnCx<'a> {
                             },
                             thin: false,
                             contextless: false,
+                            once: matches!(self.s.types.get(p_hdr.ty), Type::Fn { once: true, .. }),
                         });
                         values.push(self.coerce_some_fn_to_fn(lw, b, source, at, *v, target_ty, fn_ty)?);
                     } else {

@@ -130,15 +130,15 @@ impl<'a> Checker<'a> {
                     .zip(te.iter())
                     .all(|(&p, &t)| self.bind_structural_with_consts(p, t, owner, binders, const_binders))
             }
-            (Type::Fn { params: pp, result: pr, thin: _, contextless: pc }, Type::Fn { params: tp, result: tr, thin: _, contextless: tc })
-                if pc == tc && pp.len() == tp.len() =>
+            (Type::Fn { params: pp, result: pr, thin: _, contextless: pc, once: po }, Type::Fn { params: tp, result: tr, thin: _, contextless: tc, once: to })
+                if pc == tc && (*po || !*to) && pp.len() == tp.len() =>
             {
                 pp.iter()
                     .zip(tp.iter())
                     .all(|(&p, &t)| self.bind_structural_with_consts(p, t, owner, binders, const_binders))
                     && self.bind_structural_with_consts(*pr, *tr, owner, binders, const_binders)
             }
-            (Type::Fn { params: pp, result: pr, thin: false, contextless: false }, Type::SomeFn { params: tp, result: tr, .. })
+            (Type::Fn { params: pp, result: pr, thin: false, contextless: false, .. }, Type::SomeFn { params: tp, result: tr, .. })
                 if pp.len() == tp.len() =>
             {
                 pp.iter()
@@ -162,7 +162,7 @@ impl<'a> Checker<'a> {
                 }
             }
             // `KeyPath(Root, Value)` coerces to `fn(Root) -> Value` in generic calls (`map(users, kp)`)
-            (Type::Fn { params: pp, result: pr, thin: false, contextless: false }, Type::Nominal { entity, args })
+            (Type::Fn { params: pp, result: pr, thin: false, contextless: false, .. }, Type::Nominal { entity, args })
                 if pp.len() == 1 && Some(*entity) == self.s.well_known.key_path && args.len() == 2 =>
             {
                 if let (CtValue::Type(r), CtValue::Type(v)) = (&args[0], &args[1]) {

@@ -87,17 +87,20 @@ impl Parser<'_> {
                 }
             }
             self.bump();
-            let is_thin = if self.at(Tok::Dot) && self.glued(self.pos) {
+            let (is_thin, is_once) = if self.at(Tok::Dot) && self.glued(self.pos) {
                 self.bump();
                 if self.at_word(self.w.thin) {
                     self.bump();
-                    true
+                    (true, false)
+                } else if self.at_word(self.w.once) {
+                    self.bump();
+                    (false, true)
                 } else {
-                    self.unexpected("`thin` after `fn.` in a function type");
-                    false
+                    self.unexpected("`thin` or `once` after `fn.` in a function type");
+                    (false, false)
                 }
             } else {
-                false
+                (false, false)
             };
             self.params(true);
             if self.eat(Tok::Arrow) {
@@ -106,8 +109,10 @@ impl Parser<'_> {
                 self.none()
             };
             let id = self.finish(m, K::FnType);
-            // bit 0: `.thin`; bit 1: `@contextless`
-            if let Some(flags) = std::num::NonZeroU32::new(u32::from(is_thin) | u32::from(contextless) << 1) {
+            // bit 0: `.thin`; bit 1: `@contextless`; bit 2: `.once`
+            if let Some(flags) = std::num::NonZeroU32::new(
+                u32::from(is_thin) | (u32::from(contextless) << 1) | (u32::from(is_once) << 2),
+            ) {
                 self.b.set_data(id, flags);
             }
             return id;

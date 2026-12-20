@@ -234,3 +234,28 @@ fn single_call_closure_drops_in_body_without_drop_glue() {
         "called-once closure emitted drop_glue or heap alloc:\n{main_ir}"
     );
 }
+
+/// `fn.once(...)` is consumed on call (`E324` on a second call), accepts `fn(...)` and `fn.thin(...)`
+/// via one-way coercion, refuses coercing back to `fn(...)`, and works across `Option`, `Result`,
+/// and `iter.onceWith`.
+#[test]
+fn fn_once_type_enforces_single_call_coercions_and_stdlib_apis() {
+    says(
+        &format!(
+            "{HEAD}use std.core.option.{{ Option }}\nuse std.core.result.{{ Result }}\nuse std.core.iter.{{ onceWith }}\napplyOnce :: fn(f: move fn.once(i64) -> i64) -> i64 = f(10)\naddOne :: fn(x: i64) -> i64 = x + 1\nmain :: fn() -> i64 {{\n    v: [..]i64 = [1, 2, 3]\n    f: fn.once() -> usize = move {{ v.len() }}\n    n := f()\n    a := applyOnce(addOne)\n    g: fn(i64) -> i64 = {{ |x: i64| x + 2 }}\n    b := applyOnce(move g)\n    opt: Option(i64) = .some(5)\n    c := opt.map({{ |x: i64| x * 3 }}).unwrapOrElse({{ 0 }})\n    res: Result(i64, i64) = .ok(7)\n    d := res.andThen({{ |x: i64| Result(i64, i64).ok(x + 1) }}).unwrapOrElse({{ |e: i64| e }})\n    it := onceWith({{ 42i64 }})\n    e1 := it.next().unwrapOr(0)\n    e2 := it.next().unwrapOr(0)\n    println(f\"{{n}} {{a}} {{b}} {{c}} {{d}} {{e1}} {{e2}}\")\n    return 0\n}}\n"
+        ),
+        "3 11 12 15 8 42 0\n",
+    );
+    // Calling a `fn.once` twice is E324 (use of moved value)
+    for twice in dark(&format!(
+        "{HEAD}main :: fn() -> i64 {{\n    f: fn.once() -> i64 = {{ 1 }}\n    a := f()\n    b := f()\n    return a + b\n}}\n"
+    )) {
+        assert!(twice.contains("E324"), "calling fn.once twice should be E324:\n{twice}");
+    }
+    // Passing a `fn.once` where a multi-call `fn` is expected is refused
+    for wrong in dark(&format!(
+        "{HEAD}takeMany :: fn(f: fn() -> i64) -> i64 = f() + f()\nmain :: fn() -> i64 {{\n    f: fn.once() -> i64 = {{ 1 }}\n    return takeMany(f)\n}}\n"
+    )) {
+        assert!(wrong.contains("E270"), "passing fn.once to fn should be E270:\n{wrong}");
+    }
+}

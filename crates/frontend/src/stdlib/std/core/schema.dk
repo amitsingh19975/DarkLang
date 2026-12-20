@@ -147,7 +147,7 @@ extend Schema($Root) {
 
     /// Updates a single field identified by [`FieldPath`] of `Root` via [`f`].
     @compiler(Schema.update)
-    update :: fn(self, $key: FieldPath(Root), f: fn(FieldSpec) -> FieldSpec) -> Self
+    update :: fn(self, $key: FieldPath(Root), f: move fn.once(FieldSpec) -> FieldSpec) -> Self
 
     /// Keeps fields for which [`pred`] returns `true`.
     @compiler(Schema.filter)

@@ -84,7 +84,7 @@ extend Arc($T) {
 
     /// Allocates a new [`Arc`] and initializes its payload in place via [`init`], panicking on OOM.
     @inline
-    newWith :: fn(init: fn(out T), at: Loc = #loc) -> Self
+    newWith :: fn(init: move fn.once(out T), at: Loc = #loc) -> Self
     where !T.Info.flags.explicitDrop {
         return match Self.tryNewWith(init, at = at) {
             .some(a) => a,
@@ -94,7 +94,7 @@ extend Arc($T) {
 
     /// Fallibly allocates a new [`Arc`] and initializes its payload in place via [`init`], returning `.none` on OOM.
     @inline
-    tryNewWith :: fn(init: fn(out T), at: Loc = #loc) -> Option(Self)
+    tryNewWith :: fn(init: move fn.once(out T), at: Loc = #loc) -> Option(Self)
     where !T.Info.flags.explicitDrop {
         alloc := context.allocator
         Inner :: ArcInner(T)

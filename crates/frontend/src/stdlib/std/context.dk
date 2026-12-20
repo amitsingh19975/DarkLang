@@ -269,7 +269,7 @@ extend Context {
 /// when this call returns.
 @inline
 @semantics(scratch_scope)
-usingTemp :: fn(body: inout fn() -> $R) -> R {
+usingTemp :: fn(body: move fn.once() -> $R) -> R {
     context.allocator = context.temp
     return scoped { body() }
 }
@@ -278,7 +278,7 @@ usingTemp :: fn(body: inout fn() -> $R) -> R {
 /// all of it is given back when [`body`] returns.
 @inline
 @semantics(scratch_scope, rewinds_scratch)
-tempScope :: fn(body: inout fn() -> $R) -> R {
+tempScope :: fn(body: move fn.once() -> $R) -> R {
     region := context.temp.child()
     context.allocator = region.asDyn(Allocator)
     context.temp = region.asDyn(TempAllocator)

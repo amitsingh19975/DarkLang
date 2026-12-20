@@ -1258,45 +1258,90 @@ impl<'a> Desugarer<'a> {
                 && self.s.entities.instance_of(self.me).is_none()
                 && self.h.has_generic_params
                 && let Some(op_id) = id
-                && let Ok(raw_l) = self.ty(operands[0])
-                && let Ok(raw_r) = self.ty(operands[1])
-                && (matches!(self.s.types.get(raw_l), Type::Param { owner, .. } if *owner == self.me)
-                    || matches!(self.s.types.get(raw_r), Type::Param { owner, .. } if *owner == self.me))
             {
-                use super::core::GenOp;
-                let op_text = self.s.stores.identifiers().get(op_id);
-                let gen_op = match op_text {
-                    "+%" => Some((GenOp::Add, false)),
-                    "-%" => Some((GenOp::Sub, false)),
-                    "*%" => Some((GenOp::Mul, false)),
-                    "+" => Some((GenOp::CheckedAdd, false)),
-                    "-" => Some((GenOp::CheckedSub, false)),
-                    "*" => Some((GenOp::CheckedMul, false)),
-                    "&" => Some((GenOp::And, false)),
-                    "|" => Some((GenOp::Or, false)),
-                    "^" => Some((GenOp::Xor, false)),
-                    "==" => Some((GenOp::Eq, true)),
-                    "!=" => Some((GenOp::Ne, true)),
-                    "<" => Some((GenOp::Lt, true)),
-                    "<=" => Some((GenOp::Le, true)),
-                    ">" => Some((GenOp::Gt, true)),
-                    ">=" => Some((GenOp::Ge, true)),
-                    _ => None,
-                };
-                if let Some((op, is_cmp)) = gen_op {
-                    let lhs = self.expr(operands[0])?;
-                    let rhs = self.expr(operands[1])?;
-                    let lhs_ty = self.ty_of(lhs);
-                    let rhs_ty = self.ty_of(rhs);
-                    if lhs_ty == rhs_ty
-                        && matches!(self.s.types.get(lhs_ty), Type::Param { owner, .. } if *owner == self.me)
+                let int_zero_or_one = |node: NodeId| -> Option<i128> {
+                    if t.kind(node) == K::Int
+                        && self.ty(node).map_or(true, |ty| {
+                            ty == self.s.types.deferred()
+                                || matches!(self.s.types.get(ty), Type::Param { owner, .. } if *owner == self.me)
+                        })
                     {
-                        let res_ty = if is_cmp {
-                            self.s.types.intern(Type::Int { bits: 1, lanes: 1, signed: false, scalable: false })
-                        } else {
-                            lhs_ty
+                        let text = self.tokens.get_token_text(t.token(node)?);
+                        match text.as_ref() {
+                            "0" => Some(0),
+                            "1" => Some(1),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                };
+                let l_lit = int_zero_or_one(operands[0]);
+                let r_lit = int_zero_or_one(operands[1]);
+                let raw_l_ok = l_lit.is_some()
+                    || self.ty(operands[0]).is_ok_and(|ty| {
+                        ty == self.s.types.deferred()
+                            || matches!(self.s.types.get(ty), Type::Param { owner, .. } if *owner == self.me)
+                    });
+                let raw_r_ok = r_lit.is_some()
+                    || self.ty(operands[1]).is_ok_and(|ty| {
+                        ty == self.s.types.deferred()
+                            || matches!(self.s.types.get(ty), Type::Param { owner, .. } if *owner == self.me)
+                    });
+                if raw_l_ok && raw_r_ok && !(l_lit.is_some() && r_lit.is_some()) {
+                    use super::core::GenOp;
+                    let op_text = self.s.stores.identifiers().get(op_id);
+                    let gen_op = match op_text {
+                        "+%" => Some((GenOp::Add, false)),
+                        "-%" => Some((GenOp::Sub, false)),
+                        "*%" => Some((GenOp::Mul, false)),
+                        "+" => Some((GenOp::CheckedAdd, false)),
+                        "-" => Some((GenOp::CheckedSub, false)),
+                        "*" => Some((GenOp::CheckedMul, false)),
+                        "&" => Some((GenOp::And, false)),
+                        "|" => Some((GenOp::Or, false)),
+                        "^" => Some((GenOp::Xor, false)),
+                        "==" => Some((GenOp::Eq, true)),
+                        "!=" => Some((GenOp::Ne, true)),
+                        "<" => Some((GenOp::Lt, true)),
+                        "<=" => Some((GenOp::Le, true)),
+                        ">" => Some((GenOp::Gt, true)),
+                        ">=" => Some((GenOp::Ge, true)),
+                        _ => None,
+                    };
+                    if let Some((op, is_cmp)) = gen_op {
+                        let pair = match (l_lit, r_lit) {
+                            (None, None) => {
+                                let lhs = self.expr(operands[0])?;
+                                let rhs = self.expr(operands[1])?;
+                                let lty = self.ty_of(lhs);
+                                let rty = self.ty_of(rhs);
+                                (lty == rty
+                                    && matches!(self.s.types.get(lty), Type::Param { owner, .. } if *owner == self.me))
+                                .then_some((lhs, rhs, lty))
+                            }
+                            (None, Some(v)) => {
+                                let lhs = self.expr(operands[0])?;
+                                let lty = self.ty_of(lhs);
+                                matches!(self.s.types.get(lty), Type::Param { owner, .. } if *owner == self.me)
+                                    .then(|| (lhs, self.node(Kind::Int(v), lty, operands[1]), lty))
+                            }
+                            (Some(v), None) => {
+                                let rhs = self.expr(operands[1])?;
+                                let rty = self.ty_of(rhs);
+                                matches!(self.s.types.get(rty), Type::Param { owner, .. } if *owner == self.me)
+                                    .then(|| (self.node(Kind::Int(v), rty, operands[0]), rhs, rty))
+                            }
+                            (Some(_), Some(_)) => None,
                         };
-                        return Ok(self.node(Kind::GenOp { op, lhs, rhs }, res_ty, n));
+                        if let Some((lhs, rhs, pty)) = pair {
+                            let res_ty = if is_cmp {
+                                self.s.types.intern(Type::Int { bits: 1, lanes: 1, signed: false, scalable: false })
+                            } else {
+                                pty
+                            };
+                            return Ok(self.node(Kind::GenOp { op, lhs, rhs }, res_ty, n));
+                        }
                     }
                 }
             }
@@ -3400,6 +3445,22 @@ impl<'a> Desugarer<'a> {
                 let ty = self.ty(n)?;
                 return Ok(self.node(Kind::KeyPathGet { base: base_val, kp: kp_val }, ty, n));
             }
+            // Inside a generic template, `xs[i]` on `Slice($T)` (where `[]` is deferred or resolves to
+            // `std.core.index.[]`) lowers directly to `Kind::ArrayIndex` with element type `$T` so
+            // DIL's `gen` dialect can lower it to bounds-checked `memref.load` on `memref<?x!gen.t<pos>>`.
+            if self.s.entities.instance_of(self.me).is_none()
+                && self.h.has_generic_params
+                && self.ty(idx).is_ok_and(|it| matches!(self.s.types.get(it), Type::Index { .. } | Type::Int { .. }))
+                && let Ok(bty) = self.ty(base)
+                && let Type::Nominal { entity, args } = self.s.types.get(bty).clone()
+                && Some(entity) == self.s.well_known.slice
+                && let [CtValue::Type(elem_ty)] = args.as_ref()
+                && matches!(self.s.types.get(*elem_ty), Type::Param { owner, .. } if *owner == self.me)
+            {
+                let base_val = self.expr(base)?;
+                let idx_val = self.expr(idx)?;
+                return Ok(self.node(Kind::ArrayIndex { base: base_val, index: idx_val }, *elem_ty, n));
+            }
         }
         // Fallback: `[]` operator overload
         if matches!(self.side.res(n), Resolution::Entity(_)) {
@@ -4808,6 +4869,7 @@ impl<'a> Desugarer<'a> {
             result: unit,
             thin: false,
             contextless: false,
+            once: false,
         });
 
         let some_idx = self.variant_index(opt_usize_ty, self.s.common.some).unwrap_or(1);
