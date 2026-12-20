@@ -4674,7 +4674,10 @@ impl<'a> Desugarer<'a> {
                     }
                     K::Call => {
                         let callee = t.child(node, 0);
-                        let res = this.side.res(callee);
+                        let res = match this.side.res(node) {
+                            Resolution::Entity(f) => Resolution::Entity(f),
+                            _ => this.side.res(callee),
+                        };
                         let fn_hdr = match res {
                             Resolution::Entity(f) => match this.s.entities.header(f) {
                                 Some(Header::Function(h)) => Some(h),
@@ -4682,23 +4685,20 @@ impl<'a> Desugarer<'a> {
                             },
                             _ => None,
                         };
+                        let is_mut_param = |p: &crate::types::header::Param| {
+                            matches!(p.mode, Mode::Inout | Mode::Out) || p.mode_binder.is_some()
+                        };
                         let mut param_idx = 0usize;
                         if t.kind(callee) == K::Member {
                             let recv = t.child(callee, 0);
-                            if fn_hdr
-                                .and_then(|h| h.params.first())
-                                .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out))
-                            {
+                            if fn_hdr.and_then(|h| h.params.first()).is_some_and(is_mut_param) {
                                 mark_res(root_res(t, this.side, recv), available);
                             }
                             param_idx = 1;
                         }
                         for arg in t.nodes(node).skip(1) {
                             let expr = if t.kind(arg) == K::NamedArg { t.child(arg, 1) } else { arg };
-                            if fn_hdr
-                                .and_then(|h| h.params.get(param_idx))
-                                .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out))
-                            {
+                            if fn_hdr.and_then(|h| h.params.get(param_idx)).is_some_and(is_mut_param) {
                                 mark_res(root_res(t, this.side, expr), available);
                             }
                             param_idx += 1;

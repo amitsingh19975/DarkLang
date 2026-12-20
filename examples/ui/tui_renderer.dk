@@ -15,6 +15,7 @@ use .ui.{
     UiTree,
     UiSession,
     Renderer,
+    withSession,
     composeAndRender,
 }
 
@@ -314,8 +315,9 @@ TuiEvent :: enum {
 /// - Non-interactive (CI/piped): renders a single snapshot frame and exits cleanly.
 runTui :: fn(
     inout session: UiSession,
-    buildUi: inout fn(),
-    onEvent: inout fn(TuiEvent) -> bool,
+    inout state: $S,
+    buildUi: inout fn(in S),
+    onEvent: inout fn(inout S, TuiEvent) -> bool,
     width: f32 = 76.0,
     height: f32 = 20.0,
     tickMs: i32 = 250i32,
@@ -324,7 +326,7 @@ runTui :: fn(
     interactive := caps.isTty && BorrowedFd.stdin().isTerminal()
     if !interactive {
         renderer := TuiRenderer.new(liveMode = false)
-        composeAndRender(&session, &renderer, Rect.new(0.0, 0.0, width, height), buildUi)
+        composeAndRender(&session, &renderer, Rect.new(0.0, 0.0, width, height), { buildUi(state) })
         return
     }
 
@@ -343,7 +345,7 @@ runTui :: fn(
             fh := ts.rows.to(f32)
             vpW := if fw >= 40.0 && fw < width { fw } else { width }
             vpH := if fh >= 12.0 && fh < height { fh } else { height }
-            composeAndRender(&session, &renderer, Rect.new(0.0, 0.0, vpW, vpH), buildUi)
+            composeAndRender(&session, &renderer, Rect.new(0.0, 0.0, vpW, vpH), { buildUi(state) })
         }
         ev := match term.pollKey(tickMs) {
             .some(k) => {
@@ -354,7 +356,8 @@ runTui :: fn(
             },
             .none => TuiEvent.tick,
         }
-        if !onEvent(ev) {
+        keepGoing := withSession(&session) { onEvent(&state, ev) }
+        if !keepGoing {
             break
         }
     }

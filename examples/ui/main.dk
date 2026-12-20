@@ -25,22 +25,34 @@ use .ui.{
 }
 use .tui_renderer.{ TuiEvent, runTui }
 
+AppState :: struct {
+    count: Signal(i64),
+    cpu: Signal(f32),
+    mem: Signal(f32),
+    paused: Signal(bool),
+}
+
 main :: fn() {
     session := UiSession.new()
 
     // Create reactive signals bound to `session` via `context.user`
-    count := withSession(&session) { Signal(i64).new(42i64) }
-    cpu := withSession(&session) { Signal(f32).new(0.64f32) }
-    mem := withSession(&session) { Signal(f32).new(0.38f32) }
-    paused := withSession(&session) { Signal(bool).new(false) }
+    state := withSession(&session) {
+        AppState.{
+            count = Signal(i64).new(42i64),
+            cpu = Signal(f32).new(0.64f32),
+            mem = Signal(f32).new(0.38f32),
+            paused = Signal(bool).new(false),
+        }
+    }
 
     runTui(
         &session,
-        buildUi = {
-            c := count.get()
-            cpuVal := cpu.get()
-            memVal := mem.get()
-            isPaused := paused.get()
+        &state,
+        buildUi = { |s|
+            c := s.count.get()
+            cpuVal := s.cpu.get()
+            memVal := s.mem.get()
+            isPaused := s.paused.get()
 
             vstack(gap = 1.0) {
                 panel(title = "Dark UI  •  Emitter + Signals + context.user + tempScope", accent = .cyan) {
@@ -75,33 +87,25 @@ main :: fn() {
                 }
             }
         },
-        onEvent = { |ev|
+        onEvent = { |s, ev|
             match ev {
                 .key(k) => match k {
                     .char('q') | .char('Q') | .esc => return false,
                     .char('+') | .char('=') | .up => {
-                        withSession(&session) {
-                            count.set(count.get() + 1i64)
-                        }
+                        s.count.set(s.count.get() + 1i64)
                     },
                     .char('-') | .down => {
-                        withSession(&session) {
-                            count.set(count.get() - 1i64)
-                        }
+                        s.count.set(s.count.get() - 1i64)
                     },
                     .char(' ') => {
-                        withSession(&session) {
-                            paused.set(!paused.get())
-                        }
+                        s.paused.set(!s.paused.get())
                     },
                     _ => {},
                 },
                 .tick => {
-                    if !paused.get() {
-                        withSession(&session) {
-                            nextCpu := cpu.get() + 0.03f32
-                            cpu.set(if nextCpu > 0.95f32 { 0.25f32 } else { nextCpu })
-                        }
+                    if !s.paused.get() {
+                        nextCpu := s.cpu.get() + 0.03f32
+                        s.cpu.set(if nextCpu > 0.95f32 { 0.25f32 } else { nextCpu })
                     }
                 },
             }
