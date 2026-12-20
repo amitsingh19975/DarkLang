@@ -69,7 +69,19 @@ Decl :: struct.opaque
 
 extend Decl {
     /// Formats this declaration handle for display.
-    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().show(inout w, f)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        sep := if f.pretty { ",\n  " } else { ", " }
+        w.writeStr(if f.pretty { "Decl {\n  name: \"" } else { "Decl { name: \"" })
+        w.writeStr(self.name())
+        w.writeStr("\"")
+        w.writeStr(sep)
+        w.writeStr("kind: ")
+        self.kind().show(inout w, f)
+        w.writeStr(sep)
+        w.writeStr("isPublic: ")
+        self.isPublic().show(inout w, f)
+        w.writeStr(if f.pretty { "\n}" } else { " }" })
+    }
     /// Formats this declaration handle for debugging.
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().show(inout w, Format.{ nested = true, ..f })
 
@@ -280,9 +292,28 @@ EventAt :: fn($S: Stage, $K: DeclKind) -> type {
 extend Header($K, $G) {
     /// Formats this header event for display.
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
-        w.writeStr("Header(")
-        w.writeStr(self.decl().name())
-        w.writeStr(")")
+        sep := if f.pretty { ",\n  " } else { ", " }
+        w.writeStr(if f.pretty { "Header {\n  decl: " } else { "Header { decl: " })
+        self.decl().show(inout w, .{ pretty = false })
+        #if K == .function {
+            w.writeStr(sep)
+            w.writeStr("sig: ")
+            self.sig().show(inout w, .{ pretty = false })
+        }
+        #if K != .function && K != .constant {
+            w.writeStr(sep)
+            w.writeStr("members: [")
+            first := true
+            for m in self.members() {
+                if !first {
+                    w.writeStr(", ")
+                }
+                first = false
+                m.show(inout w, .{ pretty = false })
+            }
+            w.writeStr("]")
+        }
+        w.writeStr(if f.pretty { "\n}" } else { " }" })
     }
     /// Formats this header event for debugging.
     @compiler(Meta.Header.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
@@ -310,9 +341,34 @@ extend Header($K, $G) where K != .function && K != .constant {
 extend Sized($K, $G) {
     /// Formats this sized event for display.
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
-        w.writeStr("Sized(")
-        w.writeStr(self.decl().name())
-        w.writeStr(")")
+        sep := if f.pretty { ",\n  " } else { ", " }
+        w.writeStr(if f.pretty { "Sized {\n  decl: " } else { "Sized { decl: " })
+        self.decl().show(inout w, .{ pretty = false })
+        #if K != .function && K != .constant {
+            w.writeStr(sep)
+            w.writeStr("size: ")
+            self.size().show(inout w, f)
+            w.writeStr(sep)
+            w.writeStr("align: ")
+            self.align().show(inout w, f)
+            w.writeStr(sep)
+            w.writeStr("members: [")
+            first := true
+            for m in self.members() {
+                if !first {
+                    w.writeStr(", ")
+                }
+                first = false
+                m.show(inout w, .{ pretty = false })
+            }
+            w.writeStr("]")
+        }
+        #if K == .function {
+            w.writeStr(sep)
+            w.writeStr("sig: ")
+            self.sig().show(inout w, .{ pretty = false })
+        }
+        w.writeStr(if f.pretty { "\n}" } else { " }" })
     }
     /// Formats this sized event for debugging.
     @compiler(Meta.Sized.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
@@ -340,9 +396,9 @@ extend Sized($K, $G) where K == .function {
 extend Checked($K, $G, $N) {
     /// Formats this checked event for display.
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
-        w.writeStr("Checked(")
-        w.writeStr(self.decl().name())
-        w.writeStr(")")
+        w.writeStr("Checked { decl: ")
+        self.decl().show(inout w, .{ pretty = false })
+        w.writeStr(" }")
     }
     /// Formats this checked event for debugging.
     @compiler(Meta.Checked.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
@@ -437,7 +493,14 @@ MemberDecl :: struct.opaque
 
 extend MemberDecl {
     /// Formats this member descriptor for display.
-    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().show(inout w, f)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.writeStr("MemberDecl { name: \"")
+        w.writeStr(self.name())
+        w.writeStr("\", type: ")
+        t := self.type()
+        w.writeStr(t.Info.name)
+        w.writeStr(" }")
+    }
     /// Formats this member descriptor for debugging.
     @compiler(Meta.MemberDecl.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 

@@ -561,17 +561,42 @@ impl DeclareTask {
             if let Some(crate::comptime::value::CtValue::Variant { index, .. }) = ev_args.first()
                 && !decl_kind_matches(*index, s.entities.get(subject).kind)
             {
+                let expected_kind = decl_kind_label(*index);
+                let found_kind = entity_kind_label(s.entities.get(subject).kind);
+                let macro_name = s
+                    .entities
+                    .get(macro_fn)
+                    .name
+                    .map_or("macro", |id| s.stores.identifiers().get(id));
+                let subject_name = s
+                    .entities
+                    .get(subject)
+                    .name
+                    .map_or("declaration", |id| s.stores.identifiers().get(id));
                 let span = s.sources.tree(mark_file).span(mark_node);
                 let at = span.start_index();
                 let len = crate::report::single_line_len(s.sources.lexed(mark_file), at, span.end_index());
-                let msg = "this macro does not apply to this kind of declaration";
+                let summary = format!("macro `{macro_name}` expects {expected_kind}, found {found_kind}");
+                let macro_ent = *s.entities.get(macro_fn);
                 s.emit(subject, |emitter| {
-                    crate::report::with_primary_label(
-                        emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(msg)),
+                    let mut b = crate::report::with_primary_label(
+                        emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(&summary)),
                         at,
                         len,
-                        diag_msg!(found(msg)),
-                    )
+                        diag_msg!(
+                            "macro " code(macro_name) " expects " expected(expected_kind)
+                            ", but " code(subject_name) " is " found(found_kind)
+                        ),
+                    );
+                    if macro_ent.file == mark_file {
+                        let mname = s.sources.tree(macro_ent.file).child(macro_ent.node, 1);
+                        let mat = s.sources.tree(macro_ent.file).span(mname).start_index();
+                        b = b.note_at_loc(mat, diag_msg!("macro " code(macro_name) " is declared here"));
+                    }
+                    b.help(diag_msg!(
+                        "change the first parameter of " code(macro_name) " to accept " expected(found_kind)
+                        " (or " code(".any") "), or remove " code(format!("#[{macro_name}]")) " from " code(subject_name)
+                    ))
                 });
                 pop_current(&mut self.state);
                 continue;
@@ -600,18 +625,8 @@ impl DeclareTask {
                         .run_errors
                         .get(&macro_fn)
                         .cloned()
-                        .unwrap_or_else(|| "macro function failed to compile for comptime execution".to_owned());
-                    let span = s.sources.tree(mark_file).span(mark_node);
-                    let at = span.start_index();
-                    let len = crate::report::single_line_len(s.sources.lexed(mark_file), at, span.end_index());
-                    s.emit(subject, |emitter| {
-                        crate::report::with_primary_label(
-                            emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(&why)),
-                            at,
-                            len,
-                            diag_msg!("macro failed to compile for comptime execution: " found(&why)),
-                        )
-                    });
+                        .unwrap_or_else(|| "failed to compile for compile-time execution".to_owned());
+                    emit_macro_failure(s, subject, macro_fn, mark_file, mark_node, &why, None, true);
                     pop_current(&mut self.state);
                     continue;
                 }
@@ -699,18 +714,13 @@ impl DeclareTask {
                         continue;
                     }
                 },
-                Err(crate::comptime::run::CallError::VmTrap(why) | crate::comptime::run::CallError::Marshal(why)) => {
-                    let span = s.sources.tree(mark_file).span(mark_node);
-                    let at = span.start_index();
-                    let len = crate::report::single_line_len(s.sources.lexed(mark_file), at, span.end_index());
-                    s.emit(subject, |emitter| {
-                        crate::report::with_primary_label(
-                            emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(&why)),
-                            at,
-                            len,
-                            diag_msg!("macro evaluation failed: " found(&why)),
-                        )
-                    });
+                Err(crate::comptime::run::CallError::VmTrap(why, trap_pos)) => {
+                    emit_macro_failure(s, subject, macro_fn, mark_file, mark_node, &why, trap_pos.as_ref(), false);
+                    pop_current(&mut self.state);
+                    continue;
+                }
+                Err(crate::comptime::run::CallError::Marshal(why)) => {
+                    emit_macro_failure(s, subject, macro_fn, mark_file, mark_node, &why, None, false);
                     pop_current(&mut self.state);
                     continue;
                 }
@@ -1664,6 +1674,180 @@ fn decl_kind_matches(decl_kind_index: u32, kind: EntityKind) -> bool {
         5 => true, // `.any`
         _ => true,
     }
+}
+
+fn decl_kind_label(decl_kind_index: u32) -> &'static str {
+    match decl_kind_index {
+        0 => "a function (`.function`)",
+        1 => "a struct or union (`.record`)",
+        2 => "an enum (`.variants`)",
+        3 => "a type declaration (`.type`)",
+        4 => "a constant (`.constant`)",
+        _ => "any declaration (`.any`)",
+    }
+}
+
+fn entity_kind_label(kind: EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Function(_) => "a function",
+        EntityKind::Struct => "a struct",
+        EntityKind::Union => "a union",
+        EntityKind::Enum => "an enum",
+        EntityKind::Trait => "a trait",
+        EntityKind::Constant => "a constant",
+        EntityKind::Variable => "a variable",
+        _ => "a declaration",
+    }
+}
+
+/// Strips internal `$NNNN` VM symbol suffixes from a leading `<fn>$<id>: ` prefix in VM trap messages.
+fn clean_vm_trap_message<'a>(why: &'a str, macro_name: &str) -> &'a str {
+    if let Some(rest) = why.strip_prefix(macro_name)
+        && let Some(after_dollar) = rest.strip_prefix('$')
+        && let Some(colon) = after_dollar.find(": ")
+        && after_dollar[..colon].bytes().all(|b| b.is_ascii_digit())
+    {
+        return &after_dollar[colon + 2..];
+    }
+    why
+}
+
+fn token_at_source_pos(
+    s: &Session,
+    file: FileId,
+    pos: &dark_lang_dil::parser::ir::source::SourcePosition,
+) -> Option<(dark_lang_common::lexer::token_buffer::TokenIndex, usize)> {
+    use dark_lang_common::lexer::token_buffer::TokenIndex;
+    let src = s.sources.get(file);
+    let src_id = src.text.id();
+    if pos.file != src_id && !pos.file.ends_with(src_id) && !src_id.ends_with(&pos.file) {
+        return None;
+    }
+    let tokens = s.sources.lexed(file);
+    let target_line = pos.line as u32;
+    let target_col = (pos.col + 1) as u32;
+    let mut best: Option<(u32, TokenIndex)> = None;
+    let count = tokens.size();
+    for i in 0..count {
+        let tok = TokenIndex::new(i as i32);
+        if tokens.get_line_number_from_token_index(tok) == target_line {
+            let col = tokens.get_column_number(tok);
+            let dist = col.abs_diff(target_col);
+            if best.is_none_or(|(d, _)| dist < d) {
+                best = Some((dist, tok));
+            }
+            if col >= target_col {
+                break;
+            }
+        }
+    }
+    let tok = best?.1;
+    let mut start = tok;
+    let mut len = pos.len;
+    // If the VM trap location is a single token (e.g. `(` from `#loc` on a call), expand to the enclosing call on that line.
+    if len <= 1 {
+        let tree = s.sources.tree(file);
+        for idx in 0..tree.len() {
+            let nid = crate::syntax::NodeId::new(idx as i32);
+            if tree.kind(nid) == NodeKind::Call {
+                let sp = tree.span(nid);
+                if sp.is_valid()
+                    && sp.start_index().value() <= tok.value()
+                    && tok.value() <= sp.end_index().value()
+                    && tokens.get_line_number_from_token_index(sp.start_index()) == target_line
+                {
+                    let call_len = crate::report::single_line_len(tokens, sp.start_index(), sp.end_index());
+                    if call_len > len {
+                        start = sp.start_index();
+                        len = call_len;
+                    }
+                }
+            }
+        }
+    }
+    Some((start, len.max(1)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_macro_failure(
+    s: &Session,
+    subject: EntityId,
+    macro_fn: EntityId,
+    mark_file: FileId,
+    mark_node: crate::syntax::NodeId,
+    why: &str,
+    trap_pos: Option<&dark_lang_dil::parser::ir::source::SourcePosition>,
+    is_compile_failure: bool,
+) {
+    let macro_ent = *s.entities.get(macro_fn);
+    let macro_name = macro_ent
+        .name
+        .map_or("macro", |id| s.stores.identifiers().get(id));
+    let subject_ent = *s.entities.get(subject);
+    let subject_name = subject_ent
+        .name
+        .map_or("declaration", |id| s.stores.identifiers().get(id));
+    let clean = clean_vm_trap_message(why, macro_name);
+    let span = s.sources.tree(mark_file).span(mark_node);
+    let at = span.start_index();
+    let len = crate::report::single_line_len(s.sources.lexed(mark_file), at, span.end_index());
+    let summary = format!("macro `{macro_name}` failed on `{subject_name}`: {clean}");
+    s.emit(subject, |emitter| {
+        let primary = if is_compile_failure {
+            diag_msg!(
+                "macro " code(macro_name) " could not be compiled for compile-time execution: " found(clean)
+            )
+        } else {
+            diag_msg!(
+                "macro " code(macro_name) " failed while expanding " code(subject_name) ": " found(clean)
+            )
+        };
+        let mut b = crate::report::with_primary_label(
+            emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(&summary)),
+            at,
+            len,
+            primary,
+        );
+        if let Some(tp) = trap_pos {
+            if let Some((tat, tlen)) = token_at_source_pos(s, mark_file, tp) {
+                let trap_msg = if clean.contains("assertion failed") {
+                    diag_msg!("assertion failed here inside " code(macro_name))
+                } else {
+                    diag_msg!("failed here inside " code(macro_name))
+                };
+                b = b.note_at_loc(tat, trap_msg).set_label_marker_len(tlen);
+            } else {
+                b = b.note(diag_msg!(
+                    "failed at " code(format!("{}:{}:{}", tp.file, tp.line, tp.col)) " inside " code(macro_name)
+                ));
+            }
+        } else if macro_ent.file == mark_file {
+            let mname = s.sources.tree(macro_ent.file).child(macro_ent.node, 1);
+            let mat = s.sources.tree(macro_ent.file).span(mname).start_index();
+            b = b.note_at_loc(mat, diag_msg!("macro " code(macro_name) " is declared here"));
+        } else {
+            let msrc = s.sources.get(macro_ent.file);
+            let mspan = s.sources.tree(macro_ent.file).span(macro_ent.node);
+            let mline = s.sources.lexed(macro_ent.file).get_line_number_from_token_index(mspan.start_index()) + 1;
+            b = b.note(diag_msg!(
+                "macro " code(macro_name) " is declared at " code(format!("{}:{mline}", msrc.text.id()))
+            ));
+        }
+        if clean.contains("assertion failed") {
+            b = b.help(diag_msg!(
+                "check the assertion inside " code(macro_name) " or verify the inputs from " code(subject_name)
+            ));
+        } else if clean.contains("cyclic dependency") {
+            b = b.help(diag_msg!(
+                "a declaration macro cannot depend on a module that transitively imports this file before its declarations are finalized"
+            ));
+        } else if is_compile_failure {
+            b = b.help(diag_msg!(
+                "declaration macros execute at compile time and can only call compile-time-safe functions"
+            ));
+        }
+        b
+    });
 }
 
 fn fold_macro_extra_args(

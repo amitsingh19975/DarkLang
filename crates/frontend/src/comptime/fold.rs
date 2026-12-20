@@ -4574,7 +4574,7 @@ impl<'a> Folder<'a> {
             }
             Err(crate::comptime::run::CallError::Wait(key)) => Err(Stop::Wait(key)),
             Err(crate::comptime::run::CallError::Generic) => Err(Stop::Generic),
-            Err(crate::comptime::run::CallError::VmTrap(msg)) => {
+            Err(crate::comptime::run::CallError::VmTrap(msg, _)) => {
                 self.fail(env, n, Problem::ComptimeFailed(msg))?;
                 unreachable!()
             }

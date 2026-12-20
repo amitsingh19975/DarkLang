@@ -100,7 +100,7 @@ pub enum CallError {
     /// Execution depended on a symbolic generic element (e.g. dereferencing a `[$D0]` slice element).
     Generic,
     /// The function trapped/panicked while executing on the DIL VM.
-    VmTrap(String),
+    VmTrap(String, Option<dark_lang_dil::parser::ir::source::SourcePosition>),
 }
 
 /// Calls a previously loaded function/instance `entry` on the session's DIL VM with concrete compile-time arguments
@@ -142,16 +142,17 @@ pub fn call_loaded_fn(
         vm_args.push(writer.write_arg(pty, arg, by_ptr).map_err(CallError::Marshal)?);
     }
     let _host = super::host::HostCxGuard::enter(s, stages, call_file, call_at);
-    let raw_out = match vm.call(&entry.name, &vm_args) {
+    let raw_out = match vm.call_traced(&entry.name, &vm_args) {
         Ok(v) => v,
-        Err(msg) => {
+        Err(vm_err) => {
             if let Some(key) = super::host::take_wait_key() {
                 return Err(CallError::Wait(key));
             }
             if writer.has_symbolic_slice {
                 return Err(CallError::Generic);
             }
-            return Err(CallError::VmTrap(msg));
+            let pos = vm_err.report.as_ref().and_then(|r| r.primary.clone());
+            return Err(CallError::VmTrap(vm_err.message, pos));
         }
     };
     let emitted = super::host::take_emitted_diags();
@@ -169,7 +170,7 @@ pub fn call_loaded_fn(
         let (size, _) = writer.ir_layout(ir).map_err(CallError::Marshal)?;
         let addr = addr as u64 as usize;
         if size > 0 {
-            vm.validate_read(addr, size).map_err(CallError::VmTrap)?;
+            vm.validate_read(addr, size).map_err(|m| CallError::VmTrap(m, None))?;
         }
         // SAFETY: `vm.validate_read` verified `[addr, addr + size)` is live VM memory.
         unsafe { writer.vm_load(addr, ir).map_err(CallError::Marshal)? }
