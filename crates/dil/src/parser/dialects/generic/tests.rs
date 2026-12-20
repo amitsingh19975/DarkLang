@@ -85,12 +85,23 @@ fn the_meaning_table() {
     assert_eq!(m("gen.lt", Kind::Float), Some(("arith.cmpf", Some("olt"))));
     assert_eq!(m("gen.and", Kind::Float), None);
     assert_eq!(m("gen.neg", Kind::Float), Some(("arith.negf", None)));
-    // every op has a meaning for an integer, and every one but the bit ones for a float
-    for op in OPS.iter().filter(|o| **o != "gen.trait" && **o != "gen.cast") {
+    // every arithmetic/comparison op has a meaning for an integer, and every one but the bit ones for a float
+    for op in OPS
+        .iter()
+        .filter(|o| !matches!(**o, "gen.trait" | "gen.cast" | "gen.sizeof" | "gen.alignof"))
+    {
         let operation = Operation::of_op(op).expect("an operation");
         assert!(meaning(op, Kind::Int).is_some(), "{op}");
         assert_eq!(meaning(op, Kind::Float).is_some(), !operation.is_bits(), "{op}");
     }
+    // unsigned integer ops
+    assert_eq!(meaning_with_sign("gen.div", Kind::Int, true).map(|m| m.op), Some("arith.divui"));
+    assert_eq!(meaning_with_sign("gen.rem", Kind::Int, true).map(|m| m.op), Some("arith.remui"));
+    assert_eq!(meaning_with_sign("gen.shr", Kind::Int, true).map(|m| m.op), Some("arith.shrui"));
+    assert_eq!(meaning_with_sign("gen.lt", Kind::Int, true).map(|m| (m.op, m.predicate)), Some(("arith.cmpi", Some("ult"))));
+    assert_eq!(meaning_with_sign("gen.le", Kind::Int, true).map(|m| (m.op, m.predicate)), Some(("arith.cmpi", Some("ule"))));
+    assert_eq!(meaning_with_sign("gen.gt", Kind::Int, true).map(|m| (m.op, m.predicate)), Some(("arith.cmpi", Some("ugt"))));
+    assert_eq!(meaning_with_sign("gen.ge", Kind::Int, true).map(|m| (m.op, m.predicate)), Some(("arith.cmpi", Some("uge"))));
 }
 
 #[test]
@@ -217,4 +228,66 @@ fn constants_and_negation_on_a_vector() {
     let lanes = got.lanes().expect("a vector");
     // lanes come back as their bit patterns: -4 in an i32 lane
     assert_eq!(lanes, vec![Value::Int(i64::from(-4i32 as u32)), Value::Int(3)]);
+}
+
+/// `gen.sizeof`, `gen.alignof`, and `{unsigned}` integer ops (`gen.div`, `gen.lt`) specialize and run on the VM.
+#[test]
+fn sizeof_alignof_and_unsigned_gen_ops_run_on_the_vm() {
+    use crate::vm::{Value, Vm};
+    let src = "func.func @layout_sum(%x: !gen.t<0>) -> index {\n\
+                 %s = gen.sizeof : !gen.t<0>\n\
+                 %a = gen.alignof : !gen.t<0>\n\
+                 %r = arith.addi %s, %a : index\n\
+                 func.return %r : index\n\
+               }\n\
+               func.func @udiv_lt(%a: !gen.t<0: integer>, %b: !gen.t<0: integer>) -> !gen.t<0: integer> {\n\
+                 %q = gen.div %a, %b {unsigned} : !gen.t<0: integer>\n\
+                 %lt = gen.lt %q, %a {unsigned} : !gen.t<0: integer>\n\
+                 %r = arith.select %lt, %q, %b : !gen.t<0: integer>\n\
+                 func.return %r : !gen.t<0: integer>\n\
+               }\n\
+               func.func @s_i8(%x: i8) -> index {\n %r = func.call @layout_sum(%x) : (i8) -> index\n func.return %r : index\n}\n\
+               func.func @s_i64(%x: i64) -> index {\n %r = func.call @layout_sum(%x) : (i64) -> index\n func.return %r : index\n}\n\
+               func.func @u8_div(%a: i8, %b: i8) -> i8 {\n %r = func.call @udiv_lt(%a, %b) : (i8, i8) -> i8\n func.return %r : i8\n}";
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(src).unwrap_or_else(|e| panic!("{e}"));
+    // i8: size 1 + align 1 = 2; i64: size 8 + align 8 = 16
+    assert_eq!(vm.call("s_i8", &[Value::Int(0)]), Ok(Value::Int(2)));
+    assert_eq!(vm.call("s_i64", &[Value::Int(0)]), Ok(Value::Int(16)));
+    // 200u8 / 2u8 = 100u8 (signed would be -56 / 2 = -28!)
+    assert_eq!(vm.call("u8_div", &[Value::Int(200), Value::Int(2)]), Ok(Value::Int(100)));
+}
+
+/// A frontend [`SpecializeHook`] is invoked when DIL's `specialize` pass instantiates a generic function.
+#[test]
+fn specialize_hook_observes_instantiation_and_can_override_meaning() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingHook(AtomicUsize);
+    impl SpecializeHook for CountingHook {
+        fn on_specialize(
+            &self,
+            _ed: &mut crate::parser::pass::Editor<'_>,
+            _ctx: &Context,
+            _generic: OpId,
+            _instance: OpId,
+            _bindings: &crate::parser::ir::types::Bindings,
+        ) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let hook = Arc::new(CountingHook(AtomicUsize::new(0)));
+    let src = "func.func @id(%x: !gen.t<0>) -> !gen.t<0> {\n func.return %x : !gen.t<0>\n}\n\
+               func.func @main() -> i64 {\n %c = arith.constant 7 : i64\n %r = func.call @id(%c) : (i64) -> i64\n func.return %r : i64\n}";
+    let mut c = run(src);
+    register_specialize_hook(&c.ctx, hook.clone());
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let mut manager = PassManager::new();
+    manager.set_pipeline(Pipeline::parse("specialize", &registry).unwrap());
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture;
+    let codes = dark_lang_diagnostics::code_registry();
+    manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("specialize runs");
+    assert_eq!(hook.0.load(Ordering::Relaxed), 1);
 }

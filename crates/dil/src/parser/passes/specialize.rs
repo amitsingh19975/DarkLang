@@ -154,6 +154,8 @@ impl Pass for SpecializePass {
                         else {
                             continue;
                         };
+                        // let any frontend specialization hook patch or annotate the instance before lowering `gen.*` ops
+                        crate::parser::dialects::generic::run_specialize_hooks(&mut ed, ctx, callee, new, &bindings);
                         // what the body does to its parameters becomes the ops it means for these types, before the content is
                         // compared, so two types whose code comes out the same share one function
                         crate::parser::dialects::generic::lower(&mut ed, ctx, new);
@@ -441,6 +443,9 @@ pub fn defer_for_mlir(module: &Module, ctx: &Context, op: OpId) -> bool {
 /// Whether `f`, a generic function, is one MLIR can hold as it is (see [`kept_for_mlir`]), leaving out what it calls.
 fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
     use crate::parser::ir::types::Type;
+    if !crate::parser::dialects::generic::hooks_keep_for_mlir(module, ctx, f) {
+        return false;
+    }
     let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(f).attrs) else {
         return false;
     };
@@ -496,6 +501,11 @@ fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
             .chain(data.operands.iter().map(|u| module.value(u.value).ty))
             .collect();
         if !types.iter().all(|&t| mlir_type(ctx, t)) {
+            return false;
+        }
+        if let Some(target_ty) = crate::parser::dialects::generic::target_type_of(module, ctx, op)
+            && !mlir_type(ctx, target_ty)
+        {
             return false;
         }
         let name = module.get_string(data.name);

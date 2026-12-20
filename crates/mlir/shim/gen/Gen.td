@@ -150,3 +150,17 @@ def Gen_CastOp : Gen_Op<"cast", [Pure]> {
   let results = (outs AnyType:$result);
   let assemblyFormat = "$operand attr-dict `:` type($operand) `to` type($result)";
 }
+
+// `%sz = gen.sizeof : !gen.param<0>` — byte size of `$target_type` as `index`, lowered on specialization.
+def Gen_SizeOfOp : Gen_Op<"sizeof", [Pure]> {
+  let arguments = (ins TypeAttr:$target_type);
+  let results = (outs Index:$result);
+  let assemblyFormat = "attr-dict `:` $target_type";
+}
+
+// `%al = gen.alignof : !gen.param<0>` — byte alignment of `$target_type` as `index`, lowered on specialization.
+def Gen_AlignOfOp : Gen_Op<"alignof", [Pure]> {
+  let arguments = (ins TypeAttr:$target_type);
+  let results = (outs Index:$result);
+  let assemblyFormat = "attr-dict `:` $target_type";
+}

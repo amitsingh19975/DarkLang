@@ -96,12 +96,21 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// True while lowering a generic template once using DIL's `gen` dialect (`!gen.t<pos>`).
+    #[inline]
+    pub(super) fn is_dil_generic(&self) -> bool {
+        !self.dil_generic_params.is_empty()
+    }
+
     /// The IR type of `ty` in this instance; none for `()` and `never` (no value). Cached in `lw.ir_types`.
     pub(super) fn ir(&self, lw: &mut Lowerer, n: NodeId, ty: TypeId) -> Result<Option<Ty>, String> {
         let ty = match self.s.types.get(ty) {
             Type::Dependent { owner, .. } if *owner == self.me => self.solve(ty, self.h.params.len())?,
             _ => self.concrete(ty),
         };
+        if self.is_dil_generic() && super::generic::contains_owner_param(self.s, ty, self.me) {
+            return self.ir_generic(lw, n, ty);
+        }
         if let Some(&cached) = lw.ir_types.get(&ty) {
             return Ok(cached);
         }
@@ -143,6 +152,50 @@ impl<'a> FnCx<'a> {
                 Err(format!("waits on {key:?}"))
             }
             Err(_) => Err(self.not_yet(n, &format!("a value of `{}`", crate::types::display::name(self.s, ty)))),
+        }
+    }
+
+    /// Lowers a type mentioning `self.me`'s `Type::Param` into DIL's `gen` dialect (`!gen.t<pos>`,
+    /// generic structs/tuples, generic arrays). Never cached in `lw.ir_types` because `!gen.t<pos>`
+    /// positions are scoped to the enclosing generic function.
+    fn ir_generic(&self, lw: &mut Lowerer, n: NodeId, ty: TypeId) -> Result<Option<Ty>, String> {
+        use dark_lang_dil::parser::ir::types::{Dim, Field, StructLayout, Type as DilType};
+        match self.s.types.get(ty).clone() {
+            Type::Param { owner, index } if owner == self.me => {
+                if let Some(&(_, dil_ty)) = self.dil_generic_params.iter().find(|&&(idx, _)| idx == index) {
+                    return Ok(Some(dil_ty));
+                }
+                Err(self.not_yet(n, "unbound generic parameter in DIL generic lowering"))
+            }
+            Type::Tuple { elems, .. } => {
+                let ctx = self.s.vm.context();
+                let mut fields = Vec::with_capacity(elems.len());
+                for (i, &e) in elems.iter().enumerate() {
+                    let Some(et) = self.ir(lw, n, e)? else {
+                        continue;
+                    };
+                    let name = ctx.value_store().string_literals().intern(i.to_string());
+                    fields.push(Field { name, ty: et.ir() });
+                }
+                if fields.is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some(Ty::from_ir(ctx.intern_type(DilType::Struct {
+                    fields: fields.into(),
+                    layout: StructLayout::empty(),
+                }))))
+            }
+            Type::Array { elem, len: CtValue::Int(len) } if len >= 0 => {
+                let Some(et) = self.ir(lw, n, elem)? else {
+                    return Ok(None);
+                };
+                let ctx = self.s.vm.context();
+                Ok(Some(Ty::from_ir(ctx.intern_type(DilType::Array {
+                    elem: et.ir(),
+                    len: Dim::Fixed(len as u64),
+                }))))
+            }
+            _ => Err(self.not_yet(n, "a generic body that needs its instance checked")),
         }
     }
 

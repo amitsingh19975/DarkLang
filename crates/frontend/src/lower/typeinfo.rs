@@ -1008,6 +1008,7 @@ pub(super) fn emit_drop_glue(
                                 is_closure: false,
                                 in_generator_step: false,
                                 comptime_vm: lw.reuse,
+                                dil_generic_params: smallvec::SmallVec::new(),
                                 closure_param_by_ptr: None,
                                 core: &super::EMPTY,
                                 params: Vec::new(),

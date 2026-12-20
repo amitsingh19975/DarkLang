@@ -992,7 +992,14 @@ impl<'a> Checker<'a> {
                         || (self.field_visible(owner, f.visibility)
                             && (f.default.is_some() || f.default_val.is_some()))
                 });
-                if has_custom_default || !all_explicit_and_visible {
+                let in_own_default = self.extension.is_some()
+                    && self
+                        .s
+                        .entities
+                        .get(self.me)
+                        .name
+                        .is_some_and(|nm| self.s.stores.identifiers().get(nm) == "default");
+                if (has_custom_default && !in_own_default) || !all_explicit_and_visible {
                     use_default_trait = true;
                 }
             } else {

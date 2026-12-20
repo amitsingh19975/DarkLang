@@ -107,7 +107,7 @@ defaultParts :: fn($T: type) -> T {
                 #if T.Info.kind == .tuple {
                     return ()
                 } else {
-                    return T.{}
+                    return unsafe { mem.Uninit(T).uninit().assumeInit() }
                 }
             }
             slot := mem.Uninit(T).uninit()

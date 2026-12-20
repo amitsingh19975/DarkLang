@@ -100,6 +100,8 @@ mod question {
     /// `types[0]` to `types[1]`, `arg` 1 for a `gen.cast {unsigned}`: the op it is (`cast_meaning`), as bytes; nothing when the types are
     /// the same.
     pub const CAST: i32 = 6;
+    /// `types[0]`: `[size, align]` in bytes (`layout_for`), for `gen.sizeof` / `gen.alignof`.
+    pub const LAYOUT: i32 = 7;
 }
 
 /// The DIL side of the rules: the types it is asked about, as DIL's, in a context of its own.
@@ -190,7 +192,7 @@ impl Answerer {
         use dark_lang_dil::parser::{
             dialects::generic,
             ir::{
-                layout::{bit_offsets_for, bit_size_for, physical_order_for},
+                layout::{bit_offsets_for, bit_size_for, layout_for, physical_order_for},
                 types::StructLayout,
             },
         };
@@ -214,7 +216,7 @@ impl Answerer {
             }
             question::MEANING => {
                 let kind = generic::kind_of(ctx, self.dil_type(*types.first()?)?)?;
-                let m = generic::meaning(name, kind)?;
+                let m = generic::meaning_with_sign(name, kind, arg == 1)?;
                 text(&format!("{}\0{}", m.op, m.predicate.unwrap_or("")))
             }
             question::CAST => {
@@ -224,6 +226,11 @@ impl Answerer {
                     None if from == to => Some(Vec::new()),
                     None => None,
                 }
+            }
+            question::LAYOUT => {
+                let ty = self.dil_type(*types.first()?)?;
+                let l = layout_for(width, ctx, ty)?;
+                Some(vec![l.size as i64, l.align as i64])
             }
             _ => None,
         }
@@ -703,6 +710,48 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         assert_eq!(vm.call("pi", &[Value::Int(3), Value::Int(10)]), Ok(Value::Int(i64::from(pi(3, 10)))));
         // the tag the instance put in is read where concrete code looks for it; `pi` reads the packed struct back
         assert_eq!((ui(7), uf(1.5), pi(3, 10), di(42)), (10, 3, 7, 42));
+    }
+
+    #[test]
+    fn sizeof_alignof_and_unsigned_ops_match_between_mlir_and_vm() {
+        use dark_lang_dil::vm::{Value, Vm};
+        use crate::orc::OrcJit;
+
+        let src = "func.func @layout_sum(%x: !gen.t<0>) -> index {\n\
+                     %s = gen.sizeof : !gen.t<0>\n\
+                     %a = gen.alignof : !gen.t<0>\n\
+                     %r = arith.addi %s, %a : index\n\
+                     func.return %r : index\n\
+                   }\n\
+                   func.func @udiv(%a: !gen.t<0: integer>, %b: !gen.t<0: integer>) -> !gen.t<0: integer> {\n\
+                     %q = gen.div %a, %b {unsigned} : !gen.t<0: integer>\n\
+                     func.return %q : !gen.t<0: integer>\n\
+                   }\n\
+                   func.func @s_i64(%x: i64) -> index {\n %r = func.call @layout_sum(%x) : (i64) -> index\n func.return %r : index\n}\n\
+                   func.func @u8_div(%a: i8, %b: i8) -> i8 {\n %r = func.call @udiv(%a, %b) : (i8, i8) -> i8\n func.return %r : i8\n}";
+        let context = jit::context();
+        let compiled = crate::frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        let printed = built.as_operation().to_string();
+        assert!(printed.contains("gen.sizeof") && printed.contains("gen.alignof"), "{printed}");
+
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: signatures match the DIL functions above
+        let (s_i64, u8_div): (extern "C" fn(i64) -> i64, extern "C" fn(u8, u8) -> u8) = unsafe {
+            (
+                std::mem::transmute(orc.lookup("s_i64").expect("s_i64")),
+                std::mem::transmute(orc.lookup("u8_div").expect("u8_div")),
+            )
+        };
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(src).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(s_i64(0), 16);
+        assert_eq!(vm.call("s_i64", &[Value::Int(0)]), Ok(Value::Int(16)));
+        assert_eq!(u8_div(200, 2), 100);
+        assert_eq!(vm.call("u8_div", &[Value::Int(200), Value::Int(2)]), Ok(Value::Int(100)));
     }
 
     #[test]

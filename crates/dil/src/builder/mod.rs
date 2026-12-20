@@ -101,7 +101,7 @@ pub use defaults::DEFAULTABLE;
 pub use attr::{Attr, IntValue};
 pub use dialects::{
     Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock, AsmBody,
-    AsmInst, AsmMemory, AsmOps, Bound, CaseBody, CfOps, IntOrValue, MathOps, MemrefOps, ScfOps,
+    AsmInst, AsmMemory, AsmOps, Bound, CaseBody, CfOps, GenOps, IntOrValue, MathOps, MemrefOps, ScfOps,
     TensorOps, arith::FloatPredicate, arith::Predicate as IntPredicate,
 };
 pub mod asm {
@@ -125,7 +125,7 @@ pub mod prelude {
     pub use super::{
         Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock,
         AsmBody, AsmInst, AsmMemory, AsmOps, Attr, Block, Bound, BuildError, BuildErrors, Builder,
-        CalleeArg, CaseBody, CfOps, Dim, FloatPredicate, FuncRef, IntOrValue, IntPredicate,
+        CalleeArg, CaseBody, CfOps, Dim, FloatPredicate, FuncRef, GenOps, IntOrValue, IntPredicate,
         IntValue, Loc, MathOps, MemrefOps, Op, OpBuilder, ScfOps, TensorOps, Ty, TyKind, TypeDef,
         TypeDefBuilder, Types, Value, Values, VecDim,
     };

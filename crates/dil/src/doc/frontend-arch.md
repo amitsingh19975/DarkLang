@@ -534,9 +534,10 @@ so one build reports every independent error.
   so DIL/VM/MLIR/LLVM agree on offsets and size, and attaches `alignment` to over-aligned stack `llvm.alloca`s and globals.
 - `LoadTask` reaches `Runnable` when the entity and its callees are lowered and the VM has loaded them (the lowered DIL
   is added as IR, not text).
-- **Built so far** (`crates/frontend/src/lower`, `dark prog.dk --run main`): one function per instance (its binders' types, taken
-  from each call's arguments; a generic extension's from the receiver), queued from the roots and checked (`Body`) before it is
-  lowered; literals, locals, parameters, calls and operators (`func.call` of the instance), methods, `return`, `unsafe` and `#ir`.
+- **Built so far** (`crates/frontend/src/lower`, `dark prog.dk --run main`):
+  - **Generic DIL lowering (`lower/generic.rs`)**: eligible generic functions (type-parametric functions without `#if`/`#for`/`#match`/`#run`/`#ir`, `where` clauses, or per-type drop glue) are lowered **once** as generic DIL `func.func`s with `!gen.t<i: type>` parameters (with `sizeOf(T)`/`alignOf(T)` lowered to `gen.sizeof`/`gen.alignof`, and call sites emitting `func.call @f<T...>(...)` with `bindings`), and register `FrontendSpecializeHook` on DIL's `Context`. DIL and MLIR optimize the generic body once before specializing (`specialize` for the VM, `specialize-for-mlir` + `gen-specialize` for MLIR/native).
+  - **Instance fallback**: generics with comptime branching (`#if`, `#for`, `#run`), `#ir`, ZST erasure, `Drop` types, or large by-pointer ABI arguments seamlessly fall back to one frontend `InstanceOf` per concrete argument set, queued from the roots and checked (`Body`) before lowering.
+  - Literals, locals, parameters, calls and operators (`func.call` of the instance or generic), methods, `return`, `unsafe` and `#ir`.
   An `#ir` snippet's IR is parsed with the file (the parser keeps its tree in `Tree::ir`; its errors are the file's), and lowering
   converts it where it is (`Builder::ir_section`: an `scf.execute_region` whose region DIL's converter makes from that tree, with the parameters, its `%x = v` and its `!T = type` named), and every op carries
   `Loc::Source` of the `.dk` tokens (the file's buffer is in the IR context's `SourceRegistry`). A function whose body is only

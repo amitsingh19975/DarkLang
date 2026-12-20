@@ -226,8 +226,8 @@ struct DarkGenRules {
   int64_t (*ask)(void *, int32_t, const MlirType *, size_t, int64_t, const char *, int64_t *, size_t);
 };
 
-// kCast's `arg` is 1 for a `gen.cast {unsigned}`.
-enum Question : int32_t { kOrder = 2, kPacked = 4, kMeaning = 5, kCast = 6 };
+// kCast and kMeaning use `arg == 1` for `{unsigned}`; kLayout returns [size, align] for `types[0]`.
+enum Question : int32_t { kOrder = 2, kPacked = 4, kMeaning = 5, kCast = 6, kLayout = 7 };
 
 // The `arg` of a `kPacked` question: the struct's layout flags, and which field (-1 for the bits of the whole), as `field * 4 + layout`.
 int64_t packedArg(StructType st, int64_t field) { return field * 4 + static_cast<int64_t>(st.getLayout()); }
@@ -318,6 +318,16 @@ Value take(OpBuilder &b, Location loc, Value from, unsigned offset, unsigned wid
 FailureOr<Value> meaning(OpBuilder &b, Operation *op, const Rules &rules) {
   Location loc = op->getLoc();
   StringRef name = op->getName().stripDialect();
+  if (name == "sizeof" || name == "alignof") {
+    auto attr = op->getAttrOfType<TypeAttr>("target_type");
+    if (!attr)
+      return failure();
+    auto layout = rules.ask(kLayout, {attr.getValue()});
+    if (!layout || layout->size() < 2)
+      return failure();
+    int64_t val = name == "sizeof" ? (*layout)[0] : (*layout)[1];
+    return arith::ConstantIndexOp::create(b, loc, val).getResult();
+  }
   Type ty = op->getNumOperands() ? op->getOperand(0).getType() : op->getResult(0).getType();
   Type elem = getElementTypeOrSelf(ty);
   bool isInt = llvm::isa<IntegerType, IndexType>(elem), isFloat = llvm::isa<FloatType>(elem);
@@ -340,7 +350,7 @@ FailureOr<Value> meaning(OpBuilder &b, Operation *op, const Rules &rules) {
     if (what && what->empty())
       return op->getOperand(0);
   } else {
-    what = rules.text(kMeaning, {ty}, op->getName().getStringRef());
+    what = rules.text(kMeaning, {ty}, op->getName().getStringRef(), op->hasAttr("unsigned") ? 1 : 0);
     if (what) {
       size_t zero = what->find('\0');
       if (zero != std::string::npos) {

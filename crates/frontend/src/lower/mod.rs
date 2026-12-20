@@ -12,11 +12,14 @@ mod control;
 pub(crate) mod diagnostics;
 mod dyn_;
 mod expr;
+mod generic;
 mod rewrite;
 pub(crate) mod types;
 pub(crate) mod typeinfo;
 mod variant;
 mod loc;
+
+pub use generic::FrontendSpecializeHook;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -259,6 +262,7 @@ impl LowerSession {
                 private_fns: FastSet::default(),
                 gpu_run_closures: FastSet::default(),
                 gpu_rt_demanded: false,
+                has_dil_generics: false,
                 root_entities: self.roots.iter().copied().collect(),
                 queue: VecDeque::new(),
                 sources: FastMap::default(),
@@ -639,6 +643,12 @@ impl LowerSession {
         }
         if !lw.gpu_run_closures.is_empty() {
             gpu_schedule(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
+        }
+        if lw.has_dil_generics {
+            dark_lang_dil::parser::dialects::generic::register_specialize_hook(
+                &built.ctx,
+                Arc::new(generic::FrontendSpecializeHook::new()),
+            );
         }
         Ok(Program { built, roots: named_roots })
     }
@@ -1152,6 +1162,8 @@ pub(super) struct Lowerer {
     pub(super) gpu_run_closures: FastSet<String>,
     /// Whether `std/gpu/rt.dk` runtime hooks were lazily demanded by GPU/linalg ops in this module.
     pub(super) gpu_rt_demanded: bool,
+    /// True if at least one DIL-generic `func.func` (`!gen.t<...>`) was emitted in this module.
+    pub(super) has_dil_generics: bool,
     /// Root function entities requested by the caller (must remain public).
     pub(super) root_entities: FastSet<EntityId>,
     /// The instances named and not lowered yet.
@@ -1671,6 +1683,7 @@ impl Lowerer {
             is_closure: false,
             in_generator_step: false,
             comptime_vm: self.reuse,
+            dil_generic_params: smallvec::SmallVec::new(),
             closure_param_by_ptr: None,
             core,
             params: Vec::new(),
@@ -1694,6 +1707,26 @@ impl Lowerer {
         };
         // a computed argument (section 3) is a function of no parameters whose body is its expression
         let comptime = s.entities.is_computed(inst.f);
+        let dil_generic_map = if !comptime
+            && !self.reuse
+            && inst.binders.is_empty()
+            && inst.const_binders.is_empty()
+            && inst.ext.is_empty()
+            && h.has_generic_params
+        {
+            generic::generic_param_map(s, inst.f, h)
+        } else {
+            None
+        };
+        if let Some(ref gmap) = dil_generic_map {
+            let ctx = s.vm.context();
+            for gp in gmap {
+                let var = dark_lang_dil::parser::ir::types::GenericVar::of_trait(ctx, gp.dil_pos, "type");
+                let ty = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Generic(var)));
+                fx.dil_generic_params.push((gp.dark_index, ty));
+            }
+            self.has_dil_generics = true;
+        }
         let map_pre = |lw: &Self, e: String| {
             if !lw.need.is_empty() { FnFail::NeedBeforeEmit } else { FnFail::Fail(e) }
         };
@@ -1857,6 +1890,16 @@ impl Lowerer {
         let mut f = b.func(name);
         if !self.reuse && h.export.is_none() && !self.root_entities.contains(&inst.f) {
             f.private();
+        }
+        if let Some(ref gmap) = dil_generic_map {
+            for gp in gmap {
+                let pname = h
+                    .params
+                    .get(gp.dark_index as usize)
+                    .map(|p| ids.get(p.name))
+                    .unwrap_or("T");
+                f.generic(pname, "type");
+            }
         }
         f.args(&args).returns(&returns);
         if let Some(arg_attrs) = fx.param_arg_attrs(&params) {
@@ -2237,8 +2280,9 @@ impl Lowerer {
                 ext,
                 sym_name: &cl_sym,
                 is_closure: true,
-            in_generator_step: false,
+                in_generator_step: false,
                 comptime_vm: self.reuse,
+                dil_generic_params: smallvec::SmallVec::new(),
                 closure_param_by_ptr: None,
                 core: &cl.body,
                 params: Vec::new(),
@@ -2609,6 +2653,8 @@ pub(super) struct FnCx<'a> {
     pub(super) in_generator_step: bool,
     /// True when lowering for the comptime DIL VM (`Lowerer::reuse == true`).
     pub(super) comptime_vm: bool,
+    /// Active DIL `!gen.t<pos: type>` parameters when lowering a generic template once (`(dark_param_index, dil_ty)`).
+    pub(super) dil_generic_params: smallvec::SmallVec<[(u16, Ty); 4]>,
     /// Per-parameter by-ptr flags when lowering a [`ClosureBody`] (`param 0 = %env` is `false`).
     pub(super) closure_param_by_ptr: Option<smallvec::SmallVec<[bool; 4]>>,
     /// The body without its sugar: what is lowered.

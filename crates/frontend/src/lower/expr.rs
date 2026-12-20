@@ -3278,6 +3278,29 @@ impl<'a> FnCx<'a> {
                 None => return Err(self.not_yet(at, "a call of a generic extension's member whose receiver doesn't say its arguments")),
             }
         }
+        // Inside a DIL-generic template (`!gen.t<pos>`), lower `std.core.mem.sizeOf(T)` / `alignOf(T)`
+        // directly to `gen.sizeof` / `gen.alignof` before attempting concrete binder folding.
+        if self.is_dil_generic()
+            && let Some(is_sizeof) = super::generic::is_sizeof_or_alignof(self.s, f)
+            && let Some(arg_ty) = args.iter().find_map(|a| match a {
+                Arg::KnownType(t) => Some(*t),
+                Arg::Type(tn) => {
+                    let name = self.tree.token(*tn).map(|tok| self.tokens.get_token_text(tok))?;
+                    let ids = self.s.stores.identifiers();
+                    self.h.params.iter().enumerate().find_map(|(i, p)| {
+                        (ids.get(p.name) == name)
+                            .then(|| self.s.types.intern(Type::Param { owner: self.me, index: i as u16 }))
+                    })
+                }
+                _ => None,
+            })
+            && super::generic::contains_owner_param(self.s, arg_ty, self.me)
+            && let Some(ir_t) = self.ir(lw, at, arg_ty)?
+        {
+            self.locate_core(b, source, id, at);
+            let idx = if is_sizeof { b.gen_sizeof(ir_t) } else { b.gen_alignof(ir_t) };
+            return Ok((Some(idx), false));
+        }
         // the instance: each binder's type from its arguments (including nested binders) and return type,
         // the extension's from the receiver or static return type
         let (binders, const_binders): (Box<[Option<TypeId>]>, Box<[(u16, CtValue)]>) = if h.is_plain {
@@ -3453,7 +3476,59 @@ impl<'a> FnCx<'a> {
                 (Box::new([]), Box::new([]))
             }
         };
-        let name = lw.name(self.s, Instance { f, binders, const_binders, ext })?;
+        let mut dil_gen_bindings: Option<Vec<Attr>> = None;
+        let call_inst = if !self.comptime_vm
+            && !self.is_dil_generic()
+            && !binders.is_empty()
+            && const_binders.is_empty()
+            && ext.is_empty()
+            && let Some(pmap) = super::generic::generic_param_map(self.s, f, h)
+        {
+            if self.s.cores.get(&f).is_none() {
+                lw.need.push(self.stages.key(crate::units::UnitId::Entity(f), crate::units::EntityStage::Desugared));
+                return Err("waits on generic template desugaring".to_owned());
+            }
+            if super::generic::can_call_generic_dil(
+                self.s,
+                self.stages,
+                f,
+                h,
+                &binders,
+                &const_binders,
+                &ext,
+                self.comptime_vm,
+            ) {
+                let mut bound_attrs = Vec::with_capacity(pmap.len());
+                let mut all_ok = true;
+                for gp in &pmap {
+                    if let Some(Some(cty)) = binders.get(gp.dark_index as usize)
+                        && let Some(ir_t) = self.ir(lw, at, *cty)?
+                    {
+                        bound_attrs.push(Attr::Type(ir_t));
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok {
+                    dil_gen_bindings = Some(bound_attrs);
+                    lw.has_dil_generics = true;
+                    Instance {
+                        f,
+                        binders: Box::new([]),
+                        const_binders: Box::new([]),
+                        ext: Box::new([]),
+                    }
+                } else {
+                    Instance { f, binders, const_binders, ext }
+                }
+            } else {
+                Instance { f, binders, const_binders, ext }
+            }
+        } else {
+            Instance { f, binders, const_binders, ext }
+        };
+        let name = lw.name(self.s, call_inst)?;
         let mut values: SmallVec<[Value; 4]> = SmallVec::new();
         let mut out_arm_targets: SmallVec<[DropTarget; 2]> = SmallVec::new();
         for (arg_idx, (p_hdr, a)) in h.params.iter().zip(args).enumerate() {
@@ -3573,7 +3648,11 @@ impl<'a> FnCx<'a> {
         if b.is_terminated() {
             return Ok((None, false));
         }
-        let out = b.op("func.call").operands(&values).results(&result).attr("callee", Attr::sym(name)).build();
+        let mut call_op = b.op("func.call").operands(&values).results(&result).attr("callee", Attr::sym(name));
+        if let Some(bound_attrs) = dil_gen_bindings {
+            call_op = call_op.attr("bindings", Attr::list(bound_attrs));
+        }
+        let out = call_op.build();
         let ret = out.iter().next().copied();
         for dt in out_arm_targets {
             self.set_drop_flag(b, dt, true);

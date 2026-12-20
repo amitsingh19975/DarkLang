@@ -22,6 +22,8 @@
 //! it to. A body may use an operation on `T` only when `T`'s bound gives it ([`operations_of`]); that is checked where the body is written
 //! (`verify-types`, `E241`), so an instance never fails. On a concrete type a `gen` op must have a meaning (`E243`).
 
+use std::sync::{Arc, RwLock};
+
 use dark_lang_adt::map::ConcurrentMap;
 use dark_lang_diagnostics::{
     annotated_string::AnnotatedString,
@@ -37,7 +39,7 @@ use crate::{
             node::NodeKind,
             parser::Parser,
         },
-        declarative::{Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeRule},
+        declarative::{Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeAttrSpec, TypeRule},
         ir::{
             attr::AttrValue,
             context::Context,
@@ -224,43 +226,135 @@ const fn cmp(op: &'static str, predicate: &'static str) -> Option<Meaning> {
 
 /// What the `gen` op `op` is for a value of `kind`: the op specialization rewrites it to. `None` when that kind has no such operation (the
 /// bit ones on a float). `gen.neg` of an integer is `arith.subi` from zero; `gen.zero` and `gen.one` are `arith.constant`. An integer is
-/// signed for the comparisons, division, remainder and right shift (the IR's integers are signless; an unsigned one is open,
-/// `doc/generics.md`). `gen.cast` depends on both types: [`cast_meaning`].
+/// signed by default, or unsigned when `{unsigned}` is set ([`meaning_with_sign`]). `gen.cast` depends on both types: [`cast_meaning`].
 pub fn meaning(op: &str, kind: Kind) -> Option<Meaning> {
+    meaning_with_sign(op, kind, false)
+}
+
+/// Like [`meaning`], with `unsigned` selecting unsigned integer ops (`divui`, `remui`, `shrui`, `ult`, `ule`, `ugt`, `uge`) when `kind`
+/// is [`Kind::Int`].
+pub fn meaning_with_sign(op: &str, kind: Kind, unsigned: bool) -> Option<Meaning> {
     use Kind::*;
-    match (op, kind) {
-        ("gen.add", Int) => m("arith.addi"),
-        ("gen.add", Float) => m("arith.addf"),
-        ("gen.sub", Int) => m("arith.subi"),
-        ("gen.sub", Float) => m("arith.subf"),
-        ("gen.mul", Int) => m("arith.muli"),
-        ("gen.mul", Float) => m("arith.mulf"),
-        ("gen.div", Int) => m("arith.divsi"),
-        ("gen.div", Float) => m("arith.divf"),
-        ("gen.rem", Int) => m("arith.remsi"),
-        ("gen.rem", Float) => m("arith.remf"),
-        ("gen.neg", Int) => m("arith.subi"),
-        ("gen.neg", Float) => m("arith.negf"),
-        ("gen.and", Int) => m("arith.andi"),
-        ("gen.or", Int) => m("arith.ori"),
-        ("gen.xor", Int) => m("arith.xori"),
-        ("gen.shl", Int) => m("arith.shli"),
-        ("gen.shr", Int) => m("arith.shrsi"),
-        ("gen.eq", Int) => cmp("arith.cmpi", "eq"),
-        ("gen.ne", Int) => cmp("arith.cmpi", "ne"),
-        ("gen.lt", Int) => cmp("arith.cmpi", "slt"),
-        ("gen.le", Int) => cmp("arith.cmpi", "sle"),
-        ("gen.gt", Int) => cmp("arith.cmpi", "sgt"),
-        ("gen.ge", Int) => cmp("arith.cmpi", "sge"),
-        ("gen.eq", Float) => cmp("arith.cmpf", "oeq"),
-        ("gen.ne", Float) => cmp("arith.cmpf", "une"),
-        ("gen.lt", Float) => cmp("arith.cmpf", "olt"),
-        ("gen.le", Float) => cmp("arith.cmpf", "ole"),
-        ("gen.gt", Float) => cmp("arith.cmpf", "ogt"),
-        ("gen.ge", Float) => cmp("arith.cmpf", "oge"),
-        ("gen.zero" | "gen.one", _) => m("arith.constant"),
+    match (op, kind, unsigned) {
+        ("gen.add", Int, _) => m("arith.addi"),
+        ("gen.add", Float, _) => m("arith.addf"),
+        ("gen.sub", Int, _) => m("arith.subi"),
+        ("gen.sub", Float, _) => m("arith.subf"),
+        ("gen.mul", Int, _) => m("arith.muli"),
+        ("gen.mul", Float, _) => m("arith.mulf"),
+        ("gen.div", Int, true) => m("arith.divui"),
+        ("gen.div", Int, false) => m("arith.divsi"),
+        ("gen.div", Float, _) => m("arith.divf"),
+        ("gen.rem", Int, true) => m("arith.remui"),
+        ("gen.rem", Int, false) => m("arith.remsi"),
+        ("gen.rem", Float, _) => m("arith.remf"),
+        ("gen.neg", Int, _) => m("arith.subi"),
+        ("gen.neg", Float, _) => m("arith.negf"),
+        ("gen.and", Int, _) => m("arith.andi"),
+        ("gen.or", Int, _) => m("arith.ori"),
+        ("gen.xor", Int, _) => m("arith.xori"),
+        ("gen.shl", Int, _) => m("arith.shli"),
+        ("gen.shr", Int, true) => m("arith.shrui"),
+        ("gen.shr", Int, false) => m("arith.shrsi"),
+        ("gen.eq", Int, _) => cmp("arith.cmpi", "eq"),
+        ("gen.ne", Int, _) => cmp("arith.cmpi", "ne"),
+        ("gen.lt", Int, true) => cmp("arith.cmpi", "ult"),
+        ("gen.lt", Int, false) => cmp("arith.cmpi", "slt"),
+        ("gen.le", Int, true) => cmp("arith.cmpi", "ule"),
+        ("gen.le", Int, false) => cmp("arith.cmpi", "sle"),
+        ("gen.gt", Int, true) => cmp("arith.cmpi", "ugt"),
+        ("gen.gt", Int, false) => cmp("arith.cmpi", "sgt"),
+        ("gen.ge", Int, true) => cmp("arith.cmpi", "uge"),
+        ("gen.ge", Int, false) => cmp("arith.cmpi", "sge"),
+        ("gen.eq", Float, _) => cmp("arith.cmpf", "oeq"),
+        ("gen.ne", Float, _) => cmp("arith.cmpf", "une"),
+        ("gen.lt", Float, _) => cmp("arith.cmpf", "olt"),
+        ("gen.le", Float, _) => cmp("arith.cmpf", "ole"),
+        ("gen.gt", Float, _) => cmp("arith.cmpf", "ogt"),
+        ("gen.ge", Float, _) => cmp("arith.cmpf", "oge"),
+        ("gen.zero" | "gen.one", _, _) => m("arith.constant"),
         _ => None,
     }
+}
+
+/// Frontend hook for DIL's `specialize` pass (`SpecializePass`).
+///
+/// Allows a frontend to register concrete lowering knowledge on a [`Context`] so DIL's generic
+/// specialization pass can lower frontend-specific semantics (such as custom op meanings,
+/// signedness, or per-instance rewrites) without forcing the frontend to eagerly monomorphize
+/// every generic function before emitting IR.
+pub trait SpecializeHook: Send + Sync {
+    /// Called immediately after `generic` is cloned and substituted into `instance` with `bindings`,
+    /// right before `generic::lower` rewrites `gen.*` ops in `instance`.
+    fn on_specialize(
+        &self,
+        _ed: &mut crate::parser::pass::Editor<'_>,
+        _ctx: &Context,
+        _generic: OpId,
+        _instance: OpId,
+        _bindings: &crate::parser::ir::types::Bindings,
+    ) {
+    }
+
+    /// Optional override for the concrete op a `gen` op lowers to on concrete type `ty`.
+    fn meaning(&self, _ctx: &Context, _op: &str, _ty: TypeId, _unsigned: bool) -> Option<Meaning> {
+        None
+    }
+
+    /// Whether `generic` can stay generic for MLIR (`specialize-for-mlir`) rather than being
+    /// specialized in DIL. Defaults to `true`.
+    fn keep_for_mlir(&self, _module: &Module, _ctx: &Context, _generic: OpId) -> bool {
+        true
+    }
+}
+
+/// Registry of frontend [`SpecializeHook`]s attached to a [`Context`].
+#[derive(Default)]
+pub struct SpecializeHooks {
+    hooks: RwLock<Vec<Arc<dyn SpecializeHook>>>,
+}
+
+impl SpecializeHooks {
+    pub fn push(&self, hook: Arc<dyn SpecializeHook>) {
+        self.hooks.write().unwrap().push(hook);
+    }
+
+    pub fn snapshot(&self) -> Vec<Arc<dyn SpecializeHook>> {
+        self.hooks.read().unwrap().clone()
+    }
+}
+
+/// Registers a frontend [`SpecializeHook`] on `ctx`.
+pub fn register_specialize_hook(ctx: &Context, hook: Arc<dyn SpecializeHook>) {
+    ctx.extension::<SpecializeHooks>().push(hook);
+}
+
+/// Invokes all registered [`SpecializeHook::on_specialize`] callbacks for a newly cloned instance.
+pub fn run_specialize_hooks(
+    ed: &mut crate::parser::pass::Editor<'_>,
+    ctx: &Context,
+    generic: OpId,
+    instance: OpId,
+    bindings: &crate::parser::ir::types::Bindings,
+) {
+    for hook in ctx.extension::<SpecializeHooks>().snapshot() {
+        hook.on_specialize(ed, ctx, generic, instance, bindings);
+    }
+}
+
+/// Returns `false` if any registered [`SpecializeHook`] requires `generic` to be specialized in DIL
+/// rather than deferred to MLIR's `gen-specialize`.
+pub fn hooks_keep_for_mlir(module: &Module, ctx: &Context, generic: OpId) -> bool {
+    ctx.extension::<SpecializeHooks>().snapshot().iter().all(|h| h.keep_for_mlir(module, ctx, generic))
+}
+
+fn hook_meaning(ctx: &Context, op: &str, ty: TypeId, unsigned: bool) -> Option<Meaning> {
+    for hook in ctx.extension::<SpecializeHooks>().snapshot() {
+        if let Some(m) = hook.meaning(ctx, op, ty, unsigned) {
+            return Some(m);
+        }
+    }
+    None
 }
 
 /// What `gen.cast` from `from` to `to` is: the conversion by kinds and widths, or `None` when the types are the same (the cast is its operand)
@@ -363,6 +457,23 @@ fn lower_one(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId) 
             module.value(result).ty,
         )
     };
+    if matches!(name.as_str(), "gen.sizeof" | "gen.alignof") {
+        let target_ty = target_type_of(ed.module(), ctx, op)?;
+        if crate::parser::ir::types::is_generic(ctx, target_ty) {
+            return None;
+        }
+        let layout = crate::parser::ir::layout::layout_of(ed.module(), ctx, target_ty)?;
+        let n = if name == "gen.sizeof" { layout.size } else { layout.align };
+        let store = &ed.module().buf.value_store;
+        let inner = AttrValue::Int(store.intern_int(rug::Integer::from(n)), TokenSpanIndex::INVALID);
+        let value = ctx.intern_attr(inner);
+        let typed = ctx.intern_attr(AttrValue::Typed { value, ty: result_ty, span: TokenSpanIndex::INVALID });
+        let c = ed.create_op_before(ctx, op, "arith.constant", &[], &[result_ty], &[("value", typed)]);
+        let new = ed.module().op(c).results[0].0;
+        ed.replace_all_uses(result, new);
+        ed.erase_op(op);
+        return Some(());
+    }
     let ty = match operands.first() {
         Some(&v) => ed.module().value(v).ty,
         None => result_ty,
@@ -370,13 +481,14 @@ fn lower_one(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId) 
     if crate::parser::ir::types::is_generic(ctx, ty) || crate::parser::ir::types::is_generic(ctx, result_ty) {
         return None;
     }
+    let unsigned = is_unsigned(ed.module(), ctx, op);
     let kind = kind_of(ctx, ty)?;
     let make = |ed: &mut crate::parser::pass::Editor<'_>, name: &str, operands: &[ValueId], attrs: &[(&str, crate::parser::ir::ids::AttrId)]| {
         let new = ed.create_op_before(ctx, op, name, operands, &[result_ty], attrs);
         ed.module().op(new).results[0].0
     };
     let new = match name.as_str() {
-        "gen.cast" => match cast_meaning(ctx, ty, result_ty, is_unsigned(ed.module(), ctx, op)) {
+        "gen.cast" => match cast_meaning(ctx, ty, result_ty, unsigned) {
             Some(m) => make(ed, m.op, &operands, &[]),
             None if ty == result_ty => operands[0],
             None => return None,
@@ -387,7 +499,7 @@ fn lower_one(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId) 
             make(ed, "arith.subi", &[zero, operands[0]], &[])
         }
         _ => {
-            let m = meaning(&name, kind)?;
+            let m = hook_meaning(ctx, &name, ty, unsigned).or_else(|| meaning_with_sign(&name, kind, unsigned))?;
             match m.predicate {
                 Some(p) => {
                     let p = ctx.intern_attr(AttrValue::Str(ed.module().intern_string(p), TokenSpanIndex::INVALID));
@@ -408,8 +520,24 @@ pub fn is_unsigned(module: &Module, ctx: &Context, op: OpId) -> bool {
     matches!(ctx.get_attr(module.op(op).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
 }
 
-/// The unit attribute that makes a `gen.cast` unsigned.
+/// The unit attribute that makes a `gen` op (`gen.cast`, `gen.div`, `gen.rem`, `gen.shr`, `gen.lt`, `gen.le`, `gen.gt`, `gen.ge`) unsigned.
 pub const UNSIGNED: &str = "unsigned";
+
+/// The type attribute on `gen.sizeof` / `gen.alignof`.
+pub const TARGET_TYPE: &str = "target_type";
+
+/// Reads the `target_type` attribute of `gen.sizeof` / `gen.alignof`.
+pub fn target_type_of(module: &Module, ctx: &Context, op: OpId) -> Option<TypeId> {
+    let key = module.attr_key(TARGET_TYPE);
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    let (_, attr_id) = items.iter().find(|(k, _)| *k == key)?;
+    match ctx.get_attr(*attr_id)? {
+        AttrValue::Type(ty, _) => Some(*ty),
+        _ => None,
+    }
+}
 
 /// The value `n` of `ty`, made before `op`: an `arith.constant` of a scalar, and that constant splatted to a vector. `None` for another shape.
 fn splatted(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId, kind: Kind, ty: TypeId, n: i32) -> Option<ValueId> {
@@ -620,13 +748,35 @@ static CAST: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%sz = gen.sizeof : !T` — byte size of `target_type` as `index`, lowered on specialization.
+static SIZEOF: OpSpec = OpSpec {
+    name: "gen.sizeof",
+    operands: &[],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Index, constraint: Constraint::Index }],
+    format: "attr-dict : type($target)",
+    flags: PURE,
+    hidden: &[],
+    type_attrs: &[TypeAttrSpec { name: "target", attr: TARGET_TYPE, constraint: Constraint::Sized }],
+};
+
+/// `%al = gen.alignof : !T` — byte alignment of `target_type` as `index`, lowered on specialization.
+static ALIGNOF: OpSpec = OpSpec {
+    name: "gen.alignof",
+    operands: &[],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Index, constraint: Constraint::Index }],
+    format: "attr-dict : type($target)",
+    flags: PURE,
+    hidden: &[],
+    type_attrs: &[TypeAttrSpec { name: "target", attr: TARGET_TYPE, constraint: Constraint::Sized }],
+};
+
 static SPECS: &[&OpSpec] = &[
-    &ADD, &SUB, &MUL, &DIV, &REM, &AND, &OR, &XOR, &SHL, &SHR, &EQ, &NE, &LT, &LE, &GT, &GE, &ZERO, &ONE_, &NEG, &CAST,
+    &ADD, &SUB, &MUL, &DIV, &REM, &AND, &OR, &XOR, &SHL, &SHR, &EQ, &NE, &LT, &LE, &GT, &GE, &ZERO, &ONE_, &NEG, &CAST, &SIZEOF, &ALIGNOF,
 ];
 
 const OPS: &[&str] = &[
     "gen.trait", "gen.add", "gen.sub", "gen.mul", "gen.div", "gen.rem", "gen.and", "gen.or", "gen.xor", "gen.shl", "gen.shr", "gen.eq",
-    "gen.ne", "gen.lt", "gen.le", "gen.gt", "gen.ge", "gen.zero", "gen.one", "gen.neg", "gen.cast",
+    "gen.ne", "gen.lt", "gen.le", "gen.gt", "gen.ge", "gen.zero", "gen.one", "gen.neg", "gen.cast", "gen.sizeof", "gen.alignof",
 ];
 
 fn find(name: &str) -> Option<&'static OpSpec> {
@@ -872,18 +1022,41 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for GenDialect {
                     .to_owned(),
             );
         }
+        if op_name == "gen.sizeof" {
+            return Some(
+                "`gen.sizeof : T`: byte size of `T` as an `index`, lowered to an `arith.constant` once `T` is concrete during specialization."
+                    .to_owned(),
+            );
+        }
+        if op_name == "gen.alignof" {
+            return Some(
+                "`gen.alignof : T`: byte alignment of `T` as an `index`, lowered to an `arith.constant` once `T` is concrete during specialization."
+                    .to_owned(),
+            );
+        }
         let operation = Operation::of_op(op_name)?;
         let int = meaning(op_name, Kind::Int).map(|m| m.op);
         let float = meaning(op_name, Kind::Float).map(|m| m.op);
+        let unsigned_note = if matches!(op_name, "gen.div" | "gen.rem" | "gen.shr" | "gen.lt" | "gen.le" | "gen.gt" | "gen.ge") {
+            let u = meaning_with_sign(op_name, Kind::Int, true)
+                .map(|m| match m.predicate {
+                    Some(p) => format!("`{} {p}`", m.op),
+                    None => format!("`{}`", m.op),
+                })
+                .unwrap_or_default();
+            format!(" With `{{unsigned}}`, uses {u}.")
+        } else {
+            String::new()
+        };
         Some(format!(
-            "`{op_name}`: the `{}` operation on a value of a type parameter. Specialized to {} for an integer and {} for a float.",
+            "`{op_name}`: the `{}` operation on a value of a type parameter. Specialized to {} for an integer and {} for a float.{unsigned_note}",
             operation.name(),
             int.map_or("nothing".to_owned(), |o| format!("`{o}`")),
             float.map_or("nothing".to_owned(), |o| format!("`{o}`")),
         ))
     }
 
-    /// In a `gen.cast`'s attributes (`gen.cast %a {` …): `unsigned`.
+    /// In a `gen` op's attributes (`gen.cast %a {`, `gen.div %a, %b {`, `gen.lt %a, %b {` …): `unsigned`.
     fn completions(
         &self,
         _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
@@ -893,14 +1066,16 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for GenDialect {
         out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
     ) {
         use crate::parser::ir::dialect::lsp::{LspCompletionKind, line_op_and_rest, push_matching_items};
-        let Some(("gen.cast", rest)) = line_op_and_rest(line_prefix) else { return };
+        let Some((op_name, rest)) = line_op_and_rest(line_prefix) else { return };
+        let desc = match op_name {
+            "gen.cast" => "the integer side is unsigned: extui, uitofp, fptoui",
+            "gen.div" | "gen.rem" | "gen.shr" | "gen.lt" | "gen.le" | "gen.gt" | "gen.ge" => {
+                "treat integer operands as unsigned (divui, remui, shrui, ult/ule/ugt/uge)"
+            }
+            _ => return,
+        };
         if rest.rfind('{').is_some_and(|open| !rest[open..].contains('}')) {
-            push_matching_items(
-                &[(UNSIGNED, "the integer side is unsigned: extui, uitofp, fptoui")],
-                LspCompletionKind::Attribute,
-                token,
-                out,
-            );
+            push_matching_items(&[(UNSIGNED, desc)], LspCompletionKind::Attribute, token, out);
         }
     }
 }

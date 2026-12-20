@@ -186,23 +186,35 @@ fn function(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
             }
         }
 
-        w.write_extra_attrs(
-            ctx,
-            module,
-            op.attrs,
-            if inline_attrs.is_some() {
-                &[
-                    "sym_name",
-                    "function_type",
-                    "sym_visibility",
-                    "generics",
-                    "arg_attrs",
-                ]
+        // Hide `generics` when the signature already mentions every generic parameter (since
+        // `convert` derives `generics` from `function_type`), but keep it printed for body-only
+        // generic parameters (e.g. `func.func @size_of() -> index { gen.sizeof : !gen.t<0> }`).
+        let hide_generics = {
+            let gen_count = match attr(ctx, module, op, "generics") {
+                Some(AttrValue::List(list, _)) => list.len(),
+                _ => 0,
+            };
+            if gen_count == 0 {
+                true
             } else {
-                &["sym_name", "function_type", "sym_visibility", "generics"]
-            },
-            " attributes ",
-        )?;
+                let mut sig_max: Option<u32> = None;
+                let mut seen = std::collections::HashSet::new();
+                for &t in sig.inputs.iter().chain(sig.outputs.iter()) {
+                    crate::parser::ir::types::params_of(ctx, t, &mut seen, &mut |v| {
+                        sig_max = Some(sig_max.map_or(v.index, |m| m.max(v.index)));
+                    });
+                }
+                sig_max.is_some_and(|m| (m as usize) + 1 >= gen_count)
+            }
+        };
+
+        let hidden: &[&str] = match (inline_attrs.is_some(), hide_generics) {
+            (true, true) => &["sym_name", "function_type", "sym_visibility", "generics", "arg_attrs"],
+            (true, false) => &["sym_name", "function_type", "sym_visibility", "arg_attrs"],
+            (false, true) => &["sym_name", "function_type", "sym_visibility", "generics"],
+            (false, false) => &["sym_name", "function_type", "sym_visibility"],
+        };
+        w.write_extra_attrs(ctx, module, op.attrs, hidden, " attributes ")?;
 
         if let Some(blocks) = &blocks {
             w.write_str(" {\n")?;
