@@ -768,6 +768,10 @@ pub(super) enum DropGlueKind {
         own_drop: Option<(String, bool, Option<Ty>)>,
         fields: Vec<(u64, String)>,
     },
+    /// A `fn` value: calls the drop function its environment carries, when it has one.
+    Closure,
+    /// A `some fn` value: drops the captures it holds by value, by their field in its environment.
+    SomeFn { env_ty: Ty, fields: Vec<(usize, String)> },
     /// Drops each element `0..len` of an array or `FixedArray(T, N)`.
     Array {
         len: u64,
@@ -806,6 +810,32 @@ fn emit_own_drop_call(b: &mut Builder, ptr: Value, own_drop: &(String, bool, Opt
             b.op("func.call").attr("callee", Attr::sym(sym)).operand(val).build();
         }
     }
+}
+
+fn load_ptr(b: &mut Builder, from: Value) -> Value {
+    let ptr_ty = b.ptr();
+    b.op("llvm.load").operand(from).result(ptr_ty).build().iter().next().copied().unwrap_or(Value::POISON)
+}
+
+fn not_null(b: &mut Builder, ptr: Value) -> Value {
+    let ptr_ty = b.ptr();
+    let null = b.op("llvm.mlir.zero").result(ptr_ty).build().iter().next().copied().unwrap_or(Value::POISON);
+    let (i1_ty, i64_ty) = (b.i1(), b.i64());
+    // `LLVM ICmpPredicate` 1 = ne
+    b.op("llvm.icmp")
+        .operand(ptr)
+        .operand(null)
+        .result(i1_ty)
+        .attr("predicate", dark_lang_dil::builder::prelude::Attr::TypedInt(1i64.into(), i64_ty))
+        .build()
+        .iter()
+        .next()
+        .copied()
+        .unwrap_or(Value::POISON)
+}
+
+pub(super) fn emit_byte_gep_to(b: &mut Builder, base_ptr: Value, off: u64) -> Value {
+    emit_byte_gep(b, base_ptr, off)
 }
 
 fn emit_byte_gep(b: &mut Builder, base_ptr: Value, off: u64) -> Value {
@@ -870,6 +900,42 @@ pub(super) fn emit_drop_glue(
                 for (off, glue_sym) in fields.iter().rev() {
                     let fptr = emit_byte_gep(b, ptr, *off);
                     b.op("func.call").attr("callee", Attr::sym(glue_sym)).operand(fptr).build();
+                }
+            }
+            DropGlueKind::Closure => {
+                // `{ fn, env }`: a captured environment starts with what drops it, null when there is nothing to do
+                let slot = emit_byte_gep(b, ptr, 8);
+                let env = load_ptr(b, slot);
+                let done = b.block(&[]);
+                let captured = b.block(&[]);
+                let given = not_null(b, env);
+                b.cond_br(given, (captured, &[]), (done, &[]));
+                b.at(captured);
+                let hook = load_ptr(b, env);
+                let call = b.block(&[]);
+                let owns = not_null(b, hook);
+                b.cond_br(owns, (call, &[]), (done, &[]));
+                b.at(call);
+                let hook_ty = b.func_type(&[ptr_ty], &[]);
+                let callee = b
+                    .op("builtin.unrealized_conversion_cast")
+                    .operand(hook)
+                    .result(hook_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                b.op("func.call_indirect").operand(callee).operand(env).attr("env_drop", Attr::unit()).build();
+                b.br(done, &[]);
+                b.at(done);
+            }
+            DropGlueKind::SomeFn { env_ty, fields } => {
+                let offsets = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), s.vm.context(), env_ty.ir());
+                for (field, glue) in fields.iter().rev() {
+                    let at = offsets.as_ref().and_then(|o| o.get(*field).copied()).unwrap_or(0);
+                    let held = emit_byte_gep(b, ptr, at);
+                    b.op("func.call").attr("callee", Attr::sym(glue)).operand(held).build();
                 }
             }
             DropGlueKind::Array { len, elem_ir, elem_glue } => {
@@ -1174,6 +1240,31 @@ impl<'a> FnCx<'a> {
                     name: sym.clone(),
                     kind: DropGlueKind::Array { len: n as u64, elem_ir, elem_glue },
                 });
+                Ok(Some(sym))
+            }
+            Type::Fn { thin: false, contextless: false, .. } => {
+                let sym = alloc_sym(lw);
+                lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                lw.pending_drop_glues.push(DropGluePlan { name: sym.clone(), kind: DropGlueKind::Closure });
+                Ok(Some(sym))
+            }
+            Type::SomeFn { .. } => {
+                // the value is the environment itself: what it holds by value is dropped with it. (The fields are those of
+                // the struct the closure was made as, so they are taken from where that is worked out.)
+                let layout = lw.resolve_some_fn(self.s, self.stages, target_ty)?;
+                let mut fields = Vec::new();
+                for &(field, ty) in &layout.owned {
+                    if let Some(glue) = self.intern_drop_glue(lw, at, ty)? {
+                        fields.push((field, glue));
+                    }
+                }
+                let Some(env_ty) = layout.env_ty.filter(|_| !fields.is_empty()) else {
+                    lw.drop_glues.insert(target_ty, None);
+                    return Ok(None);
+                };
+                let sym = alloc_sym(lw);
+                lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                lw.pending_drop_glues.push(DropGluePlan { name: sym.clone(), kind: DropGlueKind::SomeFn { env_ty, fields } });
                 Ok(Some(sym))
             }
             Type::Tuple { elems, .. } => {

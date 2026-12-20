@@ -960,13 +960,17 @@ impl<'a> Sizer<'a> {
 
     /// Positional fields, the language's layout (a tuple, a payload of several values).
     fn tuple(&self, elems: &[IrType]) -> IrType {
+        self.tuple_with(elems, StructLayout::REORDER)
+    }
+
+    fn tuple_with(&self, elems: &[IrType], layout: StructLayout) -> IrType {
         let strs = self.s.stores.string_literals();
         let fields = elems
             .iter()
             .enumerate()
             .map(|(i, &ty)| IrField { name: strs.intern(i.to_string()), ty })
             .collect();
-        self.ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER })
+        self.ctx.intern_type(Ir::Struct { fields, layout })
     }
 
     /// Room for any one of `members`: as large as the largest, as aligned as the most aligned. An integer when that is
@@ -2802,6 +2806,23 @@ fn needs_drop_inner_free(
     }
     let mut sub_cacheable = !s.types.has_param(ty);
     let res = match s.types.get(ty) {
+        // a `some fn` value is its captures: it needs drop when one it holds by value does
+        Type::SomeFn { owner, closure, .. } => {
+            let caps = s.closure_captures.get(&(*owner, *closure)).map(|c| c.clone()).unwrap_or_default();
+            let mut any = false;
+            for cap in caps.iter().filter(|c| c.by_val) {
+                // (the captures of one closure are not the same for every instance of its owner)
+                sub_cacheable = false;
+                if needs_drop_inner_free(s, stages, cap.ty, seen, &mut sub_cacheable)? {
+                    any = true;
+                    break;
+                }
+            }
+            sub_cacheable = false;
+            any
+        }
+        // (a `@contextless fn` is called where there is no context, which a drop takes: it stays a plain view)
+        Type::Fn { thin, contextless, .. } => !*thin && !*contextless,
         Type::Int { .. }
         | Type::Index { .. }
         | Type::Float { .. }
@@ -2809,7 +2830,6 @@ fn needs_drop_inner_free(
         | Type::Mask { .. }
         | Type::Ptr { .. }
         | Type::MemRef { .. }
-        | Type::Fn { .. }
         | Type::Unit
         | Type::Never
         | Type::Error

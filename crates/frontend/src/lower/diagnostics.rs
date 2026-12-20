@@ -317,6 +317,16 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                 ].into_iter().map(Into::into).collect(),
                 ..Mapped::default()
             },
+            Kind::ClosureEscapes { root } => {
+                let name = value_or(cx, *root, "a local");
+                Mapped {
+                    code: Some("E372"),
+                    message: diag_msg!("this closure borrows " code(name.as_str()) " and outlives it"),
+                    primary_label: Some(diag_msg!("the closure leaves the function here")),
+                    helps: vec![diag_msg!("write " code("move { .. }") " or " code("{ [move x] .. }") " so the closure takes what it uses")],
+                    ..Mapped::default()
+                }
+            }
             Kind::TaskResultInScratch => Mapped {
                 code: Some("E370"),
                 message: "what this task or thread returns may point into its scratch memory, which ends with it".to_owned().into(),
@@ -382,6 +392,10 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     Kind::RegionStillOpen => "the region is opened here".to_owned(),
                     _ => "the context is given this allocator here".to_owned(),
                 }),
+                Role::Declared { value } => {
+                    (Tone::Note, format!("{} lives only in this function", value_or(cx, *value, "this value")))
+                }
+                Role::Borrowed { value } => (Tone::Note, format!("the closure borrows {} here", value_or(cx, *value, "it"))),
                 Role::Given { value } => {
                     let v = value_or(cx, *value, "this value");
                     let text = match report.kind {

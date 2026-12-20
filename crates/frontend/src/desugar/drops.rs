@@ -22,10 +22,7 @@
 use dark_lang_adt::map::FastMap;
 use smallvec::SmallVec;
 
-use super::core::{
-    Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Node,
-    OutlinedCol, OutlinedRoot, Place, Root,
-};
+use super::core::{Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Node, OutlinedCol, OutlinedRoot, Place, Root, ClosureBody};
 use crate::ids::TypeId;
 use crate::session::Session;
 use crate::syntax::NodeId;
@@ -138,6 +135,19 @@ pub(crate) struct DropFacts {
     pub(crate) in_loop: SmallVec<[(LoopId, u32, u32); 4]>,
 }
 
+/// Whether `value` is a closure literal whose value never has anything to drop: not on the heap, and holding nothing but
+/// borrows and copies.
+pub(super) fn owns_nothing(s: &Session, nodes: &[Node], closures: &[ClosureBody], value: CoreId) -> bool {
+    let mut value = value;
+    while let Kind::Block { value: Some(last), .. } = nodes[value.0 as usize].kind {
+        value = last;
+    }
+    let Kind::MakeClosure { closure, .. } = nodes[value.0 as usize].kind else { return false };
+    let closure = &closures[closure as usize];
+    let on_heap = closure.owned && !closure.captures.is_empty() && closure.captures.iter().all(|c| !c.by_ref);
+    !on_heap && closure.captures.iter().all(|c| c.by_ref || crate::types::header::is_copy(s, c.ty))
+}
+
 /// Inserts all `Kind::Drop` nodes into `body` in one unified last-use pass.
 pub(super) fn insert_last_use_drops(
     s: &Session,
@@ -145,6 +155,22 @@ pub(super) fn insert_last_use_drops(
     owned_targets: &[(DropTarget, TypeId)],
     facts: &DropFacts,
 ) {
+    // a local made from a closure that owns nothing, and never given another value, has nothing to drop: it needs no call,
+    // and nothing keeps the closure's address for one (a `gpu.launch` body is only found while it is passed as it is)
+    let idle: dark_lang_adt::map::FastSet<LocalId> = body
+        .nodes
+        .iter()
+        .filter_map(|node| match node.kind {
+            Kind::Let { local, value } if !body.locals[local.0 as usize].assigned && owns_nothing(s, &body.nodes, &body.closures, value) => Some(local),
+            _ => None,
+        })
+        .collect();
+    let owned_targets: Vec<(DropTarget, TypeId)> = owned_targets
+        .iter()
+        .copied()
+        .filter(|&(target, _)| !matches!(target, DropTarget::Local(l) if idle.contains(&l)))
+        .collect();
+    let owned_targets = owned_targets.as_slice();
     if owned_targets.is_empty() {
         return;
     }
@@ -854,6 +880,10 @@ impl<'a> DropPass<'a> {
             | Kind::IndirectCall { args, .. }
             | Kind::MakeClosure { captures: args, .. }
             | Kind::CallClosure { args, .. } => {
+                // the function value that is called is used by the call, as its arguments are: it is not dropped before it
+                if let Kind::IndirectCall { callee, .. } = &self.body.node(id).kind {
+                    self.collect_uses_and_moves(*callee, uses, moves, has_cf);
+                }
                 for a in self.body.args(*args) {
                     match a {
                         Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),

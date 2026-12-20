@@ -330,14 +330,14 @@ CommandContext :: struct {
 CommandEntry :: struct {
     name: str,
     about: str,
-    handler: fn(inout Workspace, CommandContext) -> i32,
+    handler: fn.thin(inout Workspace, CommandContext) -> i32,
 }
 
 /// A compiler event hook registered by a plugin via [`Workspace.onEvent`].
 EventHook :: struct {
     events: Vec(EventKind),
     mutatesAst: bool = false,
-    handler: fn(Job, Event) -> Change,
+    handler: fn.thin(Job, Event) -> Change,
 }
 
 /// Shared common build CLI flags embeddable in any plugin's options struct via `using base: BuildFlags = .{}`.
@@ -1010,7 +1010,7 @@ extend Workspace {
         inout self,
         name: str,
         about: str,
-        handler: fn(inout Workspace, CommandContext) -> i32,
+        handler: fn.thin(inout Workspace, CommandContext) -> i32,
     ) {
         for i in 0..self.commands.len() {
             if self.commands[i].name == name {
@@ -1025,7 +1025,7 @@ extend Workspace {
     onEvent :: fn(
         inout self,
         events: []EventKind,
-        handler: fn(Job, Event) -> Change,
+        handler: fn.thin(Job, Event) -> Change,
         mutatesAst: bool = false,
     ) {
         if mutatesAst {

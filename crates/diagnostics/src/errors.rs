@@ -602,6 +602,11 @@ pub mod diganostic_error {
             , help: ["make the result with " code("context.allocator") ", or keep the scratch work inside " code("tempScope")]
             , class: User
         };
+        ClosureEscapes("E372", root: &str) {
+            msg: ["this closure borrows " code(root) " and outlives it"]
+            , help: ["write " code("move { .. }") " or " code("{ [move x] .. }") " so the closure takes what it uses"]
+            , class: User
+        };
         RegionStillOpen("E371") {
             msg: ["this takes from or resets an allocator while a child region of it is open"]
             , help: ["the region's end rewinds the allocator, losing what was taken meanwhile"

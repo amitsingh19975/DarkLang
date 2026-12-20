@@ -291,7 +291,25 @@ impl<'a> Threads<'a> {
         }
         match self.name(op) {
             "func.constant" => found.extend(self.named(op, "value")),
-            "llvm.alloca" => {}
+            // a slot: what was stored in it (a closure that is dropped after the call is passed out of one)
+            "llvm.alloca" => {
+                let mut outer = op;
+                for _ in 0..32 {
+                    let block = self.module.op(outer).parent;
+                    if !block.is_valid() || self.name(outer) == "func.func" {
+                        break;
+                    }
+                    outer = self.module.region(self.module.block(block).parent).parent;
+                }
+                for store in ops_under(self.module, outer) {
+                    if self.name(store) == "llvm.store"
+                        && let [value, slot] = self.module.op(store).operands.as_slice()
+                        && slot.value == v
+                    {
+                        self.functions_in(value.value, found, depth + 1);
+                    }
+                }
+            }
             _ => {
                 for u in &self.module.op(op).operands {
                     self.functions_in(u.value, found, depth + 1);

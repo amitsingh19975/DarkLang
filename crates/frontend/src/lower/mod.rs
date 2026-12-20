@@ -1065,6 +1065,8 @@ pub(super) struct SomeFnLayout {
     pub(super) cl_sym: String,
     /// Inline capture environment struct type (`None` when captureless / 0 bytes).
     pub(super) env_ty: Option<Ty>,
+    /// The captures it holds by value that need dropping: each one's field in `env_ty`, and its type.
+    pub(super) owned: Vec<(usize, TypeId)>,
     pub(super) params: Box<[TypeId]>,
     pub(super) result: TypeId,
 }
@@ -1413,6 +1415,7 @@ impl Lowerer {
             .ok_or_else(|| "owner of `some fn` does not contain matching closure".to_owned())?;
         let ctx = s.vm.context();
         let ptr_ty = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr));
+        let mut owned = Vec::new();
         let mut env_field_tys: smallvec::SmallVec<[Ty; 4]> = smallvec::SmallVec::new();
         let sizer = crate::types::layout::Sizer::eager(s, stages);
         for cap in cl.captures.iter() {
@@ -1445,9 +1448,15 @@ impl Lowerer {
             if matches!(s.types.get(cty), crate::types::ty::Type::SomeFn { .. }) {
                 let nested = self.resolve_some_fn(s, stages, cty)?;
                 if let Some(ft) = nested.env_ty {
+                    if !nested.owned.is_empty() {
+                        owned.push((env_field_tys.len(), cty));
+                    }
                     env_field_tys.push(ft);
                 }
                 continue;
+            }
+            if !cap.by_ref && sizer.needs_drop(cty).unwrap_or(false) {
+                owned.push((env_field_tys.len(), cty));
             }
             match sizer.ir(cty) {
                 Ok(ir) => env_field_tys.push(Ty::from_ir(ir)),
@@ -1472,7 +1481,7 @@ impl Lowerer {
                 .collect();
             Some(Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER })))
         };
-        let layout = SomeFnLayout { cl_sym, env_ty, params, result };
+        let layout = SomeFnLayout { cl_sym, env_ty, owned, params, result };
         self.some_fn_layouts.insert(ty, layout.clone());
         self.ir_types.insert(ty, env_ty);
         Ok(layout)
@@ -2290,7 +2299,15 @@ impl Lowerer {
                     cap_ir_tys.push((ci, None));
                 }
             }
-            let env_struct_ty = (!env_field_tys.is_empty()).then(|| fx.tuple_ir_type(&env_field_tys));
+            let used_as_some_fn = parent_nodes.iter().any(|nd| {
+                matches!(nd.kind, crate::desugar::core::Kind::MakeClosure { closure, .. } if closure == idx as u32)
+                    && matches!(s.types.get(fx.concrete(nd.ty)), crate::types::ty::Type::SomeFn { .. })
+            });
+            // (a `fn` environment starts with what drops it, so its captures are a field further on)
+            let header = usize::from(!used_as_some_fn);
+            let env_struct_ty = (!env_field_tys.is_empty()).then(|| {
+                if used_as_some_fn { fx.tuple_ir_type(&env_field_tys) } else { fx.env_ir_type(ptr_ty, &env_field_tys) }
+            });
             let env_offsets = env_struct_ty.and_then(|et| {
                 dark_lang_dil::parser::ir::layout::field_offsets(b.module(), s.vm.context(), et.ir())
             });
@@ -2313,12 +2330,6 @@ impl Lowerer {
             // Direct single-`by_ref` env optimization: when a borrowed `Type::Fn` closure has
             // exactly one capture and it is `by_ref`, the caller passes the captured variable's
             // pointer directly in `%env` (skipping env-struct alloca, store, and reload).
-            let used_as_some_fn = parent_nodes.iter().any(|nd| {
-                matches!(nd.kind, crate::desugar::core::Kind::MakeClosure { closure, .. } if closure == idx as u32)
-                    && matches!(s.types.get(fx.concrete(nd.ty)), crate::types::ty::Type::SomeFn { .. })
-            });
-            let direct_single_ref_env =
-                !used_as_some_fn && cl.captures.len() == 1 && cl.captures[0].by_ref;
 
             fx.locate(b, source, cl.at);
             let mut failed = None;
@@ -2405,11 +2416,7 @@ impl Lowerer {
                 let out = fx.slots(self, b).and_then(|()| {
                     // Unpack captured outer bindings lazily per field from `%env` into their closure locals
                     // (avoids loading the entire env struct when only a subset of fields are read or mutated).
-                    if direct_single_ref_env
-                        && let Some(env_ptr) = fx.params[0]
-                    {
-                        fx.store_local_slot(b, cl.captures[0].local, env_ptr);
-                    } else if let (Some(_), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
+                    if let (Some(_), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
                         let mut field_idx = 0usize;
                         for &(ci, info) in &cap_ir_tys {
                             let Some(ft) = info else { continue };
@@ -2417,7 +2424,7 @@ impl Lowerer {
                             let cap_local = cap.local;
                             let byte_off = env_offsets
                                 .as_ref()
-                                .and_then(|offs| offs.get(field_idx).copied())
+                                .and_then(|offs| offs.get(field_idx + header).copied())
                                 .ok_or_else(|| fx.not_yet(cl.at, "closure env field offset"))?;
                             let field_ptr = fx.gep_byte_offset(b, cl.at, env_ptr, byte_off)?;
                             if !cap.by_ref && cl.body.locals[cap_local.0 as usize].assigned {
@@ -2453,6 +2460,100 @@ impl Lowerer {
                 Values::new()
             });
             emitted.push(cl_ref);
+            if used_as_some_fn && !cl.is_thin && !is_gpu_run {
+                let mut args: smallvec::SmallVec<[(&str, Ty); 8]> = sig_args.clone();
+                args[0] = ("env", ptr_ty);
+                let mut view = b.func(&format!("{cl_sym}$view"));
+                view.private().args(&args).returns(&returns).attr("inline", Attr::unit());
+                if cl.contextless {
+                    view.attr("contextless", Attr::unit());
+                }
+                emitted.push(view.define(|b, values| {
+                    let at = typeinfo::emit_byte_gep_to(b, values[0], 8);
+                    let held = b.op("llvm.load").operand(at).result(ptr_ty).build().iter().next().copied().unwrap_or(Value::POISON);
+                    let mut given: smallvec::SmallVec<[Value; 8]> = values.iter().copied().collect();
+                    given[0] = held;
+                    let mut call = b.op("func.call").attr("callee", Attr::sym(&cl_sym));
+                    for &v in &given {
+                        call = call.operand(v);
+                    }
+                    for &ty in &returns {
+                        call = call.result(ty);
+                    }
+                    let back: smallvec::SmallVec<[Value; 1]> = call.build().iter().copied().collect();
+                    b.ret(&back);
+                    Values::new()
+                }));
+            }
+            // a view that was given the value (not lent it) drops the fields it holds
+            if used_as_some_fn
+                && !is_gpu_run
+                && let Some(held) = fx.closure_drop_hook(self, cl.at, cl).map_err(|e| if self.need.is_empty() { FnFail::Fail(e) } else { FnFail::NeedDuringEmit })?
+                && let Some(offsets) = env_offsets.as_ref()
+            {
+                let mut drop_view = b.func(&format!("{cl_sym}$viewdrop"));
+                drop_view
+                    .private()
+                    .args(&[("env", ptr_ty)])
+                    .returns(&[])
+                    .attr("inline", Attr::unit())
+                    .attr("env_drop", Attr::unit())
+                    .attr("arg_attrs", Attr::List(vec![Attr::dict(vec![("mut", Attr::Unit)])]));
+                if cl.contextless {
+                    drop_view.attr("contextless", Attr::unit());
+                }
+                emitted.push(drop_view.define(|b, values| {
+                    let at = typeinfo::emit_byte_gep_to(b, values[0], 8);
+                    let value = b.op("llvm.load").operand(at).result(ptr_ty).build().iter().next().copied().unwrap_or(Value::POISON);
+                    for (field, glue) in &held {
+                        let at = typeinfo::emit_byte_gep_to(b, value, offsets[*field]);
+                        b.op("func.call").attr("callee", Attr::sym(glue)).operand(at).build();
+                    }
+                    b.ret(&[]);
+                    Values::new()
+                }));
+            }
+            // what drops the values its environment holds: a `fn` value calls it, a `some fn` value is dropped by its type
+            let heap = !used_as_some_fn && expr::closure_on_heap(cl);
+            let hook = if used_as_some_fn || failed.is_some() {
+                None
+            } else {
+                let held = fx.closure_drop_hook(self, cl.at, cl).map_err(|e| if self.need.is_empty() { FnFail::Fail(e) } else { FnFail::NeedDuringEmit })?;
+                held.or_else(|| heap.then(Vec::new))
+            };
+            // the bytes of a heap environment, to give back
+            let env_size = env_struct_ty
+                .and_then(|t| dark_lang_dil::parser::ir::layout::layout_of(b.module(), s.vm.context(), t.ir()))
+                .map_or(0, |l| l.size);
+            if let (Some(held), Some(offsets)) = (hook, env_offsets.as_ref()) {
+                let mut drop_fn = b.func(&format!("{cl_sym}$drop"));
+                drop_fn
+                    .private()
+                    .args(&[("env", ptr_ty)])
+                    .returns(&[])
+                    .attr("inline", Attr::unit())
+                    .attr("env_drop", Attr::unit())
+                    .attr("arg_attrs", Attr::List(vec![Attr::dict(vec![("mut", Attr::Unit)])]));
+                if cl.contextless {
+                    drop_fn.attr("contextless", Attr::unit());
+                }
+                emitted.push(drop_fn.define(|b, values| {
+                    for (field, glue) in &held {
+                        let at = typeinfo::emit_byte_gep_to(b, values[0], offsets[*field + 1]);
+                        b.op("func.call").attr("callee", Attr::sym(glue)).operand(at).build();
+                    }
+                    if heap {
+                        let i8_ty = b.i8();
+                        let bytes = b.memref(&[-1i64], i8_ty);
+                        let len = b.const_index(env_size as i64);
+                        let block = b.op("memref.from_ptr").operand(values[0]).operand(len).result(bytes).build();
+                        let block = block.iter().next().copied().unwrap_or(Value::POISON);
+                        b.op("memref.dealloc").operand(block).attr("unchecked", Attr::unit()).build();
+                    }
+                    b.ret(&[]);
+                    Values::new()
+                }));
+            }
             match failed {
                 Some(_) if !self.need.is_empty() => return Err(FnFail::NeedDuringEmit),
                 Some(e) => return Err(FnFail::Fail(e)),

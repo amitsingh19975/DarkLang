@@ -3941,6 +3941,7 @@ impl<'a> Desugarer<'a> {
             need: self.need,
         };
 
+        let mut owned = is_move;
         let mut explicit_captures: SmallVec<[(super::core::ClosureCapture, Arg); 4]> = SmallVec::new();
         if t.kind(inner) == K::Closure {
             let cap_list = t.child(inner, 0);
@@ -3983,6 +3984,7 @@ impl<'a> Desugarer<'a> {
                             .unwrap_or(false);
                         let can_copy = crate::types::header::is_copy(self.s, cap_ty)
                             && !crate::types::header::is_pinned(self.s, cap_ty);
+                        owned |= mode_txt.as_deref() == Some("move");
                         let by_ref = match mode_txt.as_deref() {
                             Some("move") => false,
                             Some("inout" | "&") => true,
@@ -4001,7 +4003,10 @@ impl<'a> Desugarer<'a> {
                                 arg,
                             ));
                         } else {
-                            let val = self.expr(name_node)?;
+                            let mut val = self.expr(name_node)?;
+                            if !can_copy {
+                                val = self.consume_moved(val, item);
+                            }
                             let local = child.hidden(item, cap_ty, false);
                             child.local_of.push((child.current_scope, item, local));
                             explicit_captures.push((
@@ -4220,6 +4225,7 @@ impl<'a> Desugarer<'a> {
             param_modes: param_modes.into_boxed_slice(),
             result,
             captures: closure_captures,
+            owned,
             is_thin,
             contextless,
             inline_hint: false,
@@ -4636,6 +4642,7 @@ impl<'a> Desugarer<'a> {
             param_modes: Box::new([crate::types::header::Mode::Default]),
             result: unit,
             captures: closure_captures.into_boxed_slice(),
+            owned: false,
             is_thin: false,
             contextless: false,
             inline_hint: false,

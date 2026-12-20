@@ -574,6 +574,15 @@ impl<'a> Desugarer<'a> {
 
     /// Materializes a capture requested by a child closure as a parent [`Arg`] (`Arg::Place` for by-ref, `Arg::Value` for by-value).
     pub(super) fn materialize_capture(&mut self, at: NodeId, key: OuterKey, ty: TypeId, by_ref: bool) -> Result<Arg, String> {
+        let arg = self.capture_arg(at, key, ty, by_ref)?;
+        // what goes into a closure by value is the closure's from here: it is not dropped where it was
+        match arg {
+            Arg::Value(v) if !by_ref && !crate::types::header::is_copy(self.s, ty) => Ok(Arg::Value(self.consume_moved(v, at))),
+            arg => Ok(arg),
+        }
+    }
+
+    fn capture_arg(&mut self, at: NodeId, key: OuterKey, ty: TypeId, by_ref: bool) -> Result<Arg, String> {
         match key {
             OuterKey::Local(sc, decl) => {
                 // Check ref_local in `self` first (already holds `Ptr(ty)`!)
@@ -1015,7 +1024,8 @@ impl<'a> Desugarer<'a> {
             | Type::Mask { .. }
             | Type::Ptr { .. }
             | Type::MemRef { .. }
-            | Type::Fn { .. }
+            | Type::Fn { thin: true, .. }
+            | Type::Fn { contextless: true, .. }
             | Type::Unit
             | Type::Never
             | Type::Error

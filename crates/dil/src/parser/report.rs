@@ -27,7 +27,7 @@ use dark_lang_diagnostics::errors::{
         AliasInAggregate, AliasInCall, BadOwnershipMode, ConsumeBorrowed, ContextNotThreadSafe, EmptySlot, FreeUnowned,
         LoanConflict, MixedOwnership, OutNotInitialized, OverwriteOwned, OwnershipLeak,
         ReadUninitialized, RegionMismatch, ReturnsLocalView, ReturnsOtherView, SlotStillOwns,
-        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing, TaskInvalidates, TaskResultInScratch, RegionStillOpen,
+        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing, TaskInvalidates, TaskResultInScratch, RegionStillOpen, ClosureEscapes,
     },
 };
 
@@ -213,6 +213,10 @@ pub enum Kind {
     TaskInvalidates {
         why: &'static str,
     },
+    /// A closure whose environment is on this function's stack leaves it, and `root`, which it borrows, goes with the frame.
+    ClosureEscapes {
+        root: ValueId,
+    },
     /// An allocator is grown, reset or given a second child while a region opened on it may still be used.
     RegionStillOpen,
     /// A task's or thread's result may point into scratch memory that ends with it.
@@ -287,6 +291,7 @@ impl Kind {
             Kind::UserDataMissing => "UserDataMissing",
             Kind::TaskResultInScratch => "TaskResultInScratch",
             Kind::RegionStillOpen => "RegionStillOpen",
+            Kind::ClosureEscapes { .. } => "ClosureEscapes",
             Kind::TaskInvalidates { .. } => "TaskInvalidates",
             Kind::EmptySlot { .. } => "EmptySlot",
             Kind::SlotStillOwns { .. } => "SlotStillOwns",
@@ -314,6 +319,10 @@ pub enum Role {
     StillUsed { value: ValueId },
     /// Where the context was given what the report is about.
     ContextSet,
+    /// Where `value`, which a closure borrows, was declared.
+    Declared { value: ValueId },
+    /// Where the closure was made.
+    Borrowed { value: ValueId },
 }
 
 /// What was found, and where.
@@ -679,6 +688,7 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
         Kind::UserDataMissing => {}
         Kind::TaskResultInScratch => {}
         Kind::RegionStillOpen => {}
+        Kind::ClosureEscapes { root } => args.push(("root", cx.value_name(*root))),
         Kind::TaskInvalidates { why } => args.push(("why", (*why).to_owned())),
         Kind::ContextNotThreadSafe { field, why } => {
             args.push(("field", (*field).to_owned()));
@@ -721,6 +731,8 @@ impl DiagnosticMapper for TemplateMapper {
                 Role::Given { value } => ("given", *value, Tone::Note),
                 Role::StillUsed { value } => ("still_used", *value, Tone::Note),
                 Role::ContextSet => ("context_set", ValueId::INVALID, Tone::Note),
+                Role::Declared { value } => ("declared", *value, Tone::Note),
+                Role::Borrowed { value } => ("borrowed", *value, Tone::Note),
             };
             if let Some((_, text)) = template.labels.iter().find(|(n, _)| *n == name) {
                 // `{value}` in a label is the value the label is about
@@ -1045,6 +1057,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::UserDataMissing => UserDataMissing::diag(),
         Kind::TaskResultInScratch => TaskResultInScratch::diag(),
         Kind::RegionStillOpen => RegionStillOpen::diag(),
+        Kind::ClosureEscapes { root } => ClosureEscapes::diag(&cx.value_name(*root)),
         Kind::TaskInvalidates { why } => TaskInvalidates::diag(why),
         Kind::ReturnsOtherView { value, root, from } => {
             ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)
@@ -1119,6 +1132,8 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
                 Kind::RegionStillOpen => "the region is opened here".to_owned(),
                 _ => "the context is given this allocator here".to_owned(),
             }),
+            Role::Declared { value } => (Tone::Note, *loc, format!("{} lives only in this function", cx.value_name(*value))),
+            Role::Borrowed { value } => (Tone::Note, *loc, format!("the closure borrows {} here", cx.value_name(*value))),
             Role::Given { value } => {
                 let n = cx.value_name(*value);
                 let text = match report.kind {

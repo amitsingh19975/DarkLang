@@ -135,7 +135,7 @@ extend Zip(
 /// Rank-preserving lazy transform over any [`IndexedIterator`]. Fuses into `affine.for` under `OPT`.
 Map :: struct($S: type, $In: type, $Out: type) {
     @private(file) base: S,
-    @private(file) f: fn(In) -> Out,
+    @private(file) f: in fn(In) -> Out,
 }
 
 extend Map($S, $In, $Out): Shaped, IndexedIterator where IndexedIterator(S) && S.Elem == In {
@@ -323,7 +323,7 @@ extend IndexedIter1D($S): Iterator, FastIterator where IndexedIterator(S) && S.R
 /// Pull-based lazy map over an [`Iterator`].
 IterMap :: struct($S: type, $In: type, $Out: type) {
     @private(file) base: S,
-    @private(file) f: fn(In) -> Out,
+    @private(file) f: in fn(In) -> Out,
 }
 
 extend IterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
@@ -347,7 +347,7 @@ extend IterMap($S, $In, $Out): FastIterator where FastIterator(S) && S.Item == I
 /// Pull-based filter yielding only elements matching `pred`.
 Filter :: struct($S: type, $Elem: type) {
     @private(file) base: S,
-    @private(file) pred: fn(Elem) -> bool,
+    @private(file) pred: in fn(Elem) -> bool,
 }
 
 extend Filter($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
@@ -381,7 +381,7 @@ extend Filter($S, $Elem): FastIterator where FastIterator(S) && S.Item == Elem {
 /// Pull-based filter+map yielding unwrapped `.some(out)` values from `f`.
 FilterMap :: struct($S: type, $In: type, $Out: type) {
     @private(file) base: S,
-    @private(file) f: fn(In) -> Option(Out),
+    @private(file) f: in fn(In) -> Option(Out),
 }
 
 extend FilterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
@@ -531,7 +531,7 @@ extend IterStepBy($S): FastIterator where FastIterator(S) {
 /// Pull-based adapter yielding elements while `pred` remains `true`.
 TakeWhile :: struct($S: type, $Elem: type) {
     @private(file) base: S,
-    @private(file) pred: fn(Elem) -> bool,
+    @private(file) pred: in fn(Elem) -> bool,
     @private(file) done: bool,
 }
 
@@ -561,7 +561,7 @@ extend TakeWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
 /// Pull-based adapter skipping elements while `pred` holds, then yielding the rest.
 SkipWhile :: struct($S: type, $Elem: type) {
     @private(file) base: S,
-    @private(file) pred: fn(Elem) -> bool,
+    @private(file) pred: in fn(Elem) -> bool,
     @private(file) skipping: bool,
 }
 

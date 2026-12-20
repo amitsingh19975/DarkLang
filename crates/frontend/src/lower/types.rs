@@ -339,7 +339,17 @@ impl<'a> FnCx<'a> {
 
     /// Builds a positional `struct<reorder, 0: T0, 1: T1, ...>` DIL type (used for closure env structs and fat fn pairs).
     pub(super) fn tuple_ir_type(&self, elems: &[Ty]) -> Ty {
-        use dark_lang_dil::parser::ir::types::{Field, StructLayout, Type as Ir};
+        self.tuple_with(elems, dark_lang_dil::parser::ir::types::StructLayout::REORDER)
+    }
+
+    /// A captured environment: what drops it (a function, or null), then the captures, in order.
+    pub(super) fn env_ir_type(&self, header: Ty, captures: &[Ty]) -> Ty {
+        let elems: smallvec::SmallVec<[Ty; 6]> = std::iter::once(header).chain(captures.iter().copied()).collect();
+        self.tuple_with(&elems, dark_lang_dil::parser::ir::types::StructLayout::empty())
+    }
+
+    fn tuple_with(&self, elems: &[Ty], layout: dark_lang_dil::parser::ir::types::StructLayout) -> Ty {
+        use dark_lang_dil::parser::ir::types::{Field, Type as Ir};
         let ctx = self.s.vm.context();
         let strs = self.s.stores.string_literals();
         let fields = elems
@@ -347,7 +357,7 @@ impl<'a> FnCx<'a> {
             .enumerate()
             .map(|(i, &ty)| Field { name: strs.intern(i.to_string()), ty: ty.ir() })
             .collect();
-        Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER }))
+        Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout }))
     }
 
     /// Whether parameter `i` is an argument of this instance: an ordinary one, or a `$$` value it holds no baked value

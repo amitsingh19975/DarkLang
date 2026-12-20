@@ -299,7 +299,12 @@ impl<'t, 'a> Tree<'t, 'a> {
             "func.call" => (self.callee(op).into_iter().collect(), 0),
             // a resumed function goes on with the context it had: the runtime restores it, which adds nothing
             "func.call_indirect" if self.owner(op).is_some_and(|f| self.threads.says(f, "resumes")) => (Vec::new(), 1),
-            "func.call_indirect" => (self.taken.iter().copied().filter(|&t| self.same_signature(op, t)).collect(), 1),
+            // (a call of what drops a closure environment reaches only such functions, and no other call does)
+            "func.call_indirect" => {
+                let drops = self.attr(op, "env_drop").is_some();
+                let reached = self.taken.iter().copied().filter(|&t| self.attr(t, "env_drop").is_some() == drops && self.same_signature(op, t));
+                (reached.collect(), 1)
+            }
             "dyn.call" => {
                 let found = trait_of(self.ctx, self.module, op)
                     .zip(slot_of(self.ctx, self.module, op))

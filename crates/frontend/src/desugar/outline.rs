@@ -1665,6 +1665,7 @@ impl<'a> Desugarer<'a> {
             param_modes: modes_vec.into_boxed_slice(),
             result: result_ty,
             captures: Box::new([]),
+            owned: false,
             is_thin: true,
             contextless: self.h.contextless,
             inline_hint: true,

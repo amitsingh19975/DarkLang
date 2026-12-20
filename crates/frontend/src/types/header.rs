@@ -5573,6 +5573,7 @@ fn is_copy_inner(
     }
     let mut sub_cacheable = !s.types.has_param(ty);
     let res = match s.types.get(ty) {
+        Type::Fn { thin, contextless, .. } => *thin || *contextless,
         Type::Int { .. }
         | Type::Float { .. }
         | Type::Index { .. }
@@ -5580,7 +5581,6 @@ fn is_copy_inner(
         | Type::Mask { .. }
         | Type::Ptr { .. }
         | Type::MemRef { .. }
-        | Type::Fn { .. }
         | Type::Unit
         | Type::Never
         | Type::Error

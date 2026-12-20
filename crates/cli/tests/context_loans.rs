@@ -546,3 +546,22 @@ fn a_block_of_a_local_arena_is_not_handed_back() {
     let heap = dark(&program("b := context.allocator", "_ = leak()\n    println(f\"ok\")"));
     assert!(heap.starts_with("ok\n"), "{heap}");
 }
+
+/// A closure built over a local may not leave with it, however it is written or wrapped; `move` takes the local along, onto
+/// the heap, and drops it with the closure.
+#[test]
+fn a_closure_over_a_local_leaves_only_when_it_owns_it() {
+    let program = |closure: &str| {
+        format!(
+            "use std.core.base\nuse std.core.ops\nuse std.core.index\nuse std.collections.vec.{{ Vec }}\nuse std.io.{{ println }}\nView :: struct {{ f: fn() -> usize }}\nmake :: fn() -> View {{\n    v: [..]f32 = [0, 1, 2, 3]\n    t := View.{{ f = {closure} }}\n    return t\n}}\nmain :: fn() -> i32 {{\n    t := make()\n    println(f\"{{t.f()}}\")\n    return 0\n}}\n"
+        )
+    };
+    for borrowing in ["{ v.len() }", "{ [in v] v.len() }", "fn() = v.len()"] {
+        let out = dark(&program(borrowing));
+        assert!(out.contains("E372") && out.contains("borrows `v`"), "{borrowing}: {out}");
+    }
+    for owning in ["move { v.len() }", "{ [move v] v.len() }"] {
+        let out = dark(&program(owning));
+        assert!(out.starts_with("4\n"), "{owning}: {out}");
+    }
+}

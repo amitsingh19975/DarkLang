@@ -6259,14 +6259,16 @@ impl<'a> FnCx<'a> {
                     .next()
                     .copied()
                     .ok_or_else(|| self.not_yet(at, "closure empty env"))?
-            } else if cl.captures.len() == 1 && cl.captures[0].by_ref && env_vals.len() == 1 {
-                // Single `by_ref` capture: pass the captured variable's pointer directly as `%env`
-                // with zero env-struct `llvm.alloca` and zero store/reload indirection.
-                env_vals[0]
             } else {
-                let env_struct_ty = self.tuple_ir_type(&env_tys);
+                let core = self.core;
+                let closure = &core.closures[closure_idx as usize];
+                let heap = closure_on_heap(closure);
+                let owns = heap || self.closure_drop_hook(lw, at, closure)?.is_some();
+                let header = self.env_header(b, at, owns.then(|| format!("{cl_sym}$drop")))?;
+                let env_struct_ty = self.env_ir_type(ptr_ty, &env_tys);
+                env_vals.insert(0, header);
                 let env_val = b.struct_make(env_struct_ty, &env_vals);
-                let slot = self.alloc_local_ptr(b, env_struct_ty)?;
+                let slot = if heap { self.heap_block(b, at, env_struct_ty)? } else { self.alloc_local_ptr(b, env_struct_ty)? };
                 b.op("llvm.store").operand(env_val).operand(slot).build();
                 slot
             }
@@ -6276,6 +6278,81 @@ impl<'a> FnCx<'a> {
             return Ok(None);
         };
         Ok(Some(b.struct_make(fn_pair_ty, &[fn_ptr, env_ptr])))
+    }
+
+    /// The by-value captures of the closure that need dropping, by their field in the environment, with what drops each; `None`
+    /// when nothing does.
+    pub(super) fn closure_drop_hook(
+        &mut self,
+        lw: &mut Lowerer,
+        at: NodeId,
+        closure: &crate::desugar::core::ClosureBody,
+    ) -> Result<Option<Vec<(usize, String)>>, String> {
+        let mut field = 0usize;
+        let mut held = Vec::new();
+        for cap in closure.captures.iter() {
+            let ty = self.concrete(cap.ty);
+            if !cap.by_ref && self.ir(lw, at, ty)?.is_none() {
+                continue;
+            }
+            if !cap.by_ref
+                && let Some(glue) = self.intern_drop_glue(lw, at, ty)?
+            {
+                held.push((field, glue));
+            }
+            field += 1;
+        }
+        Ok((!held.is_empty()).then_some(held))
+    }
+
+    /// The environment of a `some fn` value seen as a `fn`: what drops what the value holds (run only where the `fn` owns it,
+    /// as when the value was moved into it), then where the value is.
+    fn view_env(&mut self, b: &mut Builder, at: NodeId, held: Value, hook: Option<String>) -> Result<Value, String> {
+        let ptr_ty = b.ptr();
+        let header = self.env_header(b, at, hook)?;
+        let env_ty = self.env_ir_type(ptr_ty, &[ptr_ty]);
+        let value = b.struct_make(env_ty, &[header, held]);
+        let slot = self.alloc_local_ptr(b, env_ty)?;
+        b.op("llvm.store").operand(value).operand(slot).build();
+        Ok(slot)
+    }
+
+    /// Room for a `ty` on the heap, which its drop function gives back.
+    fn heap_block(&mut self, b: &mut Builder, at: NodeId, ty: Ty) -> Result<Value, String> {
+        let size = dark_lang_dil::parser::ir::layout::layout_of(b.module(), self.s.vm.context(), ty.ir())
+            .ok_or_else(|| self.not_yet(at, "closure env size"))?
+            .size;
+        let (ptr_ty, i8_ty) = (b.ptr(), b.i8());
+        let bytes = b.memref(&[-1i64], i8_ty);
+        let len = b.const_index(size as i64);
+        let made = b.op("memref.alloc").operand(len).result(bytes).build().iter().next().copied();
+        let made = made.ok_or_else(|| self.not_yet(at, "closure env alloc"))?;
+        // (the closure value answers for it from here)
+        let kept = b.op("memref.leak").operand(made).result(bytes).build().iter().next().copied();
+        let kept = kept.ok_or_else(|| self.not_yet(at, "closure env leak"))?;
+        b.op("memref.as_ptr").operand(kept).result(ptr_ty).build().iter().next().copied().ok_or_else(|| self.not_yet(at, "closure env address"))
+    }
+
+    /// What an environment starts with: the function that drops what it owns, or null.
+    fn env_header(&mut self, b: &mut Builder, at: NodeId, hook: Option<String>) -> Result<Value, String> {
+        let ptr_ty = b.ptr();
+        let made = match hook {
+            Some(sym) => {
+                let hook_ty = self.fn_ir_type(&[ptr_ty], &[]);
+                let function = b
+                    .op("func.constant")
+                    .attr("value", Attr::sym(&sym))
+                    .result(hook_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "closure drop function"))?;
+                b.op("builtin.unrealized_conversion_cast").operand(function).result(ptr_ty).build().iter().next().copied()
+            }
+            None => b.op("llvm.mlir.zero").result(ptr_ty).build().iter().next().copied(),
+        };
+        made.ok_or_else(|| self.not_yet(at, "closure drop function"))
     }
 
     /// Builds `{ cast(func.constant @cl_sym), env_ptr }` (16-byte borrowed `Type::Fn` view)
@@ -6304,9 +6381,11 @@ impl<'a> FnCx<'a> {
         let res_ty = self.concrete(sf.result);
         let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, res_ty)?.into_iter().collect();
         let ir_fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+        // (with captures, through the forwarder: a `fn` environment starts with what drops it, a `some fn` value does not)
+        let code = if sf.env_ty.is_some() { format!("{}$view", sf.cl_sym) } else { sf.cl_sym.clone() };
         let fn_const = b
             .op("func.constant")
-            .attr("value", Attr::sym(&sf.cl_sym))
+            .attr("value", Attr::sym(&code))
             .result(ir_fn_ty)
             .build()
             .iter()
@@ -6332,7 +6411,8 @@ impl<'a> FnCx<'a> {
                 .copied()
                 .ok_or_else(|| self.not_yet(at, "some fn null env"))?
         } else {
-            self.lower_as_ptr(lw, b, source, at, cid)?
+            let held = self.lower_as_ptr(lw, b, source, at, cid)?;
+            self.view_env(b, at, held, (!sf.owned.is_empty()).then(|| format!("{}$viewdrop", sf.cl_sym)))?
         };
         let fn_pair_ty = self
             .ir(lw, at, fn_ty)?
@@ -6365,9 +6445,11 @@ impl<'a> FnCx<'a> {
         let res_ty = self.concrete(sf.result);
         let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, res_ty)?.into_iter().collect();
         let ir_fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+        // (with captures, through the forwarder: a `fn` environment starts with what drops it, a `some fn` value does not)
+        let code = if sf.env_ty.is_some() { format!("{}$view", sf.cl_sym) } else { sf.cl_sym.clone() };
         let fn_const = b
             .op("func.constant")
-            .attr("value", Attr::sym(&sf.cl_sym))
+            .attr("value", Attr::sym(&code))
             .result(ir_fn_ty)
             .build()
             .iter()
@@ -6392,7 +6474,8 @@ impl<'a> FnCx<'a> {
                 .copied()
                 .ok_or_else(|| self.not_yet(at, "some fn place null env"))?
         } else {
-            self.place_ptr(lw, b, source, at, place)?
+            let held = self.place_ptr(lw, b, source, at, place)?;
+            self.view_env(b, at, held, (!sf.owned.is_empty()).then(|| format!("{}$viewdrop", sf.cl_sym)))?
         };
         let fn_pair_ty = self.tuple_ir_type(&[ptr_ty, ptr_ty]);
         let pair_val = b.struct_make(fn_pair_ty, &[fn_ptr, env_ptr]);
@@ -6989,4 +7072,13 @@ pub(super) fn ir_only(t: &crate::syntax::Tree, body: NodeId) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the environment of `closure` is on the heap: it owns all it captures, so it may outlive the function that made it.
+pub(super) fn closure_on_heap(closure: &crate::desugar::core::ClosureBody) -> bool {
+    closure.owned
+        && !closure.is_thin
+        && !closure.contextless
+        && !closure.captures.is_empty()
+        && closure.captures.iter().all(|c| !c.by_ref)
 }

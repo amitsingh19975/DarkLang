@@ -42,7 +42,7 @@ extend LogLevel {
 /// ```
 Logger :: struct {
     /// Writes one message. `message` borrows what it was made of, so write it before returning.
-    write: fn(LogLevel, Text, Loc),
+    write: fn.thin(LogLevel, Text, Loc),
     /// Messages below this are dropped.
     level: LogLevel,
 }

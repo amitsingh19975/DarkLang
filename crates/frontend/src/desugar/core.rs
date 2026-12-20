@@ -68,6 +68,8 @@ pub struct ClosureBody {
     pub param_modes: Box<[crate::types::header::Mode]>,
     pub result: TypeId,
     pub captures: Box<[ClosureCapture]>,
+    /// Written `move { .. }`, or with a `[move x]` capture: it owns what it captures, and may leave the function.
+    pub owned: bool,
     /// True when lowered for a thin function pointer (`fn.thin(...)`): emits no `%env` parameter and no captures.
     pub is_thin: bool,
     /// True when its type is a `@contextless fn(...)`: it is given no context.

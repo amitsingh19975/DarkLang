@@ -95,7 +95,7 @@ impl Name {
             _ => out.path.push(step),
         }
         let derefs = out.path.iter().filter(|&&s| s == Step::Deref).count();
-        if derefs > DEREFS || out.path.len() > STEPS || matches!(out.path.last(), Some(Step::Field(at)) if *at > 1 << 16) {
+        if derefs > DEREFS || out.path.len() > STEPS || matches!(out.path.last(), Some(Step::Field(at)) if *at > 1 << 12) {
             return Self::unknown();
         }
         out
@@ -114,13 +114,14 @@ fn add(into: &mut Names, from: &Names) -> bool {
 }
 
 fn hold(into: &mut Held, from: impl IntoIterator<Item = (usize, Name)>) -> bool {
-    let before = into.len();
-    into.extend(from);
-    if into.len() > MANY {
-        // the roots are kept: what a parameter is taken from stays told
-        *into = into.iter().map(|(at, name)| (*at, Name::of(name.root.clone()))).collect();
+    let mut changed = false;
+    for (at, name) in from {
+        // once there are too many, only roots are added: what a parameter is taken from stays told, and since nothing is
+        // ever taken out again the set settles
+        let name = if into.len() >= MANY { Name::of(name.root) } else { name };
+        changed |= into.insert((at, name));
     }
-    into.len() != before
+    changed
 }
 
 /// What is held at offset 0: what the value, a pointer or a handle, is.
@@ -173,7 +174,7 @@ struct Function<'t, 'a> {
     params: Vec<ValueId>,
     values: AHashMap<ValueId, Held>,
     /// What was put in each local slot, by the slot and the path into it.
-    memory: AHashMap<(OpId, Vec<Step>), Names>,
+    memory: BTreeMap<(OpId, Vec<Step>), Names>,
     writes: Writes,
     /// Which value a context holds at an op: finding it goes through the whole function, and never changes.
     handles: std::cell::RefCell<AHashMap<(ValueId, usize, OpId), Option<ValueId>>>,
@@ -411,9 +412,12 @@ impl Naming<'_, '_> {
                 continue;
             };
             for (at, what) in held {
-                let path = name.then(Step::Field(*at)).path;
+                // past too many places in one slot, the rest is the slot's as a whole
+                let many = f.memory.range((slot, Vec::new())..).take_while(|(k, _)| k.0 == slot).take(MANY).count() == MANY;
+                let path = if many { Vec::new() } else { name.then(Step::Field(*at)).path };
                 let have = f.memory.entry((slot, path)).or_default();
-                changed |= have.insert(what.clone());
+                let what = if have.len() >= MANY { Name::of(what.root.clone()) } else { what.clone() };
+                changed |= have.insert(what);
             }
         }
         changed
@@ -643,6 +647,21 @@ impl Naming<'_, '_> {
         changed
     }
 
+    /// The stack slot that is the environment of the closure `op` makes, when it makes one: `{ code, environment }`.
+    fn environment(&self, op: OpId) -> Option<OpId> {
+        if self.name(op) != "struct.make" {
+            return None;
+        }
+        let def = |v: ValueId| match self.module.value(v).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => Some(op),
+            _ => None,
+        };
+        let [code, environment] = self.module.op(op).operands.as_slice() else { return None };
+        let cast = def(code.value).filter(|&o| self.name(o) == "builtin.unrealized_conversion_cast")?;
+        def(self.module.op(cast).operands.first()?.value).filter(|&o| self.name(o) == "func.constant")?;
+        def(environment.value).filter(|&o| self.name(o) == "llvm.alloca")
+    }
+
     /// The offset and type of the field the `struct.extract` `op` takes out of a `whole`.
     fn field_of(&self, op: OpId, whole: TypeId) -> Option<(usize, TypeId)> {
         let ty = self.ctx.get_type(whole.base())?;
@@ -728,6 +747,8 @@ pub(crate) struct Inferred {
     pub keeps: AHashMap<OpId, Vec<(usize, usize)>>,
     /// The functions whose result holds something of the context they are handed: an allocator of it, or a block of one.
     pub of_context: AHashSet<OpId>,
+    /// For each function, the closure environments on its own stack that it hands back, or puts into what it was lent.
+    pub escaping: AHashMap<OpId, Vec<OpId>>,
     /// The local slots whose blocks a function hands back.
     pub blocks: AHashMap<OpId, Vec<OpId>>,
     /// For each call, what it ends or divides, in the names of the function it is in.
@@ -772,7 +793,7 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             let entry = module.op(op).regions.first().and_then(|&r| module.region(r).blocks.first().copied())?;
             let params = module.block(entry).args.to_vec();
             let objects = Objects::of(threads, module, op);
-            let mut f = Function { op, objects, params, values: AHashMap::new(), memory: AHashMap::new(), writes: Writes::new(), handles: Default::default() };
+            let mut f = Function { op, objects, params, values: AHashMap::new(), memory: BTreeMap::new(), writes: Writes::new(), handles: Default::default() };
             for (i, &p) in f.params.iter().enumerate() {
                 if f.objects.incoming == Some(p) {
                     continue;
@@ -832,7 +853,11 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             if !std::mem::replace(&mut stale[i], false) {
                 continue;
             }
-            while naming.derive(f) {
+            // (every set is bounded, so it settles; the count is a guard against one that is not)
+            for _ in 0..64 {
+                if !naming.derive(f) {
+                    break;
+                }
                 changed = true;
             }
             let mut summary = naming.summaries.get(&f.op).cloned().unwrap_or_default();
@@ -852,6 +877,7 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
                     _ => {}
                 }
                 for (name, effect, site) in naming.effects(f, op).0 {
+                    let name = if summary.effects.len() >= MANY { Name::of(name.root) } else { name };
                     summary.effects.entry(name).or_insert((0, site)).0 |= effect;
                 }
             }
@@ -888,6 +914,28 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
         .filter(|(_, s)| s.returns.iter().any(|(_, name)| matches!(name.root, Root::Context(_))))
         .map(|(&f, _)| f)
         .collect();
+    let mut escaping = AHashMap::new();
+    for f in &functions {
+        let Some(summary) = naming.summaries.get(&f.op) else { continue };
+        let envs: AHashSet<OpId> = f.objects.ops.iter().filter_map(|&op| naming.environment(op)).collect();
+        if envs.is_empty() {
+            continue;
+        }
+        let returned = summary.returns.iter().map(|(_, name)| name);
+        let written = summary.writes.iter().map(|w| &w.2);
+        let mut out: Vec<OpId> = returned
+            .chain(written)
+            .filter_map(|name| match name.root {
+                Root::Made(slot) if name.path.is_empty() && envs.contains(&slot) => Some(slot),
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        if !out.is_empty() {
+            escaping.insert(f.op, out);
+        }
+    }
     let mut blocks = AHashMap::new();
     for f in &functions {
         let Some(summary) = naming.summaries.get(&f.op) else { continue };
@@ -920,7 +968,7 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             keeps.insert(f, pairs);
         }
     }
-    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), keeps, blocks, calls, at, of_context }
+    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), keeps, blocks, calls, at, of_context, escaping }
 }
 
 /// `end(context.temp) take(param(0).8.*)`, sorted by name.

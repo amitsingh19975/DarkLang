@@ -1793,6 +1793,40 @@ impl Checks<'_> {
                 && module.op(op).operands.iter().any(|u| self.can_point(module.value(u.value).ty))
         });
         let Some(op) = returns else { return };
+        if let Some(&env) = self.inferred().escaping.get(&f).and_then(|envs| envs.first())
+            && let Some(&(root, _)) = module.op(env).results.first()
+        {
+            // (what the closure borrows is what to name: the address put in its environment)
+            let captured = ops
+                .iter()
+                .filter(|&&o| module.get_string(module.op(o).name) == "llvm.store")
+                .filter(|&&o| module.op(o).operands.get(1).is_some_and(|u| u.value == root))
+                .filter_map(|&o| match module.value(module.op(o).operands[0].value).def {
+                    crate::parser::ir::value::ValueDef::OpResult { op: made } => Some(made),
+                    _ => None,
+                })
+                .flat_map(|made| module.op(made).operands.iter().map(|u| u.value))
+                .find(|&v| matches!(module.value(v).def, crate::parser::ir::value::ValueDef::OpResult { op } if module.get_string(module.op(op).name) == "llvm.alloca"));
+            let borrowed = captured.unwrap_or(root);
+            let mut found = report(rep::Kind::ClosureEscapes { root: borrowed }, PassLoc::Operand { op, index: 0 });
+            // (a local is set up at the head of the function: where it was declared is where it was first written)
+            if let Some(declared) = captured
+                && let Some(&written) = ops.iter().find(|&&o| {
+                    module.get_string(module.op(o).name) == "llvm.store" && module.op(o).operands.get(1).is_some_and(|u| u.value == declared)
+                })
+            {
+                found.labels.push((rep::Role::Declared { value: declared }, PassLoc::Op(written)));
+            }
+            // the closure value: the code, and the environment
+            let made = ops.iter().copied().find(|&o| {
+                module.get_string(module.op(o).name) == "struct.make" && module.op(o).operands.get(1).is_some_and(|u| u.value == root)
+            });
+            if let Some(made) = made {
+                found.labels.push((rep::Role::Borrowed { value: borrowed }, PassLoc::Op(made)));
+            }
+            out.push(found);
+            return;
+        }
         let Some(&slot) = self.inferred().blocks.get(&f).and_then(|slots| slots.first()) else { return };
         let (Some(value), Some(root)) = (module.op(op).operands.first(), module.op(slot).results.first()) else { return };
         // one that is read whole is moved out, and takes its memory with it

@@ -206,6 +206,10 @@ impl Desugarer<'_> {
             Some(self.node(Kind::Local(out), ty, n))
         };
         for &(local, held) in locals.iter().rev() {
+            // (one that owns nothing was not kept)
+            if !is_kept(&self.nodes, local) {
+                continue;
+            }
             stmts.push(self.node(Kind::Drop { target: DropTarget::Local(local), ty: held }, unit, n));
         }
         let stmts = self.push_items(&stmts);
@@ -215,6 +219,11 @@ impl Desugarer<'_> {
     /// The temporary `n` itself: made here, into the local its reader drops.
     pub(super) fn keep_temporary(&mut self, n: NodeId, local: LocalId) -> Result<CoreId, String> {
         let value = self.expr(n)?;
+        // a closure that owns nothing is passed as it is: there is nothing to drop, and what reads it may need to see the
+        // closure itself (`gpu.launch`)
+        if super::drops::owns_nothing(self.s, &self.nodes, &self.closures, value) {
+            return Ok(value);
+        }
         let ty = self.ty(n)?;
         let unit = self.unit();
         let made = self.node(Kind::Let { local, value }, unit, n);
@@ -222,6 +231,11 @@ impl Desugarer<'_> {
         let read = self.node(Kind::Local(local), ty, n);
         Ok(self.node(Kind::Block { stmts, value: Some(read) }, ty, n))
     }
+}
+
+/// Whether the temporary `local` was made into its local, and so has to be dropped.
+fn is_kept(nodes: &[super::core::Node], local: LocalId) -> bool {
+    nodes.iter().any(|node| matches!(node.kind, Kind::Let { local: l, .. } if l == local))
 }
 
 /// Whether the function gives a value of its own, and not a place in what it borrowed. An `@unsafe` one may give a
