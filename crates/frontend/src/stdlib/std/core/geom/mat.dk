@@ -4,6 +4,7 @@
 //! [`Affine2`] matches `CGAffineTransform`'s 6-float layout; [`Mat`] stores `C` column vectors of `Vec(T, R)` in
 //! column-major order matching GPU shaders (Metal, Vulkan, WebGPU, GLSL).
 
+use std.core.assert.{ assert }
 use std.core.base
 use std.core.cmp
 use std.core.dyn.{ Dyn }
@@ -14,6 +15,7 @@ use std.core.ops
 use std.core.option.{ Option }
 use std.core.range
 use std.core.simd
+use std.core.test.{ test }
 use.syntax std.core.syntax
 use .angle.{ Angle }
 use .rect.{ Rect }
@@ -295,8 +297,8 @@ extend Mat($T, $R, $C) {
         return acc
     }
 
-    /// Matrix product `self · o` (`R x C` times `C x K` yields `R x K`).
-    mul :: fn(self, o: Mat(T, C, $K)) -> Mat(T, R, K) {
+    /// Matrix product `self · o` for rectangular dimensions (`R x C` times `C x K` yields `R x K`).
+    mul :: fn(self, o: Mat(T, C, $K)) -> Mat(T, R, K) where R != C || C != K {
         out: Mat(T, R, K) = unsafe { zeroed(_) }
         #for c in 0usize..K {
             out.cols[c] = self.apply(o.cols[c])
@@ -704,6 +706,17 @@ extend Mat($T, $R, $C): Sub {
     }
 }
 
+extend Mat($T, $R, $C): Mul where R == C {
+    Output :: Self
+    @inline mul :: fn(in self, rhs: in Self) -> Self {
+        out: Self = unsafe { zeroed(_) }
+        #for c in 0usize..C {
+            out.cols[c] = self.apply(rhs.cols[c])
+        }
+        return out
+    }
+}
+
 extend Mat($T, $R, $C): Mul(T) {
     Output :: Self
     @inline mul :: fn(in self, rhs: in T) -> Self {
@@ -735,4 +748,43 @@ extend Mat($T, $R, $C): PartialEq where PartialEq(T) {
         }
         return true
     }
+}
+
+// =====================================================================================================================
+// MARK: Tests
+// =====================================================================================================================
+
+#[test]
+@private
+`testing mat arithmetic and inverse` :: fn() {
+    id := Mat4.identity()
+    assert(id * id == id)
+    assert(id + id == id * 2)
+    assert(id - id == Mat4.zero())
+    assert(-id == id * -1)
+    assert(id.determinant() == 1.0)
+    t := Mat4.translate(Vec3.new(3.0, 4.0, 5.0))
+    inv := t.invert() ?? Mat4.identity()
+    prod := t * inv
+    assert((prod.applyPoint(Vec3.new(7.0, 8.0, 9.0)) - Vec3.new(7.0, 8.0, 9.0)).length() < 0.0001)
+    assert(Add(Mat4(f32)))
+    assert(Mul(Mat4(f32)))
+    assert(hasOp(Mat4(f32), *))
+    assert(Mul(Mat4(f32), f32))
+    assert(Neg(Mat4(f32)))
+}
+
+#[test]
+@private
+`testing mat bounded index and rectangular multiply` :: fn() {
+    m: Mat2(f32) = Mat2.fromCols(Vec2.new(1.0, 2.0), Vec2.new(3.0, 4.0))
+    assert(m[0, 0] == 1.0 && m[1, 0] == 2.0 && m[0, 1] == 3.0 && m[1, 1] == 4.0)
+    m[1, 0] = 9.0
+    assert(m[1, 0] == 9.0)
+    assert(m.determinant() == 4.0 - 27.0)
+
+    a := Mat(f32, 2, 3).fromCols(Vec2.new(1.0, 4.0), Vec2.new(2.0, 5.0), Vec2.new(3.0, 6.0))
+    b := Mat(f32, 3, 2).fromCols(Vec3.new(7.0, 9.0, 11.0), Vec3.new(8.0, 10.0, 12.0))
+    c := a * b
+    assert(c[0, 0] == 58.0 && c[1, 0] == 139.0 && c[0, 1] == 64.0 && c[1, 1] == 154.0)
 }

@@ -5,16 +5,18 @@
 //! swizzles (`v.x`, `v.zyx`, `v.xxxx`, `v.y = 9`, `v.zw = v.xy`). Operations that need a square root or rounding
 //! (`length`, `normalize`, `lerp`, `rotate`, `floor`, `ceil`, `round`, `reflect`, `project`) are for float elements.
 
+use std.core.assert.{ assert }
 use std.core.base
 use std.core.cmp
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
-use std.core.index.{ Index }
+use std.core.index
 use std.core.marker.{ DynamicMember }
 use std.core.ptr.{ Ptr }
 use std.core.range
 use std.core.simd
 use std.core.str.{ str }
+use std.core.test.{ test }
 use.syntax std.core.syntax
 use .angle.{ Angle }
 
@@ -461,4 +463,54 @@ extend Vec($T, $D): Display where Display(T) {
         }
         w.writeStr(")")
     }
+}
+
+// =====================================================================================================================
+// MARK: Tests
+// =====================================================================================================================
+
+#[test]
+@private
+`testing vec arithmetic and traits` :: fn() {
+    a := Vec3.new(1.0, 2.0, 3.0)
+    b := Vec3.new(4.0, 5.0, 6.0)
+    assert(a + b == Vec3.new(5.0, 7.0, 9.0))
+    assert(b - a == Vec3.new(3.0, 3.0, 3.0))
+    assert(a * b == Vec3.new(4.0, 10.0, 18.0))
+    assert(a * 2 == Vec3.new(2.0, 4.0, 6.0))
+    assert(2 * a == Vec3.new(2.0, 4.0, 6.0))
+    assert(Vec3.new(6.0, 8.0, 10.0) / 2 == Vec3.new(3.0, 4.0, 5.0))
+    assert(-a == Vec3.new(-1.0, -2.0, -3.0))
+    assert(hasOp(Vec3(f32), +))
+    assert(hasOp(Vec3(f32), *, f32))
+    assert(Add(Vec3(f32)))
+    assert(Neg(Vec3(f32)))
+    assert(!Neg(Vec3(u32)))
+}
+
+#[test]
+@private
+`testing vec swizzle and bounded index` :: fn() {
+    v: Vec4(f32) = Vec4.new(1.0, 2.0, 3.0, 4.0)
+    assert(v.x == 1.0 && v.y == 2.0 && v.z == 3.0 && v.w == 4.0)
+    assert(v.zyx == Vec3.new(3.0, 2.0, 1.0))
+    assert(v.xxxx == Vec4.splat(1.0))
+    v.y = 9.0
+    v.zw = v.xy
+    assert(v == Vec4.new(1.0, 9.0, 1.0, 9.0))
+    assert(v[0] == 1.0 && v[1] == 9.0 && v[2] == 1.0 && v[3] == 9.0)
+    v[3] = 42.0
+    assert(v[3] == 42.0)
+}
+
+#[test]
+@private
+`testing vec geometry methods` :: fn() {
+    u := Vec3.new(1.0, 0.0, 0.0)
+    v := Vec3.new(0.0, 1.0, 0.0)
+    assert(u.dot(v) == 0.0)
+    assert(u.cross(v) == Vec3.new(0.0, 0.0, 1.0))
+    assert(Vec2.new(3.0, 4.0).length() == 5.0)
+    assert(Vec2.new(3.0, 4.0).normalize().x == 0.6)
+    assert(Vec2.new(0.0, 0.0).lerp(Vec2.new(10.0, 20.0), 0.5) == Vec2.new(5.0, 10.0))
 }

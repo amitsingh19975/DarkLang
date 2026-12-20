@@ -3,11 +3,13 @@
 //! A [`Rect`] is an origin and a size, as Core Graphics and DirectWrite have it; [`Rect.minX`] to [`Rect.maxY`] read its
 //! edges. Geometry has no "up": `minY` is the edge with the smaller `y`, which is the top on a y-down screen.
 
+use std.core.assert.{ assert }
 use std.core.base
-use std.core.cmp.{ PartialEq }
+use std.core.cmp
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
 use std.core.option.{ Option }
+use std.core.test.{ test }
 use.syntax std.core.syntax
 use .vec.{ Vec2 }
 
@@ -281,4 +283,29 @@ extend Rect($T): Display where Display(T) {
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
         w.print(f"({self.x}, {self.y}) {self.w}×{self.h}")
     }
+}
+
+// =====================================================================================================================
+// MARK: Tests
+// =====================================================================================================================
+
+#[test]
+@private
+`testing size, insets, and rect operations` :: fn() {
+    s1: Size = .{ w = 4.0, h = 3.0 }
+    s2: Size = .{ w = 2.0, h = 5.0 }
+    assert(s1.area() == 12.0)
+    assert(s1 + s2 == Size.{ w = 6.0, h = 8.0 })
+    assert(s1 * 2 == Size.{ w = 8.0, h = 6.0 })
+    assert(2 * s1 == Size.{ w = 8.0, h = 6.0 })
+
+    p1 := Insets.symmetric(h = 4.0, v = 2.0)
+    p2 := Insets.all(1.0)
+    assert((p1 + p2).horizontal() == 10.0 && (p1 + p2).vertical() == 6.0)
+
+    r := Rect.new(10.0, 20.0, 100.0, 50.0)
+    assert(r.contains(Vec2.new(50.0, 40.0)))
+    assert(!r.contains(Vec2.new(5.0, 40.0)))
+    inter := r.intersect(Rect.new(50.0, 30.0, 100.0, 100.0)) ?? Rect.zero()
+    assert(inter.x == 50.0 && inter.y == 30.0 && inter.w == 60.0 && inter.h == 40.0)
 }

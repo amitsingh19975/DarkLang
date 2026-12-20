@@ -1,11 +1,13 @@
 //! An angle that knows its unit ([`Angle`]): `Angle.deg(90)` and `Angle.rad(x)` can't be mixed up.
 
+use std.core.assert.{ assert }
 use std.core.base
 use std.core.cmp
 use std.core.cmp.{ PartialEq, PartialOrd, Ordering }
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
 use std.core.option.{ Option }
+use std.core.test.{ test }
 use.syntax std.core.syntax
 
 /// An angle, kept in radians.
@@ -130,4 +132,22 @@ extend Angle: Display {
             w.writeStr("°")
         }
     }
+}
+
+// =====================================================================================================================
+// MARK: Tests
+// =====================================================================================================================
+
+#[test]
+@private
+`testing angle conversions and operators` :: fn() {
+    a := Angle.deg(90)
+    assert((a + a).degrees() == 180.0)
+    assert((a * 2).degrees() == 180.0)
+    assert((2 * a).degrees() == 180.0)
+    assert((a / 2).degrees() == 45.0)
+    assert((-a).degrees() == -90.0)
+    assert((a.sin() - 1.0).abs() < 0.0001)
+    assert(a.cos().abs() < 0.0001)
+    assert(Add(Angle) && Sub(Angle) && Mul(Angle, f32) && Div(Angle, f32) && Neg(Angle))
 }

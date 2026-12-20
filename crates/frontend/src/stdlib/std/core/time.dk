@@ -20,9 +20,11 @@
 //! assert(clk.now().durationSince(t0) == 3s)
 //! ```
 
+use .assert.{ assert }
 use .base
-use .cmp.{ PartialEq, Eq, PartialOrd, Ordering }
+use .cmp
 use .dyn.{ Dyn }
+use .test.{ test }
 use .fmt.{ Display, Format, Writer }
 use .ops
 use .option.{ Option }
@@ -441,4 +443,27 @@ extend ManualClock {
 extend ManualClock: Clock {
     @inline
     now :: fn(in self) -> Instant = self.current
+}
+
+// =====================================================================================================================
+// MARK: Tests
+// =====================================================================================================================
+
+#[test]
+@private
+`testing duration arithmetic and manual clock` :: fn() {
+    d := 250ms + 500us + 20ns
+    assert(d.asMicros() == 250_500u128)
+    assert(1.5s == 1500ms)
+    assert(250ms * 4 == 1s)
+    assert(1s / 4 == 250ms)
+    assert(100ms - 250ms == Duration.zero())
+
+    clk := ManualClock.new()
+    t0 := clk.now()
+    clk.advance(3s)
+    t1 := clk.now()
+    assert(t1.durationSince(t0) == 3s)
+    assert((t0 + 3s) == t1)
+    assert((t1 - 3s) == t0)
 }

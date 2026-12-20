@@ -1422,7 +1422,7 @@ impl<'a, L: Language> Lexer<'a, L> {
         };
     }
 
-    /// `` `name` ``: Kotlin/Swift-style backtick raw identifier.
+    /// `` `name` ``: Kotlin/Swift-style backtick raw identifier (supports single words and descriptive names like `` `testing a vec` ``).
     #[cold]
     #[inline(never)]
     fn lex_raw_identifier(&mut self, position: &mut usize) {
@@ -1431,27 +1431,25 @@ impl<'a, L: Language> Lexer<'a, L> {
         let bytes = text.as_bytes();
         let start = *position;
         let body = start + 1;
-        if bytes.get(body..).is_some_and(|rest| {
-            rest.first() == Some(&b'_') || is_valid_id_start_byte_seq(rest)
-        }) {
-            let name_len = scan_identifier_prefix(&bytes[body..]).len();
-            let name_end = body + name_len;
-            if name_len > 0 && bytes.get(name_end) == Some(&b'`') {
-                let id = self.intern(&text[body..name_end]);
-                self.token_with(raw, start, id.value());
-                *position = name_end + 1;
-                return;
-            }
-        }
         let mut end = body;
+        let mut closed = false;
         while let Some(&b) = bytes.get(end) {
             if b == b'\n' || b == b'\r' {
                 break;
             }
             if b == b'`' {
-                end += 1;
+                closed = true;
                 break;
             }
+            end += 1;
+        }
+        if closed && end > body && bytes[body..end].iter().any(|&b| !b.is_ascii_whitespace()) {
+            let id = self.intern(&text[body..end]);
+            self.token_with(raw, start, id.value());
+            *position = end + 1;
+            return;
+        }
+        if closed {
             end += 1;
         }
         let len = end - start;

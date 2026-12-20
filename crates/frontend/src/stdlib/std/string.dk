@@ -7,6 +7,7 @@ use .hash.{ Hash, Hasher }
 use std.core.ascii
 use std.core.assert.{ assert, panic }
 use std.core.base
+use std.core.test.{ test }
 use std.core.char.{ char }
 use std.core.cmp.{ PartialEq, Eq, PartialOrd, Ordering }
 use std.core.convert.{ From }
@@ -635,4 +636,19 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
             }
         }
     }
+}
+
+// =====================================================================================================================
+// MARK: Tests
+// =====================================================================================================================
+
+#[test]
+@private
+`testing string push and int formatting` :: fn() {
+    s := String.from("hello")
+    s.pushStr(", world")
+    assert(s == "hello, world")
+    assert(s.len() == 12)
+    n := 42i64.toString()
+    assert(n == "42")
 }

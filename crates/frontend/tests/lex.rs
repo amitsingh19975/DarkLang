@@ -74,17 +74,18 @@ fn names_are_identifiers_and_there_are_no_keywords() {
 #[test]
 fn a_raw_identifier_names_its_word() {
     assert_eq!(
-        ok("`if` `Info` `_tmp` `naïve` f"),
+        ok("`if` `Info` `_tmp` `naïve` `testing a vec` f"),
         [
             "RawIdentifier:if",
             "RawIdentifier:Info",
             "RawIdentifier:_tmp",
             "RawIdentifier:naïve",
+            "RawIdentifier:testing a vec",
             "Identifier:f"
         ]
     );
-    // malformed or unterminated backtick raw identifiers report E327
-    for bad in ["``", "`123`", "`a b`", "`if"] {
+    // empty, whitespace-only, or unterminated backtick raw identifiers report E327
+    for bad in ["``", "`   `", "`if"] {
         let (_, report) = lexed(bad);
         assert_eq!(codes(&report), ["E327"], "for `{bad}`:\n{report}");
     }

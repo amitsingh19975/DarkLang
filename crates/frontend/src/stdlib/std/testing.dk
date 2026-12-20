@@ -25,19 +25,7 @@ use std.string.{ String }
 term :: use .term
 
 use.export std.core.assert.{ assert, panic }
-
-/// Configuration payload for the `#[test]` tag.
-TestConfig :: struct {
-    /// Expect the test to panic with a message containing this substring.
-    panics: Option(str) = .none,
-    /// Mark this test as slow (skipped by `dark test --skip-slow`).
-    slow: bool = false,
-    /// Skip this test with an explanation.
-    ignore: Option(str) = .none,
-}
-
-/// Marks a function as a test discovered and executed by `dark test`.
-test :: tag(TestConfig)
+use.export std.core.test.{ TestConfig, test }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Pure-Dark Terminal Test Reporter (powered by `std.term`)

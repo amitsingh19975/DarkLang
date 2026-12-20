@@ -1,0 +1,19 @@
+//! Core `#[test]` tag declaration shared by `std.core` and `std.testing`.
+
+use .base.{ bool }
+use .meta.{ tag }
+use .option.{ Option }
+use .str.{ str }
+
+/// Configuration payload for the `#[test]` tag.
+TestConfig :: struct {
+    /// Expect the test to panic with a message containing this substring.
+    panics: Option(str) = .none,
+    /// Mark this test as slow (skipped by `dark test --skip-slow`).
+    slow: bool = false,
+    /// Skip this test with an explanation.
+    ignore: Option(str) = .none,
+}
+
+/// Marks a function as a test discovered and executed by `dark test`.
+test :: tag(TestConfig)

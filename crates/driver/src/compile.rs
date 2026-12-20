@@ -1708,7 +1708,7 @@ pub(crate) fn compile_test_binary_in_process(
         if *returns_result {
             harness.push_str(&format!(
                 "    if idx == {idx} {{\n\
-                     match {}() {{\n\
+                     match `{}`() {{\n\
                          .ok(_) => {{ rc = 0 }},\n\
                          .err(e) => {{\n\
                              __dark_test_io.eprintln(f\"test returned error: {{e:?}}\")\n\
@@ -1720,7 +1720,7 @@ pub(crate) fn compile_test_binary_in_process(
             ));
         } else {
             harness.push_str(&format!(
-                "    if idx == {idx} {{ {}(); rc = 0 }}\n",
+                "    if idx == {idx} {{ `{}`(); rc = 0 }}\n",
                 t.name
             ));
         }
