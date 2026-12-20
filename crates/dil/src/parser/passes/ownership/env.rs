@@ -1095,6 +1095,16 @@ impl Env<'_, '_> {
     pub(super) fn view_effects(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
         let matchers = Matchers::new(c.module, c.ctx);
+        // Overwriting a whole local `llvm.alloca` slot replaces any views/loans it previously held,
+        // even when the new value holds no views (e.g. `f = { 42usize }` replacing `f = { v.len() }`).
+        if c.module.get_string(c.module.op(op).name) == "llvm.store"
+            && let Some(dst) = c.module.op(op).operands.get(1)
+            && matchers
+                .defining_op(dst.value)
+                .is_some_and(|d| c.module.get_string(c.module.op(d).name) == "llvm.alloca")
+        {
+            st.holding.remove(&dst.value);
+        }
         for (memory, brought) in c.stored_views(op, self.kinds, self.loans) {
             if self.params.contains(&memory) {
                 let local = brought.iter().find(|l| {

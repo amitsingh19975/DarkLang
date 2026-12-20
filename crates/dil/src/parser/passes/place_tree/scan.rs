@@ -96,55 +96,79 @@ fn grown_in_region(c: &Checks<'_>, call: OpId) -> Vec<ValueId> {
         _ => None,
     };
     let named = |op: OpId| module.get_string(module.op(op).name);
-    let mut grown = Vec::new();
-    for (i, u) in d.operands.iter().enumerate() {
-        if !all && !c.inferred().takes_in_child(callee, i) {
-            continue;
-        }
-        let Some(mut made) = def(u.value) else { continue };
-        if named(made) == "llvm.alloca" {
-            let stored = c.stored_in(u.value, call);
-            let Some(value) = stored.and_then(def) else { continue };
-            made = value;
-        }
-        if named(made) != "struct.make" {
-            continue;
-        }
-        let [code, environment] = module.op(made).operands.as_slice() else { continue };
-        let mut code = def(code.value);
-        if let Some(cast) = code.filter(|&o| named(o) == "builtin.unrealized_conversion_cast") {
-            code = module.op(cast).operands.first().and_then(|u| def(u.value));
-        }
-        let Some(body) = code.and_then(|o| match Matchers::new(module, c.ctx).attr(o, "value") {
-            Some(AttrValue::SymbolRef(path, _)) => path.last().copied(),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let Some(body) = module.block_ops(module.module_block()).find(|&f| module.op(f).sym_name == body) else {
-            continue;
-        };
-        if !c.inferred().touches(body, 0) {
-            continue;
-        }
-        let environment = environment.value;
-        grown.push(environment);
-        if let Some(tuple) = c.stored_in(environment, call).and_then(def).filter(|&o| named(o) == "struct.make") {
-            grown.extend(module.op(tuple).operands.iter().map(|u| u.value));
+    let collect_env_caps = |env: ValueId, before_op: OpId, out: &mut Vec<ValueId>| {
+        if let Some(tuple) = c.stored_in(env, before_op).and_then(def).filter(|&o| named(o) == "struct.make") {
+            out.extend(module.op(tuple).operands.iter().skip(1).map(|u| u.value));
         } else {
-            let blk = module.op(made).parent;
+            let blk = module.op(before_op).parent;
             let mut cur = module.block(blk).head;
-            while cur.is_valid() && cur != made {
+            while cur.is_valid() && cur != before_op {
                 let d = module.op(cur);
                 if named(cur) == "llvm.store"
                     && let [val_u, dst_u] = d.operands.as_slice()
                     && let Some(gep) = def(dst_u.value).filter(|&o| named(o) == "llvm.getelementptr")
-                    && module.op(gep).operands.first().is_some_and(|u| u.value == environment)
+                    && module.op(gep).operands.first().is_some_and(|u| u.value == env)
                 {
-                    grown.push(val_u.value);
+                    out.push(val_u.value);
                 }
                 cur = d.next;
             }
+        }
+    };
+    let resolve_closure = |val: ValueId, at: OpId| -> Option<(OpId, OpId, ValueId)> {
+        let mut made = def(val)?;
+        if named(made) == "llvm.alloca" {
+            let stored = c.stored_in(val, at)?;
+            made = def(stored)?;
+        }
+        if named(made) != "struct.make" {
+            return None;
+        }
+        let [code, environment] = module.op(made).operands.as_slice() else { return None };
+        let mut code = def(code.value);
+        if let Some(cast) = code.filter(|&o| named(o) == "builtin.unrealized_conversion_cast") {
+            code = module.op(cast).operands.first().and_then(|u| def(u.value));
+        }
+        let body_sym = code.and_then(|o| match Matchers::new(module, c.ctx).attr(o, "value") {
+            Some(AttrValue::SymbolRef(path, _)) => path.last().copied(),
+            _ => None,
+        })?;
+        let body_fn = module.block_ops(module.module_block()).find(|&f| module.op(f).sym_name == body_sym)?;
+        Some((made, body_fn, environment.value))
+    };
+    let mut grown = Vec::new();
+    let mut work: Vec<(ValueId, OpId, u8)> = Vec::new();
+    for (i, u) in d.operands.iter().enumerate() {
+        if !all && !c.inferred().takes_in_child(callee, i) {
+            continue;
+        }
+        work.push((u.value, call, 0));
+    }
+    let mut seen_envs: AHashSet<ValueId> = AHashSet::new();
+    while let Some((val, at, depth)) = work.pop() {
+        if depth > 4 {
+            continue;
+        }
+        let Some((made, body, environment)) = resolve_closure(val, at) else { continue };
+        if !seen_envs.insert(environment) {
+            continue;
+        }
+        let directly_touches = c.inferred().touches(body, 0);
+        let calls_indirect = ops_under(module, body)
+            .into_iter()
+            .any(|o| named(o) == "func.call_indirect");
+        if !directly_touches && !calls_indirect {
+            continue;
+        }
+        let mut caps = Vec::new();
+        collect_env_caps(environment, made, &mut caps);
+        if directly_touches {
+            grown.push(environment);
+            grown.extend(caps.iter().copied());
+        }
+        // Transitively inspect any captured closures invoked inside `body` (e.g. `tempScope { f() }`).
+        for cap in caps {
+            work.push((cap, made, depth + 1));
         }
     }
     grown
@@ -265,7 +289,7 @@ impl PlaceScan<'_, '_> {
         };
         let overwritten = (matches!(name, "memref.store" | "llvm.store")
             && d.operands.len() == 2
-            && self.loans.contains_key(&d.operands[0].value)
+            && (self.loans.contains_key(&d.operands[0].value) || self.loans.contains_key(&d.operands[1].value))
             && whole_slot(d.operands[1].value))
         .then(|| d.operands[1].value);
         for u in d
@@ -713,6 +737,174 @@ impl PlaceScan<'_, '_> {
         })
     }
 
+    /// Checks if a borrowing closure still live after a block/region exit borrows a local whose
+    /// initialization lives exclusively inside that exiting block (catching block-local `Copy`
+    /// scalars with no `drop` call whose `llvm.alloca` was hoisted to the function entry block).
+    fn check_block_local_closure_escapes(
+        &self,
+        op: OpId,
+        live: &AHashSet<ValueId>,
+        found: &mut Vec<rep::Report>,
+    ) {
+        if live.is_empty() {
+            return;
+        }
+        let module = self.c.module;
+        let name = module.get_string(module.op(op).name);
+        let blk = module.op(op).parent;
+        let reg = module.block(blk).parent;
+        enum ExitKind {
+            RegionExit,
+            MergeBranch(BlockId),
+        }
+        let exit_kind = match name {
+            "scf.yield" => {
+                let owner = module.region(reg).parent;
+                if owner.is_valid()
+                    && matches!(
+                        module.get_string(module.op(owner).name),
+                        "scf.if" | "scf.for" | "scf.while" | "affine.for"
+                    )
+                {
+                    ExitKind::RegionExit
+                } else {
+                    return;
+                }
+            }
+            "cf.br" => {
+                let entry = module.region(reg).blocks.first().copied();
+                if entry == Some(blk) {
+                    return;
+                }
+                let Some(succ) = module.op(op).successors.first() else {
+                    return;
+                };
+                let target = succ.block;
+                let preds = module
+                    .region(reg)
+                    .blocks
+                    .iter()
+                    .filter(|&&b| {
+                        let t = module.block(b).tail;
+                        t.is_valid()
+                            && module.op(t).successors.iter().any(|s| s.block == target)
+                    })
+                    .count();
+                if preds >= 2 {
+                    ExitKind::MergeBranch(target)
+                } else {
+                    return;
+                }
+            }
+            _ => return,
+        };
+        let Some(func) = enclosing_func(module, op) else {
+            return;
+        };
+        let mut func_ops_cache: Option<Vec<OpId>> = None;
+        for &h in live {
+            let loans_here: Vec<&Loan> = if let Some(held) = self.holding_at.get(&op).and_then(|m| m.get(&h)) {
+                held.iter().collect()
+            } else if !self.stored_only.contains(&h)
+                && let Some(held) = self.loans.get(&h)
+            {
+                held.iter().map(|(_, l)| l).collect()
+            } else {
+                continue;
+            };
+            for loan in loans_here {
+                if !loan.ends_only {
+                    continue;
+                }
+                let root = loan.root;
+                let is_local_alloca = matches!(
+                    module.value(root).def,
+                    ValueDef::OpResult { op: def_op } if module.get_string(module.op(def_op).name) == "llvm.alloca"
+                );
+                if !is_local_alloca {
+                    continue;
+                }
+                let all_ops = func_ops_cache.get_or_insert_with(|| ops_under(module, func));
+                let mut store_blocks: AHashSet<BlockId> = AHashSet::new();
+                for &o in all_ops.iter() {
+                    let od = module.op(o);
+                    let oname = module.get_string(od.name);
+                    if !matches!(oname, "llvm.store" | "memref.store") {
+                        continue;
+                    }
+                    let Some(dst) = od.operands.get(1) else { continue };
+                    if place_with(&AHashMap::new(), module, self.c.ctx, dst.value).0 != root {
+                        continue;
+                    }
+                    // Lift `od.parent` up to the block in `reg` that contains `o`, if any.
+                    let mut cur_blk = od.parent;
+                    while cur_blk.is_valid() && module.block(cur_blk).parent != reg {
+                        let r = module.block(cur_blk).parent;
+                        if !r.is_valid() {
+                            cur_blk = BlockId::INVALID;
+                            break;
+                        }
+                        let owner = module.region(r).parent;
+                        if !owner.is_valid() || owner == func {
+                            cur_blk = BlockId::INVALID;
+                            break;
+                        }
+                        cur_blk = module.op(owner).parent;
+                    }
+                    if cur_blk.is_valid() {
+                        store_blocks.insert(cur_blk);
+                    }
+                }
+                if store_blocks.is_empty() {
+                    continue;
+                }
+                let escapes_scope = match exit_kind {
+                    ExitKind::RegionExit => {
+                        // All stores are inside `blk` (none in outer regions).
+                        store_blocks.len() == 1 && store_blocks.contains(&blk)
+                    }
+                    ExitKind::MergeBranch(target) => {
+                        // If `target` is reachable from `reg`'s entry WITHOUT passing through any
+                        // store to `root`, then `root` was declared inside a branch ending at `target`.
+                        let Some(&entry) = module.region(reg).blocks.first() else {
+                            continue;
+                        };
+                        let mut visited: AHashSet<BlockId> = AHashSet::new();
+                        let mut work: Vec<BlockId> = Vec::new();
+                        if !store_blocks.contains(&entry) {
+                            visited.insert(entry);
+                            work.push(entry);
+                        }
+                        let mut reachable_without_store = false;
+                        while let Some(b) = work.pop() {
+                            if b == target {
+                                reachable_without_store = true;
+                                break;
+                            }
+                            let t = module.block(b).tail;
+                            if t.is_valid() {
+                                for s in &module.op(t).successors {
+                                    if !store_blocks.contains(&s.block) && visited.insert(s.block) {
+                                        work.push(s.block);
+                                    }
+                                }
+                            }
+                        }
+                        reachable_without_store
+                    }
+                };
+                if escapes_scope {
+                    let already = found.iter().any(|r| {
+                        matches!(r.kind, rep::Kind::ClosureEscapes { root: prev } if prev == root)
+                    });
+                    if !already {
+                        found.push(report(rep::Kind::ClosureEscapes { root }, PassLoc::Op(op)));
+                    }
+                }
+            }
+        }
+    }
+
     /// What `op` does against the places and loans held at it (`live` is what is live after it).
     pub(super) fn check(
         &self,
@@ -726,6 +918,7 @@ impl PlaceScan<'_, '_> {
         let module = c.module;
         let d = module.op(op);
         self.check_open_regions(op, live, found);
+        self.check_block_local_closure_escapes(op, live, found);
         if module.get_string(d.name) == "func.return" {
             for (index, u) in d.operands.iter().enumerate() {
                 let bad = loans

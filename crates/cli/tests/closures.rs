@@ -259,3 +259,85 @@ fn fn_once_type_enforces_single_call_coercions_and_stdlib_apis() {
         assert!(wrong.contains("E270"), "passing fn.once to fn should be E270:\n{wrong}");
     }
 }
+
+#[test]
+fn closure_reassigned_before_local_ends_is_allowed() {
+    let source = format!(
+        "{HEAD}main :: fn() -> i64 {{\n\
+    f: fn() -> usize = {{ 0usize }}\n\
+    acc: usize = 0\n\
+    if true {{\n\
+        v: [..]i64 = [1, 2, 3]\n\
+        f = {{ v.len() }}\n\
+        acc += f()\n\
+        f = {{ 42usize }}\n\
+    }}\n\
+    acc += f()\n\
+    println(f\"{{acc}}\")\n\
+    return 0\n\
+}}\n"
+    );
+    for out in dark(&source) {
+        assert!(out.starts_with("Some(0)\n45\n"), "reassigned closure should compile and print 45:\n{out}");
+    }
+}
+
+#[test]
+fn borrowing_closure_outliving_block_local_inout_scalar_is_refused() {
+    let source = format!(
+        "{HEAD}main :: fn() -> i64 {{\n\
+    f: fn() -> i64 = {{ 0i64 }}\n\
+    if true {{\n\
+        x: i64 = 10\n\
+        f = {{ [inout x] x += 1; return x }}\n\
+    }}\n\
+    println(f\"{{f()}}\")\n\
+    return 0\n\
+}}\n"
+    );
+    for out in dark(&source) {
+        assert!(out.contains("E372"), "closure outliving block-local inout scalar should be E372:\n{out}");
+    }
+}
+
+#[test]
+fn closure_growing_outer_temp_vec_inside_temp_scope_is_refused_but_reading_is_allowed() {
+    let bad = format!(
+        "{HEAD}use std.context.{{ context, tempScope }}\n\
+main :: fn() -> i64 {{\n\
+    tempScope {{\n\
+        context.allocator = context.temp\n\
+        v := Vec(i64).new()\n\
+        v.push(1)\n\
+        f: fn() = {{ [inout v] v.push(2) }}\n\
+        tempScope {{\n\
+            f()\n\
+        }}\n\
+        println(f\"{{v.len()}}\")\n\
+    }}\n\
+    return 0\n\
+}}\n"
+    );
+    for out in dark(&bad) {
+        assert!(out.contains("E371"), "closure growing outer temp Vec inside tempScope should be E371:\n{out}");
+    }
+    let good = format!(
+        "{HEAD}use std.context.{{ context, tempScope }}\n\
+main :: fn() -> i64 {{\n\
+    tempScope {{\n\
+        context.allocator = context.temp\n\
+        v := Vec(i64).new()\n\
+        v.push(10)\n\
+        f: fn() -> usize = {{ v.len() }}\n\
+        n := tempScope {{\n\
+            f()\n\
+        }}\n\
+        println(f\"{{n}}\")\n\
+    }}\n\
+    return 0\n\
+}}\n"
+    );
+    for out in dark(&good) {
+        assert!(out.starts_with("Some(0)\n1\n"), "read-only closure over outer temp Vec in tempScope should pass:\n{out}");
+    }
+}
