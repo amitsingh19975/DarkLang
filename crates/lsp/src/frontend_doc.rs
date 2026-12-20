@@ -2381,6 +2381,15 @@ main :: fn() {
     }
 
     #[test]
+    fn geom_vec_has_no_diagnostics() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/stdlib/std/core/geom/vec.dk");
+        let path = path.canonicalize().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let a = DkAnalysis::analyze(path_to_uri(&path).unwrap(), &text);
+        assert!(a.diagnostics.is_empty(), "{:#?}", a.diagnostics);
+    }
+
+    #[test]
     fn code_expansion_shows_in_hover_and_code_action() {
         let src = "use std.core.assert.{ assert }\n\nmain :: fn() -> i32 {\n    x := 2\n    assert(x == 2, \"two\")\n    return x\n}\n";
         let a = analyze(src);

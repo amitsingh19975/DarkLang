@@ -3838,6 +3838,13 @@ fn check_trait_extension_members(
                 provided.push(p);
             }
         }
+        if Some(tr) == s.well_known.dynamic_member {
+            for id in [s.common.get_member, s.common.set_member] {
+                if !provided.contains(&id) {
+                    provided.push(id);
+                }
+            }
+        }
         for &op in &h.ops {
             if !ops.contains(&op) {
                 ops.push(op);
