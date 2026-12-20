@@ -501,6 +501,7 @@ pub struct Session {
     pub cores: EntityCores,
     /// Each computed argument's value, once run (its `Runnable` stage).
     pub comptime: FastMap<EntityId, crate::comptime::value::CtValue>,
+    pub run_errors: FastMap<EntityId, String>,
     /// Pure compile-time calls already run, by what they call and with what (section 3): one run each.
     pub comptime_cache: FastMap<crate::comptime::run::CallKey, crate::comptime::value::CtValue>,
     /// How many compile-time runs the VM made (a cached call makes none).
@@ -584,6 +585,7 @@ impl Session {
             cores: EntityCores::default(),
             instance_sides: FastMap::default(),
             comptime: FastMap::default(),
+            run_errors: FastMap::default(),
             comptime_cache: FastMap::default(),
             comptime_runs: 0,
             context_read_at_compile_time: Default::default(),
@@ -1486,6 +1488,18 @@ impl Driver for Session {
             let UnitId::Entity(e) = key.unit() else { continue };
             if key.stage() == EntityStage::Runnable as u8 {
                 if cx.fail(key) {
+                    let chain: Vec<String> = cycle
+                        .iter()
+                        .map(|&(_, k)| match k.unit() {
+                            UnitId::File(f) => format!("File({}:{:?})", self.sources.get(f).module, k.stage()),
+                            UnitId::Entity(ent) => {
+                                let name = self.entities.get(ent).name.map_or("?", |id| self.stores.identifiers().get(id));
+                                format!("Entity({name}#{}:{:?})", ent.value(), k.stage())
+                            }
+                            UnitId::Package(p) => format!("Pkg({:?}:{})", p, k.stage()),
+                        })
+                        .collect();
+                    self.run_errors.entry(e).or_insert_with(|| format!("cyclic dependency: {}", chain.join(" -> ")));
                     broke = true;
                 }
                 continue;

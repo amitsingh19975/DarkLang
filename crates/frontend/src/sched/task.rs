@@ -596,6 +596,22 @@ impl DeclareTask {
                 Need::Ready => {}
                 Need::Wait => return Some(Step::wait(fn_run_key)),
                 Need::Failed => {
+                    let why = s
+                        .run_errors
+                        .get(&macro_fn)
+                        .cloned()
+                        .unwrap_or_else(|| "macro function failed to compile for comptime execution".to_owned());
+                    let span = s.sources.tree(mark_file).span(mark_node);
+                    let at = span.start_index();
+                    let len = crate::report::single_line_len(s.sources.lexed(mark_file), at, span.end_index());
+                    s.emit(subject, |emitter| {
+                        crate::report::with_primary_label(
+                            emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(&why)),
+                            at,
+                            len,
+                            diag_msg!("macro failed to compile for comptime execution: " found(&why)),
+                        )
+                    });
                     pop_current(&mut self.state);
                     continue;
                 }
@@ -1407,8 +1423,19 @@ impl RunTask {
             let lower = self.lower.get_or_insert_with(|| Box::new(crate::lower::LowerSession::new(&[e], true)));
             let program = match lower.step(s, cx.stages()) {
                 Ok(p) => p,
-                Err(crate::lower::LowerStop::Need(keys)) => return Step::Wait(keys.into_iter().collect()),
-                Err(crate::lower::LowerStop::Fail(_)) => return Step::Fail,
+                Err(crate::lower::LowerStop::Need(keys)) => {
+                    for &k in &keys {
+                        if cx.need(k) == Need::Failed {
+                            s.run_errors.insert(e, format!("dependency {:?} failed", k));
+                            return Step::Fail;
+                        }
+                    }
+                    return Step::Wait(keys.into_iter().collect());
+                }
+                Err(crate::lower::LowerStop::Fail(why)) => {
+                    s.run_errors.insert(e, why);
+                    return Step::Fail;
+                }
             };
             self.lower = None;
             let name = program.roots[0].1.clone();
@@ -1418,7 +1445,10 @@ impl RunTask {
                     cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Runnable));
                     return Step::Done;
                 }
-                Err(_) => return Step::Fail,
+                Err(why) => {
+                    s.run_errors.insert(e, why);
+                    return Step::Fail;
+                }
             }
         }
         let body = cx.stages().key(UnitId::Entity(e), EntityStage::Body);

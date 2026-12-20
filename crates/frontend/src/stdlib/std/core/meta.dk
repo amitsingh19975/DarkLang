@@ -279,7 +279,11 @@ EventAt :: fn($S: Stage, $K: DeclKind) -> type {
 
 extend Header($K, $G) {
     /// Formats this header event for display.
-    @compiler(Meta.Header.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.writeStr("Header(")
+        w.writeStr(self.decl().name())
+        w.writeStr(")")
+    }
     /// Formats this header event for debugging.
     @compiler(Meta.Header.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
@@ -305,7 +309,11 @@ extend Header($K, $G) where K != .function && K != .constant {
 
 extend Sized($K, $G) {
     /// Formats this sized event for display.
-    @compiler(Meta.Sized.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.writeStr("Sized(")
+        w.writeStr(self.decl().name())
+        w.writeStr(")")
+    }
     /// Formats this sized event for debugging.
     @compiler(Meta.Sized.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
@@ -331,7 +339,11 @@ extend Sized($K, $G) where K == .function {
 
 extend Checked($K, $G, $N) {
     /// Formats this checked event for display.
-    @compiler(Meta.Checked.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.writeStr("Checked(")
+        w.writeStr(self.decl().name())
+        w.writeStr(")")
+    }
     /// Formats this checked event for debugging.
     @compiler(Meta.Checked.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
@@ -425,7 +437,7 @@ MemberDecl :: struct.opaque
 
 extend MemberDecl {
     /// Formats this member descriptor for display.
-    @compiler(Meta.MemberDecl.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().show(inout w, f)
     /// Formats this member descriptor for debugging.
     @compiler(Meta.MemberDecl.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 

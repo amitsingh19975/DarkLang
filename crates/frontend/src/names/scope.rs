@@ -279,7 +279,7 @@ pub fn expand_reexports(
         return;
     }
     out.push(module);
-    let Some(scope) = sources.get(module).scope.get() else {
+    let Some(scope) = sources.get(module).lookup_scope() else {
         return;
     };
     let same_pkg = sources.get(module).package == sources.get(viewer).package;
@@ -299,7 +299,7 @@ fn try_expand_reexports(
     if out.contains(&module) {
         return Ok(());
     }
-    let Some(scope) = sources.get(module).scope.get() else {
+    let Some(scope) = sources.get(module).lookup_scope() else {
         return Err(module);
     };
     out.push(module);
@@ -323,10 +323,13 @@ fn expand_reexports_tracked(
         return;
     }
     out.push(module);
-    let Some(scope) = sources.get(module).scope.get() else {
+    let Some(scope) = sources.get(module).lookup_scope() else {
         *complete = false;
         return;
     };
+    if !scope.is_final() {
+        *complete = false;
+    }
     let same_pkg = sources.get(module).package == sources.get(viewer).package;
     for &(target, vis) in scope.reexport_globs() {
         if vis_allows(vis, same_pkg) {
@@ -413,7 +416,7 @@ pub fn visible_ident_resolvers(
         let mut expanded: SmallVec<[FileId; 16]> = SmallVec::new();
         try_expand_reexports(sources, root, from, &mut expanded)?;
         for m in expanded {
-            let Some(mscope) = sources.get(m).scope.get() else {
+            let Some(mscope) = sources.get(m).lookup_scope() else {
                 return Err(m);
             };
             for &e in mscope.ident_resolvers() {
@@ -447,13 +450,13 @@ pub fn visible_ident_resolvers(
         push_module_tree(module, &mut out)?;
     }
     for &prelude in scope.preludes() {
-        let Some(pscope) = sources.get(prelude).scope.get() else {
+        let Some(pscope) = sources.get(prelude).lookup_scope() else {
             return Err(prelude);
         };
         for &e in pscope.ident_resolvers() {
             push_if_visible(&mut out, e);
         }
-        push_item_imports(pscope, &mut out)?;
+        push_item_imports(&pscope, &mut out)?;
         for &module in pscope.globs() {
             push_module_tree(module, &mut out)?;
         }
@@ -520,7 +523,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
         }
     }
     for &prelude in scope.preludes() {
-        let Some(pscope) = sources.get(prelude).scope.get() else {
+        let Some(pscope) = sources.get(prelude).lookup_scope() else {
             return Lookup::Wait(prelude);
         };
         let pown = pscope.get(name);
@@ -567,12 +570,12 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
 /// Expands a file's automatic preludes into the underlying modules they import (and transitively re-export).
 pub fn prelude_modules(sources: &Sources, from: FileId) -> SmallVec<[FileId; 16]> {
     let mut out = SmallVec::new();
-    let Some(scope) = sources.get(from).scope.get() else {
+    let Some(scope) = sources.get(from).lookup_scope() else {
         return out;
     };
     for &prelude in scope.preludes() {
         expand_reexports(sources, prelude, from, &mut out);
-        if let Some(pscope) = sources.get(prelude).scope.get() {
+        if let Some(pscope) = sources.get(prelude).lookup_scope() {
             for &m in pscope.globs().iter().chain(pscope.imported_modules().iter()) {
                 expand_reexports(sources, m, from, &mut out);
             }
@@ -588,7 +591,7 @@ fn lookup_in_prelude(
     name: IdentifierId,
     from: FileId,
 ) -> Lookup {
-    let Some(pscope) = sources.get(prelude).scope.get() else {
+    let Some(pscope) = sources.get(prelude).lookup_scope() else {
         return Lookup::Wait(prelude);
     };
     let own = pscope.get(name);
@@ -800,7 +803,7 @@ fn offered_visited(
         return Offered::Missing;
     }
     visited.push(module);
-    let Some(scope) = sources.get(module).scope.get() else {
+    let Some(scope) = sources.get(module).lookup_scope() else {
         return Offered::Wait(module);
     };
     let same_pkg = sources.get(module).package == sources.get(to).package;

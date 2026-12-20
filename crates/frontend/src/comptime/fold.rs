@@ -6465,7 +6465,7 @@ impl<'a> Folder<'a> {
             for file in self.s.sources.files_of(p) {
                 let key = self.stages.key(UnitId::File(file), FileStage::Declared);
                 let (done, failed) = self.stages.status(key);
-                if !done && !failed {
+                if !done && !failed && self.s.sources.get(file).lookup_scope().is_none() {
                     return Err(Stop::Wait(key));
                 }
             }
