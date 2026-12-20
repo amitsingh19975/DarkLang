@@ -1714,3 +1714,51 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
 }
+
+#[test]
+fn comprehensive_meta_decl_param_and_member_reflection() {
+    let src = r#"
+use std.core.meta.{Header, Change}
+
+inspectRec :: fn(h: Header(.record)) -> Change {
+    d := h.decl()
+    ps := d.params()
+    ms := h.members()
+    pCount := ps.len()
+    mCount := ms.len()
+    hasC := d.hasRepr("c")
+    hasDef0 := ps[0].defaultCode is .some(_)
+    hasWhere1 := ps[1].whereClause is .some(_)
+    isGen := d.isGeneric()
+    m0HasDef := ms[0].defaultCode() is .some(_)
+    m1Priv := !ms[1].isPublic()
+    optOutCount := d.optedOut().len()
+    return .add(#code {
+        metaCheck :: fn() -> i64 {
+            if #insert(pCount) != 2 { return 1 }
+            if #insert(mCount) != 2 { return 2 }
+            if !#insert(hasC) { return 3 }
+            if !#insert(hasDef0) { return 4 }
+            if !#insert(hasWhere1) { return 5 }
+            if !#insert(isGen) { return 6 }
+            if !#insert(m0HasDef) { return 7 }
+            if !#insert(m1Priv) { return 8 }
+            if #insert(optOutCount) != 1 { return 9 }
+            return 0
+        }
+    })
+}
+
+#[inspectRec]
+@repr(c)
+Boxed :: struct($T: type = i64, $N: usize where N > 0): ~Default {
+    val: T = 0,
+    @private
+    tag: u8,
+}
+
+main :: fn() -> i64 = metaCheck()
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}

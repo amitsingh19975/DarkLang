@@ -74,12 +74,86 @@ extend Decl {
         w.writeStr(if f.pretty { "Decl {\n  name: \"" } else { "Decl { name: \"" })
         w.writeStr(self.name())
         w.writeStr("\"")
+        mod := self.module()
+        if !mod.isEmpty() {
+            w.writeStr(sep)
+            w.writeStr("module: \"")
+            w.writeStr(mod)
+            w.writeStr("\"")
+        }
         w.writeStr(sep)
         w.writeStr("kind: ")
         self.kind().show(inout w, f)
         w.writeStr(sep)
         w.writeStr("isPublic: ")
         self.isPublic().show(inout w, f)
+        reprs := self.repr()
+        if !reprs.isEmpty() {
+            w.writeStr(sep)
+            w.writeStr("repr: [")
+            first := true
+            for r in reprs {
+                if !first {
+                    w.writeStr(", ")
+                }
+                first = false
+                w.writeStr(r)
+            }
+            w.writeStr("]")
+        }
+        attrs := self.attrs()
+        if !attrs.isEmpty() {
+            w.writeStr(sep)
+            w.writeStr("attrs: [")
+            first := true
+            for a in attrs {
+                if !first {
+                    w.writeStr(", ")
+                }
+                first = false
+                w.writeStr(a)
+            }
+            w.writeStr("]")
+        }
+        ps := self.params()
+        if !ps.isEmpty() {
+            w.writeStr(sep)
+            w.writeStr("params: [")
+            first := true
+            for p in ps {
+                if !first {
+                    w.writeStr(", ")
+                }
+                first = false
+                p.show(inout w, .{ pretty = false })
+            }
+            w.writeStr("]")
+        }
+        if self.alignOverride() is .some(a) {
+            w.writeStr(sep)
+            w.writeStr("alignOverride: ")
+            a.show(inout w, f)
+        }
+        if self.whereClause() is .some(wc) {
+            w.writeStr(sep)
+            w.writeStr("where: ")
+            w.write(wc.text())
+        }
+        sp := self.span()
+        w.writeStr(sep)
+        w.writeStr("span: ")
+        w.writeStr(sp.file)
+        w.writeStr(":")
+        sp.line.show(inout w, f)
+        w.writeStr(":")
+        sp.col.show(inout w, f)
+        d := self.doc()
+        if !d.isEmpty() {
+            w.writeStr(sep)
+            w.writeStr("doc: \"")
+            w.writeStr(d)
+            w.writeStr("\"")
+        }
         w.writeStr(if f.pretty { "\n}" } else { " }" })
     }
     /// Formats this declaration handle for debugging.
@@ -89,6 +163,8 @@ extend Decl {
     @compiler(Meta.Decl.name) name :: fn(self) -> str
     /// Returns the interned [`Ident`] for `#insert(d.ident())` splicing.
     @compiler(Meta.Decl.ident) ident :: fn(self) -> Ident
+    /// Returns the module path declaring this entity (e.g. `"core.geom.vec"`).
+    @compiler(Meta.Decl.module) module :: fn(self) -> str
     /// Returns this declaration's [`DeclKind`].
     @compiler(Meta.Decl.kind) kind :: fn(self) -> DeclKind
     /// Returns the compile-time [`Span`] of the declaration's name.
@@ -101,6 +177,48 @@ extend Decl {
     @compiler(Meta.Decl.doc) doc :: fn(self) -> str
     /// Returns `true` if this declaration has public visibility.
     @compiler(Meta.Decl.isPublic) isPublic :: fn(self) -> bool
+    /// Returns `true` if this declaration has generic or compile-time parameters.
+    @compiler(Meta.Decl.isGeneric) isGeneric :: fn(self) -> bool
+    /// Returns this declaration's generic or function parameters ([`ParamDecl`]) in declaration order.
+    @compiler(Meta.Decl.params) params :: fn(self) -> Slice(ParamDecl)
+    /// Returns `@repr(...)` layout words (e.g. `["c"]`, `["packed"]`, `["transparent"]`).
+    @compiler(Meta.Decl.repr) repr :: fn(self) -> Slice(str)
+    /// Returns `@...` attribute strings written on this declaration.
+    @compiler(Meta.Decl.attrs) attrs :: fn(self) -> Slice(str)
+    /// Returns the raw declaration source syntax as [`Code`].
+    @compiler(Meta.Decl.code) code :: fn(self) -> Code
+    /// Returns explicit `@align(N)` byte alignment override, if present.
+    @compiler(Meta.Decl.alignOverride) alignOverride :: fn(self) -> Option(u64)
+    /// Returns `true` if this function declaration is marked `@unsafe`.
+    @compiler(Meta.Decl.isUnsafe) isUnsafe :: fn(self) -> bool
+    /// Returns `true` if this function declaration is marked `@pure`.
+    @compiler(Meta.Decl.isPure) isPure :: fn(self) -> bool
+    /// Returns explicit trait/marker conformances written on this declaration (e.g. `["Copy"]`).
+    @compiler(Meta.Decl.traits) traits :: fn(self) -> Slice(str)
+    /// Returns explicit trait/marker opt-outs written on this declaration (e.g. `["Default", "Send"]` for `~Default, ~Send`).
+    @compiler(Meta.Decl.optedOut) optedOut :: fn(self) -> Slice(str)
+    /// Returns the top-level `where` clause syntax on this declaration, if present.
+    @compiler(Meta.Decl.whereClause) whereClause :: fn(self) -> Option(Code)
+
+    /// Returns `true` if `@repr(...)` on this declaration includes [`name`].
+    hasRepr :: fn(self, name: str) -> bool {
+        for r in self.repr() {
+            if r == name {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` if this declaration carries an attribute starting with [`name`] (e.g. `"repr"`, `"inline"`).
+    hasAttr :: fn(self, name: str) -> bool {
+        for a in self.attrs() {
+            if a == name || a.startsWith(name) {
+                return true
+            }
+        }
+        return false
+    }
 
     /// Returns `true` if this declaration is annotated with [`Tag`] [`t`].
     @compiler(Meta.Decl.has) has :: fn(self, t: Tag($T)) -> bool
@@ -474,7 +592,7 @@ extend Signature {
     paramNames :: fn(self) -> Slice(str)
 }
 
-/// Compile-time descriptor of a single function parameter.
+/// Compile-time descriptor of a single generic or function parameter.
 @compiler(Meta.ParamDecl)
 ParamDecl :: struct {
     /// Parameter name.
@@ -485,6 +603,45 @@ ParamDecl :: struct {
     type: type,
     /// Parameter passing [`ParamMode`].
     mode: ParamMode,
+    /// `true` for compile-time `$` parameters (including generic type/const parameters).
+    isComptime: bool,
+    /// `true` for variadic parameters (`...xs`).
+    isVariadic: bool,
+    /// Optional default expression syntax (`= f32`, `= .none`), if written.
+    defaultCode: Option(Code),
+    /// Optional inline `where` clause syntax (`where D <= 4 && D > 1`), if written.
+    whereClause: Option(Code),
+    /// Optional trait/predicate bound name (e.g. `"Integer"`, `"Copy"`), if written.
+    bound: Option(str),
+}
+
+extend ParamDecl {
+    /// Formats this parameter descriptor in Dark signature syntax (e.g. `$T: type = f32`).
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        if self.isVariadic {
+            w.writeStr("...")
+        }
+        if self.isComptime {
+            w.writeStr("$")
+        }
+        w.writeStr(self.name)
+        w.writeStr(": ")
+        pt := self.type
+        w.writeStr(pt.Info.name)
+        if self.bound is .some(b) {
+            w.writeStr(" (bound: ")
+            w.writeStr(b)
+            w.writeStr(")")
+        }
+        if self.defaultCode is .some(dc) {
+            w.writeStr(" = ")
+            w.write(dc.text())
+        }
+        if self.whereClause is .some(wc) {
+            w.writeStr(" where ")
+            w.write(wc.text())
+        }
+    }
 }
 
 /// Compile-time descriptor of a struct field or enum variant.
@@ -499,6 +656,46 @@ extend MemberDecl {
         w.writeStr("\", type: ")
         t := self.type()
         w.writeStr(t.Info.name)
+        if !self.isPublic() {
+            w.writeStr(", isPublic: false")
+        }
+        if self.isUsing() {
+            w.writeStr(", isUsing: true")
+        }
+        if self.isComptime() {
+            w.writeStr(", isComptime: true")
+        }
+        if self.defaultCode() is .some(dc) {
+            w.writeStr(", default: ")
+            w.write(dc.text())
+        }
+        if self.discriminant() is .some(disc) {
+            w.writeStr(", discriminant: ")
+            disc.show(inout w, f)
+        }
+        if self.offset() is .some(off) {
+            w.writeStr(", offset: ")
+            off.show(inout w, f)
+        }
+        attrs := self.attrs()
+        if !attrs.isEmpty() {
+            w.writeStr(", attrs: [")
+            first := true
+            for a in attrs {
+                if !first {
+                    w.writeStr(", ")
+                }
+                first = false
+                w.writeStr(a)
+            }
+            w.writeStr("]")
+        }
+        d := self.doc()
+        if !d.isEmpty() {
+            w.writeStr(", doc: \"")
+            w.writeStr(d)
+            w.writeStr("\"")
+        }
         w.writeStr(" }")
     }
     /// Formats this member descriptor for debugging.
@@ -514,6 +711,24 @@ extend MemberDecl {
     @compiler(Meta.MemberDecl.span) span :: fn(self) -> Span
     /// Returns the field byte offset once the type has reached [`Stage.sized`].
     @compiler(Meta.MemberDecl.offset) offset :: fn(self) -> Option(u64)
+    /// Returns the member's doc comment markdown (`""` if undocumented).
+    @compiler(Meta.MemberDecl.doc) doc :: fn(self) -> str
+    /// Returns `true` if this field has public visibility (always `true` for enum variants).
+    @compiler(Meta.MemberDecl.isPublic) isPublic :: fn(self) -> bool
+    /// Returns `true` if this is a `using` field.
+    @compiler(Meta.MemberDecl.isUsing) isUsing :: fn(self) -> bool
+    /// Returns `true` if this is a compile-time `$` field.
+    @compiler(Meta.MemberDecl.isComptime) isComptime :: fn(self) -> bool
+    /// Returns this field's passing mode (`in`, `inout`, `out`, `move`).
+    @compiler(Meta.MemberDecl.mode) mode :: fn(self) -> ParamMode
+    /// Returns the field's default value expression syntax, if written.
+    @compiler(Meta.MemberDecl.defaultCode) defaultCode :: fn(self) -> Option(Code)
+    /// Returns the enum variant's integer discriminant tag (`.none` for struct fields).
+    @compiler(Meta.MemberDecl.discriminant) discriminant :: fn(self) -> Option(i64)
+    /// Returns the enum variant's individual payload types (empty for unit variants and struct fields).
+    @compiler(Meta.MemberDecl.payloadTypes) payloadTypes :: fn(self) -> Slice(type)
+    /// Returns `@...` attribute strings written on this field or variant.
+    @compiler(Meta.MemberDecl.attrs) attrs :: fn(self) -> Slice(str)
     /// Returns `true` if this member carries [`Tag`] [`t`].
     @compiler(Meta.MemberDecl.has) has :: fn(self, t: Tag($T)) -> bool
     /// Returns the payload attached to [`Tag`] [`t`] on this member, if any.

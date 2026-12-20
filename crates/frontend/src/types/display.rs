@@ -261,7 +261,22 @@ pub fn name(s: &Session, t: TypeId) -> String {
                 _ => format!("some fn({}) -> {}", params.join(", "), name(s, *result)),
             }
         }
-        Type::Dependent { .. } => "(a type of its arguments)".into(),
+        Type::Dependent { owner, node } => {
+            let file = s.entities.get(*owner).file;
+            let tree = s.sources.tree(file);
+            let tokens = s.sources.lexed(file);
+            let src = s.sources.get(file).text.as_str();
+            let sp = tree.span(*node);
+            if sp.is_valid() {
+                let start = tokens.get_token_offset(sp.start_index()) as usize;
+                let end_tok = sp.end_index();
+                let end = (tokens.get_token_offset(end_tok) as usize + tokens.get_token_text(end_tok).len()).min(src.len());
+                if let Some(written) = src.get(start..end) {
+                    return written.trim().to_owned();
+                }
+            }
+            "(a type of its arguments)".into()
+        }
         Type::Param { owner, index } => {
             match s.entities.header(*owner) {
                 Some(crate::types::header::Header::Function(h)) => h

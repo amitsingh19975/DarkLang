@@ -180,41 +180,102 @@ pub fn build_package(
     ])))
 }
 
-/// Builds a `core.meta.ParamDecl` (`{ name, ident, type, mode }`) directly from a [`Param`].
-pub fn build_param_decl(s: &Session, stages: &Stages, param: &Param) -> Result<CtValue, Stop> {
+/// Builds a `core.meta.ParamDecl` (`{ name, ident, type, mode, isComptime, isVariadic, defaultCode, whereClause, bound }`)
+/// directly from parts.
+#[allow(clippy::too_many_arguments)]
+pub fn build_param_decl_parts(
+    s: &Session,
+    stages: &Stages,
+    owner_file: FileId,
+    name: IdentifierId,
+    ty: crate::ids::TypeId,
+    mode: Mode,
+    is_comptime: bool,
+    is_variadic: bool,
+    default_node: Option<(FileId, crate::syntax::NodeId)>,
+    where_node: Option<(FileId, crate::syntax::NodeId)>,
+    bound: Option<EntityId>,
+) -> Result<CtValue, Stop> {
     let entity = s.well_known.meta.param_decl.ok_or(Stop::Failed)?;
     let rh = record_header(s, stages, entity)?;
     let name_id = find_field(s, rh, "name")?.0;
     let ident_id = find_field(s, rh, "ident")?.0;
     let type_id = find_field(s, rh, "type")?.0;
     let (mode_id, mode_ty) = find_field(s, rh, "mode")?;
+    let is_ct_id = find_field(s, rh, "isComptime")?.0;
+    let is_var_id = find_field(s, rh, "isVariadic")?.0;
+    let def_id = find_field(s, rh, "defaultCode")?.0;
+    let where_id = find_field(s, rh, "whereClause")?.0;
+    let bound_id = find_field(s, rh, "bound")?.0;
     let mode_enum = nominal_entity(s, mode_ty).ok_or(Stop::Failed)?;
     let _ = header_of(s, stages, mode_enum)?;
-    let mode_idx = match param.mode {
+    let mode_idx = match mode {
         Mode::Default | Mode::In => 0,
         Mode::Inout => 1,
         Mode::Out => 2,
         Mode::Move => 3,
     };
-    let name_str = s.stores.identifiers().get(param.name);
+    let name_str = s.stores.identifiers().get(name);
+    let _ = owner_file;
+    let def_val = match default_node {
+        Some((f, n)) => option_some(
+            s,
+            CtValue::Code(Box::new(super::value::CtCode::Node { file: f, node: n })),
+        )?,
+        None => option_none(s)?,
+    };
+    let where_val = match where_node {
+        Some((f, n)) => option_some(
+            s,
+            CtValue::Code(Box::new(super::value::CtCode::Node { file: f, node: n })),
+        )?,
+        None => option_none(s)?,
+    };
+    let bound_val = match bound.and_then(|b| s.entities.get(b).name) {
+        Some(bid) => option_some(s, CtValue::Bytes(s.stores.identifiers().get(bid).as_bytes().into()))?,
+        None => option_none(s)?,
+    };
     Ok(CtValue::Record(std::sync::Arc::from([
         (name_id, CtValue::Bytes(name_str.as_bytes().into())),
-        (ident_id, CtValue::Member(param.name)),
-        (type_id, CtValue::Type(param.ty)),
+        (ident_id, CtValue::Ident(name)),
+        (type_id, CtValue::Type(ty)),
         (mode_id, CtValue::Variant { ty: mode_enum, index: mode_idx }),
+        (is_ct_id, CtValue::Bool(is_comptime)),
+        (is_var_id, CtValue::Bool(is_variadic)),
+        (def_id, def_val),
+        (where_id, where_val),
+        (bound_id, bound_val),
     ])))
+}
+
+/// Builds a `core.meta.ParamDecl` directly from a [`Param`].
+pub fn build_param_decl(s: &Session, stages: &Stages, owner_file: FileId, param: &Param) -> Result<CtValue, Stop> {
+    let default_node = param.default.map(|n| (param.default_file.unwrap_or(owner_file), n));
+    build_param_decl_parts(
+        s,
+        stages,
+        owner_file,
+        param.name,
+        param.ty,
+        param.mode,
+        param.kind != crate::types::header::ParamKind::Run,
+        param.variadic.is_some(),
+        default_node,
+        None,
+        param.bound,
+    )
 }
 
 /// Builds a `core.meta.Signature` (`{ params, resultType }`) directly from a [`FnHeader`]
 /// without interning a synthetic tuple type (`paramsType` is lazy).
-pub fn build_signature(s: &Session, stages: &Stages, fh: &FnHeader) -> Result<CtValue, Stop> {
+pub fn build_signature(s: &Session, stages: &Stages, owner_file: FileId, fh: &FnHeader) -> Result<CtValue, Stop> {
     let entity = s.well_known.meta.signature.ok_or(Stop::Failed)?;
     let rh = record_header(s, stages, entity)?;
     let params_id = find_field(s, rh, "params")?.0;
     let result_id = find_field(s, rh, "resultType")?.0;
     let mut params = Vec::with_capacity(fh.params.len());
     for p in &fh.params {
-        params.push(build_param_decl(s, stages, p)?);
+        params.push(build_param_decl(s, stages, owner_file, p)?);
     }
     let result_ty = fh.result.unwrap_or_else(|| s.types.unit());
     Ok(CtValue::Record(std::sync::Arc::from([

@@ -962,7 +962,7 @@ impl<'a> Checker<'a> {
         let (entity, args) = (*entity, args.clone());
         let mut out = Vec::new();
         for file in [self.walk.file, self.s.entities.get(entity).file] {
-            let Some(scope) = self.s.sources.get(file).scope.get() else { continue };
+            let Some(scope) = self.s.sources.get(file).lookup_scope() else { continue };
             for (ext, members) in scope.extensions() {
                 if !members.iter().any(|&(n, _)| n == name) {
                     continue;

@@ -749,6 +749,18 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == wk.meta.decl_loc
         || some == wk.meta.decl_doc
         || some == wk.meta.decl_is_public
+        || some == wk.meta.decl_module
+        || some == wk.meta.decl_is_generic
+        || some == wk.meta.decl_params
+        || some == wk.meta.decl_repr
+        || some == wk.meta.decl_attrs
+        || some == wk.meta.decl_code
+        || some == wk.meta.decl_align_override
+        || some == wk.meta.decl_is_unsafe
+        || some == wk.meta.decl_is_pure
+        || some == wk.meta.decl_traits
+        || some == wk.meta.decl_opted_out
+        || some == wk.meta.decl_where_clause
         || wk.meta.event_decl.contains(&f)
         || wk.meta.event_value.contains(&f)
         || wk.meta.event_type.contains(&f)
@@ -762,6 +774,15 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == wk.meta.member_type
         || some == wk.meta.member_span
         || some == wk.meta.member_offset
+        || some == wk.meta.member_doc
+        || some == wk.meta.member_is_public
+        || some == wk.meta.member_is_using
+        || some == wk.meta.member_is_comptime
+        || some == wk.meta.member_mode
+        || some == wk.meta.member_default_code
+        || some == wk.meta.member_discriminant
+        || some == wk.meta.member_payload_types
+        || some == wk.meta.member_attrs
         || some == wk.default_can_auto
         || some == wk.default_is_zero
         || some == sk.default_of
@@ -1566,6 +1587,234 @@ pub(crate) fn dispatch_compiler_binding(
             s.entities.get(*e).visibility == crate::units::entity::Visibility::Public,
         ));
     }
+    if some == m.decl_module {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.module expects a Decl".into());
+        };
+        let mod_name = s.sources.get(s.entities.get(*e).file).module.as_str();
+        return Ok(CtValue::Bytes(std::sync::Arc::from(mod_name.as_bytes())));
+    }
+    if some == m.decl_is_generic {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.isGeneric expects a Decl".into());
+        };
+        let is_gen = match s.entities.header(*e) {
+            Some(crate::types::header::Header::Record(rh)) => !rh.params.is_empty(),
+            Some(crate::types::header::Header::Enum(eh)) => !eh.params.is_empty(),
+            Some(crate::types::header::Header::Trait(th)) => !th.params.is_empty(),
+            Some(crate::types::header::Header::Function(fh)) => fh.has_generic_params,
+            _ => false,
+        };
+        return Ok(CtValue::Bool(is_gen));
+    }
+    if some == m.decl_params {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.params expects a Decl".into());
+        };
+        let owner_file = s.entities.get(*e).file;
+        let mut out: Vec<CtValue> = Vec::new();
+        let map_stop = |stop: super::fold::Stop| match stop {
+            super::fold::Stop::Wait(key) => {
+                WAIT_KEY.with(|w| w.set(Some(key)));
+                WAIT_SENTINEL.to_owned()
+            }
+            super::fold::Stop::Failed | super::fold::Stop::Generic => {
+                "Meta.Decl.params: failed to build ParamDecl".to_owned()
+            }
+        };
+        match s.entities.header(*e) {
+            Some(crate::types::header::Header::Record(rh)) => {
+                for p in &rh.params {
+                    out.push(
+                        super::meta::build_param_decl_parts(
+                            s,
+                            stages,
+                            owner_file,
+                            p.name,
+                            p.ty,
+                            crate::types::header::Mode::Default,
+                            true,
+                            false,
+                            p.default.map(|n| (owner_file, n)),
+                            p.where_.map(|n| (owner_file, n)),
+                            p.bound,
+                        )
+                        .map_err(map_stop)?,
+                    );
+                }
+            }
+            Some(crate::types::header::Header::Enum(eh)) => {
+                for p in &eh.params {
+                    out.push(
+                        super::meta::build_param_decl_parts(
+                            s,
+                            stages,
+                            owner_file,
+                            p.name,
+                            p.ty,
+                            crate::types::header::Mode::Default,
+                            true,
+                            false,
+                            p.default.map(|n| (owner_file, n)),
+                            p.where_.map(|n| (owner_file, n)),
+                            p.bound,
+                        )
+                        .map_err(map_stop)?,
+                    );
+                }
+            }
+            Some(crate::types::header::Header::Trait(th)) => {
+                for p in &th.params {
+                    out.push(
+                        super::meta::build_param_decl_parts(
+                            s,
+                            stages,
+                            owner_file,
+                            p.name,
+                            p.ty,
+                            crate::types::header::Mode::Default,
+                            true,
+                            false,
+                            p.default.map(|n| (owner_file, n)),
+                            p.where_.map(|n| (owner_file, n)),
+                            p.bound,
+                        )
+                        .map_err(map_stop)?,
+                    );
+                }
+            }
+            Some(crate::types::header::Header::Function(fh)) => {
+                for p in &fh.params {
+                    out.push(super::meta::build_param_decl(s, stages, owner_file, p).map_err(map_stop)?);
+                }
+            }
+            _ => {}
+        }
+        return Ok(CtValue::Array(out.into()));
+    }
+    if some == m.decl_repr {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.repr expects a Decl".into());
+        };
+        let items: Vec<CtValue> = match s.entities.header(*e) {
+            Some(crate::types::header::Header::Record(rh)) => rh
+                .repr
+                .iter()
+                .map(|&id| CtValue::Bytes(std::sync::Arc::from(s.stores.identifiers().get(id).as_bytes())))
+                .collect(),
+            Some(crate::types::header::Header::Enum(eh)) => eh
+                .repr
+                .iter()
+                .map(|&id| CtValue::Bytes(std::sync::Arc::from(s.stores.identifiers().get(id).as_bytes())))
+                .collect(),
+            _ => Vec::new(),
+        };
+        return Ok(CtValue::Array(items.into()));
+    }
+    if some == m.decl_attrs {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.attrs expects a Decl".into());
+        };
+        let ent = s.entities.get(*e);
+        return Ok(CtValue::Array(extract_node_attrs_ct(s, ent.file, ent.node).into()));
+    }
+    if some == m.decl_code {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.code expects a Decl".into());
+        };
+        let ent = s.entities.get(*e);
+        return Ok(CtValue::Code(Box::new(super::value::CtCode::Node {
+            file: ent.file,
+            node: ent.node,
+        })));
+    }
+    if some == m.decl_align_override {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.alignOverride expects a Decl".into());
+        };
+        let align = match s.entities.header(*e) {
+            Some(crate::types::header::Header::Record(rh)) => rh.align,
+            _ => None,
+        };
+        return Ok(match align {
+            Some(a) => option_some(s, CtValue::Int(i128::from(a))),
+            None => option_none(s),
+        });
+    }
+    if some == m.decl_is_unsafe {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.isUnsafe expects a Decl".into());
+        };
+        let val = matches!(
+            s.entities.header(*e),
+            Some(crate::types::header::Header::Function(fh)) if fh.is_unsafe
+        );
+        return Ok(CtValue::Bool(val));
+    }
+    if some == m.decl_is_pure {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.isPure expects a Decl".into());
+        };
+        let val = matches!(
+            s.entities.header(*e),
+            Some(crate::types::header::Header::Function(fh)) if fh.pure
+        );
+        return Ok(CtValue::Bool(val));
+    }
+    if some == m.decl_traits || some == m.decl_opted_out {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.traits/optedOut expects a Decl".into());
+        };
+        let want_opt_out = some == m.decl_opted_out;
+        let mut items: Vec<CtValue> = Vec::new();
+        let push = |items: &mut Vec<CtValue>, name: &str| {
+            items.push(CtValue::Bytes(std::sync::Arc::from(name.as_bytes())));
+        };
+        match s.entities.header(*e) {
+            Some(crate::types::header::Header::Record(rh)) => {
+                if !want_opt_out {
+                    if rh.copy { push(&mut items, "Copy"); }
+                } else {
+                    if rh.no_copy { push(&mut items, "Copy"); }
+                    if rh.pinned { push(&mut items, "Move"); }
+                    if rh.no_send { push(&mut items, "Send"); }
+                    if rh.no_sync { push(&mut items, "Sync"); }
+                    if rh.no_default { push(&mut items, "Default"); }
+                }
+            }
+            Some(crate::types::header::Header::Enum(eh)) => {
+                if !want_opt_out {
+                    if eh.copy { push(&mut items, "Copy"); }
+                } else {
+                    if eh.no_copy { push(&mut items, "Copy"); }
+                    if eh.pinned { push(&mut items, "Move"); }
+                    if eh.no_send { push(&mut items, "Send"); }
+                    if eh.no_sync { push(&mut items, "Sync"); }
+                    if eh.no_default { push(&mut items, "Default"); }
+                }
+            }
+            _ => {}
+        }
+        return Ok(CtValue::Array(items.into()));
+    }
+    if some == m.decl_where_clause {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.whereClause expects a Decl".into());
+        };
+        let ent = s.entities.get(*e);
+        let where_node = match s.entities.header(*e) {
+            Some(crate::types::header::Header::Function(fh)) => fh.where_.first().copied(),
+            Some(crate::types::header::Header::Extension { where_, .. }) => *where_,
+            _ => None,
+        };
+        return Ok(match where_node {
+            Some(n) => option_some(
+                s,
+                CtValue::Code(Box::new(super::value::CtCode::Node { file: ent.file, node: n })),
+            ),
+            None => option_none(s),
+        });
+    }
     if m.event_decl.contains(&f) {
         let [CtValue::Decl(e)] = args else {
             return Err("Meta.decl expects an event handle".into());
@@ -1630,7 +1879,7 @@ pub(crate) fn dispatch_compiler_binding(
         let Some(crate::types::header::Header::Function(fh)) = s.entities.header(*e) else {
             return Err("Meta.sig: declaration is not a function".into());
         };
-        return super::meta::build_signature(s, stages, fh)
+        return super::meta::build_signature(s, stages, s.entities.get(*e).file, fh)
             .map_err(|stop| match stop {
                 super::fold::Stop::Wait(key) => {
                     WAIT_KEY.with(|w| w.set(Some(key)));
@@ -1706,10 +1955,12 @@ pub(crate) fn dispatch_compiler_binding(
         let [CtValue::MemberDecl { owner, index }] = args else {
             return Err("Meta.MemberDecl.span expects a MemberDecl".into());
         };
-        let ent = s.entities.get(*owner);
-        let sp = s.sources.tree(ent.file).span(ent.node);
-        let _ = index;
-        return Ok(CtValue::Span { file: ent.file, start: sp.start_index(), end: sp.end_index() });
+        let (file, node) = member_cst_node(s, *owner, *index).unwrap_or_else(|| {
+            let ent = s.entities.get(*owner);
+            (ent.file, ent.node)
+        });
+        let sp = s.sources.tree(file).span(node);
+        return Ok(CtValue::Span { file, start: sp.start_index(), end: sp.end_index() });
     }
     if some == m.member_offset {
         let [CtValue::MemberDecl { owner, index }] = args else {
@@ -1728,6 +1979,141 @@ pub(crate) fn dispatch_compiler_binding(
             Some(o) => option_some(s, CtValue::Int(i128::from(o))),
             None => option_none(s),
         });
+    }
+    if some == m.member_doc {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.doc expects a MemberDecl".into());
+        };
+        let text = member_cst_node(s, *owner, *index)
+            .and_then(|(f, n)| {
+                crate::doc::extract::extract_node_doc(s.sources.lexed(f), s.sources.tree(f), &s.common, None, n)
+                    .map(|b| b.raw_markdown.trim().to_owned())
+            })
+            .unwrap_or_default();
+        return Ok(CtValue::Bytes(std::sync::Arc::from(text.as_bytes())));
+    }
+    if some == m.member_is_public {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.isPublic expects a MemberDecl".into());
+        };
+        let pub_flag = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Record(rh)) => rh
+                .fields
+                .get(*index as usize)
+                .is_none_or(|f| matches!(f.visibility, crate::comptime::value::CtVisibility::Public)),
+            _ => true,
+        };
+        return Ok(CtValue::Bool(pub_flag));
+    }
+    if some == m.member_is_using {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.isUsing expects a MemberDecl".into());
+        };
+        let val = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Record(rh)) => {
+                rh.fields.get(*index as usize).is_some_and(|f| f.using)
+            }
+            _ => false,
+        };
+        return Ok(CtValue::Bool(val));
+    }
+    if some == m.member_is_comptime {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.isComptime expects a MemberDecl".into());
+        };
+        let val = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Record(rh)) => {
+                rh.fields.get(*index as usize).is_some_and(|f| f.compile_time)
+            }
+            _ => false,
+        };
+        return Ok(CtValue::Bool(val));
+    }
+    if some == m.member_mode {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.mode expects a MemberDecl".into());
+        };
+        let mode_idx = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Record(rh)) => match rh.fields.get(*index as usize).map(|f| f.mode) {
+                Some(crate::types::header::Mode::Inout) => 1,
+                Some(crate::types::header::Mode::Out) => 2,
+                Some(crate::types::header::Mode::Move) => 3,
+                _ => 0,
+            },
+            _ => 0,
+        };
+        let mode_ty = s
+            .well_known
+            .meta
+            .param_decl
+            .and_then(|e| match s.entities.header(e) {
+                Some(crate::types::header::Header::Record(rh)) => {
+                    let mid = s.stores.identifiers().intern("mode");
+                    rh.fields.iter().find(|f| f.name == mid).and_then(|f| match s.types.get(f.ty) {
+                        Type::Nominal { entity, .. } => Some(*entity),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .unwrap_or(EntityId::INVALID);
+        return Ok(CtValue::Variant { ty: mode_ty, index: mode_idx });
+    }
+    if some == m.member_default_code {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.defaultCode expects a MemberDecl".into());
+        };
+        let owner_file = s.entities.get(*owner).file;
+        let def = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Record(rh)) => rh
+                .fields
+                .get(*index as usize)
+                .and_then(|f| f.default.map(|n| (f.default_file.unwrap_or(owner_file), n))),
+            _ => None,
+        };
+        return Ok(match def {
+            Some((file, node)) => option_some(
+                s,
+                CtValue::Code(Box::new(super::value::CtCode::Node { file, node })),
+            ),
+            None => option_none(s),
+        });
+    }
+    if some == m.member_discriminant {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.discriminant expects a MemberDecl".into());
+        };
+        let disc = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Enum(eh)) => eh.variants.get(*index as usize).map(|v| v.tag),
+            _ => None,
+        };
+        return Ok(match disc {
+            Some(d) => option_some(s, CtValue::Int(d)),
+            None => option_none(s),
+        });
+    }
+    if some == m.member_payload_types {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.payloadTypes expects a MemberDecl".into());
+        };
+        let items: Vec<CtValue> = match s.entities.header(*owner) {
+            Some(crate::types::header::Header::Enum(eh)) => eh
+                .variants
+                .get(*index as usize)
+                .map(|v| v.payload.iter().map(|&t| CtValue::Type(t)).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        return Ok(CtValue::Array(items.into()));
+    }
+    if some == m.member_attrs {
+        let [CtValue::MemberDecl { owner, index }] = args else {
+            return Err("Meta.MemberDecl.attrs expects a MemberDecl".into());
+        };
+        let items = member_cst_node(s, *owner, *index)
+            .map(|(f, n)| extract_node_attrs_ct(s, f, n))
+            .unwrap_or_default();
+        return Ok(CtValue::Array(items.into()));
     }
     if some == d.new {
         let [lv, mv] = args else {
@@ -2142,6 +2528,69 @@ fn option_some(s: &Session, inner: CtValue) -> CtValue {
         index: 1,
         payload: std::sync::Arc::from([inner]),
     }
+}
+
+/// Extracts `@...` attribute source texts attached to a declaration, field, or variant node.
+fn extract_node_attrs_ct(s: &Session, file: FileId, node: crate::syntax::NodeId) -> Vec<CtValue> {
+    use dark_lang_common::index::Index as _;
+    use crate::syntax::NodeKind as K;
+    let tree = s.sources.tree(file);
+    let tokens = s.sources.lexed(file);
+    let src = s.sources.get(file).text.as_str();
+    let attrs = tree.child(node, 0);
+    if !attrs.is_valid() || tree.kind(attrs) != K::Attrs {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for a in tree.nodes(attrs) {
+        if tree.kind(a) == K::Attr {
+            let sp = tree.span(a);
+            if sp.is_valid() {
+                let start = tokens.get_token_offset(sp.start_index()) as usize;
+                let end_tok = sp.end_index();
+                let end = (tokens.get_token_offset(end_tok) as usize + tokens.get_token_text(end_tok).len()).min(src.len());
+                if let Some(raw) = src.get(start..end) {
+                    let trimmed = raw.trim().strip_prefix('@').unwrap_or(raw.trim());
+                    out.push(CtValue::Bytes(std::sync::Arc::from(trimmed.as_bytes())));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Locates the CST `(file, node)` of the `index`-th field or variant of nominal entity `owner`.
+fn member_cst_node(s: &Session, owner: EntityId, index: u32) -> Option<(FileId, crate::syntax::NodeId)> {
+    use crate::syntax::NodeKind as K;
+    let ent = s.entities.get(owner);
+    let tree = s.sources.tree(ent.file);
+    let target_name = match s.entities.header(owner) {
+        Some(crate::types::header::Header::Record(rh)) => rh.fields.get(index as usize).map(|f| f.name)?,
+        Some(crate::types::header::Header::Enum(eh)) => eh.variants.get(index as usize).map(|v| v.name)?,
+        _ => return None,
+    };
+    let tokens = s.sources.lexed(ent.file);
+    let mut stack: smallvec::SmallVec<[crate::syntax::NodeId; 16]> = smallvec::smallvec![ent.node];
+    while let Some(node) = stack.pop() {
+        match tree.kind(node) {
+            K::Field | K::UsingField => {
+                if let Some(tok) = tree.token(tree.child(node, 1))
+                    && tokens.get_identifier(tok) == target_name
+                {
+                    return Some((ent.file, node));
+                }
+            }
+            K::Variant => {
+                if let Some(tok) = tree.token(tree.child(node, 1))
+                    && tokens.get_identifier(tok) == target_name
+                {
+                    return Some((ent.file, node));
+                }
+            }
+            _ => stack.extend(tree.nodes(node)),
+        }
+    }
+    None
 }
 
 fn token_kind_index(k: super::value::CtTokenKind) -> u32 {

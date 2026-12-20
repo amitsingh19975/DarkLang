@@ -861,7 +861,7 @@ fn matching_extensions<'a>(
     ty: TypeId,
     trait_args: &[CtValue],
     h: &TraitHeader,
-) -> Result<smallvec::SmallVec<[(smallvec::SmallVec<[CtValue; 2]>, &'a [(IdentifierId, EntityId)]); 4]>, Stop> {
+) -> Result<smallvec::SmallVec<[(smallvec::SmallVec<[CtValue; 2]>, std::borrow::Cow<'a, [(IdentifierId, EntityId)]>); 4]>, Stop> {
     let s = f.s;
     let mut files = crate::names::scope::visible_modules(&s.sources, from);
     if let Type::Nominal { entity, .. } = s.types.get(ty) {
@@ -885,14 +885,14 @@ fn matching_extensions<'a>(
             continue;
         }
         seen.push(file);
-        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
         if !h.has_drop
             && !h.required.iter().any(|r| scope.may_have_ext_member(r.name))
             && !h.ops.iter().any(|&op| scope.may_have_ext_member(op))
         {
             continue;
         }
-        for (ext, members) in scope.extensions() {
+        for (ext_idx, (ext, members)) in scope.extensions().iter().enumerate() {
             if members.is_empty() {
                 continue;
             }
@@ -970,7 +970,11 @@ fn matching_extensions<'a>(
             {
                 continue;
             }
-            out.push((args, members.as_slice()));
+            let borrowed = match &scope {
+                crate::source::ScopeRef::Final(sc) => std::borrow::Cow::Borrowed(sc.extensions()[ext_idx].1.as_slice()),
+                crate::source::ScopeRef::Staging(_) => std::borrow::Cow::Owned(members.to_vec()),
+            };
+            out.push((args, borrowed));
         }
     }
     Ok(out)
@@ -1011,7 +1015,7 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
                 continue;
             }
             seen.push(file);
-            let Some(scope) = s.sources.get(file).scope.get() else { continue };
+            let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
             if let Some(n) = name
                 && !scope.may_have_ext_member(n)
             {
@@ -1108,10 +1112,10 @@ pub fn callable_as_method(f: &mut Folder<'_>, from: crate::ids::FileId, ty: Type
         files.push(s.entities.get(*entity).file);
     }
     for file in files {
-        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
         candidates.extend(scope.entities());
         for &(module, name) in scope.imported_items() {
-            if let Some(theirs) = s.sources.get(module).scope.get() {
+            if let Some(theirs) = s.sources.get(module).lookup_scope() {
                 candidates.extend_from_slice(theirs.get(name));
             }
         }
@@ -1295,7 +1299,7 @@ fn infer_assoc(
     h: &TraitHeader,
     trait_args: &[CtValue],
     t: TypeId,
-    exts: &[(smallvec::SmallVec<[CtValue; 2]>, &[(IdentifierId, EntityId)])],
+    exts: &[(smallvec::SmallVec<[CtValue; 2]>, std::borrow::Cow<'_, [(IdentifierId, EntityId)]>)],
 ) -> Result<InferredAssocs, Stop> {
     let s = f.s;
     let deferred = s.types.deferred();
@@ -1414,7 +1418,7 @@ fn infer_assoc(
         // Find matching impl member(s) named `r.name` with the right receiver kind.
         let mut candidates = smallvec::SmallVec::<[(EntityId, usize); 2]>::new();
         for (ext_idx, (_, members)) in exts.iter().enumerate() {
-            for &(m_name, m) in *members {
+            for &(m_name, m) in members.iter() {
                 if m_name == r.name {
                     candidates.push((m, ext_idx));
                 }
@@ -1580,7 +1584,7 @@ pub fn view_coercions_of(
             continue;
         }
         seen.push(file);
-        let Some(scope) = s.sources.get(file).scope.get() else {
+        let Some(scope) = s.sources.get(file).lookup_scope() else {
             continue;
         };
         if !scope.may_have_ext_member(want_method) {
@@ -1771,7 +1775,7 @@ pub fn deref_step_of(
             continue;
         }
         seen.push(file);
-        let Some(scope) = s.sources.get(file).scope.get() else {
+        let Some(scope) = s.sources.get(file).lookup_scope() else {
             continue;
         };
         if !scope.may_have_ext_member(s.common.deref) {
@@ -1974,7 +1978,7 @@ pub fn inferred_assoc_of(
                 continue;
             }
             seen.push(file);
-            let Some(scope) = s.sources.get(file).scope.get() else { continue };
+            let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
             for (ext, _) in scope.extensions() {
                 let ext_entity = *s.entities.get(*ext);
                 let ext_tree = s.sources.tree(ext_entity.file);
@@ -2421,7 +2425,7 @@ fn has_explicit_conformance(
             continue;
         }
         seen.push(file);
-        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
         for (ext, _) in scope.extensions() {
             let ext_entity = *s.entities.get(*ext);
             let ext_tree = s.sources.tree(ext_entity.file);
@@ -2910,7 +2914,7 @@ pub fn assoc_of_trait(
         let exts = matching_extensions(f, from, Some(tr), t, trait_args, h)?;
         let mut explicit: Option<CtValue> = None;
         for (args, members) in &exts {
-            for &(m_name, m) in *members {
+            for &(m_name, m) in members.iter() {
                 if m_name != name {
                     continue;
                 }
@@ -3021,7 +3025,7 @@ pub fn member_source(
     let mut files = crate::names::scope::visible_modules(&s.sources, from);
     files.extend([root, t].into_iter().filter_map(nominal).map(|e| s.entities.get(e).file));
     for file in files {
-        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
         for (ext, members) in scope.extensions() {
             if !members.iter().any(|&(m, _)| m == name) {
                 continue;
@@ -3080,7 +3084,7 @@ fn auto_explicit_conformance(
             continue;
         }
         seen.push(file);
-        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
         for (ext, _) in scope.extensions() {
             let ext_entity = *s.entities.get(*ext);
             let ext_tree = s.sources.tree(ext_entity.file);
@@ -3317,7 +3321,7 @@ fn satisfies_trait_inner(
         if r.kind == ReqKind::AssocType {
             let mut explicit_ok = false;
             for (args, members) in &exts {
-                for &(m_name, m) in *members {
+                for &(m_name, m) in members.iter() {
                     if m_name == r.name {
                         any_named = true;
                         match explicit_assoc_value(f, m, t, args)? {
@@ -3348,7 +3352,7 @@ fn satisfies_trait_inner(
         let mut want_sig = None;
         let mut fits = false;
         'outer: for (args, members) in &exts {
-            for &(m_name, m) in *members {
+            for &(m_name, m) in members.iter() {
                 if m_name != r.name {
                     continue;
                 }
@@ -3446,7 +3450,7 @@ fn satisfies_trait_inner(
     if h.has_drop {
         let mut has = false;
         'drop_scan: for (_, members) in &exts {
-            for &(_, m) in *members {
+            for &(_, m) in members.iter() {
                 let entity = s.entities.get(m);
                 let tree = s.sources.tree(entity.file);
                 if tree.attr(s.sources.lexed(entity.file), tree.child(entity.node, 0), s.common.drop).is_some() {
@@ -3495,7 +3499,7 @@ pub fn lacks(
     for r in &h.required {
         let mut found: smallvec::SmallVec<[(EntityId, usize); 4]> = smallvec::SmallVec::new();
         for (ext_idx, (_, members)) in exts.iter().enumerate() {
-            for &(m_name, m) in *members {
+            for &(m_name, m) in members.iter() {
                 if m_name == r.name {
                     found.push((m, ext_idx));
                 }
@@ -3645,7 +3649,7 @@ pub fn lacks(
     if h.has_drop {
         let mut has = false;
         'drop_scan: for (_, members) in &exts {
-            for &(_, m) in *members {
+            for &(_, m) in members.iter() {
                 let entity = s.entities.get(m);
                 let tree = s.sources.tree(entity.file);
                 if tree.attr(s.sources.lexed(entity.file), tree.child(entity.node, 0), s.common.drop).is_some() {
@@ -4533,7 +4537,7 @@ pub fn dyn_container_info(
     let mut info: Option<DynContainerInfo> = None;
 
     for file in files {
-        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
         if !(scope.may_have_ext_member(c.from_dyn)
             || scope.may_have_ext_member(c.from_dyn_owned)
             || scope.may_have_ext_member(c.dyn_data)
