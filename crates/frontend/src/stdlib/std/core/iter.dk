@@ -17,6 +17,15 @@ use .index
 use .trait.{ Access }
 use.syntax .syntax
 
+/// Trait for containers constructible by consuming an [`Iterator`] (used by `.collect`).
+///
+/// Implemented for `Vec`, `Deque`, `Set`, etc., enabling generic collection without
+/// container-specific `collectX` methods: `xs.map({ |x| x * 2 }).collect(Vec(i32))`.
+FromIterator :: trait($Elem: type) {
+    /// Builds `Self` by consuming every element yielded by [`it`].
+    fromIter :: fn(it: some Iterator) -> Self where it.Type.Item == Elem
+}
+
 /// Pull-based sequential iterator yielding values one at a time via [`Iterator.next`].
 Iterator :: trait {
     /// Element type yielded by each step.
@@ -1111,6 +1120,20 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
         second = other,
     }
 
+    /// Collects all elements into a target container `C` implementing [`FromIterator`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// use std.collections.{ Vec }
+    /// use std.core.iter
+    /// a := [1i32, 2, 3]
+    /// v := a.map({ |x| x * 2 }).collect(Vec(i32))
+    /// assert(v.len() == 3 && v[2] == 6)
+    /// ```
+    @inline
+    collect :: fn(in self, $C: type) -> C where FromIterator(C, T.Elem) = C.fromIter(self.toIter())
+
     /// Converts this 1D [`IndexedIterator`] into a pull-based [`IndexedIter1D`] cursor.
     @inline(.always)
     toIter :: fn(in self) -> IndexedIter1D(T) = .{ base = self, pos = 0, end = self.shape()[0] }
@@ -1286,6 +1309,10 @@ extend $T where Iterator(T) && Copy(T) {
         return true
     }
 
+    /// Collects all elements yielded by this iterator into a target container `C` implementing [`FromIterator`].
+    @inline
+    collect :: fn(in self, $C: type) -> C where FromIterator(C, T.Item) = C.fromIter(self)
+
     /// Returns the first yielded item satisfying [`pred`], or `.none`.
     @inline
     find :: fn(in self, pred: fn(T.Item) -> bool) -> Option(T.Item) {
@@ -1426,6 +1453,10 @@ extend $T where Iterator(T) && !Copy(T) {
         return true
     }
 
+    /// Collects all elements yielded by this iterator into a target container `C` implementing [`FromIterator`].
+    @inline
+    collect :: fn(in self, $C: type) -> C where FromIterator(C, T.Item) = C.fromIter(self)
+
     /// Returns the first yielded item satisfying [`pred`], or `.none`.
     @inline
     find :: fn(in self, pred: fn(T.Item) -> bool) -> Option(T.Item) {
@@ -1554,7 +1585,11 @@ extend $T where Iterator(T) && Floating(T.Item) {
 }
 
 /// Type-polymorphic iterator algebraic identities specialized per concrete monomorphization by `hl-egraph`.
-iterLaws :: rewrite(xs: $S, ys: $U, f: fn($In) -> $Out, pred: fn($In) -> bool) {
+iterLaws :: rewrite(xs: $S, ys: $U, f: fn($In) -> $Out, pred: fn($In) -> bool, n: usize) {
+    xs.rev().rev() => xs
+    xs.map(f).rev() <=> xs.rev().map(f)
+    xs.map(f).take(n) => xs.take(n).map(f)
+    xs.map(f).skip(n) => xs.skip(n).map(f)
     xs.rev().count() => xs.count()
     xs.rev().min() => xs.min()
     xs.rev().max() => xs.max()

@@ -27,6 +27,10 @@ use dark_lang_frontend::units::{FileStage, UnitId};
 use dark_lang_frontend::workspace::{BuildConfig, BuildMode, Workspace};
 
 fn lower_roots(src: &str, root_names: &[&str], mode: BuildMode) -> Result<Program, String> {
+    lower_roots_with_std(src, root_names, mode, false)
+}
+
+fn lower_roots_with_std(src: &str, root_names: &[&str], mode: BuildMode, full_std: bool) -> Result<Program, String> {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     let mut cfg = BuildConfig::default();
@@ -34,13 +38,22 @@ fn lower_roots(src: &str, root_names: &[&str], mode: BuildMode) -> Result<Progra
     cfg.safety_checks = false;
     fe.session.build = cfg;
     let core = fe.add_package("std");
-    fe.add_dir_under(
-        core,
-        "core",
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")),
-    )
-    .expect("core");
-    fe.set_workspace(Workspace::core(core));
+    if full_std {
+        fe.set_workspace(Workspace::std(core));
+        fe.add_dir(
+            core,
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+        )
+        .expect("std");
+    } else {
+        fe.add_dir_under(
+            core,
+            "core",
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")),
+        )
+        .expect("core");
+        fe.set_workspace(Workspace::core(core));
+    }
     let pkg = fe.add_package("app");
     let full = format!("use std.core.base\nuse.syntax std.core.syntax\n{src}");
     let f = fe.add_file(pkg, "main.dk", full);
@@ -689,6 +702,144 @@ main :: fn() -> i64 {
         "expected linear contains eliminated:\n{check_after}"
     );
     assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(1));
+}
+
+#[test]
+fn rewrite_vec_into_iter_map_and_filter_fuse_to_in_place_end_to_end() {
+    let src = r#"
+use std.collections.vec.{ Vec }
+use std.core.iter
+
+doubleAll :: fn(xs: move Vec(i32)) -> Vec(i32) {
+    return Vec(i32).fromIter(xs.intoIter().map({ |x| x * 2 }))
+}
+
+keepEvens :: fn(xs: move Vec(i32)) -> Vec(i32) {
+    return Vec(i32).fromIter(xs.intoIter().filter({ |x| x % 2 == 0 }))
+}
+
+main :: fn() -> i64 {
+    a := Vec(i32).new()
+    a.push(1)
+    a.push(2)
+    a.push(3)
+    a.push(4)
+    b := doubleAll(move a)
+    c := keepEvens(move b)
+    return (c.len().to(i64, .wrap)) * 100 + c[0].to(i64, .wrap) + c[3].to(i64, .wrap)
+}
+"#;
+    let mut prog = lower_roots_with_std(src, &["main", "doubleAll", "keepEvens"], BuildMode::Release, true).expect("lower");
+    let main_sym = prog.roots[0].1.clone();
+    let dbl_sym = prog.roots[1].1.clone();
+    let flt_sym = prog.roots[2].1.clone();
+    let before = prog.built.text();
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(410));
+    assert!(before.contains("mapInPlace"), "expected mapInPlace demand-lowered:\n{before}");
+    assert!(before.contains("filterInPlace"), "expected filterInPlace demand-lowered:\n{before}");
+    let rules: Vec<&str> = before.lines().filter(|l| l.contains("rewrite.rule")).collect();
+    assert!(
+        rules.iter().any(|l| l.contains("mapInPlace")),
+        "expected mapInPlace rewrite.rule, got:\n{}",
+        rules.join("\n")
+    );
+
+    run_pipeline(&mut prog, "hl-egraph").expect("hl-egraph");
+    let after = prog.built.text();
+    let dbl_after = fn_section(&after, &dbl_sym);
+    let flt_after = fn_section(&after, &flt_sym);
+    assert_eq!(
+        count_calls(dbl_after, "mapInPlace"),
+        1,
+        "expected Vec.fromIter(xs.intoIter().map(f)) => xs.mapInPlace(f):\n{dbl_after}"
+    );
+    assert_eq!(
+        count_calls(dbl_after, "fromIter"),
+        0,
+        "expected allocating fromIter eliminated in doubleAll:\n{dbl_after}"
+    );
+    assert_eq!(
+        count_calls(flt_after, "filterInPlace"),
+        1,
+        "expected Vec.fromIter(xs.intoIter().filter(p)) => xs.filterInPlace(p):\n{flt_after}"
+    );
+    assert_eq!(
+        count_calls(flt_after, "fromIter"),
+        0,
+        "expected allocating fromIter eliminated in keepEvens:\n{flt_after}"
+    );
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(410));
+}
+
+#[test]
+fn rewrite_vec_and_deque_multi_stage_map_filter_take_fusion_end_to_end() {
+    let src = r#"
+use std.collections.vec.{ Vec }
+use std.collections.deque.{ Deque }
+use std.core.iter
+
+mapMapVec :: fn(xs: move Vec(i32)) -> Vec(i32) {
+    return Vec(i32).fromIter(xs.intoIter().map({ |x| x + 1 }).map({ |y| y * 3 }))
+}
+
+filterMapVec :: fn(xs: move Vec(i32)) -> Vec(i32) {
+    return Vec(i32).fromIter(xs.intoIter().filter({ |x| x > 2 }).map({ |x| x * 10 }))
+}
+
+takeVec :: fn(xs: move Vec(i32), n: usize) -> Vec(i32) {
+    return Vec(i32).fromIter(xs.intoIter().take(n))
+}
+
+filterDeque :: fn(xs: move Deque(i32)) -> Deque(i32) {
+    return Deque(i32).fromIter(xs.intoIter().filter({ |x| x % 2 == 0 }))
+}
+
+main :: fn() -> i64 {
+    a := Vec(i32).new()
+    a.push(1)
+    a.push(2)
+    a.push(3)
+    a.push(4)
+    b := mapMapVec(move a)         // [6, 9, 12, 15]
+    c := filterMapVec(move b)      // [60, 90, 120, 150]
+    d := takeVec(move c, 2)        // [60, 90]
+
+    dq := Deque(i32).new()
+    dq.pushBack(1)
+    dq.pushBack(2)
+    dq.pushBack(3)
+    dq.pushBack(4)
+    dq2 := filterDeque(move dq)    // [2, 4]
+
+    return d[0].to(i64, .wrap) + d[1].to(i64, .wrap) + dq2[0].to(i64, .wrap) + dq2[1].to(i64, .wrap)
+}
+"#;
+    let mut prog = lower_roots_with_std(
+        src,
+        &["main", "mapMapVec", "filterMapVec", "takeVec", "filterDeque"],
+        BuildMode::Release,
+        true,
+    )
+    .expect("lower");
+    let main_sym = prog.roots[0].1.clone();
+    let mm_sym = prog.roots[1].1.clone();
+    let fm_sym = prog.roots[2].1.clone();
+    let tk_sym = prog.roots[3].1.clone();
+    let dq_sym = prog.roots[4].1.clone();
+
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(156));
+    run_pipeline(&mut prog, "hl-egraph").expect("hl-egraph");
+
+    let after = prog.built.text();
+    assert_eq!(count_calls(fn_section(&after, &mm_sym), "map2InPlace"), 1, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &mm_sym), "fromIter"), 0, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &fm_sym), "filterMapInPlace"), 1, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &fm_sym), "fromIter"), 0, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &tk_sym), "takeInPlace"), 1, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &tk_sym), "fromIter"), 0, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &dq_sym), "filterInPlace"), 1, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &dq_sym), "fromIter"), 0, "{after}");
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(156));
 }
 
 

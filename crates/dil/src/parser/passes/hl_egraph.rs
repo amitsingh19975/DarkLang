@@ -970,12 +970,17 @@ fn instantiate_pat(
         }
         Pat::Call { callee, args } => {
             let sig = fn_sigs.get(callee)?;
-            if sig.inputs.len() != args.len() || sig.output.is_none() {
+            let logical_inputs = if sig.has_context && !sig.inputs.is_empty() {
+                &sig.inputs[..sig.inputs.len() - 1]
+            } else {
+                &sig.inputs[..]
+            };
+            if logical_inputs.len() != args.len() || sig.output.is_none() {
                 return None;
             }
             let out_ty = sig.output?;
             let mut arg_ids = SmallVec::with_capacity(args.len());
-            for (a, &ity) in args.iter().zip(sig.inputs.iter()) {
+            for (a, &ity) in args.iter().zip(logical_inputs.iter()) {
                 arg_ids.push(instantiate_pat(g, ctx, a, env, Some(ity), fn_sigs, unique_ids)?);
             }
             Some(g.add(
@@ -1030,6 +1035,7 @@ struct FnInfo {
     output: Option<TypeId>,
     cost: Cost,
     ret_range: Option<(i64, i64)>,
+    has_context: bool,
 }
 
 fn parse_explicit_cost(ctx: &Context, module: &Module, op: OpId) -> Option<Cost> {
@@ -1514,6 +1520,8 @@ fn collect_module_rules(ctx: &Context, module: &Module, root: OpId) -> ModuleRul
                         && let Some(Type::Func(sig)) = ctx.get_type(tid.base())
                     {
                         let ret_range = func_return_range(ctx, module, op);
+                        let ctx_key = module.attr_key("context_param");
+                        let has_context = items.iter().any(|(k, _)| *k == ctx_key);
                         fn_sigs.insert(
                             fname,
                             FnInfo {
@@ -1521,6 +1529,7 @@ fn collect_module_rules(ctx: &Context, module: &Module, root: OpId) -> ModuleRul
                                 output: sig.outputs.first().copied(),
                                 cost: exp.unwrap_or(Cost { allocs: 0, work: 0, cycles: 10 }),
                                 ret_range,
+                                has_context,
                             },
                         );
                     }
@@ -1937,6 +1946,8 @@ fn ingest_op_into_egraph(
     op: OpId,
     mr: &ModuleRules,
     func_arg_ranges: &AHashMap<ValueId, (i64, i64)>,
+    slot_to_val: &AHashMap<ValueId, (ValueId, OpId)>,
+    block_ctx: &mut Option<ValueId>,
     as_ancestor: bool,
     g: &mut HlEGraph,
     val_to_id: &mut AHashMap<ValueId, Id>,
@@ -2018,10 +2029,27 @@ fn ingest_op_into_egraph(
             } else if !mr.pure_fns.contains(&callee) && !mr.head_symbols.contains(&callee) {
                 return;
             }
-            let args: SmallVec<[Id; 4]> = d
-                .operands
+            let has_ctx = mr.fn_sigs.get(&callee).is_some_and(|fi| fi.has_context);
+            let op_args = if has_ctx && !d.operands.is_empty() {
+                if !as_ancestor && block_ctx.is_none() {
+                    *block_ctx = Some(d.operands[d.operands.len() - 1].value);
+                }
+                &d.operands[..d.operands.len() - 1]
+            } else {
+                &d.operands[..]
+            };
+            let args: SmallVec<[Id; 4]> = op_args
                 .iter()
-                .map(|u| get_or_leaf(g, val_to_id, u.value))
+                .map(|u| {
+                    if !as_ancestor
+                        && let Some(&(stored_v, _)) = slot_to_val.get(&u.value)
+                        && let Some(&sid) = val_to_id.get(&stored_v)
+                    {
+                        g.find_mut(sid)
+                    } else {
+                        get_or_leaf(g, val_to_id, u.value)
+                    }
+                })
                 .collect();
             ENode::Call { callee, args }
         }
@@ -2151,6 +2179,39 @@ fn optimize_block(
     let mut g = HlEGraph::new(mr.facts.clone());
     let mut val_to_id: AHashMap<ValueId, Id> = AHashMap::new();
     let mut op_in_graph: AHashSet<OpId> = AHashSet::new();
+    let mut block_ctx: Option<ValueId> = None;
+
+    // Track single-store local `llvm.alloca` spill slots (`llvm.store %val, %slot`) in this block
+    // so large-struct call pipelines (`intoIter -> map -> fromIter`) connect through their spill slots.
+    let mut slot_to_val: AHashMap<ValueId, (ValueId, OpId)> = AHashMap::new();
+    let mut store_ops: AHashSet<OpId> = AHashSet::new();
+    {
+        let m = ed.module();
+        let mut store_counts: AHashMap<ValueId, usize> = AHashMap::new();
+        for &op in &ops {
+            let d = m.op(op);
+            if m.get_string(d.name) == "llvm.store" && d.operands.len() == 2 {
+                let slot = d.operands[1].value;
+                *store_counts.entry(slot).or_insert(0) += 1;
+            }
+        }
+        for &op in &ops {
+            let d = m.op(op);
+            if m.get_string(d.name) == "llvm.store" && d.operands.len() == 2 {
+                let val = d.operands[0].value;
+                let slot = d.operands[1].value;
+                if store_counts.get(&slot) == Some(&1)
+                    && let crate::parser::ir::value::ValueDef::OpResult { op: def_op } = m.value(slot).def
+                    && m.op(def_op).parent == block
+                    && m.get_string(m.op(def_op).name) == "llvm.alloca"
+                {
+                    slot_to_val.insert(slot, (val, op));
+                    store_ops.insert(op);
+                }
+            }
+        }
+    }
+    let empty_slots: AHashMap<ValueId, (ValueId, OpId)> = AHashMap::new();
 
     {
         let m = ed.module();
@@ -2168,6 +2229,8 @@ fn optimize_block(
                     op,
                     mr,
                     func_arg_ranges,
+                    &empty_slots,
+                    &mut block_ctx,
                     true,
                     &mut g,
                     &mut val_to_id,
@@ -2182,6 +2245,8 @@ fn optimize_block(
                 op,
                 mr,
                 func_arg_ranges,
+                &slot_to_val,
+                &mut block_ctx,
                 false,
                 &mut g,
                 &mut val_to_id,
@@ -2213,7 +2278,7 @@ fn optimize_block(
                 }
             }
             for u in uses.uses_of(v) {
-                if !op_in_graph.contains(&u.op) {
+                if !op_in_graph.contains(&u.op) && !store_ops.contains(&u.op) {
                     if m.op(u.op).parent == block
                         && let crate::parser::pass::UseSlot::Operand(idx) = u.slot
                     {
@@ -2397,6 +2462,7 @@ fn optimize_block(
     // Materialize extracted DAG into DIL (caching `Id -> (ValueId, Option<usize>)` so shared nodes
     // emit ONCE at the earliest dominating anchor!).
     let mut emitted: AHashMap<Id, (ValueId, Option<usize>)> = AHashMap::new();
+    #[allow(clippy::too_many_arguments)]
     fn emit_class(
         ed: &mut Editor<'_>,
         ctx: &Context,
@@ -2405,6 +2471,9 @@ fn optimize_block(
         choices: &[usize],
         ops: &[OpId],
         op_pos: &AHashMap<OpId, usize>,
+        mr: &ModuleRules,
+        slot_to_val: &AHashMap<ValueId, (ValueId, OpId)>,
+        block_ctx: Option<ValueId>,
         emitted: &mut AHashMap<Id, (ValueId, Option<usize>)>,
     ) -> Option<(ValueId, Option<usize>)> {
         let r = g.find(id);
@@ -2426,10 +2495,13 @@ fn optimize_block(
         };
         let (node, meta) = &g.classes[r as usize].nodes[choices[r as usize]];
         if let ENode::Leaf(v) = node {
-            let dep = match ed.module().value(*v).def {
+            let mut dep = match ed.module().value(*v).def {
                 crate::parser::ir::value::ValueDef::OpResult { op } => op_pos.get(&op).copied(),
                 _ => None,
             };
+            if let Some(&(_, store_op)) = slot_to_val.get(v) {
+                dep = merge_dep(dep, op_pos.get(&store_op).copied());
+            }
             emitted.insert(r, (*v, dep));
             return Some((*v, dep));
         }
@@ -2465,12 +2537,23 @@ fn optimize_block(
                 (ed.module().op(op).results[0].0, None)
             }
             ENode::Call { callee, args } => {
-                let mut arg_vals = SmallVec::<[ValueId; 4]>::with_capacity(args.len());
+                let mut arg_vals = SmallVec::<[ValueId; 4]>::with_capacity(args.len() + 1);
                 let mut dep = None;
                 for &a in args {
-                    let (av, ad) = emit_class(ed, ctx, g, a, choices, ops, op_pos, emitted)?;
+                    let (av, ad) = emit_class(ed, ctx, g, a, choices, ops, op_pos, mr, slot_to_val, block_ctx, emitted)?;
                     arg_vals.push(av);
                     dep = merge_dep(dep, ad);
+                }
+                if mr.fn_sigs.get(callee).is_some_and(|fi| fi.has_context)
+                    && let Some(cv) = block_ctx
+                {
+                    arg_vals.push(cv);
+                    if let crate::parser::ir::value::ValueDef::OpResult { op: cop } = ed.module().value(cv).def {
+                        dep = merge_dep(dep, op_pos.get(&cop).copied());
+                    }
+                    if let Some(&(_, store_op)) = slot_to_val.get(&cv) {
+                        dep = merge_dep(dep, op_pos.get(&store_op).copied());
+                    }
                 }
                 if let Some(orig) = meta.orig_op {
                     let same_args = ed.module().op(orig).operands.len() == arg_vals.len()
@@ -2488,7 +2571,7 @@ fn optimize_block(
                 (ed.module().op(op).results[0].0, dep)
             }
             ENode::StructExtract { src, field } => {
-                let (sv, dep) = emit_class(ed, ctx, g, *src, choices, ops, op_pos, emitted)?;
+                let (sv, dep) = emit_class(ed, ctx, g, *src, choices, ops, op_pos, mr, slot_to_val, block_ctx, emitted)?;
                 if let Some(orig) = meta.orig_op
                     && ed.module().op(orig).operands.first().is_some_and(|u| u.value == sv)
                 {
@@ -2506,7 +2589,7 @@ fn optimize_block(
                 let mut arg_vals = SmallVec::<[ValueId; 4]>::with_capacity(args.len());
                 let mut dep = None;
                 for &a in args {
-                    let (av, ad) = emit_class(ed, ctx, g, a, choices, ops, op_pos, emitted)?;
+                    let (av, ad) = emit_class(ed, ctx, g, a, choices, ops, op_pos, mr, slot_to_val, block_ctx, emitted)?;
                     arg_vals.push(av);
                     dep = merge_dep(dep, ad);
                 }
@@ -2530,7 +2613,7 @@ fn optimize_block(
 
     let mut rewrites = 0u64;
     for &(user_op, operand_idx, old_val, root_id) in &root_uses {
-        if let Some((new_val, _)) = emit_class(ed, ctx, &g, root_id, &choices, &ops, &op_pos, &mut emitted)
+        if let Some((new_val, _)) = emit_class(ed, ctx, &g, root_id, &choices, &ops, &op_pos, mr, &slot_to_val, block_ctx, &mut emitted)
             && new_val != old_val
         {
             ed.set_operand(user_op, operand_idx, new_val);
@@ -2538,10 +2621,22 @@ fn optimize_block(
         }
     }
 
-    // Clean up now-dead original graph ops in reverse order.
+    // Clean up now-dead original graph ops and their intermediate spill stores in reverse order.
     if rewrites > 0 {
         for &op in ops.iter().rev() {
-            if !op_in_graph.contains(&op) || !ed.module().ops.contains(op) {
+            if !ed.module().ops.contains(op) {
+                continue;
+            }
+            if store_ops.contains(&op) {
+                let slot = ed.module().op(op).operands[1].value;
+                // Erase spill store if no non-store use of `slot` remains.
+                let only_this_store = ed.uses().uses_of(slot).iter().all(|u| u.op == op);
+                if only_this_store {
+                    ed.erase_op(op);
+                }
+                continue;
+            }
+            if !op_in_graph.contains(&op) {
                 continue;
             }
             let res_v = ed.module().op(op).results[0].0;

@@ -242,7 +242,8 @@ impl SymbolMap {
             {
                 return false;
             }
-            if let Some(wi) = w.dil
+            if w.dark.is_none()
+                && let Some(wi) = w.dil
                 && sig.dil_ret != Some(wi)
             {
                 return false;
@@ -267,7 +268,9 @@ impl ValTy {
             (None, None) => None,
         };
         let dil = match (self.dil, other.dil) {
-            (Some(a), Some(b)) if a != b => return None,
+            // When Dark types match exactly, allow DIL ABI differences (e.g. large struct returned as
+            // `struct<...>` and passed to the next call by pointer as `!llvm.ptr`).
+            (Some(a), Some(b)) if a != b && dark.is_none() => return None,
             (Some(a), _) | (_, Some(a)) => Some(a),
             (None, None) => None,
         };
@@ -358,7 +361,8 @@ fn dil_binop(s: &Session, op: &str, operand_ty: ValTy) -> Option<&'static str> {
     }
 }
 
-/// Decomposes a `K::Call` into `(callee_name, arg_nodes)` (putting receiver first for method syntax `x.f(a)`).
+/// Decomposes a `K::Call` into `(callee_name, arg_nodes)` (putting receiver first for method syntax `x.f(a)`,
+/// while omitting static type receivers like `Vec(T).fromIter(it)`).
 fn call_parts(s: &Session, file: FileId, n: NodeId) -> Option<(String, Vec<NodeId>)> {
     let tree = s.sources.tree(file);
     let callee = tree.child(n, 0);
@@ -366,7 +370,17 @@ fn call_parts(s: &Session, file: FileId, n: NodeId) -> Option<(String, Vec<NodeI
     let fn_name = match tree.kind(callee) {
         K::Name => node_ident(s, file, callee)?,
         K::Member => {
-            args.push(tree.child(callee, 0));
+            let recv = tree.child(callee, 0);
+            let is_type_recv = match tree.kind(recv) {
+                K::Name => node_ident(s, file, recv)
+                    .is_some_and(|id| id.chars().next().is_some_and(|c| c.is_ascii_uppercase())),
+                K::Call => node_ident(s, file, tree.child(recv, 0))
+                    .is_some_and(|id| id.chars().next().is_some_and(|c| c.is_ascii_uppercase())),
+                _ => false,
+            };
+            if !is_type_recv {
+                args.push(recv);
+            }
             node_ident(s, file, tree.child(callee, 1))?
         }
         _ => return None,
@@ -793,6 +807,14 @@ fn unify_generic_param(
         ) if e1.len() == e2.len() && n1 == n2 => e1.iter().zip(e2.iter()).all(|(&p, &c)| {
             unify_generic_param(s, fn_ent, ext_owner, p, c, fn_binders, fn_consts, ext_binders)
         }),
+        (
+            Type::Fn { params: p1, result: r1, thin: t1, contextless: c1, once: o1 },
+            Type::Fn { params: p2, result: r2, thin: t2, contextless: c2, once: o2 },
+        ) if p1.len() == p2.len() && t1 == t2 && c1 == c2 && o1 == o2 => {
+            p1.iter().zip(p2.iter()).all(|(&a, &b)| {
+                unify_generic_param(s, fn_ent, ext_owner, a, b, fn_binders, fn_consts, ext_binders)
+            }) && unify_generic_param(s, fn_ent, ext_owner, r1, r2, fn_binders, fn_consts, ext_binders)
+        }
         (
             Type::Within { base: b1, lo: l1, hi: h1 },
             Type::Within { base: b2, lo: l2, hi: h2 },

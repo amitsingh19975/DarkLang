@@ -13,13 +13,15 @@ use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.dyn.{ Dyn }
 use std.core.index.{ Index }
-use std.core.iter.{ Shaped, MutableIndexed }
+use std.core.iter.{ Iterator, FromIterator, Shaped, MutableIndexed }
 use std.core.default.{ Default }
 use std.core.marker.{ Clone, Copy }
 use std.core.mem.{ copyNonOverlapping, dropFn, forget, isZst, sizeOf }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
+use std.core.range
 use std.core.slice.{ Slice }
+use.syntax std.core.syntax
 
 /// Double-ended queue backed by a power-of-2 ring buffer allocated through `context.allocator`.
 @invariant(self.len <= self.buf.len())
@@ -451,6 +453,143 @@ extend Deque($T): MutableIndexed {
         pj := (self.head +% j) & self.mask()
         self.buf.swap(pi, pj)
     }
+}
+
+extend Deque($T): FromIterator(T) {
+    /// Collects any [`Iterator`] yielding `T` into a newly allocated [`Deque`].
+    @cost(alloc = 1, work = .linear)
+    fromIter :: fn(it: some Iterator) -> Self where it.Type.Item == T {
+        cur := it
+        res := Self.new()
+        while cur.next() is .some(x) {
+            res.pushBack(x)
+        }
+        return res
+    }
+}
+
+/// Owning sequential iterator over a consumed [`Deque`].
+DequeIntoIter :: struct($T: type) {
+    @private(file) dq: Deque(T),
+    @private(file) pos: usize,
+}
+
+extend DequeIntoIter($T): Iterator where Copy(T) {
+    @inline(.always)
+    next :: fn(inout self) -> Option(T) {
+        if self.pos < self.dq.len {
+            v := self.dq[self.pos]
+            self.pos = self.pos +% 1
+            return .some(v)
+        }
+        return .none
+    }
+}
+
+extend Deque($T) {
+    /// Consumes this deque and returns an owning sequential iterator [`DequeIntoIter`].
+    @cost(alloc = 0, work = .constant)
+    intoIter :: fn(move self) -> DequeIntoIter(T) = .{ dq = self, pos = 0 }
+
+    /// Transforms every element of this deque in place with [`f`] (zero allocation).
+    @cost(alloc = 0, work = .linear)
+    mapInPlace :: fn(move self, f: fn(T) -> T) -> Self where Copy(T) {
+        d := self
+        for i in 0..d.len {
+            d[i] = f(d[i])
+        }
+        return d
+    }
+
+    /// Fuses two consecutive maps `g(f(x))` in a single in-place pass (zero allocation; `hl-egraph` fusion target).
+    @private(file)
+    @cost(alloc = 0, work = .linear)
+    map2InPlace :: fn(move self, f: fn(T) -> $U, g: fn(U) -> T) -> Self where Copy(T) {
+        d := self
+        for i in 0..d.len {
+            d[i] = g(f(d[i]))
+        }
+        return d
+    }
+
+    /// Compacts this deque in place, keeping only elements where [`p`] returns `true` (zero allocation).
+    @cost(alloc = 0, work = .linear)
+    filterInPlace :: fn(move self, p: fn(T) -> bool) -> Self where Copy(T) {
+        d := self
+        writeIdx: usize = 0
+        for readIdx in 0..d.len {
+            val := d[readIdx]
+            if p(val) {
+                if writeIdx != readIdx {
+                    d[writeIdx] = val
+                }
+                writeIdx = writeIdx +% 1
+            }
+        }
+        d.len = writeIdx
+        return d
+    }
+
+    /// Fuses `filter(p).map(f)` in a single in-place pass (zero allocation; `hl-egraph` fusion target).
+    @private(file)
+    @cost(alloc = 0, work = .linear)
+    filterMapInPlace :: fn(move self, p: fn(T) -> bool, f: fn(T) -> T) -> Self where Copy(T) {
+        d := self
+        writeIdx: usize = 0
+        for readIdx in 0..d.len {
+            val := d[readIdx]
+            if p(val) {
+                d[writeIdx] = f(val)
+                writeIdx = writeIdx +% 1
+            }
+        }
+        d.len = writeIdx
+        return d
+    }
+
+    /// Fuses `map(f).filter(p)` in a single in-place pass (zero allocation; `hl-egraph` fusion target).
+    @private(file)
+    @cost(alloc = 0, work = .linear)
+    mapFilterInPlace :: fn(move self, f: fn(T) -> T, p: fn(T) -> bool) -> Self where Copy(T) {
+        d := self
+        writeIdx: usize = 0
+        for readIdx in 0..d.len {
+            mapped := f(d[readIdx])
+            if p(mapped) {
+                d[writeIdx] = mapped
+                writeIdx = writeIdx +% 1
+            }
+        }
+        d.len = writeIdx
+        return d
+    }
+
+    /// Truncates this deque in place to at most [`n`] elements in `O(1)` time (zero allocation).
+    @cost(alloc = 0, work = .constant)
+    takeInPlace :: fn(move self, n: usize) -> Self where Copy(T) {
+        d := self
+        if n < d.len {
+            d.len = n
+        }
+        return d
+    }
+}
+
+/// Zero-allocation buffer-donation and multi-stage fusion rules for consumed [`Deque`] pipelines.
+dequeBufferDonation :: rewrite(
+    xs: Deque($T),
+    f: fn(T) -> $U,
+    g: fn(U) -> T,
+    h: fn(T) -> T,
+    p: fn(T) -> bool,
+    n: usize,
+) {
+    Deque(T).fromIter(xs.intoIter().map(h)) => xs.mapInPlace(h) if Unique(xs)
+    Deque(T).fromIter(xs.intoIter().filter(p)) => xs.filterInPlace(p) if Unique(xs)
+    Deque(T).fromIter(xs.intoIter().map(f).map(g)) => xs.map2InPlace(f, g) if Unique(xs)
+    Deque(T).fromIter(xs.intoIter().filter(p).map(h)) => xs.filterMapInPlace(p, h) if Unique(xs)
+    Deque(T).fromIter(xs.intoIter().map(h).filter(p)) => xs.mapFilterInPlace(h, p) if Unique(xs)
+    Deque(T).fromIter(xs.intoIter().take(n)) => xs.takeInPlace(n) if Unique(xs)
 }
 
 /// Element-wise structural equality for [`Deque`].
