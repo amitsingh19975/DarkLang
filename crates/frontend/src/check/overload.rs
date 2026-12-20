@@ -1988,7 +1988,8 @@ impl<'a> Checker<'a> {
         if let Some(idx) = inst_idx {
             let (_, ext, ref ext_args) = self.instances[idx];
             if let Header::Extension { target, binders: eb, .. } = self.header(ext)? {
-                let target_ty = self.subst(*target, ext, ext_args);
+                let target_ty = crate::types::traits::concrete_ext_target(self.s, self.stages, ext, *target, eb, ext_args)
+                    .unwrap_or_else(|| self.subst(*target, ext, ext_args));
                 env.bind(self.s.common.self_type, CtValue::Type(target_ty));
                 for (i, &b) in eb.iter().enumerate() {
                     if let Some(v) = ext_args.get(i) {
@@ -2954,7 +2955,8 @@ impl<'a> Checker<'a> {
         if let Some(idx) = inst_idx {
             let (_, ext, ref ext_args) = self.instances[idx];
             if let Header::Extension { target, binders: eb, .. } = self.header(ext)? {
-                let target_ty = self.subst(*target, ext, ext_args);
+                let target_ty = crate::types::traits::concrete_ext_target(self.s, self.stages, ext, *target, eb, ext_args)
+                    .unwrap_or_else(|| self.subst(*target, ext, ext_args));
                 env.bind(self.s.common.self_type, CtValue::Type(target_ty));
                 for (i, &b) in eb.iter().enumerate() {
                     if let Some(v) = ext_args.get(i) {
@@ -3382,7 +3384,8 @@ impl<'a> Checker<'a> {
         if let Some(idx) = inst_idx {
             let (_, ext, ref ext_args) = self.instances[idx];
             if let Header::Extension { target, binders: eb, .. } = self.header(ext)? {
-                let target_ty = self.subst(*target, ext, ext_args);
+                let target_ty = crate::types::traits::concrete_ext_target(self.s, self.stages, ext, *target, eb, ext_args)
+                    .unwrap_or_else(|| self.subst(*target, ext, ext_args));
                 env.bind(self.s.common.self_type, CtValue::Type(target_ty));
                 for (i, &b) in eb.iter().enumerate() {
                     if let Some(v) = ext_args.get(i) {

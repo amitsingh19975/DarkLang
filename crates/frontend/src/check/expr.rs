@@ -332,6 +332,17 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        if let Type::Dependent { owner, node } = *self.s.types.get(*target)
+            && owner == ext
+        {
+            let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+            match crate::types::traits::ext_dependent_binder_type(&mut folder, ext, node, id) {
+                Ok(Some(t)) => return Ok(Some(t)),
+                Ok(None) => {}
+                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(_) => {}
+            }
+        }
         Ok(Some(type_ty))
     }
 

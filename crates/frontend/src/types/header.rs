@@ -999,12 +999,24 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 target_env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index: k as u16 })));
             }
             f.binders = Some((e, names.clone()));
+            let saved_problems = f.problems.len();
             let folded = f.ty(if names.is_empty() { &env } else { &target_env }, target);
             let (_, binders) = f.binders.take().expect("binders");
             let target = match folded {
                 Ok(t) => t,
                 Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
-                Err(_) => f.s.types.error(),
+                Err(_) => {
+                    // Level 2 & 3: if `target` is a call to a type function with `@extractor(...)`
+                    // or a built-in primitive type constructor (`Simd`, `SInt`, `UInt`, `Float`, `Mask`),
+                    // keep it as `Type::Dependent { owner: e, node: target }` so extension matching
+                    // invokes its extractor against candidate concrete types.
+                    if super::traits::is_extractable_type_fn_call(f, env.file, target)? {
+                        f.problems.truncate(saved_problems);
+                        f.s.types.intern(Type::Dependent { owner: e, node: target })
+                    } else {
+                        f.s.types.error()
+                    }
+                }
             };
             let where_ = tree.child(n, 2);
             let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
@@ -6567,7 +6579,8 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         match f.header(x)? {
             Header::Extension { target, binders, .. } => {
                 let target_ty = *target;
-                let concrete_target = concrete(target_ty);
+                let concrete_target = super::traits::concrete_ext_target(s, f.stages, x, target_ty, binders, &of.ext)
+                    .unwrap_or_else(|| concrete(target_ty));
                 extension_env(f, &mut env, x, target_ty, binders);
                 // Recover declared const-parameter types from a nominal target (e.g. `TensorView($T, $Dims: []isize)`).
                 let nominal_param_tys: Option<(EntityId, Box<[CtValue]>, Vec<TypeId>)> =

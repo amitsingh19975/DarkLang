@@ -3374,8 +3374,22 @@ impl<'a> FnCx<'a> {
         {
             let has_self = h.params.first().is_some_and(|p| p.name == self.s.common.self_);
             let mut binds: SmallVec<[Option<CtValue>; 2]> = SmallVec::from_elem(None, eb.len());
+            let try_match_target = |this: &Self, cand: TypeId, binds: &mut SmallVec<[Option<CtValue>; 2]>| {
+                if matches!(this.s.types.get(*target), Type::Dependent { owner, .. } if *owner == x) {
+                    let mut folder = crate::comptime::fold::Folder::new(this.s, this.stages);
+                    if let Ok(Some(matched)) =
+                        crate::types::traits::match_extension_target(&mut folder, x, *target, cand, eb)
+                    {
+                        for (slot, v) in binds.iter_mut().zip(matched.into_iter()) {
+                            *slot = Some(v);
+                        }
+                    }
+                } else {
+                    crate::types::subst::unify(this.s, *target, cand, x, binds);
+                }
+            };
             if has_self && let Some(r) = args.first().and_then(|a| self.arg_ty(a)) {
-                crate::types::subst::unify(self.s, *target, r, x, &mut binds);
+                try_match_target(self, r, &mut binds);
             }
             // Static generic extension call (`u8x16.splat(x)`, `Mask(16).prefix(n)`, `NonZero(u32).holds(x)`):
             // fold the explicit static receiver type before falling back to params / return type.
@@ -3387,7 +3401,7 @@ impl<'a> FnCx<'a> {
                 let base = self.tree.child(self.tree.child(at, 0), 0);
                 if let Ok(CtValue::Type(static_ty)) = self.fold_value(base) {
                     let static_ty = self.concrete(static_ty);
-                    crate::types::subst::unify(self.s, *target, static_ty, x, &mut binds);
+                    try_match_target(self, static_ty, &mut binds);
                 }
             }
             // Static generic extension methods (`Box.empty()`, `Box.of(42)`):
@@ -3405,7 +3419,7 @@ impl<'a> FnCx<'a> {
                     crate::types::subst::unify(self.s, res_pat, res_actual, x, &mut binds);
                 }
                 if binds.iter().any(Option::is_none) {
-                    crate::types::subst::unify(self.s, *target, res_actual, x, &mut binds);
+                    try_match_target(self, res_actual, &mut binds);
                 }
             }
             match binds.into_iter().collect::<Option<Box<[CtValue]>>>() {

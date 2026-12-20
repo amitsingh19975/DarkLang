@@ -338,3 +338,84 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_main(src).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn extend_type_function_specialization_and_extractors() {
+    let src = r#"
+use std.core.simd.{ Simd, SimdLanes }
+use std.core.option.{ Option }
+
+// Level 1: Structural type-function specialization
+Pair :: struct($A: type, $B: type) { a: A, b: B }
+SamePair :: fn($T: type) -> type = Pair(T, T)
+
+extend SamePair($T) {
+    bothEqual :: fn(self) -> bool where PartialEq(T) = self.a == self.b
+}
+
+// Level 2: Stdlib `@extractor`-backed type functions (`Simd`, `SInt`)
+extend Simd($T, .fixed($D)) {
+    laneCount :: fn(self) -> usize = D.to(usize)
+    firstLane :: fn(self) -> T = self.get(0)
+}
+
+extend Simd(f32, .fixed(4)) {
+    f32x4Tag :: fn(self) -> i64 = 324
+}
+
+extend SInt($Bits) {
+    signedBits :: fn(self) -> usize = Bits
+}
+
+// Level 3: User-defined `@extractor(...)` on a branching type function
+matchScalarKind :: fn($V: type) -> Option((usize, bool)) {
+    #if Integer(V) && V.Info.lanes == 1 && !V.Info.flags.scalable {
+        return .some((V.Info.bits, V.Info.flags.signed))
+    } else {
+        return .none
+    }
+}
+
+@extractor(matchScalarKind)
+ScalarInt :: fn($Bits: usize, $Signed: bool) -> type {
+    if Signed {
+        return SInt(Bits)
+    } else {
+        return UInt(Bits)
+    }
+}
+
+extend ScalarInt($Bits, false) {
+    unsignedTag :: fn(self) -> usize = Bits + 1000
+}
+
+extend ScalarInt($Bits, $Signed) {
+    scalarBits :: fn(self) -> usize = Bits
+}
+
+main :: fn() -> i64 {
+    p := Pair(i32, i32).{ a = 7, b = 7 }
+    if !p.bothEqual() { return 1 }
+
+    v: f32x4 = [1.5, 2.5, 3.5, 4.5]
+    if v.laneCount() != 4 { return 2 }
+    if v.firstLane() != 1.5 { return 3 }
+    if v.f32x4Tag() != 324 { return 4 }
+
+    iv: i32x2 = [10, 20]
+    if iv.laneCount() != 2 { return 5 }
+    if iv.firstLane() != 10 { return 6 }
+
+    x: i16 = 5
+    if x.signedBits() != 16 { return 7 }
+
+    u: u32 = 99
+    if u.unsignedTag() != 1032 { return 8 }
+    if u.scalarBits() != 32 { return 9 }
+    if x.scalarBits() != 16 { return 10 }
+
+    return 0
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(0));
+}

@@ -1423,17 +1423,21 @@ impl<'a> Checker<'a> {
                     continue;
                 }
                 let Header::Extension { target, binders, where_, .. } = self.header(*ext)? else { continue };
+                let target_ty = *target;
+                let binders_vec = binders.clone();
+                let w_opt = *where_;
+                let has_binders = !binders_vec.is_empty();
                 // the target against the type: its binders get the type's parts (`Pair($T)` and `Pair(u8)`: `T = u8`)
-                let mut binds: SmallVec<[Option<CtValue>; 4]> = SmallVec::from_elem(None, binders.len());
-                if !crate::types::subst::unify(s, *target, ty, *ext, &mut binds) {
-                    continue;
-                }
-                let Some(args) = binds.into_iter().collect::<Option<SmallVec<[CtValue; 2]>>>() else {
-                    continue;
+                let args = {
+                    let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                    match crate::types::traits::match_extension_target(&mut folder, *ext, target_ty, ty, &binders_vec) {
+                        Ok(Some(a)) => a,
+                        Ok(None) => continue,
+                        Err(crate::comptime::fold::Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                        Err(_) => continue,
+                    }
                 };
                 // its `where`, with them (`extend $T where Integer(T)` or `extend $T where IndexedIterator(T)`)
-                let w_opt = *where_;
-                let has_binders = !binders.is_empty();
                 if let Some(w) = w_opt {
                     let concrete_ty = !self.is_open(ty);
                     let cached_where = if concrete_ty {

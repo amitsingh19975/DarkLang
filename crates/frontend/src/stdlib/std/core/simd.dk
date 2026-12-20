@@ -59,11 +59,21 @@ makeSimdRaw :: fn($Elem: type, $lanes: usize, $scalable: bool) -> type {
     }
 }
 
+@private(file)
+matchSimd :: fn($V: type) -> Option((type, SimdLanes)) {
+    #if (Integer(V) || Floating(V) || MaskType(V)) && (V.Info.lanes > 1 || V.Info.flags.scalable) {
+        return .some((SimdElem(V), simdLanes(V)))
+    } else {
+        return .none
+    }
+}
+
 /// Builds a SIMD vector (or mask) type with scalar element type `Elem` and lane specification `lanes`.
 ///
 /// Defaults to `SimdLanes.auto` (scalable 128-bit base: `Simd(u8)` = `u8x[16]`, `Simd(f32)` = `f32x[4]`).
 /// Use `.fixed(N)` for exact-width `Sized` vectors (`Simd(u8, .fixed(16)) == u8x16`), or
 /// `.scalable(min)` for explicit scalable base widths (`Simd(u16, .scalable(16))`).
+@extractor(matchSimd)
 Simd :: fn($Elem: type, $lanes: SimdLanes = .auto) -> type {
     match lanes {
         .auto => {

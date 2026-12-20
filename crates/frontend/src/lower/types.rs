@@ -1204,7 +1204,9 @@ impl<'a> FnCx<'a> {
         if let Some(ext) = self.ext
             && let Some(Header::Extension { target, binders, .. }) = self.s.entities.header(ext)
         {
-            env.bind(self.s.common.self_type, CtValue::Type(self.concrete(*target)));
+            let self_ty = crate::types::traits::concrete_ext_target(self.s, self.stages, ext, *target, binders, &self.inst.ext)
+                .unwrap_or_else(|| self.concrete(*target));
+            env.bind(self.s.common.self_type, CtValue::Type(self_ty));
             for (i, &bname) in binders.iter().enumerate() {
                 if let Some(v) = self.inst.ext.get(i) {
                     env.bind(bname, v.clone());

@@ -917,11 +917,9 @@ fn matching_extensions<'a>(
             if tr.is_some() && traits.is_empty() && h.explicit {
                 continue;
             }
-            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
+            let Some(args) = match_extension_target(f, *ext, target, ty, &binders)? else {
                 continue;
-            }
-            let Some(args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else { continue };
+            };
             if let Some(tr_id) = tr
                 && !traits.is_empty()
             {
@@ -1032,11 +1030,13 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
                 let target = *target;
                 let binders = binders.clone();
                 let where_ = *where_;
-                let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-                if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
+                let Some(args) = (match match_extension_target(f, *ext, target, ty, &binders) {
+                    Ok(a) => a.map(|v| v.to_vec()),
+                    Err(_) if name.is_none() => continue,
+                    Err(stop) => return Err(stop),
+                }) else {
                     continue;
-                }
-                let Some(args) = binds.into_iter().collect::<Option<Vec<CtValue>>>() else { continue };
+                };
                 if let Some(w) = where_ {
                     match extension_where_holds(f, from, *ext, ty, &binders, &args, w) {
                         Ok(true) => {}
@@ -1613,11 +1613,7 @@ pub fn view_coercions_of(
             if matched_view_targets.is_empty() {
                 continue;
             }
-            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
-                continue;
-            }
-            let Some(ext_args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else {
+            let Some(ext_args) = match_extension_target(f, *ext, target, ty, &binders)? else {
                 continue;
             };
             if let Some(w) = where_
@@ -1806,11 +1802,7 @@ pub fn deref_step_of(
             if !ext_has_deref {
                 continue;
             }
-            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
-                continue;
-            }
-            let Some(ext_args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else {
+            let Some(ext_args) = match_extension_target(f, *ext, target, ty, &binders)? else {
                 continue;
             };
             if let Some(w) = where_
@@ -2455,11 +2447,7 @@ fn has_explicit_conformance(
             if matching_traits.is_empty() {
                 continue;
             }
-            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if !crate::types::subst::unify(s, target, t, *ext, &mut binds) {
-                continue;
-            }
-            let Some(ext_args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else {
+            let Some(ext_args) = match_extension_target(f, *ext, target, t, &binders)? else {
                 continue;
             };
             if let Some(w) = where_
@@ -3039,11 +3027,12 @@ pub fn member_source(
                 continue;
             }
             let Header::Extension { target, binders, .. } = f.header(*ext)? else { continue };
-            if matches!(s.types.get(*target), Type::Param { .. }) {
+            let target = *target;
+            let binders = binders.clone();
+            if matches!(s.types.get(target), Type::Param { .. }) {
                 continue;
             }
-            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if crate::types::subst::unify(s, *target, t, *ext, &mut binds) {
+            if match_extension_target(f, *ext, target, t, &binders)?.is_some() {
                 return Ok(2);
             }
         }
@@ -3117,11 +3106,7 @@ fn auto_explicit_conformance(
             if !mentions_tr {
                 continue;
             }
-            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if !crate::types::subst::unify(s, target, t, *ext, &mut binds) {
-                continue;
-            }
-            let Some(ext_args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else {
+            let Some(ext_args) = match_extension_target(f, *ext, target, t, &binders)? else {
                 continue;
             };
             // Only treat nominal-targeted extensions (`extend Foo($T): Send`) as disabling auto-derivation.
@@ -4676,4 +4661,402 @@ pub fn dyn_container_info(
     }
 
     Ok(info)
+}
+
+// MARK: Type-Function Extractors for `extend F($A, $B)`
+
+/// Resolves `@extractor(fnName)` on a type function entity `f_ent`, if present.
+fn extractor_of(
+    s: &crate::session::Session,
+    stages: &crate::units::Stages,
+    f_ent: EntityId,
+) -> Result<Option<EntityId>, Stop> {
+    let ent = s.entities.get(f_ent);
+    if !matches!(ent.kind, EntityKind::Function(_)) {
+        return Ok(None);
+    }
+    let tree = s.sources.tree(ent.file);
+    let tokens = s.sources.lexed(ent.file);
+    let attrs = tree.child(ent.node, 0);
+    let Some(Some(attr_args)) = tree.attr(tokens, attrs, s.common.extractor) else {
+        return Ok(None);
+    };
+    let arg = if tree.kind(attr_args) == K::Name {
+        attr_args
+    } else {
+        let Some(first) = tree.nodes(attr_args).next() else {
+            return Ok(None);
+        };
+        first
+    };
+    if tree.kind(arg) != K::Name {
+        return Ok(None);
+    }
+    let Some(tok) = tree.token(arg) else {
+        return Ok(None);
+    };
+    let id = tokens.get_identifier(tok);
+    match crate::names::scope::lookup(&s.sources, &s.entities, ent.file, id) {
+        crate::names::scope::Lookup::Found(ids) => {
+            Ok(ids.into_iter().find(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_))))
+        }
+        crate::names::scope::Lookup::Wait(file) => {
+            Err(Stop::Wait(stages.key(crate::units::UnitId::File(file), crate::units::FileStage::Declared)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Resolves the callee of a `K::Call` type-function pattern (`Simd($T, $D)`, `m.MyType($T)`) to its `EntityId`.
+fn resolve_type_fn_callee(
+    f: &mut Folder<'_>,
+    file: crate::ids::FileId,
+    call_node: NodeId,
+) -> Result<Option<EntityId>, Stop> {
+    let tree = f.tree(file);
+    if tree.kind(call_node) != K::Call {
+        return Ok(None);
+    }
+    let callee = tree.child(call_node, 0);
+    let tokens = f.tokens(file);
+    match tree.kind(callee) {
+        K::Name => {
+            let Some(tok) = tree.token(callee) else { return Ok(None) };
+            let id = tokens.get_identifier(tok);
+            match crate::names::scope::lookup(&f.s.sources, &f.s.entities, file, id) {
+                crate::names::scope::Lookup::Found(ids) => {
+                    Ok(ids.into_iter().find(|&e| matches!(f.s.entities.get(e).kind, EntityKind::Function(_))))
+                }
+                crate::names::scope::Lookup::Wait(wf) => {
+                    Err(Stop::Wait(f.stages.key(crate::units::UnitId::File(wf), crate::units::FileStage::Declared)))
+                }
+                _ => Ok(None),
+            }
+        }
+        K::Member => {
+            let base = tree.child(callee, 0);
+            let field = tree.child(callee, 1);
+            let Some(ftok) = tree.token(field) else { return Ok(None) };
+            let fname = tokens.get_identifier(ftok);
+            let saved = f.silent;
+            f.silent = true;
+            let base_val = f.fold(&Env::new(file), base);
+            f.silent = saved;
+            match base_val {
+                Ok(CtValue::Module(mfile)) => {
+                    match crate::names::scope::lookup(&f.s.sources, &f.s.entities, mfile, fname) {
+                        crate::names::scope::Lookup::Found(ids) => {
+                            Ok(ids.into_iter().find(|&e| matches!(f.s.entities.get(e).kind, EntityKind::Function(_))))
+                        }
+                        crate::names::scope::Lookup::Wait(wf) => {
+                            Err(Stop::Wait(f.stages.key(crate::units::UnitId::File(wf), crate::units::FileStage::Declared)))
+                        }
+                        _ => Ok(None),
+                    }
+                }
+                Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+                _ => Ok(None),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Returns `true` when `call_node` is a call to a type function that has an `@extractor(...)`.
+pub fn is_extractable_type_fn_call(
+    f: &mut Folder<'_>,
+    file: crate::ids::FileId,
+    call_node: NodeId,
+) -> Result<bool, Stop> {
+    let Some(callee_ent) = resolve_type_fn_callee(f, file, call_node)? else {
+        return Ok(false);
+    };
+    Ok(extractor_of(f.s, f.stages, callee_ent)?.is_some())
+}
+
+/// Recursively matches one pattern node (`$T`, `_`, `.fixed($D)`, `f32`, `4`) against an extracted `CtValue`.
+fn match_ct_pattern(
+    f: &mut Folder<'_>,
+    file: crate::ids::FileId,
+    pat: NodeId,
+    val: &CtValue,
+    expected_ty: Option<TypeId>,
+    binders: &[IdentifierId],
+    binds: &mut [Option<CtValue>],
+) -> Result<bool, Stop> {
+    let tree = f.tree(file);
+    let tokens = f.tokens(file);
+    match tree.kind(pat) {
+        K::Paren => match_ct_pattern(f, file, tree.child(pat, 0), val, expected_ty, binders, binds),
+        K::Binder | K::BakeBinder => {
+            let name_node = tree.child(pat, 0);
+            let Some(tok) = tree.token(name_node) else { return Ok(false) };
+            let name = tokens.get_identifier(tok);
+            let Some(idx) = binders.iter().position(|&b| b == name) else { return Ok(false) };
+            match &binds[idx] {
+                None => {
+                    binds[idx] = Some(val.clone());
+                    Ok(true)
+                }
+                Some(prev) => Ok(prev == val),
+            }
+        }
+        K::Name if tree.token(pat).is_some_and(|tok| tokens.get_identifier(tok) == f.s.common.wildcard) => {
+            Ok(true)
+        }
+        K::ImplicitMember => {
+            let Some(tok) = tree.tokens(pat).find(|&t| matches!(tokens.get_kind(t), crate::syntax::Tok::Identifier | crate::syntax::Tok::RawIdentifier)) else {
+                return Ok(false);
+            };
+            let vname = tokens.get_identifier(tok);
+            match val {
+                CtValue::Variant { ty, index } => Ok(variant_matches_name(f.s, *ty, *index, vname)),
+                CtValue::VariantOf { ty, index, payload } if payload.is_empty() => {
+                    Ok(variant_matches_name(f.s, *ty, *index, vname))
+                }
+                _ => Ok(false),
+            }
+        }
+        K::Call if tree.kind(tree.child(pat, 0)) == K::ImplicitMember => {
+            let CtValue::VariantOf { ty, index, payload } = val else { return Ok(false) };
+            let callee = tree.child(pat, 0);
+            let Some(tok) = tree.tokens(callee).find(|&t| matches!(tokens.get_kind(t), crate::syntax::Tok::Identifier | crate::syntax::Tok::RawIdentifier)) else {
+                return Ok(false);
+            };
+            let vname = tokens.get_identifier(tok);
+            if !variant_matches_name(f.s, *ty, *index, vname) {
+                return Ok(false);
+            }
+            let sub_pats: smallvec::SmallVec<[NodeId; 4]> = tree.nodes(pat).skip(1).collect();
+            if sub_pats.len() != payload.len() {
+                return Ok(false);
+            }
+            let payload_tys = variant_payload_types(f.s, expected_ty, *ty, *index);
+            for (i, (&sp, pv)) in sub_pats.iter().zip(payload.iter()).enumerate() {
+                let pty = payload_tys.as_ref().and_then(|ts| ts.get(i).copied());
+                if !match_ct_pattern(f, file, sp, pv, pty, binders, binds)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => {
+            // Concrete value or type expression (`f32`, `4`, `true`, `Vec(f32, 4)`): fold and compare.
+            let mut env = Env::new(file);
+            for (&bname, bval) in binders.iter().zip(binds.iter()) {
+                if let Some(v) = bval {
+                    env.bind(bname, v.clone());
+                }
+            }
+            let saved = f.silent;
+            f.silent = true;
+            let folded = f.fold_expected(&env, pat, expected_ty);
+            f.silent = saved;
+            match folded {
+                Ok(expected_val) => Ok(&expected_val == val),
+                Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+                Err(_) => Ok(false),
+            }
+        }
+    }
+}
+
+fn variant_matches_name(s: &crate::session::Session, enum_ent: EntityId, index: u32, want: IdentifierId) -> bool {
+    if let Some(Header::Enum(eh)) = s.entities.header(enum_ent)
+        && let Some(v) = eh.variants.get(index as usize)
+    {
+        return v.name == want;
+    }
+    false
+}
+
+fn variant_payload_types(
+    s: &crate::session::Session,
+    expected_ty: Option<TypeId>,
+    enum_ent: EntityId,
+    index: u32,
+) -> Option<Vec<TypeId>> {
+    let Some(Header::Enum(eh)) = s.entities.header(enum_ent) else { return None };
+    let v = eh.variants.get(index as usize)?;
+    if let Some(ty) = expected_ty
+        && let Type::Nominal { entity, args } = s.types.get(ty).clone()
+        && entity == enum_ent
+    {
+        return Some(v.payload.iter().map(|&pt| crate::types::subst::subst(s, pt, entity, &args)).collect());
+    }
+    Some(v.payload.clone())
+}
+
+/// Matches an extension's `target` against concrete type `ty`, returning its bound `ext_args` on match.
+///
+/// Handles both structural unification (`Vec($T, $D)`, `Pair($T, $T)`) and `@extractor(fn)` type functions.
+pub fn match_extension_target(
+    f: &mut Folder<'_>,
+    ext: EntityId,
+    target: TypeId,
+    ty: TypeId,
+    binders: &[IdentifierId],
+) -> Result<Option<smallvec::SmallVec<[CtValue; 2]>>, Stop> {
+    let s = f.s;
+    if let Type::Dependent { owner, node } = *s.types.get(target)
+        && owner == ext
+    {
+        if s.types.is_open(ty) || ty == s.types.error() || ty == s.types.deferred() {
+            return Ok(None);
+        }
+        let ext_file = s.entities.get(ext).file;
+        let tree = s.sources.tree(ext_file);
+        if tree.kind(node) != K::Call {
+            return Ok(None);
+        }
+        let pat_args: smallvec::SmallVec<[NodeId; 4]> = tree.nodes(node).skip(1).collect();
+        let Some(callee_ent) = resolve_type_fn_callee(f, ext_file, node)? else {
+            return Ok(None);
+        };
+        let Some(ext_fn) = extractor_of(s, f.stages, callee_ent)? else {
+            return Ok(None);
+        };
+        let saved_silent = f.silent;
+        f.silent = true;
+        let applied = f.apply(&Env::new(ext_file), node, ext_fn, &[CtValue::Type(ty)]);
+        f.silent = saved_silent;
+        let res = match applied {
+            Ok(v) => v,
+            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+            Err(_) => return Ok(None),
+        };
+        // `Option`: `.some(val)` is `VariantOf { payload: [val], .. }`; `.none` is `Variant` or empty payload.
+        let inner = match &res {
+            CtValue::VariantOf { payload, .. } if payload.len() == 1 => &payload[0],
+            _ => return Ok(None),
+        };
+        let mut extracted = smallvec::SmallVec::<[CtValue; 4]>::new();
+        if pat_args.len() == 1 {
+            if let CtValue::Tuple(elems) = inner
+                && !elems.is_empty()
+            {
+                // Allow matching a prefix of args (e.g. `SInt($Bits)` when extractor returns `(bits, lanes, scalable)`).
+                extracted.push(elems[0].clone());
+            } else {
+                extracted.push(inner.clone());
+            }
+        } else if let CtValue::Tuple(elems) = inner {
+            if elems.len() < pat_args.len() {
+                return Ok(None);
+            }
+            extracted.extend(elems[..pat_args.len()].iter().cloned());
+        } else {
+            return Ok(None);
+        }
+        let param_tys: smallvec::SmallVec<[Option<TypeId>; 4]> = match s.entities.header(callee_ent) {
+            Some(Header::Function(fh)) => fh.params.iter().map(|p| Some(p.ty)).collect(),
+            _ => smallvec::SmallVec::new(),
+        };
+        let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
+        for (i, (&pat, val)) in pat_args.iter().zip(extracted.iter()).enumerate() {
+            let pty = param_tys.get(i).copied().flatten();
+            if !match_ct_pattern(f, ext_file, pat, val, pty, binders, &mut binds)? {
+                return Ok(None);
+            }
+        }
+        return Ok(binds.into_iter().collect());
+    }
+    let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
+    if !crate::types::subst::unify(s, target, ty, ext, &mut binds) {
+        return Ok(None);
+    }
+    Ok(binds.into_iter().collect())
+}
+
+/// Returns the declared type of binder `want` inside a `Type::Dependent` extension target
+/// (e.g. `D` in `extend Simd($T, .fixed($D))` -> `u30`, `Bits` in `extend SInt($Bits)` -> `usize`).
+pub fn ext_dependent_binder_type(
+    f: &mut Folder<'_>,
+    ext: EntityId,
+    node: NodeId,
+    want: IdentifierId,
+) -> Result<Option<TypeId>, Stop> {
+    fn find_in_pat(
+        s: &crate::session::Session,
+        file: crate::ids::FileId,
+        pat: NodeId,
+        expected_ty: Option<TypeId>,
+        want: IdentifierId,
+    ) -> Option<TypeId> {
+        let tree = s.sources.tree(file);
+        let tokens = s.sources.lexed(file);
+        match tree.kind(pat) {
+            K::Paren => find_in_pat(s, file, tree.child(pat, 0), expected_ty, want),
+            K::Binder | K::BakeBinder => {
+                let name_node = tree.child(pat, 0);
+                let tok = tree.token(name_node)?;
+                if tokens.get_identifier(tok) == want {
+                    expected_ty
+                } else {
+                    None
+                }
+            }
+            K::Call if tree.kind(tree.child(pat, 0)) == K::ImplicitMember => {
+                let callee = tree.child(pat, 0);
+                let tok = tree.tokens(callee).find(|&t| matches!(tokens.get_kind(t), crate::syntax::Tok::Identifier | crate::syntax::Tok::RawIdentifier))?;
+                let vname = tokens.get_identifier(tok);
+                let enum_ty = expected_ty?;
+                let Type::Nominal { entity, args } = s.types.get(enum_ty).clone() else { return None };
+                let Some(Header::Enum(eh)) = s.entities.header(entity) else { return None };
+                let v = eh.variants.iter().find(|v| v.name == vname)?;
+                for (i, sp) in tree.nodes(pat).skip(1).enumerate() {
+                    let pty = v.payload.get(i).map(|&pt| crate::types::subst::subst(s, pt, entity, &args));
+                    if let Some(found) = find_in_pat(s, file, sp, pty, want) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    let ext_file = f.s.entities.get(ext).file;
+    let tree = f.s.sources.tree(ext_file);
+    if tree.kind(node) != K::Call {
+        return Ok(None);
+    }
+    let Some(callee_ent) = resolve_type_fn_callee(f, ext_file, node)? else {
+        return Ok(None);
+    };
+    let Header::Function(fh) = f.header(callee_ent)? else {
+        return Ok(None);
+    };
+    for (i, pat) in tree.nodes(node).skip(1).enumerate() {
+        let pty = fh.params.get(i).map(|p| p.ty);
+        if let Some(found) = find_in_pat(f.s, ext_file, pat, pty, want) {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Evaluates an extension's concrete `Self` target type given bound `ext_args`
+/// (handles both structural `subst` and `Type::Dependent` type-function targets like `Simd($T, .fixed($D))`).
+pub fn concrete_ext_target(
+    s: &crate::session::Session,
+    stages: &crate::units::Stages,
+    ext: EntityId,
+    target: TypeId,
+    binders: &[IdentifierId],
+    ext_args: &[CtValue],
+) -> Option<TypeId> {
+    if let Type::Dependent { owner, node } = *s.types.get(target)
+        && owner == ext
+    {
+        let ext_file = s.entities.get(ext).file;
+        let mut env = Env::new(ext_file);
+        for (&b, a) in binders.iter().zip(ext_args.iter()) {
+            env.bind(b, a.clone());
+        }
+        let mut folder = Folder::new(s, stages);
+        folder.silent = true;
+        return folder.ty(&env, node).ok();
+    }
+    Some(crate::types::subst::subst(s, target, ext, ext_args))
 }
