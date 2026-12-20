@@ -397,6 +397,9 @@ impl Naming<'_, '_> {
 
     /// Puts `held` into the local slots among `into`.
     fn put(f: &mut Function<'_, '_>, into: &Names, held: &Held, view: bool) -> bool {
+        if into.is_empty() || held.is_empty() {
+            return false;
+        }
         let mut changed = false;
         for name in into {
             let Root::Made(slot) = name.root else {
@@ -436,18 +439,34 @@ impl Naming<'_, '_> {
             // what flows into the arguments of the blocks it goes on to
             for next in &d.successors {
                 for (arg, passed) in self.module.block(next.block).args.iter().zip(&next.args) {
-                    let held = Self::of(f, passed.value);
-                    changed |= hold(f.values.entry(*arg).or_default(), held);
+                    if let Some(held) = f.values.get(&passed.value)
+                        && !held.is_empty()
+                    {
+                        let held = held.clone();
+                        changed |= hold(f.values.entry(*arg).or_default(), held);
+                    }
                 }
             }
             let result = d.results.first().map(|r| r.0);
             let held: Held = match self.name(op) {
-                "llvm.alloca" => Held::from([(0, Name::of(Root::Made(op)))]),
+                "llvm.alloca" => {
+                    if let Some(v) = result
+                        && f.values.contains_key(&v)
+                    {
+                        continue;
+                    }
+                    Held::from([(0, Name::of(Root::Made(op)))])
+                }
                 "llvm.mlir.addressof" => match self.threads.attr(op, "global_name") {
                     Some(AttrValue::SymbolRef(path, _)) => match self.threads.resolve(op, path) {
                         // constant data is no allocator: a handle's vtable would otherwise name what the handle is on
                         Some(global) if self.threads.attr(global, "constant").is_some() => continue,
                         Some(global) => {
+                            if let Some(v) = result
+                                && f.values.contains_key(&v)
+                            {
+                                continue;
+                            }
                             let name = self.module.get_ident(self.module.op(global).sym_name).to_owned();
                             Held::from([(0, Name::of(Root::Global(name)))])
                         }
@@ -461,9 +480,17 @@ impl Naming<'_, '_> {
                     match f.objects.places.get(&v) {
                         // the address of a handle of a context is that handle
                         Some(&(object, at)) if at < 32 && base != v => at_start(Self::context(f, Some(object), op, at / 16)),
-                        _ if base != v => at_start(is(&Self::of(f, base)).iter().map(|n| n.then(Step::Field(offset))).collect()),
+                        _ if base != v => {
+                            let Some(bh) = f.values.get(&base).filter(|h| !h.is_empty()) else {
+                                continue;
+                            };
+                            at_start(is(bh).iter().map(|n| n.then(Step::Field(offset))).collect())
+                        }
                         // an index that is not known: somewhere in what the base is
-                        _ => first.map_or_else(Held::new, |b| Self::of(f, b)),
+                        _ => match first.and_then(|b| f.values.get(&b)).filter(|h| !h.is_empty()) {
+                            Some(h) => h.clone(),
+                            None => continue,
+                        },
                     }
                 }
                 "llvm.load" => {
@@ -474,23 +501,50 @@ impl Naming<'_, '_> {
                         Some(&(object, at)) if at < 32 && (self.is_pointer_like(ty) || self.threads.is_handle_ty(ty)) => {
                             at_start(Self::context(f, Some(object), op, at / 16))
                         }
-                        _ => self.load(f, &is(&Self::of(f, pointer)), ty),
+                        _ => {
+                            let Some(ph) = f.values.get(&pointer).filter(|h| !h.is_empty()) else {
+                                continue;
+                            };
+                            self.load(f, &is(ph), ty)
+                        }
                     }
                 }
                 "llvm.store" => {
                     let [value, slot] = d.operands.as_slice() else { continue };
-                    let (held, into) = (Self::of(f, value.value), is(&Self::of(f, slot.value)));
+                    let Some(vh) = f.values.get(&value.value).filter(|h| !h.is_empty()) else {
+                        continue;
+                    };
+                    let Some(sh) = f.values.get(&slot.value).filter(|h| !h.is_empty()) else {
+                        continue;
+                    };
+                    let (held, into) = (vh.clone(), is(sh));
                     changed |= Self::put(f, &into, &held, self.is_view(self.ty(value.value), 0));
                     continue;
                 }
-                "memref.alloca" | "memref.alloc" => Held::from([(0, Name::of(Root::Made(op)))]),
+                "memref.alloca" | "memref.alloc" => {
+                    if let Some(v) = result
+                        && f.values.contains_key(&v)
+                    {
+                        continue;
+                    }
+                    Held::from([(0, Name::of(Root::Made(op)))])
+                }
                 "memref.load" => {
                     let (Some(memory), Some(v)) = (first, result) else { continue };
-                    self.load(f, &is(&Self::of(f, memory)), self.ty(v))
+                    let Some(mh) = f.values.get(&memory).filter(|h| !h.is_empty()) else {
+                        continue;
+                    };
+                    self.load(f, &is(mh), self.ty(v))
                 }
                 "memref.store" => {
                     let [value, memory, ..] = d.operands.as_slice() else { continue };
-                    let (held, into) = (Self::of(f, value.value), is(&Self::of(f, memory.value)));
+                    let Some(vh) = f.values.get(&value.value).filter(|h| !h.is_empty()) else {
+                        continue;
+                    };
+                    let Some(mh) = f.values.get(&memory.value).filter(|h| !h.is_empty()) else {
+                        continue;
+                    };
+                    let (held, into) = (vh.clone(), is(mh));
                     changed |= Self::put(f, &into, &held, self.is_view(self.ty(value.value), 0));
                     continue;
                 }
@@ -498,8 +552,8 @@ impl Naming<'_, '_> {
                 "scf.yield" => {
                     let parent = self.module.region(self.module.block(d.parent).parent).parent;
                     for (&(r, _), u) in self.module.op(parent).results.iter().zip(&d.operands) {
-                        let held = Self::of(f, u.value);
-                        if !held.is_empty() {
+                        if let Some(held) = f.values.get(&u.value).filter(|h| !h.is_empty()) {
+                            let held = held.clone();
                             changed |= hold(f.values.entry(r).or_default(), held);
                         }
                     }
@@ -507,19 +561,30 @@ impl Naming<'_, '_> {
                 }
                 // an address as a number, and arithmetic on it, is still of the same memory
                 "memref.extract_aligned_pointer_as_index" | "llvm.inttoptr" | "llvm.ptrtoint" | "arith.index_cast" | "arith.index_castui" => {
-                    first.map_or_else(Held::new, |v| Self::of(f, v))
+                    match first.and_then(|v| f.values.get(&v)).filter(|h| !h.is_empty()) {
+                        Some(h) => h.clone(),
+                        None => continue,
+                    }
                 }
                 "arith.addi" | "arith.subi" => {
+                    if !d.operands.iter().any(|u| f.values.get(&u.value).is_some_and(|h| !h.is_empty())) {
+                        continue;
+                    }
                     let mut held = Held::new();
                     for u in &d.operands {
-                        hold(&mut held, Self::of(f, u.value));
+                        if let Some(h) = f.values.get(&u.value) {
+                            hold(&mut held, h.iter().cloned());
+                        }
                     }
                     held
                 }
                 // another view of the same memory
                 "builtin.unrealized_conversion_cast" | "llvm.bitcast" | "llvm.addrspacecast" | "memref.cast" | "memref.subview"
                 | "memref.view" | "memref.reinterpret_cast" | "memref.from_ptr" | "memref.as_ptr" | "memref.field"
-                | "memref.assume_alignment" => first.map_or_else(Held::new, |v| Self::of(f, v)),
+                | "memref.assume_alignment" => match first.and_then(|v| f.values.get(&v)).filter(|h| !h.is_empty()) {
+                    Some(h) => h.clone(),
+                    None => continue,
+                },
                 "llvm.intr.memcpy" | "llvm.intr.memmove" => {
                     let [to, from, ..] = d.operands.as_slice() else { continue };
                     let (into, source) = (is(&Self::of(f, to.value)), is(&Self::of(f, from.value)));
@@ -541,20 +606,27 @@ impl Naming<'_, '_> {
                 }
                 // a struct holds what its fields do, each at its offset
                 "struct.make" => {
+                    if !d.operands.iter().any(|u| f.values.get(&u.value).is_some_and(|h| !h.is_empty())) {
+                        continue;
+                    }
                     let fields = result.and_then(|v| self.fields(self.ty(v))).unwrap_or_default();
                     let mut held = Held::new();
                     for (i, u) in d.operands.iter().enumerate() {
-                        let at = fields.get(i).map_or(0, |x| x.0);
-                        hold(&mut held, Self::of(f, u.value).into_iter().map(|(more, n)| (at + more, n)));
+                        if let Some(h) = f.values.get(&u.value) {
+                            let at = fields.get(i).map_or(0, |x| x.0);
+                            hold(&mut held, h.iter().map(|(more, n)| (at + more, n.clone())));
+                        }
                     }
                     held
                 }
                 "struct.extract" => {
                     let Some(whole) = first else { continue };
-                    let held = Self::of(f, whole);
+                    let Some(held) = f.values.get(&whole).filter(|h| !h.is_empty()) else {
+                        continue;
+                    };
                     match self.field_of(op, self.ty(whole)) {
                         // (the two halves of a handle are one name)
-                        _ if self.threads.is_handle_ty(self.ty(whole)) => held,
+                        _ if self.threads.is_handle_ty(self.ty(whole)) => held.clone(),
                         Some((at, ty)) => {
                             let size = self.size(ty).max(1);
                             let mut out: Held = held
@@ -563,7 +635,7 @@ impl Naming<'_, '_> {
                                 .map(|(o, n)| (o - at, n.clone()))
                                 .collect();
                             if out.is_empty() && at > 0 {
-                                for &(o, ref n) in &held {
+                                for &(o, ref n) in held {
                                     if o == 0 && matches!(n.root, Root::Param(_) | Root::Global(_) | Root::Unknown) {
                                         out.insert((0, n.then(Step::Field(at))));
                                     }
@@ -571,14 +643,19 @@ impl Naming<'_, '_> {
                             }
                             out
                         }
-                        None => at_start(any(&held)),
+                        None => at_start(any(held)),
                     }
                 }
                 // where in it is not followed
                 "llvm.extractvalue" | "llvm.insertvalue" => {
+                    if !d.operands.iter().any(|u| f.values.get(&u.value).is_some_and(|h| !h.is_empty())) {
+                        continue;
+                    }
                     let mut names = Names::new();
                     for u in &d.operands {
-                        add(&mut names, &any(&Self::of(f, u.value)));
+                        if let Some(h) = f.values.get(&u.value) {
+                            add(&mut names, &any(h));
+                        }
                     }
                     at_start(names)
                 }
@@ -853,9 +930,10 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
                 if f.objects.incoming == Some(p) {
                     continue;
                 }
+                let pty = naming.ty(p);
                 let mut leaves = Vec::new();
-                naming.leaves(naming.ty(p), 0, 0, &mut leaves);
-                let whole = naming.is_pointer_like(naming.ty(p));
+                naming.leaves(pty, 0, 0, &mut leaves);
+                let whole = naming.is_pointer_like(pty) || threads.is_handle_ty(pty);
                 let held: Held = leaves
                     .into_iter()
                     .map(|(at, _)| (at, if whole { Name::of(Root::Param(i)) } else { Name::of(Root::Param(i)).then(Step::Extract(at)) }))

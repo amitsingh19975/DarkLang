@@ -1,4 +1,6 @@
 use ahash::{AHashMap, AHashSet};
+use dark_lang_adt::bit_vec::BitVector;
+use smallvec::SmallVec;
 
 use crate::parser::{
     ir::{
@@ -37,6 +39,9 @@ pub(super) struct PlaceScan<'a, 'b> {
     /// Where each memory has been given a view, and the memory whose only loans are of that kind.
     pub(super) holding_at: &'b HoldingAt,
     pub(super) stored_only: AHashSet<ValueId>,
+    /// Dense bit-index mapping over `loans.keys()` for fast `BitVector` liveness sets.
+    pub(super) holder_id: AHashMap<ValueId, usize>,
+    pub(super) holder_val: Vec<ValueId>,
 }
 
 /// Which memory a loan's root stands for: `None` for any copy of the context (each assignment of `context` makes one, and
@@ -265,12 +270,36 @@ pub(super) fn check_local_escapes(c: &Checks<'_>, f: OpId, ops: &[OpId], out: &m
 }
 
 impl PlaceScan<'_, '_> {
+    #[inline]
+    fn empty_live(&self) -> BitVector {
+        BitVector::with_size(self.holder_val.len())
+    }
+
+    #[inline]
+    fn live_set(&self, live: &mut BitVector, v: ValueId) {
+        if let Some(&id) = self.holder_id.get(&v) {
+            live.set(id);
+        }
+    }
+
+    #[inline]
+    fn live_clear(&self, live: &mut BitVector, v: ValueId) {
+        if let Some(&id) = self.holder_id.get(&v) {
+            live.reset(id);
+        }
+    }
+
+    #[inline]
+    fn live_has(&self, live: &BitVector, v: ValueId) -> bool {
+        self.holder_id.get(&v).is_some_and(|&id| live.test(id))
+    }
+
     /// What an op that has no regions does to the holders that are live: its results are defined here,
     /// and the holders it uses are live before it.
-    pub(super) fn transfer(&self, op: OpId, live: &mut AHashSet<ValueId>) {
+    pub(super) fn transfer(&self, op: OpId, live: &mut BitVector) {
         let d = self.c.module.op(op);
         for &(r, _) in &d.results {
-            live.remove(&r);
+            self.live_clear(live, r);
         }
         let name = self.c.module.get_string(d.name);
         // freeing memory does not read what it holds: the views in it are not kept alive by that
@@ -309,7 +338,7 @@ impl PlaceScan<'_, '_> {
                 && !dropping
                 && !(drop_glue && held.iter().all(|(_, l)| l.ends_only))
             {
-                live.insert(u.value);
+                self.live_set(live, u.value);
             }
             let memory = place_with(self.loans, self.c.module, self.c.ctx, u.value).0;
             if memory != u.value
@@ -317,16 +346,16 @@ impl PlaceScan<'_, '_> {
                 && !dropping
                 && !(drop_glue && self.loans.get(&memory).is_some_and(|h| h.iter().all(|(_, l)| l.ends_only)))
             {
-                live.insert(memory);
+                self.live_set(live, memory);
             }
         }
         if let Some(slot) = overwritten {
-            live.remove(&slot);
+            self.live_clear(live, slot);
         }
     }
 
     /// Whether `op` takes from, resets or divides memory whose cursor is held by a live child region.
-    fn check_open_regions(&self, op: OpId, live: &AHashSet<ValueId>, found: &mut Vec<rep::Report>) {
+    fn check_open_regions(&self, op: OpId, live: &BitVector, found: &mut Vec<rep::Report>) {
         // a closure run inside a region (`tempScope { .. }`) may not grow what it captured from the scratch memory outside
         for captured in grown_in_region(self.c, op) {
             let scratch = self
@@ -352,19 +381,23 @@ impl PlaceScan<'_, '_> {
     }
 
     /// `op` writes the cursor of the allocator `target` is made of.
-    fn check_taken(&self, op: OpId, target: ValueId, live: &AHashSet<ValueId>, found: &mut Vec<rep::Report>) {
+    fn check_taken(&self, op: OpId, target: ValueId, live: &BitVector, found: &mut Vec<rep::Report>) {
         let c = self.c;
-        let borrowed: Vec<ValueId> = self.loans.get(&target).map_or_else(
-            || vec![place_with(self.loans, c.module, c.ctx, target).0],
+        let borrowed: SmallVec<[ValueId; 4]> = self.loans.get(&target).map_or_else(
+            || {
+                let mut v = SmallVec::new();
+                v.push(place_with(self.loans, c.module, c.ctx, target).0);
+                v
+            },
             |l| l.iter().map(|(_, l)| l.root).collect(),
         );
-        let cursors: Vec<_> = borrowed
+        let cursors: SmallVec<[_; 4]> = borrowed
             .iter()
             .filter_map(|&r| self.tree.cursor_of(memory_of(c, r)))
             .collect();
         for region in &self.tree.child_regions {
             if region.opened == op
-                || !live.contains(&region.slot)
+                || !self.live_has(live, region.slot)
                 || borrowed.contains(&region.slot)
                 || !cursors
                     .iter()
@@ -434,7 +467,7 @@ impl PlaceScan<'_, '_> {
     pub(super) fn ops(
         &self,
         ops: &[OpId],
-        live: &mut AHashSet<ValueId>,
+        live: &mut BitVector,
         mut found: Option<&mut Vec<rep::Report>>,
     ) {
         for (at, &op) in ops.iter().enumerate().rev() {
@@ -455,36 +488,34 @@ impl PlaceScan<'_, '_> {
     pub(super) fn cfg(
         &self,
         blocks: &[BlockId],
-        exit_live: &AHashSet<ValueId>,
+        exit_live: &BitVector,
         found: Option<(&mut Vec<rep::Report>, bool)>,
-    ) -> AHashSet<ValueId> {
+    ) -> BitVector {
         let module = self.c.module;
         let Some(&entry) = blocks.first() else {
-            return AHashSet::new();
+            return self.empty_live();
         };
-        let inside: AHashSet<BlockId> = blocks.iter().copied().collect();
-        let live_out =
-            |b: BlockId, live_in: &AHashMap<BlockId, AHashSet<ValueId>>| -> AHashSet<ValueId> {
-                let tail = module.block_tail(b);
-                let mut live = AHashSet::new();
-                if !tail.is_valid() {
-                    return live;
-                }
-                let d = module.op(tail);
-                if d.successors.is_empty() && is_region_exit(module.get_string(d.name)) {
-                    live.extend(exit_live.iter().copied());
-                }
-                for succ in d.successors.iter().filter(|s| inside.contains(&s.block)) {
-                    if let Some(l) = live_in.get(&succ.block) {
-                        live.extend(l.iter().copied());
-                    }
-                }
-                live
-            };
-        let mut live_in: AHashMap<BlockId, AHashSet<ValueId>> = AHashMap::new();
-        let mut at_entry = AHashSet::new();
         let position: AHashMap<BlockId, usize> =
             blocks.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+        let live_out = |b: BlockId, live_in: &[BitVector]| -> BitVector {
+            let tail = module.block_tail(b);
+            let mut live = self.empty_live();
+            if !tail.is_valid() {
+                return live;
+            }
+            let d = module.op(tail);
+            if d.successors.is_empty() && is_region_exit(module.get_string(d.name)) {
+                live.or_assign(exit_live);
+            }
+            for succ in &d.successors {
+                if let Some(&j) = position.get(&succ.block) {
+                    live.or_assign(&live_in[j]);
+                }
+            }
+            live
+        };
+        let mut live_in: Vec<BitVector> = vec![self.empty_live(); blocks.len()];
+        let mut at_entry = self.empty_live();
         let acyclic = blocks.iter().enumerate().all(|(i, &b)| {
             let tail = module.block_tail(b);
             !tail.is_valid()
@@ -510,10 +541,10 @@ impl PlaceScan<'_, '_> {
                 if b == entry {
                     at_entry = live.clone();
                 }
-                for arg in &module.block(b).args {
-                    live.remove(arg);
+                for &arg in &module.block(b).args {
+                    self.live_clear(&mut live, arg);
                 }
-                live_in.insert(b, live);
+                live_in[i] = live;
             }
             if let Some((found, forward)) = found {
                 let mut all: Vec<rep::Report> = per_block.into_iter().flatten().collect();
@@ -526,18 +557,18 @@ impl PlaceScan<'_, '_> {
         }
         for _ in 0..64 {
             let mut changed = false;
-            for &b in blocks.iter().rev() {
+            for (i, &b) in blocks.iter().enumerate().rev() {
                 let mut live = live_out(b, &live_in);
                 let ops: Vec<OpId> = module.block_ops(b).collect();
                 self.ops(&ops, &mut live, None);
                 if b == entry {
                     at_entry = live.clone();
                 }
-                for arg in &module.block(b).args {
-                    live.remove(arg);
+                for &arg in &module.block(b).args {
+                    self.live_clear(&mut live, arg);
                 }
-                if live_in.get(&b) != Some(&live) {
-                    live_in.insert(b, live);
+                if live_in[i] != live {
+                    live_in[i] = live;
                     changed = true;
                 }
             }
@@ -593,7 +624,7 @@ impl PlaceScan<'_, '_> {
         &self,
         op: OpId,
         later: &[OpId],
-        live: &mut AHashSet<ValueId>,
+        live: &mut BitVector,
         mut found: Option<&mut Vec<rep::Report>>,
     ) {
         let module = self.c.module;
@@ -618,20 +649,27 @@ impl PlaceScan<'_, '_> {
                     args.iter().filter(|a| used.contains(a)).copied().collect();
                 let mut exit = after.clone();
                 let refilled = self.refilled(&blocks);
-                exit.extend(used.iter().filter(|v| !defs.contains(v) && !refilled.contains(v)).copied());
+                for &v in used.iter().filter(|v| !defs.contains(v) && !refilled.contains(v)) {
+                    self.live_set(&mut exit, v);
+                }
                 for (f, t) in &pairs {
-                    if yielded.contains(f) && (after.contains(t) || carriers.contains(t)) {
-                        exit.insert(*f);
+                    if yielded.contains(f) && (self.live_has(&after, *t) || carriers.contains(t)) {
+                        self.live_set(&mut exit, *f);
                     }
                 }
                 let head = self.cfg(&blocks, &exit, found.as_deref_mut().map(|f| (f, false)));
                 let mut before = after.clone();
-                before.extend(head.iter().filter(|v| !args.contains(v)).copied());
+                for id in head.iter_set() {
+                    let v = self.holder_val[id];
+                    if !args.contains(&v) {
+                        before.set(id);
+                    }
+                }
                 for (f, t) in &pairs {
                     if data.operands.iter().any(|u| u.value == *f)
-                        && (after.contains(t) || head.contains(t))
+                        && (self.live_has(&after, *t) || self.live_has(&head, *t))
                     {
-                        before.insert(*f);
+                        self.live_set(&mut before, *f);
                     }
                 }
                 *live = before;
@@ -657,28 +695,35 @@ impl PlaceScan<'_, '_> {
                 let mut through = exit.clone();
                 let mut refilled = self.refilled(&before);
                 refilled.extend(self.refilled(&after));
-                through.extend(used.iter().filter(|v| !defs.contains(v) && !refilled.contains(v)).copied());
+                for &v in used.iter().filter(|v| !defs.contains(v) && !refilled.contains(v)) {
+                    self.live_set(&mut through, v);
+                }
                 let mut a_out = through.clone();
                 for (y, t) in &pairs {
                     if yielded.contains(y) && bargs.contains(t) && used.contains(t) {
-                        a_out.insert(*y);
+                        self.live_set(&mut a_out, *y);
                     }
                 }
                 let mut b_out = through;
                 for (f, t) in &pairs {
                     if cond.contains(f)
-                        && ((aargs.contains(t) && used.contains(t)) || exit.contains(t))
+                        && ((aargs.contains(t) && used.contains(t)) || self.live_has(&exit, *t))
                     {
-                        b_out.insert(*f);
+                        self.live_set(&mut b_out, *f);
                     }
                 }
                 self.cfg(&after, &a_out, found.as_deref_mut().map(|f| (f, false)));
                 let head = self.cfg(&before, &b_out, found.as_deref_mut().map(|f| (f, false)));
                 let mut b = exit;
-                b.extend(head.iter().filter(|v| !bargs.contains(v)).copied());
+                for id in head.iter_set() {
+                    let v = self.holder_val[id];
+                    if !bargs.contains(&v) {
+                        b.set(id);
+                    }
+                }
                 for (f, t) in &pairs {
-                    if data.operands.iter().any(|u| u.value == *f) && head.contains(t) {
-                        b.insert(*f);
+                    if data.operands.iter().any(|u| u.value == *f) && self.live_has(&head, *t) {
+                        self.live_set(&mut b, *f);
                     }
                 }
                 *live = b;
@@ -693,7 +738,7 @@ impl PlaceScan<'_, '_> {
                 for region in 0..data.regions.len() {
                     let blocks = self.region_blocks(op, region);
                     let l = self.cfg(&blocks, &after, found.as_deref_mut().map(|f| (f, false)));
-                    all.extend(l);
+                    all.or_assign(&l);
                 }
                 *live = all;
                 self.transfer(op, live);
@@ -748,10 +793,10 @@ impl PlaceScan<'_, '_> {
     fn check_block_local_closure_escapes(
         &self,
         op: OpId,
-        live: &AHashSet<ValueId>,
+        live: &BitVector,
         found: &mut Vec<rep::Report>,
     ) {
-        if live.is_empty() {
+        if live.none() {
             return;
         }
         let module = self.c.module;
@@ -805,7 +850,8 @@ impl PlaceScan<'_, '_> {
         };
         let func = self.func;
         let all_ops = self.func_ops;
-        for &h in live {
+        for id in live.iter_set() {
+            let h = self.holder_val[id];
             let loans_here: Vec<&Loan> = if let Some(held) = self.holding_at.get(&op).and_then(|m| m.get(&h)) {
                 held.iter().collect()
             } else if !self.stored_only.contains(&h)
@@ -912,7 +958,7 @@ impl PlaceScan<'_, '_> {
         &self,
         op: OpId,
         later: &[OpId],
-        live: &AHashSet<ValueId>,
+        live: &BitVector,
         found: &mut Vec<rep::Report>,
     ) {
         let (c, kinds, loans, parent, origin) =
@@ -1012,7 +1058,7 @@ impl PlaceScan<'_, '_> {
                 .into_iter()
                 .flatten()
                 .filter_map(|g| {
-                    let clashing: Vec<&Loan> = g
+                    let clashing: SmallVec<[&Loan; 4]> = g
                         .loans
                         .iter()
                         .map(|(_, l)| l)
@@ -1031,7 +1077,8 @@ impl PlaceScan<'_, '_> {
                         .is_some_and(|o| clashing.iter().all(|l| o.iter().any(|(_, m)| m == *l)));
                     let exclusive = first.exclusive;
                     let holder = g.holders.iter().copied().find(|&h| {
-                        if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h))
+                        let is_live = self.live_has(live, h);
+                        if !(is_live || d.operands.iter().any(|u| u.value == h))
                             || d.results.iter().any(|(r, _)| *r == h)
                         {
                             return false;
@@ -1077,7 +1124,7 @@ impl PlaceScan<'_, '_> {
                             return false;
                         }
                         let invalidated =
-                            is_call && live.contains(&h) && self.region_changed_for(op, h);
+                            is_call && is_live && self.region_changed_for(op, h);
                         let known = is_call && self.declared_between(op, h, acc.index);
                         if h == acc.value || (known && !invalidated) {
                             return false;

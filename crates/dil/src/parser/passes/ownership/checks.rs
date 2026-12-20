@@ -704,10 +704,15 @@ impl Checks<'_> {
     /// The function a call names, when it is defined here: the path is looked up from the call, so a
     /// name in a nested module is the one of that module.
     pub(in crate::parser::passes) fn callee_op(&self, op: OpId) -> Option<OpId> {
-        match Matchers::new(self.module, self.ctx).attr(op, "callee")? {
-            AttrValue::SymbolRef(path, _) => self.symbols.resolve_from(self.module, op, path),
-            _ => None,
+        if let Some(&cached) = self.callee_cache.borrow().get(&op) {
+            return cached;
         }
+        let resolved = match Matchers::new(self.module, self.ctx).attr(op, "callee") {
+            Some(AttrValue::SymbolRef(path, _)) => self.symbols.resolve_from(self.module, op, path),
+            _ => None,
+        };
+        self.callee_cache.borrow_mut().insert(op, resolved);
+        resolved
     }
 
     /// The modes of the function a call names, when it has any.
@@ -761,17 +766,25 @@ impl Checks<'_> {
     pub(super) fn flow_of(&self, f: OpId, entry: BlockId, sig: &Sig) -> Flow {
         let module = self.module;
         self.compute_pointees(f);
-        // where each value is used, for telling a view that is only read from one that is written
-        let mut uses: AHashMap<ValueId, Vec<(OpId, Option<usize>)>> = AHashMap::new();
-        for op in ops_under(module, f) {
-            let d = module.op(op);
-            for (i, u) in d.operands.iter().enumerate() {
-                uses.entry(u.value).or_default().push((op, Some(i)));
-            }
-            for u in d.successors.iter().flat_map(|s| s.args.iter()) {
-                uses.entry(u.value).or_default().push((op, None));
-            }
-        }
+        let nested = rpo_ops_under(module, f);
+        // where each value is used, built lazily only if an exclusive `memref.field`/window view needs `only_read`
+        let uses_cell: std::cell::OnceCell<AHashMap<ValueId, Vec<(OpId, Option<usize>)>>> =
+            std::cell::OnceCell::new();
+        let get_uses = || {
+            uses_cell.get_or_init(|| {
+                let mut uses: AHashMap<ValueId, Vec<(OpId, Option<usize>)>> = AHashMap::new();
+                for &op in &nested {
+                    let d = module.op(op);
+                    for (i, u) in d.operands.iter().enumerate() {
+                        uses.entry(u.value).or_default().push((op, Some(i)));
+                    }
+                    for u in d.successors.iter().flat_map(|s| s.args.iter()) {
+                        uses.entry(u.value).or_default().push((op, None));
+                    }
+                }
+                uses
+            })
+        };
 
         // what each value is, and where that started
         let mut flow = Flow::default();
@@ -897,30 +910,76 @@ impl Checks<'_> {
             }
             flow.set_loans(*arg, None, held);
         }
-        let nested = rpo_ops_under(module, f);
+        let relevant: Vec<OpId> = nested
+            .iter()
+            .copied()
+            .filter(|&op| {
+                let d = module.op(op);
+                !d.regions.is_empty()
+                    || !d.successors.is_empty()
+                    || matches!(
+                        module.get_string(d.name),
+                        "memref.get_global"
+                            | "memref.from_ptr"
+                            | "memref.alloc"
+                            | "memref.alloca"
+                            | "memref.realloc"
+                            | "bufferization.clone"
+                            | "func.call_indirect"
+                            | "func.call"
+                            | "memref.leak"
+                            | "memref.field"
+                            | "memref.as_ptr"
+                            | "llvm.getelementptr"
+                            | "llvm.bitcast"
+                            | "llvm.addrspacecast"
+                            | "memref.subview"
+                            | "memref.collapse_shape"
+                            | "memref.expand_shape"
+                            | "memref.transpose"
+                            | "memref.reshape"
+                            | "memref.reinterpret_cast"
+                            | "memref.view"
+                            | "memref.assume_alignment"
+                            | "memref.extract_strided_metadata"
+                            | "memref.load"
+                            | "dyn.call"
+                            | "llvm.load"
+                            | "memref.store"
+                            | "memref.cast"
+                            | "struct.make"
+                            | "struct.insert"
+                            | "struct.extract"
+                            | "struct.unpack"
+                            | "llvm.store"
+                    )
+            })
+            .collect();
         while flow.changed {
             flow.changed = false;
             {
-                for &op in &nested {
+                for &op in &relevant {
                     let d = module.op(op);
                     // what a loop is given reaches its body and its results, and what the body yields comes round
-                    for (from, to) in self.region_flow(op) {
-                        if let Some(&k) = flow.kinds.get(&from) {
-                            flow.kind(
-                                to,
-                                k,
-                                PassLoc::Op(op),
-                                rep::Origin::BlockArg {
-                                    from,
-                                    mode: k.label(),
-                                },
-                            );
-                        }
-                        if let Some(l) = flow.leaves.get(&from).cloned() {
-                            flow.set_leaves(to, l);
-                        }
-                        if let Some(l) = flow.loans.get(&from).cloned() {
-                            flow.set_loans(to, Some(from), l);
+                    if !d.regions.is_empty() {
+                        for (from, to) in self.region_flow(op) {
+                            if let Some(&k) = flow.kinds.get(&from) {
+                                flow.kind(
+                                    to,
+                                    k,
+                                    PassLoc::Op(op),
+                                    rep::Origin::BlockArg {
+                                        from,
+                                        mode: k.label(),
+                                    },
+                                );
+                            }
+                            if let Some(l) = flow.leaves.get(&from).cloned() {
+                                flow.set_leaves(to, l);
+                            }
+                            if let Some(l) = flow.loans.get(&from).cloned() {
+                                flow.set_loans(to, Some(from), l);
+                            }
                         }
                     }
                     match module.get_string(d.name) {
@@ -1081,7 +1140,7 @@ impl Checks<'_> {
                                     );
                                     let (root, path) = flow.place(module, self.ctx, r);
                                     let exclusive =
-                                        view == Kind::Exclusive && !self.only_read(r, &uses, 0);
+                                        view == Kind::Exclusive && !self.only_read(r, get_uses(), 0);
                                     flow.set_loans(
                                         r,
                                         Some(u.value),
@@ -1157,7 +1216,7 @@ impl Checks<'_> {
                                     );
                                     let (root, path) = flow.place(module, self.ctx, r);
                                     let exclusive =
-                                        view == Kind::Exclusive && !self.only_read(r, &uses, 0);
+                                        view == Kind::Exclusive && !self.only_read(r, get_uses(), 0);
                                     if view != Kind::Alias {
                                         flow.set_loans(
                                             r,
@@ -1272,7 +1331,12 @@ impl Checks<'_> {
                         "dyn.call" => self.scratch_results(&mut flow, op),
                         "llvm.load" => {
                             if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
-                                let is_view = self.is_view_ty(module.value(r).ty, 0);
+                                let rty = module.value(r).ty;
+                                let is_dyn = self.is_dyn_handle(rty);
+                                if flow.loans.is_empty() && !is_dyn {
+                                    continue;
+                                }
+                                let is_view = is_dyn || self.is_view_ty(rty, 0);
                                 let memory = flow.place(module, self.ctx, u.value).0;
                                 let mut held: Loans = flow
                                     .loans
@@ -1284,7 +1348,7 @@ impl Checks<'_> {
                                     .collect();
                                 // a `Dyn` handle read out of memory nothing here put it in (`context.temp`, from the caller's context):
                                 // it is a view of what that place points at, and the place is what two reads of it have in common
-                                if is_view && held.is_empty() && self.is_dyn_handle(module.value(r).ty) {
+                                if is_dyn && held.is_empty() {
                                     let (root, path) = flow.place(module, self.ctx, u.value);
                                     // (only memory reached through a pointer the context analysis followed: a handle read out of any other
                                     // struct is whatever the struct holds)
@@ -1294,7 +1358,9 @@ impl Checks<'_> {
                                         }
                                     }
                                 }
-                                flow.set_loans(r, None, held);
+                                if !held.is_empty() {
+                                    flow.set_loans(r, None, held);
+                                }
                             }
                         }
                         // a view stored in memory: the memory holds its loan for as long as it lives
@@ -1406,22 +1472,30 @@ impl Checks<'_> {
         }
         let mut at = ty;
         for name in path.split('.') {
-            let Some((_, fields)) = fields_of(self.module, self.ctx, at) else { return false };
-            let Some((_, field)) = fields.iter().find(|(n, _)| n.as_str() == name) else { return false };
-            at = *field;
+            let Some(Type::Struct { fields, .. }) = self.ctx.get_type(at.base()) else {
+                return false;
+            };
+            let Some(field) = fields
+                .iter()
+                .find(|f| self.module.get_string(f.name) == name)
+            else {
+                return false;
+            };
+            at = field.ty;
         }
         matches!(self.ctx.get_type(at.base()), Some(Type::Ptr))
     }
 
     /// Whether `ty` is the layout of a `Dyn(Trait)` handle: `struct<data: !llvm.ptr, vtable: !llvm.ptr>`.
     pub(super) fn is_dyn_handle(&self, ty: TypeId) -> bool {
-        let Some((_, fields)) = fields_of(self.module, self.ctx, ty) else {
+        let Some(Type::Struct { fields, .. }) = self.ctx.get_type(ty.base()) else {
             return false;
         };
-        matches!(fields.as_slice(), [(a, ta), (b, tb)]
-            if a == "data" && b == "vtable"
-                && matches!(self.ctx.get_type(ta.base()), Some(Type::Ptr))
-                && matches!(self.ctx.get_type(tb.base()), Some(Type::Ptr)))
+        matches!(fields.as_slice(), [a, b]
+            if self.module.get_string(a.name) == "data"
+                && self.module.get_string(b.name) == "vtable"
+                && matches!(self.ctx.get_type(a.ty.base()), Some(Type::Ptr))
+                && matches!(self.ctx.get_type(b.ty.base()), Some(Type::Ptr)))
     }
 
     /// Whether a value of `ty` is a view or holds one (a raw pointer is not: nothing is promised of it).
@@ -1430,11 +1504,10 @@ impl Checks<'_> {
             Some(Type::Memref { .. }) => true,
             // a `Dyn(Trait)` handle, `{ data, vtable }`: a view of the object behind `data` (a `Box(Dyn)` owns it, and is not this struct)
             _ if self.is_dyn_handle(ty) => true,
-            _ => {
-                depth < 16
-                    && fields_of(self.module, self.ctx, ty)
-                        .is_some_and(|(_, fields)| fields.iter().any(|(_, t)| self.is_view_ty(*t, depth + 1)))
-            }
+            Some(Type::Struct { fields, .. }) if depth < 16 => fields
+                .iter()
+                .any(|f| self.is_view_ty(f.ty, depth + 1)),
+            _ => false,
         }
     }
 
@@ -1591,31 +1664,47 @@ impl Checks<'_> {
     ) -> Vec<(ValueId, Vec<Loan>)> {
         let module = self.module;
         let d = module.op(op);
-        // what a callee keeps of one argument in another, as its body and what it calls show
-        let keeps = module.get_string(d.name) == "func.call";
-        let pairs: Vec<(usize, usize)> = match module.get_string(d.name) {
-            "llvm.store" => vec![(1, 0)],
-            "func.call" => self.callee_op(op).map_or_else(Vec::new, |f| self.kept(f)),
-            _ => Vec::new(),
+        let name = module.get_string(d.name);
+        // Fast path for `llvm.store`: check if the stored value carries any views before calling `place_with`.
+        let keeps = name == "func.call";
+        let pairs: smallvec::SmallVec<[(usize, usize); 2]> = match name {
+            "llvm.store" => smallvec::smallvec![(1, 0)],
+            "func.call" => {
+                let Some(f) = self.callee_op(op) else {
+                    return Vec::new();
+                };
+                if !self.inferred().keeps.contains_key(&f) {
+                    return Vec::new();
+                }
+                self.kept(f).into_iter().collect()
+            }
+            _ => return Vec::new(),
         };
         let mut found = Vec::new();
         for (into, from) in pairs {
             let (Some(to), Some(u)) = (d.operands.get(into), d.operands.get(from)) else {
                 continue;
             };
-            // a pointer taken from a slot, or handed back by a call, may point at several things: the store is into each of them
-            // (only for an allocator handle, which is what the context holds: any other store is into the memory its pointer names)
-            let own = place_with(loans, module, self.ctx, to.value).0;
-            let memories: Vec<ValueId> = if self.is_dyn_handle(module.value(u.value).ty) {
-                let known = self.roots_of(to.value);
-                if known.len() == 1 && known[0] != own { vec![own] } else { known }
-            } else {
-                vec![own]
-            };
             let brought_all = match loans.get(&u.value) {
                 // (a value handed over in memory: what that memory holds)
                 Some(held) if keeps => held.iter().map(|(_, l)| l.clone()).collect(),
                 _ => self.brought(kinds, loans, u.value),
+            };
+            if brought_all.is_empty() {
+                continue;
+            }
+            // a pointer taken from a slot, or handed back by a call, may point at several things: the store is into each of them
+            // (only for an allocator handle, which is what the context holds: any other store is into the memory its pointer names)
+            let own = place_with(loans, module, self.ctx, to.value).0;
+            let memories: smallvec::SmallVec<[ValueId; 2]> = if self.is_dyn_handle(module.value(u.value).ty) {
+                let known = self.roots_of(to.value);
+                if known.len() == 1 && known[0] != own {
+                    smallvec::smallvec![own]
+                } else {
+                    known.into_iter().collect()
+                }
+            } else {
+                smallvec::smallvec![own]
             };
             for memory in memories {
                 let mut brought = brought_all.clone();
@@ -1742,8 +1831,7 @@ impl Checks<'_> {
                 .position(|a| a == v)
                 .is_some_and(|i| matches!(sig.params.get(i), Some(Some(Mode::Mut | Mode::Borrow))));
             if lent && held.iter().all(|(k, _)| k.starts_with('@')) {
-                start
-                    .holding
+                std::rc::Rc::make_mut(&mut start.holding)
                     .insert(*v, held.iter().map(|(_, l)| l.clone()).collect());
             }
         }
@@ -1809,14 +1897,68 @@ impl Checks<'_> {
         op: OpId,
         kinds: &AHashMap<ValueId, Kind>,
         loans: &AHashMap<ValueId, Loans>,
-    ) -> Vec<Access> {
+    ) -> smallvec::SmallVec<[Access; 2]> {
         let module = self.module;
-        if self.is_unchecked(op) {
-            return Vec::new();
-        }
         let data = module.op(op);
+        if data.operands.is_empty() || self.is_unchecked(op) {
+            return smallvec::SmallVec::new();
+        }
         let name = module.get_string(data.name);
-        let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+        if !matches!(
+            name,
+            "func.call"
+                | "dyn.call"
+                | "memref.load"
+                | "vector.load"
+                | "vector.transfer_read"
+                | "llvm.load"
+                | "vector.store"
+                | "vector.transfer_write"
+                | "llvm.store"
+                | "llvm.intr.memcpy"
+                | "llvm.intr.memmove"
+                | "llvm.intr.memset"
+                | "memref.store"
+                | "memref.copy"
+                | "memref.atomic_rmw"
+                | "memref.generic_atomic_rmw"
+                | "memref.dma_start"
+                | "memref.realloc"
+                | "memref.dealloc"
+                | "memref.field"
+                | "memref.subview"
+                | "memref.collapse_shape"
+                | "memref.expand_shape"
+                | "memref.transpose"
+                | "memref.reshape"
+                | "memref.reinterpret_cast"
+                | "memref.view"
+                | "memref.assume_alignment"
+                | "memref.extract_strided_metadata"
+                | "memref.as_ptr"
+                | "llvm.getelementptr"
+                | "llvm.bitcast"
+                | "llvm.addrspacecast"
+                | "struct.make"
+                | "struct.insert"
+                | "struct.extract"
+                | "struct.unpack"
+                | "scf.for"
+                | "affine.for"
+                | "scf.parallel"
+                | "scf.while"
+                | "scf.yield"
+                | "affine.yield"
+                | "target.yield"
+                | "scf.reduce"
+                | "scf.forall.in_parallel"
+                | "memref.atomic_yield"
+                | "scf.condition"
+                | "func.return"
+        ) {
+            return smallvec::SmallVec::new();
+        }
+        let operands: smallvec::SmallVec<[ValueId; 4]> = data.operands.iter().map(|u| u.value).collect();
         let at = |index: usize, exclusive: bool, what: &'static str| -> Option<Access> {
             let value = *operands.get(index)?;
             Some(Access {
@@ -1855,7 +1997,7 @@ impl Checks<'_> {
                 .get(i)
                 .is_some_and(|v| kinds.get(v) == Some(&Kind::Owned))
         };
-        let mut found: Vec<Option<Access>> = Vec::new();
+        let mut found: smallvec::SmallVec<[Option<Access>; 4]> = smallvec::SmallVec::new();
         match name {
             "func.call" => {
                 let sig = self.sig_of(op);
@@ -2163,7 +2305,7 @@ impl Checks<'_> {
 
     /// `@contract(no_resize(a)) unsafe { }`: a write to the local `a` from inside that block does not move or free what its views point at,
     /// so it is a shared access (it still meets an exclusive loan).
-    fn apply_no_resize(&self, op: OpId, mut accesses: Vec<Access>) -> Vec<Access> {
+    fn apply_no_resize(&self, op: OpId, mut accesses: smallvec::SmallVec<[Access; 2]>) -> smallvec::SmallVec<[Access; 2]> {
         if accesses.iter().all(|a| !a.exclusive) {
             return accesses;
         }

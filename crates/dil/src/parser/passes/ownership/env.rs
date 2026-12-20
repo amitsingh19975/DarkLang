@@ -41,8 +41,9 @@ pub(in crate::parser::passes) fn is_region_exit(name: &str) -> bool {
     )
 }
 
-/// The loans each memory holds before each op.
-pub(in crate::parser::passes) type HoldingAt = AHashMap<OpId, AHashMap<ValueId, Vec<Loan>>>;
+/// The loans each memory holds before each op (copy-on-write shared with `State::holding`).
+pub(in crate::parser::passes) type HoldingAt =
+    AHashMap<OpId, std::rc::Rc<AHashMap<ValueId, Vec<Loan>>>>;
 
 pub(super) struct Env<'a, 'b> {
     pub(super) checks: &'b Checks<'a>,
@@ -75,16 +76,17 @@ impl Env<'_, '_> {
     /// What `op` does to the state; what it does wrong goes to `out`.
     pub(super) fn step(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
-        if st.holding.is_empty() {
-            self.holding_at.borrow_mut().remove(&op);
-        } else {
+        if !st.holding.is_empty() {
             self.holding_at
                 .borrow_mut()
-                .insert(op, st.holding.clone());
+                .insert(op, std::rc::Rc::clone(&st.holding));
+        } else if !self.holding_at.borrow().is_empty() {
+            self.holding_at.borrow_mut().remove(&op);
         }
         let module = c.module;
         let data = module.op(op);
-        let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+        let operands: smallvec::SmallVec<[ValueId; 4]> =
+            data.operands.iter().map(|u| u.value).collect();
         let name = module.get_string(data.name);
 
         if matches!(
@@ -108,8 +110,9 @@ impl Env<'_, '_> {
             return;
         }
 
-        let mut roles: Vec<Role> = vec![Role::Touch; operands.len()];
-        let set = |roles: &mut Vec<Role>, i: usize, r: Role| {
+        let mut roles: smallvec::SmallVec<[Role; 4]> =
+            smallvec::smallvec![Role::Touch; operands.len()];
+        let set = |roles: &mut smallvec::SmallVec<[Role; 4]>, i: usize, r: Role| {
             if let Some(slot) = roles.get_mut(i) {
                 *slot = r;
             }
@@ -147,65 +150,64 @@ impl Env<'_, '_> {
                     };
                     roles[i] = role;
                 }
-                let callee = c.callee_op(op);
                 // two arguments that are the same memory, one of them exclusive: the other cannot be
                 // reached through the exclusive one. Views of different fields of a struct are not.
-                let is_alias = |i: usize| {
-                    sig.and_then(|s| s.params.get(i).copied().flatten()) == Some(Mode::Alias)
-                };
-                // the context a call is passed is not an argument of the program's: a container that holds a loan of the memory the
-                // context lives in is not passed twice for being passed the context too
-                let context_operand = c.context_operand(op);
-                for i in 1..operands.len() {
-                    if c.is_unchecked(op) {
-                        break;
-                    }
-                    for first in 0..i {
-                        if is_alias(i) || is_alias(first) || context_operand == Some(i) || context_operand == Some(first) {
-                            continue;
-                        }
-                        let exclusive_pair = exclusive.iter().any(|(k, _)| *k == i || *k == first);
-                        // the callee says the one holds views of the other: it knows
-                        let declared = sig.is_some_and(|s| {
-                            let holds = |a: usize, b: usize| {
-                                s.param_region
-                                    .get(b)
-                                    .cloned()
-                                    .flatten()
-                                    .is_some_and(|r| s.holds_any(a).contains(&r))
-                            };
-                            holds(i, first) || holds(first, i)
-                        });
-                        // or its author wrote `@contract(may_overlap(a, b))`: the body handles the overlap
-                        let declared = declared
-                            || sig.is_some_and(|s| {
-                                s.may_overlap.iter().any(|&(a, b)| (a, b) == (i, first) || (a, b) == (first, i))
+                if !exclusive.is_empty() && operands.len() > 1 && !c.is_unchecked(op) {
+                    let callee = c.callee_op(op);
+                    let is_alias = |i: usize| {
+                        sig.and_then(|s| s.params.get(i).copied().flatten()) == Some(Mode::Alias)
+                    };
+                    // the context a call is passed is not an argument of the program's: a container that holds a loan of the memory the
+                    // context lives in is not passed twice for being passed the context too
+                    let context_operand = c.context_operand(op);
+                    for i in 1..operands.len() {
+                        for first in 0..i {
+                            if is_alias(i) || is_alias(first) || context_operand == Some(i) || context_operand == Some(first) {
+                                continue;
+                            }
+                            let exclusive_pair = exclusive.iter().any(|(k, _)| *k == i || *k == first);
+                            if !exclusive_pair {
+                                continue;
+                            }
+                            // the callee says the one holds views of the other: it knows
+                            let declared = sig.is_some_and(|s| {
+                                let holds = |a: usize, b: usize| {
+                                    s.param_region
+                                        .get(b)
+                                        .cloned()
+                                        .flatten()
+                                        .is_some_and(|r| s.holds_any(a).contains(&r))
+                                };
+                                holds(i, first) || holds(first, i)
                             });
-                        // or it keeps one in the other, as its body shows
-                        let declared = declared
-                            || callee.is_some_and(|f| {
-                                let kept = c.kept(f);
-                                kept.contains(&(i, first)) || kept.contains(&(first, i))
-                            });
-                        if exclusive_pair
-                            && !declared
-                            && self.reaches_alike(operands[first], operands[i])
-                        {
-                            let mut r = report(
-                                rep::Kind::AliasInCall {
-                                    value: operands[i],
-                                    callee,
-                                },
-                                PassLoc::Operand { op, index: i },
-                            );
-                            r.labels.push((
-                                rep::Role::FirstUse {
-                                    value: operands[first],
-                                },
-                                PassLoc::Operand { op, index: first },
-                            ));
-                            out.push(r);
-                            break;
+                            // or its author wrote `@contract(may_overlap(a, b))`: the body handles the overlap
+                            let declared = declared
+                                || sig.is_some_and(|s| {
+                                    s.may_overlap.iter().any(|&(a, b)| (a, b) == (i, first) || (a, b) == (first, i))
+                                });
+                            // or it keeps one in the other, as its body shows
+                            let declared = declared
+                                || callee.is_some_and(|f| {
+                                    let kept = c.kept(f);
+                                    kept.contains(&(i, first)) || kept.contains(&(first, i))
+                                });
+                            if !declared && self.reaches_alike(operands[first], operands[i]) {
+                                let mut r = report(
+                                    rep::Kind::AliasInCall {
+                                        value: operands[i],
+                                        callee,
+                                    },
+                                    PassLoc::Operand { op, index: i },
+                                );
+                                r.labels.push((
+                                    rep::Role::FirstUse {
+                                        value: operands[first],
+                                    },
+                                    PassLoc::Operand { op, index: first },
+                                ));
+                                out.push(r);
+                                break;
+                            }
                         }
                     }
                 }
@@ -472,36 +474,34 @@ impl Env<'_, '_> {
                 }
             }
         }
-        // a branch passes a value on: it is consumed
-        let branch_args: Vec<ValueId> = data
-            .successors
-            .iter()
-            .flat_map(|s| s.args.iter().map(|a| a.value))
-            .collect();
-
         for (i, (&v, &role)) in operands.iter().zip(&roles).enumerate() {
             self.apply(op, Some(i), v, role, st, out);
         }
-        for v in branch_args {
-            self.apply(op, None, v, Role::Pass, st, out);
+        // a branch passes a value on: it is consumed
+        for s in &data.successors {
+            for a in &s.args {
+                self.apply(op, None, a.value, Role::Pass, st, out);
+            }
         }
         match name {
-            _ if c.is_unchecked(op) => {}
-            "struct.extract" => self.extract_effects(op, st, out),
-            "struct.insert" => self.insert_effects(op, st, out),
-            "memref.store" => self.store_effects(op, st, out),
-            "memref.load" => self.load_effects(op, st, out),
-            "llvm.store" => self.view_effects(op, st, out),
-            "func.call" | "memref.copy" => {
+            "struct.extract" if !c.is_unchecked(op) => self.extract_effects(op, st, out),
+            "struct.insert" if !c.is_unchecked(op) => self.insert_effects(op, st, out),
+            "memref.store" if !c.is_unchecked(op) => self.store_effects(op, st, out),
+            "memref.load" if !c.is_unchecked(op) => self.load_effects(op, st, out),
+            "llvm.store" if !c.is_unchecked(op) => self.view_effects(op, st, out),
+            "func.call" if !c.is_unchecked(op) => {
+                self.view_effects(op, st, out);
+                self.call_effects(op, st);
+                self.call_paths(op, st, out);
+                self.call_regions(op, st, out);
+            }
+            "memref.copy" if !c.is_unchecked(op) => {
                 self.view_effects(op, st, out);
                 self.call_effects(op, st);
                 self.call_paths(op, st, out);
             }
-            "func.return" => self.return_paths(op, st, out),
+            "func.return" if !c.is_unchecked(op) => self.return_paths(op, st, out),
             _ => {}
-        }
-        if name == "func.call" && !c.is_unchecked(op) {
-            self.call_regions(op, st, out);
         }
         for &(r, _) in &data.results {
             if self.kinds.get(&r) == Some(&Kind::Owned) {
@@ -627,7 +627,9 @@ impl Env<'_, '_> {
         st.slots.retain(|k, _| !inner.contains(&k.0));
         st.maybe_empty.retain(|k| !inner.contains(&k.0));
         st.viewed.retain(|k| !inner.contains(&k.0));
-        st.holding.retain(|v, _| !inner.contains(v));
+        if !st.holding.is_empty() {
+            std::rc::Rc::make_mut(&mut st.holding).retain(|v, _| !inner.contains(v));
+        }
         st.field_holding.retain(|(v, _), _| !inner.contains(v));
         st.opaque.retain(|v| !inner.contains(v));
     }
@@ -722,6 +724,27 @@ impl Env<'_, '_> {
                 exits: Vec::new(),
             };
         };
+        if blocks.len() == 1 {
+            let mut state = start.clone();
+            let mut reached = AHashSet::with_capacity(1);
+            reached.insert(entry);
+            for arg in &module.block(entry).args {
+                if self.kinds.get(arg) == Some(&Kind::Owned) {
+                    state.live.insert(*arg);
+                }
+            }
+            let mut sink = Vec::new();
+            let out = out.unwrap_or(&mut sink);
+            for op in module.block_ops(entry) {
+                self.step(op, &mut state, out);
+            }
+            let mut exits = Vec::new();
+            let tail = module.block_tail(entry);
+            if tail.is_valid() && module.op(tail).successors.is_empty() {
+                exits.push((entry, state));
+            }
+            return CfgRun { reached, exits };
+        }
         let inside: AHashSet<BlockId> = blocks.iter().copied().collect();
         let mut preds: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
         for &b in blocks {
@@ -1095,11 +1118,24 @@ impl Env<'_, '_> {
     /// this function owns cannot stay in memory the caller gave.
     pub(super) fn view_effects(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
+        let is_llvm_store = c.module.get_string(c.module.op(op).name) == "llvm.store";
+        if is_llvm_store
+            && let [val_u, _] = c.module.op(op).operands.as_slice()
+            && st.holding.is_empty()
+            && st.field_holding.is_empty()
+            && !self.loans.contains_key(&val_u.value)
+            && !matches!(
+                self.kinds.get(&val_u.value),
+                Some(Kind::Borrowed | Kind::Exclusive)
+            )
+        {
+            return;
+        }
         let matchers = Matchers::new(c.module, c.ctx);
         // Track per-field overwrites on local `llvm.alloca` slots (`w.s = v2.asSlice()` or
         // `f = { 42usize }`) so replacing one field clears only that field's old loans.
         let mut handled_local_field: Option<ValueId> = None;
-        if c.module.get_string(c.module.op(op).name) == "llvm.store"
+        if is_llvm_store
             && let [val_u, dst_u] = c.module.op(op).operands.as_slice()
         {
             let (root, path) = place_with(&AHashMap::new(), c.module, c.ctx, dst_u.value);
@@ -1150,7 +1186,9 @@ impl Env<'_, '_> {
                     }
                 }
                 if key.is_empty() && dst_u.value == root {
-                    st.holding.remove(&root);
+                    if st.holding.contains_key(&root) {
+                        std::rc::Rc::make_mut(&mut st.holding).remove(&root);
+                    }
                     st.field_holding.retain(|(v, _), _| *v != root);
                     if let Some(held) = self.loans.get(&val_u.value) {
                         for (fname, l) in held {
@@ -1197,9 +1235,11 @@ impl Env<'_, '_> {
                         }
                     }
                     if merged.is_empty() {
-                        st.holding.remove(&root);
+                        if st.holding.contains_key(&root) {
+                            std::rc::Rc::make_mut(&mut st.holding).remove(&root);
+                        }
                     } else {
-                        st.holding.insert(root, merged);
+                        std::rc::Rc::make_mut(&mut st.holding).insert(root, merged);
                     }
                     handled_local_field = Some(root);
                 }
@@ -1229,13 +1269,16 @@ impl Env<'_, '_> {
             // a store over a whole local slot (`llvm.store %v, %slot`) replaces the views it held
             if c.module.op(op).operands.get(1).is_some_and(|u| u.value == memory)
                 && matchers.defining_op(memory).is_some_and(|d| c.module.get_string(c.module.op(d).name) == "llvm.alloca")
+                && st.holding.contains_key(&memory)
             {
-                st.holding.remove(&memory);
+                std::rc::Rc::make_mut(&mut st.holding).remove(&memory);
             }
-            let mine = st.holding.entry(memory).or_default();
-            for l in brought {
-                if !mine.contains(&l) {
-                    mine.push(l);
+            if !brought.is_empty() {
+                let mine = std::rc::Rc::make_mut(&mut st.holding).entry(memory).or_default();
+                for l in brought {
+                    if !mine.contains(&l) {
+                        mine.push(l);
+                    }
                 }
             }
         }
@@ -1272,13 +1315,15 @@ impl Env<'_, '_> {
         {
             // a store over a whole slot of this function (`v = b.asSlice()`) replaces the views it held: from here it
             // is a view of the new one only (where paths meet, both are still held)
-            if slot.local && operands.len() == 2 && container == slot.root {
-                st.holding.remove(&slot.root);
+            if slot.local && operands.len() == 2 && container == slot.root && st.holding.contains_key(&slot.root) {
+                std::rc::Rc::make_mut(&mut st.holding).remove(&slot.root);
             }
-            let mine = st.holding.entry(slot.root).or_default();
-            for l in brought {
-                if !mine.contains(&l) {
-                    mine.push(l);
+            if !brought.is_empty() {
+                let mine = std::rc::Rc::make_mut(&mut st.holding).entry(slot.root).or_default();
+                for l in brought {
+                    if !mine.contains(&l) {
+                        mine.push(l);
+                    }
                 }
             }
         }
@@ -1929,6 +1974,9 @@ impl Env<'_, '_> {
         st: &mut State,
         out: &mut Vec<rep::Report>,
     ) {
+        if role == Role::Touch && st.moved.is_empty() {
+            return;
+        }
         let c = self.checks;
         let loc = match index {
             Some(index) => PassLoc::Operand { op, index },
@@ -1950,8 +1998,11 @@ impl Env<'_, '_> {
             out.push(self.moved_report(v, m, loc));
             return;
         }
+        if role == Role::Touch {
+            return;
+        }
         // a struct with a field taken out is used as a whole
-        if role != Role::Touch {
+        if !st.taken.is_empty() {
             if let Some(m) = self.first_taken(v, st, None) {
                 out.push(self.moved_report(v, &m, loc));
                 return;
@@ -1979,30 +2030,8 @@ impl Env<'_, '_> {
         match role {
             Role::Touch => {}
             Role::Read => {
-                let root = place_with(self.loans, c.module, c.ctx, v).0;
-                if let Some(uninit_val) = st
-                    .uninit
-                    .contains(&v)
-                    .then_some(v)
-                    .or_else(|| st.uninit.contains(&root).then_some(root))
-                {
-                    out.push(self.with_origin(
-                        uninit_val,
-                        report(rep::Kind::ReadUninitialized { value: uninit_val }, loc),
-                    ));
-                }
-            }
-            Role::Write | Role::Update => {
-                if kind == Some(Kind::Borrowed) {
-                    out.push(
-                        self.with_origin(
-                            v,
-                            report(rep::Kind::WriteThroughBorrow { value: v }, loc),
-                        ),
-                    );
-                }
-                let (root, path) = place_with(self.loans, c.module, c.ctx, v);
-                if role == Role::Update {
+                if !st.uninit.is_empty() {
+                    let root = place_with(self.loans, c.module, c.ctx, v).0;
                     if let Some(uninit_val) = st
                         .uninit
                         .contains(&v)
@@ -2015,9 +2044,35 @@ impl Env<'_, '_> {
                         ));
                     }
                 }
-                st.uninit.remove(&v);
-                if path.is_empty() {
-                    st.uninit.remove(&root);
+            }
+            Role::Write | Role::Update => {
+                if kind == Some(Kind::Borrowed) {
+                    out.push(
+                        self.with_origin(
+                            v,
+                            report(rep::Kind::WriteThroughBorrow { value: v }, loc),
+                        ),
+                    );
+                }
+                if !st.uninit.is_empty() {
+                    let (root, path) = place_with(self.loans, c.module, c.ctx, v);
+                    if role == Role::Update {
+                        if let Some(uninit_val) = st
+                            .uninit
+                            .contains(&v)
+                            .then_some(v)
+                            .or_else(|| st.uninit.contains(&root).then_some(root))
+                        {
+                            out.push(self.with_origin(
+                                uninit_val,
+                                report(rep::Kind::ReadUninitialized { value: uninit_val }, loc),
+                            ));
+                        }
+                    }
+                    st.uninit.remove(&v);
+                    if path.is_empty() {
+                        st.uninit.remove(&root);
+                    }
                 }
             }
             Role::Escape => {

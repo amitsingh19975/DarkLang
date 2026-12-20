@@ -16,6 +16,8 @@ mod scan;
 pub(crate) mod tasks;
 
 use ahash::{AHashMap, AHashSet};
+use dark_lang_adt::bit_vec::BitVector;
+use smallvec::SmallVec;
 
 use crate::parser::{
     ir::{
@@ -144,8 +146,8 @@ impl RootIndex {
     }
 
     /// The groups whose loans could meet an access at `path`.
-    pub(crate) fn near(&self, path: &Path) -> Vec<&Group> {
-        let mut found: Vec<usize> = Vec::new();
+    pub(crate) fn near(&self, path: &Path) -> SmallVec<[&Group; 4]> {
+        let mut found: SmallVec<[usize; 4]> = SmallVec::new();
         match key_of(path) {
             Key::Whole | Key::Wild => return self.groups.iter().collect(),
             Key::Field(f) => found.extend(self.fields.get(&f).into_iter().flatten().copied()),
@@ -251,7 +253,7 @@ impl PlaceTree {
     /// Builds the place tree for function `f`.
     pub(super) fn build(
         c: &Checks<'_>,
-        blocks: &[BlockId],
+        ops: &[OpId],
         kinds: &AHashMap<ValueId, Kind>,
         loans: &AHashMap<ValueId, Loans>,
     ) -> Self {
@@ -310,12 +312,7 @@ impl PlaceTree {
         tree.by_root.values_mut().for_each(RootIndex::finish);
 
         // Discover child regions (`opens_region`) and place each under its parent's memory, holding parent's cursor.
-        let ops: Vec<OpId> = blocks
-            .iter()
-            .flat_map(|&b| module.block_ops(b))
-            .flat_map(|op| std::iter::once(op).chain(ops_under(module, op).into_iter().filter(move |&inner| inner != op)))
-            .collect();
-        for &opened in &ops {
+        for &opened in ops {
             if module.get_string(module.op(opened).name) != "func.call" {
                 continue;
             }
@@ -371,17 +368,36 @@ pub(in crate::parser::passes) fn check_function(
     holding_at: &HoldingAt,
     out: &mut Vec<rep::Report>,
 ) {
+    // Fast skip `ops_under` when there are no loans/returns AND no `llvm.alloca` in the entry block.
+    let entry_has_alloca = blocks.first().is_some_and(|&entry| {
+        c.module
+            .block_ops(entry)
+            .any(|o| c.module.get_string(c.module.op(o).name) == "llvm.alloca")
+    });
+    if !entry_has_alloca && loans.is_empty() && sig.result_from.iter().all(Option::is_none) {
+        return;
+    }
     let func_ops = ops_under(c.module, f);
-    scan::check_local_escapes(c, f, &func_ops, out);
+    if entry_has_alloca {
+        scan::check_local_escapes(c, f, &func_ops, out);
+    }
     if loans.is_empty() && sig.result_from.iter().all(Option::is_none) {
         return;
     }
-    let tree = PlaceTree::build(c, blocks, kinds, loans);
+    let tree = PlaceTree::build(c, &func_ops, kinds, loans);
     let stored_only: AHashSet<ValueId> = loans
         .iter()
         .filter(|(_, l)| l.iter().all(|(k, _)| k.starts_with('@')))
         .map(|(v, _)| *v)
         .collect();
+    let mut holder_id: AHashMap<ValueId, usize> = AHashMap::with_capacity(loans.len());
+    let mut holder_val: Vec<ValueId> = Vec::with_capacity(loans.len());
+    for &v in loans.keys() {
+        let idx = holder_val.len();
+        holder_id.insert(v, idx);
+        holder_val.push(v);
+    }
+    let empty_live = BitVector::with_size(holder_val.len());
     let scan = scan::PlaceScan {
         c,
         func: f,
@@ -395,6 +411,8 @@ pub(in crate::parser::passes) fn check_function(
         params,
         holding_at,
         stored_only,
+        holder_id,
+        holder_val,
     };
-    scan.cfg(blocks, &AHashSet::new(), Some((out, true)));
+    scan.cfg(blocks, &empty_live, Some((out, true)));
 }

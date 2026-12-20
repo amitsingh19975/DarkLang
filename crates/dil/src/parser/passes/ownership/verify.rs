@@ -25,6 +25,8 @@ pub(in crate::parser::passes) struct Checks<'a> {
     pub(super) inferred: std::cell::OnceCell<crate::parser::passes::place_infer::Inferred>,
     /// For each function: the position of each op, and the stores of a `Dyn` handle through a pointer, in order (`pointers.rs`).
     pub(super) fn_ops: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<FnOps>>>,
+    /// Cached `callee_op` resolution per `func.call` op (avoids repeated `SymbolTableInfo::resolve_from`).
+    pub(super) callee_cache: std::cell::RefCell<AHashMap<OpId, Option<OpId>>>,
 }
 
 pub(super) struct FnOps {
@@ -287,6 +289,7 @@ impl Pass for OwnershipVerifyPass {
             in_scratch: Default::default(),
             inferred: Default::default(),
             fn_ops: Default::default(),
+            callee_cache: Default::default(),
         };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances
         let wanted: AHashSet<OpId> = if self.instances {

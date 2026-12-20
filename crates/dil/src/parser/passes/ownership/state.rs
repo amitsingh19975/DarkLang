@@ -44,7 +44,8 @@ pub(super) struct State {
     /// The slots (of an array) known to hold a view that is not owned: not empty, not full.
     pub(super) viewed: AHashSet<(ValueId, String)>,
     /// The loans of the views that may already have been stored in memory: until one is, the memory holds none.
-    pub(super) holding: AHashMap<ValueId, Vec<Loan>>,
+    /// Wrapped in `Rc` so snapshotting into `HoldingAt` on every op is O(1) with zero cloning.
+    pub(super) holding: std::rc::Rc<AHashMap<ValueId, Vec<Loan>>>,
     /// Per-field breakdown of `holding` for local `llvm.alloca` structs (`(root, field_path) -> loans`),
     /// so overwriting one field (`w.s = v2.asSlice()`) clears only that field's old loans.
     pub(super) field_holding: AHashMap<(ValueId, String), Vec<Loan>>,
@@ -66,11 +67,14 @@ impl State {
         }
         self.maybe_empty.extend(other.maybe_empty.iter().cloned());
         self.viewed.extend(other.viewed.iter().cloned());
-        for (memory, loans) in &other.holding {
-            let mine = self.holding.entry(*memory).or_default();
-            for l in loans {
-                if !mine.contains(l) {
-                    mine.push(l.clone());
+        if !other.holding.is_empty() && !std::rc::Rc::ptr_eq(&self.holding, &other.holding) {
+            let mine_map = std::rc::Rc::make_mut(&mut self.holding);
+            for (memory, loans) in &*other.holding {
+                let mine = mine_map.entry(*memory).or_default();
+                for l in loans {
+                    if !mine.contains(l) {
+                        mine.push(l.clone());
+                    }
                 }
             }
         }

@@ -62,21 +62,41 @@ impl Checks<'_> {
         }
         let module = self.module;
         let ops = ops_under(module, f);
-        let none: AHashMap<ValueId, Loans> = AHashMap::new();
-        {
-            let mut handle_stores = Vec::new();
-            for (i, &op) in ops.iter().enumerate() {
-                let d = module.op(op);
-                if module.get_string(d.name) == "llvm.store"
-                    && let (Some(v), Some(p)) = (d.operands.first(), d.operands.get(1))
-                    && self.is_dyn_handle(module.value(v.value).ty)
-                {
-                    handle_stores.push((i, v.value, p.value));
+        let mut handle_stores = Vec::new();
+        let mut ptr_ops: Vec<OpId> = Vec::new();
+        for (i, &op) in ops.iter().enumerate() {
+            let d = module.op(op);
+            match module.get_string(d.name) {
+                "llvm.store" => {
+                    if let (Some(v), Some(p)) = (d.operands.first(), d.operands.get(1)) {
+                        let vty = module.value(v.value).ty;
+                        if matches!(self.ctx.get_type(vty.base()), Some(Type::Ptr)) {
+                            ptr_ops.push(op);
+                        } else if self.is_dyn_handle(vty) {
+                            handle_stores.push((i, v.value, p.value));
+                        }
+                    }
                 }
+                "llvm.load" | "func.call" => {
+                    if let Some(&(r, _)) = d.results.first()
+                        && self.is_ptr(r)
+                    {
+                        ptr_ops.push(op);
+                    }
+                }
+                _ => {}
             }
-            let index = ops.iter().enumerate().map(|(i, &o)| (o, i)).collect();
-            self.fn_ops.borrow_mut().insert(f, std::rc::Rc::new(FnOps { index, ops: ops.clone(), handle_stores }));
         }
+        if !handle_stores.is_empty() {
+            let index = ops.iter().enumerate().map(|(i, &o)| (o, i)).collect();
+            self.fn_ops
+                .borrow_mut()
+                .insert(f, std::rc::Rc::new(FnOps { index, ops, handle_stores }));
+        }
+        if ptr_ops.is_empty() {
+            return;
+        }
+        let none: AHashMap<ValueId, Loans> = AHashMap::new();
         let slot_of = |p: ValueId| {
             let (root, path) = place_with(&none, module, self.ctx, p);
             path.is_empty().then_some(root)
@@ -87,7 +107,7 @@ impl Checks<'_> {
         for _ in 0..6 {
             let mut changed = false;
             let mut last: AHashMap<ValueId, (BlockId, Vec<ValueId>)> = AHashMap::new();
-            for &op in &ops {
+            for &op in &ptr_ops {
                 let d = module.op(op);
                 match module.get_string(d.name) {
                     "llvm.store" => {
@@ -155,10 +175,18 @@ impl Checks<'_> {
 
     /// Whether a value of `ty` stores an allocator handle (a `Dyn` somewhere in it): a `Vec`, a `String`, a `Box`.
     pub(in crate::parser::passes) fn holds_allocator(&self, ty: TypeId, depth: u32) -> bool {
-        self.is_dyn_handle(ty)
-            || (depth < 8
-                && fields_of(self.module, self.ctx, ty)
-                    .is_some_and(|(_, fields)| fields.iter().any(|(_, t)| self.holds_allocator(*t, depth + 1))))
+        if self.is_dyn_handle(ty) {
+            return true;
+        }
+        if depth >= 8 {
+            return false;
+        }
+        let Some(Type::Struct { fields, .. }) = self.ctx.get_type(ty.base()) else {
+            return false;
+        };
+        fields
+            .iter()
+            .any(|f| self.holds_allocator(f.ty, depth + 1))
     }
 
     /// Whether the slot `alloca` makes holds a context: a struct that starts with the two allocator handles.

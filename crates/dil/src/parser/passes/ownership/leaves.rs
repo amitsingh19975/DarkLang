@@ -69,24 +69,41 @@ pub(super) fn leaf_paths(
         out.push(prefix.to_owned());
         return;
     }
-    let Some((_, fields)) = fields_of(module, ctx, ty) else {
-        return;
-    };
     if depth > 16 {
         return;
     }
-    for (name, fty) in fields {
-        leaf_paths(module, ctx, fty, &join(prefix, &name), out, depth + 1);
+    let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()) else {
+        return;
+    };
+    for f in fields {
+        let name = module.get_string(f.name);
+        leaf_paths(module, ctx, f.ty, &join(prefix, name), out, depth + 1);
     }
+}
+
+fn contains_ownable(module: &Module, ctx: &Context, ty: TypeId, depth: u32) -> bool {
+    if ownable(module, ctx, ty.base()) {
+        return true;
+    }
+    if depth > 16 {
+        return false;
+    }
+    let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()) else {
+        return false;
+    };
+    fields
+        .iter()
+        .any(|f| contains_ownable(module, ctx, f.ty, depth + 1))
 }
 
 /// A struct that holds a buffer.
 pub(super) fn holds(module: &Module, ctx: &Context, ty: TypeId) -> bool {
-    let mut paths = Vec::new();
-    fields_of(module, ctx, ty).is_some() && {
-        leaf_paths(module, ctx, ty, "", &mut paths, 0);
-        !paths.is_empty()
-    }
+    let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()) else {
+        return false;
+    };
+    fields
+        .iter()
+        .any(|f| contains_ownable(module, ctx, f.ty, 1))
 }
 
 /// Whether `path` is the field `name` or inside it.
