@@ -164,3 +164,58 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_main(src).unwrap(), Value::Int(1));
 }
+
+#[test]
+fn simd_literal_splat() {
+    let src = r#"
+use std.core.simd.{ Simd }
+
+BoxVec :: struct($T: type = f32, $D: usize where D <= 4 && D > 1) {
+    data: Simd(T, .fixed(D))
+}
+
+extend BoxVec($T, $D) {
+    zero :: fn() -> Self = .{ data = 0 }
+}
+
+main :: fn() -> i64 {
+    a: i32x4 = 42
+    if a.get(0) != 42 || a.get(3) != 42 { return 1 }
+
+    b: f32x4 = 1.5
+    if b.get(0) != 1.5 || b.get(3) != 1.5 { return 2 }
+
+    c: f32x4 = 3
+    if c.get(0) != 3.0 || c.get(3) != 3.0 { return 3 }
+
+    m: boolx4 = true
+    if !m.all() { return 4 }
+
+    mf: boolx4 = false
+    if mf.any() { return 5 }
+
+    s: Simd(f32) = 2.5
+    if s.get(0) != 2.5 { return 6 }
+
+    v := BoxVec(f32, 4).zero()
+    if v.data.get(0) != 0.0 || v.data.get(3) != 0.0 { return 7 }
+
+    // Fixed-width SIMD array literal initialization `[v0, v1, ...]`
+    iv: i32x4 = [10, 20, 30, 40]
+    if iv.get(0) != 10 || iv.get(1) != 20 || iv.get(2) != 30 || iv.get(3) != 40 { return 8 }
+
+    fv: f32x4 = [1, 2.5, 3, 4.5]
+    if fv.get(0) != 1.0 || fv.get(1) != 2.5 || fv.get(2) != 3.0 || fv.get(3) != 4.5 { return 9 }
+
+    mv: boolx4 = [true, false, true, false]
+    if !mv.get(0) || mv.get(1) || !mv.get(2) || mv.get(3) { return 10 }
+
+    x: f32 = 7.0
+    dv: f32x4 = [x, x + 1.0, x + 2.0, x + 3.0]
+    if dv.get(0) != 7.0 || dv.get(3) != 10.0 { return 11 }
+
+    return 0
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(0));
+}

@@ -202,6 +202,25 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A fixed-width SIMD vector's scalar element type and lane count (`f32x4` -> `(f32, 4)`).
+    pub(super) fn simd_fixed_parts(&self, ty: TypeId) -> Option<(TypeId, u64)> {
+        match *self.s.types.get(ty) {
+            Type::Int { bits, lanes, signed, scalable: false } if lanes > 1 => Some((
+                self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false }),
+                u64::from(lanes),
+            )),
+            Type::Float { format, lanes, scalable: false } if lanes > 1 => Some((
+                self.s.types.intern(Type::Float { format, lanes: 1, scalable: false }),
+                u64::from(lanes),
+            )),
+            Type::Mask { lanes, scalable: false } if lanes > 1 => Some((
+                self.s.types.intern(Type::Mask { lanes: 1, scalable: false }),
+                u64::from(lanes),
+            )),
+            _ => None,
+        }
+    }
+
     /// A fixed array's element type and length: the library's `FixedArray(T, N)`, or the storage it holds.
     pub(super) fn array_parts(&self, ty: TypeId) -> Option<(TypeId, u64)> {
         match self.s.types.get(ty) {
@@ -375,7 +394,8 @@ impl<'a> Checker<'a> {
             return self.fit_nd_tensor_array(at, n, expected, elem, &dims);
         }
         let elems: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
-        let (elem, expected_len) = match self.array_parts(expected) {
+        let is_simd = self.simd_fixed_parts(expected).is_some();
+        let (elem, expected_len) = match self.array_parts(expected).or_else(|| self.simd_fixed_parts(expected)) {
             Some((elem, len)) => (elem, Some(len)),
             None => match self.vec_elem(expected).or_else(|| self.slice_elem(expected)) {
                 Some(elem) => (elem, None),
@@ -454,7 +474,20 @@ impl<'a> Checker<'a> {
                 "expected " expected(format!("{len} element(s)")) " for " expected(&exp_name)
                 ", found " found(&found_desc)
             );
-            let help = if (found_count as u64) < len {
+            let help = if is_simd {
+                if (found_count as u64) < len {
+                    let diff = len - found_count as u64;
+                    diag_msg!(
+                        "add " code(diff.to_string()) " more lane value(s) to match " expected(&exp_name)
+                        ", or assign a single scalar literal to splat across all lanes"
+                    )
+                } else {
+                    let diff = found_count as u64 - len;
+                    diag_msg!(
+                        "remove " code(diff.to_string()) " lane value(s) to match " expected(&exp_name)
+                    )
+                }
+            } else if (found_count as u64) < len {
                 let diff = len - found_count as u64;
                 diag_msg!(
                     "add " code(diff.to_string()) " more element(s), change the type to "

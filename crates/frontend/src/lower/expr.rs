@@ -656,15 +656,40 @@ impl<'a> FnCx<'a> {
                     .ok_or_else(|| self.not_yet(at, "global load"))?;
                 Ok(Some(loaded))
             }
-            Kind::Int(v) => Ok(self.ir(lw, at, ty)?.map(|t| match self.s.types.get(self.concrete(ty)) {
-                Type::Float { .. } => b.const_float(t, *v as f64),
-                Type::Param { .. } if self.is_dil_generic() && *v == 0 => b.gen_zero(t),
-                Type::Param { .. } if self.is_dil_generic() && *v == 1 => b.gen_one(t),
-                _ => b.const_int(t, *v),
-            })),
+            Kind::Int(v) => {
+                let concrete_ty = self.concrete(ty);
+                let Some(t) = self.ir(lw, at, ty)? else { return Ok(None) };
+                match self.s.types.get(concrete_ty).clone() {
+                    Type::Float { format, lanes, scalable } if lanes > 1 || scalable => {
+                        let scalar_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
+                        let Some(st) = self.ir(lw, at, scalar_ty)? else { return Ok(None) };
+                        let scalar = b.const_float(st, *v as f64);
+                        Ok(b.op("vector.splat").operand(scalar).result(t).build().iter().next().copied())
+                    }
+                    Type::Int { bits, lanes, signed, scalable } if lanes > 1 || scalable => {
+                        let scalar_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
+                        let Some(st) = self.ir(lw, at, scalar_ty)? else { return Ok(None) };
+                        let scalar = b.const_int(st, *v);
+                        Ok(b.op("vector.splat").operand(scalar).result(t).build().iter().next().copied())
+                    }
+                    Type::Float { .. } => Ok(Some(b.const_float(t, *v as f64))),
+                    Type::Param { .. } if self.is_dil_generic() && *v == 0 => Ok(Some(b.gen_zero(t))),
+                    Type::Param { .. } if self.is_dil_generic() && *v == 1 => Ok(Some(b.gen_one(t))),
+                    _ => Ok(Some(b.const_int(t, *v))),
+                }
+            }
             Kind::BigInt(n) => self.big_int(lw, b, *n, ty),
             Kind::Real(n) => self.real(lw, b, *n, ty),
-            Kind::Bool(v) => Ok(Some(b.const_bool(*v))),
+            Kind::Bool(v) => {
+                let concrete_ty = self.concrete(ty);
+                if matches!(self.s.types.get(concrete_ty), Type::Mask { lanes, scalable } if *lanes > 1 || *scalable) {
+                    let Some(t) = self.ir(lw, at, ty)? else { return Ok(None) };
+                    let scalar = b.const_bool(*v);
+                    Ok(b.op("vector.splat").operand(scalar).result(t).build().iter().next().copied())
+                } else {
+                    Ok(Some(b.const_bool(*v)))
+                }
+            }
             Kind::Const(CtValue::Variant { index, .. }) => {
                 let ty = self.concrete(ty);
                 self.variant(lw, b, source, at, ty, *index, &[])
@@ -841,7 +866,19 @@ impl<'a> FnCx<'a> {
                     values.push(self.field_value(lw, b, source, e)?);
                 }
                 self.locate(b, source, at);
-                let out = b.op("array.make").operands(&values).result(ir).build();
+                let concrete_ty = self.concrete(ty);
+                let op_name = if matches!(
+                    self.s.types.get(concrete_ty),
+                    Type::Int { lanes, scalable: false, .. }
+                        | Type::Float { lanes, scalable: false, .. }
+                        | Type::Mask { lanes, scalable: false }
+                        if *lanes > 1
+                ) {
+                    "vector.from_elements"
+                } else {
+                    "array.make"
+                };
+                let out = b.op(op_name).operands(&values).result(ir).build();
                 Ok(out.iter().next().copied())
             }
             Kind::ArrayElem { base, index } => {
@@ -2788,27 +2825,40 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    /// A float literal at its concrete format: rounded once, to nearest.
+    /// A float literal at its concrete format: rounded once, to nearest (splatted if SIMD).
     fn real(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ty: TypeId) -> Result<Option<Value>, String> {
         let at = self.tree.token(n).expect("a literal's token");
         let ty = self.concrete(ty);
-        let kind = match self.s.types.get(ty) {
-            Type::Float { format, lanes: 1, scalable: false } => crate::lower::types::float_kind(*format),
+        let (format, is_simd) = match self.s.types.get(ty) {
+            Type::Float { format, lanes, scalable } => (*format, *lanes > 1 || *scalable),
             _ => return Err(self.not_yet(n, "a float literal of a type that is no float")),
         };
+        let kind = crate::lower::types::float_kind(format);
         let r = self.tokens.value_store.get_real(&self.tokens.get_real_literal(at));
         let value = dark_lang_dil::vm::num::literal(kind, &r.mantissa, &r.exponent, r.is_decimal)
             .map_err(|e| self.not_yet(n, &format!("a float literal ({e})")))?;
-        let ir = self.ir(lw, n, ty)?.ok_or_else(|| self.not_yet(n, "a float of no type"))?;
+        let scalar_ty = if is_simd {
+            self.s.types.intern(Type::Float { format, lanes: 1, scalable: false })
+        } else {
+            ty
+        };
+        let scalar_ir = self.ir(lw, n, scalar_ty)?.ok_or_else(|| self.not_yet(n, "a float of no type"))?;
         // an `f128` is more than the builder's `f64` holds: it is written as its bits
-        if let dark_lang_dil::vm::Value::BigFloat(wide) = &value {
+        let scalar_val = if let dark_lang_dil::vm::Value::BigFloat(wide) = &value {
             let bits = dark_lang_dil::vm::boxed::f128_to_bits(wide);
             let i128_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(128)));
             let raw = b.const_int(i128_ty, bits as i128);
-            return Ok(b.op("arith.bitcast").operand(raw).result(ir).build().iter().next().copied());
+            b.op("arith.bitcast").operand(raw).result(scalar_ir).build().iter().next().copied()
+                .ok_or_else(|| self.not_yet(n, "a wide float bitcast"))?
+        } else {
+            let value = value.float().map_err(|e| self.not_yet(n, &format!("a float literal ({e})")))?;
+            b.const_float(scalar_ir, value)
+        };
+        if is_simd {
+            let vec_ir = self.ir(lw, n, ty)?.ok_or_else(|| self.not_yet(n, "a SIMD float of no type"))?;
+            return Ok(b.op("vector.splat").operand(scalar_val).result(vec_ir).build().iter().next().copied());
         }
-        let value = value.float().map_err(|e| self.not_yet(n, &format!("a float literal ({e})")))?;
-        Ok(Some(b.const_float(ir, value)))
+        Ok(Some(scalar_val))
     }
 
     fn big_int(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ty: TypeId) -> Result<Option<Value>, String> {
@@ -2827,15 +2877,29 @@ impl<'a> FnCx<'a> {
         };
         let mag = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at));
         let concrete_ty = self.concrete(ty);
-        Ok(self.ir(lw, n, ty)?.map(|t| match self.s.types.get(concrete_ty) {
+        let Some(t) = self.ir(lw, n, ty)? else { return Ok(None) };
+        match self.s.types.get(concrete_ty).clone() {
+            Type::Float { format, lanes, scalable } if lanes > 1 || scalable => {
+                let scalar_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
+                let Some(st) = self.ir(lw, n, scalar_ty)? else { return Ok(None) };
+                let v = mag.to_f64();
+                let scalar = b.const_float(st, if neg { -v } else { v });
+                Ok(b.op("vector.splat").operand(scalar).result(t).build().iter().next().copied())
+            }
+            Type::Int { bits, lanes, signed, scalable } if lanes > 1 || scalable => {
+                let scalar_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
+                let Some(st) = self.ir(lw, n, scalar_ty)? else { return Ok(None) };
+                let scalar = if neg { b.const_int(st, -mag.clone()) } else { b.const_int(st, mag) };
+                Ok(b.op("vector.splat").operand(scalar).result(t).build().iter().next().copied())
+            }
             Type::Float { .. } => {
                 let v = mag.to_f64();
-                b.const_float(t, if neg { -v } else { v })
+                Ok(Some(b.const_float(t, if neg { -v } else { v })))
             }
             _ => {
-                if neg { b.const_int(t, -mag.clone()) } else { b.const_int(t, mag) }
+                Ok(Some(if neg { b.const_int(t, -mag.clone()) } else { b.const_int(t, mag) }))
             }
-        }))
+        }
     }
 
     /// A call of `f` with `args` (in the parameters' order) evaluated as a value.

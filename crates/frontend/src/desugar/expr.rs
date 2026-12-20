@@ -840,6 +840,12 @@ impl<'a> Desugarer<'a> {
                 ) || matches!(
                     self.s.types.get(ty),
                     Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.fixed_array
+                ) || matches!(
+                    self.s.types.get(ty),
+                    Type::Int { lanes, scalable: false, .. }
+                        | Type::Float { lanes, scalable: false, .. }
+                        | Type::Mask { lanes, scalable: false }
+                        if *lanes > 1
                 );
                 let mut elems = SmallVec::<[CoreId; 4]>::new();
                 for e in t.nodes(n).collect::<SmallVec<[NodeId; 4]>>() {

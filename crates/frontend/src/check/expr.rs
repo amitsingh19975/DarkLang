@@ -736,7 +736,7 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
             Val::Typed(t) if self.tree.kind(n) == K::Array => {
-                if self.tensor_parts(expected).is_some() {
+                if self.tensor_parts(expected).is_some() || self.simd_fixed_parts(expected).is_some() {
                     return self.fit_array(n, n, expected);
                 }
                 if let Some((elem, _)) = self.array_parts(t)
@@ -757,6 +757,10 @@ impl<'a> Checker<'a> {
                     return Ok(());
                 }
                 self.emit_mismatch(n, expected, Some(t), None, None)
+            }
+            Val::Typed(_) if self.tree.kind(n) == K::Bool && matches!(self.s.types.get(expected), Type::Mask { .. }) => {
+                self.side.set(n, NodeState::Done, Some(expected));
+                Ok(())
             }
             Val::Typed(t) => {
                 if self.fit_view(n, t, expected, false)? {
@@ -947,7 +951,7 @@ impl<'a> Checker<'a> {
     /// Whether the integer literal `i` fits `ty`: none when `ty` takes no integer literal.
     pub(super) fn literal_fits(&self, i: i128, ty: TypeId) -> Option<bool> {
         match self.s.types.get(ty) {
-            Type::Int { bits, lanes: 1, signed, scalable: false } => {
+            Type::Int { bits, signed, .. } => {
                 let bits = u32::from(*bits);
                 if bits >= 128 {
                     return Some(*signed || i >= 0);
@@ -974,7 +978,7 @@ impl<'a> Checker<'a> {
                 None => Some(true),
             },
             // a whole number fits a float when the float holds it exactly (`x: f32 = 3`; `16777217` is not an `f32`)
-            Type::Float { format, lanes: 1, scalable: false } => {
+            Type::Float { format, .. } => {
                 // significand digits, and the largest power of two the format reaches
                 let (digits, max_exp) = match format {
                     FloatFormat::F16 => (11, 15),
@@ -1012,7 +1016,7 @@ impl<'a> Checker<'a> {
         let mag_bits = mag.significant_bits();
         let is_pow2 = mag.count_ones() == Some(1);
         match self.s.types.get(ty) {
-            Type::Int { bits, lanes: 1, signed, scalable: false } => {
+            Type::Int { bits, signed, .. } => {
                 Some(crate::types::ty::big_int_fits(mag_bits, is_pow2, neg, u32::from(*bits), *signed))
             }
             Type::Index { signed } => {
@@ -1507,7 +1511,7 @@ impl<'a> Checker<'a> {
             Val::Char(ch) => self.char_fits(ch, ty) == Some(true),
             Val::Tuple(n) => self.tuple_shape_fits(n, ty),
             Val::Array(n) => {
-                self.array_parts(ty).is_some_and(|(_, len)| len as usize == self.tree.nodes(n).count())
+                self.array_parts(ty).or_else(|| self.simd_fixed_parts(ty)).is_some_and(|(_, len)| len as usize == self.tree.nodes(n).count())
                     || self.vec_elem(ty).is_some()
                     || self.slice_elem(ty).is_some()
             }
@@ -3365,7 +3369,7 @@ impl<'a> Checker<'a> {
             return Some(format!("`{}` holds {lo} to {hi}{wraps}", self.ty_name(ty)));
         }
         match self.s.types.get(ty) {
-            Type::Int { bits, lanes: 1, signed, scalable: false } => {
+            Type::Int { bits, signed, .. } => {
                 let bits = u32::from(*bits);
                 if bits < 128 && (*signed || bits < 127) {
                     let (lo, hi) = if *signed {
@@ -3386,7 +3390,7 @@ impl<'a> Checker<'a> {
                     Some(format!("`{}` holds 0 to 2^{bits} - 1", self.ty_name(ty)))
                 }
             }
-            Type::Float { lanes: 1, scalable: false, format } => {
+            Type::Float { format, .. } => {
                 let digits = match format {
                     FloatFormat::F16 => 11,
                     FloatFormat::BF16 => 8,
@@ -3906,10 +3910,23 @@ impl<'a> Checker<'a> {
                 }
             } else if is_simd_expected {
                 if help.is_none() {
-                    help = Some(diag_msg!(
-                        "SIMD vectors cannot be initialized with " found(&found_name)
-                        "; use " code(".splat(...)") " or " code(".load(...)")
-                    ));
+                    let scalable = matches!(
+                        self.s.types.get(expected),
+                        Type::Int { scalable: true, .. }
+                            | Type::Float { scalable: true, .. }
+                            | Type::Mask { scalable: true, .. }
+                    );
+                    help = Some(if scalable {
+                        diag_msg!(
+                            "scalable SIMD vectors cannot be initialized with " found(&found_name)
+                            "; assign a scalar literal to splat, or use " code(".splat(...)") " / " code(".load(...)")
+                        )
+                    } else {
+                        diag_msg!(
+                            "initialize " expected(&exp_name) " with a scalar literal to splat, an element list "
+                            code("[v0, v1, ...]") ", " code(".splat(...)") ", or " code(".load(...)")
+                        )
+                    });
                 }
             } else if is_array_like_expected && is_tuple_lit {
                 if help.is_none() {
