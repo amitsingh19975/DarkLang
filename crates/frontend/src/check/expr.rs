@@ -1653,7 +1653,12 @@ impl<'a> Checker<'a> {
             Val::Array(array) => self.settle_array(n, array),
             Val::Dict(dict) => self.settle_dict(n, dict),
             Val::Interp(_) => {
-                let t = self.default_type(DefaultType::Interp)?;
+                let default_kind = if self.is_comptime_interp_ctx() && self.s.well_known.default_string.is_some() {
+                    DefaultType::String
+                } else {
+                    DefaultType::Interp
+                };
+                let t = self.default_type(default_kind)?;
                 self.fit(n, v, t)?;
                 Ok(t)
             }

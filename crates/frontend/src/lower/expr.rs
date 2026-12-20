@@ -1480,7 +1480,13 @@ impl<'a> FnCx<'a> {
         }
         let concrete_ret = self.concrete(ty);
         let ret_ty = self.ir(lw, at, concrete_ret)?;
-        let sym = format!("__ct_interp${}${}", i_file.index(), i_node.index());
+        let mut spec_hash: u64 = 0xcbf29ce484222325;
+        spec_hash = (spec_hash ^ concrete_ret.value() as u64).wrapping_mul(0x100000001b3);
+        for &(t, bp) in &arg_specs {
+            spec_hash = (spec_hash ^ t.value() as u64).wrapping_mul(0x100000001b3);
+            spec_hash = (spec_hash ^ u64::from(bp)).wrapping_mul(0x100000001b3);
+        }
+        let sym = format!("__ct_interp${}${}${:x}", i_file.index(), i_node.index(), spec_hash);
         crate::comptime::host::ensure_interp_host_registered(
             self.s,
             &sym,

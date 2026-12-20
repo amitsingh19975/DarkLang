@@ -64,11 +64,9 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str)
     let pure = purity(built, name, &s.vm.loaded().impure);
     vm.add_built_named(built, name).map_err(|e| e.to_string())?;
     note_pure(s, built);
-    let value = {
-        let _host = super::host::HostCxGuard::enter(s, stages, entity.file, dark_lang_common::lexer::token_buffer::TokenIndex::INVALID);
-        vm.call(name, &[])?
-    };
-    // read now: pointers, `str`, and slices reference VM memory, which a later run may free and reuse
+    let _host = super::host::HostCxGuard::enter(s, stages, entity.file, dark_lang_common::lexer::token_buffer::TokenIndex::INVALID);
+    let value = vm.call(name, &[])?;
+    // read now (before dropping `_host`): pointers, `str`, and slices reference VM memory or host temp allocs
     let reader = Reader::new(s, stages, vm, built, false);
     let value = reader.read_root(ty, &value)?;
     Ok(Ran { value, pure })

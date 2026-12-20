@@ -1297,6 +1297,14 @@ impl<'a> Checker<'a> {
         Visit::Done(self.unit())
     }
 
+    /// True when interpolated strings may evaluate directly to a compile-time `str`
+    /// (inside `Code` functions and `#run` / computed expressions).
+    pub(super) fn is_comptime_interp_ctx(&self) -> bool {
+        self.header.is_code_fn()
+            || self.s.entities.is_computed(self.me)
+            || self.instance.as_ref().is_some_and(|of| of.run.is_some())
+    }
+
     /// The library's `Text` (an interpolated string as it is), or the default `String`: what takes a string with
     /// run-time values without a lookup.
     pub(super) fn interp_target(&self, ty: TypeId) -> bool {
@@ -1306,7 +1314,7 @@ impl<'a> Checker<'a> {
         {
             return true;
         }
-        if self.header.is_code_fn()
+        if self.is_comptime_interp_ctx()
             && matches!(
                 wk.default_string.and_then(|e| self.s.entities.header(e)),
                 Some(Header::Constant(crate::comptime::value::CtValue::Type(t))) if *t == ty
@@ -1326,9 +1334,9 @@ impl<'a> Checker<'a> {
             return Ok(());
         }
         // `str` is a view of bytes that exist: an interpolated string makes new ones at run time,
-        // but inside compile-time `Code` functions (`assert`, etc.) it evaluates to a compile-time `str`.
+        // but inside compile-time `Code` functions and `#run` expressions it evaluates to a compile-time `str`.
         if self.s.well_known.default_string.is_some() && self.default_type(DefaultType::String)? == expected {
-            if self.header.is_code_fn() {
+            if self.is_comptime_interp_ctx() {
                 self.side.set(n, NodeState::Done, Some(expected));
                 return Ok(());
             }

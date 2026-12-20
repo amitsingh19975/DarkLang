@@ -1560,3 +1560,49 @@ main :: fn() -> i64 {
         "expected errors for ~Default struct NoDef and transitive Wrap, got:\n{err}"
     );
 }
+
+#[test]
+fn comptime_run_string_concat_and_interp_as_str() {
+    let src = r#"
++ :: fn.op($l: str, $r: str) -> str {
+    return #run f"{l}{r}"
+}
+
+tag :: fn($T: type, $x: T) -> str {
+    return #run f"val={x}"
+}
+
+main :: fn() -> i64 {
+    s :: "hello" + "world"
+    if s != "helloworld" { return 1 }
+
+    s2 := "a" + "b"
+    if s2 != "ab" { return 2 }
+
+    e1 :: "" + ""
+    if e1 != "" { return 3 }
+
+    e2 :: "" + "x"
+    if e2 != "x" { return 4 }
+
+    e3 :: "y" + ""
+    if e3 != "y" { return 5 }
+
+    c :: ("foo" + "_") + "bar"
+    if c != "foo_bar" { return 6 }
+
+    d :: #run f"num={42}"
+    if d != "num=42" { return 7 }
+
+    t1 :: tag(i64, 99)
+    if t1 != "val=99" { return 8 }
+
+    t2 :: tag(str, "ok")
+    if t2 != "val=ok" { return 9 }
+
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}
