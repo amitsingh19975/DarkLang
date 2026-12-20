@@ -3,6 +3,7 @@
 //! Type shorthand: `[..]T` desugars to `Vec(T)`.
 
 use std.context.{ context }
+algo :: use std.core.algo
 use std.core.base
 use std.core.assert.{ assert, debugAssert, panic }
 use std.core.array.{ FixedArray }
@@ -339,18 +340,18 @@ extend Vec($T) {
     @inline
     reverse :: fn(inout self) {
         s := self.asSlice()
-        s.reverse()
+        algo.reverse(&s)
     }
 
     /// Returns `true` if any element in `self` equals [`needle`].
     @inline
-    contains :: fn(in self, needle: in T) -> bool where PartialEq(T) = self.asSlice().contains(needle)
+    contains :: fn(in self, needle: in T) -> bool where PartialEq(T) = algo.contains(self.asSlice(), needle)
 
     /// Sorts `self` in ascending order in place with zero heap allocation.
     @inline
     sort :: fn(inout self) where PartialOrd(T) {
         s := self.asSlice()
-        s.sort()
+        algo.sort(&s)
     }
 
     /// Retains only the elements for which [`pred`] returns `true`, preserving order in $O(n)$ time.

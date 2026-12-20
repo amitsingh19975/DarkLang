@@ -6,6 +6,7 @@
 
 use std.allocator.{ Align, Allocator }
 use std.context.{ context }
+algo :: use std.core.algo
 use std.core.array.{ FixedArray }
 use std.core.assert.{ assert, debugAssert, panic }
 use std.core.base
@@ -131,7 +132,7 @@ extend Deque($T) {
     @inline
     contains :: fn(in self, needle: in T) -> bool where PartialEq(T) {
         pair := self.asSlices()
-        return pair.0.contains(needle) || pair.1.contains(needle)
+        return algo.contains(pair.0, needle) || algo.contains(pair.1, needle)
     }
 
     /// Ensures capacity for at least [`additional`] more elements beyond `self.len()`.

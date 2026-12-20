@@ -54,6 +54,8 @@ fn run_main(src: &str) -> Result<Value, String> {
 #[test]
 fn slice_and_fixed_array_methods_work() {
     let src = r#"
+algo :: use std.core.algo
+
 main :: fn() -> i64 {
     arr := [5i32, 2i32, 9i32, 1i32, 7i32]
     assert(!arr.isEmpty())
@@ -63,9 +65,9 @@ main :: fn() -> i64 {
     s := arr.asSlice()
     assert(s.get(2) is .some(g) && g == 9i32)
     assert(s.get(99) is .none)
-    assert(s.contains(9i32))
-    assert(!s.contains(42i32))
-    assert(s.position(1i32) is .some(p) && p == 3)
+    assert(algo.contains(s, 9i32))
+    assert(!algo.contains(s, 42i32))
+    assert(algo.find(s, 1i32) is .some(p) && p == 3)
     assert(s.splitFirst() is .some(sf) && sf.0 == 5i32 && sf.1.len() == 4)
     assert(s.splitLast() is .some(sl) && sl.0 == 7i32 && sl.1.len() == 4)
 
@@ -76,12 +78,12 @@ main :: fn() -> i64 {
     assert(s.stripPrefix(pfx.asSlice()) is .some(sp) && sp.len() == 3)
     assert(s.stripSuffix(sfx.asSlice()) is .some(ss) && ss.len() == 3)
 
-    assert(!s.isSorted())
-    s.sort()
-    assert(s.isSorted())
+    assert(!algo.isSorted(s))
+    algo.sort(&s)
+    assert(algo.isSorted(s))
     assert(s[0] == 1i32 && s[4] == 9i32)
-    assert(s.binarySearch(7i32) is .ok(bi) && bi == 3)
-    assert(s.binarySearch(6i32) is .err(ins) && ins == 3)
+    assert(algo.binarySearch(s, 7i32) is .ok(bi) && bi == 3)
+    assert(algo.binarySearch(s, 6i32) is .err(ins) && ins == 3)
 
     // Large slice (> 24 elements) exercises introsort (median-of-3 quicksort + insertion sort + heapsort).
     big := Vec(i32).new()
@@ -91,15 +93,15 @@ main :: fn() -> i64 {
         i -= 1
     }
     big.sort()
-    assert(big.asSlice().isSorted())
+    assert(algo.isSorted(big.asSlice()))
 
-    // SIMD `Slice.eq` and `Slice(u8).position` fast paths.
+    // SIMD `Slice.eq` and `algo.find` on `Slice(u8)` fast paths.
     a1 := [1i32, 2i32, 3i32, 4i32]
     a2 := [1i32, 2i32, 3i32, 4i32]
     a3 := [1i32, 2i32, 9i32, 4i32]
     assert(a1.asSlice() == a2.asSlice())
     assert(!(a1.asSlice() == a3.asSlice()))
-    assert("hello world".asBytes().position(b'w') is .some(wi) && wi == 6)
+    assert(algo.find("hello world".asBytes(), b'w') is .some(wi) && wi == 6)
 
     arr.fill(11i32)
     assert(arr[0] == 11i32 && arr[4] == 11i32)

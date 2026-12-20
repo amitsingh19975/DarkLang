@@ -29,6 +29,8 @@ use .assert.{ assert }
 use .base
 use .cmp.{ PartialEq, PartialOrd, Ordering }
 use .marker.{ Copy }
+mem :: use .mem
+use .mem.{ sizeOf }
 use .ops
 use .option.{ Option }
 use .range
@@ -45,6 +47,18 @@ use.syntax .syntax
 @fact Sorted :: fn(xs: Slice($T)) -> bool
 
 /// Returns `xs` unchanged after asserting it is sorted; establishes `Sorted(xs)` for `hl-egraph`.
+///
+/// Subsequent `contains(s, k)` or `find(s, k)` calls on the returned slice are automatically
+/// upgraded by Stage 1 `hl-egraph` from `O(n)` linear scan to `O(log n)` binary search.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [2i32, 5, 9, 14, 27]
+/// s := algo.assumeSorted(a)
+/// assert(algo.contains(s, 14))
+/// ```
 @cost(work = .linear)
 assumeSorted :: fn(xs: Slice($T)) -> Slice(T) where PartialOrd(T) {
     for i in 1..xs.len() {
@@ -91,6 +105,14 @@ all :: fn(xs: Slice(bool)) -> bool {
 }
 
 /// Returns `true` if `by(x)` holds for every element of `xs` (vacuously `true` when empty).
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [2i32, 4, 6]
+/// assert(algo.all(a) by = { |x| x % 2 == 0 })
+/// ```
 @cost(work = .linear)
 all :: fn(xs: Slice($T), by: fn(in T) -> bool) -> bool {
     for i in 0..xs.len() {
@@ -144,6 +166,14 @@ count :: fn(xs: Slice($T), value: in T) -> usize where PartialEq(T) {
 }
 
 /// Counts elements satisfying `by`.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 5, 8, 2, 9]
+/// assert(algo.count(a) by = { |x| x > 4 } == 3)
+/// ```
 @cost(work = .linear)
 count :: fn(xs: Slice($T), by: fn(in T) -> bool) -> usize {
     total: usize = 0
@@ -156,8 +186,22 @@ count :: fn(xs: Slice($T), by: fn(in T) -> bool) -> usize {
 }
 
 /// Returns the first index of `needle` in `xs`, or `.none` if absent.
+///
+/// Uses SIMD [`mem.findByte`] when `T == u8`.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [10i32, 20, 30, 20]
+/// assert(algo.find(a, 20) is .some(1))
+/// assert(algo.find(a, 99) is .none)
+/// ```
 @cost(work = .linear)
 find :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialEq(T) {
+    #if T == u8 {
+        return mem.findByte(xs, needle)
+    }
     for i in 0..xs.len() {
         if unsafe { xs.getUnchecked(i) } == needle {
             return .some(i)
@@ -167,6 +211,14 @@ find :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialEq(T) {
 }
 
 /// Returns the first index where `by(xs[i])` is `true`, or `.none`.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 3, 6, 8]
+/// assert(algo.find(a) by = { |x| x % 2 == 0 } is .some(2))
+/// ```
 @cost(work = .linear)
 find :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
     for i in 0..xs.len() {
@@ -178,6 +230,14 @@ find :: fn(xs: Slice($T), by: fn(in T) -> bool) -> Option(usize) {
 }
 
 /// Returns the last index of `needle` in `xs`, or `.none` if absent.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [10i32, 20, 30, 20]
+/// assert(algo.findLast(a, 20) is .some(3))
+/// ```
 @cost(work = .linear)
 findLast :: fn(xs: Slice($T), needle: in T) -> Option(usize) where PartialEq(T) {
     for i in 0..xs.len():-1 {
@@ -273,6 +333,15 @@ lexicographicalCompare :: fn(a: Slice($T), b: Slice(T)) -> bool where PartialOrd
 }
 
 /// Searches for the first occurrence of contiguous subsequence `pattern` in `haystack`.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 2, 3, 4, 5]
+/// p := [3i32, 4]
+/// assert(algo.search(a, p) is .some(2))
+/// ```
 @cost(work = .linear)
 search :: fn(haystack: Slice($T), pattern: Slice(T)) -> Option(usize) where PartialEq(T) {
     plen := pattern.len()
@@ -301,7 +370,14 @@ search :: fn(haystack: Slice($T), pattern: Slice(T)) -> Option(usize) where Part
 
 /// Returns `true` if `xs` is sorted in non-decreasing order.
 @cost(work = .linear)
-isSorted :: fn(xs: Slice($T)) -> bool where PartialOrd(T) = xs.isSorted()
+isSorted :: fn(xs: Slice($T)) -> bool where PartialOrd(T) {
+    for i in 1..xs.len() {
+        if unsafe { xs.getUnchecked(i) } < unsafe { xs.getUnchecked(i -% 1) } {
+            return false
+        }
+    }
+    return true
+}
 
 /// Returns `true` if `xs` is sorted according to strict-weak-order predicate `by(a, b)` (`a < b`).
 @cost(work = .linear)
@@ -341,10 +417,20 @@ isSortedUntil :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> usize {
 /// Sorts `xs` in place in ascending order (`O(n log n)` worst-case introsort, zero allocations).
 @cost(work = .nLogN)
 sort :: fn(inout xs: Slice($T)) where PartialOrd(T) {
-    xs.sort()
+    sort(&xs, by = { |a, b| a < b })
 }
 
 /// Sorts `xs` in place using strict-weak-order comparator `by(a, b)` (`true` iff `a` comes before `b`).
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [3i32, 1, 4, 2]
+/// s := a.asSlice()
+/// algo.sort(&s) by = { |x, y| x > y }
+/// assert(s[0] == 4 && s[3] == 1)
+/// ```
 @cost(work = .nLogN)
 sort :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
     n := xs.len()
@@ -361,11 +447,25 @@ sort :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
 }
 
 /// Sorts `xs` in place by key extracted with `key(x)`.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [(2i32, 10i32), (1i32, 30i32), (3i32, 20i32)]
+/// s := a.asSlice()
+/// algo.sort(&s) key = { |p| p.1 }
+/// assert(s[0].1 == 10 && s[2].1 == 30)
+/// ```
 @cost(work = .nLogN)
 sort :: fn(inout xs: Slice($T), key: fn(in T) -> $K) where PartialOrd(K) {
     sort(&xs, by = { |a, b| key(a) < key(b) })
 }
 
+/// Insertion sort on subrange `xs[lo..hi]` ordered by strict-weak-order `by(a, b)`.
+///
+/// Used as the small-partition base case (`hi - lo <= 16`) for [`introsortBy`], [`stableSortRangeBy`],
+/// and [`nthElement`]. Stable and `O(n)` on nearly sorted inputs.
 @private(file)
 insertionSortBy :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T, in T) -> bool) {
     for i in (lo +% 1)..hi {
@@ -377,6 +477,10 @@ insertionSortBy :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T, in
     }
 }
 
+/// Restores the max-heap invariant on `xs[base..base + len]` rooted at relative index `start`.
+///
+/// Assumes both subtrees of `start` already satisfy the heap invariant with respect to `by(a, b)`.
+/// Runs in `O(log len)` time with zero allocations.
 @private(file)
 siftDownBy :: fn(inout xs: Slice($T), base: usize, start: usize, len: usize, by: fn(in T, in T) -> bool) {
     root := start
@@ -399,6 +503,9 @@ siftDownBy :: fn(inout xs: Slice($T), base: usize, start: usize, len: usize, by:
     }
 }
 
+/// Bottom-up heapsort on subrange `xs[lo..hi]` ordered by `by(a, b)`.
+///
+/// Serves as the `O(n log n)` worst-case fallback when [`introsortBy`] exhausts its recursion depth budget.
 @private(file)
 heapSortRangeBy :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T, in T) -> bool) {
     len := hi -% lo
@@ -414,6 +521,11 @@ heapSortRangeBy :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T, in
     }
 }
 
+/// Introsort driver on `xs[loIn..hiIn]` with recursion-depth limit `depthIn`.
+///
+/// Selects a median-of-three pivot, partitions in place, recurses on the smaller half (bounding
+/// stack depth to `O(log n)`), falls back to [`heapSortRangeBy`] when `depth == 0`, and finishes
+/// partitions of length `<= 16` with [`insertionSortBy`].
 @private(file)
 introsortBy :: fn(inout xs: Slice($T), loIn: usize, hiIn: usize, depthIn: usize, by: fn(in T, in T) -> bool) {
     lo := loIn
@@ -462,7 +574,10 @@ introsortBy :: fn(inout xs: Slice($T), loIn: usize, hiIn: usize, depthIn: usize,
     }
 }
 
-/// In-place stable merge of adjacent sorted ranges `xs[lo..mid]` and `xs[mid..hi]` using rotation (zero alloc).
+/// In-place stable merge of adjacent sorted subranges `xs[lo..mid]` and `xs[mid..hi]` using block rotation.
+///
+/// Uses SymMerge-style binary search cuts + [`rotate`] to merge with `O(1)` auxiliary heap memory
+/// (zero allocations) and `O(log n)` recursion depth while preserving relative order of equal elements.
 @private(file)
 inplaceMergeBy :: fn(inout xs: Slice($T), lo: usize, mid: usize, hi: usize, by: fn(in T, in T) -> bool) {
     len1 := mid -% lo
@@ -516,13 +631,17 @@ inplaceMergeBy :: fn(inout xs: Slice($T), lo: usize, mid: usize, hi: usize, by: 
     rotMid := mid -% firstCut
     if rotMid > 0 && rotMid < rotLen {
         sub := xs.slice(firstCut, secondCut)
-        sub.rotateLeft(rotMid)
+        rotate(&sub, left = rotMid)
     }
     newMid := firstCut +% (secondCut -% mid)
     inplaceMergeBy(&xs, lo, firstCut, newMid, by)
     inplaceMergeBy(&xs, newMid, secondCut, hi, by)
 }
 
+/// Recursive top-down in-place merge sort on `xs[lo..hi]`.
+///
+/// Uses [`insertionSortBy`] for runs of length `<= 16` and [`inplaceMergeBy`] to stably combine
+/// sorted halves with zero heap allocations.
 @private(file)
 stableSortRangeBy :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T, in T) -> bool) {
     if hi -% lo <= 16 {
@@ -544,6 +663,16 @@ stableSort :: fn(inout xs: Slice($T)) where PartialOrd(T) {
 }
 
 /// Sorts `xs` stably in place using comparator `by(a, b)` (zero heap allocations).
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [(2i32, 1i32), (1i32, 2i32), (2i32, 3i32)]
+/// s := a.asSlice()
+/// algo.stableSort(&s) by = { |x, y| x.0 < y.0 }
+/// assert(s[0].1 == 2 && s[1].1 == 1 && s[2].1 == 3)
+/// ```
 @cost(work = .nLogN)
 stableSort :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
     n := xs.len()
@@ -555,6 +684,16 @@ stableSort :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
 
 /// Rearranges `xs` so that `xs[nth]` holds the element that would be at `nth` in a sorted slice,
 /// with all elements before `nth` `<= xs[nth]` and all elements after `nth` `>= xs[nth]` (`O(n)` average).
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [9i32, 1, 7, 3, 5]
+/// s := a.asSlice()
+/// algo.nthElement(&s, 2)
+/// assert(s[2] == 5)
+/// ```
 @cost(work = .linear)
 nthElement :: fn(inout xs: Slice($T), nth: usize) where PartialOrd(T) {
     nthElement(&xs, nth, by = { |a, b| a < b })
@@ -605,6 +744,16 @@ nthElement :: fn(inout xs: Slice($T), nth: usize, by: fn(in T, in T) -> bool) {
 }
 
 /// Sorts the smallest `k` elements into `xs[0..k]` in ascending order (`O(n log k)`).
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [9i32, 4, 7, 1, 8, 2]
+/// s := a.asSlice()
+/// algo.partialSort(&s, 3)
+/// assert(s[0] == 1 && s[1] == 2 && s[2] == 4)
+/// ```
 @cost(work = .nLogN)
 partialSort :: fn(inout xs: Slice($T), k: usize) where PartialOrd(T) {
     partialSort(&xs, k, by = { |a, b| a < b })
@@ -720,9 +869,31 @@ equalRange :: fn(xs: Slice($T), target: in T, by: fn(in T, in T) -> bool) -> (us
 }
 
 /// Binary searches sorted `xs` for `target`: returns `.ok(idx)` if found or `.err(insertPos)` if absent.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 3, 5, 7, 9]
+/// assert(algo.binarySearch(a, 5) is .ok(2))
+/// assert(algo.binarySearch(a, 6) is .err(3))
+/// ```
 @cost(work = .logN)
 binarySearch :: fn(xs: Slice($T), target: in T) -> Result(usize, usize) where PartialOrd(T) {
-    return xs.binarySearch(target)
+    lo: usize = 0
+    hi := xs.len()
+    while lo < hi {
+        mid := lo +% ((hi -% lo) >>% 1)
+        v := unsafe { xs.getUnchecked(mid) }
+        if v < target {
+            lo = mid +% 1
+        } else if target < v {
+            hi = mid
+        } else {
+            return .ok(mid)
+        }
+    }
+    return .err(lo)
 }
 
 /// Binary searches `xs` using comparator `by(a, b)` (`a < b`).
@@ -737,6 +908,14 @@ binarySearch :: fn(xs: Slice($T), target: in T, by: fn(in T, in T) -> bool) -> R
 
 /// Generalized binary search: returns the first index where `pred(xs[i])` becomes `false`
 /// (requires `xs` to be partitioned by `pred`).
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 2, 3, 10, 20]
+/// assert(algo.partitionPoint(a) by = { |x| x < 5 } == 3)
+/// ```
 @cost(work = .logN)
 partitionPoint :: fn(xs: Slice($T), by: fn(in T) -> bool) -> usize {
     lo: usize = 0
@@ -971,6 +1150,11 @@ partition :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize {
     return store
 }
 
+/// Divide-and-conquer in-place stable partition on `xs[lo..hi]`.
+///
+/// Recursively partitions both halves, then rotates the false-suffix of the left half past the
+/// true-prefix of the right half via [`rotate`], preserving relative order with zero allocations.
+/// Returns the absolute partition index `p` in `lo..=hi`.
 @private(file)
 stablePartitionRange :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in T) -> bool) -> usize {
     len := hi -% lo
@@ -988,12 +1172,22 @@ stablePartitionRange :: fn(inout xs: Slice($T), lo: usize, hi: usize, by: fn(in 
     rotLen := p2 -% p1
     if rotMid > 0 && rotMid < rotLen {
         sub := xs.slice(p1, p2)
-        sub.rotateLeft(rotMid)
+        rotate(&sub, left = rotMid)
     }
     return p1 +% (p2 -% mid)
 }
 
 /// Partitions `xs` in place while preserving relative order in both groups (zero alloc); returns partition point.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 2, 3, 4, 5, 6]
+/// s := a.asSlice()
+/// mid := algo.stablePartition(&s) by = { |x| x % 2 == 0 }
+/// assert(mid == 3 && s[0] == 2 && s[1] == 4 && s[2] == 6)
+/// ```
 @cost(work = .nLogN)
 stablePartition :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize {
     return stablePartitionRange(&xs, 0, xs.len(), by)
@@ -1002,22 +1196,70 @@ stablePartition :: fn(inout xs: Slice($T), by: fn(in T) -> bool) -> usize {
 /// Reverses `xs` in place.
 @cost(work = .linear)
 reverse :: fn(inout xs: Slice($T)) {
-    xs.reverse()
+    n := xs.len()
+    if n <= 1 || sizeOf(T) == 0 {
+        return
+    }
+    base := xs.asPtr()
+    lo: usize = 0
+    hi: usize = n -% 1
+    while lo < hi {
+        unsafe {
+            pa := base.add(lo)
+            pb := base.add(hi)
+            tmp := pa.read()
+            pa.write(pb.read())
+            pb.write(tmp)
+        }
+        lo = lo +% 1
+        hi = hi -% 1
+    }
 }
 
 /// Rotates `xs` left by `left` positions in place.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 2, 3, 4]
+/// s := a.asSlice()
+/// algo.rotate(&s, left = 1)
+/// assert(s[0] == 2 && s[3] == 1)
+/// ```
 @cost(work = .linear)
 rotate :: fn(inout xs: Slice($T), left: usize) {
-    xs.rotateLeft(left)
+    n := xs.len()
+    assert(left <= n, "rotate left index out of bounds")
+    if left == 0 || left == n || sizeOf(T) == 0 {
+        return
+    }
+    l := unsafe { xs.sliceUnchecked(0, left) }
+    r := unsafe { xs.sliceUnchecked(left, n) }
+    reverse(&l)
+    reverse(&r)
+    reverse(&xs)
 }
 
 /// Rotates `xs` right by `right` positions in place.
 @cost(work = .linear)
 rotate :: fn(inout xs: Slice($T), right: usize) {
-    xs.rotateRight(right)
+    n := xs.len()
+    assert(right <= n, "rotate right count out of bounds")
+    rotate(&xs, left = n -% right)
 }
 
 /// Removes consecutive duplicate elements in place and returns the new logical length.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 1, 2, 2, 3]
+/// s := a.asSlice()
+/// n := algo.dedup(&s)
+/// assert(n == 3 && s[0] == 1 && s[1] == 2 && s[2] == 3)
+/// ```
 @cost(work = .linear)
 dedup :: fn(inout xs: Slice($T)) -> usize where PartialEq(T) && Copy(T) {
     n := xs.len()
@@ -1231,6 +1473,14 @@ max :: fn(xs: Slice($T), by: fn(in T, in T) -> bool) -> Option(T) where Copy(T) 
 }
 
 /// Returns `(min, max)` of `xs` in a single pass using at most `1.5n` comparisons, or `.none` if empty.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [4i32, 1, 9, 2]
+/// assert(algo.minMax(a) is .some((1, 9)))
+/// ```
 @cost(work = .linear)
 minMax :: fn(xs: Slice($T)) -> Option((T, T)) where PartialOrd(T) && Copy(T) {
     n := xs.len()
@@ -1414,6 +1664,16 @@ sortHeap :: fn(inout xs: Slice($T), by: fn(in T, in T) -> bool) {
 
 /// Transforms `xs` into the next lexicographically greater permutation.
 /// Returns `true` if such a permutation exists, or `false` after wrapping back to ascending order.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 2, 3]
+/// s := a.asSlice()
+/// assert(algo.nextPermutation(&s))
+/// assert(s[0] == 1 && s[1] == 3 && s[2] == 2)
+/// ```
 @cost(work = .linear)
 nextPermutation :: fn(inout xs: Slice($T)) -> bool where PartialOrd(T) {
     n := xs.len()
@@ -1425,7 +1685,7 @@ nextPermutation :: fn(inout xs: Slice($T)) -> bool where PartialOrd(T) {
         i = i -% 1
     }
     if i == 0 {
-        xs.reverse()
+        reverse(&xs)
         return false
     }
     pivot := i -% 1
@@ -1435,7 +1695,7 @@ nextPermutation :: fn(inout xs: Slice($T)) -> bool where PartialOrd(T) {
     }
     xs.swap(pivot, j)
     tail := xs.slice(i, n)
-    tail.reverse()
+    reverse(&tail)
     return true
 }
 
@@ -1452,7 +1712,7 @@ prevPermutation :: fn(inout xs: Slice($T)) -> bool where PartialOrd(T) {
         i = i -% 1
     }
     if i == 0 {
-        xs.reverse()
+        reverse(&xs)
         return false
     }
     pivot := i -% 1
@@ -1462,11 +1722,19 @@ prevPermutation :: fn(inout xs: Slice($T)) -> bool where PartialOrd(T) {
     }
     xs.swap(pivot, j)
     tail := xs.slice(i, n)
-    tail.reverse()
+    reverse(&tail)
     return true
 }
 
 /// Left fold over `xs` starting from `init` using `by(acc, elem)`.
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// a := [1i32, 2, 3, 4]
+/// assert(algo.fold(a, 0i32) by = { |acc, x| acc + x } == 10)
+/// ```
 @cost(work = .linear)
 fold :: fn(xs: Slice($T), init: $Acc, by: fn(Acc, in T) -> Acc) -> Acc {
     acc := init
@@ -1502,6 +1770,17 @@ innerProduct :: fn(a: Slice($T), b: Slice(T), init: T) -> T where Copy(T) && Add
 }
 
 /// Computes inclusive prefix sums of `src` into `dst` (`dst[i] = src[0] + ... + src[i]`).
+///
+/// # Examples
+///
+/// ```dark
+/// algo :: use std.core.algo
+/// src := [1i32, 2, 3, 4]
+/// buf := [0i32, 0, 0, 0]
+/// dst := buf.asSlice()
+/// algo.inclusiveScan(src, &dst)
+/// assert(dst[0] == 1 && dst[1] == 3 && dst[2] == 6 && dst[3] == 10)
+/// ```
 @cost(work = .linear)
 inclusiveScan :: fn(src: Slice($T), inout dst: Slice(T)) where Copy(T) && Add(T) {
     n := src.len()
