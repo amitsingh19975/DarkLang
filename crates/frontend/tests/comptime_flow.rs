@@ -1686,3 +1686,31 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
 }
+
+#[test]
+fn implicit_static_method_calls_work_on_non_nominal_and_generic_simd_types() {
+    let src = r#"
+MyVec :: struct($T: type = f32, $D: usize where D <= 4 && D > 1) {
+    data: Simd(T, .fixed(D)),
+}
+
+extend MyVec($T, $D) {
+    zero :: fn() -> Self = .{ data = .splat(0) }
+    filled :: fn(v: T) -> Self = .{ data = .splat(v) }
+}
+
+main :: fn() -> i64 {
+    a := MyVec(f32, 4).zero()
+    b := MyVec(f32, 4).filled(3.0)
+    c: f32x4 = .splat(2.0)
+    d: i32x4 = .splat(5)
+    if a.data.get(0) != 0.0 || a.data.get(3) != 0.0 { return 1 }
+    if b.data.get(0) != 3.0 || b.data.get(3) != 3.0 { return 2 }
+    if c.get(0) != 2.0 || c.get(3) != 2.0 { return 3 }
+    if d.get(0) != 5 || d.get(3) != 5 { return 4 }
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}

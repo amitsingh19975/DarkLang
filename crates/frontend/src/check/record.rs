@@ -73,13 +73,20 @@ impl<'a> Checker<'a> {
     /// `Shape.circle(r)`, `.circle(r)` given a `Shape`: the variant `name` of the enum `ty` with a payload, the call's
     /// arguments fitting it (a generic enum's with its arguments given: `Opt(i32)`).
     pub(super) fn payload_call(&mut self, call: NodeId, ty: TypeId, name_node: NodeId, name: IdentifierId) -> Result<(), Visit> {
-        let Type::Nominal { entity, args } = self.s.types.get(ty) else {
-            let found = format!(".{}(...)", self.s.stores.identifiers().get(name));
-            return self.emit_mismatch(call, ty, None, Some(found), None);
+        if ty == self.s.types.deferred()
+            || matches!(self.s.types.get(ty), Type::Param { .. } | Type::Dependent { .. })
+        {
+            return Ok(());
+        }
+        // `.name(...)` where the type has no such enum variant: resolve as a static method (`a: String = .new()`,
+        // `v: f32x4 = .splat(0)`, `x: f32 = .fromBits(0)`), for both nominal and non-nominal (SIMD/primitive) types.
+        let is_variant = match self.s.types.get(ty) {
+            Type::Nominal { entity, .. } => {
+                let entity = *entity;
+                matches!(self.header(entity)?, Header::Enum(h) if h.variants.iter().any(|v| v.name == name))
+            }
+            _ => false,
         };
-        let (entity, args): (EntityId, &'a [CtValue]) = (*entity, args);
-        // `.name(...)` where the type has no such variant: its static function (`a: String = .new()`)
-        let is_variant = matches!(self.header(entity)?, Header::Enum(h) if h.variants.iter().any(|v| v.name == name));
         if !is_variant {
             let statics = self.methods(ty, name)?;
             if !statics.is_empty() {
@@ -90,6 +97,11 @@ impl<'a> Checker<'a> {
                 };
             }
         }
+        let Type::Nominal { entity, args } = self.s.types.get(ty) else {
+            let found = format!(".{}(...)", self.s.stores.identifiers().get(name));
+            return self.emit_mismatch(call, ty, None, Some(found), None);
+        };
+        let (entity, args): (EntityId, &'a [CtValue]) = (*entity, args);
         let Header::Enum(h) = self.header(entity)? else {
             let found = format!(".{}(...)", self.s.stores.identifiers().get(name));
             return self.emit_mismatch(call, ty, None, Some(found), None);
