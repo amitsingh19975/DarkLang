@@ -239,8 +239,10 @@ fn instantiate_parsed(tpl: &ParsedTemplate, tokens: &Tokens, forms: Arc<Forms>) 
 /// Parses a lexed file into its tree. Errors are reported to `consumer`; the tree always comes back, with `Error` nodes
 /// where the source didn't fit. The flag says whether anything was reported.
 pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
+    // Two-stage process-wide parse cache: skip cloning `ParsedTemplate` on the 1st sight in single-shot CLI runs;
+    // populate on the 2nd sight for multi-session runs (`cargo test`, `dark-lsp`).
     static PARSE_CACHE: std::sync::OnceLock<
-        dark_lang_adt::map::ConcurrentMap<(usize, u64, u64), Arc<ParsedTemplate>>,
+        dark_lang_adt::map::ConcurrentMap<(usize, u64, u64), Option<Arc<ParsedTemplate>>>,
     > = std::sync::OnceLock::new();
 
     let text = tokens.source.source();
@@ -253,13 +255,22 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
         );
         let cache = PARSE_CACHE.get_or_init(dark_lang_adt::map::ConcurrentMap::default);
         if let Some(entry) = cache.get(&key) {
-            let tpl = entry.value().clone();
-            drop(entry);
-            if Arc::ptr_eq(&tpl.source, &tokens.source) || tpl.source.source() == text {
-                return (instantiate_parsed(&tpl, tokens, forms), false);
+            if let Some(tpl) = entry.value().clone() {
+                drop(entry);
+                if Arc::ptr_eq(&tpl.source, &tokens.source) || tpl.source.source() == text {
+                    return (instantiate_parsed(&tpl, tokens, forms), false);
+                }
+                None
+            } else {
+                drop(entry);
+                Some((cache, key))
             }
+        } else {
+            if cache.len() < 1024 {
+                cache.insert(key, None);
+            }
+            None
         }
-        (cache.len() < 512).then_some((cache, key))
     } else {
         None
     };
@@ -319,7 +330,7 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
             .collect();
         cache.insert(
             key,
-            Arc::new(ParsedTemplate {
+            Some(Arc::new(ParsedTemplate {
                 source: tokens.source.clone(),
                 cst: Arc::clone(&tree.cst),
                 scopes: tree.scopes.clone(),
@@ -329,7 +340,7 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
                 ir: tree.ir.clone(),
                 ir_op_names,
                 has_run: tree.has_run,
-            }),
+            })),
         );
     }
     (tree, had_errors)

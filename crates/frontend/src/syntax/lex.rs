@@ -109,27 +109,39 @@ pub fn lex(
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
 ) -> Tokens {
-    static LEX_CACHE: OnceLock<ConcurrentMap<(usize, u64), Arc<LexTemplate>>> = OnceLock::new();
+    // Two-stage process-wide cache:
+    // - 1st sight of `(len, hash)` in this process: record `None` and lex directly into `stores` (zero
+    //   `local_stores`, `LexTemplate`, or `remap_tokens` overhead for single-shot CLI invocations).
+    // - 2nd sight (multi-session runs like `cargo test` or `dark-lsp`): populate `Some(Arc<LexTemplate>)`.
+    // - 3rd+ sight: serve directly via `remap_tokens`.
+    static LEX_CACHE: OnceLock<ConcurrentMap<(usize, u64), Option<Arc<LexTemplate>>>> = OnceLock::new();
     let text = source.source();
     let use_cache = text.len() >= 128;
-    let key = if use_cache {
+    let populate_key = if use_cache {
         let key = (text.len(), source.content_hash());
         let cache = LEX_CACHE.get_or_init(ConcurrentMap::default);
         if let Some(entry) = cache.get(&key) {
-            let tpl = entry.value().clone();
-            drop(entry);
-            if Arc::ptr_eq(&tpl.source, source) || tpl.source.source() == text {
-                return remap_tokens(&tpl, stores, source.clone());
+            if let Some(tpl) = entry.value().clone() {
+                drop(entry);
+                if Arc::ptr_eq(&tpl.source, source) || tpl.source.source() == text {
+                    return remap_tokens(&tpl, stores, source.clone());
+                }
+                None
+            } else {
+                drop(entry);
+                Some((cache, key))
             }
+        } else {
+            if cache.len() < 1024 {
+                cache.insert(key, None);
+            }
+            None
         }
-        Some((cache, key))
     } else {
         None
     };
 
-    if let Some((cache, key)) = key
-        && cache.len() < 512
-    {
+    if let Some((cache, key)) = populate_key {
         let local_stores = Arc::new(SharedValueStores::new());
         let counter = Arc::new(CountingConsumer {
             inner: consumer,
@@ -146,7 +158,7 @@ pub fn lex(
         let tpl = LexTemplate::new(source.clone(), local_tokens);
         let out = remap_tokens(&tpl, stores, source.clone());
         if clean {
-            cache.insert(key, Arc::new(tpl));
+            cache.insert(key, Some(Arc::new(tpl)));
         }
         return out;
     }
