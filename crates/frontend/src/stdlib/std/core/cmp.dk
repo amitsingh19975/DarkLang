@@ -44,6 +44,48 @@ extend $T: PartialEq where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.sca
     }
 }
 
+/// SIMD integer vector equality: returns `true` iff every lane matches (`arith.cmpi eq` + `vector.reduction <and>`).
+extend $T: PartialEq where Integer(T) && (T.Info.lanes > 1 || T.Info.flags.scalable) {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool {
+        return #ir(!T = Base(Self), !M = Mask(Self.Info.lanes, Self.Info.flags.scalable), %a = self, %b = other) {
+            %c = arith.cmpi eq, %a, %b : T
+            %r = vector.reduction <and>, %c : M into i1
+            scf.yield %r : i1
+        }
+    }
+}
+
+/// SIMD integer vector equality is reflexive, symmetric and transitive.
+extend $T: Eq where Integer(T) && (T.Info.lanes > 1 || T.Info.flags.scalable) {}
+
+/// SIMD floating-point vector equality (`arith.cmpf oeq` + `vector.reduction <and>`): any `NaN` lane yields `false`.
+extend $T: PartialEq where Floating(T) && (T.Info.lanes > 1 || T.Info.flags.scalable) {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool {
+        return #ir(!T = Self, !M = Mask(Self.Info.lanes, Self.Info.flags.scalable), %a = self, %b = other) {
+            %c = arith.cmpf oeq, %a, %b : T
+            %r = vector.reduction <and>, %c : M into i1
+            scf.yield %r : i1
+        }
+    }
+}
+
+/// SIMD boolean mask vector equality: returns `true` iff every lane matches (`arith.cmpi eq` + `vector.reduction <and>`).
+extend $T: PartialEq where MaskType(T) && (T.Info.lanes > 1 || T.Info.flags.scalable) {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool {
+        return #ir(!M = Self, %a = self, %b = other) {
+            %c = arith.cmpi eq, %a, %b : M
+            %r = vector.reduction <and>, %c : M into i1
+            scf.yield %r : i1
+        }
+    }
+}
+
+/// SIMD boolean mask vector equality is reflexive, symmetric and transitive.
+extend $T: Eq where MaskType(T) && (T.Info.lanes > 1 || T.Info.flags.scalable) {}
+
 /// Whether `T` is a struct, tuple or enum. Asked before [`partsSatisfy`]: the compiler answers it at once, so a
 /// comparison of two numbers never waits for code to be compiled and run.
 @private

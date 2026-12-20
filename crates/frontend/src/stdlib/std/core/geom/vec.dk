@@ -6,7 +6,7 @@
 //! (`length`, `normalize`, `lerp`, `rotate`, `floor`, `ceil`, `round`, `reflect`, `project`) are for float elements.
 
 use std.core.base
-use std.core.cmp.{ PartialEq }
+use std.core.cmp
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
 use std.core.marker.{ DynamicMember }
@@ -126,7 +126,11 @@ extend Vec($T, $D) {
     /// Extends a 2D vector [`v`] with [`z`] to form a 3D vector.
     @inline fromVec2 :: fn(v: Vec(T, 2), z: T) -> Self where D == 3 = .{ data = [v.x, v.y, z] }
     /// Extends a 2D vector [`v`] with [`z`] and [`w`] to form a 4D vector.
-    @inline fromVec2 :: fn(v: Vec(T, 2), z: T, w: T) -> Self where D == 4 = .{ data = [v.x, v.y, z, w] }
+    @inline fromVec2 :: fn(
+        v: Vec(T, 2),
+        z: T,
+        w: T,
+    ) -> Self where D == 4 = .{ data = [v.x, v.y, z, w] }
     /// Extends a 3D vector [`v`] with [`w`] to form a 4D vector.
     @inline fromVec3 :: fn(v: Vec(T, 3), w: T) -> Self where D == 4 = .{ data = [v.x, v.y, v.z, w] }
 
@@ -255,7 +259,10 @@ extend Vec($T, $D) {
         data = self.data + (o.data - self.data) * Self.data.Type.splat(t),
     }
     /// Reflects `self` across unit [`normal`]: `self - 2 * dot(self, normal) * normal`.
-    @inline reflect :: fn(self, normal: Self) -> Self where Floating(T) = self - normal * (2 * self.dot(normal))
+    @inline reflect :: fn(
+        self,
+        normal: Self,
+    ) -> Self where Floating(T) = self - normal * (2 * self.dot(normal))
     /// Projects `self` onto [`onto`]; returns zero if [`onto`] is zero.
     project :: fn(self, onto: Self) -> Self where Floating(T) {
         denom := onto.lengthSquared()
@@ -277,7 +284,11 @@ extend Vec($T, $D) {
     @inline fract :: fn(self) -> Self where Floating(T) = self - self.floor()
 
     /// Returns `true` iff every lane differs from [`o`] by at most [`eps`].
-    @inline approxEq :: fn(self, o: Self, eps: T) -> bool where Floating(T) = (self - o).abs().maxElement() <= eps
+    @inline approxEq :: fn(
+        self,
+        o: Self,
+        eps: T,
+    ) -> bool where Floating(T) = (self - o).abs().maxElement() <= eps
 
     /// The direction of a 2D vector from the +X axis.
     @inline angle :: fn(self) -> Angle where D == 2 && T == f32 = Angle.atan2(
@@ -285,7 +296,9 @@ extend Vec($T, $D) {
         unsafe { self.data.getUnchecked(0) },
     )
     /// The unit 2D vector at angle [`a`] from the +X axis.
-    @inline fromAngle :: fn(a: Angle) -> Self where D == 2 && T == f32 = .{ data = [a.cos(), a.sin()] }
+    @inline fromAngle :: fn(a: Angle) -> Self where D == 2 && T == f32 = .{
+        data = [a.cos(), a.sin()]
+    }
     /// `self` rotated by [`a`] (clockwise on a y-down screen).
     rotate :: fn(self, a: Angle) -> Self where D == 2 && T == f32 {
         s := a.sin()
@@ -352,7 +365,11 @@ extend Vec($T, $D): DynamicMember {
     ///
     /// Bounds, alphabet consistency, and lane uniqueness are checked at compile time via [`isValidWriteSwizzle`].
     @inline
-    setMember :: fn(inout self, $name: str, val: SwizzleRet(T, D, name)) where isValidWriteSwizzle(D, name) {
+    setMember :: fn(
+        inout self,
+        $name: str,
+        val: SwizzleRet(T, D, name),
+    ) where isValidWriteSwizzle(D, name) {
         #if name.len() == 1 {
             i0 :: swizzleIndex(name.asBytes()[0])
             self.data = unsafe { self.data.withUnchecked(i0, val) }
@@ -367,12 +384,7 @@ extend Vec($T, $D): DynamicMember {
 
 extend Vec($T, $D): PartialEq where PartialEq(T) {
     @inline eq :: fn(in self, other: in Self) -> bool {
-        #for i in 0usize..D {
-            if unsafe { self.data.getUnchecked(i) } != unsafe { other.data.getUnchecked(i) } {
-                return false
-            }
-        }
-        return true
+        return self.data == other.data
     }
 }
 

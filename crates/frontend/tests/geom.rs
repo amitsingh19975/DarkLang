@@ -82,6 +82,20 @@ main :: fn() -> i64 {
     assert(Vec2.new(1, -1).reflect(Vec2.unitY()) == Vec2.new(1, 1))
     assert(Vec2.new(3, 4).project(Vec2.unitX()) == Vec2.new(3, 0))
     assert(Vec2.new(1.25, 2.75).fract().approxEq(Vec2.new(0.25, 0.75), 0.0001))
+
+    // Direct SIMD PartialEq (int, float, mask)
+    vf1: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    vf2: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    vf3: f32x4 = [1.0, 2.0, 9.0, 4.0]
+    assert(vf1 == vf2 && vf1 != vf3)
+    vi1: i32x4 = [10, 20, 30, 40]
+    vi2: i32x4 = [10, 20, 30, 40]
+    vi3: i32x4 = [10, 20, 30, 41]
+    assert(vi1 == vi2 && vi1 != vi3)
+    vm1: boolx4 = [true, false, true, false]
+    vm2: boolx4 = [true, false, true, false]
+    vm3: boolx4 = [true, true, true, false]
+    assert(vm1 == vm2 && vm1 != vm3)
     return 1
 }
 "#;
