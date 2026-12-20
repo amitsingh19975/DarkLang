@@ -49,10 +49,11 @@ Built so far: a variant, and a static function when called (`a: String = .new()`
 A static function named without a call (`.origin`) and the look through payloads are not.
 
 `.{ ... }` is the same for a struct literal: `.{ at = p, text = "the price" }` is a `Label` where a `Label` is expected, as `Label.{ ... }` is.
-- Named fields only, with `=` (or field shorthand `.{ bytes }` for `.{ bytes = bytes }`, as in `T.{ }` and struct patterns, section 37); a field left out takes its default, so `.{}` is every default.
+- Named fields only, with `=` (or field shorthand `.{ bytes }` for `.{ bytes = bytes }`, as in `T.{ }` and struct patterns, section 37); a field left out takes its default, so `.{}` is every default (and for any type satisfying `Default`, `T.{}` / `.{}` calls `T.default()`).
 - A nested literal takes its type from the field: `.{ loop = .{ unroll = 4 }, grain = 64 }`.
-- **A base gives the rest** (Rust's struct update): `A.{ a = 2, ..a }`, `.{ b = 3, ..defaults() }`. `..base` comes last (E283) and is a
+- **A base gives the rest** (Rust's struct update): `A.{ a = 2, ..a }`, `.{ b = 3, ..defaults() }`, or bare `..` (`A.{ a = 2, .. }`, shorthand for `..A.default()`). `..base` comes last (E283) and is a
   value of the literal's own type; the fields written replace its fields, the others are its, and no field is left out.
+  Structs whose fields all satisfy `Default` (with no `@invariant`) automatically implement `Default` (using `memset(0)` when trivially all-zero); opt out with `: ~Default` or override with `extend A: Default { ... }`.
 - With no expected type it is an error at the `{` that asks for the type (`x := .{ a = 1 }`): there is no anonymous struct type.
 - Because `.{` is glued to the type (`T.{ ... }`), struct literals are unambiguous even for lowercase types (`str.{ bytes }`) and inside `if`, `match`, `for`, or `where` heads (`if p == Point.{ x = 1 } { }`) with no parentheses needed.
 Outside IR bodies `@name` starts an attribute or directive; inside an IR region `@name` is a symbol reference.

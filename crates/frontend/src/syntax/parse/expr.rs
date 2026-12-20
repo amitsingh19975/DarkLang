@@ -152,7 +152,11 @@ impl Parser<'_> {
         let m = self.mark();
         if self.op_is(self.pos, self.w.dot_dot) {
             self.bump();
-            self.expr();
+            if self.pos >= self.end || self.at(Tok::Comma) || self.at(Tok::RBrace) {
+                self.none();
+            } else {
+                self.expr();
+            }
             self.finish(m, K::StructBase);
             // the base comes last: a field after it would read as overriding it, which it doesn't
             if self.at(Tok::Comma) && self.pos + 1 < self.end && self.kind_at(self.pos + 1) != Tok::RBrace {

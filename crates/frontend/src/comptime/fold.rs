@@ -3775,6 +3775,35 @@ impl<'a> Folder<'a> {
         if Some(f) == self.s.well_known.loc_of {
             return self.eval_loc_of(env, n, &values);
         }
+        if crate::comptime::host::is_vm_compiler_binding(self.s, f) {
+            let call_at = self.tree(env.file).span(n).start_index();
+            let res = crate::comptime::host::dispatch_compiler_binding(
+                self.s,
+                self.stages,
+                f,
+                &values,
+                &[],
+                &[],
+                env.file,
+                call_at,
+            );
+            self.emitted_diags.extend(crate::comptime::host::take_emitted_diags());
+            return match res {
+                Ok(v) => {
+                    if let Some(ret_ty) = inner.expected_ret_ty {
+                        self.last_expr_ty = Some(ret_ty);
+                    }
+                    Ok(v)
+                }
+                Err(_) => {
+                    if let Some(k) = crate::comptime::host::take_wait_key() {
+                        Err(Stop::Wait(k))
+                    } else {
+                        self.fail(env, n, Problem::NeedsVm)
+                    }
+                }
+            };
+        }
         if crate::comptime::target::is_target_binding(self.s, f)
             && let Some(v) =
                 crate::comptime::target::eval_target_binding(self.s, self.stages, f, &values, true)?

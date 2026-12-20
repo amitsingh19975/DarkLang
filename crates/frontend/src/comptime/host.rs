@@ -749,6 +749,8 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == wk.meta.decl_loc
         || some == wk.meta.decl_doc
         || some == wk.meta.decl_is_public
+        || some == wk.default_can_auto
+        || some == wk.default_is_zero
         || some == sk.default_of
         || some == sk.empty
         || some == sk.from
@@ -1403,6 +1405,35 @@ pub(crate) fn dispatch_compiler_binding(
     let d = &s.well_known.diag;
     let some = Some(f);
 
+    if some == s.well_known.default_can_auto {
+        let [CtValue::Type(ty)] = args else {
+            return Err("Default.canAuto expects a type".into());
+        };
+        let Some(def_tr) = s.well_known.default_trait else {
+            return Ok(CtValue::Bool(false));
+        };
+        return match can_auto_default(s, stages, call_file, def_tr, *ty) {
+            Ok(holds) => Ok(CtValue::Bool(holds)),
+            Err(crate::comptime::fold::Stop::Wait(key)) => {
+                WAIT_KEY.with(|w| w.set(Some(key)));
+                Err("waiting for type header".into())
+            }
+            Err(_) => Ok(CtValue::Bool(false)),
+        };
+    }
+    if some == s.well_known.default_is_zero {
+        let [CtValue::Type(ty)] = args else {
+            return Err("Default.isTrivialZero expects a type".into());
+        };
+        return match is_trivial_zero_default(s, stages, call_file, *ty) {
+            Ok(holds) => Ok(CtValue::Bool(holds)),
+            Err(crate::comptime::fold::Stop::Wait(key)) => {
+                WAIT_KEY.with(|w| w.set(Some(key)));
+                Err("waiting for type header".into())
+            }
+            Err(_) => Ok(CtValue::Bool(false)),
+        };
+    }
     if some == s.well_known.satisfies {
         let [CtValue::Type(ty), tr] = args else {
             return Err("satisfies expects (type, trait)".into());
@@ -1742,6 +1773,170 @@ pub(crate) fn dispatch_compiler_binding(
     }
 
     Err(format!("unsupported VM compiler binding entity {:?}", f))
+}
+
+fn can_auto_default(
+    s: &Session,
+    stages: &Stages,
+    call_file: FileId,
+    def_tr: EntityId,
+    ty: TypeId,
+) -> Result<bool, crate::comptime::fold::Stop> {
+    use crate::comptime::fold::Stop;
+    use crate::types::header::{Header, Mode};
+    use crate::units::entity::EntityKind;
+    use crate::units::{EntityStage, UnitId};
+
+    let mut folder = crate::comptime::fold::Folder::new(s, stages);
+    match s.types.get(ty).clone() {
+        Type::Array { elem, .. } => crate::types::traits::satisfies_trait(&mut folder, call_file, def_tr, elem),
+        Type::Tuple { elems, .. } => {
+            for &e in elems.iter() {
+                if !crate::types::traits::satisfies_trait(&mut folder, call_file, def_tr, e)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Type::Nominal { entity, args } => {
+            if Some(entity) == s.well_known.slice
+                || Some(entity) == s.well_known.option
+                || Some(entity) == s.well_known.vec
+                || Some(entity) == s.well_known.char_type
+            {
+                return Ok(false);
+            }
+            if let Some(wk) = s.well_known.default_string
+                && let Some(Header::Constant(CtValue::Type(str_ty))) = s.entities.header(wk)
+                && *str_ty == ty
+            {
+                return Ok(false);
+            }
+            if s.entities.get(entity).kind != EntityKind::Struct {
+                return Ok(false);
+            }
+            let hkey = stages.key(UnitId::Entity(entity), EntityStage::Header);
+            match stages.status(hkey) {
+                (true, _) => {}
+                (false, false) => return Err(Stop::Wait(hkey)),
+                (false, true) => return Ok(false),
+            }
+            let Some(Header::Record(h)) = s.entities.header(entity) else {
+                return Ok(false);
+            };
+            let c = &s.common;
+            if h.no_default
+                || !h.invariants.is_empty()
+                || h.variant == Some(c.opaque)
+                || h.variant == Some(c.comptime)
+            {
+                return Ok(false);
+            }
+            let resolved = s.resolve_record_fields_cached(stages, entity, &args, h)?;
+            for f in resolved.iter() {
+                if f.compile_time {
+                    continue;
+                }
+                if f.mode != Mode::Default {
+                    return Ok(false);
+                }
+                if f.default.is_some() || f.default_val.is_some() {
+                    continue;
+                }
+                let fty = crate::types::subst::subst(s, f.ty, entity, &args);
+                if !crate::types::traits::satisfies_trait(&mut folder, call_file, def_tr, fty)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn is_trivial_zero_default(
+    s: &Session,
+    stages: &Stages,
+    call_file: FileId,
+    root_ty: TypeId,
+) -> Result<bool, crate::comptime::fold::Stop> {
+    use crate::comptime::fold::Stop;
+    use crate::types::header::{Header, Mode};
+    use crate::units::entity::EntityKind;
+    use crate::units::{EntityStage, UnitId};
+
+    let def_tr_ty = s
+        .well_known
+        .default_trait
+        .map(|e| s.entities.nominal_type(e, &s.types));
+    let default_id = s.stores.identifiers().intern("default");
+    let mut folder = crate::comptime::fold::Folder::new(s, stages);
+    let mut seen = smallvec::SmallVec::<[TypeId; 16]>::new();
+    let mut work = smallvec::SmallVec::<[TypeId; 8]>::new();
+    work.push(root_ty);
+    while let Some(ty) = work.pop() {
+        if seen.contains(&ty) {
+            continue;
+        }
+        seen.push(ty);
+        match s.types.get(ty).clone() {
+            Type::Int { scalable: false, .. }
+            | Type::Index { .. }
+            | Type::Float { scalable: false, .. }
+            | Type::Mask { scalable: false, .. }
+            | Type::Unit => {}
+            Type::Array { elem, .. } => work.push(elem),
+            Type::Tuple { elems, .. } => work.extend(elems.iter().copied()),
+            Type::Nominal { entity, args } => {
+                if Some(entity) == s.well_known.char_type || Some(entity) == s.well_known.slice {
+                    continue;
+                }
+                if let Some(wk) = s.well_known.default_string
+                    && let Some(Header::Constant(CtValue::Type(str_ty))) = s.entities.header(wk)
+                    && *str_ty == ty
+                {
+                    continue;
+                }
+                if s.entities.get(entity).kind != EntityKind::Struct {
+                    return Ok(false);
+                }
+                if let Some(tr_ty) = def_tr_ty
+                    && crate::types::traits::member_source(&mut folder, call_file, tr_ty, default_id, ty)? == 2
+                {
+                    return Ok(false);
+                }
+                let hkey = stages.key(UnitId::Entity(entity), EntityStage::Header);
+                match stages.status(hkey) {
+                    (true, _) => {}
+                    (false, false) => return Err(Stop::Wait(hkey)),
+                    (false, true) => return Ok(false),
+                }
+                let Some(Header::Record(h)) = s.entities.header(entity) else {
+                    return Ok(false);
+                };
+                let c = &s.common;
+                if h.no_default
+                    || !h.invariants.is_empty()
+                    || h.variant == Some(c.opaque)
+                    || h.variant == Some(c.comptime)
+                {
+                    return Ok(false);
+                }
+                let resolved = s.resolve_record_fields_cached(stages, entity, &args, h)?;
+                for f in resolved.iter() {
+                    if f.compile_time {
+                        continue;
+                    }
+                    if f.mode != Mode::Default || f.default.is_some() || f.default_val.is_some() {
+                        return Ok(false);
+                    }
+                    work.push(crate::types::subst::subst(s, f.ty, entity, &args));
+                }
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 fn option_none(s: &Session) -> CtValue {

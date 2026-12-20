@@ -2601,6 +2601,12 @@ impl<'a> Desugarer<'a> {
     fn struct_value(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let ty = self.ty(n)?;
+        // `A.{}` / `.{}` resolved to `A.default()` via the `Default` trait.
+        if !t.nodes(n).any(|c| matches!(t.kind(c), K::FieldInit | K::StructBase))
+            && let Resolution::Entity(f) = self.side.res(n)
+        {
+            return Ok(self.node(Kind::Call { f, args: CoreRange::EMPTY }, ty, n));
+        }
         let (entity, args): (_, &'a [CtValue]) = match self.s.types.get(ty) {
             Type::Nominal { entity, args } => (*entity, args),
             _ => return Err(self.not_yet(n, "a value of a type that is no struct")),
@@ -2643,7 +2649,15 @@ impl<'a> Desugarer<'a> {
         let mut base = None;
         if let Some(&b) = inits.iter().find(|&&i| t.kind(i) == K::StructBase) {
             let base_expr = self.unwrap_parens(t.child(b, 0));
-            if t.kind(base_expr) == K::Name
+            if t.kind(base_expr) == K::None {
+                let Resolution::Entity(f) = self.side.res(b) else {
+                    return Err(self.not_yet(b, "`..` default base without resolved `Default.default`"));
+                };
+                let v = self.node(Kind::Call { f, args: CoreRange::EMPTY }, ty, b);
+                let local = self.local(b, ty);
+                stmts.push(self.node(Kind::Let { local, value: v }, self.unit(), b));
+                base = Some(BaseKind::SameStruct(BaseRef::Local(local), b));
+            } else if t.kind(base_expr) == K::Name
                 && let Resolution::Local(decl) = self.side.res(base_expr)
                 && t.kind(decl) == K::ParamSplice
             {

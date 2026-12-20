@@ -667,3 +667,9 @@ extend Vec($T): Clone where Clone(T) {
         return res
     }
 }
+
+extend Vec($T): Default {
+    /// Returns an empty [`Vec`] with no heap allocation.
+    @inline
+    default :: fn() -> Self = Self.new()
+}

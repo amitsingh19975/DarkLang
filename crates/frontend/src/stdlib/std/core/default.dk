@@ -1,0 +1,129 @@
+//! Default value construction (`Default` trait) with automatic structural synthesis and `memset(0)` fast path.
+//!
+//! Plain structs, tuples, and arrays whose fields/elements satisfy [`Default`] automatically
+//! implement [`Default`] unless they opt out with `: ~Default` or declare an `@invariant`.
+//! Any type may override the automatic implementation with an explicit `extend T: Default { ... }`.
+
+use .base
+use .char.{ char }
+mem :: use .mem
+use .option.{ Option }
+use .reflection
+use .slice.{ Slice }
+use .str.{ str }
+use.syntax .syntax
+
+/// Types that have a sensible default value (`T.default()`, `T.{}`, `T.{ x = 1, .. }`).
+@compiler(Default)
+Default :: trait {
+    /// Returns the default value for `Self`.
+    default :: fn() -> Self
+}
+
+@private(file)
+@compiler(Default.canAuto)
+canAutoDefault :: fn($T: type) -> bool
+
+@private(file)
+@compiler(Default.isTrivialZero)
+isTrivialZeroDefault :: fn($T: type) -> bool
+
+/// Scalar integers default to `0`.
+extend $T: Default where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    @inline
+    default :: fn() -> Self = 0
+}
+
+/// Scalar floats default to `0.0`.
+extend $T: Default where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    @inline
+    default :: fn() -> Self = 0.0
+}
+
+extend bool: Default {
+    @inline
+    default :: fn() -> bool = false
+}
+
+extend char: Default {
+    @inline
+    default :: fn() -> char = '\0'
+}
+
+extend str: Default {
+    @inline
+    default :: fn() -> str = ""
+}
+
+extend Slice($T): Default {
+    @inline
+    default :: fn() -> Slice(T) = Slice(T).empty()
+}
+
+extend Option($T): Default {
+    @inline
+    default :: fn() -> Option(T) = .none
+}
+
+extend Option($T) {
+    /// Returns the contained value, or `T.default()` if `.none`.
+    @inline
+    unwrapOrDefault :: fn(move self) -> T where Default(T) {
+        return match self {
+            .some(v) => v,
+            .none => T.default(),
+        }
+    }
+}
+
+/// Automatic structural `Default` for structs, tuples, and fixed arrays whose parts satisfy [`Default`].
+///
+/// Opt out on any struct declaration with `: ~Default`, or override with an explicit
+/// `extend MyType: Default { default :: fn() -> Self = ... }`.
+extend $T: Default where canAutoDefault(T) {
+    default :: fn() -> Self = defaultParts(T)
+}
+
+@private(file)
+defaultParts :: fn($T: type) -> T {
+    #if isTrivialZeroDefault(T) && T.Info.size > 0 {
+        return unsafe { mem.zeroed(T) }
+    }
+    d :: T.Info.detail ?? { return unsafe { mem.zeroed(T) } }
+    #match d.* {
+        .array(ai) => {
+            Elem :: unsafe { ai.elem.asType() }
+            slot := mem.Uninit(T).uninit()
+            base := slot.asPtr().cast(Elem)
+            i: usize = 0
+            while i < ai.len {
+                unsafe { base.add(i).write(Elem.default()) }
+                i += 1
+            }
+            return unsafe { slot.assumeInit() }
+        }
+        .record(r) => {
+            #if T.Info.size == 0 {
+                #if T.Info.kind == .tuple {
+                    return ()
+                } else {
+                    return T.{}
+                }
+            }
+            slot := mem.Uninit(T).uninit()
+            base := slot.asPtr().cast(u8)
+            #for m in r.members {
+                F :: m.ty()
+                unsafe { base.add(m.offset).cast(F).write(F.default()) }
+            }
+            return unsafe { slot.assumeInit() }
+        }
+        _ => { return unsafe { mem.zeroed(T) } }
+    }
+}
+
+/// Replaces the value at [`dst`] with `T.default()` and returns the previous value.
+@inline
+take :: fn(dst: inout $T) -> T where Default(T) {
+    return mem.replace(inout dst, T.default())
+}

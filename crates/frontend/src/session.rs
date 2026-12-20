@@ -286,6 +286,12 @@ pub struct WellKnownBindings {
     pub clone_trait: Option<EntityId>,
     pub send_trait: Option<EntityId>,
     pub sync_trait: Option<EntityId>,
+    /// `@compiler(Default)`: the `Default` trait.
+    pub default_trait: Option<EntityId>,
+    /// `@compiler(Default.canAuto)`: comptime predicate whether `T` gets automatic structural `Default`.
+    pub default_can_auto: Option<EntityId>,
+    /// `@compiler(Default.isTrivialZero)`: comptime predicate whether `T`'s auto `Default` is all-zero bytes (`memset(0)`).
+    pub default_is_zero: Option<EntityId>,
     pub type_info: Option<EntityId>,
     pub type_kind: Option<EntityId>,
     pub align_ty: Option<EntityId>,
@@ -1147,6 +1153,9 @@ impl Session {
             "Clone" => self.well_known.clone_trait = Some(id),
             "Send" => self.well_known.send_trait = Some(id),
             "Sync" => self.well_known.sync_trait = Some(id),
+            "Default" => self.well_known.default_trait = Some(id),
+            "Default.canAuto" => self.well_known.default_can_auto = Some(id),
+            "Default.isTrivialZero" => self.well_known.default_is_zero = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "FixedArray.asPtr" => self.well_known.fixed_array_as_ptr = Some(id),
             "View" => self.well_known.view = Some(id),

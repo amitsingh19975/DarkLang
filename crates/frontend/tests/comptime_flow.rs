@@ -1472,3 +1472,91 @@ main :: fn() -> usize = RES
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
 }
+
+#[test]
+fn default_trait_auto_impl_struct_literals_and_generics() {
+    let src = r#"
+use std.core.default.{ take }
+
+Vec3 :: struct { x: i64, y: i64, z: i64 }
+
+Custom :: struct { port: i64, host: str }
+
+extend Custom: Default {
+    default :: fn() -> Self = .{ port = 8080, host = "localhost" }
+}
+
+Holder :: struct {
+    cfg: Custom,
+    count: i64,
+}
+
+makeDefault :: fn($T: type) -> T where Default(T) {
+    x: T = .{}
+    return x
+}
+
+main :: fn() -> i64 {
+    // 1. Primitives & core types
+    if i64.default() != 0 { return 1 }
+    if bool.default() != false { return 2 }
+    if str.default().len() != 0 { return 3 }
+    if Option(i64).default() is .some(_) { return 4 }
+
+    // 2. Auto-default ZeroValid struct via A.{}, .{}, and A.{ x = 7, .. }
+    v0 := Vec3.{}
+    v1: Vec3 = .{}
+    v2 := Vec3.{ x = 7, .. }
+    if v0.x != 0 || v0.y != 0 || v0.z != 0 { return 5 }
+    if v1.x != 0 || v1.y != 0 || v1.z != 0 { return 6 }
+    if v2.x != 7 || v2.y != 0 || v2.z != 0 { return 7 }
+
+    // 3. Custom Default override respected by C.{}, C.{ port = 9000, .. }, and nested Holder.{}
+    c0 := Custom.{}
+    if c0.port != 8080 || c0.host != "localhost" { return 8 }
+    c1 := Custom.{ port = 9000, .. }
+    if c1.port != 9000 || c1.host != "localhost" { return 9 }
+    h0 := Holder.{}
+    if h0.cfg.port != 8080 || h0.cfg.host != "localhost" || h0.count != 0 { return 10 }
+
+    // 4. Generic Default creation via `.{}`
+    gv := makeDefault(Vec3)
+    gc := makeDefault(Custom)
+    if gv.x != 0 || gc.port != 8080 { return 11 }
+
+    // 5. Option.unwrapOrDefault and default.take
+    noneOpt: Option(i64) = .none
+    someOpt: Option(i64) = .some(42)
+    if noneOpt.unwrapOrDefault() != 0 { return 12 }
+    if someOpt.unwrapOrDefault() != 42 { return 13 }
+
+    n: i64 = 99
+    old := take(&n)
+    if old != 99 || n != 0 { return 14 }
+
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}
+
+#[test]
+fn no_default_opt_out_is_enforced_directly_and_transitively() {
+    let src = r#"
+NoDef :: struct: ~Default { id: i64 }
+Wrap :: struct { inner: NoDef, tag: i64 }
+
+main :: fn() -> i64 {
+    a := NoDef.{}
+    b := NoDef.{ id = 1, .. }
+    c := Wrap.{}
+    return a.id + b.id + c.tag
+}
+"#;
+    let err = run_main(src).unwrap_err();
+    assert!(
+        err.contains("NoDef") && err.contains("Wrap"),
+        "expected errors for ~Default struct NoDef and transitive Wrap, got:\n{err}"
+    );
+}

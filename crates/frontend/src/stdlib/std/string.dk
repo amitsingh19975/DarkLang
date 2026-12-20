@@ -505,6 +505,12 @@ extend String: Clone {
     clone :: fn(in self) -> Self = Self.fromStr(self.view())
 }
 
+extend String: Default {
+    /// Returns an empty [`String`] with no heap allocation.
+    @inline
+    default :: fn() -> Self = Self.new()
+}
+
 /// Explicit conversion from [`str`] to [`String`] (`s.to(String)` / `String.from(s)`).
 extend String: From(str) {
     /// Copies [`value`] into a newly allocated [`String`].

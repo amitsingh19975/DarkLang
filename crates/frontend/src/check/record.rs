@@ -908,6 +908,9 @@ impl<'a> Checker<'a> {
         let Some(base) = t.nodes(n).find(|&i| t.kind(i) == K::StructBase).map(|i| t.child(i, 0)) else {
             return Visit::Soft;
         };
+        if t.kind(base) == K::None {
+            return Visit::Soft;
+        }
         match self.value(base) {
             Ok(Val::Typed(ty)) => {
                 match self.record_of(ty) {
@@ -927,11 +930,77 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Resolves `ty.default()` via the `Default` trait and records the winner at `at`.
+    /// Returns `Ok(true)` if `ty` satisfies `Default`, `Ok(false)` otherwise.
+    fn try_resolve_default(&mut self, at: NodeId, ty: TypeId) -> Result<bool, Visit> {
+        use crate::comptime::fold::{Folder, Stop};
+        let Some(def_tr) = self.s.well_known.default_trait else {
+            return Ok(false);
+        };
+        if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+            return Ok(true);
+        }
+        let holds = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            match crate::types::traits::satisfies_trait(&mut folder, self.walk.file, def_tr, ty) {
+                Ok(h) => h,
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(_) => false,
+            }
+        };
+        if !holds {
+            return Ok(false);
+        }
+        let default_id = self.s.stores.identifiers().intern("default");
+        let ms = self.methods(ty, default_id)?;
+        if ms.is_empty() {
+            return Ok(false);
+        }
+        let _ = self.resolve_methods(at, super::CalleeDesc::Method(default_id), &ms, &[])?;
+        Ok(true)
+    }
+
     /// A struct value's fields (`FieldInit`s: `x = 1`, or `y` for `y = y`): each one the struct has, of its type, and
-    /// every field with no default given, unless a base (`..base`, last) gives the rest: a value of the same type.
+    /// every field with no default given, unless a base (`..base` or `..` for `Default`, last) gives the rest.
     pub(super) fn fields(&mut self, n: NodeId, ty: TypeId, inits: &[NodeId]) -> Result<(), Visit> {
+        use crate::comptime::fold::{Folder, Stop};
         if ty == self.s.types.error() {
             return Err(Visit::Error);
+        }
+        // Empty literal `A.{}` / `.{}`: dispatch to `A.default()` when `A: Default` (unless `A` is a concrete struct
+        // with no custom `Default` override whose visible fields all have explicit `= expr` defaults).
+        if inits.is_empty() {
+            let mut use_default_trait = false;
+            if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+                use_default_trait = true;
+            } else if let Some((owner, h, args)) = self.record_of(ty)? {
+                let rec_fields = self.record_fields_of(owner, h, args)?;
+                let has_custom_default = if let Some(def_tr) = self.s.well_known.default_trait {
+                    let tr_ty = self.s.entities.nominal_type(def_tr, &self.s.types);
+                    let default_id = self.s.stores.identifiers().intern("default");
+                    let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                    match crate::types::traits::member_source(&mut folder, self.walk.file, tr_ty, default_id, ty) {
+                        Ok(src) => src == 2,
+                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                        Err(_) => false,
+                    }
+                } else {
+                    false
+                };
+                let all_explicit_and_visible = rec_fields.iter().all(|f| {
+                    f.compile_time
+                        || (self.field_visible(owner, f.visibility)
+                            && (f.default.is_some() || f.default_val.is_some()))
+                });
+                if has_custom_default || !all_explicit_and_visible {
+                    use_default_trait = true;
+                }
+            } else {
+                use_default_trait = true;
+            }
+            if use_default_trait && self.try_resolve_default(n, ty)? {
+                return Ok(());
+            }
         }
         let Some((owner, h, args)) = self.record_of(ty)? else {
             let found = self.ty_name(ty);
@@ -942,10 +1011,15 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         let mut given = SmallVec::<[(IdentifierId, NodeId, NodeId, Val); 4]>::new();
         let mut base = None;
+        let mut default_base_node: Option<NodeId> = None;
         for &init in inits {
             if t.kind(init) == K::StructBase {
                 let value = t.child(init, 0);
-                base = Some((value, self.value(value)?));
+                if t.kind(value) == K::None {
+                    default_base_node = Some(init);
+                } else {
+                    base = Some((value, self.value(value)?));
+                }
                 continue;
             }
             if t.kind(init) != K::FieldInit {
@@ -1017,6 +1091,21 @@ impl<'a> Checker<'a> {
         }
         let mut base_covered: SmallVec<[IdentifierId; 8]> = SmallVec::new();
         let mut same_type_base = false;
+        if let Some(def_node) = default_base_node {
+            if self.try_resolve_default(def_node, ty)? {
+                same_type_base = true;
+            } else {
+                let ty_name = self.ty_name(ty);
+                self.report(
+                    def_node,
+                    Problem::Mismatch {
+                        expected: "a type implementing `Default`".into(),
+                        found: ty_name,
+                    },
+                );
+                failed = true;
+            }
+        }
         if let Some((value, v)) = base {
             // Cross-type by-name splice (`..pack` from `..pub: Public(Self)`, named tuple, or another struct):
             let cross_fields: Option<SmallVec<[(IdentifierId, TypeId); 8]>> = match v {

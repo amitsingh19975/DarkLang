@@ -600,6 +600,8 @@ pub struct RecordHeader {
     pub no_send: bool,
     /// Explicit `: ~Sync` opt-out on the declaration (cannot be shared across threads).
     pub no_sync: bool,
+    /// Explicit `: ~Default` opt-out on the declaration (no automatic `Default` impl).
+    pub no_default: bool,
     /// Additional marker assertions checked once layout/flags are computed at `EntityStage::Sized`.
     pub marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     pub fields: Vec<Field>,
@@ -767,6 +769,8 @@ pub struct EnumHeader {
     pub no_send: bool,
     /// Explicit `: ~Sync` opt-out on the declaration (cannot be shared across threads).
     pub no_sync: bool,
+    /// Explicit `: ~Default` opt-out on the declaration (no automatic `Default` impl).
+    pub no_default: bool,
     /// Additional marker assertions checked once layout/flags are computed at `EntityStage::Sized`.
     pub marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     pub variants: Vec<Variant>,
@@ -3404,6 +3408,8 @@ struct TypeClauses {
     no_send_node: Option<NodeId>,
     no_sync: bool,
     no_sync_node: Option<NodeId>,
+    no_default: bool,
+    no_default_node: Option<NodeId>,
     marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     tag: Option<TypeId>,
     raw: Option<TypeId>,
@@ -3534,6 +3540,30 @@ fn is_sync_clause_name(f: &mut Folder<'_>, env: &Env, n: NodeId) -> Result<bool,
     Ok(false)
 }
 
+fn is_default_clause_name(f: &mut Folder<'_>, env: &Env, n: NodeId) -> Result<bool, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    if tree.kind(n) == K::Name
+        && let Some(tok) = tree.token(n)
+        && tokens.get_token_text(tok) == "Default"
+    {
+        return Ok(true);
+    }
+    if let Some(def_tr) = f.s.well_known.default_trait {
+        match f.fold(env, n) {
+            Ok(CtValue::Function(id)) if id == def_tr => return Ok(true),
+            Ok(CtValue::Type(t))
+                if matches!(f.s.types.get(t), Type::Nominal { entity, .. } if *entity == def_tr) =>
+            {
+                return Ok(true);
+            }
+            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 /// Parses `: Copy`, `: ~Copy`, `: Move`, `: ~Move`, `: Send`, `: ~Send`, `: Sync`, `: ~Sync`, marker assertions,
 /// and (for `enum`) backing integer tag types from a `K::Supers` clause, and rejects the removed `@copy` attribute.
 fn parse_type_clauses(
@@ -3555,6 +3585,8 @@ fn parse_type_clauses(
         no_send_node: None,
         no_sync: false,
         no_sync_node: None,
+        no_default: false,
+        no_default_node: None,
         marker_checks: SmallVec::new(),
         tag: None,
         raw: None,
@@ -3639,6 +3671,9 @@ fn parse_type_clauses(
             } else if is_sync_clause_name(f, env, inner)? {
                 out.no_sync = true;
                 out.no_sync_node = Some(item);
+            } else if is_default_clause_name(f, env, inner)? {
+                out.no_default = true;
+                out.no_default_node = Some(item);
             } else {
                 let at = f.tree(env.file).span(item).start_index();
                 f.problems.push(Located {
@@ -4201,6 +4236,7 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         pinned,
         no_send: clauses.no_send,
         no_sync: clauses.no_sync,
+        no_default: clauses.no_default,
         marker_checks: clauses.marker_checks,
         fields,
         splices,
@@ -4829,6 +4865,7 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
         pinned,
         no_send: clauses.no_send,
         no_sync: clauses.no_sync,
+        no_default: clauses.no_default,
         marker_checks: clauses.marker_checks,
         variants,
     }))
@@ -6144,7 +6181,8 @@ fn is_copy_folding(
         | Type::Mask { .. }
         | Type::Ptr { .. }
         | Type::MemRef { .. }
-        | Type::Fn { .. }
+        | Type::Fn { thin: true, .. }
+        | Type::Fn { contextless: true, .. }
         | Type::Unit
         | Type::Never
         | Type::Error

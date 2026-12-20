@@ -10,6 +10,8 @@ use .compiler.{ NativeSimd }
 use .char.{ char }
 use .cmp
 use .convert.{ From, To, TryFrom, TryTo, RangeError }
+use .default
+use .default.{ Default }
 use .deref.{ Deref }
 use .enum
 use .error.{ Error }
