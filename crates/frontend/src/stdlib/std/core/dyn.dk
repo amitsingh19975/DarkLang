@@ -10,7 +10,7 @@ use .ptr.{ Ptr }
 use .keypath.{ KeyPath, MemberPath }
 use .option.{ Option }
 use .reflection.{ TypeInfo }
-use std.core.fmt.{ Debug, Writer, Format }
+use std.core.fmt.{ Display, Writer, Format }
 
 /// Opaque marker for the static read-only virtual dispatch table of a concrete type implementing `Tr`.
 ///
@@ -182,8 +182,8 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     assumeStatic :: fn(self) -> Self = self
 }
 
-extend Dyn($Tr): Debug {
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+extend Dyn($Tr): Display {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
         w.print(f"Dyn({Tr})")
     }
 }

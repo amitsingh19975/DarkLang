@@ -16,7 +16,7 @@ use std.core.base
 use std.core.compiler.{ target }
 fs :: use .os.fs
 use std.core.cmp.{ PartialEq }
-use std.core.fmt.{ Writer, Format, Display, Debug }
+use std.core.fmt.{ Writer, Format, Display }
 use std.core.str.{ str }
 use std.core.dyn.{ Dyn }
 use std.core.view.{ View }
@@ -408,9 +408,8 @@ extend GenericPath($F): PartialEq {
     }
 }
 
-extend GenericPath($F): Display, Debug {
+extend GenericPath($F): Display {
     show :: fn(self, w: inout Dyn(Writer), f: Format) = self.raw.show(inout w, f)
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.raw.debug(inout w, f)
 }
 
 /// The parts of a path, from `Path.components`.
@@ -595,9 +594,8 @@ extend GenericPathBuf($F): View(GenericPath(F)) {
     asView :: fn(in self) -> GenericPath(F) = GenericPath(F).new(self.buf.view())
 }
 
-extend GenericPathBuf($F): Display, Debug {
+extend GenericPathBuf($F): Display {
     show :: fn(self, w: inout Dyn(Writer), f: Format) = self.buf.view().show(inout w, f)
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.buf.view().debug(inout w, f)
 }
 
 extend str: View(Path) {

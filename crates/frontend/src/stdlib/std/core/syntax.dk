@@ -51,19 +51,19 @@ extend Ident {
     /// Formats this identifier's text.
     show :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().show(inout w, f)
     /// Debug-formats this identifier.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().debug(inout w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().show(inout w, Format.{ nested = true, ..f })
 }
 extend ShapeId {
     /// Formats this sub-pattern by name.
     show :: fn(self, w: inout Dyn(Writer), f: Format) = "ShapeId".show(inout w, f)
     /// Debug-formats this sub-pattern.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = "ShapeId".debug(inout w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = "ShapeId".show(inout w, Format.{ nested = true, ..f })
 }
 extend Builder {
     /// Formats this syntax builder handle.
     show :: fn(self, w: inout Dyn(Writer), f: Format) = "Builder".show(inout w, f)
     /// Debug-formats this syntax builder handle.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = "Builder".debug(inout w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = "Builder".show(inout w, Format.{ nested = true, ..f })
 }
 
 // =============================================================================================================
@@ -230,7 +230,7 @@ extend Token {
     /// Formats this token as written in source.
     show :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().show(inout w, f)
     /// Debug-formats this token.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().debug(inout w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.text().show(inout w, Format.{ nested = true, ..f })
 
     /// Constructs a synthetic [`Token`] (for custom `fn.lang` lexers and code generators).
     @compiler(Token.new)
@@ -522,7 +522,7 @@ extend Code {
     /// Formats this code fragment as source text.
     show :: fn(self, w: inout Dyn(Writer), f: Format) = unsafe { str.fromBytesUnchecked(self.text()) }.show(inout w, f)
     /// Debug-formats this code fragment.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = unsafe { str.fromBytesUnchecked(self.text()) }.debug(inout w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = unsafe { str.fromBytesUnchecked(self.text()) }.show(inout w, Format.{ nested = true, ..f })
 
     /// Returns the grammar [`Category`] of this code fragment.
     ///

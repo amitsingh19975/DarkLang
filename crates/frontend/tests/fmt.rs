@@ -71,15 +71,15 @@ main :: fn() -> i64 {
         .none => return 4,
     }
     name := "dark"
-    s3 := bufPrint(out buf, f"{name}|{name:>6}|{name:*^8}|{name:?}|{true}")
+    s3 := bufPrint(out buf, f"{name}|{name:>6}|{name:*^8}|{name=}|{true}")
     match s3 {
-        .some(t) => if t != "dark|  dark|**dark**|\"dark\"|true" { return 5 },
+        .some(t) => if t != "dark|  dark|**dark**|name = \"dark\"|true" { return 5 },
         .none => return 6,
     }
     x := 3.5
-    s4 := bufPrint(out buf, f"{x}|{x:.2}|{2.0:?}|{0.1}")
+    s4 := bufPrint(out buf, f"{x}|{x:.2}|{0.1}")
     match s4 {
-        .some(t) => if t != "3.5|3.50|2.0|0.1" { return 7 },
+        .some(t) => if t != "3.5|3.50|0.1" { return 7 },
         .none => return 8,
     }
     w: usize = 5
@@ -97,52 +97,82 @@ main :: fn() -> i64 {
 }
 
 #[test]
-fn fmt_debug_reflection_collections_and_fixed_writer() {
+fn fmt_universal_display_reflection_collections_depth_and_override() {
     let src = r#"
-use std.core.fmt.{ Format, bufPrint, CountingWriter, Text }
+use std.core.fmt.{ Display, Format, Writer, bufPrint, CountingWriter, Text }
+use std.core.dyn.{ Dyn }
 
 Point :: struct { x: i32, y: i32 }
 Color :: enum { red, green, blue }
+User :: struct { name: str, ch: char }
+Boxed :: struct { inner: Point }
+Custom :: struct { v: i32 }
+
+extend Custom: Display {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.print(f"Custom({self.v})")
+    }
+}
 
 main :: fn() -> i64 {
-    buf: [160]u8 = _
+    buf: [1024]u8 = _
     p := Point.{ x = 3, y = -4 }
-    s := bufPrint(out buf, f"{p:?}")
+    s := bufPrint(out buf, f"{p}")
     match s {
         .some(t) => if t != "Point { x: 3, y: -4 }" { return 1 },
         .none => return 2,
     }
+    // Pretty multiline with `{p:#}`
+    sp := bufPrint(out buf, f"{p:#}")
+    match sp {
+        .some(t) => if t != "Point {\n  x: 3,\n  y: -4\n}" { return 12 },
+        .none => return 13,
+    }
     c := Color.green
-    s2 := bufPrint(out buf, f"{c:?}")
+    s2 := bufPrint(out buf, f"{c}")
     match s2 {
         .some(t) => if t != "green" { return 3 },
         .none => return 4,
     }
     o: Option(i32) = .some(7)
     e: Option(i32) = .none
-    s3 := bufPrint(out buf, f"{o:?}|{e:?}")
+    s3 := bufPrint(out buf, f"{o}|{e}")
     match s3 {
         .some(t) => if t != ".some(7)|.none" { return 5 },
         .none => return 6,
     }
     arr: [3]i32 = [1, 2, 3]
     sl: []i32 = arr
-    s4 := bufPrint(out buf, f"{sl:?}")
+    s4 := bufPrint(out buf, f"{sl}")
     match s4 {
         .some(t) => if t != "[1, 2, 3]" { return 7 },
         .none => return 8,
     }
-    ch := 'a'
-    q := "a\nb"
-    s5 := bufPrint(out buf, f"{ch}|{ch:?}|{q:?}")
+    // Nested strings and chars quote & escape automatically while top-level stay unquoted
+    u := User.{ name = "a\nb", ch = 'a' }
+    s5 := bufPrint(out buf, f"{u.ch}|{u}")
     match s5 {
-        .some(t) => if t != "a|'a'|\"a\\nb\"" { return 9 },
+        .some(t) => if t != "a|User { name: \"a\\nb\", ch: 'a' }" { return 9 },
         .none => return 10,
     }
+    // Custom Display overrides automatic reflection
+    cu := Custom.{ v = 9 }
+    s6 := bufPrint(out buf, f"{cu}")
+    match s6 {
+        .some(t) => if t != "Custom(9)" { return 14 },
+        .none => return 15,
+    }
+    // User-overridable maxDepth truncates deep values cleanly
+    b := Boxed.{ inner = p }
     cw := CountingWriter.new()
-    t: Text = f"{p:?}-{c:?}"
-    t.writeTo(&cw)
-    if cw.count() != 27 { return 11 }
+    b.show(&cw, Format.{ maxDepth = 1 })
+    // "Boxed { inner: Point { ... } }" = 30 bytes
+    if cw.count() != 30 { return 16 }
+
+    cw2 := CountingWriter.new()
+    t: Text = f"{p}-{c}"
+    t.writeTo(&cw2)
+    if cw2.count() != 27 { return 11 }
     return 0
 }
 "#;
@@ -150,31 +180,56 @@ main :: fn() -> i64 {
 }
 
 #[test]
-fn fmt_type_show_and_debug() {
+fn fmt_type_decl_and_type_info_value() {
     let src = r#"
 use std.core.fmt.{ Format, CountingWriter, Writer, bufPrint }
 use std.core.dyn.{ Dyn }
 
 Point :: struct { x: i32, y: i32 }
+Color :: enum { red, rgb(u8, u8, u8) }
+Node :: struct { val: i32, next: Ptr(Node) }
 
 measureType :: fn(t: type) -> usize {
     cw := CountingWriter.new()
     t.show(&cw, Format.{})
-    t.debug(&cw, Format.{})
     return cw.count()
 }
 
-// "Point" + "Point" = 10 bytes, evaluated on the comptime VM via `extend type`'s `show`/`debug`
+// "Point" = 5 bytes via `extend type`'s `show`
 CT_LEN :: measureType(Point)
 
 main :: fn() -> i64 {
-    if CT_LEN != 10 { return 1 }
+    if CT_LEN != 5 { return 1 }
 
-    buf: [128]u8 = _
-    s := bufPrint(out buf, f"{i32}:{Point}")
+    buf: [1024]u8 = _
+    p := Point.{ x = 1, y = 2 }
+    s := bufPrint(out buf, f"{i32}|{Point}|{p.Type}")
     match s {
-        .some(t) => if t != "i32:Point" { return 2 },
+        .some(t) => if t != "i32|Point :: struct { x: i32, y: i32 }|Point :: struct { x: i32, y: i32 }" { return 2 },
         .none => return 3,
+    }
+    se := bufPrint(out buf, f"{Color}")
+    match se {
+        .some(t) => if t != "Color :: enum { red, rgb(u8, u8, u8) }" { return 4 },
+        .none => return 5,
+    }
+    // Self-referential struct prints cleanly without infinite recursion
+    sn := bufPrint(out buf, f"{Node}")
+    match sn {
+        .some(t) => if t != "Node :: struct { val: i32, next: Ptr(Node) }" { return 6 },
+        .none => return 7,
+    }
+    // Pretty multiline type declaration with `{Point:#}`
+    sp := bufPrint(out buf, f"{Point:#}")
+    match sp {
+        .some(t) => if t != "Point :: struct {\n    x: i32,\n    y: i32,\n}" { return 8 },
+        .none => return 9,
+    }
+    // `Point.Info` is a TypeInfo struct value, so it prints its fields!
+    si := bufPrint(out buf, f"{Point.Info}")
+    match si {
+        .some(t) => if !t.startsWith("TypeInfo { ") || !t.contains("name: \"Point\"") { return 10 },
+        .none => return 11,
     }
     return 0
 }

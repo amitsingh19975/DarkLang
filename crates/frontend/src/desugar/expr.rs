@@ -4970,7 +4970,9 @@ impl<'a> Desugarer<'a> {
                 K::Placeholder => {
                     let expr_node = t.child(c, 0);
                     let mut expr_ty = self.ty(expr_node)?;
-                    // a type has no value at run time: its name is what is written (the checker chose `str`'s `show`)
+                    let parsed = crate::check::data::parse_format_spec(self.s, t, self.tokens, c)
+                        .map_err(|e| self.not_yet(c, &e))?;
+                    // a type has no value at run time: print its Dark declaration (`Point :: struct { ... }`)
                     let mut type_name = None;
                     if expr_ty == self.s.types.type_type() {
                         let str_ty = self
@@ -4994,10 +4996,15 @@ impl<'a> Desugarer<'a> {
                             None => None,
                         }
                         .filter(|&of| of != self.unit() && of != self.s.types.type_type() && !self.s.types.has_param(of));
-                        type_name = Some(match of_value {
+                        let resolved_ty = of_value.or_else(|| {
+                            let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                            let env = crate::comptime::fold::Env::new(self.file);
+                            folder.ty(&env, expr_node).ok().filter(|&ty| !self.s.types.has_param(ty))
+                        });
+                        type_name = Some(match resolved_ty {
                             Some(of) => {
-                                let name = crate::types::display::name(self.s, of);
-                                self.node(Kind::Const(CtValue::Bytes(Arc::from(name.as_bytes()))), str_ty, expr_node)
+                                let decl = crate::types::display::type_decl(self.s, of, parsed.pretty);
+                                self.node(Kind::Const(CtValue::Bytes(Arc::from(decl.as_bytes()))), str_ty, expr_node)
                             }
                             None => {
                                 let field = self.s.common.name;
@@ -5006,8 +5013,6 @@ impl<'a> Desugarer<'a> {
                         });
                         expr_ty = str_ty;
                     }
-                    let parsed = crate::check::data::parse_format_spec(self.s, t, self.tokens, c)
-                        .map_err(|e| self.not_yet(c, &e))?;
 
                     // 1. Capture the placeholder expression (value for Copy, pointer borrow for non-Copy/Pinned).
                     let is_copy = crate::types::header::is_copy(self.s, expr_ty)
@@ -5149,9 +5154,12 @@ impl<'a> Desugarer<'a> {
                     let custom_bytes = child.node(Kind::Bytes(Arc::from(&*parsed.custom)), slice_u8_ty, c);
                     let custom_items = child.push_items(&[custom_bytes]);
                     let custom_val = child.node(Kind::Struct(custom_items), fmt_str_ty, c);
+                    let nested_val = child.node(Kind::Bool(parsed.nested), bool_ty, c);
+                    let depth_val = child.node(Kind::Int(0), u8_ty, c);
+                    let max_depth_val = child.node(Kind::Int(16), u8_ty, c);
                     let fmt_fields = child.push_items(&[
                         style_val, pretty_val, alt_val, sign_val, fill_val, align_val, zero_val, thou_val, width_val,
-                        prec_val, custom_val,
+                        prec_val, custom_val, nested_val, depth_val, max_depth_val,
                     ]);
                     let fmt_val = child.node(Kind::Struct(fmt_fields), format_ty, c);
 

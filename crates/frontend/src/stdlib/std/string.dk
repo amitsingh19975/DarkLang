@@ -17,7 +17,7 @@ use std.core.result.{ Result }
 use std.core.str.{ str, Utf8Error }
 use std.core.slice.{ Slice }
 use std.core.dyn.{ Dyn }
-use std.core.fmt.{ Display, Debug, Writer, Format, Text, FromInterpolation }
+use std.core.fmt.{ Display, Writer, Format, Text, FromInterpolation }
 use std.core.ptr.{ Ptr }
 use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
@@ -455,13 +455,10 @@ extend String: Writer {
     }
 }
 
-extend String: Display, Debug {
-    /// Formats this string for display by delegating to [`String.view`].
+extend String: Display {
+    /// Formats this string by delegating to [`String.view`].
     @inline
     show :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(inout w, f)
-    /// Formats this string quoted and escaped for debugging via [`String.view`].
-    @inline
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().debug(inout w, f)
 }
 
 extend String: View(str) {

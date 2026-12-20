@@ -23,7 +23,7 @@
 use .base
 use .cmp.{ PartialEq, Eq, PartialOrd, Ordering }
 use .dyn.{ Dyn }
-use .fmt.{ Display, Debug, Format, Writer }
+use .fmt.{ Display, Format, Writer }
 use .ops
 use .option.{ Option }
 use .str.{ str }
@@ -305,10 +305,6 @@ extend Duration: Display {
         remSecs := ((n % NANOS_PER_MIN) / NANOS_PER_SEC).to(u64, .wrap)
         w.print(f"{mins}m {remSecs}s")
     }
-}
-
-extend Duration: Debug {
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(&w, f)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

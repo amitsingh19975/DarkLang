@@ -71,7 +71,7 @@ extend Decl {
     /// Formats this declaration handle for display.
     show :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().show(inout w, f)
     /// Formats this declaration handle for debugging.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().debug(inout w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.name().show(inout w, Format.{ nested = true, ..f })
 
     /// Returns the declaration's unqualified name.
     @compiler(Meta.Decl.name) name :: fn(self) -> str

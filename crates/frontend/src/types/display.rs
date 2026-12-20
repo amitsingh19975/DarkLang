@@ -6,6 +6,101 @@ use crate::ids::TypeId;
 use crate::session::Session;
 use crate::types::ty::{FloatFormat, Type};
 
+/// Formats a `type` value as its Dark declaration (`Point :: struct { x: i32, y: i32 }`,
+/// `Color :: enum { red, green, rgb(u8, u8, u8) }`, `Val :: union { a: i32, b: f32 }`, or the Dark
+/// type syntax `i64`, `[4]f32`, `(i32, bool)` for non-nominal types).
+///
+/// Tracks `seen` [`TypeId`]s so self-referential or repeated types print their short name without
+/// infinite recursion.
+pub fn type_decl(s: &Session, t: TypeId, pretty: bool) -> String {
+    let mut seen = Vec::new();
+    type_decl_inner(s, t, pretty, &mut seen)
+}
+
+fn type_decl_inner(s: &Session, t: TypeId, pretty: bool, seen: &mut Vec<TypeId>) -> String {
+    if seen.contains(&t) {
+        return name(s, t);
+    }
+    seen.push(t);
+    let Type::Nominal { entity, args } = s.types.get(t).clone() else {
+        return name(s, t);
+    };
+    let kind = s.entities.get(entity).kind;
+    let display_name = name(s, t);
+    let ids = s.stores.identifiers();
+    match s.entities.header(entity) {
+        Some(crate::types::header::Header::Record(rh)) => {
+            let kw = if kind == crate::units::entity::EntityKind::Union {
+                "union"
+            } else {
+                "struct"
+            };
+            let rt_fields: Vec<_> = rh.fields.iter().filter(|f| !f.compile_time).collect();
+            if rt_fields.is_empty() {
+                return format!("{display_name} :: {kw} {{}}");
+            }
+            let mut out = String::new();
+            out.push_str(&display_name);
+            out.push_str(" :: ");
+            out.push_str(kw);
+            out.push_str(if pretty { " {\n" } else { " { " });
+            for (i, fld) in rt_fields.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(if pretty { ",\n" } else { ", " });
+                }
+                if pretty {
+                    out.push_str("    ");
+                }
+                out.push_str(ids.get(fld.name));
+                out.push_str(": ");
+                let fty = if args.is_empty() {
+                    fld.ty
+                } else {
+                    crate::types::subst::subst(s, fld.ty, entity, &args)
+                };
+                out.push_str(&name(s, fty));
+            }
+            out.push_str(if pretty { ",\n}" } else { " }" });
+            out
+        }
+        Some(crate::types::header::Header::Enum(eh)) => {
+            if eh.variants.is_empty() {
+                return format!("{display_name} :: enum {{}}");
+            }
+            let mut out = String::new();
+            out.push_str(&display_name);
+            out.push_str(if pretty { " :: enum {\n" } else { " :: enum { " });
+            for (i, v) in eh.variants.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(if pretty { ",\n" } else { ", " });
+                }
+                if pretty {
+                    out.push_str("    ");
+                }
+                out.push_str(ids.get(v.name));
+                if !v.payload.is_empty() {
+                    out.push('(');
+                    for (j, &pty) in v.payload.iter().enumerate() {
+                        if j > 0 {
+                            out.push_str(", ");
+                        }
+                        let sub = if args.is_empty() {
+                            pty
+                        } else {
+                            crate::types::subst::subst(s, pty, entity, &args)
+                        };
+                        out.push_str(&name(s, sub));
+                    }
+                    out.push(')');
+                }
+            }
+            out.push_str(if pretty { ",\n}" } else { " }" });
+            out
+        }
+        _ => display_name,
+    }
+}
+
 pub fn name(s: &Session, t: TypeId) -> String {
     let lanes = |n: u32, scalable: bool| {
         if scalable {

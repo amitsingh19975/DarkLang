@@ -16,7 +16,7 @@
 
 use std.core.base
 use std.core.cstr.{ cstrToStr, writeCStr }
-use std.core.fmt.{ Display, Debug }
+use std.core.fmt.{ Display }
 use std.core.mem.{ copyNonOverlapping }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -148,7 +148,7 @@ reportError :: fn(e: in $E) -> i32 {
     #if Display(E) {
         eprintln(f"error: {e}")
     } else {
-        eprintln(f"error: {e:?}")
+        eprintln(f"error: {e}")
     }
     #if Termination(E) {
         return e.code()

@@ -1,6 +1,7 @@
 //! Zero-allocation formatting, string interpolation, and display/debug traits.
 //!
-//! `{x}` formats values using [`Display`], while `{x:?}` and `{x=}` use [`Debug`].
+//! `{x}` formats any value using [`Display`] (with an automatic compile-time reflection default),
+//! `{x:#}` pretty-prints multiline output, and `{x=}` echoes `expr = value`.
 //! Interpolated strings (`f"..."`) evaluate to a lazy, stack-allocated [`Text`] value
 //! that streams directly into any [`Writer`] (including [`FixedWriter`], [`CountingWriter`],
 //! `std.string.String`, `std.io.Stdout`, or `std.core.io.Writer`) without heap allocation.
@@ -224,10 +225,8 @@ Sign :: enum: u8 {
 /// Presentation style requested by a format specifier.
 @compiler(Fmt.Style)
 Style :: enum: u8 {
-    /// Human-readable display (`{x}`).
+    /// Default display (`{x}`).
     display,
-    /// Programmer-facing debug output (`{x:?}`).
-    debug,
     /// Lowercase hexadecimal (`{x:x}`).
     hex,
     /// Uppercase hexadecimal (`{x:X}`).
@@ -248,7 +247,7 @@ Style :: enum: u8 {
 Format :: struct {
     /// Presentation [`Style`].
     style: Style = .display,
-    /// Pretty-print multiline debug output (`#?`).
+    /// Pretty-print multiline output (`{x:#}`).
     pretty: bool = false,
     /// Alternate prefix form (`#`, e.g., `0x` for hex or `0b` for binary).
     alternate: bool = false,
@@ -269,15 +268,23 @@ Format :: struct {
     /// A word in the `[type]` slot that is no built-in style, for the type to read: `{a:deg}` gives `"deg"`,
     /// `{a:.2rad}` gives `"rad"` (with precision 2). Empty when none is written; a type that reads none ignores it.
     custom: str = "",
+    /// True when formatting a nested field/element inside a container or `{x=}`: quotes/escapes strings & chars
+    /// and preserves `.0` on whole floats.
+    nested: bool = false,
+    /// Current nesting depth for recursive value formatting.
+    depth: u8 = 0,
+    /// Maximum nesting depth before truncating with `...` (`0` disables the limit).
+    maxDepth: u8 = 16,
 }
 
 // =====================================================================================================================
-// MARK: Traits (Display, Debug) & Reflection Debug
+// MARK: Universal Display Trait & Reflection Formatting
 // =====================================================================================================================
 
-/// User-facing string formatting (`{x}`).
+/// Universal string formatting (`{x}`, `{x:#}`, `{x=}`).
 ///
-/// Opt-in: types without [`Display`] cannot be interpolated with `{x}` (use `{x:?}` instead).
+/// Provided automatically for every type via compile-time reflection ([`showFields`]).
+/// Types may override the default with a custom `extend MyType: Display { show :: ... }`.
 ///
 /// # Examples
 ///
@@ -294,26 +301,8 @@ Format :: struct {
 /// }
 /// ```
 Display :: trait {
-    /// Writes a human-readable representation of `self` to [`w`] according to [`f`].
-    show :: fn(self, w: inout Dyn(Writer), f: Format)
-}
-
-/// Programmer-facing debug formatting (`{x:?}`, `{x:#?}`, `{x=}`).
-///
-/// Provided automatically for every type via compile-time reflection ([`debugFields`]).
-///
-/// # Examples
-///
-/// ```dark ignore
-/// Point :: struct { x: i32, y: i32 }
-/// p := Point.{ x = 3, y = 4 }
-///
-/// // Formats as `Point { x: 3, y: 4 }` without writing any boilerplate:
-/// io.print(f"{p:?}")
-/// ```
-Debug :: trait {
-    /// Writes a debug representation of `self` to [`w`] according to [`f`].
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) { debugFields(self, inout w, f) }
+    /// Writes a formatted representation of `self` to [`w`] according to [`f`].
+    show :: fn(self, w: inout Dyn(Writer), f: Format) { showFields(self, inout w, f) }
 }
 
 /// Passes what is written on to `to`, with two more spaces after every line break: `{x:#?}` writes a nested value
@@ -344,31 +333,37 @@ extend Indented: Writer {
     }
 }
 
-/// `x`'s [`Debug`] form as one part of a larger value: indented a level under it when pretty.
+/// `x`'s [`Display`] form as one part of a larger value: increments nesting depth (truncating at `maxDepth`),
+/// sets `nested = true` so strings/chars quote cleanly, and indents a level when `pretty` is enabled.
 @private(file)
-debugNested :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
+showNested :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
+    if f.maxDepth > 0 && f.depth >= f.maxDepth {
+        w.write("...".asBytes())
+        return
+    }
+    next := Format.{ nested = true, depth = f.depth +% 1, ..f }
     if f.pretty {
         pad := Indented.{ to = w }
         out: Dyn(Writer) = pad
-        x.debug(inout out, f)
+        x.show(inout out, next)
     } else {
-        x.debug(inout w, f)
+        x.show(inout w, next)
     }
 }
 
-/// A struct, tuple or enum that writes no [`Debug`] of its own has the reflection one, so what holds one prints too: an
-/// enum field, an array of structs, the compiler's own records (`info()`, `T.Info`).
-extend $T: Debug where T.Info.kind == .record || T.Info.kind == .tuple || T.Info.kind == .variants {
-    /// Formats `self` by its parts (see [`debugFields`]).
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) { debugFields(self, inout w, f) }
+/// Any struct, tuple, or enum without a custom [`Display`] automatically uses compile-time reflection formatting
+/// ([`showFields`]).
+extend $T: Display where T.Info.kind == .record || T.Info.kind == .tuple || T.Info.kind == .variants {
+    /// Formats `self` by its parts (see [`showFields`]).
+    show :: fn(self, w: inout Dyn(Writer), f: Format) { showFields(self, inout w, f) }
 }
 
-/// Default compile-time reflection implementation of [`Debug`].
+/// Default compile-time reflection implementation of [`Display`].
 ///
 /// Unrolls struct and tuple fields at compile time (`Point { x: 1, y: 2 }`, `(1, 2)`), prints an enum's variant with
 /// what it holds (`red`, `circle(2.0)`), and prints pointer addresses without dereferencing them.
 @compiler(Fmt.debugFields)
-debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
+showFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
     #if T.Info.kind == .unit {
         w.write("()".asBytes())
     } else #if T.Info.kind == .pointer {
@@ -395,12 +390,16 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
             #for v in vi.variants {
                 if #insert(v.casePath(T)).extract(x) is .some(held) {
                     w.write(v.name.asBytes())
-                    debugHeld(held, inout w, f)
+                    showHeld(held, inout w, f)
                     return
                 }
             }
         }
     } else #if T.Info.kind == .tuple {
+        if f.maxDepth > 0 && f.depth >= f.maxDepth {
+            w.write("(...)".asBytes())
+            return
+        }
         r :: T.Info.record() ?? {
             w.write(T.Info.name.asBytes())
             return
@@ -412,10 +411,15 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
                 w.write(", ".asBytes())
             }
             first = false
-            x.#insert(m.index).debug(inout w, f)
+            showNested(x.#insert(m.index), inout w, f)
         }
         w.write(")".asBytes())
     } else {
+        if f.maxDepth > 0 && f.depth >= f.maxDepth {
+            w.write(T.Info.name.asBytes())
+            w.write(" { ... }".asBytes())
+            return
+        }
         r :: T.Info.record() ?? {
             w.write(T.Info.name.asBytes())
             return
@@ -437,22 +441,25 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
             #if m.isPrivate {
                 w.write("..".asBytes())
             } else {
-                debugNested(x.#insert(m.ident()), inout w, f)
+                showNested(x.#insert(m.ident()), inout w, f)
             }
         }
         w.write(if f.pretty { "\n}".asBytes() } else { " }".asBytes() })
     }
 }
 
+/// Alias for [`showFields`] so callers can explicitly request raw reflection output bypassing a custom [`Display`].
+debugFields :: showFields
+
 /// What a variant holds, after its name: nothing for a unit variant; several values are a tuple, which writes its own
 /// parentheses.
 @private(file)
-debugHeld :: fn(held: $P, w: inout Dyn(Writer), f: Format) {
+showHeld :: fn(held: $P, w: inout Dyn(Writer), f: Format) {
     #if P.Info.kind == .tuple {
-        held.debug(inout w, f)
+        showNested(held, inout w, f)
     } else #if P.Info.kind != .unit {
         w.write("(".asBytes())
-        held.debug(inout w, f)
+        showNested(held, inout w, f)
         w.write(")".asBytes())
     }
 }
@@ -928,7 +935,7 @@ formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f:
     writeNumericPadded(inout w, sign, prefix, digits, f)
 }
 
-extend $T: Display, Debug where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+extend $T: Display where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
     /// Formats an integer according to [`f`]'s style, sign, padding, and separators.
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
         isNonDecimal := f.style == .hex || f.style == .upperHex || f.style == .binary || f.style == .octal
@@ -964,10 +971,6 @@ extend $T: Display, Debug where Integer(T) && T.Info.lanes == 1 && !T.Info.flags
             }
         }
     }
-
-    /// Debug-formats an integer using [`Display.show`].
-    @inline
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(inout w, f)
 }
 
 // =====================================================================================================================
@@ -1434,30 +1437,18 @@ formatFloat64 :: fn(val: f64, defaultSig: usize, isDebug: bool, w: inout Dyn(Wri
     )
 }
 
-extend $T: Display, Debug where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
-    /// Formats a floating-point value according to [`f`]'s style, precision, sign, and padding.
+extend $T: Display where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    /// Formats a floating-point value according to [`f`]'s style, precision, sign, and padding
+    /// (ensuring whole numbers display a `.0` suffix when nested inside containers or `{x=}`).
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
         #if T == f64 {
-            formatFloat64(self, 16, false, inout w, f)
+            formatFloat64(self, 16, f.nested, inout w, f)
         } else #if T == f32 {
-            formatFloat64(self.to(f64), 7, false, inout w, f)
+            formatFloat64(self.to(f64), 7, f.nested, inout w, f)
         } else #if T.Info.bits < 32 {
-            formatFloat64(self.to(f64), 4, false, inout w, f)
+            formatFloat64(self.to(f64), 4, f.nested, inout w, f)
         } else {
-            formatFloat64(self.to(f64), 16, false, inout w, f)
-        }
-    }
-
-    /// Debug-formats a floating-point value (ensuring whole numbers display a `.0` suffix).
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
-        #if T == f64 {
-            formatFloat64(self, 16, true, inout w, f)
-        } else #if T == f32 {
-            formatFloat64(self.to(f64), 7, true, inout w, f)
-        } else #if T.Info.bits < 32 {
-            formatFloat64(self.to(f64), 4, true, inout w, f)
-        } else {
-            formatFloat64(self.to(f64), 16, true, inout w, f)
+            formatFloat64(self.to(f64), 16, f.nested, inout w, f)
         }
     }
 }
@@ -1466,7 +1457,7 @@ extend $T: Display, Debug where Floating(T) && T.Info.lanes == 1 && !T.Info.flag
 // MARK: Core Leaf & Container Implementations
 // =====================================================================================================================
 
-extend bool: Display, Debug {
+extend bool: Display {
     /// Formats `self` as `"true"` or `"false"`, padded according to [`f`].
     @inline
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
@@ -1477,16 +1468,31 @@ extend bool: Display, Debug {
             writePadded(inout w, s.asBytes(), f)
         }
     }
-
-    /// Debug-formats a boolean using [`Display.show`].
-    @inline
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(inout w, f)
 }
 
-extend char: Display, Debug {
-    /// Formats this Unicode scalar character as UTF-8, padded according to [`f`].
+extend char: Display {
+    /// Formats this Unicode scalar character as UTF-8 (or quoted & escaped when `f.nested` is `true`).
     @inline
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        if f.nested {
+            w.write("'".asBytes())
+            code := self.toU32()
+            if code < 0x80u32 {
+                b := code.to(u8, .wrap)
+                if b < 0x20u8 || b == 0x7Fu8 || b == '\\' || b == '\'' {
+                    writeEscapedByte(inout w, b, '\'')
+                } else {
+                    w.writeByte(b)
+                }
+            } else {
+                buf: [4]u8 = [0u8, 0u8, 0u8, 0u8]
+                sl: []u8 = buf
+                n := self.encodeUtf8(inout sl)
+                w.write(unsafe { sl.sliceUnchecked(0, n) })
+            }
+            w.write("'".asBytes())
+            return
+        }
         buf: [4]u8 = [0u8, 0u8, 0u8, 0u8]
         sl: []u8 = buf
         n := self.encodeUtf8(inout sl)
@@ -1497,79 +1503,58 @@ extend char: Display, Debug {
             writePadded(inout w, encoded, f)
         }
     }
-
-    /// Formats this Unicode scalar character quoted and escaped (e.g. `'a'`, `'\n'`, `'\''`).
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
-        w.write("'".asBytes())
-        code := self.toU32()
-        if code < 0x80u32 {
-            b := code.to(u8, .wrap)
-            if b < 0x20u8 || b == 0x7Fu8 || b == '\\' || b == '\'' {
-                writeEscapedByte(inout w, b, '\'')
-            } else {
-                w.writeByte(b)
-            }
-        } else {
-            buf: [4]u8 = [0u8, 0u8, 0u8, 0u8]
-            sl: []u8 = buf
-            n := self.encodeUtf8(inout sl)
-            w.write(unsafe { sl.sliceUnchecked(0, n) })
-        }
-        w.write("'".asBytes())
-    }
 }
 
-extend str: Display, Debug {
-    /// Writes this string slice padded according to [`f`].
+extend str: Display {
+    /// Writes this string slice padded according to [`f`] (or quoted & escaped when `f.nested` is `true`).
     @inline
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        if f.nested {
+            bytes := self.asBytes()
+            n := bytes.len()
+            w.write("\"".asBytes())
+            runStart: usize = 0
+            i: usize = 0
+            while i < n {
+                b := bytes[i]
+                if b < 0x20u8 || b == 0x7Fu8 || b == '\\' || b == '"' {
+                    if i > runStart {
+                        w.write(unsafe { bytes.sliceUnchecked(runStart, i) })
+                    }
+                    writeEscapedByte(inout w, b, '"')
+                    runStart = i +% 1
+                }
+                i = i +% 1
+            }
+            if n > runStart {
+                w.write(unsafe { bytes.sliceUnchecked(runStart, n) })
+            }
+            w.write("\"".asBytes())
+            return
+        }
         if f.width.isNone() && f.precision.isNone() {
             w.write(self.asBytes())
         } else {
             writePadded(inout w, self.asBytes(), f)
         }
     }
-
-    /// Writes this string slice quoted and escaped (e.g. `"a\n\"b\""`), batching clean spans.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
-        bytes := self.asBytes()
-        n := bytes.len()
-        w.write("\"".asBytes())
-        runStart: usize = 0
-        i: usize = 0
-        while i < n {
-            b := bytes[i]
-            if b < 0x20u8 || b == 0x7Fu8 || b == '\\' || b == '"' {
-                if i > runStart {
-                    w.write(unsafe { bytes.sliceUnchecked(runStart, i) })
-                }
-                writeEscapedByte(inout w, b, '"')
-                runStart = i +% 1
-            }
-            i = i +% 1
-        }
-        if n > runStart {
-            w.write(unsafe { bytes.sliceUnchecked(runStart, n) })
-        }
-        w.write("\"".asBytes())
-    }
 }
 
-extend Ptr($T): Debug {
+extend Ptr($T): Display {
     /// Formats this raw pointer's address in `0x...` hexadecimal without dereferencing it.
     @inline
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
         formatUint64(self.addr().to(u64), inout w, .{ style = .hex, alternate = true })
     }
 }
 
-extend Option($T): Debug where Debug(T) {
+extend Option($T): Display where Display(T) {
     /// Formats this optional value as `.some(v)` or `.none`.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
         match self {
             .some(v) => {
                 w.write(".some(".asBytes())
-                v.debug(inout w, f)
+                showNested(v, inout w, f)
                 w.write(")".asBytes())
             }
             .none => w.write(".none".asBytes()),
@@ -1577,30 +1562,34 @@ extend Option($T): Debug where Debug(T) {
     }
 }
 
-extend Result($T, $E): Debug where Debug(T) && Debug(E) {
+extend Result($T, $E): Display where Display(T) && Display(E) {
     /// Formats this result as `.ok(v)` or `.err(e)`.
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
         match self {
             .ok(v) => {
                 w.write(".ok(".asBytes())
-                v.debug(inout w, f)
+                showNested(v, inout w, f)
                 w.write(")".asBytes())
             }
             .err(e) => {
                 w.write(".err(".asBytes())
-                e.debug(inout w, f)
+                showNested(e, inout w, f)
                 w.write(")".asBytes())
             }
         }
     }
 }
 
-extend Slice($T): Debug where Debug(T) {
+extend Slice($T): Display where Display(T) {
     /// Formats this slice's elements as `[a, b, c]` (or multiline when `f.pretty` is `true`).
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
         n := self.len()
         if n == 0 {
             w.write("[]".asBytes())
+            return
+        }
+        if f.maxDepth > 0 && f.depth >= f.maxDepth {
+            w.write("[...]".asBytes())
             return
         }
         w.write(if f.pretty { "[\n".asBytes() } else { "[".asBytes() })
@@ -1612,24 +1601,22 @@ extend Slice($T): Debug where Debug(T) {
             if f.pretty {
                 w.write("  ".asBytes())
             }
-            debugNested(self[i], inout w, f)
+            showNested(self[i], inout w, f)
             i = i +% 1
         }
         w.write(if f.pretty { "\n]".asBytes() } else { "]".asBytes() })
     }
 }
 
-extend FixedArray($T, $N): Debug where Debug(T) {
+extend FixedArray($T, $N): Display where Display(T) {
     /// Formats this fixed-size array's elements as `[a, b, c]`.
     @inline
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
-        self.asView().debug(inout w, f)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        self.asView().show(inout w, f)
     }
 }
 
 extend type {
     /// Formats a compile-time `type` value by its name (e.g. `Array(i32)`).
     show :: fn(self, w: inout Dyn(Writer), f: Format) = self.Info.name.show(inout w, f)
-    /// Debug-formats a `type` value using [`Display.show`].
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(inout w, f)
 }

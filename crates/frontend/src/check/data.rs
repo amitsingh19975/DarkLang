@@ -1198,7 +1198,7 @@ impl<'a> Checker<'a> {
                 .collect();
             for p in placeholders {
                 let spec_node = self.tree.child(p, 1);
-                let parsed = match parse_format_spec(self.s, self.tree, self.tokens, p) {
+                let _parsed = match parse_format_spec(self.s, self.tree, self.tokens, p) {
                     Ok(ps) => ps,
                     Err(msg) => {
                         let err_at = if self.tree.kind(spec_node) == K::FormatSpec { spec_node } else { p };
@@ -1217,25 +1217,37 @@ impl<'a> Checker<'a> {
                 if matches!(self.s.types.get(expr_ty), Type::Param { .. } | Type::Deferred) {
                     continue;
                 }
-                // a type prints as its name, a `str`
+                // a type prints as its Dark declaration string, formatted via `str.show`;
+                // ensure nominal type headers are ready so `type_decl` can render their fields/variants.
                 let names_type = expr_ty == self.s.types.type_type();
+                if names_type {
+                    let env = self.env();
+                    let folded = {
+                        let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                        folder.ty(&env, expr_node)
+                    };
+                    match folded {
+                        Ok(ty_id) => {
+                            if let Type::Nominal { entity, .. } = *self.s.types.get(ty_id) {
+                                let _ = self.header(entity)?;
+                            }
+                        }
+                        Err(crate::comptime::fold::Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                        Err(_) => {}
+                    }
+                }
                 let expr_ty = if names_type { self.default_type(DefaultType::String)? } else { expr_ty };
-                let use_debug = parsed.style == 1 && !names_type;
-                let method_name = if use_debug { self.s.common.debug } else { self.s.common.show };
-                let methods = self.methods_with_extra_files(expr_ty, method_name, &[fmt_file])?;
+                let methods = self.methods_with_extra_files(expr_ty, self.s.common.show, &[fmt_file])?;
                 if let Some(chosen) = self.pick_fmt_method(&methods)? {
                     self.side.resolve(p, super::side::Resolution::Entity(chosen));
-                } else if use_debug {
-                    if let Some(df) = self.s.well_known.fmt_debug_fields {
-                        self.header(df)?;
-                        self.side.resolve(p, super::side::Resolution::Entity(df));
-                    }
+                } else if let Some(df) = self.s.well_known.fmt_debug_fields {
+                    self.header(df)?;
+                    self.side.resolve(p, super::side::Resolution::Entity(df));
                 } else {
                     let found = self.ty_name(expr_ty);
                     return self.problem(
                         expr_node,
-                        Problem::Mismatch { expected: "a type implementing `Display`".into(), found }
-                            .help("implement `Display` (`show`) for this type, or use `{x:?}` for `Debug` formatting"),
+                        Problem::Mismatch { expected: "a type implementing `Display`".into(), found },
                     );
                 }
             }
@@ -1283,7 +1295,7 @@ pub(crate) enum SpecValue {
 /// Parsed `[fill][align][sign][#][0][width][,][.precision][type]` format specifier for a `K::Placeholder`.
 #[derive(Clone, Debug)]
 pub(crate) struct ParsedFormatSpec {
-    /// `0=display, 1=debug, 2=hex, 3=upperHex, 4=binary, 5=octal, 6=exp, 7=upperExp`
+    /// `0=display, 1=hex, 2=upperHex, 3=binary, 4=octal, 5=exp, 6=upperExp`
     pub style: u8,
     pub pretty: bool,
     pub alternate: bool,
@@ -1296,8 +1308,10 @@ pub(crate) struct ParsedFormatSpec {
     pub thousands: bool,
     pub width: SpecValue,
     pub precision: SpecValue,
-    /// True when the placeholder had `{expr=}` debug-echo syntax.
+    /// True when the placeholder had `{expr=}` echo syntax.
     pub has_eq: bool,
+    /// True when strings/chars should be quoted & escaped and whole floats keep `.0` (`{x=}`).
+    pub nested: bool,
     /// A word in the `[type]` slot that is no built-in style (`{a:deg}`, `{a:.2rad}`): handed to the type's `show` as
     /// `Format.custom`, for it to read.
     pub custom: Box<[u8]>,
@@ -1317,6 +1331,7 @@ impl Default for ParsedFormatSpec {
             width: SpecValue::None,
             precision: SpecValue::None,
             has_eq: false,
+            nested: false,
             custom: Box::new([]),
         }
     }
@@ -1335,7 +1350,7 @@ pub(crate) fn parse_format_spec(
     let spec_node = tree.child(placeholder, 1);
     if tree.kind(spec_node) != K::FormatSpec {
         if has_eq {
-            out.style = 1; // `.debug`
+            out.nested = true;
         }
         return Ok(out);
     }
@@ -1525,21 +1540,17 @@ pub(crate) fn parse_format_spec(
         bi = 0;
     } else if let Some(b) = peek_byte(pi, bi) {
         let st = match b {
-            b'?' => Some(1),
-            b'x' => Some(2),
-            b'X' => Some(3),
-            b'b' => Some(4),
-            b'o' => Some(5),
-            b'e' => Some(6),
-            b'E' => Some(7),
+            b'x' => Some(1),
+            b'X' => Some(2),
+            b'b' => Some(3),
+            b'o' => Some(4),
+            b'e' => Some(5),
+            b'E' => Some(6),
             _ => None,
         };
         if let Some(st) = st {
             out.style = st;
             explicit_style = true;
-            if st == 1 && out.alternate {
-                out.pretty = true;
-            }
             bi += 1;
             advance_empty(&mut pi, &mut bi);
         }
@@ -1555,8 +1566,11 @@ pub(crate) fn parse_format_spec(
         };
     }
 
+    if out.alternate && !explicit_style {
+        out.pretty = true;
+    }
     if has_eq && !explicit_style {
-        out.style = 1; // `{x=}` defaults to `.debug` unless overridden by `:spec`
+        out.nested = true;
     }
 
     Ok(out)
