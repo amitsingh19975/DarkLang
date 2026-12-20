@@ -1307,6 +1307,11 @@ impl Side {
     }
 
     #[inline]
+    pub(crate) fn remove_curried_body(&mut self, n: NodeId) {
+        self.curried_bodies.retain(|(k, _)| *k != n);
+    }
+
+    #[inline]
     pub(crate) fn extend_curried_bodies(&mut self, items: impl IntoIterator<Item = (NodeId, TypeId)>) {
         for (k, v) in items {
             self.set_curried_body(k, v);
@@ -1380,6 +1385,11 @@ impl Side {
             self.partial_calls_sorted = false;
         }
         self.partial_calls.push((n, plan));
+    }
+
+    #[inline]
+    pub(crate) fn remove_partial_call(&mut self, n: NodeId) {
+        self.partial_calls.retain(|(k, _)| *k != n);
     }
 
     #[inline]

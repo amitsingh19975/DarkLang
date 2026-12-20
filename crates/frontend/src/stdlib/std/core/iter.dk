@@ -1584,6 +1584,11 @@ extend $T where Iterator(T) && Floating(T.Item) {
     }
 }
 
+/// Composes two unary functions into `g(f(_))`.
+@inline(.always)
+@cost(alloc = 0, work = .constant)
+compose :: fn(g: move fn($U) -> $V, f: move fn($T) -> U) -> fn(T) -> V = move { |x| g(f(x)) }
+
 /// Type-polymorphic iterator algebraic identities specialized per concrete monomorphization by `hl-egraph`.
 iterLaws :: rewrite(xs: $S, ys: $U, f: fn($In) -> $Out, pred: fn($In) -> bool, n: usize) {
     xs.rev().rev() => xs

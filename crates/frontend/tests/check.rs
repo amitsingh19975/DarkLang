@@ -3163,3 +3163,54 @@ test :: fn(b: Boxed) -> i32 {
     let rep = check_with_core(&[("trailing_named.dk", src)]);
     assert!(rep.is_empty(), "unexpected diagnostics:\n{rep}");
 }
+
+#[test]
+fn omitted_return_inferred_type_params() {
+    let ok_src = r#"
+use std.core.base
+use std.core.mem.{zeroed}
+use std.core.iter.{FromIterator}
+
+Sum :: struct { total: i32 }
+
+extend Sum: FromIterator {
+    Item :: i32
+    fromIter :: fn(it: $I) -> Sum where Iterator(I) && I.Item == i32 {
+        acc: i32 = 0
+        cur := it
+        while cur.next() is .some(v) {
+            acc = acc + v
+        }
+        return .{ total = acc }
+    }
+}
+
+makeZero :: fn() -> i32 {
+    x: i32 = unsafe { zeroed() }
+    y := unsafe { zeroed(i32) }
+    return x + y
+}
+
+collectInferred :: fn(xs: Slice(i32)) -> Sum {
+    s: Sum = xs.map({ |x| x * 2 }).collect()
+    return s
+}
+"#;
+    let rep = check_with_core(&[("infer_ret_ty.dk", ok_src)]);
+    assert!(rep.is_empty(), "unexpected diagnostics for return-inferred type params:\n{rep}");
+
+    let err_src = r#"
+use std.core.base
+use std.core.mem.{zeroed}
+
+bad :: fn() {
+    z := unsafe { zeroed() }
+    _ = z
+}
+"#;
+    let err_rep = check_with_core(&[("infer_ret_ty_err.dk", err_src)]);
+    assert!(
+        err_rep.contains("E278") || err_rep.contains("cannot infer") || err_rep.contains("needs a type"),
+        "expected needs-type diagnostic when return type is unannotated:\n{err_rep}"
+    );
+}

@@ -17,6 +17,53 @@ use crate::units::entity::{EntityKind, Import};
 impl<'a> Checker<'a> {
     /// `f(a, b = 1)`: a function with plain parameters, its arguments by position then by name, then the defaults.
     pub(super) fn call(&mut self, n: NodeId) -> Visit {
+        if !self.walk.curried_exprs.is_empty() && !self.walk.curried_exprs.contains(&n) {
+            let t = self.tree;
+            let mut curried_args = SmallVec::<[NodeId; 4]>::new();
+            for raw in t.nodes(n).skip(1) {
+                let arg = if t.kind(raw) == K::NamedArg { t.child(raw, 1) } else { raw };
+                if self.walk.curried_exprs.contains(&arg)
+                    && t.kind(arg) != K::Block
+                    && self.side.state(arg) != NodeState::Poison
+                    && !(t.kind(arg) == K::Call && t.nodes(arg).skip(1).any(|c| t.kind(c) == K::Rest))
+                {
+                    curried_args.push(arg);
+                }
+            }
+            if !curried_args.is_empty() {
+                let problems_before = self.walk.problems.len();
+                let poisoned_before: SmallVec<[(NodeId, bool); 4]> = curried_args
+                    .iter()
+                    .map(|&a| (a, self.walk.shorthand_blocks.get(&a).is_some_and(|sc| sc.poisoned)))
+                    .collect();
+                let res = self.call_inner(n);
+                let unseeded_deferred = matches!(res, Visit::Done(ty) if ty == self.s.types.deferred())
+                    && curried_args.iter().any(|&a| self.side.state(a) == NodeState::Soft);
+                if matches!(res, Visit::Error) || unseeded_deferred {
+                    let callee_bad = self.walk.problems[problems_before..].iter().any(|(_, p)| {
+                        matches!(
+                            p,
+                            Problem::Fold(FoldProblem::UnknownName { .. } | FoldProblem::AmbiguousName { .. })
+                                | Problem::NotCallable(_)
+                        )
+                    });
+                    if !callee_bad {
+                        self.walk.problems.truncate(problems_before);
+                        for (a, was_poisoned) in poisoned_before {
+                            if let Some(sc) = self.walk.shorthand_blocks.get_mut(&a) {
+                                sc.poisoned = was_poisoned;
+                            }
+                        }
+                        return self.lift_curried_call(n, &curried_args);
+                    }
+                }
+                return res;
+            }
+        }
+        self.call_inner(n)
+    }
+
+    fn call_inner(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         let callee = t.child(n, 0);
         // `builtin.integer.spec(T)`: the compiler's, typed by where it goes; `builtin.assert` / `builtin.panic`

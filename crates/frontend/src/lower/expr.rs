@@ -3603,7 +3603,7 @@ impl<'a> FnCx<'a> {
                     }
                     // `$U: type`: the type the argument names is the instance's (`_` is solved from other args / return type)
                     Arg::Type(n) => {
-                        if self.tree.kind(*n) == K::Hole {
+                        if self.tree.kind(*n) == K::Hole || *n == at {
                             generic = true;
                             continue;
                         }

@@ -184,7 +184,7 @@ Mat4 :: Mat(_, 4, 4)
 extend Mat($T, $R, $C) {
     /// Returns the zero matrix.
     @inline zero :: fn() -> Self {
-        out: Self = unsafe { zeroed(_) }
+        out: Self = unsafe { zeroed() }
         return out
     }
 
@@ -299,7 +299,7 @@ extend Mat($T, $R, $C) {
 
     /// Matrix product `self · o` for rectangular dimensions (`R x C` times `C x K` yields `R x K`).
     mul :: fn(self, o: Mat(T, C, $K)) -> Mat(T, R, K) where R != C || C != K {
-        out: Mat(T, R, K) = unsafe { zeroed(_) }
+        out: Mat(T, R, K) = unsafe { zeroed() }
         #for c in 0usize..K {
             out.cols[c] = self.apply(o.cols[c])
         }
@@ -687,7 +687,7 @@ extend Mat($T, $R, $C): Index where R == C {
 extend Mat($T, $R, $C): Add {
     Output :: Self
     @inline add :: fn(in self, rhs: in Self) -> Self {
-        out: Self = unsafe { zeroed(_) }
+        out: Self = unsafe { zeroed() }
         #for c in 0usize..C {
             out.cols[c] = self.cols[c] + rhs.cols[c]
         }
@@ -698,7 +698,7 @@ extend Mat($T, $R, $C): Add {
 extend Mat($T, $R, $C): Sub {
     Output :: Self
     @inline sub :: fn(in self, rhs: in Self) -> Self {
-        out: Self = unsafe { zeroed(_) }
+        out: Self = unsafe { zeroed() }
         #for c in 0usize..C {
             out.cols[c] = self.cols[c] - rhs.cols[c]
         }
@@ -709,7 +709,7 @@ extend Mat($T, $R, $C): Sub {
 extend Mat($T, $R, $C): Mul where R == C {
     Output :: Self
     @inline mul :: fn(in self, rhs: in Self) -> Self {
-        out: Self = unsafe { zeroed(_) }
+        out: Self = unsafe { zeroed() }
         #for c in 0usize..C {
             out.cols[c] = self.apply(rhs.cols[c])
         }
@@ -720,7 +720,7 @@ extend Mat($T, $R, $C): Mul where R == C {
 extend Mat($T, $R, $C): Mul(T) {
     Output :: Self
     @inline mul :: fn(in self, rhs: in T) -> Self {
-        out: Self = unsafe { zeroed(_) }
+        out: Self = unsafe { zeroed() }
         #for c in 0usize..C {
             out.cols[c] = self.cols[c] * rhs
         }
@@ -731,7 +731,7 @@ extend Mat($T, $R, $C): Mul(T) {
 extend Mat($T, $R, $C): Div(T) where Div(T) {
     Output :: Self
     @inline div :: fn(in self, rhs: in T) -> Self {
-        out: Self = unsafe { zeroed(_) }
+        out: Self = unsafe { zeroed() }
         #for c in 0usize..C {
             out.cols[c] = self.cols[c] / rhs
         }
@@ -742,7 +742,7 @@ extend Mat($T, $R, $C): Div(T) where Div(T) {
 extend Mat($T, $R, $C): Neg where Neg(T) {
     Output :: Self
     @inline neg :: fn(in self) -> Self {
-        out: Self = unsafe { zeroed(_) }
+        out: Self = unsafe { zeroed() }
         #for c in 0usize..C {
             out.cols[c] = -self.cols[c]
         }

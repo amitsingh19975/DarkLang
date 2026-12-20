@@ -1918,7 +1918,10 @@ edge  := clamp(_, .., 255)           // fn(x: i32, lo: i32) -> i32: after `..`, 
 red   := draw(color = .red, ..)      // fn(shape: Shape, width: f32 = 1.0, dashed: bool = false)
 push  := xs.push(..)                 // a bound method: fn(x: T)
 ys    := xs.map(clamp(_, 0, 255))    // the hole is clamp's: map gets a fn(x: i32) -> i32
-zs    := xs.map(_ * 2)               // an operator section: { $0 * 2 }
+zs    := xs.map(_ * 2 + 1)           // curried placeholder expression: { $0 * 2 + 1 }
+comp  := f(g(_))                     // nested placeholder composition: { |x| f(g(x)) }
+multi := add(dbl(_), inc(_))         // multi-hole composition: { |x, y| add(dbl(x), inc(y)) }
+ms    := xs.map(f(g(_)))             // `f(g(_))` composes; `map` accepts the resulting closure
 r     := f(t.view((..)))             // a full range as an argument is parenthesized
 ```
 
@@ -1932,9 +1935,7 @@ r     := f(t.view((..)))             // a full range as an argument is parenthes
   once, where `{ scale($0, k()) }` calls it each time. Each is kept as its parameter's mode passes it, by closure rules (section 41): a `move`
   parameter moves the value in, an `in` one borrows it for as long as the partial lives. The result is a closure, or a plain function
   pointer when nothing is kept (`add(_, _)` is `add`). Compile-time known values are not baked: `bake` does that (section 19).
-- **Whose hole.** A hole belongs to the call whose argument list holds it, so `xs.map(clamp(_, 0, 255))` makes a partial of `clamp`. One
-  more place takes a hole: the operand of an operator that is itself a whole argument (an operator section): `xs.map(_ * 2)`,
-  `xs.filter(_ > 0)`, `xs.map(!_)`. Anything deeper (`f(g(_) + 1)`, `_ * 2 + 1`) is an error: write a closure.
+- **Whose hole (placeholder expressions & function composition).** A hole `_` belongs to the enclosing contiguous expression (`_ * 2 + 1`, `_.len()`, `clamp(_, 0, 255)`) up to a call-argument boundary, so higher-order calls like `xs.map(clamp(_, 0, 255))` or `xs.map(g(_))` receive the closure directly. When an outer call receives a curried placeholder argument (`f(g(_))`, `a(b(c(_)))`, `add(dbl(_), inc(_))`, `f(add(10, _))`, `xs.map(f(_ * 3))`) and no overload accepts a closure at that parameter, the hole(s) **lift** to the outer call to form the composed closure `{ |x, ...| f(g(x), ...) }`. This works for top-level functions, methods, closure values, and `some fn(...)` parameters alike.
 - **The receiver** of `x.f(...)` is the first positional argument (above), so it is given: `xs.push(..)` binds `xs`. A hole for it is
   written as a plain call: `push(_, 1)`.
 - **Resolution.** Overloads are chosen by the given arguments and the expected function type together; a `$T` parameter left open needs the
@@ -1944,6 +1945,13 @@ r     := f(t.view((..)))             // a full range as an argument is parenthes
 - **No currying.** `f(a)` with arguments missing is an error, never a function: named arguments, defaults, overloads and variadics all
   assume one call takes its whole list. Write `f(a, ..)`. A curried form is a library function at compile time (`curry(f)`, section 19's
   type functions), not syntax.
+- **Omitted return-inferred `$T: type` parameters.** A compile-time type parameter `$T: type` whose binder appears in the function's return type may be omitted at the call site whenever the expected return type determines `T`:
+  ```text
+  x: i32 = unsafe { zeroed() }              // `zeroed($T: type) -> T` infers `T = i32`
+  v: Vec(i32) = xs.map(_ * 2).collect()     // `collect(in self, $C: type) -> C` infers `C = Vec(i32)`
+  y := unsafe { zeroed(i32) }               // explicit type argument always works too
+  ```
+  Without an expected return type, omitting `$T` reports `E278` asking for a type annotation or explicit type argument.
 - **Overloading on the result (Swift's rule, built).** Overloads that take the same parameters and differ only in what they
   give (`zero :: fn() -> i32`, `zero :: fn() -> i64`) are told apart by the type expected where the call is read: a typed
   local, a parameter, a return. With nothing expected it is E313, listing them. Overloads that differ in their parameters
@@ -2974,9 +2982,7 @@ the user's own project.
 
 Spelling: the separate layout attributes `@transparent`, `@packed`, `@reorder` and putting representation words in parentheses
 after the keyword (`struct(transparent)`, `enum(c, u8)`) — layout uses `@repr(...)`, enum tags use `enum: u8`, opaque types use `struct.opaque`, and `(...)` is reserved for generic parameters; a niche word, whether `enum(niche)`, `@niche` or an IR `struct(niche)` (`@repr(packed)` asks for it, section 4), and an explicit set of excluded values (`{0}`, `Without`: ranges only); an implicit `builtin` (`builtin :: use @compiler(builtin)`).
-Calls: automatic currying (`f(a)` with arguments missing as a function; a partial is written `f(a, ..)`, section 21); Scala's unbounded
-`_` (`f(g(_) + 1)`; a hole is a whole argument or an operator section's operand); `...` as the partial's rest marker (`..`, with `(..)` for
-the full range); a bound method without a call (`a.add`; `a.add(..)`).
+Calls: automatic currying (`f(a)` with arguments missing as a function; a partial is written `f(a, ..)`, section 21); `...` as the partial's rest marker (`..`, with `(..)` for the full range); a bound method without a call (`a.add`; `a.add(..)`).
 Ownership and pointers: the keywords `inout x` and `out x` as call-site markers (`&x`), and modes in front of the parameter name
 (`inout x: T`; they are in front of the type); first-class references (`&T`, `&inout T`) with lifetimes, elision and `from` clauses (replaced by modes,
 projections and contagious view types; `@borrows(...)` on a returned view (section 26) is a different thing and is kept); `own` as the mode word (`move`); `&x` as
@@ -4356,8 +4362,15 @@ task := move { send(buf, count) }         // owns its captures
   - Closures (`{ |...| ... }`, `{ $0 + 1 }`, `{ 42 }`), single-expression `fn(...) = expr`, and `if`/`match` blocks yield their last
     expression by the `;` rule of section 31.
   - Multi-statement `fn(...) { ... }` blocks (both top-level and inline) require an explicit `return` for non-`()` return types.
-- **Trailing closures.** A `{ }` right after a call's arguments is its last argument (`xs.sort { $0 < $1 }`, `spawn { work() }`). It is not
-  taken in an `if`, `while` or `match` head, or a loop clause (sections 31, 37, 38).
+- **Trailing closures (anonymous, named, and multi-trailing).**
+  - A `{ }` right after a call's arguments binds to its last parameter (`xs.sort { $0 < $1 }`, `spawn { work() }`).
+  - **Named & multi-trailing closures** use `<param> = { ... }` (consistent with named arguments), comma-separated for multiple trailing closures:
+    ```text
+    xs.sort by = { |a, b| a > b }
+    combine(10, 20) first = { |x| x + 1 }, second = { |y| y * 2 }
+    b.apply by = move { |x| x + k }
+    ```
+  - Trailing closures are not taken in an `if`, `while` or `match` head, or a loop clause (sections 31, 37, 38).
 - **Member projection via KeyPaths.** Use KeyPath shorthand (`users.map(\.name)`) where a one-parameter function is expected rather than `.name`
   (leaving `.name` unambiguously for implicit enum variants).
 - **Function references.** A function or method goes where a function is expected (`lines.map(parseLine)`, `points.map(Point.norm)`),
@@ -4880,8 +4893,9 @@ seqLaws :: rewrite(xs: i64, p: i64, k: i64, f: i64) {
 ```
 
 - **`rewrite(params) [where ...] { clauses... }`** (or named `name :: rewrite(...) { ... }`, or single-clause `rewrite(...) => lhs => rhs`):
-  - Clauses support directed (`=>`), bidirectional (`<=>`), pre-arrow (`lhs if guard => rhs`) or post-arrow (`lhs => rhs if guard`) guards, `@fact` propagation (`Fact(expr) => true | Fact(arg)`), and multi-pattern joins (`a := e1, b := e2 => { p := shared; a => p.0; b => p.1 }`).
-  - RHS target functions not called directly in user code (e.g., `binarySearch`, `mapInPlace`, `sincos`) are automatically demand-lowered when the corresponding LHS callees are live, and cleaned up by `symbol-dce` if unused.
+  - Clauses support directed (`=>`), bidirectional (`<=>`), pre-arrow (`lhs if guard => rhs`) or post-arrow (`lhs => rhs if guard`) guards, `@fact` propagation (`Fact(expr) => true | Fact(arg)`), multi-pattern joins (`a := e1, b := e2 => { p := shared; a => p.0; b => p.1 }`), generic / `extend` specialization, and nested placeholder composition `g(f(_))` on the RHS (e.g. `Vec(T).fromIter(xs.intoIter().map(f).map(g)) => xs.mapInPlace(g(f(_))) if Unique(xs)`).
+  - RHS target functions not called directly in user code (e.g., `binarySearch`, `mapInPlace`, `compose`, `sincos`) are automatically demand-lowered when the corresponding LHS callees are live, and cleaned up by `symbol-dce` if unused.
+  - Built-in stdlib rule sets include `iterLaws` (`std.core.iter`), `algoLaws` (`std.core.algo`, e.g. `Sorted` → `binarySearch`), and `vecBufferDonation` / `dequeBufferDonation` (`std.collections.{vec,deque}` zero-allocation `Unique(xs)` in-place fusion).
 - **`@fact` / `@fact(join = .or | .and | .agree | .intersect)`**: declares a bodyless compile-time lattice predicate propagated across e-classes during saturation. Built-in facts are `Pure(x)`, `Unique(x)`, `Const(x)`, and `Range(x).lo` / `Range(x).hi`.
 - **`@cost(alloc = N, work = .const | .logN | .linear | .nLogN | .quad, cycles = N)`** *(optional)*: sets a function's lexicographic `(alloc, work, cycles)` cost tuple for Stage 1 `hl-egraph` DAG extraction (stripped cleanly before MLIR/LLVM lowering). When `@cost(...)` is present, its values are used directly with zero body analysis; only rewrite-referenced functions that omit `@cost` (and their unannotated callees) have `alloc`, `work`, and `cycles` inferred from their lowered IR bodies.
 

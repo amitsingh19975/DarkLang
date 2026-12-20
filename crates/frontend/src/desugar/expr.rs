@@ -2453,6 +2453,10 @@ impl<'a> Desugarer<'a> {
                         out.push(Arg::DefaultConst(i as u16));
                         continue;
                     }
+                    if p.ty == type_ty {
+                        out.push(Arg::Type(n));
+                        continue;
+                    }
                 } else if let Some(def_core) = self.desugar_default_value(
                     n,
                     p.default,

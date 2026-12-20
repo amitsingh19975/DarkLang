@@ -601,6 +601,25 @@ fn resolve_rhs_expr(
             Some((format!("(struct.extract {base} {field})"), want_ty.unwrap_or_default()))
         }
         K::Call => {
+            if let Some((g_name, f_name)) = detect_compose_call(s, file, n, vars) {
+                let g_ty = var_tys.get(&g_name).copied()?;
+                let f_ty = var_tys.get(&f_name).copied()?;
+                let cands = syms.by_name.get("compose")?;
+                let chosen = cands.iter().find(|cand| {
+                    let Some(sig) = &cand.sig else { return false };
+                    if sig.dark_params.len() != 2 {
+                        return false;
+                    }
+                    let p0 = ValTy { dark: Some(sig.dark_params[0]), dil: sig.dil_params.first().copied() };
+                    let p1 = ValTy { dark: Some(sig.dark_params[1]), dil: sig.dil_params.get(1).copied() };
+                    g_ty.merge(p0).is_some() && f_ty.merge(p1).is_some()
+                })?;
+                let ret_ty = chosen.sig.as_ref().map_or_else(ValTy::default, |sig| ValTy {
+                    dark: Some(sig.dark_ret),
+                    dil: sig.dil_ret,
+                });
+                return Some((format!("(@\"{}\" ?{g_name} ?{f_name})", chosen.sym), ret_ty));
+            }
             let (fn_name, arg_nodes) = call_parts(s, file, n)?;
             let mut resolved_args: Vec<(String, ValTy)> = Vec::with_capacity(arg_nodes.len());
             for &an in &arg_nodes {
@@ -648,6 +667,61 @@ fn resolve_rhs_expr(
     }
 }
 
+/// Matches nested placeholder composition `g(f(_))` on a rewrite RHS where `g` and `f` are
+/// rewrite rule parameters, returning `(g_name, f_name)`.
+fn detect_compose_call(s: &Session, file: FileId, n: NodeId, vars: &HashSet<String>) -> Option<(String, String)> {
+    let tree = s.sources.tree(file);
+    let mut cur = n;
+    while tree.kind(cur) == K::Paren {
+        cur = tree.child(cur, 0);
+    }
+    if tree.kind(cur) != K::Call {
+        return None;
+    }
+    let mut kids = tree.nodes(cur);
+    let g_node = kids.next()?;
+    let inner = kids.next()?;
+    if kids.next().is_some() || tree.kind(g_node) != K::Name || tree.kind(inner) != K::Call {
+        return None;
+    }
+    let g_name = node_ident(s, file, g_node)?;
+    if !vars.contains(&g_name) {
+        return None;
+    }
+    let mut inner_kids = tree.nodes(inner);
+    let f_node = inner_kids.next()?;
+    let hole = inner_kids.next()?;
+    if inner_kids.next().is_some() || tree.kind(f_node) != K::Name || tree.kind(hole) != K::Hole {
+        return None;
+    }
+    let f_name = node_ident(s, file, f_node)?;
+    if !vars.contains(&f_name) {
+        return None;
+    }
+    Some((g_name, f_name))
+}
+
+/// Computes the Dark `TypeId` of `g(f(_))` given `g: fn(U) -> V` and `f: fn(T) -> U`.
+fn composed_fn_ty(s: &Session, g_ty: Option<TypeId>, f_ty: Option<TypeId>) -> Option<TypeId> {
+    let (g_ty, f_ty) = (g_ty?, f_ty?);
+    let Type::Fn { params: gp, result: gr, thin: gt, contextless: gc, once: go } = s.types.get(g_ty).clone() else {
+        return None;
+    };
+    let Type::Fn { params: fp, result: fr, .. } = s.types.get(f_ty).clone() else {
+        return None;
+    };
+    if gp.len() != 1 || fp.len() != 1 || fr != gp[0] {
+        return None;
+    }
+    Some(s.types.intern(Type::Fn {
+        params: fp,
+        result: gr,
+        thin: gt,
+        contextless: gc,
+        once: go,
+    }))
+}
+
 /// Collects missing concrete RHS call targets `(fn_name, arg_tys)` from an RHS subtree so
 /// `demand_rhs_callees` can instantiate both plain functions and generic 1-binder `extend` methods.
 fn collect_rhs_demand(
@@ -667,6 +741,32 @@ fn collect_rhs_demand(
             vars.contains(&name).then(|| var_tys.get(&name).copied().unwrap_or_default())
         }
         K::Call => {
+            if let Some((g_name, f_name)) = detect_compose_call(s, file, n, vars) {
+                let g_ty = var_tys.get(&g_name).copied().unwrap_or_default();
+                let f_ty = var_tys.get(&f_name).copied().unwrap_or_default();
+                let arg_tys = vec![g_ty, f_ty];
+                if let Some(cands) = syms.by_name.get("compose") {
+                    if let Some(hit) = cands.iter().find(|cand| {
+                        let Some(sig) = &cand.sig else { return false };
+                        sig.dark_params.len() == 2
+                            && arg_tys.iter().enumerate().all(|(i, aty)| {
+                                let pty = ValTy {
+                                    dark: sig.dark_params.get(i).copied(),
+                                    dil: sig.dil_params.get(i).copied(),
+                                };
+                                aty.merge(pty).is_some()
+                            })
+                    }) {
+                        return Some(hit.sig.as_ref().map_or_else(ValTy::default, |sig| ValTy {
+                            dark: Some(sig.dark_ret),
+                            dil: sig.dil_ret,
+                        }));
+                    }
+                }
+                out.push(("compose".to_owned(), arg_tys));
+                let composed_dark = composed_fn_ty(s, g_ty.dark, f_ty.dark);
+                return Some(ValTy { dark: composed_dark, dil: None });
+            }
             let (fn_name, arg_nodes) = call_parts(s, file, n)?;
             let mut arg_tys = Vec::with_capacity(arg_nodes.len());
             for &an in &arg_nodes {

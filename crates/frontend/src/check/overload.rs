@@ -387,6 +387,11 @@ impl<'a> Checker<'a> {
             && (has_named
                 || (vals.len() < h.params.len()
                     && h.params.last().is_some_and(|p| p.default.is_none() && p.default_val.is_none())));
+        let type_ty = self.s.types.type_type();
+        let res_has_param = h.result.is_some_and(|r| self.holds_param_of(r, f));
+        let can_infer_type = |p: &crate::types::header::Param| {
+            p.kind != ParamKind::Run && p.ty == type_ty && res_has_param
+        };
         if !has_named && !has_spread && !has_arg_splice && !trailing_last_block {
             if vals.len() == h.params.len() {
                 return Ok(Some((Arranged::Borrowed(vals), h)));
@@ -394,7 +399,7 @@ impl<'a> Checker<'a> {
             if vals.len() > h.params.len()
                 || !h.params[vals.len()..]
                     .iter()
-                    .all(|p| p.default.is_some() || p.default_val.is_some() || p.caller)
+                    .all(|p| p.default.is_some() || p.default_val.is_some() || p.caller || can_infer_type(p))
             {
                 return Ok(None);
             }
@@ -499,7 +504,7 @@ impl<'a> Checker<'a> {
                     return Ok(None);
                 };
                 out.push((n, Val::Typed(scope_ty)));
-            } else if p.default.is_some() || p.default_val.is_some() {
+            } else if p.default.is_some() || p.default_val.is_some() || can_infer_type(p) {
                 let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
                 out.push((n, Val::Typed(ty)));
             } else {
@@ -701,7 +706,7 @@ impl<'a> Checker<'a> {
             let mut deferred_cands = SmallVec::<[(EntityId, Option<super::DeferredExt>); 2]>::new();
             for &f in candidates {
                 if let Some((arranged, h)) = self.arrange(f, n, vals, has_named)?
-                    && self.has_deferrable_return_param_arranged(f, h, &arranged)?
+                    && self.has_deferrable_return_param_arranged(n, f, h, &arranged)?
                 {
                     let ext_ctx = self
                         .instances
@@ -1304,7 +1309,7 @@ impl<'a> Checker<'a> {
         let type_ty = self.s.types.type_type();
         for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
             if p.kind != ParamKind::Run && p.ty == type_ty {
-                if self.tree.kind(node) == K::Hole {
+                if self.tree.kind(node) == K::Hole || node == call {
                     continue;
                 }
                 match self.fold_type_quiet(node)? {
@@ -2809,7 +2814,7 @@ impl<'a> Checker<'a> {
         for (i, &(node, _)) in pre.iter().enumerate() {
             let p = &h.params[i];
             if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty {
-                if self.tree.kind(node) == K::Hole {
+                if self.tree.kind(node) == K::Hole || node == call {
                     continue;
                 }
                 match self.fold_type_quiet(node)? {
@@ -2822,7 +2827,7 @@ impl<'a> Checker<'a> {
             let i = v_idx + 1 + off;
             let p = &h.params[i];
             if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty {
-                if self.tree.kind(node) == K::Hole {
+                if self.tree.kind(node) == K::Hole || node == call {
                     continue;
                 }
                 match self.fold_type_quiet(node)? {
@@ -3385,13 +3390,14 @@ impl<'a> Checker<'a> {
 
     fn has_deferrable_return_param_arranged(
         &mut self,
+        call: NodeId,
         f: EntityId,
         h: &FnHeader,
         arranged: &Arranged<'_>,
     ) -> Result<bool, Visit> {
         match arranged {
-            Arranged::Borrowed(s) => self.has_deferrable_return_param(f, h, s),
-            Arranged::Owned(v) => self.has_deferrable_return_param(f, h, v.as_slice()),
+            Arranged::Borrowed(s) => self.has_deferrable_return_param(call, f, h, s),
+            Arranged::Owned(v) => self.has_deferrable_return_param(call, f, h, v.as_slice()),
             Arranged::Variadic { v_idx, named_pack, pre, pack, post } => {
                 let Some(res) = h.result else { return Ok(false) };
                 let Some(variadic) = h.params[*v_idx].variadic else { return Ok(false) };
@@ -3588,7 +3594,7 @@ impl<'a> Checker<'a> {
             // Bind `$U: type`, structural `Val::Typed`, plain `Val::Typed`, and literal-only fallback
             for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
                 if p.kind != ParamKind::Run && p.ty == type_ty {
-                    if self.tree.kind(node) == K::Hole {
+                    if self.tree.kind(node) == K::Hole || node == n {
                         continue;
                     }
                     if let Some(t) = self.fold_type_quiet(node)? {
@@ -3800,6 +3806,7 @@ impl<'a> Checker<'a> {
     /// with untyped literals (`add(1, 2)`, `wrap(42)`), and all operators (`1 + 2`, `2 ** 3`, `1..10`).
     fn has_deferrable_return_param(
         &mut self,
+        call: NodeId,
         f: EntityId,
         h: &FnHeader,
         args: &[(NodeId, Val)],
@@ -3838,7 +3845,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if p.kind != ParamKind::Run && p.ty == type_ty {
-                if self.tree.kind(node) == K::Hole {
+                if self.tree.kind(node) == K::Hole || node == call {
                     continue;
                 }
                 match self.fold_type_quiet(node)? {

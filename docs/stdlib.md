@@ -49,6 +49,13 @@ VStack(spacing = 1) {
 
 See the full working TUI dashboard in [`examples/tui`](../examples/tui/README.md).
 
+### Placeholder Currying, Function Composition (`f(g(_))`) & Omitted Type Arguments
+
+- **Partial application & curried placeholder expressions**: `_` and `..` create closures directly at call sites and expressions (`add(_, 1)`, `clamp(lo = 0, ..)`, `xs.map(_ * 2 + 1)`).
+- **Function composition via nested placeholder lifting**: when an outer call receives a curried placeholder expression and does not accept a closure at that parameter, the hole(s) lift to compose at the outer call (`f(g(_))`, `sq(inc(dbl(_)))`, `add(dbl(_), inc(_))`, `xs.map(f(g(_)))`, `xs.map(inc(_ * 3))`). Higher-order calls like `xs.map(g(_))` keep the inner closure as an argument.
+- **Named & multi-trailing closures**: trailing closures may be named with `<param> = { ... }` and chained with commas (`xs.sort by = { |a, b| a > b }`, `combine(10, 20) first = { |x| x + 1 }, second = { |y| y * 2 }`).
+- **Return-inferred `$T: type` omission**: compile-time type parameters that appear in the return type can be omitted when the expected return type fixes `T` (`x: i32 = unsafe { zeroed() }`, `v: Vec(i32) = xs.map(_ * 2).collect()`).
+
 ### `Send`, `Sync`, and Recursive `Vec(Self)`
 
 - `Send` and `Sync` are structural auto-traits checked across structs, enums, slices, views (views are `Sync` and `!Send` with borrow exclusivity), and capturing closures (`fn(...)` and `some fn(...)`).
@@ -94,6 +101,14 @@ Zero-color async runtime: normal functions suspend automatically when called ins
 - **`std.thread`**: `spawn`, `JoinHandle`, `sleep`, `yieldNow`, `current`, `availableParallelism`.
 - **`std.sync`**: `Atomic`, `Mutex`, `RwLock`, `Condvar`, `OnceLock`, `Barrier`, `Semaphore` — backed by a unified address-keyed park/wake layer that suspends coroutines inside `std.async` and uses OS futex outside it.
 - **`std.sync.channel`**: bounded and unbounded multi-producer / multi-consumer channels (`Sender`, `Receiver`, `channel`, `bounded`) with cooperative async integration.
+
+---
+
+## Core Algorithms, Iterators & Rewrite Fusion
+
+- **`std.core.algo`**: Comprehensive C++/Rust-inspired algorithm suite integrated with `IndexedIterator`, `MutableIndexed`, and `Contiguous` (`Slice`, `FixedArray`, `Vec`, `Deque`), unified via named-parameter overloads (`find`, `count`, `sort`, `stableSort`, `nthElement`, `partialSort`, `binarySearch`, `lowerBound`, `upperBound`, `equalRange`, `partition`, `rotate`, `dedup`, `remove`, `replace`, `merge`, `setUnion`/`setIntersection`/`setDifference`, `makeHeap`/`pushHeap`/`popHeap`, `nextPermutation`, `inclusiveScan`, `exclusiveScan`, `innerProduct`, etc.) with `@fact Sorted` + `algoLaws` automatic linear-to-binary-search upgrades.
+- **`std.core.iter`**: `FromIterator` and generic `.collect()` (with return-type inference), `compose(g, f)`, `MutableIndexed`/`Contiguous` traits, `iterLaws` algebraic rewrites, and reverse unsigned step ranges (`for i in 0..n:-1`).
+- **Zero-allocation `Unique` buffer-donation fusion**: `Vec` and `Deque` provide `intoIter()` plus `mapInPlace`, `filterInPlace`, `filterMapInPlace`, `mapFilterInPlace`, and `takeInPlace`. When `xs` is uniquely owned (`Unique(xs)`), `hl-egraph` automatically rewrites `Vec(T).fromIter(xs.intoIter().map(f).map(g))` → `xs.mapInPlace(g(f(_)))` (and `.filter`/`.take` pipelines) into single-pass, zero-allocation in-place loops.
 
 ---
 

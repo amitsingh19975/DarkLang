@@ -595,6 +595,108 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Lifts curried placeholder argument(s) of `n` (`f(g(_))`, `a(b(c(_)))`, `add(g(_), h(_))`,
+    /// `f(_ + 1)`) so `n` itself becomes the composed curried closure `{ |x, ...| f(g(x), ...) }`.
+    pub(super) fn lift_curried_call(&mut self, n: NodeId, curried_args: &[NodeId]) -> Visit {
+        let mut combined_params = SmallVec::<[TypeId; 4]>::new();
+        let mut all_params_known = true;
+        let mut total_arity = 0usize;
+
+        for &arg in curried_args {
+            let mut holes: SmallVec<[(NodeId, usize); 4]> = self
+                .walk
+                .pos_owners
+                .iter()
+                .filter_map(|(&h, &owner)| match owner {
+                    PosOwner::Block { owner: o, index } if o == arg => Some((h, index)),
+                    _ => None,
+                })
+                .collect();
+            holes.sort_by_key(|&(_, idx)| idx);
+
+            let known = self
+                .walk
+                .shorthand_blocks
+                .get(&arg)
+                .and_then(|sc| sc.params.clone())
+                .filter(|tys| tys.len() == holes.len());
+            let arg_tys = if let Some(ref tys) = known {
+                combined_params.extend_from_slice(tys);
+                Some(tys.as_slice())
+            } else {
+                all_params_known = false;
+                None
+            };
+
+            for (hole_pos, (h, _)) in holes.into_iter().enumerate() {
+                let new_idx = total_arity;
+                total_arity += 1;
+                self.walk.pos_owners.insert(h, PosOwner::Block { owner: n, index: new_idx });
+                self.side.set_hole_index(h, new_idx as u16);
+                if let Some(tys) = arg_tys {
+                    self.side.set(h, NodeState::Done, Some(tys[hole_pos]));
+                } else {
+                    self.side.set(h, NodeState::Unvisited, None);
+                }
+            }
+
+            self.walk.curried_exprs.remove(&arg);
+            self.walk.shorthand_blocks.remove(&arg);
+            self.walk.partial_calls.remove(&arg);
+            self.walk.closure_ret.remove(&arg);
+            self.side.remove_curried_body(arg);
+            self.side.remove_partial_call(arg);
+        }
+
+        if total_arity == 0 {
+            return Visit::Error;
+        }
+
+        if !all_params_known {
+            for &arg in curried_args {
+                self.side.set(arg, NodeState::Deferred, None);
+                if !self.walk.deferred.contains(&arg) {
+                    self.walk.deferred.push(arg);
+                }
+            }
+            self.walk.curried_exprs.insert(n);
+            self.walk.shorthand_blocks.insert(
+                n,
+                super::ShorthandClosure { min_arity: total_arity, params: None, poisoned: false },
+            );
+            return Visit::Soft;
+        }
+
+        self.walk.curried_exprs.insert(n);
+        self.walk.shorthand_blocks.insert(
+            n,
+            super::ShorthandClosure {
+                min_arity: total_arity,
+                params: Some(combined_params),
+                poisoned: false,
+            },
+        );
+        for &arg in curried_args {
+            self.side.set(arg, NodeState::Unvisited, None);
+            match self.visit_expr_kind(arg) {
+                Visit::Done(ty) => self.side.set(arg, NodeState::Done, Some(ty)),
+                Visit::Soft => self.side.set(arg, NodeState::Soft, None),
+                v @ (Visit::Wait(_) | Visit::Blocked) => {
+                    self.side.set(arg, NodeState::Deferred, None);
+                    if !self.walk.deferred.contains(&arg) {
+                        self.walk.deferred.push(arg);
+                    }
+                    return v;
+                }
+                Visit::Error => {
+                    self.side.set(arg, NodeState::Poison, None);
+                    return Visit::Error;
+                }
+            }
+        }
+        self.visit_curried_expr(n)
+    }
+
     /// Typechecks a curried placeholder expression (`_ > 0`, `_ * 2 + 1`, `add(1, _)`, `_.len()`):
     /// remains `Visit::Soft` (`Val::Closure`) until its parameter types are seeded by the reader,
     /// then checks its inner expression normally and returns `fn(params...) -> body_ty`.
@@ -858,10 +960,21 @@ impl<'a> Checker<'a> {
                         Ok(_) => return Some(self.unchecked(call, "a call of a literal")),
                         Err(v) => return Some(v),
                     };
-                    let (fn_params, res) = match self.s.types.get(ty) {
+                    let eff_ty = match self.s.types.get(ty) {
+                        Type::Param { owner, index } if *owner == self.me => self
+                            .header
+                            .params
+                            .get(*index as usize)
+                            .and_then(|p| p.some_fn)
+                            .unwrap_or(ty),
+                        _ => ty,
+                    };
+                    let (fn_params, res) = match self.s.types.get(eff_ty) {
                         Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => {
                             (params.to_vec(), *result)
                         }
+                        Type::Param { .. } | Type::Dependent { .. } if !has_rest => return None,
+                        _ if eff_ty == self.s.types.deferred() && !has_rest => return None,
                         _ if ty == self.s.types.error() => return Some(Visit::Error),
                         _ => {
                             let found = self.ty_name(ty);
@@ -1023,10 +1136,21 @@ impl<'a> Checker<'a> {
                     Ok(_) => return Some(self.unchecked(call, "a call of a literal")),
                     Err(v) => return Some(v),
                 };
-                let (fn_params, res) = match self.s.types.get(ty) {
+                let eff_ty = match self.s.types.get(ty) {
+                    Type::Param { owner, index } if *owner == self.me => self
+                        .header
+                        .params
+                        .get(*index as usize)
+                        .and_then(|p| p.some_fn)
+                        .unwrap_or(ty),
+                    _ => ty,
+                };
+                let (fn_params, res) = match self.s.types.get(eff_ty) {
                     Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => {
                         (params.to_vec(), *result)
                     }
+                    Type::Param { .. } | Type::Dependent { .. } if !has_rest => return None,
+                    _ if eff_ty == self.s.types.deferred() && !has_rest => return None,
                     _ if ty == self.s.types.error() => return Some(Visit::Error),
                     _ => {
                         let found = self.ty_name(ty);

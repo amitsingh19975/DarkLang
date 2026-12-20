@@ -640,17 +640,6 @@ extend Vec($T) {
         return v
     }
 
-    /// Fuses two consecutive maps `g(f(x))` in a single in-place pass (zero allocation; `hl-egraph` fusion target).
-    @private(file)
-    @cost(alloc = 0, work = .linear)
-    map2InPlace :: fn(move self, f: fn(T) -> $U, g: fn(U) -> T) -> Self where Copy(T) {
-        v := self
-        for i in 0..v.len {
-            v.buf[i] = g(f(unsafe { v.buf.getUnchecked(i) }))
-        }
-        return v
-    }
-
     /// Compacts this vector in place, keeping only elements where [`pred`] returns `true` and
     /// shrinking `self.len` (zero allocation).
     @cost(alloc = 0, work = .linear)
@@ -780,7 +769,7 @@ vecBufferDonation :: rewrite(
 ) {
     Vec(T).fromIter(xs.intoIter().map(h)) => xs.mapInPlace(h) if Unique(xs)
     Vec(T).fromIter(xs.intoIter().filter(p)) => xs.filterInPlace(p) if Unique(xs)
-    Vec(T).fromIter(xs.intoIter().map(f).map(g)) => xs.map2InPlace(f, g) if Unique(xs)
+    Vec(T).fromIter(xs.intoIter().map(f).map(g)) => xs.mapInPlace(g(f(_))) if Unique(xs)
     Vec(T).fromIter(xs.intoIter().filter(p).filter(q)) => xs.filter2InPlace(p, q) if Unique(xs)
     Vec(T).fromIter(xs.intoIter().filter(p).map(h)) => xs.filterMapInPlace(p, h) if Unique(xs)
     Vec(T).fromIter(xs.intoIter().map(h).filter(p)) => xs.mapFilterInPlace(h, p) if Unique(xs)

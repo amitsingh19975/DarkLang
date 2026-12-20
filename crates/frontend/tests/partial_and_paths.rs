@@ -237,3 +237,85 @@ main :: fn() -> i64 {
     let val = vm.call(&prog.roots[0].1, &[]).expect("vm call");
     assert_eq!(val, Value::Int(81));
 }
+
+#[test]
+fn function_composition_via_nested_placeholders() {
+    let src = r#"
+use std.core.base
+
+inc :: fn(x: i64) -> i64 = x + 1
+dbl :: fn(x: i64) -> i64 = x * 2
+sq  :: fn(x: i64) -> i64 = x * x
+add :: fn(a: i64, b: i64) -> i64 = a + b
+
+Scaler :: struct { k: i64 }
+extend Scaler {
+    scale :: fn(in self, x: i64) -> i64 = self.k * x
+}
+
+sumComposed :: fn(xs: Slice(i64), g: some fn(i64) -> i64, f: some fn(i64) -> i64) -> i64 {
+    acc: i64 = 0
+    for v in xs.map(f(g(_))) {
+        acc = acc + v
+    }
+    return acc
+}
+
+main :: fn() -> i64 {
+    // 1. Basic composition: f(g(_))
+    h := inc(dbl(_))
+    r1 := h(5) // 11
+
+    // 2. 3-level nested composition: a(b(c(_)))
+    h3 := sq(inc(dbl(_)))
+    r2 := h3(3) // (3*2 + 1)^2 = 49
+
+    // 3. Multi-hole composition: add(dbl(_), inc(_))
+    both := add(dbl(_), inc(_))
+    r3 := both(4, 9) // 8 + 10 = 18
+
+    // 4. Composition with partial application: sq(add(10, _))
+    partial := sq(add(10, _))
+    r4 := partial(2) // 144
+
+    // 5. Composition passed to higher-order `map`: xs.map(inc(dbl(_)))
+    arr: [3]i64 = [1, 2, 3]
+    xs := arr.asSlice()
+    mut_sum1: i64 = 0
+    for v in xs.map(inc(dbl(_))) {
+        mut_sum1 = mut_sum1 + v
+    } // 3 + 5 + 7 = 15
+
+    // 6. Regular higher-order partial call must NOT lift `map`: xs.map(dbl(_))
+    mut_sum2: i64 = 0
+    for v in xs.map(dbl(_)) {
+        mut_sum2 = mut_sum2 + v
+    } // 2 + 4 + 6 = 12
+
+    // 7. Composition with expression placeholder: xs.map(inc(_ * 3))
+    mut_sum3: i64 = 0
+    for v in xs.map(inc(_ * 3)) {
+        mut_sum3 = mut_sum3 + v
+    } // 4 + 7 + 10 = 21
+
+    // 8. Function values / closures composed: fv(gv(_))
+    fv: fn(i64) -> i64 = { |x| x + 10 }
+    gv: fn(i64) -> i64 = { |x| x * 2 }
+    cv := fv(gv(_))
+    r5 := cv(5) // 20
+
+    // 9. Method call composition: inc(s.scale(_))
+    s := Scaler.{ k = 4 }
+    ms := inc(s.scale(_))
+    r6 := ms(3) // 13
+
+    // 10. Generic `Fn`-bounded composition: xs.map(f(g(_)))
+    r7 := sumComposed(xs, { |x: i64| x * 2 }, { |x: i64| x + 1 }) // 3 + 5 + 7 = 15
+
+    // 11 + 49 + 18 + 144 + 15 + 12 + 21 + 20 + 13 + 15 = 318
+    return r1 + r2 + r3 + r4 + mut_sum1 + mut_sum2 + mut_sum3 + r5 + r6 + r7
+}
+"#;
+    let val = run_program(src).expect("nested placeholder composition should run");
+    assert_eq!(val, Value::Int(318));
+}

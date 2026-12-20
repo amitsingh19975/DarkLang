@@ -831,7 +831,8 @@ main :: fn() -> i64 {
     run_pipeline(&mut prog, "hl-egraph").expect("hl-egraph");
 
     let after = prog.built.text();
-    assert_eq!(count_calls(fn_section(&after, &mm_sym), "map2InPlace"), 1, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &mm_sym), "mapInPlace"), 1, "{after}");
+    assert_eq!(count_calls(fn_section(&after, &mm_sym), "compose"), 1, "{after}");
     assert_eq!(count_calls(fn_section(&after, &mm_sym), "fromIter"), 0, "{after}");
     assert_eq!(count_calls(fn_section(&after, &fm_sym), "filterMapInPlace"), 1, "{after}");
     assert_eq!(count_calls(fn_section(&after, &fm_sym), "fromIter"), 0, "{after}");
