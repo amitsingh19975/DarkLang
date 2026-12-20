@@ -338,6 +338,27 @@ impl<'a> Checker<'a> {
         Problem::NoField { name: field, ty: self.ty_name(t), suggestion }
     }
 
+    /// Whether `n` is the base (or an intermediate field projection) of a `.Type` query,
+    /// e.g. `Self.data` in `Self.data.Type`, or `Outer.inner` / `Outer.inner.x` in `Outer.inner.x.Type`.
+    fn is_in_type_field_chain(&mut self, n: NodeId) -> bool {
+        let t = self.tree;
+        let mut cur = n;
+        while let Some(p) = self.parent(cur) {
+            if t.kind(p) != K::Member || t.child(p, 0) != cur {
+                return false;
+            }
+            let field = t.child(p, 1);
+            if t.kind(field) == K::Name
+                && let Some(tok) = t.token(field)
+                && self.tokens.get_identifier(tok) == self.s.common.type_field
+            {
+                return true;
+            }
+            cur = p;
+        }
+        false
+    }
+
     /// `a.b`: a variant of an enum the base names (`Color.red`), a declaration of a module it names, or a field of
     /// the value it is.
     pub(super) fn member_read(&mut self, n: NodeId) -> Visit {
@@ -648,17 +669,20 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.error() {
             return Visit::Error;
         }
-        // Static type members: generic enum payload-less variants (`Option(i32).none`, `(?i32).none`) and
-        // extension associated constants (`i32.MIN`, `u8.BITS`, `Self.MAX`, `Point.ORIGIN`).
+        // Static type members: generic enum payload-less variants (`Option(i32).none`, `(?i32).none`),
+        // extension associated constants (`i32.MIN`, `u8.BITS`, `Self.MAX`, `Point.ORIGIN`), and
+        // field-type projections inside a `.Type` chain (`Self.data.Type`, `Outer.inner.x.Type`).
         let is_local_var = t.kind(base) == K::Name
             && t.token(base)
                 .and_then(|at| t.local(self.tokens.get_identifier(at), base))
                 .is_some_and(|decl| t.kind(decl) == K::Var);
+        let in_type_chain = name != self.s.common.type_field && self.is_in_type_field_chain(n);
         if ty == self.s.types.type_type()
             && !is_local_var
             && name != self.s.common.info
             && name != self.s.common.type_field
-            && matches!(t.kind(base), K::Call | K::Paren | K::Prefix | K::Binary | K::Name)
+            && (matches!(t.kind(base), K::Call | K::Paren | K::Prefix | K::Binary | K::Name)
+                || (t.kind(base) == K::Member && in_type_chain))
         {
             let target_ty = match self.fold_type(base) {
                 Ok(t) => t,
@@ -713,6 +737,24 @@ impl<'a> Checker<'a> {
                     Err(_) => return Visit::Error,
                 }
             }
+            if in_type_chain {
+                match self.field_lookup(target_ty, name) {
+                    Ok(FieldLookup::Found(f)) => return Visit::Done(f),
+                    Ok(FieldLookup::Private { vis }) => {
+                        return self.report(n, self.private_field_problem(target_ty, name, vis));
+                    }
+                    Ok(FieldLookup::Missing) => {
+                        if let Some(f) = self.tuple_field(target_ty, field) {
+                            return match f {
+                                Ok(t) => Visit::Done(t),
+                                Err(v) => v,
+                            };
+                        }
+                        return self.report(n, self.no_field_problem(target_ty, name));
+                    }
+                    Err(v) => return v,
+                }
+            }
         }
         // `a.Type`: the value's own type (never auto-derefs, never needs `unsafe`).
         if name == self.s.common.type_field {
@@ -724,7 +766,7 @@ impl<'a> Checker<'a> {
         let mut own_private: Option<(TypeId, CtVisibility)> = None;
         match self.field_lookup(ty, name) {
             Ok(FieldLookup::Found(f)) => {
-                if !self.in_unsafe(n) {
+                if !self.in_unsafe(n) && !in_type_chain {
                     match self.union_read_needs_unsafe(ty, name) {
                         Ok(true) => {
                             let help = "reading a union whose fields are not all-bits-valid can observe an invalid bit pattern; wrap it in `unsafe { ... }`";

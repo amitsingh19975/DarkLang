@@ -1725,6 +1725,9 @@ impl<'a> Folder<'a> {
             if name == self.s.common.type_field {
                 return Ok(CtValue::Type(t));
             }
+            if let Some(fty) = self.field_type_of(env, t, name)? {
+                return Ok(CtValue::Typed(fty));
+            }
             return self.fail(env, n, Problem::NeedsVm);
         }
         if name == self.s.common.type_field
@@ -1886,9 +1889,56 @@ impl<'a> Folder<'a> {
                 {
                     return Ok(inferred);
                 }
+                if let Some(fty) = self.field_type_of(env, t, name)? {
+                    return Ok(CtValue::Typed(fty));
+                }
                 self.fail(env, n, Problem::NeedsVm)
             }
             _ => self.fail(env, n, Problem::NeedsVm),
+        }
+    }
+
+    /// Resolves the static type of field `name` on record or named-tuple type `t` (following `using` fields
+    /// and respecting field visibility from `env.file`). Used for compile-time `.Type` field queries such as
+    /// `self.data.Type`, `Self.data.Type`, and `Outer.inner.x.Type`.
+    fn field_type_of(&self, env: &Env, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Stop> {
+        match self.s.types.get(t).clone() {
+            Type::Nominal { entity, args }
+                if matches!(self.s.entities.get(entity).kind, EntityKind::Struct | EntityKind::Union) =>
+            {
+                let Header::Record(rh) = self.header(entity)? else {
+                    return Ok(None);
+                };
+                let fields = self.s.resolve_record_fields_cached(self.stages, entity, &args, rh)?;
+                let visible = |vis: crate::comptime::value::CtVisibility| match vis {
+                    crate::comptime::value::CtVisibility::Public => true,
+                    crate::comptime::value::CtVisibility::Package => {
+                        let owner_file = self.s.entities.get(entity).file;
+                        self.s.sources.get(owner_file).package == self.s.sources.get(env.file).package
+                    }
+                    crate::comptime::value::CtVisibility::File => {
+                        self.s.entities.get(entity).file == env.file
+                    }
+                };
+                if let Some(f) = fields.iter().find(|f| f.name == name) {
+                    return Ok(visible(f.visibility)
+                        .then(|| crate::types::subst::subst(self.s, f.ty, entity, &args)));
+                }
+                for f in fields.iter().filter(|f| f.using && visible(f.visibility)) {
+                    let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                    if let Some(found) = self.field_type_of(env, fty, name)? {
+                        return Ok(Some(found));
+                    }
+                }
+                Ok(None)
+            }
+            Type::Tuple { elems, names } => {
+                if let Some(i) = names.iter().position(|&m| m == name) {
+                    return Ok(elems.get(i).copied());
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
         }
     }
 
@@ -2324,7 +2374,11 @@ impl<'a> Folder<'a> {
         if self.has_trait_question(env, n)? {
             return self.fold_question(env, n);
         }
-        self.fold(env, n)
+        let v = self.fold(env, n)?;
+        if matches!(v, CtValue::Typed(_)) {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        Ok(v)
     }
 
     /// The operator of `n` when it is one that makes a `bool` of `bool`s, or none for brackets.

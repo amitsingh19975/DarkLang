@@ -969,7 +969,10 @@ impl<'a> Checker<'a> {
                     matches!(self.s.entities.header(x), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
                 }));
         self.ensure_base_env();
-        let env = self.env();
+        let mut env = self.env();
+        if let Err(v) = self.bind_local_vars_for_type_query(&mut env, value) {
+            return v;
+        }
         let (val_res, problems, emitted, mut folded_ty, escape) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = generic;

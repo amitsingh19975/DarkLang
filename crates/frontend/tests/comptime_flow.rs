@@ -1762,3 +1762,112 @@ main :: fn() -> i64 = metaCheck()
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
 }
+
+#[test]
+fn field_type_queries_on_types_and_values() {
+    let src = r#"
+use std.core.simd.{Simd}
+use std.core.mem.{zeroed}
+
+Point :: struct {
+    x: i32,
+    y: f64,
+}
+
+Outer :: struct {
+    inner: Point,
+    tag: u8,
+}
+
+Base :: struct {
+    id: i64,
+}
+
+Derived :: struct {
+    using base: Base,
+    flag: bool,
+}
+
+Pair :: (a: i32, b: f64)
+
+MyVec :: struct($T: type, $D: usize) {
+    data: Simd(T, .fixed(D)),
+}
+
+extend MyVec($T, $D) {
+    zerp :: fn() -> Self = .{ data = unsafe { zeroed(Self.data.Type) } }
+
+    check_self_field_type :: fn(self) -> usize {
+        ST :: self.data.Type
+        z := unsafe { zeroed(ST) }
+        _ = z
+        return ST.Info.lanes
+    }
+}
+
+TopX :: Point.x.Type
+TopNested :: Outer.inner.y.Type
+TopUsing :: Derived.id.Type
+TopTuple :: Pair.b.Type
+TopVecData :: MyVec(f32, 4).data.Type
+
+main :: fn() -> i64 {
+    v := MyVec(f32, 4).zerp()
+    if v.check_self_field_type() != 4 { return 1 }
+
+    p := Point.{ x = 42, y = 3.5 }
+    XT :: p.x.Type
+    zx: XT = unsafe { zeroed(p.x.Type) }
+    if zx != 0 { return 2 }
+
+    tx: TopX = 10
+    ty: TopNested = 2.5
+    tu: TopUsing = 99
+    tt: TopTuple = 1.25
+    tv: TopVecData = unsafe { zeroed(MyVec(f32, 4).data.Type) }
+    _ = (tx, ty, tu, tt, tv)
+
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}
+
+#[test]
+fn bare_type_field_without_type_suffix_is_rejected() {
+    let runtime_src = r#"
+Point :: struct { x: i32 }
+main :: fn() -> i64 {
+    v := Point.x
+    return v.(i64)
+}
+"#;
+    assert!(
+        run_main(runtime_src).is_err(),
+        "bare `Point.x` without `.Type` should be rejected"
+    );
+
+    let top_const_src = r#"
+Point :: struct { x: i32 }
+X :: Point.x
+main :: fn() -> i64 = X.(i64)
+"#;
+    assert!(
+        run_main(top_const_src).is_err(),
+        "bare top-level `X :: Point.x` without `.Type` should be rejected"
+    );
+
+    let local_const_src = r#"
+Point :: struct { x: i32 }
+main :: fn() -> i64 {
+    p := Point.{ x = 1 }
+    X :: p.x
+    return X.(i64)
+}
+"#;
+    assert!(
+        run_main(local_const_src).is_err(),
+        "bare local `X :: p.x` without `.Type` should be rejected"
+    );
+}

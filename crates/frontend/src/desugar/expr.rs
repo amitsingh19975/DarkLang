@@ -3172,7 +3172,11 @@ impl<'a> Desugarer<'a> {
     /// is known per instance).
     fn is_type_value(&self, n: NodeId) -> bool {
         match self.side.res(n) {
-            Resolution::Local(_) => self.ty(n).ok() == Some(self.s.types.type_type()) || self.side.ty(n) == Some(self.s.types.type_type()),
+            Resolution::Local(decl) => {
+                self.tree.kind(decl) != K::Const
+                    && (self.ty(n).ok() == Some(self.s.types.type_type())
+                        || self.side.ty(n) == Some(self.s.types.type_type()))
+            }
             Resolution::Param(i) => self
                 .h
                 .params

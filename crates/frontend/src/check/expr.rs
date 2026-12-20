@@ -2817,6 +2817,11 @@ impl<'a> Checker<'a> {
                         let deferred = self.s.types.intern(Type::Deferred);
                         self.walk.local_consts.push((name_id, CtValue::Type(deferred), resolved));
                     }
+                    Err(_) if resolved == self.s.types.type_type() => {
+                        if let Some(ty) = self.checked_type_field(value) {
+                            self.walk.local_consts.push((name_id, CtValue::Type(ty), resolved));
+                        }
+                    }
                     Err(_) => {}
                 }
             }
@@ -3041,9 +3046,37 @@ impl<'a> Checker<'a> {
         Ok(ty)
     }
 
+    /// If `n` is `expr.Type` and `expr` has already been typechecked, returns its static type.
+    /// Handles local variables (`p.x.Type`) and arbitrary runtime expressions (`(a + b).Type`).
+    pub(super) fn checked_type_field(&self, n: NodeId) -> Option<TypeId> {
+        let t = self.tree;
+        if t.kind(n) != K::Member {
+            return None;
+        }
+        let (base, field) = t.children2(n);
+        if t.kind(field) != K::Name {
+            return None;
+        }
+        let tok = t.token(field)?;
+        if self.tokens.get_identifier(tok) != self.s.common.type_field {
+            return None;
+        }
+        if self.side.state(base) == NodeState::Done
+            && let Some(ty) = self.side.ty(base)
+            && ty != TypeId::INVALID
+            && ty != self.s.types.error()
+        {
+            return Some(ty);
+        }
+        None
+    }
+
     fn fold_type_written(&mut self, n: NodeId, allow_infer: bool) -> Result<TypeId, Visit> {
         if allow_infer && self.tree.kind(n) == K::Hole {
             return Ok(self.s.types.deferred());
+        }
+        if let Some(ty) = self.checked_type_field(n) {
+            return Ok(ty);
         }
         // Fast path for plain file-level type names (`Point`, `i32`, `Shape`, `type`, `_`) when not shadowed by a binder or `Self`:
         // avoids allocating `Env`, constructing `Folder`, uncached lookup, and `TypeTable::intern`.
@@ -3137,7 +3170,8 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let env = self.env();
+        let mut env = self.env();
+        self.bind_local_vars_for_type_query(&mut env, n)?;
         let (folded, problems, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             // a generic function's types hold its parameters (`Base(a.Type)` with `a: Integer`): what needs them waits for
@@ -3328,6 +3362,38 @@ impl<'a> Checker<'a> {
         if self.walk.base_env.is_none() {
             self.walk.base_env = Some(self.build_base_env());
         }
+    }
+
+    /// Binds any already-checked local `K::Var` variables referenced in `root` as `CtValue::Typed(var_ty)`
+    /// so compile-time `.Type` queries like `p.Type` and `p.x.Type` can resolve their static types.
+    /// Returns `Err(Visit::Blocked)` if a referenced local `K::Var` has not finished typechecking yet.
+    pub(super) fn bind_local_vars_for_type_query(&self, env: &mut Env, root: NodeId) -> Result<(), Visit> {
+        let t = self.tree;
+        for idx in super::first(t, root).index()..=root.index() {
+            let sub = NodeId::new(idx as i32);
+            if t.kind(sub) == K::Name
+                && let Some(tok) = t.token(sub)
+            {
+                let id = self.tokens.get_identifier(tok);
+                if let Some(decl) = t.local(id, sub)
+                    && t.kind(decl) == K::Var
+                {
+                    match self.side.state(decl) {
+                        NodeState::Deferred | NodeState::Unvisited => return Err(Visit::Blocked),
+                        NodeState::Done => {
+                            if let Some(vty) = self.side.ty(decl)
+                                && vty != TypeId::INVALID
+                                && vty != self.s.types.error()
+                            {
+                                env.bind(id, CtValue::Typed(vty));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// (`a.Type`, a binder `T`).

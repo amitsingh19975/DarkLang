@@ -590,7 +590,11 @@ impl<'a> Checker<'a> {
     }
 
     fn fold_type_quiet_inner(&mut self, n: NodeId, allow_infer: bool) -> Result<Option<TypeId>, Visit> {
-        let env = self.env();
+        if let Some(ty) = self.checked_type_field(n) {
+            return Ok(Some(ty));
+        }
+        let mut env = self.env();
+        self.bind_local_vars_for_type_query(&mut env, n)?;
         let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
         folder.generic = true;
         folder.allow_infer = allow_infer;
@@ -680,7 +684,8 @@ impl<'a> Checker<'a> {
 
     /// Quietly folds a compile-time constant expression without recording diagnostics.
     pub(super) fn fold_const_quiet(&mut self, n: NodeId) -> Result<Option<crate::comptime::value::CtValue>, Visit> {
-        let env = self.env();
+        let mut env = self.env();
+        self.bind_local_vars_for_type_query(&mut env, n)?;
         let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
         folder.generic = true;
         match folder.fold(&env, n) {
