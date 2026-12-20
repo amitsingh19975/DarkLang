@@ -80,6 +80,30 @@ pub fn wrap(tokens: &Tokens, first: TokenIndex, last: TokenIndex, before: &str, 
     )
 }
 
+/// A fix that replaces the opening token `first` with `open` and the closing token `last` with `close`
+/// (e.g. `(1, 2)` -> `[1, 2]` or `[1, 2]` -> `(1, 2)`).
+pub fn replace_delimiters(
+    tokens: &Tokens,
+    first: TokenIndex,
+    last: TokenIndex,
+    open: &str,
+    close: &str,
+    why: String,
+) -> Option<Fix> {
+    if first == last {
+        return None;
+    }
+    Some(
+        Fix::replace(token_span(tokens, first), open.to_owned(), Some(why)).with_edit(
+            dark_lang_diagnostics::basic::Edit::Replace {
+                span: token_span(tokens, last),
+                text: close.to_owned().into(),
+                relative: false,
+            },
+        ),
+    )
+}
+
 /// A fix that writes `text` before the token `at`.
 pub fn insert_before(tokens: &Tokens, at: TokenIndex, text: &str, why: String) -> Fix {
     Fix::insert(tokens.get_token_offset(at), text.to_owned(), Some(why))

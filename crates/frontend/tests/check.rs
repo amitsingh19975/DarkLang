@@ -3015,3 +3015,54 @@ unwrapHints :: fn(o: Option(i32), r: Result(i32, i32), c: Color, n: i32) {
         "expected rich labels and help across broad checker diagnostics:\n{broad_rep}"
     );
 }
+
+#[test]
+fn rich_literal_and_generic_array_mismatch_diagnostics() {
+    let src = r#"
+use std.core.base
+
+Point :: struct { x: i32, y: i32 }
+
+f :: fn($T: type, $D: usize) {
+    a: [D]T = [0, 0]
+    a2: [D]T = []
+    b: [4]i32 = [1, 2]
+    c: Point = [1, 2]
+    d: Point = (1, 2)
+    e: i32 = .{ x = 1 }
+    g: i32 = .some(1)
+    h: i32 = { $0 + 1 }
+    j: [2]i32 = (1, 2)
+    k: (i32, i32) = [1, 2]
+    _ = a
+    _ = a2
+    _ = b
+    _ = c
+    _ = d
+    _ = e
+    _ = g
+    _ = h
+    _ = j
+    _ = k
+}
+"#;
+    let rep = check_with_core(&[("arr_lit.dk", src)]);
+    assert!(
+        rep.contains("expected FixedArray(T, D)")
+            && rep.contains("cannot initialize fixed array of generic length D with a 2-element")
+            && rep.contains("expected FixedArray(T, D) because of this type annotation")
+            && rep.contains("use default initialization for generic-length array")
+            && rep.contains("expected 4 element(s) for FixedArray(i32, 4), found 2 element(s)")
+            && rep.contains("change array length to `2`")
+            && rep.contains("[_]i32")
+            && rep.contains("Point is a struct declared here")
+            && rep.contains("construct a value of Point with .{ x = ..., y = ... }")
+            && rep.contains("i32 is not a struct and cannot be constructed with .{ ... }")
+            && rep.contains("implicit variant .some(...) cannot be used for non-enum type i32")
+            && rep.contains("i32 is not a function type")
+            && rep.contains("use square brackets for an array literal")
+            && rep.contains("use parentheses for a tuple literal")
+            && !rep.contains("FixedArray(i32, 2) is a struct declared here"),
+        "expected rich literal and generic array mismatch diagnostics:\n{rep}"
+    );
+}

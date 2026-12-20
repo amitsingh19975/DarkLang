@@ -2,6 +2,8 @@
 //! strings (frontend-syntax.md sections 2, 21, 26, 27 and 33).
 
 use dark_lang_common::value_store::IdentifierId;
+use dark_lang_diagnostics::diag_msg;
+use dark_lang_diagnostics::errors::diganostic_error::ValueTypeMismatch;
 use smallvec::SmallVec;
 
 use super::side::NodeState;
@@ -63,9 +65,37 @@ impl<'a> Checker<'a> {
 
     pub(super) fn fit_tuple(&mut self, at: NodeId, n: NodeId, expected: TypeId) -> Result<(), Visit> {
         if !self.tuple_shape_fits(n, expected) {
-            let found = format!("a tuple of {}", self.tuple_elems(n).len());
-            let expected = self.ty_name(expected);
-            return self.problem(at, Problem::Mismatch { expected, found });
+            let written = self.tuple_elems(n);
+            let count = written.len();
+            if let Type::Tuple { elems, names } = self.s.types.get(expected).clone() {
+                let exp_name = self.ty_name(expected);
+                let found_desc = format!("a tuple of {count} element(s)");
+                let help = if count != elems.len() {
+                    let want = elems.len();
+                    if count < want {
+                        let diff = want - count;
+                        diag_msg!(
+                            "add " code(diff.to_string()) " more element(s) to match " expected(&exp_name)
+                        )
+                    } else {
+                        let diff = count - want;
+                        diag_msg!(
+                            "remove " code(diff.to_string()) " element(s) to match " expected(&exp_name)
+                        )
+                    }
+                } else if !names.is_empty() {
+                    let ids = self.s.stores.identifiers();
+                    let preview: Vec<String> = names.iter().map(|&id| format!("{} = ...", ids.get(id))).collect();
+                    diag_msg!(
+                        "use matching tuple field names: " code(format!("({})", preview.join(", ")))
+                    )
+                } else {
+                    diag_msg!("tuple field names do not match " expected(&exp_name))
+                };
+                return self.emit_mismatch(at, expected, None, Some(found_desc), Some(help));
+            }
+            let found = format!("a tuple of {count}");
+            return self.emit_mismatch(at, expected, None, Some(found), None);
         }
         let Type::Tuple { elems: want, .. } = self.s.types.get(expected) else { return Err(Visit::Error) };
         let want: &'a [TypeId] = want;
@@ -178,6 +208,18 @@ impl<'a> Checker<'a> {
             Type::Array { elem, len: CtValue::Int(len) } => Some((*elem, u64::try_from(*len).ok()?)),
             Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.fixed_array => match &args[..] {
                 [CtValue::Type(elem), CtValue::Int(len)] => Some((*elem, u64::try_from(*len).ok()?)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A fixed array whose length is a generic / non-concrete compile-time value (`FixedArray(T, D)`).
+    fn array_parts_generic(&self, ty: TypeId) -> Option<(TypeId, CtValue)> {
+        match self.s.types.get(ty) {
+            Type::Array { elem, len } if !matches!(len, CtValue::Int(_)) => Some((*elem, len.clone())),
+            Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.fixed_array => match &args[..] {
+                [CtValue::Type(elem), len] if !matches!(len, CtValue::Int(_)) => Some((*elem, len.clone())),
                 _ => None,
             },
             _ => None,
@@ -339,17 +381,123 @@ impl<'a> Checker<'a> {
                 Some(elem) => (elem, None),
                 None if expected == self.s.types.error() => return Ok(()),
                 None => {
-                    let expected = self.ty_name(expected);
-                    return self.problem(at, Problem::Mismatch { expected, found: "an array literal".into() });
+                    if let Some((elem_ty, len_val)) = self.array_parts_generic(expected) {
+                        let exp_name = self.ty_name(expected);
+                        let elem_name = self.ty_name(elem_ty);
+                        let len_name = match &len_val {
+                            CtValue::Param { owner, index } => crate::types::display::name(
+                                self.s,
+                                self.s.types.intern(Type::Param { owner: *owner, index: *index }),
+                            ),
+                            _ => "N".into(),
+                        };
+                        let found_desc = format!("{} element(s)", elems.len());
+                        let expected_origin = self.expected_origin_loc(at, &exp_name);
+                        let tok_at = self.tokens_at(at);
+                        let primary_label = diag_msg!(
+                            "cannot initialize fixed array of generic length " expected(&len_name)
+                            " with a " found(format!("{}-element", elems.len())) " array literal"
+                        );
+                        let help = diag_msg!(
+                            "generic-length fixed arrays cannot be initialized with a fixed-count literal; use "
+                            code(".{}") " (default-initialized), " code("_")
+                            " (uninitialized), or a dynamic slice " code(format!("[..]{elem_name}"))
+                        );
+                        let fix = if elems.is_empty() {
+                            let sp = self.tree.span(n);
+                            sp.is_valid().then(|| {
+                                crate::report::replace_span(
+                                    self.tokens,
+                                    sp.start_index(),
+                                    sp.end_index(),
+                                    ".{}",
+                                    "use default initialization for generic-length array".into(),
+                                )
+                            })
+                        } else {
+                            None
+                        };
+                        return self.emit_error(tok_at, |e| {
+                            let mut b = e
+                                .error(at.into(), ValueTypeMismatch::diag(&exp_name, &found_desc))
+                                .found_at_loc(at.into(), primary_label);
+                            if let Some((exp_loc, exp_msg)) = expected_origin {
+                                b = b.expected_at_loc(exp_loc, exp_msg);
+                            }
+                            b = b.help(help);
+                            if let Some(fx) = fix {
+                                b = b.fix(fx);
+                            }
+                            b.emit()
+                        });
+                    }
+                    return self.emit_mismatch(
+                        at,
+                        expected,
+                        None,
+                        Some(format!("an array literal of {} element(s)", elems.len())),
+                        None,
+                    );
                 }
             },
         };
         if let Some(len) = expected_len
             && elems.len() as u64 != len
         {
-            let expected = self.ty_name(expected);
-            let found = format!("{} element(s)", elems.len());
-            return self.problem(at, Problem::Mismatch { expected, found });
+            let exp_name = self.ty_name(expected);
+            let elem_name = self.ty_name(elem);
+            let found_count = elems.len();
+            let found_desc = format!("{found_count} element(s)");
+            let expected_origin = self.expected_origin_loc(at, &exp_name);
+            let tok_at = self.tokens_at(at);
+            let primary_label = diag_msg!(
+                "expected " expected(format!("{len} element(s)")) " for " expected(&exp_name)
+                ", found " found(&found_desc)
+            );
+            let help = if (found_count as u64) < len {
+                let diff = len - found_count as u64;
+                diag_msg!(
+                    "add " code(diff.to_string()) " more element(s), change the type to "
+                    code(format!("[{found_count}]{elem_name}")) ", or use "
+                    code(format!("[_]{elem_name}")) " to infer the length"
+                )
+            } else {
+                let diff = found_count as u64 - len;
+                diag_msg!(
+                    "remove " code(diff.to_string()) " element(s), change the type to "
+                    code(format!("[{found_count}]{elem_name}")) ", or use "
+                    code(format!("[_]{elem_name}")) " to infer the length"
+                )
+            };
+            let fix = self.enclosing_type_annotation(at).and_then(|ty_node| {
+                if self.tree.kind(ty_node) == K::ArrayType {
+                    let len_node = self.tree.child(ty_node, 0);
+                    let sp = self.tree.span(len_node);
+                    if sp.is_valid() {
+                        return Some(crate::report::replace_span(
+                            self.tokens,
+                            sp.start_index(),
+                            sp.end_index(),
+                            &found_count.to_string(),
+                            format!("change array length to `{found_count}`"),
+                        ));
+                    }
+                }
+                None
+            });
+            return self.emit_error(tok_at, |e| {
+                let mut b = e
+                    .error(at.into(), ValueTypeMismatch::diag(&exp_name, &found_desc))
+                    .found_at_loc(at.into(), primary_label);
+                if let Some((exp_loc, exp_msg)) = expected_origin {
+                    b = b.expected_at_loc(exp_loc, exp_msg);
+                }
+                b = b.help(help);
+                if let Some(fx) = fix {
+                    b = b.fix(fx);
+                }
+                b.emit()
+            });
         }
         let mut failed = false;
         for &e in &elems {
@@ -467,8 +615,7 @@ impl<'a> Checker<'a> {
             Some(parts) => parts,
             None if expected == self.s.types.error() => return Ok(()),
             None => {
-                let expected = self.ty_name(expected);
-                return self.problem(at, Problem::Mismatch { expected, found: "a dictionary literal".into() });
+                return self.emit_mismatch(at, expected, None, Some("a dictionary literal".into()), None);
             }
         };
         let mut failed = false;
@@ -1166,8 +1313,7 @@ impl<'a> Checker<'a> {
                 self.header(hook.f)?;
                 self.side.resolve(n, super::side::Resolution::Entity(hook.f));
             } else if !self.interp_target(expected) {
-                let expected = self.ty_name(expected);
-                return self.problem(at, Problem::Mismatch { expected, found: "an interpolated string".into() });
+                return self.emit_mismatch(at, expected, None, Some("an interpolated string".into()), None);
             }
         }
 

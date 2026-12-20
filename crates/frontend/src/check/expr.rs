@@ -3489,8 +3489,27 @@ impl<'a> Checker<'a> {
         (self.tree.kind(ret) != K::None && self.tree.span(ret).is_valid()).then_some(ret)
     }
 
+    /// Returns the explicit type annotation CST node of the enclosing `K::Var` / `K::Const`, if any.
+    pub(super) fn enclosing_type_annotation(&mut self, n: NodeId) -> Option<NodeId> {
+        let mut cur = n;
+        while let Some(p) = self.parent(cur) {
+            match self.tree.kind(p) {
+                K::Paren => cur = p,
+                K::Var | K::Const => {
+                    let ty_node = self.tree.child(p, 2);
+                    if self.tree.kind(ty_node) != K::None && self.tree.span(ty_node).is_valid() {
+                        return Some(ty_node);
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// Finds the CST location (and reason) that established `expected` for expression `n`, if available.
-    fn expected_origin_loc(&mut self, n: NodeId, exp_name: &str) -> Option<(CheckLoc, AnnotatedString)> {
+    pub(super) fn expected_origin_loc(&mut self, n: NodeId, exp_name: &str) -> Option<(CheckLoc, AnnotatedString)> {
         // Direct expression body of `f :: fn(...) -> R = <n>`
         if n.index() == self.walk.end {
             if let Some(ret) = self.fn_return_type_node() {
@@ -3639,10 +3658,21 @@ impl<'a> Checker<'a> {
         let type_ty = self.s.types.type_type();
         let is_found_type = found_ty == Some(type_ty) || found_name == "type";
 
-        // Determine tailored primary label, optional declaration note, and contextual help.
+        // Determine tailored primary label, optional declaration note, contextual help, and fix-it.
         let mut primary_label = diag_msg!("expected " expected(&exp_name) ", found " found(&found_name));
         let mut decl_note: Option<(CheckLoc, AnnotatedString)> = None;
         let mut help: Option<AnnotatedString> = extra_help;
+        let mut fix: Option<dark_lang_diagnostics::basic::Fix> = None;
+
+        // Helper: attach declaration note for nominal expected types (struct/enum/union) when relevant.
+        let expected_nominal_info = match self.s.types.get(expected) {
+            Type::Nominal { entity, .. } => {
+                let kind = self.s.entities.get(*entity).kind;
+                let loc = self.entity_decl_loc(*entity);
+                Some((*entity, kind, loc))
+            }
+            _ => None,
+        };
 
         if is_found_type {
             let exp_nominal = match self.s.types.get(expected) {
@@ -3732,14 +3762,186 @@ impl<'a> Checker<'a> {
                     "return or produce a value of type " expected(&exp_name) " here"
                 ));
             }
-        } else if found_name.starts_with('.') {
+        } else if found_name.starts_with('.') || found_name == "a variant" {
             primary_label = diag_msg!(
                 "implicit variant " found(&found_name) " cannot be used for non-enum type " expected(&exp_name)
             );
+            if let Some((_, kind, Some(loc))) = expected_nominal_info {
+                let kind_word = match kind {
+                    EntityKind::Struct => "struct",
+                    EntityKind::Union => "union",
+                    EntityKind::Trait => "trait",
+                    _ => "type",
+                };
+                decl_note = Some((loc, diag_msg!(code(&exp_name) " is a " code(kind_word) " declared here")));
+            }
             if help.is_none() {
                 help = Some(diag_msg!(
                     code(&exp_name) " is not an enum, so implicit " code(".variant") " shorthand does not apply"
                 ));
+            }
+        } else if found_ty.is_none()
+            && (found_name.starts_with("an array literal")
+                || found_name.starts_with("a tuple")
+                || found_name == "a dictionary literal"
+                || found_name == "a struct literal"
+                || found_name == "a closure"
+                || found_name == "an interpolated string")
+        {
+            let is_array_lit = found_name.starts_with("an array literal");
+            let is_tuple_lit = found_name.starts_with("a tuple");
+            let is_dict_lit = found_name == "a dictionary literal";
+            let is_struct_lit = found_name == "a struct literal";
+            let is_closure_lit = found_name == "a closure";
+
+            let is_array_like_expected = self.array_parts(expected).is_some()
+                || self.vec_elem(expected).is_some()
+                || self.slice_elem(expected).is_some()
+                || self.tensor_parts(expected).is_some();
+            let is_simd_expected = matches!(
+                self.s.types.get(expected),
+                Type::Int { lanes, .. } | Type::Float { lanes, .. } | Type::Mask { lanes, .. } if *lanes > 1
+            );
+            let is_dict_expected = self.dict_parts(expected).is_some();
+
+            if let Some((exp_ent, kind, loc)) = expected_nominal_info {
+                if let Some(loc) = loc
+                    && !is_array_like_expected
+                    && !is_dict_expected
+                    && matches!(kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union)
+                {
+                    let kind_word = match kind {
+                        EntityKind::Struct => "struct",
+                        EntityKind::Enum => "enum",
+                        EntityKind::Union => "union",
+                        _ => "type",
+                    };
+                    decl_note = Some((loc, diag_msg!(code(&exp_name) " is a " code(kind_word) " declared here")));
+                }
+                if help.is_none() {
+                    if is_array_like_expected {
+                        if is_tuple_lit {
+                            help = Some(diag_msg!(
+                                "arrays and slices use square brackets, not parentheses: write " code("[...]")
+                            ));
+                            let sp = self.tree.span(n);
+                            if sp.is_valid() {
+                                fix = crate::report::replace_delimiters(
+                                    self.tokens,
+                                    sp.start_index(),
+                                    sp.end_index(),
+                                    "[",
+                                    "]",
+                                    "use square brackets for an array literal".into(),
+                                );
+                            }
+                        } else if is_dict_lit {
+                            help = Some(diag_msg!(
+                                "array literals do not use " code("key: value") " entries: write " code("[v1, v2, ...]")
+                            ));
+                        } else if is_struct_lit {
+                            help = Some(diag_msg!(
+                                "initialize " expected(&exp_name) " with an array literal " code("[...]")
+                                " or " code(".{}") " for default initialization"
+                            ));
+                        }
+                    } else if is_dict_expected {
+                        help = Some(diag_msg!(
+                            "dictionaries use " code("key: value") " entries inside brackets: write " code("[key: value, ...]")
+                        ));
+                    } else {
+                        help = Some(match kind {
+                            EntityKind::Struct => {
+                                let example = match self.struct_fields_preview(exp_ent) {
+                                    Some(preview) if preview.is_empty() => ".{}".to_string(),
+                                    Some(preview) => format!(".{{ {preview} }}"),
+                                    None => ".{ ... }".to_string(),
+                                };
+                                if is_closure_lit {
+                                    diag_msg!(
+                                        "structs use " code(".{ ... }") " syntax, not a bare block/closure " code("{ ... }")
+                                        ": write " code(example)
+                                    )
+                                } else {
+                                    diag_msg!(
+                                        "construct a value of " code(&exp_name) " with " code(example)
+                                    )
+                                }
+                            }
+                            EntityKind::Enum => diag_msg!(
+                                "construct a variant of " code(&exp_name) " (e.g. "
+                                code(format!("{exp_name}.variant")) " or " code(".variant") ")"
+                            ),
+                            EntityKind::Union => diag_msg!(
+                                "construct a value of union " code(&exp_name) " with " code(".{ field = ... }")
+                            ),
+                            _ => diag_msg!(
+                                "provide a value of type " expected(&exp_name) " instead of " found(&found_name)
+                            ),
+                        });
+                    }
+                }
+            } else if matches!(self.s.types.get(expected), Type::Tuple { .. }) {
+                if help.is_none() {
+                    if is_array_lit {
+                        help = Some(diag_msg!(
+                            "tuples use parentheses, not square brackets: write " code("(...)")
+                        ));
+                        let sp = self.tree.span(n);
+                        if sp.is_valid() {
+                            fix = crate::report::replace_delimiters(
+                                self.tokens,
+                                sp.start_index(),
+                                sp.end_index(),
+                                "(",
+                                ")",
+                                "use parentheses for a tuple literal".into(),
+                            );
+                        }
+                    } else {
+                        help = Some(diag_msg!(
+                            "construct a tuple of type " expected(&exp_name) " with parentheses " code("(...)")
+                        ));
+                    }
+                }
+            } else if is_simd_expected {
+                if help.is_none() {
+                    help = Some(diag_msg!(
+                        "SIMD vectors cannot be initialized with " found(&found_name)
+                        "; use " code(".splat(...)") " or " code(".load(...)")
+                    ));
+                }
+            } else if is_array_like_expected && is_tuple_lit {
+                if help.is_none() {
+                    help = Some(diag_msg!(
+                        "arrays use square brackets, not parentheses: write " code("[...]")
+                    ));
+                    let sp = self.tree.span(n);
+                    if sp.is_valid() {
+                        fix = crate::report::replace_delimiters(
+                            self.tokens,
+                            sp.start_index(),
+                            sp.end_index(),
+                            "[",
+                            "]",
+                            "use square brackets for an array literal".into(),
+                        );
+                    }
+                }
+            } else if help.is_none() {
+                if is_struct_lit {
+                    help = Some(diag_msg!(
+                        code(&exp_name) " is not a struct and cannot be constructed with " code(".{ ... }")
+                    ));
+                } else if is_closure_lit {
+                    help = Some(diag_msg!(
+                        code(&exp_name) " is not a function type; provide a value of type " expected(&exp_name)
+                    ));
+                } else {
+                    help = Some(diag_msg!(
+                        "provide a value of type " expected(&exp_name) " instead of " found(&found_name)
+                    ));
+                }
             }
         } else if let Some(ft) = found_ty {
             let is_num = |t: TypeId| {
@@ -3813,6 +4015,9 @@ impl<'a> Checker<'a> {
             }
             if let Some(h) = help {
                 b = b.help(h);
+            }
+            if let Some(fx) = fix {
+                b = b.fix(fx);
             }
             b.emit()
         })

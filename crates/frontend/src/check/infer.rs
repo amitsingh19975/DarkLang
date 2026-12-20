@@ -194,12 +194,12 @@ impl<'a> Checker<'a> {
     /// `o: Option(_) = .some(42)` or `r: Result(_, str) = .ok(10)`.
     fn resolve_variant_expected(&mut self, value_node: NodeId, call: NodeId, expected: TypeId) -> Result<TypeId, Visit> {
         let Type::Nominal { entity, args } = self.s.types.get(expected).clone() else {
-            let exp_name = self.ty_name(expected);
-            return self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "a variant".into() });
+            self.emit_mismatch(value_node, expected, None, Some("a variant".into()), None)?;
+            return Err(Visit::Error);
         };
         let Header::Enum(h) = self.header(entity)? else {
-            let exp_name = self.ty_name(expected);
-            return self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "a variant".into() });
+            self.emit_mismatch(value_node, expected, None, Some("a variant".into()), None)?;
+            return Err(Visit::Error);
         };
         let callee = self.tree.child(call, 0);
         let Some(name) = self.implicit_name(callee) else { return Err(Visit::Error) };
@@ -246,8 +246,8 @@ impl<'a> Checker<'a> {
         inits: &[NodeId],
     ) -> Result<TypeId, Visit> {
         let Some((entity, h, args)) = self.record_of(expected)? else {
-            let exp_name = self.ty_name(expected);
-            return self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "a struct literal".into() });
+            self.emit_mismatch(value_node, expected, None, Some("a struct literal".into()), None)?;
+            return Err(Visit::Error);
         };
         let args = args.to_vec();
         let mut binds: SmallVec<[Option<CtValue>; 4]> = args
@@ -306,14 +306,14 @@ impl<'a> Checker<'a> {
     /// `t: (_, i64) = (true, 42)`.
     fn resolve_tuple_expected(&mut self, value_node: NodeId, tuple: NodeId, expected: TypeId) -> Result<TypeId, Visit> {
         let Type::Tuple { elems: exp_elems, names } = self.s.types.get(expected).clone() else {
-            let exp_name = self.ty_name(expected);
-            return self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "a tuple".into() });
+            self.emit_mismatch(value_node, expected, None, Some("a tuple".into()), None)?;
+            return Err(Visit::Error);
         };
         let items: SmallVec<[NodeId; 4]> = self.tree.nodes(tuple).collect();
         if items.len() != exp_elems.len() {
-            let exp_name = self.ty_name(expected);
             let found = format!("a tuple of {} element(s)", items.len());
-            return self.problem(value_node, Problem::Mismatch { expected: exp_name, found });
+            self.emit_mismatch(value_node, expected, None, Some(found), None)?;
+            return Err(Visit::Error);
         }
         let mut resolved_elems = Vec::with_capacity(items.len());
         for (&item, &exp_e) in items.iter().zip(exp_elems.iter()) {
@@ -405,8 +405,14 @@ impl<'a> Checker<'a> {
                 Ok(resolved)
             }
             _ => {
-                let exp_name = self.ty_name(expected);
-                self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "an array literal".into() })
+                self.emit_mismatch(
+                    value_node,
+                    expected,
+                    None,
+                    Some(format!("an array literal of {} element(s)", elems.len())),
+                    None,
+                )?;
+                Err(Visit::Error)
             }
         }
     }
@@ -457,8 +463,8 @@ impl<'a> Checker<'a> {
                 Ok(resolved)
             }
             _ => {
-                let exp_name = self.ty_name(expected);
-                self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "a dictionary literal".into() })
+                self.emit_mismatch(value_node, expected, None, Some("a dictionary literal".into()), None)?;
+                Err(Visit::Error)
             }
         }
     }

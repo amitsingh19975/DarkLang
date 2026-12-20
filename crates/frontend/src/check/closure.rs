@@ -1234,8 +1234,7 @@ impl<'a> Checker<'a> {
             Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, *result),
             _ => {
                 self.poison_closure(c);
-                let expected = self.ty_name(expected);
-                return self.problem(at, Problem::Mismatch { expected, found: "a closure".into() });
+                return self.emit_mismatch(at, expected, None, Some("a closure".into()), None);
             }
         };
         let inner = self.unwrap_closure(c);

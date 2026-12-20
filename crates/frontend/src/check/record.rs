@@ -74,9 +74,8 @@ impl<'a> Checker<'a> {
     /// arguments fitting it (a generic enum's with its arguments given: `Opt(i32)`).
     pub(super) fn payload_call(&mut self, call: NodeId, ty: TypeId, name_node: NodeId, name: IdentifierId) -> Result<(), Visit> {
         let Type::Nominal { entity, args } = self.s.types.get(ty) else {
-            let expected = self.ty_name(ty);
             let found = format!(".{}(...)", self.s.stores.identifiers().get(name));
-            return self.problem(call, Problem::Mismatch { expected, found });
+            return self.emit_mismatch(call, ty, None, Some(found), None);
         };
         let (entity, args): (EntityId, &'a [CtValue]) = (*entity, args);
         // `.name(...)` where the type has no such variant: its static function (`a: String = .new()`)
@@ -92,8 +91,8 @@ impl<'a> Checker<'a> {
             }
         }
         let Header::Enum(h) = self.header(entity)? else {
-            let expected = self.ty_name(ty);
-            return self.problem(call, Problem::Mismatch { expected, found: "a variant".into() });
+            let found = format!(".{}(...)", self.s.stores.identifiers().get(name));
+            return self.emit_mismatch(call, ty, None, Some(found), None);
         };
         let Some(v) = h.variants.iter().find(|v| v.name == name) else {
             let (name, suggestion) = self.no_variant(entity, name);
@@ -1023,8 +1022,7 @@ impl<'a> Checker<'a> {
             }
         }
         let Some((owner, h, args)) = self.record_of(ty)? else {
-            let found = self.ty_name(ty);
-            return self.problem(n, Problem::Mismatch { expected: "a struct".into(), found });
+            return self.emit_mismatch(n, ty, None, Some("a struct literal".into()), None);
         };
         let rec_fields = self.record_fields_of(owner, h, args)?;
         // every value first: a wait comes before any report

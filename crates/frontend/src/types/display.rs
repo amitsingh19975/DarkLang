@@ -187,6 +187,9 @@ pub fn name(s: &Session, t: TypeId) -> String {
                     CtValue::Type(t) => name(s, *t),
                     CtValue::Int(i) => i.to_string(),
                     CtValue::Bool(b) => b.to_string(),
+                    CtValue::Param { owner, index } => {
+                        name(s, s.types.intern(Type::Param { owner: *owner, index: *index }))
+                    }
                     _ => "?".into(),
                 })
                 .collect();
