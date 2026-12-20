@@ -2365,9 +2365,13 @@ impl Lowerer {
                 matches!(nd.kind, crate::desugar::core::Kind::MakeClosure { closure, .. } if closure == idx as u32)
                     && matches!(s.types.get(fx.concrete(nd.ty)), crate::types::ty::Type::SomeFn { .. })
             });
+            let inline_env = (env_field_tys.len() == 1).then(|| {
+                let cap_ty = fx.concrete(cl.captures[0].ty);
+                expr::closure_inline_env(s, cl, used_as_some_fn, cap_ty)
+            }).flatten();
             // (a `fn` environment starts with what drops it, so its captures are a field further on)
             let header = usize::from(!used_as_some_fn);
-            let env_struct_ty = (!env_field_tys.is_empty()).then(|| {
+            let env_struct_ty = (!env_field_tys.is_empty() && inline_env.is_none()).then(|| {
                 if used_as_some_fn { fx.tuple_ir_type(&env_field_tys) } else { fx.env_ir_type(ptr_ty, &env_field_tys) }
             });
             let env_offsets = env_struct_ty.and_then(|et| {
@@ -2420,7 +2424,7 @@ impl Lowerer {
                     if pi == 0 {
                         any = true;
                         let mut env_attrs = vec![("nocapture", Attr::Unit), ("noundef", Attr::Unit)];
-                        if !cl.captures.is_empty() {
+                        if !cl.captures.is_empty() && !matches!(inline_env, Some(expr::InlineEnv::DirectWord { .. })) {
                             env_attrs.push(("nonnull", Attr::Unit));
                         }
                         entries.push(Attr::dict(env_attrs));
@@ -2472,14 +2476,19 @@ impl Lowerer {
                     }
                 }
             }
-            let heap = !used_as_some_fn && expr::closure_on_heap(cl);
+            let heap = !used_as_some_fn && inline_env.is_none() && expr::closure_on_heap(cl);
             let cl_ref = f.define(|b, values| {
                 let mut given = values.iter().copied();
                 fx.params = param_ir_tys.iter().map(|t| t.and_then(|_| given.next())).collect();
                 let out = fx.slots(self, b).and_then(|()| {
                     // Unpack captured outer bindings lazily per field from `%env` into their closure locals
                     // (avoids loading the entire env struct when only a subset of fields are read or mutated).
-                    if let (Some(_), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
+                    if let (Some(inline), Some(env_ptr)) = (inline_env, fx.params[0]) {
+                        let cap = cl.captures[0];
+                        let ft = env_field_tys[0];
+                        let unpacked = fx.unpack_inline_env(b, cl.at, env_ptr, ft, inline)?;
+                        fx.store_local_slot(b, cap.local, unpacked);
+                    } else if let (Some(_), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
                         let mut field_idx = 0usize;
                         for &(ci, info) in &cap_ir_tys {
                             let Some(ft) = info else { continue };
@@ -2586,7 +2595,7 @@ impl Lowerer {
                 }));
             }
             // what drops the values its environment holds: a `fn` value calls it, a `some fn` value is dropped by its type
-            let hook = if used_as_some_fn || cl.called_once || failed.is_some() {
+            let hook = if used_as_some_fn || cl.called_once || inline_env.is_some() || failed.is_some() {
                 None
             } else {
                 let held = fx.closure_drop_hook(self, cl.at, cl).map_err(|e| if self.need.is_empty() { FnFail::Fail(e) } else { FnFail::NeedDuringEmit })?;

@@ -370,6 +370,10 @@ pub(super) fn mark_closure_escapes(s: &Session, body: &mut Body) {
         cl.escapes = esc;
     }
 
+    // Pass 2.5: optimize closure captures (dead-capture stripping, disjoint field capture,
+    // and zero-copy move-by-ref for large non-escaping Copy captures).
+    optimize_closure_captures(s, body);
+
     // Pass 3: if a non-escaping closure bound to a local is called unconditionally exactly once
     // on every path, drop its by-value captures at last use inside its own body so the closure
     // needs no `$drop` hook or `drop_glue` call.
@@ -509,6 +513,405 @@ pub(super) fn mark_closure_escapes(s: &Session, body: &mut Body) {
                 .map(|c| (DropTarget::Local(c.local), c.ty))
                 .collect();
             drops::insert_last_use_drops(s, &mut cl.body, &cap_targets, &drops::DropFacts::default());
+        }
+    }
+}
+
+/// Approximate byte size of a closed type for closure-capture heuristics (returns a lower bound for structs).
+fn approx_type_size(s: &Session, ty: TypeId, depth: u8) -> Option<u64> {
+    if depth > 8 || s.types.is_open(ty) {
+        return None;
+    }
+    match s.types.get(ty) {
+        Type::Unit | Type::Never => Some(0),
+        Type::Mask { lanes: 1, scalable: false } => Some(1),
+        Type::Int { bits, lanes: 1, scalable: false, .. } => Some((u64::from(*bits) + 7) / 8),
+        Type::Index { .. } | Type::Ptr { .. } => Some(8),
+        Type::Float { format, lanes: 1, scalable: false } => Some(match format {
+            crate::types::ty::FloatFormat::F16 | crate::types::ty::FloatFormat::BF16 => 2,
+            crate::types::ty::FloatFormat::F32 => 4,
+            crate::types::ty::FloatFormat::F64 => 8,
+            crate::types::ty::FloatFormat::F128 => 16,
+        }),
+        Type::Fn { thin, .. } => Some(if *thin { 8 } else { 16 }),
+        Type::Tuple { elems, .. } => {
+            let mut sum = 0u64;
+            for &e in elems.iter() {
+                sum = sum.checked_add(approx_type_size(s, e, depth + 1)?)?;
+            }
+            Some(sum)
+        }
+        Type::Nominal { entity, args } if args.is_empty() => {
+            let Header::Record(st) = s.entities.header(*entity)? else { return None };
+            let mut sum = 0u64;
+            for f in st.fields.iter() {
+                sum = sum.checked_add(approx_type_size(s, f.ty, depth + 1)?)?;
+            }
+            Some(sum)
+        }
+        _ => None,
+    }
+}
+
+/// True if `outer_l` may be mutated (or have its address taken outside `ignore_make_cl`) anywhere in `body`.
+fn outer_local_mutated(body: &Body, outer_l: LocalId, ignore_make_cl: usize) -> bool {
+    let place_uses = |p: &Place| matches!(p.root, Root::Local(l) if l == outer_l);
+    for (idx, node) in body.nodes.iter().enumerate() {
+        match &node.kind {
+            Kind::Assign { place, .. } | Kind::KeyPathSet { place, .. } if place_uses(place) => return true,
+            Kind::AddrOf(inner) if matches!(body.nodes[inner.0 as usize].kind, Kind::Local(l) if l == outer_l) => {
+                return true;
+            }
+            Kind::MakeDyn { source: core::DynSource::Place(p), .. } if place_uses(p) => return true,
+            Kind::Call { args, .. }
+            | Kind::IndirectCall { args, .. }
+            | Kind::DynCall { args, .. }
+            | Kind::CallClosure { args, .. } => {
+                if body.args(*args).iter().any(|a| matches!(a, Arg::Place(p) if place_uses(p))) {
+                    return true;
+                }
+            }
+            Kind::MakeClosure { captures, .. } if idx != ignore_make_cl => {
+                if body.args(*captures).iter().any(|a| matches!(a, Arg::Place(p) if place_uses(p))) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// True if `local` is referenced anywhere in `cl_body` (nodes or args).
+fn closure_body_uses_local(cl_body: &Body, local: LocalId) -> bool {
+    if cl_body.args.iter().any(|a| matches!(a, Arg::Place(p) if matches!(p.root, Root::Local(l) if l == local))) {
+        return true;
+    }
+    cl_body.nodes.iter().any(|node| match &node.kind {
+        Kind::Local(l) => *l == local,
+        Kind::Assign { place, .. } | Kind::KeyPathSet { place, .. } => {
+            matches!(place.root, Root::Local(l) if l == local)
+        }
+        Kind::Drop { target, .. } | Kind::MarkMoved(target) | Kind::IfAlive { target, .. } => {
+            *target == DropTarget::Local(local)
+        }
+        Kind::MakeDyn { source: core::DynSource::Place(p), .. } => {
+            matches!(p.root, Root::Local(l) if l == local)
+        }
+        _ => false,
+    })
+}
+
+/// True if `local` is used as a mutable/addressable place or drop/move target in `cl_body`.
+fn closure_local_has_place_or_drop_use(cl_body: &Body, local: LocalId) -> bool {
+    if cl_body.args.iter().any(|a| matches!(a, Arg::Place(p) if matches!(p.root, Root::Local(l) if l == local))) {
+        return true;
+    }
+    cl_body.nodes.iter().any(|node| match &node.kind {
+        Kind::Assign { place, .. } | Kind::KeyPathSet { place, .. } => {
+            matches!(place.root, Root::Local(l) if l == local)
+        }
+        Kind::Drop { target, .. } | Kind::MarkMoved(target) | Kind::IfAlive { target, .. } => {
+            *target == DropTarget::Local(local)
+        }
+        Kind::MakeDyn { source: core::DynSource::Place(p), .. } => {
+            matches!(p.root, Root::Local(l) if l == local)
+        }
+        Kind::AddrOf(inner) if matches!(cl_body.nodes[inner.0 as usize].kind, Kind::Local(l) if l == local) => {
+            true
+        }
+        _ => false,
+    })
+}
+
+/// Counts direct parent references to each `CoreId` inside `cl_body` (used to verify every `Local` / `Deref`
+/// flows exclusively into a single constant `Kind::Field`).
+fn closure_single_field_projection(
+    cl_body: &Body,
+    local: LocalId,
+    by_ref: bool,
+) -> Option<(IdentifierId, TypeId, SmallVec<[usize; 4]>)> {
+    if cl_body.locals[local.0 as usize].assigned || closure_local_has_place_or_drop_use(cl_body, local) {
+        return None;
+    }
+    // Collect all `Kind::Local(local)` nodes.
+    let mut local_nodes: SmallVec<[CoreId; 4]> = SmallVec::new();
+    for (idx, node) in cl_body.nodes.iter().enumerate() {
+        if matches!(node.kind, Kind::Local(l) if l == local) {
+            local_nodes.push(CoreId(idx as u32));
+        }
+    }
+    if local_nodes.is_empty() {
+        return None;
+    }
+    // Count how many times each node in `cl_body` is referenced by another node (or `root` or `args`).
+    let mut use_count = vec![0u32; cl_body.nodes.len()];
+    use_count[cl_body.root.0 as usize] += 1;
+    for a in &cl_body.args {
+        if let Arg::Value(v) = *a {
+            use_count[v.0 as usize] += 1;
+        }
+    }
+    for &it in &cl_body.items {
+        use_count[it.0 as usize] += 1;
+    }
+    let mut bump = |c: CoreId| use_count[c.0 as usize] += 1;
+    for node in &cl_body.nodes {
+        match &node.kind {
+            Kind::Union { value, .. }
+            | Kind::ArrayElem { base: value, .. }
+            | Kind::Field { base: value, .. }
+            | Kind::Element { base: value, .. }
+            | Kind::Deref(value)
+            | Kind::AddrOf(value)
+            | Kind::Is { value, .. }
+            | Kind::Payload { value, .. }
+            | Kind::Not(value)
+            | Kind::Let { value, .. }
+            | Kind::Assign { value, .. }
+            | Kind::Scope { body: value, .. }
+            | Kind::Assume(value)
+            | Kind::IntAssume(value)
+            | Kind::IntBase(value)
+            | Kind::IntHolds { val: value, .. }
+            | Kind::IfAlive { body: value, .. }
+            | Kind::VTableMeta { vtable: value, .. }
+            | Kind::DynUpcast { source: value, .. }
+            | Kind::DynField { receiver: value, .. }
+            | Kind::DynCall { receiver: value, .. }
+            | Kind::IndirectCall { callee: value, .. }
+            | Kind::KeyPathSet { value, .. } => bump(*value),
+            Kind::ArrayIndex { base, index } | Kind::KeyPathGet { base, kp: index } => {
+                bump(*base);
+                bump(*index);
+            }
+            Kind::Compare { a, b, .. }
+            | Kind::GenOp { lhs: a, rhs: b, .. }
+            | Kind::TypeCmp { lhs: a, rhs: b, .. } => {
+                bump(*a);
+                bump(*b);
+            }
+            Kind::If { cond, then, otherwise } => {
+                bump(*cond);
+                bump(*then);
+                if let Some(o) = otherwise {
+                    bump(*o);
+                }
+            }
+            Kind::While { cond, body, .. } => {
+                if let Some(c) = cond {
+                    bump(*c);
+                }
+                bump(*body);
+            }
+            Kind::Counted { start, end, body, .. } => {
+                bump(*start);
+                bump(*end);
+                bump(*body);
+            }
+            Kind::Block { value: Some(v), .. }
+            | Kind::Break { value: Some(v), .. }
+            | Kind::Return(Some(v))
+            | Kind::Yield(Some(v))
+            | Kind::SliceFromArray { array: Some(v), .. }
+            | Kind::TypeInfoField { ty_expr: Some(v), .. } => bump(*v),
+            Kind::Assert { cond, msg, .. } => {
+                bump(*cond);
+                if let Some(m) = msg {
+                    bump(*m);
+                }
+            }
+            Kind::Panic { msg: Some(m) } => bump(*m),
+            Kind::MakeDyn { source: core::DynSource::Value(v), .. } => bump(*v),
+            Kind::Ir { values, .. } => {
+                for &(_, v) in values.iter() {
+                    bump(v);
+                }
+            }
+            Kind::Parallel(p) => {
+                for ax in p.axes.iter() {
+                    bump(ax.start);
+                    bump(ax.end);
+                }
+                bump(p.body);
+            }
+            _ => {}
+        }
+    }
+
+    // For `by_ref`, every `Local(local)` must have use_count == 1 and be wrapped in `Deref`.
+    let base_nodes: SmallVec<[CoreId; 4]> = if by_ref {
+        let mut derefs = SmallVec::new();
+        for &lid in &local_nodes {
+            if use_count[lid.0 as usize] != 1 {
+                return None;
+            }
+            let did = cl_body.nodes.iter().enumerate().find_map(|(i, n)| {
+                matches!(n.kind, Kind::Deref(inner) if inner == lid).then_some(CoreId(i as u32))
+            })?;
+            derefs.push(did);
+        }
+        derefs
+    } else {
+        local_nodes
+    };
+
+    // Every `base_node` must have use_count == 1 and be the `base` of `Kind::Field` with the same `name`.
+    let mut field_name: Option<IdentifierId> = None;
+    let mut field_ty: Option<TypeId> = None;
+    let mut field_node_idxs: SmallVec<[usize; 4]> = SmallVec::new();
+    for &bid in &base_nodes {
+        if use_count[bid.0 as usize] != 1 {
+            return None;
+        }
+        let (fidx, name, ty) = cl_body.nodes.iter().enumerate().find_map(|(i, n)| match n.kind {
+            Kind::Field { base, name } if base == bid => Some((i, name, n.ty)),
+            _ => None,
+        })?;
+        match field_name {
+            None => {
+                field_name = Some(name);
+                field_ty = Some(ty);
+            }
+            Some(prev) if prev != name => return None,
+            _ => {}
+        }
+        field_node_idxs.push(fidx);
+    }
+    Some((field_name?, field_ty?, field_node_idxs))
+}
+
+/// Optimizes closure captures in `body`:
+/// - **Dead-capture stripping**: removes captures never referenced inside the closure body.
+/// - **Disjoint field capture**: when a struct capture is only read through one small `Copy` field, captures
+///   that field by value instead of the whole struct / pointer.
+/// - **Zero-copy move-by-ref**: converts large (`> 16 B`) non-escaping `Copy` by-value captures into `by_ref`
+///   borrows when neither the closure nor the outer function mutates the source variable.
+fn optimize_closure_captures(s: &Session, body: &mut Body) {
+    let make_closures: SmallVec<[(usize, u32, CoreRange); 4]> = body
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| match node.kind {
+            Kind::MakeClosure { closure, captures } => Some((idx, closure, captures)),
+            _ => None,
+        })
+        .collect();
+
+    for (mc_idx, ci, range) in make_closures {
+        let cl = &body.closures[ci as usize];
+        if cl.is_thin || cl.contextless || cl.captures.is_empty() {
+            continue;
+        }
+        let old_args: SmallVec<[Arg; 4]> = body.args(range).iter().copied().collect();
+        if old_args.len() != cl.captures.len() {
+            continue;
+        }
+        let old_caps: SmallVec<[core::ClosureCapture; 4]> = cl.captures.iter().copied().collect();
+        let escapes = cl.escapes;
+        let consumes_captures = cl.consumes_captures;
+
+        let mut new_caps: SmallVec<[core::ClosureCapture; 4]> = SmallVec::with_capacity(old_caps.len());
+        let mut new_args: SmallVec<[Arg; 4]> = SmallVec::with_capacity(old_args.len());
+        let mut changed = false;
+
+        for (mut cap, mut arg) in old_caps.into_iter().zip(old_args.into_iter()) {
+            // 1. Dead-capture stripping (#7a).
+            if !closure_body_uses_local(&body.closures[ci as usize].body, cap.local) {
+                let pure_arg = match arg {
+                    Arg::Place(p) => matches!(p.root, Root::Local(_) | Root::Param(_)) && p.fields.is_empty(),
+                    Arg::Value(v) => {
+                        matches!(body.nodes[v.0 as usize].kind, Kind::Local(_) | Kind::Param(_))
+                            && crate::types::header::is_copy(s, cap.ty)
+                    }
+                    _ => false,
+                };
+                if pure_arg {
+                    changed = true;
+                    continue;
+                }
+            }
+
+            // 2. Disjoint field capture (#7b).
+            let outer_local_for_field = match (cap.by_ref, arg) {
+                (true, Arg::Place(p)) if p.fields.is_empty() => match p.root {
+                    Root::Local(l) => Some(l),
+                    _ => None,
+                },
+                (false, Arg::Value(v)) => match body.nodes[v.0 as usize].kind {
+                    Kind::Local(l) => Some(l),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(outer_l) = outer_local_for_field
+                && crate::types::header::is_copy(s, cap.ty)
+                && !outer_local_mutated(body, outer_l, mc_idx)
+                && let Some((field_name, field_ty, field_idxs)) =
+                    closure_single_field_projection(&body.closures[ci as usize].body, cap.local, cap.by_ref)
+                && crate::types::header::is_copy(s, field_ty)
+                && approx_type_size(s, field_ty, 0).is_some_and(|sz| sz <= 16)
+            {
+                let orig_ty = cap.ty;
+                let mc_at = body.nodes[mc_idx].at;
+                let cl_body = &mut body.closures[ci as usize].body;
+                for fidx in field_idxs {
+                    cl_body.nodes[fidx].kind = Kind::Local(cap.local);
+                }
+                cl_body.locals[cap.local.0 as usize].ty = field_ty;
+                cap.by_ref = false;
+                cap.ty = field_ty;
+                let base_id = CoreId(body.nodes.len() as u32);
+                body.nodes.push(Node { kind: Kind::Local(outer_l), ty: orig_ty, at: mc_at });
+                let field_id = CoreId(body.nodes.len() as u32);
+                body.nodes.push(Node { kind: Kind::Field { base: base_id, name: field_name }, ty: field_ty, at: mc_at });
+                arg = Arg::Value(field_id);
+                changed = true;
+                new_caps.push(cap);
+                new_args.push(arg);
+                continue;
+            }
+
+            // 3. Zero-copy move-by-ref for large (> 16 B) non-escaping Copy captures (#5).
+            if !escapes
+                && !cap.by_ref
+                && !consumes_captures
+                && !body.closures[ci as usize].body.locals[cap.local.0 as usize].assigned
+                && !closure_local_has_place_or_drop_use(&body.closures[ci as usize].body, cap.local)
+                && crate::types::header::is_copy(s, cap.ty)
+                && approx_type_size(s, cap.ty, 0).is_some_and(|sz| sz > 16)
+                && let Arg::Value(v) = arg
+                && let Kind::Local(outer_l) = body.nodes[v.0 as usize].kind
+                && !outer_local_mutated(body, outer_l, mc_idx)
+            {
+                let ptr_ty = s.types.intern(Type::Ptr { pointee: cap.ty });
+                let cl_body = &mut body.closures[ci as usize].body;
+                cl_body.locals[cap.local.0 as usize].ty = ptr_ty;
+                let old_len = cl_body.nodes.len();
+                for ni in 0..old_len {
+                    if matches!(cl_body.nodes[ni].kind, Kind::Local(l) if l == cap.local) {
+                        let at = cl_body.nodes[ni].at;
+                        let ptr_node = CoreId(cl_body.nodes.len() as u32);
+                        cl_body.nodes.push(Node { kind: Kind::Local(cap.local), ty: ptr_ty, at });
+                        cl_body.nodes[ni].kind = Kind::Deref(ptr_node);
+                    }
+                }
+                body.locals[outer_l.0 as usize].assigned = true;
+                cap.by_ref = true;
+                arg = Arg::Place(Place { root: Root::Local(outer_l), fields: CoreRange::EMPTY, ty: cap.ty });
+                changed = true;
+            }
+
+            new_caps.push(cap);
+            new_args.push(arg);
+        }
+
+        if changed {
+            body.closures[ci as usize].captures = new_caps.into_boxed_slice();
+            let start = body.args.len() as u32;
+            body.args.extend(new_args);
+            let new_range = CoreRange { start, len: body.args.len() as u32 - start };
+            body.nodes[mc_idx].kind = Kind::MakeClosure { closure: ci, captures: new_range };
         }
     }
 }

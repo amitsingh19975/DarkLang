@@ -147,6 +147,23 @@ pub(super) fn owns_nothing(s: &Session, nodes: &[Node], closures: &[ClosureBody]
     if closure.called_once {
         return true;
     }
+    // Single <= 32-bit scalar capture is packed inline into the tagged env word (no heap allocation).
+    if closure.captures.len() == 1
+        && !closure.captures[0].by_ref
+        && !closure.body.locals[closure.captures[0].local.0 as usize].assigned
+        && matches!(
+            s.types.get(closure.captures[0].ty),
+            crate::types::ty::Type::Mask { lanes: 1, scalable: false }
+                | crate::types::ty::Type::Int { bits: 8 | 16 | 32, lanes: 1, scalable: false, .. }
+                | crate::types::ty::Type::Float {
+                    format: crate::types::ty::FloatFormat::F32,
+                    lanes: 1,
+                    scalable: false,
+                }
+        )
+    {
+        return true;
+    }
     let on_heap = closure.owned
         && closure.escapes
         && !closure.captures.is_empty()

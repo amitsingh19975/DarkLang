@@ -1468,21 +1468,38 @@ impl Checks<'_> {
         if !def(environment.value).is_some_and(|o| named(o) == "llvm.alloca") {
             return Vec::new();
         }
-        let Some(env_val) = self.stored_in(environment.value, op) else {
+        // Collect captured values: either from a whole-struct `struct.make` stored into `environment`,
+        // or from placement-init `llvm.store %cap, (llvm.getelementptr %environment[off])` before `op`.
+        let mut caps: Vec<ValueId> = Vec::new();
+        if let Some(env_val) = self.stored_in(environment.value, op)
+            && let Some(env_make) = def(env_val).filter(|&o| named(o) == "struct.make")
+        {
+            caps.extend(module.op(env_make).operands.iter().skip(1).map(|u| u.value));
+        } else {
+            let blk = module.op(op).parent;
+            let mut cur = module.block(blk).head;
+            while cur.is_valid() && cur != op {
+                let d = module.op(cur);
+                if named(cur) == "llvm.store"
+                    && let [val_u, dst_u] = d.operands.as_slice()
+                    && let Some(gep) = def(dst_u.value).filter(|&o| named(o) == "llvm.getelementptr")
+                    && module.op(gep).operands.first().is_some_and(|u| u.value == environment.value)
+                {
+                    caps.push(val_u.value);
+                }
+                cur = d.next;
+            }
+        }
+        if caps.is_empty() {
             return Vec::new();
-        };
-        let Some(env_make) = def(env_val).filter(|&o| named(o) == "struct.make") else {
-            return Vec::new();
-        };
+        }
         let mut out: Loans = Vec::new();
         let mut push_unique = |loan: Loan| {
             if !out.iter().any(|(_, l)| *l == loan) {
                 out.push((String::new(), loan));
             }
         };
-        // Operand 0 of the env struct is the drop function pointer; operands 1.. are the captures.
-        for u in module.op(env_make).operands.iter().skip(1) {
-            let cap = u.value;
+        for cap in caps {
             let (root, path) = flow.place(module, self.ctx, cap);
             let is_by_ref = matches!(self.ctx.get_type(module.value(cap).ty.base()), Some(Type::Ptr))
                 && match module.value(root).def {

@@ -131,6 +131,20 @@ fn grown_in_region(c: &Checks<'_>, call: OpId) -> Vec<ValueId> {
         grown.push(environment);
         if let Some(tuple) = c.stored_in(environment, call).and_then(def).filter(|&o| named(o) == "struct.make") {
             grown.extend(module.op(tuple).operands.iter().map(|u| u.value));
+        } else {
+            let blk = module.op(made).parent;
+            let mut cur = module.block(blk).head;
+            while cur.is_valid() && cur != made {
+                let d = module.op(cur);
+                if named(cur) == "llvm.store"
+                    && let [val_u, dst_u] = d.operands.as_slice()
+                    && let Some(gep) = def(dst_u.value).filter(|&o| named(o) == "llvm.getelementptr")
+                    && module.op(gep).operands.first().is_some_and(|u| u.value == environment)
+                {
+                    grown.push(val_u.value);
+                }
+                cur = d.next;
+            }
         }
     }
     grown
@@ -157,15 +171,33 @@ pub(super) fn check_local_escapes(c: &Checks<'_>, f: OpId, out: &mut Vec<rep::Re
         let captured = ops
             .iter()
             .filter(|&&o| module.get_string(module.op(o).name) == "llvm.store")
-            .filter(|&&o| module.op(o).operands.get(1).is_some_and(|u| u.value == root))
-            .filter_map(|&o| match module.value(module.op(o).operands[0].value).def {
-                ValueDef::OpResult { op: made } => Some(made),
-                _ => None,
+            .filter_map(|&o| {
+                let d = module.op(o);
+                let dst = d.operands.get(1)?.value;
+                let src = d.operands.first()?.value;
+                if dst == root {
+                    if let ValueDef::OpResult { op: made } = module.value(src).def {
+                        return module
+                            .op(made)
+                            .operands
+                            .iter()
+                            .map(|u| u.value)
+                            .find(|&v| {
+                                matches!(module.value(v).def, ValueDef::OpResult { op } if module.get_string(module.op(op).name) == "llvm.alloca")
+                            });
+                    }
+                    return None;
+                }
+                if let ValueDef::OpResult { op: gep } = module.value(dst).def
+                    && module.get_string(module.op(gep).name) == "llvm.getelementptr"
+                    && module.op(gep).operands.first().is_some_and(|u| u.value == root)
+                    && matches!(module.value(src).def, ValueDef::OpResult { op } if module.get_string(module.op(op).name) == "llvm.alloca")
+                {
+                    return Some(src);
+                }
+                None
             })
-            .flat_map(|made| module.op(made).operands.iter().map(|u| u.value))
-            .find(|&v| {
-                matches!(module.value(v).def, ValueDef::OpResult { op } if module.get_string(module.op(op).name) == "llvm.alloca")
-            });
+            .next();
         let borrowed = captured.unwrap_or(root);
         let mut found = report(rep::Kind::ClosureEscapes { root: borrowed }, PassLoc::Operand { op, index: 0 });
         if let Some(declared) = captured

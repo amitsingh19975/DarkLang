@@ -174,16 +174,129 @@ fn simplify_with(use_egraph: bool) -> Simplify {
                     .result(res_ty),
             )
         });
+    // 5. `llvm.ptrtoint (llvm.mlir.zero)` -> `arith.constant 0`
+    patterns
+        .on("llvm.ptrtoint")
+        .named("ptrtoint-zero")
+        .run(|rw, op| {
+            let [ptr] = rw.operands::<1>(op)?;
+            rw.m().defined_by(ptr, "llvm.mlir.zero")?;
+            let res_ty = rw.module().value(rw.results(op)[0]).ty;
+            let span = crate::parser::ir::loc::TokenSpanIndex::INVALID;
+            let zero_id = rw.module().intern_int(0i64.into());
+            let inner = rw.ctx().intern_attr(crate::parser::ir::attr::AttrValue::Int(zero_id, span));
+            let zero_attr = rw.ctx().intern_attr(crate::parser::ir::attr::AttrValue::Typed {
+                value: inner,
+                ty: res_ty.base(),
+                span,
+            });
+            rw.replace_with(
+                op,
+                crate::parser::rewrite::OpSpec::new("arith.constant")
+                    .attr("value", zero_attr)
+                    .result(res_ty),
+            )
+        });
+    // 6. `llvm.ptrtoint (llvm.inttoptr %x)` -> `%x` (when types match)
+    patterns
+        .on("llvm.ptrtoint")
+        .named("ptrtoint-inttoptr")
+        .run(|rw, op| {
+            let [ptr] = rw.operands::<1>(op)?;
+            let itp = rw.m().defined_by(ptr, "llvm.inttoptr")?;
+            let x = rw.m().operand(itp, 0)?;
+            let res_ty = rw.module().value(rw.results(op)[0]).ty;
+            if rw.module().value(x).ty != res_ty {
+                return None;
+            }
+            rw.replace(op, &[x])
+        });
+    // 7. `llvm.icmp(%x, %x)` and `llvm.icmp(%nonnull, llvm.mlir.zero)` -> `arith.constant bool`
+    patterns
+        .on("llvm.icmp")
+        .named("llvm-icmp-const")
+        .run(|rw, op| {
+            let [lhs, rhs] = rw.operands::<2>(op)?;
+            let int_attr = match rw.m().attr(op, "predicate")? {
+                crate::parser::ir::attr::AttrValue::Typed { value, .. } => rw.ctx().get_attr(*value)?,
+                other => other,
+            };
+            let crate::parser::ir::attr::AttrValue::Int(int_id, _) = int_attr else {
+                return None;
+            };
+            let pred = i64::try_from(rw.module().get_int(*int_id)?).ok()?;
+            let result_bool = if lhs == rhs {
+                // LLVM ICmpPredicate: 0=eq, 1=ne, 2=slt, 3=sle, 4=sgt, 5=sge, 6=ult, 7=ule, 8=ugt, 9=uge
+                match pred {
+                    0 | 3 | 5 | 7 | 9 => Some(true),
+                    1 | 2 | 4 | 6 | 8 => Some(false),
+                    _ => None,
+                }
+            } else {
+                let is_zero = |v| rw.m().defined_by(v, "llvm.mlir.zero").is_some();
+                let is_nonnull = |v| {
+                    rw.m().defined_by(v, "llvm.alloca").is_some()
+                        || rw.m().defined_by(v, "memref.as_ptr").is_some()
+                };
+                if (is_nonnull(lhs) && is_zero(rhs)) || (is_zero(lhs) && is_nonnull(rhs)) {
+                    match pred {
+                        0 => Some(false), // eq
+                        1 => Some(true),  // ne
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            }?;
+            let res_ty = rw.module().value(rw.results(op)[0]).ty;
+            let bool_attr = rw.ctx().intern_attr(crate::parser::ir::attr::AttrValue::Bool(
+                result_bool,
+                crate::parser::ir::loc::TokenSpanIndex::INVALID,
+            ));
+            rw.replace_with(
+                op,
+                crate::parser::rewrite::OpSpec::new("arith.constant")
+                    .attr("value", bool_attr)
+                    .result(res_ty),
+            )
+        });
     // Devirtualize `func.call_indirect` when the callee folds back to a `func.constant @sym`
-    // (for example, closures & function values whose `struct.make` was forwarded by SROA).
+    // (for example, closures & function values whose `struct.make` was forwarded by SROA or directly).
     patterns
         .on("func.call_indirect")
         .named("direct-call-indirect")
         .run(|rw, op| {
             let callee_val = rw.m().operand(op, 0)?;
             let mut cur = callee_val;
-            while let Some(cast_op) = rw.m().defined_by(cur, "builtin.unrealized_conversion_cast") {
-                cur = rw.m().operand(cast_op, 0)?;
+            for _ in 0..8 {
+                if let Some(cast_op) = rw.m().defined_by(cur, "builtin.unrealized_conversion_cast") {
+                    cur = rw.m().operand(cast_op, 0)?;
+                    continue;
+                }
+                if let Some(ext_op) = rw.m().defined_by(cur, "struct.extract") {
+                    let agg = rw.m().operand(ext_op, 0)?;
+                    if let Some(make_op) = rw.m().defined_by(agg, "struct.make") {
+                        let idx_attr = match rw.m().attr(ext_op, "index") {
+                            Some(crate::parser::ir::attr::AttrValue::Typed { value, .. }) => {
+                                rw.ctx().get_attr(*value)
+                            }
+                            other => other,
+                        };
+                        let idx = match idx_attr {
+                            Some(crate::parser::ir::attr::AttrValue::Int(int_id, _)) => {
+                                rw.module().get_int(*int_id).and_then(|v| usize::try_from(v).ok())
+                            }
+                            _ => None,
+                        };
+                        if let Some(i) = idx
+                            && let Some(field_val) = rw.m().operand(make_op, i)
+                        {
+                            cur = field_val;
+                            continue;
+                        }
+                    }
+                }
+                break;
             }
             let const_op = rw.m().defined_by(cur, "func.constant")?;
             let callee_attr = rw.m().attr(const_op, "value")?.clone();

@@ -903,12 +903,28 @@ pub(super) fn emit_drop_glue(
                 }
             }
             DropGlueKind::Closure => {
-                // `{ fn, env }`: a captured environment starts with what drops it, null when there is nothing to do
+                // `{ fn, env }`: a captured environment starts with what drops it, null when there is nothing to do;
+                // bit 0 set (`addr & 1 == 1`) means a tagged inline small capture (no heap/stack block to drop).
                 let slot = emit_byte_gep(b, ptr, 8);
                 let env = load_ptr(b, slot);
                 let done = b.block(&[]);
                 let captured = b.block(&[]);
-                let given = not_null(b, env);
+                let i64_ty = b.i64();
+                let addr = b
+                    .op("llvm.ptrtoint")
+                    .operand(env)
+                    .result(i64_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                let zero = b.const_int(i64_ty, 0);
+                let one = b.const_int(i64_ty, 1);
+                let nz = b.cmpi(IntPredicate::Ne, addr, zero);
+                let tag = b.andi(addr, one);
+                let untagged = b.cmpi(IntPredicate::Eq, tag, zero);
+                let given = b.andi(nz, untagged);
                 b.cond_br(given, (captured, &[]), (done, &[]));
                 b.at(captured);
                 let hook = load_ptr(b, env);

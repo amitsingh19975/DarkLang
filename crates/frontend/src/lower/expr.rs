@@ -6596,15 +6596,38 @@ impl<'a> FnCx<'a> {
             } else {
                 let core = self.core;
                 let closure = &core.closures[closure_idx as usize];
-                let heap = closure_on_heap(closure);
-                let owns = !closure.called_once && (heap || self.closure_drop_hook(lw, at, closure)?.is_some());
-                let header = self.env_header(b, at, owns.then(|| format!("{cl_sym}$drop")))?;
-                let env_struct_ty = self.env_ir_type(ptr_ty, &env_tys);
-                env_vals.insert(0, header);
-                let env_val = b.struct_make(env_struct_ty, &env_vals);
-                let slot = if heap { self.heap_block(b, at, env_struct_ty)? } else { self.alloc_local_ptr(b, env_struct_ty)? };
-                b.op("llvm.store").operand(env_val).operand(slot).build();
-                slot
+                let inline_env = (env_vals.len() == 1).then(|| {
+                    let cap_ty = self.concrete(closure.captures[0].ty);
+                    closure_inline_env(self.s, closure, false, cap_ty)
+                }).flatten();
+                if let Some(inline) = inline_env {
+                    self.pack_inline_env(b, at, env_vals[0], inline)?
+                } else {
+                    let heap = closure_on_heap(closure);
+                    let owns = !closure.called_once && (heap || self.closure_drop_hook(lw, at, closure)?.is_some());
+                    let header = self.env_header(b, at, owns.then(|| format!("{cl_sym}$drop")))?;
+                    let env_struct_ty = self.env_ir_type(ptr_ty, &env_tys);
+                    let slot = if heap { self.heap_block(b, at, env_struct_ty)? } else { self.alloc_local_ptr(b, env_struct_ty)? };
+                    // Placement-init: store header and each capture directly at its byte offset inside `slot`,
+                    // avoiding intermediate `struct.make` aggregate construction and extra copies.
+                    let offsets = dark_lang_dil::parser::ir::layout::field_offsets(
+                        b.module(),
+                        self.s.vm.context(),
+                        env_struct_ty.ir(),
+                    );
+                    if let Some(offs) = offsets {
+                        b.op("llvm.store").operand(header).operand(slot).build();
+                        for (i, &val) in env_vals.iter().enumerate() {
+                            let field_ptr = self.gep_byte_offset(b, at, slot, offs[i + 1])?;
+                            b.op("llvm.store").operand(val).operand(field_ptr).build();
+                        }
+                    } else {
+                        env_vals.insert(0, header);
+                        let env_val = b.struct_make(env_struct_ty, &env_vals);
+                        b.op("llvm.store").operand(env_val).operand(slot).build();
+                    }
+                    slot
+                }
             }
         };
 
@@ -6665,6 +6688,111 @@ impl<'a> FnCx<'a> {
         let kept = b.op("memref.leak").operand(made).result(bytes).build().iter().next().copied();
         let kept = kept.ok_or_else(|| self.not_yet(at, "closure env leak"))?;
         b.op("memref.as_ptr").operand(kept).result(ptr_ty).build().iter().next().copied().ok_or_else(|| self.not_yet(at, "closure env address"))
+    }
+
+    /// Packs a single small scalar capture directly into the 8-byte `%env` pointer word.
+    pub(super) fn pack_inline_env(
+        &self,
+        b: &mut Builder,
+        at: NodeId,
+        val: Value,
+        mode: InlineEnv,
+    ) -> Result<Value, String> {
+        let i64_ty = b.i64();
+        let ptr_ty = b.ptr();
+        let as_bits = |b: &mut Builder, v: Value, bits: u32, is_float: bool| -> Result<Value, String> {
+            let int_v = if is_float {
+                let int_ty = if bits == 32 { b.i32() } else { b.i64() };
+                b.op("arith.bitcast")
+                    .operand(v)
+                    .result(int_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "inline env float bitcast"))?
+            } else {
+                v
+            };
+            if bits < 64 {
+                Ok(b.extui(int_v, i64_ty))
+            } else if int_v.ty() != i64_ty {
+                Ok(b.index_castui(int_v, i64_ty))
+            } else {
+                Ok(int_v)
+            }
+        };
+        let word = match mode {
+            InlineEnv::TaggedInt { bits, is_float } => {
+                let raw = as_bits(b, val, bits, is_float)?;
+                let one = b.const_int(i64_ty, 1);
+                let shifted = b.shli(raw, one);
+                b.ori(shifted, one)
+            }
+            InlineEnv::DirectWord { bits, is_float } => as_bits(b, val, bits, is_float)?,
+        };
+        b.op("llvm.inttoptr")
+            .operand(word)
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "inline env inttoptr"))
+    }
+
+    /// Unpacks a single small scalar capture from the 8-byte `%env` pointer word.
+    pub(super) fn unpack_inline_env(
+        &self,
+        b: &mut Builder,
+        at: NodeId,
+        env_ptr: Value,
+        target_ty: Ty,
+        mode: InlineEnv,
+    ) -> Result<Value, String> {
+        let i64_ty = b.i64();
+        let word = b
+            .op("llvm.ptrtoint")
+            .operand(env_ptr)
+            .result(i64_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "inline env ptrtoint"))?;
+        let (bits, is_float, raw) = match mode {
+            InlineEnv::TaggedInt { bits, is_float } => {
+                let one = b.const_int(i64_ty, 1);
+                (bits, is_float, b.shrui(word, one))
+            }
+            InlineEnv::DirectWord { bits, is_float } => (bits, is_float, word),
+        };
+        let int_v = if bits < 64 {
+            let int_ty = match bits {
+                1 => b.i1(),
+                8 => b.i8(),
+                16 => b.i16(),
+                32 => b.i32(),
+                _ => target_ty,
+            };
+            b.trunci(raw, int_ty)
+        } else if !is_float && target_ty != i64_ty {
+            b.index_castui(raw, target_ty)
+        } else {
+            raw
+        };
+        if is_float {
+            b.op("arith.bitcast")
+                .operand(int_v)
+                .result(target_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "inline env float unbitcast"))
+        } else {
+            Ok(int_v)
+        }
     }
 
     /// What an environment starts with: the function that drops what it owns, or null.
@@ -7405,6 +7533,45 @@ pub(super) fn ir_only(t: &crate::syntax::Tree, body: NodeId) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+/// How a single small scalar capture can be packed directly into the 8-byte `%env` word (zero alloc/alloca).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum InlineEnv {
+    /// Lossless bit-0 tagged scalar (`(zext(v) << 1) | 1`): safe with `drop_glue` even when escaping.
+    TaggedInt { bits: u32, is_float: bool },
+    /// Raw 64-bit scalar word: used only when `called_once` proves `drop_glue` never runs on `%env`.
+    DirectWord { bits: u32, is_float: bool },
+}
+
+pub(super) fn closure_inline_env(
+    s: &crate::session::Session,
+    closure: &crate::desugar::core::ClosureBody,
+    used_as_some_fn: bool,
+    cap_ty: TypeId,
+) -> Option<InlineEnv> {
+    if used_as_some_fn || closure.is_thin || closure.contextless || closure.captures.len() != 1 {
+        return None;
+    }
+    let cap = closure.captures[0];
+    if cap.by_ref || closure.body.locals[cap.local.0 as usize].assigned {
+        return None;
+    }
+    let (bits, is_float) = match s.types.get(cap_ty) {
+        Type::Mask { lanes: 1, scalable: false } => (1, false),
+        Type::Int { bits, lanes: 1, scalable: false, .. } if matches!(*bits, 8 | 16 | 32 | 64) => (u32::from(*bits), false),
+        Type::Index { .. } => (64, false),
+        Type::Float { format: crate::types::ty::FloatFormat::F32, lanes: 1, scalable: false } => (32, true),
+        Type::Float { format: crate::types::ty::FloatFormat::F64, lanes: 1, scalable: false } => (64, true),
+        _ => return None,
+    };
+    if bits <= 32 {
+        Some(InlineEnv::TaggedInt { bits, is_float })
+    } else if closure.called_once {
+        Some(InlineEnv::DirectWord { bits, is_float })
+    } else {
+        None
     }
 }
 
