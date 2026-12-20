@@ -341,3 +341,35 @@ main :: fn() -> i64 {{\n\
         assert!(out.starts_with("Some(0)\n1\n"), "read-only closure over outer temp Vec in tempScope should pass:\n{out}");
     }
 }
+
+#[test]
+fn field_level_closure_capture_allows_disjoint_field_mutation() {
+    let good = format!(
+        "{HEAD}Pair :: struct {{ a: Vec(i64), b: Vec(i64) }}\n\
+main :: fn() -> i64 {{\n\
+    p := Pair.{{ a = [1, 2, 3], b = [10, 20] }}\n\
+    f: fn() -> usize = {{ p.a.len() }}\n\
+    p.b.push(30)\n\
+    println(f\"{{f()}} {{p.b.len()}}\")\n\
+    return 0\n\
+}}\n"
+    );
+    for out in dark(&good) {
+        assert!(out.starts_with("Some(0)\n3 3\n"), "disjoint field mutation while closure borrows p.a should pass:\n{out}");
+    }
+    let bad = format!(
+        "{HEAD}Pair :: struct {{ a: Vec(i64), b: Vec(i64) }}\n\
+main :: fn() -> i64 {{\n\
+    f: fn() -> usize = {{ 0usize }}\n\
+    if true {{\n\
+        p := Pair.{{ a = [1, 2, 3], b = [10, 20] }}\n\
+        f = {{ p.a.len() }}\n\
+    }}\n\
+    println(f\"{{f()}}\")\n\
+    return 0\n\
+}}\n"
+    );
+    for out in dark(&bad) {
+        assert!(out.contains("E176") || out.contains("E372"), "closure borrowing p.a outliving p should be refused:\n{out}");
+    }
+}

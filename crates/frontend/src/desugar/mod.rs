@@ -872,6 +872,37 @@ fn optimize_closure_captures(s: &Session, body: &mut Body) {
                 continue;
             }
 
+            // 2b. Field-level `by_ref` capture for non-`Copy` structs: if a `by_ref` capture of a struct
+            // is only accessed through one field (e.g. `p.a`), capture `&p.a` directly so sibling fields
+            // (`p.b`) remain independently mutable while the closure is live.
+            if cap.by_ref
+                && let Some(outer_l) = outer_local_for_field
+                && !crate::types::header::is_copy(s, cap.ty)
+                && matches!(s.types.get(cap.ty), Type::Nominal { entity, .. } if matches!(s.entities.header(*entity), Some(Header::Record(_))))
+                && let Some((field_name, field_ty, field_idxs)) =
+                    closure_single_field_projection(&body.closures[ci as usize].body, cap.local, true)
+            {
+                let orig_ty = cap.ty;
+                let ptr_field_ty = s.types.intern(Type::Ptr { pointee: field_ty });
+                let cl_body = &mut body.closures[ci as usize].body;
+                for fidx in field_idxs {
+                    let at = cl_body.nodes[fidx].at;
+                    let ptr_id = CoreId(cl_body.nodes.len() as u32);
+                    cl_body.nodes.push(Node { kind: Kind::Local(cap.local), ty: ptr_field_ty, at });
+                    cl_body.nodes[fidx].kind = Kind::Deref(ptr_id);
+                }
+                cl_body.locals[cap.local.0 as usize].ty = ptr_field_ty;
+                cap.ty = field_ty;
+                let fstart = body.fields.len() as u32;
+                body.fields.push(field_name);
+                let fields_range = CoreRange { start: fstart, len: 1 };
+                arg = Arg::Place(Place { root: Root::Local(outer_l), fields: fields_range, ty: orig_ty });
+                changed = true;
+                new_caps.push(cap);
+                new_args.push(arg);
+                continue;
+            }
+
             // 3. Zero-copy move-by-ref for large (> 16 B) non-escaping Copy captures (#5).
             if !escapes
                 && !cap.by_ref
