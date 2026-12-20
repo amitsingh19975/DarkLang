@@ -224,6 +224,22 @@ impl Env {
 pub struct CallMemo {
     results: ConcurrentMap<(EntityId, SmallVec<[CtValue; 4]>), CtValue>,
     const_tys: ConcurrentMap<(EntityId, SmallVec<[CtValue; 4]>), TypeId>,
+    /// Reverse index for type-returning comptime functions: `(fn_entity, result_ty) -> args`,
+    /// enabling `extend F($A, $B)` to match any type produced by calling `F(a, b)` without an `@extractor`.
+    pub(crate) type_reverse: ConcurrentMap<(EntityId, TypeId), SmallVec<[CtValue; 4]>>,
+}
+
+impl CallMemo {
+    #[inline]
+    pub(crate) fn record_result(&self, key: (EntityId, SmallVec<[CtValue; 4]>), val: CtValue) {
+        if let CtValue::Type(t) = val
+            && !key.1.is_empty()
+            && !self.type_reverse.contains_key(&(key.0, t))
+        {
+            self.type_reverse.insert((key.0, t), key.1.clone());
+        }
+        self.results.insert(key, val);
+    }
 }
 
 /// A runtime/comptime control-flow escape block triggered during compile-time evaluation
@@ -4003,7 +4019,7 @@ impl<'a> Folder<'a> {
             {
                 self.last_expr_ty = Some(ret_ty);
                 if memoize && pure {
-                    self.s.memo.results.insert(key.clone(), v.clone());
+                    self.s.memo.record_result(key.clone(), v.clone());
                     if let Some(caches) = self.caches.as_deref_mut() {
                         caches.memo.insert(key, v.clone());
                     }
@@ -4030,7 +4046,7 @@ impl<'a> Folder<'a> {
                 self.last_expr_ty = Some(ret_ty);
             }
             if memoize && self.emitted_diags.len() == prev_diags {
-                self.s.memo.results.insert(key.clone(), v.clone());
+                self.s.memo.record_result(key.clone(), v.clone());
                 if let Some(caches) = self.caches.as_deref_mut() {
                     caches.memo.insert(key, v.clone());
                 }
@@ -4320,7 +4336,7 @@ impl<'a> Folder<'a> {
         {
             self.last_expr_ty = Some(ret_ty);
             if memoize && pure {
-                self.s.memo.results.insert(key.clone(), v.clone());
+                self.s.memo.record_result(key.clone(), v.clone());
                 if let Some(caches) = self.caches.as_deref_mut() {
                     caches.memo.insert(key, v.clone());
                 }
@@ -4350,7 +4366,7 @@ impl<'a> Folder<'a> {
             self.last_expr_ty = Some(ret_ty);
         }
         if memoize && self.emitted_diags.len() == prev_diags {
-            self.s.memo.results.insert(key.clone(), v.clone());
+            self.s.memo.record_result(key.clone(), v.clone());
             if let Some(caches) = self.caches.as_deref_mut() {
                 caches.memo.insert(key, v.clone());
             }

@@ -25,26 +25,7 @@ isize :: builtin.index.make(.signed)
 /// Pointer-sized unsigned integer type (used for lengths, sizes, and indices).
 usize :: builtin.index.make(.unsigned)
 
-@private(file)
-matchSInt :: fn($V: type) -> Option((usize, usize, bool)) {
-    #if Integer(V) && V.Info.flags.signed {
-        return .some((V.Info.bits, V.Info.lanes, V.Info.flags.scalable))
-    } else {
-        return .none
-    }
-}
-
-@private(file)
-matchUInt :: fn($V: type) -> Option((usize, usize, bool)) {
-    #if Integer(V) && !V.Info.flags.signed {
-        return .some((V.Info.bits, V.Info.lanes, V.Info.flags.scalable))
-    } else {
-        return .none
-    }
-}
-
 /// Builds a signed integer scalar or SIMD vector type with `N` bits per lane and `Lanes` lanes.
-@extractor(matchSInt)
 SInt :: fn(
     $N: usize,
     $Lanes: usize = 1,
@@ -52,7 +33,6 @@ SInt :: fn(
 ) -> type = builtin.integer.make(N, Lanes, .signed, Scalable)
 
 /// Builds an unsigned integer scalar or SIMD vector type with `N` bits per lane and `Lanes` lanes.
-@extractor(matchUInt)
 UInt :: fn(
     $N: usize,
     $Lanes: usize = 1,

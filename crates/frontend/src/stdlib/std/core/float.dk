@@ -7,7 +7,6 @@ builtin :: use @compiler(builtin)
 use .base
 use .compiler.{ info }
 use .ops
-use .option.{ Option }
 softfloat :: use .softfloat
 use.syntax .syntax
 
@@ -26,17 +25,7 @@ FloatFormat :: enum {
     @compiler(Float.f128) f128,
 }
 
-@private(file)
-matchFloat :: fn($V: type) -> Option((FloatFormat, usize, bool)) {
-    #if Floating(V) {
-        return .some((V.Info.format, V.Info.lanes, V.Info.flags.scalable))
-    } else {
-        return .none
-    }
-}
-
 /// Builds a floating-point scalar or SIMD vector type with [`FloatFormat`] `F` and `Lanes` lanes.
-@extractor(matchFloat)
 Float :: fn(
     $F: FloatFormat,
     $Lanes: usize = 1,

@@ -340,12 +340,11 @@ main :: fn() -> i64 {
 }
 
 #[test]
-fn extend_type_function_specialization_and_extractors() {
+fn extend_type_function_specialization_and_reverse_memo() {
     let src = r#"
 use std.core.simd.{ Simd, SimdLanes }
-use std.core.option.{ Option }
 
-// Level 1: Structural type-function specialization
+// 1. Structural type-function specialization
 Pair :: struct($A: type, $B: type) { a: A, b: B }
 SamePair :: fn($T: type) -> type = Pair(T, T)
 
@@ -353,7 +352,7 @@ extend SamePair($T) {
     bothEqual :: fn(self) -> bool where PartialEq(T) = self.a == self.b
 }
 
-// Level 2: Stdlib `@extractor`-backed type functions (`Simd`, `SInt`)
+// 2. Stdlib type functions (`Simd`, `SInt`) via automatic reverse-memo
 extend Simd($T, .fixed($D)) {
     laneCount :: fn(self) -> usize = D.to(usize)
     firstLane :: fn(self) -> T = self.get(0)
@@ -367,16 +366,7 @@ extend SInt($Bits) {
     signedBits :: fn(self) -> usize = Bits
 }
 
-// Level 3: User-defined `@extractor(...)` on a branching type function
-matchScalarKind :: fn($V: type) -> Option((usize, bool)) {
-    #if Integer(V) && V.Info.lanes == 1 && !V.Info.flags.scalable {
-        return .some((V.Info.bits, V.Info.flags.signed))
-    } else {
-        return .none
-    }
-}
-
-@extractor(matchScalarKind)
+// 3. Branching user type function via automatic reverse-memo
 ScalarInt :: fn($Bits: usize, $Signed: bool) -> type {
     if Signed {
         return SInt(Bits)
@@ -393,26 +383,52 @@ extend ScalarInt($Bits, $Signed) {
     scalarBits :: fn(self) -> usize = Bits
 }
 
+// 4. Arithmetic + branching user type function via automatic reverse-memo
+Buf :: fn($T: type, $N: usize) -> type {
+    if N <= 4 {
+        return [N]T
+    } else {
+        return [N * 2]T
+    }
+}
+
+extend Buf($T, $N) {
+    bufN :: fn(self) -> usize = N
+}
+
+extend Buf(f32, 3) {
+    isF32x3Buf :: fn(self) -> bool = true
+}
+
 main :: fn() -> i64 {
     p := Pair(i32, i32).{ a = 7, b = 7 }
     if !p.bothEqual() { return 1 }
 
-    v: f32x4 = [1.5, 2.5, 3.5, 4.5]
+    v: Simd(f32, .fixed(4)) = [1.5, 2.5, 3.5, 4.5]
     if v.laneCount() != 4 { return 2 }
     if v.firstLane() != 1.5 { return 3 }
     if v.f32x4Tag() != 324 { return 4 }
 
-    iv: i32x2 = [10, 20]
+    iv: Simd(i32, .fixed(2)) = [10, 20]
     if iv.laneCount() != 2 { return 5 }
     if iv.firstLane() != 10 { return 6 }
 
     x: i16 = 5
     if x.signedBits() != 16 { return 7 }
 
-    u: u32 = 99
+    u: ScalarInt(32, false) = 99
     if u.unsignedTag() != 1032 { return 8 }
     if u.scalarBits() != 32 { return 9 }
-    if x.scalarBits() != 16 { return 10 }
+
+    s: ScalarInt(16, true) = 5
+    if s.scalarBits() != 16 { return 10 }
+
+    b3: Buf(f32, 3) = [1.0, 2.0, 3.0]
+    if b3.bufN() != 3 { return 11 }
+    if !b3.isF32x3Buf() { return 12 }
+
+    b5: Buf(i32, 5) = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    if b5.bufN() != 5 { return 13 }
 
     return 0
 }

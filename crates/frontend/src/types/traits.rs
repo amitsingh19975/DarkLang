@@ -4663,49 +4663,7 @@ pub fn dyn_container_info(
     Ok(info)
 }
 
-// MARK: Type-Function Extractors for `extend F($A, $B)`
-
-/// Resolves `@extractor(fnName)` on a type function entity `f_ent`, if present.
-fn extractor_of(
-    s: &crate::session::Session,
-    stages: &crate::units::Stages,
-    f_ent: EntityId,
-) -> Result<Option<EntityId>, Stop> {
-    let ent = s.entities.get(f_ent);
-    if !matches!(ent.kind, EntityKind::Function(_)) {
-        return Ok(None);
-    }
-    let tree = s.sources.tree(ent.file);
-    let tokens = s.sources.lexed(ent.file);
-    let attrs = tree.child(ent.node, 0);
-    let Some(Some(attr_args)) = tree.attr(tokens, attrs, s.common.extractor) else {
-        return Ok(None);
-    };
-    let arg = if tree.kind(attr_args) == K::Name {
-        attr_args
-    } else {
-        let Some(first) = tree.nodes(attr_args).next() else {
-            return Ok(None);
-        };
-        first
-    };
-    if tree.kind(arg) != K::Name {
-        return Ok(None);
-    }
-    let Some(tok) = tree.token(arg) else {
-        return Ok(None);
-    };
-    let id = tokens.get_identifier(tok);
-    match crate::names::scope::lookup(&s.sources, &s.entities, ent.file, id) {
-        crate::names::scope::Lookup::Found(ids) => {
-            Ok(ids.into_iter().find(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_))))
-        }
-        crate::names::scope::Lookup::Wait(file) => {
-            Err(Stop::Wait(stages.key(crate::units::UnitId::File(file), crate::units::FileStage::Declared)))
-        }
-        _ => Ok(None),
-    }
-}
+// MARK: Reverse-Memo Type-Function Matching for `extend F($A, $B)`
 
 /// Resolves the callee of a `K::Call` type-function pattern (`Simd($T, $D)`, `m.MyType($T)`) to its `EntityId`.
 fn resolve_type_fn_callee(
@@ -4762,7 +4720,7 @@ fn resolve_type_fn_callee(
     }
 }
 
-/// Returns `true` when `call_node` is a call to a type function that has an `@extractor(...)`.
+/// Returns `true` when `call_node` is a call to a type-returning function (`fn(...) -> type`).
 pub fn is_extractable_type_fn_call(
     f: &mut Folder<'_>,
     file: crate::ids::FileId,
@@ -4771,7 +4729,10 @@ pub fn is_extractable_type_fn_call(
     let Some(callee_ent) = resolve_type_fn_callee(f, file, call_node)? else {
         return Ok(false);
     };
-    Ok(extractor_of(f.s, f.stages, callee_ent)?.is_some())
+    if let Header::Function(fh) = f.header(callee_ent)? {
+        return Ok(fh.result == Some(f.s.types.type_type()));
+    }
+    Ok(false)
 }
 
 /// Recursively matches one pattern node (`$T`, `_`, `.fixed($D)`, `f32`, `4`) against an extracted `CtValue`.
@@ -4913,41 +4874,13 @@ pub fn match_extension_target(
         let Some(callee_ent) = resolve_type_fn_callee(f, ext_file, node)? else {
             return Ok(None);
         };
-        let Some(ext_fn) = extractor_of(s, f.stages, callee_ent)? else {
+        let Some(memo_args) = s.memo.type_reverse.get(&(callee_ent, ty)).map(|r| r.clone()) else {
             return Ok(None);
         };
-        let saved_silent = f.silent;
-        f.silent = true;
-        let applied = f.apply(&Env::new(ext_file), node, ext_fn, &[CtValue::Type(ty)]);
-        f.silent = saved_silent;
-        let res = match applied {
-            Ok(v) => v,
-            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
-            Err(_) => return Ok(None),
-        };
-        // `Option`: `.some(val)` is `VariantOf { payload: [val], .. }`; `.none` is `Variant` or empty payload.
-        let inner = match &res {
-            CtValue::VariantOf { payload, .. } if payload.len() == 1 => &payload[0],
-            _ => return Ok(None),
-        };
-        let mut extracted = smallvec::SmallVec::<[CtValue; 4]>::new();
-        if pat_args.len() == 1 {
-            if let CtValue::Tuple(elems) = inner
-                && !elems.is_empty()
-            {
-                // Allow matching a prefix of args (e.g. `SInt($Bits)` when extractor returns `(bits, lanes, scalable)`).
-                extracted.push(elems[0].clone());
-            } else {
-                extracted.push(inner.clone());
-            }
-        } else if let CtValue::Tuple(elems) = inner {
-            if elems.len() < pat_args.len() {
-                return Ok(None);
-            }
-            extracted.extend(elems[..pat_args.len()].iter().cloned());
-        } else {
+        if memo_args.len() < pat_args.len() {
             return Ok(None);
         }
+        let extracted = &memo_args[..pat_args.len()];
         let param_tys: smallvec::SmallVec<[Option<TypeId>; 4]> = match s.entities.header(callee_ent) {
             Some(Header::Function(fh)) => fh.params.iter().map(|p| Some(p.ty)).collect(),
             _ => smallvec::SmallVec::new(),

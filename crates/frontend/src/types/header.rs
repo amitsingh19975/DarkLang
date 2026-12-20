@@ -1006,10 +1006,10 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 Ok(t) => t,
                 Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
                 Err(_) => {
-                    // Level 2 & 3: if `target` is a call to a type function with `@extractor(...)`
-                    // or a built-in primitive type constructor (`Simd`, `SInt`, `UInt`, `Float`, `Mask`),
-                    // keep it as `Type::Dependent { owner: e, node: target }` so extension matching
-                    // invokes its extractor against candidate concrete types.
+                    // If `target` is a call to a type-returning function (`fn(...) -> type`) that couldn't fold
+                    // structurally (e.g. `Simd($T, .fixed($D))`, `SInt($Bits)`, or a branching user type function),
+                    // keep it as `Type::Dependent { owner: e, node: target }` so extension matching resolves its
+                    // binders automatically via `CallMemo::type_reverse`.
                     if super::traits::is_extractable_type_fn_call(f, env.file, target)? {
                         f.problems.truncate(saved_problems);
                         f.s.types.intern(Type::Dependent { owner: e, node: target })
