@@ -8,8 +8,15 @@ use std.core.base
 use std.core.cmp.{ PartialEq }
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
+use std.core.meta.{ Header, Change }
+use std.core.mem.{ zeroed }
+use std.core.assert.{ assert }
+use std.core.str.{ str }
+use std.core.marker.{ DynamicMember }
 use.syntax std.core.syntax
 use .angle.{ Angle }
+use std.core.simd
+use std.core.range
 
 // MARK: Vec2
 
@@ -300,5 +307,168 @@ extend Vec4($T): Display where Display(T) {
     /// Writes `(x, y, z, w)`.
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
         w.print(f"({self.x}, {self.y}, {self.z}, {self.w})")
+    }
+}
+
+// MARK: Vec
+
+/// A SIMD-backed fixed-size vector of `D` elements (`2 <= D <= 4`) with compile-time checked swizzles.
+///
+/// Supports GLSL/WGSL-style single- and multi-lane read/write swizzles across the `xyzw`, `rgba`, and `stpq`
+/// alphabets via [`DynamicMember`] (`v.x`, `v.zyx`, `v.xxxx`, `v.y = 9.0`, `v.zw = v.xy`).
+///
+/// ```dark
+/// use std.core.geom.{ Vec }
+///
+/// v := Vec(f32, 4).{ data = [1.0, 2.0, 3.0, 4.0] }
+/// assert(v.x == 1.0)
+/// bgr := v.bgr
+/// assert(bgr.x == 3.0 && bgr.y == 2.0 && bgr.z == 1.0)
+/// ```
+Vec :: struct($T: type = f32, $D: usize where D <= 4 && D > 1) {
+    data: Simd(T, .fixed(D)),
+}
+
+/// Maps a swizzle character to its `(laneIndex, alphabetGroup)` pair (`0` = `xyzw`, `1` = `rgba`, `2` = `stpq`),
+/// or `(-1, -1)` if [`ch`] is not a valid swizzle component.
+@private(file)
+swizzleLane :: fn(ch: u8) -> (idx: isize, group: isize) {
+    return match ch {
+        b'x' => (0, 0), b'y' => (1, 0), b'z' => (2, 0), b'w' => (3, 0),
+        b'r' => (0, 1), b'g' => (1, 1), b'b' => (2, 1), b'a' => (3, 1),
+        b's' => (0, 2), b't' => (1, 2), b'p' => (2, 2), b'q' => (3, 2),
+        _ => (-1, -1),
+    }
+}
+
+/// Returns the lane index (`0..=3`) of a validated swizzle character as `usize`.
+@private(file)
+swizzleIndex :: fn(ch: u8) -> usize = swizzleLane(ch).idx.to(usize)
+
+/// Returns `true` iff [`name`] is a valid read swizzle for a [`dims`]-lane vector:
+/// length `1..=4`, every lane index in `0..dims`, and all characters from the same swizzle alphabet.
+@private(file)
+isValidSwizzle :: fn(dims: usize, name: str) -> bool {
+    n := name.len()
+
+    if n < 1 || n > 4 { return false }
+    bytes := name.asBytes()
+    first := swizzleLane(bytes[0])
+
+    if first.idx < 0 || first.idx >= dims.to(isize) { return false }
+
+    for i in 1usize..n {
+        cur := swizzleLane(bytes[i])
+        if cur.idx < 0 || cur.idx >= dims.to(isize) { return false }
+        if cur.group != first.group { return false }
+    }
+
+    return true
+}
+
+/// Returns `true` iff [`name`] is a valid write swizzle for a [`dims`]-lane vector:
+/// satisfies [`isValidSwizzle`] and contains no duplicate lane indices (rejects e.g. `v.xx = ...`).
+@private(file)
+isValidWriteSwizzle :: fn(dims: usize, name: str) -> bool {
+    if !isValidSwizzle(dims, name) { return false }
+
+    seen := 0u8
+    for b in name.asBytes() {
+        bit := 1u8 << swizzleLane(b).idx.to(u8)
+        if (seen & bit) != 0 { return false }
+        seen |= bit
+    }
+
+    return true
+}
+
+/// Result type of swizzling `Vec(T, D)` by [`name`]: scalar `T` for length 1, or `Vec(T, name.len())` for length 2..=4.
+@private(file)
+SwizzleRet :: fn($T: type, $D: usize, $name: str) -> type {
+    #if name.len() == 1 {
+        return T
+    } else {
+        return Vec(T, name.len())
+    }
+}
+
+extend Vec($T, $D) {
+    /// Returns the zero vector with all lanes set to `0`.
+    @inline
+    zero :: fn() -> Self = .{ data = .splat(0) }
+
+    /// Returns a vector with every lane set to [`value`].
+    @inline
+    splat :: fn(value: T) -> Self = .{ data = .splat(value) }
+}
+
+extend Vec($T, $D): DynamicMember {
+    /// Reads one or more lanes by swizzle [`name`] (e.g. `v.x -> T`, `v.zyx -> Vec(T, 3)`, `v.xxxx -> Vec(T, 4)`).
+    ///
+    /// Bounds and alphabet consistency are checked at compile time via [`isValidSwizzle`].
+    @inline
+    getMember :: fn(in self, $name: str) -> SwizzleRet(T, D, name) where isValidSwizzle(D, name) {
+        #match name.len() {
+            1 => {
+                i0 :: swizzleIndex(name.asBytes()[0])
+                return unsafe { self.data.getUnchecked(i0) }
+            }
+            2 => {
+                i0 :: swizzleIndex(name.asBytes()[0])
+                i1 :: swizzleIndex(name.asBytes()[1])
+                return Vec(T, 2).{
+                    data = [
+                        unsafe { self.data.getUnchecked(i0) },
+                        unsafe { self.data.getUnchecked(i1) },
+                    ],
+                }
+            }
+            3 => {
+                i0 :: swizzleIndex(name.asBytes()[0])
+                i1 :: swizzleIndex(name.asBytes()[1])
+                i2 :: swizzleIndex(name.asBytes()[2])
+                return Vec(T, 3).{
+                    data = [
+                        unsafe { self.data.getUnchecked(i0) },
+                        unsafe { self.data.getUnchecked(i1) },
+                        unsafe { self.data.getUnchecked(i2) },
+                    ],
+                }
+            }
+            _ => {
+                i0 :: swizzleIndex(name.asBytes()[0])
+                i1 :: swizzleIndex(name.asBytes()[1])
+                i2 :: swizzleIndex(name.asBytes()[2])
+                i3 :: swizzleIndex(name.asBytes()[3])
+                return Vec(T, 4).{
+                    data = [
+                        unsafe { self.data.getUnchecked(i0) },
+                        unsafe { self.data.getUnchecked(i1) },
+                        unsafe { self.data.getUnchecked(i2) },
+                        unsafe { self.data.getUnchecked(i3) },
+                    ],
+                }
+            }
+        }
+    }
+
+    /// Writes one or more distinct lanes by swizzle [`name`] (e.g. `v.y = 9.0`, `v.zw = v.xy`).
+    ///
+    /// Bounds, alphabet consistency, and lane uniqueness are checked at compile time via [`isValidWriteSwizzle`].
+    @inline
+    setMember :: fn(
+        inout self,
+        $name: str,
+        val: SwizzleRet(T, D, name),
+    ) where isValidWriteSwizzle(D, name) {
+        #if name.len() == 1 {
+            i0 :: swizzleIndex(name.asBytes()[0])
+            self.data = unsafe { self.data.withUnchecked(i0, val) }
+        } else {
+            #for k in 0usize..name.len() {
+                dst :: swizzleIndex(name.asBytes()[k])
+                self.data = unsafe { self.data.withUnchecked(dst, val.data.getUnchecked(k)) }
+            }
+        }
     }
 }

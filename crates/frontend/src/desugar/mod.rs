@@ -2725,6 +2725,13 @@ impl<'a> Desugarer<'a> {
                     return Ok(Place { root: Root::Local(l), fields: range, ty });
                 }
                 K::Member => {
+                    // `DynamicMember` read (`v.xxxx` -> `v.getMember("xxxx")`) is a computed value,
+                    // not an addressable memory place; callers like `f"{v.xxxx}"` materialize a temp local.
+                    if let Resolution::Entity(f) = self.side.res(cur)
+                        && self.s.entities.get(f).name == Some(self.s.common.get_member)
+                    {
+                        return Err(self.not_yet(cur, "dynamic member is not a place"));
+                    }
                     let name = self
                         .ident(self.tree.child(cur, 1))
                         .ok_or_else(|| self.not_yet(cur, "a member with no name"))?;
@@ -2929,6 +2936,13 @@ impl<'a> Desugarer<'a> {
                     return Some(Place { root: Root::Local(l), fields: range, ty });
                 }
                 K::Member => {
+                    // `DynamicMember` read (`v.xxxx` -> `v.getMember("xxxx")`): not a struct field place;
+                    // lower as an expression root (`Root::Expr`) so `f"{v.xxxx}"` and `v.xxxx.data` work.
+                    if let Resolution::Entity(f) = self.side.res(cur)
+                        && self.s.entities.get(f).name == Some(self.s.common.get_member)
+                    {
+                        return None;
+                    }
                     let name = self.ident(self.tree.child(cur, 1))?;
                     fields.push(name);
                     if let Some(plan) = self.side.deref_plan(cur).cloned()
