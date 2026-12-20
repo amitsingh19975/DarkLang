@@ -67,8 +67,8 @@ report :: fn(what: str, at: Loc = #loc) {
 
 main :: fn() -> i64 {
     println(f"{parse("42") ?? 0} {parse("x") ?? 0}")
-    println(f"{port(.some("8080")):?} {port(.some("")):?} {port(.none):?}")
-    println(f"{strictPort("9x"):?} {twice("21"):?}")
+    println(f"{port(.some("8080"))} {port(.some(""))} {port(.none)}")
+    println(f"{strictPort("9x")} {twice("21")}")
     lines: FixedArray(str, 3) = ["10", "oops", "5"]
     println(f"total {total(lines)}")
     fallback := parse("?") ?? {

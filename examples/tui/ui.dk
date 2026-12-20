@@ -597,9 +597,16 @@ ViewBox :: struct($C: type) {
     body: C,
 }
 
+extend ViewBox($C) {
+    @inline
+    intoBody :: fn(move self) -> C = self.body
+}
+
 boxView :: fn(body: move $T) -> ViewBox(T) = .{ body = body }
-pairView :: fn(a: move $A, b: move $B) -> TupleView2(A, B) from(a, b) = .{ a = a, b = b }
-condView :: fn(cond: bool, onTrue: some fn() -> $A, onFalse: some fn() -> $B) -> CondView(A, B) from(onTrue, onFalse) =
+@borrows(a, b)
+pairView :: fn(a: move $A, b: move $B) -> TupleView2(A, B) = .{ a = a, b = b }
+@borrows(onTrue, onFalse)
+condView :: fn(cond: bool, onTrue: some fn() -> $A, onFalse: some fn() -> $B) -> CondView(A, B) =
     if cond { CondView(A, B).first(onTrue()) } else { CondView(A, B).second(onFalse()) }
 
 @private(file)
@@ -682,7 +689,8 @@ extend ViewBox($C): FromBlock {
 
 Text :: fn(content: str) -> TextView = .{ text = content, style = .{} }
 
-Badge :: fn(tag: str, label: str, bgColor: term.Color, fgColor: term.Color = .black) -> BadgeView from(tag, label) = .{
+@borrows(tag, label)
+Badge :: fn(tag: str, label: str, bgColor: term.Color, fgColor: term.Color = .black) -> BadgeView = .{
     tag = tag,
     label = label,
     style = .{ fg = fgColor, bg = bgColor, bold = true },
@@ -703,31 +711,33 @@ Divider :: fn(title: str = "", color: term.Color = .brightBlack) -> DividerView 
 
 Spacer :: fn(lines: usize = 1usize) -> SpacerView = .{ lines = lines }
 
-ForEach :: fn(items: []$T, body: fn(in T) -> $V) -> ForEachView(T, V) from(items, body) = .{
+@borrows(items, body)
+ForEach :: fn(items: []$T, body: move fn(in T) -> $V) -> ForEachView(T, V) = .{
     items = items,
     body = body,
 }
 
 VStack :: fn(spacing: usize = 0usize, content: move ViewBox($C)) -> VStackView(C) = .{
     spacing = spacing,
-    content = content.body,
+    content = content.intoBody(),
 }
 
 HStack :: fn(spacing: usize = 2usize, content: move ViewBox($C)) -> HStackView(C) = .{
     spacing = spacing,
-    content = content.body,
+    content = content.intoBody(),
 }
 
+@borrows(title, content)
 Panel :: fn(
     title: str = "",
     accent: term.Color = .cyan,
     border: term.Border = .rounded,
     content: move ViewBox($C),
-) -> PanelView(C) from(title, content) = .{
+) -> PanelView(C) = .{
     title = title,
     style = .{ fg = accent, bold = true },
     border = border,
-    content = content.body,
+    content = content.intoBody(),
 }
 
 // =================================================================================================
