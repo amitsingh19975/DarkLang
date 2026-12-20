@@ -238,14 +238,18 @@ impl<'a> Checker<'a> {
         Ok(resolved)
     }
 
-    /// `p: Pair(_, i64) = .{ first = true, second = 42 }`.
-    fn resolve_struct_expected(&mut self, value_node: NodeId, lit: NodeId, expected: TypeId) -> Result<TypeId, Visit> {
+    /// Infers any `_` placeholder arguments in `expected` from struct literal field initializers `inits`.
+    pub(super) fn infer_struct_inits(
+        &mut self,
+        value_node: NodeId,
+        expected: TypeId,
+        inits: &[NodeId],
+    ) -> Result<TypeId, Visit> {
         let Some((entity, h, args)) = self.record_of(expected)? else {
             let exp_name = self.ty_name(expected);
             return self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "a struct literal".into() });
         };
         let args = args.to_vec();
-        let inits: SmallVec<[NodeId; 4]> = self.tree.nodes(lit).collect();
         let mut binds: SmallVec<[Option<CtValue>; 4]> = args
             .iter()
             .map(|a| match a {
@@ -254,7 +258,7 @@ impl<'a> Checker<'a> {
             })
             .collect();
         let t = self.tree;
-        for &init in &inits {
+        for &init in inits {
             if t.kind(init) == K::StructBase {
                 let bnode = t.child(init, 0);
                 if let Val::Typed(bty) = self.value(bnode)?
@@ -288,7 +292,13 @@ impl<'a> Checker<'a> {
             let exp_name = self.ty_name(expected);
             return self.problem(value_node, Problem::NeedsType(exp_name));
         };
-        let resolved = self.s.types.intern(Type::Nominal { entity, args: resolved_args });
+        Ok(self.s.types.intern(Type::Nominal { entity, args: resolved_args }))
+    }
+
+    /// `p: Pair(_, i64) = .{ first = true, second = 42 }`.
+    fn resolve_struct_expected(&mut self, value_node: NodeId, lit: NodeId, expected: TypeId) -> Result<TypeId, Visit> {
+        let inits: SmallVec<[NodeId; 4]> = self.tree.nodes(lit).collect();
+        let resolved = self.infer_struct_inits(value_node, expected, &inits)?;
         self.fit(value_node, Val::Struct(lit), resolved)?;
         Ok(resolved)
     }

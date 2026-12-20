@@ -156,6 +156,11 @@ pub struct Located {
     pub problem: Problem,
 }
 
+enum GenericSlotResult {
+    Partial(super::value::CtPartial),
+    Complete(Vec<CtValue>),
+}
+
 /// Where an expression is folded: its file, the declaration it belongs to, and the names bound there (a function's
 /// parameters, a generic type's `$` parameters).
 #[derive(Clone)]
@@ -426,6 +431,12 @@ impl<'a> Folder<'a> {
                 }
                 let ty = match self.name(env, n, id)? {
                     CtValue::Type(t) => t,
+                    CtValue::Partial(p) if self.allow_infer => {
+                        return self.partial_as_infer_type(env, n, &p);
+                    }
+                    CtValue::Partial(p) => {
+                        return self.partial_with_defaults(env, n, &p);
+                    }
                     CtValue::Function(f)
                         if crate::types::traits::is_trait(self.s.entities.get(f).kind) =>
                     {
@@ -441,9 +452,74 @@ impl<'a> Folder<'a> {
         }
         match self.fold(env, n)? {
             CtValue::Type(t) => Ok(t),
+            CtValue::Partial(p) if self.allow_infer => self.partial_as_infer_type(env, n, &p),
+            CtValue::Partial(p) => self.partial_with_defaults(env, n, &p),
             CtValue::Function(f) if crate::types::traits::is_trait(self.s.entities.get(f).kind) => {
                 Ok(self.s.entities.nominal_type(f, &self.s.types))
             }
+            _ => self.fail(env, n, Problem::NotAType),
+        }
+    }
+
+    fn partial_as_infer_type(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        p: &super::value::CtPartial,
+    ) -> Result<TypeId, Stop> {
+        use super::value::CtPartialSlot;
+        let kind = self.s.entities.get(p.target).kind;
+        if !matches!(kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
+            return self.fail(env, n, Problem::NotAType);
+        }
+        let deferred = CtValue::Type(self.s.types.deferred());
+        let args: Box<[CtValue]> = p
+            .slots
+            .iter()
+            .map(|s| match s {
+                CtPartialSlot::Bound(v) => v.clone(),
+                CtPartialSlot::Hole(_) => deferred.clone(),
+            })
+            .collect();
+        Ok(self.s.types.intern(Type::Nominal { entity: p.target, args }))
+    }
+
+    fn partial_with_defaults(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        p: &super::value::CtPartial,
+    ) -> Result<TypeId, Stop> {
+        use super::value::CtPartialSlot;
+        let kind = self.s.entities.get(p.target).kind;
+        if !matches!(kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
+            return self.fail(env, n, Problem::NotAType);
+        }
+        let params: SmallVec<[(IdentifierId, Option<NodeId>); 4]> = match self.header(p.target)? {
+            Header::Record(r) => r.params.iter().map(|gp| (gp.name, gp.default)).collect(),
+            Header::Enum(e) => e.params.iter().map(|gp| (gp.name, gp.default)).collect(),
+            _ => return self.fail(env, n, Problem::NotAType),
+        };
+        let mut inner = Env::new(self.s.entities.get(p.target).file);
+        let mut values = Vec::with_capacity(p.slots.len());
+        for (slot, &(pname, def)) in p.slots.iter().zip(&params) {
+            match slot {
+                CtPartialSlot::Bound(v) => {
+                    inner.bind(pname, v.clone());
+                    values.push(v.clone());
+                }
+                CtPartialSlot::Hole(_) => {
+                    let Some(def_node) = def else {
+                        return self.fail(env, n, Problem::NotAType);
+                    };
+                    let v = self.fold(&inner, def_node)?;
+                    inner.bind(pname, v.clone());
+                    values.push(v);
+                }
+            }
+        }
+        match self.instantiate_nominal(env, n, p.target, values)? {
+            CtValue::Type(ty) => Ok(ty),
             _ => self.fail(env, n, Problem::NotAType),
         }
     }
@@ -639,7 +715,12 @@ impl<'a> Folder<'a> {
                     if let Some(val) = self.try_trait_assoc_projection(env, n, base_node, name)? {
                         return Ok(val);
                     }
-                    let base = self.fold(env, base_node)?;
+                    let base = if let Some(m) = self.resolve_package_module_path(env, base_node)? {
+                        self.last_expr_ty = None;
+                        CtValue::Module(m)
+                    } else {
+                        self.fold(env, base_node)?
+                    };
                     let base_ty = self.last_expr_ty;
                     self.member_with_ty(env, n, base, base_ty, name)
                 } else {
@@ -1832,6 +1913,61 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// Resolves a fully-qualified package module path (`std.core.simd`) directly against workspace
+    /// packages when the root identifier (`std`) is not shadowed by `env` or file scope.
+    fn resolve_package_module_path(&self, env: &Env, mut node: NodeId) -> Result<Option<FileId>, Stop> {
+        let tree = self.tree(env.file);
+        let tokens = self.tokens(env.file);
+        let mut segs = SmallVec::<[IdentifierId; 4]>::new();
+        loop {
+            match tree.kind(node) {
+                K::Name => {
+                    let Some(tok) = tree.token(node) else { return Ok(None) };
+                    segs.push(tokens.get_identifier(tok));
+                    segs.reverse();
+                    break;
+                }
+                K::Member => {
+                    let (base, field) = tree.children2(node);
+                    let Some(tok) = tree.token(field) else { return Ok(None) };
+                    segs.push(tokens.get_identifier(tok));
+                    node = base;
+                }
+                _ => return Ok(None),
+            }
+        }
+        let root_id = segs[0];
+        if env.get(root_id).is_some() {
+            return Ok(None);
+        }
+        match lookup(&self.s.sources, &self.s.entities, env.file, root_id) {
+            Lookup::Wait(f) => return Err(self.wait_declared(f)),
+            Lookup::Found(_) | Lookup::Ambiguous(_) => return Ok(None),
+            Lookup::Missing => {}
+        }
+        let ids = self.s.stores.identifiers();
+        let Some(pkg) = self.s.sources.package_named(ids.get(root_id)) else {
+            return Ok(None);
+        };
+        if segs.len() == 1 {
+            let m = self
+                .s
+                .sources
+                .module(pkg, "module")
+                .or_else(|| self.s.sources.module(pkg, "lib"))
+                .or_else(|| self.s.sources.module(pkg, self.s.sources.package_name(pkg)));
+            return Ok(m);
+        }
+        let mut full = String::new();
+        for (i, &seg) in segs[1..].iter().enumerate() {
+            if i > 0 {
+                full.push('.');
+            }
+            full.push_str(ids.get(seg));
+        }
+        Ok(self.s.sources.module(pkg, &full))
+    }
+
     // MARK: Calls
 
     fn call(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
@@ -1846,7 +1982,12 @@ impl<'a> Folder<'a> {
             {
                 return Ok(val);
             }
-            let base = self.fold(env, base_node)?;
+            let base = if let Some(m) = self.resolve_package_module_path(env, base_node)? {
+                self.last_expr_ty = None;
+                CtValue::Module(m)
+            } else {
+                self.fold(env, base_node)?
+            };
             let recv_ty = self.last_expr_ty;
             if let CtValue::Schema(sc) = &base {
                 if let Some(v) = self.eval_schema_method(env, n, sc, method_name, &args)? {
@@ -2139,6 +2280,20 @@ impl<'a> Folder<'a> {
         if is_predicate {
             return self.trait_predicate(env, n, tr, &params, args);
         }
+        if !self.allow_infer && args.iter().any(|&a| tree.kind(a) == K::Rest) {
+            let specs: SmallVec<[(IdentifierId, TypeId, Option<NodeId>); 4]> =
+                params.iter().map(|p| (p.name, p.ty, p.default)).collect();
+            return match self.resolve_generic_slots(env, n, tr, &specs, None, args, true)? {
+                GenericSlotResult::Partial(p) => Ok(CtValue::Partial(Box::new(p))),
+                GenericSlotResult::Complete(values) => {
+                    let ty = self.s.types.intern(Type::Nominal {
+                        entity: tr,
+                        args: values.into(),
+                    });
+                    Ok(CtValue::Type(ty))
+                }
+            };
+        }
         let trait_args = self.resolve_trait_call_args(env, n, tr, &params, args)?;
         let ty = self.s.types.intern(Type::Nominal {
             entity: tr,
@@ -2308,6 +2463,361 @@ impl<'a> Folder<'a> {
         Ok(CtValue::Bool(ok))
     }
 
+    fn is_ct_hole_node(&self, file: FileId, a: NodeId) -> bool {
+        let tree = self.tree(file);
+        let tokens = self.tokens(file);
+        matches!(tree.kind(a), K::Hole | K::Wildcard)
+            || (tree.kind(a) == K::Name
+                && tree
+                    .token(a)
+                    .is_some_and(|tok| tokens.get_identifier(tok) == self.s.common.wildcard))
+    }
+
+    fn has_partial_arg(&self, file: FileId, args: &[NodeId]) -> bool {
+        let tree = self.tree(file);
+        args.iter().any(|&a| match tree.kind(a) {
+            K::Rest => true,
+            K::NamedArg => self.is_ct_hole_node(file, tree.child(a, 1)),
+            _ => self.is_ct_hole_node(file, a),
+        })
+    }
+
+    /// Resolves positional, named (`N = 3`, `T = _`), hole (`_`), rest (`..`), and defaulted
+    /// arguments for a generic compile-time constructor (`struct`, `enum`, `union`, `trait`, or
+    /// compile-time `fn`), either fresh (`prior = None`) or continuing a `CtPartial`.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_generic_slots(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        target: EntityId,
+        specs: &[(IdentifierId, TypeId, Option<NodeId>)],
+        prior: Option<&[super::value::CtPartialSlot]>,
+        args: &[NodeId],
+        allow_partial: bool,
+    ) -> Result<GenericSlotResult, Stop> {
+        use super::value::{CtPartial, CtPartialSlot};
+        let tree = self.tree(env.file);
+        let total = specs.len();
+        let mut cur_slots: SmallVec<[Option<CtValue>; 4]> = smallvec::smallvec![None; total];
+        let mut open_order: SmallVec<[usize; 4]> = SmallVec::new();
+        if let Some(ps) = prior {
+            let mut holes: SmallVec<[(u16, usize); 4]> = SmallVec::new();
+            for (i, slot) in ps.iter().enumerate() {
+                match slot {
+                    CtPartialSlot::Bound(v) => cur_slots[i] = Some(v.clone()),
+                    CtPartialSlot::Hole(ord) => holes.push((*ord, i)),
+                }
+            }
+            holes.sort_unstable_by_key(|&(ord, _)| ord);
+            open_order.extend(holes.into_iter().map(|(_, idx)| idx));
+        } else {
+            open_order.extend(0..total);
+        }
+
+        let mut new_holes: SmallVec<[Option<u16>; 4]> = smallvec::smallvec![None; total];
+        let mut next_hole_ord: u16 = 0;
+        let mut pos_cursor: usize = 0;
+        let mut seen_named = false;
+        let mut seen_rest = false;
+
+        for &a in args {
+            match tree.kind(a) {
+                K::Rest => {
+                    if !allow_partial {
+                        return self.fail(
+                            env,
+                            a,
+                            Problem::BadArguments {
+                                what: "`..` is only allowed in partial application".to_owned(),
+                            },
+                        );
+                    }
+                    if seen_rest {
+                        return self.fail(
+                            env,
+                            a,
+                            Problem::BadArguments {
+                                what: "at most one `..` rest placeholder".to_owned(),
+                            },
+                        );
+                    }
+                    seen_rest = true;
+                }
+                K::NamedArg => {
+                    seen_named = true;
+                    let (name_id, _) = self.ident(env.file, tree.child(a, 0));
+                    let val_node = tree.child(a, 1);
+                    let Some(&slot) = open_order.iter().find(|&&idx| specs[idx].0 == name_id) else {
+                        let pname = self.text(name_id).to_owned();
+                        return self.fail(
+                            env,
+                            a,
+                            Problem::BadArguments {
+                                what: format!("unknown or already-bound parameter `{pname}`"),
+                            },
+                        );
+                    };
+                    if cur_slots[slot].is_some() || new_holes[slot].is_some() {
+                        let pname = self.text(name_id).to_owned();
+                        return self.fail(
+                            env,
+                            a,
+                            Problem::BadArguments {
+                                what: format!("duplicate argument for `{pname}`"),
+                            },
+                        );
+                    }
+                    if allow_partial && self.is_ct_hole_node(env.file, val_node) {
+                        new_holes[slot] = Some(next_hole_ord);
+                        next_hole_ord += 1;
+                    } else {
+                        let v = self.fold_or_vm(env, val_node)?;
+                        cur_slots[slot] = Some(v);
+                    }
+                }
+                _ => {
+                    if seen_named {
+                        return self.fail(
+                            env,
+                            a,
+                            Problem::BadArguments {
+                                what: "positional argument after named argument".to_owned(),
+                            },
+                        );
+                    }
+                    if pos_cursor >= open_order.len() {
+                        let what = format!("at most {} argument(s), not {}", open_order.len(), args.len());
+                        return self.fail(env, n, Problem::BadArguments { what });
+                    }
+                    let slot = open_order[pos_cursor];
+                    pos_cursor += 1;
+                    if allow_partial && self.is_ct_hole_node(env.file, a) {
+                        new_holes[slot] = Some(next_hole_ord);
+                        next_hole_ord += 1;
+                    } else {
+                        let v = self.fold_or_vm(env, a)?;
+                        cur_slots[slot] = Some(v);
+                    }
+                }
+            }
+        }
+
+        if seen_rest {
+            for &slot in &open_order {
+                if cur_slots[slot].is_none() && new_holes[slot].is_none() {
+                    new_holes[slot] = Some(next_hole_ord);
+                    next_hole_ord += 1;
+                }
+            }
+        }
+
+        if next_hole_ord > 0 {
+            // Leave any unmentioned defaulted parameters as trailing holes so callers of the
+            // partial constructor can either omit them (taking their default) or override them.
+            for &slot in &open_order {
+                if cur_slots[slot].is_none() && new_holes[slot].is_none() {
+                    if specs[slot].2.is_some() {
+                        new_holes[slot] = Some(next_hole_ord);
+                        next_hole_ord += 1;
+                    } else {
+                        let pname = self.text(specs[slot].0).to_owned();
+                        return self.fail(
+                            env,
+                            n,
+                            Problem::BadArguments {
+                                what: format!("missing argument for `{pname}` (pass `_` to leave it open)"),
+                            },
+                        );
+                    }
+                }
+            }
+            let mut out_slots = Vec::with_capacity(total);
+            for i in 0..total {
+                if let Some(v) = cur_slots[i].take() {
+                    out_slots.push(CtPartialSlot::Bound(v));
+                } else if let Some(ord) = new_holes[i] {
+                    out_slots.push(CtPartialSlot::Hole(ord));
+                } else {
+                    return self.fail(
+                        env,
+                        n,
+                        Problem::BadArguments {
+                            what: format!("{} argument(s)", open_order.len()),
+                        },
+                    );
+                }
+            }
+            return Ok(GenericSlotResult::Partial(CtPartial {
+                target,
+                slots: out_slots.into_boxed_slice(),
+            }));
+        }
+
+        // Complete call: fold defaults for any remaining unbound parameters that have defaults.
+        if cur_slots.iter().any(|s| s.is_none()) {
+            let mut inner = Env::new(self.s.entities.get(target).file);
+            for (i, (pname, _, def)) in specs.iter().enumerate() {
+                if let Some(v) = &cur_slots[i] {
+                    inner.bind(*pname, v.clone());
+                } else if let Some(def_node) = *def {
+                    let v = self.fold(&inner, def_node)?;
+                    inner.bind(*pname, v.clone());
+                    cur_slots[i] = Some(v);
+                }
+            }
+        }
+        let mut values = Vec::with_capacity(total);
+        for slot in cur_slots {
+            let Some(v) = slot else {
+                let what = format!("{} argument(s), not {}", open_order.len(), args.len());
+                return self.fail(env, n, Problem::BadArguments { what });
+            };
+            values.push(v);
+        }
+        Ok(GenericSlotResult::Complete(values))
+    }
+
+    fn instantiate_nominal(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        entity: EntityId,
+        mut values: Vec<CtValue>,
+    ) -> Result<CtValue, Stop> {
+        let params: &[crate::types::header::Generic] = match self.header(entity)? {
+            Header::Record(r) => &r.params,
+            Header::Enum(e) => &e.params,
+            Header::Trait(t) => &t.params,
+            _ => &[],
+        };
+        // A `fn.trait` passed to a `$Tr: type` generic argument (e.g. `Dyn(Identified)`) is its nominal trait type
+        let type_ty = self.s.types.type_type();
+        for (p, v) in params.iter().zip(values.iter_mut()) {
+            if p.ty == type_ty
+                && let CtValue::Function(f) = *v
+                && crate::types::traits::is_trait(self.s.entities.get(f).kind)
+            {
+                *v = CtValue::Type(self.s.entities.nominal_type(f, &self.s.types));
+            }
+            // a bare generic given as a type argument is its default instance (`Option(Rect)`)
+            if p.ty == type_ty
+                && let CtValue::Type(t) = *v
+            {
+                *v = CtValue::Type(self.with_defaults(t)?);
+            }
+        }
+        // the parameters left out take their defaults, folded where the type is declared
+        if values.len() < params.len()
+            && params[values.len()..].iter().all(|p| p.default.is_some())
+        {
+            let mut inner = Env::new(self.s.entities.get(entity).file);
+            for (p, v) in params.iter().zip(&values) {
+                inner.bind(p.name, v.clone());
+            }
+            for p in &params[values.len()..] {
+                let v = self.fold(&inner, p.default.expect("a default"))?;
+                inner.bind(p.name, v.clone());
+                values.push(v);
+            }
+        }
+        if params.len() != values.len() {
+            let what = format!("{} argument(s), not {}", params.len(), values.len());
+            return self.fail(env, n, Problem::BadArguments { what });
+        }
+        // Fast path: if `(entity, values)` was already validated & interned, skip re-checking trait/`where` bounds!
+        let inst_key: Option<(EntityId, SmallVec<[CtValue; 2]>)> =
+            if let Some(caches) = self.caches.as_deref() {
+                let key: (EntityId, SmallVec<[CtValue; 2]>) =
+                    (entity, values.iter().cloned().collect());
+                if let Some(&ty) = caches.nominal_inst.get(&key) {
+                    return Ok(CtValue::Type(ty));
+                }
+                Some(key)
+            } else {
+                None
+            };
+        // Enforce generic parameter bounds (`$T: Trait` / `$T: Predicate`) and inline `where` constraints
+        // when all arguments are concrete (no open `Type::Param` / `CtValue::Param` / `Deferred`).
+        let all_concrete = values.iter().all(|v| match v {
+            CtValue::Type(t) => {
+                !matches!(
+                    self.s.types.get(*t),
+                    Type::Param { .. } | Type::Deferred | Type::Error
+                ) && !self.s.types.has_param(*t)
+            }
+            CtValue::Param { .. } => false,
+            _ => true,
+        });
+        if all_concrete
+            && params
+                .iter()
+                .any(|p| p.bound.is_some() || p.where_.is_some())
+        {
+            let decl_file = self.s.entities.get(entity).file;
+            let decl_env = Env::new(decl_file);
+            for (p, v) in params.iter().zip(&values) {
+                let Some(pred) = p.bound else { continue };
+                let CtValue::Type(arg_ty) = *v else {
+                    let what = format!(
+                        "a type satisfying `{}`",
+                        self.text(self.s.entities.get(pred).name.unwrap_or(p.name))
+                    );
+                    return self.fail(env, n, Problem::BadArguments { what });
+                };
+                let ok = if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
+                    crate::types::traits::satisfies_trait(self, decl_file, pred, arg_ty)?
+                } else {
+                    matches!(
+                        self.apply(&decl_env, n, pred, &[CtValue::Type(arg_ty)])?,
+                        CtValue::Bool(true)
+                    )
+                };
+                if !ok {
+                    let pname = self
+                        .s
+                        .entities
+                        .get(pred)
+                        .name
+                        .map(|id| self.text(id).to_string())
+                        .unwrap_or_else(|| "bound".to_string());
+                    let what = format!(
+                        "`{}` does not satisfy `{pname}`",
+                        crate::types::display::name(self.s, arg_ty)
+                    );
+                    return self.fail(env, n, Problem::BadArguments { what });
+                }
+            }
+            if params.iter().any(|p| p.where_.is_some()) {
+                let mut inner = Env::new(decl_file);
+                for (p, v) in params.iter().zip(&values) {
+                    inner.bind(p.name, v.clone());
+                }
+                for p in params {
+                    let Some(w) = p.where_ else { continue };
+                    match self.fold_where(&inner, w) {
+                        Ok(CtValue::Bool(true)) => {}
+                        Ok(CtValue::Bool(false)) => {
+                            let why = crate::types::why::why_false(self, env.file, &inner, w);
+                            let of = format!("generic argument for `{}`", self.text(p.name));
+                            return self.fail(env, n, Problem::WhereFalse { of, why });
+                        }
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let ty = self.s.types.intern(Type::Nominal {
+            entity,
+            args: values.into(),
+        });
+        if let (Some(caches), Some(key)) = (self.caches.as_deref_mut(), inst_key) {
+            caches.nominal_inst.insert(key, ty);
+        }
+        Ok(CtValue::Type(ty))
+    }
+
     fn call_callee(
         &mut self,
         env: &Env,
@@ -2323,10 +2833,59 @@ impl<'a> Folder<'a> {
                 }
                 self.builtin(env, n, &path, &values)
             }
+            CtValue::Partial(partial) => {
+                let target = partial.target;
+                let (specs, is_fn, is_trait): (SmallVec<[(IdentifierId, TypeId, Option<NodeId>); 4]>, bool, bool) =
+                    match self.header(target)? {
+                        Header::Record(r) => (r.params.iter().map(|p| (p.name, p.ty, p.default)).collect(), false, false),
+                        Header::Enum(e) => (e.params.iter().map(|p| (p.name, p.ty, p.default)).collect(), false, false),
+                        Header::Trait(t) => (t.params.iter().map(|p| (p.name, p.ty, p.default)).collect(), false, true),
+                        Header::Function(fh) => {
+                            (fh.params.iter().map(|p| (p.name, p.ty, p.default)).collect(), true, false)
+                        }
+                        _ => return self.fail(env, n, Problem::NeedsVm),
+                    };
+                match self.resolve_generic_slots(
+                    env,
+                    n,
+                    target,
+                    &specs,
+                    Some(&partial.slots),
+                    args,
+                    !self.allow_infer,
+                )? {
+                    GenericSlotResult::Partial(next) => Ok(CtValue::Partial(Box::new(next))),
+                    GenericSlotResult::Complete(values) => {
+                        if is_fn {
+                            self.apply(env, n, target, &values)
+                        } else if is_trait {
+                            let ty = self.s.types.intern(Type::Nominal {
+                                entity: target,
+                                args: values.into(),
+                            });
+                            Ok(CtValue::Type(ty))
+                        } else {
+                            self.instantiate_nominal(env, n, target, values)
+                        }
+                    }
+                }
+            }
             CtValue::Function(f) if crate::types::traits::is_trait(self.s.entities.get(f).kind) => {
                 self.fold_trait_call(env, n, f, args)
             }
-            CtValue::Function(f) => self.call_fn(env, n, f, args),
+            CtValue::Function(f) => {
+                if !self.allow_infer && self.has_partial_arg(env.file, args) {
+                    if let Header::Function(fh) = self.header(f)? {
+                        let specs: SmallVec<[(IdentifierId, TypeId, Option<NodeId>); 4]> =
+                            fh.params.iter().map(|p| (p.name, p.ty, p.default)).collect();
+                        return match self.resolve_generic_slots(env, n, f, &specs, None, args, true)? {
+                            GenericSlotResult::Partial(p) => Ok(CtValue::Partial(Box::new(p))),
+                            GenericSlotResult::Complete(values) => self.apply(env, n, f, &values),
+                        };
+                    }
+                }
+                self.call_fn(env, n, f, args)
+            }
             CtValue::Variant { ty, index } => self.call_variant(env, n, ty, &[], index, args),
             CtValue::Type(t) => match self.s.types.get(t) {
                 // a generic type applied to its arguments: `Pair(i32)` or trait call `From(Dst, Src)` / `Deref(P, .inout)`
@@ -2335,144 +2894,37 @@ impl<'a> Folder<'a> {
                     if crate::types::traits::is_trait(self.s.entities.get(entity).kind) {
                         return self.fold_trait_call(env, n, entity, args);
                     }
+                    let tree = self.tree(env.file);
+                    let use_slots = (!self.allow_infer && self.has_partial_arg(env.file, args))
+                        || args.iter().any(|&a| tree.kind(a) == K::NamedArg);
+                    if use_slots {
+                        let specs: SmallVec<[(IdentifierId, TypeId, Option<NodeId>); 4]> =
+                            match self.header(entity)? {
+                                Header::Record(r) => r.params.iter().map(|p| (p.name, p.ty, p.default)).collect(),
+                                Header::Enum(e) => e.params.iter().map(|p| (p.name, p.ty, p.default)).collect(),
+                                Header::Trait(t) => t.params.iter().map(|p| (p.name, p.ty, p.default)).collect(),
+                                _ => SmallVec::new(),
+                            };
+                        return match self.resolve_generic_slots(
+                            env,
+                            n,
+                            entity,
+                            &specs,
+                            None,
+                            args,
+                            !self.allow_infer,
+                        )? {
+                            GenericSlotResult::Partial(p) => Ok(CtValue::Partial(Box::new(p))),
+                            GenericSlotResult::Complete(values) => {
+                                self.instantiate_nominal(env, n, entity, values)
+                            }
+                        };
+                    }
                     let mut values = Vec::with_capacity(args.len());
                     for &a in args {
                         values.push(self.fold_or_vm(env, a)?);
                     }
-                    let params: &[crate::types::header::Generic] = match self.header(entity)? {
-                        Header::Record(r) => &r.params,
-                        Header::Enum(e) => &e.params,
-                        Header::Trait(t) => &t.params,
-                        _ => &[],
-                    };
-                    // A `fn.trait` passed to a `$Tr: type` generic argument (e.g. `Dyn(Identified)`) is its nominal trait type
-                    let type_ty = self.s.types.type_type();
-                    for (p, v) in params.iter().zip(values.iter_mut()) {
-                        if p.ty == type_ty
-                            && let CtValue::Function(f) = *v
-                            && crate::types::traits::is_trait(self.s.entities.get(f).kind)
-                        {
-                            *v = CtValue::Type(self.s.entities.nominal_type(f, &self.s.types));
-                        }
-                        // a bare generic given as a type argument is its default instance (`Option(Rect)`)
-                        if p.ty == type_ty
-                            && let CtValue::Type(t) = *v
-                        {
-                            *v = CtValue::Type(self.with_defaults(t)?);
-                        }
-                    }
-                    // the parameters left out take their defaults, folded where the type is declared
-                    if values.len() < params.len()
-                        && params[values.len()..].iter().all(|p| p.default.is_some())
-                    {
-                        let mut inner = Env::new(self.s.entities.get(entity).file);
-                        for (p, v) in params.iter().zip(&values) {
-                            inner.bind(p.name, v.clone());
-                        }
-                        for p in &params[values.len()..] {
-                            let v = self.fold(&inner, p.default.expect("a default"))?;
-                            inner.bind(p.name, v.clone());
-                            values.push(v);
-                        }
-                    }
-                    if params.len() != values.len() {
-                        let what = format!("{} argument(s), not {}", params.len(), values.len());
-                        return self.fail(env, n, Problem::BadArguments { what });
-                    }
-                    // Fast path: if `(entity, values)` was already validated & interned, skip re-checking trait/`where` bounds!
-                    let inst_key: Option<(EntityId, SmallVec<[CtValue; 2]>)> =
-                        if let Some(caches) = self.caches.as_deref() {
-                            let key: (EntityId, SmallVec<[CtValue; 2]>) =
-                                (entity, values.iter().cloned().collect());
-                            if let Some(&ty) = caches.nominal_inst.get(&key) {
-                                return Ok(CtValue::Type(ty));
-                            }
-                            Some(key)
-                        } else {
-                            None
-                        };
-                    // Enforce generic parameter bounds (`$T: Trait` / `$T: Predicate`) and inline `where` constraints
-                    // when all arguments are concrete (no open `Type::Param` / `CtValue::Param` / `Deferred`).
-                    let all_concrete = values.iter().all(|v| match v {
-                        CtValue::Type(t) => {
-                            !matches!(
-                                self.s.types.get(*t),
-                                Type::Param { .. } | Type::Deferred | Type::Error
-                            ) && !self.s.types.has_param(*t)
-                        }
-                        CtValue::Param { .. } => false,
-                        _ => true,
-                    });
-                    if all_concrete
-                        && params
-                            .iter()
-                            .any(|p| p.bound.is_some() || p.where_.is_some())
-                    {
-                        let decl_file = self.s.entities.get(entity).file;
-                        let decl_env = Env::new(decl_file);
-                        for (p, v) in params.iter().zip(&values) {
-                            let Some(pred) = p.bound else { continue };
-                            let CtValue::Type(arg_ty) = *v else {
-                                let what = format!(
-                                    "a type satisfying `{}`",
-                                    self.text(self.s.entities.get(pred).name.unwrap_or(p.name))
-                                );
-                                return self.fail(env, n, Problem::BadArguments { what });
-                            };
-                            let ok =
-                                if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
-                                    crate::types::traits::satisfies_trait(
-                                        self, decl_file, pred, arg_ty,
-                                    )?
-                                } else {
-                                    matches!(
-                                        self.apply(&decl_env, n, pred, &[CtValue::Type(arg_ty)])?,
-                                        CtValue::Bool(true)
-                                    )
-                                };
-                            if !ok {
-                                let pname = self
-                                    .s
-                                    .entities
-                                    .get(pred)
-                                    .name
-                                    .map(|id| self.text(id).to_string())
-                                    .unwrap_or_else(|| "bound".to_string());
-                                let what = format!(
-                                    "`{}` does not satisfy `{pname}`",
-                                    crate::types::display::name(self.s, arg_ty)
-                                );
-                                return self.fail(env, n, Problem::BadArguments { what });
-                            }
-                        }
-                        if params.iter().any(|p| p.where_.is_some()) {
-                            let mut inner = Env::new(decl_file);
-                            for (p, v) in params.iter().zip(&values) {
-                                inner.bind(p.name, v.clone());
-                            }
-                            for p in params {
-                                let Some(w) = p.where_ else { continue };
-                                match self.fold_where(&inner, w) {
-                                    Ok(CtValue::Bool(true)) => {}
-                                    Ok(CtValue::Bool(false)) => {
-                                        let why = crate::types::why::why_false(self, env.file, &inner, w);
-                                        let of = format!("generic argument for `{}`", self.text(p.name));
-                                        return self.fail(env, n, Problem::WhereFalse { of, why });
-                                    }
-                                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    let ty = self.s.types.intern(Type::Nominal {
-                        entity,
-                        args: values.into(),
-                    });
-                    if let (Some(caches), Some(key)) = (self.caches.as_deref_mut(), inst_key) {
-                        caches.nominal_inst.insert(key, ty);
-                    }
-                    Ok(CtValue::Type(ty))
+                    self.instantiate_nominal(env, n, entity, values)
                 }
                 _ => self.fail(env, n, Problem::NeedsVm),
             },

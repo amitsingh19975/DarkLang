@@ -384,6 +384,23 @@ impl Sources {
             .map(|f| *f)
     }
 
+    /// True when `package` contains a module named `prefix` or any submodule under `prefix.`
+    /// (e.g. `has_module_prefix(std, "core")` is true when `core.simd` exists, even without `core/mod.dk`).
+    pub fn has_module_prefix(&self, package: PackageId, prefix: &str) -> bool {
+        let Some(pkg) = self.packages.get(package.index()) else {
+            return false;
+        };
+        if pkg.modules.contains_key(prefix) {
+            return true;
+        }
+        pkg.modules.iter().any(|entry| {
+            let k = entry.key().as_str();
+            k.len() > prefix.len()
+                && k.starts_with(prefix)
+                && k.as_bytes()[prefix.len()] == b'.'
+        })
+    }
+
     #[inline]
     pub fn len(&self) -> usize {
         self.files.count()

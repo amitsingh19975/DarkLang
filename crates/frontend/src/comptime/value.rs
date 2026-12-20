@@ -681,6 +681,24 @@ pub enum CtCode {
     },
 }
 
+/// One parameter slot of a partially-applied compile-time generic constructor
+/// (`Vec3 :: Vec(_, 3)`, `Swap :: Pair(B = _, A = _)`, `MapFirst :: Map(i64, ..)`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum CtPartialSlot {
+    /// Parameter slot already bound to a compile-time value.
+    Bound(CtValue),
+    /// Open hole waiting to be filled by a subsequent call, ordered by `u16` hole position (0, 1, ...).
+    Hole(u16),
+}
+
+/// A partially-applied compile-time generic constructor (`struct`, `enum`, `union`, `trait`, or type-level `fn`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct CtPartial {
+    pub target: EntityId,
+    /// Per-parameter state in `target`'s parameter declaration order.
+    pub slots: Box<[CtPartialSlot]>,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CtValue {
     Int(i128),
@@ -762,6 +780,8 @@ pub enum CtValue {
     SomeFn { ty: TypeId, env: Arc<[CtValue]> },
     /// Raw storage bytes of a compile-time `union` value, carrying its nominal [`TypeId`].
     Union { ty: TypeId, bytes: Arc<[u8]> },
+    /// A partially-applied compile-time generic constructor (`Vec3 :: Vec(_, 3)`).
+    Partial(Box<CtPartial>),
 }
 
 impl CtValue {

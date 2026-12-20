@@ -571,7 +571,7 @@ impl<'a> Checker<'a> {
                     }
                     Ok(Val::Int(*i))
                 }
-                Header::Constant(CtValue::Type(_)) => {
+                Header::Constant(CtValue::Type(_) | CtValue::Partial(_)) => {
                     let ty = self.s.types.type_type();
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))

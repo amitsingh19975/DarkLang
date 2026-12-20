@@ -501,6 +501,11 @@ impl<'a> Checker<'a> {
                 Err(v) => return v,
             }
         }
+        match self.is_package_module_prefix(n) {
+            Ok(true) => return Visit::Soft,
+            Ok(false) => {}
+            Err(v) => return v,
+        }
         match self.resolve_module_path(base) {
             Ok(Some(m)) => return self.module_member(n, field, m, name),
             Err(v) => return v,
@@ -890,11 +895,19 @@ impl<'a> Checker<'a> {
 
     /// `P { x = 1, y }`: the type it names, and its fields.
     pub(super) fn struct_lit(&mut self, n: NodeId) -> Visit {
-        let ty = match self.fold_type(self.tree.child(n, 0)) {
+        let raw_ty = match self.fold_type_with_infer(self.tree.child(n, 0)) {
             Ok(ty) => ty,
             Err(v) => return v,
         };
         let inits: SmallVec<[NodeId; 4]> = self.tree.nodes(n).skip(1).collect();
+        let ty = if self.has_placeholder(raw_ty) {
+            match self.infer_struct_inits(n, raw_ty, &inits) {
+                Ok(resolved) => resolved,
+                Err(v) => return v,
+            }
+        } else {
+            raw_ty
+        };
         match self.fields(n, ty, &inits) {
             Ok(()) => Visit::Done(ty),
             Err(v) => v,

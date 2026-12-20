@@ -192,8 +192,12 @@ impl<'a> Checker<'a> {
         if matches!(self.s.entities.get(f).kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
             return Visit::Done(self.s.types.type_type());
         }
-        // a constant of function type (`ADD5 :: makeAdder(5)`) is a value to call, like a local
+        // a constant of function type (`ADD5 :: makeAdder(5)`) is a value to call, like a local;
+        // a partially-applied type constructor (`Vec3 :: Vec(_, 3)`) evaluates to `type`.
         if self.s.entities.get(f).kind == EntityKind::Constant {
+            if matches!(self.header(f), Ok(Header::Constant(CtValue::Partial(_)))) {
+                return Visit::Done(self.s.types.type_type());
+            }
             match self.value(callee) {
                 Ok(Val::Typed(ty)) => return self.call_of_type(n, callee, ty),
                 // a literal (`n :: 3`) is no function: reported below
@@ -392,10 +396,111 @@ impl<'a> Checker<'a> {
         self.overload_methods(n, CalleeDesc::Static(base, name), &methods, &args)
     }
 
-    /// Resolves a module path expression (`m` or nested `a.b`) to its target [`FileId`].
+    /// Flattens a dot-separated identifier chain (`a.b.c`) into `(root_node, [a, b, c])`.
+    fn flatten_member_path(&self, mut node: NodeId) -> Option<(NodeId, SmallVec<[IdentifierId; 4]>)> {
+        let t = self.tree;
+        let mut segs = SmallVec::<[IdentifierId; 4]>::new();
+        loop {
+            match t.kind(node) {
+                K::Name => {
+                    let tok = t.token(node)?;
+                    segs.push(self.tokens.get_identifier(tok));
+                    segs.reverse();
+                    return Some((node, segs));
+                }
+                K::Member => {
+                    let (base, field) = t.children2(node);
+                    let tok = t.token(field)?;
+                    segs.push(self.tokens.get_identifier(tok));
+                    node = base;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Resolves a fully-qualified package module path (`std.core.simd`) directly against workspace
+    /// packages when the root identifier (`std`) is not shadowed by a local or imported name.
+    fn resolve_package_module_path(&mut self, node: NodeId) -> Result<Option<FileId>, Visit> {
+        let Some((root, segs)) = self.flatten_member_path(node) else {
+            return Ok(None);
+        };
+        let root_id = segs[0];
+        if self.tree.local(root_id, root).is_some() {
+            return Ok(None);
+        }
+        match self.lookup_module(root_id) {
+            Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
+            Lookup::Found(_) | Lookup::Ambiguous(_) => return Ok(None),
+            Lookup::Missing => {}
+        }
+        let ids = self.s.stores.identifiers();
+        let Some(pkg) = self.s.sources.package_named(ids.get(root_id)) else {
+            return Ok(None);
+        };
+        if segs.len() == 1 {
+            let m = self
+                .s
+                .sources
+                .module(pkg, "module")
+                .or_else(|| self.s.sources.module(pkg, "lib"))
+                .or_else(|| self.s.sources.module(pkg, self.s.sources.package_name(pkg)));
+            return Ok(m);
+        }
+        let mut full = String::new();
+        for (i, &seg) in segs[1..].iter().enumerate() {
+            if i > 0 {
+                full.push('.');
+            }
+            full.push_str(ids.get(seg));
+        }
+        Ok(self.s.sources.module(pkg, &full))
+    }
+
+    /// True when `node` (`std.core` or `std.core.simd`) is an intermediate module/directory prefix
+    /// inside an outer `K::Member` (`std.core.simd.zeroVec`).
+    pub(super) fn is_package_module_prefix(&mut self, node: NodeId) -> Result<bool, Visit> {
+        let Some(parent) = self.parent(node) else {
+            return Ok(false);
+        };
+        let t = self.tree;
+        if t.kind(parent) != K::Member || t.child(parent, 0) != node {
+            return Ok(false);
+        }
+        let Some((root, segs)) = self.flatten_member_path(node) else {
+            return Ok(false);
+        };
+        let root_id = segs[0];
+        if t.local(root_id, root).is_some() {
+            return Ok(false);
+        }
+        match self.lookup_module(root_id) {
+            Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
+            Lookup::Found(_) | Lookup::Ambiguous(_) => return Ok(false),
+            Lookup::Missing => {}
+        }
+        let ids = self.s.stores.identifiers();
+        let Some(pkg) = self.s.sources.package_named(ids.get(root_id)) else {
+            return Ok(false);
+        };
+        if segs.len() == 1 {
+            return Ok(true);
+        }
+        let mut prefix = String::new();
+        for (i, &seg) in segs[1..].iter().enumerate() {
+            if i > 0 {
+                prefix.push('.');
+            }
+            prefix.push_str(ids.get(seg));
+        }
+        Ok(self.s.sources.has_module_prefix(pkg, &prefix))
+    }
+
+    /// Resolves a module path expression (`m`, nested `a.b`, or full package path `std.core.simd`)
+    /// to its target [`FileId`].
     pub(super) fn resolve_module_path(&mut self, node: NodeId) -> Result<Option<FileId>, Visit> {
         let t = self.tree;
-        match t.kind(node) {
+        let direct = match t.kind(node) {
             K::Name => {
                 let Some(tok) = t.token(node) else { return Ok(None) };
                 let id = self.tokens.get_identifier(tok);
@@ -414,7 +519,7 @@ impl<'a> Checker<'a> {
             K::Member => {
                 let (base, field) = t.children2(node);
                 let Some(parent_mod) = self.resolve_module_path(base)? else {
-                    return Ok(None);
+                    return self.resolve_package_module_path(node);
                 };
                 let Some(at) = t.token(field) else { return Ok(None) };
                 let name = self.tokens.get_identifier(at);
@@ -428,7 +533,11 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => Ok(None),
+        }?;
+        if direct.is_some() {
+            return Ok(direct);
         }
+        self.resolve_package_module_path(node)
     }
 
     /// `m.f(a, b)`: calls a function, overloaded function set, type constructor, or trait exported by module `m`.
