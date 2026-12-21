@@ -887,7 +887,7 @@ impl<'a> Folder<'a> {
                     )
                 });
                 if let Some(tok) = op_tok
-                    && self.tokens(env.file).get_token_text(tok).as_ref() == ".*"
+                    && self.tokens(env.file).get_identifier(tok) == self.s.common.dot_star
                 {
                     let inner = self.fold(env, base_node)?;
                     if let CtValue::Ptr(crate::comptime::value::CtPtr::Value(v)) = inner {
@@ -4587,12 +4587,6 @@ impl<'a> Folder<'a> {
         {
             return Ok(None);
         }
-        // Keep core's tiny 1-line bootstrap type primitives (`SInt`, `UInt`, `Float`, `Mask`, `Integer`, `Signed`,
-        // `Unsigned`, `Base`, `Floating`, `MaskType`, `intSpec`, `floatSpec`, `maskLanes`, `maskScalable`) on the
-        // zero-lowering bootstrap path so core headers check in ~0.14s without bootstrap cycles.
-        if self.is_bootstrap_type_fn(f, h) {
-            return Ok(None);
-        }
         let type_ty = self.s.types.type_type();
         let has_run_param = h
             .params
@@ -4602,10 +4596,13 @@ impl<'a> Folder<'a> {
             .params
             .iter()
             .any(|p| matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty);
-        // Keep core's zero-runtime-arg `$T: type` predicates (e.g. `LosslessFloat($Src: type, $Dst: type)`)
-        // on the non-monomorphizing path so core headers never cycle on lowering during bootstrap.
+        // Keep `core`'s type constructors (`SInt`, `UInt`, `Float`, `Mask`, ...) and type
+        // predicates/queries (`Signed`, `Unsigned`, `Base`, `Integer`, `LosslessFloat`, ...)
+        // on the zero-lowering bootstrap path structurally, with no hardcoded name list.
         let in_core = self.s.workspace.core == Some(self.s.sources.get(fn_entity.file).package);
-        if in_core && !has_run_param && has_type_param {
+        let takes_or_returns_type =
+            h.result == Some(type_ty) || h.params.iter().any(|p| p.ty == type_ty);
+        if in_core && ((h.body.is_some() && takes_or_returns_type) || (!has_run_param && has_type_param)) {
             return Ok(None);
         }
         if ext_args.iter().any(|a| match a {
@@ -5148,52 +5145,6 @@ impl<'a> Folder<'a> {
         Ok(Some(CtValue::Bool(summary.flags.contains(flag))))
     }
 
-    /// Tiny bootstrap fast path for `core`'s primitive 1-line type constructors and queries (`SInt`, `UInt`, `Float`,
-    /// `Mask`, `Integer`, `Signed`, `Unsigned`, `Base`, `Floating`, `MaskType`, `intSpec`, `floatSpec`, `maskLanes`,
-    /// `maskScalable`) so `core` headers fold with zero bootstrap cycles and zero lowering overhead.
-    fn is_bootstrap_type_fn(&self, f: EntityId, h: &crate::types::header::FnHeader) -> bool {
-        if h.body.is_none() {
-            return false;
-        }
-        let ent = self.s.entities.get(f);
-        let pkg = self.s.sources.get(ent.file).package;
-        if self.s.workspace.core != Some(pkg) {
-            return false;
-        }
-        let Some(name_id) = ent.name else {
-            return false;
-        };
-        matches!(
-            self.text(name_id),
-            "SInt"
-                | "UInt"
-                | "Float"
-                | "Mask"
-                | "Integer"
-                | "Signed"
-                | "Unsigned"
-                | "Base"
-                | "Floating"
-                | "MaskType"
-                | "SimdType"
-                | "ScalableSimd"
-                | "FixedSimd"
-                | "SimdMaskType"
-                | "FixedMask"
-                | "NonZero"
-                | "isIndexInt"
-                | "defaultIntType"
-                | "sizeOf"
-                | "alignOf"
-                | "isZst"
-                | "isCopy"
-                | "needsDrop"
-                | "ZeroValid"
-                | "NoPadding"
-                | "AllBitPatternsValid"
-        )
-    }
-
     /// Whether `ty` is a concrete runtime-representable type that can be marshaled across the DIL VM boundary.
     fn is_vm_runtime_type(&mut self, root: TypeId) -> Result<bool, Stop> {
         // Zero-allocation fast path for primitive/leaf types (the common case for params and returns).
@@ -5729,7 +5680,10 @@ impl<'a> Folder<'a> {
     pub(crate) fn alternatives(&self, file: FileId, n: NodeId) -> Option<SmallVec<[NodeId; 4]>> {
         let tree = self.tree(file);
         let or = |n: NodeId| {
-            tree.kind(n) == K::Binary && tree.token(n).is_some_and(|at| self.tokens(file).get_token_text(at) == "|")
+            tree.kind(n) == K::Binary
+                && tree
+                    .token(n)
+                    .is_some_and(|at| self.tokens(file).get_identifier(at) == self.s.common.pipe)
         };
         if !or(n) {
             return None;
@@ -6395,110 +6349,110 @@ impl<'a> Folder<'a> {
             self.last_expr_ty = Some(res_ty);
             return Ok(val);
         }
-        let op = self.tokens(env.file).get_token_text(tok);
-        let (v, res_ty) = match (op.as_ref(), a, b) {
-            ("==", a, b) => (CtValue::Bool(a == b), bool_ty()),
-            ("!=", a, b) => (CtValue::Bool(a != b), bool_ty()),
-            (op, CtValue::Int(a), CtValue::Int(b)) => {
-                let is_u128 = |ty: Option<TypeId>| {
-                    ty.is_some_and(|t| {
-                        matches!(
-                            self.s.types.get(t),
-                            Type::Int {
-                                bits: 128,
-                                lanes: 1,
-                                signed: false,
-                                scalable: false
-                            }
-                        )
-                    })
-                };
-                let unsigned_128 = is_u128(a_ty) || is_u128(b_ty);
-                let arith = match op {
-                    "+" if unsigned_128 => {
-                        Some((a as u128).checked_add(b as u128).map(|v| v as i128))
-                    }
-                    "-" if unsigned_128 => {
-                        Some((a as u128).checked_sub(b as u128).map(|v| v as i128))
-                    }
-                    "*" if unsigned_128 => {
-                        Some((a as u128).checked_mul(b as u128).map(|v| v as i128))
-                    }
-                    "/" if unsigned_128 => {
-                        Some((a as u128).checked_div(b as u128).map(|v| v as i128))
-                    }
-                    "%" if unsigned_128 => {
-                        Some((a as u128).checked_rem(b as u128).map(|v| v as i128))
-                    }
-                    "+" => Some(a.checked_add(b)),
-                    "-" => Some(a.checked_sub(b)),
-                    "*" => Some(a.checked_mul(b)),
-                    "/" => Some(a.checked_div(b)),
-                    "%" => Some(a.checked_rem(b)),
-                    "&" => Some(Some(a & b)),
-                    "|" => Some(Some(a | b)),
-                    "^" => Some(Some(a ^ b)),
-                    "<<" => Some(u32::try_from(b).ok().and_then(|s| {
-                        if unsigned_128 {
-                            (a as u128).checked_shl(s).map(|v| v as i128)
-                        } else {
-                            a.checked_shl(s)
+        let c = &self.s.common;
+        let (v, res_ty) = if op_id == c.eq_eq {
+            (CtValue::Bool(a == b), bool_ty())
+        } else if op_id == c.not_eq {
+            (CtValue::Bool(a != b), bool_ty())
+        } else if let (CtValue::Int(a), CtValue::Int(b)) = (a, b) {
+            let is_u128 = |ty: Option<TypeId>| {
+                ty.is_some_and(|t| {
+                    matches!(
+                        self.s.types.get(t),
+                        Type::Int {
+                            bits: 128,
+                            lanes: 1,
+                            signed: false,
+                            scalable: false
                         }
-                    })),
-                    ">>" => Some(u32::try_from(b).ok().and_then(|s| {
-                        if unsigned_128 {
-                            (a as u128).checked_shr(s).map(|v| v as i128)
-                        } else {
-                            a.checked_shr(s)
-                        }
-                    })),
-                    _ => None,
-                };
-                match (arith, op) {
-                    (Some(Some(v)), _) => (CtValue::Int(v), a_ty.or(b_ty)),
-                    (Some(None), _) => {
-                        return self.bad(
-                            env,
-                            n,
-                            "a result that fits in 128 bits (or a divisor that isn't 0)",
-                        );
+                    )
+                })
+            };
+            let unsigned_128 = is_u128(a_ty) || is_u128(b_ty);
+            let arith = if op_id == c.plus {
+                Some(if unsigned_128 {
+                    (a as u128).checked_add(b as u128).map(|v| v as i128)
+                } else {
+                    a.checked_add(b)
+                })
+            } else if op_id == c.minus {
+                Some(if unsigned_128 {
+                    (a as u128).checked_sub(b as u128).map(|v| v as i128)
+                } else {
+                    a.checked_sub(b)
+                })
+            } else if op_id == c.star {
+                Some(if unsigned_128 {
+                    (a as u128).checked_mul(b as u128).map(|v| v as i128)
+                } else {
+                    a.checked_mul(b)
+                })
+            } else if op_id == c.slash {
+                Some(if unsigned_128 {
+                    (a as u128).checked_div(b as u128).map(|v| v as i128)
+                } else {
+                    a.checked_div(b)
+                })
+            } else if op_id == c.percent {
+                Some(if unsigned_128 {
+                    (a as u128).checked_rem(b as u128).map(|v| v as i128)
+                } else {
+                    a.checked_rem(b)
+                })
+            } else if op_id == c.amp {
+                Some(Some(a & b))
+            } else if op_id == c.pipe {
+                Some(Some(a | b))
+            } else if op_id == c.caret {
+                Some(Some(a ^ b))
+            } else if op_id == c.shl {
+                Some(u32::try_from(b).ok().and_then(|s| {
+                    if unsigned_128 {
+                        (a as u128).checked_shl(s).map(|v| v as i128)
+                    } else {
+                        a.checked_shl(s)
                     }
-                    (None, "<") => (
-                        CtValue::Bool(if unsigned_128 {
-                            (a as u128) < (b as u128)
-                        } else {
-                            a < b
-                        }),
-                        bool_ty(),
-                    ),
-                    (None, "<=") => (
-                        CtValue::Bool(if unsigned_128 {
-                            (a as u128) <= (b as u128)
-                        } else {
-                            a <= b
-                        }),
-                        bool_ty(),
-                    ),
-                    (None, ">") => (
-                        CtValue::Bool(if unsigned_128 {
-                            (a as u128) > (b as u128)
-                        } else {
-                            a > b
-                        }),
-                        bool_ty(),
-                    ),
-                    (None, ">=") => (
-                        CtValue::Bool(if unsigned_128 {
-                            (a as u128) >= (b as u128)
-                        } else {
-                            a >= b
-                        }),
-                        bool_ty(),
-                    ),
-                    _ => return self.fail(env, n, Problem::NeedsVm),
+                }))
+            } else if op_id == c.shr {
+                Some(u32::try_from(b).ok().and_then(|s| {
+                    if unsigned_128 {
+                        (a as u128).checked_shr(s).map(|v| v as i128)
+                    } else {
+                        a.checked_shr(s)
+                    }
+                }))
+            } else {
+                None
+            };
+            match arith {
+                Some(Some(v)) => (CtValue::Int(v), a_ty.or(b_ty)),
+                Some(None) => {
+                    return self.bad(
+                        env,
+                        n,
+                        "a result that fits in 128 bits (or a divisor that isn't 0)",
+                    );
                 }
+                None if op_id == c.lt => (
+                    CtValue::Bool(if unsigned_128 { (a as u128) < (b as u128) } else { a < b }),
+                    bool_ty(),
+                ),
+                None if op_id == c.le => (
+                    CtValue::Bool(if unsigned_128 { (a as u128) <= (b as u128) } else { a <= b }),
+                    bool_ty(),
+                ),
+                None if op_id == c.gt => (
+                    CtValue::Bool(if unsigned_128 { (a as u128) > (b as u128) } else { a > b }),
+                    bool_ty(),
+                ),
+                None if op_id == c.ge => (
+                    CtValue::Bool(if unsigned_128 { (a as u128) >= (b as u128) } else { a >= b }),
+                    bool_ty(),
+                ),
+                None => return self.fail(env, n, Problem::NeedsVm),
             }
-            _ => return self.fail(env, n, Problem::NeedsVm),
+        } else {
+            return self.fail(env, n, Problem::NeedsVm);
         };
         self.last_expr_ty = res_ty;
         Ok(v)
@@ -6965,11 +6919,12 @@ impl<'a> Folder<'a> {
             self.last_expr_ty = Some(res_ty);
             return Ok(val);
         }
-        let out = match (op.as_ref(), v) {
-            ("!", CtValue::Bool(b)) => CtValue::Bool(!b),
-            ("-", CtValue::Int(i)) => CtValue::Int(-i),
-            ("-", CtValue::Float(bits)) => CtValue::float(-f64::from_bits(bits)),
-            ("~", CtValue::Int(i)) => CtValue::Int(!i),
+        let c = &self.s.common;
+        let out = match v {
+            CtValue::Bool(b) if op_id == c.bang => CtValue::Bool(!b),
+            CtValue::Int(i) if op_id == c.minus => CtValue::Int(-i),
+            CtValue::Float(bits) if op_id == c.minus => CtValue::float(-f64::from_bits(bits)),
+            CtValue::Int(i) if op_id == c.tilde => CtValue::Int(!i),
             _ => return self.fail(env, n, Problem::NeedsVm),
         };
         self.last_expr_ty = op_ty;
