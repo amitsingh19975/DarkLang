@@ -1,12 +1,16 @@
 //! Native OS Window `Renderer` backend for `ui.dk` powered by `std.window` + `std.gfx`.
 //!
-//! Renders the exact same reactive `UiTree` as `TuiRenderer` and `PpmRenderer` using:
-//! - `std.gfx.Canvas` -> `DisplayList` (rounded cards, soft shadows, linear gradients, borders, text)
-//! - `std.gfx.SoftwareRenderer` (linear premultiplied HDR framebuffer + 4-wide SIMD scanlines)
-//! - `std.window.Window` (native macOS AppKit / Linux X11 / Windows Win32 presentation & input events)
+//! Exercises the full `std.gfx` stack end-to-end on the exact same reactive `UiTree`:
+//! - `std.gfx.layout.LayoutTree` + `Measurer` (pixel-exact Flexbox layout with real text measurement)
+//! - `std.gfx.text.BitmapTextBackend` + `GlyphAtlas`
+//! - `std.gfx.Canvas` -> `DisplayList` (rounded cards, soft shadows, Oklab linear gradients, borders, clips)
+//! - `std.gfx.SoftwareRenderer` -> `std.window.Window`
 
 use std.core.base
+use std.core.geom.{ Insets }
 use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
 gfx :: use std.gfx
 use std.io.{ println }
 use std.time.{ Duration, Instant }
@@ -24,6 +28,8 @@ use .ui.{
 
 @private(file)
 GfxRect :: gfx.Rect
+@private(file)
+GfxSize :: gfx.Size
 @private(file)
 GfxColor :: gfx.Color
 @private(file)
@@ -48,17 +54,14 @@ BitmapTextBackend :: gfx.BitmapTextBackend
 GlyphAtlas :: gfx.GlyphAtlas
 @private(file)
 TextLayoutOptions :: gfx.TextLayoutOptions
+@private(file)
+LayoutTree :: gfx.LayoutTree
+@private(file)
+LayoutStyle :: gfx.LayoutStyle
+@private(file)
+NodeId :: gfx.NodeId
 
-// MARK: Palette & Coordinate Scaling
-
-@private(file)
-CELL_W :: 11.5f32
-@private(file)
-CELL_H :: 24.0f32
-@private(file)
-MARGIN_X :: 22.0f32
-@private(file)
-MARGIN_Y :: 24.0f32
+// MARK: Theme Palette
 
 @private(file)
 BG_HEX :: 0x0F131Fu32
@@ -87,19 +90,63 @@ toGfxColor :: fn(c: Color) -> GfxColor = match c {
     .brightWhite => GfxColor.white(),
 }
 
+// MARK: Real Pixel Text Measurer for `std.gfx.layout.LayoutTree`
+
+/// Measures `UiTree` leaf nodes (`.text`, `.badge`, `.progress`, `.divider`) in real pixels
+/// via `BitmapTextBackend` so `std.gfx.layout.LayoutTree` computes exact Flexbox geometry.
 @private(file)
-toPixelRect :: fn(r: Rect) -> GfxRect = GfxRect.new(
-    MARGIN_X + r.x * CELL_W,
-    MARGIN_Y + r.y * CELL_H,
-    (r.w * CELL_W).max(0.0),
-    (r.h * CELL_H).max(0.0),
-)
+UiTextMeasurer :: struct {
+    treePtr: Ptr(UiTree),
+    textBackend: BitmapTextBackend,
+}
 
-// MARK: WindowRenderer (Implements `ui.Renderer`)
+extend UiTextMeasurer: gfx.Measurer {
+    measure :: fn(inout self, node: NodeId, available: GfxSize) -> GfxSize {
+        idx := node.index()
+        kind := unsafe { self.treePtr.*.nodes[idx].kind }
+        return match kind {
+            .text => {
+                bold := unsafe { self.treePtr.*.nodes[idx].style.bold }
+                sz := if bold { 13.0f32 } else { 12.5f32 }
+                st := GfxTextStyle.{ size = sz, color = GfxColor.white() }
+                layout := self.textBackend.layoutText(
+                    unsafe { self.treePtr.*.nodes[idx].label.view() },
+                    st,
+                    TextLayoutOptions.singleLine(),
+                )
+                GfxSize.new(layout.bounds.w.min(available.w) + 4.0, layout.bounds.h.max(20.0))
+            },
+            .badge => {
+                tagLayout := self.textBackend.layoutText(
+                    unsafe { self.treePtr.*.nodes[idx].label.view() },
+                    GfxTextStyle.{ size = 12.0, color = GfxColor.white() },
+                    TextLayoutOptions.singleLine(),
+                )
+                pillW := tagLayout.bounds.w + 14.0
+                secW := 0.0f32
+                if unsafe { self.treePtr.*.nodes[idx].secondary.len() } > 0usize {
+                    msgLayout := self.textBackend.layoutText(
+                        unsafe { self.treePtr.*.nodes[idx].secondary.view() },
+                        GfxTextStyle.{ size = 12.5, color = GfxColor.white() },
+                        TextLayoutOptions.singleLine(),
+                    )
+                    secW = 10.0 + msgLayout.bounds.w
+                }
+                GfxSize.new((pillW + secW + 4.0).min(available.w), 24.0)
+            },
+            .progress => GfxSize.new(available.w.min(260.0), 24.0),
+            .divider => GfxSize.new(available.w, 22.0),
+            _ => GfxSize.zero(),
+        }
+    }
+}
 
-/// `ui.Renderer` backend that translates a laid-out `UiTree` into a `std.gfx.DisplayList`.
+// MARK: WindowRenderer (UiTree -> std.gfx.layout -> std.gfx.Canvas)
+
+/// `ui.Renderer` backend that lays out `UiTree` via `std.gfx.layout.LayoutTree` and emits a `DisplayList`.
 WindowRenderer :: struct {
     textBackend: BitmapTextBackend,
+    layoutTree: LayoutTree,
     lastList: gfx.DisplayList,
 }
 
@@ -107,20 +154,85 @@ extend WindowRenderer {
     /// Creates a new [`WindowRenderer`].
     new :: fn() -> Self = .{
         textBackend = BitmapTextBackend.new(),
+        layoutTree = LayoutTree.new(),
         lastList = gfx.DisplayList.new(),
     }
 
-    /// Emits `UiNode` subtree at `idx` into `canvas` using `std.gfx` primitives.
+    /// Recursively populates `self.layoutTree` from `tree` with pixel `LayoutStyle`s.
     @private(file)
-    emitNode :: fn(inout self, in tree: UiTree, idx: usize, canvas: inout Canvas) {
-        px := toPixelRect(tree.nodes[idx].rect)
+    buildLayoutNodes :: fn(
+        inout self,
+        in tree: UiTree,
+        idx: usize,
+        parent: Option(NodeId),
+        isRoot: bool,
+    ) -> NodeId {
+        kind := tree.nodes[idx].kind
+        gapPx := tree.nodes[idx].gap * 12.0
+        padPx := tree.nodes[idx].pad * 12.0
+        fl := tree.nodes[idx].flex
+
+        style := LayoutStyle.default()
+        hasMeasure := false
+
+        match kind {
+            .vstack => {
+                style = LayoutStyle.column(gap = gapPx.max(12.0), padding = Insets.all(padPx))
+                style.flexGrow = fl
+                if isRoot {
+                    style.padding = Insets.all(20.0)
+                }
+            },
+            .hstack => {
+                style = LayoutStyle.row(gap = gapPx.max(14.0), padding = Insets.all(padPx))
+                style.alignItems = .center
+                style.flexGrow = fl
+            },
+            .panel => {
+                style = LayoutStyle.column(
+                    gap = 6.0,
+                    padding = Insets.{ top = 22.0, right = 16.0, bottom = 14.0, left = 16.0 },
+                )
+                style.flexGrow = fl
+            },
+            .spacer => {
+                style.flexGrow = if fl > 0.0 { fl } else { 1.0 }
+                style.flexShrink = 1.0
+            },
+            .divider => {
+                style.height = .px(22.0)
+                style.flexShrink = 0.0
+            },
+            .progress => {
+                style.height = .px(24.0)
+                style.flexShrink = 0.0
+            },
+            .text | .badge => {
+                style.flexShrink = 1.0
+                hasMeasure = true
+            },
+        }
+
+        id := self.layoutTree.addNode(parent, style, hasMeasure = hasMeasure)
+
+        cur := tree.nodes[idx].firstChild
+        while cur is .some(c) {
+            _ = self.buildLayoutNodes(tree, c, .some(id), false)
+            cur = tree.nodes[c].nextSibling
+        }
+        return id
+    }
+
+    /// Emits `UiNode` subtree at `idx` into `canvas` using exact pixel rects from `self.layoutTree`.
+    @private(file)
+    emitNode :: fn(inout self, in tree: UiTree, idx: usize, nodeId: NodeId, canvas: inout Canvas) {
+        px := self.layoutTree.rectOf(nodeId)
 
         match tree.nodes[idx].kind {
             .vstack | .hstack | .spacer => {},
             .panel => {
                 accent := toGfxColor(tree.nodes[idx].accent)
                 rad := CornerRadius.all(10.0)
-                // Soft drop shadow + rounded card + accent border
                 canvas.drawShadow(px, rad, Shadow.{
                     offset = f32x2.new(0.0, 5.0),
                     blur = 12.0,
@@ -137,7 +249,6 @@ extend WindowRenderer {
                         titleStyle,
                         TextLayoutOptions.singleLine(),
                     )
-                    // Header pill background
                     pill := GfxRect.new(px.x + 12.0, px.y - 9.0, titleLayout.bounds.w + 16.0, 20.0)
                     canvas.fillRoundedRect(pill, CornerRadius.all(6.0), Paint.color(GfxColor.hex(BG_HEX)))
                     canvas.drawText(titleLayout, f32x2.new(pill.x + 8.0, pill.y + 3.0))
@@ -157,7 +268,9 @@ extend WindowRenderer {
                     st,
                     TextLayoutOptions.singleLine(),
                 )
-                canvas.drawText(layout, f32x2.new(px.x + 4.0, px.y + 3.0))
+                canvas.pushClip(px, CornerRadius.zero())
+                canvas.drawText(layout, f32x2.new(px.x, px.y + (px.h - layout.bounds.h).max(0.0) * 0.5))
+                canvas.popClip()
             },
             .badge => {
                 accent := toGfxColor(tree.nodes[idx].accent)
@@ -168,7 +281,8 @@ extend WindowRenderer {
                     TextLayoutOptions.singleLine(),
                 )
                 pillW := tagLayout.bounds.w + 14.0
-                pillRect := GfxRect.new(px.x + 4.0, px.y + 2.0, pillW, 20.0)
+                pillRect := GfxRect.new(px.x, px.y + 2.0, pillW, 20.0)
+                canvas.pushClip(px, CornerRadius.zero())
                 canvas.fillRoundedRect(pillRect, CornerRadius.all(5.0), Paint.color(accent))
                 canvas.drawText(tagLayout, f32x2.new(pillRect.x + 7.0, pillRect.y + 3.0))
 
@@ -181,26 +295,27 @@ extend WindowRenderer {
                     )
                     canvas.drawText(msgLayout, f32x2.new(pillRect.maxX() + 10.0, px.y + 4.0))
                 }
+                canvas.popClip()
             },
             .progress => {
                 accent := toGfxColor(tree.nodes[idx].accent)
                 ratio := tree.nodes[idx].ratio
-                lblStyle := GfxTextStyle.{ size = 13.0, color = GfxColor.hex(0xE8ECF8u32) }
+                lblStyle := GfxTextStyle.{ size = 12.5, color = GfxColor.hex(0xE8ECF8u32) }
                 lblLayout := self.textBackend.layoutText(
                     tree.nodes[idx].label.view(),
                     lblStyle,
                     TextLayoutOptions.singleLine(),
                 )
-                canvas.drawText(lblLayout, f32x2.new(px.x + 4.0, px.y + 4.0))
+                canvas.drawText(lblLayout, f32x2.new(px.x, px.y + 4.0))
 
-                trackX := px.x + 56.0
-                trackW := (px.w - 118.0).max(40.0)
-                trackRect := GfxRect.new(trackX, px.y + 5.0, trackW, 12.0)
+                trackX := px.x + 52.0
+                trackW := (px.w - 110.0).max(40.0)
+                trackRect := GfxRect.new(trackX, px.y + 6.0, trackW, 12.0)
                 canvas.fillRoundedRect(trackRect, CornerRadius.all(6.0), Paint.color(GfxColor.hex(TRACK_BG_HEX)))
 
                 fillW := (trackW * ratio.clamp(0.0, 1.0)).max(0.0)
                 if fillW > 1.0 {
-                    fillRect := GfxRect.new(trackX, px.y + 5.0, fillW, 12.0)
+                    fillRect := GfxRect.new(trackX, px.y + 6.0, fillW, 12.0)
                     grad := LinearGradient.new(
                         fillRect.origin(),
                         f32x2.new(fillRect.maxX(), fillRect.y),
@@ -215,7 +330,7 @@ extend WindowRenderer {
                 pctStr := f"{pct}%"
                 pctLayout := self.textBackend.layoutText(
                     pctStr.view(),
-                    GfxTextStyle.{ size = 13.0, color = accent },
+                    GfxTextStyle.{ size = 12.5, color = accent },
                     TextLayoutOptions.singleLine(),
                 )
                 canvas.drawText(pctLayout, f32x2.new(trackRect.maxX() + 10.0, px.y + 4.0))
@@ -227,7 +342,7 @@ extend WindowRenderer {
                 if tree.nodes[idx].label.len() > 0usize {
                     lbl := self.textBackend.layoutText(
                         tree.nodes[idx].label.view(),
-                        GfxTextStyle.{ size = 12.5, color = GfxColor.hex(DIM_TEXT_HEX) },
+                        GfxTextStyle.{ size = 12.0, color = GfxColor.hex(DIM_TEXT_HEX) },
                         TextLayoutOptions.singleLine(),
                     )
                     badge := GfxRect.new(px.x + 14.0, midY - 9.0, lbl.bounds.w + 14.0, 18.0)
@@ -243,7 +358,7 @@ extend WindowRenderer {
         }
         cur := tree.nodes[idx].firstChild
         while cur is .some(c) {
-            self.emitNode(tree, c, &canvas)
+            self.emitNode(tree, c, NodeId.{ raw = c.to(u32) }, &canvas)
             cur = tree.nodes[c].nextSibling
         }
         if isPanel {
@@ -253,10 +368,19 @@ extend WindowRenderer {
 }
 
 extend WindowRenderer: Renderer {
-    render :: fn(inout self, in tree: UiTree, _viewport: Rect) {
+    render :: fn(inout self, in tree: UiTree, viewport: Rect) {
         canvas := Canvas.new()
         if tree.root is .some(r) {
-            self.emitNode(tree, r, &canvas)
+            // Compute exact pixel Flexbox layout via `std.gfx.layout.LayoutTree`.
+            self.layoutTree.clear()
+            rootId := self.buildLayoutNodes(tree, r, .none, true)
+            measurer := UiTextMeasurer.{
+                treePtr = Ptr.of(tree),
+                textBackend = BitmapTextBackend.new(),
+            }
+            vp := GfxRect.new(viewport.x, viewport.y, viewport.w, viewport.h)
+            self.layoutTree.compute(rootId, vp, &measurer)
+            self.emitNode(tree, r, rootId, &canvas)
         }
         self.lastList = canvas.finish()
     }
@@ -282,7 +406,7 @@ runWindow :: fn(
     win := match Window.open(WindowConfig.{
         title = "Dark UI — std.window + std.gfx",
         width = 980u32,
-        height = 460u32,
+        height = 420u32,
     }) {
         .ok(w) => w,
         .err(_) => {
@@ -336,9 +460,7 @@ runWindow :: fn(
         }
 
         if needRender || session.isDirty() {
-            cols := ((win.width().to(f32) - MARGIN_X * 2.0) / CELL_W).max(40.0)
-            rows := ((win.height().to(f32) - MARGIN_Y * 2.0) / CELL_H).max(12.0)
-            vp := Rect.new(0.0, 0.0, cols, rows)
+            vp := Rect.new(0.0, 0.0, win.width().to(f32), win.height().to(f32))
             composeAndRender(&session, &renderer, vp) {
                 buildUi(state)
             }
