@@ -565,6 +565,7 @@ dependencies = [
  "dark-lang-diagnostics",
  "dark-lang-features",
  "dark-lang-isa",
+ "dark-lang-jit-asm",
  "dashmap",
  "expect-test",
  "insta",
@@ -654,6 +655,13 @@ version = "0.1.0"
 dependencies = [
  "miniz_oxide",
  "smallvec",
+]
+
+[[package]]
+name = "dark-lang-jit-asm"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

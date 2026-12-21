@@ -1,0 +1,237 @@
+//! Multi-backend native machine-code emitter (`dark-lang-jit-asm`).
+//!
+//! Provides a lightweight [`MacroAsm`] interface and cross-OS [`ExecMem`] allocator for
+//! emitting baseline JIT functions directly from flat register bytecode in ~2–5 µs with zero
+//! LLVM/MLIR overhead.
+//!
+//! Supported backends (all compiled on every host so encodings can be cross-tested):
+//! - [`aarch64::AArch64Backend`] — AArch64 (macOS Apple Silicon, Linux ARM64)
+//! - [`x86_64::X86_64Backend`] — x86-64 System V ABI (Linux, macOS x64)
+//! - [`riscv64::RiscV64Backend`] — RISC-V 64-bit (`RV64IMFD`, Linux)
+
+pub mod aarch64;
+pub mod exec_mem;
+pub mod riscv64;
+pub mod x86_64;
+
+pub use exec_mem::{ExecMem, safe_stack_depth};
+
+/// Uniform C-ABI entry signature for every JITted register-bytecode function:
+///
+/// - `regs`: base pointer to the current frame's `[i64; slots]` register file
+/// - `limit`: end pointer of the `regs` buffer (for recursion bounds checks)
+/// - `depth`: remaining native recursion depth budget
+/// - `bail`: pointer to a `u8` flag set to `1` if the function bails out (e.g. stack/depth limit)
+///
+/// Returns the raw 64-bit scalar result (`i64` or `f64::to_bits() as i64`).
+pub type JitEntry =
+    extern "C" fn(regs: *mut i64, limit: *const i64, depth: usize, bail: *mut u8) -> i64;
+
+/// Integer comparison predicate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cond {
+    Eq,
+    Ne,
+    Slt,
+    Sle,
+    Sgt,
+    Sge,
+    Ult,
+    Ule,
+    Ugt,
+    Uge,
+}
+
+impl Cond {
+    /// Logical negation of this comparison predicate.
+    #[inline(always)]
+    pub const fn invert(self) -> Self {
+        match self {
+            Cond::Eq => Cond::Ne,
+            Cond::Ne => Cond::Eq,
+            Cond::Slt => Cond::Sge,
+            Cond::Sle => Cond::Sgt,
+            Cond::Sgt => Cond::Sle,
+            Cond::Sge => Cond::Slt,
+            Cond::Ult => Cond::Uge,
+            Cond::Ule => Cond::Ugt,
+            Cond::Ugt => Cond::Ule,
+            Cond::Uge => Cond::Ult,
+        }
+    }
+}
+
+/// Power-of-two integer division / remainder variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShiftDiv {
+    SDiv,
+    SRem,
+    UDiv,
+    URem,
+}
+
+/// Edge register-move specification for control-flow transitions.
+#[derive(Clone, Copy, Debug)]
+pub struct EdgeMoves<'a> {
+    pub moves: &'a [(u16, u16)],
+    pub parallel: bool,
+    pub target_op: usize,
+}
+
+/// Architecture-independent macro-assembler implemented by each native backend.
+pub trait MacroAsm: Sized {
+    /// Native stack frame size in bytes (used with [`safe_stack_depth`]).
+    const FRAME_BYTES: usize;
+
+    /// Creates a new emitter for a function with `op_count` bytecode ops.
+    /// `is_leaf` is true when the function performs neither calls nor dynamic allocations,
+    /// allowing caller-saved registers to be pinned to bytecode slots.
+    fn new(op_count: usize, is_leaf: bool) -> Self;
+
+    /// Emits function prologue and loads `param_slots` into any pinned registers.
+    fn emit_prologue(&mut self, param_slots: &[u16]);
+
+    /// Marks the start of bytecode instruction `op_idx` for branch resolution.
+    fn bind_op(&mut self, op_idx: usize);
+
+    // --- Scalar integer arithmetic ---
+    fn const_i64(&mut self, dst: u16, val: i64);
+    fn add64(&mut self, dst: u16, a: u16, b: u16);
+    fn sub64(&mut self, dst: u16, a: u16, b: u16);
+    fn mul64(&mut self, dst: u16, a: u16, b: u16);
+    fn add64_imm(&mut self, dst: u16, a: u16, imm: i64);
+    fn sub64_imm(&mut self, dst: u16, a: u16, imm: i64);
+    fn mul64_imm(&mut self, dst: u16, a: u16, imm: i64);
+    fn div_pow2(&mut self, kind: ShiftDiv, dst: u16, a: u16, shift: u8);
+    fn and64(&mut self, dst: u16, a: u16, b: u16);
+    fn or64(&mut self, dst: u16, a: u16, b: u16);
+    fn xor64(&mut self, dst: u16, a: u16, b: u16);
+    fn cmp64(&mut self, cond: Cond, dst: u16, a: u16, b: u16);
+
+    // --- Floating-point (f64) arithmetic ---
+    fn fadd64(&mut self, dst: u16, a: u16, b: u16);
+    fn fsub64(&mut self, dst: u16, a: u16, b: u16);
+    fn fmul64(&mut self, dst: u16, a: u16, b: u16);
+    fn fdiv64(&mut self, dst: u16, a: u16, b: u16);
+    /// Exact two-step `(a * b) + c` in IEEE `f64`.
+    fn fmul_add64(&mut self, dst: u16, a: u16, b: u16, c: u16);
+
+    // --- Selection, pointer math, and memory ---
+    fn select64(&mut self, dst: u16, cond: u16, a: u16, b: u16);
+    fn offset(&mut self, dst: u16, base: u16, count: u16, step: i64);
+    fn copy1(&mut self, dst: u16, src: u16);
+    fn load8(&mut self, dst: u16, addr: u16);
+    fn load64(&mut self, dst: u16, addr: u16);
+    fn load_idx1(&mut self, dst: u16, base: u16, idx: u16);
+    fn load_idx8(&mut self, dst: u16, base: u16, idx: u16);
+    fn store8(&mut self, val: u16, addr: u16);
+    fn store64(&mut self, val: u16, addr: u16);
+    fn store_idx1(&mut self, val: u16, base: u16, idx: u16);
+    fn store_idx8(&mut self, val: u16, base: u16, idx: u16);
+    fn load_agg2(&mut self, dst: u16, addr: u16, off1: u16);
+    fn store_agg2(&mut self, val: u16, addr: u16, off1: u16);
+
+    // --- Control flow ---
+    fn jmp(&mut self, edge: EdgeMoves<'_>, cur_op: usize) -> Option<()>;
+    fn jmp_if(&mut self, cond_slot: u16, then: EdgeMoves<'_>, otherwise: EdgeMoves<'_>, cur_op: usize) -> Option<()>;
+    fn cmp_jmp_fast(&mut self, cond: Cond, a: u16, b: u16, then_op: usize, else_op: usize, cur_op: usize);
+    fn cmp_jmp_edge(&mut self, cond: Cond, a: u16, b: u16, then: EdgeMoves<'_>, otherwise: EdgeMoves<'_>, cur_op: usize) -> Option<()>;
+
+    // --- Calls, stack allocas, and returns ---
+    /// Self-recursive call into the current function's entry point.
+    fn call_self(
+        &mut self,
+        frame_slots: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+        ret_slot: Option<u16>,
+    ) -> Option<()>;
+
+    /// Constant-size stack allocation via `alloc_fn(bytes) -> ptr`.
+    fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize);
+
+    /// Dynamic-count stack allocation (`count * each`, bails if negative) via `alloc_fn`.
+    fn alloca_dyn(&mut self, dst: u16, count: u16, each: u32, alloc_fn: extern "C" fn(usize) -> usize);
+
+    /// Returns the value in `src` (or `0` when `src` is `None`).
+    fn ret(&mut self, src: Option<u16>);
+
+    /// Finalizes all branch fixups and emits raw machine-code bytes.
+    fn finish_bytes(self) -> Option<Vec<u8>>;
+
+    /// Finalizes and maps into an executable [`ExecMem`] page.
+    fn finish_exec(self) -> Option<ExecMem> {
+        let bytes = self.finish_bytes()?;
+        ExecMem::from_bytes(&bytes)
+    }
+}
+
+/// Active host backend for native execution, when the host ISA/OS is supported.
+#[cfg(all(target_arch = "aarch64", unix))]
+pub type HostBackend = aarch64::AArch64Backend;
+
+#[cfg(all(target_arch = "x86_64", unix))]
+pub type HostBackend = x86_64::X86_64Backend;
+
+#[cfg(all(target_arch = "riscv64", unix))]
+pub type HostBackend = riscv64::RiscV64Backend;
+
+/// Helper to cast an [`ExecMem`] entry pointer to [`JitEntry`].
+#[inline(always)]
+pub unsafe fn as_entry(mem: &ExecMem) -> JitEntry {
+    unsafe { std::mem::transmute::<*const u8, JitEntry>(mem.as_ptr()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Emits `sum_to(n)`: sums `1..=n` using a loop.
+    fn emit_sum_to<B: MacroAsm>() -> Option<Vec<u8>> {
+        // slots: 0 = n, 1 = i, 2 = acc
+        let mut b = B::new(6, true);
+        b.emit_prologue(&[0]);
+        b.bind_op(0);
+        b.const_i64(1, 0); // i = 0
+        b.bind_op(1);
+        b.const_i64(2, 0); // acc = 0
+        b.bind_op(2);
+        b.cmp_jmp_fast(Cond::Sge, 1, 0, 5, 3, 2); // if i >= n goto exit(5)
+        b.bind_op(3);
+        b.add64_imm(1, 1, 1); // i += 1
+        b.bind_op(4);
+        b.add64(2, 2, 1); // acc += i
+        b.jmp(EdgeMoves { moves: &[], parallel: false, target_op: 2 }, 4)?;
+        b.bind_op(5);
+        b.ret(Some(2));
+        b.finish_bytes()
+    }
+
+    #[test]
+    fn all_three_backends_emit_valid_machine_code() {
+        let arm = emit_sum_to::<aarch64::AArch64Backend>().expect("aarch64 bytes");
+        let x64 = emit_sum_to::<x86_64::X86_64Backend>().expect("x86_64 bytes");
+        let rv = emit_sum_to::<riscv64::RiscV64Backend>().expect("riscv64 bytes");
+        assert!(arm.len() >= 16 && arm.len() % 4 == 0);
+        assert!(x64.len() >= 16);
+        assert!(rv.len() >= 16 && rv.len() % 4 == 0);
+    }
+
+    #[cfg(any(
+        all(target_arch = "aarch64", unix),
+        all(target_arch = "x86_64", unix),
+        all(target_arch = "riscv64", unix),
+    ))]
+    #[test]
+    fn host_backend_executes_sum_to() {
+        let bytes = emit_sum_to::<HostBackend>().expect("host bytes");
+        let mem = ExecMem::from_bytes(&bytes).expect("exec mem");
+        let entry = unsafe { as_entry(&mem) };
+        let mut regs = [100i64, 0, 0, 0];
+        let limit = unsafe { regs.as_ptr().add(regs.len()) };
+        let mut bail = 0u8;
+        let out = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+        assert_eq!(bail, 0);
+        assert_eq!(out, 5050);
+    }
+}

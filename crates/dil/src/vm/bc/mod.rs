@@ -9,6 +9,7 @@
 use std::sync::{Arc, OnceLock};
 
 use dark_lang_adt::map::FastMap;
+#[cfg(debug_assertions)]
 use dark_lang_common::likely::{likely, unlikely};
 use smallvec::SmallVec;
 
@@ -213,8 +214,20 @@ enum Op {
     JmpIf { c: u16, then: u32, otherwise: u32 },
     /// Fused 64-bit compare + direct conditional branch when both targets have no moves and no back-edges.
     Cmp64JmpIfFast { pred: Pred, a: u16, b: u16, then_pc: u32, else_pc: u32 },
+    /// Specialized fused 64-bit compare + direct branch (eliminates inner `Pred` jump table).
+    CmpEqJmpIfFast { a: u16, b: u16, then_pc: u32, else_pc: u32 },
+    CmpNeJmpIfFast { a: u16, b: u16, then_pc: u32, else_pc: u32 },
+    CmpSltJmpIfFast { a: u16, b: u16, then_pc: u32, else_pc: u32 },
+    CmpSleJmpIfFast { a: u16, b: u16, then_pc: u32, else_pc: u32 },
+    CmpSgtJmpIfFast { a: u16, b: u16, then_pc: u32, else_pc: u32 },
+    CmpSgeJmpIfFast { a: u16, b: u16, then_pc: u32, else_pc: u32 },
     /// Fused 64-bit integer comparison + edge conditional branch.
     Cmp64JmpIf { pred: Pred, a: u16, b: u16, then: u32, otherwise: u32 },
+    /// Specialized fused 64-bit compare + edge conditional branch.
+    CmpEqJmpIf { a: u16, b: u16, then: u32, otherwise: u32 },
+    CmpSltJmpIf { a: u16, b: u16, then: u32, otherwise: u32 },
+    CmpSleJmpIf { a: u16, b: u16, then: u32, otherwise: u32 },
+    CmpSgeJmpIf { a: u16, b: u16, then: u32, otherwise: u32 },
     Call(u32),
     Ret { src: u16, hi: u16 },
     /// Out-of-line cold instruction indexed into [`Bc::extra`].
@@ -303,6 +316,14 @@ pub(super) struct Bc {
     func: OpId,
     code: Arc<code::FuncCode>,
     uses_stack: bool,
+    #[cfg(not(debug_assertions))]
+    direct: OnceLock<direct_threaded::DirectStream>,
+    #[cfg(all(
+        not(debug_assertions),
+        unix,
+        any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
+    ))]
+    jit: OnceLock<Option<dark_lang_jit_asm::ExecMem>>,
 }
 
 /// One activation frame on the bytecode stack.
@@ -355,7 +376,17 @@ thread_local! {
 }
 
 mod build;
+#[cfg(not(debug_assertions))]
+mod direct_threaded;
 mod exec;
+#[cfg(all(
+    not(debug_assertions),
+    unix,
+    any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
+))]
+mod jit;
+#[cfg(not(debug_assertions))]
+mod threaded;
 
 impl Bc {
     fn read(&self, slot: usize, r: *const i64, boxed: &[Value]) -> Value {

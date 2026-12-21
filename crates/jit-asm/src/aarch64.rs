@@ -1,0 +1,784 @@
+//! AArch64 (`arm64`) [`MacroAsm`] backend (macOS Apple Silicon & Linux ARM64).
+//!
+//! Register layout:
+//! - `x19`: `regs: *mut i64`
+//! - `x20`: `limit: *const i64`
+//! - `x21`: `depth: usize`
+//! - `x22`: `bail: *mut u8`
+//! - `x23..x28`: pinned scalar slots `0..6` (callee-saved, survive calls & allocas)
+//! - `x4..x8, x15`: pinned scalar slots `6..12` for leaf functions (no calls/allocas)
+//! - `x9..x14`: scratch GPRs
+//! - `d0..d2`: scratch `f64` registers
+
+use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv};
+
+const COND_EQ: u32 = 0;
+const COND_NE: u32 = 1;
+const COND_HS: u32 = 2;
+const COND_LO: u32 = 3;
+const COND_HI: u32 = 8;
+const COND_LS: u32 = 9;
+const COND_GE: u32 = 10;
+const COND_LT: u32 = 11;
+const COND_GT: u32 = 12;
+const COND_LE: u32 = 13;
+
+const PINNED_CALLEE: [u32; 6] = [23, 24, 25, 26, 27, 28];
+const PINNED_LEAF: [u32; 12] = [23, 24, 25, 26, 27, 28, 4, 5, 6, 7, 8, 15];
+
+fn map_cond(c: Cond) -> u32 {
+    match c {
+        Cond::Eq => COND_EQ,
+        Cond::Ne => COND_NE,
+        Cond::Slt => COND_LT,
+        Cond::Sle => COND_LE,
+        Cond::Sgt => COND_GT,
+        Cond::Sge => COND_GE,
+        Cond::Ult => COND_LO,
+        Cond::Ule => COND_LS,
+        Cond::Ugt => COND_HI,
+        Cond::Uge => COND_HS,
+    }
+}
+
+enum FixupKind {
+    B,
+    BCond(u32),
+    Cbz(u32),
+    Cbnz(u32),
+}
+
+struct Fixup {
+    at: usize,
+    target_op: usize,
+    kind: FixupKind,
+}
+
+/// AArch64 baseline macro-assembler.
+pub struct AArch64Backend {
+    code: Vec<u32>,
+    op_offsets: Vec<usize>,
+    fixups: Vec<Fixup>,
+    bail_fixups: Vec<(usize, FixupKind)>,
+    entry_word: usize,
+    pinned: &'static [u32],
+}
+
+impl AArch64Backend {
+    #[inline(always)]
+    fn emit(&mut self, insn: u32) {
+        self.code.push(insn);
+    }
+
+    #[inline(always)]
+    fn reg_of(&self, slot: u16) -> Option<u32> {
+        self.pinned.get(slot as usize).copied()
+    }
+
+    #[inline(always)]
+    fn read_slot(&mut self, slot: u16, scratch: u32) -> u32 {
+        if let Some(r) = self.reg_of(slot) {
+            r
+        } else {
+            self.ldr_slot_mem(scratch, slot);
+            scratch
+        }
+    }
+
+    #[inline(always)]
+    fn dst_reg(&self, slot: u16, scratch: u32) -> u32 {
+        self.reg_of(slot).unwrap_or(scratch)
+    }
+
+    #[inline(always)]
+    fn write_slot(&mut self, slot: u16, val_reg: u32) {
+        if let Some(r) = self.reg_of(slot) {
+            if r != val_reg {
+                self.mov_reg(r, val_reg);
+            }
+        } else {
+            self.str_slot_mem(val_reg, slot);
+        }
+    }
+
+    fn mov_reg(&mut self, xd: u32, xm: u32) {
+        self.emit(0xAA00_03E0 | (xm << 16) | xd);
+    }
+
+    fn mov_imm64(&mut self, xd: u32, val: u64) {
+        if val == 0 {
+            self.emit(0xD280_0000 | xd);
+            return;
+        }
+        if (!val) <= 0xFFFF {
+            let imm = ((!val) as u32) & 0xFFFF;
+            self.emit(0x9280_0000 | (imm << 5) | xd);
+            return;
+        }
+        let mut first = true;
+        for hw in 0..4u32 {
+            let chunk = ((val >> (hw * 16)) & 0xFFFF) as u32;
+            if chunk != 0 {
+                if first {
+                    self.emit(0xD280_0000 | (hw << 21) | (chunk << 5) | xd);
+                    first = false;
+                } else {
+                    self.emit(0xF280_0000 | (hw << 21) | (chunk << 5) | xd);
+                }
+            }
+        }
+    }
+
+    fn add_reg(&mut self, xd: u32, xn: u32, xm: u32) {
+        self.emit(0x8B00_0000 | (xm << 16) | (xn << 5) | xd);
+    }
+
+    fn sub_reg(&mut self, xd: u32, xn: u32, xm: u32) {
+        self.emit(0xCB00_0000 | (xm << 16) | (xn << 5) | xd);
+    }
+
+    fn mul_reg(&mut self, xd: u32, xn: u32, xm: u32) {
+        self.emit(0x9B00_7C00 | (xm << 16) | (xn << 5) | xd);
+    }
+
+    fn and_reg(&mut self, xd: u32, xn: u32, xm: u32) {
+        self.emit(0x8A00_0000 | (xm << 16) | (xn << 5) | xd);
+    }
+
+    fn orr_reg(&mut self, xd: u32, xn: u32, xm: u32) {
+        self.emit(0xAA00_0000 | (xm << 16) | (xn << 5) | xd);
+    }
+
+    fn eor_reg(&mut self, xd: u32, xn: u32, xm: u32) {
+        self.emit(0xCA00_0000 | (xm << 16) | (xn << 5) | xd);
+    }
+
+    fn add_imm(&mut self, xd: u32, xn: u32, imm: i64) {
+        if (0..4096).contains(&imm) {
+            self.emit(0x9100_0000 | ((imm as u32) << 10) | (xn << 5) | xd);
+        } else if (-4095..0).contains(&imm) {
+            self.emit(0xD100_0000 | (((-imm) as u32) << 10) | (xn << 5) | xd);
+        } else {
+            self.mov_imm64(12, imm as u64);
+            self.add_reg(xd, xn, 12);
+        }
+    }
+
+    fn sub_imm(&mut self, xd: u32, xn: u32, imm: i64) {
+        self.add_imm(xd, xn, imm.wrapping_neg());
+    }
+
+    fn cmp_reg(&mut self, xn: u32, xm: u32) {
+        self.emit(0xEB00_001F | (xm << 16) | (xn << 5));
+    }
+
+    fn cset(&mut self, xd: u32, cond: u32) {
+        self.emit(0x9A9F_07E0 | (((cond ^ 1) & 0xF) << 12) | xd);
+    }
+
+    fn csel(&mut self, xd: u32, xn: u32, xm: u32, cond: u32) {
+        self.emit(0x9A80_0000 | (xm << 16) | ((cond & 0xF) << 12) | (xn << 5) | xd);
+    }
+
+    fn asr_imm(&mut self, xd: u32, xn: u32, shift: u32) {
+        self.emit(0x9340_FC00 | ((shift & 63) << 16) | (xn << 5) | xd);
+    }
+
+    fn lsr_imm(&mut self, xd: u32, xn: u32, shift: u32) {
+        self.emit(0xD340_FC00 | ((shift & 63) << 16) | (xn << 5) | xd);
+    }
+
+    fn lsl_imm(&mut self, xd: u32, xn: u32, shift: u32) {
+        self.emit(
+            0xD340_0000
+                | (((64 - shift) & 63) << 16)
+                | (((63 - shift) & 63) << 10)
+                | (xn << 5)
+                | xd,
+        );
+    }
+
+    fn ldr_slot_mem(&mut self, xt: u32, slot: u16) {
+        if (slot as u32) < 4096 {
+            self.emit(0xF940_0000 | ((slot as u32) << 10) | (19 << 5) | xt);
+        } else {
+            self.mov_imm64(13, (slot as u64) * 8);
+            self.emit(0xF860_6800 | (13 << 16) | (19 << 5) | xt);
+        }
+    }
+
+    fn str_slot_mem(&mut self, xt: u32, slot: u16) {
+        if (slot as u32) < 4096 {
+            self.emit(0xF900_0000 | ((slot as u32) << 10) | (19 << 5) | xt);
+        } else {
+            self.mov_imm64(13, (slot as u64) * 8);
+            self.emit(0xF820_6800 | (13 << 16) | (19 << 5) | xt);
+        }
+    }
+
+    fn ldr_slot(&mut self, xt: u32, slot: u16) {
+        if let Some(r) = self.reg_of(slot) {
+            if r != xt {
+                self.mov_reg(xt, r);
+            }
+        } else {
+            self.ldr_slot_mem(xt, slot);
+        }
+    }
+
+    fn ldr_f64_slot(&mut self, dt: u32, slot: u16) {
+        if let Some(r) = self.reg_of(slot) {
+            self.emit(0x9E67_0000 | (r << 5) | dt);
+        } else if (slot as u32) < 4096 {
+            self.emit(0xFD40_0000 | ((slot as u32) << 10) | (19 << 5) | dt);
+        } else {
+            self.ldr_slot_mem(13, slot);
+            self.emit(0x9E67_0000 | (13 << 5) | dt);
+        }
+    }
+
+    fn str_f64_slot(&mut self, dt: u32, slot: u16) {
+        if let Some(r) = self.reg_of(slot) {
+            self.emit(0x9E66_0000 | (dt << 5) | r);
+        } else if (slot as u32) < 4096 {
+            self.emit(0xFD00_0000 | ((slot as u32) << 10) | (19 << 5) | dt);
+        } else {
+            self.emit(0x9E66_0000 | (dt << 5) | 13);
+            self.str_slot_mem(13, slot);
+        }
+    }
+
+    fn b_to(&mut self, target_op: usize) {
+        let at = self.code.len();
+        self.emit(0x1400_0000);
+        self.fixups.push(Fixup { at, target_op, kind: FixupKind::B });
+    }
+
+    fn b_cond_to(&mut self, cond: u32, target_op: usize) {
+        let at = self.code.len();
+        self.emit(0x5400_0000 | (cond & 0xF));
+        self.fixups.push(Fixup { at, target_op, kind: FixupKind::BCond(cond) });
+    }
+
+    fn b_cond_bail(&mut self, cond: u32) {
+        let at = self.code.len();
+        self.emit(0x5400_0000 | (cond & 0xF));
+        self.bail_fixups.push((at, FixupKind::BCond(cond)));
+    }
+
+    fn cbz_bail(&mut self, xt: u32) {
+        let at = self.code.len();
+        self.emit(0xB400_0000 | xt);
+        self.bail_fixups.push((at, FixupKind::Cbz(xt)));
+    }
+
+    fn emit_epilogue(&mut self) {
+        self.emit(0xA945_6FFC); // ldp x28, x27, [sp, #80]
+        self.emit(0xA944_67FA); // ldp x26, x25, [sp, #64]
+        self.emit(0xA943_5FF8); // ldp x24, x23, [sp, #48]
+        self.emit(0xA942_5BF5); // ldp x21, x22, [sp, #32]
+        self.emit(0xA941_53F3); // ldp x19, x20, [sp, #16]
+        self.emit(0xA8C6_7BFD); // ldp x29, x30, [sp], #96
+        self.emit(0xD65F_03C0); // ret
+    }
+
+    fn emit_moves(&mut self, edge: EdgeMoves<'_>) -> Option<()> {
+        let slice = edge.moves;
+        if slice.len() == 1 {
+            let (from, to) = slice[0];
+            let r = self.read_slot(from, 9);
+            self.write_slot(to, r);
+        } else if slice.len() > 1 {
+            if !edge.parallel {
+                for &(from, to) in slice {
+                    let r = self.read_slot(from, 9);
+                    self.write_slot(to, r);
+                }
+            } else if slice.len() <= 6 {
+                for (k, &(from, _)) in slice.iter().enumerate() {
+                    self.ldr_slot(9 + k as u32, from);
+                }
+                for (k, &(_, to)) in slice.iter().enumerate() {
+                    self.write_slot(to, 9 + k as u32);
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    fn patch_jump(slot: &mut u32, rel: i32, kind: &FixupKind) -> Option<()> {
+        match *kind {
+            FixupKind::B => {
+                if !(-33_554_432..33_554_432).contains(&rel) {
+                    return None;
+                }
+                *slot = 0x1400_0000 | ((rel as u32) & 0x03FF_FFFF);
+            }
+            FixupKind::BCond(cond) => {
+                if !(-262_144..262_144).contains(&rel) {
+                    return None;
+                }
+                *slot = 0x5400_0000 | (((rel as u32) & 0x7_FFFF) << 5) | (cond & 0xF);
+            }
+            FixupKind::Cbz(xt) => {
+                if !(-262_144..262_144).contains(&rel) {
+                    return None;
+                }
+                *slot = 0xB400_0000 | (((rel as u32) & 0x7_FFFF) << 5) | xt;
+            }
+            FixupKind::Cbnz(xt) => {
+                if !(-262_144..262_144).contains(&rel) {
+                    return None;
+                }
+                *slot = 0xB500_0000 | (((rel as u32) & 0x7_FFFF) << 5) | xt;
+            }
+        }
+        Some(())
+    }
+}
+
+impl MacroAsm for AArch64Backend {
+    const FRAME_BYTES: usize = 96;
+
+    fn new(op_count: usize, is_leaf: bool) -> Self {
+        Self {
+            code: Vec::with_capacity(op_count * 6 + 32),
+            op_offsets: vec![0; op_count],
+            fixups: Vec::new(),
+            bail_fixups: Vec::new(),
+            entry_word: 0,
+            pinned: if is_leaf { &PINNED_LEAF } else { &PINNED_CALLEE },
+        }
+    }
+
+    fn emit_prologue(&mut self, param_slots: &[u16]) {
+        self.entry_word = self.code.len();
+        self.emit(0xA9BA_7BFD); // stp x29, x30, [sp, #-96]!
+        self.emit(0xA901_53F3); // stp x19, x20, [sp, #16]
+        self.emit(0xA902_5BF5); // stp x21, x22, [sp, #32]
+        self.emit(0xA903_5FF8); // stp x24, x23, [sp, #48]
+        self.emit(0xA904_67FA); // stp x26, x25, [sp, #64]
+        self.emit(0xA905_6FFC); // stp x28, x27, [sp, #80]
+        self.mov_reg(19, 0);
+        self.mov_reg(20, 1);
+        self.mov_reg(21, 2);
+        self.mov_reg(22, 3);
+        for &slot in param_slots {
+            if let Some(reg) = self.reg_of(slot) {
+                self.ldr_slot_mem(reg, slot);
+            }
+        }
+    }
+
+    fn bind_op(&mut self, op_idx: usize) {
+        self.op_offsets[op_idx] = self.code.len();
+    }
+
+    fn const_i64(&mut self, dst: u16, val: i64) {
+        let rd = self.dst_reg(dst, 9);
+        self.mov_imm64(rd, val as u64);
+        self.write_slot(dst, rd);
+    }
+
+    fn add64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.add_reg(rd, ra, rb);
+        self.write_slot(dst, rd);
+    }
+
+    fn sub64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.sub_reg(rd, ra, rb);
+        self.write_slot(dst, rd);
+    }
+
+    fn mul64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.mul_reg(rd, ra, rb);
+        self.write_slot(dst, rd);
+    }
+
+    fn add64_imm(&mut self, dst: u16, a: u16, imm: i64) {
+        let ra = self.read_slot(a, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.add_imm(rd, ra, imm);
+        self.write_slot(dst, rd);
+    }
+
+    fn sub64_imm(&mut self, dst: u16, a: u16, imm: i64) {
+        let ra = self.read_slot(a, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.sub_imm(rd, ra, imm);
+        self.write_slot(dst, rd);
+    }
+
+    fn mul64_imm(&mut self, dst: u16, a: u16, imm: i64) {
+        let ra = self.read_slot(a, 9);
+        self.mov_imm64(10, imm as u64);
+        let rd = self.dst_reg(dst, 9);
+        self.mul_reg(rd, ra, 10);
+        self.write_slot(dst, rd);
+    }
+
+    fn div_pow2(&mut self, kind: ShiftDiv, dst: u16, a: u16, shift: u8) {
+        let s = shift as u32;
+        self.ldr_slot(9, a);
+        match kind {
+            ShiftDiv::SDiv => {
+                self.asr_imm(10, 9, 63);
+                self.mov_imm64(11, (1u64 << s) - 1);
+                self.and_reg(10, 10, 11);
+                self.add_reg(9, 9, 10);
+                self.asr_imm(9, 9, s);
+            }
+            ShiftDiv::SRem => {
+                self.asr_imm(10, 9, 63);
+                self.mov_imm64(11, (1u64 << s) - 1);
+                self.and_reg(10, 10, 11);
+                self.add_reg(10, 9, 10);
+                self.asr_imm(10, 10, s);
+                self.lsl_imm(10, 10, s);
+                self.sub_reg(9, 9, 10);
+            }
+            ShiftDiv::UDiv => self.lsr_imm(9, 9, s),
+            ShiftDiv::URem => {
+                self.mov_imm64(10, (1u64 << s) - 1);
+                self.and_reg(9, 9, 10);
+            }
+        }
+        self.write_slot(dst, 9);
+    }
+
+    fn and64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.and_reg(rd, ra, rb);
+        self.write_slot(dst, rd);
+    }
+
+    fn or64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.orr_reg(rd, ra, rb);
+        self.write_slot(dst, rd);
+    }
+
+    fn xor64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.eor_reg(rd, ra, rb);
+        self.write_slot(dst, rd);
+    }
+
+    fn cmp64(&mut self, cond: Cond, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        self.cmp_reg(ra, rb);
+        let rd = self.dst_reg(dst, 9);
+        self.cset(rd, map_cond(cond));
+        self.write_slot(dst, rd);
+    }
+
+    fn fadd64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_f64_slot(0, a);
+        self.ldr_f64_slot(1, b);
+        self.emit(0x1E61_2800);
+        self.str_f64_slot(0, dst);
+    }
+
+    fn fsub64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_f64_slot(0, a);
+        self.ldr_f64_slot(1, b);
+        self.emit(0x1E61_3800);
+        self.str_f64_slot(0, dst);
+    }
+
+    fn fmul64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_f64_slot(0, a);
+        self.ldr_f64_slot(1, b);
+        self.emit(0x1E61_0800);
+        self.str_f64_slot(0, dst);
+    }
+
+    fn fdiv64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_f64_slot(0, a);
+        self.ldr_f64_slot(1, b);
+        self.emit(0x1E61_1800);
+        self.str_f64_slot(0, dst);
+    }
+
+    fn fmul_add64(&mut self, dst: u16, a: u16, b: u16, c: u16) {
+        self.ldr_f64_slot(0, a);
+        self.ldr_f64_slot(1, b);
+        self.ldr_f64_slot(2, c);
+        self.emit(0x1E61_0800);
+        self.emit(0x1E62_2800);
+        self.str_f64_slot(0, dst);
+    }
+
+    fn select64(&mut self, dst: u16, cond: u16, a: u16, b: u16) {
+        let rc = self.read_slot(cond, 9);
+        let ra = self.read_slot(a, 10);
+        let rb = self.read_slot(b, 11);
+        self.emit(0xF240_001F | (rc << 5)); // tst rc, #1
+        let rd = self.dst_reg(dst, 9);
+        self.csel(rd, ra, rb, COND_NE);
+        self.write_slot(dst, rd);
+    }
+
+    fn offset(&mut self, dst: u16, base: u16, count: u16, step: i64) {
+        let rb = self.read_slot(base, 9);
+        let rc = self.read_slot(count, 10);
+        self.mov_imm64(11, step as u64);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x9B00_0000 | (11 << 16) | (rb << 10) | (rc << 5) | rd);
+        self.write_slot(dst, rd);
+    }
+
+    fn copy1(&mut self, dst: u16, src: u16) {
+        let rs = self.read_slot(src, 9);
+        self.write_slot(dst, rs);
+    }
+
+    fn load8(&mut self, dst: u16, addr: u16) {
+        let ra = self.read_slot(addr, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x3940_0000 | (ra << 5) | rd);
+        self.write_slot(dst, rd);
+    }
+
+    fn load64(&mut self, dst: u16, addr: u16) {
+        let ra = self.read_slot(addr, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0xF940_0000 | (ra << 5) | rd);
+        self.write_slot(dst, rd);
+    }
+
+    fn load_idx1(&mut self, dst: u16, base: u16, idx: u16) {
+        let rb = self.read_slot(base, 9);
+        let ri = self.read_slot(idx, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x3860_6800 | (ri << 16) | (rb << 5) | rd);
+        self.write_slot(dst, rd);
+    }
+
+    fn load_idx8(&mut self, dst: u16, base: u16, idx: u16) {
+        let rb = self.read_slot(base, 9);
+        let ri = self.read_slot(idx, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0xF860_7800 | (ri << 16) | (rb << 5) | rd);
+        self.write_slot(dst, rd);
+    }
+
+    fn store8(&mut self, val: u16, addr: u16) {
+        let rv = self.read_slot(val, 9);
+        let ra = self.read_slot(addr, 10);
+        self.emit(0x3900_0000 | (ra << 5) | rv);
+    }
+
+    fn store64(&mut self, val: u16, addr: u16) {
+        let rv = self.read_slot(val, 9);
+        let ra = self.read_slot(addr, 10);
+        self.emit(0xF900_0000 | (ra << 5) | rv);
+    }
+
+    fn store_idx1(&mut self, val: u16, base: u16, idx: u16) {
+        let rv = self.read_slot(val, 9);
+        let rb = self.read_slot(base, 10);
+        let ri = self.read_slot(idx, 11);
+        self.emit(0x3820_6800 | (ri << 16) | (rb << 5) | rv);
+    }
+
+    fn store_idx8(&mut self, val: u16, base: u16, idx: u16) {
+        let rv = self.read_slot(val, 9);
+        let rb = self.read_slot(base, 10);
+        let ri = self.read_slot(idx, 11);
+        self.emit(0xF820_7800 | (ri << 16) | (rb << 5) | rv);
+    }
+
+    fn load_agg2(&mut self, dst: u16, addr: u16, off1: u16) {
+        self.ldr_slot(9, addr);
+        self.emit(0xF940_012A);
+        self.write_slot(dst, 10);
+        self.add_imm(9, 9, off1 as i64);
+        self.emit(0xF940_012A);
+        self.write_slot(dst + 1, 10);
+    }
+
+    fn store_agg2(&mut self, val: u16, addr: u16, off1: u16) {
+        self.ldr_slot(9, addr);
+        let v0 = self.read_slot(val, 10);
+        self.emit(0xF900_0120 | v0);
+        self.add_imm(9, 9, off1 as i64);
+        let v1 = self.read_slot(val + 1, 10);
+        self.emit(0xF900_0120 | v1);
+    }
+
+    fn jmp(&mut self, edge: EdgeMoves<'_>, cur_op: usize) -> Option<()> {
+        self.emit_moves(edge)?;
+        if edge.target_op != cur_op + 1 {
+            self.b_to(edge.target_op);
+        }
+        Some(())
+    }
+
+    fn jmp_if(&mut self, cond_slot: u16, then: EdgeMoves<'_>, otherwise: EdgeMoves<'_>, cur_op: usize) -> Option<()> {
+        let rc = self.read_slot(cond_slot, 9);
+        let br_false = self.code.len();
+        self.emit(0xB400_0000 | rc);
+        self.emit_moves(then)?;
+        self.b_to(then.target_op);
+        let else_word = self.code.len();
+        let rel = (else_word as i32) - (br_false as i32);
+        Self::patch_jump(&mut self.code[br_false], rel, &FixupKind::Cbz(rc))?;
+        self.emit_moves(otherwise)?;
+        if otherwise.target_op != cur_op + 1 {
+            self.b_to(otherwise.target_op);
+        }
+        Some(())
+    }
+
+    fn cmp_jmp_fast(&mut self, cond: Cond, a: u16, b: u16, then_op: usize, else_op: usize, cur_op: usize) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        self.cmp_reg(ra, rb);
+        let c = map_cond(cond);
+        if else_op == cur_op + 1 {
+            self.b_cond_to(c, then_op);
+        } else if then_op == cur_op + 1 {
+            self.b_cond_to(c ^ 1, else_op);
+        } else {
+            self.b_cond_to(c, then_op);
+            self.b_to(else_op);
+        }
+    }
+
+    fn cmp_jmp_edge(
+        &mut self,
+        cond: Cond,
+        a: u16,
+        b: u16,
+        then: EdgeMoves<'_>,
+        otherwise: EdgeMoves<'_>,
+        cur_op: usize,
+    ) -> Option<()> {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        self.cmp_reg(ra, rb);
+        let inv = map_cond(cond) ^ 1;
+        let br_else = self.code.len();
+        self.emit(0x5400_0000 | (inv & 0xF));
+        self.emit_moves(then)?;
+        self.b_to(then.target_op);
+        let else_word = self.code.len();
+        let rel = (else_word as i32) - (br_else as i32);
+        Self::patch_jump(&mut self.code[br_else], rel, &FixupKind::BCond(inv))?;
+        self.emit_moves(otherwise)?;
+        if otherwise.target_op != cur_op + 1 {
+            self.b_to(otherwise.target_op);
+        }
+        Some(())
+    }
+
+    fn call_self(
+        &mut self,
+        frame_slots: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+        ret_slot: Option<u16>,
+    ) -> Option<()> {
+        self.cbz_bail(21);
+        let frame_bytes = (frame_slots * 8) as i64;
+        self.add_imm(0, 19, frame_bytes);
+        self.add_imm(10, 0, frame_bytes);
+        self.cmp_reg(10, 20);
+        self.b_cond_bail(COND_HI);
+        for (&arg, &param) in arg_slots.iter().zip(param_slots) {
+            let ra = self.read_slot(arg, 9);
+            if (param as u32) < 4096 {
+                self.emit(0xF900_0000 | ((param as u32) << 10) | ra);
+            } else {
+                return None;
+            }
+        }
+        self.mov_reg(1, 20);
+        self.sub_imm(2, 21, 1);
+        self.mov_reg(3, 22);
+        let bl_at = self.code.len();
+        let rel = (self.entry_word as i32) - (bl_at as i32);
+        if !(-33_554_432..33_554_432).contains(&rel) {
+            return None;
+        }
+        self.emit(0x9400_0000 | ((rel as u32) & 0x03FF_FFFF));
+        self.emit(0x3940_02C9); // ldrb w9, [x22]
+        let bail_chk = self.code.len();
+        self.emit(0xB500_0009);
+        self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9)));
+        if let Some(rslot) = ret_slot {
+            self.write_slot(rslot, 0);
+        }
+        Some(())
+    }
+
+    fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize) {
+        self.mov_imm64(0, bytes as u64);
+        self.mov_imm64(16, alloc_fn as *const () as usize as u64);
+        self.emit(0xD63F_0200); // blr x16
+        self.write_slot(dst, 0);
+    }
+
+    fn alloca_dyn(&mut self, dst: u16, count: u16, each: u32, alloc_fn: extern "C" fn(usize) -> usize) {
+        let rc = self.read_slot(count, 9);
+        self.mov_imm64(10, each as u64);
+        self.mul_reg(0, rc, 10);
+        self.emit(0xF100_001F); // cmp x0, #0
+        self.b_cond_bail(COND_LT);
+        self.mov_imm64(16, alloc_fn as *const () as usize as u64);
+        self.emit(0xD63F_0200); // blr x16
+        self.write_slot(dst, 0);
+    }
+
+    fn ret(&mut self, src: Option<u16>) {
+        if let Some(s) = src {
+            self.ldr_slot(0, s);
+        } else {
+            self.mov_imm64(0, 0);
+        }
+        self.emit_epilogue();
+    }
+
+    fn finish_bytes(mut self) -> Option<Vec<u8>> {
+        if !self.bail_fixups.is_empty() {
+            let bail_word = self.code.len();
+            self.mov_imm64(9, 1);
+            self.emit(0x3900_02C9);
+            self.mov_imm64(0, 0);
+            self.emit_epilogue();
+            for (at, kind) in &self.bail_fixups {
+                let rel = (bail_word as i32) - (*at as i32);
+                Self::patch_jump(&mut self.code[*at], rel, kind)?;
+            }
+        }
+        for f in &self.fixups {
+            let target_word = *self.op_offsets.get(f.target_op)?;
+            let rel = (target_word as i32) - (f.at as i32);
+            Self::patch_jump(&mut self.code[f.at], rel, &f.kind)?;
+        }
+        let mut bytes = Vec::with_capacity(self.code.len() * 4);
+        for w in self.code {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        Some(bytes)
+    }
+}

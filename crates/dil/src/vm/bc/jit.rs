@@ -1,0 +1,241 @@
+//! Architecture-independent baseline template JIT for [`Bc`] backed by `dark-lang-jit-asm`.
+//!
+//! Lowers qualifying scalar [`Bc`] functions in a single linear pass through
+//! [`dark_lang_jit_asm::MacroAsm`] into native machine code for the active host ISA
+//! (`aarch64`, `x86_64`, or `riscv64` on Unix). Functions with unsupported [`ExtraOp`]s or
+//! non-self calls return `None` and fall back seamlessly to [`super::direct_threaded`].
+
+use std::sync::Arc;
+
+use dark_lang_jit_asm::{
+    Cond, EdgeMoves, ExecMem, HostBackend, MacroAsm, ShiftDiv, as_entry, safe_stack_depth,
+};
+
+use super::{
+    Bc, Callable, ExtraOp, NONE16, Op, Ty, Value, Vm,
+    code::{Dv, Pred},
+    heap,
+};
+
+extern "C" fn jit_bump_alloc(bytes: usize) -> usize {
+    crate::vm::bump_alloc(bytes)
+}
+
+fn map_pred(p: Pred) -> Cond {
+    match p {
+        Pred::Eq => Cond::Eq,
+        Pred::Ne => Cond::Ne,
+        Pred::Slt => Cond::Slt,
+        Pred::Sle => Cond::Sle,
+        Pred::Sgt => Cond::Sgt,
+        Pred::Sge => Cond::Sge,
+        Pred::Ult => Cond::Ult,
+        Pred::Ule => Cond::Ule,
+        Pred::Ugt => Cond::Ugt,
+        Pred::Uge => Cond::Uge,
+    }
+}
+
+fn map_dv(d: Dv) -> ShiftDiv {
+    match d {
+        Dv::SDiv => ShiftDiv::SDiv,
+        Dv::SRem => ShiftDiv::SRem,
+        Dv::UDiv => ShiftDiv::UDiv,
+        Dv::URem => ShiftDiv::URem,
+    }
+}
+
+fn edge_moves<'a>(bc: &'a Bc, edge_idx: u32) -> Option<EdgeMoves<'a>> {
+    let e = *bc.edges.get(edge_idx as usize)?;
+    if e.bmoves_len != 0 {
+        return None;
+    }
+    let ms = e.moves_start as usize;
+    let mlen = e.moves_len as usize;
+    Some(EdgeMoves {
+        moves: &bc.moves[ms..ms + mlen],
+        parallel: e.parallel,
+        target_op: e.pc as usize,
+    })
+}
+
+/// Compiles `bc` into native machine code using any [`MacroAsm`] backend `B`.
+pub(super) fn compile_with<B: MacroAsm>(bc: &Bc) -> Option<ExecMem> {
+    if !bc.all_scalar_params || bc.nboxed != 0 {
+        return None;
+    }
+    if !matches!(bc.ret, None | Some(Ty::Int | Ty::Float)) {
+        return None;
+    }
+
+    let is_leaf = bc.calls.is_empty() && !bc.uses_stack;
+    let mut b = B::new(bc.ops.len(), is_leaf);
+    let param_slots: Vec<u16> = bc.params.iter().map(|p| p.lo).collect();
+    b.emit_prologue(&param_slots);
+
+    for (idx, op) in bc.ops.iter().enumerate() {
+        b.bind_op(idx);
+        match *op {
+            Op::Const { d, v } => b.const_i64(d, v),
+            Op::Add64 { d, a, b: rhs } => b.add64(d, a, rhs),
+            Op::Sub64 { d, a, b: rhs } => b.sub64(d, a, rhs),
+            Op::Mul64 { d, a, b: rhs } => b.mul64(d, a, rhs),
+            Op::Add64Imm { d, a, imm } => b.add64_imm(d, a, imm as i64),
+            Op::Sub64Imm { d, a, imm } => b.sub64_imm(d, a, imm as i64),
+            Op::Mul64Imm { d, a, imm } => b.mul64_imm(d, a, imm as i64),
+            Op::DivPow2 { op, d, a, shift } => b.div_pow2(map_dv(op), d, a, shift),
+            Op::And { d, a, b: rhs } => b.and64(d, a, rhs),
+            Op::Or { d, a, b: rhs } => b.or64(d, a, rhs),
+            Op::Xor { d, a, b: rhs } => b.xor64(d, a, rhs),
+            Op::Cmp64 { pred, d, a, b: rhs } => b.cmp64(map_pred(pred), d, a, rhs),
+            Op::FAdd64 { d, a, b: rhs } => b.fadd64(d, a, rhs),
+            Op::FSub64 { d, a, b: rhs } => b.fsub64(d, a, rhs),
+            Op::FMul64 { d, a, b: rhs } => b.fmul64(d, a, rhs),
+            Op::FDiv64 { d, a, b: rhs } => b.fdiv64(d, a, rhs),
+            Op::FMulAdd64 { d, a, b: rhs, c } => b.fmul_add64(d, a, rhs, c),
+            Op::Select { d, c, a, b: rhs } => b.select64(d, c, a, rhs),
+            Op::Offset { d, base, count, step } => b.offset(d, base, count, step as i64),
+            Op::Copy1 { d, s } => b.copy1(d, s),
+            Op::Load8 { d, addr } => b.load8(d, addr),
+            Op::Load64 { d, addr } => b.load64(d, addr),
+            Op::LoadIdx1 { d, base, idx: i } => b.load_idx1(d, base, i),
+            Op::LoadIdx8 { d, base, idx: i } => b.load_idx8(d, base, i),
+            Op::Store8 { v, addr } => b.store8(v, addr),
+            Op::Store64 { v, addr } => b.store64(v, addr),
+            Op::StoreIdx1 { v, base, idx: i } => b.store_idx1(v, base, i),
+            Op::StoreIdx8 { v, base, idx: i } => b.store_idx8(v, base, i),
+            Op::LoadAgg2 { d, addr, off1 } => b.load_agg2(d, addr, off1),
+            Op::StoreAgg2 { v, addr, off1 } => b.store_agg2(v, addr, off1),
+            Op::JmpFast { pc, .. } => {
+                b.jmp(EdgeMoves { moves: &[], parallel: false, target_op: pc as usize }, idx)?;
+            }
+            Op::Jmp1 { pc, f0, t0, .. } => {
+                let m = [(f0, t0)];
+                b.jmp(EdgeMoves { moves: &m, parallel: false, target_op: pc as usize }, idx)?;
+            }
+            Op::Jmp2 { pc, f0, t0, f1, t1, .. } => {
+                let m = [(f0, t0), (f1, t1)];
+                b.jmp(EdgeMoves { moves: &m, parallel: true, target_op: pc as usize }, idx)?;
+            }
+            Op::Jmp(edge_idx) => {
+                b.jmp(edge_moves(bc, edge_idx)?, idx)?;
+            }
+            Op::JmpIf { c, then, otherwise } => {
+                b.jmp_if(c, edge_moves(bc, then)?, edge_moves(bc, otherwise)?, idx)?;
+            }
+            Op::Cmp64JmpIfFast { pred, a, b: rhs, then_pc, else_pc } => {
+                b.cmp_jmp_fast(map_pred(pred), a, rhs, then_pc as usize, else_pc as usize, idx);
+            }
+            Op::CmpEqJmpIfFast { a, b: rhs, then_pc, else_pc } => {
+                b.cmp_jmp_fast(Cond::Eq, a, rhs, then_pc as usize, else_pc as usize, idx);
+            }
+            Op::CmpNeJmpIfFast { a, b: rhs, then_pc, else_pc } => {
+                b.cmp_jmp_fast(Cond::Ne, a, rhs, then_pc as usize, else_pc as usize, idx);
+            }
+            Op::CmpSltJmpIfFast { a, b: rhs, then_pc, else_pc } => {
+                b.cmp_jmp_fast(Cond::Slt, a, rhs, then_pc as usize, else_pc as usize, idx);
+            }
+            Op::CmpSleJmpIfFast { a, b: rhs, then_pc, else_pc } => {
+                b.cmp_jmp_fast(Cond::Sle, a, rhs, then_pc as usize, else_pc as usize, idx);
+            }
+            Op::CmpSgtJmpIfFast { a, b: rhs, then_pc, else_pc } => {
+                b.cmp_jmp_fast(Cond::Sgt, a, rhs, then_pc as usize, else_pc as usize, idx);
+            }
+            Op::CmpSgeJmpIfFast { a, b: rhs, then_pc, else_pc } => {
+                b.cmp_jmp_fast(Cond::Sge, a, rhs, then_pc as usize, else_pc as usize, idx);
+            }
+            Op::Cmp64JmpIf { pred, a, b: rhs, then, otherwise } => {
+                b.cmp_jmp_edge(map_pred(pred), a, rhs, edge_moves(bc, then)?, edge_moves(bc, otherwise)?, idx)?;
+            }
+            Op::CmpEqJmpIf { a, b: rhs, then, otherwise } => {
+                b.cmp_jmp_edge(Cond::Eq, a, rhs, edge_moves(bc, then)?, edge_moves(bc, otherwise)?, idx)?;
+            }
+            Op::CmpSltJmpIf { a, b: rhs, then, otherwise } => {
+                b.cmp_jmp_edge(Cond::Slt, a, rhs, edge_moves(bc, then)?, edge_moves(bc, otherwise)?, idx)?;
+            }
+            Op::CmpSleJmpIf { a, b: rhs, then, otherwise } => {
+                b.cmp_jmp_edge(Cond::Sle, a, rhs, edge_moves(bc, then)?, edge_moves(bc, otherwise)?, idx)?;
+            }
+            Op::CmpSgeJmpIf { a, b: rhs, then, otherwise } => {
+                b.cmp_jmp_edge(Cond::Sge, a, rhs, edge_moves(bc, then)?, edge_moves(bc, otherwise)?, idx)?;
+            }
+            Op::Call(call_idx) => {
+                let c = bc.calls[call_idx as usize];
+                let s = &bc.sites[c.site as usize];
+                let Callable::Ir { op: callee_op, .. } = &*s.callable else {
+                    return None;
+                };
+                if *callee_op != bc.func || bc.uses_stack {
+                    return None;
+                }
+                let args: Vec<u16> = bc.call_args
+                    [c.args_start as usize..c.args_start as usize + c.args_len as usize]
+                    .iter()
+                    .map(|&(lo, _)| lo)
+                    .collect();
+                let ret_slot = (c.ret_lo != NONE16).then_some(c.ret_lo);
+                b.call_self(bc.slots, &args, &param_slots, ret_slot)?;
+            }
+            Op::Ret { src, .. } => {
+                b.ret(bc.ret.map(|_| src));
+            }
+            Op::Extra(eidx) => match bc.extra[eidx as usize] {
+                ExtraOp::AllocaConst { d, bytes } => b.alloca_const(d, bytes, jit_bump_alloc),
+                ExtraOp::Alloca { d, count, each } => b.alloca_dyn(d, count, each, jit_bump_alloc),
+                _ => return None,
+            },
+        }
+    }
+
+    b.finish_exec()
+}
+
+impl Vm {
+    /// Tries to run `top` via the baseline template JIT for the host ISA; returns `None` if
+    /// `top` does not qualify or bailed out (caller falls back to `direct_threaded`).
+    pub(super) fn try_exec_bc_jit(&self, top: &Arc<Bc>, args: &[Value]) -> Option<Result<Value, String>> {
+        if self.inner.hook.read().expect("not poisoned").is_some()
+            || self.inner.profiling.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return None;
+        }
+        let code = top.jit.get_or_init(|| compile_with::<HostBackend>(top)).as_ref()?;
+        let max = self
+            .inner
+            .max_depth
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let _current = heap::enter_native(&self.inner.heap);
+        let _allocas = top.uses_stack.then(crate::vm::Frame::enter);
+
+        let has_calls = !top.calls.is_empty();
+        let cap = if has_calls {
+            (top.slots * 64).max(65_536)
+        } else {
+            top.slots.max(64)
+        };
+        let mut regs: Vec<i64> = vec![0; cap];
+        let mut bregs: Vec<Value> = Vec::new();
+        for (p, v) in top.params.iter().zip(args) {
+            top.write(p.lo as usize, v.clone(), regs.as_mut_ptr(), &mut bregs);
+        }
+        let limit = unsafe { regs.as_ptr().add(regs.len()) };
+        let depth = if has_calls {
+            max.saturating_sub(1).min(safe_stack_depth(HostBackend::FRAME_BYTES))
+        } else {
+            0
+        };
+        let mut bail: u8 = 0;
+
+        let entry = unsafe { as_entry(code) };
+        let raw = entry(regs.as_mut_ptr(), limit, depth, &mut bail as *mut u8);
+        if bail != 0 {
+            return None;
+        }
+        let value = match top.ret {
+            Some(Ty::Float) => Value::Float(f64::from_bits(raw as u64)),
+            Some(Ty::Int) | None => Value::Int(raw),
+            _ => return None,
+        };
+        Some(Ok(value))
+    }
+}

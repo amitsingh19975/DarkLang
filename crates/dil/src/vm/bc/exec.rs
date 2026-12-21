@@ -1,19 +1,19 @@
 use super::*;
 
 #[inline(always)]
-fn word_at(r: *mut i64, i: usize) -> i64 {
+pub(super) fn word_at(r: *mut i64, i: usize) -> i64 {
     // SAFETY: every slot referenced by `Op` is within the active frame.
     unsafe { *r.add(i) }
 }
 
 #[inline(always)]
-fn set_word(r: *mut i64, i: usize, v: i64) {
+pub(super) fn set_word(r: *mut i64, i: usize, v: i64) {
     // SAFETY: every slot referenced by `Op` is within the active frame.
     unsafe { *r.add(i) = v }
 }
 
 #[inline(always)]
-fn cmp64(pred: Pred, x: i64, y: i64) -> bool {
+pub(super) fn cmp64(pred: Pred, x: i64, y: i64) -> bool {
     match pred {
         Pred::Eq => x == y,
         Pred::Ne => x != y,
@@ -96,13 +96,13 @@ fn site_activations(frames: &[Frame]) -> Vec<crate::vm::Activation> {
 
 #[cold]
 #[inline(never)]
-fn check_mem(at: usize, size: usize, write: bool) -> Result<(), String> {
+pub(super) fn check_mem(at: usize, size: usize, write: bool) -> Result<(), String> {
     heap::check_access(at, size, write)
 }
 
 #[cold]
 #[inline(never)]
-fn note_pc_entry(bc: &Bc, pc: usize) {
+pub(super) fn note_pc_entry(bc: &Bc, pc: usize) {
     if let Some(&(block, _)) = bc.origin.get(pc) {
         bc.code.note_entry(block as usize);
     }
@@ -111,7 +111,7 @@ fn note_pc_entry(bc: &Bc, pc: usize) {
 impl Vm {
     #[cold]
     #[inline(never)]
-    fn bc_fail(
+    pub(super) fn bc_fail(
         &self,
         mut e: String,
         pc: usize,
@@ -131,7 +131,7 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
-    fn bc_exec_extra(
+    pub(super) fn bc_exec_extra(
         &self,
         extra: &ExtraOp,
         bc: &Bc,
@@ -517,6 +517,12 @@ impl Vm {
     }
 
     pub(super) fn exec_bc(&self, top: &Arc<Bc>, args: &[Value]) -> Result<Value, String> {
+        #[cfg(not(debug_assertions))]
+        {
+            return self.exec_bc_threaded(top, args);
+        }
+        #[cfg(debug_assertions)]
+        {
         let max = self
             .inner
             .max_depth
@@ -948,35 +954,63 @@ impl Vm {
                     take_edge!(edge_idx);
                     continue;
                 }
-                Op::Cmp64JmpIfFast {
-                    pred,
-                    a,
-                    b,
-                    then_pc,
-                    else_pc,
-                } => {
-                    pc = if cmp64(pred, rd!(a), rd!(b)) {
-                        then_pc
-                    } else {
-                        else_pc
-                    } as usize;
-                    if likely(!deopting) {
-                        continue;
-                    }
+                Op::Cmp64JmpIfFast { pred, a, b, then_pc, else_pc } => {
+                    pc = if cmp64(pred, rd!(a), rd!(b)) { then_pc } else { else_pc } as usize;
+                    if likely(!deopting) { continue; }
                     NONE16
                 }
-                Op::Cmp64JmpIf {
-                    pred,
-                    a,
-                    b,
-                    then,
-                    otherwise,
-                } => {
-                    let edge_idx = if cmp64(pred, rd!(a), rd!(b)) {
-                        then
-                    } else {
-                        otherwise
-                    };
+                Op::CmpEqJmpIfFast { a, b, then_pc, else_pc } => {
+                    pc = if rd!(a) == rd!(b) { then_pc } else { else_pc } as usize;
+                    if likely(!deopting) { continue; }
+                    NONE16
+                }
+                Op::CmpNeJmpIfFast { a, b, then_pc, else_pc } => {
+                    pc = if rd!(a) != rd!(b) { then_pc } else { else_pc } as usize;
+                    if likely(!deopting) { continue; }
+                    NONE16
+                }
+                Op::CmpSltJmpIfFast { a, b, then_pc, else_pc } => {
+                    pc = if rd!(a) < rd!(b) { then_pc } else { else_pc } as usize;
+                    if likely(!deopting) { continue; }
+                    NONE16
+                }
+                Op::CmpSleJmpIfFast { a, b, then_pc, else_pc } => {
+                    pc = if rd!(a) <= rd!(b) { then_pc } else { else_pc } as usize;
+                    if likely(!deopting) { continue; }
+                    NONE16
+                }
+                Op::CmpSgtJmpIfFast { a, b, then_pc, else_pc } => {
+                    pc = if rd!(a) > rd!(b) { then_pc } else { else_pc } as usize;
+                    if likely(!deopting) { continue; }
+                    NONE16
+                }
+                Op::CmpSgeJmpIfFast { a, b, then_pc, else_pc } => {
+                    pc = if rd!(a) >= rd!(b) { then_pc } else { else_pc } as usize;
+                    if likely(!deopting) { continue; }
+                    NONE16
+                }
+                Op::Cmp64JmpIf { pred, a, b, then, otherwise } => {
+                    let edge_idx = if cmp64(pred, rd!(a), rd!(b)) { then } else { otherwise };
+                    take_edge!(edge_idx);
+                    continue;
+                }
+                Op::CmpEqJmpIf { a, b, then, otherwise } => {
+                    let edge_idx = if rd!(a) == rd!(b) { then } else { otherwise };
+                    take_edge!(edge_idx);
+                    continue;
+                }
+                Op::CmpSltJmpIf { a, b, then, otherwise } => {
+                    let edge_idx = if rd!(a) < rd!(b) { then } else { otherwise };
+                    take_edge!(edge_idx);
+                    continue;
+                }
+                Op::CmpSleJmpIf { a, b, then, otherwise } => {
+                    let edge_idx = if rd!(a) <= rd!(b) { then } else { otherwise };
+                    take_edge!(edge_idx);
+                    continue;
+                }
+                Op::CmpSgeJmpIf { a, b, then, otherwise } => {
+                    let edge_idx = if rd!(a) >= rd!(b) { then } else { otherwise };
                     take_edge!(edge_idx);
                     continue;
                 }
@@ -1182,6 +1216,7 @@ impl Vm {
             if osr_block != NONE16 && has_osr {
                 try_osr!(osr_block as usize);
             }
+        }
         }
     }
 

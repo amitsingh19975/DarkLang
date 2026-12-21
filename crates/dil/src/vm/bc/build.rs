@@ -552,20 +552,26 @@ impl Vm {
                                     && ee.bmoves_len == 0
                                 {
                                     cond_patches.push((ops.len(), then.0, otherwise.0));
-                                    ops.push(Op::Cmp64JmpIfFast {
-                                        pred: *pred,
-                                        a: resolve(*a, &local_alias),
-                                        b: resolve(*b, &local_alias),
-                                        then_pc: 0,
-                                        else_pc: 0,
+                                    let ra = resolve(*a, &local_alias);
+                                    let rb = resolve(*b, &local_alias);
+                                    ops.push(match *pred {
+                                        Pred::Eq => Op::CmpEqJmpIfFast { a: ra, b: rb, then_pc: 0, else_pc: 0 },
+                                        Pred::Ne => Op::CmpNeJmpIfFast { a: ra, b: rb, then_pc: 0, else_pc: 0 },
+                                        Pred::Slt => Op::CmpSltJmpIfFast { a: ra, b: rb, then_pc: 0, else_pc: 0 },
+                                        Pred::Sle => Op::CmpSleJmpIfFast { a: ra, b: rb, then_pc: 0, else_pc: 0 },
+                                        Pred::Sgt => Op::CmpSgtJmpIfFast { a: ra, b: rb, then_pc: 0, else_pc: 0 },
+                                        Pred::Sge => Op::CmpSgeJmpIfFast { a: ra, b: rb, then_pc: 0, else_pc: 0 },
+                                        other => Op::Cmp64JmpIfFast { pred: other, a: ra, b: rb, then_pc: 0, else_pc: 0 },
                                     });
                                 } else {
-                                    ops.push(Op::Cmp64JmpIf {
-                                        pred: *pred,
-                                        a: resolve(*a, &local_alias),
-                                        b: resolve(*b, &local_alias),
-                                        then: then_e,
-                                        otherwise: else_e,
+                                    let ra = resolve(*a, &local_alias);
+                                    let rb = resolve(*b, &local_alias);
+                                    ops.push(match *pred {
+                                        Pred::Eq => Op::CmpEqJmpIf { a: ra, b: rb, then: then_e, otherwise: else_e },
+                                        Pred::Slt => Op::CmpSltJmpIf { a: ra, b: rb, then: then_e, otherwise: else_e },
+                                        Pred::Sle => Op::CmpSleJmpIf { a: ra, b: rb, then: then_e, otherwise: else_e },
+                                        Pred::Sge => Op::CmpSgeJmpIf { a: ra, b: rb, then: then_e, otherwise: else_e },
+                                        other => Op::Cmp64JmpIf { pred: other, a: ra, b: rb, then: then_e, otherwise: else_e },
                                     });
                                 }
                                 origin.push((bi as u32, (ii + 1) as u32));
@@ -1225,9 +1231,18 @@ impl Vm {
             }
         }
         for (op_idx, then_b, else_b) in cond_patches {
-            if let Op::Cmp64JmpIfFast { then_pc, else_pc, .. } = &mut ops[op_idx] {
-                *then_pc = block_pc[then_b];
-                *else_pc = block_pc[else_b];
+            match &mut ops[op_idx] {
+                Op::Cmp64JmpIfFast { then_pc, else_pc, .. }
+                | Op::CmpEqJmpIfFast { then_pc, else_pc, .. }
+                | Op::CmpNeJmpIfFast { then_pc, else_pc, .. }
+                | Op::CmpSltJmpIfFast { then_pc, else_pc, .. }
+                | Op::CmpSleJmpIfFast { then_pc, else_pc, .. }
+                | Op::CmpSgtJmpIfFast { then_pc, else_pc, .. }
+                | Op::CmpSgeJmpIfFast { then_pc, else_pc, .. } => {
+                    *then_pc = block_pc[then_b];
+                    *else_pc = block_pc[else_b];
+                }
+                _ => {}
             }
         }
 
@@ -1274,6 +1289,14 @@ impl Vm {
             func,
             code: fc,
             uses_stack,
+            #[cfg(not(debug_assertions))]
+            direct: OnceLock::new(),
+            #[cfg(all(
+                not(debug_assertions),
+                unix,
+                any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
+            ))]
+            jit: OnceLock::new(),
         }))
     }
 
