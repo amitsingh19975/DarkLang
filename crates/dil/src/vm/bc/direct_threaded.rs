@@ -1180,6 +1180,28 @@ fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc,
         let bc_ref = &*bc;
         let call = *bc_ref.calls.get_unchecked(call_idx as usize);
         let s = bc_ref.sites.get_unchecked(call.site as usize);
+        if let Callable::FastHost { fast, .. } = &*s.callable {
+            let args_slice = bc_ref.call_args.get_unchecked(
+                call.args_start as usize..call.args_start as usize + call.args_len as usize,
+            );
+            let n = args_slice.len();
+            if n == fast.arity() {
+                let mut raw = [0i64; 5];
+                for (k, &(lo, _)) in args_slice.iter().enumerate() {
+                    raw[k] = *r.add(lo as usize);
+                }
+                let mut bail = 0u8;
+                if let Some(val) = fast.call_raw(&raw[..n], &mut bail)
+                    && bail == 0
+                {
+                    if call.ret_lo != NONE16 {
+                        *r.add(call.ret_lo as usize) = val;
+                    }
+                    return dispatch(ip.add(1), r, ops, bc, ctx);
+                }
+            }
+            return exec_call_slow(ip, r, ops, bc, ctx, call_idx);
+        }
         if c.call_hook.is_none() && !c.profiling && bc_ref.nboxed == 0 && c.frames.len() < c.max {
             if let Callable::Ir { id, stub, .. } = &*s.callable {
                 if let Some(callee_arc) = s.bc.get() {
