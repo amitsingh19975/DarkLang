@@ -2856,21 +2856,29 @@ impl<'a> Checker<'a> {
         }));
         let mut env = self.env();
         let env_mark = env.vars.len();
+        let is_ct_if = self.walk.ct_conds.contains(&cond);
         let (folded, cond_problems, emitted) = {
             let call_site = self.instance_call_site();
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             folder.silent = true;
             folder.call_site_file = call_site;
-            let res = if self.walk.ct_conds.contains(&cond) {
+            let res = if is_ct_if {
                 folder.fold_ct_cond_with_bindings(&mut env, cond).map(CtValue::Bool)
             } else {
-                folder.fold(&env, cond)
+                let r = folder.fold(&env, cond);
+                // Runtime `if` conditions must never be folded using impure calls (e.g. reading
+                // mutable/`@threadLocal` globals or calling impure externs).
+                if folder.impure {
+                    Err(crate::comptime::fold::Stop::Failed)
+                } else {
+                    r
+                }
             };
             (res, folder.problems, folder.emitted_diags)
         };
         let folded = match folded {
-            Err(crate::comptime::fold::Stop::Failed) if !generic => {
+            Err(crate::comptime::fold::Stop::Failed) if !generic && is_ct_if => {
                 match self.try_eval_ct_on_vm(cond, &cond_problems) {
                     Ok(Some((v, _))) => Ok(v),
                     Ok(None) => Err(crate::comptime::fold::Stop::Failed),

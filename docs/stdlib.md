@@ -88,9 +88,9 @@ fib :: fn(n: usize) -> Coroutine(u64) {
 
 Zero-color async runtime: normal functions suspend automatically when called inside an async executor and run directly on the OS thread outside it.
 
-- **Executors**: `async.run`, `async.runMulti`, `async.runShards` (thread-per-core sharded executors).
-- **Tasks & Timers**: `async.spawn`, `async.yieldNow`, `async.sleep`, `async.timeout`.
-- **Blocking Offload**: `async.spawnBlocking` and reusable `async.Pool`.
+- **Executors**: `async.run`, `async.runMulti`, `async.runShards` (thread-per-core sharded executors), using typed `@threadLocal` per-thread runtime/worker slots (`@inline(.never)` TLS barriers) so `std.context.Context` stays thread-safe across `std.thread.spawn` and task migration.
+- **Tasks & Timers**: `async.scope`, `async.detach`, `async.yieldNow`, `async.sleep`, `async.timeout`, `async.all`, `async.tryAll`, `async.race`, `async.tryMap`.
+- **Hybrid Lock-Free Offload**: `async.spawnBlocking`, reusable `async.Pool` (`Send + Sync`, backed by a shared lock-free `MpmcQueue` injector, per-worker Chase-Lev `WorkStealDeque`s with deadlock-free nested help-draining, and wait-free `MpscQueue` remote wakeups), copyable `Send + Sync` `async.PoolHandle` (`pool.handle()`), and `async.currentPool()` for external OS threads and FFI callbacks.
 - **Fair Scheduling**: periodic reactor/timer/remote polling, cooperative op budget (`consumeBudget`), and bounded LIFO handoff slots.
 - **OS Reactors**: `kqueue` (macOS/BSD), `epoll`/`poll` (Linux), `WSAPoll` (Windows), and `poll_oneoff` (WASI Preview 1).
 

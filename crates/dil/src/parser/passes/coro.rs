@@ -436,7 +436,17 @@ impl Pass for CoroSplitPass {
                     let mut may_suspend_names: AHashSet<String> = AHashSet::new();
                     let mut async_funcs: Vec<OpId> = Vec::new();
                     for (&func, &kind) in &effects {
-                        if kind == SuspendKind::MaySuspend && !cx.module().op(func).regions.is_empty() {
+                        if kind == SuspendKind::MaySuspend
+                            && !cx.module().op(func).regions.is_empty()
+                            && !has_attr(cx.module(), cx.ctx(), func, "contextless")
+                            && !matches!(
+                                cx.ctx().get_attr_key(
+                                    cx.module().op(func).attrs,
+                                    &cx.module().attr_key("cc"),
+                                ),
+                                Some(AttrValue::Str(cc, _)) if cx.module().get_string(*cc) != "dark"
+                            )
+                        {
                             if let Some(name) = func_sym_name(cx.module(), func) {
                                 if !name.starts_with("dark_async_") && !name.ends_with("$resume") {
                                     may_suspend_names.insert(name.to_owned());

@@ -1,11 +1,17 @@
-//! Universal stackless async coroutines, timers, OS-native I/O reactor, and structured concurrency
-//! ([`run`], [`scope`], [`Scope`], [`Task`], [`isActive`], [`yieldNow`], [`isCancelled`],
-//! [`sleep`], [`timeout`], [`waitReadable`], [`waitWritable`], [`all`], [`tryAll`], [`race`],
-//! [`tryMap`]).
+//! Universal stackless async coroutines, timers, OS-native I/O reactor, structured concurrency,
+//! and hybrid lock-free worker pools ([`run`], [`runMulti`], [`runShards`], [`scope`], [`Scope`],
+//! [`Task`], [`Pool`], [`PoolHandle`], [`currentPool`], [`spawnBlocking`], [`isActive`],
+//! [`yieldNow`], [`isCancelled`], [`sleep`], [`timeout`], [`waitReadable`], [`waitWritable`],
+//! [`all`], [`tryAll`], [`race`], [`tryMap`]).
 //!
-//! Powered by Context-Unified Bubble-Up CPS (`coro-split` + per-thread `@threadLocal` runtime):
+//! Powered by Context-Unified Bubble-Up CPS (`coro-split` + typed per-thread `@threadLocal`
+//! runtime/worker slots with `@inline(.never)` TLS barriers):
 //! - **Zero function color**: regular `fn(...) -> T` functions suspend transparently without `async fn`
 //!   or `.await` contagion.
+//! - **Hybrid lock-free worker pool**: [`Pool`] combines a shared lock-free `MpmcQueue` injector
+//!   with per-worker Chase-Lev `WorkStealDeque`s, work-stealing, deadlock-free nested help-draining,
+//!   and wait-free `MpscQueue` remote wakeups; [`PoolHandle`] (`Copy + Send + Sync`) allows external
+//!   OS threads and FFI callbacks to submit work safely.
 //! - **OS-native reactor**: lazily opens `kqueue` (macOS/BSD), `epoll` (Linux/Android), `poll`
 //!   (other POSIX), or `poll_oneoff` (WASI) only when an I/O waiter is registered. Timer-only
 //!   and pure-CPU async workloads open zero reactor descriptors.
@@ -23,12 +29,16 @@ use std.core.atomic.{ Atomic, Ordering, spinLoopHint }
 use std.core.base
 use std.core.compiler.{ target, info }
 use std.core.marker.{ Copy, Move, Send, Sync }
-use std.core.mem.{ Uninit, sizeOf }
+use std.core.mem.{ Uninit, dropFn, sizeOf }
 use std.core.option.Option
 use std.core.ptr.Ptr
 use std.core.result.Result
 use std.core.slice.Slice
 use std.time.{ Duration, Instant, NANOS_PER_SEC }
+use std.sync.mpsc.{ MpscQueue }
+use std.sync.mpmc.{ MpmcQueue }
+use std.sync.work_steal.{ WorkStealDeque }
+futex :: use std.sync.futex
 raw :: use std.os.raw
 thread :: use std.thread
 time :: use std.time
@@ -186,8 +196,37 @@ AddrWaiter :: struct {
 /// Stored in `@threadLocal` rather than [`std.context.Context`] so copying or forwarding
 /// `context` across threads (`thread.spawn`, `for.parallel`, `Context.fromUserData`) can never
 /// leak a thread-bound `!Sync` [`AsyncRuntime`] pointer into another thread.
+///
+/// Always accessed through `@inline(.never)` [`getCurrentRuntime`] / [`setCurrentRuntime`]
+/// barriers so LLVM cannot hoist a TLS slot address across `coro.suspend` when a task migrates
+/// between OS threads.
 @(private(file), threadLocal)
-currentRuntime: Option(Ptr(u8)) = .none
+currentRuntime: Option(Ptr(AsyncRuntime)) = .none
+
+/// Per-thread hybrid worker slot ([`PoolWorkerSlot`]) for the OS thread currently executing inside
+/// a [`Pool`] worker loop (`.none` on non-worker threads).
+@(private(file), threadLocal)
+currentWorker: Option(Ptr(PoolWorkerSlot)) = .none
+
+@private(file)
+@inline(.never)
+getCurrentRuntime :: fn() -> Option(Ptr(AsyncRuntime)) = currentRuntime
+
+@private(file)
+@inline(.never)
+setCurrentRuntime :: fn(rt: Option(Ptr(AsyncRuntime))) {
+    currentRuntime = rt
+}
+
+@private(file)
+@inline(.never)
+getCurrentWorker :: fn() -> Option(Ptr(PoolWorkerSlot)) = currentWorker
+
+@private(file)
+@inline(.never)
+setCurrentWorker :: fn(slot: Option(Ptr(PoolWorkerSlot))) {
+    currentWorker = slot
+}
 
 /// Per-`run` cooperative executor state stored in thread-local [`currentRuntime`].
 @private(file)
@@ -210,10 +249,9 @@ AsyncRuntime :: struct: ~Copy, ~Move {
     ioWaiters: Vec(IoWaiter),
     addrWaiters: Vec(AddrWaiter),
     reactorFd: i32,
-    /// Cross-thread wakeup queue + self-pipe for `spawnBlocking` and `Pool` workers.
-    remoteLock: Atomic(u32),
+    /// Lock-free cross-thread wakeup inbox + self-pipe for `spawnBlocking` and `Pool` workers.
     remoteCount: Atomic(u32),
-    remoteReady: Vec(u64),
+    remoteReady: MpscQueue(u64),
     remotePending: usize,
     wakePipeRead: i32,
     wakePipeWrite: i32,
@@ -232,8 +270,8 @@ AsyncRuntime :: struct: ~Copy, ~Move {
 @private(file)
 @inline
 runtimeAllocator :: fn() -> Dyn(Allocator) {
-    if currentRuntime is .some(rtPtr) {
-        return unsafe { rtPtr.cast(AsyncRuntime).*.alloc }
+    if getCurrentRuntime() is .some(rtPtr) {
+        return unsafe { rtPtr.*.alloc }
     }
     return context.allocator
 }
@@ -287,9 +325,8 @@ extend AsyncRuntime {
         ioWaiters = Vec(IoWaiter).new(),
         addrWaiters = Vec(AddrWaiter).new(),
         reactorFd = -1i32,
-        remoteLock = Atomic(u32).new(0u32),
         remoteCount = Atomic(u32).new(0u32),
-        remoteReady = Vec(u64).new(),
+        remoteReady = MpscQueue(u64).new(),
         remotePending = 0usize,
         wakePipeRead = -1i32,
         wakePipeWrite = -1i32,
@@ -712,19 +749,16 @@ extend AsyncRuntime {
         }
     }
 
-    /// Thread-safe wakeup called from a worker thread (`spawnBlocking` / `Pool`) to re-enqueue
-    /// `taskAddr` onto this runtime and interrupt its OS reactor if sleeping.
+    /// Wait-free cross-thread wakeup called from a worker thread (`spawnBlocking` / `Pool`) to
+    /// re-enqueue `taskAddr` onto this runtime's lock-free MPSC inbox and interrupt its OS reactor
+    /// if sleeping.
     @private(file)
     wakeFromOtherThread :: fn(rtPtr: Ptr(AsyncRuntime), taskAddr: u64) {
-        while unsafe { rtPtr.*.remoteLock.compareExchangeWeak(0u32, 1u32, .acquire, .relaxed) } is .err(_) {
-            spinLoopHint()
-        }
         unsafe {
             rtPtr.*.remoteReady.push(taskAddr)
             _ = rtPtr.*.remoteCount.fetchAdd(1u32, .release)
         }
         wfd := unsafe { rtPtr.*.wakePipeWrite }
-        unsafe { rtPtr.*.remoteLock.store(0u32, .release) }
         #if target().isUnix() && info().linkLibc {
             if wfd >= 0i32 {
                 b: u8 = 1u8
@@ -733,21 +767,24 @@ extend AsyncRuntime {
         }
     }
 
-    /// Moves any tasks woken by remote OS threads into the local ready queue.
+    /// Moves any tasks woken by remote OS threads from the lock-free MPSC inbox into the local
+    /// ready queue.
     @private(file)
     drainRemote :: fn(inout self) {
         if self.remoteCount.load(.acquire) == 0u32 {
             return
         }
-        while self.remoteLock.compareExchangeWeak(0u32, 1u32, .acquire, .relaxed) is .err(_) {
-            spinLoopHint()
-        }
-        while self.remoteReady.pop() is .some(tAddr) {
+        drained: u32 = 0u32
+        while self.remoteReady.tryPop() is .some(tAddr) {
             self.enqueue(unsafe { Ptr(u8).fromAddr(tAddr) })
+            drained += 1u32
         }
-        self.remoteCount.store(0u32, .release)
-        self.remoteLock.store(0u32, .release)
-        self.drainWakePipe()
+        if drained > 0u32 {
+            _ = self.remoteCount.fetchSub(drained, .acqRel)
+        }
+        if self.remoteCount.load(.acquire) == 0u32 {
+            self.drainWakePipe()
+        }
     }
 
     /// Non-blocking poll of remote worker completions, expired timers, and ready OS I/O events.
@@ -1241,13 +1278,13 @@ extend AsyncRuntime {
 /// Returns `true` when executing inside an active `std.async.run` runtime.
 /// Used by `split_async_func` wrappers to take the zero-malloc stack fast path in sync code.
 @export("dark_async_is_active")
-dark_async_is_active :: fn() -> bool = currentRuntime.isSome()
+dark_async_is_active :: fn() -> bool = getCurrentRuntime().isSome()
 
 /// Returns `true` if the active task just suspended on the current call chain.
 @export("dark_async_is_suspended")
 dark_async_is_suspended :: fn() -> bool {
-    if currentRuntime is .some(rtPtr) {
-        return unsafe { rtPtr.cast(AsyncRuntime).*.suspended }
+    if getCurrentRuntime() is .some(rtPtr) {
+        return unsafe { rtPtr.*.suspended }
     }
     return false
 }
@@ -1255,8 +1292,8 @@ dark_async_is_suspended :: fn() -> bool {
 /// Marks the active task as suspended and records `(resumeFn, frame)` for resumption.
 @export("dark_async_push_frame")
 dark_async_push_frame :: fn(resumeFn: Ptr(u8), frame: Ptr(u8)) {
-    if currentRuntime is .some(rtPtr) {
-        rt := rtPtr.cast(AsyncRuntime)
+    if getCurrentRuntime() is .some(rtPtr) {
+        rt := rtPtr
         unsafe { rt.*.suspended = true }
         if unsafe { rt.*.currentTask } is .some(taskPtr) {
             task := taskPtr.cast(AsyncTask)
@@ -1271,8 +1308,8 @@ dark_async_push_frame :: fn(resumeFn: Ptr(u8), frame: Ptr(u8)) {
 dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
     _ = align
     sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
-    if currentRuntime is .some(rtPtr) {
-        rt := rtPtr.cast(AsyncRuntime)
+    if getCurrentRuntime() is .some(rtPtr) {
+        rt := rtPtr
         if sz <= 32usize {
             head := unsafe { rt.*.pool32 }
             if head != 0u64 {
@@ -1310,12 +1347,12 @@ dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
 /// Returns a coroutine frame to the O(1) intrusive slab pool (no-op for sync stack frames).
 @export("dark_async_frame_free")
 dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
-    rtPtr := match currentRuntime {
+    rtPtr := match getCurrentRuntime() {
         .some(p) => p,
         .none => return,
     }
     sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
-    rt := rtPtr.cast(AsyncRuntime)
+    rt := rtPtr
     if sz <= 32usize {
         unsafe {
             frame.cast(u64).write(rt.*.pool32)
@@ -1345,16 +1382,16 @@ dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
 /// Registers the caller's destination slot for the next suspending call's return value.
 @export("dark_async_set_ret_slot")
 dark_async_set_ret_slot :: fn(slot: Ptr(u8)) {
-    if currentRuntime is .some(rtPtr) {
-        unsafe { rtPtr.cast(AsyncRuntime).*.retSlot = .some(slot) }
+    if getCurrentRuntime() is .some(rtPtr) {
+        unsafe { rtPtr.*.retSlot = .some(slot) }
     }
 }
 
 /// Takes and clears the caller's registered return slot address (`0` when called synchronously).
 @export("dark_async_take_ret_slot")
 dark_async_take_ret_slot :: fn() -> u64 {
-    if currentRuntime is .some(rtPtr) {
-        rt := rtPtr.cast(AsyncRuntime)
+    if getCurrentRuntime() is .some(rtPtr) {
+        rt := rtPtr
         if unsafe { rt.*.retSlot } is .some(slot) {
             unsafe { rt.*.retSlot = .none }
             return slot.addr()
@@ -1384,13 +1421,13 @@ dark_async_keep_hooks :: fn() {
 /// Compiles to a single null check on thread-local `currentRuntime`, enabling zero-overhead sync fast
 /// paths in I/O libraries such as `std.net`.
 @inline
-isActive :: fn() -> bool = currentRuntime.isSome()
+isActive :: fn() -> bool = getCurrentRuntime().isSome()
 
 /// Cooperatively suspends the current coroutine so other ready tasks can make progress.
 ///
 /// No-op when called outside [`run`].
 yieldNow :: fn() {
-    if currentRuntime.isNone() {
+    if getCurrentRuntime().isNone() {
         return
     }
     #ir -> () {
@@ -1400,8 +1437,8 @@ yieldNow :: fn() {
 
 /// Returns `true` if the current task or any enclosing [`Scope`] has been cancelled.
 isCancelled :: fn() -> bool {
-    if currentRuntime is .some(rtPtr) {
-        if unsafe { rtPtr.cast(AsyncRuntime).*.currentTask } is .some(taskPtr) {
+    if getCurrentRuntime() is .some(rtPtr) {
+        if unsafe { rtPtr.*.currentTask } is .some(taskPtr) {
             return unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
         }
     }
@@ -1413,7 +1450,7 @@ isCancelled :: fn() -> bool {
 /// Outside [`run`], falls back directly to blocking [`std.time.sleep`]. Inside [`run`], parks the
 /// coroutine in the runtime's timer heap without blocking other tasks; returns early if cancelled.
 sleep :: fn(dur: Duration) {
-    rtPtr := match currentRuntime {
+    rtPtr := match getCurrentRuntime() {
         .some(p) => p,
         .none => {
             time.sleep(dur)
@@ -1425,7 +1462,7 @@ sleep :: fn(dur: Duration) {
         yieldNow()
         return
     }
-    rt := rtPtr.cast(AsyncRuntime)
+    rt := rtPtr
     if unsafe { rt.*.currentTask } is .some(taskPtr) {
         if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
             return
@@ -1448,11 +1485,11 @@ sleep :: fn(dur: Duration) {
 /// Returns `true` when ready, or `false` if the task was cancelled while waiting. Outside [`run`],
 /// returns `true` immediately.
 waitReadable :: fn(fd: i32) -> bool {
-    rtPtr := match currentRuntime {
+    rtPtr := match getCurrentRuntime() {
         .some(p) => p,
         .none => return true,
     }
-    rt := rtPtr.cast(AsyncRuntime)
+    rt := rtPtr
     if unsafe { rt.*.currentTask } is .some(taskPtr) {
         if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
             return false
@@ -1474,11 +1511,11 @@ waitReadable :: fn(fd: i32) -> bool {
 /// Returns `true` when ready, or `false` if the task was cancelled while waiting. Outside [`run`],
 /// returns `true` immediately.
 waitWritable :: fn(fd: i32) -> bool {
-    rtPtr := match currentRuntime {
+    rtPtr := match getCurrentRuntime() {
         .some(p) => p,
         .none => return true,
     }
-    rt := rtPtr.cast(AsyncRuntime)
+    rt := rtPtr
     if unsafe { rt.*.currentTask } is .some(taskPtr) {
         if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
             return false
@@ -1500,11 +1537,11 @@ waitWritable :: fn(fd: i32) -> bool {
 /// (`Mutex`, `RwLock`, `Semaphore`, `Condvar`, `Barrier`, `Latch`, `Once`, `Channel`)
 /// work seamlessly without blocking the executor thread inside [`run`].
 parkAddr :: fn(addr: u64) -> bool {
-    rtPtr := match currentRuntime {
+    rtPtr := match getCurrentRuntime() {
         .some(p) => p,
         .none => return true,
     }
-    rt := rtPtr.cast(AsyncRuntime)
+    rt := rtPtr
     if unsafe { rt.*.currentTask } is .some(taskPtr) {
         if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
             return false
@@ -1528,7 +1565,7 @@ parkAddr :: fn(addr: u64) -> bool {
 /// Returns `true` if woken by [`wakeOneAddr`] / [`wakeAllAddr`], or `false` if [`dur`]
 /// elapsed or the task was cancelled.
 parkAddrTimeout :: fn(addr: u64, dur: Duration) -> bool {
-    rtPtr := match currentRuntime {
+    rtPtr := match getCurrentRuntime() {
         .some(p) => p,
         .none => return false,
     }
@@ -1536,7 +1573,7 @@ parkAddrTimeout :: fn(addr: u64, dur: Duration) -> bool {
     if ns == 0u128 {
         return false
     }
-    rt := rtPtr.cast(AsyncRuntime)
+    rt := rtPtr
     if unsafe { rt.*.currentTask } is .some(taskPtr) {
         if unsafe { taskPtr.cast(AsyncTask).*.isCancelled() } {
             return false
@@ -1564,16 +1601,16 @@ parkAddrTimeout :: fn(addr: u64, dur: Duration) -> bool {
 /// Wakes the first coroutine parked on [`addr`] in FIFO order.
 @inline
 wakeOneAddr :: fn(addr: u64) {
-    if currentRuntime is .some(rtPtr) {
-        unsafe { rtPtr.cast(AsyncRuntime).*.wakeOneOnAddr(addr) }
+    if getCurrentRuntime() is .some(rtPtr) {
+        unsafe { rtPtr.*.wakeOneOnAddr(addr) }
     }
 }
 
 /// Wakes all coroutines parked on [`addr`].
 @inline
 wakeAllAddr :: fn(addr: u64) {
-    if currentRuntime is .some(rtPtr) {
-        unsafe { rtPtr.cast(AsyncRuntime).*.wakeAllOnAddr(addr) }
+    if getCurrentRuntime() is .some(rtPtr) {
+        unsafe { rtPtr.*.wakeAllOnAddr(addr) }
     }
 }
 
@@ -1583,11 +1620,11 @@ wakeAllAddr :: fn(addr: u64) {
 /// ready queue so tight loops of immediately-ready I/O or sync operations cannot starve sibling
 /// tasks, timers, or sockets. Outside [`run`], returns immediately.
 consumeBudget :: fn() {
-    rtPtr := match currentRuntime {
+    rtPtr := match getCurrentRuntime() {
         .some(p) => p,
         .none => return,
     }
-    rt := rtPtr.cast(AsyncRuntime)
+    rt := rtPtr
     rem := unsafe { rt.*.coopBudget }
     if rem > 1u16 {
         unsafe { rt.*.coopBudget = rem - 1u16 }
@@ -1609,8 +1646,9 @@ run :: fn(body: move fn.once() -> $R) -> R {
         dark_async_keep_hooks()
     }
     rootTask := AsyncTask.new(.none)
-    prevRuntime := currentRuntime
-    currentRuntime = .some(Ptr.of(rt).cast(u8))
+    prevRuntime := getCurrentRuntime()
+    setCurrentRuntime(.some(Ptr.of(rt)))
+    defer setCurrentRuntime(prevRuntime)
     rt.currentTask = .some(Ptr.of(rootTask).cast(u8))
     rt.suspended = false
     rt.parked = false
@@ -1622,7 +1660,6 @@ run :: fn(body: move fn.once() -> $R) -> R {
     if !rt.suspended {
         rootTask.done = true
         rt.drainDetached()
-        currentRuntime = prevRuntime
         return direct
     }
     rt.finishUnwind(Ptr.of(rootTask).cast(u8))
@@ -1647,7 +1684,6 @@ run :: fn(body: move fn.once() -> $R) -> R {
         }
     }
     rt.drainDetached()
-    currentRuntime = prevRuntime
     return unsafe { res.assumeInit() }
 }
 
@@ -1657,14 +1693,14 @@ run :: fn(body: move fn.once() -> $R) -> R {
 /// and are cooperatively cancelled and drained when [`run`] returns.
 @semantics(spawns_detached)
 detach :: fn(body: move fn.once() -> ()) {
-    rtPtr := match currentRuntime {
+    rtPtr := match getCurrentRuntime() {
         .some(p) => p,
         .none => {
             body()
             return
         }
     }
-    rt := rtPtr.cast(AsyncRuntime)
+    rt := rtPtr
     alloc := runtimeAllocator()
     tPtr := match alloc.alloc(AsyncTask) {
         .some(p) => p,
@@ -1735,8 +1771,8 @@ taskBoxResultPtr :: fn(b: inout TaskBox($T)) -> Ptr(u8) = Ptr.of(b.result).cast(
 @private(file)
 parkUntilDone :: fn(targetTask: Ptr(AsyncTask)) {
     while !unsafe { targetTask.*.done } {
-        if currentRuntime is .some(rtPtr) {
-            rt := rtPtr.cast(AsyncRuntime)
+        if getCurrentRuntime() is .some(rtPtr) {
+            rt := rtPtr
             if unsafe { rt.*.currentTask } is .some(cur) {
                 unsafe {
                     targetTask.*.waiter = .some(cur)
@@ -1756,8 +1792,8 @@ parkUntilDone :: fn(targetTask: Ptr(AsyncTask)) {
 @private(file)
 parkUntilEitherDone :: fn(a: Ptr(AsyncTask), b: Ptr(AsyncTask)) {
     while !unsafe { a.*.done } && !unsafe { b.*.done } {
-        if currentRuntime is .some(rtPtr) {
-            rt := rtPtr.cast(AsyncRuntime)
+        if getCurrentRuntime() is .some(rtPtr) {
+            rt := rtPtr
             if unsafe { rt.*.currentTask } is .some(cur) {
                 unsafe {
                     a.*.waiter = .some(cur)
@@ -1788,8 +1824,8 @@ extend Task($T) {
     /// Requests cooperative cancellation of this task and wakes it if parked on a timer or I/O.
     cancel :: fn(in self) {
         unsafe { self.boxPtr.*.task.cancelled = true }
-        if currentRuntime is .some(rtPtr) {
-            unsafe { rtPtr.cast(AsyncRuntime).*.wakeCancelled() }
+        if getCurrentRuntime() is .some(rtPtr) {
+            unsafe { rtPtr.*.wakeCancelled() }
         }
     }
 
@@ -1821,22 +1857,22 @@ extend Scope {
     /// Cooperatively cancels all tasks spawned inside this scope and wakes any parked children.
     cancel :: fn(inout self) {
         self.scopeTask.cancelled = true
-        if currentRuntime is .some(rtPtr) {
-            unsafe { rtPtr.cast(AsyncRuntime).*.wakeCancelled() }
+        if getCurrentRuntime() is .some(rtPtr) {
+            unsafe { rtPtr.*.wakeCancelled() }
         }
     }
 
     /// Spawns a fire-and-forget child coroutine owned by this scope.
     @semantics(spawns_task)
     launch :: fn(inout self, body: move fn.once() -> ()) {
-        rtPtr := match currentRuntime {
+        rtPtr := match getCurrentRuntime() {
             .some(p) => p,
             .none => {
                 body()
                 return
             }
         }
-        rt := rtPtr.cast(AsyncRuntime)
+        rt := rtPtr
         alloc := runtimeAllocator()
         tPtr := match alloc.alloc(AsyncTask) {
             .some(p) => p,
@@ -1904,7 +1940,7 @@ extend Scope {
                 hasResult = false,
             })
         }
-        rtPtr := match currentRuntime {
+        rtPtr := match getCurrentRuntime() {
             .some(p) => p,
             .none => {
                 v := body()
@@ -1916,7 +1952,7 @@ extend Scope {
                 return Task(T).{ boxPtr = boxPtr }
             }
         }
-        rt := rtPtr.cast(AsyncRuntime)
+        rt := rtPtr
         prevTask := unsafe { rt.*.currentTask }
         prevSusp := unsafe { rt.*.suspended }
         prevParked := unsafe { rt.*.parked }
@@ -1965,8 +2001,8 @@ extend Scope {
 /// Runs [`body`] with a structured [`Scope`], waiting for all launched children before returning.
 @semantics(joins_tasks)
 scope :: fn(body: move fn.once(inout Scope) -> $R) -> R {
-    parentPtr := match currentRuntime {
-        .some(rtPtr) => unsafe { rtPtr.cast(AsyncRuntime).*.currentTask },
+    parentPtr := match getCurrentRuntime() {
+        .some(rtPtr) => unsafe { rtPtr.*.currentTask },
         .none => .none,
     }
     queue := {
@@ -2150,11 +2186,11 @@ BlockingNotice :: struct {
 spawnBlocking :: fn(body: move some fn() -> $R) -> R
 where Move(R) && Send(R) && Send(body.Type) {
     #if (target().isUnix() && info().linkLibc) || target().isWindows() {
-        rtPtr := match currentRuntime {
+        rtPtr := match getCurrentRuntime() {
             .some(p) => p,
             .none => return body(),
         }
-        rt := rtPtr.cast(AsyncRuntime)
+        rt := rtPtr
         taskPtr := match unsafe { rt.*.currentTask } {
             .some(t) => t,
             .none => return body(),
@@ -2207,85 +2243,20 @@ PoolJob :: struct {
 }
 
 @private(file)
+PoolWorkerSlot :: struct {
+    shared: Ptr(PoolShared),
+    workerIdx: usize,
+}
+
+@private(file)
 PoolShared :: struct: ~Copy, ~Move {
-    lock: Atomic(u32),
     signal: Atomic(u32),
+    idleWorkers: Atomic(u32),
     shutdown: Atomic(u32),
-    jobs: Vec(PoolJob),
-    jobsHead: usize,
+    injector: MpmcQueue(PoolJob),
+    deques: Vec(Ptr(WorkStealDeque(PoolJob))),
     workers: Vec(thread.JoinHandle(())),
-}
-
-@private(file)
-poolWaitSignal :: fn(sig: in Atomic(u32), expected: u32) {
-    addr := Ptr.of(sig).cast(u32)
-    #if target().isApple() && info().linkLibc {
-        op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
-        unsafe { _ = raw.ulockWait(op, addr, expected.to(u64), 0u32) }
-    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
-        unsafe {
-            _ = raw.futexSyscall(
-                raw.SYS_FUTEX,
-                addr,
-                raw.FUTEX_WAIT_PRIVATE,
-                expected,
-                Ptr(u8).fromAddr(0u64),
-                Ptr(u32).fromAddr(0u64),
-                0u32,
-            )
-        }
-    } else #if target().isWindows() {
-        exp := expected
-        unsafe { _ = raw.WaitOnAddress(addr.cast(u8), Ptr.of(exp).cast(u8), 4usize, raw.INFINITE) }
-    } else {
-        spinLoopHint()
-    }
-}
-
-@private(file)
-poolWakeOne :: fn(sig: in Atomic(u32)) {
-    addr := Ptr.of(sig).cast(u32)
-    #if target().isApple() && info().linkLibc {
-        op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
-        unsafe { _ = raw.ulockWake(op, addr, 0u64) }
-    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
-        unsafe {
-            _ = raw.futexSyscall(
-                raw.SYS_FUTEX,
-                addr,
-                raw.FUTEX_WAKE_PRIVATE,
-                1u32,
-                Ptr(u8).fromAddr(0u64),
-                Ptr(u32).fromAddr(0u64),
-                0u32,
-            )
-        }
-    } else #if target().isWindows() {
-        unsafe { raw.WakeByAddressSingle(addr.cast(u8)) }
-    }
-}
-
-@private(file)
-poolWakeAll :: fn(sig: in Atomic(u32)) {
-    addr := Ptr.of(sig).cast(u32)
-    #if target().isApple() && info().linkLibc {
-        op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_WAKE_ALL | raw.ULF_NO_ERRNO
-        unsafe { _ = raw.ulockWake(op, addr, 0u64) }
-    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
-        unsafe {
-            _ = raw.futexSyscall(
-                raw.SYS_FUTEX,
-                addr,
-                raw.FUTEX_WAKE_PRIVATE,
-                0x7FFF_FFFFu32,
-                Ptr(u8).fromAddr(0u64),
-                Ptr(u32).fromAddr(0u64),
-                0u32,
-            )
-        }
-    } else #if target().isWindows() {
-        unsafe { raw.WakeByAddressAll(addr.cast(u8)) }
-    }
+    alloc: Dyn(Allocator),
 }
 
 @private(file)
@@ -2297,71 +2268,303 @@ PoolPacket :: struct($F: type, $R: type): ~Copy, ~Move {
     callerTask: u64,
 }
 
+/// Attempts to acquire the next job for worker [`workerIdx`] in locality order:
+/// 1. Local Chase-Lev [`WorkStealDeque`] (LIFO, L1-hot, zero cross-core contention)
+/// 2. Shared lock-free [`MpmcQueue`] global injector
+/// 3. Work-stealing from sibling workers' deques (round-robin)
 @private(file)
-poolWorkerLoop :: fn(sharedAddr: u64) {
-    shared := unsafe { Ptr(u8).fromAddr(sharedAddr) }.cast(PoolShared)
-    for {
-        while unsafe { shared.*.lock.compareExchangeWeak(0u32, 1u32, .acquire, .relaxed) } is .err(_) {
-            spinLoopHint()
+poolPopJob :: fn(shared: Ptr(PoolShared), workerIdx: usize) -> Option(PoolJob) {
+    localDeque := unsafe { shared.*.deques[workerIdx] }
+    if unsafe { localDeque.*.tryPop() } is .some(job) {
+        return .some(job)
+    }
+    if unsafe { shared.*.injector.tryPop() } is .some(job) {
+        return .some(job)
+    }
+    n := unsafe { shared.*.deques.len() }
+    if n > 1usize {
+        k: usize = 1usize
+        while k < n {
+            victim := (workerIdx + k) % n
+            victimDeque := unsafe { shared.*.deques[victim] }
+            if unsafe { victimDeque.*.steal() } is .some(job) {
+                return .some(job)
+            }
+            k += 1usize
         }
-        hasJob := unsafe { shared.*.jobsHead < shared.*.jobs.len() }
-        if hasJob {
-            idx := unsafe { shared.*.jobsHead }
-            unsafe { shared.*.jobsHead = idx + 1usize }
-            job := unsafe { shared.*.jobs[idx] }
-            if unsafe { shared.*.jobsHead >= shared.*.jobs.len() } {
-                unsafe {
-                    shared.*.jobs.clear()
-                    shared.*.jobsHead = 0usize
+    }
+    return .none
+}
+
+/// Enqueues [`job`] onto [`shared`] using the hybrid fast path:
+/// - If called from a worker belonging to [`shared`], pushes to its L1-local [`WorkStealDeque`].
+/// - Otherwise (or if the local deque is full), pushes to the shared lock-free [`MpmcQueue`].
+@private(file)
+poolEnqueueJob :: fn(shared: Ptr(PoolShared), job: PoolJob) {
+    pending := job
+    pushed := false
+    if getCurrentWorker() is .some(slotPtr) {
+        slot := unsafe { slotPtr.* }
+        if slot.shared.addr() == shared.addr() {
+            localDeque := unsafe { shared.*.deques[slot.workerIdx] }
+            match unsafe { localDeque.*.tryPush(pending) } {
+                .ok(_) => {
+                    pushed = true
+                }
+                .err(back) => {
+                    pending = back
                 }
             }
-            unsafe { shared.*.lock.store(0u32, .release) }
-            (job.trampoline.f)(unsafe { Ptr(u8).fromAddr(job.packetAddr) })
-            continue
         }
-        isShut := unsafe { shared.*.shutdown.load(.acquire) } != 0u32
-        sig := unsafe { shared.*.signal.load(.acquire) }
-        unsafe { shared.*.lock.store(0u32, .release) }
-        if isShut {
-            return
+    }
+    while !pushed {
+        match unsafe { shared.*.injector.tryPush(pending) } {
+            .ok(_) => {
+                pushed = true
+            }
+            .err(back) => {
+                pending = back
+                // If a worker of this pool fills the injector, run one queued job inline to
+                // guarantee forward progress without deadlocking.
+                if getCurrentWorker() is .some(slotPtr) {
+                    slot := unsafe { slotPtr.* }
+                    if slot.shared.addr() == shared.addr() {
+                        if poolPopJob(shared, slot.workerIdx) is .some(helpJob) {
+                            (helpJob.trampoline.f)(unsafe { Ptr(u8).fromAddr(helpJob.packetAddr) })
+                            continue
+                        }
+                    }
+                }
+                spinLoopHint()
+            }
         }
-        unsafe { poolWaitSignal(shared.*.signal, sig) }
+    }
+    unsafe {
+        _ = shared.*.signal.fetchAdd(1u32, .seqCst)
+        if shared.*.idleWorkers.load(.seqCst) > 0u32 {
+            futex.wakeOneOs(shared.*.signal)
+        }
     }
 }
 
-/// Reusable multi-threaded OS worker pool for CPU-bound and blocking work inside [`run`].
+@private(file)
+poolWorkerLoop :: fn(sharedAddr: u64, workerIdx: usize) {
+    shared := unsafe { Ptr(u8).fromAddr(sharedAddr) }.cast(PoolShared)
+    slot := PoolWorkerSlot.{ shared = shared, workerIdx = workerIdx }
+    prevWorker := getCurrentWorker()
+    setCurrentWorker(.some(Ptr.of(slot)))
+    defer setCurrentWorker(prevWorker)
+
+    for {
+        if poolPopJob(shared, workerIdx) is .some(job) {
+            (job.trampoline.f)(unsafe { Ptr(u8).fromAddr(job.packetAddr) })
+            continue
+        }
+        if unsafe { shared.*.shutdown.load(.acquire) } != 0u32 {
+            return
+        }
+        sig := unsafe { shared.*.signal.load(.acquire) }
+        unsafe { _ = shared.*.idleWorkers.fetchAdd(1u32, .seqCst) }
+        // Double-check after publishing idle state to prevent lost wakeups.
+        if poolPopJob(shared, workerIdx) is .some(job) {
+            unsafe { _ = shared.*.idleWorkers.fetchSub(1u32, .relaxed) }
+            (job.trampoline.f)(unsafe { Ptr(u8).fromAddr(job.packetAddr) })
+            continue
+        }
+        if unsafe { shared.*.shutdown.load(.acquire) } != 0u32 {
+            unsafe { _ = shared.*.idleWorkers.fetchSub(1u32, .relaxed) }
+            return
+        }
+        unsafe { futex.waitOs(shared.*.signal, sig) }
+        unsafe { _ = shared.*.idleWorkers.fetchSub(1u32, .relaxed) }
+    }
+}
+
+@private(file)
+poolSubmitRaw :: fn(shared: Ptr(PoolShared), body: move some fn() -> $R) -> R
+where Move(R) && Send(R) && Send(body.Type) {
+    #if (target().isUnix() && info().linkLibc) || target().isWindows() {
+        F :: body.Type
+        rtAddr: u64 = 0u64
+        taskAddr: u64 = 0u64
+        if getCurrentRuntime() is .some(rtPtr) {
+            rt := rtPtr
+            if unsafe { rt.*.currentTask } is .some(tPtr) {
+                unsafe {
+                    rt.*.ensureWakePipe()
+                    rt.*.remotePending += 1usize
+                }
+                rtAddr = rtPtr.addr()
+                taskAddr = tPtr.addr()
+            }
+        }
+        pkt := PoolPacket(F, R).{
+            entry = Uninit(F).new(body),
+            result = Uninit(R).uninit(),
+            done = Atomic(u32).new(0u32),
+            callerRt = rtAddr,
+            callerTask = taskAddr,
+        }
+        tramp: fn.thin(Ptr(u8)) -> () = fn(rawPkt: Ptr(u8)) -> () {
+            p := rawPkt.cast(PoolPacket(body.Type, R))
+            f := unsafe { Ptr.of(p.*.entry).cast(body.Type).read() }
+            res := f()
+            unsafe { Ptr.of(p.*.result).cast(R).write(res) }
+            rAddr := unsafe { p.*.callerRt }
+            tAddr := unsafe { p.*.callerTask }
+            if rAddr != 0u64 && tAddr != 0u64 {
+                unsafe { p.*.done.store(1u32, .release) }
+                rtPtr := unsafe { Ptr(u8).fromAddr(rAddr) }.cast(AsyncRuntime)
+                AsyncRuntime.wakeFromOtherThread(rtPtr, tAddr)
+                unsafe { p.*.done.store(2u32, .release) }
+            } else {
+                unsafe { p.*.done.store(2u32, .release) }
+                unsafe { futex.wakeOneOs(p.*.done) }
+            }
+        }
+        job := PoolJob.{
+            trampoline = WorkTrampoline.{ f = tramp },
+            packetAddr = Ptr.of(pkt).addr(),
+        }
+        poolEnqueueJob(shared, job)
+        if rtAddr != 0u64 {
+            rt := unsafe { Ptr(u8).fromAddr(rtAddr) }.cast(AsyncRuntime)
+            while pkt.done.load(.acquire) == 0u32 {
+                unsafe { rt.*.parked = true }
+                #ir -> () {
+                    coro.suspend
+                }
+            }
+            while pkt.done.load(.acquire) < 2u32 {
+                spinLoopHint()
+            }
+            unsafe { rt.*.remotePending -= 1usize }
+        } else {
+            // If called synchronously from a worker of the same pool, help drain jobs while
+            // waiting so nested `submit` calls can never deadlock even on a 1-worker pool.
+            if getCurrentWorker() is .some(slotPtr) {
+                slot := unsafe { slotPtr.* }
+                if slot.shared.addr() == shared.addr() {
+                    while pkt.done.load(.acquire) < 2u32 {
+                        if poolPopJob(shared, slot.workerIdx) is .some(helpJob) {
+                            (helpJob.trampoline.f)(unsafe { Ptr(u8).fromAddr(helpJob.packetAddr) })
+                        } else {
+                            spinLoopHint()
+                        }
+                    }
+                    return unsafe { pkt.result.assumeInit() }
+                }
+            }
+            while pkt.done.load(.acquire) < 2u32 {
+                cur := pkt.done.load(.acquire)
+                if cur < 2u32 {
+                    futex.waitOs(pkt.done, cur)
+                }
+            }
+        }
+        return unsafe { pkt.result.assumeInit() }
+    } else {
+        return body()
+    }
+}
+
+/// Thread-safe, copyable handle to a [`Pool`] that can be sent to external OS threads
+/// (`std.thread.spawn`) or FFI callbacks to submit work back into the pool.
 ///
-/// Automatically shuts down and joins all worker threads on drop. On single-threaded targets
-/// (`wasm32-wasi`), runs submitted work inline with zero threads.
+/// The handle borrows the underlying [`Pool`] and must not outlive it.
+PoolHandle :: struct {
+    @private(file)
+    shared: Ptr(PoolShared),
+}
+
+extend PoolHandle: Send {}
+extend PoolHandle: Sync {}
+
+extend PoolHandle {
+    /// Returns the number of worker OS threads in the referenced pool (`0` on single-threaded targets).
+    @inline
+    workerCount :: fn(in self) -> usize {
+        #if (target().isUnix() && info().linkLibc) || target().isWindows() {
+            return unsafe { self.shared.*.workers.len() }
+        } else {
+            return 0usize
+        }
+    }
+
+    /// Submits [`body`] to the worker pool and returns its result.
+    ///
+    /// Inside [`run`], parks the calling coroutine without stalling the reactor until a worker
+    /// completes [`body`]. Inside a pool worker, pushes to the thread's local work-stealing deque
+    /// and helps drain work while waiting (deadlock-free even on 1-worker pools). Outside both,
+    /// blocks via `futex` until completion.
+    submit :: fn(in self, body: move some fn() -> $R) -> R
+    where Move(R) && Send(R) && Send(body.Type) = poolSubmitRaw(self.shared, move body)
+}
+
+/// Returns a [`PoolHandle`] for the [`Pool`] currently executing this OS worker thread, or
+/// `.none` if called outside a pool worker.
+currentPool :: fn() -> Option(PoolHandle) {
+    if getCurrentWorker() is .some(slotPtr) {
+        slot := unsafe { slotPtr.* }
+        return .some(PoolHandle.{ shared = slot.shared })
+    }
+    return .none
+}
+
+/// Hybrid lock-free multi-threaded OS worker pool for CPU-bound and blocking work inside [`run`].
+///
+/// Uses a shared lock-free [`MpmcQueue`] global injector paired with per-worker Chase-Lev
+/// [`WorkStealDeque`]s and `futex`-backed idle parking. Automatically shuts down and joins all
+/// worker threads on drop. On single-threaded targets (`wasm32-wasi`), runs submitted work inline
+/// with zero threads.
 Pool :: struct: ~Copy, ~Move {
     @private(file)
     shared: Ptr(PoolShared),
 }
+
+extend Pool: Send {}
+extend Pool: Sync {}
 
 extend Pool {
     @drop
     drop :: fn(move self) {
         #if (target().isUnix() && info().linkLibc) || target().isWindows() {
             unsafe {
-                self.shared.*.shutdown.store(1u32, .release)
-                _ = self.shared.*.signal.fetchAdd(1u32, .release)
-                poolWakeAll(self.shared.*.signal)
+                self.shared.*.shutdown.store(1u32, .seqCst)
+                _ = self.shared.*.signal.fetchAdd(1u32, .seqCst)
+                futex.wakeAllOs(self.shared.*.signal)
             }
             while unsafe { self.shared.*.workers.len() } > 0usize {
                 h := unsafe { self.shared.*.workers.pop() } ?? break
                 h.join()
             }
+            alloc := unsafe { self.shared.*.alloc }
+            while unsafe { self.shared.*.deques.len() } > 0usize {
+                dqPtr := unsafe { self.shared.*.deques.pop() } ?? break
+                unsafe {
+                    match dropFn(WorkStealDeque(PoolJob)) {
+                        .some(glue) => glue(dqPtr.cast(u8)),
+                        .none => {},
+                    }
+                }
+                dqBuf := unsafe { Slice(u8).fromRaw(dqPtr.cast(u8), sizeOf(WorkStealDeque(PoolJob))) }
+                alloc.free(move dqBuf, Align.of(WorkStealDeque(PoolJob)))
+            }
             unsafe {
                 self.shared.*.workers.drop()
-                self.shared.*.jobs.drop()
+                self.shared.*.deques.drop()
+                match dropFn(MpmcQueue(PoolJob)) {
+                    .some(glue) => glue(Ptr.of(self.shared.*.injector).cast(u8)),
+                    .none => {},
+                }
             }
             buf := unsafe { Slice(u8).fromRaw(self.shared.cast(u8), sizeOf(PoolShared)) }
-            alloc := context.allocator
             alloc.free(move buf, Align.of(PoolShared))
         }
     }
 
-    /// Creates a worker pool with [`workerCount`] OS threads (`0` defaults to `thread.availableParallelism()`).
+    /// Creates a hybrid lock-free worker pool with [`workerCount`] OS threads (`0` defaults to
+    /// `thread.availableParallelism()`).
     new :: fn(workerCount: usize = 0usize) -> Self {
         #if (target().isUnix() && info().linkLibc) || target().isWindows() {
             n := if workerCount == 0usize { thread.availableParallelism() } else { workerCount }
@@ -2370,22 +2573,35 @@ extend Pool {
                 .some(p) => p,
                 .none => panic("std.async.Pool: out of memory"),
             }
+            deques := Vec(Ptr(WorkStealDeque(PoolJob))).withCapacity(n)
+            di: usize = 0usize
+            while di < n {
+                dqPtr := match alloc.alloc(WorkStealDeque(PoolJob)) {
+                    .some(p) => p,
+                    .none => panic("std.async.Pool: out of memory allocating worker deque"),
+                }
+                unsafe { dqPtr.write(WorkStealDeque(PoolJob).new(256usize)) }
+                deques.push(dqPtr)
+                di += 1usize
+            }
             unsafe {
                 shPtr.write(PoolShared.{
-                    lock = Atomic(u32).new(0u32),
                     signal = Atomic(u32).new(0u32),
+                    idleWorkers = Atomic(u32).new(0u32),
                     shutdown = Atomic(u32).new(0u32),
-                    jobs = Vec(PoolJob).withCapacity(16usize),
-                    jobsHead = 0usize,
+                    injector = MpmcQueue(PoolJob).new(1024usize),
+                    deques = deques,
                     workers = Vec(thread.JoinHandle(())).withCapacity(n),
+                    alloc = alloc,
                 })
             }
             sharedAddr := shPtr.addr()
             i: usize = 0usize
             while i < n {
+                idx := i
                 unsafe {
                     shPtr.*.workers.push(thread.spawn {
-                        poolWorkerLoop(sharedAddr)
+                        poolWorkerLoop(sharedAddr, idx)
                     })
                 }
                 i += 1usize
@@ -2395,6 +2611,10 @@ extend Pool {
             return .{ shared = unsafe { Ptr(PoolShared).fromAddr(1u64) } }
         }
     }
+
+    /// Returns a copyable, `Send + Sync` [`PoolHandle`] to this pool.
+    @inline
+    handle :: fn(in self) -> PoolHandle = .{ shared = self.shared }
 
     /// Returns the number of worker OS threads in this pool (`0` on single-threaded targets).
     @inline
@@ -2409,83 +2629,10 @@ extend Pool {
     /// Submits [`body`] to the worker pool and returns its result.
     ///
     /// Inside [`run`], parks the calling coroutine without stalling the reactor until a worker
-    /// completes [`body`]. Outside [`run`], blocks the calling thread until completion.
+    /// completes [`body`]. Inside a pool worker, pushes to the thread's local work-stealing deque
+    /// and helps drain work while waiting. Outside both, blocks via `futex` until completion.
     submit :: fn(in self, body: move some fn() -> $R) -> R
-    where Move(R) && Send(R) && Send(body.Type) {
-        #if (target().isUnix() && info().linkLibc) || target().isWindows() {
-            F :: body.Type
-            rtAddr: u64 = 0u64
-            taskAddr: u64 = 0u64
-            if currentRuntime is .some(rtPtr) {
-                rt := rtPtr.cast(AsyncRuntime)
-                if unsafe { rt.*.currentTask } is .some(tPtr) {
-                    unsafe {
-                        rt.*.ensureWakePipe()
-                        rt.*.remotePending += 1usize
-                    }
-                    rtAddr = rtPtr.addr()
-                    taskAddr = tPtr.addr()
-                }
-            }
-            pkt := PoolPacket(F, R).{
-                entry = Uninit(F).new(body),
-                result = Uninit(R).uninit(),
-                done = Atomic(u32).new(0u32),
-                callerRt = rtAddr,
-                callerTask = taskAddr,
-            }
-            tramp: fn.thin(Ptr(u8)) -> () = fn(rawPkt: Ptr(u8)) -> () {
-                p := rawPkt.cast(PoolPacket(body.Type, R))
-                f := unsafe { Ptr.of(p.*.entry).cast(body.Type).read() }
-                res := f()
-                unsafe { Ptr.of(p.*.result).cast(R).write(res) }
-                rAddr := unsafe { p.*.callerRt }
-                tAddr := unsafe { p.*.callerTask }
-                if rAddr != 0u64 && tAddr != 0u64 {
-                    unsafe { p.*.done.store(1u32, .release) }
-                    rtPtr := unsafe { Ptr(u8).fromAddr(rAddr) }.cast(AsyncRuntime)
-                    AsyncRuntime.wakeFromOtherThread(rtPtr, tAddr)
-                    unsafe { p.*.done.store(2u32, .release) }
-                } else {
-                    unsafe { p.*.done.store(2u32, .release) }
-                    unsafe { poolWakeOne(p.*.done) }
-                }
-            }
-            job := PoolJob.{
-                trampoline = WorkTrampoline.{ f = tramp },
-                packetAddr = Ptr.of(pkt).addr(),
-            }
-            while unsafe { self.shared.*.lock.compareExchangeWeak(0u32, 1u32, .acquire, .relaxed) } is .err(_) {
-                spinLoopHint()
-            }
-            unsafe {
-                self.shared.*.jobs.push(job)
-                _ = self.shared.*.signal.fetchAdd(1u32, .release)
-                self.shared.*.lock.store(0u32, .release)
-                poolWakeOne(self.shared.*.signal)
-            }
-            if rtAddr != 0u64 {
-                rt := unsafe { Ptr(u8).fromAddr(rtAddr) }.cast(AsyncRuntime)
-                while pkt.done.load(.acquire) == 0u32 {
-                    unsafe { rt.*.parked = true }
-                    #ir -> () {
-                        coro.suspend
-                    }
-                }
-                while pkt.done.load(.acquire) < 2u32 {
-                    spinLoopHint()
-                }
-                unsafe { rt.*.remotePending -= 1usize }
-            } else {
-                while pkt.done.load(.acquire) < 2u32 {
-                    poolWaitSignal(pkt.done, 0u32)
-                }
-            }
-            return unsafe { pkt.result.assumeInit() }
-        } else {
-            return body()
-        }
-    }
+    where Move(R) && Send(R) && Send(body.Type) = poolSubmitRaw(self.shared, move body)
 }
 
 /// Runs [`body`] inside an async runtime paired with a reusable [`Pool`] of [`workers`] OS threads

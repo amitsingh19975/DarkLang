@@ -853,3 +853,89 @@ main :: fn() {
 "#,
     );
 }
+
+#[test]
+fn async_hybrid_pool_handle_and_work_stealing_work() {
+    run_dark(
+        r#"
+use std.core.assert.assert
+use std.core.atomic.{ Atomic }
+use std.core.ptr.Ptr
+async :: use std.async
+thread :: use std.thread
+
+main :: fn() {
+    // 1. Nested `submit` inside a 1-worker pool via `currentPool()` — must push to local
+    //    `WorkStealDeque` and help drain without deadlocking!
+    p1 := async.Pool.new(1usize)
+    nested1 := p1.submit {
+        match async.currentPool() {
+            .some(h) => {
+                assert(h.workerCount() == 1usize)
+                inner := h.submit { 21i64 }
+                inner * 2i64
+            }
+            .none => -1i64,
+        }
+    }
+    assert(nested1 == 42i64)
+    assert(async.currentPool().isNone())
+
+    // 2. External OS threads submitting concurrently via `Copy + Send + Sync` `PoolHandle`,
+    //    plus nested submits inside workers exercising work-stealing across 3 workers.
+    p3 := async.Pool.new(3usize)
+    h3 := p3.handle()
+    total := Atomic(i64).new(0i64)
+    totalAddr := Ptr.of(total).addr()
+
+    t1 := thread.spawn {
+        i: i64 = 1i64
+        while i <= 16i64 {
+            v := i
+            got := h3.submit {
+                match async.currentPool() {
+                    .some(h) => h.submit { v },
+                    .none => -1000i64,
+                }
+            }
+            _ = unsafe { Ptr(u8).fromAddr(totalAddr).cast(Atomic(i64)).*.fetchAdd(got, .relaxed) }
+            i += 1i64
+        }
+    }
+    t2 := thread.spawn {
+        i: i64 = 17i64
+        while i <= 32i64 {
+            v := i
+            got := h3.submit { v }
+            _ = unsafe { Ptr(u8).fromAddr(totalAddr).cast(Atomic(i64)).*.fetchAdd(got, .relaxed) }
+            i += 1i64
+        }
+    }
+    t1.join()
+    t2.join()
+    // Sum of 1..=32 = 528.
+    assert(total.load(.acquire) == 528i64)
+
+    // 3. `runMulti` with concurrent async tasks + lock-free MPSC remote wakeup inbox.
+    sum := async.runMulti(3usize) { |pool|
+        ph := pool.handle()
+        async.scope { |s|
+            a := s.async { ph.submit { 100i64 } }
+            b := s.async { ph.submit { 200i64 } }
+            c := s.async { ph.submit { 300i64 } }
+            d := s.async {
+                ph.submit {
+                    match async.currentPool() {
+                        .some(h) => h.submit { 400i64 },
+                        .none => -1i64,
+                    }
+                }
+            }
+            a.await() + b.await() + c.await() + d.await()
+        }
+    }
+    assert(sum == 1000i64)
+}
+"#,
+    );
+}

@@ -785,6 +785,9 @@ impl<'a> Folder<'a> {
                 self.try_run_on_vm(env, n, f, h, &param_tys, &values, ext_args, ret_ty)?
         {
             self.last_expr_ty = Some(ret_ty);
+            if !pure {
+                self.impure = true;
+            }
             if memoize && pure {
                 self.store_memo(key, &v);
             }

@@ -309,6 +309,9 @@ pub struct Folder<'a> {
     /// Set whenever a cycle guard (`checking_exts` or `inferring_assocs`) forces an early conservative return;
     /// prevents caching a cycle-dependent negative result while keeping non-cyclic sub-queries cached.
     pub(crate) cycle_hit: bool,
+    /// Set whenever evaluation observed an impure function (mutable/`@threadLocal` global or impure extern).
+    /// Prevents speculative folding of runtime `if` conditions (as opposed to explicit `#if`).
+    pub(crate) impure: bool,
     /// Temporary `(ty, name, value)` bindings active while folding trait requirement signatures against inferred assocs.
     pub(crate) assoc_overrides: SmallVec<[(TypeId, IdentifierId, CtValue); 4]>,
     /// Optional caller file used when evaluating trait satisfaction inside a helper predicate or `fn.trait` condition
@@ -348,6 +351,7 @@ impl<'a> Folder<'a> {
             checking_exts: SmallVec::new(),
             checking_auto_traits: SmallVec::new(),
             cycle_hit: false,
+            impure: false,
             assoc_overrides: SmallVec::new(),
             call_site_file: None,
             last_expr_ty: None,
@@ -382,6 +386,7 @@ impl<'a> Folder<'a> {
             checking_exts: SmallVec::new(),
             checking_auto_traits: SmallVec::new(),
             cycle_hit: false,
+            impure: false,
             assoc_overrides: SmallVec::new(),
             call_site_file: None,
             last_expr_ty: None,

@@ -15,17 +15,13 @@ use std.core.time.{ Duration, NANOS_PER_SEC }
 async :: use std.async
 raw :: use std.os.raw
 
-/// Parks the calling thread while `atom.load(.relaxed) == expected`.
+/// Parks the calling OS thread directly in the kernel while `atom.load(.relaxed) == expected`,
+/// bypassing cooperative async coroutine suspension.
 ///
-/// May return spuriously; callers must always re-check their condition in a loop.
+/// Intended for OS worker-pool loops and low-level runtime internals that must never suspend a
+/// coroutine. May return spuriously; callers must always re-check their condition in a loop.
 @inline
-wait :: fn(atom: in Atomic(u32), expected: u32) {
-    if async.isActive() {
-        if atom.load(.relaxed) == expected {
-            _ = async.parkAddr(Ptr.of(atom).addr())
-        }
-        return
-    }
+waitOs :: fn(atom: in Atomic(u32), expected: u32) {
     addr := Ptr.of(atom).cast(u32)
     #if target().isApple() && info().linkLibc {
         op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
@@ -56,6 +52,21 @@ wait :: fn(atom: in Atomic(u32), expected: u32) {
             spinLoopHint()
         }
     }
+}
+
+/// Parks the calling thread while `atom.load(.relaxed) == expected`.
+///
+/// Inside `std.async.run`, parks the current coroutine cooperatively instead of blocking the OS
+/// thread. May return spuriously; callers must always re-check their condition in a loop.
+@inline
+wait :: fn(atom: in Atomic(u32), expected: u32) {
+    if async.isActive() {
+        if atom.load(.relaxed) == expected {
+            _ = async.parkAddr(Ptr.of(atom).addr())
+        }
+        return
+    }
+    waitOs(atom, expected)
 }
 
 /// Parks the calling thread while `atom.load(.relaxed) == expected`, up to [`timeout`].
@@ -127,13 +138,10 @@ waitTimeout :: fn(atom: in Atomic(u32), expected: u32, timeout: Duration) -> boo
     }
 }
 
-/// Wakes at most one thread currently parked on [`atom`].
+/// Wakes at most one OS thread currently parked in the kernel on [`atom`], bypassing cooperative
+/// async coroutine wake queues.
 @inline
-wakeOne :: fn(atom: in Atomic(u32)) {
-    if async.isActive() {
-        async.wakeOneAddr(Ptr.of(atom).addr())
-        return
-    }
+wakeOneOs :: fn(atom: in Atomic(u32)) {
     addr := Ptr.of(atom).cast(u32)
     #if target().isApple() && info().linkLibc {
         op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_NO_ERRNO
@@ -155,13 +163,10 @@ wakeOne :: fn(atom: in Atomic(u32)) {
     }
 }
 
-/// Wakes all threads currently parked on [`atom`].
+/// Wakes all OS threads currently parked in the kernel on [`atom`], bypassing cooperative async
+/// coroutine wake queues.
 @inline
-wakeAll :: fn(atom: in Atomic(u32)) {
-    if async.isActive() {
-        async.wakeAllAddr(Ptr.of(atom).addr())
-        return
-    }
+wakeAllOs :: fn(atom: in Atomic(u32)) {
     addr := Ptr.of(atom).cast(u32)
     #if target().isApple() && info().linkLibc {
         op :: raw.UL_COMPARE_AND_WAIT | raw.ULF_WAKE_ALL | raw.ULF_NO_ERRNO
@@ -181,6 +186,26 @@ wakeAll :: fn(atom: in Atomic(u32)) {
     } else #if target().isWindows() {
         unsafe { raw.WakeByAddressAll(addr.cast(u8)) }
     }
+}
+
+/// Wakes at most one thread currently parked on [`atom`].
+@inline
+wakeOne :: fn(atom: in Atomic(u32)) {
+    if async.isActive() {
+        async.wakeOneAddr(Ptr.of(atom).addr())
+        return
+    }
+    wakeOneOs(atom)
+}
+
+/// Wakes all threads currently parked on [`atom`].
+@inline
+wakeAll :: fn(atom: in Atomic(u32)) {
+    if async.isActive() {
+        async.wakeAllAddr(Ptr.of(atom).addr())
+        return
+    }
+    wakeAllOs(atom)
 }
 
 /// Consumes one unit of the cooperative async execution budget when running inside `std.async.run`.
