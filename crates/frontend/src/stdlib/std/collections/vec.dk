@@ -105,6 +105,47 @@ extend Vec($T) {
         return .some(unsafe { self.buf.getUnchecked(self.len -% 1) })
     }
 
+    /// Returns a borrowed reference to element [`i`] without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `i < self.len()`.
+    @inline
+    @unsafe
+    getUnchecked :: fn(
+        /// Borrowed receiver (`in` or `inout`).
+        $m self,
+        /// Zero-based element index (`< self.len()`).
+        i: usize,
+    )
+    /// Borrowed reference to element [`i`].
+    -> m T where m != .move = unsafe { self.buf.getUnchecked(i) }
+
+    /// Returns a borrowed reference to the first element without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `!self.isEmpty()`.
+    @inline
+    @unsafe
+    firstUnchecked :: fn(
+        /// Borrowed receiver (`in` or `inout`).
+        $m self,
+    )
+    /// Borrowed reference to the first element.
+    -> m T where m != .move = unsafe { self.buf.getUnchecked(0) }
+
+    /// Returns a borrowed reference to the last element without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `!self.isEmpty()`.
+    @inline
+    @unsafe
+    lastUnchecked :: fn(
+        /// Borrowed receiver (`in` or `inout`).
+        $m self,
+    )
+    /// Borrowed reference to the last element.
+    -> m T where m != .move = unsafe { self.buf.getUnchecked(self.len -% 1) }
+
     /// Returns a raw pointer to the backing buffer.
     @inline
     asPtr :: fn(in self) -> Ptr(T) = self.buf.asPtr()

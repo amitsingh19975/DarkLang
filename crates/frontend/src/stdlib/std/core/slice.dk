@@ -147,6 +147,22 @@ extend Slice($T) {
     @unsafe
     getUnchecked :: fn($m self, i: usize) -> m T where m != .move = self.raw[i]
 
+    /// Returns a borrowed reference to the first element without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `!self.isEmpty()`.
+    @inline
+    @unsafe
+    firstUnchecked :: fn($m self) -> m T where m != .move = unsafe { self.getUnchecked(0) }
+
+    /// Returns a borrowed reference to the last element without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `!self.isEmpty()`.
+    @inline
+    @unsafe
+    lastUnchecked :: fn($m self) -> m T where m != .move = unsafe { self.getUnchecked(self.len() -% 1) }
+
     /// Writes [`value`] directly into slot [`i`] without running a destructor on the previous contents.
     ///
     /// > [!SAFETY]
