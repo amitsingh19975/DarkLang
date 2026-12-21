@@ -70,6 +70,32 @@ pub enum ShiftDiv {
     URem,
 }
 
+/// Element shape of a 128-bit SIMD vector stored across two adjacent 64-bit slots `(slot, slot + 1)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimdKind {
+    /// 4 × 32-bit integer lanes (`v4i32`).
+    I32x4,
+    /// 2 × 64-bit integer lanes (`v2i64`).
+    I64x2,
+    /// 4 × 32-bit IEEE float lanes (`v4f32`).
+    F32x4,
+    /// 2 × 64-bit IEEE float lanes (`v2f64`).
+    F64x2,
+}
+
+/// Elementwise binary 128-bit SIMD operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimdBinOp {
+    Add,
+    Sub,
+    Mul,
+    /// Floating-point division (`F32x4`, `F64x2`).
+    Div,
+    And,
+    Or,
+    Xor,
+}
+
 /// Edge register-move specification for control-flow transitions.
 #[derive(Clone, Copy, Debug)]
 pub struct EdgeMoves<'a> {
@@ -130,6 +156,23 @@ pub trait MacroAsm: Sized {
     fn store_idx8(&mut self, val: u16, base: u16, idx: u16);
     fn load_agg2(&mut self, dst: u16, addr: u16, off1: u16);
     fn store_agg2(&mut self, val: u16, addr: u16, off1: u16);
+
+    // --- 128-bit SIMD vector operations (each vector occupies `(slot, slot + 1)`) ---
+    /// Loads 16 bytes from the pointer in `addr` into `(dst, dst + 1)`.
+    fn simd_load128(&mut self, dst: u16, addr: u16);
+    /// Stores 16 bytes from `(val, val + 1)` to the pointer in `addr`.
+    fn simd_store128(&mut self, val: u16, addr: u16);
+    /// Broadcasts the scalar lane in `scalar` (low 32 bits for `I32x4`/`F32x4`, 64 bits for `I64x2`/`F64x2`)
+    /// into all lanes of `(dst, dst + 1)`.
+    fn simd_splat(&mut self, kind: SimdKind, dst: u16, scalar: u16);
+    /// Elementwise binary op on 128-bit vectors `(a, a + 1)` and `(b, b + 1)` into `(dst, dst + 1)`.
+    /// Returns `None` if `(kind, op)` is not supported by this backend.
+    fn simd_binop(&mut self, kind: SimdKind, op: SimdBinOp, dst: u16, a: u16, b: u16) -> Option<()>;
+    /// Fused multiply-add `(a * b) + c` on floating-point 128-bit vectors (`F32x4`, `F64x2`).
+    fn simd_fma(&mut self, kind: SimdKind, dst: u16, a: u16, b: u16, c: u16) -> Option<()>;
+    /// Horizontal sum reduction of all lanes in `(src, src + 1)` into scalar `dst`
+    /// (`i32` zero-extended to `i64` for `I32x4`, `i64` for `I64x2`, raw `f32` bits for `F32x4`, `f64` bits for `F64x2`).
+    fn simd_reduce_add(&mut self, kind: SimdKind, dst: u16, src: u16) -> Option<()>;
 
     // --- Control flow ---
     fn jmp(&mut self, edge: EdgeMoves<'_>, cur_op: usize) -> Option<()>;
@@ -233,5 +276,154 @@ mod tests {
         let out = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
         assert_eq!(bail, 0);
         assert_eq!(out, 5050);
+    }
+
+    fn emit_simd_f32x4_fma_and_reduce<B: MacroAsm>() -> Option<Vec<u8>> {
+        // slots: 0=ptr_a, 1=ptr_b, 2=scalar_c, 3=ptr_out, 4..5=va, 6..7=vb, 8..9=vc, 10..11=vr, 12=sum
+        let mut b = B::new(6, true);
+        b.emit_prologue(&[0, 1, 2, 3]);
+        b.bind_op(0);
+        b.simd_load128(4, 0);
+        b.bind_op(1);
+        b.simd_load128(6, 1);
+        b.bind_op(2);
+        b.simd_splat(SimdKind::F32x4, 8, 2);
+        b.bind_op(3);
+        b.simd_fma(SimdKind::F32x4, 10, 4, 6, 8)?;
+        b.bind_op(4);
+        b.simd_store128(10, 3);
+        b.bind_op(5);
+        b.simd_reduce_add(SimdKind::F32x4, 12, 10)?;
+        b.ret(Some(12));
+        b.finish_bytes()
+    }
+
+    fn emit_simd_i32x4_ops<B: MacroAsm>() -> Option<Vec<u8>> {
+        // slots: 0=ptr_a, 1=scalar_b, 2=ptr_out, 4..5=va, 6..7=vb, 8..9=vr, 10=sum
+        let mut b = B::new(6, true);
+        b.emit_prologue(&[0, 1, 2]);
+        b.bind_op(0);
+        b.simd_load128(4, 0);
+        b.bind_op(1);
+        b.simd_splat(SimdKind::I32x4, 6, 1);
+        b.bind_op(2);
+        b.simd_binop(SimdKind::I32x4, SimdBinOp::Mul, 8, 4, 6)?;
+        b.bind_op(3);
+        b.simd_binop(SimdKind::I32x4, SimdBinOp::Add, 8, 8, 6)?;
+        b.bind_op(4);
+        b.simd_store128(8, 2);
+        b.bind_op(5);
+        b.simd_reduce_add(SimdKind::I32x4, 10, 8)?;
+        b.ret(Some(10));
+        b.finish_bytes()
+    }
+
+    fn emit_simd_f64x2_ops<B: MacroAsm>() -> Option<Vec<u8>> {
+        // slots: 0=ptr_a, 1=ptr_b, 2=ptr_out, 4..5=va, 6..7=vb, 8..9=vr, 10=sum
+        let mut b = B::new(5, true);
+        b.emit_prologue(&[0, 1, 2]);
+        b.bind_op(0);
+        b.simd_load128(4, 0);
+        b.bind_op(1);
+        b.simd_load128(6, 1);
+        b.bind_op(2);
+        b.simd_binop(SimdKind::F64x2, SimdBinOp::Div, 8, 4, 6)?;
+        b.bind_op(3);
+        b.simd_store128(8, 2);
+        b.bind_op(4);
+        b.simd_reduce_add(SimdKind::F64x2, 10, 8)?;
+        b.ret(Some(10));
+        b.finish_bytes()
+    }
+
+    #[test]
+    fn all_three_backends_emit_simd_machine_code() {
+        for emit in [
+            emit_simd_f32x4_fma_and_reduce::<aarch64::AArch64Backend>,
+            emit_simd_i32x4_ops::<aarch64::AArch64Backend>,
+            emit_simd_f64x2_ops::<aarch64::AArch64Backend>,
+        ] {
+            let bytes = emit().expect("aarch64 simd bytes");
+            assert!(bytes.len() >= 16 && bytes.len() % 4 == 0);
+        }
+        for emit in [
+            emit_simd_f32x4_fma_and_reduce::<x86_64::X86_64Backend>,
+            emit_simd_i32x4_ops::<x86_64::X86_64Backend>,
+            emit_simd_f64x2_ops::<x86_64::X86_64Backend>,
+        ] {
+            let bytes = emit().expect("x86_64 simd bytes");
+            assert!(bytes.len() >= 16);
+        }
+        for emit in [
+            emit_simd_f32x4_fma_and_reduce::<riscv64::RiscV64Backend>,
+            emit_simd_i32x4_ops::<riscv64::RiscV64Backend>,
+            emit_simd_f64x2_ops::<riscv64::RiscV64Backend>,
+        ] {
+            let bytes = emit().expect("riscv64 simd bytes");
+            assert!(bytes.len() >= 16 && bytes.len() % 4 == 0);
+        }
+    }
+
+    #[cfg(any(
+        all(target_arch = "aarch64", unix),
+        all(target_arch = "x86_64", unix),
+        all(target_arch = "riscv64", unix),
+    ))]
+    #[test]
+    fn host_backend_executes_simd_f32x4_i32x4_and_f64x2() {
+        // 1. F32x4: [1, 2, 3, 4] * [10, 20, 30, 40] + splat(0.5) = [10.5, 40.5, 90.5, 160.5], sum = 302.0
+        {
+            let mem = ExecMem::from_bytes(&emit_simd_f32x4_fma_and_reduce::<HostBackend>().unwrap()).unwrap();
+            let entry = unsafe { as_entry(&mem) };
+            let a: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
+            let b: [f32; 4] = [10.0, 20.0, 30.0, 40.0];
+            let mut out_vec: [f32; 4] = [0.0; 4];
+            let mut regs = [0i64; 16];
+            regs[0] = a.as_ptr() as usize as i64;
+            regs[1] = b.as_ptr() as usize as i64;
+            regs[2] = 0.5f32.to_bits() as i64;
+            regs[3] = out_vec.as_mut_ptr() as usize as i64;
+            let limit = unsafe { regs.as_ptr().add(regs.len()) };
+            let mut bail = 0u8;
+            let raw = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+            assert_eq!(bail, 0);
+            assert_eq!(out_vec, [10.5, 40.5, 90.5, 160.5]);
+            assert_eq!(f32::from_bits(raw as u32), 302.0);
+        }
+        // 2. I32x4: [1, 2, 3, 4] * splat(3) + splat(3) = [6, 9, 12, 15], sum = 42
+        {
+            let mem = ExecMem::from_bytes(&emit_simd_i32x4_ops::<HostBackend>().unwrap()).unwrap();
+            let entry = unsafe { as_entry(&mem) };
+            let a: [i32; 4] = [1, 2, 3, 4];
+            let mut out_vec: [i32; 4] = [0; 4];
+            let mut regs = [0i64; 16];
+            regs[0] = a.as_ptr() as usize as i64;
+            regs[1] = 3;
+            regs[2] = out_vec.as_mut_ptr() as usize as i64;
+            let limit = unsafe { regs.as_ptr().add(regs.len()) };
+            let mut bail = 0u8;
+            let raw = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+            assert_eq!(bail, 0);
+            assert_eq!(out_vec, [6, 9, 12, 15]);
+            assert_eq!(raw as u32 as i32, 42);
+        }
+        // 3. F64x2: [7.0, 9.0] / [2.0, 4.0] = [3.5, 2.25], sum = 5.75
+        {
+            let mem = ExecMem::from_bytes(&emit_simd_f64x2_ops::<HostBackend>().unwrap()).unwrap();
+            let entry = unsafe { as_entry(&mem) };
+            let a: [f64; 2] = [7.0, 9.0];
+            let b: [f64; 2] = [2.0, 4.0];
+            let mut out_vec: [f64; 2] = [0.0; 2];
+            let mut regs = [0i64; 16];
+            regs[0] = a.as_ptr() as usize as i64;
+            regs[1] = b.as_ptr() as usize as i64;
+            regs[2] = out_vec.as_mut_ptr() as usize as i64;
+            let limit = unsafe { regs.as_ptr().add(regs.len()) };
+            let mut bail = 0u8;
+            let raw = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+            assert_eq!(bail, 0);
+            assert_eq!(out_vec, [3.5, 2.25]);
+            assert_eq!(f64::from_bits(raw as u64), 5.75);
+        }
     }
 }

@@ -10,7 +10,7 @@
 //! - `rax` (0), `rcx` (1), `rdx` (2): scratch GPRs (`rax` also return value)
 //! - `xmm0..xmm2`: scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv};
+use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const RAX: u8 = 0;
 const RCX: u8 = 1;
@@ -225,6 +225,66 @@ impl X86_64Backend {
             self.movq_gpr_xmm(RAX, xmm);
             self.str_mem(RAX, slot);
         }
+    }
+
+    /// Loads 128-bit vector from `(slot, slot + 1)` into `xmm`.
+    fn ldr_xmm128_slot(&mut self, xmm: u8, slot: u16) {
+        if self.reg_of(slot).is_none() && self.reg_of(slot + 1).is_none() {
+            let off = (slot as i32) * 8;
+            // F3 0F 6F /r  (movdqu xmm, [rbx + off])
+            self.code.push(0xF3);
+            self.rex(false, xmm, 0, RBX);
+            self.code.extend_from_slice(&[0x0F, 0x6F]);
+            if off == 0 {
+                self.modrm(0, xmm, RBX);
+            } else if let Ok(o8) = i8::try_from(off) {
+                self.modrm(1, xmm, RBX);
+                self.code.push(o8 as u8);
+            } else {
+                self.modrm(2, xmm, RBX);
+                self.emit_i32(off);
+            }
+            return;
+        }
+        let r0 = self.read_slot(slot, RAX);
+        self.movq_xmm_gpr(xmm, r0);
+        let r1 = self.read_slot(slot + 1, RCX);
+        // pinsrq xmm, r1, 1 -> 66 REX.W 0F 3A 22 /r 01 (SSE4.1)
+        self.code.push(0x66);
+        self.rex_w(xmm, r1);
+        self.code.extend_from_slice(&[0x0F, 0x3A, 0x22]);
+        self.modrm(3, xmm, r1);
+        self.code.push(1);
+    }
+
+    /// Stores 128-bit `xmm` into `(slot, slot + 1)`.
+    fn str_xmm128_slot(&mut self, xmm: u8, slot: u16) {
+        if self.reg_of(slot).is_none() && self.reg_of(slot + 1).is_none() {
+            let off = (slot as i32) * 8;
+            // F3 0F 7F /r  (movdqu [rbx + off], xmm)
+            self.code.push(0xF3);
+            self.rex(false, xmm, 0, RBX);
+            self.code.extend_from_slice(&[0x0F, 0x7F]);
+            if off == 0 {
+                self.modrm(0, xmm, RBX);
+            } else if let Ok(o8) = i8::try_from(off) {
+                self.modrm(1, xmm, RBX);
+                self.code.push(o8 as u8);
+            } else {
+                self.modrm(2, xmm, RBX);
+                self.emit_i32(off);
+            }
+            return;
+        }
+        self.movq_gpr_xmm(RAX, xmm);
+        self.write_slot(slot, RAX);
+        // pextrq rax, xmm, 1 -> 66 REX.W 0F 3A 16 /r 01 (SSE4.1)
+        self.code.push(0x66);
+        self.rex_w(xmm, RAX);
+        self.code.extend_from_slice(&[0x0F, 0x3A, 0x16]);
+        self.modrm(3, xmm, RAX);
+        self.code.push(1);
+        self.write_slot(slot + 1, RAX);
     }
 
     fn alu_rr(&mut self, opcode: u8, dst: u8, src: u8) {
@@ -626,6 +686,112 @@ impl MacroAsm for X86_64Backend {
         self.code.push(0x89);
         self.modrm(2, RAX, RCX);
         self.emit_i32(off1 as i32);
+    }
+
+    fn simd_load128(&mut self, dst: u16, addr: u16) {
+        self.ldr_slot(RCX, addr);
+        // movdqu xmm0, [rcx] -> F3 0F 6F 01
+        self.code.extend_from_slice(&[0xF3, 0x0F, 0x6F, 0x01]);
+        self.str_xmm128_slot(0, dst);
+    }
+
+    fn simd_store128(&mut self, val: u16, addr: u16) {
+        self.ldr_xmm128_slot(0, val);
+        self.ldr_slot(RCX, addr);
+        // movdqu [rcx], xmm0 -> F3 0F 7F 01
+        self.code.extend_from_slice(&[0xF3, 0x0F, 0x7F, 0x01]);
+    }
+
+    fn simd_splat(&mut self, kind: SimdKind, dst: u16, scalar: u16) {
+        let rs = self.read_slot(scalar, RAX);
+        self.movq_xmm_gpr(0, rs);
+        match kind {
+            SimdKind::I32x4 | SimdKind::F32x4 => {
+                // pshufd xmm0, xmm0, 0x00 -> 66 0F 70 C0 00
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC0, 0x00]);
+            }
+            SimdKind::I64x2 | SimdKind::F64x2 => {
+                // punpcklqdq xmm0, xmm0 -> 66 0F 6C C0
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x6C, 0xC0]);
+            }
+        }
+        self.str_xmm128_slot(0, dst);
+    }
+
+    fn simd_binop(&mut self, kind: SimdKind, op: SimdBinOp, dst: u16, a: u16, b: u16) -> Option<()> {
+        let bytes: &[u8] = match (kind, op) {
+            (_, SimdBinOp::And) => &[0x66, 0x0F, 0xDB, 0xC1],             // pand xmm0, xmm1
+            (_, SimdBinOp::Or) => &[0x66, 0x0F, 0xEB, 0xC1],              // por xmm0, xmm1
+            (_, SimdBinOp::Xor) => &[0x66, 0x0F, 0xEF, 0xC1],             // pxor xmm0, xmm1
+            (SimdKind::I32x4, SimdBinOp::Add) => &[0x66, 0x0F, 0xFE, 0xC1], // paddd
+            (SimdKind::I64x2, SimdBinOp::Add) => &[0x66, 0x0F, 0xD4, 0xC1], // paddq
+            (SimdKind::I32x4, SimdBinOp::Sub) => &[0x66, 0x0F, 0xFA, 0xC1], // psubd
+            (SimdKind::I64x2, SimdBinOp::Sub) => &[0x66, 0x0F, 0xFB, 0xC1], // psubq
+            (SimdKind::I32x4, SimdBinOp::Mul) => &[0x66, 0x0F, 0x38, 0x40, 0xC1], // pmulld (SSE4.1)
+            (SimdKind::F32x4, SimdBinOp::Add) => &[0x0F, 0x58, 0xC1],       // addps
+            (SimdKind::F64x2, SimdBinOp::Add) => &[0x66, 0x0F, 0x58, 0xC1], // addpd
+            (SimdKind::F32x4, SimdBinOp::Sub) => &[0x0F, 0x5C, 0xC1],       // subps
+            (SimdKind::F64x2, SimdBinOp::Sub) => &[0x66, 0x0F, 0x5C, 0xC1], // subpd
+            (SimdKind::F32x4, SimdBinOp::Mul) => &[0x0F, 0x59, 0xC1],       // mulps
+            (SimdKind::F64x2, SimdBinOp::Mul) => &[0x66, 0x0F, 0x59, 0xC1], // mulpd
+            (SimdKind::F32x4, SimdBinOp::Div) => &[0x0F, 0x5E, 0xC1],       // divps
+            (SimdKind::F64x2, SimdBinOp::Div) => &[0x66, 0x0F, 0x5E, 0xC1], // divpd
+            _ => return None,
+        };
+        self.ldr_xmm128_slot(0, a);
+        self.ldr_xmm128_slot(1, b);
+        self.code.extend_from_slice(bytes);
+        self.str_xmm128_slot(0, dst);
+        Some(())
+    }
+
+    fn simd_fma(&mut self, kind: SimdKind, dst: u16, a: u16, b: u16, c: u16) -> Option<()> {
+        let (mul, add): (&[u8], &[u8]) = match kind {
+            SimdKind::F32x4 => (&[0x0F, 0x59, 0xC1], &[0x0F, 0x58, 0xC2]),
+            SimdKind::F64x2 => (&[0x66, 0x0F, 0x59, 0xC1], &[0x66, 0x0F, 0x58, 0xC2]),
+            _ => return None,
+        };
+        self.ldr_xmm128_slot(0, a);
+        self.ldr_xmm128_slot(1, b);
+        self.ldr_xmm128_slot(2, c);
+        self.code.extend_from_slice(mul);
+        self.code.extend_from_slice(add);
+        self.str_xmm128_slot(0, dst);
+        Some(())
+    }
+
+    fn simd_reduce_add(&mut self, kind: SimdKind, dst: u16, src: u16) -> Option<()> {
+        self.ldr_xmm128_slot(0, src);
+        match kind {
+            SimdKind::I32x4 => {
+                // pshufd xmm1, xmm0, 0x4E (swap hi/lo 64b); paddd xmm0, xmm1;
+                // pshufd xmm1, xmm0, 0xB1 (swap adjacent 32b); paddd xmm0, xmm1; movd eax, xmm0
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0x4E]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0xFE, 0xC1]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0xB1]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0xFE, 0xC1]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]); // movd eax, xmm0 (zero-extends to rax)
+            }
+            SimdKind::I64x2 => {
+                // pshufd xmm1, xmm0, 0x4E; paddq xmm0, xmm1; movq rax, xmm0
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0x4E]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0xD4, 0xC1]);
+                self.movq_gpr_xmm(RAX, 0);
+            }
+            SimdKind::F32x4 => {
+                // haddps xmm0, xmm0 (SSE3) twice; movd eax, xmm0
+                self.code.extend_from_slice(&[0xF2, 0x0F, 0x7C, 0xC0]);
+                self.code.extend_from_slice(&[0xF2, 0x0F, 0x7C, 0xC0]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]);
+            }
+            SimdKind::F64x2 => {
+                // haddpd xmm0, xmm0 (SSE3); movq rax, xmm0
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x7C, 0xC0]);
+                self.movq_gpr_xmm(RAX, 0);
+            }
+        }
+        self.write_slot(dst, RAX);
+        Some(())
     }
 
     fn jmp(&mut self, edge: EdgeMoves<'_>, cur_op: usize) -> Option<()> {

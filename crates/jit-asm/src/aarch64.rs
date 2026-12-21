@@ -10,7 +10,7 @@
 //! - `x9..x14`: scratch GPRs
 //! - `d0..d2`: scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv};
+use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const COND_EQ: u32 = 0;
 const COND_NE: u32 = 1;
@@ -246,6 +246,50 @@ impl AArch64Backend {
             self.emit(0x9E66_0000 | (dt << 5) | 13);
             self.str_slot_mem(13, slot);
         }
+    }
+
+    /// Loads the 128-bit vector in `(slot, slot + 1)` into NEON register `vt`.
+    fn ldr_v128_slot(&mut self, vt: u32, slot: u16) {
+        if self.reg_of(slot).is_none() && self.reg_of(slot + 1).is_none() {
+            let byte_off = (slot as usize) * 8;
+            if byte_off % 16 == 0 && (byte_off / 16) < 4096 {
+                // LDR Qt, [x19, #(byte_off)]
+                self.emit(0x3DC0_0000 | (((byte_off / 16) as u32) << 10) | (19 << 5) | vt);
+                return;
+            }
+            if byte_off <= 255 {
+                // LDUR Qt, [x19, #byte_off]
+                self.emit(0x3CC0_0000 | ((byte_off as u32) << 12) | (19 << 5) | vt);
+                return;
+            }
+        }
+        let r0 = self.read_slot(slot, 9);
+        let r1 = self.read_slot(slot + 1, 10);
+        self.emit(0x4E08_1C00 | (r0 << 5) | vt); // ins vt.d[0], r0
+        self.emit(0x4E18_1C00 | (r1 << 5) | vt); // ins vt.d[1], r1
+    }
+
+    /// Stores NEON register `vt` into `(slot, slot + 1)`.
+    fn str_v128_slot(&mut self, vt: u32, slot: u16) {
+        if self.reg_of(slot).is_none() && self.reg_of(slot + 1).is_none() {
+            let byte_off = (slot as usize) * 8;
+            if byte_off % 16 == 0 && (byte_off / 16) < 4096 {
+                // STR Qt, [x19, #(byte_off)]
+                self.emit(0x3D80_0000 | (((byte_off / 16) as u32) << 10) | (19 << 5) | vt);
+                return;
+            }
+            if byte_off <= 255 {
+                // STUR Qt, [x19, #byte_off]
+                self.emit(0x3C80_0000 | ((byte_off as u32) << 12) | (19 << 5) | vt);
+                return;
+            }
+        }
+        let d0 = self.dst_reg(slot, 9);
+        let d1 = self.dst_reg(slot + 1, 10);
+        self.emit(0x4E08_3C00 | (vt << 5) | d0); // umov d0, vt.d[0]
+        self.emit(0x4E18_3C00 | (vt << 5) | d1); // umov d1, vt.d[1]
+        self.write_slot(slot, d0);
+        self.write_slot(slot + 1, d1);
     }
 
     fn b_to(&mut self, target_op: usize) {
@@ -623,6 +667,99 @@ impl MacroAsm for AArch64Backend {
         self.add_imm(9, 9, off1 as i64);
         let v1 = self.read_slot(val + 1, 10);
         self.emit(0xF900_0120 | v1);
+    }
+
+    fn simd_load128(&mut self, dst: u16, addr: u16) {
+        let ra = self.read_slot(addr, 9);
+        self.emit(0x3DC0_0000 | (ra << 5)); // ldr q0, [ra]
+        self.str_v128_slot(0, dst);
+    }
+
+    fn simd_store128(&mut self, val: u16, addr: u16) {
+        self.ldr_v128_slot(0, val);
+        let ra = self.read_slot(addr, 9);
+        self.emit(0x3D80_0000 | (ra << 5)); // str q0, [ra]
+    }
+
+    fn simd_splat(&mut self, kind: SimdKind, dst: u16, scalar: u16) {
+        let rs = self.read_slot(scalar, 9);
+        match kind {
+            SimdKind::I32x4 | SimdKind::F32x4 => {
+                self.emit(0x4E04_0C00 | (rs << 5)); // dup v0.4s, wrs
+            }
+            SimdKind::I64x2 | SimdKind::F64x2 => {
+                self.emit(0x4E08_0C00 | (rs << 5)); // dup v0.2d, xrs
+            }
+        }
+        self.str_v128_slot(0, dst);
+    }
+
+    fn simd_binop(&mut self, kind: SimdKind, op: SimdBinOp, dst: u16, a: u16, b: u16) -> Option<()> {
+        // v0 = a, v1 = b -> v0 = op(v0, v1)
+        let insn = match (kind, op) {
+            (_, SimdBinOp::And) => 0x4E21_1C00, // and v0.16b, v0.16b, v1.16b
+            (_, SimdBinOp::Or) => 0x4EA1_1C00,  // orr v0.16b, v0.16b, v1.16b
+            (_, SimdBinOp::Xor) => 0x6E21_1C00, // eor v0.16b, v0.16b, v1.16b
+            (SimdKind::I32x4, SimdBinOp::Add) => 0x4EA1_8400, // add v0.4s, v0.4s, v1.4s
+            (SimdKind::I64x2, SimdBinOp::Add) => 0x4EE1_8400, // add v0.2d, v0.2d, v1.2d
+            (SimdKind::I32x4, SimdBinOp::Sub) => 0x6EA1_8400, // sub v0.4s, v0.4s, v1.4s
+            (SimdKind::I64x2, SimdBinOp::Sub) => 0x6EE1_8400, // sub v0.2d, v0.2d, v1.2d
+            (SimdKind::I32x4, SimdBinOp::Mul) => 0x4EA1_9C00, // mul v0.4s, v0.4s, v1.4s
+            (SimdKind::F32x4, SimdBinOp::Add) => 0x4E21_D400, // fadd v0.4s, v0.4s, v1.4s
+            (SimdKind::F64x2, SimdBinOp::Add) => 0x4E61_D400, // fadd v0.2d, v0.2d, v1.2d
+            (SimdKind::F32x4, SimdBinOp::Sub) => 0x4EA1_D400, // fsub v0.4s, v0.4s, v1.4s
+            (SimdKind::F64x2, SimdBinOp::Sub) => 0x4EE1_D400, // fsub v0.2d, v0.2d, v1.2d
+            (SimdKind::F32x4, SimdBinOp::Mul) => 0x6E21_DC00, // fmul v0.4s, v0.4s, v1.4s
+            (SimdKind::F64x2, SimdBinOp::Mul) => 0x6E61_DC00, // fmul v0.2d, v0.2d, v1.2d
+            (SimdKind::F32x4, SimdBinOp::Div) => 0x6E21_FC00, // fdiv v0.4s, v0.4s, v1.4s
+            (SimdKind::F64x2, SimdBinOp::Div) => 0x6E61_FC00, // fdiv v0.2d, v0.2d, v1.2d
+            _ => return None,
+        };
+        self.ldr_v128_slot(0, a);
+        self.ldr_v128_slot(1, b);
+        self.emit(insn);
+        self.str_v128_slot(0, dst);
+        Some(())
+    }
+
+    fn simd_fma(&mut self, kind: SimdKind, dst: u16, a: u16, b: u16, c: u16) -> Option<()> {
+        let insn = match kind {
+            SimdKind::F32x4 => 0x4E22_CC20, // fmla v0.4s, v1.4s, v2.4s (v0 += v1 * v2)
+            SimdKind::F64x2 => 0x4E62_CC20, // fmla v0.2d, v1.2d, v2.2d
+            _ => return None,
+        };
+        self.ldr_v128_slot(0, c);
+        self.ldr_v128_slot(1, a);
+        self.ldr_v128_slot(2, b);
+        self.emit(insn);
+        self.str_v128_slot(0, dst);
+        Some(())
+    }
+
+    fn simd_reduce_add(&mut self, kind: SimdKind, dst: u16, src: u16) -> Option<()> {
+        self.ldr_v128_slot(0, src);
+        let rd = self.dst_reg(dst, 9);
+        match kind {
+            SimdKind::I32x4 => {
+                self.emit(0x4EB1_B800); // addv s0, v0.4s
+                self.emit(0x1E26_0000 | rd); // fmov wrd, s0 (zero-extended to xrd)
+            }
+            SimdKind::I64x2 => {
+                self.emit(0x5EF1_B800); // addp d0, v0.2d
+                self.emit(0x9E66_0000 | rd); // fmov xrd, d0
+            }
+            SimdKind::F32x4 => {
+                self.emit(0x6E20_D400); // faddp v0.4s, v0.4s, v0.4s
+                self.emit(0x6E20_D400); // faddp v0.4s, v0.4s, v0.4s
+                self.emit(0x1E26_0000 | rd); // fmov wrd, s0 (raw f32 bits)
+            }
+            SimdKind::F64x2 => {
+                self.emit(0x7E70_D800); // faddp d0, v0.2d
+                self.emit(0x9E66_0000 | rd); // fmov xrd, d0
+            }
+        }
+        self.write_slot(dst, rd);
+        Some(())
     }
 
     fn jmp(&mut self, edge: EdgeMoves<'_>, cur_op: usize) -> Option<()> {

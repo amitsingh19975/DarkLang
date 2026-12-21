@@ -9,7 +9,7 @@
 //! - `t0..t6` (x5, x6, x7, x28..x31): scratch GPRs
 //! - `fa0..fa2` (f10..f12): scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv};
+use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const ZERO: u32 = 0;
 const RA: u32 = 1;
@@ -213,6 +213,68 @@ impl RiscV64Backend {
 
     fn fmv_x_d(&mut self, rd: u32, fs1: u32) {
         self.r_type(0x71, 0, fs1, 0, rd, 0x53);
+    }
+
+    /// Sets RVV vector configuration (`vsetivli x0, vl, sew, m1, ta, ma`) for `kind`.
+    fn vsetivli(&mut self, kind: SimdKind) {
+        let (vl, sew_bits) = match kind {
+            SimdKind::I32x4 | SimdKind::F32x4 => (4u32, 0b010u32), // e32, m1
+            SimdKind::I64x2 | SimdKind::F64x2 => (2u32, 0b011u32), // e64, m1
+        };
+        let vtypei = (1 << 7) | (1 << 6) | (sew_bits << 3); // ta=1, ma=1, lmul=m1
+        // vsetivli rd=x0, uimm=vl, zimm=vtypei: opcode=0x57, funct3=7, bits[31:30]=11
+        self.emit((0b11 << 30) | ((vtypei & 0x3FF) << 20) | ((vl & 0x1F) << 15) | (7 << 12) | 0x57);
+    }
+
+    /// Loads 128-bit vector from `(slot, slot + 1)` into RVV register `vd` (clobbers `t3`, `sp`-scratch if pinned).
+    fn ldr_vreg_slot(&mut self, vd: u32, slot: u16, kind: SimdKind) {
+        let width_f3 = match kind {
+            SimdKind::I32x4 | SimdKind::F32x4 => 6u32, // vle32.v
+            SimdKind::I64x2 | SimdKind::F64x2 => 7u32, // vle64.v
+        };
+        if self.reg_of(slot).is_some() || self.reg_of(slot + 1).is_some() {
+            let r0 = self.read_slot(slot, T0);
+            let r1 = self.read_slot(slot + 1, T1);
+            self.str_mem(r0, slot);
+            self.str_mem(r1, slot + 1);
+        }
+        let off = (slot as i64) * 8;
+        if off < 2048 {
+            self.addi(T3, S0, off as i32);
+        } else {
+            self.li(T3, off);
+            self.r_type(0, T3, S0, 0, T3, 0x33);
+        }
+        // vle{32,64}.v vd, (t3): vm=1 (bit 25), opcode=0x07
+        self.emit((1 << 25) | (T3 << 15) | (width_f3 << 12) | (vd << 7) | 0x07);
+    }
+
+    /// Stores RVV register `vs` into `(slot, slot + 1)`.
+    fn str_vreg_slot(&mut self, vs: u32, slot: u16, kind: SimdKind) {
+        let width_f3 = match kind {
+            SimdKind::I32x4 | SimdKind::F32x4 => 6u32, // vse32.v
+            SimdKind::I64x2 | SimdKind::F64x2 => 7u32, // vse64.v
+        };
+        let off = (slot as i64) * 8;
+        if off < 2048 {
+            self.addi(T3, S0, off as i32);
+        } else {
+            self.li(T3, off);
+            self.r_type(0, T3, S0, 0, T3, 0x33);
+        }
+        // vse{32,64}.v vs, (t3): vm=1 (bit 25), opcode=0x27
+        self.emit((1 << 25) | (T3 << 15) | (width_f3 << 12) | (vs << 7) | 0x27);
+        if let Some(r0) = self.reg_of(slot) {
+            self.ldr_mem(r0, slot);
+        }
+        if let Some(r1) = self.reg_of(slot + 1) {
+            self.ldr_mem(r1, slot + 1);
+        }
+    }
+
+    /// Encodes an unmasked RVV arithmetic instruction (`OP-V`, opcode `0x57`).
+    fn rv_vop(&mut self, funct6: u32, vs2: u32, vs1: u32, funct3: u32, vd: u32) {
+        self.emit((funct6 << 26) | (1 << 25) | (vs2 << 20) | (vs1 << 15) | (funct3 << 12) | (vd << 7) | 0x57);
     }
 
     fn emit_epilogue(&mut self) {
@@ -653,6 +715,85 @@ impl MacroAsm for RiscV64Backend {
         self.addi(T0, T0, off1 as i32);
         let v1 = self.read_slot(val + 1, T1);
         self.sd(v1, T0, 0);
+    }
+
+    fn simd_load128(&mut self, dst: u16, addr: u16) {
+        self.vsetivli(SimdKind::I64x2);
+        let ra = self.read_slot(addr, T0);
+        self.emit((1 << 25) | (ra << 15) | (7 << 12) | (1 << 7) | 0x07); // vle64.v v1, (ra)
+        self.str_vreg_slot(1, dst, SimdKind::I64x2);
+    }
+
+    fn simd_store128(&mut self, val: u16, addr: u16) {
+        self.vsetivli(SimdKind::I64x2);
+        self.ldr_vreg_slot(1, val, SimdKind::I64x2);
+        let ra = self.read_slot(addr, T0);
+        self.emit((1 << 25) | (ra << 15) | (7 << 12) | (1 << 7) | 0x27); // vse64.v v1, (ra)
+    }
+
+    fn simd_splat(&mut self, kind: SimdKind, dst: u16, scalar: u16) {
+        self.vsetivli(kind);
+        let rs = self.read_slot(scalar, T0);
+        // vmv.v.x v1, rs: funct6=0b010111, funct3=4 (OPIVX), vs2=0
+        self.rv_vop(0b010111, 0, rs, 4, 1);
+        self.str_vreg_slot(1, dst, kind);
+    }
+
+    fn simd_binop(&mut self, kind: SimdKind, op: SimdBinOp, dst: u16, a: u16, b: u16) -> Option<()> {
+        let (f6, f3) = match (kind, op) {
+            (_, SimdBinOp::And) => (0b001001, 0), // vand.vv (OPIVV)
+            (_, SimdBinOp::Or) => (0b001010, 0),  // vor.vv
+            (_, SimdBinOp::Xor) => (0b001011, 0), // vxor.vv
+            (SimdKind::I32x4 | SimdKind::I64x2, SimdBinOp::Add) => (0b000000, 0), // vadd.vv
+            (SimdKind::I32x4 | SimdKind::I64x2, SimdBinOp::Sub) => (0b000010, 0), // vsub.vv
+            (SimdKind::I32x4 | SimdKind::I64x2, SimdBinOp::Mul) => (0b100101, 2), // vmul.vv (OPMVV)
+            (SimdKind::F32x4 | SimdKind::F64x2, SimdBinOp::Add) => (0b000000, 1), // vfadd.vv (OPFVV)
+            (SimdKind::F32x4 | SimdKind::F64x2, SimdBinOp::Sub) => (0b000010, 1), // vfsub.vv
+            (SimdKind::F32x4 | SimdKind::F64x2, SimdBinOp::Mul) => (0b100100, 1), // vfmul.vv
+            (SimdKind::F32x4 | SimdKind::F64x2, SimdBinOp::Div) => (0b100000, 1), // vfdiv.vv
+            _ => return None,
+        };
+        self.vsetivli(kind);
+        self.ldr_vreg_slot(1, a, kind);
+        self.ldr_vreg_slot(2, b, kind);
+        self.rv_vop(f6, 1, 2, f3, 1);
+        self.str_vreg_slot(1, dst, kind);
+        Some(())
+    }
+
+    fn simd_fma(&mut self, kind: SimdKind, dst: u16, a: u16, b: u16, c: u16) -> Option<()> {
+        if !matches!(kind, SimdKind::F32x4 | SimdKind::F64x2) {
+            return None;
+        }
+        self.vsetivli(kind);
+        self.ldr_vreg_slot(1, c, kind);
+        self.ldr_vreg_slot(2, a, kind);
+        self.ldr_vreg_slot(3, b, kind);
+        // vfmacc.vv v1, v2, v3 (v1 += v2 * v3): funct6=0b101100, funct3=1 (OPFVV)
+        self.rv_vop(0b101100, 3, 2, 1, 1);
+        self.str_vreg_slot(1, dst, kind);
+        Some(())
+    }
+
+    fn simd_reduce_add(&mut self, kind: SimdKind, dst: u16, src: u16) -> Option<()> {
+        self.vsetivli(kind);
+        self.ldr_vreg_slot(1, src, kind);
+        // v2 = 0 (scalar zero identity element)
+        self.rv_vop(0b010111, 0, ZERO, 4, 2);
+        match kind {
+            SimdKind::I32x4 | SimdKind::I64x2 => {
+                // vredsum.vs v3, v1, v2: funct6=0b000000, funct3=2 (OPMVV)
+                self.rv_vop(0b000000, 1, 2, 2, 3);
+            }
+            SimdKind::F32x4 | SimdKind::F64x2 => {
+                // vfredusum.vs v3, v1, v2: funct6=0b000001, funct3=1 (OPFVV)
+                self.rv_vop(0b000001, 1, 2, 1, 3);
+            }
+        }
+        // vmv.x.s t0, v3: funct6=0b010000, vs2=3, vs1=0, funct3=2 (OPMVV), rd=t0
+        self.rv_vop(0b010000, 3, 0, 2, T0);
+        self.write_slot(dst, T0);
+        Some(())
     }
 
     fn jmp(&mut self, edge: EdgeMoves<'_>, cur_op: usize) -> Option<()> {
