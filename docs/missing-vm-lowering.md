@@ -141,3 +141,5 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] Infinite recursion / stack overflow on `return` inside `defer` (`crates/frontend/src/desugar/mod.rs`)
 - [x] Lexer panic on nested mismatched brackets (`crates/common/src/lexer/engine.rs`)
 - [x] Frontend panics on malformed `fn(...)` params (`crates/frontend/src/comptime/fold.rs`) and malformed struct literals (`crates/frontend/src/check/record.rs`)
+- [x] Multi-backend `dark-lang-jit-asm` crate (`aarch64`, `x86_64`, `riscv64`) + direct-threaded/superinstruction/baseline-JIT bytecode VM tiers (`crates/jit-asm`, `crates/dil/src/vm/bc/`)
+- [x] Comptime `fn.op` / `fn.op.prefix` dispatch through cached VM bodies (`try_eval_fn_op`, inline `$T` binders in `try_run_on_vm`, removed hardcoded `fold_float_arith` in `crates/frontend/src/comptime/fold.rs`)

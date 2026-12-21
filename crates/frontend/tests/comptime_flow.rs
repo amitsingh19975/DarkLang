@@ -2028,3 +2028,38 @@ main :: fn() -> i64 {
         "struct opting out with `: ~Display` should not satisfy Display or inherit blanket `.show`"
     );
 }
+
+#[test]
+fn comptime_resolves_custom_and_overridden_fn_op_via_vm() {
+    let src = r#"
+Vec2 :: struct {
+    x: i64,
+    y: i64,
+}
+
++ :: fn.op(a: Vec2, b: Vec2) -> Vec2 {
+    return Vec2.{ x = a.x + b.x, y = a.y + b.y }
+}
+
+- :: fn.op.prefix(a: Vec2) -> Vec2 {
+    return Vec2.{ x = -a.x, y = -a.y }
+}
+
+V1 :: Vec2.{ x = 10, y = 20 }
+V2 :: Vec2.{ x = 3, y = 7 }
+VSUM :: V1 + V2
+VNEG :: -VSUM
+HALF_F64: f64 : 7 / 2
+QUARTER_F32: f32 : 1 / 4
+
+main :: fn() -> i64 {
+    if VSUM.x != 13 || VSUM.y != 27 { return 1 }
+    if VNEG.x != -13 || VNEG.y != -27 { return 2 }
+    if HALF_F64 != 3.5 { return 3 }
+    if QUARTER_F32 != 0.25 { return 4 }
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}

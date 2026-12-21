@@ -1071,8 +1071,22 @@ impl<'a> Folder<'a> {
         n: NodeId,
         expected: Option<TypeId>,
     ) -> Result<CtValue, Stop> {
-        if let Some(v) = self.fold_float_arith(env, n, expected)? {
-            return Ok(v);
+        // When a scalar float is expected on a binary op (`Y: f64 : 7 / 2`), fold both sides
+        // with that float type and dispatch through `fn.op` on the VM rather than integer math.
+        if let Some(exp) = expected
+            && matches!(
+                self.s.types.get(exp),
+                Type::Float { lanes: 1, scalable: false, .. }
+            )
+        {
+            let tree = self.tree(env.file);
+            let mut m = n;
+            while tree.kind(m) == K::Paren {
+                m = tree.child(m, 0);
+            }
+            if tree.kind(m) == K::Binary {
+                return self.binary_expected(env, m, expected);
+            }
         }
         let v = self.fold_expected_raw(env, n, expected)?;
         // a whole number where a float is expected (`K: f32 : 3`) is that float; the checker allows only exact ones
@@ -1092,48 +1106,6 @@ impl<'a> Folder<'a> {
             }
             (_, v) => Ok(v),
         }
-    }
-
-    /// `a op b` where a float is expected (`Y: f64 : 7 / 2`): both sides folded as that float, and the float's arithmetic
-    /// (`3.5`, not the integers' `3`). `None` when it is not such an expression or a side is not a known float.
-    fn fold_float_arith(&mut self, env: &Env, n: NodeId, expected: Option<TypeId>) -> Result<Option<CtValue>, Stop> {
-        let Some(exp) = expected else { return Ok(None) };
-        let Type::Float { format, lanes: 1, scalable: false } = *self.s.types.get(exp) else { return Ok(None) };
-        if format == FloatFormat::F128 {
-            return Ok(None);
-        }
-        let tree = self.tree(env.file);
-        let mut m = n;
-        while tree.kind(m) == K::Paren {
-            m = tree.child(m, 0);
-        }
-        if tree.kind(m) != K::Binary {
-            return Ok(None);
-        }
-        let op = self.tokens(env.file).get_token_text(tree.token(m).expect("an operator"));
-        if !matches!(op.as_ref(), "+" | "-" | "*" | "/" | "%") {
-            return Ok(None);
-        }
-        let (lhs, rhs) = (tree.child(m, 0), tree.child(m, 1));
-        let (CtValue::Float(a), CtValue::Float(b)) = (self.fold_expected(env, lhs, expected)?, self.fold_expected(env, rhs, expected)?)
-        else {
-            return Ok(None);
-        };
-        let (a, b) = (f64::from_bits(a), f64::from_bits(b));
-        let r = match op.as_ref() {
-            "+" => a + b,
-            "-" => a - b,
-            "*" => a * b,
-            "/" => a / b,
-            _ => a % b,
-        };
-        // an `f32` computed in `f64` and rounded once is the `f32` result for these operations (f64 holds 2 * 24 + 2 bits)
-        let r = match format {
-            FloatFormat::F32 => f64::from(r as f32),
-            _ => r,
-        };
-        self.last_expr_ty = expected;
-        Ok(Some(CtValue::float(r)))
     }
 
     fn fold_expected_raw(
@@ -4581,6 +4553,22 @@ impl<'a> Folder<'a> {
         ext_args: &[CtValue],
         ret_ty: TypeId,
     ) -> Result<Option<(CtValue, bool)>, Stop> {
+        self.try_run_on_vm_with_nested(env, n, f, h, param_tys, values, ext_args, &[], ret_ty)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_run_on_vm_with_nested(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        f: EntityId,
+        h: &crate::types::header::FnHeader,
+        param_tys: &[Option<TypeId>],
+        values: &[CtValue],
+        ext_args: &[CtValue],
+        nested_binder_tys: &[Option<TypeId>],
+        ret_ty: TypeId,
+    ) -> Result<Option<(CtValue, bool)>, Stop> {
         use crate::types::header::{Mode, ParamKind};
         use crate::units::entity::{Flavour, InstanceOf};
 
@@ -4594,7 +4582,7 @@ impl<'a> Folder<'a> {
             return Ok(None);
         }
         if h.extern_.is_some()
-            || !h.nested_binders.is_empty()
+            || (!h.nested_binders.is_empty() && nested_binder_tys.len() != h.nested_binders.len())
             || matches!(h.result_mode, Mode::Inout)
         {
             return Ok(None);
@@ -4659,7 +4647,12 @@ impl<'a> Folder<'a> {
                     if !self.is_vm_runtime_type(pty)? {
                         return Ok(None);
                     }
-                    binders.push(None);
+                    if p.binder.is_some() {
+                        has_type_binder = true;
+                        binders.push(Some(pty));
+                    } else {
+                        binders.push(None);
+                    }
                 }
                 ParamKind::Const | ParamKind::Bake => {
                     if p.value_match.is_some() {
@@ -4681,6 +4674,17 @@ impl<'a> Folder<'a> {
                         const_binders.push((i as u16, val.clone()));
                     }
                 }
+            }
+        }
+        if !nested_binder_tys.is_empty() {
+            for &nt in nested_binder_tys {
+                if let Some(t) = nt {
+                    if self.s.types.is_open(t) {
+                        return Ok(None);
+                    }
+                    has_type_binder = true;
+                }
+                binders.push(nt);
             }
         }
         let binders_box: Box<[Option<TypeId>]> = if has_type_binder {
@@ -5885,13 +5889,369 @@ impl<'a> Folder<'a> {
         self.fold(env, rhs_node)
     }
 
+    /// Resolves a `fn.op` overload for `op_id` with concrete operand types and executes its
+    /// cached VM body via [`Self::try_run_on_vm`]. Respects user-defined and shadowed `fn.op`
+    /// overloads (non-core candidates are checked before `core`).
+    ///
+    /// Returns `Ok(None)` when operands are untyped comptime literals (e.g. `1 + 2` in a type
+    /// expression), inside `where` clauses, or when no concrete `fn.op` matches.
+    fn try_eval_fn_op(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        op_id: IdentifierId,
+        operand_vals: &[CtValue],
+        operand_tys: &[Option<TypeId>],
+        expected: Option<TypeId>,
+    ) -> Result<Option<(CtValue, TypeId)>, Stop> {
+        use crate::names::scope::{Lookup, lookup_overloads};
+        use crate::types::header::ParamKind;
+        use crate::units::entity::Flavour;
+
+        if self.in_where {
+            return Ok(None);
+        }
+        let in_core_file = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
+        // Determine concrete operand types; untyped integer literals inherit their peer's or expected type.
+        let mut eff_tys: SmallVec<[Option<TypeId>; 2]> = SmallVec::from_slice(operand_tys);
+        let peer_ty = eff_tys.iter().copied().flatten().next().or(expected);
+        for (ty_slot, val) in eff_tys.iter_mut().zip(operand_vals) {
+            if ty_slot.is_none() {
+                match val {
+                    CtValue::Int(_) => {
+                        if let Some(pt) = peer_ty
+                            && matches!(
+                                self.s.types.get(pt),
+                                Type::Int { lanes: 1, scalable: false, .. }
+                                    | Type::Float { lanes: 1, scalable: false, .. }
+                            )
+                        {
+                            *ty_slot = Some(pt);
+                        }
+                    }
+                    CtValue::Bool(_) => {
+                        *ty_slot = Some(self.s.types.intern(Type::Mask {
+                            lanes: 1,
+                            scalable: false,
+                        }));
+                    }
+                    CtValue::Float(_) => {
+                        *ty_slot = Some(expected.unwrap_or_else(|| {
+                            self.s.types.intern(Type::Float {
+                                format: FloatFormat::F64,
+                                lanes: 1,
+                                scalable: false,
+                            })
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if eff_tys.iter().any(|t| t.is_none()) {
+            return Ok(None);
+        }
+        let concrete_tys: SmallVec<[TypeId; 2]> = eff_tys.into_iter().map(Option::unwrap).collect();
+        let type_ty = self.s.types.type_type();
+        if concrete_tys
+            .iter()
+            .any(|&t| t == type_ty || self.s.types.is_open(t))
+        {
+            return Ok(None);
+        }
+
+        let candidates = match lookup_overloads(&self.s.sources, &self.s.entities, env.file, op_id) {
+            Lookup::Found(ids) => ids,
+            Lookup::Wait(_) | Lookup::Missing | Lookup::Ambiguous(_) => return Ok(None),
+        };
+        let mut local_cands: SmallVec<[EntityId; 4]> = SmallVec::new();
+        let mut core_cands: SmallVec<[EntityId; 8]> = SmallVec::new();
+        for cand in candidates {
+            let ent = self.s.entities.get(cand);
+            if ent.kind != EntityKind::Function(Flavour::Op) {
+                continue;
+            }
+            if self.s.workspace.core == Some(self.s.sources.get(ent.file).package) {
+                core_cands.push(cand);
+            } else {
+                local_cands.push(cand);
+            }
+        }
+        // During `core` bootstrap, skip `core` `fn.op` VM calls on pure ints/bools to avoid
+        // header-check cycles; non-core files and float ops always go through cached `fn.op` VM bodies.
+        let is_plain_int_or_bool = concrete_tys.iter().all(|&t| {
+            matches!(
+                self.s.types.get(t),
+                Type::Int { lanes: 1, scalable: false, .. }
+                    | Type::Mask { lanes: 1, scalable: false }
+            )
+        });
+        let try_core = !(in_core_file && is_plain_int_or_bool);
+
+        let ordered = local_cands
+            .into_iter()
+            .chain(if try_core { core_cands.into_iter() } else { SmallVec::new().into_iter() });
+
+        for cand in ordered {
+            let h = match self.header(cand) {
+                Ok(Header::Function(h)) => h,
+                Ok(_) => continue,
+                Err(Stop::Wait(_)) if in_core_file => continue,
+                Err(e) => return Err(e),
+            };
+            let run_indices: SmallVec<[usize; 2]> = h
+                .params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| matches!(p.kind, ParamKind::Run).then_some(i))
+                .collect();
+            if run_indices.len() != operand_vals.len() {
+                continue;
+            }
+            // Match:
+            // (a) inline param binder `a: in $T` (`p.binder == Some(T)` as in `std.core.arith`),
+            // (b) explicit `$T: type` param in `h.params`,
+            // (c) monomorphic `fn.op(a: Vec2, b: Vec2) -> Vec2`.
+            enum GenericKind {
+                None,
+                InlineBinder(usize, IdentifierId),
+                Param(usize, IdentifierId),
+            }
+            if !h.nested_binders.is_empty() {
+                continue;
+            }
+            let generic_kind = {
+                let mut found_param = None;
+                let mut found_inline = None;
+                let mut ok = true;
+                for (i, p) in h.params.iter().enumerate() {
+                    match p.kind {
+                        ParamKind::Run => {
+                            if let Some(bname) = p.binder {
+                                if found_inline.is_none() && found_param.is_none() {
+                                    found_inline = Some((i, bname));
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        ParamKind::Const | ParamKind::Bake if p.ty == type_ty && found_param.is_none() && found_inline.is_none() => {
+                            found_param = Some((i, p.name));
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                match (found_inline, found_param) {
+                    (Some((i, name)), None) => GenericKind::InlineBinder(i, name),
+                    (None, Some((i, name))) => GenericKind::Param(i, name),
+                    _ => GenericKind::None,
+                }
+            };
+
+            let (inferred_param, ret_ty) = match generic_kind {
+                GenericKind::Param(ti, t_name) | GenericKind::InlineBinder(ti, t_name) => {
+                    let is_inline = matches!(generic_kind, GenericKind::InlineBinder(_, _));
+                    let mut bound_t: Option<TypeId> = None;
+                    let mut matched = true;
+                    for (&pi, &ct) in run_indices.iter().zip(&concrete_tys) {
+                        let pty = h.params[pi].ty;
+                        match *self.s.types.get(pty) {
+                            Type::Param { owner, index } if owner == cand && index as usize == ti => {
+                                if let Some(prev) = bound_t {
+                                    if prev != ct {
+                                        matched = false;
+                                        break;
+                                    }
+                                } else {
+                                    bound_t = Some(ct);
+                                }
+                            }
+                            _ if pty == ct => {}
+                            _ => {
+                                matched = false;
+                                break;
+                            }
+                        }
+                    }
+                    let Some(t_val) = bound_t else { continue };
+                    if !matched {
+                        continue;
+                    }
+                    let decl_file = self.s.entities.get(cand).file;
+                    let p = &h.params[ti];
+                    if let Some(pred) = p.bound {
+                        let ok = if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
+                            match crate::types::traits::satisfies_trait(self, decl_file, pred, t_val) {
+                                Ok(b) => b,
+                                Err(Stop::Wait(_)) if in_core_file => false,
+                                Err(e) => return Err(e),
+                            }
+                        } else {
+                            let decl_env = Env::new(decl_file);
+                            match self.apply(&decl_env, n, pred, &[CtValue::Type(t_val)]) {
+                                Ok(CtValue::Bool(b)) => b,
+                                Ok(_) => false,
+                                Err(Stop::Wait(_)) if in_core_file => false,
+                                Err(e) => return Err(e),
+                            }
+                        };
+                        if !ok {
+                            continue;
+                        }
+                    }
+                    if !h.where_.is_empty() {
+                        let mut inner = Env::new(decl_file);
+                        inner.bind(t_name, CtValue::Type(t_val));
+                        let mut where_ok = true;
+                        for &w in &h.where_ {
+                            let res = if self.has_trait_question(&inner, w).unwrap_or(false) {
+                                self.fold_question(&inner, w)
+                            } else {
+                                self.fold_where(&inner, w)
+                            };
+                            match res {
+                                Ok(CtValue::Bool(true)) => {}
+                                Ok(_) => {
+                                    where_ok = false;
+                                    break;
+                                }
+                                Err(Stop::Wait(_)) if in_core_file => {
+                                    where_ok = false;
+                                    break;
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        if !where_ok {
+                            continue;
+                        }
+                    }
+                    let Some(raw_ret) = h.result else { continue };
+                    let ret_ty = match *self.s.types.get(raw_ret) {
+                        Type::Param { owner, index } if owner == cand && index as usize == ti => t_val,
+                        _ if !self.s.types.is_open(raw_ret) => raw_ret,
+                        _ => {
+                            let mut inner = Env::new(decl_file);
+                            inner.bind(t_name, CtValue::Type(t_val));
+                            let mut sig_args: SmallVec<[CtValue; 3]> = SmallVec::with_capacity(h.params.len());
+                            let mut oi = 0;
+                            for k in 0..h.params.len() {
+                                if k == ti {
+                                    sig_args.push(CtValue::Type(t_val));
+                                    if is_inline {
+                                        oi += 1;
+                                    }
+                                } else {
+                                    sig_args.push(operand_vals[oi].clone());
+                                    oi += 1;
+                                }
+                            }
+                            match self.resolve_sig_type(&inner, cand, None, &[], &sig_args, raw_ret) {
+                                Ok(Some(rt)) if !self.s.types.is_open(rt) => rt,
+                                Ok(_) => {
+                                    // Resolve trait associated return types such as `T.Output` via `inferred_assoc_of`.
+                                    let assoc_rt = if let Type::Dependent { node, .. } = *self.s.types.get(raw_ret) {
+                                        let dtree = self.tree(decl_file);
+                                        if dtree.kind(node) == K::Member && dtree.arity(node) >= 2 {
+                                            let member_id = self.ident(decl_file, dtree.child(node, 1)).0;
+                                            match crate::types::traits::inferred_assoc_of(self, decl_file, t_val, member_id) {
+                                                Ok(Some(CtValue::Type(rt))) if !self.s.types.is_open(rt) => Some(rt),
+                                                Err(Stop::Wait(_)) if in_core_file => None,
+                                                Err(e) => return Err(e),
+                                                _ => None,
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    let Some(rt) = assoc_rt.or_else(|| expected.filter(|&e| e == t_val)) else {
+                                        continue;
+                                    };
+                                    rt
+                                }
+                                Err(Stop::Wait(_)) if in_core_file => continue,
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    };
+                    if is_inline {
+                        (None, ret_ty)
+                    } else {
+                        (Some((ti, t_val)), ret_ty)
+                    }
+                }
+                GenericKind::None => {
+                    if !run_indices
+                        .iter()
+                        .zip(&concrete_tys)
+                        .all(|(&pi, &ct)| h.params[pi].ty == ct)
+                    {
+                        continue;
+                    }
+                    let Some(raw_ret) = h.result else { continue };
+                    if self.s.types.is_open(raw_ret) {
+                        continue;
+                    }
+                    (None, raw_ret)
+                }
+            };
+
+            let mut full_vals: SmallVec<[CtValue; 3]> = SmallVec::with_capacity(h.params.len());
+            let mut param_tys: SmallVec<[Option<TypeId>; 3]> = SmallVec::with_capacity(h.params.len());
+            let mut op_i = 0;
+            for i in 0..h.params.len() {
+                if let Some((ti, t_val)) = inferred_param
+                    && i == ti
+                {
+                    full_vals.push(CtValue::Type(t_val));
+                    param_tys.push(Some(type_ty));
+                } else {
+                    let mut v = operand_vals[op_i].clone();
+                    let ct = concrete_tys[op_i];
+                    if let (CtValue::Int(k), Type::Float { format, lanes: 1, scalable: false }) =
+                        (&v, self.s.types.get(ct))
+                    {
+                        v = if *format == FloatFormat::F128 {
+                            CtValue::Float128(int_to_quad_bits(*k))
+                        } else {
+                            CtValue::float(*k as f64)
+                        };
+                    }
+                    full_vals.push(v);
+                    param_tys.push(Some(ct));
+                    op_i += 1;
+                }
+            }
+
+            match self.try_run_on_vm(env, n, cand, h, &param_tys, &full_vals, &[], ret_ty) {
+                Ok(Some((val, _))) => return Ok(Some((val, ret_ty))),
+                Ok(None) => continue,
+                Err(Stop::Wait(_)) if in_core_file => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+
     fn binary(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        self.binary_expected(env, n, None)
+    }
+
+    fn binary_expected(&mut self, env: &Env, n: NodeId, expected: Option<TypeId>) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
-        let op = self
-            .tokens(env.file)
-            .get_token_text(tree.token(n).expect("an operator"));
+        let tok = tree.token(n).expect("an operator");
+        let op_id = self.tokens(env.file).get_identifier(tok);
         // `T ! E` -> `Result(T, E)` (do not hit `generic_stop` on type parameters so generic signatures fold cleanly).
-        if op.as_ref() == "!" {
+        if op_id == self.s.common.bang {
             self.ensure_trusted_declared()?;
             let ok_ty = self.ty(env, tree.child(n, 0))?;
             let err_ty = self.ty(env, tree.child(n, 1))?;
@@ -5906,10 +6266,17 @@ impl<'a> Folder<'a> {
         let lhs_node = tree.child(n, 0);
         let rhs_node = tree.child(n, 1);
         // `a ?? b`: the payload of `some` or `ok`, else `b` (or a diverging escape block in `x :: expr`).
-        if op.as_ref() == "??" {
+        if op_id == self.s.common.coalesce {
             return self.fold_coalesce(env, n, lhs_node, rhs_node);
         }
-        let is_eq = matches!(op.as_ref(), "==" | "!=");
+        let is_eq = op_id == self.s.common.eq_eq || op_id == self.s.common.not_eq;
+        let operand_exp = if expected.is_some_and(|t| {
+            matches!(self.s.types.get(t), Type::Float { lanes: 1, scalable: false, .. })
+        }) {
+            expected
+        } else {
+            None
+        };
         let (a, a_ty, b, b_ty) = if is_eq
             && self.is_implicit_enum_node(env.file, lhs_node)
             && !self.is_implicit_enum_node(env.file, rhs_node)
@@ -5923,7 +6290,7 @@ impl<'a> Folder<'a> {
             self.generic_stop(std::slice::from_ref(&a))?;
             (a, a_ty, b, b_ty)
         } else {
-            let a = self.fold(env, lhs_node)?;
+            let a = self.fold_expected(env, lhs_node, operand_exp)?;
             let a_ty = self.last_expr_ty;
             self.generic_stop(std::slice::from_ref(&a))?;
             // `x == a | b` in a `where`: whether `x` is one of them (types, literals, variants, constants). In brackets,
@@ -5946,30 +6313,27 @@ impl<'a> Folder<'a> {
                     any |= other == a;
                 }
                 self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
-                return Ok(CtValue::Bool(any == (op.as_ref() == "==")));
+                return Ok(CtValue::Bool(any == (op_id == self.s.common.eq_eq)));
             }
             // `&&` and `||` look at their right side only when they must
-            match (op.as_ref(), &a) {
-                ("&&", CtValue::Bool(false)) => {
-                    self.last_expr_ty = Some(self.s.types.intern(Type::Mask {
-                        lanes: 1,
-                        scalable: false,
-                    }));
-                    return Ok(a);
-                }
-                ("||", CtValue::Bool(true)) => {
-                    self.last_expr_ty = Some(self.s.types.intern(Type::Mask {
-                        lanes: 1,
-                        scalable: false,
-                    }));
-                    return Ok(a);
-                }
-                _ => {}
+            if op_id == self.s.common.and_and && matches!(a, CtValue::Bool(false)) {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask {
+                    lanes: 1,
+                    scalable: false,
+                }));
+                return Ok(a);
+            }
+            if op_id == self.s.common.or_or && matches!(a, CtValue::Bool(true)) {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask {
+                    lanes: 1,
+                    scalable: false,
+                }));
+                return Ok(a);
             }
             let exp = if is_eq {
                 self.enum_type_of_val(&a, a_ty)
             } else {
-                None
+                operand_exp
             };
             let b = self.fold_expected(env, rhs_node, exp)?;
             let b_ty = self.last_expr_ty;
@@ -5982,28 +6346,57 @@ impl<'a> Folder<'a> {
                 scalable: false,
             }))
         };
+        // Short-circuit booleans and symbolic/header-time comparisons (`Type`, `Variant`, `Member`).
+        if (op_id == self.s.common.and_and || op_id == self.s.common.or_or)
+            && let CtValue::Bool(bv) = b
+        {
+            self.last_expr_ty = bool_ty();
+            return Ok(CtValue::Bool(bv));
+        }
+        if is_eq {
+            match (&a, &b) {
+                (CtValue::Variant { ty, index }, CtValue::Member(name))
+                | (CtValue::Member(name), CtValue::Variant { ty, index }) => {
+                    let resolved = self.variant(env, n, *ty, *name)?;
+                    let eq = resolved == Some(CtValue::Variant { ty: *ty, index: *index });
+                    self.last_expr_ty = bool_ty();
+                    return Ok(CtValue::Bool(if op_id == self.s.common.eq_eq { eq } else { !eq }));
+                }
+                (CtValue::VariantOf { ty, .. }, CtValue::Member(name))
+                | (CtValue::Member(name), CtValue::VariantOf { ty, .. }) => {
+                    let _ = self.variant(env, n, *ty, *name)?;
+                    self.last_expr_ty = bool_ty();
+                    return Ok(CtValue::Bool(op_id != self.s.common.eq_eq));
+                }
+                (a_v, b_v)
+                    if matches!(a_v, CtValue::Typed(_) | CtValue::Param { .. })
+                        || matches!(b_v, CtValue::Typed(_) | CtValue::Param { .. }) =>
+                {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
+                (CtValue::Type(_), CtValue::Type(_)) => {
+                    let eq = a == b;
+                    self.last_expr_ty = bool_ty();
+                    return Ok(CtValue::Bool(if op_id == self.s.common.eq_eq { eq } else { !eq }));
+                }
+                _ => {}
+            }
+        }
+        // Dispatch concrete runtime operators through resolved `fn.op` cached VM bodies so user
+        // operators (`Vec2 + Vec2`), shadowed operators, and float ops all share one semantic path.
+        if let Some((val, res_ty)) = self.try_eval_fn_op(
+            env,
+            n,
+            op_id,
+            &[a.clone(), b.clone()],
+            &[a_ty, b_ty],
+            expected,
+        )? {
+            self.last_expr_ty = Some(res_ty);
+            return Ok(val);
+        }
+        let op = self.tokens(env.file).get_token_text(tok);
         let (v, res_ty) = match (op.as_ref(), a, b) {
-            ("&&" | "||", _, CtValue::Bool(b)) => (CtValue::Bool(b), bool_ty()),
-            ("==" | "!=", CtValue::Variant { ty, index }, CtValue::Member(name))
-            | ("==" | "!=", CtValue::Member(name), CtValue::Variant { ty, index }) => {
-                let resolved = self.variant(env, n, ty, name)?;
-                let eq = resolved == Some(CtValue::Variant { ty, index });
-                (
-                    CtValue::Bool(if op.as_ref() == "==" { eq } else { !eq }),
-                    bool_ty(),
-                )
-            }
-            ("==" | "!=", CtValue::VariantOf { ty, .. }, CtValue::Member(name))
-            | ("==" | "!=", CtValue::Member(name), CtValue::VariantOf { ty, .. }) => {
-                let _ = self.variant(env, n, ty, name)?;
-                (CtValue::Bool(op.as_ref() != "=="), bool_ty())
-            }
-            ("==", a, b) | ("!=", a, b)
-                if matches!(a, CtValue::Typed(_) | CtValue::Param { .. })
-                    || matches!(b, CtValue::Typed(_) | CtValue::Param { .. }) =>
-            {
-                return self.fail(env, n, Problem::NeedsVm);
-            }
             ("==", a, b) => (CtValue::Bool(a == b), bool_ty()),
             ("!=", a, b) => (CtValue::Bool(a != b), bool_ty()),
             (op, CtValue::Int(a), CtValue::Int(b)) => {
@@ -6556,9 +6949,22 @@ impl<'a> Folder<'a> {
             }
             return Ok(CtValue::Type(ty));
         }
+        let tok = tree.token(n).expect("an operator");
+        let op_id = self.tokens(env.file).get_identifier(tok);
         let v = self.fold(env, tree.child(n, 0))?;
         let op_ty = self.last_expr_ty;
         self.generic_stop(std::slice::from_ref(&v))?;
+        if let Some((val, res_ty)) = self.try_eval_fn_op(
+            env,
+            n,
+            op_id,
+            std::slice::from_ref(&v),
+            std::slice::from_ref(&op_ty),
+            None,
+        )? {
+            self.last_expr_ty = Some(res_ty);
+            return Ok(val);
+        }
         let out = match (op.as_ref(), v) {
             ("!", CtValue::Bool(b)) => CtValue::Bool(!b),
             ("-", CtValue::Int(i)) => CtValue::Int(-i),
