@@ -120,14 +120,14 @@ An orphan: nothing can interact with it once started, so nothing is ever ordered
 
 - Everything it takes is `Send` + `Sync`, a detached task too, and lives forever (a global, the heap, a zero-sized value) or is moved in.
 - Per context field: `allocator` is the heap, a global, or moved in; `temp` is its own; `user` is empty unless every link and value
-  is static or moved in; `logger` and `panicHandler` are bare function pointers, always static; `asyncRuntime` is its own or none.
+  is static or moved in; `logger` and `panicHandler` are bare function pointers, always static; the active async runtime lives in thread-local storage in `std.async`, never in `Context`.
 - It may reset what it owns, never what it shares.
 - A detached task is cancelled when `async.run` returns.
 
 No `detach` exists today: dropping a `JoinHandle` joins, and every task belongs to a scope.
 
 **The context is copied on change**, so a new thread needs no fork step: it is given the context by value, keeps the allocators, and assigns
-its own `asyncRuntime`. An unscoped thread starts with no user data (the links are on its caller's stack); a scoped one keeps the chain.
+An unscoped thread starts with no user data (the links are on its caller's stack); a scoped one keeps the chain. Each thread starts with no active async runtime (stored in `@threadLocal`).
 A suspended coroutine keeps the context it suspended with, and is resumed with it.
 
 ### 7.4 What a node holds, and the thread check

@@ -159,9 +159,44 @@ atomicStoreRaw :: fn($S: type, p: Ptr(S), val: S, $order: Ordering) {
 @private(file)
 @inline(.always)
 atomicRmwRaw :: fn($S: type, p: Ptr(S), val: S, $binOp: i64, $order: Ordering) -> S {
-    return #ir(!S = S, %p = p, %v = val, #op = binOp, #ord = order.to(i64)) {
-        %o = "llvm.atomicrmw"(%p, %v) <{bin_op = #op, ordering = #ord}> : (!llvm.ptr, S) -> S
-        scf.yield %o : S
+    #if S.Info.bits == 128 {
+        // MLIR's `llvm.atomicrmw` verifier only accepts 8..64-bit integer types, whereas
+        // `llvm.cmpxchg` supports `i128` (lowering to native `casp`/`cmpxchg16b`).
+        cur := atomicLoadRaw(S, p, .relaxed)
+        for {
+            next: S = #if binOp == 0i64 {
+                val
+            } else #if binOp == 1i64 {
+                cur +% val
+            } else #if binOp == 2i64 {
+                cur -% val
+            } else #if binOp == 3i64 {
+                cur & val
+            } else #if binOp == 4i64 {
+                ~(cur & val)
+            } else #if binOp == 5i64 {
+                cur | val
+            } else #if binOp == 6i64 {
+                cur ^ val
+            } else #if binOp == 7i64 || binOp == 9i64 {
+                if cur > val { cur } else { val }
+            } else #if binOp == 8i64 || binOp == 10i64 {
+                if cur < val { cur } else { val }
+            } else {
+                #error("unsupported atomicRmwRaw binOp for 128-bit integer")
+            }
+            old: S = cur
+            if atomicCasRaw(S, p, cur, next, Ptr.of(old), order, .relaxed) {
+                return old
+            }
+            cur = old
+        }
+        return cur
+    } else {
+        return #ir(!S = S, %p = p, %v = val, #op = binOp, #ord = order.to(i64)) {
+            %o = "llvm.atomicrmw"(%p, %v) <{bin_op = #op, ordering = #ord}> : (!llvm.ptr, S) -> S
+            scf.yield %o : S
+        }
     }
 }
 

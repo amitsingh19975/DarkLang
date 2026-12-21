@@ -628,3 +628,52 @@ badFatToThin :: fn(fat: fn(i64) -> i64) -> i64 {
         "expected fat->thin type mismatch diagnostic:\n{rep}"
     );
 }
+
+#[test]
+fn non_movable_closure_param_captured_by_nested_closure_not_double_dropped() {
+    // Regression test: a `: ~Move` closure parameter (`|h|`) passed by reference into an outer
+    // closure and then captured inside a nested closure must be captured by reference (not by
+    // value), so its `@drop` runs exactly once when the owner drops it.
+    let src = r#"
+use std.core.base
+use std.core.ops
+use std.core.ptr.{ Ptr }
+
+Handle :: struct: ~Move {
+    id: i64,
+    drops: Ptr(i64),
+}
+
+extend Handle {
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.drops.write(self.drops.read() + 1) }
+    }
+
+    value :: fn(in self) -> i64 = self.id
+}
+
+withHandle :: fn(drops: Ptr(i64), body: fn(in Handle) -> i64) -> i64 {
+    h := Handle.{ id = 21, drops = drops }
+    return body(h)
+}
+
+runNested :: fn(f: fn() -> i64) -> i64 = f()
+
+main :: fn() -> i64 {
+    dropCount: i64 = 0
+    dropsPtr := Ptr.of(dropCount)
+    sum := withHandle(dropsPtr) { |h|
+        a := runNested { h.value() }
+        b := runNested { h.value() }
+        a + b
+    }
+    if dropCount != 1 {
+        return 1000 + dropCount
+    }
+    return sum
+}
+"#;
+    let (val, _ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(42));
+}

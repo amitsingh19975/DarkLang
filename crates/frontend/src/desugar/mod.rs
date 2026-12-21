@@ -1312,10 +1312,11 @@ impl<'a> Desugarer<'a> {
         }
         if let Some(cs) = &self.closure_state {
             for &(decl, _, ty) in &cs.param_decls {
+                let addressable = crate::types::header::is_pinned(self.s, ty);
                 push_unique(OuterSource {
                     key: OuterKey::Local(self.current_scope, decl),
                     ty,
-                    addressable: false,
+                    addressable,
                     written: false,
                 });
                 if let Some(caller) = self.quote_frames.first()
@@ -1324,7 +1325,7 @@ impl<'a> Desugarer<'a> {
                     push_unique(OuterSource {
                         key: OuterKey::Local(caller.scope, decl),
                         ty,
-                        addressable: false,
+                        addressable,
                         written: false,
                     });
                 }
@@ -1337,7 +1338,9 @@ impl<'a> Desugarer<'a> {
                 if !matches!(p.kind, crate::types::header::ParamKind::Run | crate::types::header::ParamKind::Pack) {
                     continue;
                 }
-                let addressable = matches!(p.mode, Mode::Inout | Mode::Out) || p.mode_binder.is_some();
+                let addressable = matches!(p.mode, Mode::Inout | Mode::Out)
+                    || p.mode_binder.is_some()
+                    || crate::types::header::is_pinned(self.s, p.ty);
                 push_unique(OuterSource { key: OuterKey::Param(i as u16), ty: p.ty, addressable, written: false });
             }
         }
@@ -1376,6 +1379,9 @@ impl<'a> Desugarer<'a> {
                     return Ok(Arg::Value(v));
                 }
                 if let Some((p_idx, p_ty)) = self.lookup_closure_param(decl) {
+                    if by_ref {
+                        return Ok(Arg::Place(Place { root: Root::Param(p_idx), fields: CoreRange::EMPTY, ty: p_ty }));
+                    }
                     let v = self.node(Kind::Param(p_idx), p_ty, at);
                     return Ok(Arg::Value(v));
                 }

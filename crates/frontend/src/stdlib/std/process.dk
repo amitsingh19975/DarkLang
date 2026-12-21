@@ -132,10 +132,6 @@ SpawnAttrBuf :: struct {
 rawBufPtr :: fn(dst: out Slice(u8)) -> Ptr(u8) = dst.asPtr()
 
 @private(file)
-@inline
-nullPtr :: fn() -> Ptr(u8) = unsafe { Ptr(u8).fromAddr(0u64) }
-
-@private(file)
 appendCStr :: fn(arena: inout Vec(u8), s: str) -> Result(usize, IoError) {
     bytes := s.asBytes()
     if findByte(bytes, 0u8) is .some(_) {
@@ -614,27 +610,26 @@ using #if target().isUnix() && info().linkLibc {
                 argvOffs.push(off)
                 ai += 1usize
             }
-            argvPtrs := Vec(Ptr(u8)).withCapacity(argvOffs.len() +% 1usize)
+            argvPtrs := Vec(Option(Ptr(u8))).withCapacity(argvOffs.len() +% 1usize)
             argvBase := argvArena.asSlice().asPtr()
             pi: usize = 0usize
             while pi < argvOffs.len() {
-                argvPtrs.push(unsafe { argvBase.add(argvOffs[pi]) })
+                argvPtrs.push(.some(unsafe { argvBase.add(argvOffs[pi]) }))
                 pi += 1usize
             }
-            argvPtrs.push(nullPtr())
+            argvPtrs.push(.none)
 
             // 2. Build `envp` (zero allocations when inheriting parent `environ` unchanged).
             envArena := Vec(u8).new()
             envOffs := Vec(usize).new()
-            envPtrs := Vec(Ptr(u8)).new()
+            envPtrs := Vec(Option(Ptr(u8))).new()
             useCustomEnv := self.clearEnvFlag || self.envList.len() > 0usize
-            envpPtr := unsafe { Ptr(Ptr(u8)).fromAddr(0u64) }
-            if !useCustomEnv {
+            envpPtr: Ptr(Ptr(u8)) = if !useCustomEnv {
                 #if target().isApple() {
-                    envpPtr = unsafe { raw.nsGetEnviron().read() }
+                    unsafe { raw.nsGetEnviron().read() }
                 } else {
-                    envPtrs.push(nullPtr())
-                    envpPtr = envPtrs.asSlice().asPtr()
+                    envPtrs.push(.none)
+                    envPtrs.asSlice().asPtr().cast(Ptr(u8))
                 }
             } else {
                 // Start from parent `environ` unless `envClear()` was called.
@@ -700,11 +695,11 @@ using #if target().isUnix() && info().linkLibc {
                 envBase := envArena.asSlice().asPtr()
                 ep: usize = 0usize
                 while ep < envOffs.len() {
-                    envPtrs.push(unsafe { envBase.add(envOffs[ep]) })
+                    envPtrs.push(.some(unsafe { envBase.add(envOffs[ep]) }))
                     ep += 1usize
                 }
-                envPtrs.push(nullPtr())
-                envpPtr = envPtrs.asSlice().asPtr()
+                envPtrs.push(.none)
+                envPtrs.asSlice().asPtr().cast(Ptr(u8))
             }
 
             // 3. Prepare pipes & `posix_spawn_file_actions_t`.
@@ -795,10 +790,15 @@ using #if target().isUnix() && info().linkLibc {
                     argvBase,
                     actionsPtr,
                     attrPtr,
-                    argvPtrs.asSlice().asPtr(),
+                    argvPtrs.asSlice().asPtr().cast(Ptr(u8)),
                     envpPtr,
                 )
             }
+            // Keep backing buffers alive across `posixSpawnp` under ASAP drop.
+            _ = argvArena.len()
+            _ = argvPtrs.len()
+            _ = envArena.len()
+            _ = envPtrs.len()
 
             // Always close child ends in the parent process immediately.
             if childIn >= 0i32 { _ = unsafe { raw.close(childIn) } }

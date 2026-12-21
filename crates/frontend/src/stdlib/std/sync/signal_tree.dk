@@ -869,9 +869,9 @@ extend SignalTree($Nodes, $Word) where SignalTreeValid(Nodes, Word) {
         for {
             count := (cur >> shift) & mask
             nextCount := if increment {
-                (count + 1usize.to(Word)) & mask
+                (count +% 1usize.to(Word)) & mask
             } else {
-                (count - 1usize.to(Word)) & mask
+                (count -% 1usize.to(Word)) & mask
             }
             updated := (cur & ~shiftedMask) | (nextCount << shift)
             match self.words[wordIdx].compareExchangeWeak(cur, updated, .seqCst, .relaxed) {

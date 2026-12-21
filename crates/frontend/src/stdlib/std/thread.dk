@@ -143,9 +143,6 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type)
         trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
             p := rawPtr.cast(ThreadPacket(A, f.Type, R))
             context = unsafe { p.*.ctx }
-            // no executor (an assignment, so the caller's context is untouched). The scratch allocator is the caller's: the default one
-            // is the calling thread's own arena wherever it is used
-            context.asyncRuntime = .none
             a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal(a)
@@ -171,9 +168,6 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type)
         trampoline: @contextless fn.thin(Ptr(u8)) -> u32 = fn(rawPtr: Ptr(u8)) -> u32 {
             p := rawPtr.cast(ThreadPacket(A, f.Type, R))
             context = unsafe { p.*.ctx }
-            // no executor (an assignment, so the caller's context is untouched). The scratch allocator is the caller's: the default one
-            // is the calling thread's own arena wherever it is used
-            context.asyncRuntime = .none
             a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal(a)
@@ -226,9 +220,6 @@ where Move(R) {
         trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
             p := rawPtr.cast(ClosurePacket(f.Type, R))
             context = unsafe { p.*.ctx }
-            // no executor (an assignment, so the caller's context is untouched). The scratch allocator is the caller's: the default one
-            // is the calling thread's own arena wherever it is used
-            context.asyncRuntime = .none
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
@@ -253,9 +244,6 @@ where Move(R) {
         trampoline: @contextless fn.thin(Ptr(u8)) -> u32 = fn(rawPtr: Ptr(u8)) -> u32 {
             p := rawPtr.cast(ClosurePacket(f.Type, R))
             context = unsafe { p.*.ctx }
-            // no executor (an assignment, so the caller's context is untouched). The scratch allocator is the caller's: the default one
-            // is the calling thread's own arena wherever it is used
-            context.asyncRuntime = .none
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }

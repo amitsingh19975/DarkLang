@@ -3,7 +3,7 @@
 //! [`sleep`], [`timeout`], [`waitReadable`], [`waitWritable`], [`all`], [`tryAll`], [`race`],
 //! [`tryMap`]).
 //!
-//! Powered by Context-Unified Bubble-Up CPS (`coro-split` + `context.asyncRuntime`):
+//! Powered by Context-Unified Bubble-Up CPS (`coro-split` + per-thread `@threadLocal` runtime):
 //! - **Zero function color**: regular `fn(...) -> T` functions suspend transparently without `async fn`
 //!   or `.await` contagion.
 //! - **OS-native reactor**: lazily opens `kqueue` (macOS/BSD), `epoll` (Linux/Android), `poll`
@@ -181,7 +181,15 @@ AddrWaiter :: struct {
     taskAddr: u64,
 }
 
-/// Per-`run` cooperative executor state stored via `context.asyncRuntime`.
+/// Active stackless async runtime for the current OS thread (`.none` outside [`run`]).
+///
+/// Stored in `@threadLocal` rather than [`std.context.Context`] so copying or forwarding
+/// `context` across threads (`thread.spawn`, `for.parallel`, `Context.fromUserData`) can never
+/// leak a thread-bound `!Sync` [`AsyncRuntime`] pointer into another thread.
+@(private(file), threadLocal)
+currentRuntime: Option(Ptr(u8)) = .none
+
+/// Per-`run` cooperative executor state stored in thread-local [`currentRuntime`].
 @private(file)
 AsyncRuntime :: struct: ~Copy, ~Move {
     suspended: bool,
@@ -224,7 +232,7 @@ AsyncRuntime :: struct: ~Copy, ~Move {
 @private(file)
 @inline
 runtimeAllocator :: fn() -> Dyn(Allocator) {
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         return unsafe { rtPtr.cast(AsyncRuntime).*.alloc }
     }
     return context.allocator
@@ -1171,7 +1179,7 @@ extend AsyncRuntime {
 
     /// Steps one ready task from the top of its continuation stack until it either suspends
     /// again or completes. Takes a raw `Ptr(AsyncRuntime)` rather than `inout self` because
-    /// resumed coroutines mutate `rt.suspended`/`rt.parked` through `context.asyncRuntime`.
+    /// resumed coroutines mutate `rt.suspended`/`rt.parked` through `currentRuntime`.
     @private(file)
     @semantics(resumes)
     stepTask :: fn(rt: Ptr(AsyncRuntime), taskPtr: Ptr(u8)) {
@@ -1233,12 +1241,12 @@ extend AsyncRuntime {
 /// Returns `true` when executing inside an active `std.async.run` runtime.
 /// Used by `split_async_func` wrappers to take the zero-malloc stack fast path in sync code.
 @export("dark_async_is_active")
-dark_async_is_active :: fn() -> bool = context.asyncRuntime.isSome()
+dark_async_is_active :: fn() -> bool = currentRuntime.isSome()
 
 /// Returns `true` if the active task just suspended on the current call chain.
 @export("dark_async_is_suspended")
 dark_async_is_suspended :: fn() -> bool {
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         return unsafe { rtPtr.cast(AsyncRuntime).*.suspended }
     }
     return false
@@ -1247,7 +1255,7 @@ dark_async_is_suspended :: fn() -> bool {
 /// Marks the active task as suspended and records `(resumeFn, frame)` for resumption.
 @export("dark_async_push_frame")
 dark_async_push_frame :: fn(resumeFn: Ptr(u8), frame: Ptr(u8)) {
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         rt := rtPtr.cast(AsyncRuntime)
         unsafe { rt.*.suspended = true }
         if unsafe { rt.*.currentTask } is .some(taskPtr) {
@@ -1263,7 +1271,7 @@ dark_async_push_frame :: fn(resumeFn: Ptr(u8), frame: Ptr(u8)) {
 dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
     _ = align
     sz := if size > 0i64 { size.to(usize, .wrap) } else { 8usize }
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         rt := rtPtr.cast(AsyncRuntime)
         if sz <= 32usize {
             head := unsafe { rt.*.pool32 }
@@ -1302,7 +1310,7 @@ dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
 /// Returns a coroutine frame to the O(1) intrusive slab pool (no-op for sync stack frames).
 @export("dark_async_frame_free")
 dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
-    rtPtr := match context.asyncRuntime {
+    rtPtr := match currentRuntime {
         .some(p) => p,
         .none => return,
     }
@@ -1337,7 +1345,7 @@ dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
 /// Registers the caller's destination slot for the next suspending call's return value.
 @export("dark_async_set_ret_slot")
 dark_async_set_ret_slot :: fn(slot: Ptr(u8)) {
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         unsafe { rtPtr.cast(AsyncRuntime).*.retSlot = .some(slot) }
     }
 }
@@ -1345,7 +1353,7 @@ dark_async_set_ret_slot :: fn(slot: Ptr(u8)) {
 /// Takes and clears the caller's registered return slot address (`0` when called synchronously).
 @export("dark_async_take_ret_slot")
 dark_async_take_ret_slot :: fn() -> u64 {
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         rt := rtPtr.cast(AsyncRuntime)
         if unsafe { rt.*.retSlot } is .some(slot) {
             unsafe { rt.*.retSlot = .none }
@@ -1373,16 +1381,16 @@ dark_async_keep_hooks :: fn() {
 
 /// Returns `true` when executing inside an active [`run`] async runtime.
 ///
-/// Compiles to a single null check on `context.asyncRuntime`, enabling zero-overhead sync fast
+/// Compiles to a single null check on thread-local `currentRuntime`, enabling zero-overhead sync fast
 /// paths in I/O libraries such as `std.net`.
 @inline
-isActive :: fn() -> bool = context.asyncRuntime.isSome()
+isActive :: fn() -> bool = currentRuntime.isSome()
 
 /// Cooperatively suspends the current coroutine so other ready tasks can make progress.
 ///
 /// No-op when called outside [`run`].
 yieldNow :: fn() {
-    if context.asyncRuntime.isNone() {
+    if currentRuntime.isNone() {
         return
     }
     #ir -> () {
@@ -1392,7 +1400,7 @@ yieldNow :: fn() {
 
 /// Returns `true` if the current task or any enclosing [`Scope`] has been cancelled.
 isCancelled :: fn() -> bool {
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         if unsafe { rtPtr.cast(AsyncRuntime).*.currentTask } is .some(taskPtr) {
             return unsafe { taskPtr.cast(AsyncTask).*.isCancelled() }
         }
@@ -1405,7 +1413,7 @@ isCancelled :: fn() -> bool {
 /// Outside [`run`], falls back directly to blocking [`std.time.sleep`]. Inside [`run`], parks the
 /// coroutine in the runtime's timer heap without blocking other tasks; returns early if cancelled.
 sleep :: fn(dur: Duration) {
-    rtPtr := match context.asyncRuntime {
+    rtPtr := match currentRuntime {
         .some(p) => p,
         .none => {
             time.sleep(dur)
@@ -1440,7 +1448,7 @@ sleep :: fn(dur: Duration) {
 /// Returns `true` when ready, or `false` if the task was cancelled while waiting. Outside [`run`],
 /// returns `true` immediately.
 waitReadable :: fn(fd: i32) -> bool {
-    rtPtr := match context.asyncRuntime {
+    rtPtr := match currentRuntime {
         .some(p) => p,
         .none => return true,
     }
@@ -1466,7 +1474,7 @@ waitReadable :: fn(fd: i32) -> bool {
 /// Returns `true` when ready, or `false` if the task was cancelled while waiting. Outside [`run`],
 /// returns `true` immediately.
 waitWritable :: fn(fd: i32) -> bool {
-    rtPtr := match context.asyncRuntime {
+    rtPtr := match currentRuntime {
         .some(p) => p,
         .none => return true,
     }
@@ -1492,7 +1500,7 @@ waitWritable :: fn(fd: i32) -> bool {
 /// (`Mutex`, `RwLock`, `Semaphore`, `Condvar`, `Barrier`, `Latch`, `Once`, `Channel`)
 /// work seamlessly without blocking the executor thread inside [`run`].
 parkAddr :: fn(addr: u64) -> bool {
-    rtPtr := match context.asyncRuntime {
+    rtPtr := match currentRuntime {
         .some(p) => p,
         .none => return true,
     }
@@ -1520,7 +1528,7 @@ parkAddr :: fn(addr: u64) -> bool {
 /// Returns `true` if woken by [`wakeOneAddr`] / [`wakeAllAddr`], or `false` if [`dur`]
 /// elapsed or the task was cancelled.
 parkAddrTimeout :: fn(addr: u64, dur: Duration) -> bool {
-    rtPtr := match context.asyncRuntime {
+    rtPtr := match currentRuntime {
         .some(p) => p,
         .none => return false,
     }
@@ -1556,7 +1564,7 @@ parkAddrTimeout :: fn(addr: u64, dur: Duration) -> bool {
 /// Wakes the first coroutine parked on [`addr`] in FIFO order.
 @inline
 wakeOneAddr :: fn(addr: u64) {
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         unsafe { rtPtr.cast(AsyncRuntime).*.wakeOneOnAddr(addr) }
     }
 }
@@ -1564,7 +1572,7 @@ wakeOneAddr :: fn(addr: u64) {
 /// Wakes all coroutines parked on [`addr`].
 @inline
 wakeAllAddr :: fn(addr: u64) {
-    if context.asyncRuntime is .some(rtPtr) {
+    if currentRuntime is .some(rtPtr) {
         unsafe { rtPtr.cast(AsyncRuntime).*.wakeAllOnAddr(addr) }
     }
 }
@@ -1575,7 +1583,7 @@ wakeAllAddr :: fn(addr: u64) {
 /// ready queue so tight loops of immediately-ready I/O or sync operations cannot starve sibling
 /// tasks, timers, or sockets. Outside [`run`], returns immediately.
 consumeBudget :: fn() {
-    rtPtr := match context.asyncRuntime {
+    rtPtr := match currentRuntime {
         .some(p) => p,
         .none => return,
     }
@@ -1601,8 +1609,8 @@ run :: fn(body: move fn.once() -> $R) -> R {
         dark_async_keep_hooks()
     }
     rootTask := AsyncTask.new(.none)
-    prevRuntime := context.asyncRuntime
-    context.asyncRuntime = .some(Ptr.of(rt).cast(u8))
+    prevRuntime := currentRuntime
+    currentRuntime = .some(Ptr.of(rt).cast(u8))
     rt.currentTask = .some(Ptr.of(rootTask).cast(u8))
     rt.suspended = false
     rt.parked = false
@@ -1614,7 +1622,7 @@ run :: fn(body: move fn.once() -> $R) -> R {
     if !rt.suspended {
         rootTask.done = true
         rt.drainDetached()
-        context.asyncRuntime = prevRuntime
+        currentRuntime = prevRuntime
         return direct
     }
     rt.finishUnwind(Ptr.of(rootTask).cast(u8))
@@ -1639,7 +1647,7 @@ run :: fn(body: move fn.once() -> $R) -> R {
         }
     }
     rt.drainDetached()
-    context.asyncRuntime = prevRuntime
+    currentRuntime = prevRuntime
     return unsafe { res.assumeInit() }
 }
 
@@ -1649,7 +1657,7 @@ run :: fn(body: move fn.once() -> $R) -> R {
 /// and are cooperatively cancelled and drained when [`run`] returns.
 @semantics(spawns_detached)
 detach :: fn(body: move fn.once() -> ()) {
-    rtPtr := match context.asyncRuntime {
+    rtPtr := match currentRuntime {
         .some(p) => p,
         .none => {
             body()
@@ -1727,7 +1735,7 @@ taskBoxResultPtr :: fn(b: inout TaskBox($T)) -> Ptr(u8) = Ptr.of(b.result).cast(
 @private(file)
 parkUntilDone :: fn(targetTask: Ptr(AsyncTask)) {
     while !unsafe { targetTask.*.done } {
-        if context.asyncRuntime is .some(rtPtr) {
+        if currentRuntime is .some(rtPtr) {
             rt := rtPtr.cast(AsyncRuntime)
             if unsafe { rt.*.currentTask } is .some(cur) {
                 unsafe {
@@ -1748,7 +1756,7 @@ parkUntilDone :: fn(targetTask: Ptr(AsyncTask)) {
 @private(file)
 parkUntilEitherDone :: fn(a: Ptr(AsyncTask), b: Ptr(AsyncTask)) {
     while !unsafe { a.*.done } && !unsafe { b.*.done } {
-        if context.asyncRuntime is .some(rtPtr) {
+        if currentRuntime is .some(rtPtr) {
             rt := rtPtr.cast(AsyncRuntime)
             if unsafe { rt.*.currentTask } is .some(cur) {
                 unsafe {
@@ -1780,7 +1788,7 @@ extend Task($T) {
     /// Requests cooperative cancellation of this task and wakes it if parked on a timer or I/O.
     cancel :: fn(in self) {
         unsafe { self.boxPtr.*.task.cancelled = true }
-        if context.asyncRuntime is .some(rtPtr) {
+        if currentRuntime is .some(rtPtr) {
             unsafe { rtPtr.cast(AsyncRuntime).*.wakeCancelled() }
         }
     }
@@ -1813,7 +1821,7 @@ extend Scope {
     /// Cooperatively cancels all tasks spawned inside this scope and wakes any parked children.
     cancel :: fn(inout self) {
         self.scopeTask.cancelled = true
-        if context.asyncRuntime is .some(rtPtr) {
+        if currentRuntime is .some(rtPtr) {
             unsafe { rtPtr.cast(AsyncRuntime).*.wakeCancelled() }
         }
     }
@@ -1821,7 +1829,7 @@ extend Scope {
     /// Spawns a fire-and-forget child coroutine owned by this scope.
     @semantics(spawns_task)
     launch :: fn(inout self, body: move fn.once() -> ()) {
-        rtPtr := match context.asyncRuntime {
+        rtPtr := match currentRuntime {
             .some(p) => p,
             .none => {
                 body()
@@ -1896,7 +1904,7 @@ extend Scope {
                 hasResult = false,
             })
         }
-        rtPtr := match context.asyncRuntime {
+        rtPtr := match currentRuntime {
             .some(p) => p,
             .none => {
                 v := body()
@@ -1957,7 +1965,7 @@ extend Scope {
 /// Runs [`body`] with a structured [`Scope`], waiting for all launched children before returning.
 @semantics(joins_tasks)
 scope :: fn(body: move fn.once(inout Scope) -> $R) -> R {
-    parentPtr := match context.asyncRuntime {
+    parentPtr := match currentRuntime {
         .some(rtPtr) => unsafe { rtPtr.cast(AsyncRuntime).*.currentTask },
         .none => .none,
     }
@@ -2142,7 +2150,7 @@ BlockingNotice :: struct {
 spawnBlocking :: fn(body: move some fn() -> $R) -> R
 where Move(R) && Send(R) && Send(body.Type) {
     #if (target().isUnix() && info().linkLibc) || target().isWindows() {
-        rtPtr := match context.asyncRuntime {
+        rtPtr := match currentRuntime {
             .some(p) => p,
             .none => return body(),
         }
@@ -2160,13 +2168,14 @@ where Move(R) && Send(R) && Send(body.Type) {
         noticeAddr := Ptr.of(notice).addr()
         unsafe { rt.*.remotePending += 1usize }
         handle := thread.spawn(move {
-            // Worker thread runs blocking syscalls directly (not on the caller's async runtime).
-            context.asyncRuntime = .none
             res := body()
             nPtr := unsafe { Ptr(u8).fromAddr(noticeAddr) }.cast(BlockingNotice)
+            rAddr := unsafe { nPtr.*.rtAddr }
+            tAddr := unsafe { nPtr.*.taskAddr }
             unsafe { nPtr.*.done.store(1u32, .release) }
-            rPtr := unsafe { Ptr(u8).fromAddr(nPtr.*.rtAddr) }.cast(AsyncRuntime)
-            AsyncRuntime.wakeFromOtherThread(rPtr, unsafe { nPtr.*.taskAddr })
+            rPtr := unsafe { Ptr(u8).fromAddr(rAddr) }.cast(AsyncRuntime)
+            AsyncRuntime.wakeFromOtherThread(rPtr, tAddr)
+            unsafe { nPtr.*.done.store(2u32, .release) }
             res
         })
         while notice.done.load(.acquire) == 0u32 {
@@ -2174,6 +2183,9 @@ where Move(R) && Send(R) && Send(body.Type) {
             #ir -> () {
                 coro.suspend
             }
+        }
+        while notice.done.load(.acquire) < 2u32 {
+            spinLoopHint()
         }
         unsafe { rt.*.remotePending -= 1usize }
         return handle.join()
@@ -2287,7 +2299,6 @@ PoolPacket :: struct($F: type, $R: type): ~Copy, ~Move {
 
 @private(file)
 poolWorkerLoop :: fn(sharedAddr: u64) {
-    context.asyncRuntime = .none
     shared := unsafe { Ptr(u8).fromAddr(sharedAddr) }.cast(PoolShared)
     for {
         while unsafe { shared.*.lock.compareExchangeWeak(0u32, 1u32, .acquire, .relaxed) } is .err(_) {
@@ -2405,7 +2416,7 @@ extend Pool {
             F :: body.Type
             rtAddr: u64 = 0u64
             taskAddr: u64 = 0u64
-            if context.asyncRuntime is .some(rtPtr) {
+            if currentRuntime is .some(rtPtr) {
                 rt := rtPtr.cast(AsyncRuntime)
                 if unsafe { rt.*.currentTask } is .some(tPtr) {
                     unsafe {
@@ -2430,11 +2441,13 @@ extend Pool {
                 unsafe { Ptr.of(p.*.result).cast(R).write(res) }
                 rAddr := unsafe { p.*.callerRt }
                 tAddr := unsafe { p.*.callerTask }
-                unsafe { p.*.done.store(1u32, .release) }
                 if rAddr != 0u64 && tAddr != 0u64 {
+                    unsafe { p.*.done.store(1u32, .release) }
                     rtPtr := unsafe { Ptr(u8).fromAddr(rAddr) }.cast(AsyncRuntime)
                     AsyncRuntime.wakeFromOtherThread(rtPtr, tAddr)
+                    unsafe { p.*.done.store(2u32, .release) }
                 } else {
+                    unsafe { p.*.done.store(2u32, .release) }
                     unsafe { poolWakeOne(p.*.done) }
                 }
             }
@@ -2459,9 +2472,12 @@ extend Pool {
                         coro.suspend
                     }
                 }
+                while pkt.done.load(.acquire) < 2u32 {
+                    spinLoopHint()
+                }
                 unsafe { rt.*.remotePending -= 1usize }
             } else {
-                while pkt.done.load(.acquire) == 0u32 {
+                while pkt.done.load(.acquire) < 2u32 {
                     poolWaitSignal(pkt.done, 0u32)
                 }
             }

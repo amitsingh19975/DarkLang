@@ -236,8 +236,21 @@ fn simplify_with(use_egraph: bool) -> Simplify {
             } else {
                 let is_zero = |v| rw.m().defined_by(v, "llvm.mlir.zero").is_some();
                 let is_nonnull = |v| {
-                    rw.m().defined_by(v, "llvm.alloca").is_some()
-                        || rw.m().defined_by(v, "memref.as_ptr").is_some()
+                    if rw.m().defined_by(v, "llvm.alloca").is_some() {
+                        return true;
+                    }
+                    // A `memref` can carry a null base pointer as an `Option` niche
+                    // (e.g. `Option(String)` / `Option(Vec(T))` / `Option(Slice(T))` using
+                    // `memref.from_ptr (llvm.mlir.zero), 0` for `.none`). Only treat
+                    // `memref.as_ptr` as non-null when its source memref comes directly
+                    // from an allocation op.
+                    if let Some(as_ptr) = rw.m().defined_by(v, "memref.as_ptr")
+                        && let Some(src) = rw.m().operand(as_ptr, 0)
+                    {
+                        return rw.m().defined_by(src, "memref.alloc").is_some()
+                            || rw.m().defined_by(src, "memref.alloca").is_some();
+                    }
+                    false
                 };
                 if (is_nonnull(lhs) && is_zero(rhs)) || (is_zero(lhs) && is_nonnull(rhs)) {
                     match pred {
@@ -1051,6 +1064,22 @@ mod tests {
         assert!(
             !out.contains("memref.from_ptr") && !out.contains("memref.as_ptr"),
             "all from_ptr/as_ptr round-trips should fold away:\n{out}"
+        );
+    }
+
+    #[test]
+    fn memref_as_ptr_from_param_is_not_assumed_nonnull_for_option_niche() {
+        let src = "\
+            func.func @check_niche(%m: memref<?xi8>) -> i1 {
+              %p = memref.as_ptr %m : memref<?xi8>
+              %z = llvm.mlir.zero : !llvm.ptr
+              %ne = \"llvm.icmp\"(%p, %z) {predicate = 1 : i64} : (!llvm.ptr, !llvm.ptr) -> (i1)
+              func.return %ne : i1
+            }";
+        let out = after_simplify(src);
+        assert!(
+            out.contains("llvm.icmp"),
+            "niche null check on memref.as_ptr must not be folded to constant true:\n{out}"
         );
     }
 
