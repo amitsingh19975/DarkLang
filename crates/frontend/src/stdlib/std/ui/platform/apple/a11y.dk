@@ -1,0 +1,120 @@
+//! macOS native VoiceOver accessibility bridge implementing [`std.ui.a11y.A11yBackend`]
+//! via AppKit's `NSAccessibilityElement` (`use @objc`).
+//!
+//! Synchronizes `std.ui`'s flat [`A11yTree`] onto an AppKit `NSView`'s `accessibilityChildren`,
+//! mapping semantic roles, labels, hints, bounds, enabled/checked/focused states, and numeric values
+//! directly to macOS VoiceOver and Accessibility Inspector.
+
+use std.core.base
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.ui.a11y.{ A11yAction, A11yBackend, A11yRole, A11yTree, UiId }
+use.syntax std.core.syntax
+
+ax :: use @objc(
+    "<Foundation/Foundation.h>",
+    "<AppKit/AppKit.h>",
+    framework = ["AppKit", "Foundation"],
+    classes = [
+        "NSAccessibilityElement",
+        "NSView",
+        "NSMutableArray",
+        "NSString",
+        "NSNumber",
+    ],
+)
+
+/// Maps a [`A11yRole`] to the corresponding macOS `NSAccessibilityRole` identifier string.
+@private(file)
+toAxRole :: fn(role: A11yRole) -> str = match role {
+    .window => "AXWindow",
+    .group => "AXGroup",
+    .heading | .label => "AXStaticText",
+    .button => "AXButton",
+    .checkbox | .switch => "AXCheckBox",
+    .slider => "AXSlider",
+    .textField => "AXTextField",
+    .progressBar => "AXProgressIndicator",
+    .scrollView => "AXScrollArea",
+    .image => "AXImage",
+    .separator => "AXSplitter",
+    .list => "AXList",
+    .listItem => "AXRow",
+    .none => "AXUnknown",
+}
+
+/// Native macOS VoiceOver [`A11yBackend`] attached to an AppKit `NSView*` (from `RawWindowHandle.appKit`).
+AppleA11yBackend :: struct {
+    /// Native `NSView*` content view hosting accessibility children.
+    nsViewPtr: Ptr(u8),
+}
+
+extend AppleA11yBackend {
+    /// Creates an [`AppleA11yBackend`] targeting the given AppKit `NSView*` pointer.
+    @inline new :: fn(
+        /// Native `NSView*` pointer from `std.window.RawWindowHandle.appKit(_, nsView)`.
+        nsViewPtr: Ptr(u8),
+    )
+    /// Initialized [`AppleA11yBackend`].
+    -> Self = .{ nsViewPtr = nsViewPtr }
+}
+
+extend AppleA11yBackend: A11yBackend {
+    updateTree :: fn(inout self, in tree: A11yTree) {
+        if self.nsViewPtr.addr() == 0u64 {
+            return
+        }
+        view := unsafe { ax.NSView.fromId(.{ ptr = self.nsViewPtr }) }
+        children := unsafe { ax.NSMutableArray.array() }
+
+        for i in 0usize..tree.nodes.len() {
+            if tree.nodes[i].state.hidden {
+                continue
+            }
+            if unsafe { ax.NSAccessibilityElement.alloc() } is .some(raw) {
+                if unsafe { raw.init() } is .some(elem) {
+                    roleStr := unsafe { ax.NSString.fromStr(toAxRole(tree.nodes[i].role)) }
+                    labelStr := unsafe { ax.NSString.fromStr(tree.nodes[i].label.view()) }
+                    b := tree.nodes[i].bounds
+                    frame := ax.CGRect.{
+                        origin = ax.CGPoint.{ x = b.x.to(f64), y = b.y.to(f64) },
+                        size = ax.CGSize.{ width = b.w.to(f64), height = b.h.to(f64) },
+                    }
+
+                    unsafe {
+                        elem.setAccessibilityRole(roleStr)
+                        elem.setAccessibilityLabel(labelStr)
+                        elem.setAccessibilityFrameInParentSpace(frame)
+                        elem.setAccessibilityParent(view.asId())
+                        elem.setAccessibilityEnabled(!tree.nodes[i].state.disabled)
+                        elem.setAccessibilityFocused(tree.nodes[i].state.focused)
+                    }
+
+                    if tree.nodes[i].description.len() > 0usize {
+                        helpStr := unsafe { ax.NSString.fromStr(tree.nodes[i].description.view()) }
+                        unsafe { elem.setAccessibilityHelp(helpStr) }
+                    }
+
+                    if tree.nodes[i].state.checked is .some(chk) {
+                        num := unsafe { ax.NSNumber.numberWithBool(chk) }
+                        unsafe { elem.setAccessibilityValue(num.asId()) }
+                    } else if tree.nodes[i].numericValue is .some(v) {
+                        num := unsafe { ax.NSNumber.numberWithFloat(v) }
+                        unsafe { elem.setAccessibilityValue(num.asId()) }
+                    } else if tree.nodes[i].value.len() > 0usize {
+                        valStr := unsafe { ax.NSString.fromStr(tree.nodes[i].value.view()) }
+                        unsafe { elem.setAccessibilityValue(valStr.asId()) }
+                    }
+
+                    elemId := ax.ObjCId.{ ptr = unsafe { ax.__dark_objc_retain(elem.ptr) } }
+                    unsafe { children.addObject(elemId) }
+                }
+            }
+        }
+
+        unsafe { view.setAccessibilityChildren(children) }
+    }
+
+    pollAction :: fn(inout self) -> Option((UiId, A11yAction)) = .none
+}

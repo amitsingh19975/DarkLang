@@ -41,6 +41,16 @@ extend Length {
     }
 }
 
+/// Layout algorithm mode for a container node.
+DisplayMode :: enum {
+    /// CSS Flexbox layout (default).
+    flex,
+    /// Uniform-column CSS Grid layout (`gridColumns` tracks).
+    grid,
+    /// Stacked overlay layout (children occupy the container's content rect).
+    stack,
+}
+
 /// Main-axis child flow direction.
 FlexDirection :: enum {
     row,
@@ -97,6 +107,9 @@ PositionMode :: enum {
 
 /// Layout properties for a single node.
 LayoutStyle :: struct {
+    display: DisplayMode = .flex,
+    /// Number of equal-width columns when `display == .grid` (clamped to `>= 1`).
+    gridColumns: u32 = 1u32,
     direction: FlexDirection = .column,
     wrap: FlexWrap = .noWrap,
     alignItems: Align = .stretch,
@@ -323,7 +336,51 @@ extend LayoutTree {
                 }
             }
         } else {
-            isRow := st.direction == .row
+            if st.display == .stack {
+                cur := self.nodes[idx].firstChild
+                while cur is .some(c) {
+                    ci := c.index()
+                    cst := self.nodes[ci].style
+                    childSz := self.measurePass(c, innerAvail, &measurer)
+                    contentW = contentW.max(childSz.w + cst.margin.horizontal())
+                    contentH = contentH.max(childSz.h + cst.margin.vertical())
+                    cur = self.nodes[ci].nextSibling
+                }
+            } else if st.display == .grid {
+                cols := st.gridColumns.max(1u32).to(usize)
+                colGap := st.gap
+                rowGap := if st.crossGap > 0.0 { st.crossGap } else { st.gap }
+                cellW := ((innerAvail.w - colGap * (cols - 1usize).to(f32)) / cols.to(f32)).max(0.0)
+                cellAvail := Size.new(cellW, innerAvail.h)
+
+                colIdx := 0usize
+                rowMaxH := 0.0f32
+                totalH := 0.0f32
+                rows := 0usize
+                cur := self.nodes[idx].firstChild
+                while cur is .some(c) {
+                    ci := c.index()
+                    cst := self.nodes[ci].style
+                    childSz := self.measurePass(c, cellAvail, &measurer)
+                    if cst.position == .relative {
+                        rowMaxH = rowMaxH.max(childSz.h + cst.margin.vertical())
+                        colIdx += 1usize
+                        if colIdx == cols {
+                            totalH += rowMaxH + (if rows > 0usize { rowGap } else { 0.0 })
+                            rows += 1usize
+                            colIdx = 0usize
+                            rowMaxH = 0.0
+                        }
+                    }
+                    cur = self.nodes[ci].nextSibling
+                }
+                if colIdx > 0usize {
+                    totalH += rowMaxH + (if rows > 0usize { rowGap } else { 0.0 })
+                }
+                contentW = innerAvail.w
+                contentH = totalH
+            } else {
+                isRow := st.direction == .row
             wrap := st.wrap == .wrap
             mainLimit := if isRow { innerAvail.w } else { innerAvail.h }
             lineGap := if st.crossGap > 0.0 { st.crossGap } else { st.gap }
@@ -372,6 +429,7 @@ extend LayoutTree {
             } else {
                 contentW = totalCross
                 contentH = maxMain
+            }
             }
         }
 
@@ -445,6 +503,72 @@ extend LayoutTree {
 
         nRel := relChildren.len()
         if nRel == 0usize {
+            return
+        }
+
+        if st.display == .stack {
+            maxW := 0.0f32
+            maxH := 0.0f32
+            for k in 0usize..nRel {
+                c := unsafe { relChildren.getUnchecked(k) }
+                ci := c.index()
+                cst := self.nodes[ci].style
+                msz := self.nodes[ci].measuredSize
+                cw := cst.width.resolve(content.w) ?? (if st.alignItems == .stretch { (content.w - cst.margin.horizontal()).max(0.0) } else { msz.w })
+                ch := cst.height.resolve(content.h) ?? (if st.alignItems == .stretch { (content.h - cst.margin.vertical()).max(0.0) } else { msz.h })
+                cw = clampSize(cw, cst.minWidth, cst.maxWidth)
+                ch = clampSize(ch, cst.minHeight, cst.maxHeight)
+                ox := match st.justifyContent {
+                    .center => ((content.w - cst.margin.horizontal() - cw).max(0.0)) * 0.5,
+                    .end => (content.w - cst.margin.horizontal() - cw).max(0.0),
+                    _ => 0.0f32,
+                }
+                oy := match st.alignItems {
+                    .center => ((content.h - cst.margin.vertical() - ch).max(0.0)) * 0.5,
+                    .end => (content.h - cst.margin.vertical() - ch).max(0.0),
+                    _ => 0.0f32,
+                }
+                self.placePass(c, Rect.new(content.x + ox + cst.margin.left - scrollDx, content.y + oy + cst.margin.top - scrollDy, cw, ch))
+                maxW = maxW.max(cw + cst.margin.horizontal())
+                maxH = maxH.max(ch + cst.margin.vertical())
+            }
+            self.results[idx].scrollSize = Size.new(maxW, maxH)
+            return
+        }
+
+        if st.display == .grid {
+            cols := st.gridColumns.max(1u32).to(usize)
+            colGap := st.gap
+            rowGap := if st.crossGap > 0.0 { st.crossGap } else { st.gap }
+            cellW := ((content.w - colGap * (cols - 1usize).to(f32)) / cols.to(f32)).max(0.0)
+            y := 0.0f32
+            rowStart := 0usize
+            while rowStart < nRel {
+                rowEnd := (rowStart + cols).min(nRel)
+                rowH := 0.0f32
+                for k in rowStart..rowEnd {
+                    c := unsafe { relChildren.getUnchecked(k) }
+                    ci := c.index()
+                    cst := self.nodes[ci].style
+                    msz := self.nodes[ci].measuredSize
+                    ch := (cst.height.resolve(content.h) ?? msz.h) + cst.margin.vertical()
+                    rowH = rowH.max(ch)
+                }
+                for k in rowStart..rowEnd {
+                    c := unsafe { relChildren.getUnchecked(k) }
+                    ci := c.index()
+                    cst := self.nodes[ci].style
+                    colIdx := k - rowStart
+                    cx := content.x + colIdx.to(f32) * (cellW + colGap) + cst.margin.left - scrollDx
+                    cy := content.y + y + cst.margin.top - scrollDy
+                    cw := (cellW - cst.margin.horizontal()).max(0.0)
+                    ch := (rowH - cst.margin.vertical()).max(0.0)
+                    self.placePass(c, Rect.new(cx, cy, cw, ch))
+                }
+                y += rowH + (if rowEnd < nRel { rowGap } else { 0.0 })
+                rowStart = rowEnd
+            }
+            self.results[idx].scrollSize = Size.new(content.w, y)
             return
         }
 

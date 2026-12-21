@@ -4,11 +4,15 @@ use std.core.base
 use std.core.geom.{ Insets }
 use std.core.option.{ Option }
 use std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
-use std.gfx.layout.{ Align, AlignSelf, FlexDirection, FlexWrap, Justify, LayoutStyle, Length, Overflow, PositionMode }
+use std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexDirection, FlexWrap, Justify, LayoutStyle, Length, Overflow, PositionMode }
 use.syntax std.core.syntax
 
 /// Unified layout and visual styling modifier accepted by `std.ui` containers and widgets.
 Style :: struct {
+    /// Layout algorithm (`flex`, `grid`, or `stack`).
+    display: DisplayMode = .flex,
+    /// Number of equal-width columns when `display == .grid`.
+    gridColumns: u32 = 1u32,
     /// Width sizing rule (`auto`, `px`, `percent`).
     width: Length = .auto,
     /// Height sizing rule (`auto`, `px`, `percent`).
@@ -78,6 +82,8 @@ extend Style {
     )
     /// Equivalent [`LayoutStyle`].
     -> LayoutStyle = .{
+        display = self.display,
+        gridColumns = self.gridColumns,
         direction = direction,
         wrap = self.wrap,
         alignItems = self.alignItems,

@@ -22,7 +22,9 @@ use std.gfx.text.{ GlyphAtlas }
 mtl :: use @objc(
     "<Foundation/Foundation.h>",
     "<Metal/Metal.h>",
-    framework = ["Metal", "Foundation"],
+    "<QuartzCore/CAMetalLayer.h>",
+    "<AppKit/AppKit.h>",
+    framework = ["Metal", "QuartzCore", "AppKit", "Foundation"],
     classes = [
         "MTLDevice",
         "MTLCommandQueue",
@@ -41,6 +43,10 @@ mtl :: use @objc(
         "MTLRenderPassColorAttachmentDescriptorArray",
         "MTLLibrary",
         "MTLFunction",
+        "CAMetalLayer",
+        "CAMetalDrawable",
+        "MTLDrawable",
+        "NSView",
         "NSString",
         "NSError",
     ],
@@ -83,8 +89,10 @@ MetalBackend :: struct {
     format: SurfaceFormat,
     /// Cached GPU R8 texture holding [`GlyphAtlas`] masks.
     atlasTexture: Option(mtl.MTLTexture),
-    /// Current offscreen render target texture (or set per-frame via [`MetalBackend.renderToTexture`]).
+    /// Current offscreen render target texture.
     targetTexture: Option(mtl.MTLTexture),
+    /// Optional `CAMetalLayer` attached to a native AppKit `NSView` for direct GPU presentation.
+    metalLayer: Option(mtl.CAMetalLayer),
 }
 
 extend MetalBackend {
@@ -105,8 +113,14 @@ extend MetalBackend {
         }
 
         srcNs := unsafe { mtl.NSString.fromStr(MSL_SOURCE) }
-        nullOpts: Option(mtl.MTLCompileOptions) = .none
-        lib := match unsafe { dev.newLibraryWithSource_options(srcNs, nullOpts) } {
+        opts := match unsafe { mtl.MTLCompileOptions.alloc() } {
+            .some(o) => match unsafe { o.init() } {
+                .some(inited) => inited,
+                .none => return .err("failed to init MTLCompileOptions"),
+            },
+            .none => return .err("failed to allocate MTLCompileOptions"),
+        }
+        lib := match unsafe { dev.newLibraryWithSource_options(srcNs, opts) } {
             .ok(l) => l,
             .err(msg) => return .err(msg),
         }
@@ -157,7 +171,81 @@ extend MetalBackend {
             format = format,
             atlasTexture = .none,
             targetTexture = .none,
+            metalLayer = .none,
         })
+    }
+
+    /// Attaches a hardware `CAMetalLayer` to an AppKit `NSView*` (from `std.window.RawWindowHandle.appKit`)
+    /// so [`MetalBackend.presentToLayer`] renders directly on the GPU at up to 120fps.
+    attachToAppKitView :: fn(
+        inout self,
+        /// Native `NSView*` handle from `RawWindowHandle.appKit(_, nsView)`.
+        nsViewPtr: Ptr(u8),
+        /// Initial drawable width in pixels.
+        width: u32,
+        /// Initial drawable height in pixels.
+        height: u32,
+        /// Display backing scale factor (e.g. `2.0` on Retina).
+        scaleFactor: f32 = 2.0,
+    )
+    /// `.ok(())` on success or an error description.
+    -> () ! str {
+        layer := unsafe { mtl.CAMetalLayer.layer() }
+        unsafe {
+            layer.setDevice(self.device)
+            layer.setPixelFormat(toMtlPixelFormat(self.format.pixelFormat))
+            layer.setFramebufferOnly(true)
+            layer.setContentsScale(scaleFactor.to(f64))
+            layer.setDrawableSize(mtl.CGSize.{
+                width = (width.to(f32) * scaleFactor).to(f64),
+                height = (height.to(f32) * scaleFactor).to(f64),
+            })
+            view := mtl.NSView.fromId(.{ ptr = nsViewPtr })
+            view.setWantsLayer(true)
+            view.setLayer(layer)
+        }
+        self.metalLayer = .some(layer)
+        return .ok(())
+    }
+
+    /// Updates the attached `CAMetalLayer` drawable size after a window resize.
+    resizeLayer :: fn(inout self, width: u32, height: u32, scaleFactor: f32 = 2.0) {
+        if self.metalLayer is .some(layer) {
+            unsafe {
+                layer.setContentsScale(scaleFactor.to(f64))
+                layer.setDrawableSize(mtl.CGSize.{
+                    width = (width.to(f32) * scaleFactor).to(f64),
+                    height = (height.to(f32) * scaleFactor).to(f64),
+                })
+            }
+        }
+    }
+
+    /// Acquires the next `CAMetalDrawable`, renders [`mesh`] on the GPU, and presents it to the window.
+    presentToLayer :: fn(
+        inout self,
+        in mesh: MeshBatch,
+        in atlas: GlyphAtlas,
+        viewport: Size,
+    ) {
+        layer := match self.metalLayer {
+            .some(l) => unsafe { l.retain() },
+            .none => return,
+        }
+        drawable := match unsafe { layer.nextDrawable() } {
+            .some(d) => d,
+            .none => return,
+        }
+        tex := unsafe { drawable.texture() }
+        self.targetTexture = .some(tex)
+        self.submitMesh(mesh, atlas, viewport)
+        if unsafe { self.queue.commandBuffer() } is .some(cb) {
+            unsafe {
+                mtlDrw := mtl.MTLDrawable.fromId(drawable.asId())
+                cb.presentDrawable(mtlDrw)
+                cb.commit()
+            }
+        }
     }
 
     /// Allocates an offscreen render-target `MTLTexture` of `width × height` matching `self.format`.

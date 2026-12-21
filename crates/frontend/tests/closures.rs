@@ -677,3 +677,50 @@ main :: fn() -> i64 {
     let (val, _ir) = run(src, &[]);
     assert_eq!(val, Value::Int(42));
 }
+
+#[test]
+fn inout_closure_param_captured_by_nested_closure_mutates_in_place() {
+    // Regression test: an `inout` parameter of an outer closure captured by a nested closure
+    // must be addressable (`by_ref`), allowing the inner closure to mutate fields and pass
+    // `inout` sub-places directly back to the outer caller's state.
+    let src = r#"
+use std.core.base
+use std.core.ops
+
+AppState :: struct {
+    count: i64,
+    flag: bool,
+}
+
+withState :: fn(inout s: AppState, body: fn(inout AppState)) {
+    body(inout s)
+}
+
+runNested :: fn(inout body: fn()) {
+    body()
+}
+
+bump :: fn(inout x: i64, delta: i64) {
+    x += delta
+}
+
+main :: fn() -> i64 {
+    state := AppState.{ count = 10, flag = false }
+    withState(inout state) { |inout s|
+        runNested {
+            s.count += 5
+            s.flag = true
+            runNested {
+                bump(inout s.count, 27)
+            }
+        }
+    }
+    if !state.flag {
+        return -1
+    }
+    return state.count
+}
+"#;
+    let (val, _ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(42));
+}

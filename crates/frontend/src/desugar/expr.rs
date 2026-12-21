@@ -4693,21 +4693,32 @@ impl<'a> Desugarer<'a> {
 
         let mut prologue: SmallVec<[CoreId; 4]> = SmallVec::new();
         let mut param_modes = vec![crate::types::header::Mode::Default; params.len()];
+        let mode_of_node = |c: NodeId| -> Option<crate::types::header::Mode> {
+            if matches!(t.kind(c), K::Mode | K::WithMode)
+                && let Some(at) = t.token(c)
+            {
+                let id = self.tokens.get_identifier(at);
+                if id == self.s.common.in_ {
+                    return Some(crate::types::header::Mode::In);
+                } else if id == self.s.common.inout {
+                    return Some(crate::types::header::Mode::Inout);
+                } else if id == self.s.common.out {
+                    return Some(crate::types::header::Mode::Out);
+                } else if id == self.s.common.move_ {
+                    return Some(crate::types::header::Mode::Move);
+                }
+            }
+            None
+        };
         let mode_of_param = |p: NodeId| -> crate::types::header::Mode {
             for c in t.nodes(p) {
-                if matches!(t.kind(c), K::Mode | K::WithMode)
-                    && let Some(at) = t.token(c)
+                if let Some(m) = mode_of_node(c) {
+                    return m;
+                }
+                if t.kind(c) == K::PatBind
+                    && let Some(m) = mode_of_node(t.child(c, 0))
                 {
-                    let id = self.tokens.get_identifier(at);
-                    if id == self.s.common.in_ {
-                        return crate::types::header::Mode::In;
-                    } else if id == self.s.common.inout {
-                        return crate::types::header::Mode::Inout;
-                    } else if id == self.s.common.out {
-                        return crate::types::header::Mode::Out;
-                    } else if id == self.s.common.move_ {
-                        return crate::types::header::Mode::Move;
-                    }
+                    return m;
                 }
             }
             crate::types::header::Mode::Default
@@ -4718,21 +4729,23 @@ impl<'a> Desugarer<'a> {
                 if t.kind(params_node) != K::None {
                     for (i, p) in t.nodes(params_node).enumerate() {
                         let Some(&pty) = params.get(i) else { break };
+                        let pmode = mode_of_param(p);
                         if let Some(slot) = param_modes.get_mut(i) {
-                            *slot = mode_of_param(p);
+                            *slot = pmode;
                         }
+                        let is_mut = matches!(pmode, Mode::Inout | Mode::Out);
                         let pat = t.child(p, 0);
                         let param_idx = 1 + i as u16;
                         match t.kind(pat) {
                             K::Name => {
                                 let cs = child.closure_state.as_mut().unwrap();
-                                cs.param_decls.push((pat, param_idx, pty));
-                                cs.param_decls.push((p, param_idx, pty));
+                                cs.param_decls.push((pat, param_idx, pty, is_mut));
+                                cs.param_decls.push((p, param_idx, pty, is_mut));
                             }
                             K::PatBind => {
                                 let cs = child.closure_state.as_mut().unwrap();
-                                cs.param_decls.push((pat, param_idx, pty));
-                                cs.param_decls.push((p, param_idx, pty));
+                                cs.param_decls.push((pat, param_idx, pty, is_mut));
+                                cs.param_decls.push((p, param_idx, pty, is_mut));
                             }
                             K::Insert => {
                                 if let Some(splices) = self.splices
@@ -4741,9 +4754,9 @@ impl<'a> Desugarer<'a> {
                                         splices[idx].1
                                 {
                                     let cs = child.closure_state.as_mut().unwrap();
-                                    cs.param_decls.push((caller_pat, param_idx, pty));
-                                    cs.param_decls.push((pat, param_idx, pty));
-                                    cs.param_decls.push((p, param_idx, pty));
+                                    cs.param_decls.push((caller_pat, param_idx, pty, is_mut));
+                                    cs.param_decls.push((pat, param_idx, pty, is_mut));
+                                    cs.param_decls.push((p, param_idx, pty, is_mut));
                                 }
                             }
                             K::Wildcard => {}
@@ -4768,15 +4781,17 @@ impl<'a> Desugarer<'a> {
                         continue;
                     }
                     let Some(&pty) = params.get(idx) else { break };
+                    let pmode = mode_of_param(p);
                     if let Some(slot) = param_modes.get_mut(idx) {
-                        *slot = mode_of_param(p);
+                        *slot = pmode;
                     }
+                    let is_mut = matches!(pmode, Mode::Inout | Mode::Out);
                     let param_idx = 1 + idx as u16;
                     let name_node = t.child(p, 2);
                     let cs = child.closure_state.as_mut().unwrap();
-                    cs.param_decls.push((p, param_idx, pty));
+                    cs.param_decls.push((p, param_idx, pty, is_mut));
                     if t.kind(name_node) == K::Name {
-                        cs.param_decls.push((name_node, param_idx, pty));
+                        cs.param_decls.push((name_node, param_idx, pty, is_mut));
                     }
                     idx += 1;
                 }

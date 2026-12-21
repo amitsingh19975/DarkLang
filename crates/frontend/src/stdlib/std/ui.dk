@@ -37,7 +37,10 @@ use.export std.ui.widgets.{
     box,
     button,
     card,
+    checkbox,
+    customCanvas,
     divider,
+    grid,
     heading,
     hstack,
     image,
@@ -49,4 +52,5 @@ use.export std.ui.widgets.{
     textField,
     toggle,
     vstack,
+    zstack,
 }

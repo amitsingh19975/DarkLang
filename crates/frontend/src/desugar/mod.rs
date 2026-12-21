@@ -1066,8 +1066,8 @@ pub(super) struct ClosureState {
     pub(super) is_move: bool,
     /// True when escaping closure auto-copies `@copy` (non-`Pinned`) `in` captures by value.
     pub(super) escape_copy: bool,
-    /// Closure's own explicit parameters: `(decl_node, param_index_with_env_offset, ty)`.
-    pub(super) param_decls: SmallVec<[(NodeId, u16, TypeId); 4]>,
+    /// Closure's own explicit parameters: `(decl_node, param_index_with_env_offset, ty, is_mut)`.
+    pub(super) param_decls: SmallVec<[(NodeId, u16, TypeId, bool); 4]>,
     /// Outer bindings visible from the enclosing function / outer closures.
     pub(super) available_outer: SmallVec<[OuterSource; 16]>,
     /// Outer bindings explicitly forced to by-ref via body shorthands (`in v` / `inout v`).
@@ -1261,8 +1261,8 @@ impl<'a> Desugarer<'a> {
             .as_ref()?
             .param_decls
             .iter()
-            .find(|&&(d, _, _)| d == decl)
-            .map(|&(_, idx, ty)| (idx, ty))
+            .find(|&&(d, _, _, _)| d == decl)
+            .map(|&(_, idx, ty, _)| (idx, ty))
     }
 
     /// Captures an outer variable (`OuterKey`) into the active closure's env on demand, returning
@@ -1311,13 +1311,13 @@ impl<'a> Desugarer<'a> {
             push_unique(OuterSource { key: OuterKey::Local(sc, decl), ty, addressable: true, written: false });
         }
         if let Some(cs) = &self.closure_state {
-            for &(decl, _, ty) in &cs.param_decls {
-                let addressable = crate::types::header::is_pinned(self.s, ty);
+            for &(decl, _, ty, is_mut) in &cs.param_decls {
+                let addressable = is_mut || crate::types::header::is_pinned(self.s, ty);
                 push_unique(OuterSource {
                     key: OuterKey::Local(self.current_scope, decl),
                     ty,
                     addressable,
-                    written: false,
+                    written: is_mut,
                 });
                 if let Some(caller) = self.quote_frames.first()
                     && caller.scope != self.current_scope
@@ -1326,7 +1326,7 @@ impl<'a> Desugarer<'a> {
                         key: OuterKey::Local(caller.scope, decl),
                         ty,
                         addressable,
-                        written: false,
+                        written: is_mut,
                     });
                 }
             }
@@ -2804,7 +2804,7 @@ impl<'a> Desugarer<'a> {
                         let deref = self.node(Kind::Deref(p), cap_ty, cur);
                         (Root::Expr(deref), cap_ty)
                     } else if let Some(cs) = &self.closure_state
-                        && let Some(&(_, pidx, pty)) = cs.param_decls.iter().find(|&&(d, _, _)| d == decl)
+                        && let Some(&(_, pidx, pty, _)) = cs.param_decls.iter().find(|&&(d, _, _, _)| d == decl)
                     {
                         (Root::Param(pidx), pty)
                     } else if self.closure_state.is_none()
@@ -3025,7 +3025,7 @@ impl<'a> Desugarer<'a> {
                             (Root::Local(cap_local), cap_ty)
                         }
                     } else if let Some(cs) = &self.closure_state
-                        && let Some(&(_, pidx, pty)) = cs.param_decls.iter().find(|&&(d, _, _)| d == decl)
+                        && let Some(&(_, pidx, pty, _)) = cs.param_decls.iter().find(|&&(d, _, _, _)| d == decl)
                     {
                         (Root::Param(pidx), pty)
                     } else if self.closure_state.is_none()

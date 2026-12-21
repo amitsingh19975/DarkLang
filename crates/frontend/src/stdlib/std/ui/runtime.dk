@@ -7,14 +7,14 @@ use std.collections.vec.{ Vec }
 use std.context.{ context }
 use std.core.assert.{ assert }
 use std.core.base
-use std.core.geom.{ Insets, Rect, Size }
+use std.core.geom.{ Affine2, Insets, Rect, Size }
 use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.str.{ str }
 use std.gfx.color.{ Color, CornerRadius, LinearGradient, Paint, Shadow, Stroke }
-use std.gfx.display_list.{ Canvas, DisplayList, ImageId }
-use std.gfx.layout.{ Align, FlexDirection, LayoutStyle, LayoutTree, Measurer, NodeId, Overflow }
+use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
+use std.gfx.layout.{ Align, DisplayMode, FlexDirection, LayoutStyle, LayoutTree, Measurer, NodeId, Overflow }
 use std.gfx.software.{ SoftwareRenderer }
 use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle }
 use std.hash.{ DefaultHasher, Hasher }
@@ -36,6 +36,7 @@ UiNodeKind :: enum {
     vstack,
     hstack,
     zstack,
+    grid,
     box,
     card,
     scrollView,
@@ -46,9 +47,11 @@ UiNodeKind :: enum {
     progressBar,
     button,
     toggle,
+    checkbox,
     slider,
     textField,
     image,
+    customCanvas,
 }
 
 /// Flat per-frame UI node stored contiguously inside [`UiFrame.nodes`].
@@ -93,6 +96,8 @@ UiNode :: struct {
     focusable: bool = false,
     /// Optional image handle (for `.image`).
     imageId: Option(ImageId) = .none,
+    /// Index into [`UiFrame.customLists`] for `.customCanvas` widgets.
+    customListIdx: Option(usize) = .none,
 
     /// Accessibility overrides.
     a11y: A11yProps = .{},
@@ -173,14 +178,15 @@ extend FrameMeasurer: Measurer {
                 )
                 Size.new(layout.bounds.w.ceil() + 28.0, (layout.bounds.h.ceil() + 14.0).max(32.0))
             },
-            .toggle => {
+            .toggle | .checkbox => {
                 st := TextStyle.{ size = th.fontSizeMd, color = th.text }
                 layout := self.tb.layoutText(
                     unsafe { self.nodesPtr.*[idx].label.view() },
                     st,
                     TextLayoutOptions.singleLine(),
                 )
-                Size.new(44.0 + 10.0 + layout.bounds.w.ceil(), 26.0)
+                lead := if kind == .toggle { 54.0f32 } else { 30.0f32 }
+                Size.new(lead + layout.bounds.w.ceil(), 26.0)
             },
             .badge => {
                 st := TextStyle.{ size = th.fontSizeSm, color = th.accentText }
@@ -209,6 +215,7 @@ UiFrame :: struct {
     parentStack: Vec(usize) = .new(),
     siblingCounts: Vec(u32) = .new(),
     layoutTree: LayoutTree = .new(),
+    customLists: Vec(DisplayList) = .new(),
     pending: PendingInput,
 }
 
@@ -226,6 +233,7 @@ extend UiFrame {
         self.siblingCounts.clear()
         self.siblingCounts.push(0u32)
         self.layoutTree.clear()
+        self.customLists.clear()
     }
 
     /// Returns the active parent node index on the stack.
@@ -314,16 +322,21 @@ extend UiFrame {
         for i in 0usize..self.nodes.len() {
             kind := self.nodes[i].kind
             dir := match kind {
-                .hstack | .toggle => FlexDirection.row,
+                .hstack | .toggle | .checkbox => FlexDirection.row,
                 _ => FlexDirection.column,
             }
             ls := self.nodes[i].style.toLayoutStyle(dir)
+            if kind == .zstack {
+                ls.display = .stack
+            } else if kind == .grid {
+                ls.display = .grid
+            }
             if kind == .scrollView {
                 ls.overflow = .scroll
                 ls.scrollOffset = session.scrollOffsetOf(self.nodes[i].id)
             }
             hasMeasure := match kind {
-                .text | .button | .toggle | .badge | .slider | .progressBar | .textField | .divider => true,
+                .text | .button | .toggle | .checkbox | .badge | .slider | .progressBar | .textField | .divider => true,
                 _ => false,
             }
             parentId := match self.nodes[i].parent {
@@ -357,6 +370,7 @@ extend UiFrame {
                 .progressBar => A11yRole.progressBar,
                 .button => A11yRole.button,
                 .toggle => A11yRole.switch,
+                .checkbox => A11yRole.checkbox,
                 .slider => A11yRole.slider,
                 .textField => A11yRole.textField,
                 .image => A11yRole.image,
@@ -383,7 +397,7 @@ extend UiFrame {
                 },
                 _ => {},
             }
-            checkedOpt := if self.nodes[i].kind == .toggle {
+            checkedOpt := if self.nodes[i].kind == .toggle || self.nodes[i].kind == .checkbox {
                 Option(bool).some(self.nodes[i].boolVal)
             } else {
                 Option(bool).none
@@ -442,7 +456,7 @@ extend UiFrame {
             i -= 1usize
             kind := self.nodes[i].kind
             interactive := match kind {
-                .button | .toggle | .slider | .textField | .scrollView => !self.nodes[i].disabled,
+                .button | .toggle | .checkbox | .slider | .textField | .scrollView => !self.nodes[i].disabled,
                 _ => false,
             }
             if !interactive { continue }
@@ -471,8 +485,9 @@ extend UiFrame {
         textBackend: inout some TextBackend,
         in session: UiSession,
     ) {
-        if self.root is .some(r) {
-            self.paintNode(r, &canvas, &textBackend, session)
+        match self.root {
+            .some(r) => self.paintNode(r, &canvas, &textBackend, session),
+            .none => {},
         }
     }
 
@@ -509,7 +524,7 @@ extend UiFrame {
         }
 
         match self.nodes[idx].kind {
-            .vstack | .hstack | .zstack | .box | .spacer => {},
+            .vstack | .hstack | .zstack | .grid | .box | .spacer => {},
             .card => {
                 rad := if st.radius.isZero() { th.cardRadius } else { st.radius }
                 canvas.drawShadow(r, rad, Shadow.{
@@ -604,6 +619,29 @@ extend UiFrame {
                     canvas.drawText(layout, f32x2.new(track.maxX() + 10.0, r.y + (r.h - layout.bounds.h).max(0.0) * 0.5))
                 }
             },
+            .checkbox => {
+                on := self.nodes[idx].boolVal
+                boxRect := Rect.new(r.x, r.y + (r.h - 18.0).max(0.0) * 0.5, 18.0, 18.0)
+                rad := CornerRadius.all(4.0)
+                if on {
+                    canvas.fillRoundedRect(boxRect, rad, Paint.color(th.accent))
+                    // Crisp inner checkmark dot/bar
+                    inner := boxRect.shrink(5.0)
+                    canvas.fillRoundedRect(inner, CornerRadius.all(2.0), Paint.color(Color.white()))
+                } else {
+                    bg := if isHovered { th.surfaceHover } else { th.surface }
+                    canvas.fillRoundedRect(boxRect, rad, Paint.color(bg))
+                    canvas.strokeRect(boxRect, rad, Stroke.new(1.5), Paint.color(th.border))
+                }
+                if isFocused {
+                    canvas.strokeRect(boxRect.grow(2.0), CornerRadius.all(6.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                }
+                if self.nodes[idx].label.len() > 0usize {
+                    ts := TextStyle.{ size = th.fontSizeMd, color = th.text }
+                    layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
+                    canvas.drawText(layout, f32x2.new(boxRect.maxX() + 10.0, r.y + (r.h - layout.bounds.h).max(0.0) * 0.5))
+                }
+            },
             .slider => {
                 span := (self.nodes[idx].maxVal - self.nodes[idx].minVal).max(0.0001)
                 ratio := ((self.nodes[idx].numVal - self.nodes[idx].minVal) / span).clamp(0.0, 1.0)
@@ -655,6 +693,28 @@ extend UiFrame {
             .image => {
                 if self.nodes[idx].imageId is .some(imgId) {
                     canvas.drawImage(imgId, r)
+                }
+            },
+            .customCanvas => {
+                if self.nodes[idx].customListIdx is .some(cIdx) && cIdx < self.customLists.len() {
+                    canvas.pushClip(r, st.radius)
+                    canvas.pushTransform(Affine2.translate(r.x, r.y))
+                    // Replay recorded vector commands relative to this widget's laid-out origin.
+                    cmdLen := self.customLists[cIdx].cmds.len()
+                    for ci in 0usize..cmdLen {
+                        match self.customLists[cIdx].cmds[ci] {
+                            .fillRect(sr, srad, spaint) => canvas.fillRoundedRect(sr, srad, spaint),
+                            .strokeRect(sr, srad, sstr, spaint) => canvas.strokeRect(sr, srad, sstr, spaint),
+                            .drawShadow(sr, srad, ssh) => canvas.drawShadow(sr, srad, ssh),
+                            .pushTransform(st2) => canvas.pushTransform(st2),
+                            .popTransform => canvas.popTransform(),
+                            .pushOpacity(sa) => canvas.pushOpacity(sa),
+                            .popOpacity => canvas.popOpacity(),
+                            _ => {},
+                        }
+                    }
+                    canvas.popTransform()
+                    canvas.popClip()
                 }
             },
         }
@@ -735,7 +795,7 @@ extend UiFrame {
                 if session.activeId is .some(aid) {
                     if self.hitTest(p) is .some(idx) && self.nodes[idx].id == aid {
                         kind := self.nodes[idx].kind
-                        if kind == .button || kind == .toggle {
+                        if kind == .button || kind == .toggle || kind == .checkbox {
                             self.pending.activatedId = .some(aid)
                         }
                     }
@@ -773,7 +833,7 @@ extend UiFrame {
                 if session.focusedId is .some(fid) {
                     if self.findNodeIndex(fid) is .some(idx) {
                         match self.nodes[idx].kind {
-                            .button | .toggle => {
+                            .button | .toggle | .checkbox => {
                                 if k == .enter || k == .space {
                                     self.pending.activatedId = .some(fid)
                                     session.markDirty()

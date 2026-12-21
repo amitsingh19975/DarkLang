@@ -394,3 +394,44 @@ main :: fn() -> i64 {
     let val = run_vm(&prog).unwrap_or_else(|e| panic!("VM failed: {e}"));
     assert_eq!(val, Value::Int(47));
 }
+
+#[test]
+fn if_is_some_inside_some_trait_generic_fn() {
+    let src = r#"
+use std.core.option.{ Option }
+
+Foo :: trait {
+    val :: fn(inout self) -> i64
+}
+
+Bar :: struct { x: i64 }
+extend Bar: Foo {
+    val :: fn(inout self) -> i64 = self.x
+}
+
+Big :: struct {
+    a: u64 = 0u64,
+    b: u64 = 0u64,
+    c: u64 = 0u64,
+    root: Option(usize) = .none,
+}
+
+extend Big {
+    testGeneric :: fn(in self, f: inout some Foo) -> i64 {
+        if self.root is .some(r) {
+            return r.to(i64) + f.val()
+        }
+        return -1
+    }
+}
+
+main :: fn() -> i64 {
+    b := Big.{ root = .some(0usize) }
+    bar := Bar.{ x = 42 }
+    return b.testGeneric(&bar)
+}
+"#;
+    let (prog, ir) = lower_program(src).unwrap_or_else(|e| panic!("{e}"));
+    let val = run_vm(&prog).unwrap_or_else(|e| panic!("VM failed: {e}\nIR:\n{ir}"));
+    assert_eq!(val, Value::Int(42), "IR:\n{ir}");
+}

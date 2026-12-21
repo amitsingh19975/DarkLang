@@ -67,16 +67,35 @@ extend CoreTextBackend {
         fontCache = .new(),
     }
 
-    /// Creates or retrieves a cached `CTFontRef` for `(fontInstanceId, size)`.
+    /// Resolves a macOS CoreText PostScript font name for [`weight`] when using the default family.
     @private(file)
-    getOrCreateFont :: fn(inout self, instId: u64, sizePx: f32) -> Ptr(u8) {
+    resolveFontName :: fn(in self, weightVal: f32) -> str {
+        if self.familyName != "HelveticaNeue" {
+            return self.familyName
+        }
+        if weightVal <= 320.0 {
+            return "HelveticaNeue-Light"
+        }
+        if weightVal >= 650.0 {
+            return "HelveticaNeue-Bold"
+        }
+        if weightVal >= 480.0 {
+            return "HelveticaNeue-Medium"
+        }
+        return "HelveticaNeue"
+    }
+
+    /// Creates or retrieves a cached `CTFontRef` for `(fontInstanceId, size, weight)`.
+    @private(file)
+    getOrCreateFont :: fn(inout self, instId: u64, sizePx: f32, weightVal: f32 = 400.0) -> Ptr(u8) {
         sizeQ := (sizePx * 4.0 + 0.5).to(u64)
         cacheKey := (instId << 16u64) ^ sizeQ
         if self.fontCache.get(cacheKey) is .some(entry) {
             return entry.raw
         }
 
-        nsName := unsafe { ct.NSString.fromStr(self.familyName) }
+        psName := self.resolveFontName(weightVal)
+        nsName := unsafe { ct.NSString.fromStr(psName) }
         cfName := unsafe { nsName.asId() }
         fontRef := unsafe {
             ct.CTFontCreateWithName(
@@ -107,7 +126,7 @@ extend CoreTextBackend: TextBackend {
 
         instId := style.instanceId().raw
         sizeQ := (style.size * 4.0 + 0.5).to(u16)
-        fontRaw := self.getOrCreateFont(instId, style.size)
+        fontRaw := self.getOrCreateFont(instId, style.size, style.weight.value)
         fontRef := fontRaw.cast(ct.__CTFont)
 
         ascent := unsafe { ct.CTFontGetAscent(fontRef) }.to(f32)
@@ -115,14 +134,38 @@ extend CoreTextBackend: TextBackend {
         leading := unsafe { ct.CTFontGetLeading(fontRef) }.to(f32)
         lineH := (ascent + descent + leading).max(style.effectiveLineHeight())
 
-        // Convert UTF-8 bytes to UTF-16 code units for CoreText glyph lookup.
+        // Decode UTF-8 into UTF-16 BMP code units + parallel byte cluster offsets.
         utf16 := Vec(u16).withCapacity(n)
-        for i in 0usize..n {
-            utf16.push(unsafe { bytes.getUnchecked(i) }.to(u16))
+        clusters := Vec(usize).withCapacity(n)
+        bi := 0usize
+        while bi < n {
+            b0 := unsafe { bytes.getUnchecked(bi) }
+            clusters.push(bi)
+            if b0 < 0x80u8 {
+                utf16.push(b0.to(u16))
+                bi += 1usize
+            } else if (b0 & 0xE0u8) == 0xC0u8 && bi + 1usize < n {
+                b1 := unsafe { bytes.getUnchecked(bi + 1usize) }
+                cp := (((b0 & 0x1Fu8).to(u32) << 6u32) | (b1 & 0x3Fu8).to(u32)).to(u16, .wrap)
+                utf16.push(cp)
+                bi += 2usize
+            } else if (b0 & 0xF0u8) == 0xE0u8 && bi + 2usize < n {
+                b1 := unsafe { bytes.getUnchecked(bi + 1usize) }
+                b2 := unsafe { bytes.getUnchecked(bi + 2usize) }
+                cp := (((b0 & 0x0Fu8).to(u32) << 12u32)
+                    | ((b1 & 0x3Fu8).to(u32) << 6u32)
+                    | (b2 & 0x3Fu8).to(u32)).to(u16, .wrap)
+                utf16.push(cp)
+                bi += 3usize
+            } else {
+                utf16.push(0xFFFDu16)
+                bi += 1usize
+            }
         }
-        glyphs := Vec(u16).withCapacity(n)
-        advances := Vec(ct.CGSize).withCapacity(n)
-        for _ in 0usize..n {
+        uLen := utf16.len()
+        glyphs := Vec(u16).withCapacity(uLen)
+        advances := Vec(ct.CGSize).withCapacity(uLen)
+        for _ in 0usize..uLen {
             glyphs.push(0u16)
             advances.push(.{ width = 0.0, height = 0.0 })
         }
@@ -132,7 +175,7 @@ extend CoreTextBackend: TextBackend {
                 fontRef,
                 utf16.asSlice().asPtr(),
                 glyphs.asSlice().asPtr(),
-                n.to(i64),
+                uLen.to(i64),
             )
         }
         _ = unsafe {
@@ -141,7 +184,7 @@ extend CoreTextBackend: TextBackend {
                 0u32, // kCTFontOrientationDefault
                 glyphs.asSlice().asPtr(),
                 advances.asSlice().asPtr(),
-                n.to(i64),
+                uLen.to(i64),
             )
         }
 
@@ -153,18 +196,19 @@ extend CoreTextBackend: TextBackend {
         lineStartByte := 0usize
         i := 0usize
 
-        while i < n {
+        while i < uLen {
             if opts.maxLines is .some(limit) && layout.lines.len() >= limit {
                 break
             }
             lineGlyphStart := layout.glyphs.len()
             x := 0.0f32
-            lineEndByte := i
+            lineEndByte := unsafe { clusters.getUnchecked(i) }
 
-            while i < n {
-                ch := unsafe { bytes.getUnchecked(i) }
-                if ch == b'\n' {
-                    lineEndByte = i
+            while i < uLen {
+                cu := unsafe { utf16.getUnchecked(i) }
+                cl := unsafe { clusters.getUnchecked(i) }
+                if cu == 10u16 {
+                    lineEndByte = cl
                     i += 1usize
                     break
                 }
@@ -173,8 +217,7 @@ extend CoreTextBackend: TextBackend {
                     break
                 }
                 gid := unsafe { glyphs.getUnchecked(i) }
-                if ch != b' ' && gid != 0u16 {
-                    // Tight glyph draw box around the baseline.
+                if cu != 32u16 && gid != 0u16 {
                     gw := adv.ceil().max(style.size * 0.6)
                     gh := (ascent + descent).ceil().max(style.size)
                     layout.glyphs.push(.{
@@ -185,7 +228,7 @@ extend CoreTextBackend: TextBackend {
                             subpixelBin = 0u8,
                             _pad = 0u8,
                         },
-                        cluster = i.to(u32),
+                        cluster = cl.to(u32),
                         pos = f32x2.new(x, y),
                         size = Size.new(gw, gh),
                         advance = adv,
@@ -194,7 +237,7 @@ extend CoreTextBackend: TextBackend {
                 }
                 x += adv
                 i += 1usize
-                lineEndByte = i
+                lineEndByte = if i < uLen { unsafe { clusters.getUnchecked(i) } } else { n }
             }
 
             lineGlyphCount := layout.glyphs.len() - lineGlyphStart

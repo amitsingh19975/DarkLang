@@ -11,8 +11,8 @@ use std.core.option.{ Option }
 use std.core.str.{ str }
 use std.core.test.{ test }
 use std.gfx.color.{ Color }
-use std.gfx.display_list.{ ImageId }
-use std.gfx.layout.{ Align, Justify, Overflow }
+use std.gfx.display_list.{ Canvas, ImageId }
+use std.gfx.layout.{ Align, DisplayMode, Justify, Length, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.a11y.{ A11yAction, A11yProps, A11yRole, UiId }
@@ -85,6 +85,58 @@ hstack :: fn(
 
     id := unsafe { f.*.nextId(key) }
     idx := unsafe { f.*.pushNode(makeNode(id, .hstack, st, a11y)) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+/// Layered overlay stack (`DisplayMode.stack`): children render on top of each other (great for modals & badges).
+zstack :: fn(
+    padding: Insets = .zero(),
+    align: Align = .stretch,
+    justify: Justify = .start,
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    f := activeFrame()
+    st := style
+    st.display = .stack
+    if st.padding == Insets.zero() { st.padding = padding }
+    st.alignItems = align
+    st.justifyContent = justify
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+
+    id := unsafe { f.*.nextId(key) }
+    idx := unsafe { f.*.pushNode(makeNode(id, .zstack, st, a11y)) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+/// Uniform-column CSS Grid container (`DisplayMode.grid`).
+grid :: fn(
+    columns: u32 = 2u32,
+    gap: f32 = 12.0,
+    padding: Insets = .zero(),
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    f := activeFrame()
+    st := style
+    st.display = .grid
+    st.gridColumns = columns.max(1u32)
+    if st.gap == 0.0 { st.gap = gap }
+    if st.padding == Insets.zero() { st.padding = padding }
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+
+    id := unsafe { f.*.nextId(key) }
+    idx := unsafe { f.*.pushNode(makeNode(id, .grid, st, a11y)) }
     unsafe { f.*.pushParent(idx) }
     body()
     unsafe { f.*.popParent() }
@@ -307,6 +359,56 @@ toggle :: fn(
     _ = unsafe { f.*.pushNode(move node) }
 }
 
+/// Accessible checkbox bound directly to a reactive `Signal(bool)`.
+checkbox :: fn(
+    label: str,
+    value: inout Signal(bool),
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    if !disabled {
+        if unsafe { f.*.pending.activatedId } is .some(aid) && aid == id {
+            value.set(!value.get())
+        }
+    }
+    node := makeNode(id, .checkbox, style, a11y)
+    node.label = String.from(label)
+    node.boolVal = value.get()
+    node.disabled = disabled
+    node.focusable = !disabled
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Escape hatch for drawing arbitrary `std.gfx.Canvas` vector graphics inside any `std.ui` layout.
+customCanvas :: fn(
+    width: f32,
+    height: f32,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    draw: inout fn(inout Canvas),
+) {
+    f := activeFrame()
+    st := style
+    st.width = .px(width)
+    st.height = .px(height)
+    id := unsafe { f.*.nextId(key) }
+
+    c := Canvas.new()
+    draw(&c)
+    dl := c.finish()
+    cIdx := unsafe { f.*.customLists.len() }
+    unsafe { f.*.customLists.push(move dl) }
+
+    node := makeNode(id, .customCanvas, st, a11y)
+    node.customListIdx = .some(cIdx)
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
 /// Continuous range slider bound directly to a reactive `Signal(f32)`.
 /// Supports pointer click/drag, Left/Right arrow keys when focused, and `A11yAction.increment`/`decrement`.
 slider :: fn(
@@ -432,7 +534,7 @@ renderTestUi :: fn(inout s: TestUiState) {
 
 #[test]
 `std.ui declarative layout, click, tab focus, slider, toggle, textField, and a11y tree` :: fn() {
-    harness := UiHarness.new(480u32, 320u32, Theme.dark())
+    harness := UiHarness.new(200u32, 160u32, Theme.dark())
     st := TestUiState.{
         count = Signal(i64).new(0i64),
         dark = Signal(bool).new(true),
@@ -440,8 +542,19 @@ renderTestUi :: fn(inout s: TestUiState) {
         name = Signal(String).new(String.from("Hi")),
     }
 
-    // 1. Initial composition builds layout + A11yTree with exact roles & bounds.
+    // 1. Initial composition builds layout + A11yTree with exact roles & bounds and paints pixels.
     harness.step { renderTestUi(&st) }
+    bg := harness.renderer.pixels[0usize]
+    painted := 0usize
+    for i in 0usize..harness.renderer.pixels.len() {
+        if harness.renderer.pixels[i] != bg {
+            painted += 1usize
+            if painted > 50usize {
+                break
+            }
+        }
+    }
+    assert(painted > 50usize)
     assert(harness.session.a11yTree.findByRoleAndLabel(.heading, "Settings") is .some(_))
     btnIdx := harness.session.a11yTree.findByRoleAndLabel(.button, "Increment") ?? panic("missing button")
     btnId := harness.session.a11yTree.nodes[btnIdx].id

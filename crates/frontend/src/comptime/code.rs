@@ -525,6 +525,14 @@ impl<'a> Folder<'a> {
     }
 
     pub(crate) fn match_ct_pattern(&mut self, env: &mut Env, pat: NodeId, val: &CtValue) -> Result<bool, Stop> {
+        // A runtime variable/parameter/field (`CtValue::Typed`) only carries its static type for
+        // `.Type` queries, never a compile-time value; an unresolved `CtValue::Param` depends on a
+        // generic binder. Neither can be pattern-matched at compile time.
+        match val {
+            CtValue::Typed(_) => return self.fail(env, pat, Problem::NeedsVm),
+            CtValue::Param { .. } => return Err(Stop::Generic),
+            _ => {}
+        }
         let tree = self.tree(env.file);
         let tokens = self.tokens(env.file);
         // When matching against a compile-time `type` value (`#match T { i32 => ..., Option(i64) => ... }`),

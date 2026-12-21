@@ -71,6 +71,7 @@ use.export std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
 use.export std.gfx.layout.{
     Align,
     AlignSelf,
+    DisplayMode,
     FlexDirection,
     FlexWrap,
     Justify,

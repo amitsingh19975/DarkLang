@@ -1,0 +1,7 @@
+//! Platform-specific accessibility and runtime integrations for `std.ui`.
+
+use std.core.compiler.{ target }
+
+using #if target().isApple() {
+    use.export std.ui.platform.apple.a11y.{ AppleA11yBackend }
+}
