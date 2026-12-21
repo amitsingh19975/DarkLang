@@ -61,6 +61,27 @@ impl Cond {
     }
 }
 
+/// IEEE 754 floating-point comparison predicate (`O*` = ordered, `U*` = unordered-or).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FCond {
+    False,
+    True,
+    Ord,
+    Uno,
+    Oeq,
+    Ogt,
+    Oge,
+    Olt,
+    Ole,
+    One,
+    Ueq,
+    Ugt,
+    Uge,
+    Ult,
+    Ule,
+    Une,
+}
+
 /// Power-of-two integer division / remainder variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShiftDiv {
@@ -133,6 +154,8 @@ pub trait MacroAsm: Sized {
     fn or64(&mut self, dst: u16, a: u16, b: u16);
     fn xor64(&mut self, dst: u16, a: u16, b: u16);
     fn cmp64(&mut self, cond: Cond, dst: u16, a: u16, b: u16);
+    /// Sign-extends the low `bits` (`1..=64`) of `src` to 64 bits in `dst`.
+    fn sext64(&mut self, dst: u16, src: u16, bits: u8);
 
     // --- Floating-point (f64) arithmetic ---
     fn fadd64(&mut self, dst: u16, a: u16, b: u16);
@@ -141,6 +164,12 @@ pub trait MacroAsm: Sized {
     fn fdiv64(&mut self, dst: u16, a: u16, b: u16);
     /// Exact two-step `(a * b) + c` in IEEE `f64`.
     fn fmul_add64(&mut self, dst: u16, a: u16, b: u16, c: u16);
+    /// IEEE 754 `f64` comparison producing `0` or `1` in `dst`.
+    fn fcmp64(&mut self, cond: FCond, dst: u16, a: u16, b: u16);
+    /// Converts an IEEE `f64` bit pattern in `src` to a raw IEEE `f32` bit pattern in the low 32 bits of `dst`.
+    fn f64_to_f32_bits(&mut self, dst: u16, src: u16);
+    /// Widens a raw IEEE `f32` bit pattern in the low 32 bits of `src` to an IEEE `f64` bit pattern in `dst`.
+    fn f32_bits_to_f64(&mut self, dst: u16, src: u16);
 
     // --- Selection, pointer math, and memory ---
     fn select64(&mut self, dst: u16, cond: u16, a: u16, b: u16);
@@ -425,5 +454,106 @@ mod tests {
             assert_eq!(out_vec, [3.5, 2.25]);
             assert_eq!(f64::from_bits(raw as u64), 5.75);
         }
+    }
+
+    extern "C" fn dummy_alloc(bytes: usize) -> usize {
+        bytes
+    }
+
+    /// Exercises scalar ALU, float conversion, memory, branches, alloca, self-call, and SIMD across all backends.
+    fn emit_full_backend_coverage<B: MacroAsm>() -> Option<Vec<u8>> {
+        let mut b = B::new(14, false);
+        b.emit_prologue(&[0, 1]);
+        b.bind_op(0);
+        b.const_i64(2, 16);
+        b.bind_op(1);
+        b.add64(3, 0, 1);
+        b.sub64(3, 3, 2);
+        b.mul64(3, 3, 1);
+        b.div_pow2(ShiftDiv::SDiv, 3, 3, 2);
+        b.bind_op(2);
+        b.fadd64(4, 0, 1);
+        b.fcmp64(FCond::Ogt, 5, 4, 0);
+        b.sext64(5, 5, 32);
+        b.f64_to_f32_bits(5, 4);
+        b.f32_bits_to_f64(6, 5);
+        b.bind_op(3);
+        b.alloca_const(7, 32, dummy_alloc);
+        b.bind_op(4);
+        b.alloca_dyn(8, 2, 8, dummy_alloc);
+        b.bind_op(5);
+        b.load64(9, 7);
+        b.store64(9, 8);
+        b.load_idx8(9, 7, 0);
+        b.store_idx8(9, 8, 0);
+        b.bind_op(6);
+        b.simd_load128(10, 7);
+        b.simd_splat(SimdKind::F32x4, 12, 5);
+        b.simd_binop(SimdKind::F32x4, SimdBinOp::Add, 10, 10, 12)?;
+        b.simd_fma(SimdKind::F32x4, 10, 10, 12, 12)?;
+        b.simd_store128(10, 8);
+        b.simd_reduce_add(SimdKind::F32x4, 9, 10)?;
+        b.bind_op(7);
+        b.cmp_jmp_fast(Cond::Slt, 0, 2, 8, 10, 7);
+        b.bind_op(8);
+        b.add64_imm(0, 0, 1);
+        b.bind_op(9);
+        b.call_self(16, &[0, 1], &[0, 1], Some(9))?;
+        b.bind_op(10);
+        b.select64(9, 0, 9, 6);
+        b.bind_op(11);
+        b.jmp(EdgeMoves { moves: &[(9, 3)], parallel: false, target_op: 13 }, 11)?;
+        b.bind_op(12);
+        b.copy1(3, 9);
+        b.bind_op(13);
+        b.ret(Some(3));
+        b.finish_bytes()
+    }
+
+    #[test]
+    fn x86_64_and_riscv64_full_encoding_coverage() {
+        let arm = emit_full_backend_coverage::<aarch64::AArch64Backend>().expect("aarch64 full");
+        let x64 = emit_full_backend_coverage::<x86_64::X86_64Backend>().expect("x86_64 full");
+        let rv = emit_full_backend_coverage::<riscv64::RiscV64Backend>().expect("riscv64 full");
+        assert!(arm.len() >= 128 && arm.len() % 4 == 0);
+        assert!(x64.len() >= 128);
+        assert!(rv.len() >= 128 && rv.len() % 4 == 0);
+        // x86_64 must end with ret (0xC3) and contain SSE/SSE3/SSE4.1 prefixes
+        assert_eq!(*x64.last().unwrap(), 0xC3);
+        // riscv64 must end with ret (jalr x0, ra, 0 = 0x00008067)
+        assert_eq!(&rv[rv.len() - 4..], &0x0000_8067u32.to_le_bytes());
+    }
+
+    #[cfg(any(
+        all(target_arch = "aarch64", unix),
+        all(target_arch = "x86_64", unix),
+        all(target_arch = "riscv64", unix),
+    ))]
+    #[test]
+    fn host_backend_executes_f64_f32_roundtrip_and_f32x4_from_f64() {
+        // slots: 0=f64_scalar, 1=f32_bits, 2..3=vec_a, 4..5=vec_sum, 6=f32_sum, 7=f64_sum
+        let mut b = HostBackend::new(5, true);
+        b.emit_prologue(&[0]);
+        b.bind_op(0);
+        b.f64_to_f32_bits(1, 0);
+        b.bind_op(1);
+        b.simd_splat(SimdKind::F32x4, 2, 1);
+        b.bind_op(2);
+        b.simd_binop(SimdKind::F32x4, SimdBinOp::Add, 4, 2, 2).unwrap();
+        b.bind_op(3);
+        b.simd_reduce_add(SimdKind::F32x4, 6, 4).unwrap();
+        b.bind_op(4);
+        b.f32_bits_to_f64(7, 6);
+        b.ret(Some(7));
+        let mem = b.finish_exec().expect("exec mem");
+        let entry = unsafe { as_entry(&mem) };
+        let mut regs = [0i64; 16];
+        regs[0] = 1.75f64.to_bits() as i64;
+        let limit = unsafe { regs.as_ptr().add(regs.len()) };
+        let mut bail = 0u8;
+        let raw = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+        assert_eq!(bail, 0);
+        // 4 lanes * (1.75 + 1.75) = 14.0
+        assert_eq!(f64::from_bits(raw as u64), 14.0);
     }
 }

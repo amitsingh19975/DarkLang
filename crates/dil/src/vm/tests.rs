@@ -4518,16 +4518,39 @@ fn bytecode_jit_runs_128bit_simd_vector_loop() {
     ^exit(%res: vector<4xi32>):\n\
         %sum = vector.reduction <add>, %res : vector<4xi32> into i32\n\
         func.return %sum : i32\n\
+    }\n\
+    func.func @simd_f32_loop(%n: i64) -> f32 {\n\
+        %z = arith.constant 0 : i64\n\
+        %one = arith.constant 1 : i64\n\
+        %f0 = arith.constant 0.0 : f32\n\
+        %f1 = arith.constant 0.5 : f32\n\
+        %f2 = arith.constant 3.0 : f32\n\
+        %acc0 = vector.splat %f0 : vector<4xf32>\n\
+        %va = vector.splat %f1 : vector<4xf32>\n\
+        %vb = vector.splat %f2 : vector<4xf32>\n\
+        cf.br ^loop(%z, %acc0 : i64, vector<4xf32>)\n\
+    ^loop(%i: i64, %acc: vector<4xf32>):\n\
+        %done = arith.cmpi sge, %i, %n : i64\n\
+        cf.cond_br %done, ^exit(%acc : vector<4xf32>), ^body\n\
+    ^body:\n\
+        %acc2 = vector.fma %va, %vb, %acc : vector<4xf32>\n\
+        %i2 = arith.addi %i, %one : i64\n\
+        cf.br ^loop(%i2, %acc2 : i64, vector<4xf32>)\n\
+    ^exit(%res: vector<4xf32>):\n\
+        %sum = vector.reduction <add>, %res : vector<4xf32> into f32\n\
+        func.return %sum : f32\n\
     }";
 
     let vm = Vm::new();
     vm.add_source(src).unwrap();
     assert!(vm.runs_on_bytecode("simd_f64_loop"));
     assert!(vm.runs_on_bytecode("simd_i32_loop"));
+    assert!(vm.runs_on_bytecode("simd_f32_loop"));
 
     // Warm up JIT, then time 100_000 iterations on bytecode+JIT vs run_core.
     assert_eq!(vm.call("simd_f64_loop", &[Value::Int(10)]), Ok(Value::Float(60.0)));
     assert_eq!(vm.call("simd_i32_loop", &[Value::Int(10)]), Ok(Value::Int(240)));
+    assert_eq!(vm.call("simd_f32_loop", &[Value::Int(10)]), Ok(Value::Float(60.0)));
 
     let t_jit = std::time::Instant::now();
     let out_f64 = vm.call("simd_f64_loop", &[Value::Int(100_000)]);
@@ -4537,11 +4560,86 @@ fn bytecode_jit_runs_128bit_simd_vector_loop() {
     let out_i32 = vm.call("simd_i32_loop", &[Value::Int(10_000)]);
     assert_eq!(out_i32, Ok(Value::Int(240_000)));
 
+    let t_f32 = std::time::Instant::now();
+    let out_f32 = vm.call("simd_f32_loop", &[Value::Int(100_000)]);
+    let dt_f32 = t_f32.elapsed();
+    assert_eq!(out_f32, Ok(Value::Float(600_000.0)));
+
     vm.set_bytecode(false);
     let t_core = std::time::Instant::now();
     let out_core = vm.call("simd_f64_loop", &[Value::Int(100_000)]);
     let dt_core = t_core.elapsed();
     assert_eq!(out_core, Ok(Value::Float(600_000.0)));
 
-    println!("simd_f64_loop(100_000): run_core={dt_core:?}, bc+jit={dt_jit:?}");
+    println!("simd_f64_loop(100_000): run_core={dt_core:?}, bc+jit={dt_jit:?}, f32_bc+jit={dt_f32:?}");
+}
+
+#[test]
+fn mandelbrot_kernel_bytecode_jit_speed() {
+    // Same inner kernel as `examples/ui/ppm_renderer.dk::drawMandelbrot`:
+    // 200x150 pixels, maxIter=128 (f64 arithmetic + arith.cmpf + i32 counter).
+    let src = "func.func @mandelbrot_checksum(%w: i64, %h: i64, %max_iter: i32) -> i64 {\n\
+        %z64 = arith.constant 0 : i64\n\
+        %one64 = arith.constant 1 : i64\n\
+        %z32 = arith.constant 0 : i32\n\
+        %one32 = arith.constant 1 : i32\n\
+        %f0 = arith.constant 0.0 : f64\n\
+        %f2 = arith.constant 2.0 : f64\n\
+        %f4 = arith.constant 4.0 : f64\n\
+        %xmin = arith.constant -2.0 : f64\n\
+        %ymin = arith.constant -1.2 : f64\n\
+        %dx = arith.constant 0.015 : f64\n\
+        %dy = arith.constant 0.016 : f64\n\
+        cf.br ^yloop(%z64, %ymin, %z64 : i64, f64, i64)\n\
+    ^yloop(%py: i64, %ci: f64, %acc_y: i64):\n\
+        %ydone = arith.cmpi sge, %py, %h : i64\n\
+        cf.cond_br %ydone, ^done(%acc_y : i64), ^xinit\n\
+    ^xinit:\n\
+        cf.br ^xloop(%z64, %xmin, %acc_y : i64, f64, i64)\n\
+    ^xloop(%px: i64, %cr: f64, %acc_x: i64):\n\
+        %xdone = arith.cmpi sge, %px, %w : i64\n\
+        cf.cond_br %xdone, ^ynext, ^iter_init\n\
+    ^iter_init:\n\
+        cf.br ^iter(%z32, %f0, %f0 : i32, f64, f64)\n\
+    ^iter(%it: i32, %zr: f64, %zi: f64):\n\
+        %cont = arith.cmpi ult, %it, %max_iter : i32\n\
+        cf.cond_br %cont, ^step, ^iter_done(%it : i32)\n\
+    ^step:\n\
+        %zr2 = arith.mulf %zr, %zr : f64\n\
+        %zi2 = arith.mulf %zi, %zi : f64\n\
+        %mag = arith.addf %zr2, %zi2 : f64\n\
+        %esc = arith.cmpf ogt, %mag, %f4 : f64\n\
+        cf.cond_br %esc, ^iter_done(%it : i32), ^update\n\
+    ^update:\n\
+        %t0 = arith.mulf %f2, %zr : f64\n\
+        %t1 = arith.mulf %t0, %zi : f64\n\
+        %zi_n = arith.addf %t1, %ci : f64\n\
+        %t2 = arith.subf %zr2, %zi2 : f64\n\
+        %zr_n = arith.addf %t2, %cr : f64\n\
+        %it_n = arith.addi %it, %one32 : i32\n\
+        cf.br ^iter(%it_n, %zr_n, %zi_n : i32, f64, f64)\n\
+    ^iter_done(%final_it: i32):\n\
+        %it64 = arith.extui %final_it : i32 to i64\n\
+        %acc_n = arith.addi %acc_x, %it64 : i64\n\
+        %px_n = arith.addi %px, %one64 : i64\n\
+        %cr_n = arith.addf %cr, %dx : f64\n\
+        cf.br ^xloop(%px_n, %cr_n, %acc_n : i64, f64, i64)\n\
+    ^ynext:\n\
+        %py_n = arith.addi %py, %one64 : i64\n\
+        %ci_n = arith.addf %ci, %dy : f64\n\
+        cf.br ^yloop(%py_n, %ci_n, %acc_x : i64, f64, i64)\n\
+    ^done(%res: i64):\n\
+        func.return %res : i64\n\
+    }";
+
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    assert!(vm.runs_on_bytecode("mandelbrot_checksum"));
+    // Warm up
+    let small = vm.call("mandelbrot_checksum", &[Value::Int(10), Value::Int(10), Value::Int(32)]).unwrap();
+    let t0 = std::time::Instant::now();
+    let out = vm.call("mandelbrot_checksum", &[Value::Int(200), Value::Int(150), Value::Int(128)]).unwrap();
+    let dt = t0.elapsed();
+    println!("mandelbrot(200x150, 128): {dt:?}  out={out:?} (small={small:?})");
+    assert!(matches!(out, Value::Int(n) if n > 100_000));
 }

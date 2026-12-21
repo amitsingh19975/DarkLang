@@ -9,7 +9,7 @@
 //! - `t0..t6` (x5, x6, x7, x28..x31): scratch GPRs
 //! - `fa0..fa2` (f10..f12): scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
+use crate::{Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const ZERO: u32 = 0;
 const RA: u32 = 1;
@@ -595,6 +595,19 @@ impl MacroAsm for RiscV64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn sext64(&mut self, dst: u16, src: u16, bits: u8) {
+        if bits >= 64 {
+            self.copy1(dst, src);
+            return;
+        }
+        let shift = (64 - bits) as i32;
+        let rs = self.read_slot(src, T0);
+        let rd = self.dst_reg(dst, T0);
+        self.i_type(shift, rs, 1, rd, 0x13); // slli rd, rs, shift
+        self.i_type(0x400 | shift, rd, 5, rd, 0x13); // srai rd, rd, shift
+        self.write_slot(dst, rd);
+    }
+
     fn fmul_add64(&mut self, dst: u16, a: u16, b: u16, c: u16) {
         let ra = self.read_slot(a, T0);
         let rb = self.read_slot(b, T1);
@@ -604,6 +617,94 @@ impl MacroAsm for RiscV64Backend {
         self.fmv_d_x(12, rc);
         self.r_type(0x09, 11, 10, 7, 10, 0x53);
         self.r_type(0x01, 12, 10, 7, 10, 0x53);
+        let rd = self.dst_reg(dst, T0);
+        self.fmv_x_d(rd, 10);
+        self.write_slot(dst, rd);
+    }
+
+    fn fcmp64(&mut self, cond: FCond, dst: u16, a: u16, b: u16) {
+        match cond {
+            FCond::False => {
+                self.const_i64(dst, 0);
+                return;
+            }
+            FCond::True => {
+                self.const_i64(dst, 1);
+                return;
+            }
+            _ => {}
+        }
+        let ra = self.read_slot(a, T0);
+        let rb = self.read_slot(b, T1);
+        self.fmv_d_x(10, ra);
+        self.fmv_d_x(11, rb);
+        let rd = self.dst_reg(dst, T0);
+        match cond {
+            FCond::Oeq => self.r_type(0x51, 11, 10, 2, rd, 0x53),
+            FCond::Olt => self.r_type(0x51, 11, 10, 1, rd, 0x53),
+            FCond::Ole => self.r_type(0x51, 11, 10, 0, rd, 0x53),
+            FCond::Ogt => self.r_type(0x51, 10, 11, 1, rd, 0x53),
+            FCond::Oge => self.r_type(0x51, 10, 11, 0, rd, 0x53),
+            FCond::Une => {
+                self.r_type(0x51, 11, 10, 2, rd, 0x53);
+                self.i_type(1, rd, 4, rd, 0x13);
+            }
+            FCond::Uge => {
+                self.r_type(0x51, 11, 10, 1, rd, 0x53);
+                self.i_type(1, rd, 4, rd, 0x13);
+            }
+            FCond::Ugt => {
+                self.r_type(0x51, 11, 10, 0, rd, 0x53);
+                self.i_type(1, rd, 4, rd, 0x13);
+            }
+            FCond::Ule => {
+                self.r_type(0x51, 10, 11, 1, rd, 0x53);
+                self.i_type(1, rd, 4, rd, 0x13);
+            }
+            FCond::Ult => {
+                self.r_type(0x51, 10, 11, 0, rd, 0x53);
+                self.i_type(1, rd, 4, rd, 0x13);
+            }
+            FCond::Ord => {
+                self.r_type(0x51, 10, 10, 2, T0, 0x53);
+                self.r_type(0x51, 11, 11, 2, T1, 0x53);
+                self.r_type(0, T1, T0, 7, rd, 0x33); // and rd, t0, t1
+            }
+            FCond::Uno => {
+                self.r_type(0x51, 10, 10, 2, T0, 0x53);
+                self.r_type(0x51, 11, 11, 2, T1, 0x53);
+                self.r_type(0, T1, T0, 7, rd, 0x33);
+                self.i_type(1, rd, 4, rd, 0x13);
+            }
+            FCond::One => {
+                self.r_type(0x51, 11, 10, 1, T0, 0x53);
+                self.r_type(0x51, 10, 11, 1, T1, 0x53);
+                self.r_type(0, T1, T0, 6, rd, 0x33); // or rd, t0, t1
+            }
+            FCond::Ueq => {
+                self.r_type(0x51, 11, 10, 1, T0, 0x53);
+                self.r_type(0x51, 10, 11, 1, T1, 0x53);
+                self.r_type(0, T1, T0, 6, rd, 0x33);
+                self.i_type(1, rd, 4, rd, 0x13);
+            }
+            FCond::False | FCond::True => unreachable!(),
+        }
+        self.write_slot(dst, rd);
+    }
+
+    fn f64_to_f32_bits(&mut self, dst: u16, src: u16) {
+        let rs = self.read_slot(src, T0);
+        self.fmv_d_x(10, rs);
+        self.r_type(0x20, 1, 10, 7, 10, 0x53); // fcvt.s.d fa0, fa0
+        let rd = self.dst_reg(dst, T0);
+        self.r_type(0x70, 0, 10, 0, rd, 0x53); // fmv.x.w rd, fa0
+        self.write_slot(dst, rd);
+    }
+
+    fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
+        let rs = self.read_slot(src, T0);
+        self.r_type(0x78, 0, rs, 0, 10, 0x53); // fmv.w.x fa0, rs
+        self.r_type(0x21, 0, 10, 7, 10, 0x53); // fcvt.d.s fa0, fa0
         let rd = self.dst_reg(dst, T0);
         self.fmv_x_d(rd, 10);
         self.write_slot(dst, rd);

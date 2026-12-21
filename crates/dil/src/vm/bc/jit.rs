@@ -8,12 +8,12 @@
 use std::sync::Arc;
 
 use dark_lang_jit_asm::{
-    Cond, EdgeMoves, ExecMem, HostBackend, MacroAsm, ShiftDiv, as_entry, safe_stack_depth,
+    Cond, EdgeMoves, ExecMem, FCond, HostBackend, MacroAsm, ShiftDiv, as_entry, safe_stack_depth,
 };
 
 use super::{
     Bc, Callable, ExtraOp, NONE16, Op, Ty, Value, Vm,
-    code::{Dv, Pred},
+    code::{Bin, Dv, FBin, FPred, Pred},
     heap,
 };
 
@@ -33,6 +33,36 @@ fn map_pred(p: Pred) -> Cond {
         Pred::Ule => Cond::Ule,
         Pred::Ugt => Cond::Ugt,
         Pred::Uge => Cond::Uge,
+    }
+}
+
+fn map_fpred(p: FPred) -> FCond {
+    match p {
+        FPred::False => FCond::False,
+        FPred::True => FCond::True,
+        FPred::Ord => FCond::Ord,
+        FPred::Uno => FCond::Uno,
+        FPred::Cmp(0, false) => FCond::Oeq,
+        FPred::Cmp(1, false) => FCond::Ogt,
+        FPred::Cmp(2, false) => FCond::Oge,
+        FPred::Cmp(3, false) => FCond::Olt,
+        FPred::Cmp(4, false) => FCond::Ole,
+        FPred::Cmp(5, false) => FCond::One,
+        FPred::Cmp(0, true) => FCond::Ueq,
+        FPred::Cmp(1, true) => FCond::Ugt,
+        FPred::Cmp(2, true) => FCond::Uge,
+        FPred::Cmp(3, true) => FCond::Ult,
+        FPred::Cmp(4, true) => FCond::Ule,
+        FPred::Cmp(5, true) => FCond::Une,
+        FPred::Cmp(_, _) => FCond::False,
+    }
+}
+
+fn bit_mask(bits: u32) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
     }
 }
 
@@ -68,7 +98,9 @@ pub(super) fn compile_with<B: MacroAsm>(bc: &Bc) -> Option<ExecMem> {
         return None;
     }
 
-    let is_leaf = bc.calls.is_empty() && !bc.uses_stack;
+    let is_leaf = bc.calls.is_empty();
+    let scratch0 = u16::try_from(bc.slots).ok()?;
+    let scratch1 = u16::try_from(bc.slots + 1).ok()?;
     let mut b = B::new(bc.ops.len(), is_leaf);
     let param_slots: Vec<u16> = bc.params.iter().map(|p| p.lo).collect();
     b.emit_prologue(&param_slots);
@@ -180,24 +212,85 @@ pub(super) fn compile_with<B: MacroAsm>(bc: &Bc) -> Option<ExecMem> {
                 b.ret(bc.ret.map(|_| src));
             }
             Op::Extra(eidx) => match bc.extra[eidx as usize] {
+                ExtraOp::BinN { op, d, a, b: rhs, bits } if (1..=64).contains(&bits) => {
+                    match op {
+                        Bin::Add => b.add64(d, a, rhs),
+                        Bin::Sub => b.sub64(d, a, rhs),
+                        Bin::Mul => b.mul64(d, a, rhs),
+                        Bin::And => b.and64(d, a, rhs),
+                        Bin::Or => b.or64(d, a, rhs),
+                        Bin::Xor => b.xor64(d, a, rhs),
+                    }
+                    if bits < 64 {
+                        b.const_i64(scratch0, bit_mask(bits) as i64);
+                        b.and64(d, d, scratch0);
+                    }
+                }
+                ExtraOp::CmpN { pred, d, a, b: rhs, bits } if (1..=64).contains(&bits) => {
+                    if bits == 64 {
+                        b.cmp64(map_pred(pred), d, a, rhs);
+                    } else if matches!(pred, Pred::Slt | Pred::Sle | Pred::Sgt | Pred::Sge) {
+                        b.sext64(scratch0, a, bits as u8);
+                        b.sext64(scratch1, rhs, bits as u8);
+                        b.cmp64(map_pred(pred), d, scratch0, scratch1);
+                    } else {
+                        b.const_i64(scratch1, bit_mask(bits) as i64);
+                        b.and64(scratch0, a, scratch1);
+                        b.and64(scratch1, rhs, scratch1);
+                        b.cmp64(map_pred(pred), d, scratch0, scratch1);
+                    }
+                }
+                ExtraOp::FCmp { pred, d, a, b: rhs } => {
+                    b.fcmp64(map_fpred(pred), d, a, rhs);
+                }
+                ExtraOp::Float32 { op, d, a, b: rhs } => {
+                    match op {
+                        FBin::Add => b.fadd64(d, a, rhs),
+                        FBin::Sub => b.fsub64(d, a, rhs),
+                        FBin::Mul => b.fmul64(d, a, rhs),
+                        FBin::Div => b.fdiv64(d, a, rhs),
+                    }
+                    b.f64_to_f32_bits(scratch0, d);
+                    b.f32_bits_to_f64(d, scratch0);
+                }
+                ExtraOp::Cast { signed, from, to, d, s }
+                    if (1..=64).contains(&from) && (1..=64).contains(&to) =>
+                {
+                    if signed && to > from {
+                        b.sext64(d, s, from as u8);
+                        if to < 64 {
+                            b.const_i64(scratch0, bit_mask(to) as i64);
+                            b.and64(d, d, scratch0);
+                        }
+                    } else {
+                        let keep = from.min(to);
+                        if keep >= 64 {
+                            b.copy1(d, s);
+                        } else {
+                            b.const_i64(scratch0, bit_mask(keep) as i64);
+                            b.and64(d, s, scratch0);
+                        }
+                    }
+                }
                 ExtraOp::AllocaConst { d, bytes } => b.alloca_const(d, bytes, jit_bump_alloc),
                 ExtraOp::Alloca { d, count, each } => b.alloca_dyn(d, count, each, jit_bump_alloc),
                 ExtraOp::SimdLoad128 { d, addr } => b.simd_load128(d, addr),
                 ExtraOp::SimdStore128 { v, addr } => b.simd_store128(v, addr),
                 ExtraOp::SimdSplat { kind, d, scalar } => {
-                    // Scalar `f32` in `Bc` is stored as widened `f64` bits; keep `F32x4` splat on interpreter.
                     if kind == dark_lang_jit_asm::SimdKind::F32x4 {
-                        return None;
+                        b.f64_to_f32_bits(scratch0, scalar);
+                        b.simd_splat(kind, d, scratch0);
+                    } else {
+                        b.simd_splat(kind, d, scalar);
                     }
-                    b.simd_splat(kind, d, scalar);
                 }
                 ExtraOp::SimdBin { kind, op, d, a, b: rhs } => b.simd_binop(kind, op, d, a, rhs)?,
                 ExtraOp::SimdFma { kind, d, a, b: rhs, c } => b.simd_fma(kind, d, a, rhs, c)?,
                 ExtraOp::SimdReduceAdd { kind, d, src } => {
-                    if kind == dark_lang_jit_asm::SimdKind::F32x4 {
-                        return None;
-                    }
                     b.simd_reduce_add(kind, d, src)?;
+                    if kind == dark_lang_jit_asm::SimdKind::F32x4 {
+                        b.f32_bits_to_f64(d, d);
+                    }
                 }
                 _ => return None,
             },
@@ -225,26 +318,51 @@ impl Vm {
         let _allocas = top.uses_stack.then(crate::vm::Frame::enter);
 
         let has_calls = !top.calls.is_empty();
-        let cap = if has_calls {
-            (top.slots * 64).max(65_536)
-        } else {
-            top.slots.max(64)
-        };
-        let mut regs: Vec<i64> = vec![0; cap];
-        let mut bregs: Vec<Value> = Vec::new();
-        for (p, v) in top.params.iter().zip(args) {
-            top.write(p.lo as usize, v.clone(), regs.as_mut_ptr(), &mut bregs);
-        }
-        let limit = unsafe { regs.as_ptr().add(regs.len()) };
+        let needed = top.slots + 2; // +2 for `scratch0`/`scratch1`
         let depth = if has_calls {
             max.saturating_sub(1).min(safe_stack_depth(HostBackend::FRAME_BYTES))
         } else {
             0
         };
         let mut bail: u8 = 0;
-
         let entry = unsafe { as_entry(code) };
-        let raw = entry(regs.as_mut_ptr(), limit, depth, &mut bail as *mut u8);
+
+        let raw = if !has_calls && needed <= 128 {
+            let mut stack_regs = [0i64; 128];
+            let mut bregs: Vec<Value> = Vec::new();
+            for (p, v) in top.params.iter().zip(args) {
+                top.write(p.lo as usize, v.clone(), stack_regs.as_mut_ptr(), &mut bregs);
+            }
+            let limit = unsafe { stack_regs.as_ptr().add(stack_regs.len()) };
+            entry(stack_regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8)
+        } else {
+            let cap = if has_calls {
+                (needed * 64).max(65_536)
+            } else {
+                needed
+            };
+            thread_local! {
+                static JIT_REGS: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            let mut run_with = |regs: &mut Vec<i64>| {
+                if regs.len() < cap {
+                    regs.resize(cap, 0);
+                }
+                let mut bregs: Vec<Value> = Vec::new();
+                for (p, v) in top.params.iter().zip(args) {
+                    top.write(p.lo as usize, v.clone(), regs.as_mut_ptr(), &mut bregs);
+                }
+                let limit = unsafe { regs.as_ptr().add(regs.len()) };
+                entry(regs.as_mut_ptr(), limit, depth, &mut bail as *mut u8)
+            };
+            JIT_REGS.with(|cell| match cell.try_borrow_mut() {
+                Ok(mut regs) => run_with(&mut regs),
+                Err(_) => {
+                    let mut regs = vec![0i64; cap];
+                    run_with(&mut regs)
+                }
+            })
+        };
         if bail != 0 {
             return None;
         }

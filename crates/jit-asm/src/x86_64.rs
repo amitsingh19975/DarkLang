@@ -10,7 +10,7 @@
 //! - `rax` (0), `rcx` (1), `rdx` (2): scratch GPRs (`rax` also return value)
 //! - `xmm0..xmm2`: scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
+use crate::{Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const RAX: u8 = 0;
 const RCX: u8 = 1;
@@ -542,6 +542,18 @@ impl MacroAsm for X86_64Backend {
         self.write_slot(dst, RAX);
     }
 
+    fn sext64(&mut self, dst: u16, src: u16, bits: u8) {
+        if bits >= 64 {
+            self.copy1(dst, src);
+            return;
+        }
+        let shift = 64 - bits;
+        self.ldr_slot(RAX, src);
+        self.code.extend_from_slice(&[0x48, 0xC1, 0xE0, shift]); // shl rax, shift
+        self.code.extend_from_slice(&[0x48, 0xC1, 0xF8, shift]); // sar rax, shift
+        self.write_slot(dst, RAX);
+    }
+
     fn fadd64(&mut self, dst: u16, a: u16, b: u16) {
         self.ldr_f64_slot(0, a);
         self.ldr_f64_slot(1, b);
@@ -576,6 +588,63 @@ impl MacroAsm for X86_64Backend {
         self.ldr_f64_slot(2, c);
         self.code.extend_from_slice(&[0xF2, 0x0F, 0x59, 0xC1]); // mulsd xmm0, xmm1
         self.code.extend_from_slice(&[0xF2, 0x0F, 0x58, 0xC2]); // addsd xmm0, xmm2
+        self.str_f64_slot(0, dst);
+    }
+
+    fn fcmp64(&mut self, cond: FCond, dst: u16, a: u16, b: u16) {
+        match cond {
+            FCond::False => {
+                self.const_i64(dst, 0);
+                return;
+            }
+            FCond::True => {
+                self.const_i64(dst, 1);
+                return;
+            }
+            _ => {}
+        }
+        self.ldr_f64_slot(0, a);
+        self.ldr_f64_slot(1, b);
+        let swap = matches!(cond, FCond::Olt | FCond::Ole | FCond::Ugt | FCond::Uge);
+        if swap {
+            self.code.extend_from_slice(&[0x66, 0x0F, 0x2E, 0xC8]); // ucomisd xmm1, xmm0
+        } else {
+            self.code.extend_from_slice(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+        }
+        match cond {
+            FCond::Ogt | FCond::Olt => self.code.extend_from_slice(&[0x0F, 0x97, 0xC0]), // seta al
+            FCond::Oge | FCond::Ole => self.code.extend_from_slice(&[0x0F, 0x93, 0xC0]), // setae al
+            FCond::Ult | FCond::Ugt => self.code.extend_from_slice(&[0x0F, 0x92, 0xC0]), // setb al
+            FCond::Ule | FCond::Uge => self.code.extend_from_slice(&[0x0F, 0x96, 0xC0]), // setbe al
+            FCond::Ueq => self.code.extend_from_slice(&[0x0F, 0x94, 0xC0]),              // sete al
+            FCond::Ord => self.code.extend_from_slice(&[0x0F, 0x9B, 0xC0]),              // setnp al
+            FCond::Uno => self.code.extend_from_slice(&[0x0F, 0x9A, 0xC0]),              // setp al
+            FCond::Oeq => {
+                self.code.extend_from_slice(&[0x0F, 0x94, 0xC0, 0x0F, 0x9B, 0xC1, 0x20, 0xC8]); // sete al; setnp cl; and al, cl
+            }
+            FCond::One => {
+                self.code.extend_from_slice(&[0x0F, 0x95, 0xC0, 0x0F, 0x9B, 0xC1, 0x20, 0xC8]); // setne al; setnp cl; and al, cl
+            }
+            FCond::Une => {
+                self.code.extend_from_slice(&[0x0F, 0x95, 0xC0, 0x0F, 0x9A, 0xC1, 0x08, 0xC8]); // setne al; setp cl; or al, cl
+            }
+            FCond::False | FCond::True => unreachable!(),
+        }
+        self.code.extend_from_slice(&[0x0F, 0xB6, 0xC0]); // movzx eax, al
+        self.write_slot(dst, RAX);
+    }
+
+    fn f64_to_f32_bits(&mut self, dst: u16, src: u16) {
+        self.ldr_f64_slot(0, src);
+        self.code.extend_from_slice(&[0xF2, 0x0F, 0x5A, 0xC0]); // cvtsd2ss xmm0, xmm0
+        self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]); // movd eax, xmm0
+        self.write_slot(dst, RAX);
+    }
+
+    fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
+        self.ldr_slot(RAX, src);
+        self.code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC0]); // movd xmm0, eax
+        self.code.extend_from_slice(&[0xF3, 0x0F, 0x5A, 0xC0]); // cvtss2sd xmm0, xmm0
         self.str_f64_slot(0, dst);
     }
 
@@ -914,11 +983,18 @@ impl MacroAsm for X86_64Backend {
     }
 
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize) {
+        let save_leaf = self.pinned.len() > 1;
+        if save_leaf {
+            self.code.extend_from_slice(&[0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53]); // push r8..r11
+        }
         self.mov_ri64(RDI, bytes as u64);
         self.mov_ri64(RAX, alloc_fn as *const () as usize as u64);
         self.code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x08]);
         self.code.extend_from_slice(&[0xFF, 0xD0]); // call rax
         self.code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x08]);
+        if save_leaf {
+            self.code.extend_from_slice(&[0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58]); // pop r11..r8
+        }
         self.write_slot(dst, RAX);
     }
 
@@ -928,10 +1004,17 @@ impl MacroAsm for X86_64Backend {
         self.imul_rr(RDI, RCX);
         self.alu_rr(0x85, RDI, RDI);
         self.jcc_bail(Cond::Slt);
+        let save_leaf = self.pinned.len() > 1;
+        if save_leaf {
+            self.code.extend_from_slice(&[0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53]); // push r8..r11
+        }
         self.mov_ri64(RAX, alloc_fn as *const () as usize as u64);
         self.code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x08]);
         self.code.extend_from_slice(&[0xFF, 0xD0]);
         self.code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x08]);
+        if save_leaf {
+            self.code.extend_from_slice(&[0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58]); // pop r11..r8
+        }
         self.write_slot(dst, RAX);
     }
 

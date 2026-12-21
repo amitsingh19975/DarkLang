@@ -10,12 +10,16 @@
 //! - `x9..x14`: scratch GPRs
 //! - `d0..d2`: scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
+use crate::{Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const COND_EQ: u32 = 0;
 const COND_NE: u32 = 1;
 const COND_HS: u32 = 2;
 const COND_LO: u32 = 3;
+const COND_MI: u32 = 4;
+const COND_PL: u32 = 5;
+const COND_VS: u32 = 6;
+const COND_VC: u32 = 7;
 const COND_HI: u32 = 8;
 const COND_LS: u32 = 9;
 const COND_GE: u32 = 10;
@@ -534,6 +538,19 @@ impl MacroAsm for AArch64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn sext64(&mut self, dst: u16, src: u16, bits: u8) {
+        if bits >= 64 {
+            self.copy1(dst, src);
+            return;
+        }
+        let shift = (64 - bits) as u32;
+        let rs = self.read_slot(src, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.lsl_imm(rd, rs, shift);
+        self.asr_imm(rd, rd, shift);
+        self.write_slot(dst, rd);
+    }
+
     fn fadd64(&mut self, dst: u16, a: u16, b: u16) {
         self.ldr_f64_slot(0, a);
         self.ldr_f64_slot(1, b);
@@ -568,6 +585,65 @@ impl MacroAsm for AArch64Backend {
         self.ldr_f64_slot(2, c);
         self.emit(0x1E61_0800);
         self.emit(0x1E62_2800);
+        self.str_f64_slot(0, dst);
+    }
+
+    fn fcmp64(&mut self, cond: FCond, dst: u16, a: u16, b: u16) {
+        match cond {
+            FCond::False => {
+                self.const_i64(dst, 0);
+                return;
+            }
+            FCond::True => {
+                self.const_i64(dst, 1);
+                return;
+            }
+            _ => {}
+        }
+        self.ldr_f64_slot(0, a);
+        self.ldr_f64_slot(1, b);
+        self.emit(0x1E61_2000); // fcmp d0, d1
+        let rd = self.dst_reg(dst, 9);
+        match cond {
+            FCond::Ord => self.cset(rd, COND_VC),
+            FCond::Uno => self.cset(rd, COND_VS),
+            FCond::Oeq => self.cset(rd, COND_EQ),
+            FCond::Ogt => self.cset(rd, COND_GT),
+            FCond::Oge => self.cset(rd, COND_GE),
+            FCond::Olt => self.cset(rd, COND_MI),
+            FCond::Ole => self.cset(rd, COND_LS),
+            FCond::Ugt => self.cset(rd, COND_HI),
+            FCond::Uge => self.cset(rd, COND_PL),
+            FCond::Ult => self.cset(rd, COND_LT),
+            FCond::Ule => self.cset(rd, COND_LE),
+            FCond::Une => self.cset(rd, COND_NE),
+            FCond::One => {
+                self.cset(9, COND_NE);
+                self.cset(10, COND_VC);
+                self.and_reg(rd, 9, 10);
+            }
+            FCond::Ueq => {
+                self.cset(9, COND_EQ);
+                self.cset(10, COND_VS);
+                self.orr_reg(rd, 9, 10);
+            }
+            FCond::False | FCond::True => unreachable!(),
+        }
+        self.write_slot(dst, rd);
+    }
+
+    fn f64_to_f32_bits(&mut self, dst: u16, src: u16) {
+        self.ldr_f64_slot(0, src);
+        self.emit(0x1E62_4000); // fcvt s0, d0
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x1E26_0000 | rd); // fmov wrd, s0
+        self.write_slot(dst, rd);
+    }
+
+    fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
+        let rs = self.read_slot(src, 9);
+        self.emit(0x1E27_0000 | (rs << 5)); // fmov s0, wrs
+        self.emit(0x1E22_C000); // fcvt d0, s0
         self.str_f64_slot(0, dst);
     }
 
@@ -869,9 +945,20 @@ impl MacroAsm for AArch64Backend {
     }
 
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize) {
+        let save_leaf = self.pinned.len() > 6;
+        if save_leaf {
+            self.emit(0xA9BD_17E4); // stp x4, x5, [sp, #-48]!
+            self.emit(0xA901_1FE6); // stp x6, x7, [sp, #16]
+            self.emit(0xA902_3FE8); // stp x8, x15, [sp, #32]
+        }
         self.mov_imm64(0, bytes as u64);
         self.mov_imm64(16, alloc_fn as *const () as usize as u64);
         self.emit(0xD63F_0200); // blr x16
+        if save_leaf {
+            self.emit(0xA942_3FE8); // ldp x8, x15, [sp, #32]
+            self.emit(0xA941_1FE6); // ldp x6, x7, [sp, #16]
+            self.emit(0xA8C3_17E4); // ldp x4, x5, [sp], #48
+        }
         self.write_slot(dst, 0);
     }
 
@@ -881,8 +968,19 @@ impl MacroAsm for AArch64Backend {
         self.mul_reg(0, rc, 10);
         self.emit(0xF100_001F); // cmp x0, #0
         self.b_cond_bail(COND_LT);
+        let save_leaf = self.pinned.len() > 6;
+        if save_leaf {
+            self.emit(0xA9BD_17E4); // stp x4, x5, [sp, #-48]!
+            self.emit(0xA901_1FE6); // stp x6, x7, [sp, #16]
+            self.emit(0xA902_3FE8); // stp x8, x15, [sp, #32]
+        }
         self.mov_imm64(16, alloc_fn as *const () as usize as u64);
         self.emit(0xD63F_0200); // blr x16
+        if save_leaf {
+            self.emit(0xA942_3FE8); // ldp x8, x15, [sp, #32]
+            self.emit(0xA941_1FE6); // ldp x6, x7, [sp, #16]
+            self.emit(0xA8C3_17E4); // ldp x4, x5, [sp], #48
+        }
         self.write_slot(dst, 0);
     }
 
