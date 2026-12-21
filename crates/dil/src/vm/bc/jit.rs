@@ -219,63 +219,74 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
             Op::Call(call_idx) => {
                 let c = bc.calls[call_idx as usize];
                 let s = &bc.sites[c.site as usize];
-                let Callable::Ir { op: callee_op, .. } = &*s.callable else {
-                    return None;
-                };
                 let args: Vec<u16> = bc.call_args
                     [c.args_start as usize..c.args_start as usize + c.args_len as usize]
                     .iter()
                     .map(|&(lo, _)| lo)
                     .collect();
                 let ret_slot = (c.ret_lo != NONE16).then_some(c.ret_lo);
-                if *callee_op == bc.func {
-                    if bc.uses_stack {
-                        return None;
-                    }
-                    b.call_self(bc.slots + 2, &args, &param_slots, ret_slot)?;
-                } else {
-                    let callee_bc = match s.bc.get() {
-                        Some(cb) => cb,
-                        None => {
-                            let cb = vm.bc_for(&s.callable)?;
-                            let _ = s.bc.set(cb);
-                            s.bc.get()?
+                match &*s.callable {
+                    Callable::FastHost { fast, .. } => {
+                        if args.len() != fast.arity() {
+                            return None;
                         }
-                    };
-                    if callee_bc.uses_stack
-                        || COMPILING.with(|c| c.borrow().contains(&callee_bc.func))
-                    {
-                        return None;
+                        b.call_c(fast.addr(), &args, true, ret_slot)?;
                     }
-                    let callee_code = callee_bc
-                        .jit
-                        .get_or_init(|| compile_with::<HostBackend>(vm, callee_bc))
-                        .as_ref()?;
-                    let callee_params: Vec<u16> = callee_bc.params.iter().map(|p| p.lo).collect();
-                    let is_tail = !bc.uses_stack
-                        && matches!(
-                            bc.ops.get(idx + 1),
-                            Some(Op::Ret { src, .. })
-                                if (bc.ret.is_none() && c.ret_lo == NONE16)
-                                    || (bc.ret.is_some() && c.ret_lo != NONE16 && *src == c.ret_lo)
-                        );
-                    if is_tail && args.len() <= 6 {
-                        b.tail_call_native(
-                            callee_bc.slots + 2,
-                            callee_code.as_ptr() as usize,
-                            &args,
-                            &callee_params,
-                        )?;
-                    } else {
-                        b.call_native(
-                            bc.slots + 2,
-                            callee_bc.slots + 2,
-                            callee_code.as_ptr() as usize,
-                            &args,
-                            &callee_params,
-                            ret_slot,
-                        )?;
+                    Callable::Ir { op: callee_op, .. } => {
+                        if *callee_op == bc.func {
+                            if bc.uses_stack {
+                                return None;
+                            }
+                            b.call_self(bc.slots + 2, &args, &param_slots, ret_slot)?;
+                        } else {
+                            let callee_bc = match s.bc.get() {
+                                Some(cb) => cb,
+                                None => {
+                                    let cb = vm.bc_for(&s.callable)?;
+                                    let _ = s.bc.set(cb);
+                                    s.bc.get()?
+                                }
+                            };
+                            if callee_bc.uses_stack
+                                || COMPILING.with(|c| c.borrow().contains(&callee_bc.func))
+                            {
+                                return None;
+                            }
+                            let callee_code = callee_bc
+                                .jit
+                                .get_or_init(|| compile_with::<HostBackend>(vm, callee_bc))
+                                .as_ref()?;
+                            let callee_params: Vec<u16> =
+                                callee_bc.params.iter().map(|p| p.lo).collect();
+                            let is_tail = !bc.uses_stack
+                                && matches!(
+                                    bc.ops.get(idx + 1),
+                                    Some(Op::Ret { src, .. })
+                                        if (bc.ret.is_none() && c.ret_lo == NONE16)
+                                            || (bc.ret.is_some()
+                                                && c.ret_lo != NONE16
+                                                && *src == c.ret_lo)
+                                );
+                            if is_tail && args.len() <= 6 {
+                                b.tail_call_native(
+                                    callee_bc.slots + 2,
+                                    callee_code.as_ptr() as usize,
+                                    &args,
+                                    &callee_params,
+                                )?;
+                            } else {
+                                b.call_native(
+                                    bc.slots + 2,
+                                    callee_bc.slots + 2,
+                                    callee_code.as_ptr() as usize,
+                                    &args,
+                                    &callee_params,
+                                    ret_slot,
+                                )?;
+                            }
+                        }
                     }
+                    _ => return None,
                 }
             }
             Op::Ret { src, .. } => {

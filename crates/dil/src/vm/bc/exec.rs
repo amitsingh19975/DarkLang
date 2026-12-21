@@ -1156,6 +1156,47 @@ impl Vm {
                 Op::Call(call_idx) => {
                     let c = unsafe { *bc.calls.get_unchecked(call_idx as usize) };
                     let s = unsafe { bc.sites.get_unchecked(c.site as usize) };
+                    let args_slice = unsafe {
+                        bc.call_args
+                            .get_unchecked(c.args_start as usize..c.args_start as usize + c.args_len as usize)
+                    };
+                    if let Callable::FastHost { fast, fallback } = &*s.callable {
+                        let mut raw = [0i64; 5];
+                        let n = args_slice.len();
+                        let mut bail = 0u8;
+                        let fast_res = if n == fast.arity() {
+                            for (k, &(lo, _)) in args_slice.iter().enumerate() {
+                                raw[k] = unsafe { *r.add(lo as usize) };
+                            }
+                            fast.call_raw(&raw[..n], &mut bail)
+                        } else {
+                            bail = 1;
+                            None
+                        };
+                        if bail == 0 {
+                            if let Some(val) = fast_res {
+                                if c.ret_lo != NONE16 {
+                                    unsafe { *r.add(c.ret_lo as usize) = val };
+                                }
+                            }
+                        } else {
+                            let values: SmallVec<[Value; 4]> = args_slice
+                                .iter()
+                                .map(|&(lo, _)| bc.read(lo as usize, r, &bregs[bbase..]))
+                                .collect();
+                            match fallback(&values) {
+                                Ok(v) => {
+                                    if c.ret_lo != NONE16
+                                        && !bc.write(c.ret_lo as usize, v, r, &mut bregs[bbase..])
+                                    {
+                                        fail!("a result of another kind than its type".into());
+                                    }
+                                }
+                                Err(e) => fail!(e),
+                            }
+                        }
+                        continue;
+                    }
                     let Callable::Ir {
                         unit,
                         op: fop,
@@ -1174,10 +1215,6 @@ impl Vm {
                             self.inner.runtime.note_call(*id);
                             self.inner.runtime.entry(*id)
                         }
-                    };
-                    let args_slice = unsafe {
-                        bc.call_args
-                            .get_unchecked(c.args_start as usize..c.args_start as usize + c.args_len as usize)
                     };
                     if likely(entry == *stub || entry <= IN_VM) {
                         if unlikely(profiling) {

@@ -380,6 +380,67 @@ pub(crate) struct Unit {
     name: String,
 }
 
+/// Raw `extern "C"` scalar host function that the VM's JIT and bytecode loops can call
+/// directly with zero [`Value`] boxing.
+///
+/// The final `*mut u8` parameter is the `bail` flag: if the host function needs to report an
+/// error or trigger a scheduler wait, it writes `1` to `*bail` and returns `0`. The VM then
+/// falls back to the paired [`HostFn`] to produce the exact `Err(String)` message or wait
+/// sentinel. Functions registered as fast hosts should be pure/idempotent or replay-safe if a
+/// later call in the same JIT frame bails out.
+#[derive(Clone, Copy)]
+pub enum FastHostFn {
+    Arity0(extern "C" fn(*mut u8) -> i64),
+    Arity1(extern "C" fn(i64, *mut u8) -> i64),
+    Arity2(extern "C" fn(i64, i64, *mut u8) -> i64),
+    Arity3(extern "C" fn(i64, i64, i64, *mut u8) -> i64),
+    Arity4(extern "C" fn(i64, i64, i64, i64, *mut u8) -> i64),
+    Arity5(extern "C" fn(i64, i64, i64, i64, i64, *mut u8) -> i64),
+}
+
+impl FastHostFn {
+    /// Number of scalar `i64` arguments expected (excluding the trailing `bail: *mut u8`).
+    #[inline]
+    pub const fn arity(self) -> usize {
+        match self {
+            Self::Arity0(_) => 0,
+            Self::Arity1(_) => 1,
+            Self::Arity2(_) => 2,
+            Self::Arity3(_) => 3,
+            Self::Arity4(_) => 4,
+            Self::Arity5(_) => 5,
+        }
+    }
+
+    /// Raw C function pointer address for JIT emission via `MacroAsm::call_c`.
+    #[inline]
+    pub fn addr(self) -> usize {
+        match self {
+            Self::Arity0(f) => f as *const () as usize,
+            Self::Arity1(f) => f as *const () as usize,
+            Self::Arity2(f) => f as *const () as usize,
+            Self::Arity3(f) => f as *const () as usize,
+            Self::Arity4(f) => f as *const () as usize,
+            Self::Arity5(f) => f as *const () as usize,
+        }
+    }
+
+    /// Invokes this fast host function directly with raw `i64` arguments.
+    #[inline]
+    pub fn call_raw(self, args: &[i64], bail: &mut u8) -> Option<i64> {
+        let b = bail as *mut u8;
+        match (self, args) {
+            (Self::Arity0(f), []) => Some(f(b)),
+            (Self::Arity1(f), [a0]) => Some(f(*a0, b)),
+            (Self::Arity2(f), [a0, a1]) => Some(f(*a0, *a1, b)),
+            (Self::Arity3(f), [a0, a1, a2]) => Some(f(*a0, *a1, *a2, b)),
+            (Self::Arity4(f), [a0, a1, a2, a3]) => Some(f(*a0, *a1, *a2, *a3, b)),
+            (Self::Arity5(f), [a0, a1, a2, a3, a4]) => Some(f(*a0, *a1, *a2, *a3, *a4, b)),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) enum Callable {
     /// IR the VM interprets, or native code once a JIT patched the entry. `sig` is its C signature when it has one.
     Ir {
@@ -395,6 +456,11 @@ pub(crate) enum Callable {
         owns_result: Option<OwnedKind>,
     },
     Host(HostFn),
+    /// A host function with a direct `extern "C"` scalar fast path (for JIT & bytecode calls) plus a [`HostFn`] fallback.
+    FastHost {
+        fast: FastHostFn,
+        fallback: HostFn,
+    },
     /// A function of a dynamic library, declared in IR with `lib = "..."`: the address `dlsym` found, called with the convention its declaration names.
     Extern {
         address: usize,
@@ -1137,7 +1203,9 @@ impl Vm {
                     Callable::Ir { sig, .. } => sig.clone(),
                     Callable::Extern { sig, .. } => Some(sig.clone()),
                     // (a host function has the signature a program declared it with, or the one it was added with)
-                    Callable::Host(_) => self.inner.host_sigs.get(entry.key()).map(|s| s.clone()),
+                    Callable::Host(_) | Callable::FastHost { .. } => {
+                        self.inner.host_sigs.get(entry.key()).map(|s| s.clone())
+                    }
                 };
                 (entry.key().clone(), sig)
             })
@@ -1360,7 +1428,7 @@ impl Vm {
     pub fn function_id(&self, name: &str) -> Option<FuncId> {
         match &**self.inner.functions.get(name)? {
             Callable::Ir { id, .. } => Some(*id),
-            Callable::Host(_) | Callable::Extern { .. } => None,
+            Callable::Host(_) | Callable::FastHost { .. } | Callable::Extern { .. } => None,
         }
     }
 
@@ -1404,6 +1472,27 @@ impl Vm {
             ConcurrentEntry::Occupied(_) => Err(format!("`{name}` is already defined")),
             ConcurrentEntry::Vacant(slot) => {
                 slot.insert(Arc::new(Callable::Host(Arc::new(f))));
+                Ok(())
+            }
+        }
+    }
+
+    /// Adds a host function with both a direct `extern "C"` scalar fast path ([`FastHostFn`]) for
+    /// zero-boxing JIT/bytecode calls and a [`HostFn`] fallback used when `fast` sets `*bail = 1`
+    /// or when called via the boxed interpreter path.
+    pub fn add_fast_host_function(
+        &self,
+        name: &str,
+        fast: FastHostFn,
+        fallback: impl Fn(&[Value]) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        match self.inner.functions.entry(name.to_owned()) {
+            ConcurrentEntry::Occupied(_) => Err(format!("`{name}` is already defined")),
+            ConcurrentEntry::Vacant(slot) => {
+                slot.insert(Arc::new(Callable::FastHost {
+                    fast,
+                    fallback: Arc::new(fallback),
+                }));
                 Ok(())
             }
         }
@@ -1848,7 +1937,7 @@ impl Vm {
             let name = unit.module.get_ident(data.sym_name);
             if !matches!(
                 self.inner.functions.get(name).as_deref().map(|c| &**c),
-                Some(Callable::Host(_))
+                Some(Callable::Host(_) | Callable::FastHost { .. })
             ) {
                 continue;
             }
@@ -1911,7 +2000,7 @@ impl Vm {
             // a function the host registered under the symbol's name is that symbol: no library is looked in
             let provided = self.inner.functions.get(&symbol).map(|f| f.value().clone());
             if let Some(host) = provided
-                && matches!(*host, Callable::Host(_))
+                && matches!(*host, Callable::Host(_) | Callable::FastHost { .. })
             {
                 if name != symbol {
                     // (an earlier module may have declared it)
@@ -2096,7 +2185,7 @@ impl Vm {
             .ok_or_else(|| format!("no function `{name}`"))?;
         let sig = match &*callable {
             Callable::Ir { sig: Some(sig), .. } | Callable::Extern { sig, .. } => sig.clone(),
-            Callable::Host(_) => match self.inner.host_sigs.get(name) {
+            Callable::Host(_) | Callable::FastHost { .. } => match self.inner.host_sigs.get(name) {
                 Some(sig) => sig.clone(),
                 None => {
                     return Err(format!(
@@ -2176,7 +2265,7 @@ impl Vm {
                 ..
             } => self.runtime_direct(*which, args),
             Callable::Extern { address, sig, .. } => unsafe { ffi::call(*address, sig, args) },
-            Callable::Host(f) => f(args),
+            Callable::Host(f) | Callable::FastHost { fallback: f, .. } => f(args),
         }
     }
 
@@ -2285,7 +2374,7 @@ impl Vm {
             .map(|c| c.clone())
             .ok_or_else(|| format!("no function `{name}`"))?;
         match &*callable {
-            Callable::Host(f) => f(args),
+            Callable::Host(f) | Callable::FastHost { fallback: f, .. } => f(args),
             Callable::Extern {
                 direct: Some(which @ (RuntimeFn::Exit | RuntimeFn::Abort)),
                 ..

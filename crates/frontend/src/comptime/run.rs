@@ -103,6 +103,61 @@ pub enum CallError {
     VmTrap(String, Option<dark_lang_dil::parser::ir::source::SourcePosition>),
 }
 
+/// Zero-allocation scalar conversion from [`CtValue`] to VM [`Value`] for by-value leaf parameters.
+/// Returns `None` for aggregates, wide integers (>64 bits), `f128`, or mismatched shapes so the
+/// caller falls back to [`Writer`].
+#[inline]
+fn try_write_scalar_arg(s: &Session, ty: TypeId, v: &CtValue) -> Option<Value> {
+    if crate::types::layout::is_ct_handle_type(s, ty) {
+        return Some(Value::Int(s.vm.handles().intern(v.clone())));
+    }
+    match (s.types.get(ty), v) {
+        (Type::Int { bits, lanes: 1, signed, scalable: false }, CtValue::Int(i)) if *bits <= 64 => {
+            int_to_vm(*i, u32::from(*bits), *signed)
+        }
+        (Type::Index { signed }, CtValue::Int(i)) if s.rules.pointer_width <= 64 => {
+            int_to_vm(*i, s.rules.pointer_width, *signed)
+        }
+        (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(b)) => Some(Value::Int(i64::from(*b))),
+        (Type::Float { lanes: 1, scalable: false, format }, CtValue::Float(bits)) if *format != FloatFormat::F128 => {
+            Some(Value::Float(f64::from_bits(*bits)))
+        }
+        (Type::Type, CtValue::Type(t)) => Some(Value::Int(s.vm.type_value(*t) as i64)),
+        _ => None,
+    }
+}
+
+/// Zero-allocation scalar conversion from VM [`Value`] back to [`CtValue`] for by-value leaf returns.
+/// Returns `None` if `ty` requires [`Reader`].
+#[inline]
+fn try_read_scalar_ret(s: &Session, ty: TypeId, v: &Value) -> Option<Result<CtValue, String>> {
+    if crate::types::layout::is_ct_handle_type(s, ty) {
+        let Value::Int(handle) = v else {
+            return Some(Err("expected opaque comptime handle".into()));
+        };
+        return Some(
+            s.vm.handles()
+                .get(*handle)
+                .ok_or_else(|| format!("invalid comptime handle {handle}")),
+        );
+    }
+    match (s.types.get(ty), v) {
+        (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Int(i)) if *bits <= 64 => {
+            Some(Ok(CtValue::Int(extend(i128::from(*i), u32::from(*bits), *signed))))
+        }
+        (Type::Index { signed }, Value::Int(i)) if s.rules.pointer_width <= 64 => {
+            Some(Ok(CtValue::Int(extend(i128::from(*i), s.rules.pointer_width, *signed))))
+        }
+        (Type::Mask { lanes: 1, scalable: false }, Value::Int(i)) => Some(Ok(CtValue::Bool(*i != 0))),
+        (Type::Float { lanes: 1, scalable: false, format }, Value::Float(f)) if *format != FloatFormat::F128 => {
+            Some(Ok(CtValue::float(*f)))
+        }
+        (Type::Unit | Type::Never, _) => Some(Ok(CtValue::Tuple(std::sync::Arc::from([])))),
+        (Type::Type, Value::Int(raw)) => Some(s.vm.type_at(*raw as usize).map(CtValue::Type)),
+        _ => None,
+    }
+}
+
 /// Calls a previously loaded function/instance `entry` on the session's DIL VM with concrete compile-time arguments
 /// `arg_vals` (indexed by `h.params`, with concrete parameter types in `param_tys`) and reads the return value back
 /// as `ret_ty`. Safe to call concurrently from parallel worker threads without holding `CompileVm::loaded()`.
@@ -120,6 +175,70 @@ pub fn call_loaded_fn(
     call_at: dark_lang_common::lexer::token_buffer::TokenIndex,
 ) -> Result<(CtValue, Vec<super::diag::EmittedDiag>), CallError> {
     let vm = s.vm.vm();
+
+    // Zero-allocation scalar fast path: bypass `Writer`, heap `Vec<Value>`, and `Reader` when all
+    // run parameters are by-value scalars/handles.
+    let mut fast_args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
+    let mut all_scalar = true;
+    for (i, p) in h.params.iter().enumerate() {
+        if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
+            continue;
+        }
+        if matches!(p.kind, ParamKind::Pack) {
+            all_scalar = false;
+            break;
+        }
+        let Some(pty) = param_tys.get(i).copied().flatten() else {
+            all_scalar = false;
+            break;
+        };
+        if matches!(s.types.get(pty), Type::Unit | Type::Never) || crate::lower::types::is_erased_zst(s, pty) {
+            continue;
+        }
+        let Some(arg) = arg_vals.get(i) else {
+            all_scalar = false;
+            break;
+        };
+        let by_ptr = (i == 0 && s.is_view_receiver_by_ptr(f))
+            || crate::lower::types::param_mode_by_ptr(s, stages, h, p.mode, pty, true);
+        if by_ptr {
+            all_scalar = false;
+            break;
+        }
+        match try_write_scalar_arg(s, pty, arg) {
+            Some(v) => fast_args.push(v),
+            None => {
+                all_scalar = false;
+                break;
+            }
+        }
+    }
+    if all_scalar && !crate::lower::types::result_mode_by_ptr(s, stages, h, ret_ty, true) {
+        let _host = super::host::HostCxGuard::enter(s, stages, call_file, call_at);
+        let raw_out = match vm.call_traced(&entry.name, &fast_args) {
+            Ok(v) => v,
+            Err(vm_err) => {
+                if let Some(key) = super::host::take_wait_key() {
+                    return Err(CallError::Wait(key));
+                }
+                let pos = vm_err.report.as_ref().and_then(|r| r.primary.clone());
+                return Err(CallError::VmTrap(vm_err.message, pos));
+            }
+        };
+        let emitted = super::host::take_emitted_diags();
+        if matches!(s.types.get(ret_ty), Type::Unit | Type::Never) {
+            return Ok((CtValue::Tuple(std::sync::Arc::from([])), emitted));
+        }
+        if crate::lower::types::is_erased_zst(s, ret_ty) {
+            return Ok((CtValue::Record(std::sync::Arc::from([])), emitted));
+        }
+        if let Some(res) = try_read_scalar_ret(s, ret_ty, &raw_out) {
+            return Ok((res.map_err(CallError::Marshal)?, emitted));
+        }
+        let val = read_value_comptime(s, stages, vm, &entry.built, ret_ty, &raw_out).map_err(CallError::Marshal)?;
+        return Ok((val, emitted));
+    }
+
     let mut writer = Writer::new(s, stages, vm, &entry.built, true);
     let mut vm_args: Vec<Value> = Vec::with_capacity(h.params.len());
     for (i, p) in h.params.iter().enumerate() {

@@ -23,6 +23,8 @@ const A0: u32 = 10;
 const A1: u32 = 11;
 const A2: u32 = 12;
 const A3: u32 = 13;
+const A4: u32 = 14;
+const A5: u32 = 15;
 const S2: u32 = 18;
 const S3: u32 = 19;
 const T3: u32 = 28;
@@ -1075,6 +1077,39 @@ impl MacroAsm for RiscV64Backend {
         self.li(T6, target_addr as i64);
         self.emit_restore_frame();
         self.i_type(0, T6, 0, ZERO, 0x67); // jr t6
+        Some(())
+    }
+
+    fn call_c(
+        &mut self,
+        target_addr: usize,
+        arg_slots: &[u16],
+        pass_bail: bool,
+        ret_slot: Option<u16>,
+    ) -> Option<()> {
+        const ARG_REGS: [u32; 6] = [A0, A1, A2, A3, A4, A5];
+        let total_args = arg_slots.len() + usize::from(pass_bail);
+        if total_args > ARG_REGS.len() {
+            return None;
+        }
+        for (k, &arg) in arg_slots.iter().enumerate() {
+            let r = self.read_slot(arg, ARG_REGS[k]);
+            if r != ARG_REGS[k] {
+                self.mv(ARG_REGS[k], r);
+            }
+        }
+        if pass_bail {
+            self.mv(ARG_REGS[arg_slots.len()], S3);
+        }
+        self.li(T6, target_addr as i64);
+        self.i_type(0, T6, 0, RA, 0x67); // jalr ra, t6, 0
+        if pass_bail {
+            self.i_type(0, S3, 4, T0, 0x03); // lbu t0, 0(s3)
+            self.b_cond_bail(Cond::Ne, T0, ZERO);
+        }
+        if let Some(rslot) = ret_slot {
+            self.write_slot(rslot, A0);
+        }
         Some(())
     }
 

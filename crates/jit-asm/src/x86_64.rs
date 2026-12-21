@@ -1074,6 +1074,38 @@ impl MacroAsm for X86_64Backend {
         Some(())
     }
 
+    fn call_c(
+        &mut self,
+        target_addr: usize,
+        arg_slots: &[u16],
+        pass_bail: bool,
+        ret_slot: Option<u16>,
+    ) -> Option<()> {
+        const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+        let total_args = arg_slots.len() + usize::from(pass_bail);
+        if total_args > ARG_REGS.len() || self.pinned.len() > 1 {
+            return None;
+        }
+        for (k, &arg) in arg_slots.iter().enumerate() {
+            self.ldr_slot(ARG_REGS[k], arg);
+        }
+        if pass_bail {
+            self.mov_rr(ARG_REGS[arg_slots.len()], R14);
+        }
+        self.mov_ri64(RAX, target_addr as u64);
+        self.code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x08]); // sub rsp, 8
+        self.code.extend_from_slice(&[0xFF, 0xD0]); // call rax
+        self.code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x08]); // add rsp, 8
+        if pass_bail {
+            self.code.extend_from_slice(&[0x41, 0x80, 0x3E, 0x00]); // cmp byte ptr [r14], 0
+            self.jcc_bail(Cond::Ne);
+        }
+        if let Some(rslot) = ret_slot {
+            self.write_slot(rslot, RAX);
+        }
+        Some(())
+    }
+
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize) {
         let save_leaf = self.pinned.len() > 1;
         if save_leaf {

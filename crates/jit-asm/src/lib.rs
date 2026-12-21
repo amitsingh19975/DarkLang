@@ -245,6 +245,19 @@ pub trait MacroAsm: Sized {
         param_slots: &[u16],
     ) -> Option<()>;
 
+    /// Direct C-ABI call to a raw `extern "C"` host function at `target_addr`.
+    /// Passes `arg_slots` in the platform's C integer argument registers (`x0..x5` /
+    /// `rdi,rsi,rdx,rcx,r8,r9` / `a0..a5`), followed by `bail: *mut u8` as the final argument
+    /// when `pass_bail` is `true` (at most 6 total register arguments). When `pass_bail` is
+    /// `true`, checks `*bail != 0` after the call and branches to the bail-out epilogue.
+    fn call_c(
+        &mut self,
+        target_addr: usize,
+        arg_slots: &[u16],
+        pass_bail: bool,
+        ret_slot: Option<u16>,
+    ) -> Option<()>;
+
     /// Constant-size stack allocation via `alloc_fn(bytes) -> ptr`.
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize);
 
@@ -581,5 +594,59 @@ mod tests {
         assert_eq!(bail, 0);
         // 4 lanes * (1.75 + 1.75) = 14.0
         assert_eq!(f64::from_bits(raw as u64), 14.0);
+    }
+
+    extern "C" fn test_fast_host_add3(a: i64, b: i64, c: i64, bail: *mut u8) -> i64 {
+        if a < 0 {
+            unsafe { *bail = 1 };
+            return 0;
+        }
+        a * 100 + b * 10 + c
+    }
+
+    fn emit_call_c_test<B: MacroAsm>() -> Option<Vec<u8>> {
+        // slots: 0=a, 1=b, 2=c, 3=out
+        let mut b = B::new(2, false);
+        b.emit_prologue(&[0, 1, 2]);
+        b.bind_op(0);
+        b.call_c(test_fast_host_add3 as *const () as usize, &[0, 1, 2], true, Some(3))?;
+        b.bind_op(1);
+        b.ret(Some(3));
+        b.finish_bytes()
+    }
+
+    #[test]
+    fn all_three_backends_emit_call_c() {
+        let arm = emit_call_c_test::<aarch64::AArch64Backend>().expect("aarch64 call_c");
+        let x64 = emit_call_c_test::<x86_64::X86_64Backend>().expect("x86_64 call_c");
+        let rv = emit_call_c_test::<riscv64::RiscV64Backend>().expect("riscv64 call_c");
+        assert!(arm.len() >= 16 && arm.len() % 4 == 0);
+        assert!(x64.len() >= 16);
+        assert!(rv.len() >= 16 && rv.len() % 4 == 0);
+    }
+
+    #[cfg(any(
+        all(target_arch = "aarch64", unix),
+        all(target_arch = "x86_64", unix),
+        all(target_arch = "riscv64", unix),
+    ))]
+    #[test]
+    fn host_backend_executes_call_c_and_bail() {
+        let bytes = emit_call_c_test::<HostBackend>().expect("host call_c");
+        let mem = ExecMem::from_bytes(&bytes).expect("exec mem");
+        let entry = unsafe { as_entry(&mem) };
+
+        let mut regs = [3i64, 4, 5, 0];
+        let limit = unsafe { regs.as_ptr().add(regs.len()) };
+        let mut bail = 0u8;
+        let out = entry(regs.as_mut_ptr(), limit, 16, &mut bail as *mut u8);
+        assert_eq!(bail, 0);
+        assert_eq!(out, 345);
+
+        // Negative `a` triggers *bail = 1 inside the C host function.
+        regs[0] = -1;
+        bail = 0;
+        let _ = entry(regs.as_mut_ptr(), limit, 16, &mut bail as *mut u8);
+        assert_eq!(bail, 1);
     }
 }

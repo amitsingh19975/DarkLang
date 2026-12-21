@@ -1156,6 +1156,37 @@ impl MacroAsm for AArch64Backend {
         Some(())
     }
 
+    fn call_c(
+        &mut self,
+        target_addr: usize,
+        arg_slots: &[u16],
+        pass_bail: bool,
+        ret_slot: Option<u16>,
+    ) -> Option<()> {
+        let total_args = arg_slots.len() + usize::from(pass_bail);
+        if total_args > 6 || self.pinned.len() > 6 || self.has_fp_leaf {
+            return None;
+        }
+        for (k, &arg) in arg_slots.iter().enumerate() {
+            self.ldr_slot(k as u32, arg);
+        }
+        if pass_bail {
+            self.mov_reg(arg_slots.len() as u32, 22);
+        }
+        self.mov_imm64(16, target_addr as u64);
+        self.emit(0xD63F_0200); // blr x16
+        if pass_bail {
+            self.emit(0x3940_02C9); // ldrb w9, [x22]
+            let bail_chk = self.code.len();
+            self.emit(0xB500_0009); // cbnz x9, bail
+            self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9)));
+        }
+        if let Some(rslot) = ret_slot {
+            self.write_slot(rslot, 0);
+        }
+        Some(())
+    }
+
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize) {
         let save_leaf = self.pinned.len() > 6;
         if save_leaf {

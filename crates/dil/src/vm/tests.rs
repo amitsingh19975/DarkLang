@@ -4708,3 +4708,83 @@ fn bytecode_jit_native_tail_call_chain() {
     assert!(vm.runs_on_bytecode("top"));
     assert_eq!(vm.call("top", &[Value::Int(20), Value::Int(21)]), Ok(Value::Int(42)));
 }
+
+#[test]
+fn bytecode_jit_fast_host_call_speed_and_bail() {
+    extern "C" fn fast_mix(a: i64, b: i64, bail: *mut u8) -> i64 {
+        if a < 0 {
+            unsafe { *bail = 1 };
+            return 0;
+        }
+        a.wrapping_mul(3).wrapping_add(b)
+    }
+
+    let src = "func.func private @mix(i64, i64) -> i64\n\
+    func.func @host_loop(%n: i64) -> i64 {\n\
+        %z = arith.constant 0 : i64\n\
+        %one = arith.constant 1 : i64\n\
+        cf.br ^loop(%z, %z : i64, i64)\n\
+    ^loop(%i: i64, %acc: i64):\n\
+        %done = arith.cmpi sge, %i, %n : i64\n\
+        cf.cond_br %done, ^exit(%acc : i64), ^body\n\
+    ^body:\n\
+        %v = func.call @mix(%i, %one) : (i64, i64) -> i64\n\
+        %acc2 = arith.addi %acc, %v : i64\n\
+        %i2 = arith.addi %i, %one : i64\n\
+        cf.br ^loop(%i2, %acc2 : i64, i64)\n\
+    ^exit(%res: i64):\n\
+        func.return %res : i64\n\
+    }\n\
+    func.func @host_one(%x: i64) -> i64 {\n\
+        %one = arith.constant 1 : i64\n\
+        %v = func.call @mix(%x, %one) : (i64, i64) -> i64\n\
+        func.return %v : i64\n\
+    }";
+
+    // Baseline: regular boxed Callable::Host (forces run_core fallback).
+    let vm_boxed = Vm::new();
+    vm_boxed
+        .add_host_function("mix", |args| {
+            let a = args[0].int()?;
+            let b = args[1].int()?;
+            if a < 0 {
+                return Err("negative host arg".into());
+            }
+            Ok(Value::Int(a.wrapping_mul(3).wrapping_add(b)))
+        })
+        .unwrap();
+    vm_boxed.add_source(src).unwrap();
+    assert!(!vm_boxed.runs_on_bytecode("host_loop"));
+    let expected = vm_boxed.call("host_loop", &[Value::Int(200_000)]).unwrap();
+    let t_boxed = std::time::Instant::now();
+    let out_boxed = vm_boxed.call("host_loop", &[Value::Int(200_000)]).unwrap();
+    let dt_boxed = t_boxed.elapsed();
+    assert_eq!(out_boxed, expected);
+
+    // FastHost: direct extern "C" call via MacroAsm::call_c in native JIT.
+    let vm_fast = Vm::new();
+    vm_fast
+        .add_fast_host_function("mix", FastHostFn::Arity2(fast_mix), |args| {
+            let a = args[0].int()?;
+            let b = args[1].int()?;
+            if a < 0 {
+                return Err("negative host arg".into());
+            }
+            Ok(Value::Int(a.wrapping_mul(3).wrapping_add(b)))
+        })
+        .unwrap();
+    vm_fast.add_source(src).unwrap();
+    assert!(vm_fast.runs_on_bytecode("host_loop"));
+    // Warmup compiles JIT
+    assert_eq!(vm_fast.call("host_loop", &[Value::Int(10)]).unwrap(), Value::Int(145));
+    let t_fast = std::time::Instant::now();
+    let out_fast = vm_fast.call("host_loop", &[Value::Int(200_000)]).unwrap();
+    let dt_fast = t_fast.elapsed();
+    assert_eq!(out_fast, expected);
+    println!("host_call(200_000): boxed_host={dt_boxed:?}, fast_host_jit={dt_fast:?}");
+
+    // Verify bail-out cleanly falls back to `fallback` and propagates the exact error.
+    assert_eq!(vm_fast.call("host_one", &[Value::Int(10)]), Ok(Value::Int(31)));
+    let err = vm_fast.call("host_one", &[Value::Int(-5)]).unwrap_err();
+    assert!(err.contains("negative host arg"), "unexpected error: {err}");
+}

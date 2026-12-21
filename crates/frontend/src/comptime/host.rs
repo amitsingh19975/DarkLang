@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_dil::vm::{Value, Vm};
+use dark_lang_dil::vm::{FastHostFn, Value, Vm};
 
 use crate::comptime::diag::EmittedDiag;
 use crate::comptime::value::{CtDiagLevel, CtTokenSpan, CtValue};
@@ -162,19 +162,179 @@ fn enum_variant_word(s: &Session, enum_entity: crate::ids::EntityId, tag: i128) 
     })
 }
 
+#[inline]
+fn fast_cx(bail: *mut u8, f: impl FnOnce(&Session, &Stages) -> Option<i64>) -> i64 {
+    let ptrs = HOST_CX.with(|cell| cell.borrow().as_ref().map(|p| (p.s, p.stages)));
+    let Some((s, stages)) = ptrs else {
+        unsafe { *bail = 1 };
+        return 0;
+    };
+    // SAFETY: `HostCxGuard` is stack-scoped inside `call_loaded_fn` while `&Session` and `&Stages` are live.
+    let s = unsafe { &*s };
+    let stages = unsafe { &*stages };
+    match f(s, stages) {
+        Some(v) => v,
+        None => {
+            unsafe { *bail = 1 };
+            0
+        }
+    }
+}
+
+extern "C" fn fast_ct_context_get(_bail: *mut u8) -> i64 {
+    CONTEXT.with(Cell::get)
+}
+
+extern "C" fn fast_ct_context_set(address: i64, _bail: *mut u8) -> i64 {
+    CONTEXT.with(|c| c.set(address));
+    0
+}
+
+extern "C" fn fast_ct_int_is(raw: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        Some(i64::from(matches!(s.types.get(ty), Type::Int { .. } | Type::Index { .. } | Type::Within { .. })))
+    })
+}
+
+extern "C" fn fast_ct_int_base(raw: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        match s.types.get(ty) {
+            Type::Int { .. } | Type::Index { .. } => Some(s.vm.type_value(ty) as i64),
+            Type::Within { base, .. } => Some(s.vm.type_value(*base) as i64),
+            _ => None,
+        }
+    })
+}
+
+extern "C" fn fast_ct_type_info_field(raw: i64, tag: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, stages| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        crate::types::layout::eval_type_info_field(s, stages, ty, tag).ok().map(|v| v as i64)
+    })
+}
+
+extern "C" fn fast_ct_int_within(base_raw: i64, lo: i64, hi: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let base = s.vm.type_at(base_raw as usize).ok()?;
+        let ty = crate::types::ty::make_within(s, base, i128::from(lo), i128::from(hi), false).ok()?;
+        Some(s.vm.type_value(ty) as i64)
+    })
+}
+
+extern "C" fn fast_ct_float_is(raw: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        Some(i64::from(matches!(s.types.get(ty), Type::Float { .. })))
+    })
+}
+
+extern "C" fn fast_ct_mask_is(raw: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        Some(i64::from(matches!(s.types.get(ty), Type::Mask { .. })))
+    })
+}
+
+extern "C" fn fast_ct_array_make(elem_raw: i64, len: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        if len < 0 {
+            return None;
+        }
+        let elem = s.vm.type_at(elem_raw as usize).ok()?;
+        if crate::types::layout::type_contains_scalable(s, elem) {
+            return None;
+        }
+        let ty = s.types.intern(Type::Array { elem, len: CtValue::Int(i128::from(len)) });
+        Some(s.vm.type_value(ty) as i64)
+    })
+}
+
+extern "C" fn fast_ct_ptr_make(pointee_raw: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let pointee = s.vm.type_at(pointee_raw as usize).ok()?;
+        let ty = s.types.intern(Type::Ptr { pointee });
+        Some(s.vm.type_value(ty) as i64)
+    })
+}
+
+extern "C" fn fast_ct_memref_make(elem_raw: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let elem = s.vm.type_at(elem_raw as usize).ok()?;
+        if crate::types::layout::type_contains_scalable(s, elem) {
+            return None;
+        }
+        let ty = s.types.intern(Type::MemRef { elem, dims: None });
+        Some(s.vm.type_value(ty) as i64)
+    })
+}
+
+extern "C" fn fast_ct_never_make(bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| Some(s.vm.type_value(s.types.never()) as i64))
+}
+
+extern "C" fn fast_ct_type_size_of(raw: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, stages| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        Sizer::eager(s, stages).type_layout(ty).ok().map(|l| l.size as i64)
+    })
+}
+
+extern "C" fn fast_ct_type_align_of(raw: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, stages| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        Sizer::eager(s, stages).type_layout(ty).ok().map(|l| l.align as i64)
+    })
+}
+
+extern "C" fn fast_ct_span_line(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let v = s.vm.handles().get(h)?;
+        match &v {
+            CtValue::Span { file, start, .. } | CtValue::Loc { file, start, .. } => {
+                Some(s.sources.lexed(*file).get_line_number_from_token_index(*start) as i64 + 1)
+            }
+            CtValue::ByteSpan { line, .. } => Some(i64::from(*line)),
+            _ => None,
+        }
+    })
+}
+
+extern "C" fn fast_ct_span_col(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let v = s.vm.handles().get(h)?;
+        match &v {
+            CtValue::Span { file, start, .. } | CtValue::Loc { file, start, .. } => {
+                Some(s.sources.lexed(*file).get_column_number(*start) as i64)
+            }
+            CtValue::ByteSpan { col, .. } => Some(i64::from(*col)),
+            _ => None,
+        }
+    })
+}
+
 /// Registers all compile-time `type` host intrinsics on `vm` (called once on `CompileVm` initialization).
 pub(crate) fn register_host_fns(vm: &Vm) {
     // the current context of compile-time code, the address of one (see the `thread-context` pass)
-    let _ = vm.add_host_function("__ct_context_get", |_| Ok(Value::Int(CONTEXT.with(Cell::get))));
-    let _ = vm.add_host_function("__ct_context_set", |args| match args {
-        [Value::Int(address)] => {
-            CONTEXT.with(|c| c.set(*address));
-            Ok(Value::Int(0))
-        }
-        _ => Err("a context is set by its address".to_owned()),
-    });
+    let _ = vm.add_fast_host_function(
+        "__ct_context_get",
+        FastHostFn::Arity0(fast_ct_context_get),
+        |_| Ok(Value::Int(CONTEXT.with(Cell::get))),
+    );
+    let _ = vm.add_fast_host_function(
+        "__ct_context_set",
+        FastHostFn::Arity1(fast_ct_context_set),
+        |args| match args {
+            [Value::Int(address)] => {
+                CONTEXT.with(|c| c.set(*address));
+                Ok(Value::Int(0))
+            }
+            _ => Err("a context is set by its address".to_owned()),
+        },
+    );
 
-    let _ = vm.add_host_function("__ct_int_is", |args| {
+    let _ = vm.add_fast_host_function("__ct_int_is", FastHostFn::Arity1(fast_ct_int_is), |args| {
         with_cx(|s, _| {
             let ty = arg_type(args, 0)?;
             let is = matches!(s.types.get(ty), Type::Int { .. } | Type::Index { .. } | Type::Within { .. });
@@ -182,7 +342,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_int_base", |args| {
+    let _ = vm.add_fast_host_function("__ct_int_base", FastHostFn::Arity1(fast_ct_int_base), |args| {
         with_cx(|s, _| {
             let ty = arg_type(args, 0)?;
             match s.types.get(ty) {
@@ -193,7 +353,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_type_info_field", |args| {
+    let _ = vm.add_fast_host_function("__ct_type_info_field", FastHostFn::Arity2(fast_ct_type_info_field), |args| {
         with_cx(|s, stages| {
             let ty = arg_type(args, 0)?;
             let tag = arg_int(args, 1)?;
@@ -256,7 +416,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_int_within", |args| {
+    let _ = vm.add_fast_host_function("__ct_int_within", FastHostFn::Arity3(fast_ct_int_within), |args| {
         with_cx(|s, _| {
             let base = arg_type(args, 0)?;
             let lo = i128::from(arg_int(args, 1)?);
@@ -266,7 +426,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_float_is", |args| {
+    let _ = vm.add_fast_host_function("__ct_float_is", FastHostFn::Arity1(fast_ct_float_is), |args| {
         with_cx(|s, _| {
             let ty = arg_type(args, 0)?;
             Ok(Value::Int(i64::from(matches!(s.types.get(ty), Type::Float { .. }))))
@@ -309,7 +469,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_mask_is", |args| {
+    let _ = vm.add_fast_host_function("__ct_mask_is", FastHostFn::Arity1(fast_ct_mask_is), |args| {
         with_cx(|s, _| {
             let ty = arg_type(args, 0)?;
             Ok(Value::Int(i64::from(matches!(s.types.get(ty), Type::Mask { .. }))))
@@ -346,7 +506,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_array_make", |args| {
+    let _ = vm.add_fast_host_function("__ct_array_make", FastHostFn::Arity2(fast_ct_array_make), |args| {
         with_cx(|s, _| {
             let elem = arg_type(args, 0)?;
             let len = arg_int(args, 1)?;
@@ -361,7 +521,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_ptr_make", |args| {
+    let _ = vm.add_fast_host_function("__ct_ptr_make", FastHostFn::Arity1(fast_ct_ptr_make), |args| {
         with_cx(|s, _| {
             let pointee = arg_type(args, 0)?;
             let ty = s.types.intern(Type::Ptr { pointee });
@@ -369,7 +529,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_memref_make", |args| {
+    let _ = vm.add_fast_host_function("__ct_memref_make", FastHostFn::Arity1(fast_ct_memref_make), |args| {
         with_cx(|s, _| {
             let elem = arg_type(args, 0)?;
             if crate::types::layout::type_contains_scalable(s, elem) {
@@ -380,11 +540,11 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_never_make", |_args| {
+    let _ = vm.add_fast_host_function("__ct_never_make", FastHostFn::Arity0(fast_ct_never_make), |_args| {
         with_cx(|s, _| Ok(type_val(s, s.types.never())))
     });
 
-    let _ = vm.add_host_function("__ct_type_size_of", |args| {
+    let _ = vm.add_fast_host_function("__ct_type_size_of", FastHostFn::Arity1(fast_ct_type_size_of), |args| {
         with_cx(|s, stages| {
             let ty = arg_type(args, 0)?;
             match Sizer::eager(s, stages).type_layout(ty) {
@@ -398,7 +558,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_type_align_of", |args| {
+    let _ = vm.add_fast_host_function("__ct_type_align_of", FastHostFn::Arity1(fast_ct_type_align_of), |args| {
         with_cx(|s, stages| {
             let ty = arg_type(args, 0)?;
             match Sizer::eager(s, stages).type_layout(ty) {
@@ -436,7 +596,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_span_line", |args| {
+    let _ = vm.add_fast_host_function("__ct_span_line", FastHostFn::Arity1(fast_ct_span_line), |args| {
         with_cx(|s, _| {
             let Some(Value::Int(h)) = args.first() else {
                 return Err("__ct_span_line: expected Span handle".into());
@@ -453,7 +613,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_span_col", |args| {
+    let _ = vm.add_fast_host_function("__ct_span_col", FastHostFn::Arity1(fast_ct_span_col), |args| {
         with_cx(|s, _| {
             let Some(Value::Int(h)) = args.first() else {
                 return Err("__ct_span_col: expected Span handle".into());

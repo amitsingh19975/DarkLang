@@ -983,6 +983,50 @@ fn exec_call_slow(
         let bc_ref = &*bc;
         let call = *bc_ref.calls.get_unchecked(call_idx as usize);
         let s = bc_ref.sites.get_unchecked(call.site as usize);
+        let args_slice = bc_ref.call_args.get_unchecked(
+            call.args_start as usize..call.args_start as usize + call.args_len as usize,
+        );
+        if let Callable::FastHost { fast, fallback } = &*s.callable {
+            let mut raw = [0i64; 5];
+            let n = args_slice.len();
+            let mut bail = 0u8;
+            let fast_res = if n == fast.arity() {
+                for (k, &(lo, _)) in args_slice.iter().enumerate() {
+                    raw[k] = *r.add(lo as usize);
+                }
+                fast.call_raw(&raw[..n], &mut bail)
+            } else {
+                bail = 1;
+                None
+            };
+            if bail == 0 {
+                if let Some(val) = fast_res {
+                    if call.ret_lo != NONE16 {
+                        *r.add(call.ret_lo as usize) = val;
+                    }
+                }
+            } else {
+                let values: SmallVec<[Value; 4]> = args_slice
+                    .iter()
+                    .map(|&(lo, _)| bc_ref.read(lo as usize, r, &c.bregs[c.bbase..]))
+                    .collect();
+                match fallback(&values) {
+                    Ok(v) => {
+                        if call.ret_lo != NONE16
+                            && !bc_ref.write(call.ret_lo as usize, v, r, &mut c.bregs[c.bbase..])
+                        {
+                            fail_at(ctx, ip, ops, "a result of another kind than its type".into());
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        fail_at(ctx, ip, ops, e);
+                        return;
+                    }
+                }
+            }
+            return dispatch(ip.add(1), r, ops, bc, ctx);
+        }
         let Callable::Ir { id, sig, stub, .. } = &*s.callable else {
             fail_at(ctx, ip, ops, "a call of something that is not a function".into());
             return;
@@ -994,9 +1038,6 @@ fn exec_call_slow(
                 vm.inner.runtime.entry(*id)
             }
         };
-        let args_slice = bc_ref.call_args.get_unchecked(
-            call.args_start as usize..call.args_start as usize + call.args_len as usize,
-        );
         if entry == *stub || entry <= IN_VM {
             if c.profiling {
                 if let Some(ah) = &c.arg_hook {
