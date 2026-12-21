@@ -107,7 +107,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] **`llvm.atomicrmw` remaining ops (`nand`, `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat`)** (`crates/dil/src/parser/dialects/llvm/vm.rs`)
 - [x] **`vector.mask` for `vector.transfer_read` and `vector.transfer_write`** (`crates/dil/src/parser/dialects/vector/extra.rs`, `vector/vm.rs`)
 - [x] **`arith.assume_range` direct `vm_exec`** (`crates/dil/src/parser/dialects/arith/vm.rs`)
-- [x] **`VerifyLoweredPass` vs `vm_exec` mismatch**: added direct `vm_exec` for all 6 `layout.*` ops in `crates/dil/src/parser/dialects/aggregate/vm.rs` and an explicit diagnostic error for `llvm.inline_asm` in `crates/dil/src/parser/dialects/llvm/vm.rs`
+- [x] **`VerifyLoweredPass` vs `vm_exec` mismatch**: added direct `vm_exec` for all 6 `layout.*` ops in `crates/dil/src/parser/dialects/aggregate/vm.rs` and on-demand `AsmJit` execution for `llvm.inline_asm` in `crates/dil/src/vm/asm.rs` + `crates/dil/src/parser/dialects/llvm/vm.rs`
 
 ### Partial Dialects (Optional / As-Needed)
 - [ ] **`llvm` dialect** (103/357 ops lack lowering & `vm_exec`: EH `invoke`/`landingpad`, coroutines, GC, `va_arg`, `inline_asm`, `indirectbr`)
@@ -123,7 +123,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] Return-inferred `$T: type` omission (`zeroed()`, `xs.collect()`), nested placeholder function composition (`f(g(_))`, `xs.map(f(g(_)))`), and `g(f(_))` RHS composition in `rewrite` rules (`std.core.iter.compose`, replacing `map2InPlace` in `Vec`/`Deque`)
 - [x] Suffixed literal patterns (`32u8`, `-10i8 ..= -1i8`, `-1.5f32`) in pattern checking and desugaring, plus pluggable `PpmRenderer` + Mandelbrot mode in `examples/ui`
 - [x] Completed Section 1: `e#name` captures (`NodeKind::Capture`), `#known(p)` on `$$` bake params, `NodeKind::Attributed`, `NodeKind::Directive`, and end-to-end custom `fn.syntax` verification
-- [x] Completed Sections 2, 3 & Core 4: remaining `Meta.*` and `Build.*` bindings (and removed obsolete `.debug` methods), top-level `inout`/`out` & scalable SIMD in comptime VM (`try_run_on_vm` / `is_vm_runtime_type`), and direct `vm_exec` for all 6 `layout.*` ops + `llvm.inline_asm` diagnostic parity
+- [x] Completed Sections 2, 3 & Core 4: remaining `Meta.*` and `Build.*` bindings (and removed obsolete `.debug` methods), top-level `inout`/`out` & scalable SIMD in comptime VM (`try_run_on_vm` / `is_vm_runtime_type`), and direct `vm_exec` for all 6 `layout.*` ops + on-demand `AsmJit` execution for `llvm.inline_asm`
 
 ### Commits `a47d4ecb`–`e92ee9f3`
 - [x] Runtime `Type.info` & `VTable.info` with flat hot/cold `TypeInfo` schema, `TypeFlags`, and static rodata `intern_type_info` (`crates/frontend/src/lower/typeinfo.rs`)

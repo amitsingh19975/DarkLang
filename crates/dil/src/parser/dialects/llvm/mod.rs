@@ -494,7 +494,10 @@ impl IrDialect for LlvmDialect {
         op: crate::parser::ir::ids::OpId,
     ) -> Result<Option<crate::vm::Flow>, String> {
         if memory::handles(frame.op_name())
-            || matches!(frame.op_name(), "llvm.intr.memcpy" | "llvm.intr.debugtrap")
+            || matches!(
+                frame.op_name(),
+                "llvm.intr.memcpy" | "llvm.intr.debugtrap" | "llvm.inline_asm"
+            )
         {
             return vm::exec(frame, op);
         }

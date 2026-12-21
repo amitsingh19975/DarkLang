@@ -123,4 +123,139 @@ impl Vm {
             .map(|(kind, slot)| unsafe { boxed::from_raw(*kind, *slot) })
             .collect())
     }
+
+    /// JIT-compiles and runs an `llvm.inline_asm` op on `args` via the installed [`AsmCompiler`] (`AsmJit`).
+    pub(crate) fn run_llvm_inline_asm(
+        &self,
+        ctx: &Context,
+        module: &Module,
+        op: OpId,
+        args: &[Value],
+    ) -> Result<Vec<Value>, String> {
+        use crate::parser::ir::{attr::AttrValue, types::Type};
+
+        let od = module.op(op);
+        let packed_struct = match &od.results[..] {
+            [(r, _)] => matches!(ctx.get_type(module.value(*r).ty.base()), Some(Type::Struct { .. })),
+            _ => false,
+        };
+        let key = (module as *const Module as usize, op);
+        let thunk = match self.inner.asm_thunks.get(&key) {
+            Some(t) => t.clone(),
+            None => {
+                let compiler = self
+                    .inner
+                    .asm
+                    .read()
+                    .expect("not poisoned")
+                    .clone()
+                    .ok_or("llvm.inline_asm needs an assembler: install one with `Vm::set_asm_compiler` (the JIT has one)")?;
+                let get_attr = |wanted: &str| -> Option<&AttrValue> {
+                    let AttrValue::Dict(entries, _) = ctx.get_attr(od.attrs)? else {
+                        return None;
+                    };
+                    entries
+                        .iter()
+                        .find(|(k, _)| module.get_string(*k) == wanted)
+                        .and_then(|(_, v)| ctx.get_attr(*v))
+                };
+                let raw_text = match get_attr("asm_string") {
+                    Some(AttrValue::Str(s, _)) => module.get_string(*s).to_owned(),
+                    _ => return Err("llvm.inline_asm has no `asm_string` attribute".into()),
+                };
+                let constraints = match get_attr("constraints") {
+                    Some(AttrValue::Str(s, _)) => module.get_string(*s).to_owned(),
+                    _ => return Err("llvm.inline_asm has no `constraints` attribute".into()),
+                };
+                let side_effects = get_attr("has_side_effects").is_some();
+                let is_intel = matches!(
+                    get_attr("asm_dialect"),
+                    Some(AttrValue::Int(id, _)) if module.get_int(*id) == Some(1)
+                );
+                let host_arch = std::env::consts::ARCH.to_owned();
+                let text = if is_intel && host_arch == "x86_64" {
+                    format!(".intel_syntax noprefix\n{raw_text}\n.att_syntax prefix")
+                } else {
+                    raw_text
+                };
+                let params: Vec<Kind> = od
+                    .operands
+                    .iter()
+                    .map(|o| Kind::of_scalar(ctx, module.value(o.value).ty))
+                    .collect::<Result<_, _>>()?;
+                let rets: Vec<Kind> = if packed_struct {
+                    let rty = module.value(od.results[0].0).ty;
+                    let Some(Type::Struct { fields, .. }) = ctx.get_type(rty.base()).cloned() else {
+                        unreachable!()
+                    };
+                    fields
+                        .iter()
+                        .map(|f| Kind::of_scalar(ctx, f.ty))
+                        .collect::<Result<_, _>>()?
+                } else {
+                    od.results
+                        .iter()
+                        .map(|(r, _)| Kind::of_scalar(ctx, module.value(*r).ty))
+                        .collect::<Result<_, _>>()?
+                };
+                let spec = AsmSpec {
+                    arch: host_arch,
+                    text,
+                    constraints,
+                    side_effects,
+                    params,
+                    rets,
+                };
+                let address = compiler.compile(&spec)?;
+                let thunk = Arc::new(Thunk {
+                    address,
+                    params: spec.params,
+                    rets: spec.rets,
+                });
+                self.inner.asm_thunks.insert(key, thunk.clone());
+                thunk
+            }
+        };
+        if args.len() != thunk.params.len() {
+            return Err(format!(
+                "llvm.inline_asm takes {} inputs, got {}",
+                thunk.params.len(),
+                args.len()
+            ));
+        }
+        let mut scratch = Vec::new();
+        let mut raw: Vec<RawValue> = thunk
+            .params
+            .iter()
+            .zip(args)
+            .map(|(kind, value)| boxed::to_raw(*kind, value, &mut scratch))
+            .collect::<Result<_, _>>()?;
+        let mut slots = vec![RawValue::default(); thunk.rets.len()];
+        let mut rooms: Vec<Vec<u8>> = Vec::new();
+        for (slot, kind) in slots.iter_mut().zip(&thunk.rets) {
+            if let Kind::Vector { elem, lanes } = kind {
+                let mut room = vec![0u8; Scalar::bytes(*elem) * *lanes as usize];
+                slot.lo = room.as_mut_ptr() as u64;
+                rooms.push(room);
+            }
+        }
+        // SAFETY: the function was compiled from this op as a boxed entry with these slots
+        unsafe {
+            let entry: boxed::BoxedFn = std::mem::transmute(thunk.address);
+            entry(raw.as_mut_ptr(), slots.as_mut_ptr());
+        }
+        let _keep = (&scratch, &rooms);
+        let out: Vec<Value> = thunk
+            .rets
+            .iter()
+            .zip(&slots)
+            // SAFETY: the function wrote a value of each kind to its slot
+            .map(|(kind, slot)| unsafe { boxed::from_raw(*kind, *slot) })
+            .collect();
+        if packed_struct {
+            Ok(vec![Value::Struct(Arc::new(out))])
+        } else {
+            Ok(out)
+        }
+    }
 }

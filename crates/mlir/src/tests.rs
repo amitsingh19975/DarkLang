@@ -163,6 +163,16 @@ mod aarch64 {
     }
 
     #[test]
+    fn the_vm_runs_llvm_inline_asm_through_asm_jit() {
+        use dark_lang_dil::vm::Value;
+        let (vm, _) = vm_with_asm(
+            "func.func @add_asm(%a: i64, %b: i64) -> i64 {\n %r = \"llvm.inline_asm\"(%a, %b) {asm_string = \"add $0, $1, $2\", constraints = \"=r,r,r\", has_side_effects} : (i64, i64) -> i64\n func.return %r : i64\n}",
+        );
+        assert_eq!(vm.call("add_asm", &[Value::Int(30), Value::Int(12)]), Ok(Value::Int(42)));
+        assert_eq!(vm.call("add_asm", &[Value::Int(-5), Value::Int(3)]), Ok(Value::Int(-2)));
+    }
+
+    #[test]
     fn the_vm_runs_labels_branches_and_a_loop_in_a_block() {
         use dark_lang_dil::vm::Value;
         let (vm, _) = vm_with_asm(
