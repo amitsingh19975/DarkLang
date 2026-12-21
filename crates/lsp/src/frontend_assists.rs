@@ -4,17 +4,21 @@
 use std::collections::HashSet;
 
 use dark_lang_frontend::check::side::Resolution;
-use dark_lang_frontend::syntax::NodeKind as K;
+use dark_lang_frontend::ids::EntityId;
+use dark_lang_frontend::syntax::{NodeId, NodeKind as K};
+use dark_lang_frontend::types::{header::Header, ty::Type};
 use dark_lang_frontend::units::entity::EntityKind;
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, DiagnosticSeverity, DiagnosticTag, NumberOrString,
     Range, TextEdit, WorkspaceEdit,
 };
 
-use crate::frontend_doc::DkAnalysis;
+use crate::frontend_doc::{DkAnalysis, node_span};
 
 /// Body of a generated match arm.
 const ARM_BODY: &str = "panic(\"not yet handled\")";
+/// Body of a generated trait method.
+const METHOD_BODY: &str = "panic(\"not yet implemented\")";
 
 impl DkAnalysis {
     pub(crate) fn quickfix(
@@ -36,25 +40,271 @@ impl DkAnalysis {
         })
     }
 
-    /// "Add missing match arms" / "Add wildcard arm" for a non-exhaustive `match` diagnostic.
+    /// "Implement missing members of `Trait`" for an `extend T: Trait { ... }` block under `range`.
+    pub(crate) fn trait_member_actions(&self, range: Range) -> Vec<CodeActionOrCommand> {
+        let session = &self.frontend.session;
+        let Some((tree, tokens)) = self.tree_tokens_pub() else { return Vec::new() };
+        let req_start = self.line_index.offset(&self.text, range.start);
+        let req_end = self.line_index.offset(&self.text, range.end);
+        let overlaps = |a: Range, b: Range| !(a.end < b.start || b.end < a.start);
+
+        // Find the innermost `extend ...` entity in this file overlapping `range`.
+        let mut best: Option<(EntityId, usize, usize)> = None;
+        for raw in 0..session.entities.len() {
+            let eid = EntityId::new(raw as i32);
+            let ent = *session.entities.get(eid);
+            if ent.file != self.file || ent.kind != EntityKind::Extension {
+                continue;
+            }
+            let sp = node_span(tokens, tree, ent.node);
+            if sp.is_empty() || sp.end() < req_start || req_end < sp.start() {
+                continue;
+            }
+            if best.is_none_or(|(_, bs, be)| (sp.end() - sp.start()) < (be - bs)) {
+                best = Some((eid, sp.start(), sp.end()));
+            }
+        }
+        let Some((ext, ext_start, _)) = best else { return Vec::new() };
+        let Some(Header::Extension { traits, .. }) = session.entities.header(ext) else { return Vec::new() };
+        if traits.is_empty() {
+            return Vec::new();
+        }
+        let Some((open, close)) = self.brace_block_after(ext_start) else { return Vec::new() };
+
+        let written: Vec<_> = (0..session.entities.len())
+            .map(|i| session.entities.get(EntityId::new(i as i32)))
+            .filter(|e| e.owner == Some(ext))
+            .filter_map(|e| e.name)
+            .collect();
+
+        let (close_line_start, close_indent, member_indent, own_line) = self.block_indent(open, close);
+        let mut missing: Vec<(String, String)> = Vec::new();
+        let mut trait_names: Vec<String> = Vec::new();
+        for &of in traits {
+            let Type::Nominal { entity, .. } = session.types.get(of) else { continue };
+            let Some(Header::Trait(header)) = session.entities.header(*entity) else { continue };
+            let trait_name = session
+                .entities
+                .get(*entity)
+                .name
+                .map(|n| session.stores.identifiers().get(n).to_owned())
+                .unwrap_or_default();
+            let mut added_for_trait = false;
+            for requirement in &header.required {
+                let name = session.stores.identifiers().get(requirement.name).to_owned();
+                if written.contains(&requirement.name) || missing.iter().any(|(n, _)| *n == name) {
+                    continue;
+                }
+                let stub = dark_lang_frontend::types::traits::stub(session, requirement);
+                let body = match requirement.kind {
+                    dark_lang_frontend::types::traits::ReqKind::AssocType => {
+                        format!("{member_indent}{}", stub.replace("<a type>", "_"))
+                    }
+                    _ => format!(
+                        "{member_indent}{} {{\n{member_indent}    {METHOD_BODY}\n{member_indent}}}",
+                        stub.trim_end()
+                    ),
+                };
+                missing.push((name, body));
+                added_for_trait = true;
+            }
+            if added_for_trait && !trait_name.is_empty() && !trait_names.contains(&trait_name) {
+                trait_names.push(trait_name);
+            }
+        }
+        if missing.is_empty() {
+            return Vec::new();
+        }
+
+        let body_text = &self.text[open + 1..close];
+        let joined = missing.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n\n");
+        let edits = if own_line {
+            let prefix = if body_text.trim().is_empty() { "" } else { "\n" };
+            let p = self.line_index.position(&self.text, close_line_start);
+            vec![TextEdit { range: Range::new(p, p), new_text: format!("{prefix}{joined}\n") }]
+        } else if body_text.trim().is_empty() {
+            // Single-line empty `extend Foo: Bar {}`: expand cleanly across lines.
+            let r = Range::new(
+                self.line_index.position(&self.text, open + 1),
+                self.line_index.position(&self.text, close),
+            );
+            vec![TextEdit { range: r, new_text: format!("\n{joined}\n{close_indent}") }]
+        } else {
+            let p = self.line_index.position(&self.text, close);
+            vec![TextEdit { range: Range::new(p, p), new_text: format!("\n{joined}\n{close_indent}") }]
+        };
+
+        let diag = self.diagnostics.iter().find(|d| {
+            overlaps(d.range, range)
+                && d.code == Some(NumberOrString::String("E310".to_owned()))
+        });
+        let title = match trait_names.as_slice() {
+            [tr] if missing.len() == 1 => format!("Implement missing member `{}` of `{tr}`", missing[0].0),
+            [tr] => format!("Implement missing members of `{tr}`"),
+            _ => "Implement all missing trait members".to_owned(),
+        };
+        vec![self.quickfix(title, diag, edits, true)]
+    }
+
+    /// "Add missing match arms" / "Add wildcard arm" for a non-exhaustive `match` (both from `E284` diagnostics
+    /// and directly from the enclosing `match` CST node when the scrutinee's enum/bool type is known).
     pub(crate) fn match_arm_actions(&self, range: Range) -> Vec<CodeActionOrCommand> {
         let overlaps = |a: Range, b: Range| !(a.end < b.start || b.end < a.start);
         let mut out = Vec::new();
+        let mut seen_blocks: HashSet<(usize, usize)> = HashSet::new();
+
+        // 1. From any overlapping `E284` / "the match leaves out ..." diagnostic.
         for d in self.diagnostics.iter().filter(|d| overlaps(d.range, range)) {
-            let Some(list) = d.message.strip_prefix("the match leaves out ") else { continue };
-            let missing: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
-            if missing.is_empty() {
+            let Some(rest) = d.message.strip_prefix("the match leaves out ") else { continue };
+            // Strip any appended concise help suffix ` (...)` so backticks inside help text (e.g. `_`)
+            // are never mistaken for missing patterns.
+            let list = rest.split(" (").next().unwrap_or(rest);
+            let raw_missing: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
+            if raw_missing.is_empty() {
                 continue;
             }
             let from = self.line_index.offset(&self.text, d.range.start);
             let Some((open, close)) = self.brace_block_after(from) else { continue };
-            let arms: Vec<String> = missing.iter().map(|m| format!("{m} => {ARM_BODY},")).collect();
-            let title = if missing.len() > 1 { "Add missing match arms" } else { "Add missing match arm" };
+            if !seen_blocks.insert((open, close)) {
+                continue;
+            }
+            // Prefer payload-aware patterns from the scrutinee's enum header when available.
+            let patterns: Vec<String> = self
+                .missing_match_patterns_at(from, from)
+                .map(|(pats, _, _)| pats)
+                .filter(|pats| !pats.is_empty())
+                .unwrap_or_else(|| raw_missing.iter().map(|m| (*m).to_owned()).collect());
+            let arms: Vec<String> = patterns.iter().map(|m| format!("{m} => {ARM_BODY},")).collect();
+            let title = if patterns.len() > 1 { "Add missing match arms" } else { "Add missing match arm" };
             out.push(self.quickfix(title, Some(d), self.insert_arms(open, close, &arms), true));
             let wildcard = self.insert_arms(open, close, &[format!("_ => {ARM_BODY},")]);
             out.push(self.quickfix("Add wildcard arm `_ => …`", Some(d), wildcard, false));
         }
+
+        // 2. Directly from the enclosing `match` CST node (works even when the diagnostic was capped,
+        //    suppressed by another error on the same line, or the cursor is inside a match arm).
+        let req_start = self.line_index.offset(&self.text, range.start);
+        let req_end = self.line_index.offset(&self.text, range.end);
+        if let Some((patterns, open, close)) = self.missing_match_patterns_at(req_start, req_end)
+            && !patterns.is_empty()
+            && seen_blocks.insert((open, close))
+        {
+            let arms: Vec<String> = patterns.iter().map(|m| format!("{m} => {ARM_BODY},")).collect();
+            let title = if patterns.len() > 1 { "Add missing match arms" } else { "Add missing match arm" };
+            out.push(self.quickfix(title, None, self.insert_arms(open, close, &arms), true));
+            let wildcard = self.insert_arms(open, close, &[format!("_ => {ARM_BODY},")]);
+            out.push(self.quickfix("Add wildcard arm `_ => …`", None, wildcard, false));
+        }
+
         out
+    }
+
+    /// Computes uncovered patterns for the innermost `match` `K::Form` covering `[req_start, req_end]`,
+    /// returning `(missing_patterns, open_brace, close_brace)`.
+    fn missing_match_patterns_at(&self, req_start: usize, req_end: usize) -> Option<(Vec<String>, usize, usize)> {
+        let (tree, tokens) = self.tree_tokens_pub()?;
+        let session = &self.frontend.session;
+        let side = session.sides.get(&self.file)?;
+
+        // Find the innermost `match` form node covering `[req_start, req_end]`.
+        let mut best: Option<(NodeId, usize, usize)> = None;
+        for i in 0..tree.len() {
+            let n = NodeId::new(i as i32);
+            if tree.kind(n) != K::Form {
+                continue;
+            }
+            let sp = node_span(tokens, tree, n);
+            if sp.is_empty() || sp.end() < req_start || req_end < sp.start() {
+                continue;
+            }
+            if !self.text.get(sp.start()..sp.end()).is_some_and(|s| s.starts_with("match")) {
+                continue;
+            }
+            if best.is_none_or(|(_, bs, be)| (sp.end() - sp.start()) < (be - bs)) {
+                best = Some((n, sp.start(), sp.end()));
+            }
+        }
+        let (match_node, match_start, _) = best?;
+        let mut children = tree.nodes(match_node);
+        let subject = children.next()?;
+        let arms_node = children.next()?;
+        let subject_span = node_span(tokens, tree, subject);
+        let ty = side
+            .contains(subject)
+            .then(|| side.ty(subject))
+            .flatten()
+            .or_else(|| self.expr_type_ending_at(subject_span.end()))?;
+        let (open, close) = self.brace_block_after(subject_span.end().max(match_start))?;
+
+        // Collect covered patterns from unguarded arms.
+        let mut has_wild = false;
+        let mut covered_variants: HashSet<String> = HashSet::new();
+        let mut covered_bools = (false, false);
+        for arm in tree.nodes(arms_node) {
+            let mut ac = tree.nodes(arm);
+            let (Some(pat), Some(guard)) = (ac.next(), ac.next()) else { continue };
+            if tree.kind(guard) != K::None {
+                continue;
+            }
+            collect_pat_coverage(tree, tokens, pat, &mut has_wild, &mut covered_variants, &mut covered_bools);
+        }
+        if has_wild {
+            return None;
+        }
+
+        let missing = match session.types.get(ty) {
+            Type::Nominal { entity, .. } => {
+                let Header::Enum(h) = session.entities.header(*entity)? else { return None };
+                h.variants
+                    .iter()
+                    .filter_map(|v| {
+                        let name = session.stores.identifiers().get(v.name).to_owned();
+                        if covered_variants.contains(&name) {
+                            return None;
+                        }
+                        if v.payload.is_empty() {
+                            Some(format!(".{name}"))
+                        } else {
+                            let wilds = vec!["_"; v.payload.len()].join(", ");
+                            Some(format!(".{name}({wilds})"))
+                        }
+                    })
+                    .collect()
+            }
+            Type::Mask { lanes: 1, scalable: false } => {
+                let mut m = Vec::new();
+                if !covered_bools.0 {
+                    m.push("true".to_owned());
+                }
+                if !covered_bools.1 {
+                    m.push("false".to_owned());
+                }
+                m
+            }
+            _ => return None,
+        };
+        Some((missing, open, close))
+    }
+
+    /// Computes indentation geometry `(close_line_start, close_indent, inner_indent, close_on_own_line)`
+    /// for a `{ ... }` block spanning `(open, close)`.
+    fn block_indent(&self, open: usize, close: usize) -> (usize, String, String, bool) {
+        let text = &self.text;
+        let body = &text[open + 1..close];
+        let open_line_start = text[..open].rfind('\n').map_or(0, |i| i + 1);
+        let open_indent: String = text[open_line_start..open].chars().take_while(|c| c.is_whitespace()).collect();
+        let close_line_start = text[..close].rfind('\n').map_or(0, |i| i + 1);
+        let close_indent: String = text[close_line_start..close].chars().take_while(|c| c.is_whitespace()).collect();
+        let own_line = text[close_line_start..close].trim().is_empty();
+        let base_indent = if own_line { &close_indent } else { &open_indent };
+        let inner_indent = body
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| l.chars().take_while(|c| c.is_whitespace()).collect::<String>())
+            .filter(|ind| ind.len() > base_indent.len())
+            .unwrap_or_else(|| format!("{base_indent}    "));
+        (close_line_start, base_indent.clone(), inner_indent, own_line)
     }
 
     /// Byte offsets of the first `{` at or after `from` and its matching `}` (strings and comments skipped).
@@ -90,17 +340,7 @@ impl DkAnalysis {
     fn insert_arms(&self, open: usize, close: usize, arms: &[String]) -> Vec<TextEdit> {
         let text = &self.text;
         let body = &text[open + 1..close];
-        let close_line_start = text[..close].rfind('\n').map_or(0, |i| i + 1);
-        let close_indent: String = text[close_line_start..close].chars().take_while(|c| c.is_whitespace()).collect();
-        let own_line = text[close_line_start..close].trim().is_empty();
-        // Indentation of the last existing arm, else one level inside the brace.
-        let arm_indent = body
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .map(|l| l.chars().take_while(|c| c.is_whitespace()).collect::<String>())
-            .filter(|ind| ind.len() > close_indent.len())
-            .unwrap_or_else(|| format!("{close_indent}    "));
+        let (close_line_start, close_indent, arm_indent, own_line) = self.block_indent(open, close);
         let mut edits = Vec::new();
         // The previous last arm needs a trailing comma before ours.
         let trimmed = body.trim_end();
@@ -114,6 +354,14 @@ impl DkAnalysis {
             let p = self.line_index.position(text, close_line_start);
             let new_text: String = arms.iter().map(|a| format!("{arm_indent}{a}\n")).collect();
             edits.push(TextEdit { range: Range::new(p, p), new_text });
+        } else if trimmed.trim().is_empty() {
+            // Empty single-line `match x {}`: expand into a clean multi-line block.
+            let r = Range::new(
+                self.line_index.position(text, open + 1),
+                self.line_index.position(text, close),
+            );
+            let lines: String = arms.iter().map(|a| format!("{arm_indent}{a}\n")).collect();
+            edits.push(TextEdit { range: r, new_text: format!("\n{lines}{close_indent}") });
         } else {
             let p = self.line_index.position(text, close);
             edits.push(TextEdit { range: Range::new(p, p), new_text: format!(" {} ", arms.join(" ")) });
@@ -177,6 +425,67 @@ impl DkAnalysis {
                 Some(self.quickfix(format!("Prefix `{name}` with an underscore"), Some(d), vec![edit], true))
             })
             .collect()
+    }
+}
+
+/// Walks a match arm's pattern CST node to record wildcards, covered enum variant names, and booleans.
+fn collect_pat_coverage(
+    tree: &dark_lang_frontend::syntax::Tree,
+    tokens: &dark_lang_frontend::syntax::Tokens,
+    pat: NodeId,
+    has_wild: &mut bool,
+    variants: &mut HashSet<String>,
+    bools: &mut (bool, bool),
+) {
+    match tree.kind(pat) {
+        K::Wildcard | K::PatBind => {
+            *has_wild = true;
+        }
+        K::Paren => {
+            if let Some(inner) = tree.nodes(pat).next() {
+                collect_pat_coverage(tree, tokens, inner, has_wild, variants, bools);
+            }
+        }
+        K::PatOr => {
+            for alt in tree.nodes(pat) {
+                collect_pat_coverage(tree, tokens, alt, has_wild, variants, bools);
+            }
+        }
+        K::PatVariant => {
+            let mut nodes = tree.nodes(pat);
+            let Some(path) = nodes.next() else { return };
+            let name = match tree.kind(path) {
+                K::ImplicitMember => tree
+                    .tokens(path)
+                    .find(|&t| {
+                        matches!(
+                            tokens.get_kind(t),
+                            dark_lang_common::lexer::token::Tok::Identifier
+                                | dark_lang_common::lexer::token::Tok::RawIdentifier
+                        )
+                    })
+                    .map(|t| tokens.get_token_text(t).into_owned()),
+                K::Member => tree
+                    .nodes(path)
+                    .nth(1)
+                    .and_then(|n| tree.token(n))
+                    .map(|t| tokens.get_token_text(t).into_owned()),
+                _ => None,
+            };
+            if let Some(n) = name {
+                variants.insert(n);
+            }
+        }
+        K::Bool => {
+            if let Some(tok) = tree.token(pat) {
+                match tokens.get_token_text(tok).as_ref() {
+                    "true" => bools.0 = true,
+                    "false" => bools.1 = true,
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 

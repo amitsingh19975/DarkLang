@@ -215,6 +215,27 @@ fn is_control_word(w: &str) -> bool {
     matches!(w, "if" | "else" | "for" | "while" | "loop" | "match" | "and" | "or" | "not")
 }
 
+fn is_prim_or_simd_type(w: &str) -> bool {
+    let pos_digits = |s: &str| {
+        !s.is_empty() && s.as_bytes()[0] != b'0' && s.bytes().all(|b| b.is_ascii_digit())
+    };
+    if matches!(w, "bool" | "str" | "char" | "usize" | "isize" | "bf16" | "never") {
+        return true;
+    }
+    match w.as_bytes().first() {
+        Some(b'i' | b'u') if pos_digits(&w[1..]) => return true,
+        Some(b'f') if matches!(&w[1..], "16" | "32" | "64" | "128") => return true,
+        _ => {}
+    }
+    if let Some((elem, lanes)) = w.split_once('x')
+        && pos_digits(lanes)
+    {
+        return matches!(elem, "bool" | "f16" | "bf16" | "f32" | "f64" | "f128")
+            || (matches!(elem.as_bytes().first(), Some(b'i' | b'u')) && pos_digits(&elem[1..]));
+    }
+    false
+}
+
 fn child_is_type_slot(parent: K, node_idx: usize) -> bool {
     match parent {
         K::FnType
@@ -272,9 +293,10 @@ fn walk_node(
                     K::Bool | K::Mode => HighlightKind::Keyword,
                     _ if node_in_attr => HighlightKind::Attr,
                     K::Name => {
-                        if in_type {
+                        let text = tokens.get_token_text(tok);
+                        if in_type || is_prim_or_simd_type(text.as_ref()) {
                             HighlightKind::Type
-                        } else if is_control_word(tokens.get_token_text(tok).as_ref()) {
+                        } else if is_control_word(text.as_ref()) {
                             HighlightKind::Keyword
                         } else {
                             HighlightKind::Plain

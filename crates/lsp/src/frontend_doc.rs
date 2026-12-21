@@ -2642,8 +2642,60 @@ main :: fn() {
         // Comma after the previous last arm, then one arm per missing variant, indented like `.red`.
         assert_eq!(e[0].new_text, ",");
         assert!(e[1].new_text.contains("        .green => panic(") && e[1].new_text.contains("        .blue => panic("), "{e:?}");
+        assert!(!e[1].new_text.contains("_ =>"), "help text wildcard must not leak into missing arms: {e:?}");
         assert_eq!(e[1].range.start.line, 5);
         assert!(edits("Add wildcard arm")[1].new_text.contains("_ => panic("));
+
+        // Payload variants get `(_, ...)` wildcards, and cursor inside an arm still triggers the action.
+        let src_payload = "Shape :: enum { circle(f32), rect(f32, f32), empty }\n\narea :: fn(s: Shape) -> f32 {\n    return match s {\n        .empty => 0.0\n    }\n}\n";
+        let ap = analyze(src_payload);
+        let inside_arm = ap.line_index.position(src_payload, src_payload.find(".empty").unwrap());
+        let acts_p = ap.code_actions(lsp_types::Range::new(inside_arm, inside_arm));
+        let add_p = acts_p
+            .iter()
+            .find_map(|x| match x {
+                lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.starts_with("Add missing match arm") => {
+                    c.edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().cloned()
+                }
+                _ => None,
+            })
+            .expect("match action from inside arm");
+        let inserted: String = add_p.iter().map(|e| e.new_text.as_str()).collect();
+        assert!(inserted.contains(".circle(_) => panic(") && inserted.contains(".rect(_, _) => panic("), "{add_p:?}");
+    }
+
+    #[test]
+    fn trait_extend_offers_implement_missing_members_code_action() {
+        let src = "Greeter :: trait {\n    greet :: fn(in self) -> i32\n    tag :: fn(in self, n: i32) -> i32\n}\n\nPerson :: struct { id: i32 }\n\nextend Person: Greeter {\n}\n";
+        let a = analyze(src);
+        let pos = a.line_index.position(src, src.find("Greeter {").unwrap());
+        let acts = a.code_actions(lsp_types::Range::new(pos, pos));
+        let action = acts
+            .iter()
+            .find_map(|x| match x {
+                lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.contains("Implement missing") => Some(c),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected trait code action, got: {acts:?}"));
+        let edits = action.edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().unwrap();
+        let text: String = edits.iter().map(|e| e.new_text.as_str()).collect();
+        assert!(text.contains("greet :: fn(") && text.contains("tag :: fn("), "{text}");
+        assert!(text.contains("panic(\"not yet implemented\")"), "{text}");
+
+        // Single-line empty `extend Person: Greeter {}` expands cleanly across lines.
+        let src2 = "Greeter :: trait {\n    greet :: fn(in self) -> i32\n}\n\nPerson :: struct { id: i32 }\n\nextend Person: Greeter {}\n";
+        let a2 = analyze(src2);
+        let pos2 = a2.line_index.position(src2, src2.find("extend Person").unwrap());
+        let acts2 = a2.code_actions(lsp_types::Range::new(pos2, pos2));
+        let action2 = acts2
+            .iter()
+            .find_map(|x| match x {
+                lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.contains("Implement missing") => Some(c),
+                _ => None,
+            })
+            .expect("single-line trait code action");
+        let edits2 = action2.edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().unwrap();
+        assert!(edits2[0].new_text.contains("\n    greet :: fn("), "{edits2:?}");
     }
 
     #[test]

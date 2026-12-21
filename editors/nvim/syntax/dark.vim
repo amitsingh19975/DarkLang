@@ -8,9 +8,10 @@ syn case match
 syn keyword darkKeyword fn struct enum union trait extend use using return break continue defer
 syn keyword darkKeyword if else for while loop match in inout out move where unsafe some is within from rewrite
 syn keyword darkBoolean true false
-syn keyword darkType bool str char type usize isize
-syn match darkType "\<[iu]\%(8\|16\|32\|64\|128\)\>"
-syn match darkType "\<f\%(16\|32\|64\|128\)\>"
+syn keyword darkType bool str char type usize isize bf16 never
+syn match darkType "\<[iu]\d\+\%(x\d\+\)\?\>"
+syn match darkType "\<\%(bf16\|f\%(16\|32\|64\|128\)\)\%(x\d\+\)\?\>"
+syn match darkType "\<boolx\d\+\>"
 syn match darkConstType "\<[A-Z][A-Za-z0-9_]*\>"
 
 syn match darkAttribute "@[A-Za-z_][A-Za-z0-9_.]*"

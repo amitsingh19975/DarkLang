@@ -2384,6 +2384,7 @@ impl DkAnalysis {
         let overlaps = |a: Range, b: Range| !(a.end < b.start || b.end < a.start);
         let mut actions = self.expansion_code_actions(range);
         actions.extend(self.name_fix_actions(range));
+        actions.extend(self.trait_member_actions(range));
         actions.extend(self.match_arm_actions(range));
         actions.extend(self.unused_fix_actions(range));
         actions.extend(self.call_and_type_fix_actions(range));
@@ -2684,6 +2685,17 @@ fn entity_token(
 ) -> (u32, u32) {
     let d = if decl { MOD_DECLARATION } else { 0 };
     match session.entities.get(e).kind {
+        EntityKind::Function(dark_lang_frontend::units::entity::Flavour::Ident) if !decl => {
+            let returns_type = matches!(
+                session.entities.header(e),
+                Some(Header::Function(h)) if h.result == Some(session.types.type_type())
+            );
+            if returns_type {
+                (TT_TYPE, MOD_DEFAULT_LIBRARY)
+            } else {
+                (TT_FUNCTION, d)
+            }
+        }
         EntityKind::Function(_) | EntityKind::Operator => (TT_FUNCTION, d),
         EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => (TT_TYPE, d),
         EntityKind::Constant => {
@@ -2704,15 +2716,24 @@ fn entity_token(
 }
 
 fn is_primitive(w: &str) -> bool {
+    let pos_digits = |s: &str| {
+        !s.is_empty() && s.as_bytes()[0] != b'0' && s.bytes().all(|b| b.is_ascii_digit())
+    };
     if matches!(w, "bool" | "str" | "char" | "usize" | "isize" | "type" | "bf16" | "never") {
         return true;
     }
-    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
     match w.as_bytes().first() {
-        Some(b'i') | Some(b'u') => digits(&w[1..]),
-        Some(b'f') => matches!(&w[1..], "16" | "32" | "64" | "128"),
-        _ => false,
+        Some(b'i') | Some(b'u') if pos_digits(&w[1..]) => return true,
+        Some(b'f') if matches!(&w[1..], "16" | "32" | "64" | "128") => return true,
+        _ => {}
     }
+    if let Some((elem, lanes)) = w.split_once('x')
+        && pos_digits(lanes)
+    {
+        return matches!(elem, "bool" | "f16" | "bf16" | "f32" | "f64" | "f128")
+            || (matches!(elem.as_bytes().first(), Some(b'i' | b'u')) && pos_digits(&elem[1..]));
+    }
+    false
 }
 
 /// The string-text byte ranges of an interpolated string literal `text[start..end]`: everything except the
