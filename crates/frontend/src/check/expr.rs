@@ -76,7 +76,8 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Val::Char(self.tokens.get_char_literal(at)))
             }
-            K::Paren => self.value(self.tree.child(n, 0)),
+            K::Paren | K::Capture => self.value(self.tree.child(n, 0)),
+            K::Attributed => self.value(self.tree.child(n, 1)),
             K::Tuple if self.side.state(n) == NodeState::Soft => Ok(Val::Tuple(n)),
             K::Array if self.side.state(n) == NodeState::Soft => Ok(Val::Array(n)),
             K::Dict if self.side.state(n) == NodeState::Soft => Ok(Val::Dict(n)),
@@ -449,6 +450,15 @@ impl<'a> Checker<'a> {
                 .help("it can use literals, constants and `$` parameters; to use this value, make it a constant (`x :: 3`)")
                 .note(at, format!("`{name}` is declared here"));
             return self.problem(n, p);
+        }
+        if t.kind(decl) == K::Capture {
+            self.side.resolve(n, Resolution::Local(decl));
+            let loc_ty = match self.s.well_known.loc {
+                Some(loc_e) => self.s.entities.nominal_type(loc_e, &self.s.types),
+                None => self.s.types.error(),
+            };
+            self.side.set(n, NodeState::Done, Some(loc_ty));
+            return Ok(Val::Typed(loc_ty));
         }
         if t.kind(decl) == K::ParamSplice {
             self.side.resolve(n, Resolution::Local(decl));

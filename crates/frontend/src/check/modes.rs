@@ -2214,7 +2214,7 @@ impl<'a> Checker<'a> {
                     self.check_scoped_block_escape(n, inner);
                 }
             }
-            K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread => {
+            K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread | K::Capture => {
                 let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 for c in children {
                     self.mode_node(c, state, closures, linear);
@@ -6310,6 +6310,8 @@ impl<'a> LinearInstChecker<'a> {
                     self.walk(c, state, linear);
                 }
             }
+            K::Capture => self.walk(t.child(n, 0), state, linear),
+            K::Attributed => self.walk(t.child(n, 1), state, linear),
             K::Member => self.walk(t.child(n, 0), state, linear),
             K::Is | K::NotIs => self.walk(t.child(n, 0), state, linear),
             _ => {}

@@ -102,6 +102,14 @@ impl<'a> Checker<'a> {
                 other => other,
             };
         }
+        if t.kind(callee) == K::HashName
+            && t.tokens(callee).any(|tok| {
+                self.tokens.get_kind(tok) == crate::syntax::Tok::Identifier
+                    && self.s.stores.identifiers().get(self.tokens.get_identifier(tok)) == "known"
+            })
+        {
+            return self.check_hash_known(n, callee);
+        }
         if t.kind(callee) != K::Name {
             return self.value_call(n, callee);
         }
@@ -144,6 +152,76 @@ impl<'a> Checker<'a> {
             }
         };
         self.call_entity(n, callee, f)
+    }
+
+    /// Checks `#known(p)` (frontend-syntax.md section 19): compile-time `bool` that is `true`
+    /// when `p` is a baked `$$` parameter, a `$` comptime parameter, or a constant/literal, and
+    /// `false` for runtime parameters/locals (or unbaked `$$` parameters in the runtime version).
+    fn check_hash_known(&mut self, n: NodeId, callee: NodeId) -> Visit {
+        use crate::types::header::ParamKind;
+        let t = self.tree;
+        self.side.set(callee, NodeState::Skipped, None);
+        let args: SmallVec<[NodeId; 2]> = t.nodes(n).skip(1).collect();
+        if args.len() != 1 {
+            return self.report(n, Problem::Arguments("`#known` takes 1 argument".into()));
+        }
+        let bool_ty = match self.default_type(DefaultType::Bool) {
+            Ok(b) => b,
+            Err(v) => return v,
+        };
+        let mut arg = args[0];
+        while t.kind(arg) == K::Paren {
+            arg = t.child(arg, 0);
+        }
+        let decided: Option<bool> = match t.kind(arg) {
+            K::Int | K::Real | K::Bool | K::Char | K::Str | K::Unit => Some(true),
+            K::Name => {
+                let id = self.tokens.get_identifier(t.token(arg).expect("a name"));
+                if let Some(decl) = t.local(id, arg) {
+                    if matches!(t.kind(decl), K::Param | K::VariadicParam) {
+                        if let Some(index) = self.param_nodes.iter().position(|&p| p == decl)
+                            && let Some(p) = self.header.params.get(index)
+                        {
+                            match p.kind {
+                                ParamKind::Const => Some(true),
+                                ParamKind::Bake => Some(
+                                    self.instance
+                                        .as_ref()
+                                        .is_some_and(|inst| inst.const_binders.iter().any(|&(k, _)| k as usize == index)),
+                                ),
+                                ParamKind::Run | ParamKind::Pack => Some(false),
+                            }
+                        } else {
+                            Some(false)
+                        }
+                    } else if t.kind(decl) == K::Const {
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
+                } else {
+                    match self.lookup_module(id) {
+                        Lookup::Found(ids) => Some(ids.iter().any(|&e| {
+                            matches!(
+                                self.s.entities.get(e).kind,
+                                EntityKind::Constant
+                                    | EntityKind::Struct
+                                    | EntityKind::Enum
+                                    | EntityKind::Union
+                                    | EntityKind::Trait
+                            )
+                        })),
+                        Lookup::Wait(file) => return Visit::Wait(self.declared_key(file)),
+                        _ => Some(false),
+                    }
+                }
+            }
+            _ => Some(false),
+        };
+        if let Some(v) = decided {
+            self.side.set_known(n, v);
+        }
+        Visit::Done(bool_ty)
     }
 
     /// Whether `callee` is `m.tag`, `m.defaultValue` or `m.doc` of a compile-time `m`: a member of a reflected struct,

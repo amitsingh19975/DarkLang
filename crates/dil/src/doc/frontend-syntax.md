@@ -1574,9 +1574,9 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   Each distinct constant has one instance, cached by (function, value), and in the IR a baked call is a call of a value-parameter instance
   (`func.call @pow<3>`, `#gen.v`), so DIL or MLIR specializes it. Baking never changes meaning, so past a limit of instances per function
   (16, settable by the build program) further constants use the run-time version, and `--trace=meta` says so.
-  *Built so far:* the choice per argument and the run-time version. An argument counts as known when it is written with literals, constants,
-  `$` parameters and operators on them, or `#run`; a call, or a `$$` parameter passed on, goes at run time. The limit of instances and
-  `#known` below are not built.
+  *Built so far:* the choice per argument, the run-time version, and `#known(p)` below. An argument counts as known when it is written with
+  literals, constants, `$` parameters and operators on them, or `#run`; a call, or a `$$` parameter passed on, goes at run time. The per-function
+  instance limit is not enforced yet.
 - **`#known(p)`** is a compile-time `bool` inside a function with a `$$p` parameter: `true` in a baked instance (where `p` is a constant),
   `false` in the run-time version. It lets the body differ, not only fold:
   ```text

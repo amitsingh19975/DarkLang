@@ -1065,6 +1065,9 @@ impl<'a> Desugarer<'a> {
                     }
                 }
             },
+            K::Capture => self.expr(t.child(n, 0)),
+            K::Attributed => self.expr(t.child(n, 1)),
+            K::Directive => Ok(self.node(Kind::Unit, self.unit(), n)),
             K::Var | K::Const | K::Discard | K::Return | K::Yield | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
             kind => Err(self.not_yet(n, &format!("`{}`", kind.name()))),
         }
@@ -1086,6 +1089,9 @@ impl<'a> Desugarer<'a> {
         let ty = self.ty(n)?;
         match self.side.res(n) {
             Resolution::Local(decl) => {
+                if self.tree.kind(decl) == K::Capture {
+                    return Ok(self.loc_here(self.tree.child(decl, 0), ty));
+                }
                 if let Some(sl) = self.side.static_local(decl) {
                     Ok(self.node(Kind::Global(super::core::GlobalRef::Local { file: self.file, node: decl }), sl.ty, n))
                 } else if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
@@ -1397,6 +1403,27 @@ impl<'a> Desugarer<'a> {
     fn call(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let callee = t.child(n, 0);
+        // `#known(p)`: compile-time boolean decided per instance (true when baked/constant, false at runtime).
+        if t.kind(callee) == K::HashName
+            && t.tokens(callee).any(|tok| {
+                self.tokens.get_kind(tok) == Tok::Identifier
+                    && self.s.stores.identifiers().get(self.tokens.get_identifier(tok)) == "known"
+            })
+        {
+            let ty = self.ty(n)?;
+            let is_known = self.side.known(n).unwrap_or_else(|| {
+                t.nodes(n).nth(1).is_some_and(|mut arg| {
+                    while t.kind(arg) == K::Paren {
+                        arg = t.child(arg, 0);
+                    }
+                    match self.side.res(arg) {
+                        Resolution::Param(idx) => self.inst_consts.iter().any(|&(k, _)| k == idx),
+                        _ => matches!(t.kind(arg), K::Int | K::Real | K::Bool | K::Char | K::Str | K::Unit),
+                    }
+                })
+            });
+            return Ok(self.node(Kind::Bool(is_known), ty, n));
+        }
         // Partial-application call (`f(1, _)`, `f(_, a, ..)`, `f(a, .., b = 4)`, `obj.m(1, ..)`, `fn_val(1, ..)`).
         if self.expanding_curried == Some(n)
             && let Some(plan) = self.side.partial_call(n).cloned()

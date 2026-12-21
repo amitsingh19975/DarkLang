@@ -1671,7 +1671,9 @@ impl<'a> Desugarer<'a> {
             K::Paren | K::WithMode => return self.ty(self.tree.child(n, 0)),
             K::Name => match self.side.res(n) {
                 Resolution::Local(decl) => {
-                    if self.side.contains(decl) {
+                    if self.tree.kind(decl) == K::Capture {
+                        self.side.ty(n)
+                    } else if self.side.contains(decl) {
                         self.side.ty(decl).or_else(|| self.side.ty(n))
                     } else if let Some(l) = self.local_of.iter().rev().find_map(|&(_, d, l)| (d == decl).then_some(l)) {
                         Some(self.locals[l.0 as usize].ty)

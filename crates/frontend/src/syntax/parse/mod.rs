@@ -648,7 +648,7 @@ impl<'t> Parser<'t> {
                 self.b.set_data(id, NonZeroU32::new(scope + 1).expect("not zero"));
                 return;
             }
-            K::Var | K::Const | K::PatBind => 1,
+            K::Var | K::Const | K::PatBind | K::Capture => 1,
             K::Param | K::ParamSplice => 2,
             K::VariadicParam => 3,
             // `Point{ x }`: the field's name is bound

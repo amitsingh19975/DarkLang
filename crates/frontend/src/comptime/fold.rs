@@ -743,6 +743,9 @@ impl<'a> Folder<'a> {
                     self.fail(env, n, Problem::NeedsVm)
                 }
             }
+            K::Capture => self.fold(env, tree.child(n, 0)),
+            K::Attributed => self.fold(env, tree.child(n, 1)),
+            K::Directive => Ok(CtValue::Tuple(std::sync::Arc::from([]))),
             K::Call => self.call(env, n),
             K::FnType => self.fn_type(env, n, 0, 1, tree.is_thin_fn_type(n), tree.is_contextless_fn_type(n), tree.is_once_fn_type(n)),
             // A bodiless `fn(...) -> R` or `fn.thin(...) -> R` parsed in expression/argument position (e.g. `Option(fn.thin(Ptr(u8)) -> ())`).
@@ -2040,6 +2043,49 @@ impl<'a> Folder<'a> {
         let tree = self.tree(env.file);
         let callee_node = tree.child(n, 0);
         let args: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(1).collect();
+        if tree.kind(callee_node) == K::HashName
+            && tree.tokens(callee_node).any(|tok| {
+                let lex = self.s.sources.lexed(env.file);
+                lex.get_kind(tok) == Tok::Identifier
+                    && self.s.stores.identifiers().get(lex.get_identifier(tok)) == "known"
+            })
+        {
+            if args.len() != 1 {
+                return self.fail(env, n, Problem::NeedsVm);
+            }
+            let mut arg = args[0];
+            while tree.kind(arg) == K::Paren {
+                arg = tree.child(arg, 0);
+            }
+            if tree.kind(arg) == K::Name {
+                let (id, _) = self.ident(env.file, arg);
+                if let Some((_, val)) = env.vars.iter().rev().find(|&&(k, _)| k == id) {
+                    if let CtValue::Param { owner, index } = val {
+                        let is_bake = matches!(
+                            self.s.entities.header(*owner),
+                            Some(Header::Function(h))
+                                if h.params
+                                    .get(*index as usize)
+                                    .is_some_and(|p| p.kind == crate::types::header::ParamKind::Bake)
+                        );
+                        return Ok(CtValue::Bool(!is_bake));
+                    }
+                    return Ok(CtValue::Bool(true));
+                }
+            }
+            let saved_problems = self.problems.len();
+            let res = self.fold(env, arg);
+            return match res {
+                Ok(CtValue::Param { .. }) if self.generic => Err(Stop::Generic),
+                Ok(_) => Ok(CtValue::Bool(true)),
+                Err(Stop::Generic) => Err(Stop::Generic),
+                Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+                Err(_) => {
+                    self.problems.truncate(saved_problems);
+                    Ok(CtValue::Bool(false))
+                }
+            };
+        }
         if tree.kind(callee_node) == K::Member {
             let base_node = tree.child(callee_node, 0);
             let (method_name, _) = self.ident(env.file, tree.child(callee_node, 1));

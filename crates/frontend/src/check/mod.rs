@@ -1875,6 +1875,19 @@ impl<'a> Checker<'a> {
                 Ok(_) => Visit::Soft,
                 Err(v) => v,
             },
+            K::Capture => {
+                self.side.set(t.child(n, 1), NodeState::Skipped, None);
+                match self.value(t.child(n, 0)) {
+                    Ok(Val::Typed(ty)) => Visit::Done(ty),
+                    Ok(_) => Visit::Soft,
+                    Err(v) => v,
+                }
+            }
+            K::Attributed => {
+                self.side.set(t.child(n, 0), NodeState::Done, Some(self.unit()));
+                self.visit(t.child(n, 1))
+            }
+            K::Directive => Visit::Done(self.unit()),
             K::Attrs | K::Attr => Visit::Done(self.unit()),
             K::Var => self.var(n),
             K::Const => self.local_const(n),
@@ -2004,12 +2017,21 @@ impl<'a> Checker<'a> {
             K::HashName
                 if self.tree.tokens(n).any(|tok| {
                     self.tokens.get_kind(tok) == crate::syntax::Tok::Identifier
-                        && self.s.stores.identifiers().get(self.tokens.get_identifier(tok)) == "loc"
+                        && matches!(self.s.stores.identifiers().get(self.tokens.get_identifier(tok)), "loc" | "known")
                 }) =>
             {
-                match self.s.well_known.loc {
-                    Some(loc_e) => Visit::Done(self.s.entities.nominal_type(loc_e, &self.s.types)),
-                    None => Visit::Done(self.s.types.error()),
+                let is_loc = self.tree.tokens(n).any(|tok| {
+                    self.tokens.get_kind(tok) == crate::syntax::Tok::Identifier
+                        && self.s.stores.identifiers().get(self.tokens.get_identifier(tok)) == "loc"
+                });
+                if is_loc {
+                    match self.s.well_known.loc {
+                        Some(loc_e) => Visit::Done(self.s.entities.nominal_type(loc_e, &self.s.types)),
+                        None => Visit::Done(self.s.types.error()),
+                    }
+                } else {
+                    self.side.set(n, NodeState::Skipped, None);
+                    Visit::Done(self.unit())
                 }
             }
             K::Tuple => self.tuple(n),

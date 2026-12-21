@@ -46,7 +46,7 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 - [x] **Runtime `KeyPath` into `@repr(packed)` structs** (intentionally rejected by `check_keypath_not_packed` in `check/keypath.rs:678` because `KeyPath` represents a byte offset, while `@repr(packed)` fields live at bit offsets; compile-time `$kp` and direct `x[\Packed.f]` are supported)
 - [x] **`f128` in constant slices, `assert`, and `Dyn` ABI** (`crates/frontend/src/lower/constant.rs`, `crates/frontend/src/lower/expr.rs`, `crates/frontend/src/lower/dyn_.rs`)
 - [x] **`#run` inside `#code`** (`get_or_create_comptime` in `units/entity.rs` + `check/mod.rs:2411`, `desugar/expr.rs:713`) *(runtime `#code` is intentionally unsupported — `#code` is compile-time only)*
-- [ ] **Custom `fn.syntax` (`Builds::Itself`)**, `NodeKind::Capture` (`e#name`), `NodeKind::Directive`, `NodeKind::Attributed`, and `#known` (`K::HashName` only lowers `#loc` to dummy `0` at `crates/frontend/src/desugar/expr.rs:504`)
+- [x] **Custom `fn.syntax` (`Builds::Itself`)**, `NodeKind::Capture` (`e#name`), `NodeKind::Directive`, `NodeKind::Attributed`, and `#known(p)` (`check/code.rs`, `check/call.rs`, `check/mod.rs`, `comptime/fold.rs`, `desugar/expr.rs`, `desugar/mod.rs`, `syntax/parse/mod.rs`; `#loc` lowered via static location tables in `desugar/expr.rs:622`)
 
 ---
 

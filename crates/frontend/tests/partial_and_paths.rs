@@ -319,3 +319,121 @@ main :: fn() -> i64 {
     let val = run_program(src).expect("nested placeholder composition should run");
     assert_eq!(val, Value::Int(318));
 }
+
+#[test]
+fn custom_syntax_capture_known_attributed_and_directive_end_to_end() {
+    let capture = StringConsumer::new();
+    let mut fe = Frontend::new(capture.clone());
+    fe.allow_project_code();
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    fe.add_dir(
+        std_pkg,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")),
+    )
+    .expect("the std library");
+    let app = fe.add_package("app");
+    let _macros = fe.add_file(
+        app,
+        "macros.dk",
+        r#"
+use std.core.base
+
+// 1. Custom `fn.syntax` (`Builds::Itself` returning `#code { ... }`)
+unless :: fn.syntax(unless, cond: .expr, body: .block) -> stmt {
+    #code {
+        if !(#insert(cond)) {
+            #insert(body)
+        }
+    }
+}
+"#,
+    );
+    let src = r#"
+use std.core.base
+use.syntax .macros
+
+// 2. `#known(p)` on a `$$` bake parameter
+scale :: fn(x: i64, $$k: i64) -> i64 {
+    #if #known(k) {
+        return x * k + 100
+    } else {
+        return x * k + 1
+    }
+}
+
+main :: fn() -> i64 {
+    // 1. Custom `fn.syntax`
+    acc: i64 = 0
+    unless false {
+        acc = acc + 10
+    }
+    unless true {
+        acc = acc + 999
+    }
+
+    // 2. `#known(p)`: baked constant vs runtime local
+    a := scale(5, 3)         // 5*3 + 100 = 115
+    rt: i64 = 3
+    b := scale(5, rt)        // 5*3 + 1 = 16
+    c: i64 = if #known(42) && !#known(rt) { 1 } else { 0 }
+
+    // 3. `e#name` (`NodeKind::Capture`): evaluates to `e` and binds `name: Loc`
+    price: i64 = 7
+    count: i64 = 6
+    total := price#p * count#cnt // 42
+    pLine := p.line().to(u32)
+    cLine := cnt.line().to(u32)
+    pCol := p.col().to(u32)
+    cCol := cnt.col().to(u32)
+    locOk: i64 = if pLine > 0u32 && pLine == cLine && cCol > pCol { 1 } else { 0 }
+
+    // 4. `NodeKind::Attributed`: attributed inline `fn(...)` expression
+    inc := @inline fn(x: i64) -> i64 = x + 1
+    d := inc(9) // 10
+
+    // 10 + 115 + 16 + 1 + 42 + 1 + 10 = 195
+    return acc + a + b + c + total + locOk + d
+}
+"#;
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(
+        matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done),
+        "import failed:\n{}",
+        capture.take()
+    );
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("main");
+    let mut prog = lower::lower(&mut fe, &[main]).unwrap_or_else(|e| {
+        let diags = capture.take();
+        panic!("{e}\ndiagnostics:\n{diags}")
+    });
+    let diags = capture.take();
+    assert!(diags.is_empty(), "diagnostics:\n{diags}");
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(
+        "verify-structure, verify-types, ownership, specialize, ownership-instances, verify-dialects",
+        &registry,
+    )
+    .expect("valid pipeline");
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    manager
+        .run(&prog.built.ctx, &mut prog.built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("DIL pipeline failed:\n{}", capture.take()));
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&prog.built).expect("vm add_built");
+    let val = vm.call(&prog.roots[0].1, &[]).expect("vm call");
+    assert_eq!(val, Value::Int(195));
+}

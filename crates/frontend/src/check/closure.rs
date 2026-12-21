@@ -1438,6 +1438,7 @@ impl<'a> Checker<'a> {
         loop {
             match self.tree.kind(c) {
                 K::MoveClosure => c = self.tree.child(c, 0),
+                K::Attributed => c = self.tree.child(c, 1),
                 K::Labeled => {
                     let inner = self.tree.child(c, 1);
                     if matches!(self.tree.kind(inner), K::Closure | K::MoveClosure | K::Fn) {
