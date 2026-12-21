@@ -519,9 +519,9 @@ triangulatePolygon :: fn(
     triangulatePolygon(lPts, 0usize, 6usize, &tris)
     assert(tris.len() == 12usize)
 
-    // Stroke expansion produces 1 quad per segment.
+    // Stroke expansion produces 1 quad per non-degenerate segment (4 cubics * 4 steps = 16 segments).
     sPts := Vec(f32x2).new()
     sContours := Vec(ContourRange).new()
     expandStroke(pts, contours, Stroke.new(4.0), &sPts, &sContours)
-    assert(sContours.len() == 17usize)
+    assert(sContours.len() == 16usize)
 }

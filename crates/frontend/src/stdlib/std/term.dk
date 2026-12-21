@@ -342,9 +342,70 @@ BoxOptions :: struct {
     titleStyle: Style = .{ bold = true },
     paddingX: usize = 1,
     minWidth: usize = 0,
+    /// Maximum total box width in terminal columns (`0` = auto-clamp to `caps.size.cols - indent`).
+    maxWidth: usize = 0,
+    /// Leading space indentation prepended to every line of the box.
+    indent: usize = 0,
 }
 
-/// Draws a bordered box around [`lines`] into [`w`], respecting [`caps`].
+/// Returns the byte offset in [`s`] corresponding to at most [`maxCols`] visible columns
+/// (never splitting inside a UTF-8 codepoint or ANSI CSI sequence).
+@private(file)
+sliceVisibleCols :: fn(s: str, maxCols: usize) -> usize {
+    bytes := s.asBytes()
+    n := bytes.len()
+    i: usize = 0
+    cols: usize = 0
+    while i < n {
+        b := bytes[i]
+        if b == 27u8 && i + 1 < n && bytes[i + 1] == 91u8 {
+            i += 2
+            while i < n {
+                c := bytes[i]
+                i += 1
+                if c >= 64u8 && c <= 126u8 {
+                    break
+                }
+            }
+            continue
+        }
+        if (b & 0xC0u8) != 0x80u8 {
+            if cols >= maxCols {
+                return i
+            }
+            cols += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+/// Writes one padded row inside a box (`│  <text>  │\n`).
+@private(file)
+writeBoxRow :: fn(
+    w: inout Dyn(Writer),
+    ch: BoxChars,
+    opts: BoxOptions,
+    caps: Capabilities,
+    innerWidth: usize,
+    text: str,
+) {
+    if opts.indent > 0 {
+        writeRepeat(&w, " ", opts.indent)
+    }
+    lw := visibleWidth(text)
+    writeStyled(&w, ch.vertical, opts.borderStyle, caps.color)
+    writeRepeat(&w, " ", opts.paddingX)
+    w.writeStr(text)
+    if innerWidth > lw {
+        writeRepeat(&w, " ", innerWidth - lw)
+    }
+    writeRepeat(&w, " ", opts.paddingX)
+    writeStyled(&w, ch.vertical, opts.borderStyle, caps.color)
+    w.writeStr("\n")
+}
+
+/// Draws a bordered box around [`lines`] into [`w`], wrapping long lines to fit [`caps.size.cols`].
 drawBox :: fn(
     w: inout Dyn(Writer),
     lines: []str,
@@ -365,19 +426,45 @@ drawBox :: fn(
             innerWidth = tw
         }
     }
+
+    termCols := caps.size.cols.to(usize)
+    availCols := if opts.maxWidth > 0 {
+        opts.maxWidth
+    } else if termCols > opts.indent {
+        termCols - opts.indent
+    } else {
+        0usize
+    }
+    chrome := opts.paddingX * 2 + 2
+    if availCols > chrome {
+        maxInner := availCols - chrome
+        if innerWidth > maxInner {
+            innerWidth = maxInner
+        }
+    }
     totalInner := innerWidth + opts.paddingX * 2
 
     // Top border (with optional embedded title)
+    if opts.indent > 0 {
+        writeRepeat(&w, " ", opts.indent)
+    }
     opts.borderStyle.writeOpen(&w, caps.color)
     w.writeStr(ch.topLeft)
     if opts.title is .some(t) {
+        maxTitle := if totalInner > 3 { totalInner - 3 } else { 0usize }
+        titleText := if visibleWidth(t) > maxTitle && maxTitle > 0 {
+            endByte := sliceVisibleCols(t, maxTitle)
+            t.slice(0usize, endByte)
+        } else {
+            t
+        }
         w.writeStr(ch.horizontal)
         w.writeStr(" ")
         opts.borderStyle.writeReset(&w, caps.color)
-        writeStyled(&w, t, opts.titleStyle, caps.color)
+        writeStyled(&w, titleText, opts.titleStyle, caps.color)
         opts.borderStyle.writeOpen(&w, caps.color)
         w.writeStr(" ")
-        used := visibleWidth(t) + 3
+        used := visibleWidth(titleText) + 3
         if totalInner > used {
             writeRepeat(&w, ch.horizontal, totalInner - used)
         }
@@ -388,22 +475,45 @@ drawBox :: fn(
     opts.borderStyle.writeReset(&w, caps.color)
     w.writeStr("\n")
 
-    // Content lines
+    // Content lines (word-wrapped when wider than `innerWidth`)
     for i in 0..lines.len() {
         line := lines[i]
-        lw := visibleWidth(line)
-        writeStyled(&w, ch.vertical, opts.borderStyle, caps.color)
-        writeRepeat(&w, " ", opts.paddingX)
-        w.writeStr(line)
-        if innerWidth > lw {
-            writeRepeat(&w, " ", innerWidth - lw)
+        if innerWidth == 0 || visibleWidth(line) <= innerWidth {
+            writeBoxRow(&w, ch, opts, caps, innerWidth, line)
+            continue
         }
-        writeRepeat(&w, " ", opts.paddingX)
-        writeStyled(&w, ch.vertical, opts.borderStyle, caps.color)
-        w.writeStr("\n")
+        rem := line
+        while !rem.isEmpty() {
+            if visibleWidth(rem) <= innerWidth {
+                writeBoxRow(&w, ch, opts, caps, innerWidth, rem)
+                break
+            }
+            cut := sliceVisibleCols(rem, innerWidth)
+            if cut == 0 {
+                break
+            }
+            // Prefer breaking at the last ASCII space inside `rem[0..cut]`.
+            remBytes := rem.asBytes()
+            breakAt := cut
+            j := cut
+            while j > 0 {
+                j -= 1
+                if remBytes[j] == 32u8 {
+                    breakAt = j
+                    break
+                }
+            }
+            chunk := rem.slice(0usize, breakAt)
+            writeBoxRow(&w, ch, opts, caps, innerWidth, chunk)
+            nextStart := if breakAt < cut && remBytes[breakAt] == 32u8 { breakAt + 1 } else { breakAt }
+            rem = rem.slice(nextStart, remBytes.len())
+        }
     }
 
     // Bottom border
+    if opts.indent > 0 {
+        writeRepeat(&w, " ", opts.indent)
+    }
     opts.borderStyle.writeOpen(&w, caps.color)
     w.writeStr(ch.bottomLeft)
     writeRepeat(&w, ch.horizontal, totalInner)

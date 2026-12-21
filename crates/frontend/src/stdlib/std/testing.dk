@@ -455,6 +455,7 @@ printFailureCard :: fn(
             titleStyle = .{ fg = .red, bold = true },
             paddingX = 2,
             minWidth = cardWidth,
+            indent = 2,
         },
         caps,
     )
