@@ -207,6 +207,14 @@ pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, 
 /// the generic functions nothing reaches.
 pub const VM_LOWER: &str = "semantics-facts, erase-generics, lower-gen, flatten-symbols, lower-control-vm, tco-annotated, lower-packed, check-ranges, simplify-cfg, mem2reg, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
 
+/// Fast VM lowering pipeline for compiler-emitted comptime IR: skips the three trailing
+/// verifier passes in release builds while keeping full verification in debug builds.
+#[cfg(not(debug_assertions))]
+pub const VM_LOWER_COMPTIME: &str = "semantics-facts, erase-generics, lower-gen, flatten-symbols, lower-control-vm, tco-annotated, lower-packed, check-ranges, simplify-cfg, mem2reg, lower-vm, convert-memref-types, strip-ownership, symbol-dce";
+
+#[cfg(debug_assertions)]
+pub const VM_LOWER_COMPTIME: &str = VM_LOWER;
+
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
 /// a type parameter does not touch, target selection, constant folding). Nothing is specialized.

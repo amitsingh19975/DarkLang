@@ -59,7 +59,7 @@ use crate::{
             module::Module,
         },
         pass::{PassManager, PassRegistry, Pipeline},
-        passes::{VM_CHECKS, VM_CHECKS_OPTIMIZED, VM_LOWER, register_standard},
+        passes::{VM_CHECKS, VM_CHECKS_OPTIMIZED, VM_LOWER, VM_LOWER_COMPTIME, register_standard},
     },
 };
 
@@ -1577,7 +1577,7 @@ impl Vm {
         if self.inner.heap.checking() {
             run_passes(&built.ctx, &mut built.module, "check-indices")?;
         }
-        lower(&built.ctx, &mut built.module)?;
+        run_passes(&built.ctx, &mut built.module, VM_LOWER_COMPTIME)?;
         Ok(())
     }
 

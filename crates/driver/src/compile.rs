@@ -1227,24 +1227,27 @@ pub(crate) fn compile_artifact_in_process(
     {
         dark_lang_clang_import::add_default_search_dir(parent);
     }
+    let mut app_files = Vec::new();
     let program = fe.add_file(app, file_name, text.clone());
-    files.push(program);
+    app_files.push(program);
     if !sources_rel.is_empty() {
         let sdir = root.join(sources_rel);
         for (rel, content) in package_files(&sdir, Some(&src_path))
             .map_err(|e| format!("can't read package in {}: {e}", sdir.display()))?
         {
-            files.push(fe.add_file(app, &rel, content));
+            app_files.push(fe.add_file(app, &rel, content));
         }
     }
-    add_extra_sources(&mut fe, app, root, cfg, &mut files)?;
+    add_extra_sources(&mut fe, app, root, cfg, &mut app_files)?;
     let mut dep_artifacts = load_resolved_deps(&mut fe, &resolved_deps, &mut files)?;
     dep_artifacts.links.extend(std_artifacts.links);
     apply_effective_preludes(&mut fe, cfg, &std_artifacts.preludes, &dep_artifacts.preludes);
     compile_syntax_files_blocking(&mut fe)?;
 
     emit_phase(event_tx, 0, file_name);
-    let keys: Vec<_> = files
+    // Demand-driven import: only import the application's own files; the scheduler pulls in
+    // only the `std` and dependency modules transitively referenced by `app_files` and preludes.
+    let keys: Vec<_> = app_files
         .iter()
         .map(|&f| fe.key(UnitId::File(f), FileStage::Imported))
         .collect();
@@ -1536,22 +1539,23 @@ pub(crate) fn compile_test_binary_in_process(
     {
         dark_lang_clang_import::add_default_search_dir(parent);
     }
+    let mut app_files = Vec::new();
     let program = scan_fe.add_file(app, file_name, source_text.clone());
-    files.push(program);
+    app_files.push(program);
     if !sources_rel.is_empty() {
         let sdir = root.join(sources_rel);
         for (rel, content) in package_files(&sdir, Some(&src_path))
             .map_err(|e| format!("can't read package in {}: {e}", sdir.display()))?
         {
-            files.push(scan_fe.add_file(app, &rel, content));
+            app_files.push(scan_fe.add_file(app, &rel, content));
         }
     }
-    add_extra_sources(&mut scan_fe, app, root, cfg, &mut files)?;
+    add_extra_sources(&mut scan_fe, app, root, cfg, &mut app_files)?;
     let scan_deps = load_resolved_deps(&mut scan_fe, &resolved_deps, &mut files)?;
     apply_effective_preludes(&mut scan_fe, cfg, &scan_std.preludes, &scan_deps.preludes);
     compile_syntax_files_blocking(&mut scan_fe)?;
 
-    let keys: Vec<_> = files
+    let keys: Vec<_> = app_files
         .iter()
         .map(|&f| scan_fe.key(UnitId::File(f), FileStage::Imported))
         .collect();

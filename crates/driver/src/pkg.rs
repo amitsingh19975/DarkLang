@@ -603,19 +603,28 @@ pub(crate) fn run_pkg_setup(
     };
     fe.set_build_config(build_cfg);
     let std_pkg = fe.add_package("std");
-    fe.set_workspace(Workspace::std(std_pkg));
-    let mut files = fe
+    let std_files = fe
         .add_dir(std_pkg, &Path::new(lib_dir).join("std"))
         .map_err(|e| format!("can't read stdlib in {lib_dir}: {e}"))?;
+    let mut ws = Workspace::std(std_pkg);
+    let syntax_fid = std_files.iter().copied().find(|&fid| {
+        fe.session.sources.get(fid).text.id().replace('\\', "/") == "core/syntax.dk"
+    });
+    if let Some(sf) = syntax_fid {
+        ws.syntax_files.push((sf, true));
+    }
+    fe.set_workspace(ws);
     let app = fe.add_package("pkg_setup");
     let prog_file = fe.add_file(app, "pkg.dk", text);
-    files.push(prog_file);
 
-    let keys: Vec<_> = files
-        .iter()
-        .map(|&f| fe.key(UnitId::File(f), FileStage::Imported))
-        .collect();
-    if let Outcome::Stuck(report) = fe.run(&keys) {
+    if let Some(sf) = syntax_fid {
+        let gkey = fe.key(UnitId::File(sf), FileStage::Grammar);
+        if let Outcome::Stuck(report) = fe.run(&[gkey]) {
+            return Err(format!("`{pkg_name}` pkg.dk std syntax failed: {report:?}"));
+        }
+    }
+    let prog_import = fe.key(UnitId::File(prog_file), FileStage::Imported);
+    if let Outcome::Stuck(report) = fe.run(&[prog_import]) {
         return Err(format!("`{pkg_name}` pkg.dk setup is stuck: {report:?}"));
     }
     fe.check_type_decls(&[prog_file]);
@@ -982,19 +991,28 @@ pub(crate) fn compile_plugin_script(
     let mut fe = Frontend::new(consumer);
     fe.set_build_config(dark_lang_frontend::workspace::BuildConfig::default());
     let std_pkg = fe.add_package("std");
-    fe.set_workspace(Workspace::std(std_pkg));
-    let mut files = fe
+    let std_files = fe
         .add_dir(std_pkg, &Path::new(lib_dir).join("std"))
         .map_err(|e| format!("can't read stdlib in {lib_dir}: {e}"))?;
+    let mut ws = Workspace::std(std_pkg);
+    let syntax_fid = std_files.iter().copied().find(|&fid| {
+        fe.session.sources.get(fid).text.id().replace('\\', "/") == "core/syntax.dk"
+    });
+    if let Some(sf) = syntax_fid {
+        ws.syntax_files.push((sf, true));
+    }
+    fe.set_workspace(ws);
     let app = fe.add_package("pkg_plugin");
     let prog_file = fe.add_file(app, "plugin.dk", text);
-    files.push(prog_file);
 
-    let import_keys: Vec<_> = files
-        .iter()
-        .map(|&f| fe.key(UnitId::File(f), FileStage::Imported))
-        .collect();
-    if let Outcome::Stuck(report) = fe.run(&import_keys) {
+    if let Some(sf) = syntax_fid {
+        let gkey = fe.key(UnitId::File(sf), FileStage::Grammar);
+        if let Outcome::Stuck(report) = fe.run(&[gkey]) {
+            return Err(format!("{label} std syntax failed: {report:?}"));
+        }
+    }
+    let prog_import = fe.key(UnitId::File(prog_file), FileStage::Imported);
+    if let Outcome::Stuck(report) = fe.run(&[prog_import]) {
         return Err(format!("{label} is stuck: {report:?}"));
     }
     fe.check_type_decls(&[prog_file]);

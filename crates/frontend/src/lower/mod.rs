@@ -439,8 +439,32 @@ impl LowerSession {
                 // what waits behind the one that stopped the queue: asked for now, so that one wave builds them all
                 while let Some(id) = lw.queue.pop_front() {
                     let body = body_of(s, stages, &lw.instances[id].0);
-                    if let Err(Some(k)) = stages.check_stage(UnitId::Entity(body), EntityStage::Desugared) {
-                        push_unique(&mut missing, [k]);
+                    match stages.check_stage(UnitId::Entity(body), EntityStage::Desugared) {
+                        Err(Some(k)) => push_unique(&mut missing, [k]),
+                        Ok(()) => {
+                            if let Some(Ok(core)) = s.cores.get(&body) {
+                                for node in &core.nodes {
+                                    if let crate::desugar::core::Kind::Call { f, .. } = node.kind {
+                                        let is_plain_fn = match s.entities.get(f).kind {
+                                            EntityKind::Instance => true,
+                                            EntityKind::Function(_) => matches!(
+                                                s.entities.header(f),
+                                                Some(Header::Function(h))
+                                                    if !h.has_generic_params && h.extern_.is_none()
+                                            ),
+                                            _ => false,
+                                        };
+                                        if is_plain_fn
+                                            && let Err(Some(k)) = stages
+                                                .check_stage(UnitId::Entity(f), EntityStage::Desugared)
+                                        {
+                                            push_unique(&mut missing, [k]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(None) => {}
                     }
                     self.deferred.push_back(id);
                 }
