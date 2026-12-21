@@ -282,11 +282,16 @@ impl<'a> Folder<'a> {
             Lookup::Found(ids) => ids,
             Lookup::Wait(_) | Lookup::Missing | Lookup::Ambiguous(_) => return Ok(None),
         };
+        let want_flavour = if operand_vals.len() == 1 {
+            Flavour::Prefix
+        } else {
+            Flavour::Op
+        };
         let mut local_cands: SmallVec<[EntityId; 4]> = SmallVec::new();
         let mut core_cands: SmallVec<[EntityId; 8]> = SmallVec::new();
         for cand in candidates {
             let ent = self.s.entities.get(cand);
-            if ent.kind != EntityKind::Function(Flavour::Op) {
+            if ent.kind != EntityKind::Function(want_flavour) {
                 continue;
             }
             if self.s.workspace.core == Some(self.s.sources.get(ent.file).package) {
@@ -583,8 +588,13 @@ impl<'a> Folder<'a> {
         }
         let lhs_node = tree.child(n, 0);
         let rhs_node = tree.child(n, 1);
-        // `a ?? b`: the payload of `some` or `ok`, else `b` (or a diverging escape block in `x :: expr`).
+        // `a ?? b`: route non-core, env-free runtime coalesce directly to the DIL VM;
+        // keep `fold_coalesce` for `core` bootstrap and compile-time macro/escape blocks.
         if op_id == self.s.common.coalesce {
+            let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
+            if !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape {
+                return self.fail(env, n, Problem::NeedsVm);
+            }
             return self.fold_coalesce(env, n, lhs_node, rhs_node);
         }
         let is_eq = op_id == self.s.common.eq_eq || op_id == self.s.common.not_eq;

@@ -3963,6 +3963,26 @@ impl<'a> Folder<'a> {
         if is_ir_body {
             return self.fail(env, n, Problem::NeedsVm);
         }
+        // For non-`core`, non-`Code`, non-type-level, runtime-typed functions with an imperative
+        // block body, route to the DIL VM rather than falling back to the AST block interpreter.
+        if block_body.is_some()
+            && !h.is_code_fn()
+            && !self.generic
+            && env.vars.is_empty()
+            && vm_ret_ty.is_some_and(|rt| {
+                rt != self.s.types.type_type() && self.is_vm_runtime_type(rt).unwrap_or(false)
+            })
+            && param_tys.iter().all(|pt| {
+                pt.is_some_and(|t| {
+                    t != self.s.types.type_type() && self.is_vm_runtime_type(t).unwrap_or(false)
+                })
+            })
+        {
+            let in_core = self.s.workspace.core == Some(self.s.sources.get(fn_entity.file).package);
+            if !in_core {
+                return self.fail(env, n, Problem::NeedsVm);
+            }
+        }
         let prev_diags = self.emitted_diags.len();
         self.depth += 1;
         let result = if let Some(body) = h.body {

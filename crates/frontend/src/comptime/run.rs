@@ -1016,8 +1016,12 @@ impl<'a> Reader<'a> {
                         } else {
                             match (self.s.entities.get(entity).kind, self.s.entities.header(entity)) {
                                 (EntityKind::Struct, Some(Header::Record(h))) => {
+                                    let resolved_fields = self
+                                        .s
+                                        .resolve_record_fields_cached(self.stages, entity, &args, h)
+                                        .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
                                     let fields: smallvec::SmallVec<[_; 4]> =
-                                        h.fields.iter().filter(|f| !f.compile_time).collect();
+                                        resolved_fields.iter().filter(|f| !f.compile_time).collect();
                                     if h.repr.contains(&self.s.common.transparent) {
                                         let [only] = fields.as_slice() else {
                                             return Err(cant("transparent with other than one field"));
@@ -1497,8 +1501,12 @@ impl<'a> Reader<'a> {
                 }
                 match (self.s.entities.get(entity).kind, self.s.entities.header(entity)) {
                     (EntityKind::Struct, Some(Header::Record(h))) => {
+                        let resolved_fields = self
+                            .s
+                            .resolve_record_fields_cached(self.stages, entity, &args, h)
+                            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
                         let fields: smallvec::SmallVec<[_; 4]> =
-                            h.fields.iter().filter(|f| !f.compile_time).collect();
+                            resolved_fields.iter().filter(|f| !f.compile_time).collect();
                         if h.repr.contains(&self.s.common.transparent) {
                             let [only] = fields.as_slice() else {
                                 return Err("transparent struct with other than one field".into());
@@ -2638,8 +2646,12 @@ impl<'a> Writer<'a> {
                         } else {
                             match (self.s.entities.get(entity).kind, self.s.entities.header(entity)) {
                                 (EntityKind::Struct, Some(Header::Record(h))) => {
+                                    let resolved_fields = self
+                                        .s
+                                        .resolve_record_fields_cached(self.stages, entity, &args, h)
+                                        .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
                                     let fields: smallvec::SmallVec<[_; 4]> =
-                                        h.fields.iter().filter(|f| !f.compile_time).collect();
+                                        resolved_fields.iter().filter(|f| !f.compile_time).collect();
                                     if h.repr.contains(&self.s.common.transparent) {
                                         let [only] = fields.as_slice() else {
                                             return Err(cant("transparent struct without exactly one field"));

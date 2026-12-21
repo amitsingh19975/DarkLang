@@ -329,8 +329,12 @@ impl<'a> FnCx<'a> {
                         Ok(Some(b.const_int(ir, *code)))
                     }
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
+                        let resolved = self
+                            .s
+                            .resolve_record_fields_cached(self.stages, entity, &args, h)
+                            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
                         let mut fields = SmallVec::<[(dark_lang_common::value_store::IdentifierId, TypeId, Value); 4]>::new();
-                        for f in h.fields.iter().filter(|f| !f.compile_time) {
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
                             let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
                             let val = match values.iter().find(|(name, _)| *name == f.name) {
                                 Some((_, fv)) => self.field(lw, b, n, fty, fv)?,
@@ -804,7 +808,11 @@ impl<'a> FnCx<'a> {
                         return Ok(());
                     }
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
-                        let rfields: SmallVec<[_; 4]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                        let resolved = self
+                            .s
+                            .resolve_record_fields_cached(self.stages, entity, &args, h)
+                            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+                        let rfields: SmallVec<[_; 4]> = resolved.iter().filter(|f| !f.compile_time).collect();
                         if self.transparent(h) {
                             let non_zst: SmallVec<[_; 2]> = rfields
                                 .iter()
