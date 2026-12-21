@@ -277,7 +277,7 @@ impl RiscV64Backend {
         self.emit((funct6 << 26) | (1 << 25) | (vs2 << 20) | (vs1 << 15) | (funct3 << 12) | (vd << 7) | 0x57);
     }
 
-    fn emit_epilogue(&mut self) {
+    fn emit_restore_frame(&mut self) {
         self.ld(RA, SP, 0);
         self.ld(S0, SP, 8);
         self.ld(S1, SP, 16);
@@ -287,6 +287,10 @@ impl RiscV64Backend {
             self.ld(reg, SP, 40 + (i as i32) * 8);
         }
         self.addi(SP, SP, Self::FRAME_BYTES as i32);
+    }
+
+    fn emit_epilogue(&mut self) {
+        self.emit_restore_frame();
         self.i_type(0, RA, 0, ZERO, 0x67); // ret (jalr x0, ra, 0)
     }
 
@@ -1032,6 +1036,45 @@ impl MacroAsm for RiscV64Backend {
         if let Some(rslot) = ret_slot {
             self.write_slot(rslot, A0);
         }
+        Some(())
+    }
+
+    fn tail_call_native(
+        &mut self,
+        callee_slots: usize,
+        target_addr: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+    ) -> Option<()> {
+        const STAGE: [u32; 6] = [T0, T1, T2, 28, 29, 30]; // t0..t5
+        if arg_slots.len() > STAGE.len() {
+            return None;
+        }
+        let callee_bytes = i32::try_from(callee_slots * 8).ok()?;
+        self.li(T0, callee_bytes as i64);
+        self.r_type(0, T0, S0, 0, T1, 0x33); // t1 = s0 + callee_bytes
+        self.b_cond_bail(Cond::Ugt, T1, S1);
+        for (k, &arg) in arg_slots.iter().enumerate() {
+            let r = self.read_slot(arg, STAGE[k]);
+            if r != STAGE[k] {
+                self.mv(STAGE[k], r);
+            }
+        }
+        for (k, &param) in param_slots.iter().enumerate().take(arg_slots.len()) {
+            let off = (param as i32) * 8;
+            if off < 2048 {
+                self.sd(STAGE[k], S0, off);
+            } else {
+                return None;
+            }
+        }
+        self.mv(A0, S0);
+        self.mv(A1, S1);
+        self.mv(A2, S2);
+        self.mv(A3, S3);
+        self.li(T6, target_addr as i64);
+        self.emit_restore_frame();
+        self.i_type(0, T6, 0, ZERO, 0x67); // jr t6
         Some(())
     }
 

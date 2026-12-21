@@ -235,6 +235,16 @@ pub trait MacroAsm: Sized {
         ret_slot: Option<u16>,
     ) -> Option<()>;
 
+    /// Native sibling tail-call jump to another JIT-compiled [`JitEntry`] at `target_addr`,
+    /// reusing the current `regs` frame in-place with O(1) native stack usage.
+    fn tail_call_native(
+        &mut self,
+        callee_slots: usize,
+        target_addr: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+    ) -> Option<()>;
+
     /// Constant-size stack allocation via `alloc_fn(bytes) -> ptr`.
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize);
 

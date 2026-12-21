@@ -2112,4 +2112,18 @@ main :: fn() -> i64 {
 "#;
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
+
+    // `@tailcall(must)` outside tail position must produce a clear compile-time error.
+    let bad = r#"
+addOne :: fn(x: i64) -> i64 = x + 1
+bad :: fn(x: i64) -> i64 {
+    return 1 + @tailcall(must) addOne(x)
+}
+main :: fn() -> i64 = bad(1)
+"#;
+    let err = run_main(bad).unwrap_err();
+    assert!(
+        err.contains("tail position"),
+        "expected non-tail `@tailcall(must)` diagnostic, got:\n{err}"
+    );
 }

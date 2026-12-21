@@ -326,14 +326,18 @@ impl X86_64Backend {
         self.bail_fixups.push(at);
     }
 
-    fn emit_epilogue(&mut self) {
-        // Stack has 6 pushed regs (48 bytes) + return addr (8 bytes) -> 16-byte aligned before calls.
+    fn emit_restore_frame(&mut self) {
         self.pop_r(R15);
         self.pop_r(R14);
         self.pop_r(R13);
         self.pop_r(R12);
         self.pop_r(RBX);
         self.pop_r(RBP);
+    }
+
+    fn emit_epilogue(&mut self) {
+        // Stack has 6 pushed regs (48 bytes) + return addr (8 bytes) -> 16-byte aligned before calls.
+        self.emit_restore_frame();
         self.code.push(0xC3); // ret
     }
 
@@ -1028,6 +1032,45 @@ impl MacroAsm for X86_64Backend {
         if let Some(rslot) = ret_slot {
             self.write_slot(rslot, RAX);
         }
+        Some(())
+    }
+
+    fn tail_call_native(
+        &mut self,
+        callee_slots: usize,
+        target_addr: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+    ) -> Option<()> {
+        const STAGE: [u8; 6] = [RAX, RCX, RDX, RSI, R8, R9];
+        if arg_slots.len() > STAGE.len() {
+            return None;
+        }
+        let callee_bytes = i32::try_from(callee_slots * 8).ok()?;
+        self.mov_rr(RDX, RBX);
+        self.rex_w(0, RDX);
+        self.code.push(0x81);
+        self.modrm(3, 0, RDX);
+        self.emit_i32(callee_bytes);
+        self.cmp_rr(RDX, R12);
+        self.jcc_bail(Cond::Ugt);
+        for (k, &arg) in arg_slots.iter().enumerate() {
+            self.ldr_slot(STAGE[k], arg);
+        }
+        for (k, &param) in param_slots.iter().enumerate().take(arg_slots.len()) {
+            let off = (param as i32) * 8;
+            self.rex_w(STAGE[k], RBX);
+            self.code.push(0x89);
+            self.modrm(2, STAGE[k], RBX);
+            self.emit_i32(off);
+        }
+        self.mov_rr(RDI, RBX);
+        self.mov_rr(RSI, R12);
+        self.mov_rr(RDX, R13);
+        self.mov_rr(RCX, R14);
+        self.mov_ri64(RAX, target_addr as u64);
+        self.emit_restore_frame();
+        self.code.extend_from_slice(&[0xFF, 0xE0]); // jmp rax
         Some(())
     }
 

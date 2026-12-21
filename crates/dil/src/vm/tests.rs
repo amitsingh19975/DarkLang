@@ -4686,3 +4686,25 @@ fn bytecode_jit_cross_function_calls() {
     assert_eq!(out_core, Ok(Value::Float(900_000.0)));
     println!("cross_fn_call(200_000): run_core={dt_core:?}, bc+jit={dt_jit:?}");
 }
+
+#[test]
+fn bytecode_jit_native_tail_call_chain() {
+    let src = "func.func @leaf(%x: i64, %y: i64) -> i64 {\n\
+        %s = arith.addi %x, %y : i64\n\
+        func.return %s : i64\n\
+    }\n\
+    func.func @mid(%a: i64, %b: i64) -> i64 {\n\
+        %one = arith.constant 1 : i64\n\
+        %a1 = arith.addi %a, %one : i64\n\
+        %r = func.call @leaf(%b, %a1) : (i64, i64) -> i64\n\
+        func.return %r : i64\n\
+    }\n\
+    func.func @top(%a: i64, %b: i64) -> i64 {\n\
+        %r = func.call @mid(%a, %b) : (i64, i64) -> i64\n\
+        func.return %r : i64\n\
+    }";
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    assert!(vm.runs_on_bytecode("top"));
+    assert_eq!(vm.call("top", &[Value::Int(20), Value::Int(21)]), Ok(Value::Int(42)));
+}

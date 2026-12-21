@@ -480,6 +480,12 @@ fn checked_report<'e>(
             }
             b
         }
+        Problem::MustTailPosition(what) => {
+            attach(
+                emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::BadArguments::diag(what)),
+                diag_msg!(found(what)),
+            )
+        }
         Problem::DeferEscape(what) => {
             let mut b = attach(
                 emitter.error(at, DeferEscape::diag(what)),

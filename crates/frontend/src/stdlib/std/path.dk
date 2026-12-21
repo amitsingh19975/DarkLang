@@ -18,6 +18,7 @@ fs :: use .os.fs
 use std.core.cmp.{ PartialEq }
 use std.core.fmt.{ Writer, Format, Display }
 use std.core.str.{ str }
+use std.core.test.{ test }
 use std.core.dyn.{ Dyn }
 use std.core.view.{ View }
 use std.core.iter.{ Iterator }
@@ -606,4 +607,20 @@ extend str: View(Path) {
 extend String: View(Path) {
     @inline(.always)
     asView :: fn(in self) -> Path = Path.new(self.view())
+}
+
+// =================================================================================================
+// MARK: Tests
+// =================================================================================================
+
+#[test]
+`testing posix path parts, normalization, and equality` :: fn() {
+    p := PosixPath.new("src/core/main.dk")
+    assert(p.fileName() is .some(name) && name == "main.dk")
+    assert(p.extension() is .some(ext) && ext == "dk")
+    assert(p.stem() is .some(stem) && stem == "main")
+
+    norm := PosixPath.new("a//b/./c/../d.dk").normalized()
+    assert(norm.asStr() == "a/b/d.dk")
+    assert(PosixPath.new("a//b/.") == PosixPath.new("a/b"))
 }

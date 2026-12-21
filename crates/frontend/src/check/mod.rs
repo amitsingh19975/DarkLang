@@ -335,6 +335,7 @@ impl DefaultType {
 #[derive(Debug)]
 pub enum Problem {
     OutsideLoop(&'static str),
+    MustTailPosition(&'static str),
     DeferEscape(&'static str),
     UnknownLabel { name: String, suggestion: Option<String> },
     ContinueBlock(String),
@@ -1885,6 +1886,23 @@ impl<'a> Checker<'a> {
             }
             K::Attributed => {
                 self.side.set(t.child(n, 0), NodeState::Done, Some(self.unit()));
+                if self.has_must_tailcall_attr(t.child(n, 0)) {
+                    let inner = t.child(n, 1);
+                    if t.kind(inner) != K::Call {
+                        return self.report(
+                            n,
+                            Problem::MustTailPosition("`@tailcall(must)` can only be applied to a call expression")
+                                .help("place `@tailcall(must)` directly before a function call in return position, e.g. `return @tailcall(must) f(x)`"),
+                        );
+                    }
+                    if !self.is_in_tail_position(n) {
+                        return self.report(
+                            n,
+                            Problem::MustTailPosition("`@tailcall(must)` call must be in tail position")
+                                .help("return the call result directly (`return @tailcall(must) f(x)`) without wrapping it in another expression"),
+                        );
+                    }
+                }
                 self.visit(t.child(n, 1))
             }
             K::Directive => Visit::Done(self.unit()),
@@ -2942,5 +2960,90 @@ impl<'a> Checker<'a> {
 
     pub(super) fn unchecked_val<T>(&mut self, n: NodeId, what: &str) -> Result<T, Visit> {
         Err(self.unchecked(n, what))
+    }
+
+    fn has_must_tailcall_attr(&self, attrs: NodeId) -> bool {
+        use crate::syntax::Tok;
+        let t = self.tree;
+        let toks = self.tokens;
+        let c = &self.s.common;
+        let list: SmallVec<[NodeId; 2]> = if t.kind(attrs) == K::Attrs {
+            t.nodes(attrs).collect()
+        } else if t.kind(attrs) == K::Attr {
+            smallvec::smallvec![attrs]
+        } else {
+            return false;
+        };
+        for attr in list {
+            if t.kind(attr) != K::Attr {
+                continue;
+            }
+            let head = t.child(attr, 0);
+            let is_tc = t
+                .token(head)
+                .filter(|&tk| toks.get_kind(tk) == Tok::Identifier)
+                .is_some_and(|tk| toks.get_identifier(tk) == c.tailcall);
+            if !is_tc {
+                continue;
+            }
+            if let Some(arg) = t.nodes(attr).nth(1) {
+                let ident = match t.kind(arg) {
+                    K::Name => t
+                        .token(arg)
+                        .filter(|&tk| toks.get_kind(tk) == Tok::Identifier)
+                        .map(|tk| toks.get_identifier(tk)),
+                    K::ImplicitMember => t
+                        .tokens(arg)
+                        .find(|&tk| toks.get_kind(tk) == Tok::Identifier)
+                        .map(|tk| toks.get_identifier(tk)),
+                    _ => None,
+                };
+                if ident.is_some_and(|id| id == c.must || id == c.always) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn is_in_tail_position(&self, target: NodeId) -> bool {
+        let t = self.tree;
+        let root = self.s.entities.get(self.me).node;
+        let target_span = t.span(target);
+        // Walk from the enclosing function root down to `target` using span containment (O(depth)).
+        let mut chain: SmallVec<[NodeId; 16]> = SmallVec::new();
+        let mut cur = root;
+        while cur != target {
+            chain.push(cur);
+            let next = t.nodes(cur).find(|&ch| {
+                if ch == target {
+                    return true;
+                }
+                let sp = t.span(ch);
+                sp.start_index() <= target_span.start_index()
+                    && sp.end_index() >= target_span.end_index()
+            });
+            let Some(next) = next else {
+                return true;
+            };
+            cur = next;
+        }
+        // Walk back up the ancestor chain from immediate parent toward the function root.
+        let mut child = target;
+        for &p in chain.iter().rev() {
+            match t.kind(p) {
+                K::Paren => child = p,
+                K::Return | K::ExprBody | K::Fn => return true,
+                K::Block => {
+                    if t.nodes(p).last() != Some(child) {
+                        return false;
+                    }
+                    child = p;
+                }
+                K::Form => child = p,
+                _ => return false,
+            }
+        }
+        true
     }
 }

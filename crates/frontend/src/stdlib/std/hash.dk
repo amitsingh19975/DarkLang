@@ -24,6 +24,7 @@ use std.core.ptr.{ Ptr }
 use std.core.reflection
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
+use std.core.test.{ test }
 
 /// What a hash is built in. [`DefaultHasher`] is the one `Dict` uses.
 ///
@@ -261,4 +262,24 @@ hashOf :: fn(v: in $T) -> u64 where Hash(T) {
     h := DefaultHasher.new()
     v.hash(&h)
     return h.finish()
+}
+
+// =================================================================================================
+// MARK: Tests
+// =================================================================================================
+
+#[test]
+`testing hashOf determinism and separation` :: fn() {
+    assert(hashOf("dark-lang") == hashOf("dark-lang"))
+    assert(hashOf("dark-lang") != hashOf("dark-lang!"))
+    assert(hashOf(42i64) == hashOf(42i64))
+    assert(hashOf(42i64) != hashOf(43i64))
+    // Prefix-free byte hashing: ("ab", "c") != ("a", "bc")
+    h1 := DefaultHasher.new()
+    h1.write("ab".asBytes())
+    h1.write("c".asBytes())
+    h2 := DefaultHasher.new()
+    h2.write("a".asBytes())
+    h2.write("bc".asBytes())
+    assert(h1.finish() != h2.finish())
 }

@@ -1741,6 +1741,11 @@ pub(crate) const BUILTIN_DK_ATTRS: &[(&str, &str, &str)] = &[
         "```dark\n@inline         f :: fn(...) -> R   // inline hint (inlinehint)\n@inline(always) g :: fn(...) -> R   // force inlining (alwaysinline)\n@inline(never)  h :: fn(...) -> R   // forbid inlining (noinline)\n@inline(hint)   k :: fn(...) -> R   // explicit inline hint\n```\n\nControls DIL `inline`, MLIR tiering, and LLVM inlining (`inlinehint`, `alwaysinline`, `noinline`).",
     ),
     (
+        "tailcall",
+        "Tail-call optimization hint (`@tailcall` / `@tailcall(must)` / `@tailcall(always)` / `@tailcall(never)`)",
+        "```dark\n@tailcall       f :: fn(n: i64, acc: i64) -> i64 { ... } // enable TCO & LLVM `tail call`\n@tailcall(must) g :: fn(...) -> R { return @tailcall(must) h(...) } // LLVM `musttail call`\n@tailcall(never) k :: fn(...) -> R { ... }               // disable TCO (`notail`)\n```\n\nControls DIL `tco`/`tco-annotated` self-tail-recursion elimination, `func.call`/`func.call_indirect` tail marking, and LLVM `tail`/`musttail` call lowering.",
+    ),
+    (
         "inline(always)",
         "Force function inlining (`alwaysinline`)",
         "```dark\n@inline(always) f :: fn(...) -> R\n```\n\nForces inlining of this function in DIL, MLIR tiering, and LLVM regardless of cost heuristics (`alwaysinline`).",

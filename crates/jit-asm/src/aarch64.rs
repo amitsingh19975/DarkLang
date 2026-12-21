@@ -370,7 +370,7 @@ impl AArch64Backend {
         self.bail_fixups.push((at, FixupKind::Cbz(xt)));
     }
 
-    fn emit_epilogue(&mut self) {
+    fn emit_restore_frame(&mut self) {
         if self.has_fp_saved {
             self.emit(0x6D43_3FEE); // ldp d14, d15, [sp, #48]
             self.emit(0x6D42_37EC); // ldp d12, d13, [sp, #32]
@@ -384,6 +384,10 @@ impl AArch64Backend {
         self.emit(0xA942_5BF5); // ldp x21, x22, [sp, #32]
         self.emit(0xA941_53F3); // ldp x19, x20, [sp, #16]
         self.emit(0xA8C6_7BFD); // ldp x29, x30, [sp], #96
+    }
+
+    fn emit_epilogue(&mut self) {
+        self.emit_restore_frame();
         self.emit(0xD65F_03C0); // ret
     }
 
@@ -1114,6 +1118,41 @@ impl MacroAsm for AArch64Backend {
         if let Some(rslot) = ret_slot {
             self.write_slot(rslot, 0);
         }
+        Some(())
+    }
+
+    fn tail_call_native(
+        &mut self,
+        callee_slots: usize,
+        target_addr: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+    ) -> Option<()> {
+        if arg_slots.len() > 6 {
+            return None;
+        }
+        let callee_bytes = (callee_slots * 8) as i64;
+        self.add_imm(10, 19, callee_bytes);
+        self.cmp_reg(10, 20);
+        self.b_cond_bail(COND_HI);
+        // Stage args in x9..x14 first so overlapping param writes into [x19 + param*8] are safe.
+        for (k, &arg) in arg_slots.iter().enumerate() {
+            self.ldr_slot(9 + k as u32, arg);
+        }
+        for (k, &param) in param_slots.iter().enumerate().take(arg_slots.len()) {
+            if (param as u32) < 4096 {
+                self.emit(0xF900_0000 | ((param as u32) << 10) | (19 << 5) | (9 + k as u32));
+            } else {
+                return None;
+            }
+        }
+        self.mov_reg(0, 19);
+        self.mov_reg(1, 20);
+        self.mov_reg(2, 21);
+        self.mov_reg(3, 22);
+        self.mov_imm64(16, target_addr as u64);
+        self.emit_restore_frame();
+        self.emit(0xD61F_0200); // br x16
         Some(())
     }
 

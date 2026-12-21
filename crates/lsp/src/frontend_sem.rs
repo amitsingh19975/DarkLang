@@ -2468,6 +2468,12 @@ fn attr_arg_items(before: &str) -> Option<Vec<CompletionItem>> {
             ("never", CompletionItemKind::ENUM_MEMBER, "Forbid inlining (`noinline`)", "Prevent this function from ever being inlined."),
             ("hint", CompletionItemKind::ENUM_MEMBER, "Hint inlining (`inlinehint`)", "Prefer inlining this function when profitable."),
         ],
+        "tailcall" => &[
+            ("must", CompletionItemKind::ENUM_MEMBER, "Guaranteed tail call (`musttail`)", "Require LLVM `musttail` / O(1)-stack tail-call optimization."),
+            ("always", CompletionItemKind::ENUM_MEMBER, "Guaranteed tail call (`musttail`)", "Alias for `must`: require guaranteed tail-call optimization."),
+            ("hint", CompletionItemKind::ENUM_MEMBER, "Hint tail-call optimization (`tail`)", "Request tail-call optimization on eligible tail calls."),
+            ("never", CompletionItemKind::ENUM_MEMBER, "Disable tail-call optimization (`notail`)", "Prevent TCO and tail-call marking on this function or call."),
+        ],
         "repr" => &[
             ("c", CompletionItemKind::ENUM_MEMBER, "C ABI layout", "Fixed C field order, no field reordering, and no enum niche optimization."),
             ("packed", CompletionItemKind::ENUM_MEMBER, "Bit-packed layout", "Pack fields tightly into a bit-packed integer."),
