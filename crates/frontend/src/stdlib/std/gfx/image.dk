@@ -1,0 +1,265 @@
+//! CPU pixel [`Image`] buffers and [`ImageStore`] texture registry for [`DrawCmd.drawImage`].
+//!
+//! Supports `rgba8Srgb`, `bgra8Srgb`, `rgba16Float` (HDR), and `r8` masks with nearest and
+//! bilinear linear-light sampling returning [`PremulRgba`].
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+use std.gfx.color.{ Bgra8, Color, PixelFormat, PremulRgba, Rgba16F, Rgba8, Srgb }
+use std.gfx.display_list.{ ImageId }
+
+// MARK: Image
+
+/// Owned CPU-side pixel buffer with an explicit [`PixelFormat`].
+Image :: struct {
+    /// Width in pixels.
+    width: u32,
+    /// Height in pixels.
+    height: u32,
+    /// Pixel storage format.
+    format: PixelFormat,
+    /// Tightly packed pixel bytes (`width * height * bytesPerPixel`).
+    data: Vec(u8),
+}
+
+/// Returns the byte stride per pixel for [`format`].
+@inline
+bytesPerPixel :: fn(
+    /// Target pixel format.
+    format: PixelFormat,
+)
+/// Number of bytes per pixel (`1`, `4`, or `8`).
+-> usize = match format {
+    .r8 => 1usize,
+    .rgba8Srgb | .bgra8Srgb => 4usize,
+    .rgba16Float => 8usize,
+}
+
+extend Image {
+    /// Allocates a zero-initialized [`Image`] of `width × height` in [`format`].
+    new :: fn(
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+        /// Pixel storage format.
+        format: PixelFormat = .rgba8Srgb,
+    )
+    /// Zeroed [`Image`].
+    -> Self {
+        total := width.to(usize) * height.to(usize) * bytesPerPixel(format)
+        buf := Vec(u8).withCapacity(total)
+        for _ in 0usize..total {
+            buf.push(0u8)
+        }
+        return .{ width = width, height = height, format = format, data = buf }
+    }
+
+    /// Creates an `rgba8Srgb` [`Image`] filled with a solid [`color`].
+    solid :: fn(
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+        /// Fill color (encoded to sRGB).
+        color: Color,
+    )
+    /// Filled [`Image`].
+    -> Self {
+        px := color.toRgba8()
+        count := width.to(usize) * height.to(usize)
+        buf := Vec(u8).withCapacity(count * 4usize)
+        for _ in 0usize..count {
+            buf.push(px.r)
+            buf.push(px.g)
+            buf.push(px.b)
+            buf.push(px.a)
+        }
+        return .{ width = width, height = height, format = .rgba8Srgb, data = buf }
+    }
+
+    /// Returns the image dimensions as a floating-point [`Size`].
+    @inline size :: fn(in self) -> Size = Size.new(self.width.to(f32), self.height.to(f32))
+
+    /// Writes an [`Rgba8`] pixel at `(x, y)` into an `rgba8Srgb` image.
+    @inline setRgba8 :: fn(
+        inout self,
+        /// Horizontal pixel coordinate.
+        x: u32,
+        /// Vertical pixel coordinate.
+        y: u32,
+        /// Pixel value to write.
+        px: Rgba8,
+    ) {
+        if x >= self.width || y >= self.height || self.format != .rgba8Srgb {
+            return
+        }
+        off := (y.to(usize) * self.width.to(usize) + x.to(usize)) * 4usize
+        unsafe {
+            self.data.getUnchecked(off) = px.r
+            self.data.getUnchecked(off + 1usize) = px.g
+            self.data.getUnchecked(off + 2usize) = px.b
+            self.data.getUnchecked(off + 3usize) = px.a
+        }
+    }
+
+    /// Reads the pixel at clamped integer coordinates `(x, y)` as linear [`PremulRgba`].
+    loadLinear :: fn(
+        in self,
+        /// Horizontal pixel coordinate (clamped to `0..width`).
+        x: i32,
+        /// Vertical pixel coordinate (clamped to `0..height`).
+        y: i32,
+    )
+    /// Linear premultiplied texel.
+    -> PremulRgba {
+        if self.width == 0u32 || self.height == 0u32 {
+            return PremulRgba.zero()
+        }
+        cx := x.max(0).min(self.width.to(i32) - 1).to(usize)
+        cy := y.max(0).min(self.height.to(i32) - 1).to(usize)
+        idx := cy * self.width.to(usize) + cx
+
+        return match self.format {
+            .r8 => {
+                a := unsafe { self.data.getUnchecked(idx) }.to(f32) * (1.0 / 255.0)
+                Color.linear(1.0, 1.0, 1.0, a).toPremul()
+            },
+            .rgba8Srgb => {
+                off := idx * 4usize
+                r := unsafe { self.data.getUnchecked(off) }
+                g := unsafe { self.data.getUnchecked(off + 1usize) }
+                b := unsafe { self.data.getUnchecked(off + 2usize) }
+                a := unsafe { self.data.getUnchecked(off + 3usize) }
+                Srgb.fromU8(r, g, b, a).toLinear().toPremul()
+            },
+            .bgra8Srgb => {
+                off := idx * 4usize
+                b := unsafe { self.data.getUnchecked(off) }
+                g := unsafe { self.data.getUnchecked(off + 1usize) }
+                r := unsafe { self.data.getUnchecked(off + 2usize) }
+                a := unsafe { self.data.getUnchecked(off + 3usize) }
+                Srgb.fromU8(r, g, b, a).toLinear().toPremul()
+            },
+            .rgba16Float => {
+                // Read 4 little-endian f16 lanes via raw byte reinterpretation.
+                off := idx * 8usize
+                ptr := unsafe { self.data.asSlice().asPtr().add(off).cast(Rgba16F) }
+                lin := unsafe { ptr.read() }.toLinear()
+                Color.{ rgba = lin }.toPremul()
+            },
+        }
+    }
+
+    /// Nearest-neighbor sample at normalized UV coordinates `(u, v)` in `0..=1`.
+    @inline sampleNearest :: fn(
+        in self,
+        /// Normalized texture coordinates `(u, v)`.
+        uv: f32x2,
+    )
+    /// Linear premultiplied texel.
+    -> PremulRgba {
+        x := (uv.x * self.width.to(f32)).floor().to(i32)
+        y := (uv.y * self.height.to(f32)).floor().to(i32)
+        return self.loadLinear(x, y)
+    }
+
+    /// Bilinearly filtered sample in linear premultiplied space at normalized UV `(u, v)`.
+    sampleBilinear :: fn(
+        in self,
+        /// Normalized texture coordinates `(u, v)`.
+        uv: f32x2,
+    )
+    /// Linear premultiplied filtered texel.
+    -> PremulRgba {
+        fx := uv.x * self.width.to(f32) - 0.5
+        fy := uv.y * self.height.to(f32) - 0.5
+        x0 := fx.floor().to(i32)
+        y0 := fy.floor().to(i32)
+        tx := fx - x0.to(f32)
+        ty := fy - y0.to(f32)
+
+        c00 := self.loadLinear(x0, y0).rgba
+        c10 := self.loadLinear(x0 + 1, y0).rgba
+        c01 := self.loadLinear(x0, y0 + 1).rgba
+        c11 := self.loadLinear(x0 + 1, y0 + 1).rgba
+
+        top := c00.lerp(c10, tx)
+        bot := c01.lerp(c11, tx)
+        return .{ rgba = top.lerp(bot, ty) }
+    }
+}
+
+// MARK: ImageStore
+
+/// Flat image registry mapping [`ImageId`] handles to owned [`Image`] buffers.
+ImageStore :: struct {
+    /// Stored images indexed by `ImageId.raw`.
+    images: Vec(Image) = .new(),
+}
+
+extend ImageStore {
+    /// Creates an empty [`ImageStore`].
+    @inline new :: fn() -> Self = .{ images = .new() }
+
+    /// Registers [`image`] and returns its [`ImageId`].
+    add :: fn(
+        inout self,
+        /// Image to take ownership of.
+        image: move Image,
+    )
+    /// Handle referencing the registered image.
+    -> ImageId {
+        id := ImageId.{ raw = self.images.len().to(u32) }
+        self.images.push(move image)
+        return id
+    }
+
+    /// Returns the number of registered images.
+    @inline len :: fn(in self) -> usize = self.images.len()
+
+    /// Samples image [`id`] bilinearly at [`uv`], returning transparent if [`id`] is out of range.
+    sampleBilinear :: fn(
+        in self,
+        /// Handle returned by [`ImageStore.add`].
+        id: ImageId,
+        /// Normalized UV coordinates.
+        uv: f32x2,
+    )
+    /// Sampled linear premultiplied texel.
+    -> PremulRgba {
+        idx := id.raw.to(usize)
+        if idx >= self.images.len() {
+            return PremulRgba.zero()
+        }
+        return self.images[idx].sampleBilinear(uv)
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`image sampling and store registration` :: fn() {
+    img := Image.new(2u32, 2u32, .rgba8Srgb)
+    img.setRgba8(0u32, 0u32, Rgba8.new(255u8, 0u8, 0u8, 255u8))
+    img.setRgba8(1u32, 0u32, Rgba8.new(0u8, 255u8, 0u8, 255u8))
+    img.setRgba8(0u32, 1u32, Rgba8.new(0u8, 0u8, 255u8, 255u8))
+    img.setRgba8(1u32, 1u32, Rgba8.new(255u8, 255u8, 255u8, 255u8))
+
+    store := ImageStore.new()
+    id := store.add(move img)
+    assert(store.len() == 1usize)
+
+    // Center UV (0.5, 0.5) blends all four texels equally in linear space.
+    mid := store.sampleBilinear(id, f32x2.new(0.5, 0.5))
+    assert((mid.rgba.x - 0.5).abs() < 0.02)
+    assert((mid.rgba.y - 0.5).abs() < 0.02)
+    assert((mid.rgba.z - 0.5).abs() < 0.02)
+    assert((mid.rgba.w - 1.0).abs() < 0.001)
+}

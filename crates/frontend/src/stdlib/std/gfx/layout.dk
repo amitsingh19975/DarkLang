@@ -47,12 +47,37 @@ FlexDirection :: enum {
     column,
 }
 
+/// Multi-line wrapping mode for flex containers.
+FlexWrap :: enum {
+    /// Keep all children on a single line.
+    noWrap,
+    /// Wrap children onto additional lines when the main axis overflows.
+    wrap,
+}
+
 /// Cross-axis alignment for children within a flex container.
 Align :: enum {
     start,
     center,
     end,
     stretch,
+}
+
+/// Per-child override for the parent container's [`LayoutStyle.alignItems`].
+AlignSelf :: enum {
+    /// Inherit the parent's `alignItems`.
+    auto,
+    start,
+    center,
+    end,
+    stretch,
+}
+
+/// Content overflow behavior for a container.
+Overflow :: enum {
+    visible,
+    clip,
+    scroll,
 }
 
 /// Main-axis distribution of free space between flex children.
@@ -73,9 +98,12 @@ PositionMode :: enum {
 /// Layout properties for a single node.
 LayoutStyle :: struct {
     direction: FlexDirection = .column,
+    wrap: FlexWrap = .noWrap,
     alignItems: Align = .stretch,
+    alignSelf: AlignSelf = .auto,
     justifyContent: Justify = .start,
     position: PositionMode = .relative,
+    overflow: Overflow = .visible,
 
     width: Length = .auto,
     height: Length = .auto,
@@ -83,11 +111,18 @@ LayoutStyle :: struct {
     minHeight: f32 = 0,
     maxWidth: f32 = 0, // <= 0 means unbounded
     maxHeight: f32 = 0, // <= 0 means unbounded
+    /// Optional aspect ratio (`width / height`; `<= 0` means disabled).
+    aspectRatio: f32 = 0,
 
     padding: Insets = .zero(),
     margin: Insets = .zero(),
     inset: Insets = .zero(), // used when `position == .absolute`
+    /// Main-axis gap between sibling items.
     gap: f32 = 0,
+    /// Cross-axis gap between wrapped lines (defaults to `gap` when `<= 0`).
+    crossGap: f32 = 0,
+    /// Scroll offset subtracted from child positions when `overflow == .scroll`.
+    scrollOffset: f32x2 = [0.0, 0.0],
 
     flexGrow: f32 = 0,
     flexShrink: f32 = 1.0,
@@ -130,10 +165,12 @@ LayoutResult :: struct {
     rect: Rect = .zero(),
     /// Inner content-box rectangle (`rect.inset(style.padding)`).
     contentRect: Rect = .zero(),
+    /// Total extent of laid-out children inside `contentRect` (for scrollbars / clipping).
+    scrollSize: Size = .zero(),
 }
 
 extend LayoutResult {
-    zero :: fn() -> Self = .{ rect = Rect.zero(), contentRect = Rect.zero() }
+    @inline zero :: fn() -> Self = .{}
 }
 
 // MARK: Leaf Measurer Trait
@@ -161,6 +198,8 @@ NodeRecord :: struct {
     nextSibling: Option(NodeId),
     hasMeasure: bool,
     measuredSize: Size,
+    hasCachedMeasure: bool,
+    cachedAvail: Size,
 }
 
 /// Arena-like flat layout tree. Reuse across frames with [`LayoutTree.clear`] to avoid reallocations.
@@ -205,6 +244,8 @@ extend LayoutTree {
             nextSibling = .none,
             hasMeasure = hasMeasure,
             measuredSize = Size.zero(),
+            hasCachedMeasure = false,
+            cachedAvail = Size.zero(),
         })
 
         self.results.push(LayoutResult.zero())
@@ -230,6 +271,16 @@ extend LayoutTree {
 
     /// Returns the computed content-box [`Rect`] (after padding) for [`id`].
     @inline contentRectOf :: fn(in self, id: NodeId) -> Rect = self.results[id.index()].contentRect
+
+    /// Returns the computed scrollable content [`Size`] for [`id`].
+    @inline scrollSizeOf :: fn(in self, id: NodeId) -> Size = self.results[id.index()].scrollSize
+
+    /// Invalidates cached leaf measurements (call if external text/content changed while reusing the tree).
+    invalidateMeasurements :: fn(inout self) {
+        for i in 0usize..self.nodes.len() {
+            unsafe { self.nodes.getUnchecked(i).hasCachedMeasure = false }
+        }
+    }
 
     /// Runs the two-pass layout solver (intrinsic measure -> flex placement) rooted at [`root`].
     compute :: fn(inout self, root: NodeId, viewport: Rect, measurer: inout some Measurer) {
@@ -259,15 +310,32 @@ extend LayoutTree {
 
         if self.nodes[idx].firstChild is .none {
             if self.nodes[idx].hasMeasure {
-                m := measurer.measure(id, innerAvail)
-                contentW = m.w
-                contentH = m.h
+                if self.nodes[idx].hasCachedMeasure && self.nodes[idx].cachedAvail == innerAvail {
+                    m := self.nodes[idx].measuredSize
+                    contentW = (m.w - st.padding.horizontal()).max(0.0)
+                    contentH = (m.h - st.padding.vertical()).max(0.0)
+                } else {
+                    m := measurer.measure(id, innerAvail)
+                    contentW = m.w
+                    contentH = m.h
+                    self.nodes[idx].hasCachedMeasure = true
+                    self.nodes[idx].cachedAvail = innerAvail
+                }
             }
         } else {
             isRow := st.direction == .row
-            flowCount := 0usize
-            cur := self.nodes[idx].firstChild
+            wrap := st.wrap == .wrap
+            mainLimit := if isRow { innerAvail.w } else { innerAvail.h }
+            lineGap := if st.crossGap > 0.0 { st.crossGap } else { st.gap }
 
+            lineMain := 0.0f32
+            lineCross := 0.0f32
+            lineCount := 0usize
+            maxMain := 0.0f32
+            totalCross := 0.0f32
+            lines := 0usize
+
+            cur := self.nodes[idx].firstChild
             while cur is .some(c) {
                 ci := c.index()
                 cst := self.nodes[ci].style
@@ -275,36 +343,65 @@ extend LayoutTree {
                 if cst.position == .relative {
                     outerW := childSz.w + cst.margin.horizontal()
                     outerH := childSz.h + cst.margin.vertical()
-                    if isRow {
-                        contentW += outerW
-                        contentH = contentH.max(outerH)
+                    itemMain := if isRow { outerW } else { outerH }
+                    itemCross := if isRow { outerH } else { outerW }
+                    addGap := if lineCount > 0usize { st.gap } else { 0.0 }
+
+                    if wrap && lineCount > 0usize && lineMain + addGap + itemMain > mainLimit {
+                        maxMain = maxMain.max(lineMain)
+                        totalCross += lineCross + (if lines > 0usize { lineGap } else { 0.0 })
+                        lines += 1usize
+                        lineMain = itemMain
+                        lineCross = itemCross
+                        lineCount = 1usize
                     } else {
-                        contentW = contentW.max(outerW)
-                        contentH += outerH
+                        lineMain += addGap + itemMain
+                        lineCross = lineCross.max(itemCross)
+                        lineCount += 1usize
                     }
-                    flowCount += 1usize
                 }
                 cur = self.nodes[ci].nextSibling
             }
-
-            if flowCount > 1usize {
-                totalGap := st.gap * (flowCount - 1usize).to(f32)
-                if isRow {
-                    contentW += totalGap
-                } else {
-                    contentH += totalGap
-                }
+            if lineCount > 0usize {
+                maxMain = maxMain.max(lineMain)
+                totalCross += lineCross + (if lines > 0usize { lineGap } else { 0.0 })
+            }
+            if isRow {
+                contentW = maxMain
+                contentH = totalCross
+            } else {
+                contentW = totalCross
+                contentH = maxMain
             }
         }
 
-        rawW := st.width.resolve(available.w) ?? (contentW + st.padding.horizontal())
-        rawH := st.height.resolve(available.h) ?? (contentH + st.padding.vertical())
+        wOpt := st.width.resolve(available.w)
+        hOpt := st.height.resolve(available.h)
+        rawW := wOpt ?? (contentW + st.padding.horizontal())
+        rawH := hOpt ?? (contentH + st.padding.vertical())
+        if st.aspectRatio > 0.0 {
+            if wOpt is .some(_) && hOpt is .none {
+                rawH = rawW / st.aspectRatio
+            } else if hOpt is .some(_) && wOpt is .none {
+                rawW = rawH * st.aspectRatio
+            }
+        }
         finalSz := Size.new(
             clampSize(rawW, st.minWidth, st.maxWidth),
             clampSize(rawH, st.minHeight, st.maxHeight),
         )
         self.nodes[idx].measuredSize = finalSz
         return finalSz
+    }
+
+    @inline
+    @private(file)
+    resolveAlign :: fn(parentAlign: Align, selfAlign: AlignSelf) -> Align = match selfAlign {
+        .auto => parentAlign,
+        .start => .start,
+        .center => .center,
+        .end => .end,
+        .stretch => .stretch,
     }
 
     @private(file)
@@ -314,7 +411,7 @@ extend LayoutTree {
         content := bounds.inset(st.padding)
         if content.w < 0.0 { content.w = 0.0 }
         if content.h < 0.0 { content.h = 0.0 }
-        self.results[idx] = .{ rect = bounds, contentRect = content }
+        self.results[idx] = .{ rect = bounds, contentRect = content, scrollSize = Size.zero() }
 
         if self.nodes[idx].firstChild is .none {
             return
@@ -323,144 +420,184 @@ extend LayoutTree {
         isRow := st.direction == .row
         mainAvail := if isRow { content.w } else { content.h }
         crossAvail := if isRow { content.h } else { content.w }
+        scrollDx := if st.overflow == .scroll { st.scrollOffset.x } else { 0.0 }
+        scrollDy := if st.overflow == .scroll { st.scrollOffset.y } else { 0.0 }
 
-        // Gather flow metrics.
-        flowCount := 0usize
-        baseMain := 0.0f32
-        totalGrow := 0.0f32
-        totalShrink := 0.0f32
-
+        relChildren := Vec(NodeId).new()
         cur := self.nodes[idx].firstChild
         while cur is .some(c) {
             ci := c.index()
             cst := self.nodes[ci].style
-            if cst.position == .relative {
-                msz := self.nodes[ci].measuredSize
-                childMain := if isRow {
-                    (cst.width.resolve(content.w) ?? msz.w) + cst.margin.horizontal()
-                } else {
-                    (cst.height.resolve(content.h) ?? msz.h) + cst.margin.vertical()
-                }
-                baseMain += childMain
-                totalGrow += cst.flexGrow.max(0.0)
-                totalShrink += cst.flexShrink.max(0.0)
-                flowCount += 1usize
-            }
-            cur = self.nodes[ci].nextSibling
-        }
-
-        totalGap := if flowCount > 1usize { st.gap * (flowCount - 1usize).to(f32) } else { 0.0 }
-        freeSpace := mainAvail - baseMain - totalGap
-
-        // Justify-content offset and extra spacing when not growing.
-        cursorMain := 0.0f32
-        extraGap := 0.0f32
-        if freeSpace > 0.0 && totalGrow <= 0.0 {
-            match st.justifyContent {
-                .start => {},
-                .center => { cursorMain = freeSpace * 0.5 },
-                .end => { cursorMain = freeSpace },
-                .spaceBetween => {
-                    if flowCount > 1usize {
-                        extraGap = freeSpace / (flowCount - 1usize).to(f32)
-                    }
-                },
-                .spaceAround => {
-                    if flowCount > 0usize {
-                        step := freeSpace / flowCount.to(f32)
-                        cursorMain = step * 0.5
-                        extraGap = step
-                    }
-                },
-            }
-        }
-
-        // Place each child.
-        invGrow := if totalGrow > 0.0 { 1.0 / totalGrow } else { 0.0 }
-        invShrink := if totalShrink > 0.0 { 1.0 / totalShrink } else { 0.0 }
-        cur = self.nodes[idx].firstChild
-        while cur is .some(c) {
-            ci := c.index()
-            cst := self.nodes[ci].style
-            msz := self.nodes[ci].measuredSize
-
             if cst.position == .absolute {
+                msz := self.nodes[ci].measuredSize
                 aw := cst.width.resolve(content.w) ?? msz.w
                 ah := cst.height.resolve(content.h) ?? msz.h
                 aw = clampSize(aw, cst.minWidth, cst.maxWidth)
                 ah = clampSize(ah, cst.minHeight, cst.maxHeight)
-                ax := content.x + cst.inset.left
-                ay := content.y + cst.inset.top
+                ax := content.x + cst.inset.left - scrollDx
+                ay := content.y + cst.inset.top - scrollDy
                 self.placePass(c, Rect.new(ax, ay, aw, ah))
-                cur = self.nodes[ci].nextSibling
-                continue
-            }
-
-            // Main-axis sizing with grow/shrink.
-            ownMain := if isRow {
-                cst.width.resolve(content.w) ?? msz.w
             } else {
-                cst.height.resolve(content.h) ?? msz.h
+                relChildren.push(c)
             }
-            if freeSpace > 0.0 && totalGrow > 0.0 && cst.flexGrow > 0.0 {
-                ownMain += freeSpace * (cst.flexGrow * invGrow)
-            } else if freeSpace < 0.0 && totalShrink > 0.0 && cst.flexShrink > 0.0 {
-                ownMain += freeSpace * (cst.flexShrink * invShrink)
-            }
-            ownMain = if isRow {
-                clampSize(ownMain, cst.minWidth, cst.maxWidth)
-            } else {
-                clampSize(ownMain, cst.minHeight, cst.maxHeight)
-            }
-
-            // Cross-axis sizing & alignment.
-            crossMargin := if isRow { cst.margin.vertical() } else { cst.margin.horizontal() }
-            explicitCross := if isRow {
-                cst.height.resolve(content.h)
-            } else { cst.width.resolve(content.w) }
-            ownCross := match explicitCross {
-                .some(v) => v,
-                .none => if st.alignItems == .stretch {
-                    (crossAvail - crossMargin).max(0.0)
-                } else if isRow {
-                    msz.h
-                } else {
-                    msz.w
-                },
-            }
-            ownCross = if isRow {
-                clampSize(ownCross, cst.minHeight, cst.maxHeight)
-            } else {
-                clampSize(ownCross, cst.minWidth, cst.maxWidth)
-            }
-
-            crossOffset := match st.alignItems {
-                .start | .stretch => 0.0f32,
-                .center => ((crossAvail - crossMargin - ownCross).max(0.0)) * 0.5,
-                .end => (crossAvail - crossMargin - ownCross).max(0.0),
-            }
-
-            childRect := if isRow {
-                Rect.new(
-                    content.x + cursorMain + cst.margin.left,
-                    content.y + crossOffset + cst.margin.top,
-                    ownMain,
-                    ownCross,
-                )
-            } else {
-                Rect.new(
-                    content.x + crossOffset + cst.margin.left,
-                    content.y + cursorMain + cst.margin.top,
-                    ownCross,
-                    ownMain,
-                )
-            }
-
-            self.placePass(c, childRect)
-
-            mainMargin := if isRow { cst.margin.horizontal() } else { cst.margin.vertical() }
-            cursorMain += ownMain + mainMargin + st.gap + extraGap
             cur = self.nodes[ci].nextSibling
+        }
+
+        nRel := relChildren.len()
+        if nRel == 0usize {
+            return
+        }
+
+        wrap := st.wrap == .wrap
+        lineGap := if st.crossGap > 0.0 { st.crossGap } else { st.gap }
+        cursorCross := 0.0f32
+        maxScrollMain := 0.0f32
+
+        lineStart := 0usize
+        while lineStart < nRel {
+            lineEnd := lineStart
+            baseMain := 0.0f32
+            lineCross := 0.0f32
+            totalGrow := 0.0f32
+            totalShrink := 0.0f32
+
+            while lineEnd < nRel {
+                c := unsafe { relChildren.getUnchecked(lineEnd) }
+                ci := c.index()
+                cst := self.nodes[ci].style
+                msz := self.nodes[ci].measuredSize
+                itemMain := if isRow {
+                    (cst.width.resolve(content.w) ?? msz.w) + cst.margin.horizontal()
+                } else {
+                    (cst.height.resolve(content.h) ?? msz.h) + cst.margin.vertical()
+                }
+                itemCross := if isRow {
+                    (cst.height.resolve(content.h) ?? msz.h) + cst.margin.vertical()
+                } else {
+                    (cst.width.resolve(content.w) ?? msz.w) + cst.margin.horizontal()
+                }
+                addGap := if lineEnd > lineStart { st.gap } else { 0.0 }
+                if wrap && lineEnd > lineStart && baseMain + addGap + itemMain > mainAvail {
+                    break
+                }
+                baseMain += addGap + itemMain
+                lineCross = lineCross.max(itemCross)
+                totalGrow += cst.flexGrow.max(0.0)
+                totalShrink += cst.flexShrink.max(0.0)
+                lineEnd += 1usize
+            }
+
+            lineCount := lineEnd - lineStart
+            effectiveLineCross := if !wrap { crossAvail } else { lineCross }
+            freeSpace := mainAvail - baseMain
+
+            cursorMain := 0.0f32
+            extraGap := 0.0f32
+            if freeSpace > 0.0 && totalGrow <= 0.0 {
+                match st.justifyContent {
+                    .start => {},
+                    .center => { cursorMain = freeSpace * 0.5 },
+                    .end => { cursorMain = freeSpace },
+                    .spaceBetween => {
+                        if lineCount > 1usize {
+                            extraGap = freeSpace / (lineCount - 1usize).to(f32)
+                        }
+                    },
+                    .spaceAround => {
+                        if lineCount > 0usize {
+                            step := freeSpace / lineCount.to(f32)
+                            cursorMain = step * 0.5
+                            extraGap = step
+                        }
+                    },
+                }
+            }
+
+            invGrow := if totalGrow > 0.0 { 1.0 / totalGrow } else { 0.0 }
+            invShrink := if totalShrink > 0.0 { 1.0 / totalShrink } else { 0.0 }
+
+            for k in lineStart..lineEnd {
+                c := unsafe { relChildren.getUnchecked(k) }
+                ci := c.index()
+                cst := self.nodes[ci].style
+                msz := self.nodes[ci].measuredSize
+
+                ownMain := if isRow {
+                    cst.width.resolve(content.w) ?? msz.w
+                } else {
+                    cst.height.resolve(content.h) ?? msz.h
+                }
+                if freeSpace > 0.0 && totalGrow > 0.0 && cst.flexGrow > 0.0 {
+                    ownMain += freeSpace * (cst.flexGrow * invGrow)
+                } else if freeSpace < 0.0 && totalShrink > 0.0 && cst.flexShrink > 0.0 {
+                    ownMain += freeSpace * (cst.flexShrink * invShrink)
+                }
+                ownMain = if isRow {
+                    clampSize(ownMain, cst.minWidth, cst.maxWidth)
+                } else {
+                    clampSize(ownMain, cst.minHeight, cst.maxHeight)
+                }
+
+                effAlign := Self.resolveAlign(st.alignItems, cst.alignSelf)
+                crossMargin := if isRow { cst.margin.vertical() } else { cst.margin.horizontal() }
+                explicitCross := if isRow {
+                    cst.height.resolve(content.h)
+                } else { cst.width.resolve(content.w) }
+                ownCross := match explicitCross {
+                    .some(v) => v,
+                    .none => if cst.aspectRatio > 0.0 {
+                        if isRow { ownMain / cst.aspectRatio } else { ownMain * cst.aspectRatio }
+                    } else if effAlign == .stretch {
+                        (effectiveLineCross - crossMargin).max(0.0)
+                    } else if isRow {
+                        msz.h
+                    } else {
+                        msz.w
+                    },
+                }
+                ownCross = if isRow {
+                    clampSize(ownCross, cst.minHeight, cst.maxHeight)
+                } else {
+                    clampSize(ownCross, cst.minWidth, cst.maxWidth)
+                }
+
+                crossOffset := match effAlign {
+                    .start | .stretch => 0.0f32,
+                    .center => ((effectiveLineCross - crossMargin - ownCross).max(0.0)) * 0.5,
+                    .end => (effectiveLineCross - crossMargin - ownCross).max(0.0),
+                }
+
+                childRect := if isRow {
+                    Rect.new(
+                        content.x + cursorMain + cst.margin.left - scrollDx,
+                        content.y + cursorCross + crossOffset + cst.margin.top - scrollDy,
+                        ownMain,
+                        ownCross,
+                    )
+                } else {
+                    Rect.new(
+                        content.x + cursorCross + crossOffset + cst.margin.left - scrollDx,
+                        content.y + cursorMain + cst.margin.top - scrollDy,
+                        ownCross,
+                        ownMain,
+                    )
+                }
+
+                self.placePass(c, childRect)
+
+                mainMargin := if isRow { cst.margin.horizontal() } else { cst.margin.vertical() }
+                cursorMain += ownMain + mainMargin + (if k + 1usize < lineEnd { st.gap + extraGap } else { 0.0 })
+            }
+
+            maxScrollMain = maxScrollMain.max(cursorMain)
+            cursorCross += effectiveLineCross + (if lineEnd < nRel { lineGap } else { 0.0 })
+            lineStart = lineEnd
+        }
+
+        self.results[idx].scrollSize = if isRow {
+            Size.new(maxScrollMain, cursorCross)
+        } else {
+            Size.new(cursorCross, maxScrollMain)
         }
     }
 }

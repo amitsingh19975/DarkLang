@@ -28,7 +28,9 @@ use std.gfx.color.{
     Stroke,
     SurfaceFormat,
 }
-use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd }
+use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
+use std.gfx.image.{ ImageStore }
+use std.gfx.path.{ ContourRange, FillRule, Path, expandStroke }
 use std.gfx.text.{ BitmapTextBackend, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle }
 
 // MARK: Analytic Signed Distance Functions
@@ -108,6 +110,21 @@ extend SoftwareRenderer {
             buf.push(PremulRgba.zero())
         }
         return .{ width = width, height = height, format = format, pixels = buf }
+    }
+
+    /// Resizes the framebuffer to [`width`] × [`height`] pixels, clearing newly allocated pixels to transparent black.
+    resize :: fn(inout self, width: u32, height: u32) {
+        if self.width == width && self.height == height {
+            return
+        }
+        self.width = width
+        self.height = height
+        total := width.to(usize) * height.to(usize)
+        self.pixels.clear()
+        self.pixels.reserve(total)
+        for _ in 0usize..total {
+            self.pixels.push(PremulRgba.zero())
+        }
     }
 
     /// Fills the entire framebuffer with [`color`].
@@ -430,13 +447,20 @@ extend SoftwareRenderer {
         return out
     }
 
-    /// Exports the linear framebuffer as 8-bit sRGB [`Bgra8`] pixels (Metal / Windows swapchain order).
-    toBgra8Pixels :: fn(in self) -> Vec(Bgra8) {
+    /// Writes the linear framebuffer as 8-bit sRGB [`Bgra8`] pixels into [`out`], reusing its capacity.
+    writeBgra8Into :: fn(in self, out: inout Vec(Bgra8)) {
         n := self.pixels.len()
-        out := Vec(Bgra8).withCapacity(n)
+        out.clear()
+        out.reserve(n)
         for i in 0usize..n {
             out.push(unsafe { self.pixels.getUnchecked(i) }.toRgba8().toBgra8())
         }
+    }
+
+    /// Exports the linear framebuffer as 8-bit sRGB [`Bgra8`] pixels (Metal / Windows swapchain order).
+    toBgra8Pixels :: fn(in self) -> Vec(Bgra8) {
+        out := Vec(Bgra8).new()
+        self.writeBgra8Into(&out)
         return out
     }
 
@@ -464,15 +488,189 @@ extend SoftwareRenderer {
         }
         return out
     }
-}
 
-extend SoftwareRenderer: DisplayBackend {
-    render :: fn(
+    /// Anti-aliased 4× supersampled scanline polygon rasterizer (non-zero or even-odd winding).
+    @private(file)
+    rasterFillPolygons :: fn(
+        inout self,
+        in pts: Vec(f32x2),
+        in contours: Vec(ContourRange),
+        paint: Paint,
+        opacity: f32,
+        in clip: ClipState,
+        rule: FillRule = .nonZero,
+    ) {
+        if pts.len() < 3usize || contours.len() == 0usize {
+            return
+        }
+
+        // Compute tight bounding box across all polygon vertices.
+        lo := unsafe { pts.getUnchecked(0usize) }
+        hi := lo
+        for i in 1usize..pts.len() {
+            p := unsafe { pts.getUnchecked(i) }
+            lo = lo.min(p)
+            hi = hi.max(p)
+        }
+        vis := Rect.fromPoints(lo, hi).intersect(clip.bounds) ?? Rect.zero()
+        if vis.isEmpty() {
+            return
+        }
+
+        x0 := vis.x.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0)
+        x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+        spanW := (x1 - x0).to(usize)
+        if spanW == 0usize {
+            return
+        }
+
+        // 4× vertical sub-scanline coverage accumulation per pixel row.
+        rowCov := Vec(u8).withCapacity(spanW)
+        for _ in 0usize..spanW {
+            rowCov.push(0u8)
+        }
+        xs := Vec(f32).new()
+        dirs := Vec(i8).new()
+
+        for py in y0..y1 {
+            for k in 0usize..spanW {
+                unsafe { rowCov.getUnchecked(k) = 0u8 }
+            }
+
+            for sub in 0i32..4i32 {
+                sy := py.to(f32) + (sub.to(f32) + 0.5) * 0.25
+                xs.clear()
+                dirs.clear()
+
+                for ci in 0usize..contours.len() {
+                    cr := unsafe { contours.getUnchecked(ci) }
+                    if cr.len < 3usize {
+                        continue
+                    }
+                    for ei in 0usize..cr.len {
+                        a := unsafe { pts.getUnchecked(cr.start + ei) }
+                        b := unsafe { pts.getUnchecked(cr.start + ((ei + 1usize) % cr.len)) }
+                        if (a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy) {
+                            t := (sy - a.y) / (b.y - a.y)
+                            ix := a.x + t * (b.x - a.x)
+                            dir := if b.y > a.y { 1i8 } else { -1i8 }
+                            xs.push(ix)
+                            dirs.push(dir)
+                        }
+                    }
+                }
+
+                nHits := xs.len()
+                if nHits < 2usize {
+                    continue
+                }
+
+                // Insertion sort intersections by x (tiny per-scanline count).
+                for i in 1usize..nHits {
+                    kx := unsafe { xs.getUnchecked(i) }
+                    kd := unsafe { dirs.getUnchecked(i) }
+                    j := i
+                    while j > 0usize && unsafe { xs.getUnchecked(j - 1usize) } > kx {
+                        unsafe {
+                            xs.getUnchecked(j) = xs.getUnchecked(j - 1usize)
+                            dirs.getUnchecked(j) = dirs.getUnchecked(j - 1usize)
+                        }
+                        j -= 1usize
+                    }
+                    unsafe {
+                        xs.getUnchecked(j) = kx
+                        dirs.getUnchecked(j) = kd
+                    }
+                }
+
+                // Walk sorted intersections and accumulate sub-row coverage.
+                winding := 0i32
+                for i in 0usize..(nHits - 1usize) {
+                    winding += unsafe { dirs.getUnchecked(i) }.to(i32)
+                    inside := match rule {
+                        .nonZero => winding != 0,
+                        .evenOdd => (winding & 1) != 0,
+                    }
+                    if !inside {
+                        continue
+                    }
+                    segX0 := unsafe { xs.getUnchecked(i) }.floor().to(i32).max(x0)
+                    segX1 := unsafe { xs.getUnchecked(i + 1usize) }.ceil().to(i32).min(x1)
+                    if segX0 < segX1 {
+                        for px in segX0..segX1 {
+                            idx := (px - x0).to(usize)
+                            unsafe { rowCov.getUnchecked(idx) += 1u8 }
+                        }
+                    }
+                }
+            }
+
+            fy := py.to(f32) + 0.5
+            for k in 0usize..spanW {
+                hits := unsafe { rowCov.getUnchecked(k) }
+                if hits > 0u8 {
+                    px := x0 + k.to(i32)
+                    cov := hits.to(f32) * 0.25
+                    c := paint.sample(f32x2.new(px.to(f32) + 0.5, fy), opacity * cov)
+                    self.blendPixel(px, py, c.toPremul(), clip)
+                }
+            }
+        }
+    }
+
+    @private(file)
+    rasterImage :: fn(
+        inout self,
+        id: ImageId,
+        dst: Rect,
+        srcUv: Rect,
+        in images: ImageStore,
+        transform: Affine2,
+        opacity: f32,
+        in clip: ClipState,
+    ) {
+        if dst.isEmpty() || images.len() == 0usize {
+            return
+        }
+        world := transform.applyRect(dst)
+        vis := world.intersect(clip.bounds) ?? Rect.zero()
+        if vis.isEmpty() {
+            return
+        }
+        inv := transform.invert() ?? Affine2.identity()
+        x0 := vis.x.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0)
+        x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+        invW := 1.0 / dst.w
+        invH := 1.0 / dst.h
+
+        for py in y0..y1 {
+            for px in x0..x1 {
+                localP := inv.apply(f32x2.new(px.to(f32) + 0.5, py.to(f32) + 0.5))
+                if !dst.contains(localP) {
+                    continue
+                }
+                u := srcUv.x + ((localP.x - dst.x) * invW) * srcUv.w
+                v := srcUv.y + ((localP.y - dst.y) * invH) * srcUv.h
+                texel := images.sampleBilinear(id, f32x2.new(u, v))
+                if texel.rgba.w > 0.0 {
+                    self.blendPixel(px, py, texel.scale(opacity), clip)
+                }
+            }
+        }
+    }
+
+    /// Renders [`list`] with an explicit [`ImageStore`] so [`DrawCmd.drawImage`] commands sample real pixels.
+    renderWithImages :: fn(
         inout self,
         in list: DisplayList,
         viewport: Size,
         textBackend: inout some TextBackend,
         atlas: inout GlyphAtlas,
+        in images: ImageStore,
     ) {
         transforms := Vec(Affine2).withCapacity(8usize)
         transforms.push(Affine2.identity())
@@ -485,6 +683,11 @@ extend SoftwareRenderer: DisplayBackend {
 
         opacities := Vec(f32).withCapacity(8usize)
         opacities.push(1.0)
+
+        flatPts := Vec(f32x2).new()
+        flatContours := Vec(ContourRange).new()
+        strokePts := Vec(f32x2).new()
+        strokeContours := Vec(ContourRange).new()
 
         for ci in 0usize..list.cmds.len() {
             curT := unsafe { transforms.lastUnchecked() }
@@ -519,15 +722,7 @@ extend SoftwareRenderer: DisplayBackend {
                 },
                 .strokeRect(rect, radius, stroke, paint) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
-                    self.rasterStrokeRoundedRect(
-                        rect,
-                        radius,
-                        stroke,
-                        paint,
-                        curT,
-                        curAlpha,
-                        curClip,
-                    )
+                    self.rasterStrokeRoundedRect(rect, radius, stroke, paint, curT, curAlpha, curClip)
                 },
                 .drawShadow(rect, radius, shadow) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
@@ -535,28 +730,20 @@ extend SoftwareRenderer: DisplayBackend {
                 },
                 .fillPath(pathIdx, paint) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
-                    b := list.paths[pathIdx.to(usize)].controlBounds()
-                    self.rasterFillRoundedRect(
-                        b,
-                        CornerRadius.zero(),
-                        paint,
-                        curT,
-                        curAlpha,
-                        curClip,
-                    )
+                    flatPts.clear()
+                    flatContours.clear()
+                    list.paths[pathIdx.to(usize)].flatten(curT, 8usize, &flatPts, &flatContours)
+                    self.rasterFillPolygons(flatPts, flatContours, paint, curAlpha, curClip)
                 },
                 .strokePath(pathIdx, stroke, paint) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
-                    b := list.paths[pathIdx.to(usize)].controlBounds()
-                    self.rasterStrokeRoundedRect(
-                        b,
-                        CornerRadius.zero(),
-                        stroke,
-                        paint,
-                        curT,
-                        curAlpha,
-                        curClip,
-                    )
+                    flatPts.clear()
+                    flatContours.clear()
+                    strokePts.clear()
+                    strokeContours.clear()
+                    list.paths[pathIdx.to(usize)].flatten(curT, 8usize, &flatPts, &flatContours)
+                    expandStroke(flatPts, flatContours, stroke, &strokePts, &strokeContours)
+                    self.rasterFillPolygons(strokePts, strokeContours, paint, curAlpha, curClip)
                 },
                 .drawGlyphRun(origin, range) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
@@ -566,21 +753,29 @@ extend SoftwareRenderer: DisplayBackend {
                         g := list.glyphs[gi]
                         if textBackend.rasterizeGlyph(g.key, &atlas) is .some(entry) {
                             dst := Rect.at(origin + g.pos, g.size)
-                            self.rasterGlyph(
-                                dst,
-                                entry.pixelRect,
-                                atlas,
-                                g.color,
-                                curT,
-                                curAlpha,
-                                curClip,
-                            )
+                            self.rasterGlyph(dst, entry.pixelRect, atlas, g.color, curT, curAlpha, curClip)
                         }
                     }
                 },
-                .drawImage(_, _, _) => {},
+                .drawImage(imgId, dst, srcUv) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    self.rasterImage(imgId, dst, srcUv, images, curT, curAlpha, curClip)
+                },
             }
         }
+    }
+}
+
+extend SoftwareRenderer: DisplayBackend {
+    render :: fn(
+        inout self,
+        in list: DisplayList,
+        viewport: Size,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    ) {
+        emptyImages := ImageStore.new()
+        self.renderWithImages(list, viewport, &textBackend, &atlas, emptyImages)
     }
 }
 

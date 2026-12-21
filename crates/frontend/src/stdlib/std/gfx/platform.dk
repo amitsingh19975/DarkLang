@@ -1,0 +1,12 @@
+//! Platform-specific native text and GPU backends for `std.gfx`.
+//!
+//! Re-exports the active target's native backends:
+//! - Apple (`macOS` / `iOS`): [`CoreTextBackend`] (`std.gfx.platform.apple.coretext`) and
+//!   [`MetalBackend`] (`std.gfx.platform.apple.metal`).
+
+use std.core.compiler.{ target }
+
+using #if target().isApple() {
+    use.export std.gfx.platform.apple.coretext.{ CoreTextBackend }
+    use.export std.gfx.platform.apple.metal.{ MetalBackend }
+}

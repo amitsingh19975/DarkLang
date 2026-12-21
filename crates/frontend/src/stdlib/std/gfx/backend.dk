@@ -12,7 +12,7 @@ use std.core.test.{ test }
 use.syntax std.core.syntax
 use std.gfx.color.{ Color, CornerRadius, Paint }
 use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
-use std.gfx.path.{ ContourRange }
+use std.gfx.path.{ ContourRange, Path, expandStroke, triangulatePolygon }
 use std.gfx.text.{ BitmapTextBackend, GlyphAtlas, TextBackend }
 
 // MARK: High-Level DisplayBackend Trait
@@ -110,6 +110,39 @@ extend MeshBatch {
         self.recordBatch(idxStart, 6u32, clip, texture)
     }
 
+    /// Appends a triangulated simple polygon (convex or concave) using ear-clipping.
+    pushPolygon :: fn(
+        inout self,
+        in pts: Vec(f32x2),
+        start: usize,
+        len: usize,
+        color: Color,
+        clip: Rect,
+        scratchTris: inout Vec(u32),
+    ) {
+        if len < 3usize {
+            return
+        }
+        scratchTris.clear()
+        triangulatePolygon(pts, start, len, &scratchTris)
+        if scratchTris.len() < 3usize {
+            return
+        }
+
+        base := self.vertices.len().to(u32)
+        c := color.premultiply()
+        self.vertices.reserve(len)
+        for i in 0usize..len {
+            self.vertices.push(.{ pos = unsafe { pts.getUnchecked(start + i) }, uv = [0.0, 0.0], color = c })
+        }
+        idxStart := self.indices.len().to(u32)
+        self.indices.reserve(scratchTris.len())
+        for i in 0usize..scratchTris.len() {
+            self.indices.push(base + unsafe { scratchTris.getUnchecked(i) })
+        }
+        self.recordBatch(idxStart, scratchTris.len().to(u32), clip, .solidWhite)
+    }
+
     /// Appends a triangle fan for a convex/simple closed polygon contour.
     pushPolygonFan :: fn(
         inout self,
@@ -193,6 +226,10 @@ lowerToMesh :: fn(
 
     flatPts := Vec(f32x2).new()
     flatContours := Vec(ContourRange).new()
+    strokePts := Vec(f32x2).new()
+    strokeContours := Vec(ContourRange).new()
+    scratchTris := Vec(u32).new()
+    tmpPath := Path.new()
 
     for ci in 0usize..list.cmds.len() {
         curT := unsafe { transforms.lastUnchecked() }
@@ -221,10 +258,22 @@ lowerToMesh :: fn(
                 if opacities.len() > 1usize { _ = opacities.pop() }
             },
             .setBlendMode(_) => {},
-            .fillRect(rect, _, paint) => {
+            .fillRect(rect, radius, paint) => {
                 if curAlpha <= 0.0 || curClip.isEmpty() { continue }
                 col := paint.sample(rect.center(), curAlpha)
-                out.pushQuad(rect, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
+                if radius.isZero() {
+                    out.pushQuad(rect, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
+                } else {
+                    tmpPath.clear()
+                    tmpPath.addRoundedRect(rect, radius)
+                    flatPts.clear()
+                    flatContours.clear()
+                    tmpPath.flatten(curT, 6usize, &flatPts, &flatContours)
+                    for k in 0usize..flatContours.len() {
+                        cr := unsafe { flatContours.getUnchecked(k) }
+                        out.pushPolygonFan(flatPts, cr.start, cr.len, col, curClip)
+                    }
+                }
             },
             .strokeRect(rect, _radius, stroke, paint) => {
                 if curAlpha <= 0.0 || curClip.isEmpty() { continue }
@@ -278,10 +327,23 @@ lowerToMesh :: fn(
                 col := paint.sample(f32x2.new(0.0, 0.0), curAlpha)
                 for k in 0usize..flatContours.len() {
                     cr := unsafe { flatContours.getUnchecked(k) }
-                    out.pushPolygonFan(flatPts, cr.start, cr.len, col, curClip)
+                    out.pushPolygon(flatPts, cr.start, cr.len, col, curClip, &scratchTris)
                 }
             },
-            .strokePath(_, _, _) => {},
+            .strokePath(pathIdx, stroke, paint) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                flatPts.clear()
+                flatContours.clear()
+                strokePts.clear()
+                strokeContours.clear()
+                list.paths[pathIdx.to(usize)].flatten(curT, 8usize, &flatPts, &flatContours)
+                expandStroke(flatPts, flatContours, stroke, &strokePts, &strokeContours)
+                col := paint.sample(f32x2.new(0.0, 0.0), curAlpha)
+                for k in 0usize..strokeContours.len() {
+                    cr := unsafe { strokeContours.getUnchecked(k) }
+                    out.pushPolygonFan(strokePts, cr.start, cr.len, col, curClip)
+                }
+            },
             .drawGlyphRun(origin, range) => {
                 if curAlpha <= 0.0 || curClip.isEmpty() { continue }
                 start := range.start.to(usize)

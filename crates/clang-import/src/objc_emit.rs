@@ -162,6 +162,15 @@ struct ObjCParamPlan {
     dedupe_ty: String,
 }
 
+/// Returns `true` iff `ty` is an Objective-C `NSError * _Nullable *` out-parameter (`NSError **`).
+fn is_nserror_out_param(ty: &CType) -> bool {
+    matches!(
+        ty,
+        CType::Ptr { is_const: false, pointee }
+            if matches!(pointee.as_ref(), CType::ObjCObject { name, .. } if name == "NSError")
+    )
+}
+
 fn plan_objc_param(
     maps: &ObjCNameMaps<'_>,
     p: &CParam,
@@ -799,6 +808,13 @@ static const char *__dark_objc_exc_reason(id __e, const char *__fallback) {
             if (__s) return __s;
         }
     }
+    if ([__e respondsToSelector:@selector(localizedDescription)]) {
+        id __d = [__e performSelector:@selector(localizedDescription)];
+        if (__d && [__d respondsToSelector:@selector(UTF8String)]) {
+            const char *__s = (const char *)[__d UTF8String];
+            if (__s) return __s;
+        }
+    }
 #endif
     const char *__cls = object_getClassName(__e);
     return __cls ? __cls : __fallback;
@@ -809,20 +825,14 @@ static __attribute__((noreturn)) void __dark_objc_abort(id __e, const char *__la
     fprintf(stderr, "dark: uncaught ObjC exception in %s: %s\n", __label, __msg);
     abort();
 }
-"#,
-    );
 
-    if spec.catch_exceptions {
-        wrap_m.push_str(
-            r#"
 static _Thread_local char __dark_objc_err_buf[512];
 static void __dark_objc_set_err(id __e, const char *__label) {
     const char *__msg = __dark_objc_exc_reason(__e, __label);
     snprintf(__dark_objc_err_buf, sizeof(__dark_objc_err_buf), "%s", __msg ? __msg : __label);
 }
 "#,
-        );
-    }
+    );
 
     let mut extern_decls = String::new();
     let mut fn_and_ext_decls = String::new();
@@ -849,17 +859,15 @@ static void __dark_objc_set_err(id __e, const char *__label) {
         "@unsafe\n@extern(__objc_wrap_lib, name = \"{release_sym}\", cc = .c)\n__dark_objc_release :: fn(p: Ptr(u8))"
     );
 
-    if spec.catch_exceptions {
-        let err_sym = format!("{sym_pfx}_last_error");
-        let _ = writeln!(
-            wrap_m,
-            "__attribute__((visibility(\"default\"))) const char *{err_sym}(void) {{ return __dark_objc_err_buf; }}"
-        );
-        let _ = writeln!(
-            extern_decls,
-            "@unsafe\n@extern(__objc_wrap_lib, name = \"{err_sym}\", cc = .c)\n__dark_objc_last_error :: fn() -> Ptr(i8)"
-        );
-    }
+    let err_sym = format!("{sym_pfx}_last_error");
+    let _ = writeln!(
+        wrap_m,
+        "__attribute__((visibility(\"default\"))) const char *{err_sym}(void) {{ return __dark_objc_err_buf; }}"
+    );
+    let _ = writeln!(
+        extern_decls,
+        "@unsafe\n@extern(__objc_wrap_lib, name = \"{err_sym}\", cc = .c)\n__dark_objc_last_error :: fn() -> Ptr(i8)"
+    );
 
     // `ObjCId` ARC `@drop` + `retain()` + `rawPtr()`
     fn_and_ext_decls.push_str(
@@ -1188,6 +1196,7 @@ fn emit_objc_trampoline_pair(
     indent: &str,
     unsafe_attr: &str,
     catch_exceptions: bool,
+    has_nserror_out: bool,
     objc_call: &str,
     ret_plan: ObjCRetPlan,
     mut c_params: Vec<String>,
@@ -1200,8 +1209,10 @@ fn emit_objc_trampoline_pair(
 ) {
     let i2 = format!("{indent}    ");
     let c_param_list = if c_params.is_empty() { "void".to_owned() } else { c_params.join(", ") };
+    let returns_result = catch_exceptions || has_nserror_out;
+    let esc_label = escape_dark_str(label);
 
-    match (catch_exceptions, ret_plan) {
+    match (returns_result, ret_plan) {
         (false, ObjCRetPlan::Void) => {
             let body = wrap_objc_exc_body(label, false, &format!("{objc_call};"));
             let _ = writeln!(
@@ -1221,7 +1232,14 @@ fn emit_objc_trampoline_pair(
             );
         }
         (true, ObjCRetPlan::Void) => {
-            let body = wrap_objc_exc_body(label, true, &format!("{objc_call}; return true;"));
+            let inner = if has_nserror_out {
+                format!(
+                    "NSError *__dark_err = nil; {objc_call}; if (__dark_err) {{ __dark_objc_set_err(__dark_err, \"{esc_label}\"); return false; }} return true;"
+                )
+            } else {
+                format!("{objc_call}; return true;")
+            };
+            let body = wrap_objc_exc_body(label, catch_exceptions, &inner);
             let _ = writeln!(
                 wrap_m,
                 "__attribute__((visibility(\"default\"))) bool {sym}({c_param_list}) {body}"
@@ -1281,12 +1299,38 @@ fn emit_objc_trampoline_pair(
                 is_nonnull_ptr,
             },
         ) => {
+            // Cocoa `BOOL` + `NSError **` convention: `NO` indicates failure (`Result((), str)`).
+            if has_nserror_out && dark_ret_ty == "bool" {
+                let inner = format!(
+                    "NSError *__dark_err = nil; bool __ok = (bool)({objc_call}); if (!__ok) {{ __dark_objc_set_err(__dark_err, \"{esc_label}\"); return false; }} return true;"
+                );
+                let body = wrap_objc_exc_body(label, catch_exceptions, &inner);
+                let _ = writeln!(
+                    wrap_m,
+                    "__attribute__((visibility(\"default\"))) bool {sym}({c_param_list}) {body}"
+                );
+                let _ = writeln!(
+                    extern_decls,
+                    "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                    ext_params.join(", ")
+                );
+                let _ = writeln!(
+                    dark_out,
+                    "{unsafe_attr}{indent}@inline\n{indent}{dark_fn_name} :: fn({}) -> Result((), str) {{\n{i2}if unsafe {{ {sym}({}) }} {{ return .ok(()) }}\n{i2}return .err(unsafe {{ fromCStr(__dark_objc_last_error()) }})\n{indent}}}",
+                    dark_params.join(", "),
+                    call_args.join(", ")
+                );
+                return;
+            }
             c_params.push(format!("{c_ret_ty} *__out"));
-            let body = wrap_objc_exc_body(
-                label,
-                true,
-                &format!("*__out = {objc_wrap_prefix}{objc_call}{objc_wrap_suffix}; return true;"),
-            );
+            let inner = if has_nserror_out {
+                format!(
+                    "NSError *__dark_err = nil; {c_ret_ty} __r = {objc_wrap_prefix}{objc_call}{objc_wrap_suffix}; if (__dark_err) {{ __dark_objc_set_err(__dark_err, \"{esc_label}\"); return false; }} *__out = __r; return true;"
+                )
+            } else {
+                format!("*__out = {objc_wrap_prefix}{objc_call}{objc_wrap_suffix}; return true;")
+            };
+            let body = wrap_objc_exc_body(label, catch_exceptions, &inner);
             let _ = writeln!(
                 wrap_m,
                 "__attribute__((visibility(\"default\"))) bool {sym}({}) {body}",
@@ -1352,11 +1396,14 @@ fn emit_objc_trampoline_pair(
             c_params.push("void *__out".to_owned());
             ext_params.push(format!("out_ptr: Ptr({dark_ret_ty})"));
             call_args.push("Ptr.of(ret_val)".to_owned());
-            let body = wrap_objc_exc_body(
-                label,
-                true,
-                &format!("*({c_struct_ty} *)__out = {objc_call}; return true;"),
-            );
+            let inner = if has_nserror_out {
+                format!(
+                    "NSError *__dark_err = nil; {c_struct_ty} __r = {objc_call}; if (__dark_err) {{ __dark_objc_set_err(__dark_err, \"{esc_label}\"); return false; }} *({c_struct_ty} *)__out = __r; return true;"
+                )
+            } else {
+                format!("*({c_struct_ty} *)__out = {objc_call}; return true;")
+            };
+            let body = wrap_objc_exc_body(label, catch_exceptions, &inner);
             let _ = writeln!(
                 wrap_m,
                 "__attribute__((visibility(\"default\"))) bool {sym}({}) {body}",
@@ -1426,11 +1473,14 @@ fn emit_objc_trampoline_pair(
             c_params.push("void **__out".to_owned());
             ext_params.push("out_ptr: Ptr(Option(Ptr(u8)))".to_owned());
             call_args.push("Ptr.of(ret_val)".to_owned());
-            let body = wrap_objc_exc_body(
-                label,
-                true,
-                &format!("id __res = (id)({objc_call}); *__out = (__bridge_retained void *)__res; return true;"),
-            );
+            let inner = if has_nserror_out {
+                format!(
+                    "NSError *__dark_err = nil; id __res = (id)({objc_call}); if (!__res) {{ __dark_objc_set_err(__dark_err, \"{esc_label}\"); return false; }} *__out = (__bridge_retained void *)__res; return true;"
+                )
+            } else {
+                format!("id __res = (id)({objc_call}); *__out = (__bridge_retained void *)__res; return true;")
+            };
+            let body = wrap_objc_exc_body(label, catch_exceptions, &inner);
             let _ = writeln!(
                 wrap_m,
                 "__attribute__((visibility(\"default\"))) bool {sym}({}) {body}",
@@ -1441,11 +1491,12 @@ fn emit_objc_trampoline_pair(
                 "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                 ext_params.join(", ")
             );
-            if nonnull {
+            // Under Cocoa's `NSError **` convention, `nil` IS the error case, so `.ok` always carries `T`.
+            if nonnull || has_nserror_out {
                 let esc = escape_dark_str(label);
                 let _ = writeln!(
                     dark_out,
-                    "{unsafe_attr}{indent}@inline\n{indent}{dark_fn_name} :: fn({}) -> Result({dark_handle_ty}, str) {{\n{i2}ret_val: Option(Ptr(u8)) = .none\n{i2}if unsafe {{ {sym}({}) }} {{\n{i2}    if ret_val is .some(p) {{ return .ok({dark_handle_ty}.{{ ptr = p }}) }}\n{i2}    return .err(\"ObjC nonnull call `{esc}` returned nil\")\n{i2}}}\n{i2}return .err(unsafe {{ fromCStr(__dark_objc_last_error()) }})\n{indent}}}",
+                    "{unsafe_attr}{indent}@inline\n{indent}{dark_fn_name} :: fn({}) -> Result({dark_handle_ty}, str) {{\n{i2}ret_val: Option(Ptr(u8)) = .none\n{i2}if unsafe {{ {sym}({}) }} {{\n{i2}    if ret_val is .some(p) {{ return .ok({dark_handle_ty}.{{ ptr = p }}) }}\n{i2}    return .err(\"ObjC call `{esc}` returned nil\")\n{i2}}}\n{i2}return .err(unsafe {{ fromCStr(__dark_objc_last_error()) }})\n{indent}}}",
                     dark_params.join(", "),
                     call_args.join(", ")
                 );
@@ -1486,8 +1537,14 @@ fn emit_objc_method(
     ) {
         return;
     }
-    let Some(mname) = selector_to_dark_name(&m.selector, &spec.strip_prefixes) else {
+    let has_nserror_out = m.params.last().is_some_and(|p| is_nserror_out_param(&p.ty));
+    let Some(raw_mname) = selector_to_dark_name(&m.selector, &spec.strip_prefixes) else {
         return;
+    };
+    let mname = if has_nserror_out && raw_mname.ends_with("_error") && raw_mname.len() > 6 {
+        raw_mname[..raw_mname.len() - 6].to_owned()
+    } else {
+        raw_mname
     };
     if matches!(
         mname.as_str(),
@@ -1501,11 +1558,12 @@ fn emit_objc_method(
         return;
     };
 
-    let mut plans = Vec::with_capacity(m.params.len());
+    let param_slice = if has_nserror_out { &m.params[..m.params.len() - 1] } else { &m.params[..] };
+    let mut plans = Vec::with_capacity(param_slice.len());
     let mut used = HashSet::new();
     used.insert("self".to_owned());
     used.insert("ret_val".to_owned());
-    for (idx, p) in m.params.iter().enumerate() {
+    for (idx, p) in param_slice.iter().enumerate() {
         let Some(plan) = plan_objc_param(maps, p, idx, &mut used) else {
             return;
         };
@@ -1559,7 +1617,10 @@ fn emit_objc_method(
         call_args.push(p.dark_call_arg.clone());
     }
 
-    let objc_fwd: Vec<&str> = plans.iter().map(|p| p.objc_forward_expr.as_str()).collect();
+    let mut objc_fwd: Vec<&str> = plans.iter().map(|p| p.objc_forward_expr.as_str()).collect();
+    if has_nserror_out {
+        objc_fwd.push("&__dark_err");
+    }
     let objc_call = format_objc_msg_send(&receiver, &m.selector, &objc_fwd);
 
     let is_safe = is_safe_item(spec, &[&m.selector, &mname, &format!("{dname}.{mname}")]);
@@ -1573,6 +1634,7 @@ fn emit_objc_method(
         "    ",
         unsafe_attr,
         spec.catch_exceptions,
+        has_nserror_out,
         &objc_call,
         ret_plan,
         c_params,
@@ -1640,6 +1702,7 @@ fn emit_objc_c_fn(
         "",
         unsafe_attr,
         spec.catch_exceptions,
+        false,
         &objc_call,
         ret_plan,
         c_params,

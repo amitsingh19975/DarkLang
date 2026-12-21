@@ -10,6 +10,15 @@ use std.core.geom.{ Affine2, Rect }
 use std.core.geom.vec
 use std.core.test.{ test }
 use.syntax std.core.syntax
+use std.gfx.color.{ CornerRadius, LineCap, Stroke }
+
+/// Fill winding rule for path rasterization.
+FillRule :: enum {
+    /// Non-zero winding rule (standard default in SVG, Canvas2D, Skia, CoreGraphics).
+    nonZero,
+    /// Even-odd parity rule (alternating fill for nested contours).
+    evenOdd,
+}
 
 /// Drawing command verb stored in [`Path.verbs`].
 PathVerb :: enum {
@@ -82,6 +91,68 @@ extend Path {
         self.lineTo(f32x2.new(r.maxX(), r.y))
         self.lineTo(f32x2.new(r.maxX(), r.maxY()))
         self.lineTo(f32x2.new(r.x, r.maxY()))
+        self.close()
+    }
+
+    /// Appends a rounded rectangle subpath using cubic Bezier corner arcs.
+    addRoundedRect :: fn(
+        inout self,
+        /// Target rectangle.
+        r: Rect,
+        /// Per-corner border radii.
+        radius: CornerRadius,
+    ) {
+        if radius.isZero() {
+            self.addRect(r)
+            return
+        }
+        maxR := (r.w * 0.5).min(r.h * 0.5).max(0.0)
+        tl := radius.tl.clamp(0.0, maxR)
+        tr := radius.tr.clamp(0.0, maxR)
+        br := radius.br.clamp(0.0, maxR)
+        bl := radius.bl.clamp(0.0, maxR)
+        k :: 0.55228475f32
+
+        x0 := r.x
+        y0 := r.y
+        x1 := r.maxX()
+        y1 := r.maxY()
+
+        self.verbs.reserve(10usize)
+        self.points.reserve(20usize)
+        self.moveTo(f32x2.new(x0 + tl, y0))
+        self.lineTo(f32x2.new(x1 - tr, y0))
+        if tr > 0.0 {
+            self.cubicTo(
+                f32x2.new(x1 - tr + tr * k, y0),
+                f32x2.new(x1, y0 + tr - tr * k),
+                f32x2.new(x1, y0 + tr),
+            )
+        }
+        self.lineTo(f32x2.new(x1, y1 - br))
+        if br > 0.0 {
+            self.cubicTo(
+                f32x2.new(x1, y1 - br + br * k),
+                f32x2.new(x1 - br + br * k, y1),
+                f32x2.new(x1 - br, y1),
+            )
+        }
+        self.lineTo(f32x2.new(x0 + bl, y1))
+        if bl > 0.0 {
+            self.cubicTo(
+                f32x2.new(x0 + bl - bl * k, y1),
+                f32x2.new(x0, y1 - bl + bl * k),
+                f32x2.new(x0, y1 - bl),
+            )
+        }
+        self.lineTo(f32x2.new(x0, y0 + tl))
+        if tl > 0.0 {
+            self.cubicTo(
+                f32x2.new(x0, y0 + tl - tl * k),
+                f32x2.new(x0 + tl - tl * k, y0),
+                f32x2.new(x0 + tl, y0),
+            )
+        }
         self.close()
     }
 
@@ -243,6 +314,183 @@ ContourRange :: struct {
     closed: bool,
 }
 
+// MARK: Stroke Expansion & Concave Polygon Triangulation
+
+/// Expands flattened polyline contours into closed stroke segment quads/polygons suitable for
+/// either scanline rasterization or triangle mesh lowering.
+expandStroke :: fn(
+    /// Flattened polyline vertices produced by [`Path.flatten`].
+    in pts: Vec(f32x2),
+    /// Flattened contour descriptors produced by [`Path.flatten`].
+    in contours: Vec(ContourRange),
+    /// Stroke width, cap, and join settings.
+    stroke: Stroke,
+    /// Output vertex buffer appended with closed quad contours.
+    outPts: inout Vec(f32x2),
+    /// Output contour descriptors appended for each generated stroke quad.
+    outContours: inout Vec(ContourRange),
+) {
+    halfW := (stroke.width * 0.5).max(0.5)
+
+    for ci in 0usize..contours.len() {
+        cr := unsafe { contours.getUnchecked(ci) }
+        if cr.len < 2usize {
+            continue
+        }
+        segCount := if cr.closed { cr.len } else { cr.len - 1usize }
+        outPts.reserve(segCount * 4usize)
+        outContours.reserve(segCount)
+
+        for s in 0usize..segCount {
+            p0 := unsafe { pts.getUnchecked(cr.start + s) }
+            p1 := unsafe { pts.getUnchecked(cr.start + ((s + 1usize) % cr.len)) }
+            d := p1 - p0
+            lenSq := d.lengthSquared()
+            if lenSq <= 0.000001 {
+                continue
+            }
+            dir := d * (1.0 / lenSq.sqrt())
+            n := dir.perp() * halfW
+
+            a := p0
+            b := p1
+            if !cr.closed && stroke.cap == .square {
+                if s == 0usize { a = a - dir * halfW }
+                if s + 1usize == segCount { b = b + dir * halfW }
+            }
+
+            qStart := outPts.len()
+            outPts.push(a - n)
+            outPts.push(b - n)
+            outPts.push(b + n)
+            outPts.push(a + n)
+            outContours.push(.{ start = qStart, len = 4usize, closed = true })
+        }
+    }
+}
+
+@inline
+@private(file)
+pointInTri :: fn(p: f32x2, a: f32x2, b: f32x2, c: f32x2) -> bool {
+    c0 := (b - a).cross(p - a)
+    c1 := (c - b).cross(p - b)
+    c2 := (a - c).cross(p - c)
+    hasNeg := c0 < 0.0 || c1 < 0.0 || c2 < 0.0
+    hasPos := c0 > 0.0 || c1 > 0.0 || c2 > 0.0
+    return !(hasNeg && hasPos)
+}
+
+/// Triangulates a simple polygon (convex or concave) using ear-clipping, appending local vertex
+/// index triples (relative to [`start`]) into [`outIndices`].
+triangulatePolygon :: fn(
+    /// Flat vertex buffer.
+    in pts: Vec(f32x2),
+    /// Starting index of the polygon contour in [`pts`].
+    start: usize,
+    /// Number of vertices in the contour.
+    len: usize,
+    /// Destination buffer receiving `u32` index triples relative to [`start`].
+    outIndices: inout Vec(u32),
+) {
+    // Strip duplicate closing vertex if present.
+    n := len
+    if n >= 3usize {
+        first := unsafe { pts.getUnchecked(start) }
+        last := unsafe { pts.getUnchecked(start + n - 1usize) }
+        if (first - last).lengthSquared() <= 0.000001 {
+            n -= 1usize
+        }
+    }
+    if n < 3usize {
+        return
+    }
+    if n == 3usize {
+        outIndices.reserve(3usize)
+        outIndices.push(0u32)
+        outIndices.push(1u32)
+        outIndices.push(2u32)
+        return
+    }
+
+    // Signed area determines winding (positive = CW in y-down screen space).
+    area2 := 0.0f32
+    for i in 0usize..n {
+        p0 := unsafe { pts.getUnchecked(start + i) }
+        p1 := unsafe { pts.getUnchecked(start + ((i + 1usize) % n)) }
+        area2 += p0.x * p1.y - p1.x * p0.y
+    }
+    sign := if area2 >= 0.0 { 1.0f32 } else { -1.0f32 }
+
+    poly := Vec(u32).withCapacity(n)
+    for i in 0usize..n {
+        poly.push(i.to(u32))
+    }
+
+    outIndices.reserve((n - 2usize) * 3usize)
+    guard := n * n
+    while poly.len() > 3usize && guard > 0usize {
+        guard -= 1usize
+        rem := poly.len()
+        clipped := false
+
+        for i in 0usize..rem {
+            iPrev := unsafe { poly.getUnchecked(if i == 0usize { rem - 1usize } else { i - 1usize }) }
+            iCurr := unsafe { poly.getUnchecked(i) }
+            iNext := unsafe { poly.getUnchecked((i + 1usize) % rem) }
+
+            a := unsafe { pts.getUnchecked(start + iPrev.to(usize)) }
+            b := unsafe { pts.getUnchecked(start + iCurr.to(usize)) }
+            c := unsafe { pts.getUnchecked(start + iNext.to(usize)) }
+
+            if (b - a).cross(c - b) * sign <= 0.0 {
+                continue
+            }
+
+            containsOther := false
+            for j in 0usize..rem {
+                ij := unsafe { poly.getUnchecked(j) }
+                if ij == iPrev || ij == iCurr || ij == iNext {
+                    continue
+                }
+                if pointInTri(unsafe { pts.getUnchecked(start + ij.to(usize)) }, a, b, c) {
+                    containsOther = true
+                    break
+                }
+            }
+            if containsOther {
+                continue
+            }
+
+            outIndices.push(iPrev)
+            outIndices.push(iCurr)
+            outIndices.push(iNext)
+            // Remove `i` from `poly` while preserving order.
+            for k in i..(rem - 1usize) {
+                unsafe { poly.getUnchecked(k) = poly.getUnchecked(k + 1usize) }
+            }
+            _ = poly.pop()
+            clipped = true
+            break
+        }
+
+        if !clipped {
+            // Degenerate/self-intersecting fallback: emit fan for remaining vertices.
+            for k in 1usize..(poly.len() - 1usize) {
+                outIndices.push(unsafe { poly.getUnchecked(0usize) })
+                outIndices.push(unsafe { poly.getUnchecked(k) })
+                outIndices.push(unsafe { poly.getUnchecked(k + 1usize) })
+            }
+            return
+        }
+    }
+
+    if poly.len() == 3usize {
+        outIndices.push(unsafe { poly.getUnchecked(0usize) })
+        outIndices.push(unsafe { poly.getUnchecked(1usize) })
+        outIndices.push(unsafe { poly.getUnchecked(2usize) })
+    }
+}
+
 // MARK: Tests
 
 #[test]
@@ -258,4 +506,22 @@ ContourRange :: struct {
     assert(contours.len() == 1usize)
     assert(contours[0].closed)
     assert(contours[0].len == 17usize) // 1 moveTo + 4 cubics * 4 steps
+
+    // Concave L-shape polygon triangulation (6 vertices -> 4 triangles = 12 indices).
+    lPts := Vec(f32x2).new()
+    lPts.push(f32x2.new(0.0, 0.0))
+    lPts.push(f32x2.new(20.0, 0.0))
+    lPts.push(f32x2.new(20.0, 10.0))
+    lPts.push(f32x2.new(10.0, 10.0))
+    lPts.push(f32x2.new(10.0, 20.0))
+    lPts.push(f32x2.new(0.0, 20.0))
+    tris := Vec(u32).new()
+    triangulatePolygon(lPts, 0usize, 6usize, &tris)
+    assert(tris.len() == 12usize)
+
+    // Stroke expansion produces 1 quad per segment.
+    sPts := Vec(f32x2).new()
+    sContours := Vec(ContourRange).new()
+    expandStroke(pts, contours, Stroke.new(4.0), &sPts, &sContours)
+    assert(sContours.len() == 17usize)
 }

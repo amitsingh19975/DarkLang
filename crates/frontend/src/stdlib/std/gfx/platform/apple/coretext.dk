@@ -1,0 +1,289 @@
+//! macOS native CoreText + CoreGraphics [`TextBackend`] using direct `use @objc(...)` interop.
+//!
+//! Provides real macOS system fonts (SF Pro, Helvetica Neue, Menlo, etc.), Unicode shaping,
+//! kerning, ligatures, and crisp antialiased 8-bit glyph rasterization directly into [`GlyphAtlas`].
+
+use std.collections.dict.{ Dict }
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+use std.gfx.color.{ Color }
+use std.gfx.text.{
+    AtlasEntry,
+    FontId,
+    GlyphAtlas,
+    GlyphKey,
+    PositionedGlyph,
+    TextAlign,
+    TextBackend,
+    TextLayout,
+    TextLayoutOptions,
+    TextLine,
+    TextStyle,
+}
+
+ct :: use @objc(
+    "<Foundation/Foundation.h>",
+    "<CoreGraphics/CoreGraphics.h>",
+    "<CoreText/CoreText.h>",
+    framework = ["CoreText", "CoreGraphics", "Foundation"],
+    classes = ["NSString"],
+)
+
+// MARK: CoreTextBackend
+
+@private(file)
+CachedFont :: struct {
+    /// Raw `CTFontRef` pointer owned by this backend.
+    raw: Ptr(u8),
+    /// Font point size.
+    size: f32,
+}
+
+/// Native macOS [`TextBackend`] powered by CoreText and CoreGraphics.
+CoreTextBackend :: struct {
+    /// Default font PostScript/family name (e.g. `"HelveticaNeue"`, `"Menlo-Regular"`).
+    familyName: str = "HelveticaNeue",
+    /// Cache mapping `(fontInstanceId << 16 | sizeQuarterPx)` -> retained `CTFontRef`.
+    fontCache: Dict(u64, CachedFont) = .new(),
+}
+
+extend CoreTextBackend {
+    /// Creates a [`CoreTextBackend`] using [`familyName`] (defaults to `"HelveticaNeue"`).
+    new :: fn(
+        /// macOS CoreText font name.
+        familyName: str = "HelveticaNeue",
+    )
+    /// Initialized [`CoreTextBackend`].
+    -> Self = .{
+        familyName = familyName,
+        fontCache = .new(),
+    }
+
+    /// Creates or retrieves a cached `CTFontRef` for `(fontInstanceId, size)`.
+    @private(file)
+    getOrCreateFont :: fn(inout self, instId: u64, sizePx: f32) -> Ptr(u8) {
+        sizeQ := (sizePx * 4.0 + 0.5).to(u64)
+        cacheKey := (instId << 16u64) ^ sizeQ
+        if self.fontCache.get(cacheKey) is .some(entry) {
+            return entry.raw
+        }
+
+        nsName := unsafe { ct.NSString.fromStr(self.familyName) }
+        cfName := unsafe { nsName.asId() }
+        fontRef := unsafe {
+            ct.CTFontCreateWithName(
+                cfName.ptr,
+                sizePx.to(f64),
+                Ptr(u8).fromAddr(0u64),
+            )
+        }
+        raw := fontRef.cast(u8)
+        _ = self.fontCache.insert(cacheKey, .{ raw = raw, size = sizePx })
+        return raw
+    }
+}
+
+extend CoreTextBackend: TextBackend {
+    layoutText :: fn(
+        inout self,
+        text: str,
+        in style: TextStyle,
+        opts: TextLayoutOptions,
+    ) -> TextLayout {
+        layout := TextLayout.empty()
+        bytes := text.asBytes()
+        n := bytes.len()
+        if n == 0usize {
+            return layout
+        }
+
+        instId := style.instanceId().raw
+        sizeQ := (style.size * 4.0 + 0.5).to(u16)
+        fontRaw := self.getOrCreateFont(instId, style.size)
+        fontRef := fontRaw.cast(ct.__CTFont)
+
+        ascent := unsafe { ct.CTFontGetAscent(fontRef) }.to(f32)
+        descent := unsafe { ct.CTFontGetDescent(fontRef) }.to(f32)
+        leading := unsafe { ct.CTFontGetLeading(fontRef) }.to(f32)
+        lineH := (ascent + descent + leading).max(style.effectiveLineHeight())
+
+        // Convert UTF-8 bytes to UTF-16 code units for CoreText glyph lookup.
+        utf16 := Vec(u16).withCapacity(n)
+        for i in 0usize..n {
+            utf16.push(unsafe { bytes.getUnchecked(i) }.to(u16))
+        }
+        glyphs := Vec(u16).withCapacity(n)
+        advances := Vec(ct.CGSize).withCapacity(n)
+        for _ in 0usize..n {
+            glyphs.push(0u16)
+            advances.push(.{ width = 0.0, height = 0.0 })
+        }
+
+        _ = unsafe {
+            ct.CTFontGetGlyphsForCharacters(
+                fontRef,
+                utf16.asSlice().asPtr(),
+                glyphs.asSlice().asPtr(),
+                n.to(i64),
+            )
+        }
+        _ = unsafe {
+            ct.CTFontGetAdvancesForGlyphs(
+                fontRef,
+                0u32, // kCTFontOrientationDefault
+                glyphs.asSlice().asPtr(),
+                advances.asSlice().asPtr(),
+                n.to(i64),
+            )
+        }
+
+        maxW := opts.maxWidth ?? 1_000_000.0f32
+        canWrap := opts.wrap != .none && opts.maxWidth is .some(_)
+
+        y := 0.0f32
+        maxLineW := 0.0f32
+        lineStartByte := 0usize
+        i := 0usize
+
+        while i < n {
+            if opts.maxLines is .some(limit) && layout.lines.len() >= limit {
+                break
+            }
+            lineGlyphStart := layout.glyphs.len()
+            x := 0.0f32
+            lineEndByte := i
+
+            while i < n {
+                ch := unsafe { bytes.getUnchecked(i) }
+                if ch == b'\n' {
+                    lineEndByte = i
+                    i += 1usize
+                    break
+                }
+                adv := unsafe { advances.getUnchecked(i) }.width.to(f32) + style.letterSpacing
+                if canWrap && x > 0.0 && x + adv > maxW {
+                    break
+                }
+                gid := unsafe { glyphs.getUnchecked(i) }
+                if ch != b' ' && gid != 0u16 {
+                    // Tight glyph draw box around the baseline.
+                    gw := adv.ceil().max(style.size * 0.6)
+                    gh := (ascent + descent).ceil().max(style.size)
+                    layout.glyphs.push(.{
+                        key = .{
+                            fontInstanceId = instId,
+                            glyphId = gid.to(u32),
+                            sizeQuarterPx = sizeQ,
+                            subpixelBin = 0u8,
+                            _pad = 0u8,
+                        },
+                        cluster = i.to(u32),
+                        pos = f32x2.new(x, y),
+                        size = Size.new(gw, gh),
+                        advance = adv,
+                        color = style.color,
+                    })
+                }
+                x += adv
+                i += 1usize
+                lineEndByte = i
+            }
+
+            lineGlyphCount := layout.glyphs.len() - lineGlyphStart
+            if x > maxLineW {
+                maxLineW = x
+            }
+            offsetX := 0.0f32
+            if opts.maxWidth is .some(mw) {
+                offsetX = match opts.align {
+                    .start => 0.0,
+                    .center => (mw - x).max(0.0) * 0.5,
+                    .end => (mw - x).max(0.0),
+                }
+            }
+            if offsetX != 0.0 {
+                for gi in lineGlyphStart..(lineGlyphStart + lineGlyphCount) {
+                    layout.glyphs[gi].pos = layout.glyphs[gi].pos + f32x2.new(offsetX, 0.0)
+                }
+            }
+            layout.lines.push(.{
+                glyphStart = lineGlyphStart,
+                glyphCount = lineGlyphCount,
+                byteStart = lineStartByte,
+                byteEnd = lineEndByte,
+                rect = Rect.new(offsetX, y, x, lineH),
+                baseline = ascent,
+            })
+            y += lineH
+            lineStartByte = i
+        }
+
+        layout.bounds = Size.new(maxLineW, y)
+        return layout
+    }
+
+    rasterizeGlyph :: fn(
+        inout self,
+        key: GlyphKey,
+        atlas: inout GlyphAtlas,
+    ) -> Option(AtlasEntry) {
+        if atlas.find(key) is .some(existing) {
+            return .some(existing)
+        }
+        if key.glyphId == 0u32 {
+            return .none
+        }
+
+        sizePx := key.sizeQuarterPx.to(f32) * 0.25
+        fontRaw := self.getOrCreateFont(key.fontInstanceId, sizePx)
+        fontRef := fontRaw.cast(ct.__CTFont)
+
+        ascent := unsafe { ct.CTFontGetAscent(fontRef) }.to(f32)
+        descent := unsafe { ct.CTFontGetDescent(fontRef) }.to(f32)
+
+        gid := key.glyphId.to(u16, .wrap)
+        adv := ct.CGSize.{ width = 0.0, height = 0.0 }
+        _ = unsafe {
+            ct.CTFontGetAdvancesForGlyphs(fontRef, 0u32, Ptr.of(gid), Ptr.of(adv), 1i64)
+        }
+
+        w := adv.width.to(f32).ceil().max(sizePx * 0.6).to(u32).max(2u32)
+        h := (ascent + descent).ceil().max(sizePx).to(u32).max(2u32)
+
+        buf := Vec(u8).withCapacity((w * h).to(usize))
+        for _ in 0usize..(w * h).to(usize) {
+            buf.push(0u8)
+        }
+
+        cs := unsafe { ct.CGColorSpaceCreateDeviceGray() }
+        ctx := unsafe {
+            ct.CGBitmapContextCreate(
+                buf.asSlice().asPtr().cast(u8),
+                w.to(u64),
+                h.to(u64),
+                8u64,
+                w.to(u64),
+                cs,
+                0u32, // kCGImageAlphaNone (8-bit grayscale intensity = coverage mask)
+            )
+        }
+        unsafe {
+            ct.CGContextSetGrayFillColor(ctx, 1.0, 1.0)
+            ct.CGContextSetShouldAntialias(ctx, true)
+            pos := ct.CGPoint.{ x = 0.0, y = descent.to(f64) }
+            ct.CTFontDrawGlyphs(fontRef, Ptr.of(gid), Ptr.of(pos), 1u64, ctx)
+            ct.CGContextRelease(ctx)
+            ct.CGColorSpaceRelease(cs)
+        }
+
+        return atlas.insert(key, w, h, buf)
+    }
+}

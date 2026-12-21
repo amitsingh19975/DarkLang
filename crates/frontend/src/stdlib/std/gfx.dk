@@ -1,0 +1,88 @@
+//! 2D graphics, layout, and text engine (`std.gfx`).
+//!
+//! Re-exports all of `std.core.geom` and uses y-down screen coordinates (`(0, 0)` at top-left).
+//!
+//! Modules:
+//! - `std.gfx.color`: multi-space `@repr(c)` SIMD colors (`Color`/`LinearSrgb`, `Srgb`, `DisplayP3`, `Oklab`, `Oklch`, `Hsl`, `Hsv`, `PremulRgba`), `Paint`, `Stroke`, `Shadow`, and HDR pixel formats.
+//! - `std.gfx.path`: flat `Path`, curve flattening, stroke expansion, and concave polygon triangulation.
+//! - `std.gfx.image`: CPU `Image` buffers and `ImageStore` with linear bilinear sampling.
+//! - `std.gfx.text`: pluggable `TextBackend`, variable-axis `TextStyle`, `TextSpan`, `TextLayout` (`hitTest`, `caretRect`, `selectionRects`), `GlyphAtlas`, and `BitmapTextBackend` (+ macOS `CoreTextBackend` on Apple targets).
+//! - `std.gfx.display_list`: flat `DisplayList` command buffer and ergonomic `Canvas` builder.
+//! - `std.gfx.layout`: flat-tree Flexbox + Absolute `LayoutTree` with wrapping, measurement caching, and `Measurer`.
+//! - `std.gfx.backend`: `DisplayBackend`, `MeshBackend`, and `lowerToMesh` batcher (+ macOS `MetalBackend` on Apple targets).
+//! - `std.gfx.software`: zero-dependency CPU `SoftwareRenderer` with linear HDR framebuffer and 4-wide SIMD scanlines.
+
+use.export std.core.geom
+use.export std.gfx.color.{
+    Bgra8,
+    BlendMode,
+    Color,
+    ColorSpace,
+    CornerRadius,
+    DisplayP3,
+    Hsl,
+    Hsv,
+    LineCap,
+    LineJoin,
+    LinearGradient,
+    LinearP3,
+    LinearSrgb,
+    Oklab,
+    Oklch,
+    Paint,
+    PixelFormat,
+    PremulRgba,
+    Rgba16F,
+    Rgba8,
+    Shadow,
+    Srgb,
+    Stroke,
+    SurfaceFormat,
+    linearToSrgb4,
+    srgbToLinear4,
+}
+use.export std.gfx.path.{ ContourRange, FillRule, Path, PathVerb, expandStroke, triangulatePolygon }
+use.export std.gfx.image.{ Image, ImageStore, bytesPerPixel }
+use.export std.gfx.text.{
+    AtlasEntry,
+    AxisTag,
+    BitmapTextBackend,
+    FontId,
+    FontInstanceId,
+    FontSlant,
+    FontStretch,
+    FontVariation,
+    FontWeight,
+    GlyphAtlas,
+    GlyphKey,
+    OpticalSize,
+    PositionedGlyph,
+    TextAlign,
+    TextBackend,
+    TextLayout,
+    TextLayoutOptions,
+    TextLine,
+    TextRange,
+    TextSpan,
+    TextStyle,
+    TextWrap,
+}
+use.export std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
+use.export std.gfx.layout.{
+    Align,
+    AlignSelf,
+    FlexDirection,
+    FlexWrap,
+    Justify,
+    LayoutResult,
+    LayoutStyle,
+    LayoutTree,
+    Length,
+    Measurer,
+    NodeId,
+    NoopMeasurer,
+    Overflow,
+    PositionMode,
+}
+use.export std.gfx.backend.{ BatchTexture, DisplayBackend, DrawBatch, MeshBackend, MeshBatch, Vertex2D, lowerToMesh }
+use.export std.gfx.software.{ SoftwareRenderer }

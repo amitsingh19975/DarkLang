@@ -387,6 +387,37 @@ TextLine :: struct {
     baseline: f32,
 }
 
+/// Byte range `[start..end)` in a source UTF-8 string (for text selection highlights).
+TextRange :: struct {
+    /// Inclusive start UTF-8 byte offset.
+    start: usize,
+    /// Exclusive end UTF-8 byte offset.
+    end: usize,
+}
+
+extend TextRange {
+    /// Creates a normalized range where `start <= end`.
+    @inline new :: fn(
+        /// First byte offset.
+        a: usize,
+        /// Second byte offset.
+        b: usize,
+    )
+    /// Ordered [`TextRange`].
+    -> Self = if a <= b { .{ start = a, end = b } } else { .{ start = b, end = a } }
+
+    /// Returns `true` when the range selects zero bytes.
+    @inline isEmpty :: fn(in self) -> bool = self.start >= self.end
+}
+
+/// A styled text fragment for rich multi-style paragraph layout.
+TextSpan :: struct {
+    /// UTF-8 text content of this span.
+    text: str,
+    /// Typographic and color style applied to this span.
+    style: TextStyle,
+}
+
 /// Shaped, wrapped, and positioned paragraph ready for rendering, hit-testing, and caret placement.
 TextLayout :: struct {
     bounds: Size,
@@ -457,6 +488,132 @@ extend TextLayout {
         last := unsafe { self.lines.lastUnchecked() }
         return .new(last.rect.maxX(), last.rect.y, width, last.rect.h)
     }
+
+    /// Computes highlight rectangles covering the UTF-8 byte selection [`range`] across one or more lines.
+    selectionRects :: fn(
+        in self,
+        /// Byte range to highlight.
+        range: TextRange,
+    )
+    /// One [`Rect`] per intersecting line.
+    -> Vec(Rect) {
+        out := Vec(Rect).new()
+        if range.isEmpty() || self.lines.len() == 0usize {
+            return out
+        }
+
+        for ln in self.lines {
+            if range.end <= ln.byteStart || range.start >= ln.byteEnd {
+                continue
+            }
+            selStart := if range.start > ln.byteStart { range.start } else { ln.byteStart }
+            selEnd := if range.end < ln.byteEnd { range.end } else { ln.byteEnd }
+
+            x0 := ln.rect.x
+            x1 := ln.rect.maxX()
+            foundStart := false
+            foundEnd := false
+
+            end := ln.glyphStart + ln.glyphCount
+            for gi in ln.glyphStart..end {
+                g := self.glyphs[gi]
+                cl := g.cluster.to(usize)
+                if !foundStart && cl >= selStart {
+                    x0 = g.pos.x
+                    foundStart = true
+                }
+                if !foundEnd && cl >= selEnd {
+                    x1 = g.pos.x
+                    foundEnd = true
+                    break
+                }
+            }
+            if !foundStart {
+                x0 = ln.rect.maxX()
+            }
+            if x1 > x0 {
+                out.push(Rect.new(x0, ln.rect.y, x1 - x0, ln.rect.h))
+            }
+        }
+        return out
+    }
+}
+
+/// Lays out a sequence of rich [`TextSpan`]s sequentially on a single baseline flow using [`backend`].
+layoutSpans :: fn(
+    /// Text backend used to shape each span.
+    backend: inout some TextBackend,
+    /// Ordered spans to concatenate and lay out.
+    in spans: Vec(TextSpan),
+    /// Layout options (wrapping width applies across the combined line).
+    opts: TextLayoutOptions,
+)
+/// Combined [`TextLayout`] containing glyphs from all spans.
+-> TextLayout {
+    out := TextLayout.empty()
+    if spans.len() == 0usize {
+        return out
+    }
+
+    cursorX := 0.0f32
+    cursorY := 0.0f32
+    maxLineH := 0.0f32
+    maxW := 0.0f32
+    byteOffset := 0usize
+    lineGlyphStart := 0usize
+    lineByteStart := 0usize
+    limitW := opts.maxWidth ?? 1_000_000.0f32
+    canWrap := opts.wrap != .none && opts.maxWidth is .some(_)
+
+    for si in 0usize..spans.len() {
+        spanLen := spans[si].text.len()
+        part := backend.layoutText(spans[si].text, spans[si].style, TextLayoutOptions.singleLine())
+        partW := part.bounds.w
+        partH := part.bounds.h
+
+        if canWrap && cursorX > 0.0 && cursorX + partW > limitW {
+            out.lines.push(.{
+                glyphStart = lineGlyphStart,
+                glyphCount = out.glyphs.len() - lineGlyphStart,
+                byteStart = lineByteStart,
+                byteEnd = byteOffset,
+                rect = Rect.new(0.0, cursorY, cursorX, maxLineH),
+                baseline = maxLineH * 0.8,
+            })
+            maxW = maxW.max(cursorX)
+            cursorY += maxLineH
+            cursorX = 0.0
+            maxLineH = 0.0
+            lineGlyphStart = out.glyphs.len()
+            lineByteStart = byteOffset
+        }
+
+        out.glyphs.reserve(part.glyphs.len())
+        for gi in 0usize..part.glyphs.len() {
+            g := part.glyphs[gi]
+            g.pos = g.pos + f32x2.new(cursorX, cursorY)
+            g.cluster += byteOffset.to(u32)
+            out.glyphs.push(g)
+        }
+        cursorX += partW
+        maxLineH = maxLineH.max(partH)
+        byteOffset += spanLen
+    }
+
+    if out.glyphs.len() > lineGlyphStart || out.lines.len() == 0usize {
+        out.lines.push(.{
+            glyphStart = lineGlyphStart,
+            glyphCount = out.glyphs.len() - lineGlyphStart,
+            byteStart = lineByteStart,
+            byteEnd = byteOffset,
+            rect = Rect.new(0.0, cursorY, cursorX, maxLineH),
+            baseline = maxLineH * 0.8,
+        })
+        maxW = maxW.max(cursorX)
+        cursorY += maxLineH
+    }
+    out.bounds = Size.new(maxW, cursorY)
+    return out
 }
 
 // MARK: GlyphAtlas (Backend-Agnostic Shelf Packer)

@@ -1,0 +1,349 @@
+//! macOS Apple Metal GPU [`MeshBackend`] using direct `use @objc(...)` interop.
+//!
+//! Compiles an embedded MSL shader pipeline at startup, uploads [`GlyphAtlas`] R8 masks to an
+//! `MTLTexture` only when `atlas.dirty` is set, and renders [`MeshBatch`] vertex/index buffers
+//! with per-batch scissor clipping and premultiplied linear blending (supporting both `bgra8Srgb`
+//! and `rgba16Float` HDR render targets).
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Rect, Size }
+use std.core.geom.vec
+use std.core.mem.{ sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use.syntax std.core.syntax
+use std.gfx.backend.{ BatchTexture, MeshBackend, MeshBatch, Vertex2D }
+use std.gfx.color.{ PixelFormat, SurfaceFormat }
+use std.gfx.text.{ GlyphAtlas }
+
+mtl :: use @objc(
+    "<Foundation/Foundation.h>",
+    "<Metal/Metal.h>",
+    framework = ["Metal", "Foundation"],
+    classes = [
+        "MTLDevice",
+        "MTLCommandQueue",
+        "MTLCommandBuffer",
+        "MTLRenderCommandEncoder",
+        "MTLBuffer",
+        "MTLTexture",
+        "MTLTextureDescriptor",
+        "MTLCompileOptions",
+        "MTLRenderPipelineDescriptor",
+        "MTLRenderPipelineColorAttachmentDescriptor",
+        "MTLRenderPipelineColorAttachmentDescriptorArray",
+        "MTLRenderPipelineState",
+        "MTLRenderPassDescriptor",
+        "MTLRenderPassColorAttachmentDescriptor",
+        "MTLRenderPassColorAttachmentDescriptorArray",
+        "MTLLibrary",
+        "MTLFunction",
+        "NSString",
+        "NSError",
+    ],
+)
+
+// MARK: Embedded MSL Shader Source
+
+@private(file)
+MSL_SOURCE :: "#include <metal_stdlib>\nusing namespace metal;\nstruct VertexIn { float2 pos; float2 uv; float4 color; };\nstruct Uniforms { float2 invViewport; uint mode; uint _pad; };\nstruct VertexOut { float4 position [[position]]; float2 uv; float4 color; };\nvertex VertexOut gfx_vertex(const device VertexIn* verts [[buffer(0)]], constant Uniforms& u [[buffer(1)]], uint vid [[vertex_id]]) {\n  VertexIn v = verts[vid];\n  float2 ndc = float2(v.pos.x * u.invViewport.x * 2.0 - 1.0, 1.0 - v.pos.y * u.invViewport.y * 2.0);\n  VertexOut out; out.position = float4(ndc, 0.0, 1.0); out.uv = v.uv; out.color = v.color; return out;\n}\nfragment float4 gfx_fragment(VertexOut in [[stage_in]], constant Uniforms& u [[buffer(1)]], texture2d<float> atlasTex [[texture(0)]]) {\n  if (u.mode == 1u) { constexpr sampler s(mag_filter::linear, min_filter::linear); return in.color * atlasTex.sample(s, in.uv).r; }\n  return in.color;\n}\n"
+
+@repr(c)
+@private(file)
+MetalUniforms :: struct {
+    invViewport: f32x2,
+    mode: u32,
+    _pad: u32,
+}
+
+/// Maps [`PixelFormat`] to the corresponding Metal `MTLPixelFormat` enum value.
+@inline
+@private(file)
+toMtlPixelFormat :: fn(fmt: PixelFormat) -> u64 = match fmt {
+    .rgba8Srgb => 71u64,     // MTLPixelFormatRGBA8Unorm_sRGB
+    .bgra8Srgb => 81u64,     // MTLPixelFormatBGRA8Unorm_sRGB
+    .rgba16Float => 115u64,  // MTLPixelFormatRGBA16Float (HDR / EDR)
+    .r8 => 10u64,            // MTLPixelFormatR8Unorm
+}
+
+// MARK: MetalBackend
+
+/// Native Apple Metal GPU renderer implementing [`MeshBackend`].
+MetalBackend :: struct {
+    /// Active Metal GPU device.
+    device: mtl.MTLDevice,
+    /// Command queue for submitting frames.
+    queue: mtl.MTLCommandQueue,
+    /// Compiled premultiplied-alpha render pipeline state.
+    pipeline: mtl.MTLRenderPipelineState,
+    /// Target surface format (`bgra8Srgb`, `rgba8Srgb`, or `rgba16Float`).
+    format: SurfaceFormat,
+    /// Cached GPU R8 texture holding [`GlyphAtlas`] masks.
+    atlasTexture: Option(mtl.MTLTexture),
+    /// Current offscreen render target texture (or set per-frame via [`MetalBackend.renderToTexture`]).
+    targetTexture: Option(mtl.MTLTexture),
+}
+
+extend MetalBackend {
+    /// Initializes Metal on the system default GPU device and compiles the 2D shader pipeline.
+    new :: fn(
+        /// Surface pixel format (`bgraSrgb8`, `srgb8`, or `hdrLinear16F`).
+        format: SurfaceFormat = SurfaceFormat.bgraSrgb8(),
+    )
+    /// Initialized [`MetalBackend`] or an error description if Metal/shader setup fails.
+    -> Self ! str {
+        dev := match unsafe { mtl.MTLCreateSystemDefaultDevice() } {
+            .some(d) => d,
+            .none => return .err("no Metal GPU device available"),
+        }
+        queue := match unsafe { dev.newCommandQueue() } {
+            .some(q) => q,
+            .none => return .err("failed to create MTLCommandQueue"),
+        }
+
+        srcNs := unsafe { mtl.NSString.fromStr(MSL_SOURCE) }
+        nullOpts: Option(mtl.MTLCompileOptions) = .none
+        lib := match unsafe { dev.newLibraryWithSource_options(srcNs, nullOpts) } {
+            .ok(l) => l,
+            .err(msg) => return .err(msg),
+        }
+
+        vName := unsafe { mtl.NSString.fromStr("gfx_vertex") }
+        fName := unsafe { mtl.NSString.fromStr("gfx_fragment") }
+        vFn := match unsafe { lib.newFunctionWithName(vName) } {
+            .some(f) => f,
+            .none => return .err("missing gfx_vertex shader function"),
+        }
+        fFn := match unsafe { lib.newFunctionWithName(fName) } {
+            .some(f) => f,
+            .none => return .err("missing gfx_fragment shader function"),
+        }
+
+        desc := match unsafe { mtl.MTLRenderPipelineDescriptor.alloc() } {
+            .some(d) => match unsafe { d.init() } {
+                .some(inited) => inited,
+                .none => return .err("failed to init MTLRenderPipelineDescriptor"),
+            },
+            .none => return .err("failed to allocate MTLRenderPipelineDescriptor"),
+        }
+        unsafe {
+            desc.setVertexFunction(vFn)
+            desc.setFragmentFunction(fFn)
+        }
+        atts := unsafe { desc.colorAttachments() }
+        att0 := unsafe { atts.objectAtIndexedSubscript(0u64) }
+        unsafe {
+            att0.setPixelFormat(toMtlPixelFormat(format.pixelFormat))
+            att0.setBlendingEnabled(true)
+            // Premultiplied source-over: dst = src * 1 + dst * (1 - src.a)
+            att0.setSourceRGBBlendFactor(1u64)              // MTLBlendFactorOne
+            att0.setDestinationRGBBlendFactor(5u64)         // MTLBlendFactorOneMinusSourceAlpha
+            att0.setSourceAlphaBlendFactor(1u64)            // MTLBlendFactorOne
+            att0.setDestinationAlphaBlendFactor(5u64)       // MTLBlendFactorOneMinusSourceAlpha
+        }
+
+        pipeline := match unsafe { dev.newRenderPipelineStateWithDescriptor(desc) } {
+            .ok(p) => p,
+            .err(msg) => return .err(msg),
+        }
+
+        return .ok(.{
+            device = dev,
+            queue = queue,
+            pipeline = pipeline,
+            format = format,
+            atlasTexture = .none,
+            targetTexture = .none,
+        })
+    }
+
+    /// Allocates an offscreen render-target `MTLTexture` of `width × height` matching `self.format`.
+    createOffscreenTarget :: fn(
+        inout self,
+        /// Target width in pixels.
+        width: u32,
+        /// Target height in pixels.
+        height: u32,
+    )
+    /// Allocated render-target texture, or an error string.
+    -> mtl.MTLTexture ! str {
+        td := unsafe {
+            mtl.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                toMtlPixelFormat(self.format.pixelFormat),
+                width.to(u64),
+                height.to(u64),
+                false,
+            )
+        }
+        unsafe {
+            // MTLTextureUsageRenderTarget (4) | MTLTextureUsageShaderRead (1)
+            td.setUsage(5u64)
+            // MTLStorageModeShared (0) so CPU can read back pixels on Apple Silicon
+            td.setStorageMode(0u64)
+        }
+        tex := match unsafe { self.device.newTextureWithDescriptor(td) } {
+            .some(t) => t,
+            .none => return .err("failed to allocate offscreen MTLTexture"),
+        }
+        self.targetTexture = .some(unsafe { tex.retain() })
+        return .ok(tex)
+    }
+
+    /// Ensures the GPU R8 glyph atlas texture exists and uploads CPU pixels if needed.
+    @private(file)
+    syncAtlas :: fn(inout self, in atlas: GlyphAtlas) -> Option(mtl.MTLTexture) {
+        if atlas.width == 0u32 || atlas.height == 0u32 {
+            return .none
+        }
+        needCreate := match self.atlasTexture {
+            .some(tex) => unsafe { tex.width() != atlas.width.to(u64) || tex.height() != atlas.height.to(u64) },
+            .none => true,
+        }
+        if needCreate {
+            desc := unsafe {
+                mtl.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    10u64, // MTLPixelFormatR8Unorm
+                    atlas.width.to(u64),
+                    atlas.height.to(u64),
+                    false,
+                )
+            }
+            unsafe {
+                desc.setUsage(1u64) // MTLTextureUsageShaderRead
+                desc.setStorageMode(0u64)
+            }
+            self.atlasTexture = unsafe { self.device.newTextureWithDescriptor(desc) }
+        }
+        if self.atlasTexture is .some(tex) && (needCreate || atlas.dirty) {
+            region := mtl.MTLRegion.{
+                origin = mtl.MTLOrigin.{ x = 0u64, y = 0u64, z = 0u64 },
+                size = mtl.MTLSize.{ width = atlas.width.to(u64), height = atlas.height.to(u64), depth = 1u64 },
+            }
+            unsafe {
+                tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    region,
+                    0u64,
+                    atlas.pixels.asSlice().asPtr().cast(u8),
+                    atlas.width.to(u64),
+                )
+            }
+            return .some(unsafe { tex.retain() })
+        }
+        return match self.atlasTexture {
+            .some(t) => .some(unsafe { t.retain() }),
+            .none => .none,
+        }
+    }
+}
+
+extend MetalBackend: MeshBackend {
+    submitMesh :: fn(
+        inout self,
+        in mesh: MeshBatch,
+        in atlas: GlyphAtlas,
+        viewport: Size,
+    ) {
+        if mesh.vertices.len() == 0usize || mesh.indices.len() == 0usize {
+            return
+        }
+        target := match self.targetTexture {
+            .some(t) => unsafe { t.retain() },
+            .none => return,
+        }
+        atlasTex := self.syncAtlas(atlas)
+
+        vBytes := mesh.vertices.len() * sizeOf(Vertex2D)
+        iBytes := mesh.indices.len() * sizeOf(u32)
+        vBuf := match unsafe { self.device.newBufferWithLength_options(vBytes.to(u64), 0u64) } {
+            .some(b) => b,
+            .none => return,
+        }
+        iBuf := match unsafe { self.device.newBufferWithLength_options(iBytes.to(u64), 0u64) } {
+            .some(b) => b,
+            .none => return,
+        }
+
+        // Copy vertices and indices into shared GPU buffers.
+        vDst := unsafe { vBuf.contents().cast(Vertex2D) }
+        for i in 0usize..mesh.vertices.len() {
+            unsafe { vDst.add(i).write(mesh.vertices.getUnchecked(i)) }
+        }
+        iDst := unsafe { iBuf.contents().cast(u32) }
+        for i in 0usize..mesh.indices.len() {
+            unsafe { iDst.add(i).write(mesh.indices.getUnchecked(i)) }
+        }
+
+        cmdBuf := match unsafe { self.queue.commandBuffer() } {
+            .some(cb) => cb,
+            .none => return,
+        }
+        rpd := unsafe { mtl.MTLRenderPassDescriptor.renderPassDescriptor() }
+        atts := unsafe { rpd.colorAttachments() }
+        att0 := unsafe { atts.objectAtIndexedSubscript(0u64) }
+        unsafe {
+            att0.setTexture(target)
+            att0.setLoadAction(2u64)  // MTLLoadActionClear
+            att0.setStoreAction(1u64) // MTLStoreActionStore
+            att0.setClearColor(mtl.MTLClearColor.{ red = 0.0, green = 0.0, blue = 0.0, alpha = 1.0 })
+        }
+
+        enc := match unsafe { cmdBuf.renderCommandEncoderWithDescriptor(rpd) } {
+            .some(e) => e,
+            .none => return,
+        }
+        unsafe {
+            enc.setRenderPipelineState(self.pipeline)
+            enc.setVertexBuffer_offset_atIndex(vBuf, 0u64, 0u64)
+            if atlasTex is .some(at) {
+                enc.setFragmentTexture_atIndex(at, 0u64)
+            }
+        }
+
+        invW := if viewport.w > 0.0 { 1.0 / viewport.w } else { 0.0 }
+        invH := if viewport.h > 0.0 { 1.0 / viewport.h } else { 0.0 }
+        maxW := unsafe { target.width() }
+        maxH := unsafe { target.height() }
+
+        for bi in 0usize..mesh.batches.len() {
+            batch := unsafe { mesh.batches.getUnchecked(bi) }
+            if batch.indexCount == 0u32 { continue }
+
+            sx := batch.clip.x.floor().max(0.0).to(u64).min(maxW)
+            sy := batch.clip.y.floor().max(0.0).to(u64).min(maxH)
+            sw := batch.clip.w.ceil().max(0.0).to(u64).min(maxW - sx)
+            sh := batch.clip.h.ceil().max(0.0).to(u64).min(maxH - sy)
+            if sw == 0u64 || sh == 0u64 { continue }
+
+            mode := match batch.texture {
+                .glyphAtlas => 1u32,
+                _ => 0u32,
+            }
+            uniforms := MetalUniforms.{
+                invViewport = f32x2.new(invW, invH),
+                mode = mode,
+                _pad = 0u32,
+            }
+            unsafe {
+                enc.setScissorRect(mtl.MTLScissorRect.{ x = sx, y = sy, width = sw, height = sh })
+                enc.setVertexBytes_length_atIndex(Ptr.of(uniforms).cast(u8), sizeOf(MetalUniforms).to(u64), 1u64)
+                enc.setFragmentBytes_length_atIndex(Ptr.of(uniforms).cast(u8), sizeOf(MetalUniforms).to(u64), 1u64)
+                enc.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset(
+                    3u64, // MTLPrimitiveTypeTriangle
+                    batch.indexCount.to(u64),
+                    1u64, // MTLIndexTypeUInt32
+                    iBuf,
+                    (batch.indexStart.to(u64) * 4u64),
+                )
+            }
+        }
+
+        unsafe {
+            enc.endEncoding()
+            cmdBuf.commit()
+            cmdBuf.waitUntilCompleted()
+        }
+    }
+}
