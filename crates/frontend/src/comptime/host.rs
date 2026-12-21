@@ -1825,6 +1825,198 @@ pub(crate) fn dispatch_compiler_binding(
             None => option_none(s),
         });
     }
+    if some == m.decl_package {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Decl.package expects a Decl".into());
+        };
+        let file = s.entities.get(*e).file;
+        let src_file = s.sources.get(file);
+        let pkg_name = s.sources.package_name(src_file.package);
+        let ids = s.stores.identifiers();
+        return Ok(CtValue::Record(std::sync::Arc::from([
+            (ids.intern("name"), CtValue::Bytes(std::sync::Arc::from(pkg_name.as_bytes()))),
+            (ids.intern("path"), CtValue::Bytes(std::sync::Arc::from(src_file.text.id().as_bytes()))),
+            (ids.intern("license"), CtValue::Bytes(std::sync::Arc::from(&b""[..]))),
+            (ids.intern("grants"), CtValue::Array(std::sync::Arc::from([]))),
+            (ids.intern("usedAt"), option_none(s)),
+        ])));
+    }
+    if some == m.sig_params_type {
+        let [CtValue::Record(fields)] = args else {
+            return Err("Meta.Signature.paramsType expects a Signature".into());
+        };
+        let ids = s.stores.identifiers();
+        let params_id = ids.intern("params");
+        let name_id = ids.intern("name");
+        let type_id = ids.intern("type");
+        let Some(CtValue::Array(params)) = fields.iter().find(|(k, _)| *k == params_id).map(|(_, v)| v) else {
+            return Err("Meta.Signature.paramsType: missing params".into());
+        };
+        let mut elems = Vec::with_capacity(params.len());
+        let mut names = Vec::with_capacity(params.len());
+        for p in params.iter() {
+            if let CtValue::Record(pf) = p {
+                let pty = pf
+                    .iter()
+                    .find(|(k, _)| *k == type_id)
+                    .and_then(|(_, v)| match v {
+                        CtValue::Type(t) => Some(*t),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| s.types.unit());
+                let pname = pf
+                    .iter()
+                    .find(|(k, _)| *k == name_id)
+                    .and_then(|(_, v)| v.text())
+                    .unwrap_or_default();
+                elems.push(pty);
+                names.push(ids.intern(&pname));
+            }
+        }
+        let tuple_ty = s.types.intern(Type::Tuple {
+            elems: elems.into_boxed_slice(),
+            names: names.into_boxed_slice(),
+        });
+        return Ok(CtValue::Type(tuple_ty));
+    }
+    if some == m.sig_param_names {
+        let [CtValue::Record(fields)] = args else {
+            return Err("Meta.Signature.paramNames expects a Signature".into());
+        };
+        let ids = s.stores.identifiers();
+        let params_id = ids.intern("params");
+        let name_id = ids.intern("name");
+        let Some(CtValue::Array(params)) = fields.iter().find(|(k, _)| *k == params_id).map(|(_, v)| v) else {
+            return Err("Meta.Signature.paramNames: missing params".into());
+        };
+        let names: Vec<CtValue> = params
+            .iter()
+            .filter_map(|p| match p {
+                CtValue::Record(pf) => pf
+                    .iter()
+                    .find(|(k, _)| *k == name_id)
+                    .and_then(|(_, v)| v.text())
+                    .map(|t| CtValue::Bytes(std::sync::Arc::from(t.as_bytes()))),
+                _ => None,
+            })
+            .collect();
+        return Ok(CtValue::Array(names.into()));
+    }
+    if some == m.event_body || some == m.event_facts {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.body/facts expects a Checked handle".into());
+        };
+        return Ok(CtValue::Decl(*e));
+    }
+    if some == m.event_locals {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.locals expects a Checked handle".into());
+        };
+        let ent = s.entities.get(*e);
+        let tree = s.sources.tree(ent.file);
+        let lex = s.sources.lexed(ent.file);
+        let ids = s.stores.identifiers();
+        let mut out = Vec::new();
+        let mut stack = vec![ent.node];
+        while let Some(cur) = stack.pop() {
+            if matches!(tree.kind(cur), crate::syntax::NodeKind::Var | crate::syntax::NodeKind::Const)
+                && cur != ent.node
+            {
+                let name_node = tree.child(cur, 1);
+                let name_str = tree
+                    .token(name_node)
+                    .map(|tok| lex.get_token_text(tok))
+                    .unwrap_or_default();
+                let sp = tree.span(cur);
+                let span_val = CtValue::Span {
+                    file: ent.file,
+                    start: sp.start_index(),
+                    end: sp.end_index(),
+                };
+                out.push(CtValue::Record(std::sync::Arc::from([
+                    (ids.intern("name"), CtValue::Bytes(std::sync::Arc::from(name_str.as_bytes()))),
+                    (ids.intern("ident"), CtValue::Ident(ids.intern(&name_str))),
+                    (ids.intern("type"), CtValue::Type(s.types.unit())),
+                    (ids.intern("span"), span_val),
+                    (ids.intern("isMutable"), CtValue::Bool(tree.kind(cur) == crate::syntax::NodeKind::Var)),
+                ])));
+            }
+            for child in tree.nodes(cur) {
+                stack.push(child);
+            }
+        }
+        return Ok(CtValue::Array(out.into()));
+    }
+    if some == m.body_node_count {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Body.nodeCount expects a Body".into());
+        };
+        let ent = s.entities.get(*e);
+        let tree = s.sources.tree(ent.file);
+        let mut count = 0u32;
+        let mut stack = vec![ent.node];
+        while let Some(cur) = stack.pop() {
+            count = count.saturating_add(1);
+            for child in tree.nodes(cur) {
+                stack.push(child);
+            }
+        }
+        return Ok(CtValue::Int(i128::from(count)));
+    }
+    if some == m.body_code {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Body.code expects a Body".into());
+        };
+        let ent = s.entities.get(*e);
+        return Ok(CtValue::Code(Box::new(super::value::CtCode::Node {
+            file: ent.file,
+            node: ent.node,
+        })));
+    }
+    if some == m.body_tree {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Body.tree expects a Body".into());
+        };
+        let ent = s.entities.get(*e);
+        let name = ent.name.map_or("<anon>", |id| s.stores.identifiers().get(id));
+        let text = format!("Body({name})");
+        return Ok(CtValue::Bytes(std::sync::Arc::from(text.as_bytes())));
+    }
+    if some == m.facts_has {
+        let [CtValue::Decl(e), fact_val] = args else {
+            return Err("Meta.Facts.has expects (Facts, Fact)".into());
+        };
+        let tag = match fact_val {
+            CtValue::Variant { index, .. } => *index,
+            CtValue::Int(i) => *i as u32,
+            _ => 0,
+        };
+        let holds = match s.entities.header(*e) {
+            Some(crate::types::header::Header::Function(fh)) => match tag {
+                // 0: allocates, 1: io, 2: suspends, 3: usesContext, 4: mayNotReturn
+                0 => fh.cost.as_ref().is_some_and(|c| c.alloc.is_some_and(|a| a > 0)),
+                3 => !fh.contextless,
+                4 => fh.result.is_some_and(|r| r == s.types.never()),
+                _ => false,
+            },
+            _ => false,
+        };
+        return Ok(CtValue::Bool(holds));
+    }
+    if some == m.facts_why {
+        let [CtValue::Decl(_), _] = args else {
+            return Err("Meta.Facts.why expects (Facts, Fact)".into());
+        };
+        return Ok(option_none(s));
+    }
+    if some == m.ir_text {
+        let [CtValue::Decl(e)] = args else {
+            return Err("Meta.Ir.text expects an Ir handle".into());
+        };
+        let name = s.entities.get(*e).name.map_or("<anon>", |id| s.stores.identifiers().get(id));
+        let text = format!("func @{name}");
+        return Ok(CtValue::Bytes(std::sync::Arc::from(text.as_bytes())));
+    }
     if m.event_decl.contains(&f) {
         let [CtValue::Decl(e)] = args else {
             return Err("Meta.decl expects an event handle".into());

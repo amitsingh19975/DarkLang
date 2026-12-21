@@ -437,3 +437,28 @@ main :: fn() -> i64 {
     let val = vm.call(&prog.roots[0].1, &[]).expect("vm call");
     assert_eq!(val, Value::Int(195));
 }
+
+#[test]
+fn build_args_and_result_methods_end_to_end() {
+    let src = r#"
+use std.core.base
+use std.core.compiler.{ Args }
+
+main :: fn() -> i64 {
+    rawArr: [4]str = ["--release", "--target=arm64", "--out", "dist"]
+    args := Args.{ raw = rawArr.asSlice() }
+    ok1: i64 = if args.has("release") && args.has("target") && !args.has("missing") { 1 } else { 0 }
+    ok2: i64 = match args.get("target") {
+        .some(v) => if v == "arm64" { 10 } else { 0 },
+        .none => 0,
+    }
+    ok3: i64 = match args.get("out") {
+        .some(v) => if v == "dist" { 100 } else { 0 },
+        .none => 0,
+    }
+    return ok1 + ok2 + ok3
+}
+"#;
+    let val = run_program(src).expect("Build.Args methods should run");
+    assert_eq!(val, Value::Int(111));
+}

@@ -70,8 +70,8 @@ These currently fail lowering with `"a function with no body (a compiler binding
 ### Procedural Traits, Syntax, Meta & Build
 - [x] **`Requires.*`** procedural trait bindings (compile-time-only opaque trait builder handled declaratively by `traits::builder` in `crates/frontend/src/types/traits.rs`)
 - [x] **`{Ident, ShapeId, Builder, Token, Code}.{show, debug}`** (implemented in pure Dark in `crates/frontend/src/stdlib/std/core/syntax.dk` + `@compiler(Ident.text)` in `session.rs` / `comptime/host.rs`)
-- [ ] **Remaining `Meta.*` bindings** (`Meta.report`, `Meta.declOf`, and `Decl.{name, ident, kind, span, loc, doc, isPublic, show, debug}` wired; pipeline event/AST `Meta.*` bindings in `std/core/meta.dk` remaining)
-- [ ] **Remaining `Build.*` bindings** (~35 bindings in `crates/frontend/src/stdlib/core/compiler.dk`)
+- [ ] **Remaining `Meta.*` bindings** (`Meta.report`, `Meta.declOf`, `Meta.Decl.{name, ident, kind, span, loc, doc, isPublic, module, package, isGeneric, params, repr, attrs, code, alignOverride, isUnsafe, isPure, traits, optedOut, whereClause}`, `Meta.MemberDecl.*`, `Meta.Signature.{paramsType, paramNames}`, `Meta.{decl, value, type, info, members, sig, size, align, body, locals, facts}`, `Meta.Body.{nodeCount, code, tree}`, `Meta.Facts.{has, why}`, `Meta.Ir.text`, and all pure-Dark `.show` methods wired; remaining: `Meta.{Decl,MemberDecl}.{has,tag}`, `Meta.Body.{map,mapBlocks,calls,members}`, `Meta.CallNode.args`, `Meta.MemberNode.nameSpan`, `Meta.All.items`)
+- [ ] **Remaining `Build.*` bindings** (`Build.Job.*`, `Build.Command.*`, `Build.Package.*`, `Build.projectRoot`, `Build.fail`, `Build.Args.{get, has}`, `Build.Result.executable`, and `Build.Runnable.show` wired; only 3 remain: `Build.Args.list`, `Build.Result.symbols`, `Build.Artifact.run`)
 
 ---
 

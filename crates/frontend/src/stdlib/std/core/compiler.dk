@@ -12,6 +12,7 @@ use .fmt.{ Writer, Format }
 use .meta.{ Decl, Diagnostic, Symbol }
 use .option.{ Option }
 use .ptr.{ Ptr }
+use .range
 use .simd.{ Simd }
 use .slice.{ Slice }
 use .str.{ str }
@@ -1519,10 +1520,67 @@ Args :: struct {
 }
 
 extend Args {
-    /// Returns the value of `--name=value`, if provided.
-    @compiler(Build.Args.get) get :: fn(self, name: str) -> Option(str)
-    /// Returns `true` if flag `--name` was passed.
-    @compiler(Build.Args.has) has :: fn(self, name: str) -> bool
+    /// Returns the value of `--name=value` (or `--name value`), if provided.
+    get :: fn(self, name: str) -> Option(str) {
+        nb := name.asBytes()
+        n := self.raw.len()
+        i: usize = 0
+        while i < n {
+            arg := self.raw[i]
+            ab := arg.asBytes()
+            if ab.len() >= 2usize && ab[0] == b'-' && ab[1] == b'-' {
+                if ab.len() > 2usize + nb.len() && ab[2usize + nb.len()] == b'=' {
+                    matched := true
+                    for j in 0..nb.len() {
+                        if ab[2usize + j] != nb[j] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        return .some(unsafe { str.fromBytesUnchecked(ab.subslice(3usize + nb.len(), ab.len())) })
+                    }
+                } else if ab.len() == 2usize + nb.len() && i + 1usize < n {
+                    matched := true
+                    for j in 0..nb.len() {
+                        if ab[2usize + j] != nb[j] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        return .some(self.raw[i + 1usize])
+                    }
+                }
+            }
+            i += 1usize
+        }
+        return .none
+    }
+
+    /// Returns `true` if flag `--name` (or `--name=...`) was passed.
+    has :: fn(self, name: str) -> bool {
+        nb := name.asBytes()
+        for arg in self.raw {
+            ab := arg.asBytes()
+            if ab.len() >= 2usize + nb.len() && ab[0] == b'-' && ab[1] == b'-' {
+                if ab.len() == 2usize + nb.len() || ab[2usize + nb.len()] == b'=' {
+                    matched := true
+                    for j in 0..nb.len() {
+                        if ab[2usize + j] != nb[j] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     /// Returns comma-separated values for `--name=a,b,c`, if provided.
     @compiler(Build.Args.list) list :: fn(self, name: str) -> Option(Slice(str))
 }
@@ -1543,8 +1601,30 @@ BuildResult :: struct {
 extend BuildResult {
     /// Returns all emitted binary [`Symbol`]s (computed lazily on demand).
     @compiler(Build.Result.symbols) symbols :: fn(self) -> Slice(Symbol)
+
     /// Looks up a built executable [`Artifact`] by [`name`].
-    @compiler(Build.Result.executable) executable :: fn(self, name: str) -> Artifact
+    executable :: fn(self, name: str) -> Artifact {
+        nb := name.asBytes()
+        for a in self.artifacts {
+            pb := a.path.asBytes()
+            if pb.len() >= nb.len() {
+                off := pb.len() - nb.len()
+                if off == 0usize || pb[off - 1usize] == b'/' || pb[off - 1usize] == b'\\' {
+                    matched := true
+                    for j in 0..nb.len() {
+                        if pb[off + j] != nb[j] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        return a
+                    }
+                }
+            }
+        }
+        return .{ path = "", target = "", size = 0u64 }
+    }
 }
 
 /// A compiled output binary or library produced by a build.
@@ -1568,7 +1648,7 @@ extend Artifact {
 Runnable :: struct.opaque
 extend Runnable {
     /// Formats this runnable handle for display.
-    @compiler(Build.Runnable.show) show :: fn(self, w: inout Dyn(Writer), f: Format)
-    /// Formats this runnable handle for debugging.
-    @compiler(Build.Runnable.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        w.writeStr("Runnable")
+    }
 }
