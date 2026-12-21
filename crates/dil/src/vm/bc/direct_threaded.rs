@@ -967,6 +967,57 @@ fn d_fallback_branch(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc:
     }
 }
 
+#[inline(never)]
+fn exec_host_call(
+    ip: *const DirectOp,
+    r: *mut i64,
+    ops: *const DirectOp,
+    bc: *const Bc,
+    ctx: *mut DirectCtx,
+    call_idx: u32,
+) -> bool {
+    unsafe {
+        let c = &mut *ctx;
+        let vm = &*c.vm;
+        let bc_ref = &*bc;
+        let call = *bc_ref.calls.get_unchecked(call_idx as usize);
+        let s = bc_ref.sites.get_unchecked(call.site as usize);
+        let Callable::Host(host_fn) = &*s.callable else {
+            return false;
+        };
+        let args_slice = bc_ref.call_args.get_unchecked(
+            call.args_start as usize..call.args_start as usize + call.args_len as usize,
+        );
+        let values: SmallVec<[Value; 4]> = args_slice
+            .iter()
+            .map(|&(lo, _)| bc_ref.read(lo as usize, r, &c.bregs[c.bbase..]))
+            .collect();
+        if vm.inner.heap.checking() {
+            for v in &values {
+                if let Value::Int(address) = v {
+                    vm.inner.heap.escape_containing(*address as u64 as usize);
+                }
+            }
+        }
+        match host_fn(&values) {
+            Ok(v) => {
+                if call.ret_lo != NONE16
+                    && !bc_ref.write(call.ret_lo as usize, v, r, &mut c.bregs[c.bbase..])
+                {
+                    fail_at(ctx, ip, ops, "a result of another kind than its type".into());
+                    false
+                } else {
+                    true
+                }
+            }
+            Err(e) => {
+                fail_at(ctx, ip, ops, e);
+                false
+            }
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn exec_call_slow(
@@ -976,7 +1027,7 @@ fn exec_call_slow(
     bc: *const Bc,
     ctx: *mut DirectCtx,
     call_idx: u32,
-) {
+) -> Option<(*const DirectOp, *mut i64, *const DirectOp, *const Bc)> {
     let next = unsafe {
         let c = &mut *ctx;
         let vm = &*c.vm;
@@ -986,11 +1037,48 @@ fn exec_call_slow(
         let args_slice = bc_ref.call_args.get_unchecked(
             call.args_start as usize..call.args_start as usize + call.args_len as usize,
         );
-        if let Callable::FastHost { fast, fallback } = &*s.callable {
+        if let Callable::Host(host_fn) = &*s.callable {
+            let failed = {
+                let values: SmallVec<[Value; 4]> = args_slice
+                    .iter()
+                    .map(|&(lo, _)| bc_ref.read(lo as usize, r, &c.bregs[c.bbase..]))
+                    .collect();
+                if vm.inner.heap.checking() {
+                    for v in &values {
+                        if let Value::Int(address) = v {
+                            vm.inner.heap.escape_containing(*address as u64 as usize);
+                        }
+                    }
+                }
+                match host_fn(&values) {
+                    Ok(v) => {
+                        if call.ret_lo != NONE16
+                            && !bc_ref.write(call.ret_lo as usize, v, r, &mut c.bregs[c.bbase..])
+                        {
+                            fail_at(ctx, ip, ops, "a result of another kind than its type".into());
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Err(e) => {
+                        fail_at(ctx, ip, ops, e);
+                        true
+                    }
+                }
+            };
+            if failed {
+                return None;
+            }
+            (ip.add(1), r, ops, bc)
+        } else if let Callable::FastHost { fast, fallback } = &*s.callable {
             let mut raw = [0i64; 5];
             let n = args_slice.len();
             let mut bail = 0u8;
-            let fast_res = if n == fast.arity() {
+            let fast_res = if n == fast.arity()
+                && call.ret_hi == NONE16
+                && args_slice.iter().all(|&(_, hi)| hi == NONE16)
+            {
                 for (k, &(lo, _)) in args_slice.iter().enumerate() {
                     raw[k] = *r.add(lo as usize);
                 }
@@ -1016,20 +1104,20 @@ fn exec_call_slow(
                             && !bc_ref.write(call.ret_lo as usize, v, r, &mut c.bregs[c.bbase..])
                         {
                             fail_at(ctx, ip, ops, "a result of another kind than its type".into());
-                            return;
+                            return None;
                         }
                     }
                     Err(e) => {
                         fail_at(ctx, ip, ops, e);
-                        return;
+                        return None;
                     }
                 }
             }
-            return dispatch(ip.add(1), r, ops, bc, ctx);
-        }
+            (ip.add(1), r, ops, bc)
+        } else {
         let Callable::Ir { id, sig, stub, .. } = &*s.callable else {
             fail_at(ctx, ip, ops, "a call of something that is not a function".into());
-            return;
+            return None;
         };
         let entry = match &c.call_hook {
             Some(hook) => hook(*id),
@@ -1050,7 +1138,7 @@ fn exec_call_slow(
             }
             if c.frames.len() >= c.max {
                 fail_at(ctx, ip, ops, format!("calls nested deeper than {}", c.max));
-                return;
+                return None;
             }
             let callee: *const Bc = match s.bc.get() {
                 Some(cb) => Arc::as_ptr(cb),
@@ -1061,7 +1149,7 @@ fn exec_call_slow(
                     }
                     None => {
                         fail_at(ctx, ip, ops, format!("`{}` cannot run here", s.name));
-                        return;
+                        return None;
                     }
                 },
             };
@@ -1140,7 +1228,7 @@ fn exec_call_slow(
                         s.name
                     ),
                 );
-                return;
+                return None;
             };
             let values: SmallVec<[Value; 4]> = args_slice
                 .iter()
@@ -1155,21 +1243,22 @@ fn exec_call_slow(
             match result {
                 Err(e) => {
                     fail_at(ctx, ip, ops, e);
-                    return;
+                    return None;
                 }
                 Ok(v) => {
                     if call.ret_lo != NONE16
                         && !bc_ref.write(call.ret_lo as usize, v, r, &mut c.bregs[c.bbase..])
                     {
                         fail_at(ctx, ip, ops, "a result of another kind than its type".into());
-                        return;
+                        return None;
                     }
                     (ip.add(1), r, ops, bc)
                 }
             }
         }
+        }
     };
-    dispatch(next.0, next.1, next.2, next.3, ctx)
+    Some(next)
 }
 
 fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc, ctx: *mut DirectCtx) {
@@ -1180,12 +1269,21 @@ fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc,
         let bc_ref = &*bc;
         let call = *bc_ref.calls.get_unchecked(call_idx as usize);
         let s = bc_ref.sites.get_unchecked(call.site as usize);
+        if matches!(&*s.callable, Callable::Host(_)) {
+            if exec_host_call(ip, r, ops, bc, ctx, call_idx) {
+                return dispatch(ip.add(1), r, ops, bc, ctx);
+            }
+            return;
+        }
         if let Callable::FastHost { fast, .. } = &*s.callable {
             let args_slice = bc_ref.call_args.get_unchecked(
                 call.args_start as usize..call.args_start as usize + call.args_len as usize,
             );
             let n = args_slice.len();
-            if n == fast.arity() {
+            if n == fast.arity()
+                && call.ret_hi == NONE16
+                && args_slice.iter().all(|&(_, hi)| hi == NONE16)
+            {
                 let mut raw = [0i64; 5];
                 for (k, &(lo, _)) in args_slice.iter().enumerate() {
                     raw[k] = *r.add(lo as usize);
@@ -1200,7 +1298,10 @@ fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc,
                     return dispatch(ip.add(1), r, ops, bc, ctx);
                 }
             }
-            return exec_call_slow(ip, r, ops, bc, ctx, call_idx);
+            if let Some((nip, nr, nops, nbc)) = exec_call_slow(ip, r, ops, bc, ctx, call_idx) {
+                return dispatch(nip, nr, nops, nbc, ctx);
+            }
+            return;
         }
         if c.call_hook.is_none() && !c.profiling && bc_ref.nboxed == 0 && c.frames.len() < c.max {
             if let Callable::Ir { id, stub, .. } = &*s.callable {
@@ -1248,7 +1349,9 @@ fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc,
             }
         }
     }
-    exec_call_slow(ip, r, ops, bc, ctx, call_idx)
+    if let Some((nip, nr, nops, nbc)) = exec_call_slow(ip, r, ops, bc, ctx, call_idx) {
+        dispatch(nip, nr, nops, nbc, ctx);
+    }
 }
 
 #[cold]

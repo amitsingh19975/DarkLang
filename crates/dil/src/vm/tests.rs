@@ -4754,7 +4754,7 @@ fn bytecode_jit_fast_host_call_speed_and_bail() {
         })
         .unwrap();
     vm_boxed.add_source(src).unwrap();
-    assert!(!vm_boxed.runs_on_bytecode("host_loop"));
+    assert!(vm_boxed.runs_on_bytecode("host_loop"));
     let expected = vm_boxed.call("host_loop", &[Value::Int(200_000)]).unwrap();
     let t_boxed = std::time::Instant::now();
     let out_boxed = vm_boxed.call("host_loop", &[Value::Int(200_000)]).unwrap();
@@ -4787,4 +4787,59 @@ fn bytecode_jit_fast_host_call_speed_and_bail() {
     assert_eq!(vm_fast.call("host_one", &[Value::Int(10)]), Ok(Value::Int(31)));
     let err = vm_fast.call("host_one", &[Value::Int(-5)]).unwrap_err();
     assert!(err.contains("negative host arg"), "unexpected error: {err}");
+}
+
+#[test]
+fn bytecode_jit_runs_scalar_mem_alu_casts_alloca_calls_and_agg_params() {
+    let src = r#"
+module {
+  func.func @sum_pair(%p: !llvm.struct<(i64, i64)>) -> i64 {
+    %a = llvm.extractvalue %p[0] : !llvm.struct<(i64, i64)>
+    %b = llvm.extractvalue %p[1] : !llvm.struct<(i64, i64)>
+    %c1 = arith.constant 1 : i64
+    %ptr = llvm.alloca %c1 x i32 : (i64) -> !llvm.ptr
+    %a32 = arith.trunci %a : i64 to i32
+    llvm.store %a32, %ptr : i32, !llvm.ptr
+    %ld32 = llvm.load %ptr : !llvm.ptr -> i32
+    %ld64 = arith.extui %ld32 : i32 to i64
+    %sh = arith.shli %ld64, %c1 : i64
+    %c3 = arith.constant 3 : i64
+    %q = arith.divsi %sh, %c3 : i64
+    %r = arith.remsi %sh, %c3 : i64
+    %sum = arith.addi %q, %r : i64
+    %tot = arith.addi %sum, %b : i64
+    func.return %tot : i64
+  }
+
+  func.func @caller(%x: i64, %y: i64) -> f64 {
+    %u = "llvm.mlir.zero"() : () -> !llvm.struct<(i64, i64)>
+    %p0 = llvm.insertvalue %x, %u[0] : !llvm.struct<(i64, i64)>
+    %p1 = llvm.insertvalue %y, %p0[1] : !llvm.struct<(i64, i64)>
+    %res = func.call @sum_pair(%p1) : (!llvm.struct<(i64, i64)>) -> i64
+    %f = arith.sitofp %res : i64 to f64
+    func.return %f : f64
+  }
+}
+"#;
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    assert!(vm.runs_on_bytecode("sum_pair"));
+    assert!(vm.runs_on_bytecode("caller"));
+    // x = 10 -> sh = 20 -> q = 6, r = 2 -> sum = 8 -> tot = 8 + 7 = 15 -> 15.0
+    assert_eq!(
+        vm.call("caller", &[Value::Int(10), Value::Int(7)]),
+        Ok(Value::Float(15.0))
+    );
+    #[cfg(all(
+        not(debug_assertions),
+        any(
+            all(target_arch = "aarch64", unix),
+            all(target_arch = "x86_64", unix),
+            all(target_arch = "riscv64", unix),
+        )
+    ))]
+    assert!(
+        vm.runs_on_jit("caller"),
+        "caller with struct arg + callee alloca + load32/store32/shl/div/rem/sitofp should JIT"
+    );
 }

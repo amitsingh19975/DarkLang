@@ -155,6 +155,10 @@ pub trait MacroAsm: Sized {
     fn sub64_imm(&mut self, dst: u16, a: u16, imm: i64);
     fn mul64_imm(&mut self, dst: u16, a: u16, imm: i64);
     fn div_pow2(&mut self, kind: ShiftDiv, dst: u16, a: u16, shift: u8);
+    fn div64(&mut self, kind: ShiftDiv, dst: u16, a: u16, b: u16);
+    fn shl64_imm(&mut self, dst: u16, a: u16, by: u8);
+    fn lshr64_imm(&mut self, dst: u16, a: u16, by: u8);
+    fn ashr64_imm(&mut self, dst: u16, a: u16, by: u8);
     fn and64(&mut self, dst: u16, a: u16, b: u16);
     fn or64(&mut self, dst: u16, a: u16, b: u16);
     fn xor64(&mut self, dst: u16, a: u16, b: u16);
@@ -175,16 +179,22 @@ pub trait MacroAsm: Sized {
     fn f64_to_f32_bits(&mut self, dst: u16, src: u16);
     /// Widens a raw IEEE `f32` bit pattern in the low 32 bits of `src` to an IEEE `f64` bit pattern in `dst`.
     fn f32_bits_to_f64(&mut self, dst: u16, src: u16);
+    /// Converts a 64-bit signed (`signed == true`) or unsigned integer in `src` to an IEEE `f64` bit pattern in `dst`.
+    fn itof64(&mut self, signed: bool, dst: u16, src: u16);
 
     // --- Selection, pointer math, and memory ---
     fn select64(&mut self, dst: u16, cond: u16, a: u16, b: u16);
     fn offset(&mut self, dst: u16, base: u16, count: u16, step: i64);
     fn copy1(&mut self, dst: u16, src: u16);
     fn load8(&mut self, dst: u16, addr: u16);
+    fn load16(&mut self, dst: u16, addr: u16);
+    fn load32(&mut self, dst: u16, addr: u16);
     fn load64(&mut self, dst: u16, addr: u16);
     fn load_idx1(&mut self, dst: u16, base: u16, idx: u16);
     fn load_idx8(&mut self, dst: u16, base: u16, idx: u16);
     fn store8(&mut self, val: u16, addr: u16);
+    fn store16(&mut self, val: u16, addr: u16);
+    fn store32(&mut self, val: u16, addr: u16);
     fn store64(&mut self, val: u16, addr: u16);
     fn store_idx1(&mut self, val: u16, base: u16, idx: u16);
     fn store_idx8(&mut self, val: u16, base: u16, idx: u16);
@@ -648,5 +658,66 @@ mod tests {
         bail = 0;
         let _ = entry(regs.as_mut_ptr(), limit, 16, &mut bail as *mut u8);
         assert_eq!(bail, 1);
+    }
+
+    fn emit_mem_alu_cast_test<B: MacroAsm>() -> Option<Vec<u8>> {
+        // slots: 0=buf_ptr, 1=x, 2=y, 3=tmp, 4=tmp2, 5=out
+        let mut b = B::new(12, true);
+        b.emit_prologue(&[0, 1, 2]);
+        b.bind_op(0);
+        b.store16(1, 0);
+        b.bind_op(1);
+        b.load16(3, 0);
+        b.bind_op(2);
+        b.store32(2, 0);
+        b.bind_op(3);
+        b.load32(4, 0);
+        b.bind_op(4);
+        b.shl64_imm(3, 3, 2); // (x & 0xFFFF) << 2
+        b.bind_op(5);
+        b.lshr64_imm(3, 3, 1); // >> 1
+        b.bind_op(6);
+        b.ashr64_imm(4, 4, 1); // (y & 0xFFFF_FFFF) >> 1
+        b.bind_op(7);
+        b.div64(ShiftDiv::SDiv, 5, 3, 4);
+        b.bind_op(8);
+        b.div64(ShiftDiv::SRem, 3, 3, 4);
+        b.bind_op(9);
+        b.add64(5, 5, 3);
+        b.bind_op(10);
+        b.itof64(true, 5, 5);
+        b.bind_op(11);
+        b.ret(Some(5));
+        b.finish_bytes()
+    }
+
+    #[test]
+    fn all_three_backends_emit_mem_alu_cast() {
+        let arm = emit_mem_alu_cast_test::<aarch64::AArch64Backend>().expect("aarch64");
+        let x64 = emit_mem_alu_cast_test::<x86_64::X86_64Backend>().expect("x86_64");
+        let rv = emit_mem_alu_cast_test::<riscv64::RiscV64Backend>().expect("riscv64");
+        assert!(arm.len() >= 16 && arm.len() % 4 == 0);
+        assert!(x64.len() >= 16);
+        assert!(rv.len() >= 16 && rv.len() % 4 == 0);
+    }
+
+    #[cfg(any(
+        all(target_arch = "aarch64", unix),
+        all(target_arch = "x86_64", unix),
+        all(target_arch = "riscv64", unix),
+    ))]
+    #[test]
+    fn host_backend_executes_mem_alu_cast() {
+        let bytes = emit_mem_alu_cast_test::<HostBackend>().expect("host");
+        let mem = ExecMem::from_bytes(&bytes).expect("exec mem");
+        let entry = unsafe { as_entry(&mem) };
+        let mut buf = [0u8; 8];
+        // x=25 -> (25 << 2) >> 1 = 50; y=14 -> 14 >> 1 = 7; 50/7 + 50%7 = 7 + 1 = 8 -> 8.0
+        let mut regs = [buf.as_mut_ptr() as i64, 25, 14, 0, 0, 0];
+        let limit = unsafe { regs.as_ptr().add(regs.len()) };
+        let mut bail = 0u8;
+        let raw = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+        assert_eq!(bail, 0);
+        assert_eq!(f64::from_bits(raw as u64), 8.0);
     }
 }

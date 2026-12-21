@@ -13,9 +13,10 @@ use dark_lang_jit_asm::{
 
 use super::{
     Bc, Callable, ExtraOp, NONE16, Op, Ty, Value, Vm,
-    code::{Bin, Dv, FBin, FPred, Pred},
+    code::{Bin, Dv, FBin, FPred, Mem, Pred, Sh},
     heap,
 };
+use crate::parser::ir::types::FloatKind;
 
 extern "C" fn jit_bump_alloc(bytes: usize) -> usize {
     crate::vm::bump_alloc(bytes)
@@ -56,6 +57,70 @@ fn map_fpred(p: FPred) -> FCond {
         FPred::Cmp(5, true) => FCond::Une,
         FPred::Cmp(_, _) => FCond::False,
     }
+}
+
+fn emit_load_mem<B: MacroAsm>(b: &mut B, dst: u16, addr: u16, mem: Mem, scratch: u16) -> Option<()> {
+    match mem {
+        Mem::Int(1) => b.load8(dst, addr),
+        Mem::Int(2) => b.load16(dst, addr),
+        Mem::Int(4) => b.load32(dst, addr),
+        Mem::Int(8) | Mem::F64 => b.load64(dst, addr),
+        Mem::F32 => {
+            b.load32(scratch, addr);
+            b.f32_bits_to_f64(dst, scratch);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn emit_store_mem<B: MacroAsm>(b: &mut B, val: u16, addr: u16, mem: Mem, scratch: u16) -> Option<()> {
+    match mem {
+        Mem::Int(1) => b.store8(val, addr),
+        Mem::Int(2) => b.store16(val, addr),
+        Mem::Int(4) => b.store32(val, addr),
+        Mem::Int(8) | Mem::F64 => b.store64(val, addr),
+        Mem::F32 => {
+            b.f64_to_f32_bits(scratch, val);
+            b.store32(scratch, addr);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn expand_param_slots(bc: &Bc) -> Option<Vec<u16>> {
+    let mut out = Vec::with_capacity(bc.params.len());
+    for p in &bc.params {
+        match p.ty {
+            Ty::Int | Ty::Float => out.push(p.lo),
+            Ty::Agg(n) => {
+                let leaves = bc.aggs[n as usize].leaves();
+                for k in 0..leaves {
+                    out.push(p.hi.checked_add(k as u16)?);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn expand_call_args(bc: &Bc, slice: &[(u16, u16)]) -> Option<Vec<u16>> {
+    let mut out = Vec::with_capacity(slice.len());
+    for &(lo, hi) in slice {
+        match bc.ty[lo as usize] {
+            Ty::Int | Ty::Float => out.push(lo),
+            Ty::Agg(n) => {
+                let leaves = bc.aggs[n as usize].leaves();
+                for k in 0..leaves {
+                    out.push(hi.checked_add(k as u16)?);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 fn bit_mask(bits: u32) -> u64 {
@@ -109,12 +174,13 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
     }
     let _guard = Guard;
 
-    if !bc.all_scalar_params || bc.nboxed != 0 {
+    if bc.nboxed != 0 {
         return None;
     }
     if !matches!(bc.ret, None | Some(Ty::Int | Ty::Float)) {
         return None;
     }
+    let param_slots = expand_param_slots(bc)?;
 
     let is_leaf = bc.calls.is_empty();
     let scratch0 = u16::try_from(bc.slots).ok()?;
@@ -127,7 +193,6 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
         .filter_map(|(i, ty)| (*ty == Ty::Float).then_some(i as u16))
         .collect();
     b.set_float_slots(&float_slots, bc.slots);
-    let param_slots: Vec<u16> = bc.params.iter().map(|p| p.lo).collect();
     b.emit_prologue(&param_slots);
 
     for (idx, op) in bc.ops.iter().enumerate() {
@@ -219,22 +284,27 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
             Op::Call(call_idx) => {
                 let c = bc.calls[call_idx as usize];
                 let s = &bc.sites[c.site as usize];
-                let args: Vec<u16> = bc.call_args
-                    [c.args_start as usize..c.args_start as usize + c.args_len as usize]
-                    .iter()
-                    .map(|&(lo, _)| lo)
-                    .collect();
+                let raw_args = &bc.call_args
+                    [c.args_start as usize..c.args_start as usize + c.args_len as usize];
                 let ret_slot = (c.ret_lo != NONE16).then_some(c.ret_lo);
                 match &*s.callable {
                     Callable::FastHost { fast, .. } => {
-                        if args.len() != fast.arity() {
+                        if raw_args.len() != fast.arity()
+                            || c.ret_hi != NONE16
+                            || raw_args.iter().any(|&(_, hi)| hi != NONE16)
+                        {
                             return None;
                         }
+                        let args: Vec<u16> = raw_args.iter().map(|&(lo, _)| lo).collect();
                         b.call_c(fast.addr(), &args, true, ret_slot)?;
                     }
                     Callable::Ir { op: callee_op, .. } => {
+                        if c.ret_hi != NONE16 {
+                            return None;
+                        }
+                        let args = expand_call_args(bc, raw_args)?;
                         if *callee_op == bc.func {
-                            if bc.uses_stack {
+                            if args.len() != param_slots.len() {
                                 return None;
                             }
                             b.call_self(bc.slots + 2, &args, &param_slots, ret_slot)?;
@@ -247,18 +317,19 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                     s.bc.get()?
                                 }
                             };
-                            if callee_bc.uses_stack
-                                || COMPILING.with(|c| c.borrow().contains(&callee_bc.func))
-                            {
+                            if COMPILING.with(|c| c.borrow().contains(&callee_bc.func)) {
                                 return None;
                             }
                             let callee_code = callee_bc
                                 .jit
                                 .get_or_init(|| compile_with::<HostBackend>(vm, callee_bc))
                                 .as_ref()?;
-                            let callee_params: Vec<u16> =
-                                callee_bc.params.iter().map(|p| p.lo).collect();
+                            let callee_params = expand_param_slots(callee_bc)?;
+                            if args.len() != callee_params.len() {
+                                return None;
+                            }
                             let is_tail = !bc.uses_stack
+                                && !callee_bc.uses_stack
                                 && matches!(
                                     bc.ops.get(idx + 1),
                                     Some(Op::Ret { src, .. })
@@ -353,6 +424,128 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                         }
                     }
                 }
+                ExtraOp::Load { d, addr, mem } => {
+                    emit_load_mem(&mut b, d, addr, mem, scratch0)?;
+                }
+                ExtraOp::Store { v, addr, mem } => {
+                    emit_store_mem(&mut b, v, addr, mem, scratch0)?;
+                }
+                ExtraOp::Copy { d, s, n } => {
+                    for k in 0..n {
+                        b.copy1(d + k, s + k);
+                    }
+                }
+                ExtraOp::OffsetWide { d, base, count, step } => {
+                    b.offset(d, base, count, step);
+                }
+                ExtraOp::LoadAgg { addr, d, ref items, .. } => {
+                    for (k, &(off, mem)) in items.iter().enumerate() {
+                        let ptr = if off == 0 {
+                            addr
+                        } else {
+                            b.add64_imm(scratch1, addr, off as i64);
+                            scratch1
+                        };
+                        emit_load_mem(&mut b, d + k as u16, ptr, mem, scratch0)?;
+                    }
+                }
+                ExtraOp::StoreAgg { v, addr, ref items, .. } => {
+                    for (k, &(off, mem)) in items.iter().enumerate() {
+                        let ptr = if off == 0 {
+                            addr
+                        } else {
+                            b.add64_imm(scratch1, addr, off as i64);
+                            scratch1
+                        };
+                        emit_store_mem(&mut b, v + k as u16, ptr, mem, scratch0)?;
+                    }
+                }
+                ExtraOp::Shift { op, d, a, by, bits }
+                    if (1..=64).contains(&bits) && by < bits =>
+                {
+                    let by8 = by as u8;
+                    match op {
+                        Sh::Left => {
+                            b.shl64_imm(d, a, by8);
+                            if bits < 64 {
+                                b.const_i64(scratch0, bit_mask(bits) as i64);
+                                b.and64(d, d, scratch0);
+                            }
+                        }
+                        Sh::RightLogical => {
+                            let src = if bits < 64 {
+                                b.const_i64(scratch0, bit_mask(bits) as i64);
+                                b.and64(scratch0, a, scratch0);
+                                scratch0
+                            } else {
+                                a
+                            };
+                            b.lshr64_imm(d, src, by8);
+                        }
+                        Sh::RightArith => {
+                            let src = if bits < 64 {
+                                b.sext64(scratch0, a, bits as u8);
+                                scratch0
+                            } else {
+                                a
+                            };
+                            b.ashr64_imm(d, src, by8);
+                            if bits < 64 {
+                                b.const_i64(scratch0, bit_mask(bits) as i64);
+                                b.and64(d, d, scratch0);
+                            }
+                        }
+                    }
+                }
+                ExtraOp::Div { op, d, a, y, bits }
+                    if (1..=64).contains(&bits)
+                        && y != 0
+                        && !(bits == 64 && matches!(op, Dv::SDiv | Dv::SRem) && y == -1) =>
+                {
+                    let signed = matches!(op, Dv::SDiv | Dv::SRem);
+                    let src = if bits < 64 {
+                        if signed {
+                            b.sext64(scratch0, a, bits as u8);
+                        } else {
+                            b.const_i64(scratch0, bit_mask(bits) as i64);
+                            b.and64(scratch0, a, scratch0);
+                        }
+                        scratch0
+                    } else {
+                        a
+                    };
+                    b.const_i64(scratch1, y);
+                    b.div64(map_dv(op), d, src, scratch1);
+                    if bits < 64 {
+                        b.const_i64(scratch0, bit_mask(bits) as i64);
+                        b.and64(d, d, scratch0);
+                    }
+                }
+                ExtraOp::FRound { d, s, kind: FloatKind::F32 } => {
+                    b.f64_to_f32_bits(scratch0, s);
+                    b.f32_bits_to_f64(d, scratch0);
+                }
+                ExtraOp::IToF { signed, d, s, bits, kind }
+                    if (1..=64).contains(&bits)
+                        && matches!(kind, FloatKind::F32 | FloatKind::F64) =>
+                {
+                    let src = if bits < 64 {
+                        if signed {
+                            b.sext64(scratch0, s, bits as u8);
+                        } else {
+                            b.const_i64(scratch0, bit_mask(bits) as i64);
+                            b.and64(scratch0, s, scratch0);
+                        }
+                        scratch0
+                    } else {
+                        s
+                    };
+                    b.itof64(signed, d, src);
+                    if kind == FloatKind::F32 {
+                        b.f64_to_f32_bits(scratch0, d);
+                        b.f32_bits_to_f64(d, scratch0);
+                    }
+                }
                 ExtraOp::AllocaConst { d, bytes } => b.alloca_const(d, bytes, jit_bump_alloc),
                 ExtraOp::Alloca { d, count, each } => b.alloca_dyn(d, count, each, jit_bump_alloc),
                 ExtraOp::SimdLoad128 { d, addr } => b.simd_load128(d, addr),
@@ -396,7 +589,7 @@ impl Vm {
             .max_depth
             .load(std::sync::atomic::Ordering::Relaxed);
         let _current = heap::enter_native(&self.inner.heap);
-        let _allocas = top.uses_stack.then(crate::vm::Frame::enter);
+        let _allocas = (top.uses_stack || !top.calls.is_empty()).then(crate::vm::Frame::enter);
 
         let has_calls = !top.calls.is_empty();
         let needed = top.slots + 2; // +2 for `scratch0`/`scratch1`

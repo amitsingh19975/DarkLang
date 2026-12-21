@@ -1160,11 +1160,38 @@ impl Vm {
                         bc.call_args
                             .get_unchecked(c.args_start as usize..c.args_start as usize + c.args_len as usize)
                     };
+                    if let Callable::Host(host_fn) = &*s.callable {
+                        let values: SmallVec<[Value; 4]> = args_slice
+                            .iter()
+                            .map(|&(lo, _)| bc.read(lo as usize, r, &bregs[bbase..]))
+                            .collect();
+                        if self.inner.heap.checking() {
+                            for v in &values {
+                                if let Value::Int(address) = v {
+                                    self.inner.heap.escape_containing(*address as u64 as usize);
+                                }
+                            }
+                        }
+                        match host_fn(&values) {
+                            Ok(v) => {
+                                if c.ret_lo != NONE16
+                                    && !bc.write(c.ret_lo as usize, v, r, &mut bregs[bbase..])
+                                {
+                                    fail!("a result of another kind than its type".into());
+                                }
+                            }
+                            Err(e) => fail!(e),
+                        }
+                        continue;
+                    }
                     if let Callable::FastHost { fast, fallback } = &*s.callable {
                         let mut raw = [0i64; 5];
                         let n = args_slice.len();
                         let mut bail = 0u8;
-                        let fast_res = if n == fast.arity() {
+                        let fast_res = if n == fast.arity()
+                            && c.ret_hi == NONE16
+                            && args_slice.iter().all(|&(_, hi)| hi == NONE16)
+                        {
                             for (k, &(lo, _)) in args_slice.iter().enumerate() {
                                 raw[k] = unsafe { *r.add(lo as usize) };
                             }

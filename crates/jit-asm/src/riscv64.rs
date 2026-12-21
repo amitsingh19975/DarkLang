@@ -707,10 +707,66 @@ impl MacroAsm for RiscV64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn div64(&mut self, kind: ShiftDiv, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, T0);
+        let rb = self.read_slot(b, T1);
+        let rd = self.dst_reg(dst, T0);
+        let f3 = match kind {
+            ShiftDiv::SDiv => 4,
+            ShiftDiv::UDiv => 5,
+            ShiftDiv::SRem => 6,
+            ShiftDiv::URem => 7,
+        };
+        self.r_type(0x01, rb, ra, f3, rd, 0x33);
+        self.write_slot(dst, rd);
+    }
+
+    fn shl64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        let ra = self.read_slot(a, T0);
+        let rd = self.dst_reg(dst, T0);
+        self.i_type(by as i32, ra, 1, rd, 0x13); // slli
+        self.write_slot(dst, rd);
+    }
+
+    fn lshr64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        let ra = self.read_slot(a, T0);
+        let rd = self.dst_reg(dst, T0);
+        self.i_type(by as i32, ra, 5, rd, 0x13); // srli
+        self.write_slot(dst, rd);
+    }
+
+    fn ashr64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        let ra = self.read_slot(a, T0);
+        let rd = self.dst_reg(dst, T0);
+        self.i_type(0x400 | (by as i32), ra, 5, rd, 0x13); // srai
+        self.write_slot(dst, rd);
+    }
+
     fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
         let rs = self.read_slot(src, T0);
         self.r_type(0x78, 0, rs, 0, 10, 0x53); // fmv.w.x fa0, rs
         self.r_type(0x21, 0, 10, 7, 10, 0x53); // fcvt.d.s fa0, fa0
+        let rd = self.dst_reg(dst, T0);
+        self.fmv_x_d(rd, 10);
+        self.write_slot(dst, rd);
+    }
+
+    fn itof64(&mut self, signed: bool, dst: u16, src: u16) {
+        let rs = self.read_slot(src, T0);
+        let rs2 = if signed { 2 } else { 3 }; // fcvt.d.l / fcvt.d.lu
+        self.r_type(0x69, rs2, rs, 7, 10, 0x53);
         let rd = self.dst_reg(dst, T0);
         self.fmv_x_d(rd, 10);
         self.write_slot(dst, rd);
@@ -749,6 +805,20 @@ impl MacroAsm for RiscV64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn load16(&mut self, dst: u16, addr: u16) {
+        let ra = self.read_slot(addr, T0);
+        let rd = self.dst_reg(dst, T0);
+        self.i_type(0, ra, 5, rd, 0x03); // lhu
+        self.write_slot(dst, rd);
+    }
+
+    fn load32(&mut self, dst: u16, addr: u16) {
+        let ra = self.read_slot(addr, T0);
+        let rd = self.dst_reg(dst, T0);
+        self.i_type(0, ra, 6, rd, 0x03); // lwu
+        self.write_slot(dst, rd);
+    }
+
     fn load64(&mut self, dst: u16, addr: u16) {
         let ra = self.read_slot(addr, T0);
         let rd = self.dst_reg(dst, T0);
@@ -779,6 +849,18 @@ impl MacroAsm for RiscV64Backend {
         let rv = self.read_slot(val, T0);
         let ra = self.read_slot(addr, T1);
         self.s_type(0, rv, ra, 0, 0x23); // sb
+    }
+
+    fn store16(&mut self, val: u16, addr: u16) {
+        let rv = self.read_slot(val, T0);
+        let ra = self.read_slot(addr, T1);
+        self.s_type(0, rv, ra, 1, 0x23); // sh
+    }
+
+    fn store32(&mut self, val: u16, addr: u16) {
+        let rv = self.read_slot(val, T0);
+        let ra = self.read_slot(addr, T1);
+        self.s_type(0, rv, ra, 2, 0x23); // sw
     }
 
     fn store64(&mut self, val: u16, addr: u16) {

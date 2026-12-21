@@ -642,4 +642,36 @@ impl Vm {
             .map(|c| c.clone())
             .is_some_and(|c| self.bc_for(&c).is_some())
     }
+
+    /// Whether `name` has compiled to native baseline JIT code (release Unix builds).
+    pub fn runs_on_jit(&self, name: &str) -> bool {
+        #[cfg(all(
+            not(debug_assertions),
+            any(
+                all(target_arch = "aarch64", unix),
+                all(target_arch = "x86_64", unix),
+                all(target_arch = "riscv64", unix),
+            )
+        ))]
+        {
+            self.inner
+                .functions
+                .get(name)
+                .map(|c| c.clone())
+                .and_then(|c| self.bc_for(&c))
+                .is_some_and(|bc| bc.jit.get().is_some_and(Option::is_some))
+        }
+        #[cfg(not(all(
+            not(debug_assertions),
+            any(
+                all(target_arch = "aarch64", unix),
+                all(target_arch = "x86_64", unix),
+                all(target_arch = "riscv64", unix),
+            )
+        )))]
+        {
+            let _ = name;
+            false
+        }
+    }
 }

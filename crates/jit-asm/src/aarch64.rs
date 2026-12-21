@@ -751,10 +751,75 @@ impl MacroAsm for AArch64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn div64(&mut self, kind: ShiftDiv, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        match kind {
+            ShiftDiv::SDiv => {
+                self.emit(0x9AC0_0C00 | (rb << 16) | (ra << 5) | rd); // sdiv rd, ra, rb
+            }
+            ShiftDiv::UDiv => {
+                self.emit(0x9AC0_0800 | (rb << 16) | (ra << 5) | rd); // udiv rd, ra, rb
+            }
+            ShiftDiv::SRem => {
+                self.emit(0x9AC0_0C00 | (rb << 16) | (ra << 5) | 11); // sdiv x11, ra, rb
+                self.emit(0x9B00_8000 | (rb << 16) | (ra << 10) | (11 << 5) | rd); // msub rd, x11, rb, ra
+            }
+            ShiftDiv::URem => {
+                self.emit(0x9AC0_0800 | (rb << 16) | (ra << 5) | 11); // udiv x11, ra, rb
+                self.emit(0x9B00_8000 | (rb << 16) | (ra << 10) | (11 << 5) | rd); // msub rd, x11, rb, ra
+            }
+        }
+        self.write_slot(dst, rd);
+    }
+
+    fn shl64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        let ra = self.read_slot(a, 9);
+        let rd = self.dst_reg(dst, 9);
+        let immr = (64 - by as u32) & 63;
+        let imms = 63 - by as u32;
+        self.emit(0xD340_0000 | (immr << 16) | (imms << 10) | (ra << 5) | rd); // lsl rd, ra, #by
+        self.write_slot(dst, rd);
+    }
+
+    fn lshr64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        let ra = self.read_slot(a, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0xD340_FC00 | ((by as u32) << 16) | (ra << 5) | rd); // lsr rd, ra, #by
+        self.write_slot(dst, rd);
+    }
+
+    fn ashr64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        let ra = self.read_slot(a, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x9340_FC00 | ((by as u32) << 16) | (ra << 5) | rd); // asr rd, ra, #by
+        self.write_slot(dst, rd);
+    }
+
     fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
         let rs = self.read_slot(src, 9);
         self.emit(0x1E27_0000 | (rs << 5)); // fmov s0, wrs
         self.emit(0x1E22_C000); // fcvt d0, s0
+        self.str_f64_slot(0, dst);
+    }
+
+    fn itof64(&mut self, signed: bool, dst: u16, src: u16) {
+        let rs = self.read_slot(src, 9);
+        let op = if signed { 0x9E62_0000 } else { 0x9E63_0000 }; // scvtf / ucvtf d0, xrs
+        self.emit(op | (rs << 5));
         self.str_f64_slot(0, dst);
     }
 
@@ -797,6 +862,20 @@ impl MacroAsm for AArch64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn load16(&mut self, dst: u16, addr: u16) {
+        let ra = self.read_slot(addr, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x7940_0000 | (ra << 5) | rd); // ldrh wrd, [ra]
+        self.write_slot(dst, rd);
+    }
+
+    fn load32(&mut self, dst: u16, addr: u16) {
+        let ra = self.read_slot(addr, 9);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0xB940_0000 | (ra << 5) | rd); // ldr wrd, [ra]
+        self.write_slot(dst, rd);
+    }
+
     fn load64(&mut self, dst: u16, addr: u16) {
         let ra = self.read_slot(addr, 9);
         if let Some(dd) = self.fp_reg_of(dst) {
@@ -832,6 +911,18 @@ impl MacroAsm for AArch64Backend {
         let rv = self.read_slot(val, 9);
         let ra = self.read_slot(addr, 10);
         self.emit(0x3900_0000 | (ra << 5) | rv);
+    }
+
+    fn store16(&mut self, val: u16, addr: u16) {
+        let rv = self.read_slot(val, 9);
+        let ra = self.read_slot(addr, 10);
+        self.emit(0x7900_0000 | (ra << 5) | rv); // strh wrv, [ra]
+    }
+
+    fn store32(&mut self, val: u16, addr: u16) {
+        let rv = self.read_slot(val, 9);
+        let ra = self.read_slot(addr, 10);
+        self.emit(0xB900_0000 | (ra << 5) | rv); // str wrv, [ra]
     }
 
     fn store64(&mut self, val: u16, addr: u16) {

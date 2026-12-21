@@ -645,10 +645,78 @@ impl MacroAsm for X86_64Backend {
         self.write_slot(dst, RAX);
     }
 
+    fn div64(&mut self, kind: ShiftDiv, dst: u16, a: u16, b: u16) {
+        self.ldr_slot(RAX, a);
+        self.ldr_slot(RCX, b);
+        match kind {
+            ShiftDiv::SDiv | ShiftDiv::SRem => {
+                self.code.extend_from_slice(&[0x48, 0x99]); // cqo
+                self.code.extend_from_slice(&[0x48, 0xF7, 0xF9]); // idiv rcx
+                self.write_slot(dst, if kind == ShiftDiv::SDiv { RAX } else { RDX });
+            }
+            ShiftDiv::UDiv | ShiftDiv::URem => {
+                self.code.extend_from_slice(&[0x31, 0xD2]); // xor edx, edx
+                self.code.extend_from_slice(&[0x48, 0xF7, 0xF1]); // div rcx
+                self.write_slot(dst, if kind == ShiftDiv::UDiv { RAX } else { RDX });
+            }
+        }
+    }
+
+    fn shl64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        self.ldr_slot(RAX, a);
+        self.code.extend_from_slice(&[0x48, 0xC1, 0xE0, by]); // shl rax, by
+        self.write_slot(dst, RAX);
+    }
+
+    fn lshr64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        self.ldr_slot(RAX, a);
+        self.code.extend_from_slice(&[0x48, 0xC1, 0xE8, by]); // shr rax, by
+        self.write_slot(dst, RAX);
+    }
+
+    fn ashr64_imm(&mut self, dst: u16, a: u16, by: u8) {
+        if by == 0 {
+            self.copy1(dst, a);
+            return;
+        }
+        self.ldr_slot(RAX, a);
+        self.code.extend_from_slice(&[0x48, 0xC1, 0xF8, by]); // sar rax, by
+        self.write_slot(dst, RAX);
+    }
+
     fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
         self.ldr_slot(RAX, src);
         self.code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC0]); // movd xmm0, eax
         self.code.extend_from_slice(&[0xF3, 0x0F, 0x5A, 0xC0]); // cvtss2sd xmm0, xmm0
+        self.str_f64_slot(0, dst);
+    }
+
+    fn itof64(&mut self, signed: bool, dst: u16, src: u16) {
+        self.ldr_slot(RAX, src);
+        if signed {
+            self.code.extend_from_slice(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+        } else {
+            self.code.extend_from_slice(&[
+                0x48, 0x85, 0xC0, // test rax, rax
+                0x78, 0x07, // js +7
+                0xF2, 0x48, 0x0F, 0x2A, 0xC0, // cvtsi2sd xmm0, rax
+                0xEB, 0x15, // jmp +21
+                0x48, 0x89, 0xC2, // mov rdx, rax
+                0x48, 0xD1, 0xE8, // shr rax, 1
+                0x83, 0xE2, 0x01, // and edx, 1
+                0x48, 0x09, 0xD0, // or rax, rdx
+                0xF2, 0x48, 0x0F, 0x2A, 0xC0, // cvtsi2sd xmm0, rax
+                0xF2, 0x0F, 0x58, 0xC0, // addsd xmm0, xmm0
+            ]);
+        }
         self.str_f64_slot(0, dst);
     }
 
@@ -688,6 +756,20 @@ impl MacroAsm for X86_64Backend {
         self.write_slot(dst, RAX);
     }
 
+    fn load16(&mut self, dst: u16, addr: u16) {
+        self.ldr_slot(RCX, addr);
+        // movzx rax, word ptr [rcx]
+        self.code.extend_from_slice(&[0x48, 0x0F, 0xB7, 0x01]);
+        self.write_slot(dst, RAX);
+    }
+
+    fn load32(&mut self, dst: u16, addr: u16) {
+        self.ldr_slot(RCX, addr);
+        // mov eax, dword ptr [rcx]
+        self.code.extend_from_slice(&[0x8B, 0x01]);
+        self.write_slot(dst, RAX);
+    }
+
     fn load64(&mut self, dst: u16, addr: u16) {
         self.ldr_slot(RCX, addr);
         // mov rax, qword ptr [rcx]
@@ -715,6 +797,18 @@ impl MacroAsm for X86_64Backend {
         self.ldr_slot(RAX, val);
         self.ldr_slot(RCX, addr);
         self.code.extend_from_slice(&[0x88, 0x01]); // mov [rcx], al
+    }
+
+    fn store16(&mut self, val: u16, addr: u16) {
+        self.ldr_slot(RAX, val);
+        self.ldr_slot(RCX, addr);
+        self.code.extend_from_slice(&[0x66, 0x89, 0x01]); // mov [rcx], ax
+    }
+
+    fn store32(&mut self, val: u16, addr: u16) {
+        self.ldr_slot(RAX, val);
+        self.ldr_slot(RCX, addr);
+        self.code.extend_from_slice(&[0x89, 0x01]); // mov [rcx], eax
     }
 
     fn store64(&mut self, val: u16, addr: u16) {

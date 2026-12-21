@@ -1102,9 +1102,7 @@ impl Vm {
                                     return None;
                                 }
                             }
-                            Callable::FastHost { fast, .. }
-                                if args.len() == fast.arity()
-                                    && args.iter().chain(result.iter()).all(|&s| hi[s] == NONE) => {}
+                            Callable::FastHost { .. } | Callable::Host(_) => {}
                             Callable::Extern {
                                 direct: Some(which),
                                 ..

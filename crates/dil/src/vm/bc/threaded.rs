@@ -1115,11 +1115,48 @@ fn exec_call_slow(
         let args_slice = bc_ref.call_args.get_unchecked(
             call.args_start as usize..call.args_start as usize + call.args_len as usize,
         );
-        if let Callable::FastHost { fast, fallback } = &*s.callable {
+        if let Callable::Host(host_fn) = &*s.callable {
+            let failed = {
+                let values: SmallVec<[Value; 4]> = args_slice
+                    .iter()
+                    .map(|&(lo, _)| bc_ref.read(lo as usize, r, &c.bregs[c.bbase..]))
+                    .collect();
+                if vm.inner.heap.checking() {
+                    for v in &values {
+                        if let Value::Int(address) = v {
+                            vm.inner.heap.escape_containing(*address as u64 as usize);
+                        }
+                    }
+                }
+                match host_fn(&values) {
+                    Ok(v) => {
+                        if call.ret_lo != NONE16
+                            && !bc_ref.write(call.ret_lo as usize, v, r, &mut c.bregs[c.bbase..])
+                        {
+                            fail_at(ctx, ip, ops, "a result of another kind than its type".into());
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Err(e) => {
+                        fail_at(ctx, ip, ops, e);
+                        true
+                    }
+                }
+            };
+            if failed {
+                return;
+            }
+            (ip.add(1), r, ops, bc)
+        } else if let Callable::FastHost { fast, fallback } = &*s.callable {
             let mut raw = [0i64; 5];
             let n = args_slice.len();
             let mut bail = 0u8;
-            let fast_res = if n == fast.arity() {
+            let fast_res = if n == fast.arity()
+                && call.ret_hi == NONE16
+                && args_slice.iter().all(|&(_, hi)| hi == NONE16)
+            {
                 for (k, &(lo, _)) in args_slice.iter().enumerate() {
                     raw[k] = *r.add(lo as usize);
                 }
@@ -1154,8 +1191,8 @@ fn exec_call_slow(
                     }
                 }
             }
-            return dispatch(ip.add(1), r, ops, bc, ctx, table);
-        }
+            (ip.add(1), r, ops, bc)
+        } else {
         let Callable::Ir {
             unit,
             op: fop,
@@ -1309,6 +1346,7 @@ fn exec_call_slow(
                 }
             }
         }
+        }
     };
     dispatch(next.0, next.1, next.2, next.3, ctx, table)
 }
@@ -1329,7 +1367,10 @@ fn op_call(ip: *const Op, r: *mut i64, ops: *const Op, bc: *const Bc, ctx: *mut 
                 call.args_start as usize..call.args_start as usize + call.args_len as usize,
             );
             let n = args_slice.len();
-            if n == fast.arity() {
+            if n == fast.arity()
+                && call.ret_hi == NONE16
+                && args_slice.iter().all(|&(_, hi)| hi == NONE16)
+            {
                 let mut raw = [0i64; 5];
                 for (k, &(lo, _)) in args_slice.iter().enumerate() {
                     raw[k] = *r.add(lo as usize);
