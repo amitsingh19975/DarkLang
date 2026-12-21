@@ -4473,3 +4473,75 @@ fn fuzz_dil_vm_long() {
         .unwrap_or(500);
     run_dil_vm_differential_fuzz(count, seed);
 }
+
+#[test]
+fn bytecode_jit_runs_128bit_simd_vector_loop() {
+    let src = "func.func @simd_f64_loop(%n: i64) -> f64 {\n\
+        %z = arith.constant 0 : i64\n\
+        %one = arith.constant 1 : i64\n\
+        %f0 = arith.constant 0.0 : f64\n\
+        %f1 = arith.constant 1.5 : f64\n\
+        %f2 = arith.constant 2.0 : f64\n\
+        %acc0 = vector.splat %f0 : vector<2xf64>\n\
+        %va = vector.splat %f1 : vector<2xf64>\n\
+        %vb = vector.splat %f2 : vector<2xf64>\n\
+        cf.br ^loop(%z, %acc0 : i64, vector<2xf64>)\n\
+    ^loop(%i: i64, %acc: vector<2xf64>):\n\
+        %done = arith.cmpi sge, %i, %n : i64\n\
+        cf.cond_br %done, ^exit(%acc : vector<2xf64>), ^body\n\
+    ^body:\n\
+        %acc2 = vector.fma %va, %vb, %acc : vector<2xf64>\n\
+        %i2 = arith.addi %i, %one : i64\n\
+        cf.br ^loop(%i2, %acc2 : i64, vector<2xf64>)\n\
+    ^exit(%res: vector<2xf64>):\n\
+        %sum = vector.reduction <add>, %res : vector<2xf64> into f64\n\
+        func.return %sum : f64\n\
+    }\n\
+    func.func @simd_i32_loop(%n: i64) -> i32 {\n\
+        %z = arith.constant 0 : i64\n\
+        %one = arith.constant 1 : i64\n\
+        %c0 = arith.constant 0 : i32\n\
+        %c2 = arith.constant 2 : i32\n\
+        %c3 = arith.constant 3 : i32\n\
+        %acc0 = vector.splat %c0 : vector<4xi32>\n\
+        %va = vector.splat %c2 : vector<4xi32>\n\
+        %vb = vector.splat %c3 : vector<4xi32>\n\
+        %prod = arith.muli %va, %vb : vector<4xi32>\n\
+        cf.br ^loop(%z, %acc0 : i64, vector<4xi32>)\n\
+    ^loop(%i: i64, %acc: vector<4xi32>):\n\
+        %done = arith.cmpi sge, %i, %n : i64\n\
+        cf.cond_br %done, ^exit(%acc : vector<4xi32>), ^body\n\
+    ^body:\n\
+        %acc2 = arith.addi %acc, %prod : vector<4xi32>\n\
+        %i2 = arith.addi %i, %one : i64\n\
+        cf.br ^loop(%i2, %acc2 : i64, vector<4xi32>)\n\
+    ^exit(%res: vector<4xi32>):\n\
+        %sum = vector.reduction <add>, %res : vector<4xi32> into i32\n\
+        func.return %sum : i32\n\
+    }";
+
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    assert!(vm.runs_on_bytecode("simd_f64_loop"));
+    assert!(vm.runs_on_bytecode("simd_i32_loop"));
+
+    // Warm up JIT, then time 100_000 iterations on bytecode+JIT vs run_core.
+    assert_eq!(vm.call("simd_f64_loop", &[Value::Int(10)]), Ok(Value::Float(60.0)));
+    assert_eq!(vm.call("simd_i32_loop", &[Value::Int(10)]), Ok(Value::Int(240)));
+
+    let t_jit = std::time::Instant::now();
+    let out_f64 = vm.call("simd_f64_loop", &[Value::Int(100_000)]);
+    let dt_jit = t_jit.elapsed();
+    assert_eq!(out_f64, Ok(Value::Float(600_000.0)));
+
+    let out_i32 = vm.call("simd_i32_loop", &[Value::Int(10_000)]);
+    assert_eq!(out_i32, Ok(Value::Int(240_000)));
+
+    vm.set_bytecode(false);
+    let t_core = std::time::Instant::now();
+    let out_core = vm.call("simd_f64_loop", &[Value::Int(100_000)]);
+    let dt_core = t_core.elapsed();
+    assert_eq!(out_core, Ok(Value::Float(600_000.0)));
+
+    println!("simd_f64_loop(100_000): run_core={dt_core:?}, bc+jit={dt_jit:?}");
+}

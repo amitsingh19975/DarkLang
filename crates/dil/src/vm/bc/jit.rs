@@ -182,6 +182,23 @@ pub(super) fn compile_with<B: MacroAsm>(bc: &Bc) -> Option<ExecMem> {
             Op::Extra(eidx) => match bc.extra[eidx as usize] {
                 ExtraOp::AllocaConst { d, bytes } => b.alloca_const(d, bytes, jit_bump_alloc),
                 ExtraOp::Alloca { d, count, each } => b.alloca_dyn(d, count, each, jit_bump_alloc),
+                ExtraOp::SimdLoad128 { d, addr } => b.simd_load128(d, addr),
+                ExtraOp::SimdStore128 { v, addr } => b.simd_store128(v, addr),
+                ExtraOp::SimdSplat { kind, d, scalar } => {
+                    // Scalar `f32` in `Bc` is stored as widened `f64` bits; keep `F32x4` splat on interpreter.
+                    if kind == dark_lang_jit_asm::SimdKind::F32x4 {
+                        return None;
+                    }
+                    b.simd_splat(kind, d, scalar);
+                }
+                ExtraOp::SimdBin { kind, op, d, a, b: rhs } => b.simd_binop(kind, op, d, a, rhs)?,
+                ExtraOp::SimdFma { kind, d, a, b: rhs, c } => b.simd_fma(kind, d, a, rhs, c)?,
+                ExtraOp::SimdReduceAdd { kind, d, src } => {
+                    if kind == dark_lang_jit_asm::SimdKind::F32x4 {
+                        return None;
+                    }
+                    b.simd_reduce_add(kind, d, src)?;
+                }
                 _ => return None,
             },
         }

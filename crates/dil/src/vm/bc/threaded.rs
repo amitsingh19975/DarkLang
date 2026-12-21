@@ -1197,6 +1197,13 @@ fn exec_call_slow(
                                 count,
                             );
                         }
+                        Ty::Simd128(_) => {
+                            std::ptr::copy_nonoverlapping(
+                                caller_r.add(hi as usize),
+                                callee_r.add(p.hi as usize),
+                                2,
+                            );
+                        }
                         _ => {
                             *callee_r.add(p.lo as usize) = *caller_r.add(lo as usize);
                             if p.hi != NONE16 {
@@ -1373,6 +1380,13 @@ fn exec_ret_slow(
                             r.add(hi as usize),
                             caller_r.add(finished.ret_hi as usize),
                             count,
+                        );
+                    }
+                    Some(Ty::Simd128(_)) => {
+                        std::ptr::copy_nonoverlapping(
+                            r.add(hi as usize),
+                            caller_r.add(finished.ret_hi as usize),
+                            2,
                         );
                     }
                     Some(_) => {

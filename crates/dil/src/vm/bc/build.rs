@@ -311,9 +311,34 @@ impl Vm {
                     Ty::Float
                 }
                 Type::Vector { .. } => {
-                    hi[slot] = nboxed;
-                    nboxed += 1;
-                    Ty::Boxed
+                    use crate::vm::simd::{Elem, shape};
+                    match shape(ctx, module.value(v).ty) {
+                        Some((Elem::I32, 4)) => {
+                            hi[slot] = total as u32;
+                            total += 2;
+                            Ty::Simd128(SimdKind::I32x4)
+                        }
+                        Some((Elem::I64, 2)) => {
+                            hi[slot] = total as u32;
+                            total += 2;
+                            Ty::Simd128(SimdKind::I64x2)
+                        }
+                        Some((Elem::F32, 4)) => {
+                            hi[slot] = total as u32;
+                            total += 2;
+                            Ty::Simd128(SimdKind::F32x4)
+                        }
+                        Some((Elem::F64, 2)) => {
+                            hi[slot] = total as u32;
+                            total += 2;
+                            Ty::Simd128(SimdKind::F64x2)
+                        }
+                        _ => {
+                            hi[slot] = nboxed;
+                            nboxed += 1;
+                            Ty::Boxed
+                        }
+                    }
                 }
                 Type::Struct { .. } | Type::Array { .. } => {
                     let shape = shape_of(ctx, module.value(v).ty)?;
@@ -454,6 +479,13 @@ impl Vm {
                                 for k in 0..aggs[n as usize].leaves() as u16 {
                                     moves_pool.push((hi[f] as u16 + k, hi[t] as u16 + k));
                                 }
+                            }
+                            continue;
+                        }
+                        if matches!(ty[f], Ty::Simd128(_)) {
+                            if f != t {
+                                moves_pool.push((hi[f] as u16, hi[t] as u16));
+                                moves_pool.push((hi[f] as u16 + 1, hi[t] as u16 + 1));
                             }
                             continue;
                         }
@@ -1331,7 +1363,121 @@ impl Vm {
             }
             _ => None,
         };
+        let simd_kind = |v: ValueId| {
+            use crate::vm::simd::{Elem, shape};
+            match shape(ctx, module.value(v).ty) {
+                Some((Elem::I32, 4)) => Some(SimdKind::I32x4),
+                Some((Elem::I64, 2)) => Some(SimdKind::I64x2),
+                Some((Elem::F32, 4)) => Some(SimdKind::F32x4),
+                Some((Elem::F64, 2)) => Some(SimdKind::F64x2),
+                _ => None,
+            }
+        };
+        let simd_base = |v: ValueId| slot(v).map(|s| hi16(s)).filter(|&h| h != NONE16);
         let operands: SmallVec<[ValueId; 4]> = data.operands.iter().map(|u| u.value).collect();
+        // Unboxed 128-bit SIMD ops (`vector<4xi32>`, `vector<2xi64>`, `vector<4xf32>`, `vector<2xf64>`).
+        match name {
+            "llvm.load" => {
+                if let Some(r) = result
+                    && simd_kind(r).is_some()
+                    && let [addr] = operands[..]
+                {
+                    return Some(ExtraOp::SimdLoad128 {
+                        d: simd_base(r)?,
+                        addr: slot(addr)? as u16,
+                    });
+                }
+            }
+            "llvm.store" => {
+                if let [val, addr] = operands[..]
+                    && simd_kind(val).is_some()
+                {
+                    return Some(ExtraOp::SimdStore128 {
+                        v: simd_base(val)?,
+                        addr: slot(addr)? as u16,
+                    });
+                }
+            }
+            "vector.splat" => {
+                if let Some(r) = result
+                    && let Some(kind) = simd_kind(r)
+                    && let [scalar] = operands[..]
+                {
+                    return Some(ExtraOp::SimdSplat {
+                        kind,
+                        d: simd_base(r)?,
+                        scalar: slot(scalar)? as u16,
+                    });
+                }
+            }
+            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori"
+            | "arith.xori" | "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" => {
+                if let Some(r) = result
+                    && let Some(kind) = simd_kind(r)
+                    && let [a, b] = operands[..]
+                {
+                    let sop = match name {
+                        "arith.addi" | "arith.addf" => SimdBinOp::Add,
+                        "arith.subi" | "arith.subf" => SimdBinOp::Sub,
+                        "arith.muli" | "arith.mulf" => SimdBinOp::Mul,
+                        "arith.divf" => SimdBinOp::Div,
+                        "arith.andi" => SimdBinOp::And,
+                        "arith.ori" => SimdBinOp::Or,
+                        _ => SimdBinOp::Xor,
+                    };
+                    // `I64x2` `Mul` is not a single NEON/SSE2 op — leave to `ExtraOp::Slow`.
+                    if !(kind == SimdKind::I64x2 && sop == SimdBinOp::Mul) {
+                        return Some(ExtraOp::SimdBin {
+                            kind,
+                            op: sop,
+                            d: simd_base(r)?,
+                            a: simd_base(a)?,
+                            b: simd_base(b)?,
+                        });
+                    }
+                }
+            }
+            "vector.fma" | "math.fma" => {
+                if let Some(r) = result
+                    && let Some(kind @ (SimdKind::F32x4 | SimdKind::F64x2)) = simd_kind(r)
+                    && let [a, b, c] = operands[..]
+                {
+                    return Some(ExtraOp::SimdFma {
+                        kind,
+                        d: simd_base(r)?,
+                        a: simd_base(a)?,
+                        b: simd_base(b)?,
+                        c: simd_base(c)?,
+                    });
+                }
+            }
+            "vector.reduction" => {
+                use crate::parser::ir::attr::AttrValue;
+                if let Some(r) = result
+                    && let [src] = operands[..]
+                    && let Some(kind) = simd_kind(src)
+                    && let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs)
+                {
+                    let kind_key = module.attr_key("kind");
+                    let is_add = items.iter().any(|(k, v)| {
+                        *k == kind_key
+                            && match ctx.get_attr(*v) {
+                                Some(AttrValue::Id(id, _)) => module.get_ident(*id) == "add",
+                                Some(AttrValue::Str(s, _)) => module.get_string(*s) == "add",
+                                _ => false,
+                            }
+                    });
+                    if is_add {
+                        return Some(ExtraOp::SimdReduceAdd {
+                            kind,
+                            d: slot(r)? as u16,
+                            src: simd_base(src)?,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
         match name {
             "arith.constant" => {
                 let r = result?;

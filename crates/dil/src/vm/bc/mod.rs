@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use dark_lang_adt::map::FastMap;
 #[cfg(debug_assertions)]
 use dark_lang_common::likely::{likely, unlikely};
+use dark_lang_jit_asm::{SimdBinOp, SimdKind};
 use smallvec::SmallVec;
 
 use super::{
@@ -38,6 +39,8 @@ enum Ty {
     Boxed,
     /// Flattened aggregate of numbers; `hi` is the first leaf slot and `aggs[n]` gives its shape.
     Agg(u32),
+    /// Unboxed 128-bit SIMD vector (`v4i32`, `v2i64`, `v4f32`, `v2f64`); `hi` is the first of 2 adjacent words.
+    Simd128(SimdKind),
 }
 
 /// Tree shape describing how flattened aggregate words map back to [`Value::Struct`].
@@ -132,7 +135,100 @@ fn value_from(lo: i64, hi: i64, ty: Ty) -> Value {
         Ty::Wide(_) => Value::Wide(Arc::new(rug::Integer::from(
             ((hi as u64 as u128) << 64) | (lo as u64 as u128),
         ))),
-        Ty::Boxed | Ty::Agg(_) => Value::Int(0),
+        Ty::Boxed | Ty::Agg(_) | Ty::Simd128(_) => Value::Int(0),
+    }
+}
+
+fn simd128_from_words(kind: SimdKind, w0: i64, w1: i64) -> Value {
+    use crate::vm::simd::Simd;
+    let lo = w0 as u64;
+    let hi = w1 as u64;
+    let simd = match kind {
+        SimdKind::I32x4 => Simd::I32x4(wide::i32x4::new([
+            lo as u32 as i32,
+            (lo >> 32) as u32 as i32,
+            hi as u32 as i32,
+            (hi >> 32) as u32 as i32,
+        ])),
+        SimdKind::I64x2 => Simd::I64x2(wide::i64x2::new([w0, w1])),
+        SimdKind::F32x4 => Simd::F32x4(wide::f32x4::new([
+            f32::from_bits(lo as u32),
+            f32::from_bits((lo >> 32) as u32),
+            f32::from_bits(hi as u32),
+            f32::from_bits((hi >> 32) as u32),
+        ])),
+        SimdKind::F64x2 => Simd::F64x2(wide::f64x2::new([
+            f64::from_bits(lo),
+            f64::from_bits(hi),
+        ])),
+    };
+    Value::Simd(Arc::new(simd))
+}
+
+fn words_from_simd128(kind: SimdKind, v: &Value) -> Option<(i64, i64)> {
+    use crate::vm::simd::Simd;
+    match (kind, v) {
+        (SimdKind::I32x4, Value::Simd(s)) => match **s {
+            Simd::I32x4(v) => {
+                let a = v.to_array();
+                let lo = (a[0] as u32 as u64) | ((a[1] as u32 as u64) << 32);
+                let hi = (a[2] as u32 as u64) | ((a[3] as u32 as u64) << 32);
+                Some((lo as i64, hi as i64))
+            }
+            _ => None,
+        },
+        (SimdKind::I64x2, Value::Simd(s)) => match **s {
+            Simd::I64x2(v) => {
+                let a = v.to_array();
+                Some((a[0], a[1]))
+            }
+            _ => None,
+        },
+        (SimdKind::F32x4, Value::Simd(s)) => match **s {
+            Simd::F32x4(v) => {
+                let a = v.to_array();
+                let lo = (a[0].to_bits() as u64) | ((a[1].to_bits() as u64) << 32);
+                let hi = (a[2].to_bits() as u64) | ((a[3].to_bits() as u64) << 32);
+                Some((lo as i64, hi as i64))
+            }
+            _ => None,
+        },
+        (SimdKind::F64x2, Value::Simd(s)) => match **s {
+            Simd::F64x2(v) => {
+                let a = v.to_array();
+                Some((a[0].to_bits() as i64, a[1].to_bits() as i64))
+            }
+            _ => None,
+        },
+        (SimdKind::I32x4, Value::Vector(lanes)) if lanes.len() == 4 => {
+            let [Value::Int(a), Value::Int(b), Value::Int(c), Value::Int(d)] = lanes.as_slice() else {
+                return None;
+            };
+            let lo = (*a as u32 as u64) | ((*b as u32 as u64) << 32);
+            let hi = (*c as u32 as u64) | ((*d as u32 as u64) << 32);
+            Some((lo as i64, hi as i64))
+        }
+        (SimdKind::I64x2, Value::Vector(lanes)) if lanes.len() == 2 => {
+            let [Value::Int(a), Value::Int(b)] = lanes.as_slice() else {
+                return None;
+            };
+            Some((*a, *b))
+        }
+        (SimdKind::F32x4, Value::Vector(lanes)) if lanes.len() == 4 => {
+            let [Value::Float(a), Value::Float(b), Value::Float(c), Value::Float(d)] = lanes.as_slice() else {
+                return None;
+            };
+            let lo = ((*a as f32).to_bits() as u64) | (((*b as f32).to_bits() as u64) << 32);
+            let hi = ((*c as f32).to_bits() as u64) | (((*d as f32).to_bits() as u64) << 32);
+            Some((lo as i64, hi as i64))
+        }
+        (SimdKind::F64x2, Value::Vector(lanes)) if lanes.len() == 2 => {
+            let [Value::Float(a), Value::Float(b)] = lanes.as_slice() else {
+                return None;
+            };
+            Some((a.to_bits() as i64, b.to_bits() as i64))
+        }
+        _ => None,
     }
 }
 
@@ -268,6 +364,13 @@ enum ExtraOp {
     AllocaConst { d: u16, bytes: u32 },
     /// Dynamic-count stack frame allocation (`llvm.alloca %count x T`): zeroed, 16-byte aligned.
     Alloca { d: u16, count: u16, each: u32 },
+    /// Unboxed 128-bit SIMD operations (vector slots occupy `(slot, slot + 1)`).
+    SimdLoad128 { d: u16, addr: u16 },
+    SimdStore128 { v: u16, addr: u16 },
+    SimdSplat { kind: SimdKind, d: u16, scalar: u16 },
+    SimdBin { kind: SimdKind, op: SimdBinOp, d: u16, a: u16, b: u16 },
+    SimdFma { kind: SimdKind, d: u16, a: u16, b: u16, c: u16 },
+    SimdReduceAdd { kind: SimdKind, d: u16, src: u16 },
 }
 
 /// An op delegated to its dialect.
@@ -396,6 +499,7 @@ impl Bc {
         match self.ty[slot] {
             Ty::Boxed => boxed[hi].clone(),
             Ty::Agg(n) => self.aggs[n as usize].unflatten(&mut (hi..).map(word)),
+            Ty::Simd128(kind) => simd128_from_words(kind, word(hi), word(hi + 1)),
             t => value_from(word(slot), if self.hi[slot] != NONE { word(hi) } else { 0 }, t),
         }
     }
@@ -416,6 +520,13 @@ impl Bc {
                 for (k, w) in out.into_iter().enumerate() {
                     put(hi + k, w);
                 }
+            }
+            Ty::Simd128(kind) => {
+                let Some((lo, high)) = words_from_simd128(kind, &v) else {
+                    return false;
+                };
+                put(hi, lo);
+                put(hi + 1, high);
             }
             t => {
                 let Some((lo, high)) = words_of(&v, t) else {
@@ -512,6 +623,9 @@ impl Vm {
         for (v, p) in args.iter().zip(&bc.params) {
             match p.ty {
                 Ty::Agg(n) => bc.aggs[n as usize].flatten(v, &mut Vec::new())?,
+                Ty::Simd128(k) => {
+                    words_from_simd128(k, v)?;
+                }
                 t => {
                     words_of(v, t)?;
                 }

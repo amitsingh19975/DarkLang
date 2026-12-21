@@ -512,6 +512,145 @@ impl Vm {
                 let n = usize::try_from(bytes).map_err(|_| "a negative size".to_owned())?;
                 wr!(*d, crate::vm::bump_alloc(n) as i64);
             }
+            ExtraOp::SimdLoad128 { d, addr } => {
+                let at = rd!(*addr) as u64 as usize;
+                if checking {
+                    check_mem(at, 16, false)?;
+                }
+                unsafe {
+                    wr!(*d, (at as *const i64).read_unaligned());
+                    wr!(*d as usize + 1, ((at + 8) as *const i64).read_unaligned());
+                }
+            }
+            ExtraOp::SimdStore128 { v, addr } => {
+                let at = rd!(*addr) as u64 as usize;
+                if checking {
+                    check_mem(at, 16, true)?;
+                }
+                unsafe {
+                    (at as *mut i64).write_unaligned(rd!(*v));
+                    ((at + 8) as *mut i64).write_unaligned(rd!(*v as usize + 1));
+                }
+            }
+            ExtraOp::SimdSplat { kind, d, scalar } => {
+                let raw = rd!(*scalar);
+                let (w0, w1) = match *kind {
+                    SimdKind::I32x4 => {
+                        let lane = raw as u32 as u64;
+                        let pair = (lane | (lane << 32)) as i64;
+                        (pair, pair)
+                    }
+                    SimdKind::I64x2 | SimdKind::F64x2 => (raw, raw),
+                    SimdKind::F32x4 => {
+                        let lane = (f64::from_bits(raw as u64) as f32).to_bits() as u64;
+                        let pair = (lane | (lane << 32)) as i64;
+                        (pair, pair)
+                    }
+                };
+                wr!(*d, w0);
+                wr!(*d as usize + 1, w1);
+            }
+            ExtraOp::SimdBin { kind, op, d, a, b } => {
+                let (a0, a1) = (rd!(*a) as u64, rd!(*a as usize + 1) as u64);
+                let (b0, b1) = (rd!(*b) as u64, rd!(*b as usize + 1) as u64);
+                let (o0, o1) = match (*kind, *op) {
+                    (_, SimdBinOp::And) => (a0 & b0, a1 & b1),
+                    (_, SimdBinOp::Or) => (a0 | b0, a1 | b1),
+                    (_, SimdBinOp::Xor) => (a0 ^ b0, a1 ^ b1),
+                    (SimdKind::I32x4, op) => {
+                        let al = [a0 as u32 as i32, (a0 >> 32) as u32 as i32, a1 as u32 as i32, (a1 >> 32) as u32 as i32];
+                        let bl = [b0 as u32 as i32, (b0 >> 32) as u32 as i32, b1 as u32 as i32, (b1 >> 32) as u32 as i32];
+                        let f = |x: i32, y: i32| match op {
+                            SimdBinOp::Add => x.wrapping_add(y),
+                            SimdBinOp::Sub => x.wrapping_sub(y),
+                            SimdBinOp::Mul => x.wrapping_mul(y),
+                            _ => 0,
+                        };
+                        let r0 = (f(al[0], bl[0]) as u32 as u64) | ((f(al[1], bl[1]) as u32 as u64) << 32);
+                        let r1 = (f(al[2], bl[2]) as u32 as u64) | ((f(al[3], bl[3]) as u32 as u64) << 32);
+                        (r0, r1)
+                    }
+                    (SimdKind::I64x2, SimdBinOp::Add) => ((a0 as i64).wrapping_add(b0 as i64) as u64, (a1 as i64).wrapping_add(b1 as i64) as u64),
+                    (SimdKind::I64x2, SimdBinOp::Sub) => ((a0 as i64).wrapping_sub(b0 as i64) as u64, (a1 as i64).wrapping_sub(b1 as i64) as u64),
+                    (SimdKind::F32x4, op) => {
+                        let al = [f32::from_bits(a0 as u32), f32::from_bits((a0 >> 32) as u32), f32::from_bits(a1 as u32), f32::from_bits((a1 >> 32) as u32)];
+                        let bl = [f32::from_bits(b0 as u32), f32::from_bits((b0 >> 32) as u32), f32::from_bits(b1 as u32), f32::from_bits((b1 >> 32) as u32)];
+                        let f = |x: f32, y: f32| match op {
+                            SimdBinOp::Add => x + y,
+                            SimdBinOp::Sub => x - y,
+                            SimdBinOp::Mul => x * y,
+                            SimdBinOp::Div => x / y,
+                            _ => 0.0,
+                        };
+                        let r0 = (f(al[0], bl[0]).to_bits() as u64) | ((f(al[1], bl[1]).to_bits() as u64) << 32);
+                        let r1 = (f(al[2], bl[2]).to_bits() as u64) | ((f(al[3], bl[3]).to_bits() as u64) << 32);
+                        (r0, r1)
+                    }
+                    (SimdKind::F64x2, op) => {
+                        let f = |x: f64, y: f64| match op {
+                            SimdBinOp::Add => x + y,
+                            SimdBinOp::Sub => x - y,
+                            SimdBinOp::Mul => x * y,
+                            SimdBinOp::Div => x / y,
+                            _ => 0.0,
+                        };
+                        (
+                            f(f64::from_bits(a0), f64::from_bits(b0)).to_bits(),
+                            f(f64::from_bits(a1), f64::from_bits(b1)).to_bits(),
+                        )
+                    }
+                    _ => (0, 0),
+                };
+                wr!(*d, o0 as i64);
+                wr!(*d as usize + 1, o1 as i64);
+            }
+            ExtraOp::SimdFma { kind, d, a, b, c } => {
+                let (a0, a1) = (rd!(*a) as u64, rd!(*a as usize + 1) as u64);
+                let (b0, b1) = (rd!(*b) as u64, rd!(*b as usize + 1) as u64);
+                let (c0, c1) = (rd!(*c) as u64, rd!(*c as usize + 1) as u64);
+                let (o0, o1) = match *kind {
+                    SimdKind::F32x4 => {
+                        let al = [f32::from_bits(a0 as u32), f32::from_bits((a0 >> 32) as u32), f32::from_bits(a1 as u32), f32::from_bits((a1 >> 32) as u32)];
+                        let bl = [f32::from_bits(b0 as u32), f32::from_bits((b0 >> 32) as u32), f32::from_bits(b1 as u32), f32::from_bits((b1 >> 32) as u32)];
+                        let cl = [f32::from_bits(c0 as u32), f32::from_bits((c0 >> 32) as u32), f32::from_bits(c1 as u32), f32::from_bits((c1 >> 32) as u32)];
+                        let r0 = (al[0].mul_add(bl[0], cl[0]).to_bits() as u64)
+                            | ((al[1].mul_add(bl[1], cl[1]).to_bits() as u64) << 32);
+                        let r1 = (al[2].mul_add(bl[2], cl[2]).to_bits() as u64)
+                            | ((al[3].mul_add(bl[3], cl[3]).to_bits() as u64) << 32);
+                        (r0, r1)
+                    }
+                    SimdKind::F64x2 => (
+                        f64::from_bits(a0).mul_add(f64::from_bits(b0), f64::from_bits(c0)).to_bits(),
+                        f64::from_bits(a1).mul_add(f64::from_bits(b1), f64::from_bits(c1)).to_bits(),
+                    ),
+                    _ => (0, 0),
+                };
+                wr!(*d, o0 as i64);
+                wr!(*d as usize + 1, o1 as i64);
+            }
+            ExtraOp::SimdReduceAdd { kind, d, src } => {
+                let (s0, s1) = (rd!(*src) as u64, rd!(*src as usize + 1) as u64);
+                let out = match *kind {
+                    SimdKind::I32x4 => {
+                        let sum = (s0 as u32 as i32)
+                            .wrapping_add((s0 >> 32) as u32 as i32)
+                            .wrapping_add(s1 as u32 as i32)
+                            .wrapping_add((s1 >> 32) as u32 as i32);
+                        sum as u32 as i64
+                    }
+                    SimdKind::I64x2 => (s0 as i64).wrapping_add(s1 as i64),
+                    SimdKind::F32x4 => {
+                        let l0 = f32::from_bits(s0 as u32);
+                        let l1 = f32::from_bits((s0 >> 32) as u32);
+                        let l2 = f32::from_bits(s1 as u32);
+                        let l3 = f32::from_bits((s1 >> 32) as u32);
+                        let sum = (l0 + l1) + (l2 + l3);
+                        (sum as f64).to_bits() as i64
+                    }
+                    SimdKind::F64x2 => (f64::from_bits(s0) + f64::from_bits(s1)).to_bits() as i64,
+                };
+                wr!(*d, out);
+            }
         }
         Ok(())
     }
@@ -1099,6 +1238,13 @@ impl Vm {
                                             count,
                                         );
                                     },
+                                    Ty::Simd128(_) => unsafe {
+                                        std::ptr::copy_nonoverlapping(
+                                            caller_r.add(hi as usize),
+                                            callee_r.add(p.hi as usize),
+                                            2,
+                                        );
+                                    },
                                     _ => unsafe {
                                         *callee_r.add(p.lo as usize) = *caller_r.add(lo as usize);
                                         if p.hi != NONE16 {
@@ -1182,6 +1328,13 @@ impl Vm {
                                         done_r.add(hi as usize),
                                         r.add(finished.ret_hi as usize),
                                         count,
+                                    );
+                                },
+                                Some(Ty::Simd128(_)) => unsafe {
+                                    std::ptr::copy_nonoverlapping(
+                                        done_r.add(hi as usize),
+                                        r.add(finished.ret_hi as usize),
+                                        2,
                                     );
                                 },
                                 Some(_) => {
