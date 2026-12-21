@@ -54,6 +54,39 @@ impl FnCx<'_> {
                     out.push(Ty::from_ir(v.struct_ir));
                 }
             }
+            EnumLayout::Niche { ir, niche, .. } => {
+                let mut cur = Ty::from_ir(ir);
+                for step in &niche.path {
+                    match step {
+                        NicheStep::Field { index, .. } => {
+                            let next = match self.s.vm.context().get_type(cur.ir()) {
+                                Some(Ir::Struct { fields, .. }) => fields.get(*index).map(|f| Ty::from_ir(f.ty)),
+                                _ => None,
+                            };
+                            if let Some(n) = next {
+                                cur = n;
+                            } else {
+                                break;
+                            }
+                        }
+                        NicheStep::ArrayElem0 => {
+                            let next = match self.s.vm.context().get_type(cur.ir()) {
+                                Some(Ir::Array { elem, .. }) => Some(Ty::from_ir(*elem)),
+                                _ => None,
+                            };
+                            if let Some(n) = next {
+                                cur = n;
+                            } else {
+                                break;
+                            }
+                        }
+                        NicheStep::FlatTag { tag_ir } => {
+                            out.push(cur);
+                            cur = Ty::from_ir(*tag_ir);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         Ok(out)

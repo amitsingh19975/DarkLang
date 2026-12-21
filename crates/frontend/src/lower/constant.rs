@@ -100,6 +100,10 @@ impl<'a> FnCx<'a> {
                 let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
+            (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Array(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
+                self.const_vector(lw, b, n, ir, elem_ty, vals)
+            }
             (Type::Nominal { entity, .. }, CtValue::Loc { file, start, .. }) if Some(entity) == self.s.well_known.loc => {
                 let index = self.loc_index(lw, *file, *start);
                 Ok(Some(b.const_int(ir, i128::from(index))))
@@ -112,6 +116,10 @@ impl<'a> FnCx<'a> {
                 Ok(Some(b.const_int(ir, value)))
             }
             (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
+                self.const_vector(lw, b, n, ir, elem_ty, vals)
+            }
+            (Type::Mask { lanes, scalable: false }, CtValue::Array(vals)) if lanes > 1 && vals.len() == lanes as usize => {
                 let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
@@ -143,6 +151,10 @@ impl<'a> FnCx<'a> {
                 Ok(out.iter().next().copied())
             }
             (Type::Float { format, lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
+                self.const_vector(lw, b, n, ir, elem_ty, vals)
+            }
+            (Type::Float { format, lanes, scalable: false }, CtValue::Array(vals)) if lanes > 1 && vals.len() == lanes as usize => {
                 let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }

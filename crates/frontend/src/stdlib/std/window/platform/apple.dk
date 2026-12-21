@@ -1,0 +1,451 @@
+//! macOS native AppKit (`NSApplication` / `NSWindow`) + CoreGraphics (`CGImage` / `CALayer`)
+//! window backend using direct `use @objc(...)` interop.
+//!
+//! Uses a tiny inline Objective-C bridge for `NSApplication` setup, `NSWindow` lifecycle,
+//! tear-free `CGImage` presentation into `contentView.layer`, and non-blocking `NSEvent` polling.
+
+use std.core.compiler.{ target }
+
+using #if target().os == .macos {
+use std.core.base
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.gfx.color.{ Bgra8 }
+use std.window.types.{ Event, Key, Modifiers, MouseButton, RawWindowHandle, WindowConfig, WindowError }
+use.syntax std.core.syntax
+
+cocoa :: use @objc(
+    "<Cocoa/Cocoa.h>",
+    "<CoreGraphics/CoreGraphics.h>",
+    "<QuartzCore/QuartzCore.h>",
+    framework = ["Cocoa", "CoreGraphics", "QuartzCore", "Foundation"],
+    code = "
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct {
+    void *nsWindow;
+    void *nsView;
+    void *layer;
+    void *colorSpace;
+    uint32_t width;
+    uint32_t height;
+    float scaleFactor;
+    uint8_t open;
+    uint8_t closeNotified;
+} DarkMacWin;
+
+typedef struct {
+    int32_t kind;
+    uint32_t a;
+    uint32_t b;
+    float x;
+    float y;
+    uint32_t mods;
+} DarkMacEvent;
+
+static inline DarkMacWin * _Nullable dark_mac_win_open(
+    const uint8_t *titleBytes,
+    size_t titleLen,
+    uint32_t width,
+    uint32_t height,
+    uint8_t resizable,
+    uint8_t decorated,
+    uint8_t highDpi
+) {
+    @autoreleasepool {
+        NSApplication *app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+
+        NSWindowStyleMask style = 0;
+        if (decorated) {
+            style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
+            if (resizable) style |= NSWindowStyleMaskResizable;
+        } else {
+            style = NSWindowStyleMaskBorderless;
+        }
+
+        NSRect rect = NSMakeRect(120.0, 120.0, (CGFloat)width, (CGFloat)height);
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:rect
+                                                    styleMask:style
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        if (!win) return NULL;
+
+        [win setReleasedWhenClosed:NO];
+        [win setAcceptsMouseMovedEvents:YES];
+
+        NSString *title = [[NSString alloc] initWithBytes:titleBytes
+                                                   length:titleLen
+                                                 encoding:NSUTF8StringEncoding];
+        if (title) {
+            [win setTitle:title];
+        }
+
+        NSView *view = [win contentView];
+        [view setWantsLayer:YES];
+        CALayer *layer = [view layer];
+        if (!layer) return NULL;
+
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        if (!cs) return NULL;
+
+        [win center];
+        [win makeKeyAndOrderFront:nil];
+        [app activateIgnoringOtherApps:YES];
+        [app finishLaunching];
+
+        DarkMacWin *w = (DarkMacWin *)calloc(1, sizeof(DarkMacWin));
+        if (!w) {
+            CGColorSpaceRelease(cs);
+            return NULL;
+        }
+        w->nsWindow = (__bridge_retained void *)win;
+        w->nsView = (__bridge void *)view;
+        w->layer = (__bridge void *)layer;
+        w->colorSpace = (void *)cs;
+        w->width = width;
+        w->height = height;
+        CGFloat scale = highDpi ? [win backingScaleFactor] : 1.0;
+        w->scaleFactor = (scale > 1.0) ? (float)scale : 1.0f;
+        w->open = 1;
+        w->closeNotified = 0;
+        return w;
+    }
+}
+
+static inline void dark_mac_win_set_title(DarkMacWin *w, const uint8_t *titleBytes, size_t titleLen) {
+    if (!w || !w->open) return;
+    @autoreleasepool {
+        NSWindow *win = (__bridge NSWindow *)w->nsWindow;
+        NSString *title = [[NSString alloc] initWithBytes:titleBytes
+                                                   length:titleLen
+                                                 encoding:NSUTF8StringEncoding];
+        if (title) [win setTitle:title];
+    }
+}
+
+static inline void dark_mac_win_present_bgra8(DarkMacWin *w, const uint8_t *pixels, uint32_t width, uint32_t height) {
+    if (!w || !w->open || !pixels || width == 0 || height == 0) return;
+    @autoreleasepool {
+        size_t byteLen = (size_t)width * (size_t)height * 4u;
+        CFDataRef data = CFDataCreate(NULL, pixels, (CFIndex)byteLen);
+        if (!data) return;
+        CGDataProviderRef prov = CGDataProviderCreateWithCFData(data);
+        if (prov) {
+            // kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst = BGRA8/BGRX8
+            CGBitmapInfo info = (CGBitmapInfo)(kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst);
+            CGImageRef img = CGImageCreate(
+                (size_t)width, (size_t)height, 8, 32, (size_t)width * 4u,
+                (CGColorSpaceRef)w->colorSpace, info, prov, NULL, false, kCGRenderingIntentDefault
+            );
+            if (img) {
+                CALayer *layer = (__bridge CALayer *)w->layer;
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                layer.contents = (__bridge id)img;
+                [CATransaction commit];
+                CGImageRelease(img);
+            }
+            CGDataProviderRelease(prov);
+        }
+        CFRelease(data);
+    }
+}
+
+static inline uint32_t dark_mac_mods(NSEventModifierFlags flags) {
+    uint32_t m = 0;
+    if (flags & NSEventModifierFlagShift)   m |= 1u;
+    if (flags & NSEventModifierFlagControl) m |= 2u;
+    if (flags & NSEventModifierFlagOption)  m |= 4u;
+    if (flags & NSEventModifierFlagCommand) m |= 8u;
+    return m;
+}
+
+static inline int32_t dark_mac_win_poll_event(DarkMacWin *w, DarkMacEvent *out) {
+    if (!w || !w->open || !out) return 0;
+    @autoreleasepool {
+        NSWindow *win = (__bridge NSWindow *)w->nsWindow;
+        NSView *view = (__bridge NSView *)w->nsView;
+
+        if (![win isVisible] && !w->closeNotified) {
+            w->closeNotified = 1;
+            out->kind = 1; // closeRequested
+            return 1;
+        }
+
+        NSRect bounds = [view bounds];
+        uint32_t nw = (uint32_t)bounds.size.width;
+        uint32_t nh = (uint32_t)bounds.size.height;
+        if (nw > 0 && nh > 0 && (nw != w->width || nh != w->height)) {
+            w->width = nw;
+            w->height = nh;
+            out->kind = 2; // resized
+            out->a = nw;
+            out->b = nh;
+            return 1;
+        }
+
+        float newScale = (float)[win backingScaleFactor];
+        if (newScale < 1.0f) newScale = 1.0f;
+        float diff = newScale - w->scaleFactor;
+        if (diff > 0.01f || diff < -0.01f) {
+            w->scaleFactor = newScale;
+            out->kind = 3; // scaleFactorChanged
+            out->x = newScale;
+            return 1;
+        }
+
+        NSApplication *app = [NSApplication sharedApplication];
+        for (;;) {
+            NSEvent *ev = [app nextEventMatchingMask:NSEventMaskAny
+                                           untilDate:nil
+                                              inMode:NSDefaultRunLoopMode
+                                             dequeue:YES];
+            if (!ev) return 0;
+
+            NSEventType t = [ev type];
+            NSPoint pt = [ev locationInWindow];
+            out->x = (float)pt.x;
+            out->y = (float)w->height - (float)pt.y;
+            out->mods = dark_mac_mods([ev modifierFlags]);
+
+            switch (t) {
+                case NSEventTypeLeftMouseDown:
+                    [app sendEvent:ev];
+                    out->kind = 5; out->a = 0; return 1;
+                case NSEventTypeLeftMouseUp:
+                    [app sendEvent:ev];
+                    out->kind = 6; out->a = 0; return 1;
+                case NSEventTypeRightMouseDown:
+                    [app sendEvent:ev];
+                    out->kind = 5; out->a = 1; return 1;
+                case NSEventTypeRightMouseUp:
+                    [app sendEvent:ev];
+                    out->kind = 6; out->a = 1; return 1;
+                case NSEventTypeOtherMouseDown:
+                    [app sendEvent:ev];
+                    out->kind = 5; out->a = 2; return 1;
+                case NSEventTypeOtherMouseUp:
+                    [app sendEvent:ev];
+                    out->kind = 6; out->a = 2; return 1;
+                case NSEventTypeMouseMoved:
+                case NSEventTypeLeftMouseDragged:
+                case NSEventTypeRightMouseDragged:
+                case NSEventTypeOtherMouseDragged:
+                    [app sendEvent:ev];
+                    out->kind = 4; return 1;
+                case NSEventTypeScrollWheel:
+                    [app sendEvent:ev];
+                    out->kind = 7;
+                    out->x = (float)[ev scrollingDeltaX];
+                    out->y = (float)[ev scrollingDeltaY];
+                    return 1;
+                case NSEventTypeKeyDown:
+                    out->kind = 8;
+                    out->a = (uint32_t)[ev keyCode];
+                    return 1;
+                case NSEventTypeKeyUp:
+                    out->kind = 9;
+                    out->a = (uint32_t)[ev keyCode];
+                    return 1;
+                default:
+                    [app sendEvent:ev];
+                    break;
+            }
+        }
+    }
+}
+
+static inline void dark_mac_win_close(DarkMacWin *w) {
+    if (!w) return;
+    if (w->open) {
+        w->open = 0;
+        @autoreleasepool {
+            NSWindow *win = (__bridge_transfer NSWindow *)w->nsWindow;
+            [win close];
+            w->nsWindow = NULL;
+            if (w->colorSpace) {
+                CGColorSpaceRelease((CGColorSpaceRef)w->colorSpace);
+                w->colorSpace = NULL;
+            }
+        }
+    }
+    free(w);
+}
+",
+)
+
+@private(file)
+decodeModifiers :: fn(bits: u32) -> Modifiers = .{
+    shift = (bits & 1u32) != 0u32,
+    ctrl = (bits & 2u32) != 0u32,
+    alt = (bits & 4u32) != 0u32,
+    meta = (bits & 8u32) != 0u32,
+}
+
+@private(file)
+decodeMacKeyCode :: fn(code: u32) -> Key = match code {
+    0u32 => .a, 11u32 => .b, 8u32 => .c, 2u32 => .d, 14u32 => .e,
+    3u32 => .f, 5u32 => .g, 4u32 => .h, 34u32 => .i, 38u32 => .j,
+    40u32 => .k, 37u32 => .l, 46u32 => .m, 45u32 => .n, 31u32 => .o,
+    35u32 => .p, 12u32 => .q, 15u32 => .r, 1u32 => .s, 17u32 => .t,
+    32u32 => .u, 9u32 => .v, 13u32 => .w, 7u32 => .x, 16u32 => .y,
+    6u32 => .z,
+    29u32 => .num0, 18u32 => .num1, 19u32 => .num2, 20u32 => .num3,
+    21u32 => .num4, 23u32 => .num5, 22u32 => .num6, 26u32 => .num7,
+    28u32 => .num8, 25u32 => .num9,
+    53u32 => .escape, 36u32 => .enter, 48u32 => .tab, 51u32 => .backspace,
+    49u32 => .space, 117u32 => .delete, 115u32 => .home, 119u32 => .end,
+    116u32 => .pageUp, 121u32 => .pageDown,
+    123u32 => .left, 124u32 => .right, 125u32 => .down, 126u32 => .up,
+    122u32 => .f1, 120u32 => .f2, 99u32 => .f3, 118u32 => .f4,
+    96u32 => .f5, 97u32 => .f6, 98u32 => .f7, 100u32 => .f8,
+    101u32 => .f9, 109u32 => .f10, 103u32 => .f11, 111u32 => .f12,
+    27u32 => .minus, 24u32 => .equal, 33u32 => .leftBracket, 30u32 => .rightBracket,
+    42u32 => .backslash, 41u32 => .semicolon, 39u32 => .apostrophe, 50u32 => .grave,
+    43u32 => .comma, 47u32 => .period, 44u32 => .slash,
+    56u32 | 60u32 => .shift,
+    59u32 | 62u32 => .ctrl,
+    58u32 | 61u32 => .alt,
+    55u32 | 54u32 => .meta,
+    _ => .unknown(code),
+}
+
+/// macOS native window backed by AppKit `NSWindow` and CoreGraphics `CALayer`.
+MacWindow :: struct {
+    @private(file)
+    handle: ?*cocoa.DarkMacWin,
+    width: u32,
+    height: u32,
+    scaleFactor: f32,
+    open: bool,
+}
+
+extend MacWindow {
+    /// Returns a closed placeholder handle without contacting AppKit.
+    @inline
+    empty :: fn() -> Self = .{
+        handle = .none,
+        width = 0u32,
+        height = 0u32,
+        scaleFactor = 1.0f32,
+        open = false,
+    }
+
+    /// Opens a native macOS AppKit window with the given [`config`].
+    open :: fn(config: WindowConfig) -> Result(Self, WindowError) {
+        if config.width == 0u32 || config.height == 0u32 {
+            return .err(.invalidSize)
+        }
+        titleBytes := config.title.asBytes()
+        raw := unsafe {
+            cocoa.dark_mac_win_open(
+                titleBytes.asPtr(),
+                titleBytes.len().to(u64),
+                config.width,
+                config.height,
+                if config.resizable { 1u8 } else { 0u8 },
+                if config.decorated { 1u8 } else { 0u8 },
+                if config.highDpi { 1u8 } else { 0u8 },
+            )
+        }
+        if raw.addr() == 0u64 {
+            return .err(.creationFailed)
+        }
+        w := unsafe { raw.read() }
+        return .ok(.{
+            handle = .some(raw),
+            width = w.width,
+            height = w.height,
+            scaleFactor = w.scaleFactor,
+            open = true,
+        })
+    }
+
+    /// Updates the window title bar text.
+    setTitle :: fn(inout self, title: str) {
+        if self.handle is .some(h) && self.open {
+            bytes := title.asBytes()
+            unsafe { cocoa.dark_mac_win_set_title(h, bytes.asPtr(), bytes.len().to(u64)) }
+        }
+    }
+
+    /// Returns the raw AppKit `(NSWindow*, NSView*)` handles.
+    rawHandle :: fn(in self) -> RawWindowHandle {
+        if self.handle is .some(h) && self.open {
+            w := unsafe { h.read() }
+            return .appKit(w.nsWindow, w.nsView)
+        }
+        return .headless
+    }
+
+    /// Presents a top-down [`Bgra8`] pixel buffer of dimensions [`width`] × [`height`].
+    presentBgra8 :: fn(in self, pixels: []Bgra8, width: u32, height: u32) {
+        if !self.open || width == 0u32 || height == 0u32 { return }
+        if pixels.len() < width.to(usize) * height.to(usize) { return }
+        if self.handle is .some(h) {
+            unsafe { cocoa.dark_mac_win_present_bgra8(h, pixels.asPtr().cast(u8), width, height) }
+        }
+    }
+
+    /// Pumps native AppKit events and returns the next translated [`Event`], or `.none`.
+    pollEvent :: fn(inout self) -> Option(Event) {
+        if !self.open { return .none }
+        h := self.handle ?? return .none
+        evBuf: [1]cocoa.DarkMacEvent = [
+            cocoa.DarkMacEvent.{ kind = 0i32, a = 0u32, b = 0u32, x = 0.0f32, y = 0.0f32, mods = 0u32 },
+        ]
+        if unsafe { cocoa.dark_mac_win_poll_event(h, evBuf.asSlice().asPtr()) } == 0i32 {
+            return .none
+        }
+        ev := evBuf[0]
+        mods := decodeModifiers(ev.mods)
+        pos := f32x2.new(ev.x, ev.y)
+        return match ev.kind {
+            1i32 => .some(.closeRequested),
+            2i32 => {
+                self.width = ev.a
+                self.height = ev.b
+                return .some(.resized(ev.a, ev.b))
+            },
+            3i32 => {
+                self.scaleFactor = ev.x
+                return .some(.scaleFactorChanged(ev.x))
+            },
+            4i32 => .some(.mouseMoved(pos)),
+            5i32 => {
+                btn := match ev.a {
+                    0u32 => MouseButton.left,
+                    1u32 => MouseButton.right,
+                    _ => MouseButton.middle,
+                }
+                return .some(.mouseDown(btn, pos, mods))
+            },
+            6i32 => {
+                btn := match ev.a {
+                    0u32 => MouseButton.left,
+                    1u32 => MouseButton.right,
+                    _ => MouseButton.middle,
+                }
+                return .some(.mouseUp(btn, pos, mods))
+            },
+            7i32 => .some(.mouseWheel(pos, mods)),
+            8i32 => .some(.keyDown(decodeMacKeyCode(ev.a), mods)),
+            9i32 => .some(.keyUp(decodeMacKeyCode(ev.a), mods)),
+            _ => .none,
+        }
+    }
+
+    /// Closes and releases the native `NSWindow` and CoreGraphics resources.
+    close :: fn(inout self) {
+        self.open = false
+        if self.handle is .some(h) {
+            unsafe { cocoa.dark_mac_win_close(h) }
+            self.handle = .none
+        }
+    }
+}
+}

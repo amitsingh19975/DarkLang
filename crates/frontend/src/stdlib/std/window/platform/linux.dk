@@ -1,0 +1,341 @@
+//! Linux native X11 (`libX11`) window backend using direct `use @c(...)` interop.
+
+use std.core.compiler.{ target }
+
+using #if target().os == .linux {
+use std.core.base
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.gfx.color.{ Bgra8 }
+use std.window.types.{ Event, Key, Modifiers, MouseButton, RawWindowHandle, WindowConfig, WindowError }
+use.syntax std.core.syntax
+
+x11 :: use @c(
+    "<X11/Xlib.h>",
+    "<X11/Xutil.h>",
+    "<X11/keysym.h>",
+    lib = "X11",
+    code = "
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    Display *display;
+    Window window;
+    GC gc;
+    Visual *visual;
+    int depth;
+    Atom wmDelete;
+    uint32_t width;
+    uint32_t height;
+    uint8_t open;
+} DarkX11Win;
+
+typedef struct {
+    int32_t kind;
+    uint32_t a;
+    uint32_t b;
+    float x;
+    float y;
+    uint32_t mods;
+} DarkX11Event;
+
+static inline DarkX11Win *dark_x11_open(const uint8_t *titleBytes, size_t titleLen, uint32_t width, uint32_t height) {
+    Display *dpy = XOpenDisplay(NULL);
+    if (!dpy) return NULL;
+    int screen = DefaultScreen(dpy);
+    Window root = RootWindow(dpy, screen);
+    Visual *vis = DefaultVisual(dpy, screen);
+    int depth = DefaultDepth(dpy, screen);
+    Window win = XCreateSimpleWindow(dpy, root, 100, 100, width, height, 0, 0, 0);
+    if (!win) { XCloseDisplay(dpy); return NULL; }
+
+    long mask = KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
+                PointerMotionMask | ExposureMask | StructureNotifyMask | FocusChangeMask;
+    XSelectInput(dpy, win, mask);
+
+    Atom wmDelete = XInternAtom(dpy, \"WM_DELETE_WINDOW\", False);
+    XSetWMProtocols(dpy, win, &wmDelete, 1);
+
+    char *title = (char *)malloc(titleLen + 1);
+    if (title) {
+        memcpy(title, titleBytes, titleLen);
+        title[titleLen] = '\\0';
+        XStoreName(dpy, win, title);
+        free(title);
+    }
+
+    GC gc = XCreateGC(dpy, win, 0, NULL);
+    XMapWindow(dpy, win);
+    XFlush(dpy);
+
+    DarkX11Win *w = (DarkX11Win *)calloc(1, sizeof(DarkX11Win));
+    if (!w) { XFreeGC(dpy, gc); XDestroyWindow(dpy, win); XCloseDisplay(dpy); return NULL; }
+    w->display = dpy;
+    w->window = win;
+    w->gc = gc;
+    w->visual = vis;
+    w->depth = depth;
+    w->wmDelete = wmDelete;
+    w->width = width;
+    w->height = height;
+    w->open = 1;
+    return w;
+}
+
+static inline void dark_x11_set_title(DarkX11Win *w, const uint8_t *titleBytes, size_t titleLen) {
+    if (!w || !w->open) return;
+    char *title = (char *)malloc(titleLen + 1);
+    if (!title) return;
+    memcpy(title, titleBytes, titleLen);
+    title[titleLen] = '\\0';
+    XStoreName(w->display, w->window, title);
+    XFlush(w->display);
+    free(title);
+}
+
+static inline void dark_x11_present_bgra8(DarkX11Win *w, const uint8_t *pixels, uint32_t width, uint32_t height) {
+    if (!w || !w->open || !pixels || width == 0 || height == 0) return;
+    XImage *img = XCreateImage(w->display, w->visual, (unsigned int)w->depth, ZPixmap, 0,
+                               (char *)pixels, width, height, 32, (int)(width * 4u));
+    if (img) {
+        XPutImage(w->display, w->window, w->gc, img, 0, 0, 0, 0, width, height);
+        img->data = NULL;
+        XDestroyImage(img);
+        XFlush(w->display);
+    }
+}
+
+static inline uint32_t dark_x11_mods(unsigned int state) {
+    uint32_t m = 0;
+    if (state & ShiftMask)   m |= 1u;
+    if (state & ControlMask) m |= 2u;
+    if (state & Mod1Mask)    m |= 4u;
+    if (state & Mod4Mask)    m |= 8u;
+    return m;
+}
+
+static inline int32_t dark_x11_poll_event(DarkX11Win *w, DarkX11Event *out) {
+    if (!w || !w->open || !out) return 0;
+    while (XPending(w->display) > 0) {
+        XEvent ev;
+        XNextEvent(w->display, &ev);
+        switch (ev.type) {
+            case ClientMessage:
+                if ((Atom)ev.xclient.data.l[0] == w->wmDelete) { out->kind = 1; return 1; }
+                break;
+            case ConfigureNotify:
+                if (ev.xconfigure.width > 0 && ev.xconfigure.height > 0 &&
+                    ((uint32_t)ev.xconfigure.width != w->width || (uint32_t)ev.xconfigure.height != w->height)) {
+                    w->width = (uint32_t)ev.xconfigure.width;
+                    w->height = (uint32_t)ev.xconfigure.height;
+                    out->kind = 2; out->a = w->width; out->b = w->height; return 1;
+                }
+                break;
+            case MotionNotify:
+                out->kind = 4; out->x = (float)ev.xmotion.x; out->y = (float)ev.xmotion.y; return 1;
+            case ButtonPress:
+            case ButtonRelease:
+                out->x = (float)ev.xbutton.x; out->y = (float)ev.xbutton.y;
+                out->mods = dark_x11_mods(ev.xbutton.state);
+                if (ev.type == ButtonPress && (ev.xbutton.button == 4 || ev.xbutton.button == 5)) {
+                    out->kind = 7; out->x = 0.0f; out->y = (ev.xbutton.button == 4) ? 1.0f : -1.0f; return 1;
+                }
+                out->kind = (ev.type == ButtonPress) ? 5 : 6;
+                out->a = ev.xbutton.button;
+                return 1;
+            case KeyPress:
+            case KeyRelease:
+                out->kind = (ev.type == KeyPress) ? 8 : 9;
+                out->a = (uint32_t)XLookupKeysym(&ev.xkey, 0);
+                out->mods = dark_x11_mods(ev.xkey.state);
+                return 1;
+            case FocusIn:  out->kind = 10; out->a = 1; return 1;
+            case FocusOut: out->kind = 10; out->a = 0; return 1;
+            case Expose:   out->kind = 11; return 1;
+            default: break;
+        }
+    }
+    return 0;
+}
+
+static inline void dark_x11_close(DarkX11Win *w) {
+    if (!w) return;
+    if (w->open) {
+        w->open = 0;
+        XFreeGC(w->display, w->gc);
+        XDestroyWindow(w->display, w->window);
+        XCloseDisplay(w->display);
+    }
+    free(w);
+}
+",
+)
+
+@private(file)
+decodeModifiers :: fn(bits: u32) -> Modifiers = .{
+    shift = (bits & 1u32) != 0u32,
+    ctrl = (bits & 2u32) != 0u32,
+    alt = (bits & 4u32) != 0u32,
+    meta = (bits & 8u32) != 0u32,
+}
+
+@private(file)
+decodeKeysym :: fn(ks: u32) -> Key = match ks {
+    0x0061u32 | 0x0041u32 => .a, 0x0062u32 | 0x0042u32 => .b,
+    0x0063u32 | 0x0043u32 => .c, 0x0064u32 | 0x0044u32 => .d,
+    0x0065u32 | 0x0045u32 => .e, 0x0066u32 | 0x0046u32 => .f,
+    0x0067u32 | 0x0047u32 => .g, 0x0068u32 | 0x0048u32 => .h,
+    0x0069u32 | 0x0049u32 => .i, 0x006Au32 | 0x004Au32 => .j,
+    0x006Bu32 | 0x004Bu32 => .k, 0x006Cu32 | 0x004Cu32 => .l,
+    0x006Du32 | 0x004Du32 => .m, 0x006Eu32 | 0x004Eu32 => .n,
+    0x006Fu32 | 0x004Fu32 => .o, 0x0070u32 | 0x0050u32 => .p,
+    0x0071u32 | 0x0051u32 => .q, 0x0072u32 | 0x0052u32 => .r,
+    0x0073u32 | 0x0053u32 => .s, 0x0074u32 | 0x0054u32 => .t,
+    0x0075u32 | 0x0055u32 => .u, 0x0076u32 | 0x0056u32 => .v,
+    0x0077u32 | 0x0057u32 => .w, 0x0078u32 | 0x0058u32 => .x,
+    0x0079u32 | 0x0059u32 => .y, 0x007Au32 | 0x005Au32 => .z,
+    0x0030u32 => .num0, 0x0031u32 => .num1, 0x0032u32 => .num2,
+    0x0033u32 => .num3, 0x0034u32 => .num4, 0x0035u32 => .num5,
+    0x0036u32 => .num6, 0x0037u32 => .num7, 0x0038u32 => .num8,
+    0x0039u32 => .num9,
+    0xFF1Bu32 => .escape, 0xFF0Du32 => .enter, 0xFF09u32 => .tab,
+    0xFF08u32 => .backspace, 0x0020u32 => .space, 0xFFFFu32 => .delete,
+    0xFF63u32 => .insert, 0xFF50u32 => .home, 0xFF57u32 => .end,
+    0xFF55u32 => .pageUp, 0xFF56u32 => .pageDown,
+    0xFF51u32 => .left, 0xFF53u32 => .right, 0xFF52u32 => .up, 0xFF54u32 => .down,
+    0xFFBEu32 => .f1, 0xFFBFu32 => .f2, 0xFFC0u32 => .f3, 0xFFC1u32 => .f4,
+    0xFFC2u32 => .f5, 0xFFC3u32 => .f6, 0xFFC4u32 => .f7, 0xFFC5u32 => .f8,
+    0xFFC6u32 => .f9, 0xFFC7u32 => .f10, 0xFFC8u32 => .f11, 0xFFC9u32 => .f12,
+    _ => .unknown(ks),
+}
+
+/// Linux native X11 window.
+LinuxWindow :: struct {
+    @private(file)
+    handle: ?*x11.DarkX11Win,
+    width: u32,
+    height: u32,
+    scaleFactor: f32,
+    open: bool,
+}
+
+extend LinuxWindow {
+    /// Returns a closed placeholder handle without contacting X11.
+    @inline
+    empty :: fn() -> Self = .{
+        handle = .none,
+        width = 0u32,
+        height = 0u32,
+        scaleFactor = 1.0f32,
+        open = false,
+    }
+
+    /// Opens a native Linux X11 window with the given [`config`].
+    open :: fn(config: WindowConfig) -> Result(Self, WindowError) {
+        if config.width == 0u32 || config.height == 0u32 {
+            return .err(.invalidSize)
+        }
+        bytes := config.title.asBytes()
+        winPtr := unsafe { x11.dark_x11_open(bytes.asPtr(), bytes.len().to(u64), config.width, config.height) }
+        if winPtr.addr() == 0u64 {
+            return .err(.displayUnavailable)
+        }
+        return .ok(.{
+            handle = .some(winPtr),
+            width = config.width,
+            height = config.height,
+            scaleFactor = 1.0f32,
+            open = true,
+        })
+    }
+
+    /// Updates the X11 window title.
+    setTitle :: fn(inout self, title: str) {
+        if self.handle is .some(h) && self.open {
+            bytes := title.asBytes()
+            unsafe { x11.dark_x11_set_title(h, bytes.asPtr(), bytes.len().to(u64)) }
+        }
+    }
+
+    /// Returns the raw X11 `(Display*, Window)` handles.
+    rawHandle :: fn(in self) -> RawWindowHandle {
+        if self.handle is .some(h) && self.open {
+            w := unsafe { h.read() }
+            if w.display is .some(dpy) {
+                return .xlib(dpy.cast(u8), w.window.to(u64))
+            }
+        }
+        return .headless
+    }
+
+    /// Presents a top-down [`Bgra8`] pixel buffer of dimensions [`width`] × [`height`].
+    presentBgra8 :: fn(in self, pixels: []Bgra8, width: u32, height: u32) {
+        if !self.open || width == 0u32 || height == 0u32 { return }
+        if pixels.len() < width.to(usize) * height.to(usize) { return }
+        if self.handle is .some(h) {
+            unsafe { x11.dark_x11_present_bgra8(h, pixels.asPtr().cast(u8), width, height) }
+        }
+    }
+
+    /// Polls the next X11 event and translates it into [`Event`], or `.none`.
+    pollEvent :: fn(inout self) -> Option(Event) {
+        if !self.open { return .none }
+        h := self.handle ?? return .none
+        evBuf: [1]x11.DarkX11Event = [
+            x11.DarkX11Event.{ kind = 0i32, a = 0u32, b = 0u32, x = 0.0f32, y = 0.0f32, mods = 0u32 },
+        ]
+        if unsafe { x11.dark_x11_poll_event(h, evBuf.asSlice().asPtr()) } == 0i32 {
+            return .none
+        }
+        ev := evBuf[0]
+        mods := decodeModifiers(ev.mods)
+        pos := f32x2.new(ev.x, ev.y)
+        return match ev.kind {
+            1i32 => .some(.closeRequested),
+            2i32 => {
+                self.width = ev.a
+                self.height = ev.b
+                return .some(.resized(ev.a, ev.b))
+            },
+            4i32 => .some(.mouseMoved(pos)),
+            5i32 => {
+                btn := match ev.a {
+                    1u32 => MouseButton.left,
+                    2u32 => MouseButton.middle,
+                    3u32 => MouseButton.right,
+                    _ => MouseButton.other(ev.a.to(u8, .wrap)),
+                }
+                return .some(.mouseDown(btn, pos, mods))
+            },
+            6i32 => {
+                btn := match ev.a {
+                    1u32 => MouseButton.left,
+                    2u32 => MouseButton.middle,
+                    3u32 => MouseButton.right,
+                    _ => MouseButton.other(ev.a.to(u8, .wrap)),
+                }
+                return .some(.mouseUp(btn, pos, mods))
+            },
+            7i32 => .some(.mouseWheel(pos, mods)),
+            8i32 => .some(.keyDown(decodeKeysym(ev.a), mods)),
+            9i32 => .some(.keyUp(decodeKeysym(ev.a), mods)),
+            10i32 => .some(.focusChanged(ev.a != 0u32)),
+            11i32 => .some(.redrawRequested),
+            _ => .none,
+        }
+    }
+
+    /// Destroys the X11 window and closes the display connection.
+    close :: fn(inout self) {
+        self.open = false
+        if self.handle is .some(h) {
+            unsafe { x11.dark_x11_close(h) }
+            self.handle = .none
+        }
+    }
+}
+}

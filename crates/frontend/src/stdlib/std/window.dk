@@ -1,0 +1,386 @@
+//! Cross-platform native window creation, input events, and [`std.gfx`] presentation (`std.window`).
+//!
+//! Supported platforms (zero external C/Rust dependencies):
+//! - **macOS**: Native AppKit (`NSApplication` / `NSWindow`) + CoreGraphics (`CGImage` / `CALayer`)
+//! - **Linux**: Native X11 (`libX11`, `WM_DELETE_WINDOW`, `XPutImage`)
+//! - **Windows**: Native Win32 (`user32` / `gdi32`, `StretchDIBits`)
+//! - **Headless** (all platforms, including WASI / CI): in-memory virtual window for deterministic testing
+//!
+//! # Example
+//!
+//! ```dark check
+//! use std.window.{ Window, WindowConfig, Event }
+//! use std.gfx.{ SoftwareRenderer, Canvas, Color, Paint, Rect, CornerRadius, BitmapTextBackend, GlyphAtlas }
+//!
+//! run :: fn() -> Result((), WindowError) {
+//!     win := Window.open(WindowConfig.{ title = "Hello Dark", width = 640u32, height = 400u32 })?
+//!     renderer := SoftwareRenderer.new(win.width(), win.height())
+//!     tb := BitmapTextBackend.new()
+//!     atlas := GlyphAtlas.new(256u32, 256u32)
+//!
+//!     while win.isOpen() {
+//!         while win.pollEvent() is .some(ev) {
+//!             match ev {
+//!                 .closeRequested => win.close(),
+//!                 .resized(w, h) => renderer.resize(w, h),
+//!                 .keyDown(.escape, _) => win.close(),
+//!                 _ => {},
+//!             }
+//!         }
+//!         renderer.clear(Color.hex(0x101420))
+//!         c := Canvas.new()
+//!         c.fillRoundedRect(
+//!             Rect.new(40.0, 40.0, 200.0, 120.0),
+//!             CornerRadius.all(12.0),
+//!             Paint.color(Color.hex(0x3B82F6)),
+//!         )
+//!         dl := c.finish()
+//!         win.renderAndPresent(&renderer, dl, &tb, &atlas)
+//!     }
+//! }
+//! ```
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Rect, Size }
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.test.{ test }
+use std.gfx.color.{ Bgra8, Color, CornerRadius, Paint, Rgba8 }
+use std.gfx.display_list.{ Canvas, DisplayList }
+use std.gfx.software.{ SoftwareRenderer }
+use std.gfx.text.{ BitmapTextBackend, GlyphAtlas, TextBackend }
+use std.string.{ String }
+use std.window.platform.{ NativeWindow }
+use.syntax std.core.syntax
+
+use.export std.window.types.{
+    Event,
+    Key,
+    Modifiers,
+    MouseButton,
+    RawWindowHandle,
+    WindowConfig,
+    WindowError,
+}
+
+// MARK: Headless Backend
+
+/// In-memory virtual window backend for deterministic tests and offscreen rendering.
+@private(file)
+HeadlessWindow :: struct {
+    title: String,
+    width: u32,
+    height: u32,
+    scaleFactor: f32,
+    open: bool,
+    events: Vec(Event),
+    eventHead: usize,
+}
+
+extend HeadlessWindow {
+    @inline
+    empty :: fn() -> Self = .{
+        title = String.new(),
+        width = 0u32,
+        height = 0u32,
+        scaleFactor = 1.0f32,
+        open = false,
+        events = .new(),
+        eventHead = 0usize,
+    }
+
+    open :: fn(config: WindowConfig) -> Result(Self, WindowError) {
+        if config.width == 0u32 || config.height == 0u32 {
+            return .err(.invalidSize)
+        }
+        return .ok(.{
+            title = String.from(config.title),
+            width = config.width,
+            height = config.height,
+            scaleFactor = 1.0f32,
+            open = true,
+            events = .new(),
+            eventHead = 0usize,
+        })
+    }
+
+    setTitle :: fn(inout self, title: str) {
+        self.title = String.from(title)
+    }
+
+    pushEvent :: fn(inout self, ev: Event) {
+        match ev {
+            .resized(w, h) => {
+                if w > 0u32 && h > 0u32 {
+                    self.width = w
+                    self.height = h
+                }
+            },
+            .scaleFactorChanged(s) => {
+                if s > 0.0f32 {
+                    self.scaleFactor = s
+                }
+            },
+            _ => {},
+        }
+        self.events.push(ev)
+    }
+
+    pollEvent :: fn(inout self) -> Option(Event) {
+        if self.eventHead < self.events.len() {
+            ev := self.events[self.eventHead]
+            self.eventHead += 1usize
+            if self.eventHead == self.events.len() {
+                self.events.clear()
+                self.eventHead = 0usize
+            }
+            return .some(ev)
+        }
+        return .none
+    }
+
+    close :: fn(inout self) {
+        self.open = false
+    }
+}
+
+// MARK: Cross-Platform Window
+
+/// Cross-platform OS window with input event polling and direct [`std.gfx`] framebuffer presentation.
+///
+/// Automatically closes and releases native OS window resources when dropped.
+Window :: struct {
+    @private(file)
+    isHeadless: bool,
+    @private(file)
+    native: NativeWindow,
+    @private(file)
+    headlessWin: HeadlessWindow,
+    @private(file)
+    presentBuf: Vec(Bgra8),
+    @private(file)
+    frameCount: u64,
+}
+
+extend Window {
+    /// Opens a window with the given [`config`].
+    ///
+    /// Pass `WindowConfig.headlessSize(w, h)` (or `headless = true`) to create an in-memory
+    /// headless window without contacting the OS display server.
+    open :: fn(config: WindowConfig = WindowConfig.default()) -> Result(Self, WindowError) {
+        if config.width == 0u32 || config.height == 0u32 {
+            return .err(.invalidSize)
+        }
+        if config.headless {
+            hw := HeadlessWindow.open(config)?
+            return .ok(.{
+                isHeadless = true,
+                native = NativeWindow.empty(),
+                headlessWin = hw,
+                presentBuf = .new(),
+                frameCount = 0u64,
+            })
+        }
+        nw := NativeWindow.open(config)?
+        return .ok(.{
+            isHeadless = false,
+            native = nw,
+            headlessWin = HeadlessWindow.empty(),
+            presentBuf = .new(),
+            frameCount = 0u64,
+        })
+    }
+
+    /// Convenience constructor for an in-memory headless window of size [`width`] × [`height`].
+    @inline
+    headless :: fn(width: u32, height: u32, title: str = "Headless") -> Result(Self, WindowError) =
+        Self.open(WindowConfig.headlessSize(width, height, title))
+
+    /// Returns `true` while the window has not been closed.
+    @inline
+    isOpen :: fn(in self) -> bool = if self.isHeadless { self.headlessWin.open } else { self.native.open }
+
+    /// Returns the current content area width in logical pixels.
+    @inline
+    width :: fn(in self) -> u32 = if self.isHeadless { self.headlessWin.width } else { self.native.width }
+
+    /// Returns the current content area height in logical pixels.
+    @inline
+    height :: fn(in self) -> u32 = if self.isHeadless { self.headlessWin.height } else { self.native.height }
+
+    /// Returns the current content area dimensions as a [`Size`].
+    @inline
+    size :: fn(in self) -> Size = Size.new(self.width().to(f32), self.height().to(f32))
+
+    /// Returns the display DPI scale factor (`1.0` on standard displays, `2.0` on Retina/HiDPI).
+    @inline
+    scaleFactor :: fn(in self) -> f32 = if self.isHeadless { self.headlessWin.scaleFactor } else { self.native.scaleFactor }
+
+    /// Returns the total number of frames presented to this window.
+    @inline
+    framesPresented :: fn(in self) -> u64 = self.frameCount
+
+    /// Returns the platform-native handle for attaching GPU backends (Metal, Vulkan, Direct3D, OpenGL).
+    @inline
+    rawHandle :: fn(in self) -> RawWindowHandle = if self.isHeadless { .headless } else { self.native.rawHandle() }
+
+    /// Updates the window title bar text.
+    setTitle :: fn(inout self, title: str) {
+        if self.isHeadless {
+            self.headlessWin.setTitle(title)
+        } else {
+            self.native.setTitle(title)
+        }
+    }
+
+    /// Polls the next pending OS or synthetic [`Event`] without blocking, or returns `.none`.
+    pollEvent :: fn(inout self) -> Option(Event) {
+        if self.isHeadless {
+            return self.headlessWin.pollEvent()
+        }
+        return self.native.pollEvent()
+    }
+
+    /// Injects a synthetic [`Event`] into a headless window's event queue (no-op on native windows).
+    pushEvent :: fn(inout self, ev: Event) {
+        if self.isHeadless {
+            self.headlessWin.pushEvent(ev)
+        }
+    }
+
+    /// Presents a [`SoftwareRenderer`] linear HDR framebuffer to the window with zero per-frame allocations.
+    present :: fn(inout self, in renderer: SoftwareRenderer) {
+        renderer.writeBgra8Into(&self.presentBuf)
+        if !self.isHeadless {
+            self.native.presentBgra8(self.presentBuf.asSlice(), renderer.width, renderer.height)
+        }
+        self.frameCount += 1u64
+    }
+
+    /// Presents a top-down [`Bgra8`] pixel buffer of dimensions [`width`] × [`height`].
+    presentBgra8 :: fn(inout self, pixels: []Bgra8, width: u32, height: u32) {
+        if self.isHeadless {
+            self.presentBuf.clear()
+            self.presentBuf.extendFromSlice(pixels)
+        } else {
+            self.native.presentBgra8(pixels, width, height)
+        }
+        self.frameCount += 1u64
+    }
+
+    /// Presents a top-down [`Rgba8`] pixel buffer of dimensions [`width`] × [`height`], converting to native BGRA8.
+    presentRgba8 :: fn(inout self, pixels: []Rgba8, width: u32, height: u32) {
+        n := pixels.len()
+        self.presentBuf.clear()
+        self.presentBuf.reserve(n)
+        for i in 0usize..n {
+            self.presentBuf.push(unsafe { pixels.getUnchecked(i) }.toBgra8())
+        }
+        if !self.isHeadless {
+            self.native.presentBgra8(self.presentBuf.asSlice(), width, height)
+        }
+        self.frameCount += 1u64
+    }
+
+    /// Resizes [`renderer`] if needed, renders [`list`] for the window's viewport, and presents the frame.
+    renderAndPresent :: fn(
+        inout self,
+        renderer: inout SoftwareRenderer,
+        in list: DisplayList,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    ) {
+        w := self.width()
+        h := self.height()
+        if renderer.width != w || renderer.height != h {
+            renderer.resize(w, h)
+        }
+        renderer.render(list, Size.new(w.to(f32), h.to(f32)), &textBackend, &atlas)
+        self.present(renderer)
+    }
+
+    /// Returns the most recently presented [`Bgra8`] pixel buffer (populated by [`Window.present`] and headless presents).
+    @inline
+    presentedPixels :: fn(in self) -> []Bgra8 = self.presentBuf.asSlice()
+
+    /// Closes the window and releases native OS resources. Safe to call multiple times.
+    close :: fn(inout self) {
+        if self.isHeadless {
+            self.headlessWin.close()
+        } else {
+            self.native.close()
+        }
+    }
+
+    @drop
+    drop :: fn(move self) {
+        if !self.isHeadless {
+            nw := self.native
+            nw.close()
+        }
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`headless window integrates with std.gfx SoftwareRenderer and events` :: fn() {
+    assert(Window.headless(0u32, 100u32) is .err(.invalidSize))
+
+    win := match Window.headless(32u32, 20u32, "Test Window") {
+        .ok(w) => w,
+        .err(_) => panic("failed to open headless window"),
+    }
+    assert(win.isOpen())
+    assert(win.width() == 32u32 && win.height() == 20u32)
+    assert(win.rawHandle() is .headless)
+
+    renderer := SoftwareRenderer.new(win.width(), win.height())
+    tb := BitmapTextBackend.new()
+    atlas := GlyphAtlas.new(64u32, 64u32)
+
+    // Render a frame with Canvas -> DisplayList -> SoftwareRenderer -> Window.
+    renderer.clear(Color.hex(0x101420))
+    c := Canvas.new()
+    c.fillRoundedRect(
+        Rect.new(4.0, 4.0, 24.0, 12.0),
+        CornerRadius.all(3.0),
+        Paint.color(Color.hex(0x3B82F6)),
+    )
+    dl := c.finish()
+    win.renderAndPresent(&renderer, dl, &tb, &atlas)
+    assert(win.framesPresented() == 1u64)
+
+    // Verify center pixel was presented in BGRA8 order.
+    pxs := win.presentedPixels()
+    assert(pxs.len() == (32u32 * 20u32).to(usize))
+    center := pxs[(10u32 * 32u32 + 16u32).to(usize)]
+    assert((center.r.to(i32) - 0x3B).abs() <= 1)
+    assert((center.g.to(i32) - 0x82).abs() <= 1)
+    assert((center.b.to(i32) - 0xF6).abs() <= 1)
+
+    // Verify resize + input + close event flow.
+    win.pushEvent(.resized(200u32, 120u32))
+    win.pushEvent(.keyDown(.escape, Modifiers.none()))
+    win.pushEvent(.closeRequested)
+
+    sawResize := false
+    sawEsc := false
+    while win.pollEvent() is .some(ev) {
+        match ev {
+            .resized(w, h) => {
+                sawResize = w == 200u32 && h == 120u32
+                renderer.resize(w, h)
+            },
+            .keyDown(k, _) => {
+                if k == .escape { sawEsc = true }
+            },
+            .closeRequested => win.close(),
+            _ => {},
+        }
+    }
+    assert(sawResize && sawEsc && !win.isOpen())
+    assert(renderer.width == 200u32 && renderer.height == 120u32)
+}

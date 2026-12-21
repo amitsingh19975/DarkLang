@@ -1,0 +1,42 @@
+//! Platform-specific native window backend selection for `std.window`.
+//!
+//! Mirrors `std.gfx.platform`: only the active target's native interop module (`use @objc` on macOS,
+//! `use @c` on Linux/Windows) is imported and linked, and none of it is imported by `std.prelude`.
+
+use std.core.compiler.{ target }
+
+using #if target().os == .macos {
+    use.export std.window.platform.apple.{ MacWindow }
+    NativeWindow :: MacWindow
+} else #if target().os == .linux {
+    use.export std.window.platform.linux.{ LinuxWindow }
+    NativeWindow :: LinuxWindow
+} else #if target().isWindows() {
+    use.export std.window.platform.windows.{ Win32Window }
+    NativeWindow :: Win32Window
+} else {
+    use std.core.base
+    use std.core.option.{ Option }
+    use std.core.result.{ Result }
+    use std.gfx.color.{ Bgra8 }
+    use std.window.types.{ Event, RawWindowHandle, WindowConfig, WindowError }
+
+    UnsupportedWindow :: struct {
+        width: u32,
+        height: u32,
+        scaleFactor: f32,
+        open: bool,
+    }
+
+    extend UnsupportedWindow {
+        @inline empty :: fn() -> Self = .{ width = 0u32, height = 0u32, scaleFactor = 1.0f32, open = false }
+        open :: fn(_config: WindowConfig) -> Result(Self, WindowError) = .err(.unsupportedPlatform)
+        setTitle :: fn(inout self, _title: str) {}
+        rawHandle :: fn(in self) -> RawWindowHandle = .headless
+        presentBgra8 :: fn(in self, _pixels: []Bgra8, _width: u32, _height: u32) {}
+        pollEvent :: fn(inout self) -> Option(Event) = .none
+        close :: fn(inout self) { self.open = false }
+    }
+
+    NativeWindow :: UnsupportedWindow
+}

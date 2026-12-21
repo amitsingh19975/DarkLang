@@ -1,0 +1,232 @@
+//! Cross-platform window configuration, input events, and raw native handle types.
+
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.geom.{ Size }
+use std.core.ptr.{ Ptr }
+use.syntax std.core.syntax
+
+/// Errors returned when opening or configuring a native window.
+WindowError :: enum {
+    /// No native windowing backend is available for the active target platform.
+    unsupportedPlatform,
+    /// The platform display server or window manager could not be contacted (e.g. missing `DISPLAY`).
+    displayUnavailable,
+    /// The operating system refused to create the window or surface.
+    creationFailed,
+    /// The requested width or height was zero.
+    invalidSize,
+}
+
+extend WindowError: PartialEq {
+    @inline eq :: fn(in self, other: in Self) -> bool = match (self, other) {
+        (.unsupportedPlatform, .unsupportedPlatform) => true,
+        (.displayUnavailable, .displayUnavailable) => true,
+        (.creationFailed, .creationFailed) => true,
+        (.invalidSize, .invalidSize) => true,
+        _ => false,
+    }
+}
+
+extend WindowError: Eq {}
+
+/// Configuration passed to [`std.window.Window.open`].
+WindowConfig :: struct {
+    /// Initial window title displayed in the OS title bar.
+    title: str = "Dark Window",
+    /// Initial content area width in logical pixels (must be `> 0`).
+    width: u32 = 800u32,
+    /// Initial content area height in logical pixels (must be `> 0`).
+    height: u32 = 600u32,
+    /// Whether the user can resize the window interactively.
+    resizable: bool = true,
+    /// Whether to display standard OS window borders and title bar.
+    decorated: bool = true,
+    /// Whether to enable high-DPI / Retina backing surfaces when supported.
+    highDpi: bool = true,
+    /// Opens an in-memory headless window instead of an OS window (ideal for CI and tests).
+    headless: bool = false,
+}
+
+extend WindowConfig {
+    /// Returns the default `800×600` resizable decorated window configuration.
+    @inline default :: fn() -> Self = .{}
+
+    /// Returns a headless window configuration with the given [`width`] and [`height`].
+    @inline headlessSize :: fn(width: u32, height: u32, title: str = "Headless") -> Self = .{
+        title = title,
+        width = width,
+        height = height,
+        resizable = true,
+        decorated = false,
+        highDpi = false,
+        headless = true,
+    }
+}
+
+/// Active keyboard modifier state attached to keyboard and pointer events.
+Modifiers :: struct {
+    /// `true` while either Shift key is held.
+    shift: bool = false,
+    /// `true` while either Control key is held.
+    ctrl: bool = false,
+    /// `true` while either Alt / Option key is held.
+    alt: bool = false,
+    /// `true` while the Command (macOS) / Super / Windows key is held.
+    meta: bool = false,
+}
+
+extend Modifiers {
+    /// Returns a [`Modifiers`] value with no modifiers active.
+    @inline none :: fn() -> Self = .{}
+
+    /// Returns `true` if any modifier key is held.
+    @inline any :: fn(self) -> bool = self.shift || self.ctrl || self.alt || self.meta
+}
+
+extend Modifiers: PartialEq {
+    @inline eq :: fn(in self, other: in Self) -> bool =
+        self.shift == other.shift
+            && self.ctrl == other.ctrl
+            && self.alt == other.alt
+            && self.meta == other.meta
+}
+
+extend Modifiers: Eq {}
+
+/// Pointer button identifier.
+MouseButton :: enum {
+    left,
+    right,
+    middle,
+    other(u8),
+}
+
+extend MouseButton: PartialEq {
+    @inline eq :: fn(in self, other: in Self) -> bool = match (self, other) {
+        (.left, .left) => true,
+        (.right, .right) => true,
+        (.middle, .middle) => true,
+        (.other(a), .other(b)) => a == b,
+        _ => false,
+    }
+}
+
+extend MouseButton: Eq {}
+
+/// Cross-platform logical key code.
+Key :: enum {
+    a, b, c, d, e, f, g, h, i, j, k, l, m,
+    n, o, p, q, r, s, t, u, v, w, x, y, z,
+    num0, num1, num2, num3, num4, num5, num6, num7, num8, num9,
+    escape,
+    enter,
+    tab,
+    backspace,
+    space,
+    delete,
+    insert,
+    home,
+    end,
+    pageUp,
+    pageDown,
+    left,
+    right,
+    up,
+    down,
+    f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12,
+    minus,
+    equal,
+    leftBracket,
+    rightBracket,
+    backslash,
+    semicolon,
+    apostrophe,
+    grave,
+    comma,
+    period,
+    slash,
+    shift,
+    ctrl,
+    alt,
+    meta,
+    /// Platform-specific raw key code not mapped to a standard variant.
+    unknown(u32),
+}
+
+extend Key: PartialEq {
+    @inline eq :: fn(in self, other: in Self) -> bool = match (self, other) {
+        (.a, .a) => true, (.b, .b) => true, (.c, .c) => true, (.d, .d) => true,
+        (.e, .e) => true, (.f, .f) => true, (.g, .g) => true, (.h, .h) => true,
+        (.i, .i) => true, (.j, .j) => true, (.k, .k) => true, (.l, .l) => true,
+        (.m, .m) => true, (.n, .n) => true, (.o, .o) => true, (.p, .p) => true,
+        (.q, .q) => true, (.r, .r) => true, (.s, .s) => true, (.t, .t) => true,
+        (.u, .u) => true, (.v, .v) => true, (.w, .w) => true, (.x, .x) => true,
+        (.y, .y) => true, (.z, .z) => true,
+        (.num0, .num0) => true, (.num1, .num1) => true, (.num2, .num2) => true,
+        (.num3, .num3) => true, (.num4, .num4) => true, (.num5, .num5) => true,
+        (.num6, .num6) => true, (.num7, .num7) => true, (.num8, .num8) => true,
+        (.num9, .num9) => true,
+        (.escape, .escape) => true, (.enter, .enter) => true, (.tab, .tab) => true,
+        (.backspace, .backspace) => true, (.space, .space) => true,
+        (.delete, .delete) => true, (.insert, .insert) => true,
+        (.home, .home) => true, (.end, .end) => true,
+        (.pageUp, .pageUp) => true, (.pageDown, .pageDown) => true,
+        (.left, .left) => true, (.right, .right) => true,
+        (.up, .up) => true, (.down, .down) => true,
+        (.f1, .f1) => true, (.f2, .f2) => true, (.f3, .f3) => true, (.f4, .f4) => true,
+        (.f5, .f5) => true, (.f6, .f6) => true, (.f7, .f7) => true, (.f8, .f8) => true,
+        (.f9, .f9) => true, (.f10, .f10) => true, (.f11, .f11) => true, (.f12, .f12) => true,
+        (.minus, .minus) => true, (.equal, .equal) => true,
+        (.leftBracket, .leftBracket) => true, (.rightBracket, .rightBracket) => true,
+        (.backslash, .backslash) => true, (.semicolon, .semicolon) => true,
+        (.apostrophe, .apostrophe) => true, (.grave, .grave) => true,
+        (.comma, .comma) => true, (.period, .period) => true, (.slash, .slash) => true,
+        (.shift, .shift) => true, (.ctrl, .ctrl) => true,
+        (.alt, .alt) => true, (.meta, .meta) => true,
+        (.unknown(a), .unknown(b)) => a == b,
+        _ => false,
+    }
+}
+
+extend Key: Eq {}
+
+/// Window and input events returned by [`std.window.Window.pollEvent`].
+Event :: enum {
+    /// The user clicked the window close button or pressed the OS close shortcut.
+    closeRequested,
+    /// The window content area was resized to `(width, height)` in logical pixels.
+    resized(u32, u32),
+    /// The window's display DPI scale factor changed.
+    scaleFactorChanged(f32),
+    /// The window gained (`true`) or lost (`false`) keyboard focus.
+    focusChanged(bool),
+    /// The pointer moved to [`f32x2`] in top-left y-down content coordinates.
+    mouseMoved(f32x2),
+    /// A mouse button was pressed at the given content coordinates.
+    mouseDown(MouseButton, f32x2, Modifiers),
+    /// A mouse button was released at the given content coordinates.
+    mouseUp(MouseButton, f32x2, Modifiers),
+    /// Mouse wheel or trackpad scroll delta `(dx, dy)`.
+    mouseWheel(f32x2, Modifiers),
+    /// A logical key was pressed.
+    keyDown(Key, Modifiers),
+    /// A logical key was released.
+    keyUp(Key, Modifiers),
+    /// A Unicode scalar value entered via keyboard text input.
+    textInput(char),
+    /// The OS requested that the window contents be redrawn.
+    redrawRequested,
+}
+
+/// Platform-native window handles for attaching GPU APIs (Metal, Vulkan, WebGPU, Direct3D, OpenGL).
+RawWindowHandle :: enum {
+    /// macOS AppKit `NSWindow*` and `NSView*` (content view).
+    appKit(Ptr(u8), Ptr(u8)),
+    /// Linux X11 `Display*` and XID `Window`.
+    xlib(Ptr(u8), u64),
+    /// Windows Win32 `HWND` and `HINSTANCE`.
+    win32(Ptr(u8), Ptr(u8)),
+    /// In-memory headless window (no OS surface).
+    headless,
+}
