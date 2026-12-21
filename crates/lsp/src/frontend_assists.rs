@@ -149,23 +149,25 @@ impl DkAnalysis {
     /// "Add missing match arms" / "Add wildcard arm" for a non-exhaustive `match` (both from `E284` diagnostics
     /// and directly from the enclosing `match` CST node when the scrutinee's enum/bool type is known).
     pub(crate) fn match_arm_actions(&self, range: Range) -> Vec<CodeActionOrCommand> {
-        let overlaps = |a: Range, b: Range| !(a.end < b.start || b.end < a.start);
+        let req_start = self.line_index.offset(&self.text, range.start);
+        let req_end = self.line_index.offset(&self.text, range.end);
         let mut out = Vec::new();
         let mut seen_blocks: HashSet<(usize, usize)> = HashSet::new();
 
-        // 1. From any overlapping `E284` / "the match leaves out ..." diagnostic.
-        for d in self.diagnostics.iter().filter(|d| overlaps(d.range, range)) {
+        // 1. From any `E284` / "the match leaves out ..." diagnostic whose full `match ... { ... }` block
+        //    overlaps the cursor range (the diagnostic span itself only covers the `match` keyword).
+        for d in &self.diagnostics {
             let Some(rest) = d.message.strip_prefix("the match leaves out ") else { continue };
+            let from = self.line_index.offset(&self.text, d.range.start);
+            let Some((open, close)) = self.brace_block_after(from) else { continue };
+            if close < req_start || req_end < from {
+                continue;
+            }
             // Strip any appended concise help suffix ` (...)` so backticks inside help text (e.g. `_`)
             // are never mistaken for missing patterns.
             let list = rest.split(" (").next().unwrap_or(rest);
             let raw_missing: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
-            if raw_missing.is_empty() {
-                continue;
-            }
-            let from = self.line_index.offset(&self.text, d.range.start);
-            let Some((open, close)) = self.brace_block_after(from) else { continue };
-            if !seen_blocks.insert((open, close)) {
+            if raw_missing.is_empty() || !seen_blocks.insert((open, close)) {
                 continue;
             }
             // Prefer payload-aware patterns from the scrutinee's enum header when available.
@@ -183,8 +185,6 @@ impl DkAnalysis {
 
         // 2. Directly from the enclosing `match` CST node (works even when the diagnostic was capped,
         //    suppressed by another error on the same line, or the cursor is inside a match arm).
-        let req_start = self.line_index.offset(&self.text, range.start);
-        let req_end = self.line_index.offset(&self.text, range.end);
         if let Some((patterns, open, close)) = self.missing_match_patterns_at(req_start, req_end)
             && !patterns.is_empty()
             && seen_blocks.insert((open, close))
