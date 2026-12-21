@@ -4642,7 +4642,7 @@ impl<'a> Folder<'a> {
             };
             match p.kind {
                 ParamKind::Run | ParamKind::Pack => {
-                    if matches!(p.mode, Mode::Inout | Mode::Out) {
+                    if matches!(p.mode, Mode::Inout | Mode::Out) && !env.vars.is_empty() {
                         return Ok(None);
                     }
                     if let Some(crate::types::header::Variadic::Inferred { count_binder, .. }) =
@@ -5194,10 +5194,10 @@ impl<'a> Folder<'a> {
     fn is_vm_runtime_type(&mut self, root: TypeId) -> Result<bool, Stop> {
         // Zero-allocation fast path for primitive/leaf types (the common case for params and returns).
         match self.s.types.get(root) {
-            Type::Int { scalable: false, .. }
+            Type::Int { .. }
             | Type::Index { .. }
-            | Type::Mask { scalable: false, .. }
-            | Type::Float { scalable: false, .. }
+            | Type::Mask { .. }
+            | Type::Float { .. }
             | Type::Type
             | Type::Unit
             | Type::Never
@@ -5214,16 +5214,10 @@ impl<'a> Folder<'a> {
             }
             seen.push(ty);
             match self.s.types.get(ty).clone() {
-                Type::Int {
-                    scalable: false, ..
-                }
+                Type::Int { .. }
                 | Type::Index { .. }
-                | Type::Mask {
-                    scalable: false, ..
-                }
-                | Type::Float {
-                    scalable: false, ..
-                }
+                | Type::Mask { .. }
+                | Type::Float { .. }
                 | Type::Type
                 | Type::Unit
                 | Type::Never

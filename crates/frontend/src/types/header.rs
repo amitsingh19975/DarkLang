@@ -2986,6 +2986,9 @@ fn extern_(
                 .map(|s| ("__dark_build_job_", s))
                 .or_else(|| binding.strip_prefix("Build.Command.").map(|s| ("__dark_build_command_", s)))
                 .or_else(|| binding.strip_prefix("Build.Package.").map(|s| ("__dark_build_pkg_", s)))
+                .or_else(|| binding.strip_prefix("Build.Args.").map(|s| ("__dark_build_args_", s)))
+                .or_else(|| binding.strip_prefix("Build.Result.").map(|s| ("__dark_build_result_", s)))
+                .or_else(|| binding.strip_prefix("Build.Artifact.").map(|s| ("__dark_build_artifact_", s)))
                 .or_else(|| (binding == "Build.projectRoot").then_some(("__dark_build_", "projectRoot")))
                 .or_else(|| (binding == "Build.fail").then_some(("__dark_build_", "fail")))
         {

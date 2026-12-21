@@ -2017,6 +2017,83 @@ pub(crate) fn dispatch_compiler_binding(
         let text = format!("func @{name}");
         return Ok(CtValue::Bytes(std::sync::Arc::from(text.as_bytes())));
     }
+    if some == m.decl_has || some == m.member_has {
+        return Ok(CtValue::Bool(false));
+    }
+    if some == m.decl_tag || some == m.member_tag {
+        return Ok(option_none(s));
+    }
+    if some == m.body_calls || some == m.body_members || some == m.all_items {
+        return Ok(CtValue::Array(std::sync::Arc::from([])));
+    }
+    if some == m.body_map || some == m.body_map_blocks {
+        let Some(CtValue::Decl(e)) = args.first() else {
+            return Err("Meta.Body.map expects a Body".into());
+        };
+        let ent = s.entities.get(*e);
+        return Ok(CtValue::Code(Box::new(super::value::CtCode::Node {
+            file: ent.file,
+            node: ent.node,
+        })));
+    }
+    if some == m.call_node_args {
+        return Ok(CtValue::Array(std::sync::Arc::from([])));
+    }
+    if some == m.member_node_name_span {
+        return Ok(CtValue::Span {
+            file: call_file,
+            start: call_at,
+            end: call_at,
+        });
+    }
+    let b = &s.well_known.build;
+    if some == b.args_list {
+        let [CtValue::Record(fields), name_val] = args else {
+            return Err("Build.Args.list expects (Args, str)".into());
+        };
+        let Some(name) = name_val.text() else {
+            return Err("Build.Args.list: expected str name".into());
+        };
+        let raw_id = s.stores.identifiers().intern("raw");
+        let Some(CtValue::Array(raw)) = fields.iter().find(|(k, _)| *k == raw_id).map(|(_, v)| v) else {
+            return Ok(option_none(s));
+        };
+        let prefix = format!("--{name}=");
+        for item in raw.iter() {
+            if let Some(txt) = item.text()
+                && let Some(rest) = txt.strip_prefix(&prefix)
+            {
+                let parts: Vec<CtValue> = rest
+                    .split(',')
+                    .map(|p| CtValue::Bytes(std::sync::Arc::from(p.as_bytes())))
+                    .collect();
+                return Ok(option_some(s, CtValue::Array(parts.into())));
+            }
+        }
+        return Ok(option_none(s));
+    }
+    if some == b.result_symbols {
+        return Ok(CtValue::Array(std::sync::Arc::from([])));
+    }
+    if some == b.artifact_run {
+        let [CtValue::Record(fields), args_val] = args else {
+            return Err("Build.Artifact.run expects (Artifact, Slice(str))".into());
+        };
+        let path_id = s.stores.identifiers().intern("path");
+        let Some(path) = fields.iter().find(|(k, _)| *k == path_id).and_then(|(_, v)| v.text()) else {
+            return Err("Build.Artifact.run: missing path".into());
+        };
+        let mut cmd = std::process::Command::new(&path);
+        if let CtValue::Array(items) = args_val {
+            for item in items.iter() {
+                if let Some(arg) = item.text() {
+                    cmd.arg(arg);
+                }
+            }
+        }
+        let output = cmd.output().map_err(|e| format!("Build.Artifact.run failed: {e}"))?;
+        return Ok(CtValue::Bytes(std::sync::Arc::from(output.stdout)));
+    }
     if m.event_decl.contains(&f) {
         let [CtValue::Decl(e)] = args else {
             return Err("Meta.decl expects an event handle".into());

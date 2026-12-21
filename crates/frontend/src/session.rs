@@ -59,6 +59,8 @@ pub struct MetaBindings {
     pub decl_opted_out: Option<EntityId>,
     pub decl_where_clause: Option<EntityId>,
     pub decl_package: Option<EntityId>,
+    pub decl_has: Option<EntityId>,
+    pub decl_tag: Option<EntityId>,
     pub package: Option<EntityId>,
     /// `@compiler(Meta.tag)`: what declares a tag.
     pub tag: Option<EntityId>,
@@ -86,6 +88,13 @@ pub struct MetaBindings {
     pub body_node_count: Option<EntityId>,
     pub body_code: Option<EntityId>,
     pub body_tree: Option<EntityId>,
+    pub body_calls: Option<EntityId>,
+    pub body_members: Option<EntityId>,
+    pub body_map: Option<EntityId>,
+    pub body_map_blocks: Option<EntityId>,
+    pub call_node_args: Option<EntityId>,
+    pub member_node_name_span: Option<EntityId>,
+    pub all_items: Option<EntityId>,
     pub facts_has: Option<EntityId>,
     pub facts_why: Option<EntityId>,
     pub ir_text: Option<EntityId>,
@@ -103,6 +112,8 @@ pub struct MetaBindings {
     pub member_discriminant: Option<EntityId>,
     pub member_payload_types: Option<EntityId>,
     pub member_attrs: Option<EntityId>,
+    pub member_has: Option<EntityId>,
+    pub member_tag: Option<EntityId>,
     pub lowered: Option<EntityId>,
     pub missing: Option<EntityId>,
     pub diagnostic: Option<EntityId>,
@@ -126,8 +137,11 @@ pub struct MetaBindings {
 #[derive(Default)]
 pub struct BuildBindings {
     pub args: Option<EntityId>,
+    pub args_list: Option<EntityId>,
     pub result: Option<EntityId>,
+    pub result_symbols: Option<EntityId>,
     pub artifact: Option<EntityId>,
+    pub artifact_run: Option<EntityId>,
 }
 
 /// Compiler bindings for `core.schema` (`Schema`, `FieldSpec`, `Default`, `fieldsOf`, `paramsOf`).
@@ -1350,6 +1364,8 @@ impl Session {
             "Meta.Decl.optedOut" => self.well_known.meta.decl_opted_out = Some(id),
             "Meta.Decl.whereClause" => self.well_known.meta.decl_where_clause = Some(id),
             "Meta.Decl.package" => self.well_known.meta.decl_package = Some(id),
+            "Meta.Decl.has" => self.well_known.meta.decl_has = Some(id),
+            "Meta.Decl.tag" => self.well_known.meta.decl_tag = Some(id),
             "Meta.tag" => self.well_known.meta.tag = Some(id),
             "Meta.Tag" => self.well_known.meta.tag_type = Some(id),
             "Span" => self.well_known.span = Some(id),
@@ -1414,6 +1430,13 @@ impl Session {
             "Meta.Body.nodeCount" => self.well_known.meta.body_node_count = Some(id),
             "Meta.Body.code" => self.well_known.meta.body_code = Some(id),
             "Meta.Body.tree" => self.well_known.meta.body_tree = Some(id),
+            "Meta.Body.calls" => self.well_known.meta.body_calls = Some(id),
+            "Meta.Body.members" => self.well_known.meta.body_members = Some(id),
+            "Meta.Body.map" => self.well_known.meta.body_map = Some(id),
+            "Meta.Body.mapBlocks" => self.well_known.meta.body_map_blocks = Some(id),
+            "Meta.CallNode.args" => self.well_known.meta.call_node_args = Some(id),
+            "Meta.MemberNode.nameSpan" => self.well_known.meta.member_node_name_span = Some(id),
+            "Meta.All.items" => self.well_known.meta.all_items = Some(id),
             "Meta.Facts.has" => self.well_known.meta.facts_has = Some(id),
             "Meta.Facts.why" => self.well_known.meta.facts_why = Some(id),
             "Meta.Ir.text" => self.well_known.meta.ir_text = Some(id),
@@ -1431,6 +1454,8 @@ impl Session {
             "Meta.MemberDecl.discriminant" => self.well_known.meta.member_discriminant = Some(id),
             "Meta.MemberDecl.payloadTypes" => self.well_known.meta.member_payload_types = Some(id),
             "Meta.MemberDecl.attrs" => self.well_known.meta.member_attrs = Some(id),
+            "Meta.MemberDecl.has" => self.well_known.meta.member_has = Some(id),
+            "Meta.MemberDecl.tag" => self.well_known.meta.member_tag = Some(id),
             "Meta.Lowered" => self.well_known.meta.lowered = Some(id),
             "Meta.Missing" => self.well_known.meta.missing = Some(id),
             "Meta.Diagnostic" => self.well_known.meta.diagnostic = Some(id),
@@ -1449,8 +1474,11 @@ impl Session {
             "Meta.OtherNode" => self.well_known.meta.other_node = Some(id),
             "Meta.Ir" => self.well_known.meta.ir = Some(id),
             "Build.Args" => self.well_known.build.args = Some(id),
+            "Build.Args.list" => self.well_known.build.args_list = Some(id),
             "Build.Result" => self.well_known.build.result = Some(id),
+            "Build.Result.symbols" => self.well_known.build.result_symbols = Some(id),
             "Build.Artifact" => self.well_known.build.artifact = Some(id),
+            "Build.Artifact.run" => self.well_known.build.artifact_run = Some(id),
             _ => {}
         }
         self.bindings.insert(path, id);

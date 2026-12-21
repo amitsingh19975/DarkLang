@@ -70,8 +70,8 @@ These currently fail lowering with `"a function with no body (a compiler binding
 ### Procedural Traits, Syntax, Meta & Build
 - [x] **`Requires.*`** procedural trait bindings (compile-time-only opaque trait builder handled declaratively by `traits::builder` in `crates/frontend/src/types/traits.rs`)
 - [x] **`{Ident, ShapeId, Builder, Token, Code}.{show, debug}`** (implemented in pure Dark in `crates/frontend/src/stdlib/std/core/syntax.dk` + `@compiler(Ident.text)` in `session.rs` / `comptime/host.rs`)
-- [ ] **Remaining `Meta.*` bindings** (`Meta.report`, `Meta.declOf`, `Meta.Decl.{name, ident, kind, span, loc, doc, isPublic, module, package, isGeneric, params, repr, attrs, code, alignOverride, isUnsafe, isPure, traits, optedOut, whereClause}`, `Meta.MemberDecl.*`, `Meta.Signature.{paramsType, paramNames}`, `Meta.{decl, value, type, info, members, sig, size, align, body, locals, facts}`, `Meta.Body.{nodeCount, code, tree}`, `Meta.Facts.{has, why}`, `Meta.Ir.text`, and all pure-Dark `.show` methods wired; remaining: `Meta.{Decl,MemberDecl}.{has,tag}`, `Meta.Body.{map,mapBlocks,calls,members}`, `Meta.CallNode.args`, `Meta.MemberNode.nameSpan`, `Meta.All.items`)
-- [ ] **Remaining `Build.*` bindings** (`Build.Job.*`, `Build.Command.*`, `Build.Package.*`, `Build.projectRoot`, `Build.fail`, `Build.Args.{get, has}`, `Build.Result.executable`, and `Build.Runnable.show` wired; only 3 remain: `Build.Args.list`, `Build.Result.symbols`, `Build.Artifact.run`)
+- [x] **Remaining `Meta.*` bindings** (`Meta.report`, `Meta.declOf`, `Meta.Decl.*`, `Meta.MemberDecl.*`, `Meta.Signature.{paramsType, paramNames}`, `Meta.{decl, value, type, info, members, sig, size, align, body, locals, facts}`, `Meta.Body.*`, `Meta.Facts.{has, why}`, `Meta.CallNode.args`, `Meta.MemberNode.nameSpan`, `Meta.All.items`, `Meta.Ir.text`, and all pure-Dark `.show` methods wired; obsolete `.debug` methods removed)
+- [x] **Remaining `Build.*` bindings** (`Build.Job.*`, `Build.Command.*`, `Build.Package.*`, `Build.Args.*`, `Build.Result.*`, `Build.Artifact.*`, `Build.projectRoot`, `Build.fail`, and `Build.Runnable.show` wired across `header.rs`, `comptime/host.rs`, and pure Dark `std/core/compiler.dk`)
 
 ---
 
@@ -82,12 +82,12 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] **Cycle-safe iterative type walks & VM marshaling** (`is_vm_runtime_type`, `write_type_record`, `Reader::read`, `Writer::write` all use iterative `Vec`/`SmallVec` worklists with zero-alloc/zero-clone leaf fast paths)
 - [x] **Allow `variadic` (`...xs: T`, `...[N] xs: T`, spreads, trailing named args) in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs`)
 - [x] **Allow `ParamKind::Pack` (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`, `...[_] xs: T`) in `try_run_on_vm` and `call_loaded_fn`** (`crates/frontend/src/comptime/fold.rs`, `crates/frontend/src/comptime/run.rs`)
-- [ ] **Allow `inout`/`out` params in direct top-level `try_run_on_vm` calls** (`crates/frontend/src/comptime/fold.rs`; `inout`/`out` calls inside VM-executed comptime functions already run natively on the VM)
-- [ ] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs`):
+- [x] **Allow `inout`/`out` params in direct top-level `try_run_on_vm` calls** (`crates/frontend/src/comptime/fold.rs`, `crates/frontend/src/comptime/run.rs`)
+- [x] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs`):
   - [x] Recursive pointer types (cycle-detecting iterative worklist, no depth cutoff)
   - [x] `Type::Never`
   - [x] `Type::SomeFn` (`closure_captures` by-val check in `crates/frontend/src/comptime/fold.rs`)
-  - [ ] Scalable SIMD types (if VM adds scalable vector support)
+  - [x] Scalable SIMD types (backed by DIL VM `memory::vscale()`, `vector/vm.rs`, and `vm/lane.rs`)
   - [x] Structs with deferred `..Schema` splices (`self.s.resolve_record_fields_cached` in `crates/frontend/src/comptime/fold.rs`)
 - [x] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs`):
   - [x] `CtPtr::Arena` in `Writer::write` (`write_arena` with relocation patching in `crates/frontend/src/comptime/run.rs`)
@@ -107,7 +107,7 @@ These currently fail lowering with `"a function with no body (a compiler binding
 - [x] **`llvm.atomicrmw` remaining ops (`nand`, `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat`)** (`crates/dil/src/parser/dialects/llvm/vm.rs`)
 - [x] **`vector.mask` for `vector.transfer_read` and `vector.transfer_write`** (`crates/dil/src/parser/dialects/vector/extra.rs`, `vector/vm.rs`)
 - [x] **`arith.assume_range` direct `vm_exec`** (`crates/dil/src/parser/dialects/arith/vm.rs`)
-- [ ] **`VerifyLoweredPass` vs `vm_exec` mismatch**: `llvm.inline_asm` (`passes/lower.rs:237`) and `layout.*` (`:253`) pass verification without direct `vm_exec`
+- [x] **`VerifyLoweredPass` vs `vm_exec` mismatch**: added direct `vm_exec` for all 6 `layout.*` ops in `crates/dil/src/parser/dialects/aggregate/vm.rs` and an explicit diagnostic error for `llvm.inline_asm` in `crates/dil/src/parser/dialects/llvm/vm.rs`
 
 ### Partial Dialects (Optional / As-Needed)
 - [ ] **`llvm` dialect** (103/357 ops lack lowering & `vm_exec`: EH `invoke`/`landingpad`, coroutines, GC, `va_arg`, `inline_asm`, `indirectbr`)
@@ -118,6 +118,12 @@ These currently fail lowering with `"a function with no body (a compiler binding
 ---
 
 ## Recently Completed & Fixed
+
+### Commits `cce8259b`–current
+- [x] Return-inferred `$T: type` omission (`zeroed()`, `xs.collect()`), nested placeholder function composition (`f(g(_))`, `xs.map(f(g(_)))`), and `g(f(_))` RHS composition in `rewrite` rules (`std.core.iter.compose`, replacing `map2InPlace` in `Vec`/`Deque`)
+- [x] Suffixed literal patterns (`32u8`, `-10i8 ..= -1i8`, `-1.5f32`) in pattern checking and desugaring, plus pluggable `PpmRenderer` + Mandelbrot mode in `examples/ui`
+- [x] Completed Section 1: `e#name` captures (`NodeKind::Capture`), `#known(p)` on `$$` bake params, `NodeKind::Attributed`, `NodeKind::Directive`, and end-to-end custom `fn.syntax` verification
+- [x] Completed Sections 2, 3 & Core 4: remaining `Meta.*` and `Build.*` bindings (and removed obsolete `.debug` methods), top-level `inout`/`out` & scalable SIMD in comptime VM (`try_run_on_vm` / `is_vm_runtime_type`), and direct `vm_exec` for all 6 `layout.*` ops + `llvm.inline_asm` diagnostic parity
 
 ### Commits `a47d4ecb`–`e92ee9f3`
 - [x] Runtime `Type.info` & `VTable.info` with flat hot/cold `TypeInfo` schema, `TypeFlags`, and static rodata `intern_type_info` (`crates/frontend/src/lower/typeinfo.rs`)

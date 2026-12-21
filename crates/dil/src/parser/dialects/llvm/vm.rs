@@ -170,6 +170,9 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         }
         // a definition: its data went into the runtime when the source was added
         LlvmOp::MLIR_GLOBAL | LlvmOp::INTR_PREFETCH => return Ok(Some(Flow::Next)),
+        LlvmOp::INLINE_ASM => {
+            return Err("llvm.inline_asm cannot be executed in the DIL interpreter VM; compile with JIT or AOT".into());
+        }
         _ => return Ok(None),
     };
     frame.set(op, 0, value)?;
