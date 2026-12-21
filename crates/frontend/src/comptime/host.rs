@@ -1094,8 +1094,381 @@ fn type_info_address(s: &Session, stages: &Stages, ty: TypeId) -> Result<Value, 
     }
 }
 
-/// Registers a direct zero-clone VM closure for hot `TokenStream`, `Token`, `Code`, and `Loc` bindings
-/// whose arguments and return value are plain `i64` handles or `i64` scalars/unit-enum tags.
+#[inline]
+fn fast_cx_site(
+    bail: *mut u8,
+    f: impl FnOnce(&Session, &Stages, FileId, TokenIndex) -> Option<i64>,
+) -> i64 {
+    let ptrs = HOST_CX.with(|cell| cell.borrow().as_ref().map(|p| (p.s, p.stages, p.call_file, p.call_at)));
+    let Some((s, stages, call_file, call_at)) = ptrs else {
+        unsafe { *bail = 1 };
+        return 0;
+    };
+    // SAFETY: `HostCxGuard` is stack-scoped inside `call_loaded_fn` while `&Session` and `&Stages` are live.
+    let s = unsafe { &*s };
+    let stages = unsafe { &*stages };
+    match f(s, stages, call_file, call_at) {
+        Some(v) => v,
+        None => {
+            unsafe { *bail = 1 };
+            0
+        }
+    }
+}
+
+extern "C" fn fast_ts_empty(bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| Some(s.vm.handles().empty_token_stream()))
+}
+
+extern "C" fn fast_ts_len(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| match s.vm.handles().get_ref(h) {
+        Some(CtValue::TokenStream(stream)) => Some(stream.len() as i64),
+        _ => None,
+    })
+}
+
+extern "C" fn fast_ts_slice(h: i64, lo: i64, hi: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::TokenStream(stream)) = handles.get_ref(h) else {
+            return None;
+        };
+        let sliced = stream.slice(lo.max(0) as usize, hi.max(0) as usize);
+        if sliced.is_empty() && matches!(sliced.span, CtTokenSpan::Synthetic) {
+            return Some(handles.empty_token_stream());
+        }
+        Some(handles.intern(CtValue::TokenStream(Box::new(sliced))))
+    })
+}
+
+extern "C" fn fast_ts_append(h1: i64, h2: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let (Some(CtValue::TokenStream(a)), Some(CtValue::TokenStream(b))) =
+            (handles.get_ref(h1), handles.get_ref(h2))
+        else {
+            return None;
+        };
+        if b.is_empty() && b.trivia.is_empty() {
+            return Some(h1);
+        }
+        if a.is_empty() && a.trivia.is_empty() && matches!(a.span, CtTokenSpan::Synthetic) {
+            return Some(h2);
+        }
+        let combined = a.append(b);
+        Some(handles.intern(CtValue::TokenStream(Box::new(combined))))
+    })
+}
+
+extern "C" fn fast_ts_from_code(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Code(code)) = handles.get_ref(h) else {
+            return None;
+        };
+        match code.as_ref() {
+            super::value::CtCode::Empty => return Some(handles.empty_token_stream()),
+            super::value::CtCode::Node { file, node } => {
+                if let Some(hit) = handles.cached_code_token_stream(*file, *node) {
+                    return Some(hit);
+                }
+                let stream = super::token_stream::code_to_token_stream_in(s, code);
+                let id = handles.intern(CtValue::TokenStream(Box::new(stream)));
+                handles.cache_code_token_stream(*file, *node, id);
+                return Some(id);
+            }
+            super::value::CtCode::Quote { file, body, splices } if splices.is_empty() => {
+                if let Some(hit) = handles.cached_code_token_stream(*file, *body) {
+                    return Some(hit);
+                }
+                let stream = super::token_stream::code_to_token_stream_in(s, code);
+                let id = handles.intern(CtValue::TokenStream(Box::new(stream)));
+                handles.cache_code_token_stream(*file, *body, id);
+                return Some(id);
+            }
+            _ => {}
+        }
+        let stream = super::token_stream::code_to_token_stream_in(s, code);
+        Some(handles.intern(CtValue::TokenStream(Box::new(stream))))
+    })
+}
+
+extern "C" fn fast_ts_span(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::TokenStream(stream)) = handles.get_ref(h) else {
+            return None;
+        };
+        let sp = super::token_stream::ct_value_of_token_span(stream.span);
+        Some(handles.intern(sp))
+    })
+}
+
+extern "C" fn fast_tok_kind(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| match s.vm.handles().get_ref(h) {
+        Some(CtValue::Token(tok)) => Some(i64::from(token_kind_index(tok.kind))),
+        _ => None,
+    })
+}
+
+extern "C" fn fast_tok_spacing(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| match s.vm.handles().get_ref(h) {
+        Some(CtValue::Token(tok)) => Some(i64::from(spacing_index(tok.spacing))),
+        _ => None,
+    })
+}
+
+extern "C" fn fast_tok_span(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Token(tok)) = handles.get_ref(h) else {
+            return None;
+        };
+        let sp = super::token_stream::ct_value_of_token_span(tok.span);
+        Some(handles.intern(sp))
+    })
+}
+
+extern "C" fn fast_tok_with_semantic(h: i64, role_idx: i64, bail: *mut u8) -> i64 {
+    let Some(role) = decode_semantic_kind_index(role_idx as u32) else {
+        unsafe { *bail = 1 };
+        return 0;
+    };
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Token(tok)) = handles.get_ref(h) else {
+            return None;
+        };
+        let mut next = (**tok).clone();
+        next.semantic = Some(role);
+        Some(handles.intern(CtValue::Token(Box::new(next))))
+    })
+}
+
+extern "C" fn fast_tok_with_modifier(h: i64, mod_idx: i64, bail: *mut u8) -> i64 {
+    let Some(md) = decode_semantic_modifier_index(mod_idx as u32) else {
+        unsafe { *bail = 1 };
+        return 0;
+    };
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Token(tok)) = handles.get_ref(h) else {
+            return None;
+        };
+        let mut next = (**tok).clone();
+        next.modifier = Some(md);
+        Some(handles.intern(CtValue::Token(Box::new(next))))
+    })
+}
+
+extern "C" fn fast_tok_with_span(h: i64, sh: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Token(tok)) = handles.get_ref(h) else {
+            return None;
+        };
+        let sv = handles.get_ref(sh)?;
+        let sp = super::diag::decode_ct_span(sv)?;
+        let mut next = (**tok).clone();
+        next.span = sp;
+        Some(handles.intern(CtValue::Token(Box::new(next))))
+    })
+}
+
+extern "C" fn fast_ts_to_code(h: i64, bail: *mut u8) -> i64 {
+    fast_cx_site(bail, |s, stages, call_file, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::TokenStream(stream)) = handles.get_ref(h) else {
+            return None;
+        };
+        if stream.is_empty() {
+            return Some(handles.empty_code());
+        }
+        let src = super::token_stream::render_token_stream_for_code(s, stream);
+        let ct = parse_code_fragment(s, stages, call_file, &src, "TokenStream.toCode").ok()?;
+        Some(handles.intern(ct))
+    })
+}
+
+extern "C" fn fast_code_kind(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| match s.vm.handles().get_ref(h) {
+        Some(CtValue::Code(code)) => Some(i64::from(super::code::code_kind_index(s, code))),
+        _ => None,
+    })
+}
+
+extern "C" fn fast_code_span(h: i64, bail: *mut u8) -> i64 {
+    fast_cx_site(bail, |s, _, call_file, call_at| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Code(code)) = handles.get_ref(h) else {
+            return None;
+        };
+        let (file, start, end) = super::code::code_span_tokens_in(s, call_file, call_at, code);
+        Some(handles.intern(CtValue::Span { file, start, end }))
+    })
+}
+
+extern "C" fn fast_loc_of(h: i64, bail: *mut u8) -> i64 {
+    fast_cx_site(bail, |s, _, call_file, call_at| {
+        let handles = s.vm.handles();
+        let loc = match handles.get_ref(h) {
+            Some(CtValue::Span { file, start, end }) => CtValue::Loc { file: *file, start: *start, end: *end },
+            _ => CtValue::Loc { file: call_file, start: call_at, end: call_at },
+        };
+        Some(handles.intern(loc))
+    })
+}
+
+extern "C" fn fast_loc_line(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| match s.vm.handles().get_ref(h) {
+        Some(CtValue::Loc { file, start, .. } | CtValue::Span { file, start, .. }) => {
+            Some(s.sources.lexed(*file).get_line_number_from_token_index(*start) as i64 + 1)
+        }
+        Some(CtValue::ByteSpan { line, .. }) => Some(i64::from((*line).max(1))),
+        _ => None,
+    })
+}
+
+extern "C" fn fast_loc_col(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| match s.vm.handles().get_ref(h) {
+        Some(CtValue::Loc { file, start, .. } | CtValue::Span { file, start, .. }) => {
+            Some((s.sources.lexed(*file).get_column_number(*start) as i64).max(1))
+        }
+        Some(CtValue::ByteSpan { col, .. }) => Some(i64::from((*col).max(1))),
+        _ => None,
+    })
+}
+
+extern "C" fn fast_default_can_auto(raw: i64, bail: *mut u8) -> i64 {
+    fast_cx_site(bail, |s, stages, call_file, _| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        let Some(def_tr) = s.well_known.default_trait else {
+            return Some(0);
+        };
+        match can_auto_default(s, stages, call_file, def_tr, ty) {
+            Ok(holds) => Some(i64::from(holds)),
+            Err(crate::comptime::fold::Stop::Wait(_)) => None,
+            Err(_) => Some(0),
+        }
+    })
+}
+
+extern "C" fn fast_default_is_zero(raw: i64, bail: *mut u8) -> i64 {
+    fast_cx_site(bail, |s, stages, call_file, _| {
+        let ty = s.vm.type_at(raw as usize).ok()?;
+        match is_trivial_zero_default(s, stages, call_file, ty) {
+            Ok(holds) => Some(i64::from(holds)),
+            Err(crate::comptime::fold::Stop::Wait(_)) => None,
+            Err(_) => Some(0),
+        }
+    })
+}
+
+extern "C" fn fast_decl_ident(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Decl(e)) = handles.get_ref(h) else {
+            return None;
+        };
+        let id = s.entities.get(*e).name.unwrap_or_else(|| s.stores.identifiers().intern(""));
+        Some(handles.intern(CtValue::Ident(id)))
+    })
+}
+
+extern "C" fn fast_decl_kind(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let Some(CtValue::Decl(e)) = s.vm.handles().get_ref(h) else {
+            return None;
+        };
+        use crate::units::entity::EntityKind;
+        let index: i64 = match s.entities.get(*e).kind {
+            EntityKind::Function(_) => 0,
+            EntityKind::Struct | EntityKind::Union => 1,
+            EntityKind::Enum => 2,
+            EntityKind::Trait => 3,
+            EntityKind::Constant | EntityKind::Variable => 4,
+            _ => 5,
+        };
+        Some(index)
+    })
+}
+
+extern "C" fn fast_decl_span(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Decl(e)) = handles.get_ref(h) else {
+            return None;
+        };
+        let ent = s.entities.get(*e);
+        let sp = s.sources.tree(ent.file).span(ent.node);
+        Some(handles.intern(CtValue::Span {
+            file: ent.file,
+            start: sp.start_index(),
+            end: sp.end_index(),
+        }))
+    })
+}
+
+extern "C" fn fast_decl_loc(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Decl(e)) = handles.get_ref(h) else {
+            return None;
+        };
+        let ent = s.entities.get(*e);
+        let sp = s.sources.tree(ent.file).span(ent.node);
+        Some(handles.intern(CtValue::Loc {
+            file: ent.file,
+            start: sp.start_index(),
+            end: sp.end_index(),
+        }))
+    })
+}
+
+extern "C" fn fast_decl_is_public(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let Some(CtValue::Decl(e)) = s.vm.handles().get_ref(h) else {
+            return None;
+        };
+        Some(i64::from(
+            s.entities.get(*e).visibility == crate::units::entity::Visibility::Public,
+        ))
+    })
+}
+
+extern "C" fn fast_decl_is_generic(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let Some(CtValue::Decl(e)) = s.vm.handles().get_ref(h) else {
+            return None;
+        };
+        let is_gen = match s.entities.header(*e) {
+            Some(crate::types::header::Header::Record(rh)) => !rh.params.is_empty(),
+            Some(crate::types::header::Header::Enum(eh)) => !eh.params.is_empty(),
+            Some(crate::types::header::Header::Trait(th)) => !th.params.is_empty(),
+            Some(crate::types::header::Header::Function(fh)) => fh.has_generic_params,
+            _ => false,
+        };
+        Some(i64::from(is_gen))
+    })
+}
+
+extern "C" fn fast_decl_code(h: i64, bail: *mut u8) -> i64 {
+    fast_cx(bail, |s, _| {
+        let handles = s.vm.handles();
+        let Some(CtValue::Decl(e)) = handles.get_ref(h) else {
+            return None;
+        };
+        let ent = s.entities.get(*e);
+        Some(handles.intern(CtValue::Code(Box::new(super::value::CtCode::Node {
+            file: ent.file,
+            node: ent.node,
+        }))))
+    })
+}
+
+/// Registers a direct zero-clone VM closure for hot `TokenStream`, `Token`, `Code`, `Loc`,
+/// `Default`, and `Meta.Decl` bindings whose arguments and return value are plain `i64` handles
+/// or `i64` scalars/unit-enum tags.
 fn try_register_fast_handle_binding(
     s: &Session,
     vm: &Vm,
@@ -1131,13 +1504,13 @@ fn try_register_fast_handle_binding(
     }
 
     if some == ts.empty {
-        let _ = vm.add_host_function(sym, |_| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity0(fast_ts_empty), |_| {
             with_cx(|s, _| Ok(Value::Int(s.vm.handles().empty_token_stream())))
         });
         return true;
     }
     if some == ts.len {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_ts_len), |vm_args| {
             let Some(Value::Int(h)) = vm_args.first() else {
                 return Err("TokenStream.len expects (self)".into());
             };
@@ -1149,7 +1522,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.slice {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity3(fast_ts_slice), |vm_args| {
             let [Value::Int(h), Value::Int(lo), Value::Int(hi)] = vm_args else {
                 return Err("TokenStream.slice expects (self, start, end)".into());
             };
@@ -1170,7 +1543,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.append {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity2(fast_ts_append), |vm_args| {
             let [Value::Int(h1), Value::Int(h2)] = vm_args else {
                 return Err("TokenStream.append expects (self, other)".into());
             };
@@ -1194,7 +1567,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.from_code {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_ts_from_code), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("TokenStream.fromCode expects (code)".into());
             };
@@ -1232,7 +1605,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.span {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_ts_span), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("TokenStream.span expects (self)".into());
             };
@@ -1248,7 +1621,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.token_kind {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_tok_kind), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("Token.kind expects (self)".into());
             };
@@ -1260,7 +1633,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.token_spacing {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_tok_spacing), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("Token.spacing expects (self)".into());
             };
@@ -1272,7 +1645,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.token_span {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_tok_span), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("Token.span expects (self)".into());
             };
@@ -1288,7 +1661,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.token_with_semantic {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity2(fast_tok_with_semantic), |vm_args| {
             let [Value::Int(h), Value::Int(role_idx)] = vm_args else {
                 return Err("Token.withSemantic expects (self, role)".into());
             };
@@ -1307,7 +1680,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.token_with_modifier {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity2(fast_tok_with_modifier), |vm_args| {
             let [Value::Int(h), Value::Int(mod_idx)] = vm_args else {
                 return Err("Token.withModifier expects (self, mod)".into());
             };
@@ -1326,7 +1699,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.token_with_span {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity2(fast_tok_with_span), |vm_args| {
             let [Value::Int(h), Value::Int(sh)] = vm_args else {
                 return Err("Token.withSpan expects (self, span)".into());
             };
@@ -1368,7 +1741,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == ts.to_code {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_ts_to_code), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("TokenStream.toCode expects (self)".into());
             };
@@ -1419,7 +1792,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == wk.code_kind {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_code_kind), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("Code.kind expects (self)".into());
             };
@@ -1499,7 +1872,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == wk.code_span {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_code_span), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("Code.span expects (self)".into());
             };
@@ -1515,7 +1888,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == wk.loc_of {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_loc_of), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("Loc.of expects (span)".into());
             };
@@ -1531,7 +1904,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == wk.loc_line {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_loc_line), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("Loc.line expects (self)".into());
             };
@@ -1547,7 +1920,7 @@ fn try_register_fast_handle_binding(
         return true;
     }
     if some == wk.loc_col {
-        let _ = vm.add_host_function(sym, |vm_args| {
+        let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_loc_col), |vm_args| {
             let [Value::Int(h)] = vm_args else {
                 return Err("Loc.col expects (self)".into());
             };
@@ -1561,6 +1934,180 @@ fn try_register_fast_handle_binding(
             })
         });
         return true;
+    }
+    if param_specs.len() == 1 && !param_specs[0].1 {
+        let m = &wk.meta;
+        if some == wk.default_can_auto {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_default_can_auto), |vm_args| {
+                with_cx_site(|s, stages, call_file, _| {
+                    let ty = arg_type(vm_args, 0)?;
+                    let Some(def_tr) = s.well_known.default_trait else {
+                        return Ok(Value::Int(0));
+                    };
+                    match can_auto_default(s, stages, call_file, def_tr, ty) {
+                        Ok(holds) => Ok(Value::Int(i64::from(holds))),
+                        Err(crate::comptime::fold::Stop::Wait(key)) => {
+                            WAIT_KEY.with(|w| w.set(Some(key)));
+                            Err("waiting for type header".into())
+                        }
+                        Err(_) => Ok(Value::Int(0)),
+                    }
+                })
+            });
+            return true;
+        }
+        if some == wk.default_is_zero {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_default_is_zero), |vm_args| {
+                with_cx_site(|s, stages, call_file, _| {
+                    let ty = arg_type(vm_args, 0)?;
+                    match is_trivial_zero_default(s, stages, call_file, ty) {
+                        Ok(holds) => Ok(Value::Int(i64::from(holds))),
+                        Err(crate::comptime::fold::Stop::Wait(key)) => {
+                            WAIT_KEY.with(|w| w.set(Some(key)));
+                            Err("waiting for type header".into())
+                        }
+                        Err(_) => Ok(Value::Int(0)),
+                    }
+                })
+            });
+            return true;
+        }
+        if some == m.decl_ident {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_decl_ident), |vm_args| {
+                let [Value::Int(h)] = vm_args else {
+                    return Err("Meta.Decl.ident expects a Decl".into());
+                };
+                with_cx(|s, _| {
+                    let handles = s.vm.handles();
+                    let Some(CtValue::Decl(e)) = handles.get_ref(*h) else {
+                        return Err("Meta.Decl.ident: invalid Decl handle".into());
+                    };
+                    let id = s.entities.get(*e).name.unwrap_or_else(|| s.stores.identifiers().intern(""));
+                    Ok(Value::Int(handles.intern(CtValue::Ident(id))))
+                })
+            });
+            return true;
+        }
+        if some == m.decl_kind_fn {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_decl_kind), |vm_args| {
+                let [Value::Int(h)] = vm_args else {
+                    return Err("Meta.Decl.kind expects a Decl".into());
+                };
+                with_cx(|s, _| {
+                    let Some(CtValue::Decl(e)) = s.vm.handles().get_ref(*h) else {
+                        return Err("Meta.Decl.kind: invalid Decl handle".into());
+                    };
+                    use crate::units::entity::EntityKind;
+                    let index: i64 = match s.entities.get(*e).kind {
+                        EntityKind::Function(_) => 0,
+                        EntityKind::Struct | EntityKind::Union => 1,
+                        EntityKind::Enum => 2,
+                        EntityKind::Trait => 3,
+                        EntityKind::Constant | EntityKind::Variable => 4,
+                        _ => 5,
+                    };
+                    Ok(Value::Int(index))
+                })
+            });
+            return true;
+        }
+        if some == m.decl_span {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_decl_span), |vm_args| {
+                let [Value::Int(h)] = vm_args else {
+                    return Err("Meta.Decl.span expects a Decl".into());
+                };
+                with_cx(|s, _| {
+                    let handles = s.vm.handles();
+                    let Some(CtValue::Decl(e)) = handles.get_ref(*h) else {
+                        return Err("Meta.Decl.span: invalid Decl handle".into());
+                    };
+                    let ent = s.entities.get(*e);
+                    let sp = s.sources.tree(ent.file).span(ent.node);
+                    Ok(Value::Int(handles.intern(CtValue::Span {
+                        file: ent.file,
+                        start: sp.start_index(),
+                        end: sp.end_index(),
+                    })))
+                })
+            });
+            return true;
+        }
+        if some == m.decl_loc {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_decl_loc), |vm_args| {
+                let [Value::Int(h)] = vm_args else {
+                    return Err("Meta.Decl.loc expects a Decl".into());
+                };
+                with_cx(|s, _| {
+                    let handles = s.vm.handles();
+                    let Some(CtValue::Decl(e)) = handles.get_ref(*h) else {
+                        return Err("Meta.Decl.loc: invalid Decl handle".into());
+                    };
+                    let ent = s.entities.get(*e);
+                    let sp = s.sources.tree(ent.file).span(ent.node);
+                    Ok(Value::Int(handles.intern(CtValue::Loc {
+                        file: ent.file,
+                        start: sp.start_index(),
+                        end: sp.end_index(),
+                    })))
+                })
+            });
+            return true;
+        }
+        if some == m.decl_is_public {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_decl_is_public), |vm_args| {
+                let [Value::Int(h)] = vm_args else {
+                    return Err("Meta.Decl.isPublic expects a Decl".into());
+                };
+                with_cx(|s, _| {
+                    let Some(CtValue::Decl(e)) = s.vm.handles().get_ref(*h) else {
+                        return Err("Meta.Decl.isPublic: invalid Decl handle".into());
+                    };
+                    Ok(Value::Int(i64::from(
+                        s.entities.get(*e).visibility == crate::units::entity::Visibility::Public,
+                    )))
+                })
+            });
+            return true;
+        }
+        if some == m.decl_is_generic {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_decl_is_generic), |vm_args| {
+                let [Value::Int(h)] = vm_args else {
+                    return Err("Meta.Decl.isGeneric expects a Decl".into());
+                };
+                with_cx(|s, _| {
+                    let Some(CtValue::Decl(e)) = s.vm.handles().get_ref(*h) else {
+                        return Err("Meta.Decl.isGeneric: invalid Decl handle".into());
+                    };
+                    let is_gen = match s.entities.header(*e) {
+                        Some(crate::types::header::Header::Record(rh)) => !rh.params.is_empty(),
+                        Some(crate::types::header::Header::Enum(eh)) => !eh.params.is_empty(),
+                        Some(crate::types::header::Header::Trait(th)) => !th.params.is_empty(),
+                        Some(crate::types::header::Header::Function(fh)) => fh.has_generic_params,
+                        _ => false,
+                    };
+                    Ok(Value::Int(i64::from(is_gen)))
+                })
+            });
+            return true;
+        }
+        if some == m.decl_code {
+            let _ = vm.add_fast_host_function(sym, FastHostFn::Arity1(fast_decl_code), |vm_args| {
+                let [Value::Int(h)] = vm_args else {
+                    return Err("Meta.Decl.code expects a Decl".into());
+                };
+                with_cx(|s, _| {
+                    let handles = s.vm.handles();
+                    let Some(CtValue::Decl(e)) = handles.get_ref(*h) else {
+                        return Err("Meta.Decl.code: invalid Decl handle".into());
+                    };
+                    let ent = s.entities.get(*e);
+                    Ok(Value::Int(handles.intern(CtValue::Code(Box::new(
+                        super::value::CtCode::Node { file: ent.file, node: ent.node },
+                    )))))
+                })
+            });
+            return true;
+        }
     }
 
     false
