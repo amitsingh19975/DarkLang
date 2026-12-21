@@ -1,0 +1,821 @@
+//! Text engine: [`TextStyle`], [`TextLayout`], [`PositionedGlyph`], [`GlyphAtlas`], and pluggable [`TextBackend`].
+//!
+//! Designed so OS-native shapers (CoreText on macOS via `@objc`, HarfBuzz+FreeType on Linux via `@c`,
+//! DirectWrite on Windows) implement [`TextBackend`] while sharing a single backend-agnostic
+//! [`TextLayout`], hit-testing/caret API, and [`GlyphAtlas`] texture packer.
+//!
+//! Includes [`BitmapTextBackend`], a zero-dependency scalable 5×7 bitmap fallback for headless tests
+//! and freestanding targets.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert, unreachable }
+use std.core.base
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.geom.{ Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.string.{ String }
+use std.core.geom.angle.{ Angle }
+use std.hash.{ Hash, Hasher, DefaultHasher }
+use.syntax std.core.syntax
+use std.gfx.color.{ Color }
+
+// MARK: Font & Text Style
+
+/// Opaque font face identifier returned by a [`TextBackend`].
+@repr(transparent)
+FontId :: struct {
+    /// Raw backend-assigned face identifier.
+    raw: u32 = 0,
+}
+
+extend FontId: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.raw == other.raw
+}
+
+/// Interned / hashed `(FontId, quantized variation axes)` handle used by [`GlyphKey`] so glyphs
+/// rendered at different variable weights or axes never collide in [`GlyphAtlas`].
+@repr(transparent)
+FontInstanceId :: struct {
+    /// Quantized hash of the font face and variation axes.
+    raw: u64 = 0,
+}
+
+extend FontInstanceId: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.raw == other.raw
+}
+
+/// Continuous OpenType font weight (`wght` axis, `1.0..=1000.0`, default `400.0`).
+///
+/// Supports both static font matching and arbitrary variable font weights (including smooth animations via [`FontWeight.lerp`]).
+@repr(transparent)
+FontWeight :: struct {
+    /// Weight value in `1.0..=1000.0`.
+    value: f32,
+}
+
+extend FontWeight {
+    /// Thin weight (`100.0`).
+    THIN :: Self.{ value = 100.0 }
+    /// Extra-light weight (`200.0`).
+    EXTRA_LIGHT :: Self.{ value = 200.0 }
+    /// Light weight (`300.0`).
+    LIGHT :: Self.{ value = 300.0 }
+    /// Regular weight (`400.0`).
+    REGULAR :: Self.{ value = 400.0 }
+    /// Medium weight (`500.0`).
+    MEDIUM :: Self.{ value = 500.0 }
+    /// Semi-bold weight (`600.0`).
+    SEMIBOLD :: Self.{ value = 600.0 }
+    /// Bold weight (`700.0`).
+    BOLD :: Self.{ value = 700.0 }
+    /// Extra-bold weight (`800.0`).
+    EXTRA_BOLD :: Self.{ value = 800.0 }
+    /// Black weight (`900.0`).
+    BLACK :: Self.{ value = 900.0 }
+
+    /// Creates a [`FontWeight`] clamped to `1.0..=1000.0`.
+    @inline
+    new :: fn(
+        /// Desired OpenType `wght` value.
+        w: f32,
+    )
+    /// Clamped [`FontWeight`].
+    -> Self = .{ value = w.max(1.0).min(1000.0) }
+
+    /// Linearly interpolates between `self` and [`o`] by factor [`t`].
+    @inline
+    lerp :: fn(
+        self,
+        /// Target font weight.
+        o: Self,
+        /// Interpolation factor (typically `0.0..=1.0`).
+        t: f32,
+    )
+    /// Interpolated and clamped [`FontWeight`].
+    -> Self = Self.new(self.value + (o.value - self.value) * t)
+}
+
+/// Continuous OpenType font width/stretch (`wdth` axis, `50.0..=200.0` percent, default `100.0`).
+@repr(transparent)
+FontStretch :: struct {
+    /// Stretch percentage in `50.0..=200.0`.
+    percent: f32,
+}
+
+extend FontStretch {
+    /// Ultra-condensed width (`50.0%`).
+    ULTRA_CONDENSED :: Self.{ percent = 50.0 }
+    /// Condensed width (`75.0%`).
+    CONDENSED :: Self.{ percent = 75.0 }
+    /// Normal width (`100.0%`).
+    NORMAL :: Self.{ percent = 100.0 }
+    /// Expanded width (`125.0%`).
+    EXPANDED :: Self.{ percent = 125.0 }
+    /// Ultra-expanded width (`200.0%`).
+    ULTRA_EXPANDED :: Self.{ percent = 200.0 }
+
+    /// Creates a [`FontStretch`] clamped to `50.0..=200.0` percent.
+    @inline
+    new :: fn(
+        /// Desired OpenType `wdth` percentage.
+        pct: f32,
+    )
+    /// Clamped [`FontStretch`].
+    -> Self = .{ percent = pct.max(50.0).min(200.0) }
+
+    /// Linearly interpolates between `self` and [`o`] by factor [`t`].
+    @inline
+    lerp :: fn(
+        self,
+        /// Target font stretch.
+        o: Self,
+        /// Interpolation factor (typically `0.0..=1.0`).
+        t: f32,
+    )
+    /// Interpolated and clamped [`FontStretch`].
+    -> Self = Self.new(self.percent + (o.percent - self.percent) * t)
+}
+
+/// Font slant / italic style (`ital` / `slnt` axes).
+FontSlant :: enum {
+    upright,
+    italic,
+    oblique(Angle),
+}
+
+/// Optical sizing mode (`opsz` axis): `auto` tracks `TextStyle.size`.
+OpticalSize :: enum {
+    auto,
+    fixed(f32),
+}
+
+/// 4-byte OpenType variation axis tag (e.g. `"wght"`, `"wdth"`, `"opsz"`, `"slnt"`, `"GRAD"`).
+AxisTag :: struct {
+    bytes: [4]u8,
+}
+
+extend AxisTag {
+    WGHT :: Self.{ bytes = [b'w', b'g', b'h', b't'] }
+    WDTH :: Self.{ bytes = [b'w', b'd', b't', b'h'] }
+    OPSZ :: Self.{ bytes = [b'o', b'p', b's', b'z'] }
+    SLNT :: Self.{ bytes = [b's', b'l', b'n', b't'] }
+    ITAL :: Self.{ bytes = [b'i', b't', b'a', b'l'] }
+
+    @inline new :: fn(a: u8, b: u8, c: u8, d: u8) -> Self = .{ bytes = [a, b, c, d] }
+
+    /// Packs the 4-byte tag as big-endian `u32` (OpenType / CoreText / HarfBuzz FourCC format).
+    @inline toU32 :: fn(self) -> u32 {
+        return (self.bytes[0].to(u32) << 24u32)
+        | (self.bytes[1].to(u32) << 16u32)
+        | (self.bytes[2].to(u32) << 8u32)
+        | self.bytes[3].to(u32)
+    }
+}
+
+/// A single OpenType variable font axis setting (`tag = value`).
+FontVariation :: struct {
+    /// 4-byte OpenType axis tag.
+    tag: AxisTag,
+    /// Axis coordinate value.
+    value: f32,
+}
+
+extend FontVariation {
+    /// Creates a [`FontVariation`] for [`tag`] at coordinate [`value`].
+    @inline
+    new :: fn(
+        /// 4-byte OpenType axis tag.
+        tag: AxisTag,
+        /// Axis coordinate value.
+        value: f32,
+    )
+    /// New [`FontVariation`].
+    -> Self = .{ tag, value }
+}
+
+/// Horizontal alignment of laid-out text lines within `maxWidth`.
+TextAlign :: enum {
+    /// Align to the leading edge (left in LTR text).
+    start,
+    /// Center each line horizontally.
+    center,
+    /// Align to the trailing edge (right in LTR text).
+    end,
+}
+
+/// Line-wrapping policy for text layout.
+TextWrap :: enum {
+    /// Do not wrap lines automatically.
+    none,
+    /// Wrap at word boundaries when possible.
+    word,
+    /// Wrap at character boundaries.
+    char,
+}
+
+/// Visual and typographic properties of a text run, including variable font axes.
+TextStyle :: struct {
+    font: FontId = .{},
+    size: f32 = 16.0,
+    weight: FontWeight = FontWeight.REGULAR,
+    stretch: FontStretch = FontStretch.NORMAL,
+    slant: FontSlant = .upright,
+    opticalSize: OpticalSize = .auto,
+    /// Optional custom OpenType variation axes (e.g. `GRAD`, `CASL`).
+    variations: [..]FontVariation = .new(),
+    lineHeight: f32 = 1.35, // multiplier (e.g. 1.35); <= 0 uses font default
+    letterSpacing: f32 = 0,
+    color: Color = .white(),
+}
+
+extend TextStyle {
+    /// Creates a default [`TextStyle`] at [`size`] pixels (regular weight, upright, white).
+    default :: fn(
+        /// Font size in logical pixels.
+        size: f32 = 16.0,
+    )
+    /// Default [`TextStyle`] with the requested [`size`].
+    -> Self = .{
+        font = .{},
+        size = size,
+        weight = FontWeight.REGULAR,
+        stretch = FontStretch.NORMAL,
+        slant = .upright,
+        opticalSize = .auto,
+        variations = .new(),
+        lineHeight = 1.35,
+        letterSpacing = 0.0,
+        color = .white(),
+    }
+
+    /// Computes the effective line height in logical pixels (`size * lineHeight`, defaulting to `size * 1.35`).
+    @inline
+    effectiveLineHeight :: fn(in self) -> f32 = if self.lineHeight > 0.0 {
+        self.size * self.lineHeight
+    } else {
+        self.size * 1.35
+    }
+
+    /// Computes a quantized [`FontInstanceId`] (FNV-1a hash) combining `font`, `weight`, `stretch`,
+    /// `slant`, `opticalSize`, and custom `variations`.
+    /// Quantizing continuous axes prevents unbounded glyph atlas growth during smooth animations.
+    instanceId :: fn(in self) -> FontInstanceId {
+        h := DefaultHasher.new()
+        h.write(self.font.raw)
+
+        // Quantize weight & stretch to 0.5-unit steps.
+        h.write((self.weight.value * 2.0 + 0.5).to(u32))
+        h.write((self.stretch.percent * 2.0 + 0.5).to(u32))
+        match self.slant {
+            .upright => h.write(0u8),
+            .italic => h.write(1u8),
+            .oblique(ang) => {
+                h.write(2u8)
+                h.write((ang.degrees() * 10.0).to(i32))
+            },
+        }
+        match self.opticalSize {
+            .auto => {
+                h.write(0u8)
+                h.write((self.size * 4.0 + 0.5).to(u32))
+            },
+            .fixed(v) => {
+                h.write(1u8)
+                h.write((v * 4.0 + 0.5).to(u32))
+            },
+        }
+        h.write(self.variations.len())
+        for i in 0usize..self.variations.len() {
+            v := self.variations[i]
+            h.write(v.tag.toU32())
+            h.write((v.value * 4.0).to(i32))
+        }
+        return .{ raw = h.finish() }
+    }
+}
+
+/// Layout constraints passed to [`TextBackend.layoutText`].
+TextLayoutOptions :: struct {
+    maxWidth: ?f32,
+    align: TextAlign,
+    wrap: TextWrap,
+    maxLines: ?usize,
+}
+
+extend TextLayoutOptions {
+    singleLine :: fn() -> Self = .{
+        maxWidth = .none,
+        align = .start,
+        wrap = .none,
+        maxLines = .none,
+    }
+
+    wrapped :: fn(maxWidth: f32, align: TextAlign = .start) -> Self = .{
+        maxWidth = .some(maxWidth),
+        align = align,
+        wrap = .word,
+        maxLines = .none,
+    }
+}
+
+// MARK: Positioned Glyphs & TextLayout
+
+/// Key identifying a rasterized glyph in [`GlyphAtlas`].
+///
+/// Implements [`Hash`] (and structural `PartialEq`/`Eq`) so it works directly as a `Dict` key.
+GlyphKey :: struct {
+    /// Identifies `(FontId, quantized variation axes)` so variable weights/axes cache independently.
+    fontInstanceId: u64,
+    glyphId: u32,
+    /// Quantized font size in quarter-pixels (`round(size * 4)`).
+    sizeQuarterPx: u16,
+    /// Subpixel horizontal offset bin (`0..4`).
+    subpixelBin: u8,
+    _pad: u8,
+}
+
+extend GlyphKey: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool =
+        self.fontInstanceId == other.fontInstanceId
+        && self.glyphId == other.glyphId
+        && self.sizeQuarterPx == other.sizeQuarterPx
+        && self.subpixelBin == other.subpixelBin
+}
+
+extend GlyphKey: Hash {
+    /// Feeds all fields of this key into [`state`].
+    @inline
+    hash :: fn(in self, state: inout some Hasher) {
+        state.write(self.fontInstanceId)
+        state.write(self.glyphId)
+        state.write(self.sizeQuarterPx)
+        state.write(self.subpixelBin)
+    }
+}
+
+/// A single shaped and positioned glyph ready for rendering or hit-testing.
+PositionedGlyph :: struct {
+    key: GlyphKey,
+    /// Byte offset in the source UTF-8 string (cluster index for hit-testing / caret placement).
+    cluster: u32,
+    /// Top-left draw position relative to the [`TextLayout`] origin.
+    pos: f32x2,
+    /// Pixel extent of this glyph.
+    size: Size,
+    /// Horizontal advance to the next glyph.
+    advance: f32,
+    color: Color,
+}
+
+/// Metrics and glyph slice of a single laid-out line.
+TextLine :: struct {
+    /// Range of indices into [`TextLayout.glyphs`].
+    glyphStart: usize,
+    glyphCount: usize,
+    /// Byte range in the source UTF-8 string.
+    byteStart: usize,
+    byteEnd: usize,
+    /// Bounding box of the line relative to the [`TextLayout`] origin.
+    rect: Rect,
+    /// Baseline y offset from the top of the line.
+    baseline: f32,
+}
+
+/// Shaped, wrapped, and positioned paragraph ready for rendering, hit-testing, and caret placement.
+TextLayout :: struct {
+    bounds: Size,
+    lines: [..]TextLine,
+    glyphs: [..]PositionedGlyph,
+}
+
+extend TextLayout {
+    empty :: fn() -> Self = .{
+        bounds = .zero(),
+        lines = .new(),
+        glyphs = .new()
+    }
+
+    /// Maps a local point `(x, y)` to the nearest UTF-8 byte offset (for mouse click / selection in a GUI).
+    hitTest :: fn(in self, p: f32x2) -> usize {
+        if self.lines.len() == 0usize {
+            return 0usize
+        }
+
+        // Pick closest line vertically.
+        lineIdx := 0usize
+        for i in 0..self.lines.len() {
+            ln := self.lines[i]
+            if p.y >= ln.rect.y {
+                lineIdx = i
+            }
+
+            if p.y < ln.rect.maxY() {
+                lineIdx = i
+                break
+            }
+        }
+
+        ln := self.lines[lineIdx]
+        end := ln.glyphStart + ln.glyphCount
+
+        for gi in ln.glyphStart..end {
+            g := self.glyphs[gi]
+            midX := g.pos.x + g.advance * 0.5
+            if p.x < midX {
+                return g.cluster.to(usize)
+            }
+        }
+
+        return ln.byteEnd
+    }
+
+    /// Computes a caret rectangle for a UTF-8 byte offset [`byteIndex`].
+    caretRect :: fn(in self, byteIndex: usize, width: f32 = 1.5) -> Rect {
+        if self.lines.len() == 0usize {
+            return Rect.new(0.0, 0.0, width, 16.0)
+        }
+
+        for ln in self.lines {
+            if byteIndex >= ln.byteStart && byteIndex <= ln.byteEnd {
+                end := ln.glyphStart + ln.glyphCount
+                for gi in ln.glyphStart..end {
+                    g := self.glyphs[gi]
+                    if g.cluster.to(usize) >= byteIndex {
+                        return .new(g.pos.x, ln.rect.y, width, ln.rect.h)
+                    }
+                }
+                return .new(ln.rect.maxX(), ln.rect.y, width, ln.rect.h)
+            }
+        }
+
+        last := unsafe { self.lines.lastUnchecked() }
+        return .new(last.rect.maxX(), last.rect.y, width, last.rect.h)
+    }
+}
+
+// MARK: GlyphAtlas (Backend-Agnostic Shelf Packer)
+
+/// Location of a rasterized glyph inside [`GlyphAtlas`].
+AtlasEntry :: struct {
+    key: GlyphKey,
+    /// Pixel rectangle inside the atlas texture.
+    pixelRect: Rect(u32),
+    /// Normalized UV coordinates (`u0, v0, u1, v1`).
+    uv: f32x4,
+}
+
+/// CPU-side R8 alpha mask atlas using a shelf packer with O(1) `Dict(GlyphKey, AtlasEntry)` lookup.
+///
+/// GPU backends watch [`GlyphAtlas.dirty`] and upload only the modified region to a texture.
+GlyphAtlas :: struct {
+    width: u32,
+    height: u32,
+    pixels: [..]u8,
+    entries: [GlyphKey: AtlasEntry],
+    cursorX: u32,
+    cursorY: u32,
+    shelfHeight: u32,
+    dirty: bool,
+}
+
+extend GlyphAtlas {
+    new :: fn(width: u32 = 512u32, height: u32 = 512u32) -> Self {
+        total := width.to(usize) * height.to(usize)
+        buf: [..]u8 = .new()
+        buf.resize(total, 0)
+
+        return .{
+            width,
+            height,
+            pixels = buf,
+            entries = .new(),
+            cursorX = 1u32,
+            cursorY = 1u32,
+            shelfHeight = 0u32,
+            dirty = false,
+        }
+    }
+
+    /// Looks up an already-cached glyph entry in O(1).
+    find :: fn(in self, key: GlyphKey) -> ?AtlasEntry {
+        return self.entries.get(key)
+    }
+
+    /// Allocates space for a `w × h` R8 mask and copies [`alphaPixels`] into the atlas.
+    insert :: fn(inout self, key: GlyphKey, w: u32, h: u32, alphaPixels: in [..]u8) -> ?AtlasEntry {
+        if w == 0 || h == 0 { return .none }
+
+        pad :: 1u32
+        if self.cursorX + w + pad > self.width {
+            self.cursorX = 1u32
+            self.cursorY += self.shelfHeight + pad
+            self.shelfHeight = 0u32
+        }
+
+        if self.cursorY + h + pad > self.height {
+            return .none
+        }
+
+        dstX := self.cursorX
+        dstY := self.cursorY
+        self.cursorX += w + pad
+        if h > self.shelfHeight {
+            self.shelfHeight = h
+        }
+
+        for row in 0u32..h {
+            srcOff := (row * w).to(usize)
+            dstOff := ((dstY + row) * self.width + dstX).to(usize)
+            for col in 0u32..w {
+                self.pixels[dstOff + col.to(usize)] = alphaPixels[srcOff + col.to(usize)]
+            }
+        }
+
+        invW := 1.0 / self.width.to(f32)
+        invH := 1.0 / self.height.to(f32)
+
+        entry := AtlasEntry.{
+            key = key,
+            pixelRect = Rect(u32).new(dstX, dstY, w, h),
+            uv = [
+                dstX.to(f32) * invW,
+                dstY.to(f32) * invH,
+                (dstX + w).to(f32) * invW,
+                (dstY + h).to(f32) * invH,
+            ],
+        }
+        _ = self.entries.insert(key, entry)
+        self.dirty = true
+        return .some(entry)
+    }
+
+    clearDirty :: fn(inout self) {
+        self.dirty = false
+    }
+}
+
+// MARK: Pluggable TextBackend Trait
+
+/// Abstraction implemented by native shapers (CoreText, HarfBuzz+FreeType, DirectWrite) or software fallbacks.
+TextBackend :: trait {
+    /// Shapes, wraps, and lays out [`text`] according to [`style`] and [`opts`].
+    layoutText :: fn(
+        inout self,
+        text: str,
+        in style: TextStyle,
+        opts: TextLayoutOptions,
+    ) -> TextLayout
+
+    /// Ensures [`key`] is rasterized into [`atlas`] and returns its atlas entry (if the glyph has visible ink).
+    rasterizeGlyph :: fn(inout self, key: GlyphKey, atlas: inout GlyphAtlas) -> Option(AtlasEntry)
+}
+
+// MARK: Built-in Zero-Dependency BitmapTextBackend (5x7 Scalable Fallback)
+
+/// Minimal built-in [`TextBackend`] using a 5×7 ASCII pixel font scaled to `style.size`.
+///
+/// Useful for unit tests, headless rendering, and bootstrapping before plugging in CoreText / HarfBuzz.
+BitmapTextBackend :: struct {}
+
+extend BitmapTextBackend {
+    new :: fn() -> Self = .{}
+}
+
+/// Returns the 7-row 5-bit bitmap for printable ASCII `ch` (packed in bits `0..5`, MSB on left).
+@private(file)
+bitmap5x7 :: fn(ch: u8) -> [7]u8 {
+    return match ch {
+        b'A' | b'a' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        b'B' | b'b' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        b'C' | b'c' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        b'D' | b'd' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
+        b'E' | b'e' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        b'F' | b'f' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        b'G' | b'g' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        b'H' | b'h' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        b'I' | b'i' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        b'J' | b'j' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+        b'K' | b'k' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        b'L' | b'l' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        b'M' | b'm' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        b'N' | b'n' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        b'O' | b'o' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        b'P' | b'p' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        b'Q' | b'q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        b'R' | b'r' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        b'S' | b's' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        b'T' | b't' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        b'U' | b'u' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        b'V' | b'v' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        b'W' | b'w' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        b'X' | b'x' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        b'Y' | b'y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        b'Z' | b'z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+        b'0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        b'1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        b'2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        b'3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        b'4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        b'5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        b'6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+        b'7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        b'8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        b'9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        b'.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        b',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00110, 0b00100, 0b01000],
+        b':' => [0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000],
+        b'-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        b'+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        b'/' => [0b00001, 0b00010, 0b00100, 0b00100, 0b01000, 0b10000, 0b00000],
+        b'!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
+        b'%' => [0b11001, 0b11010, 0b00100, 0b00100, 0b01011, 0b10011, 0b00000],
+        b'(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        b')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        b' ' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
+        _ => [0b11111, 0b10001, 0b10101, 0b10101, 0b10101, 0b10001, 0b11111],
+    }
+}
+
+extend BitmapTextBackend: TextBackend {
+    layoutText :: fn(
+        inout self,
+        text: str,
+        in style: TextStyle,
+        opts: TextLayoutOptions,
+    ) -> TextLayout {
+        layout := TextLayout.empty()
+        bytes := text.asBytes()
+        n := bytes.len()
+
+        scale := (style.size / 7.0).max(1.0)
+        glyphW := 5.0 * scale
+        glyphH := 7.0 * scale
+        advance := 6.0 * scale + style.letterSpacing
+        lineH := style.effectiveLineHeight().max(glyphH)
+        sizeQ := (style.size * 4.0 + 0.5).to(u16)
+        instId := style.instanceId().raw
+
+        maxW := opts.maxWidth ?? 1_000_000.0f32
+        canWrap := opts.wrap != .none && opts.maxWidth is .some(_)
+
+        y := 0.0f32
+        maxLineW := 0.0f32
+        lineStartByte := 0usize
+        i := 0usize
+
+        while i <= n {
+            if opts.maxLines is .some(limit) && layout.lines.len() >= limit {
+                break
+            }
+
+            lineGlyphStart := layout.glyphs.len()
+            x := 0.0f32
+            lineEndByte := i
+
+            while i < n {
+                ch := bytes[i]
+                if ch == b'\n' {
+                    lineEndByte = i
+                    i += 1usize
+                    break
+                }
+                if canWrap && x > 0.0 && x + glyphW > maxW {
+                    break
+                }
+
+                if ch != b' ' {
+                    layout.glyphs.push(.{
+                        key = .{
+                            fontInstanceId = instId,
+                            glyphId = ch.to(u32),
+                            sizeQuarterPx = sizeQ,
+                            subpixelBin = 0u8,
+                            _pad = 0u8,
+                        },
+                        cluster = i.to(u32),
+                        pos = [x, y + (lineH - glyphH) * 0.5],
+                        size = Size.new(glyphW, glyphH),
+                        advance = advance,
+                        color = style.color,
+                    })
+                }
+                x += advance
+                i += 1usize
+                lineEndByte = i
+            }
+
+            lineGlyphCount := layout.glyphs.len() - lineGlyphStart
+            lineW := x
+            if lineW > maxLineW {
+                maxLineW = lineW
+            }
+
+            // Apply horizontal alignment when maxWidth is finite.
+            offsetX := 0.0f32
+            if opts.maxWidth is .some(mw) {
+                offsetX = match opts.align {
+                    .start => 0.0,
+                    .center => (mw - lineW).max(0.0) * 0.5,
+                    .end => (mw - lineW).max(0.0),
+                }
+            }
+            if offsetX != 0.0 {
+                for gi in lineGlyphStart..(lineGlyphStart + lineGlyphCount) {
+                    layout.glyphs[gi].pos = layout.glyphs[gi].pos + f32x2.new(offsetX, 0.0)
+                }
+            }
+
+            layout.lines.push(.{
+                glyphStart = lineGlyphStart,
+                glyphCount = lineGlyphCount,
+                byteStart = lineStartByte,
+                byteEnd = lineEndByte,
+                rect = Rect.new(offsetX, y, lineW, lineH),
+                baseline = lineH * 0.8,
+            })
+
+            y += lineH
+            lineStartByte = i
+            if i == n {
+                break
+            }
+        }
+
+        layout.bounds = Size.new(maxLineW, y)
+        return layout
+    }
+
+    rasterizeGlyph :: fn(inout self, key: GlyphKey, atlas: inout GlyphAtlas) -> Option(AtlasEntry) {
+        if atlas.find(key) is .some(existing) {
+            return .some(existing)
+        }
+        ch := (key.glyphId & 0xFFu32).to(u8, .wrap)
+        if ch == b' ' {
+            return .none
+        }
+
+        sizePx := key.sizeQuarterPx.to(f32) * 0.25
+        scaleInt := ((sizePx / 7.0) + 0.5).to(u32).max(1u32)
+        w := 5u32 * scaleInt
+        h := 7u32 * scaleInt
+        rows := bitmap5x7(ch)
+
+        buf := Vec(u8).withCapacity((w * h).to(usize))
+        for ry in 0u32..7u32 {
+            bits := rows[ry.to(usize)]
+            for _sy in 0u32..scaleInt {
+                for rx in 0u32..5u32 {
+                    on := ((bits >> (4u32 - rx).to(u8)) & 1u8) != 0u8
+                    alpha := if on { 255u8 } else { 0u8 }
+                    for _sx in 0u32..scaleInt {
+                        buf.push(alpha)
+                    }
+                }
+            }
+        }
+        return atlas.insert(key, w, h, buf)
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`text layout wrapping hitTest and atlas packing` :: fn() {
+    tb := BitmapTextBackend.new()
+    style := TextStyle.default(size = 14.0)
+    layout := tb.layoutText("HELLO WORLD", style, TextLayoutOptions.wrapped(80.0))
+    assert(layout.lines.len() >= 2usize)
+    assert(layout.glyphs.len() == 10usize) // 11 chars minus 1 space
+
+    // Hit-test near start of first line and verify caret rect.
+    pos := layout.hitTest(f32x2.new(1.0, 2.0))
+    assert(pos == 0usize)
+    caret := layout.caretRect(0usize)
+    assert(caret.x == 0.0 && caret.h > 0.0)
+
+    // Rasterize into atlas and verify caching.
+    atlas := GlyphAtlas.new(256u32, 256u32)
+    firstKey := layout.glyphs[0].key
+    e1 := tb.rasterizeGlyph(firstKey, &atlas)
+    assert(e1 is .some(_))
+    assert(atlas.dirty)
+    countAfterFirst := atlas.entries.len()
+    e2 := tb.rasterizeGlyph(firstKey, &atlas)
+    assert(e2 is .some(_))
+    assert(atlas.entries.len() == countAfterFirst)
+
+    // Variable weight produces distinct FontInstanceId & GlyphKey.
+    midWeight := FontWeight.REGULAR.lerp(FontWeight.BOLD, 0.5)
+    assert((midWeight.value - 550.0).abs() < 0.01)
+    boldStyle := TextStyle.default(size = 14.0)
+    boldStyle.weight = midWeight
+    boldStyle.slant = .oblique(Angle.deg(-12.0))
+    boldStyle.variations.push(FontVariation.new(AxisTag.new(b'G', b'R', b'A', b'D'), 50.0))
+    assert(boldStyle.instanceId() != style.instanceId())
+}

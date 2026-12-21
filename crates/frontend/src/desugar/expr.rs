@@ -3166,24 +3166,19 @@ impl<'a> Desugarer<'a> {
         target_ty: TypeId,
     ) -> Result<Option<CoreId>, String> {
         let def_tree = self.s.sources.tree(def_file);
-        // Zero-field marker struct default (`_pin: Pinned = .{}`)
-        if matches!(def_tree.kind(def_node), K::ImplicitStruct | K::StructLit)
-            && matches!(self.s.types.get(target_ty), Type::Nominal { entity: fe, .. }
-                if self.s.entities.get(*fe).kind == EntityKind::Struct
-                && matches!(self.header(*fe), Some(Header::Record(fh)) if fh.splices.is_empty() && fh.fields.iter().all(|fl| fl.compile_time)))
-        {
-            return Ok(Some(self.node(Kind::Struct(CoreRange::EMPTY), target_ty, at)));
-        }
+        let def_tokens = self.s.sources.lexed(def_file);
+        let ident_in = |node: NodeId| -> Option<IdentifierId> {
+            let tok = def_tree.token(node)?;
+            matches!(def_tokens.get_kind(tok), Tok::Identifier | Tok::RawIdentifier)
+                .then(|| def_tokens.get_identifier(tok))
+        };
         // Implicit enum variant default (`.none`, `.ok`)
         if def_tree.kind(def_node) == K::ImplicitMember
             && let Some(tok) = def_tree.tokens(def_node).find(|&tk| {
-                matches!(
-                    self.s.sources.lexed(def_file).get_kind(tk),
-                    Tok::Identifier | Tok::RawIdentifier
-                )
+                matches!(def_tokens.get_kind(tk), Tok::Identifier | Tok::RawIdentifier)
             })
         {
-            let vname = self.s.sources.lexed(def_file).get_identifier(tok);
+            let vname = def_tokens.get_identifier(tok);
             if let Some(idx) = self.variant_index(target_ty, vname) {
                 return Ok(Some(self.node(Kind::Variant { index: idx, payload: CoreRange::EMPTY }, target_ty, at)));
             }
@@ -3219,6 +3214,255 @@ impl<'a> Desugarer<'a> {
         // Call-site `#loc` default (`at: Loc = #loc`)
         if def_tree.kind(def_node) == K::HashName {
             return Ok(Some(self.loc_here(at, target_ty)));
+        }
+        // Struct literal default (`.{}`, `Foo.{}`, `.{ x = 1 }`) — handles both ZST markers and structs
+        // with runtime field defaults recursively.
+        if matches!(def_tree.kind(def_node), K::ImplicitStruct | K::StructLit)
+            && let Type::Nominal { entity, args } = self.s.types.get(target_ty).clone()
+            && self.s.entities.get(entity).kind == EntityKind::Struct
+            && let Some(Header::Record(rh)) = self.header(entity)
+        {
+            let rec_file = self.s.entities.get(entity).file;
+            let rec_fields = self
+                .s
+                .resolve_record_fields_cached(self.stages, entity, &args, rh)
+                .unwrap_or(std::borrow::Cow::Borrowed(&rh.fields));
+            let inits: SmallVec<[NodeId; 4]> = def_tree
+                .nodes(def_node)
+                .filter(|&c| def_tree.kind(c) == K::FieldInit)
+                .collect();
+            let mut fields = SmallVec::<[CoreId; 8]>::new();
+            for rf in rec_fields.iter().filter(|f| !f.compile_time) {
+                let rfty = crate::types::subst::subst(self.s, rf.ty, entity, &args);
+                let init = inits
+                    .iter()
+                    .copied()
+                    .find(|&i| ident_in(def_tree.child(i, 0)) == Some(rf.name));
+                let fv = if let Some(i) = init {
+                    let val_node = def_tree.child(i, 1);
+                    let expr_node = if def_tree.kind(val_node) == K::None {
+                        def_tree.child(i, 0)
+                    } else {
+                        val_node
+                    };
+                    let Some(v) = self.desugar_default_node(at, def_file, expr_node, rfty)? else {
+                        return Ok(None);
+                    };
+                    v
+                } else {
+                    let Some(v) = self.desugar_default_value(
+                        at,
+                        rf.default,
+                        rf.default_file.unwrap_or(rec_file),
+                        rf.default_val.as_ref(),
+                        rfty,
+                    )? else {
+                        return Ok(None);
+                    };
+                    v
+                };
+                fields.push(fv);
+            }
+            let fields = self.push_items(&fields);
+            return Ok(Some(self.node(Kind::Struct(fields), target_ty, at)));
+        }
+        // Runtime call default (`.new()`, `.zero()`, `Color.white()`, `FontId.default()`, `makeDefault(...)`).
+        if def_tree.kind(def_node) == K::Call {
+            return self.desugar_default_call(at, def_file, def_node, target_ty);
+        }
+        Ok(None)
+    }
+
+    fn desugar_default_call(
+        &mut self,
+        at: NodeId,
+        def_file: crate::ids::FileId,
+        def_node: NodeId,
+        target_ty: TypeId,
+    ) -> Result<Option<CoreId>, String> {
+        let def_tree = self.s.sources.tree(def_file);
+        let def_tokens = self.s.sources.lexed(def_file);
+        let ident_in = |node: NodeId| -> Option<IdentifierId> {
+            let tok = def_tree.token(node)?;
+            matches!(def_tokens.get_kind(tok), Tok::Identifier | Tok::RawIdentifier)
+                .then(|| def_tokens.get_identifier(tok))
+        };
+        let callee = def_tree.child(def_node, 0);
+        let raw_args: SmallVec<[NodeId; 4]> = def_tree.nodes(def_node).skip(1).collect();
+
+        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+        let env = crate::comptime::fold::Env::new(def_file);
+
+        let mut candidates: Vec<(crate::ids::EntityId, Vec<CtValue>)> = Vec::new();
+        match def_tree.kind(callee) {
+            K::ImplicitMember => {
+                let Some(tok) = def_tree.tokens(callee).find(|&tk| {
+                    matches!(def_tokens.get_kind(tk), Tok::Identifier | Tok::RawIdentifier)
+                }) else {
+                    return Ok(None);
+                };
+                let mname = def_tokens.get_identifier(tok);
+                match crate::types::traits::members_of(&mut folder, def_file, target_ty, Some(mname)) {
+                    Ok(ms) => candidates = ms,
+                    Err(crate::comptime::fold::Stop::Wait(k)) => {
+                        self.need.borrow_mut().push(k);
+                        return Err("waiting on default static method".to_owned());
+                    }
+                    Err(_) => return Ok(None),
+                }
+            }
+            K::Member => {
+                let base = def_tree.child(callee, 0);
+                let Some(mname) = ident_in(def_tree.child(callee, 1)) else {
+                    return Ok(None);
+                };
+                match folder.ty(&env, base) {
+                    Ok(recv_ty) => {
+                        match crate::types::traits::members_of(&mut folder, def_file, recv_ty, Some(mname)) {
+                            Ok(ms) => candidates = ms,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => {
+                                self.need.borrow_mut().push(k);
+                                return Err("waiting on default member method".to_owned());
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    Err(crate::comptime::fold::Stop::Wait(k)) => {
+                        self.need.borrow_mut().push(k);
+                        return Err("waiting on default receiver type".to_owned());
+                    }
+                    Err(_) => {}
+                }
+                if candidates.is_empty()
+                    && def_tree.kind(base) == K::Name
+                    && let Some(bname) = ident_in(base)
+                    && let crate::names::scope::Lookup::Found(ents) =
+                        crate::names::scope::lookup(&self.s.sources, &self.s.entities, def_file, bname)
+                {
+                    for e in ents {
+                        if let EntityKind::Import(crate::units::entity::Import::Module(mod_file)) =
+                            self.s.entities.get(e).kind
+                            && let crate::names::scope::Offered::Found(fents) = crate::names::scope::offered(
+                                &self.s.sources,
+                                &self.s.entities,
+                                mod_file,
+                                mname,
+                                def_file,
+                            )
+                        {
+                            for fe in fents {
+                                candidates.push((fe, Vec::new()));
+                            }
+                        }
+                    }
+                }
+            }
+            K::Name => {
+                let Some(fname) = ident_in(callee) else {
+                    return Ok(None);
+                };
+                match crate::names::scope::lookup(&self.s.sources, &self.s.entities, def_file, fname) {
+                    crate::names::scope::Lookup::Found(ents) => {
+                        for e in ents {
+                            candidates.push((e, Vec::new()));
+                        }
+                    }
+                    crate::names::scope::Lookup::Wait(wf) => {
+                        self.need.borrow_mut().push(self.stages.key(
+                            crate::units::UnitId::File(wf),
+                            crate::units::FileStage::Declared,
+                        ));
+                        return Err("waiting on default callee module".to_owned());
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        }
+
+        let type_ty = self.s.types.type_type();
+        let positional: SmallVec<[NodeId; 4]> = raw_args
+            .iter()
+            .copied()
+            .filter(|&a| def_tree.kind(a) != K::NamedArg)
+            .collect();
+
+        for (f, ext_args) in candidates {
+            if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
+                continue;
+            }
+            let Some(Header::Function(fh)) = self.header(f) else {
+                return Err("waiting on default callee header".to_owned());
+            };
+            // Static/free call: skip methods expecting a `self` receiver.
+            if fh.params.first().is_some_and(|p| p.name == self.s.common.self_) {
+                continue;
+            }
+            if fh.params.iter().any(|p| p.variadic.is_some()) {
+                continue;
+            }
+            let callee_file = self.s.entities.get(f).file;
+            let owner = self.s.entities.get(f).owner;
+            let mut out = SmallVec::<[Arg; 4]>::new();
+            let mut pos_idx = 0usize;
+            let mut ok = true;
+
+            for (i, p) in fh.params.iter().enumerate() {
+                let pty = if let Some(ext) = owner
+                    && !ext_args.is_empty()
+                {
+                    crate::types::subst::subst(self.s, p.ty, ext, &ext_args)
+                } else {
+                    p.ty
+                };
+                let named = raw_args
+                    .iter()
+                    .copied()
+                    .find(|&a| def_tree.kind(a) == K::NamedArg && ident_in(def_tree.child(a, 0)) == Some(p.name))
+                    .map(|a| def_tree.child(a, 1));
+                let matched = named.or_else(|| {
+                    if pos_idx < positional.len() {
+                        let a = positional[pos_idx];
+                        pos_idx += 1;
+                        Some(a)
+                    } else {
+                        None
+                    }
+                });
+                if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
+                    if matched.is_none() && (p.default.is_some() || p.default_val.is_some()) {
+                        out.push(Arg::DefaultConst(i as u16));
+                    } else if p.ty == type_ty {
+                        out.push(Arg::Type(at));
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                } else if let Some(arg_node) = matched {
+                    match self.desugar_default_node(at, def_file, arg_node, pty)? {
+                        Some(v) => out.push(Arg::Value(v)),
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                } else if let Some(v) = self.desugar_default_value(
+                    at,
+                    p.default,
+                    p.default_file.unwrap_or(callee_file),
+                    p.default_val.as_ref(),
+                    pty,
+                )? {
+                    out.push(Arg::Value(v));
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && pos_idx == positional.len() {
+                let args = self.push_args(&out);
+                return Ok(Some(self.node(Kind::Call { f, args }, target_ty, at)));
+            }
         }
         Ok(None)
     }

@@ -1,0 +1,897 @@
+//! Multi-space color system with fast SIMD conversions, HDR/wide-gamut pixel formats, and styling primitives.
+//!
+//! Architecture (Hybrid Typed + Canonical Working Space):
+//! - Distinct 16-byte `@repr(c)` `f32x4`-backed types: [`Srgb`], [`LinearSrgb`], [`DisplayP3`], [`LinearP3`],
+//!   [`Oklab`], [`Oklch`], [`Hsl`], [`Hsv`], and [`PremulRgba`].
+//! - [`Color`] is an alias for extended-range [`LinearSrgb`]: 16-byte GPU-ready, supports HDR (`> 1.0`)
+//!   and wide-gamut Display P3 (negative/extended linear sRGB coordinates without clipping), with ergonomic
+//!   constructors from any space (`Color.srgb`, `Color.hex`, `Color.p3`, `Color.oklch`, `Color.hsl`, `Color.hsv`).
+//! - Fast branchless SIMD transfer curves (`srgbToLinear4`, `linearToSrgb4`) and `Mat3` gamut matrices.
+//! - Packed surface formats for 8-bit sRGB ([`Rgba8`], [`Bgra8`]) and 16-bit float HDR ([`Rgba16F`]).
+
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.cmp.{ PartialEq }
+use std.core.geom
+use std.core.geom.vec
+use std.core.test.{ test }
+use.syntax std.core.syntax
+
+// MARK: ColorSpace & Surface / Pixel Formats
+
+/// Runtime color space tag (used for gradient interpolation, texture metadata, and surface descriptors).
+ColorSpace :: enum {
+    srgb,
+    linearSrgb,
+    displayP3,
+    linearP3,
+    oklab,
+    oklch,
+    hsl,
+    hsv,
+}
+
+/// Pixel memory format for framebuffers, swapchains, and texture atlases.
+PixelFormat :: enum {
+    /// 8-bit sRGB RGBA (standard WebGPU / Vulkan / PNG / PPM).
+    rgba8Srgb,
+    /// 8-bit sRGB BGRA (native macOS Metal / Windows swapchain).
+    bgra8Srgb,
+    /// 16-bit IEEE-754 half-float linear RGBA (macOS EDR / HDR).
+    rgba16Float,
+    /// Single-channel 8-bit coverage mask (glyph atlases).
+    r8,
+}
+
+/// Describes a render target's pixel storage and color space.
+SurfaceFormat :: struct {
+    pixelFormat: PixelFormat,
+    colorSpace: ColorSpace,
+}
+
+extend SurfaceFormat {
+    @inline srgb8 :: fn() -> Self = .{ pixelFormat = .rgba8Srgb, colorSpace = .srgb }
+    @inline bgraSrgb8 :: fn() -> Self = .{ pixelFormat = .bgra8Srgb, colorSpace = .srgb }
+    @inline displayP38 :: fn() -> Self = .{ pixelFormat = .bgra8Srgb, colorSpace = .displayP3 }
+    @inline hdrLinear16F :: fn() -> Self = .{ pixelFormat = .rgba16Float, colorSpace = .linearSrgb }
+    @inline hdrP316F :: fn() -> Self = .{ pixelFormat = .rgba16Float, colorSpace = .linearP3 }
+}
+
+// MARK: Fast Branchless SIMD Transfer Functions & Gamut Matrices
+
+/// Fast branchless SIMD sRGB -> Linear transfer function (<0.5 LSB across `[0, 1]`, zero `powf`).
+/// Preserves sign for extended-range/HDR values and leaves lane 3 (alpha) untouched.
+@inline
+srgbToLinear4 :: fn(v: f32x4) -> f32x4 {
+    a := v.abs()
+    lo := a * f32x4.splat(1.0 / 12.92)
+    u := (a + f32x4.splat(0.055)) * f32x4.splat(1.0 / 1.055)
+    s1 := u.sqrt()
+    s2 := s1.sqrt()
+    s3 := s2.sqrt()
+    // u^2.4 ≈ u^2 * u^0.25 * u^0.125 * (0.955 + 0.045 * u^0.5)
+    hi := (u * u) * (s2 * s3) * (f32x4.splat(0.955) + f32x4.splat(0.045) * s1)
+    lin := f32x4.new(
+        if a.x <= 0.04045 { lo.x } else { hi.x },
+        if a.y <= 0.04045 { lo.y } else { hi.y },
+        if a.z <= 0.04045 { lo.z } else { hi.z },
+        a.w,
+    )
+    signed := lin.copysign(v)
+    return .new(signed.x, signed.y, signed.z, v.w)
+}
+
+/// Fast branchless SIMD Linear -> sRGB transfer function (<0.5 LSB across `[0, 1]`, zero `powf`).
+/// Preserves sign for extended-range values and leaves lane 3 (alpha) untouched.
+@inline
+linearToSrgb4 :: fn(v: f32x4) -> f32x4 {
+    a := v.abs().max(f32x4.zero())
+    lo := a * f32x4.splat(12.92)
+    s1 := a.sqrt()
+    s2 := s1.sqrt()
+    s3 := s2.sqrt()
+    s4 := s3.sqrt()
+    // a^(1/2.4) ≈ a^0.25 * a^0.125 * (1/3 + 2/3 * a^0.0625)
+    p := (s2 * s3) * (f32x4.splat(1.0 / 3.0) + f32x4.splat(2.0 / 3.0) * s4)
+    hi := f32x4.splat(1.055) * p - f32x4.splat(0.055)
+    enc := lo.min(hi).max(f32x4.zero())
+    signed := enc.copysign(v)
+    return .new(signed.x, signed.y, signed.z, v.w)
+}
+
+/// Fast 4-wide SIMD cube root (signed) using 4 Newton-Raphson iterations from a `sqrt`-seeded guess.
+///
+/// Used by [`LinearSrgb.toOklab`] to compute all three LMS cube roots in parallel.
+@inline
+@private(file)
+fastCbrt4 :: fn(v: f32x4) -> f32x4 {
+    ax := v.abs()
+    y := ((ax.sqrt() + ax) * f32x4.splat(0.5)).max(f32x4.splat(0.0001))
+    third := f32x4.splat(1.0 / 3.0)
+    two := f32x4.splat(2.0)
+    y = (two * y + ax / (y * y)) * third
+    y = (two * y + ax / (y * y)) * third
+    y = (two * y + ax / (y * y)) * third
+    y = (two * y + ax / (y * y)) * third
+    res := y.copysign(v)
+    return f32x4.new(
+        if v.x == 0.0 { 0.0 } else { res.x },
+        if v.y == 0.0 { 0.0 } else { res.y },
+        if v.z == 0.0 { 0.0 } else { res.z },
+        if v.w == 0.0 { 0.0 } else { res.w },
+    )
+}
+
+/// Exact integer division by 255 for all `x` in `0..=65534` (avoids hardware division).
+@inline
+@private(file)
+div255 :: fn(x: u32) -> u32 = (x + 1u32 + (x >> 8u32)) >> 8u32
+
+/// Column-major 3×3 matrix converting Linear Display P3 -> Linear sRGB (CSS Color 4 / D65).
+@inline
+@private(file)
+matLinearP3ToLinearSrgb :: fn() -> Mat3 {
+    return .fromCols(
+        f32x3.new(1.2249401, -0.0420569, -0.0196376),
+        f32x3.new(-0.2249401, 1.0420569, -0.0786361),
+        f32x3.new(0.0, 0.0, 1.0982737),
+    )
+}
+
+/// Column-major 3×3 matrix converting Linear sRGB -> Linear Display P3 (CSS Color 4 / D65).
+@inline
+@private(file)
+matLinearSrgbToLinearP3 :: fn() -> Mat3 {
+    return .fromCols(
+        f32x3.new(0.8224621, 0.0331941, 0.0170827),
+        f32x3.new(0.1775380, 0.9668058, 0.0723974),
+        f32x3.new(0.0, 0.0, 0.9105199),
+    )
+}
+
+@inline
+@private(file)
+clamp01 :: fn(v: f32) -> f32 = v.clamp(0.0, 1.0)
+
+// MARK: Packed Pixel Formats (Rgba8, Bgra8, Rgba16F)
+
+/// Packed 8-bit sRGBA pixel (`r, g, b, a` in `0..=255`).
+@repr(c)
+Rgba8 :: struct {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+extend Rgba8 {
+    /// Constructs an 8-bit RGBA pixel.
+    @inline new :: fn(r: u8, g: u8, b: u8, a: u8 = 255u8) -> Self = .{ r = r, g = g, b = b, a = a }
+    /// Returns a fully transparent black pixel `(0, 0, 0, 0)`.
+    @inline transparent :: fn() -> Self = .{ r = 0u8, g = 0u8, b = 0u8, a = 0u8 }
+    /// Swizzles channels to [`Bgra8`] byte order.
+    @inline toBgra8 :: fn(self) -> Bgra8 = .{ b = self.b, g = self.g, r = self.r, a = self.a }
+
+    /// Composites straight-alpha [`src`] over `self` in 8-bit integer arithmetic without division.
+    @inline blendOver :: fn(self, src: Self) -> Self {
+        if src.a == 255 { return src }
+        if src.a == 0 { return self }
+        sa := src.a.to(u32)
+        inv := 255u32 - sa
+        r := div255(src.r.to(u32) * sa + self.r.to(u32) * inv + 127u32).to(u8, .wrap)
+        g := div255(src.g.to(u32) * sa + self.g.to(u32) * inv + 127u32).to(u8, .wrap)
+        b := div255(src.b.to(u32) * sa + self.b.to(u32) * inv + 127u32).to(u8, .wrap)
+        a := (sa + div255(self.a.to(u32) * inv + 127u32)).to(u8, .wrap)
+        return .{ r = r, g = g, b = b, a = a }
+    }
+}
+
+/// Packed 8-bit BGRA pixel (macOS Metal / Windows swapchain byte order).
+@repr(c)
+Bgra8 :: struct {
+    b: u8,
+    g: u8,
+    r: u8,
+    a: u8,
+}
+
+extend Bgra8 {
+    /// Constructs an 8-bit BGRA pixel from `(r, g, b, a)` channels.
+    @inline new :: fn(r: u8, g: u8, b: u8, a: u8 = 255u8) -> Self = .{ b = b, g = g, r = r, a = a }
+    /// Swizzles channels to [`Rgba8`] byte order.
+    @inline toRgba8 :: fn(self) -> Rgba8 = .{ r = self.r, g = self.g, b = self.b, a = self.a }
+}
+
+/// Packed 16-bit half-float linear RGBA pixel for HDR / EDR render targets.
+@repr(c)
+Rgba16F :: struct {
+    r: f16,
+    g: f16,
+    b: f16,
+    a: f16,
+}
+
+extend Rgba16F {
+    @inline fromLinear :: fn(v: f32x4) -> Self = .{
+        r = v.x.to(f16),
+        g = v.y.to(f16),
+        b = v.z.to(f16),
+        a = v.w.to(f16),
+    }
+
+    @inline toLinear :: fn(self) -> f32x4 = f32x4.new(
+        self.r.to(f32),
+        self.g.to(f32),
+        self.b.to(f32),
+        self.a.to(f32),
+    )
+}
+
+/// Premultiplied extended-range linear sRGB (`(r*a, g*a, b*a, a)`), 16-byte SIMD-aligned.
+@repr(c)
+PremulRgba :: struct {
+    rgba: f32x4,
+}
+
+extend PremulRgba {
+    /// Returns a fully transparent premultiplied black pixel.
+    @inline zero :: fn() -> Self = .{ rgba = f32x4.zero() }
+
+    /// Single-instruction SIMD Porter-Duff source-over: `src + dst * (1 - src.a)`.
+    @inline blendOver :: fn(self, src: Self) -> Self {
+        invA := f32x4.splat(1.0 - src.rgba.w)
+        return .{ rgba = src.rgba + self.rgba * invA }
+    }
+
+    /// Scales premultiplied coverage/opacity across all 4 lanes in 1 SIMD multiply.
+    @inline scale :: fn(self, coverage: f32) -> Self = .{ rgba = self.rgba * f32x4.splat(coverage) }
+
+    /// Unpremultiplies back to straight [`LinearSrgb`].
+    @inline toLinear :: fn(self) -> LinearSrgb {
+        a := self.rgba.w
+        if a <= 0.000001 {
+            return LinearSrgb.transparent()
+        }
+        inv := 1.0 / a
+        return .{ rgba = self.rgba * f32x4.new(inv, inv, inv, 1.0) }
+    }
+
+    /// Encodes to clamped 8-bit sRGB [`Rgba8`] using fast SIMD transfer.
+    @inline toRgba8 :: fn(self) -> Rgba8 = self.toLinear().toRgba8()
+
+    /// Packs directly to 16-bit half-float HDR [`Rgba16F`].
+    @inline toRgba16F :: fn(self) -> Rgba16F = Rgba16F.fromLinear(self.rgba)
+}
+
+// MARK: Typed Color Spaces (All 16-byte @repr(c) f32x4)
+
+/// Gamma-encoded sRGB color (`0..1` nominal, straight alpha).
+@repr(c)
+Srgb :: struct {
+    rgba: f32x4,
+}
+
+extend Srgb {
+    @inline new :: fn(r: f32, g: f32, b: f32, a: f32 = 1.0) -> Self = .{ rgba = [r, g, b, a] }
+
+    @inline fromU8 :: fn(r: u8, g: u8, b: u8, a: u8 = 255u8) -> Self = .{
+        rgba = f32x4.new(r.to(f32), g.to(f32), b.to(f32), a.to(f32)) * f32x4.splat(1.0 / 255.0),
+    }
+
+    @inline hex :: fn(rgb: u32, a: f32 = 1.0) -> Self {
+        r := ((rgb >> 16u32) & 0xFFu32).to(f32) * (1.0 / 255.0)
+        g := ((rgb >> 8u32) & 0xFFu32).to(f32) * (1.0 / 255.0)
+        b := (rgb & 0xFFu32).to(f32) * (1.0 / 255.0)
+        return .{ rgba = [r, g, b, a] }
+    }
+
+    @inline r :: fn(self) -> f32 = self.rgba.x
+    @inline g :: fn(self) -> f32 = self.rgba.y
+    @inline b :: fn(self) -> f32 = self.rgba.z
+    @inline a :: fn(self) -> f32 = self.rgba.w
+
+    @inline toLinear :: fn(self) -> LinearSrgb = .{ rgba = srgbToLinear4(self.rgba) }
+
+    @inline toRgba8 :: fn(self) -> Rgba8 {
+        c := self.rgba.clampLanes(f32x4.zero(), f32x4.one()) * f32x4.splat(255.0) + f32x4.splat(0.5)
+        return .{ r = c.x.to(u8), g = c.y.to(u8), b = c.z.to(u8), a = c.w.to(u8) }
+    }
+
+    toHsl :: fn(self) -> Hsl {
+        r := self.rgba.x
+        g := self.rgba.y
+        b := self.rgba.z
+        maxC := r.max(g).max(b)
+        minC := r.min(g).min(b)
+        l := (maxC + minC) * 0.5
+        d := maxC - minC
+        if d <= 0.000001 {
+            return Hsl.new(0.0, 0.0, l, self.rgba.w)
+        }
+        s := if l > 0.5 { d / (2.0 - maxC - minC) } else { d / (maxC + minC) }
+        h := if maxC == r {
+            ((g - b) / d) + (if g < b { 6.0 } else { 0.0 })
+        } else if maxC == g {
+            ((b - r) / d) + 2.0
+        } else {
+            ((r - g) / d) + 4.0
+        }
+        return Hsl.new(h * 60.0, s, l, self.rgba.w)
+    }
+
+    toHsv :: fn(self) -> Hsv {
+        r := self.rgba.x
+        g := self.rgba.y
+        b := self.rgba.z
+        maxC := r.max(g).max(b)
+        minC := r.min(g).min(b)
+        d := maxC - minC
+        s := if maxC <= 0.000001 { 0.0 } else { d / maxC }
+        if d <= 0.000001 {
+            return Hsv.new(0.0, s, maxC, self.rgba.w)
+        }
+        h := if maxC == r {
+            ((g - b) / d) + (if g < b { 6.0 } else { 0.0 })
+        } else if maxC == g {
+            ((b - r) / d) + 2.0
+        } else {
+            ((r - g) / d) + 4.0
+        }
+        return Hsv.new(h * 60.0, s, maxC, self.rgba.w)
+    }
+}
+
+/// Gamma-encoded Display P3 color (wide gamut, D65, sRGB transfer curve).
+@repr(c)
+DisplayP3 :: struct {
+    rgba: f32x4,
+}
+
+extend DisplayP3 {
+    @inline new :: fn(r: f32, g: f32, b: f32, a: f32 = 1.0) -> Self = .{ rgba = [r, g, b, a] }
+    @inline toLinearP3 :: fn(self) -> LinearP3 = .{ rgba = srgbToLinear4(self.rgba) }
+    @inline toLinearSrgb :: fn(self) -> LinearSrgb = self.toLinearP3().toLinearSrgb()
+}
+
+/// Linear-light Display P3 color.
+@repr(c)
+LinearP3 :: struct {
+    rgba: f32x4,
+}
+
+extend LinearP3 {
+    @inline new :: fn(r: f32, g: f32, b: f32, a: f32 = 1.0) -> Self = .{ rgba = [r, g, b, a] }
+    @inline toDisplayP3 :: fn(self) -> DisplayP3 = .{ rgba = linearToSrgb4(self.rgba) }
+    @inline toLinearSrgb :: fn(self) -> LinearSrgb {
+        rgb := matLinearP3ToLinearSrgb().apply(self.rgba.xyz)
+        return .{ rgba = f32x4.fromVec3(rgb, self.rgba.w) }
+    }
+}
+
+/// Perceptually uniform Oklab color (`L` in `0..1`, `a`/`b` chromaticity, `alpha` in `0..1`).
+@repr(c)
+Oklab :: struct {
+    laba: f32x4,
+}
+
+extend Oklab {
+    @inline new :: fn(
+        l: f32,
+        a: f32,
+        b: f32,
+        alpha: f32 = 1.0,
+    ) -> Self = .{ laba = [l, a, b, alpha] }
+    @inline l :: fn(self) -> f32 = self.laba.x
+    @inline a :: fn(self) -> f32 = self.laba.y
+    @inline b :: fn(self) -> f32 = self.laba.z
+    @inline alpha :: fn(self) -> f32 = self.laba.w
+
+    @inline lerp :: fn(
+        self,
+        other: Self,
+        t: f32,
+    ) -> Self = .{ laba = self.laba.lerp(other.laba, clamp01(t)) }
+
+    /// Converts from Oklab to extended [`LinearSrgb`] using SIMD cube-and-matrix arithmetic.
+    toLinearSrgb :: fn(self) -> LinearSrgb {
+        l := self.laba.x
+        a := self.laba.y
+        b := self.laba.z
+        lms_ := f32x4.new(
+            l + 0.3963377774 * a + 0.2158037573 * b,
+            l - 0.1055613458 * a - 0.0638541728 * b,
+            l - 0.0894841775 * a - 1.2914855480 * b,
+            0.0,
+        )
+        lms := lms_ * lms_ * lms_
+        r := 4.0767416621 * lms.x - 3.3077115913 * lms.y + 0.2309699292 * lms.z
+        g := -1.2684380046 * lms.x + 2.6097574011 * lms.y - 0.3413193965 * lms.z
+        bl := -0.0041960863 * lms.x - 0.7034186147 * lms.y + 1.7076147010 * lms.z
+        return .{ rgba = [r, g, bl, self.laba.w] }
+    }
+
+    toOklch :: fn(self) -> Oklch {
+        a := self.laba.y
+        b := self.laba.z
+        c := (a * a + b * b).sqrt()
+        hDeg := b.atan2(a).toDegrees()
+        if hDeg < 0.0 { hDeg += 360.0 }
+        return Oklch.new(self.laba.x, c, hDeg, self.laba.w)
+    }
+}
+
+/// Cylindrical Oklab (`L` lightness `0..1`, `C` chroma `>= 0`, `h` hue in degrees `0..360`, `alpha`).
+@repr(c)
+Oklch :: struct {
+    lcha: f32x4,
+}
+
+extend Oklch {
+    @inline new :: fn(
+        l: f32,
+        c: f32,
+        hDeg: f32,
+        alpha: f32 = 1.0,
+    ) -> Self = .{ lcha = [l, c, hDeg, alpha] }
+    @inline l :: fn(self) -> f32 = self.lcha.x
+    @inline c :: fn(self) -> f32 = self.lcha.y
+    @inline h :: fn(self) -> f32 = self.lcha.z
+    @inline alpha :: fn(self) -> f32 = self.lcha.w
+
+    /// Shortest-arc hue interpolation in Oklch.
+    lerp :: fn(self, other: Self, t: f32) -> Self {
+        u := clamp01(t)
+        dh := other.lcha.z - self.lcha.z
+        if dh > 180.0 { dh -= 360.0 }
+        if dh < -180.0 { dh += 360.0 }
+        h := self.lcha.z + dh * u
+        if h < 0.0 { h += 360.0 }
+        if h >= 360.0 { h -= 360.0 }
+        return .{
+            lcha = [
+                self.lcha.x + (other.lcha.x - self.lcha.x) * u,
+                self.lcha.y + (other.lcha.y - self.lcha.y) * u,
+                h,
+                self.lcha.w + (other.lcha.w - self.lcha.w) * u,
+            ],
+        }
+    }
+
+    toOklab :: fn(self) -> Oklab {
+        rad := self.lcha.z.toRadians()
+        return Oklab.new(self.lcha.x, self.lcha.y * rad.cos(), self.lcha.y * rad.sin(), self.lcha.w)
+    }
+
+    toLinearSrgb :: fn(self) -> LinearSrgb = self.toOklab().toLinearSrgb()
+}
+
+/// Cylindrical HSL (`h` degrees `0..360`, `s` `0..1`, `l` `0..1`, `a` `0..1`).
+@repr(c)
+Hsl :: struct {
+    hsla: f32x4,
+}
+
+@private(file)
+hueToRgb :: fn(p: f32, q: f32, tIn: f32) -> f32 {
+    t := tIn
+    if t < 0.0 { t += 1.0 }
+    if t > 1.0 { t -= 1.0 }
+    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+    if t < 0.5 { return q }
+    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+    return p
+}
+
+extend Hsl {
+    @inline new :: fn(hDeg: f32, s: f32, l: f32, a: f32 = 1.0) -> Self = .{ hsla = [hDeg, s, l, a] }
+    @inline h :: fn(self) -> f32 = self.hsla.x
+    @inline s :: fn(self) -> f32 = self.hsla.y
+    @inline l :: fn(self) -> f32 = self.hsla.z
+    @inline a :: fn(self) -> f32 = self.hsla.w
+
+    toSrgb :: fn(self) -> Srgb {
+        h := ((self.hsla.x % 360.0) + 360.0) % 360.0 / 360.0
+        s := clamp01(self.hsla.y)
+        l := clamp01(self.hsla.z)
+        if s <= 0.000001 {
+            return Srgb.new(l, l, l, self.hsla.w)
+        }
+        q := if l < 0.5 { l * (1.0 + s) } else { l + s - l * s }
+        p := 2.0 * l - q
+        return Srgb.new(
+            hueToRgb(p, q, h + 1.0 / 3.0),
+            hueToRgb(p, q, h),
+            hueToRgb(p, q, h - 1.0 / 3.0),
+            self.hsla.w,
+        )
+    }
+
+    @inline toLinearSrgb :: fn(self) -> LinearSrgb = self.toSrgb().toLinear()
+}
+
+/// Cylindrical HSV (`h` degrees `0..360`, `s` `0..1`, `v` `0..1`, `a` `0..1`).
+@repr(c)
+Hsv :: struct {
+    hsva: f32x4,
+}
+
+extend Hsv {
+    @inline new :: fn(hDeg: f32, s: f32, v: f32, a: f32 = 1.0) -> Self = .{ hsva = [hDeg, s, v, a] }
+    @inline h :: fn(self) -> f32 = self.hsva.x
+    @inline s :: fn(self) -> f32 = self.hsva.y
+    @inline v :: fn(self) -> f32 = self.hsva.z
+    @inline a :: fn(self) -> f32 = self.hsva.w
+
+    toSrgb :: fn(self) -> Srgb {
+        h := ((self.hsva.x % 360.0) + 360.0) % 360.0
+        s := clamp01(self.hsva.y)
+        v := clamp01(self.hsva.z)
+        c := v * s
+        sector := h / 60.0
+        x := c * (1.0 - ((sector % 2.0) - 1.0).abs())
+        m := v - c
+        rgb := if sector < 1.0 {
+            f32x3.new(c, x, 0.0)
+        } else if sector < 2.0 {
+            f32x3.new(x, c, 0.0)
+        } else if sector < 3.0 {
+            f32x3.new(0.0, c, x)
+        } else if sector < 4.0 {
+            f32x3.new(0.0, x, c)
+        } else if sector < 5.0 {
+            f32x3.new(x, 0.0, c)
+        } else {
+            f32x3.new(c, 0.0, x)
+        }
+        return Srgb.new(rgb.x + m, rgb.y + m, rgb.z + m, self.hsva.w)
+    }
+
+    @inline toLinearSrgb :: fn(self) -> LinearSrgb = self.toSrgb().toLinear()
+}
+
+// MARK: Canonical Working Color (Extended LinearSrgb)
+
+/// Extended-range linear sRGB color (`f32x4`, straight alpha).
+///
+/// This is the canonical working [`Color`] type: 16 bytes, GPU-ready, supports HDR (`> 1.0`)
+/// and wide-gamut Display P3 without clipping, and converts cleanly to/from all supported color spaces.
+@repr(c)
+LinearSrgb :: struct {
+    rgba: f32x4,
+}
+
+Color :: LinearSrgb
+
+extend LinearSrgb {
+    /// Constructs directly in extended linear sRGB (supports HDR values `> 1.0`).
+    @inline linear :: fn(r: f32, g: f32, b: f32, a: f32 = 1.0) -> Self = .{ rgba = [r, g, b, a] }
+
+    /// Constructs from gamma-encoded sRGB channels (`0..1`).
+    @inline srgb :: fn(
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32 = 1.0,
+    ) -> Self = Srgb.new(r, g, b, a).toLinear()
+
+    /// Alias for `srgb` so `Color.new(r, g, b, a)` behaves intuitively for UI/CSS authors.
+    @inline new :: fn(r: f32, g: f32, b: f32, a: f32 = 1.0) -> Self = Self.srgb(r, g, b, a)
+
+    /// Constructs from 8-bit sRGB channels (`0..=255`).
+    @inline fromU8 :: fn(
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8 = 255u8,
+    ) -> Self = Srgb.fromU8(r, g, b, a).toLinear()
+
+    /// Constructs from a `0xRRGGBB` sRGB hex literal with optional alpha (`0..=1`).
+    @inline hex :: fn(rgb: u32, a: f32 = 1.0) -> Self = Srgb.hex(rgb, a).toLinear()
+
+    /// Constructs from Display P3 (`0..1` wide gamut).
+    @inline p3 :: fn(
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32 = 1.0,
+    ) -> Self = DisplayP3.new(r, g, b, a).toLinearSrgb()
+
+    /// Constructs from perceptual Oklab.
+    @inline oklab :: fn(
+        l: f32,
+        a: f32,
+        b: f32,
+        alpha: f32 = 1.0,
+    ) -> Self = Oklab.new(l, a, b, alpha).toLinearSrgb()
+
+    /// Constructs from perceptual Oklch (`hDeg` in `0..360`).
+    @inline oklch :: fn(
+        l: f32,
+        c: f32,
+        hDeg: f32,
+        alpha: f32 = 1.0,
+    ) -> Self = Oklch.new(l, c, hDeg, alpha).toLinearSrgb()
+
+    /// Constructs from HSL (`hDeg` in `0..360`).
+    @inline hsl :: fn(
+        hDeg: f32,
+        s: f32,
+        l: f32,
+        a: f32 = 1.0,
+    ) -> Self = Hsl.new(hDeg, s, l, a).toLinearSrgb()
+
+    /// Constructs from HSV (`hDeg` in `0..360`).
+    @inline hsv :: fn(
+        hDeg: f32,
+        s: f32,
+        v: f32,
+        a: f32 = 1.0,
+    ) -> Self = Hsv.new(hDeg, s, v, a).toLinearSrgb()
+
+    @inline transparent :: fn() -> Self = Self.linear(0.0, 0.0, 0.0, 0.0)
+    @inline black :: fn() -> Self = Self.linear(0.0, 0.0, 0.0, 1.0)
+    @inline white :: fn() -> Self = Self.linear(1.0, 1.0, 1.0, 1.0)
+
+    @inline r :: fn(self) -> f32 = self.rgba.x
+    @inline g :: fn(self) -> f32 = self.rgba.y
+    @inline b :: fn(self) -> f32 = self.rgba.z
+    @inline a :: fn(self) -> f32 = self.rgba.w
+
+    /// Returns a copy with alpha replaced by [`alpha`].
+    @inline withAlpha :: fn(self, alpha: f32) -> Self = .{
+        rgba = [self.rgba.x, self.rgba.y, self.rgba.z, clamp01(alpha)],
+    }
+
+    /// Returns a copy with alpha scaled by [`factor`].
+    @inline mulAlpha :: fn(self, factor: f32) -> Self = self.withAlpha(self.rgba.w * factor)
+
+    /// Scales linear RGB brightness (useful for HDR emissive values `> 1.0`).
+    @inline scaleExposure :: fn(self, gain: f32) -> Self = .{
+        rgba = f32x4.new(self.rgba.x * gain, self.rgba.y * gain, self.rgba.z * gain, self.rgba.w),
+    }
+
+    /// Linear interpolation in linear sRGB.
+    @inline lerp :: fn(self, other: Self, t: f32) -> Self = .{
+        rgba = self.rgba.lerp(other.rgba, clamp01(t)),
+    }
+
+    /// Interpolates between `self` and [`other`] in the requested [`ColorSpace`].
+    lerpIn :: fn(self, other: Self, t: f32, space: ColorSpace) -> Self {
+        u := clamp01(t)
+        return match space {
+            .linearSrgb => self.lerp(other, u),
+            .srgb => Srgb.{ rgba = self.toSrgb().rgba.lerp(other.toSrgb().rgba, u) }.toLinear(),
+            .linearP3 => LinearP3.{
+                rgba = self.toLinearP3().rgba.lerp(other.toLinearP3().rgba, u)
+            }.toLinearSrgb(),
+            .displayP3 => DisplayP3.{
+                rgba = self.toP3().rgba.lerp(other.toP3().rgba, u)
+            }.toLinearSrgb(),
+            .oklab => self.toOklab().lerp(other.toOklab(), u).toLinearSrgb(),
+            .oklch => self.toOklch().lerp(other.toOklch(), u).toLinearSrgb(),
+            .hsl => {
+                a := self.toHsl()
+                b := other.toHsl()
+                return Hsl.{ hsla = a.hsla.lerp(b.hsla, u) }.toLinearSrgb()
+            },
+            .hsv => {
+                a := self.toHsv()
+                b := other.toHsv()
+                return Hsv.{ hsva = a.hsva.lerp(b.hsva, u) }.toLinearSrgb()
+            },
+        }
+    }
+
+    // --- Conversions ---
+
+    @inline toSrgb :: fn(self) -> Srgb = .{ rgba = linearToSrgb4(self.rgba) }
+
+    @inline toLinearP3 :: fn(self) -> LinearP3 {
+        rgb := matLinearSrgbToLinearP3().apply(self.rgba.xyz)
+        return .{ rgba = f32x4.fromVec3(rgb, self.rgba.w) }
+    }
+
+    @inline toP3 :: fn(self) -> DisplayP3 = self.toLinearP3().toDisplayP3()
+
+    /// Converts from extended linear sRGB to perceptual [`Oklab`] using 4-wide SIMD cube root.
+    toOklab :: fn(self) -> Oklab {
+        r := self.rgba.x
+        g := self.rgba.y
+        b := self.rgba.z
+        lms := fastCbrt4(f32x4.new(
+            0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b,
+            0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b,
+            0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b,
+            0.0,
+        ))
+        return Oklab.new(
+            0.2104542553 * lms.x + 0.7936177850 * lms.y - 0.0040720468 * lms.z,
+            1.9779984951 * lms.x - 2.4285922050 * lms.y + 0.4505937099 * lms.z,
+            0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z,
+            self.rgba.w,
+        )
+    }
+
+    @inline toOklch :: fn(self) -> Oklch = self.toOklab().toOklch()
+    @inline toHsl :: fn(self) -> Hsl = self.toSrgb().toHsl()
+    @inline toHsv :: fn(self) -> Hsv = self.toSrgb().toHsv()
+
+    /// Premultiplied linear RGBA (`(r*a, g*a, b*a, a)`), ready for GPU/SIMD blending.
+    @inline toPremul :: fn(self) -> PremulRgba {
+        a := self.rgba.w
+        return .{ rgba = self.rgba * f32x4.new(a, a, a, 1.0) }
+    }
+
+    /// Convenience alias returning raw premultiplied `f32x4` for vertex attributes.
+    @inline premultiply :: fn(self) -> f32x4 = self.toPremul().rgba
+
+    /// Encodes to clamped 8-bit sRGB [`Rgba8`].
+    @inline toRgba8 :: fn(self) -> Rgba8 = self.toSrgb().toRgba8()
+
+    /// Encodes to clamped 8-bit sRGB [`Bgra8`].
+    @inline toBgra8 :: fn(self) -> Bgra8 = self.toRgba8().toBgra8()
+
+    /// Packs directly to 16-bit half-float HDR [`Rgba16F`] without clamping.
+    @inline toRgba16F :: fn(self) -> Rgba16F = Rgba16F.fromLinear(self.rgba)
+}
+
+// MARK: Paint, Stroke, CornerRadius, Shadow, BlendMode
+
+/// Two-stop linear gradient with configurable interpolation color space (defaults to `.oklab`).
+LinearGradient :: struct {
+    start: f32x2,
+    end: f32x2,
+    from: Color,
+    to: Color,
+    interpolation: ColorSpace,
+}
+
+extend LinearGradient {
+    @inline new :: fn(
+        start: f32x2,
+        end: f32x2,
+        from: Color,
+        to: Color,
+        interpolation: ColorSpace = .oklab,
+    ) -> Self = .{
+        start = start,
+        end = end,
+        from = from,
+        to = to,
+        interpolation = interpolation,
+    }
+
+    /// Evaluates the gradient color at point [`p`] in its configured `interpolation` color space.
+    sample :: fn(self, p: f32x2) -> Color {
+        d := self.end - self.start
+        lenSq := d.lengthSquared()
+        if lenSq <= 0.000001 {
+            return self.from
+        }
+        t := (p - self.start).dot(d) / lenSq
+        return self.from.lerpIn(self.to, t, self.interpolation)
+    }
+}
+
+/// How a shape or path is filled or stroked.
+Paint :: enum {
+    solid(Color),
+    linearGradient(LinearGradient),
+}
+
+extend Paint {
+    @inline color :: fn(c: Color) -> Self = .solid(c)
+
+    /// Evaluates paint color at point [`p`], modulated by [`opacity`].
+    sample :: fn(self, p: f32x2, opacity: f32 = 1.0) -> Color = match self {
+        .solid(c) => c.mulAlpha(opacity),
+        .linearGradient(g) => g.sample(p).mulAlpha(opacity),
+    }
+}
+
+/// Per-corner border radii (`topLeft`, `topRight`, `bottomRight`, `bottomLeft`).
+CornerRadius :: struct {
+    tl: f32,
+    tr: f32,
+    br: f32,
+    bl: f32,
+}
+
+extend CornerRadius {
+    @inline zero :: fn() -> Self = .{ tl = 0.0, tr = 0.0, br = 0.0, bl = 0.0 }
+    @inline all :: fn(r: f32) -> Self = .{ tl = r, tr = r, br = r, bl = r }
+    @inline top :: fn(r: f32) -> Self = .{ tl = r, tr = r, br = 0.0, bl = 0.0 }
+    @inline bottom :: fn(r: f32) -> Self = .{ tl = 0.0, tr = 0.0, br = r, bl = r }
+    @inline isZero :: fn(self) -> bool = self.tl <= 0.0 && self.tr <= 0.0 && self.br <= 0.0 && self.bl <= 0.0
+    @inline maxRadius :: fn(self) -> f32 = self.tl.max(self.tr).max(self.br.max(self.bl))
+}
+
+/// Stroke end-cap geometry.
+LineCap :: enum {
+    butt,
+    round,
+    square,
+}
+
+/// Stroke corner-join geometry.
+LineJoin :: enum {
+    miter,
+    round,
+    bevel,
+}
+
+/// Stroke configuration for outlines and vector paths.
+Stroke :: struct {
+    width: f32,
+    cap: LineCap,
+    join: LineJoin,
+    miterLimit: f32,
+}
+
+extend Stroke {
+    @inline new :: fn(width: f32) -> Self = .{
+        width = width,
+        cap = .butt,
+        join = .miter,
+        miterLimit = 4.0,
+    }
+}
+
+/// Drop shadow parameters for UI surfaces and cards.
+Shadow :: struct {
+    offset: f32x2,
+    blur: f32,
+    spread: f32,
+    color: Color,
+}
+
+/// Porter-Duff / compositing blend mode.
+BlendMode :: enum {
+    srcOver,
+    copy,
+    multiply,
+    screen,
+}
+
+// MARK: Tests
+
+#[test]
+`color spaces fast simd roundtrips and hdr f16` :: fn() {
+    // sRGB <-> LinearSrgb fast SIMD roundtrip within 1 LSB of 8-bit.
+    c := Color.hex(0x3B82F6)
+    px := c.toRgba8()
+    assert((px.r.to(i32) - 0x3B).abs() <= 1)
+    assert((px.g.to(i32) - 0x82).abs() <= 1)
+    assert((px.b.to(i32) - 0xF6).abs() <= 1)
+    assert(px.a == 255u8)
+
+    // Display P3 wide-gamut pure red extends past sRGB (r > 1.0, g < 0.0 in LinearSrgb).
+    p3Red := Color.p3(1.0, 0.0, 0.0)
+    assert(p3Red.r() > 1.0 && p3Red.g() < 0.0)
+    p3Back := p3Red.toP3()
+    assert((p3Back.rgba.x - 1.0).abs() < 0.01 && p3Back.rgba.y.abs() < 0.02)
+
+    // Oklab / Oklch roundtrip.
+    ok := c.toOklch().toLinearSrgb().toRgba8()
+    assert((ok.r.to(i32) - 0x3B).abs() <= 2)
+    assert((ok.g.to(i32) - 0x82).abs() <= 2)
+    assert((ok.b.to(i32) - 0xF6).abs() <= 2)
+
+    // HSL & HSV constructors.
+    hslRed := Color.hsl(0.0, 1.0, 0.5).toRgba8()
+    hsvGreen := Color.hsv(120.0, 1.0, 1.0).toRgba8()
+    assert(hslRed.r == 255u8 && hslRed.g == 0u8 && hslRed.b == 0u8)
+    assert(hsvGreen.r == 0u8 && hsvGreen.g == 255u8 && hsvGreen.b == 0u8)
+
+    // HDR Rgba16F preserves values > 1.0 (macOS EDR / HDR).
+    hdr := Color.linear(2.5, 1.25, 0.5, 1.0)
+    packed := hdr.toRgba16F()
+    unpacked := packed.toLinear()
+    assert((unpacked.x - 2.5).abs() < 0.01 && (unpacked.y - 1.25).abs() < 0.01)
+
+    // Premultiplied linear SIMD blendOver.
+    dst := Color.black().toPremul()
+    src := Color.white().withAlpha(0.5).toPremul()
+    out := dst.blendOver(src)
+    assert((out.rgba.x - 0.5).abs() < 0.001 && (out.rgba.w - 1.0).abs() < 0.001)
+}

@@ -1665,6 +1665,73 @@ impl Session {
         let emitter = Emitter::with_registry(&self.consumer, &converter, self.codes.clone());
         build(&emitter).emit().expect("emits");
     }
+
+    /// Returns the declared 0-based variant index of `variant_name` on enum `enum_entity`.
+    ///
+    /// Uses `Header::Enum` when already built; otherwise inspects the enum's CST variant
+    /// declarations directly so callers never hardcode variant indices for any enum.
+    pub fn enum_variant_index(
+        &self,
+        enum_entity: EntityId,
+        variant_name: dark_lang_common::value_store::IdentifierId,
+    ) -> Option<u32> {
+        if let Some(crate::types::header::Header::Enum(eh)) = self.entities.header(enum_entity) {
+            return eh
+                .variants
+                .iter()
+                .position(|v| v.name == variant_name)
+                .map(|i| i as u32);
+        }
+        if !enum_entity.is_valid() {
+            return None;
+        }
+        let ent = self.entities.get(enum_entity);
+        let tree = self.sources.tree(ent.file);
+        let tokens = self.sources.lexed(ent.file);
+        let mut idx = 0u32;
+        let mut stack: smallvec::SmallVec<[crate::syntax::NodeId; 16]> = smallvec::smallvec![ent.node];
+        while let Some(node) = stack.pop() {
+            if tree.kind(node) == crate::syntax::NodeKind::Variant {
+                if let Some(tok) = tree.token(tree.child(node, 1))
+                    && tokens.get_identifier(tok) == variant_name
+                {
+                    return Some(idx);
+                }
+                idx += 1;
+            } else {
+                let kids: smallvec::SmallVec<[crate::syntax::NodeId; 8]> = tree.nodes(node).collect();
+                for &k in kids.iter().rev() {
+                    stack.push(k);
+                }
+            }
+        }
+        None
+    }
+
+    /// Constructs a unit `CtValue::Variant` for `variant_name` on `enum_entity`.
+    pub fn ct_enum_unit(
+        &self,
+        enum_entity: EntityId,
+        variant_name: dark_lang_common::value_store::IdentifierId,
+    ) -> crate::comptime::value::CtValue {
+        let index = self.enum_variant_index(enum_entity, variant_name).unwrap_or(0);
+        crate::comptime::value::CtValue::Variant { ty: enum_entity, index }
+    }
+
+    /// Constructs a payload `CtValue::VariantOf` for `variant_name` on `enum_entity`.
+    pub fn ct_enum_payload(
+        &self,
+        enum_entity: EntityId,
+        variant_name: dark_lang_common::value_store::IdentifierId,
+        payload: impl Into<Arc<[crate::comptime::value::CtValue]>>,
+    ) -> crate::comptime::value::CtValue {
+        let index = self.enum_variant_index(enum_entity, variant_name).unwrap_or(0);
+        crate::comptime::value::CtValue::VariantOf {
+            ty: enum_entity,
+            index,
+            payload: payload.into(),
+        }
+    }
 }
 
 pub struct Frontend {

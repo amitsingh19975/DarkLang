@@ -1,0 +1,261 @@
+//! 2D vector [`Path`] with curve flattening for both vector and triangle-mesh backends.
+//!
+//! Storing verbs (`u8` enum) and points (`f32x2`) in two flat arrays keeps paths cache-friendly,
+//! easy to record into a display list, and cheap to flatten/tessellate.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Affine2, Rect }
+use std.core.geom.vec
+use std.core.test.{ test }
+use.syntax std.core.syntax
+
+/// Drawing command verb stored in [`Path.verbs`].
+PathVerb :: enum {
+    moveTo,
+    lineTo,
+    quadTo,
+    cubicTo,
+    close,
+}
+
+/// Flat vector path storing [`PathVerb`] commands and `f32x2` control points in parallel arrays.
+Path :: struct {
+    verbs: Vec(PathVerb),
+    points: Vec(f32x2),
+}
+
+extend Path {
+    /// Creates an empty path.
+    @inline new :: fn() -> Self = .{
+        verbs = .new(),
+        points = .new(),
+    }
+
+    /// Removes all verbs and points while retaining allocated capacity.
+    @inline clear :: fn(inout self) {
+        self.verbs.clear()
+        self.points.clear()
+    }
+
+    /// Returns `true` if the path contains no verbs.
+    @inline isEmpty :: fn(in self) -> bool = self.verbs.isEmpty()
+
+    /// Starts a new subpath at [`p`].
+    @inline moveTo :: fn(inout self, p: f32x2) {
+        self.verbs.push(.moveTo)
+        self.points.push(p)
+    }
+
+    /// Appends a straight line segment to [`p`].
+    @inline lineTo :: fn(inout self, p: f32x2) {
+        self.verbs.push(.lineTo)
+        self.points.push(p)
+    }
+
+    /// Appends a quadratic Bezier curve with control point [`ctrl`] and endpoint [`to`].
+    @inline quadTo :: fn(inout self, ctrl: f32x2, to: f32x2) {
+        self.verbs.push(.quadTo)
+        self.points.push(ctrl)
+        self.points.push(to)
+    }
+
+    /// Appends a cubic Bezier curve with control points [`c1`], [`c2`] and endpoint [`to`].
+    @inline cubicTo :: fn(inout self, c1: f32x2, c2: f32x2, to: f32x2) {
+        self.verbs.push(.cubicTo)
+        self.points.push(c1)
+        self.points.push(c2)
+        self.points.push(to)
+    }
+
+    /// Closes the current subpath back to its starting point.
+    @inline close :: fn(inout self) {
+        self.verbs.push(.close)
+    }
+
+    /// Appends an axis-aligned rectangle subpath.
+    addRect :: fn(inout self, r: Rect) {
+        self.verbs.reserve(5usize)
+        self.points.reserve(4usize)
+        self.moveTo(f32x2.new(r.x, r.y))
+        self.lineTo(f32x2.new(r.maxX(), r.y))
+        self.lineTo(f32x2.new(r.maxX(), r.maxY()))
+        self.lineTo(f32x2.new(r.x, r.maxY()))
+        self.close()
+    }
+
+    /// Appends a circle approximated with 4 cubic Bezier quadrants (kappa ≈ 0.55228475).
+    addCircle :: fn(inout self, center: f32x2, radius: f32) {
+        self.verbs.reserve(6usize)
+        self.points.reserve(13usize)
+        k := 0.55228475f32 * radius
+        cx := center.x
+        cy := center.y
+        self.moveTo(f32x2.new(cx + radius, cy))
+        self.cubicTo(
+            f32x2.new(cx + radius, cy + k),
+            f32x2.new(cx + k, cy + radius),
+            f32x2.new(cx, cy + radius),
+        )
+        self.cubicTo(
+            f32x2.new(cx - k, cy + radius),
+            f32x2.new(cx - radius, cy + k),
+            f32x2.new(cx - radius, cy),
+        )
+        self.cubicTo(
+            f32x2.new(cx - radius, cy - k),
+            f32x2.new(cx - k, cy - radius),
+            f32x2.new(cx, cy - radius),
+        )
+        self.cubicTo(
+            f32x2.new(cx + k, cy - radius),
+            f32x2.new(cx + radius, cy - k),
+            f32x2.new(cx + radius, cy),
+        )
+        self.close()
+    }
+
+    /// Computes a conservative bounding box over all control points.
+    controlBounds :: fn(in self) -> Rect {
+        n := self.points.len()
+        if n == 0usize {
+            return Rect.zero()
+        }
+        lo := unsafe { self.points.getUnchecked(0usize) }
+        hi := lo
+        for i in 1usize..n {
+            p := unsafe { self.points.getUnchecked(i) }
+            lo = lo.min(p)
+            hi = hi.max(p)
+        }
+        return Rect.fromPoints(lo, hi)
+    }
+
+    /// Flattens curves into line segments, emitting subpaths into [`outPoints`] and [`outContours`].
+    flatten :: fn(
+        in self,
+        /// Affine transform applied to every control point prior to flattening.
+        transform: Affine2,
+        /// Minimum number of line segments per curve verb (clamped to `>= 2`).
+        subdivisions: usize,
+        /// Destination flat point buffer appended with flattened polyline vertices.
+        outPoints: inout Vec(f32x2),
+        /// Destination contour descriptors referencing slices of [`outPoints`].
+        outContours: inout Vec(ContourRange),
+    ) {
+        steps := if subdivisions < 2 { 2 } else { subdivisions }
+        invSteps := 1.0 / steps.to(f32)
+        isId := transform.isIdentity()
+        ptIdx := 0usize
+        cur: f32x2 = 0
+        contourStart := outPoints.len()
+        inContour := false
+
+        for verb in self.verbs {
+            match verb {
+                .moveTo => {
+                    if inContour && outPoints.len() > contourStart {
+                        outContours.push(.{
+                            start = contourStart,
+                            len = outPoints.len() - contourStart,
+                            closed = false
+                        })
+                    }
+
+                    raw := self.points[ptIdx]
+                    p := if isId { raw } else { transform.apply(raw) }
+                    ptIdx += 1
+                    contourStart = outPoints.len()
+                    outPoints.push(p)
+                    cur = p
+                    inContour = true
+                }
+                .lineTo => {
+                    raw := self.points[ptIdx]
+                    p := if isId { raw } else { transform.apply(raw) }
+                    ptIdx += 1
+                    outPoints.push(p)
+                    cur = p
+                }
+                .quadTo => {
+                    cRaw := self.points[ptIdx]
+                    toRaw := self.points[ptIdx + 1usize]
+                    c := if isId { cRaw } else { transform.apply(cRaw) }
+                    to := if isId { toRaw } else { transform.apply(toRaw) }
+                    ptIdx += 2
+                    outPoints.reserve(steps)
+
+                    for s in 1..=steps {
+                        t := s.to(f32) * invSteps
+                        u := 1.0 - t
+                        p := cur * (u * u) + c * (2.0 * u * t) + to * (t * t)
+                        outPoints.push(p)
+                    }
+                    cur = to
+                }
+                .cubicTo => {
+                    c1Raw := self.points[ptIdx]
+                    c2Raw := self.points[ptIdx + 1usize]
+                    toRaw := self.points[ptIdx + 2usize]
+                    c1 := if isId { c1Raw } else { transform.apply(c1Raw) }
+                    c2 := if isId { c2Raw } else { transform.apply(c2Raw) }
+                    to := if isId { toRaw } else { transform.apply(toRaw) }
+                    ptIdx += 3
+                    outPoints.reserve(steps)
+                    for s in 1..=steps {
+                        t := s.to(f32) * invSteps
+                        u := 1.0 - t
+                        uu := u * u
+                        tt := t * t
+                        p := cur * (uu * u) + c1 * (3.0 * uu * t) + c2 * (3.0 * u * tt) + to * (tt * t)
+                        outPoints.push(p)
+                    }
+                    cur = to
+                }
+                .close => {
+                    if inContour && outPoints.len() > contourStart {
+                        outContours.push(.{
+                            start = contourStart,
+                            len = outPoints.len() - contourStart,
+                            closed = true
+                        })
+                    }
+                    inContour = false
+                }
+            }
+        }
+
+        if inContour && outPoints.len() > contourStart {
+            outContours.push(.{
+                start = contourStart,
+                len = outPoints.len() - contourStart,
+                closed = false
+            })
+        }
+    }
+}
+
+/// Slice range of a flattened polyline contour inside a flat `Vec(f32x2)`.
+ContourRange :: struct {
+    start: usize,
+    len: usize,
+    closed: bool,
+}
+
+// MARK: Tests
+
+#[test]
+`path rect and circle flattening` :: fn() {
+    p := Path.new()
+    p.addCircle(f32x2.new(50.0, 50.0), 20.0)
+    b := p.controlBounds()
+    assert(b.x == 30.0 && b.y == 30.0 && b.w == 40.0 && b.h == 40.0)
+
+    pts := Vec(f32x2).new()
+    contours := Vec(ContourRange).new()
+    p.flatten(Affine2.identity(), 4usize, &pts, &contours)
+    assert(contours.len() == 1usize)
+    assert(contours[0].closed)
+    assert(contours[0].len == 17usize) // 1 moveTo + 4 cubics * 4 steps
+}

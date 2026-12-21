@@ -28,10 +28,10 @@ use.syntax .syntax
 /// ```
 @compiler(Option)
 Option :: enum($T: type) {
-    /// No value present.
-    none,
     /// A present value of type `T`.
     some(T),
+    /// No value present.
+    none,
 }
 
 extend Option($T) {

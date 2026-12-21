@@ -178,7 +178,7 @@ pub(crate) fn member_method(
         let Some(option) = f.s.well_known.option else { return Err(Stop::Failed) };
         return Ok(match method {
             "doc" => Some(CtValue::Bytes(std::sync::Arc::from(&b""[..]))),
-            "tag" | "defaultValue" => Some(CtValue::Variant { ty: option, index: 0 }),
+            "tag" | "defaultValue" => Some(f.s.ct_enum_unit(option, f.s.common.none)),
             _ => None,
         });
     };
@@ -236,8 +236,8 @@ pub(crate) fn member_method(
     };
     let env = Env::new(owner.file);
     let Some(option) = f.s.well_known.option else { return Err(Stop::Failed) };
-    let some = |value: CtValue| CtValue::VariantOf { ty: option, index: 1, payload: std::sync::Arc::from([value]) };
-    let none = CtValue::Variant { ty: option, index: 0 };
+    let some = |value: CtValue| f.s.ct_enum_payload(option, f.s.common.some, [value]);
+    let none = f.s.ct_enum_unit(option, f.s.common.none);
     let result = match (method, args) {
         ("doc", []) => {
             let text = crate::doc::extract::extract_node_doc(f.tokens(owner.file), tree, &f.s.common, None, field)
@@ -302,7 +302,7 @@ fn value_of(f: &mut Folder<'_>, env: &Env, written: NodeId, ty: TypeId) -> Resul
         CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. } if ty == option => value,
         // `.none` and `.some(x)` written by name
         CtValue::Member(_) => value,
-        other => CtValue::VariantOf { ty: option, index: 1, payload: std::sync::Arc::from([other]) },
+        other => f.s.ct_enum_payload(option, f.s.common.some, [other]),
     })
 }
 
@@ -325,7 +325,7 @@ pub(crate) fn completed(f: &mut Folder<'_>, value: CtValue, ty: TypeId, depth: u
             }
             other => {
                 let other = completed(f, other, *inner, depth + 1)?;
-                CtValue::VariantOf { ty: entity, index: 1, payload: std::sync::Arc::from([other]) }
+                f.s.ct_enum_payload(entity, f.s.common.some, [other])
             }
         });
     }

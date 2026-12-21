@@ -1,0 +1,506 @@
+//! Standalone flat-tree Flexbox + Absolute layout engine.
+//!
+//! Decoupled from widgets and rendering: operates on integer [`NodeId`] handles stored in a flat `Vec`,
+//! takes a [`Measurer`] trait for intrinsic leaf sizing (e.g. wrapped text or images), and outputs
+//! [`LayoutResult`] (`rect`, `contentRect`) per node.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.cmp.{ PartialEq }
+use std.core.geom.{ Insets, Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+
+// MARK: Handle & Style Types
+
+/// Index handle for a node in a [`LayoutTree`].
+@repr(transparent)
+NodeId :: struct {
+    raw: u32,
+}
+
+extend NodeId {
+    @inline index :: fn(self) -> usize = self.raw.to(usize)
+}
+
+/// Dimension sizing rule.
+Length :: enum {
+    auto,
+    px(f32),
+    percent(f32), // 0.0..=1.0
+}
+
+extend Length {
+    @inline resolve :: fn(self, basis: f32) -> Option(f32) = match self {
+        .auto => .none,
+        .px(v) => .some(v),
+        .percent(p) => .some(basis * p),
+    }
+}
+
+/// Main-axis child flow direction.
+FlexDirection :: enum {
+    row,
+    column,
+}
+
+/// Cross-axis alignment for children within a flex container.
+Align :: enum {
+    start,
+    center,
+    end,
+    stretch,
+}
+
+/// Main-axis distribution of free space between flex children.
+Justify :: enum {
+    start,
+    center,
+    end,
+    spaceBetween,
+    spaceAround,
+}
+
+/// Positioning scheme for a layout node.
+PositionMode :: enum {
+    relative,
+    absolute,
+}
+
+/// Layout properties for a single node.
+LayoutStyle :: struct {
+    direction: FlexDirection = .column,
+    alignItems: Align = .stretch,
+    justifyContent: Justify = .start,
+    position: PositionMode = .relative,
+
+    width: Length = .auto,
+    height: Length = .auto,
+    minWidth: f32 = 0,
+    minHeight: f32 = 0,
+    maxWidth: f32 = 0, // <= 0 means unbounded
+    maxHeight: f32 = 0, // <= 0 means unbounded
+
+    padding: Insets = .zero(),
+    margin: Insets = .zero(),
+    inset: Insets = .zero(), // used when `position == .absolute`
+    gap: f32 = 0,
+
+    flexGrow: f32 = 0,
+    flexShrink: f32 = 1.0,
+}
+
+extend LayoutStyle {
+    /// Returns the default column flex style (`auto` width/height, `stretch`, `flexShrink = 1`).
+    @inline default :: fn() -> Self = .{}
+
+    /// Returns a horizontal flex row style with optional [`gap`] and [`padding`].
+    @inline row :: fn(gap: f32 = 0.0, padding: Insets = .zero()) -> Self {
+        s := Self.default()
+        s.direction = .row
+        s.gap = gap
+        s.padding = padding
+        return s
+    }
+
+    /// Returns a vertical flex column style with optional [`gap`] and [`padding`].
+    @inline column :: fn(gap: f32 = 0.0, padding: Insets = .zero()) -> Self {
+        s := Self.default()
+        s.direction = .column
+        s.gap = gap
+        s.padding = padding
+        return s
+    }
+
+    /// Returns a fixed-pixel-size style (`width = .px(w)`, `height = .px(h)`).
+    @inline fixed :: fn(w: f32, h: f32) -> Self {
+        s := Self.default()
+        s.width = .px(w)
+        s.height = .px(h)
+        return s
+    }
+}
+
+/// Computed layout output for a node.
+LayoutResult :: struct {
+    /// Outer border-box rectangle in viewport coordinates.
+    rect: Rect = .zero(),
+    /// Inner content-box rectangle (`rect.inset(style.padding)`).
+    contentRect: Rect = .zero(),
+}
+
+extend LayoutResult {
+    zero :: fn() -> Self = .{ rect = Rect.zero(), contentRect = Rect.zero() }
+}
+
+// MARK: Leaf Measurer Trait
+
+/// Callback interface for measuring leaf nodes whose intrinsic size depends on content (text, images, etc.).
+Measurer :: trait {
+    measure :: fn(inout self, node: NodeId, available: Size) -> Size
+}
+
+/// Default measurer returning zero for all leaves.
+NoopMeasurer :: struct {}
+
+extend NoopMeasurer: Measurer {
+    measure :: fn(inout self, _node: NodeId, _available: Size) -> Size = Size.zero()
+}
+
+// MARK: Flat LayoutTree
+
+@private(file)
+NodeRecord :: struct {
+    style: LayoutStyle,
+    parent: Option(NodeId),
+    firstChild: Option(NodeId),
+    lastChild: Option(NodeId),
+    nextSibling: Option(NodeId),
+    hasMeasure: bool,
+    measuredSize: Size,
+}
+
+/// Arena-like flat layout tree. Reuse across frames with [`LayoutTree.clear`] to avoid reallocations.
+LayoutTree :: struct {
+    nodes: Vec(NodeRecord) = .new(),
+    results: Vec(LayoutResult) = .new(),
+}
+
+@inline
+@private(file)
+clampSize :: fn(v: f32, minV: f32, maxV: f32) -> f32 {
+    out := if v < minV { minV } else { v }
+    if maxV > 0.0 && out > maxV {
+        out = maxV
+    }
+    return out.max(0.0)
+}
+
+extend LayoutTree {
+    /// Creates an empty layout tree.
+    @inline new :: fn() -> Self = .{}
+
+    /// Clears all nodes and results while retaining allocated capacity for reuse across frames.
+    @inline clear :: fn(inout self) {
+        self.nodes.clear()
+        self.results.clear()
+    }
+
+    /// Adds a container or leaf node under optional [`parent`].
+    addNode :: fn(
+        inout self,
+        parent: Option(NodeId),
+        style: LayoutStyle,
+        hasMeasure: bool = false,
+    ) -> NodeId {
+        id := NodeId.{ raw = self.nodes.len().to(u32) }
+        self.nodes.push(.{
+            style = style,
+            parent = parent,
+            firstChild = .none,
+            lastChild = .none,
+            nextSibling = .none,
+            hasMeasure = hasMeasure,
+            measuredSize = Size.zero(),
+        })
+
+        self.results.push(LayoutResult.zero())
+
+        if parent is .some(p) {
+            pi := p.index()
+            match self.nodes[pi].lastChild {
+                .some(last) => {
+                    self.nodes[last.index()].nextSibling = .some(id)
+                    self.nodes[pi].lastChild = .some(id)
+                },
+                .none => {
+                    self.nodes[pi].firstChild = .some(id)
+                    self.nodes[pi].lastChild = .some(id)
+                },
+            }
+        }
+        return id
+    }
+
+    /// Returns the computed border-box [`Rect`] for [`id`].
+    @inline rectOf :: fn(in self, id: NodeId) -> Rect = self.results[id.index()].rect
+
+    /// Returns the computed content-box [`Rect`] (after padding) for [`id`].
+    @inline contentRectOf :: fn(in self, id: NodeId) -> Rect = self.results[id.index()].contentRect
+
+    /// Runs the two-pass layout solver (intrinsic measure -> flex placement) rooted at [`root`].
+    compute :: fn(inout self, root: NodeId, viewport: Rect, measurer: inout some Measurer) {
+        _ = self.measurePass(root, viewport.size(), &measurer)
+        self.placePass(root, viewport)
+    }
+
+    @private(file)
+    measurePass :: fn(
+        inout self,
+        id: NodeId,
+        available: Size,
+        measurer: inout some Measurer,
+    ) -> Size {
+        idx := id.index()
+        st := self.nodes[idx].style
+
+        availW := st.width.resolve(available.w) ?? available.w
+        availH := st.height.resolve(available.h) ?? available.h
+        innerAvail := Size.new(
+            (availW - st.padding.horizontal()).max(0.0),
+            (availH - st.padding.vertical()).max(0.0),
+        )
+
+        contentW := 0.0f32
+        contentH := 0.0f32
+
+        if self.nodes[idx].firstChild is .none {
+            if self.nodes[idx].hasMeasure {
+                m := measurer.measure(id, innerAvail)
+                contentW = m.w
+                contentH = m.h
+            }
+        } else {
+            isRow := st.direction == .row
+            flowCount := 0usize
+            cur := self.nodes[idx].firstChild
+
+            while cur is .some(c) {
+                ci := c.index()
+                cst := self.nodes[ci].style
+                childSz := self.measurePass(c, innerAvail, &measurer)
+                if cst.position == .relative {
+                    outerW := childSz.w + cst.margin.horizontal()
+                    outerH := childSz.h + cst.margin.vertical()
+                    if isRow {
+                        contentW += outerW
+                        contentH = contentH.max(outerH)
+                    } else {
+                        contentW = contentW.max(outerW)
+                        contentH += outerH
+                    }
+                    flowCount += 1usize
+                }
+                cur = self.nodes[ci].nextSibling
+            }
+
+            if flowCount > 1usize {
+                totalGap := st.gap * (flowCount - 1usize).to(f32)
+                if isRow {
+                    contentW += totalGap
+                } else {
+                    contentH += totalGap
+                }
+            }
+        }
+
+        rawW := st.width.resolve(available.w) ?? (contentW + st.padding.horizontal())
+        rawH := st.height.resolve(available.h) ?? (contentH + st.padding.vertical())
+        finalSz := Size.new(
+            clampSize(rawW, st.minWidth, st.maxWidth),
+            clampSize(rawH, st.minHeight, st.maxHeight),
+        )
+        self.nodes[idx].measuredSize = finalSz
+        return finalSz
+    }
+
+    @private(file)
+    placePass :: fn(inout self, id: NodeId, bounds: Rect) {
+        idx := id.index()
+        st := self.nodes[idx].style
+        content := bounds.inset(st.padding)
+        if content.w < 0.0 { content.w = 0.0 }
+        if content.h < 0.0 { content.h = 0.0 }
+        self.results[idx] = .{ rect = bounds, contentRect = content }
+
+        if self.nodes[idx].firstChild is .none {
+            return
+        }
+
+        isRow := st.direction == .row
+        mainAvail := if isRow { content.w } else { content.h }
+        crossAvail := if isRow { content.h } else { content.w }
+
+        // Gather flow metrics.
+        flowCount := 0usize
+        baseMain := 0.0f32
+        totalGrow := 0.0f32
+        totalShrink := 0.0f32
+
+        cur := self.nodes[idx].firstChild
+        while cur is .some(c) {
+            ci := c.index()
+            cst := self.nodes[ci].style
+            if cst.position == .relative {
+                msz := self.nodes[ci].measuredSize
+                childMain := if isRow {
+                    (cst.width.resolve(content.w) ?? msz.w) + cst.margin.horizontal()
+                } else {
+                    (cst.height.resolve(content.h) ?? msz.h) + cst.margin.vertical()
+                }
+                baseMain += childMain
+                totalGrow += cst.flexGrow.max(0.0)
+                totalShrink += cst.flexShrink.max(0.0)
+                flowCount += 1usize
+            }
+            cur = self.nodes[ci].nextSibling
+        }
+
+        totalGap := if flowCount > 1usize { st.gap * (flowCount - 1usize).to(f32) } else { 0.0 }
+        freeSpace := mainAvail - baseMain - totalGap
+
+        // Justify-content offset and extra spacing when not growing.
+        cursorMain := 0.0f32
+        extraGap := 0.0f32
+        if freeSpace > 0.0 && totalGrow <= 0.0 {
+            match st.justifyContent {
+                .start => {},
+                .center => { cursorMain = freeSpace * 0.5 },
+                .end => { cursorMain = freeSpace },
+                .spaceBetween => {
+                    if flowCount > 1usize {
+                        extraGap = freeSpace / (flowCount - 1usize).to(f32)
+                    }
+                },
+                .spaceAround => {
+                    if flowCount > 0usize {
+                        step := freeSpace / flowCount.to(f32)
+                        cursorMain = step * 0.5
+                        extraGap = step
+                    }
+                },
+            }
+        }
+
+        // Place each child.
+        invGrow := if totalGrow > 0.0 { 1.0 / totalGrow } else { 0.0 }
+        invShrink := if totalShrink > 0.0 { 1.0 / totalShrink } else { 0.0 }
+        cur = self.nodes[idx].firstChild
+        while cur is .some(c) {
+            ci := c.index()
+            cst := self.nodes[ci].style
+            msz := self.nodes[ci].measuredSize
+
+            if cst.position == .absolute {
+                aw := cst.width.resolve(content.w) ?? msz.w
+                ah := cst.height.resolve(content.h) ?? msz.h
+                aw = clampSize(aw, cst.minWidth, cst.maxWidth)
+                ah = clampSize(ah, cst.minHeight, cst.maxHeight)
+                ax := content.x + cst.inset.left
+                ay := content.y + cst.inset.top
+                self.placePass(c, Rect.new(ax, ay, aw, ah))
+                cur = self.nodes[ci].nextSibling
+                continue
+            }
+
+            // Main-axis sizing with grow/shrink.
+            ownMain := if isRow {
+                cst.width.resolve(content.w) ?? msz.w
+            } else {
+                cst.height.resolve(content.h) ?? msz.h
+            }
+            if freeSpace > 0.0 && totalGrow > 0.0 && cst.flexGrow > 0.0 {
+                ownMain += freeSpace * (cst.flexGrow * invGrow)
+            } else if freeSpace < 0.0 && totalShrink > 0.0 && cst.flexShrink > 0.0 {
+                ownMain += freeSpace * (cst.flexShrink * invShrink)
+            }
+            ownMain = if isRow {
+                clampSize(ownMain, cst.minWidth, cst.maxWidth)
+            } else {
+                clampSize(ownMain, cst.minHeight, cst.maxHeight)
+            }
+
+            // Cross-axis sizing & alignment.
+            crossMargin := if isRow { cst.margin.vertical() } else { cst.margin.horizontal() }
+            explicitCross := if isRow {
+                cst.height.resolve(content.h)
+            } else { cst.width.resolve(content.w) }
+            ownCross := match explicitCross {
+                .some(v) => v,
+                .none => if st.alignItems == .stretch {
+                    (crossAvail - crossMargin).max(0.0)
+                } else if isRow {
+                    msz.h
+                } else {
+                    msz.w
+                },
+            }
+            ownCross = if isRow {
+                clampSize(ownCross, cst.minHeight, cst.maxHeight)
+            } else {
+                clampSize(ownCross, cst.minWidth, cst.maxWidth)
+            }
+
+            crossOffset := match st.alignItems {
+                .start | .stretch => 0.0f32,
+                .center => ((crossAvail - crossMargin - ownCross).max(0.0)) * 0.5,
+                .end => (crossAvail - crossMargin - ownCross).max(0.0),
+            }
+
+            childRect := if isRow {
+                Rect.new(
+                    content.x + cursorMain + cst.margin.left,
+                    content.y + crossOffset + cst.margin.top,
+                    ownMain,
+                    ownCross,
+                )
+            } else {
+                Rect.new(
+                    content.x + crossOffset + cst.margin.left,
+                    content.y + cursorMain + cst.margin.top,
+                    ownCross,
+                    ownMain,
+                )
+            }
+
+            self.placePass(c, childRect)
+
+            mainMargin := if isRow { cst.margin.horizontal() } else { cst.margin.vertical() }
+            cursorMain += ownMain + mainMargin + st.gap + extraGap
+            cur = self.nodes[ci].nextSibling
+        }
+    }
+}
+
+// MARK: Tests
+
+@private(file)
+FixedTextMeasurer :: struct {
+    width: f32,
+    height: f32,
+}
+
+extend FixedTextMeasurer: Measurer {
+    measure :: fn(inout self, _node: NodeId, available: Size) -> Size = Size.new(
+        self.width.min(available.w),
+        self.height,
+    )
+}
+
+#[test]
+`flexbox row grow gap padding and leaf measurement` :: fn() {
+    tree := LayoutTree.new()
+    rootStyle := LayoutStyle.row(gap = 10.0, padding = Insets.all(20.0))
+    root := tree.addNode(.none, rootStyle)
+
+    leftStyle := LayoutStyle.fixed(100.0, 40.0)
+    left := tree.addNode(.some(root), leftStyle)
+
+    midStyle := LayoutStyle.default()
+    midStyle.flexGrow = 1.0
+    mid := tree.addNode(.some(root), midStyle)
+
+    rightStyle := LayoutStyle.default()
+    right := tree.addNode(.some(root), rightStyle, hasMeasure = true)
+
+    measurer := FixedTextMeasurer.{ width = 60.0, height = 24.0 }
+    tree.compute(root, Rect.new(0.0, 0.0, 400.0, 100.0), &measurer)
+
+    // Content width = 400 - 40 = 360. Fixed = 100 + 60, gaps = 20 -> mid = 180.
+    assert(tree.rectOf(left) == Rect.new(20.0, 20.0, 100.0, 40.0))
+    assert(tree.rectOf(mid) == Rect.new(130.0, 20.0, 180.0, 60.0))
+    assert(tree.rectOf(right) == Rect.new(320.0, 20.0, 60.0, 60.0))
+}

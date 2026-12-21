@@ -51,12 +51,12 @@ fn nominal_entity(s: &Session, ty: crate::ids::TypeId) -> Option<EntityId> {
 
 fn option_some(s: &Session, value: CtValue) -> Result<CtValue, Stop> {
     let opt = s.well_known.option.ok_or(Stop::Failed)?;
-    Ok(CtValue::VariantOf { ty: opt, index: 1, payload: std::sync::Arc::from([value]) })
+    Ok(s.ct_enum_payload(opt, s.common.some, [value]))
 }
 
 fn option_none(s: &Session) -> Result<CtValue, Stop> {
     let opt = s.well_known.option.ok_or(Stop::Failed)?;
-    Ok(CtValue::Variant { ty: opt, index: 0 })
+    Ok(s.ct_enum_unit(opt, s.common.none))
 }
 
 /// Builds a `core.syntax.Span` (`{ file, line, col }`) value from explicit parts.

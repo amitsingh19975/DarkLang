@@ -1,0 +1,337 @@
+//! Pluggable renderer traits:
+//! - [`DisplayBackend`]: high-level backends that consume [`DisplayList`] directly (CPU, Metal SDF, CoreGraphics, SVG).
+//! - [`MeshBackend`] + [`lowerToMesh`]: low-level triangle-batch interface for Metal, Vulkan, WebGPU, OpenGL, or game engines.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Affine2, Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
+use std.gfx.path.{ ContourRange }
+use std.gfx.text.{ BitmapTextBackend, GlyphAtlas, TextBackend }
+
+// MARK: High-Level DisplayBackend Trait
+
+/// Implemented by renderers that consume a [`DisplayList`] directly.
+DisplayBackend :: trait {
+    render :: fn(
+        inout self,
+        in list: DisplayList,
+        viewport: Size,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    )
+}
+
+// MARK: Low-Level GPU / Engine MeshBatch & MeshBackend Trait
+
+/// GPU-ready 2D vertex (32 bytes, C layout).
+@repr(c)
+Vertex2D :: struct {
+    pos: f32x2,
+    uv: f32x2,
+    color: f32x4,
+}
+
+/// Texture binding associated with a [`DrawBatch`].
+BatchTexture :: enum {
+    solidWhite,
+    glyphAtlas,
+    image(ImageId),
+}
+
+/// A single indexed draw call with a scissor clip and bound texture.
+DrawBatch :: struct {
+    indexStart: u32,
+    indexCount: u32,
+    clip: Rect,
+    texture: BatchTexture,
+}
+
+/// Flat indexed triangle mesh produced by [`lowerToMesh`].
+MeshBatch :: struct {
+    vertices: Vec(Vertex2D) = .new(),
+    indices: Vec(u32) = .new(),
+    batches: Vec(DrawBatch) = .new(),
+}
+
+extend MeshBatch {
+    /// Creates an empty mesh batch.
+    @inline new :: fn() -> Self = .{}
+
+    clear :: fn(inout self) {
+        self.vertices.clear()
+        self.indices.clear()
+        self.batches.clear()
+    }
+
+    /// Appends a transformed, colored/textured quad and records/merges a [`DrawBatch`].
+    pushQuad :: fn(
+        inout self,
+        rect: Rect,
+        uv: f32x4,
+        color: Color,
+        transform: Affine2,
+        clip: Rect,
+        texture: BatchTexture,
+    ) {
+        base := self.vertices.len().to(u32)
+        c := color.premultiply()
+        r0 := f32x2.new(rect.x, rect.y)
+        r1 := f32x2.new(rect.maxX(), rect.y)
+        r2 := f32x2.new(rect.maxX(), rect.maxY())
+        r3 := f32x2.new(rect.x, rect.maxY())
+        isId := transform.isIdentity()
+        p0 := if isId { r0 } else { transform.apply(r0) }
+        p1 := if isId { r1 } else { transform.apply(r1) }
+        p2 := if isId { r2 } else { transform.apply(r2) }
+        p3 := if isId { r3 } else { transform.apply(r3) }
+
+        self.vertices.reserve(4usize)
+        self.vertices.push(.{ pos = p0, uv = [uv.x, uv.y], color = c })
+        self.vertices.push(.{ pos = p1, uv = [uv.z, uv.y], color = c })
+        self.vertices.push(.{ pos = p2, uv = [uv.z, uv.w], color = c })
+        self.vertices.push(.{ pos = p3, uv = [uv.x, uv.w], color = c })
+
+        idxStart := self.indices.len().to(u32)
+        self.indices.reserve(6usize)
+        self.indices.push(base)
+        self.indices.push(base + 1u32)
+        self.indices.push(base + 2u32)
+        self.indices.push(base)
+        self.indices.push(base + 2u32)
+        self.indices.push(base + 3u32)
+
+        self.recordBatch(idxStart, 6u32, clip, texture)
+    }
+
+    /// Appends a triangle fan for a convex/simple closed polygon contour.
+    pushPolygonFan :: fn(
+        inout self,
+        in pts: Vec(f32x2),
+        start: usize,
+        len: usize,
+        color: Color,
+        clip: Rect,
+    ) {
+        if len < 3usize {
+            return
+        }
+
+        base := self.vertices.len().to(u32)
+        c := color.premultiply()
+        self.vertices.reserve(len)
+        for i in 0usize..len {
+            self.vertices.push(.{ pos = pts[start + i], uv = [0.0, 0.0], color = c })
+        }
+        idxStart := self.indices.len().to(u32)
+        triCount := len - 2usize
+        self.indices.reserve(triCount * 3usize)
+        for i in 1usize..(len - 1usize) {
+            self.indices.push(base)
+            self.indices.push(base + i.to(u32))
+            self.indices.push(base + (i + 1usize).to(u32))
+        }
+        idxCount := (triCount * 3usize).to(u32)
+        self.recordBatch(idxStart, idxCount, clip, .solidWhite)
+    }
+
+    @private(file)
+    recordBatch :: fn(inout self, idxStart: u32, idxCount: u32, clip: Rect, texture: BatchTexture) {
+        if !self.batches.isEmpty() {
+            last := unsafe { self.batches.lastUnchecked() }
+            sameTex := match (last.texture, texture) {
+                (.solidWhite, .solidWhite) => true,
+                (.glyphAtlas, .glyphAtlas) => true,
+                (.image(a), .image(b)) => a.raw == b.raw,
+                _ => false,
+            }
+            if sameTex && last.clip == clip && last.indexStart + last.indexCount == idxStart {
+                unsafe { self.batches.lastUnchecked().indexCount += idxCount }
+                return
+            }
+        }
+        self.batches.push(.{
+            indexStart = idxStart,
+            indexCount = idxCount,
+            clip = clip,
+            texture = texture,
+        })
+    }
+}
+
+/// Implemented by GPU renderers or game engines that only want to draw indexed triangle batches + atlas uploads.
+MeshBackend :: trait {
+    submitMesh :: fn(inout self, in mesh: MeshBatch, in atlas: GlyphAtlas, viewport: Size)
+}
+
+// MARK: DisplayList -> MeshBatch Lowering
+
+/// Lowers a [`DisplayList`] into a [`MeshBatch`] of vertices, indices, and scissor-clipped draw batches.
+lowerToMesh :: fn(
+    in list: DisplayList,
+    viewport: Size,
+    textBackend: inout some TextBackend,
+    atlas: inout GlyphAtlas,
+    out: inout MeshBatch,
+) {
+    out.clear()
+
+    transforms := Vec(Affine2).withCapacity(8usize)
+    transforms.push(Affine2.identity())
+
+    clips := Vec(Rect).withCapacity(8usize)
+    clips.push(Rect.ofSize(viewport))
+
+    opacities := Vec(f32).withCapacity(8usize)
+    opacities.push(1.0)
+
+    flatPts := Vec(f32x2).new()
+    flatContours := Vec(ContourRange).new()
+
+    for ci in 0usize..list.cmds.len() {
+        curT := unsafe { transforms.lastUnchecked() }
+        curClip := unsafe { clips.lastUnchecked() }
+        curAlpha := unsafe { opacities.lastUnchecked() }
+
+        match unsafe { list.cmds.getUnchecked(ci) } {
+            .pushTransform(t) => {
+                transforms.push(t.then(curT))
+            },
+            .popTransform => {
+                if transforms.len() > 1usize { _ = transforms.pop() }
+            },
+            .pushClip(r, _) => {
+                world := curT.applyRect(r)
+                nextClip := curClip.intersect(world) ?? Rect.zero()
+                clips.push(nextClip)
+            },
+            .popClip => {
+                if clips.len() > 1usize { _ = clips.pop() }
+            },
+            .pushOpacity(a) => {
+                opacities.push((curAlpha * a).clamp(0.0, 1.0))
+            },
+            .popOpacity => {
+                if opacities.len() > 1usize { _ = opacities.pop() }
+            },
+            .setBlendMode(_) => {},
+            .fillRect(rect, _, paint) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                col := paint.sample(rect.center(), curAlpha)
+                out.pushQuad(rect, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
+            },
+            .strokeRect(rect, _radius, stroke, paint) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                col := paint.sample(rect.center(), curAlpha)
+                w := stroke.width.max(1.0)
+                uv01 := f32x4.new(0.0, 0.0, 1.0, 1.0)
+                out.pushQuad(
+                    Rect.new(rect.x, rect.y, rect.w, w),
+                    uv01,
+                    col,
+                    curT,
+                    curClip,
+                    .solidWhite,
+                )
+                out.pushQuad(
+                    Rect.new(rect.x, rect.maxY() - w, rect.w, w),
+                    uv01,
+                    col,
+                    curT,
+                    curClip,
+                    .solidWhite,
+                )
+                out.pushQuad(
+                    Rect.new(rect.x, rect.y + w, w, (rect.h - w * 2.0).max(0.0)),
+                    uv01,
+                    col,
+                    curT,
+                    curClip,
+                    .solidWhite,
+                )
+                out.pushQuad(
+                    Rect.new(rect.maxX() - w, rect.y + w, w, (rect.h - w * 2.0).max(0.0)),
+                    uv01,
+                    col,
+                    curT,
+                    curClip,
+                    .solidWhite,
+                )
+            },
+            .drawShadow(rect, _radius, shadow) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                sr := rect.offset(shadow.offset).grow(shadow.spread)
+                col := shadow.color.mulAlpha(curAlpha * 0.5)
+                out.pushQuad(sr, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
+            },
+            .fillPath(pathIdx, paint) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                flatPts.clear()
+                flatContours.clear()
+                list.paths[pathIdx.to(usize)].flatten(curT, 8usize, &flatPts, &flatContours)
+                col := paint.sample(f32x2.new(0.0, 0.0), curAlpha)
+                for k in 0usize..flatContours.len() {
+                    cr := unsafe { flatContours.getUnchecked(k) }
+                    out.pushPolygonFan(flatPts, cr.start, cr.len, col, curClip)
+                }
+            },
+            .strokePath(_, _, _) => {},
+            .drawGlyphRun(origin, range) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                start := range.start.to(usize)
+                end := range.end.to(usize)
+                for gi in start..end {
+                    g := list.glyphs[gi]
+                    if textBackend.rasterizeGlyph(g.key, &atlas) is .some(entry) {
+                        dst := Rect.at(origin + g.pos, g.size)
+                        out.pushQuad(
+                            dst,
+                            entry.uv,
+                            g.color.mulAlpha(curAlpha),
+                            curT,
+                            curClip,
+                            .glyphAtlas,
+                        )
+                    }
+                }
+            },
+            .drawImage(imgId, dst, srcUv) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                uv := f32x4.new(srcUv.x, srcUv.y, srcUv.maxX(), srcUv.maxY())
+                out.pushQuad(
+                    dst,
+                    uv,
+                    Color.white().mulAlpha(curAlpha),
+                    curT,
+                    curClip,
+                    .image(imgId),
+                )
+            },
+        }
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`lowerToMesh batches adjacent quads sharing clip and texture` :: fn() {
+    c := Canvas.new()
+    c.fillRect(Rect.new(0.0, 0.0, 50.0, 50.0), Paint.color(Color.hex(0xFF0000)))
+    c.fillRect(Rect.new(60.0, 0.0, 50.0, 50.0), Paint.color(Color.hex(0x00FF00)))
+    dl := c.finish()
+
+    tb := BitmapTextBackend.new()
+    atlas := GlyphAtlas.new(128u32, 128u32)
+    mesh := MeshBatch.new()
+    lowerToMesh(dl, Size.new(200.0, 100.0), &tb, &atlas, &mesh)
+
+    assert(mesh.vertices.len() == 8usize)
+    assert(mesh.indices.len() == 12usize)
+    assert(mesh.batches.len() == 1usize) // merged into 1 draw call
+}

@@ -3505,15 +3505,11 @@ fn is_trivial_zero_default(
 }
 
 fn option_none(s: &Session) -> CtValue {
-    CtValue::Variant { ty: s.well_known.option.unwrap_or(EntityId::INVALID), index: 0 }
+    s.ct_enum_unit(s.well_known.option.unwrap_or(EntityId::INVALID), s.common.none)
 }
 
 fn option_some(s: &Session, inner: CtValue) -> CtValue {
-    CtValue::VariantOf {
-        ty: s.well_known.option.unwrap_or(EntityId::INVALID),
-        index: 1,
-        payload: std::sync::Arc::from([inner]),
-    }
+    s.ct_enum_payload(s.well_known.option.unwrap_or(EntityId::INVALID), s.common.some, [inner])
 }
 
 /// Extracts `@...` attribute source texts attached to a declaration, field, or variant node.
@@ -4474,7 +4470,7 @@ fn dispatch_schema_binding(
                         entity: opt_ent,
                         args: Box::new([CtValue::Type(fs.ty)]),
                     });
-                    c.default = CtDefault::Value(Box::new(CtValue::Variant { ty: opt_ent, index: 0 }));
+                    c.default = CtDefault::Value(Box::new(s.ct_enum_unit(opt_ent, s.common.none)));
                     c
                 })
                 .collect();

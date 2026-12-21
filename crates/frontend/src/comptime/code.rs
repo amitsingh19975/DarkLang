@@ -163,12 +163,8 @@ pub(crate) fn code_form_in(s: &crate::session::Session, code: &CtCode) -> CtValu
                 if captures.len() >= 2 {
                     let opt_ty = s.well_known.option.unwrap_or(EntityId::INVALID);
                     let else_val = match captures.get(3).copied().filter(|&en| tree.kind(en) != K::None) {
-                        Some(en) => CtValue::VariantOf {
-                            ty: opt_ty,
-                            index: 1,
-                            payload: std::sync::Arc::from([wrap(en)]),
-                        },
-                        None => CtValue::Variant { ty: opt_ty, index: 0 },
+                        Some(en) => s.ct_enum_payload(opt_ty, s.common.some, [wrap(en)]),
+                        None => s.ct_enum_unit(opt_ty, s.common.none),
                     };
                     return CtValue::VariantOf {
                         ty: form_ty,

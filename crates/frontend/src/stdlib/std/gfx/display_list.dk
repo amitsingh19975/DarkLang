@@ -1,0 +1,219 @@
+//! Backend-agnostic [`DisplayList`] command buffer and ergonomic [`Canvas`] builder.
+//!
+//! Users draw with [`Canvas`] (`fillRect`, `fillRoundedRect`, `strokeRect`, `fillPath`, `drawText`,
+//! `withTransform`, `withClip`, `withOpacity`). Commands are recorded into a flat, cache-friendly
+//! [`DisplayList`] that any backend (CPU, Metal, Vulkan/WebGPU, SVG, or a game engine) can replay.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Affine2, Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+use std.gfx.color.{ BlendMode, Color, CornerRadius, Paint, Shadow, Stroke }
+use std.gfx.path.{ Path }
+use std.gfx.text.{ PositionedGlyph, TextLayout }
+
+// MARK: DisplayList Commands
+
+/// Opaque handle to a backend-managed image or texture.
+@repr(transparent)
+ImageId :: struct {
+    raw: u32,
+}
+
+/// Tagged drawing commands recorded in a [`DisplayList`].
+DrawCmd :: enum {
+    pushTransform(Affine2),
+    popTransform,
+    pushClip(Rect, CornerRadius),
+    popClip,
+    pushOpacity(f32),
+    popOpacity,
+    setBlendMode(BlendMode),
+
+    fillRect(Rect, CornerRadius, Paint),
+    strokeRect(Rect, CornerRadius, Stroke, Paint),
+    drawShadow(Rect, CornerRadius, Shadow),
+
+    /// References a [`Path`] stored in [`DisplayList.paths`] by index.
+    fillPath(u32, Paint),
+    /// References a [`Path`] stored in [`DisplayList.paths`] by index.
+    strokePath(u32, Stroke, Paint),
+
+    /// References a slice of [`PositionedGlyph`]s in [`DisplayList.glyphs`] drawn at `origin`.
+    drawGlyphRun(f32x2, Range(u32)),
+
+    /// Draws a textured quad (`srcUv` in normalized `0..1` coordinates).
+    drawImage(ImageId, Rect, Rect),
+}
+
+/// Flat, arena-friendly scene representation produced by [`Canvas`] and consumed by any backend.
+DisplayList :: struct {
+    cmds: Vec(DrawCmd) = .new(),
+    paths: Vec(Path) = .new(),
+    glyphs: Vec(PositionedGlyph) = .new(),
+}
+
+extend DisplayList {
+    /// Creates an empty display list.
+    @inline new :: fn() -> Self = .{}
+
+    /// Clears all recorded commands, paths, and glyphs while retaining allocated capacity.
+    @inline clear :: fn(inout self) {
+        self.cmds.clear()
+        self.paths.clear()
+        self.glyphs.clear()
+    }
+
+    /// Returns the number of recorded [`DrawCmd`] entries.
+    @inline cmdCount :: fn(in self) -> usize = self.cmds.len()
+}
+
+// MARK: Canvas (Ergonomic Builder over DisplayList)
+
+/// Stateful immediate-style 2D drawing API that records into a [`DisplayList`].
+Canvas :: struct {
+    list: DisplayList,
+}
+
+extend Canvas {
+    new :: fn() -> Self = .{ list = DisplayList.new() }
+
+    clear :: fn(inout self) {
+        self.list.clear()
+    }
+
+    /// Consumes the canvas and returns the recorded [`DisplayList`].
+    finish :: fn(move self) -> DisplayList = self.list
+
+    // --- State Stack (Explicit & Scoped) ---
+
+    pushTransform :: fn(inout self, t: Affine2) {
+        self.list.cmds.push(.pushTransform(t))
+    }
+
+    popTransform :: fn(inout self) {
+        self.list.cmds.push(.popTransform)
+    }
+
+    /// Runs [`body`] with [`t`] pushed onto the transform stack, popping it automatically.
+    withTransform :: fn(inout self, t: Affine2, body: inout fn(inout Canvas)) {
+        self.pushTransform(t)
+        body(&self)
+        self.popTransform()
+    }
+
+    pushClip :: fn(inout self, rect: Rect, radius: CornerRadius = CornerRadius.zero()) {
+        self.list.cmds.push(.pushClip(rect, radius))
+    }
+
+    popClip :: fn(inout self) {
+        self.list.cmds.push(.popClip)
+    }
+
+    /// Runs [`body`] clipped to [`rect`] (with optional rounded corners).
+    withClip :: fn(
+        inout self,
+        rect: Rect,
+        radius: CornerRadius = CornerRadius.zero(),
+        body: inout fn(inout Canvas),
+    ) {
+        self.pushClip(rect, radius)
+        body(&self)
+        self.popClip()
+    }
+
+    pushOpacity :: fn(inout self, alpha: f32) {
+        self.list.cmds.push(.pushOpacity(alpha))
+    }
+
+    popOpacity :: fn(inout self) {
+        self.list.cmds.push(.popOpacity)
+    }
+
+    /// Runs [`body`] with group opacity multiplier [`alpha`].
+    withOpacity :: fn(inout self, alpha: f32, body: inout fn(inout Canvas)) {
+        self.pushOpacity(alpha)
+        body(&self)
+        self.popOpacity()
+    }
+
+    setBlendMode :: fn(inout self, mode: BlendMode) {
+        self.list.cmds.push(.setBlendMode(mode))
+    }
+
+    // --- Primitives ---
+
+    fillRect :: fn(inout self, rect: Rect, paint: Paint) {
+        self.list.cmds.push(.fillRect(rect, CornerRadius.zero(), paint))
+    }
+
+    fillRoundedRect :: fn(inout self, rect: Rect, radius: CornerRadius, paint: Paint) {
+        self.list.cmds.push(.fillRect(rect, radius, paint))
+    }
+
+    strokeRect :: fn(inout self, rect: Rect, radius: CornerRadius, stroke: Stroke, paint: Paint) {
+        self.list.cmds.push(.strokeRect(rect, radius, stroke, paint))
+    }
+
+    drawShadow :: fn(inout self, rect: Rect, radius: CornerRadius, shadow: Shadow) {
+        self.list.cmds.push(.drawShadow(rect, radius, shadow))
+    }
+
+    fillPath :: fn(inout self, path: move Path, paint: Paint) {
+        idx := self.list.paths.len().to(u32)
+        self.list.paths.push(move path)
+        self.list.cmds.push(.fillPath(idx, paint))
+    }
+
+    strokePath :: fn(inout self, path: move Path, stroke: Stroke, paint: Paint) {
+        idx := self.list.paths.len().to(u32)
+        self.list.paths.push(move path)
+        self.list.cmds.push(.strokePath(idx, stroke, paint))
+    }
+
+    /// Appends all glyphs from a laid-out [`TextLayout`] at [`origin`].
+    drawText :: fn(inout self, in layout: TextLayout, origin: f32x2) {
+        count := layout.glyphs.len()
+        if count == 0usize {
+            return
+        }
+        start := self.list.glyphs.len().to(u32)
+        self.list.glyphs.reserve(count)
+        for i in 0usize..count {
+            g := unsafe { layout.glyphs.getUnchecked(i) }
+            self.list.glyphs.push(g)
+        }
+        self.list.cmds.push(.drawGlyphRun(origin, start..(start + count.to(u32))))
+    }
+
+    drawImage :: fn(
+        inout self,
+        image: ImageId,
+        dst: Rect,
+        srcUv: Rect = Rect.new(0.0, 0.0, 1.0, 1.0),
+    ) {
+        self.list.cmds.push(.drawImage(image, dst, srcUv))
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`canvas records balanced display list commands` :: fn() {
+    c := Canvas.new()
+    c.withTransform(Affine2.translate(10.0, 20.0)) { |canvas|
+        canvas.withClip(Rect.new(0.0, 0.0, 100.0, 50.0), CornerRadius.all(8.0)) { |inner|
+            inner.fillRoundedRect(
+                Rect.new(0.0, 0.0, 100.0, 50.0),
+                CornerRadius.all(8.0),
+                Paint.color(Color.hex(0x1E2230)),
+            )
+        }
+    }
+    dl := c.finish()
+    assert(dl.cmdCount() == 5usize)
+}

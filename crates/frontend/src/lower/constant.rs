@@ -293,7 +293,11 @@ impl<'a> FnCx<'a> {
                         return self.bytes(lw, b, n, bytes).map(Some);
                     }
                     let Some((_, h, _)) = self.record(ty) else { return Err(cant(self)) };
-                    let fields: SmallVec<[_; 2]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                    let resolved = self
+                        .s
+                        .resolve_record_fields_cached(self.stages, entity, &args, h)
+                        .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+                    let fields: SmallVec<[_; 2]> = resolved.iter().filter(|f| !f.compile_time).collect();
                     let [only] = fields.as_slice() else { return Err(cant(self)) };
                     let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
                     let inner = self.field(lw, b, n, fty, v)?;
@@ -302,7 +306,11 @@ impl<'a> FnCx<'a> {
                 // `FixedArray(T, N)`: a struct of its one array
                 if Some(entity) == self.s.well_known.fixed_array && matches!(v, CtValue::Array(_)) {
                     let Some((_, h, _)) = self.record(ty) else { return Err(cant(self)) };
-                    let fields: SmallVec<[_; 2]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                    let resolved = self
+                        .s
+                        .resolve_record_fields_cached(self.stages, entity, &args, h)
+                        .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+                    let fields: SmallVec<[_; 2]> = resolved.iter().filter(|f| !f.compile_time).collect();
                     let [only] = fields.as_slice() else { return Err(cant(self)) };
                     let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
                     let inner = self.field(lw, b, n, fty, v)?;
@@ -734,9 +742,28 @@ impl<'a> FnCx<'a> {
                     let Some((_, h, _)) = self.record(ty) else {
                         return Err(self.not_yet(n, "constant bytes in slice"));
                     };
-                    let fields: SmallVec<[_; 2]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                    let resolved = self
+                        .s
+                        .resolve_record_fields_cached(self.stages, entity, &args, h)
+                        .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+                    let fields: SmallVec<[_; 2]> = resolved.iter().filter(|f| !f.compile_time).collect();
                     let [only] = fields.as_slice() else {
                         return Err(self.not_yet(n, "constant bytes in multi-field struct"));
+                    };
+                    let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
+                    return self.serialize_ct_into_bytes(lw, n, bytes, relocs, at, fty, v);
+                }
+                if Some(entity) == self.s.well_known.fixed_array && matches!(v, CtValue::Array(_)) {
+                    let Some((_, h, _)) = self.record(ty) else {
+                        return Err(self.not_yet(n, "constant fixed array"));
+                    };
+                    let resolved = self
+                        .s
+                        .resolve_record_fields_cached(self.stages, entity, &args, h)
+                        .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+                    let fields: SmallVec<[_; 2]> = resolved.iter().filter(|f| !f.compile_time).collect();
+                    let [only] = fields.as_slice() else {
+                        return Err(self.not_yet(n, "constant fixed array with != 1 field"));
                     };
                     let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
                     return self.serialize_ct_into_bytes(lw, n, bytes, relocs, at, fty, v);

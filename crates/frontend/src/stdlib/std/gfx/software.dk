@@ -1,0 +1,622 @@
+//! Zero-dependency CPU software [`DisplayBackend`] with a linear premultiplied `f32x4` HDR framebuffer.
+//!
+//! All blending, SDF antialiasing fringes, soft shadows, gradients, and glyph masks execute in
+//! **linear premultiplied space** (`PremulRgba`), avoiding gamma-space dark fringes and preserving
+//! extended-range HDR / wide-gamut Display P3 values until final output encoding:
+//! - [`SoftwareRenderer.toRgba8Pixels`] / [`SoftwareRenderer.toBgra8Pixels`]: fast SIMD linear->sRGB 8-bit export
+//! - [`SoftwareRenderer.toRgba16FPixels`]: true 16-bit half-float HDR export
+//! - [`SoftwareRenderer.toPpm`]: binary P6 PPM image export
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Affine2, Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+use std.gfx.backend.{ DisplayBackend }
+use std.gfx.color.{
+    Bgra8,
+    Color,
+    CornerRadius,
+    Paint,
+    PremulRgba,
+    Rgba16F,
+    Rgba8,
+    Shadow,
+    Stroke,
+    SurfaceFormat,
+}
+use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd }
+use std.gfx.text.{ BitmapTextBackend, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle }
+
+// MARK: Analytic Signed Distance Functions
+
+/// Signed distance from point [`p`] to a rounded rectangle [`rect`] with per-corner [`radius`].
+@private(file)
+roundedRectSdf :: fn(p: f32x2, rect: Rect, radius: CornerRadius) -> f32 {
+    half := f32x2.new(rect.w * 0.5, rect.h * 0.5)
+    rel := p - rect.center()
+    r := if rel.x >= 0.0 {
+        if rel.y >= 0.0 { radius.br } else { radius.tr }
+    } else {
+        if rel.y >= 0.0 { radius.bl } else { radius.tl }
+    }
+    maxR := half.x.min(half.y).max(0.0)
+    clampedR := r.max(0.0).min(maxR)
+    q := rel.abs() - half + f32x2.splat(clampedR)
+    outside := q.max(f32x2.new(0.0, 0.0)).length()
+    inside := q.x.max(q.y).min(0.0)
+    return outside + inside - clampedR
+}
+
+/// Smooth anti-aliased coverage (`0.0..=1.0`) from a signed distance `d` (1px AA fringe).
+@private(file)
+sdfCoverage :: fn(d: f32) -> f32 {
+    cov := 0.5 - d
+    if cov <= 0.0 { return 0.0 }
+    if cov >= 1.0 { return 1.0 }
+    return cov
+}
+
+/// 4-pixel-wide SIMD SDF coverage for horizontal scanlines (`xs = [x+0.5, x+1.5, x+2.5, x+3.5]`) on uniform-radius rects.
+@inline
+@private(file)
+roundedRectCoverage4 :: fn(xs: f32x4, py: f32, rect: Rect, r: f32) -> f32x4 {
+    cx := rect.x + rect.w * 0.5
+    cy := rect.y + rect.h * 0.5
+    hx := rect.w * 0.5
+    hy := rect.h * 0.5
+    cr := r.max(0.0).min(hx.min(hy).max(0.0))
+
+    qx := (xs - f32x4.splat(cx)).abs() - f32x4.splat(hx - cr)
+    qy := f32x4.splat((py - cy).abs() - (hy - cr))
+
+    ox := qx.max(f32x4.zero())
+    oy := qy.max(f32x4.zero())
+    outside := (ox * ox + oy * oy).sqrt()
+    inside := qx.max(qy).min(f32x4.zero())
+    d := outside + inside - f32x4.splat(cr)
+    return (f32x4.splat(0.5) - d).clampLanes(f32x4.zero(), f32x4.one())
+}
+
+// MARK: Clip Entry
+
+@private(file)
+ClipState :: struct {
+    bounds: Rect,
+    radius: CornerRadius,
+}
+
+// MARK: SoftwareRenderer (Linear Premultiplied HDR Framebuffer)
+
+/// CPU linear premultiplied `f32x4` framebuffer implementing [`DisplayBackend`].
+SoftwareRenderer :: struct {
+    width: u32,
+    height: u32,
+    format: SurfaceFormat,
+    /// Linear premultiplied RGBA pixels (`f32x4` per pixel, HDR & wide-gamut capable).
+    pixels: Vec(PremulRgba),
+}
+
+extend SoftwareRenderer {
+    new :: fn(width: u32, height: u32, format: SurfaceFormat = SurfaceFormat.srgb8()) -> Self {
+        total := width.to(usize) * height.to(usize)
+        buf := Vec(PremulRgba).withCapacity(total)
+        for _ in 0usize..total {
+            buf.push(PremulRgba.zero())
+        }
+        return .{ width = width, height = height, format = format, pixels = buf }
+    }
+
+    /// Fills the entire framebuffer with [`color`].
+    clear :: fn(inout self, color: Color) {
+        px := color.toPremul()
+        for i in 0usize..self.pixels.len() {
+            unsafe { self.pixels.getUnchecked(i) = px }
+        }
+    }
+
+    /// Reads the linear premultiplied pixel at `(x, y)`.
+    @inline linearPixelAt :: fn(in self, x: u32, y: u32) -> PremulRgba {
+        return self.pixels[(y * self.width + x).to(usize)]
+    }
+
+    /// Reads the sRGB-encoded 8-bit pixel at `(x, y)`.
+    @inline pixelAt :: fn(in self, x: u32, y: u32) -> Rgba8 {
+        return self.pixels[(y * self.width + x).to(usize)].toRgba8()
+    }
+
+    @private(file)
+    blendPixel :: fn(inout self, x: i32, y: i32, src: PremulRgba, in clip: ClipState) {
+        if x < 0 || y < 0 || x >= self.width.to(i32) || y >= self.height.to(i32) {
+            return
+        }
+        p := f32x2.new(x.to(f32) + 0.5, y.to(f32) + 0.5)
+        if !clip.bounds.contains(p) {
+            return
+        }
+        finalSrc := src
+        if !clip.radius.isZero() {
+            clipCov := sdfCoverage(roundedRectSdf(p, clip.bounds, clip.radius))
+            if clipCov <= 0.0 {
+                return
+            }
+            if clipCov < 1.0 {
+                finalSrc = finalSrc.scale(clipCov)
+            }
+        }
+        idx := (y.to(u32) * self.width + x.to(u32)).to(usize)
+        self.pixels[idx] = self.pixels[idx].blendOver(finalSrc)
+    }
+
+    @private(file)
+    rasterFillRoundedRect :: fn(
+        inout self,
+        rect: Rect,
+        radius: CornerRadius,
+        paint: Paint,
+        transform: Affine2,
+        opacity: f32,
+        in clip: ClipState,
+    ) {
+        world := transform.applyRect(rect)
+        vis := world.intersect(clip.bounds) ?? Rect.zero()
+        if vis.isEmpty() {
+            return
+        }
+        x0 := vis.x.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0)
+        x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+
+        // Fast axis-aligned solid-fill scanline paths (rect clip, no transform).
+        uniformR := radius.tl == radius.tr && radius.tl == radius.br && radius.tl == radius.bl
+        if transform.isIdentity() && clip.radius.isZero() && uniformR {
+            if paint is .solid(baseCol) {
+                premul := baseCol.mulAlpha(opacity).toPremul()
+                if premul.rgba.w <= 0.0 {
+                    return
+                }
+                opaque := premul.rgba.w >= 1.0
+
+                // Zero-radius solid axis-aligned rect: skip SDF & sqrt completely.
+                if radius.isZero() {
+                    if opaque {
+                        for py in y0..y1 {
+                            rowOff := (py.to(u32) * self.width).to(usize)
+                            for px in x0..x1 {
+                                unsafe { self.pixels.getUnchecked(rowOff + px.to(usize)) = premul }
+                            }
+                        }
+                    } else {
+                        for py in y0..y1 {
+                            rowOff := (py.to(u32) * self.width).to(usize)
+                            for px in x0..x1 {
+                                idx := rowOff + px.to(usize)
+                                unsafe {
+                                    self.pixels.getUnchecked(idx) = self.pixels.getUnchecked(idx).blendOver(premul)
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
+
+                // 4-pixel-wide SIMD scanline path for uniform rounded rectangles.
+                for py in y0..y1 {
+                    rowOff := (py.to(u32) * self.width).to(usize)
+                    fy := py.to(f32) + 0.5
+                    px := x0
+                    while px + 4 <= x1 {
+                        fx := px.to(f32) + 0.5
+                        xs := f32x4.new(fx, fx + 1.0, fx + 2.0, fx + 3.0)
+                        cov4 := roundedRectCoverage4(xs, fy, rect, radius.tl)
+                        baseIdx := rowOff + px.to(usize)
+                        if cov4.minElement() >= 1.0 {
+                            // Full interior span: skip per-pixel coverage scaling (and blend when opaque).
+                            if opaque {
+                                unsafe {
+                                    self.pixels.getUnchecked(baseIdx) = premul
+                                    self.pixels.getUnchecked(baseIdx + 1usize) = premul
+                                    self.pixels.getUnchecked(baseIdx + 2usize) = premul
+                                    self.pixels.getUnchecked(baseIdx + 3usize) = premul
+                                }
+                            } else {
+                                unsafe {
+                                    self.pixels.getUnchecked(baseIdx) = self.pixels.getUnchecked(baseIdx).blendOver(premul)
+                                    self.pixels.getUnchecked(baseIdx + 1usize) = self.pixels.getUnchecked(baseIdx + 1usize).blendOver(premul)
+                                    self.pixels.getUnchecked(baseIdx + 2usize) = self.pixels.getUnchecked(baseIdx + 2usize).blendOver(premul)
+                                    self.pixels.getUnchecked(baseIdx + 3usize) = self.pixels.getUnchecked(baseIdx + 3usize).blendOver(premul)
+                                }
+                            }
+                        } else if cov4.maxElement() > 0.0 {
+                            c0 := cov4.x
+                            if c0 > 0.0 {
+                                unsafe {
+                                    self.pixels.getUnchecked(baseIdx) = self.pixels.getUnchecked(baseIdx).blendOver(premul.scale(c0))
+                                }
+                            }
+                            c1 := cov4.y
+                            if c1 > 0.0 {
+                                unsafe {
+                                    self.pixels.getUnchecked(baseIdx + 1usize) = self.pixels.getUnchecked(baseIdx + 1usize).blendOver(premul.scale(c1))
+                                }
+                            }
+                            c2 := cov4.z
+                            if c2 > 0.0 {
+                                unsafe {
+                                    self.pixels.getUnchecked(baseIdx + 2usize) = self.pixels.getUnchecked(baseIdx + 2usize).blendOver(premul.scale(c2))
+                                }
+                            }
+                            c3 := cov4.w
+                            if c3 > 0.0 {
+                                unsafe {
+                                    self.pixels.getUnchecked(baseIdx + 3usize) = self.pixels.getUnchecked(baseIdx + 3usize).blendOver(premul.scale(c3))
+                                }
+                            }
+                        }
+                        px += 4
+                    }
+                    while px < x1 {
+                        cov := sdfCoverage(roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), rect, radius))
+                        if cov > 0.0 {
+                            idx := rowOff + px.to(usize)
+                            if cov >= 1.0 && opaque {
+                                unsafe { self.pixels.getUnchecked(idx) = premul }
+                            } else {
+                                unsafe {
+                                    self.pixels.getUnchecked(idx) = self.pixels.getUnchecked(idx).blendOver(premul.scale(cov))
+                                }
+                            }
+                        }
+                        px += 1
+                    }
+                }
+                return
+            }
+        }
+
+        inv := transform.invert() ?? Affine2.identity()
+        for py in y0..y1 {
+            for px in x0..x1 {
+                localP := inv.apply(f32x2.new(px.to(f32) + 0.5, py.to(f32) + 0.5))
+                cov := sdfCoverage(roundedRectSdf(localP, rect, radius))
+                if cov > 0.0 {
+                    c := paint.sample(localP, opacity * cov)
+                    self.blendPixel(px, py, c.toPremul(), clip)
+                }
+            }
+        }
+    }
+
+    @private(file)
+    rasterStrokeRoundedRect :: fn(
+        inout self,
+        rect: Rect,
+        radius: CornerRadius,
+        stroke: Stroke,
+        paint: Paint,
+        transform: Affine2,
+        opacity: f32,
+        in clip: ClipState,
+    ) {
+        halfW := (stroke.width * 0.5).max(0.5)
+        world := transform.applyRect(rect.grow(halfW + 1.0))
+        vis := world.intersect(clip.bounds) ?? Rect.zero()
+        if vis.isEmpty() {
+            return
+        }
+        inv := transform.invert() ?? Affine2.identity()
+        x0 := vis.x.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0)
+        x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+
+        for py in y0..y1 {
+            for px in x0..x1 {
+                localP := inv.apply(f32x2.new(px.to(f32) + 0.5, py.to(f32) + 0.5))
+                d := roundedRectSdf(localP, rect, radius).abs() - halfW
+                cov := sdfCoverage(d)
+                if cov > 0.0 {
+                    c := paint.sample(localP, opacity * cov)
+                    self.blendPixel(px, py, c.toPremul(), clip)
+                }
+            }
+        }
+    }
+
+    @private(file)
+    rasterShadow :: fn(
+        inout self,
+        rect: Rect,
+        radius: CornerRadius,
+        shadow: Shadow,
+        transform: Affine2,
+        opacity: f32,
+        in clip: ClipState,
+    ) {
+        blur := shadow.blur.max(1.0)
+        shifted := rect.offset(shadow.offset).grow(shadow.spread)
+        world := transform.applyRect(shifted.grow(blur * 2.0))
+        vis := world.intersect(clip.bounds) ?? Rect.zero()
+        if vis.isEmpty() {
+            return
+        }
+        isId := transform.isIdentity()
+        inv := if isId { Affine2.identity() } else { transform.invert() ?? Affine2.identity() }
+        x0 := vis.x.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0)
+        x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+        halfBlur := blur * 0.5
+        invBlur := 1.0 / (blur * 1.5)
+        shadowPremul := shadow.color.mulAlpha(opacity).toPremul()
+
+        for py in y0..y1 {
+            fy := py.to(f32) + 0.5
+            for px in x0..x1 {
+                sp := f32x2.new(px.to(f32) + 0.5, fy)
+                localP := if isId { sp } else { inv.apply(sp) }
+                d := roundedRectSdf(localP, shifted, radius)
+                t := 1.0 - (d + halfBlur) * invBlur
+                if t > 0.0 {
+                    clamped := if t > 1.0 { 1.0 } else { t }
+                    self.blendPixel(px, py, shadowPremul.scale(clamped * clamped), clip)
+                }
+            }
+        }
+    }
+
+    @private(file)
+    rasterGlyph :: fn(
+        inout self,
+        dst: Rect,
+        atlasRect: Rect(u32),
+        in atlas: GlyphAtlas,
+        color: Color,
+        transform: Affine2,
+        opacity: f32,
+        in clip: ClipState,
+    ) {
+        if dst.w <= 0.0 || dst.h <= 0.0 || atlasRect.w == 0u32 || atlasRect.h == 0u32 {
+            return
+        }
+        world := transform.applyRect(dst)
+        vis := world.intersect(clip.bounds) ?? Rect.zero()
+        if vis.isEmpty() {
+            return
+        }
+        isId := transform.isIdentity()
+        inv := if isId { Affine2.identity() } else { transform.invert() ?? Affine2.identity() }
+        x0 := vis.x.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0)
+        x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+
+        basePremul := color.mulAlpha(opacity).toPremul()
+        scaleX := atlasRect.w.to(f32) / dst.w
+        scaleY := atlasRect.h.to(f32) / dst.h
+        maxAx := atlasRect.w - 1u32
+        maxAy := atlasRect.h - 1u32
+        inv255 := 1.0f32 / 255.0f32
+
+        for py in y0..y1 {
+            fy := py.to(f32) + 0.5
+            for px in x0..x1 {
+                sp := f32x2.new(px.to(f32) + 0.5, fy)
+                localP := if isId { sp } else { inv.apply(sp) }
+                if !dst.contains(localP) {
+                    continue
+                }
+                ax := atlasRect.x + ((localP.x - dst.x) * scaleX).to(u32).min(maxAx)
+                ay := atlasRect.y + ((localP.y - dst.y) * scaleY).to(u32).min(maxAy)
+                mask := atlas.pixels[(ay * atlas.width + ax).to(usize)]
+                if mask > 0u8 {
+                    self.blendPixel(px, py, basePremul.scale(mask.to(f32) * inv255), clip)
+                }
+            }
+        }
+    }
+
+    /// Exports the linear framebuffer as 8-bit sRGB [`Rgba8`] pixels.
+    toRgba8Pixels :: fn(in self) -> Vec(Rgba8) {
+        n := self.pixels.len()
+        out := Vec(Rgba8).withCapacity(n)
+        for i in 0usize..n {
+            out.push(unsafe { self.pixels.getUnchecked(i) }.toRgba8())
+        }
+        return out
+    }
+
+    /// Exports the linear framebuffer as 8-bit sRGB [`Bgra8`] pixels (Metal / Windows swapchain order).
+    toBgra8Pixels :: fn(in self) -> Vec(Bgra8) {
+        n := self.pixels.len()
+        out := Vec(Bgra8).withCapacity(n)
+        for i in 0usize..n {
+            out.push(unsafe { self.pixels.getUnchecked(i) }.toRgba8().toBgra8())
+        }
+        return out
+    }
+
+    /// Exports the linear framebuffer as 16-bit half-float HDR [`Rgba16F`] pixels (unclamped).
+    toRgba16FPixels :: fn(in self) -> Vec(Rgba16F) {
+        n := self.pixels.len()
+        out := Vec(Rgba16F).withCapacity(n)
+        for i in 0usize..n {
+            out.push(unsafe { self.pixels.getUnchecked(i) }.toRgba16F())
+        }
+        return out
+    }
+
+    /// Encodes the framebuffer as a binary P6 PPM image (`Vec(u8)`, sRGB encoded).
+    toPpm :: fn(in self) -> Vec(u8) {
+        header := f"P6\n{self.width} {self.height}\n255\n"
+        n := self.pixels.len()
+        out := Vec(u8).withCapacity(header.len() + n * 3usize)
+        out.extendFromSlice(header.asBytes())
+        for i in 0usize..n {
+            p := unsafe { self.pixels.getUnchecked(i) }.toRgba8()
+            out.push(p.r)
+            out.push(p.g)
+            out.push(p.b)
+        }
+        return out
+    }
+}
+
+extend SoftwareRenderer: DisplayBackend {
+    render :: fn(
+        inout self,
+        in list: DisplayList,
+        viewport: Size,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    ) {
+        transforms := Vec(Affine2).withCapacity(8usize)
+        transforms.push(Affine2.identity())
+
+        clips := Vec(ClipState).withCapacity(8usize)
+        clips.push(.{
+            bounds = Rect.ofSize(viewport),
+            radius = CornerRadius.zero(),
+        })
+
+        opacities := Vec(f32).withCapacity(8usize)
+        opacities.push(1.0)
+
+        for ci in 0usize..list.cmds.len() {
+            curT := unsafe { transforms.lastUnchecked() }
+            curClip := unsafe { clips.lastUnchecked() }
+            curAlpha := unsafe { opacities.lastUnchecked() }
+
+            match unsafe { list.cmds.getUnchecked(ci) } {
+                .pushTransform(t) => {
+                    transforms.push(t.then(curT))
+                },
+                .popTransform => {
+                    if transforms.len() > 1usize { _ = transforms.pop() }
+                },
+                .pushClip(r, radius) => {
+                    world := curT.applyRect(r)
+                    nextBounds := curClip.bounds.intersect(world) ?? Rect.zero()
+                    clips.push(.{ bounds = nextBounds, radius = radius })
+                },
+                .popClip => {
+                    if clips.len() > 1usize { _ = clips.pop() }
+                },
+                .pushOpacity(a) => {
+                    opacities.push((curAlpha * a).clamp(0.0, 1.0))
+                },
+                .popOpacity => {
+                    if opacities.len() > 1usize { _ = opacities.pop() }
+                },
+                .setBlendMode(_) => {},
+                .fillRect(rect, radius, paint) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    self.rasterFillRoundedRect(rect, radius, paint, curT, curAlpha, curClip)
+                },
+                .strokeRect(rect, radius, stroke, paint) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    self.rasterStrokeRoundedRect(
+                        rect,
+                        radius,
+                        stroke,
+                        paint,
+                        curT,
+                        curAlpha,
+                        curClip,
+                    )
+                },
+                .drawShadow(rect, radius, shadow) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    self.rasterShadow(rect, radius, shadow, curT, curAlpha, curClip)
+                },
+                .fillPath(pathIdx, paint) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    b := list.paths[pathIdx.to(usize)].controlBounds()
+                    self.rasterFillRoundedRect(
+                        b,
+                        CornerRadius.zero(),
+                        paint,
+                        curT,
+                        curAlpha,
+                        curClip,
+                    )
+                },
+                .strokePath(pathIdx, stroke, paint) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    b := list.paths[pathIdx.to(usize)].controlBounds()
+                    self.rasterStrokeRoundedRect(
+                        b,
+                        CornerRadius.zero(),
+                        stroke,
+                        paint,
+                        curT,
+                        curAlpha,
+                        curClip,
+                    )
+                },
+                .drawGlyphRun(origin, range) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    start := range.start.to(usize)
+                    end := range.end.to(usize)
+                    for gi in start..end {
+                        g := list.glyphs[gi]
+                        if textBackend.rasterizeGlyph(g.key, &atlas) is .some(entry) {
+                            dst := Rect.at(origin + g.pos, g.size)
+                            self.rasterGlyph(
+                                dst,
+                                entry.pixelRect,
+                                atlas,
+                                g.color,
+                                curT,
+                                curAlpha,
+                                curClip,
+                            )
+                        }
+                    }
+                },
+                .drawImage(_, _, _) => {},
+            }
+        }
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`software renderer linear hdr framebuffer and 4-wide simd rounded rect` :: fn() {
+    sw := SoftwareRenderer.new(120u32, 60u32, SurfaceFormat.hdrLinear16F())
+    sw.clear(Color.hex(0x101420))
+
+    tb := BitmapTextBackend.new()
+    atlas := GlyphAtlas.new(256u32, 256u32)
+    label := tb.layoutText(
+        "HI",
+        TextStyle.{ size = 14.0, color = Color.white() },
+        TextLayoutOptions.singleLine(),
+    )
+
+    c := Canvas.new()
+    c.fillRoundedRect(
+        Rect.new(10.0, 10.0, 100.0, 40.0),
+        CornerRadius.all(8.0),
+        Paint.color(Color.linear(2.0, 0.5, 0.25, 1.0)), // HDR emissive card
+    )
+    c.drawText(label, f32x2.new(20.0, 20.0))
+    dl := c.finish()
+
+    sw.render(dl, Size.new(120.0, 60.0), &tb, &atlas)
+
+    // Corner at (10, 10) is rounded off -> still background color.
+    corner := sw.pixelAt(10u32, 10u32)
+    assert((corner.r.to(i32) - 0x10).abs() <= 1 && (corner.b.to(i32) - 0x20).abs() <= 1)
+
+    // Center of card (80, 30) retains HDR > 1.0 in linear & Rgba16F output!
+    lin := sw.linearPixelAt(80u32, 30u32)
+    assert((lin.rgba.x - 2.0).abs() < 0.01)
+    hdrBuf := sw.toRgba16FPixels()
+    assert((hdrBuf[(30u32 * 120u32 + 80u32).to(usize)].toLinear().x - 2.0).abs() < 0.01)
+}
