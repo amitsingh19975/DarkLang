@@ -3058,7 +3058,7 @@ f :: fn($T: type, $D: usize) {
             && rep.contains("Point is a struct declared here")
             && rep.contains("construct a value of Point with .{ x = ..., y = ... }")
             && rep.contains("i32 is not a struct and cannot be constructed with .{ ... }")
-            && rep.contains("implicit variant .some(...) cannot be used for non-enum type i32")
+            && rep.contains("no static method .some(...) on i32")
             && rep.contains("i32 is not a function type")
             && rep.contains("use square brackets for an array literal")
             && rep.contains("use parentheses for a tuple literal")

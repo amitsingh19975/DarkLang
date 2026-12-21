@@ -3885,9 +3885,16 @@ impl<'a> Checker<'a> {
                 ));
             }
         } else if found_name.starts_with('.') || found_name == "a variant" {
-            primary_label = diag_msg!(
-                "implicit variant " found(&found_name) " cannot be used for non-enum type " expected(&exp_name)
-            );
+            let is_call = found_name.ends_with("(...)");
+            primary_label = if is_call {
+                diag_msg!(
+                    "no static method " found(&found_name) " on " expected(&exp_name)
+                )
+            } else {
+                diag_msg!(
+                    "implicit variant " found(&found_name) " cannot be used for non-enum type " expected(&exp_name)
+                )
+            };
             if let Some((_, kind, Some(loc))) = expected_nominal_info {
                 let kind_word = match kind {
                     EntityKind::Struct => "struct",
@@ -3898,9 +3905,15 @@ impl<'a> Checker<'a> {
                 decl_note = Some((loc, diag_msg!(code(&exp_name) " is a " code(kind_word) " declared here")));
             }
             if help.is_none() {
-                help = Some(diag_msg!(
-                    code(&exp_name) " is not an enum, so implicit " code(".variant") " shorthand does not apply"
-                ));
+                help = Some(if is_call {
+                    diag_msg!(
+                        code(&exp_name) " has no static method matching " code(&found_name) " and is not an enum"
+                    )
+                } else {
+                    diag_msg!(
+                        code(&exp_name) " is not an enum, so implicit " code(".variant") " shorthand does not apply"
+                    )
+                });
             }
         } else if found_ty.is_none()
             && (found_name.starts_with("an array literal")
