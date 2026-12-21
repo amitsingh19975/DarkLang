@@ -264,20 +264,9 @@ impl<'a> Folder<'a> {
         Ok(detail_opt)
     }
 
-    /// Folds `T.Info.record()` and `T.Info.variants()` directly from `build_type_detail_ct`,
-    /// returning `Option(RecordInfo)` / `Option(VariantsInfo)` without constructing a full `TypeInfo` blob.
-    pub(super) fn try_type_info_method(
-        &mut self,
-        env: &Env,
-        info_node: NodeId,
-        method_name: IdentifierId,
-    ) -> Result<Option<CtValue>, Stop> {
-        let mname = self.text(method_name);
-        let (variant_want, payload_struct) = match mname {
-            "record" => ("record", "RecordInfo"),
-            "variants" => ("variants", "VariantsInfo"),
-            _ => return Ok(None),
-        };
+    /// Resolves `T.Info` or `typeInfo(T)` to its concrete `TypeId`, returning `Ok(None)` if
+    /// `info_node` is not a type-info expression, or `Err(Stop::Generic/Failed)` for open types.
+    fn resolve_type_info_target(&mut self, env: &Env, info_node: NodeId) -> Result<Option<TypeId>, Stop> {
         let tree = self.tree(env.file);
         let c = &self.s.common;
         let tok_ident = |node: NodeId| -> Option<IdentifierId> {
@@ -315,16 +304,13 @@ impl<'a> Folder<'a> {
                 Type::Dependent { .. } | Type::Deferred
             )
         {
-            if self.generic {
-                return Err(Stop::Generic);
-            }
-            return Err(Stop::Failed);
+            return Err(if self.generic { Stop::Generic } else { Stop::Failed });
         }
-        let Some(opt_ent) = self.s.well_known.option else {
-            return Err(Stop::Failed);
-        };
-        let detail_opt = self.cached_type_detail_ct(target_ty)?;
-        let (none_idx, some_idx) = match self.header(opt_ent)? {
+        Ok(Some(target_ty))
+    }
+
+    fn option_variant_indices(&self, opt_ent: EntityId) -> Result<(u32, u32), Stop> {
+        Ok(match self.header(opt_ent)? {
             Header::Enum(eh) => {
                 let none = eh
                     .variants
@@ -339,7 +325,30 @@ impl<'a> Folder<'a> {
                 (none, some)
             }
             _ => (0, 1),
+        })
+    }
+
+    /// Folds `T.Info.record()` and `T.Info.variants()` directly from `build_type_detail_ct`,
+    /// returning `Option(RecordInfo)` / `Option(VariantsInfo)` without constructing a full `TypeInfo` blob.
+    pub(super) fn try_type_info_method(
+        &mut self,
+        env: &Env,
+        info_node: NodeId,
+        method_name: IdentifierId,
+    ) -> Result<Option<CtValue>, Stop> {
+        let (variant_want, payload_struct) = match self.text(method_name) {
+            "record" => ("record", "RecordInfo"),
+            "variants" => ("variants", "VariantsInfo"),
+            _ => return Ok(None),
         };
+        let Some(target_ty) = self.resolve_type_info_target(env, info_node)? else {
+            return Ok(None);
+        };
+        let Some(opt_ent) = self.s.well_known.option else {
+            return Err(Stop::Failed);
+        };
+        let detail_opt = self.cached_type_detail_ct(target_ty)?;
+        let (none_idx, some_idx) = self.option_variant_indices(opt_ent)?;
         if let Some(payload_ent) = crate::lower::typeinfo::reflection_entity(self.s, payload_struct) {
             let pty = self.s.entities.nominal_type(payload_ent, &self.s.types);
             self.last_expr_ty = Some(self.s.types.intern(Type::Nominal {
@@ -396,59 +405,26 @@ impl<'a> Folder<'a> {
         if !is_direct && !is_flag {
             return Ok(None);
         }
-        let tree = self.tree(env.file);
-        let tok_ident = |node: NodeId| -> Option<IdentifierId> {
-            let tok = tree.token(node)?;
-            matches!(
-                self.tokens(env.file).get_kind(tok),
-                Tok::Identifier | Tok::RawIdentifier
-            )
-            .then(|| self.tokens(env.file).get_identifier(tok))
-        };
         let info_node = if is_direct {
             base_node
         } else {
-            if tree.kind(base_node) != K::Member
-                || tok_ident(tree.child(base_node, 1)) != Some(c.flags)
+            let tree = self.tree(env.file);
+            if tree.kind(base_node) != K::Member {
+                return Ok(None);
+            }
+            let Some(tok) = tree.token(tree.child(base_node, 1)) else {
+                return Ok(None);
+            };
+            if !matches!(self.tokens(env.file).get_kind(tok), Tok::Identifier | Tok::RawIdentifier)
+                || self.tokens(env.file).get_identifier(tok) != c.flags
             {
                 return Ok(None);
             }
             tree.child(base_node, 0)
         };
-        let ty_node = match tree.kind(info_node) {
-            K::Member if tok_ident(tree.child(info_node, 1)) == Some(c.info) => tree.child(info_node, 0),
-            // `typeInfo(T)` is `T.Info` written as a call
-            K::Call => {
-                let callee = tree.child(info_node, 0);
-                let mut args = tree.nodes(info_node).skip(1);
-                let (Some(lookup), Some(arg), None) = (self.s.well_known.type_info, args.next(), args.next()) else {
-                    return Ok(None);
-                };
-                // (the name first: folding any other callee here would report its problems twice)
-                if tree.kind(callee) != K::Name || tok_ident(callee) != self.s.entities.get(lookup).name {
-                    return Ok(None);
-                }
-                if !matches!(self.fold(env, callee)?, CtValue::Function(f) if f == lookup) {
-                    return Ok(None);
-                }
-                arg
-            }
-            _ => return Ok(None),
-        };
-        let CtValue::Type(target_ty) = self.fold(env, ty_node)? else {
+        let Some(target_ty) = self.resolve_type_info_target(env, info_node)? else {
             return Ok(None);
         };
-        if self.s.types.has_param(target_ty)
-            || matches!(
-                self.s.types.get(target_ty),
-                Type::Dependent { .. } | Type::Deferred
-            )
-        {
-            if self.generic {
-                return Err(Stop::Generic);
-            }
-            return Err(Stop::Failed);
-        }
 
         // Fast path: name, detail & primitive fields.
         if fname == c.detail {
@@ -456,22 +432,7 @@ impl<'a> Folder<'a> {
                 return Err(Stop::Failed);
             };
             let detail_opt = self.cached_type_detail_ct(target_ty)?;
-            let (none_idx, some_idx) = match self.s.entities.header(opt_ent) {
-                Some(Header::Enum(eh)) => {
-                    let none = eh
-                        .variants
-                        .iter()
-                        .position(|v| self.s.stores.identifiers().get(v.name) == "none")
-                        .unwrap_or(0) as u32;
-                    let some = eh
-                        .variants
-                        .iter()
-                        .position(|v| self.s.stores.identifiers().get(v.name) == "some")
-                        .unwrap_or(1) as u32;
-                    (none, some)
-                }
-                _ => (0, 1),
-            };
+            let (none_idx, some_idx) = self.option_variant_indices(opt_ent)?;
             if let Some(detail_ent) = crate::lower::typeinfo::reflection_entity(self.s, "TypeDetail")
                 && let Some(ptr_ent) = self.s.well_known.ptr
             {

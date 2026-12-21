@@ -732,46 +732,22 @@ impl<'a> Folder<'a> {
                 ty.is_some_and(|t| {
                     matches!(
                         self.s.types.get(t),
-                        Type::Int {
-                            bits: 128,
-                            lanes: 1,
-                            signed: false,
-                            scalable: false
-                        }
+                        Type::Int { bits: 128, lanes: 1, signed: false, scalable: false }
                     )
                 })
             };
-            let unsigned_128 = is_u128(a_ty) || is_u128(b_ty);
+            let u128_mode = is_u128(a_ty) || is_u128(b_ty);
+            let (ua, ub) = (a as u128, b as u128);
             let arith = if op_id == c.plus {
-                Some(if unsigned_128 {
-                    (a as u128).checked_add(b as u128).map(|v| v as i128)
-                } else {
-                    a.checked_add(b)
-                })
+                Some(if u128_mode { ua.checked_add(ub).map(|v| v as i128) } else { a.checked_add(b) })
             } else if op_id == c.minus {
-                Some(if unsigned_128 {
-                    (a as u128).checked_sub(b as u128).map(|v| v as i128)
-                } else {
-                    a.checked_sub(b)
-                })
+                Some(if u128_mode { ua.checked_sub(ub).map(|v| v as i128) } else { a.checked_sub(b) })
             } else if op_id == c.star {
-                Some(if unsigned_128 {
-                    (a as u128).checked_mul(b as u128).map(|v| v as i128)
-                } else {
-                    a.checked_mul(b)
-                })
+                Some(if u128_mode { ua.checked_mul(ub).map(|v| v as i128) } else { a.checked_mul(b) })
             } else if op_id == c.slash {
-                Some(if unsigned_128 {
-                    (a as u128).checked_div(b as u128).map(|v| v as i128)
-                } else {
-                    a.checked_div(b)
-                })
+                Some(if u128_mode { ua.checked_div(ub).map(|v| v as i128) } else { a.checked_div(b) })
             } else if op_id == c.percent {
-                Some(if unsigned_128 {
-                    (a as u128).checked_rem(b as u128).map(|v| v as i128)
-                } else {
-                    a.checked_rem(b)
-                })
+                Some(if u128_mode { ua.checked_rem(ub).map(|v| v as i128) } else { a.checked_rem(b) })
             } else if op_id == c.amp {
                 Some(Some(a & b))
             } else if op_id == c.pipe {
@@ -780,19 +756,11 @@ impl<'a> Folder<'a> {
                 Some(Some(a ^ b))
             } else if op_id == c.shl {
                 Some(u32::try_from(b).ok().and_then(|s| {
-                    if unsigned_128 {
-                        (a as u128).checked_shl(s).map(|v| v as i128)
-                    } else {
-                        a.checked_shl(s)
-                    }
+                    if u128_mode { ua.checked_shl(s).map(|v| v as i128) } else { a.checked_shl(s) }
                 }))
             } else if op_id == c.shr {
                 Some(u32::try_from(b).ok().and_then(|s| {
-                    if unsigned_128 {
-                        (a as u128).checked_shr(s).map(|v| v as i128)
-                    } else {
-                        a.checked_shr(s)
-                    }
+                    if u128_mode { ua.checked_shr(s).map(|v| v as i128) } else { a.checked_shr(s) }
                 }))
             } else {
                 None
@@ -806,22 +774,10 @@ impl<'a> Folder<'a> {
                         "a result that fits in 128 bits (or a divisor that isn't 0)",
                     );
                 }
-                None if op_id == c.lt => (
-                    CtValue::Bool(if unsigned_128 { (a as u128) < (b as u128) } else { a < b }),
-                    bool_ty(),
-                ),
-                None if op_id == c.le => (
-                    CtValue::Bool(if unsigned_128 { (a as u128) <= (b as u128) } else { a <= b }),
-                    bool_ty(),
-                ),
-                None if op_id == c.gt => (
-                    CtValue::Bool(if unsigned_128 { (a as u128) > (b as u128) } else { a > b }),
-                    bool_ty(),
-                ),
-                None if op_id == c.ge => (
-                    CtValue::Bool(if unsigned_128 { (a as u128) >= (b as u128) } else { a >= b }),
-                    bool_ty(),
-                ),
+                None if op_id == c.lt => (CtValue::Bool(if u128_mode { ua < ub } else { a < b }), bool_ty()),
+                None if op_id == c.le => (CtValue::Bool(if u128_mode { ua <= ub } else { a <= b }), bool_ty()),
+                None if op_id == c.gt => (CtValue::Bool(if u128_mode { ua > ub } else { a > b }), bool_ty()),
+                None if op_id == c.ge => (CtValue::Bool(if u128_mode { ua >= ub } else { a >= b }), bool_ty()),
                 None => return self.fail(env, n, Problem::NeedsVm),
             }
         } else {
