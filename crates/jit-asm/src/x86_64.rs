@@ -982,6 +982,55 @@ impl MacroAsm for X86_64Backend {
         Some(())
     }
 
+    fn call_native(
+        &mut self,
+        caller_slots: usize,
+        callee_slots: usize,
+        target_addr: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+        ret_slot: Option<u16>,
+    ) -> Option<()> {
+        self.alu_rr(0x85, R13, R13);
+        self.jcc_bail(Cond::Eq);
+        let caller_bytes = i32::try_from(caller_slots * 8).ok()?;
+        let callee_bytes = i32::try_from(callee_slots * 8).ok()?;
+        self.mov_rr(RDI, RBX);
+        self.rex_w(0, RDI);
+        self.code.push(0x81);
+        self.modrm(3, 0, RDI);
+        self.emit_i32(caller_bytes);
+        self.mov_rr(RDX, RDI);
+        self.rex_w(0, RDX);
+        self.code.push(0x81);
+        self.modrm(3, 0, RDX);
+        self.emit_i32(callee_bytes);
+        self.cmp_rr(RDX, R12);
+        self.jcc_bail(Cond::Ugt);
+        for (&arg, &param) in arg_slots.iter().zip(param_slots) {
+            let ra = self.read_slot(arg, RAX);
+            let off = (param as i32) * 8;
+            self.rex_w(ra, RDI);
+            self.code.push(0x89);
+            self.modrm(2, ra, RDI);
+            self.emit_i32(off);
+        }
+        self.mov_rr(RSI, R12);
+        self.mov_rr(RDX, R13);
+        self.code.extend_from_slice(&[0x48, 0x83, 0xEA, 0x01]);
+        self.mov_rr(RCX, R14);
+        self.mov_ri64(RAX, target_addr as u64);
+        self.code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x08]);
+        self.code.extend_from_slice(&[0xFF, 0xD0]); // call rax
+        self.code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x08]);
+        self.code.extend_from_slice(&[0x41, 0x80, 0x3E, 0x00]);
+        self.jcc_bail(Cond::Ne);
+        if let Some(rslot) = ret_slot {
+            self.write_slot(rslot, RAX);
+        }
+        Some(())
+    }
+
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize) {
         let save_leaf = self.pinned.len() > 1;
         if save_leaf {

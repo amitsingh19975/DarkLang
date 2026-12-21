@@ -26,6 +26,7 @@ use std.core.reflection.{ TypeInfo, TypeKind, TypeDetail }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
+use std.core.test.{ test }
 use std.allocator.{ Align }
 use std.any.{ AnyView }
 use std.collections.{ Vec }
@@ -1528,3 +1529,30 @@ stringifyAny :: fn(view: AnyView) -> String {
 @inline
 stringify :: fn(x: in $T) -> String
 where !T.Info.flags.comptimeOnly = stringifyAny(AnyView.of(x))
+
+// =================================================================================================
+// MARK: Tests
+// =================================================================================================
+
+@private(file)
+JsonTestSample :: struct { x: i64, ok: bool }
+
+#[test]
+`testing json validate, parse, and stringify` :: fn() {
+    payload := "  { \"name\": \"dark-lang\", \"version\": 2, \"fast\": true, \"tags\": [\"simd\", \"jit\", null], \"pi\": 3.5 }  "
+    assert(validate(payload) is .ok(_))
+    assert(validate("{\"broken\": [1, 2, }") is .err(_))
+    assert(validate("{\"trailing\": 1} extra") is .err(_))
+
+    match parse(payload) {
+        .ok(val) => {
+            compact := val.toJson()
+            assert(validate(compact.view()) is .ok(_))
+        }
+        .err(_) => assert(false),
+    }
+
+    s := JsonTestSample.{ x = 42i64, ok = true }
+    out := stringify(s)
+    assert(out.view() == "{\"x\":42,\"ok\":true}")
+}

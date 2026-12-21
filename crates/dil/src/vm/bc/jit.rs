@@ -90,7 +90,25 @@ fn edge_moves<'a>(bc: &'a Bc, edge_idx: u32) -> Option<EdgeMoves<'a>> {
 }
 
 /// Compiles `bc` into native machine code using any [`MacroAsm`] backend `B`.
-pub(super) fn compile_with<B: MacroAsm>(bc: &Bc) -> Option<ExecMem> {
+pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
+    thread_local! {
+        static COMPILING: std::cell::RefCell<Vec<crate::parser::ir::ids::OpId>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if COMPILING.with(|c| c.borrow().contains(&bc.func)) {
+        return None;
+    }
+    COMPILING.with(|c| c.borrow_mut().push(bc.func));
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            COMPILING.with(|c| {
+                c.borrow_mut().pop();
+            });
+        }
+    }
+    let _guard = Guard;
+
     if !bc.all_scalar_params || bc.nboxed != 0 {
         return None;
     }
@@ -102,6 +120,13 @@ pub(super) fn compile_with<B: MacroAsm>(bc: &Bc) -> Option<ExecMem> {
     let scratch0 = u16::try_from(bc.slots).ok()?;
     let scratch1 = u16::try_from(bc.slots + 1).ok()?;
     let mut b = B::new(bc.ops.len(), is_leaf);
+    let float_slots: Vec<u16> = bc
+        .ty
+        .iter()
+        .enumerate()
+        .filter_map(|(i, ty)| (*ty == Ty::Float).then_some(i as u16))
+        .collect();
+    b.set_float_slots(&float_slots, bc.slots);
     let param_slots: Vec<u16> = bc.params.iter().map(|p| p.lo).collect();
     b.emit_prologue(&param_slots);
 
@@ -197,16 +222,45 @@ pub(super) fn compile_with<B: MacroAsm>(bc: &Bc) -> Option<ExecMem> {
                 let Callable::Ir { op: callee_op, .. } = &*s.callable else {
                     return None;
                 };
-                if *callee_op != bc.func || bc.uses_stack {
-                    return None;
-                }
                 let args: Vec<u16> = bc.call_args
                     [c.args_start as usize..c.args_start as usize + c.args_len as usize]
                     .iter()
                     .map(|&(lo, _)| lo)
                     .collect();
                 let ret_slot = (c.ret_lo != NONE16).then_some(c.ret_lo);
-                b.call_self(bc.slots, &args, &param_slots, ret_slot)?;
+                if *callee_op == bc.func {
+                    if bc.uses_stack {
+                        return None;
+                    }
+                    b.call_self(bc.slots + 2, &args, &param_slots, ret_slot)?;
+                } else {
+                    let callee_bc = match s.bc.get() {
+                        Some(cb) => cb,
+                        None => {
+                            let cb = vm.bc_for(&s.callable)?;
+                            let _ = s.bc.set(cb);
+                            s.bc.get()?
+                        }
+                    };
+                    if callee_bc.uses_stack
+                        || COMPILING.with(|c| c.borrow().contains(&callee_bc.func))
+                    {
+                        return None;
+                    }
+                    let callee_code = callee_bc
+                        .jit
+                        .get_or_init(|| compile_with::<HostBackend>(vm, callee_bc))
+                        .as_ref()?;
+                    let callee_params: Vec<u16> = callee_bc.params.iter().map(|p| p.lo).collect();
+                    b.call_native(
+                        bc.slots + 2,
+                        callee_bc.slots + 2,
+                        callee_code.as_ptr() as usize,
+                        &args,
+                        &callee_params,
+                        ret_slot,
+                    )?;
+                }
             }
             Op::Ret { src, .. } => {
                 b.ret(bc.ret.map(|_| src));
@@ -309,7 +363,7 @@ impl Vm {
         {
             return None;
         }
-        let code = top.jit.get_or_init(|| compile_with::<HostBackend>(top)).as_ref()?;
+        let code = top.jit.get_or_init(|| compile_with::<HostBackend>(self, top)).as_ref()?;
         let max = self
             .inner
             .max_depth

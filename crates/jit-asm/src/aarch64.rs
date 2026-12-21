@@ -29,6 +29,8 @@ const COND_LE: u32 = 13;
 
 const PINNED_CALLEE: [u32; 6] = [23, 24, 25, 26, 27, 28];
 const PINNED_LEAF: [u32; 12] = [23, 24, 25, 26, 27, 28, 4, 5, 6, 7, 8, 15];
+const FP_PINNED_CALLEE: [u32; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
+const FP_PINNED_LEAF: [u32; 16] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
 
 fn map_cond(c: Cond) -> u32 {
     match c {
@@ -66,6 +68,10 @@ pub struct AArch64Backend {
     bail_fixups: Vec<(usize, FixupKind)>,
     entry_word: usize,
     pinned: &'static [u32],
+    gpr_map: Vec<u8>,
+    fp_map: Vec<u8>,
+    has_fp_saved: bool,
+    has_fp_leaf: bool,
 }
 
 impl AArch64Backend {
@@ -76,13 +82,26 @@ impl AArch64Backend {
 
     #[inline(always)]
     fn reg_of(&self, slot: u16) -> Option<u32> {
+        if !self.gpr_map.is_empty() {
+            let r = *self.gpr_map.get(slot as usize)?;
+            return (r != 0xFF).then_some(r as u32);
+        }
         self.pinned.get(slot as usize).copied()
+    }
+
+    #[inline(always)]
+    fn fp_reg_of(&self, slot: u16) -> Option<u32> {
+        let r = *self.fp_map.get(slot as usize)?;
+        (r != 0xFF).then_some(r as u32)
     }
 
     #[inline(always)]
     fn read_slot(&mut self, slot: u16, scratch: u32) -> u32 {
         if let Some(r) = self.reg_of(slot) {
             r
+        } else if let Some(d) = self.fp_reg_of(slot) {
+            self.emit(0x9E66_0000 | (d << 5) | scratch); // fmov xscratch, d
+            scratch
         } else {
             self.ldr_slot_mem(scratch, slot);
             scratch
@@ -100,6 +119,8 @@ impl AArch64Backend {
             if r != val_reg {
                 self.mov_reg(r, val_reg);
             }
+        } else if let Some(d) = self.fp_reg_of(slot) {
+            self.emit(0x9E67_0000 | (val_reg << 5) | d); // fmov d, xval
         } else {
             self.str_slot_mem(val_reg, slot);
         }
@@ -225,15 +246,15 @@ impl AArch64Backend {
             if r != xt {
                 self.mov_reg(xt, r);
             }
+        } else if let Some(d) = self.fp_reg_of(slot) {
+            self.emit(0x9E66_0000 | (d << 5) | xt);
         } else {
             self.ldr_slot_mem(xt, slot);
         }
     }
 
-    fn ldr_f64_slot(&mut self, dt: u32, slot: u16) {
-        if let Some(r) = self.reg_of(slot) {
-            self.emit(0x9E67_0000 | (r << 5) | dt);
-        } else if (slot as u32) < 4096 {
+    fn ldr_f64_mem(&mut self, dt: u32, slot: u16) {
+        if (slot as u32) < 4096 {
             self.emit(0xFD40_0000 | ((slot as u32) << 10) | (19 << 5) | dt);
         } else {
             self.ldr_slot_mem(13, slot);
@@ -241,8 +262,37 @@ impl AArch64Backend {
         }
     }
 
+    fn read_f64_slot(&mut self, slot: u16, scratch_d: u32) -> u32 {
+        if let Some(d) = self.fp_reg_of(slot) {
+            d
+        } else {
+            self.ldr_f64_slot(scratch_d, slot);
+            scratch_d
+        }
+    }
+
+    fn dst_f64_reg(&self, slot: u16, scratch_d: u32) -> u32 {
+        self.fp_reg_of(slot).unwrap_or(scratch_d)
+    }
+
+    fn ldr_f64_slot(&mut self, dt: u32, slot: u16) {
+        if let Some(d) = self.fp_reg_of(slot) {
+            if d != dt {
+                self.emit(0x1E60_4000 | (d << 5) | dt); // fmov dt, d
+            }
+        } else if let Some(r) = self.reg_of(slot) {
+            self.emit(0x9E67_0000 | (r << 5) | dt);
+        } else {
+            self.ldr_f64_mem(dt, slot);
+        }
+    }
+
     fn str_f64_slot(&mut self, dt: u32, slot: u16) {
-        if let Some(r) = self.reg_of(slot) {
+        if let Some(d) = self.fp_reg_of(slot) {
+            if d != dt {
+                self.emit(0x1E60_4000 | (dt << 5) | d); // fmov d, dt
+            }
+        } else if let Some(r) = self.reg_of(slot) {
             self.emit(0x9E66_0000 | (dt << 5) | r);
         } else if (slot as u32) < 4096 {
             self.emit(0xFD00_0000 | ((slot as u32) << 10) | (19 << 5) | dt);
@@ -321,6 +371,13 @@ impl AArch64Backend {
     }
 
     fn emit_epilogue(&mut self) {
+        if self.has_fp_saved {
+            self.emit(0x6D43_3FEE); // ldp d14, d15, [sp, #48]
+            self.emit(0x6D42_37EC); // ldp d12, d13, [sp, #32]
+            self.emit(0x6D41_2FEA); // ldp d10, d11, [sp, #16]
+            self.emit(0x6D40_27E8); // ldp d8, d9, [sp, #0]
+            self.emit(0x9101_03FF); // add sp, sp, #64
+        }
         self.emit(0xA945_6FFC); // ldp x28, x27, [sp, #80]
         self.emit(0xA944_67FA); // ldp x26, x25, [sp, #64]
         self.emit(0xA943_5FF8); // ldp x24, x23, [sp, #48]
@@ -334,20 +391,26 @@ impl AArch64Backend {
         let slice = edge.moves;
         if slice.len() == 1 {
             let (from, to) = slice[0];
-            let r = self.read_slot(from, 9);
-            self.write_slot(to, r);
+            self.copy1(to, from);
         } else if slice.len() > 1 {
             if !edge.parallel {
                 for &(from, to) in slice {
-                    let r = self.read_slot(from, 9);
-                    self.write_slot(to, r);
+                    self.copy1(to, from);
                 }
             } else if slice.len() <= 6 {
-                for (k, &(from, _)) in slice.iter().enumerate() {
-                    self.ldr_slot(9 + k as u32, from);
+                for (k, &(from, to)) in slice.iter().enumerate() {
+                    if self.fp_reg_of(from).is_some() && self.fp_reg_of(to).is_some() {
+                        self.ldr_f64_slot(k as u32, from);
+                    } else {
+                        self.ldr_slot(9 + k as u32, from);
+                    }
                 }
-                for (k, &(_, to)) in slice.iter().enumerate() {
-                    self.write_slot(to, 9 + k as u32);
+                for (k, &(from, to)) in slice.iter().enumerate() {
+                    if self.fp_reg_of(from).is_some() && self.fp_reg_of(to).is_some() {
+                        self.str_f64_slot(k as u32, to);
+                    } else {
+                        self.write_slot(to, 9 + k as u32);
+                    }
                 }
             } else {
                 return None;
@@ -388,7 +451,7 @@ impl AArch64Backend {
 }
 
 impl MacroAsm for AArch64Backend {
-    const FRAME_BYTES: usize = 96;
+    const FRAME_BYTES: usize = 160;
 
     fn new(op_count: usize, is_leaf: bool) -> Self {
         Self {
@@ -398,6 +461,36 @@ impl MacroAsm for AArch64Backend {
             bail_fixups: Vec::new(),
             entry_word: 0,
             pinned: if is_leaf { &PINNED_LEAF } else { &PINNED_CALLEE },
+            gpr_map: Vec::new(),
+            fp_map: Vec::new(),
+            has_fp_saved: false,
+            has_fp_leaf: false,
+        }
+    }
+
+    fn set_float_slots(&mut self, float_slots: &[u16], total_slots: usize) {
+        if float_slots.is_empty() || total_slots == 0 {
+            return;
+        }
+        let is_leaf = self.pinned.len() > 6;
+        let fp_pool: &[u32] = if is_leaf { &FP_PINNED_LEAF } else { &FP_PINNED_CALLEE };
+        self.fp_map = vec![0xFF; total_slots];
+        self.gpr_map = vec![0xFF; total_slots];
+        let mut fp_idx = 0usize;
+        for &slot in float_slots {
+            if (slot as usize) < total_slots && self.fp_map[slot as usize] == 0xFF && fp_idx < fp_pool.len() {
+                self.fp_map[slot as usize] = fp_pool[fp_idx] as u8;
+                fp_idx += 1;
+            }
+        }
+        self.has_fp_saved = fp_idx > 0;
+        self.has_fp_leaf = is_leaf && fp_idx > 8;
+        let mut gpr_idx = 0usize;
+        for slot in 0..total_slots {
+            if self.fp_map[slot] == 0xFF && gpr_idx < self.pinned.len() {
+                self.gpr_map[slot] = self.pinned[gpr_idx] as u8;
+                gpr_idx += 1;
+            }
         }
     }
 
@@ -409,6 +502,13 @@ impl MacroAsm for AArch64Backend {
         self.emit(0xA903_5FF8); // stp x24, x23, [sp, #48]
         self.emit(0xA904_67FA); // stp x26, x25, [sp, #64]
         self.emit(0xA905_6FFC); // stp x28, x27, [sp, #80]
+        if self.has_fp_saved {
+            self.emit(0xD101_03FF); // sub sp, sp, #64
+            self.emit(0x6D00_27E8); // stp d8, d9, [sp, #0]
+            self.emit(0x6D01_2FEA); // stp d10, d11, [sp, #16]
+            self.emit(0x6D02_37EC); // stp d12, d13, [sp, #32]
+            self.emit(0x6D03_3FEE); // stp d14, d15, [sp, #48]
+        }
         self.mov_reg(19, 0);
         self.mov_reg(20, 1);
         self.mov_reg(21, 2);
@@ -416,6 +516,8 @@ impl MacroAsm for AArch64Backend {
         for &slot in param_slots {
             if let Some(reg) = self.reg_of(slot) {
                 self.ldr_slot_mem(reg, slot);
+            } else if let Some(d) = self.fp_reg_of(slot) {
+                self.ldr_f64_mem(d, slot);
             }
         }
     }
@@ -552,40 +654,45 @@ impl MacroAsm for AArch64Backend {
     }
 
     fn fadd64(&mut self, dst: u16, a: u16, b: u16) {
-        self.ldr_f64_slot(0, a);
-        self.ldr_f64_slot(1, b);
-        self.emit(0x1E61_2800);
-        self.str_f64_slot(0, dst);
+        let da = self.read_f64_slot(a, 0);
+        let db = self.read_f64_slot(b, 1);
+        let dd = self.dst_f64_reg(dst, 0);
+        self.emit(0x1E60_2800 | (db << 16) | (da << 5) | dd);
+        self.str_f64_slot(dd, dst);
     }
 
     fn fsub64(&mut self, dst: u16, a: u16, b: u16) {
-        self.ldr_f64_slot(0, a);
-        self.ldr_f64_slot(1, b);
-        self.emit(0x1E61_3800);
-        self.str_f64_slot(0, dst);
+        let da = self.read_f64_slot(a, 0);
+        let db = self.read_f64_slot(b, 1);
+        let dd = self.dst_f64_reg(dst, 0);
+        self.emit(0x1E60_3800 | (db << 16) | (da << 5) | dd);
+        self.str_f64_slot(dd, dst);
     }
 
     fn fmul64(&mut self, dst: u16, a: u16, b: u16) {
-        self.ldr_f64_slot(0, a);
-        self.ldr_f64_slot(1, b);
-        self.emit(0x1E61_0800);
-        self.str_f64_slot(0, dst);
+        let da = self.read_f64_slot(a, 0);
+        let db = self.read_f64_slot(b, 1);
+        let dd = self.dst_f64_reg(dst, 0);
+        self.emit(0x1E60_0800 | (db << 16) | (da << 5) | dd);
+        self.str_f64_slot(dd, dst);
     }
 
     fn fdiv64(&mut self, dst: u16, a: u16, b: u16) {
-        self.ldr_f64_slot(0, a);
-        self.ldr_f64_slot(1, b);
-        self.emit(0x1E61_1800);
-        self.str_f64_slot(0, dst);
+        let da = self.read_f64_slot(a, 0);
+        let db = self.read_f64_slot(b, 1);
+        let dd = self.dst_f64_reg(dst, 0);
+        self.emit(0x1E60_1800 | (db << 16) | (da << 5) | dd);
+        self.str_f64_slot(dd, dst);
     }
 
     fn fmul_add64(&mut self, dst: u16, a: u16, b: u16, c: u16) {
-        self.ldr_f64_slot(0, a);
-        self.ldr_f64_slot(1, b);
-        self.ldr_f64_slot(2, c);
-        self.emit(0x1E61_0800);
-        self.emit(0x1E62_2800);
-        self.str_f64_slot(0, dst);
+        let da = self.read_f64_slot(a, 0);
+        let db = self.read_f64_slot(b, 1);
+        let dc = self.read_f64_slot(c, 2);
+        let dd = self.dst_f64_reg(dst, 0);
+        self.emit(0x1E60_0800 | (db << 16) | (da << 5)); // fmul d0, da, db
+        self.emit(0x1E60_2800 | (dc << 16) | dd); // fadd dd, d0, dc
+        self.str_f64_slot(dd, dst);
     }
 
     fn fcmp64(&mut self, cond: FCond, dst: u16, a: u16, b: u16) {
@@ -600,9 +707,9 @@ impl MacroAsm for AArch64Backend {
             }
             _ => {}
         }
-        self.ldr_f64_slot(0, a);
-        self.ldr_f64_slot(1, b);
-        self.emit(0x1E61_2000); // fcmp d0, d1
+        let da = self.read_f64_slot(a, 0);
+        let db = self.read_f64_slot(b, 1);
+        self.emit(0x1E60_2000 | (db << 16) | (da << 5)); // fcmp da, db
         let rd = self.dst_reg(dst, 9);
         match cond {
             FCond::Ord => self.cset(rd, COND_VC),
@@ -667,6 +774,14 @@ impl MacroAsm for AArch64Backend {
     }
 
     fn copy1(&mut self, dst: u16, src: u16) {
+        if let Some(ds) = self.fp_reg_of(src) {
+            if let Some(dd) = self.fp_reg_of(dst) {
+                if ds != dd {
+                    self.emit(0x1E60_4000 | (ds << 5) | dd); // fmov dd, ds
+                }
+                return;
+            }
+        }
         let rs = self.read_slot(src, 9);
         self.write_slot(dst, rs);
     }
@@ -680,6 +795,10 @@ impl MacroAsm for AArch64Backend {
 
     fn load64(&mut self, dst: u16, addr: u16) {
         let ra = self.read_slot(addr, 9);
+        if let Some(dd) = self.fp_reg_of(dst) {
+            self.emit(0xFD40_0000 | (ra << 5) | dd); // ldr dd, [ra]
+            return;
+        }
         let rd = self.dst_reg(dst, 9);
         self.emit(0xF940_0000 | (ra << 5) | rd);
         self.write_slot(dst, rd);
@@ -696,6 +815,10 @@ impl MacroAsm for AArch64Backend {
     fn load_idx8(&mut self, dst: u16, base: u16, idx: u16) {
         let rb = self.read_slot(base, 9);
         let ri = self.read_slot(idx, 10);
+        if let Some(dd) = self.fp_reg_of(dst) {
+            self.emit(0xFC60_7800 | (ri << 16) | (rb << 5) | dd); // ldr dd, [rb, ri, lsl #3]
+            return;
+        }
         let rd = self.dst_reg(dst, 9);
         self.emit(0xF860_7800 | (ri << 16) | (rb << 5) | rd);
         self.write_slot(dst, rd);
@@ -708,6 +831,11 @@ impl MacroAsm for AArch64Backend {
     }
 
     fn store64(&mut self, val: u16, addr: u16) {
+        if let Some(dv) = self.fp_reg_of(val) {
+            let ra = self.read_slot(addr, 10);
+            self.emit(0xFD00_0000 | (ra << 5) | dv); // str dv, [ra]
+            return;
+        }
         let rv = self.read_slot(val, 9);
         let ra = self.read_slot(addr, 10);
         self.emit(0xF900_0000 | (ra << 5) | rv);
@@ -721,6 +849,12 @@ impl MacroAsm for AArch64Backend {
     }
 
     fn store_idx8(&mut self, val: u16, base: u16, idx: u16) {
+        if let Some(dv) = self.fp_reg_of(val) {
+            let rb = self.read_slot(base, 10);
+            let ri = self.read_slot(idx, 11);
+            self.emit(0xFC20_7800 | (ri << 16) | (rb << 5) | dv); // str dv, [rb, ri, lsl #3]
+            return;
+        }
         let rv = self.read_slot(val, 9);
         let rb = self.read_slot(base, 10);
         let ri = self.read_slot(idx, 11);
@@ -944,6 +1078,45 @@ impl MacroAsm for AArch64Backend {
         Some(())
     }
 
+    fn call_native(
+        &mut self,
+        caller_slots: usize,
+        callee_slots: usize,
+        target_addr: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+        ret_slot: Option<u16>,
+    ) -> Option<()> {
+        self.cbz_bail(21);
+        let caller_bytes = (caller_slots * 8) as i64;
+        let callee_bytes = (callee_slots * 8) as i64;
+        self.add_imm(0, 19, caller_bytes);
+        self.add_imm(10, 0, callee_bytes);
+        self.cmp_reg(10, 20);
+        self.b_cond_bail(COND_HI);
+        for (&arg, &param) in arg_slots.iter().zip(param_slots) {
+            let ra = self.read_slot(arg, 9);
+            if (param as u32) < 4096 {
+                self.emit(0xF900_0000 | ((param as u32) << 10) | ra);
+            } else {
+                return None;
+            }
+        }
+        self.mov_reg(1, 20);
+        self.sub_imm(2, 21, 1);
+        self.mov_reg(3, 22);
+        self.mov_imm64(16, target_addr as u64);
+        self.emit(0xD63F_0200); // blr x16
+        self.emit(0x3940_02C9); // ldrb w9, [x22]
+        let bail_chk = self.code.len();
+        self.emit(0xB500_0009);
+        self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9)));
+        if let Some(rslot) = ret_slot {
+            self.write_slot(rslot, 0);
+        }
+        Some(())
+    }
+
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize) {
         let save_leaf = self.pinned.len() > 6;
         if save_leaf {
@@ -951,9 +1124,23 @@ impl MacroAsm for AArch64Backend {
             self.emit(0xA901_1FE6); // stp x6, x7, [sp, #16]
             self.emit(0xA902_3FE8); // stp x8, x15, [sp, #32]
         }
+        if self.has_fp_leaf {
+            self.emit(0xD101_03FF); // sub sp, sp, #64
+            self.emit(0x6D00_47F0); // stp d16, d17, [sp, #0]
+            self.emit(0x6D01_4FF2); // stp d18, d19, [sp, #16]
+            self.emit(0x6D02_57F4); // stp d20, d21, [sp, #32]
+            self.emit(0x6D03_5FF6); // stp d22, d23, [sp, #48]
+        }
         self.mov_imm64(0, bytes as u64);
         self.mov_imm64(16, alloc_fn as *const () as usize as u64);
         self.emit(0xD63F_0200); // blr x16
+        if self.has_fp_leaf {
+            self.emit(0x6D43_5FF6); // ldp d22, d23, [sp, #48]
+            self.emit(0x6D42_57F4); // ldp d20, d21, [sp, #32]
+            self.emit(0x6D41_4FF2); // ldp d18, d19, [sp, #16]
+            self.emit(0x6D40_47F0); // ldp d16, d17, [sp, #0]
+            self.emit(0x9101_03FF); // add sp, sp, #64
+        }
         if save_leaf {
             self.emit(0xA942_3FE8); // ldp x8, x15, [sp, #32]
             self.emit(0xA941_1FE6); // ldp x6, x7, [sp, #16]
@@ -974,8 +1161,22 @@ impl MacroAsm for AArch64Backend {
             self.emit(0xA901_1FE6); // stp x6, x7, [sp, #16]
             self.emit(0xA902_3FE8); // stp x8, x15, [sp, #32]
         }
+        if self.has_fp_leaf {
+            self.emit(0xD101_03FF); // sub sp, sp, #64
+            self.emit(0x6D00_47F0); // stp d16, d17, [sp, #0]
+            self.emit(0x6D01_4FF2); // stp d18, d19, [sp, #16]
+            self.emit(0x6D02_57F4); // stp d20, d21, [sp, #32]
+            self.emit(0x6D03_5FF6); // stp d22, d23, [sp, #48]
+        }
         self.mov_imm64(16, alloc_fn as *const () as usize as u64);
         self.emit(0xD63F_0200); // blr x16
+        if self.has_fp_leaf {
+            self.emit(0x6D43_5FF6); // ldp d22, d23, [sp, #48]
+            self.emit(0x6D42_57F4); // ldp d20, d21, [sp, #32]
+            self.emit(0x6D41_4FF2); // ldp d18, d19, [sp, #16]
+            self.emit(0x6D40_47F0); // ldp d16, d17, [sp, #0]
+            self.emit(0x9101_03FF); // add sp, sp, #64
+        }
         if save_leaf {
             self.emit(0xA942_3FE8); // ldp x8, x15, [sp, #32]
             self.emit(0xA941_1FE6); // ldp x6, x7, [sp, #16]

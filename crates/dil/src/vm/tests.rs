@@ -4643,3 +4643,46 @@ fn mandelbrot_kernel_bytecode_jit_speed() {
     println!("mandelbrot(200x150, 128): {dt:?}  out={out:?} (small={small:?})");
     assert!(matches!(out, Value::Int(n) if n > 100_000));
 }
+
+#[test]
+fn bytecode_jit_cross_function_calls() {
+    let src = "func.func @helper(%x: f64, %y: f64) -> f64 {\n\
+        %p = arith.mulf %x, %y : f64\n\
+        %s = arith.addf %p, %x : f64\n\
+        func.return %s : f64\n\
+    }\n\
+    func.func @caller_loop(%n: i64) -> f64 {\n\
+        %z = arith.constant 0 : i64\n\
+        %one = arith.constant 1 : i64\n\
+        %f0 = arith.constant 0.0 : f64\n\
+        %fa = arith.constant 1.5 : f64\n\
+        %fb = arith.constant 2.0 : f64\n\
+        cf.br ^loop(%z, %f0 : i64, f64)\n\
+    ^loop(%i: i64, %acc: f64):\n\
+        %done = arith.cmpi sge, %i, %n : i64\n\
+        cf.cond_br %done, ^exit(%acc : f64), ^body\n\
+    ^body:\n\
+        %v = func.call @helper(%fa, %fb) : (f64, f64) -> f64\n\
+        %acc2 = arith.addf %acc, %v : f64\n\
+        %i2 = arith.addi %i, %one : i64\n\
+        cf.br ^loop(%i2, %acc2 : i64, f64)\n\
+    ^exit(%res: f64):\n\
+        func.return %res : f64\n\
+    }";
+
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    assert!(vm.runs_on_bytecode("caller_loop"));
+    assert_eq!(vm.call("caller_loop", &[Value::Int(10)]), Ok(Value::Float(45.0)));
+    let t_jit = std::time::Instant::now();
+    let out = vm.call("caller_loop", &[Value::Int(200_000)]);
+    let dt_jit = t_jit.elapsed();
+    assert_eq!(out, Ok(Value::Float(900_000.0)));
+
+    vm.set_bytecode(false);
+    let t_core = std::time::Instant::now();
+    let out_core = vm.call("caller_loop", &[Value::Int(200_000)]);
+    let dt_core = t_core.elapsed();
+    assert_eq!(out_core, Ok(Value::Float(900_000.0)));
+    println!("cross_fn_call(200_000): run_core={dt_core:?}, bc+jit={dt_jit:?}");
+}

@@ -131,9 +131,14 @@ pub trait MacroAsm: Sized {
     const FRAME_BYTES: usize;
 
     /// Creates a new emitter for a function with `op_count` bytecode ops.
-    /// `is_leaf` is true when the function performs neither calls nor dynamic allocations,
-    /// allowing caller-saved registers to be pinned to bytecode slots.
+    /// `is_leaf` is true when the function performs no calls, allowing caller-saved
+    /// registers to be pinned to bytecode slots (with `alloca` saving/restoring them).
     fn new(op_count: usize, is_leaf: bool) -> Self;
+
+    /// Hints which bytecode slots hold scalar floating-point (`f64`/`f32`) values so
+    /// backends can pin them directly in native FP registers (e.g. `d8..d23` on AArch64)
+    /// and assign integer GPRs exclusively to non-float slots. Must be called before `emit_prologue`.
+    fn set_float_slots(&mut self, _float_slots: &[u16], _total_slots: usize) {}
 
     /// Emits function prologue and loads `param_slots` into any pinned registers.
     fn emit_prologue(&mut self, param_slots: &[u16]);
@@ -214,6 +219,17 @@ pub trait MacroAsm: Sized {
     fn call_self(
         &mut self,
         frame_slots: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+        ret_slot: Option<u16>,
+    ) -> Option<()>;
+
+    /// Direct native call to another JIT-compiled [`JitEntry`] at `target_addr`.
+    fn call_native(
+        &mut self,
+        caller_slots: usize,
+        callee_slots: usize,
+        target_addr: usize,
         arg_slots: &[u16],
         param_slots: &[u16],
         ret_slot: Option<u16>,

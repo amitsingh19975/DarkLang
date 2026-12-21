@@ -996,6 +996,45 @@ impl MacroAsm for RiscV64Backend {
         Some(())
     }
 
+    fn call_native(
+        &mut self,
+        caller_slots: usize,
+        callee_slots: usize,
+        target_addr: usize,
+        arg_slots: &[u16],
+        param_slots: &[u16],
+        ret_slot: Option<u16>,
+    ) -> Option<()> {
+        self.b_cond_bail(Cond::Eq, S2, ZERO);
+        let caller_bytes = i32::try_from(caller_slots * 8).ok()?;
+        let callee_bytes = i32::try_from(callee_slots * 8).ok()?;
+        self.li(T0, caller_bytes as i64);
+        self.r_type(0, T0, S0, 0, A0, 0x33); // a0 = s0 + caller_bytes
+        self.li(T0, callee_bytes as i64);
+        self.r_type(0, T0, A0, 0, T1, 0x33); // t1 = a0 + callee_bytes
+        self.b_cond_bail(Cond::Ugt, T1, S1);
+        for (&arg, &param) in arg_slots.iter().zip(param_slots) {
+            let ra = self.read_slot(arg, T0);
+            let off = (param as i32) * 8;
+            if off < 2048 {
+                self.sd(ra, A0, off);
+            } else {
+                return None;
+            }
+        }
+        self.mv(A1, S1);
+        self.addi(A2, S2, -1);
+        self.mv(A3, S3);
+        self.li(T6, target_addr as i64);
+        self.i_type(0, T6, 0, RA, 0x67); // jalr ra, t6, 0
+        self.i_type(0, S3, 4, T0, 0x03); // lbu t0, 0(s3)
+        self.b_cond_bail(Cond::Ne, T0, ZERO);
+        if let Some(rslot) = ret_slot {
+            self.write_slot(rslot, A0);
+        }
+        Some(())
+    }
+
     fn alloca_const(&mut self, dst: u16, bytes: u32, alloc_fn: extern "C" fn(usize) -> usize) {
         self.li(A0, bytes as i64);
         self.li(T6, alloc_fn as *const () as usize as i64);

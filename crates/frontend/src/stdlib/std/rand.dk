@@ -16,6 +16,7 @@ use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
+use std.core.test.{ test }
 raw :: use std.os.raw
 
 // =================================================================================================
@@ -416,3 +417,27 @@ extend Xoshiro256PlusPlus: Rng {
 
 /// Default fast general-purpose PRNG ([`Xoshiro256PlusPlus`]).
 DefaultRng :: Xoshiro256PlusPlus
+
+// =================================================================================================
+// MARK: Tests
+// =================================================================================================
+
+#[test]
+`testing deterministic prng, jump, and uniform sampling` :: fn() {
+    a := Xoshiro256PlusPlus.fromSeed(12345u64)
+    b := Xoshiro256PlusPlus.fromSeed(12345u64)
+    for _ in 0..16 {
+        assert(a.nextU64() == b.nextU64())
+    }
+
+    c := Xoshiro256PlusPlus.fromSeed(12345u64)
+    c.jump()
+    assert(c.nextU64() != a.nextU64())
+
+    for _ in 0..32 {
+        x := a.u64Below(100u64)
+        assert(x < 100u64)
+        f := a.f64()
+        assert(f >= 0.0 && f < 1.0)
+    }
+}

@@ -18,6 +18,7 @@ mem :: use std.core.mem
 use std.core.option.{ Option }
 use std.core.result.{ Result }
 use std.core.str.{ str }
+use std.core.test.{ test }
 use std.string.{ String }
 use std.collections.{ Vec }
 
@@ -373,4 +374,35 @@ extend VersionReq {
         }
         return true
     }
+}
+
+// =================================================================================================
+// MARK: Tests
+// =================================================================================================
+
+#[test]
+`testing semver parsing, precedence, and requirements` :: fn() {
+    v1 := match Version.parse("1.4.2") {
+        .ok(v) => v,
+        .err(_) => { assert(false); Version.{ major = 0, minor = 0, patch = 0 } },
+    }
+    assert(v1.major == 1 && v1.minor == 4 && v1.patch == 2)
+
+    vPre := match Version.parse("v1.4.2-alpha.1+build.9") {
+        .ok(v) => v,
+        .err(_) => { assert(false); Version.{ major = 0, minor = 0, patch = 0 } },
+    }
+    assert(vPre.cmp(v1) == .less)
+    assert(Version.parse("bad.ver") is .err(_))
+
+    req := match VersionReq.parse("^1.2") {
+        .ok(r) => r,
+        .err(_) => { assert(false); VersionReq.{ comparators = Vec(Comparator).new() } },
+    }
+    assert(req.matches(v1))
+    v2 := match Version.parse("2.0.0") {
+        .ok(v) => v,
+        .err(_) => { assert(false); Version.{ major = 0, minor = 0, patch = 0 } },
+    }
+    assert(!req.matches(v2))
 }
