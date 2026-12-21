@@ -109,8 +109,9 @@ any other value is `E195`, so a later `unwind` can be opt-in per function withou
 Why not unwind: with destructors at the last use, what needs cleaning at a call is the set of owners still owned there, which differs at every call, so unwinding
 would need a cleanup table for each call site (the ownership pass computes the set), and the JIT would spill owners before calls so that the runtime could find
 them. What a panic leaves allocated is reported once and apart from the program's own leaks (see above). For long-lived hosts and test runners (`dark test`,
-doctests) that reuse a `Vm` across calls, `Vm::allocation_count` and `Vm::reclaim_since(before)` free every live tracked heap allocation made during a
-panicked/aborted call without needing stack unwinding.
+doctests) that reuse a `Vm` across calls, `Vm::checkpoint` and `Vm::reclaim(before)` (or `Vm::allocation_count` + `Vm::reclaim_since`) free every live tracked
+`@resource(...)` OS/C handle (in LIFO order) and heap allocation made during a panicked/aborted call without needing stack unwinding. Unclosed `@resource`
+handles are also reported via `Vm::live_resources` / `Vm::resource_report` (and on `Vm` drop when leak reporting is enabled).
 
 A language with `defer` has two ways to get cleanup that do not need unwinding:
 

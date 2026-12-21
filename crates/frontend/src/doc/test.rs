@@ -636,7 +636,7 @@ fn execute_single_doctest(
             CallOutcome::Abort => IsolatedOutcome::Abort,
             CallOutcome::Error(msg) => IsolatedOutcome::Error(msg),
         };
-        vm.reclaim_since(0);
+        vm.reclaim(dark_lang_dil::vm::VmCheckpoint::default());
         (iso, false)
     };
 

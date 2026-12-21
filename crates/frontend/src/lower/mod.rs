@@ -1855,6 +1855,22 @@ impl Lowerer {
             } else if h.noexit {
                 f.attr("noexit", Attr::unit());
             }
+            if let Some(res) = &h.resource {
+                match res {
+                    crate::types::header::ResourceAttr::Acquire { release, invalid, args } => {
+                        f.attr("resource_release", Attr::str(release.as_str()));
+                        if let Some(inv) = invalid {
+                            f.attr("resource_invalid", Attr::int(*inv));
+                        }
+                        if let Some(a) = args {
+                            f.attr("resource_args", Attr::str(a.as_str()));
+                        }
+                    }
+                    crate::types::header::ResourceAttr::Release { arg_index } => {
+                        f.attr("resource_releases", Attr::int(*arg_index as i64));
+                    }
+                }
+            }
             f.declare();
             return Ok(());
         }

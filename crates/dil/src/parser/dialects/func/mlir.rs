@@ -487,6 +487,10 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     attrs.take("target");
     attrs.take("runtime");
     attrs.take("noexit");
+    attrs.take("resource_release");
+    attrs.take("resource_invalid");
+    attrs.take("resource_args");
+    attrs.take("resource_releases");
 }
 
 /// A function the shared runtime holds (a body-less `func.func` with the `runtime` attribute) is called through its **entry cell**, the

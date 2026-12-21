@@ -123,6 +123,7 @@ pwrite :: fn(fd: i32, buf: Ptr(u8), count: usize, offset: i64) -> isize
 /// > [`fd`] must not be concurrently used or closed again by another owner after this call.
 @unsafe
 @noexit
+@resource(releases = 0)
 @extern(libc, name = "close", cc = .c)
 close :: fn(fd: i32) -> i32
 
@@ -267,6 +268,7 @@ pipe :: fn(fds: Ptr(i32)) -> i32
 /// > [`oldfd`] must refer to a valid open file descriptor.
 @unsafe
 @noexit
+@resource(release = "close")
 @extern(libc, name = "dup", cc = .c)
 dup :: fn(oldfd: i32) -> i32
 
@@ -278,6 +280,7 @@ dup :: fn(oldfd: i32) -> i32
 /// > [`newfd`] must not be owned by another live handle that expects it to remain open.
 @unsafe
 @noexit
+@resource(release = "close")
 @extern(libc, name = "dup2", cc = .c)
 dup2 :: fn(oldfd: i32, newfd: i32) -> i32
 
@@ -443,6 +446,7 @@ realpath :: fn(path: Ptr(u8), resolved: Ptr(u8)) -> Ptr(u8)
 /// > [`dirp`] must be a valid non-null `DIR*` handle not previously closed.
 @unsafe
 @noexit
+@resource(releases = 0)
 @extern(libc, name = "closedir", cc = .c)
 closedir :: fn(dirp: Ptr(u8)) -> i32
 
@@ -559,6 +563,7 @@ using #if target().isApple() && target().arch == .x86_64 {
     /// > [`path`] must be NUL-terminated.
     @unsafe
     @noexit
+    @resource(release = "closedir")
     @extern(libc, name = "opendir", cc = .c)
     opendir :: fn(path: Ptr(u8)) -> Ptr(u8)
 
@@ -894,6 +899,7 @@ using #if target().isApple() || target().isBsd() {
 /// > Always safe to invoke; returns `-1` on error with `errno` set.
 @unsafe
 @noexit
+@resource(release = "close")
 @extern(libc, name = "socket", cc = .c)
 socket :: fn(domain: i32, sockType: i32, protocol: i32) -> i32
 
@@ -921,6 +927,7 @@ listen :: fn(sockfd: i32, backlog: i32) -> i32
 /// > [`addr`] and [`addrlen`] must be valid writable buffers (or both null).
 @unsafe
 @noexit
+@resource(release = "close")
 @extern(libc, name = "accept", cc = .c)
 accept :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
 
@@ -1065,6 +1072,7 @@ MAP_PRIVATE :: 2i32
 /// > Caller must respect the requested protection flags and release the mapping with [`munmap`].
 @unsafe
 @noexit
+@resource(release = "munmap", args = [.ret, 1], invalid = -1)
 @extern(libc, name = "mmap", cc = .c)
 mmap :: fn(addr: usize, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize
 
@@ -1083,5 +1091,6 @@ mprotect :: fn(addr: usize, len: usize, prot: i32) -> i32
 /// > [`addr`] must be a valid mapping returned by [`mmap`] and no live references may remain.
 @unsafe
 @noexit
+@resource(releases = 0)
 @extern(libc, name = "munmap", cc = .c)
 munmap :: fn(addr: usize, len: usize) -> i32

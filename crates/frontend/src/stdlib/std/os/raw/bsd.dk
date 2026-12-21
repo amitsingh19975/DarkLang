@@ -15,6 +15,7 @@ libc :: @library("c")
 /// > [`path`] must point to a valid NUL-terminated byte string.
 @unsafe
 @noexit
+@resource(release = "close")
 @extern(libc, name = "open", cc = .c)
 open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 
@@ -24,6 +25,7 @@ open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 /// > [`path`] must point to a valid NUL-terminated byte string.
 @unsafe
 @noexit
+@resource(release = "close")
 @extern(libc, name = "openat", cc = .c)
 openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 
@@ -259,6 +261,7 @@ Kevent :: struct {
 /// > Caller must close the returned descriptor when no longer needed.
 @unsafe
 @noexit
+@resource(release = "close")
 @extern(libc, name = "kqueue", cc = .c)
 kqueue :: fn() -> i32
 

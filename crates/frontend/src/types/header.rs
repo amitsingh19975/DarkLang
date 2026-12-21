@@ -255,6 +255,19 @@ pub enum DropAttr {
     Explicit(Option<String>),
 }
 
+/// `@resource(...)` lifecycle metadata on an `@extern` function for VM tracking, leak reporting, and panic reclamation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResourceAttr {
+    Acquire {
+        release: String,
+        invalid: Option<i64>,
+        args: Option<String>,
+    },
+    Release {
+        arg_index: usize,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct FnHeader {
     pub params: Vec<Param>,
@@ -283,13 +296,15 @@ pub struct FnHeader {
     /// `@export`, `@export("name")`, `@export("name", cc = .c)`, `@export(cc = .naked)`: the symbol its IR function has
     /// (its own name, or the one given), not a mangled one, and its calling convention.
     pub export: Option<Export>,
-    /// `@extern(lib, name = "...", cc = .c)`: a function of another library, with no body here.
+        /// `@extern(lib, name = "...", cc = .c)`: a function of another library, with no body here.
     pub extern_: Option<Extern>,
     /// `@pure`: promises no observable external side effects (verified on bodies; trusted on `@extern`).
     /// Implies `@noexit`.
     pub pure: bool,
     /// `@noexit` (or `@pure`, which implies `@noexit`): promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
+    /// `@resource(release = "...", invalid = -1, args = [...])` or `@resource(releases = 0)` on `@extern` declarations.
+    pub resource: Option<ResourceAttr>,
     /// `@unsafe`: function has safety preconditions; callers must be in an unsafe context, and the body itself is an unsafe context.
     pub is_unsafe: bool,
     /// Bitmask of parameter indices called inside a `scoped { ... }` block in this function's body.
@@ -1083,6 +1098,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             extern_: None,
             pure: false,
             noexit: false,
+            resource: None,
             is_unsafe: false,
             scoped_params_mask: 0,
             inline: InlineMode::Default,
@@ -1724,6 +1740,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let pure = if has_attrs { parse_pure_attr(f, env.file, attrs) } else { false };
     let noexit = pure
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
+    let resource = if has_attrs { parse_fn_resource(f, env.file, attrs) } else { None };
     let is_unsafe = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.unsafe_).is_some();
     let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
     let tailcall = if has_attrs { parse_tailcall_mode(f, env.file, attrs) } else { TailCallMode::Default };
@@ -1825,6 +1842,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         extern_,
         pure,
         noexit,
+        resource,
         is_unsafe,
         scoped_params_mask,
         inline,
@@ -2709,6 +2727,102 @@ fn parse_fn_loans(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> Option<Loa
 }
 
 /// Parses `@cost(alloc = 1, work = .linear, cycles = 20)` on a function declaration.
+/// Parses `@resource(release = "...", invalid = -1, args = [.ret, 1])` or `@resource(releases = 0)`.
+fn parse_fn_resource(f: &Folder<'_>, file: FileId, attrs: NodeId) -> Option<ResourceAttr> {
+    let tree = f.tree(file);
+    let toks = f.tokens(file);
+    let attr_node = find_attr_node(tree, toks, attrs, f.s.common.resource)?;
+    let ids = f.s.stores.identifiers();
+    let signed_int_of = |node: NodeId| -> Option<i64> {
+        let mut neg = false;
+        let mut walk = node;
+        if tree.kind(walk) == K::Prefix {
+            if let Some(op) = tree.tokens(walk).next()
+                && toks.get_token_text(op) == "-"
+            {
+                neg = true;
+            }
+            walk = tree.nodes(walk).next()?;
+        }
+        let tok = tree.tokens(walk).next()?;
+        if toks.get_kind(tok) == Tok::IntLiteral {
+            let v = toks
+                .value_store
+                .get_int(&toks.get_int_literal(tok))
+                .to_i128()
+                .and_then(|v| i64::try_from(v).ok())?;
+            Some(if neg { v.wrapping_neg() } else { v })
+        } else {
+            None
+        }
+    };
+    let word_of = |node: NodeId| -> Option<String> {
+        for tok in tree.tokens(node) {
+            match toks.get_kind(tok) {
+                Tok::StringLiteral => {
+                    return Some(f.s.stores.string_literals().get(toks.get_string_literal(tok)).to_owned());
+                }
+                Tok::Identifier => return Some(ids.get(toks.get_identifier(tok)).to_owned()),
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut release: Option<String> = None;
+    let mut invalid: Option<i64> = None;
+    let mut args_spec: Option<String> = None;
+    let mut releases: Option<usize> = None;
+    for arg in tree.nodes(attr_node).skip(1) {
+        if tree.kind(arg) != K::NamedArg {
+            continue;
+        }
+        let name_node = tree.child(arg, 0);
+        let val_node = tree.child(arg, 1);
+        let Some(tok) = tree.tokens(name_node).next() else { continue };
+        if toks.get_kind(tok) != Tok::Identifier {
+            continue;
+        }
+        match ids.get(toks.get_identifier(tok)) {
+            "release" => release = word_of(val_node),
+            "invalid" => invalid = signed_int_of(val_node),
+            "releases" => {
+                if let Some(n) = signed_int_of(val_node)
+                    && n >= 0
+                {
+                    releases = Some(n as usize);
+                }
+            }
+            "args" => {
+                if tree.kind(val_node) == K::Array {
+                    let mut parts = Vec::new();
+                    for elem in tree.nodes(val_node) {
+                        if let Some(w) = word_of(elem) {
+                            parts.push(w);
+                        } else if let Some(n) = signed_int_of(elem) {
+                            parts.push(n.to_string());
+                        }
+                    }
+                    if !parts.is_empty() {
+                        args_spec = Some(parts.join(","));
+                    }
+                } else {
+                    args_spec = word_of(val_node);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(release) = release {
+        Some(ResourceAttr::Acquire {
+            release,
+            invalid,
+            args: args_spec,
+        })
+    } else {
+        releases.map(|arg_index| ResourceAttr::Release { arg_index })
+    }
+}
+
 fn parse_fn_cost(f: &Folder<'_>, file: FileId, attrs: NodeId) -> Option<FnCost> {
     let tree = f.tree(file);
     let toks = f.tokens(file);
@@ -6902,6 +7016,7 @@ fn instance_inner(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         extern_: None,
         pure: g.pure,
         noexit: g.noexit,
+        resource: g.resource.clone(),
         is_unsafe: g.is_unsafe,
         scoped_params_mask: g.scoped_params_mask,
         inline: g.inline,

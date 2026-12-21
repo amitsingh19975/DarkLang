@@ -75,6 +75,7 @@ WriteFile :: fn(
 /// > [`hObject`] must be a valid owned handle and must not be used or closed again afterwards.
 @unsafe
 @noexit
+@resource(releases = 0)
 @extern(kernel32, name = "CloseHandle", cc = .c)
 CloseHandle :: fn(hObject: Ptr(u8)) -> i32
 

@@ -5003,3 +5003,65 @@ module {
     let _ = vm.call("free", &[kept]);
     assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
 }
+
+#[cfg(unix)]
+#[test]
+fn resource_attribute_tracks_reports_and_reclaims_os_handles_on_panic() {
+    let src = r#"
+func.func private @dup(i32) -> i32 attributes {lib = "c", cc = "c", resource_release = "close"}
+func.func private @close(i32) -> i32 attributes {lib = "c", cc = "c", resource_releases = 0 : i64}
+
+func.func @open_and_close() -> i32 {
+  %z = arith.constant 0 : i32
+  %fd = func.call @dup(%z) : (i32) -> i32
+  %r = func.call @close(%fd) : (i32) -> i32
+  func.return %r : i32
+}
+
+func.func @open_and_leak() -> i32 {
+  %z = arith.constant 0 : i32
+  %fd = func.call @dup(%z) : (i32) -> i32
+  func.return %fd : i32
+}
+
+func.func @open_and_panic() -> i32 {
+  %z = arith.constant 0 : i32
+  %fd = func.call @dup(%z) : (i32) -> i32
+  %one = arith.constant 1 : i32
+  %bad = arith.divsi %one, %z : i32
+  %r = func.call @close(%fd) : (i32) -> i32
+  %out = arith.addi %bad, %r : i32
+  func.return %out : i32
+}
+"#;
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(src).unwrap();
+
+    // 1. Normal acquire + release leaves 0 live resources.
+    assert_eq!(vm.call("open_and_close", &[]), Ok(Value::Int(0)));
+    assert!(vm.live_resources().is_empty());
+
+    // 2. Acquire without release is reported in live_resources() & resource_report().
+    let leaked_fd = vm.call("open_and_leak", &[]).unwrap().int().unwrap() as i32;
+    assert_eq!(vm.live_resources().len(), 1);
+    assert_eq!(vm.live_resources()[0].handle, leaked_fd as i64);
+    assert!(vm.resource_report().contains("dup"));
+
+    // 3. Acquire + panic: checkpoint + reclaim closes ONLY the panicked call's FD, leaving `leaked_fd` open.
+    let cp = vm.checkpoint();
+    assert!(vm.call("open_and_panic", &[]).is_err());
+    assert_eq!(vm.live_resources().len(), 2);
+    let panicked_fd = vm.live_resources()[1].handle as i32;
+
+    let reclaimed = vm.reclaim(cp);
+    assert_eq!(reclaimed.resources, 1);
+    assert_eq!(vm.live_resources().len(), 1);
+    // Verify the OS kernel actually closed `panicked_fd`!
+    assert_eq!(unsafe { libc::fcntl(panicked_fd, libc::F_GETFD) }, -1);
+    // And `leaked_fd` is still open until closed.
+    assert_ne!(unsafe { libc::fcntl(leaked_fd, libc::F_GETFD) }, -1);
+
+    assert_eq!(vm.call("close", &[Value::Int(leaked_fd as i64)]), Ok(Value::Int(0)));
+    assert!(vm.live_resources().is_empty());
+}

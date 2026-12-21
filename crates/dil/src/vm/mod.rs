@@ -31,6 +31,7 @@ pub mod osr;
 mod omp;
 pub(crate) mod parallel;
 pub mod panic;
+pub mod resources;
 pub mod track;
 
 use std::cell::Cell;
@@ -467,6 +468,8 @@ pub(crate) enum Callable {
         sig: Signature,
         /// One of the VM's own heap functions: the interpreter runs it directly, not through libffi (native code still calls its C entry).
         direct: Option<RuntimeFn>,
+        /// Optional `@resource(...)` lifecycle metadata for VM resource tracking and reclamation.
+        resource: Option<resources::ResourceSpec>,
     },
 }
 
@@ -808,6 +811,8 @@ unsafe extern "C" fn stub_entry(
 struct Inner {
     /// The programs' heap (`malloc`/`free`...): every block they allocate is known; what is left at the end is reported.
     heap: Arc<heap::Heap>,
+    /// Live `@resource(...)` OS/C handles acquired through `@extern` functions.
+    resources: resources::ResourceTable,
     /// Print the memory report when the last handle of the VM goes (see [`Vm::set_leak_report`]).
     leak_report: std::sync::atomic::AtomicBool,
     /// This is a compiler's own VM (see [`Vm::set_compile_time`]).
@@ -852,6 +857,20 @@ struct Inner {
     max_depth: std::sync::atomic::AtomicUsize,
 }
 
+/// Snapshot of VM heap and `@resource` counters taken before a call (pass to [`Vm::reclaim`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VmCheckpoint {
+    pub allocs: u64,
+    pub resources: u64,
+}
+
+/// Counts of heap blocks and `@resource` handles freed by [`Vm::reclaim`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reclaimed {
+    pub heap_blocks: usize,
+    pub resources: usize,
+}
+
 /// A VM context. Clone it to share it.
 #[derive(Clone)]
 pub struct Vm {
@@ -867,6 +886,10 @@ impl Drop for Inner {
         let report = self.heap.report();
         if !report.is_clean() {
             eprint!("{}", report.render());
+        }
+        let res_report = self.resources.render_report();
+        if !res_report.is_empty() {
+            eprint!("{res_report}");
         }
     }
 }
@@ -1010,6 +1033,7 @@ impl Vm {
                 gpus: RwLock::new(Vec::new()),
                 asm_thunks: ConcurrentMap::default(),
                 heap: heap::Heap::new(),
+                resources: resources::ResourceTable::default(),
                 leak_report: std::sync::atomic::AtomicBool::new(true),
                 compile_time: std::sync::atomic::AtomicBool::new(false),
                 foreign_refused: std::sync::atomic::AtomicBool::new(false),
@@ -1033,10 +1057,99 @@ impl Vm {
         self.inner.heap.allocation_count()
     }
 
+    /// Snapshots both heap allocations and `@resource` acquisitions so [`Vm::reclaim`] can clean up everything
+    /// created during a panicked or aborted call.
+    pub fn checkpoint(&self) -> VmCheckpoint {
+        VmCheckpoint {
+            allocs: self.inner.heap.allocation_count(),
+            resources: self.inner.resources.count(),
+        }
+    }
+
     /// Frees every live tracked heap allocation made after `since`, returning how many blocks were reclaimed.
     /// Useful for test runners (`dark test`, doctests) to clean up after a panicked or aborted call without stack unwinding.
     pub fn reclaim_since(&self, since: u64) -> usize {
         self.inner.heap.reclaim_since(since)
+    }
+
+    /// Reclaims all `@resource(...)` handles (in LIFO order) and heap allocations created after `since`.
+    pub fn reclaim(&self, since: VmCheckpoint) -> Reclaimed {
+        let taken = self.inner.resources.take_since(since.resources);
+        let mut resources_reclaimed = 0usize;
+        for res in taken {
+            if self.release_tracked_resource(&res) {
+                resources_reclaimed += 1;
+            }
+        }
+        let heap_blocks = self.inner.heap.reclaim_since(since.allocs);
+        Reclaimed {
+            heap_blocks,
+            resources: resources_reclaimed,
+        }
+    }
+
+    /// Snapshot of all currently unclosed `@resource(...)` handles in this VM.
+    pub fn live_resources(&self) -> Vec<resources::LiveResourceInfo> {
+        self.inner.resources.snapshot()
+    }
+
+    /// Human-readable report of any unclosed `@resource(...)` handles (empty if clean).
+    pub fn resource_report(&self) -> String {
+        self.inner.resources.render_report()
+    }
+
+    fn release_tracked_resource(&self, res: &resources::LiveResource) -> bool {
+        let addr_and_sig = if let Some(callable) = self.inner.functions.get(&res.release)
+            && let Callable::Extern { address, sig, .. } = &**callable
+        {
+            Some((*address, sig.clone()))
+        } else if let Ok(lib) = self.inner.libraries.get(&res.lib)
+            && let Ok(address) = lib.symbol(&res.release)
+        {
+            Some((
+                address,
+                Signature {
+                    params: res.arg_kinds.clone(),
+                    ret: ffi::Kind::Void,
+                    variadic: false,
+                    abi: res.abi,
+                },
+            ))
+        } else {
+            None
+        };
+        let Some((address, sig)) = addr_and_sig else {
+            return false;
+        };
+        let _current = heap::enter_native(&self.inner.heap);
+        // SAFETY: `address` and `sig` come from the declared `@resource(release = ...)` C function.
+        unsafe { ffi::call(address, &sig, &res.args) }.is_ok()
+    }
+
+    fn call_extern(
+        &self,
+        name: &str,
+        address: usize,
+        sig: &Signature,
+        resource: Option<&resources::ResourceSpec>,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let _current = heap::enter_native(&self.inner.heap);
+        // SAFETY: the declaration's author wrote this signature for this symbol
+        let ret = unsafe { ffi::call(address, sig, args) }.map_err(|e| format!("{name}: {e}"))?;
+        if let Some(spec) = resource {
+            match spec {
+                resources::ResourceSpec::Acquire { .. } => {
+                    self.inner.resources.record_acquire(spec, sig, args, &ret);
+                }
+                resources::ResourceSpec::Release { arg_index } => {
+                    if let Some(Value::Int(handle)) = args.get(*arg_index) {
+                        self.inner.resources.record_release(*handle);
+                    }
+                }
+            }
+        }
+        Ok(ret)
     }
 
     /// Whether the report of what was not freed is printed to stderr when the VM is dropped (it is by default, when there is something to say).
@@ -1165,6 +1278,7 @@ impl Vm {
                     address,
                     sig,
                     direct: Some(which),
+                    resource: None,
                 }),
             );
             self.inner.runtime.set_entry(id, stub, Tier::Native);
@@ -1649,7 +1763,7 @@ impl Vm {
                 self.inner.functions.remove(added);
             }
         };
-        for (name, address, sig, direct) in externs {
+        for (name, address, sig, direct, resource) in externs {
             if self.inner.functions.contains_key(&name) {
                 continue;
             }
@@ -1662,6 +1776,7 @@ impl Vm {
                         address,
                         sig,
                         direct,
+                        resource,
                     }));
                 }
             }
@@ -1866,7 +1981,7 @@ impl Vm {
                 self.inner.functions.remove(added);
             }
         };
-        for (name, address, sig, direct) in externs {
+        for (name, address, sig, direct, resource) in externs {
             let id = self.inner.runtime.declare_function(&name)?;
             let stub = self.make_stub(&name, &sig)?;
             match self.inner.functions.entry(name.clone()) {
@@ -1879,6 +1994,7 @@ impl Vm {
                         address,
                         sig,
                         direct,
+                        resource,
                     }));
                 }
             }
@@ -1972,7 +2088,7 @@ impl Vm {
         &self,
         ctx: &Arc<Context>,
         module: &Module,
-    ) -> Result<Vec<(String, usize, Signature, Option<RuntimeFn>)>, String> {
+    ) -> Result<Vec<(String, usize, Signature, Option<RuntimeFn>, Option<resources::ResourceSpec>)>, String> {
         let mut out = Vec::new();
         for op in module.block_ops(module.module_block()) {
             let data = module.op(op);
@@ -2037,7 +2153,7 @@ impl Vm {
                         .map_err(|e| format!("`{name}`: {e}"))?;
                 }
                 self.inner.runtime.export(&name, address);
-                out.push((name, address, sig, Some(which)));
+                out.push((name, address, sig, Some(which), None));
                 continue;
             }
             // a function from a library says how it is called: a declaration is a promise about code the compiler cannot see
@@ -2111,7 +2227,36 @@ impl Vm {
             };
             let mut sig = sig;
             sig.abi = cc.abi();
-            out.push((name, address, sig, None));
+            let int_attr = |a: Option<&AttrValue>| {
+                let inner = match a? {
+                    AttrValue::Typed { value, .. } => ctx.get_attr(*value)?,
+                    other => other,
+                };
+                match inner {
+                    AttrValue::Int(id, _) => module.integer(*id)?.to_i64(),
+                    _ => None,
+                }
+            };
+            let resource = if let Some(release) = text(attr("resource_release")) {
+                let invalid = int_attr(attr("resource_invalid"));
+                let arg_indices = text(attr("resource_args"))
+                    .map(|s| resources::parse_arg_indices(&s))
+                    .unwrap_or_else(|| vec![None]);
+                Some(resources::ResourceSpec::Acquire {
+                    release,
+                    lib: lib.clone(),
+                    label: symbol.clone(),
+                    invalid,
+                    arg_indices,
+                })
+            } else if let Some(idx) = int_attr(attr("resource_releases")) {
+                Some(resources::ResourceSpec::Release {
+                    arg_index: idx.max(0) as usize,
+                })
+            } else {
+                None
+            };
+            out.push((name, address, sig, None, resource));
         }
         Ok(out)
     }
@@ -2275,7 +2420,9 @@ impl Vm {
                 direct: Some(which @ (RuntimeFn::Exit | RuntimeFn::Abort)),
                 ..
             } => self.runtime_direct(*which, args),
-            Callable::Extern { address, sig, .. } => unsafe { ffi::call(*address, sig, args) },
+            Callable::Extern { address, sig, resource, .. } => {
+                self.call_extern(name, *address, sig, resource.as_ref(), args)
+            }
             Callable::Host(f) | Callable::FastHost { fallback: f, .. } => f(args),
         }
     }
@@ -2390,10 +2537,8 @@ impl Vm {
                 direct: Some(which @ (RuntimeFn::Exit | RuntimeFn::Abort)),
                 ..
             } => self.runtime_direct(*which, args),
-            // SAFETY: the declaration's author wrote this signature for this symbol
-            Callable::Extern { address, sig, .. } => {
-                let _current = heap::enter_native(&self.inner.heap);
-                unsafe { ffi::call(*address, sig, args) }.map_err(|e| format!("{name}: {e}"))
+            Callable::Extern { address, sig, resource, .. } => {
+                self.call_extern(name, *address, sig, resource.as_ref(), args)
             }
             Callable::Ir {
                 unit,
