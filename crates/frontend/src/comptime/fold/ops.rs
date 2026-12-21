@@ -591,8 +591,7 @@ impl<'a> Folder<'a> {
         // `a ?? b`: route non-core, env-free runtime coalesce directly to the DIL VM;
         // keep `fold_coalesce` for `core` bootstrap and compile-time macro/escape blocks.
         if op_id == self.s.common.coalesce {
-            let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
-            if !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape {
+            if self.should_defer_to_vm(env) {
                 return self.fail(env, n, Problem::NeedsVm);
             }
             return self.fold_coalesce(env, n, lhs_node, rhs_node);
@@ -1143,21 +1142,25 @@ impl<'a> Folder<'a> {
         })))
     }
 
+    fn resolve_std_type_entity(&self, module: &str, sym: IdentifierId) -> Result<Option<EntityId>, Stop> {
+        let Some(std_pkg) = self.s.sources.package_named("std") else {
+            return Ok(None);
+        };
+        let Some(file) = self.s.sources.module(std_pkg, module) else {
+            return Ok(None);
+        };
+        let Some(scope) = self.s.sources.get(file).scope.get() else {
+            return Err(self.wait_declared(file));
+        };
+        let ids = scope.get(sym);
+        Ok((ids.len() == 1).then(|| ids[0]))
+    }
+
     pub(super) fn resolve_vec_entity(&self) -> Result<Option<EntityId>, Stop> {
         if let Some(e) = self.s.well_known.vec {
             return Ok(Some(e));
         }
-        let Some(std_pkg) = self.s.sources.package_named("std") else {
-            return Ok(None);
-        };
-        let Some(vec_file) = self.s.sources.module(std_pkg, "vec") else {
-            return Ok(None);
-        };
-        let Some(scope) = self.s.sources.get(vec_file).scope.get() else {
-            return Err(self.wait_declared(vec_file));
-        };
-        let ids = scope.get(self.s.common.vec_type);
-        Ok((ids.len() == 1).then(|| ids[0]))
+        self.resolve_std_type_entity("vec", self.s.common.vec_type)
     }
 
     /// `[d0, d1, ...]T` / `[?]T` -> `Tensor(T, [d0, d1, ...])` (`?` maps to `-1`).
@@ -1195,18 +1198,8 @@ impl<'a> Folder<'a> {
     }
 
     pub(super) fn resolve_tensor_entity(&self) -> Result<Option<EntityId>, Stop> {
-        let Some(std_pkg) = self.s.sources.package_named("std") else {
-            return Ok(None);
-        };
-        let Some(tensor_file) = self.s.sources.module(std_pkg, "tensor") else {
-            return Ok(None);
-        };
-        let Some(scope) = self.s.sources.get(tensor_file).scope.get() else {
-            return Err(self.wait_declared(tensor_file));
-        };
         let sym = self.s.stores.identifiers().intern("Tensor");
-        let ids = scope.get(sym);
-        Ok((ids.len() == 1).then(|| ids[0]))
+        self.resolve_std_type_entity("tensor", sym)
     }
 
     /// `[K: V]` -> `Dict(K, V)`.

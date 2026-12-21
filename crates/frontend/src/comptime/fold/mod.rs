@@ -639,6 +639,39 @@ impl<'a> Folder<'a> {
         CtValue::Int(code)
     }
 
+    /// Whether a non-`core`, env-free runtime expression should defer directly to the DIL VM
+    /// rather than running the AST interpreter.
+    #[inline]
+    pub(super) fn should_defer_to_vm(&self, env: &Env) -> bool {
+        let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
+        !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape
+    }
+
+    #[inline]
+    fn lookup_memo(&mut self, key: &(EntityId, SmallVec<[CtValue; 4]>)) -> Option<CtValue> {
+        if let Some(caches) = self.caches.as_deref()
+            && let Some(v) = caches.memo.get(key)
+        {
+            return Some(v.clone());
+        }
+        if let Some(v) = self.s.memo.results.get(key) {
+            let v = v.clone();
+            if let Some(caches) = self.caches.as_deref_mut() {
+                caches.memo.insert(key.clone(), v.clone());
+            }
+            return Some(v);
+        }
+        None
+    }
+
+    #[inline]
+    fn store_memo(&mut self, key: (EntityId, SmallVec<[CtValue; 4]>), val: &CtValue) {
+        self.s.memo.record_result(key.clone(), val.clone());
+        if let Some(caches) = self.caches.as_deref_mut() {
+            caches.memo.insert(key, val.clone());
+        }
+    }
+
     pub fn fold(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         self.last_expr_ty = None;
         let tree = self.tree(env.file);
@@ -873,6 +906,9 @@ impl<'a> Folder<'a> {
             K::Dict => self.fold_dict_type(env, n),
             K::Binary => self.binary(env, n),
             K::Is | K::NotIs => {
+                if self.should_defer_to_vm(env) {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
                 let lhs = tree.child(n, 0);
                 let pat = tree.child(n, 1);
                 let val = self.fold(env, lhs)?;
@@ -1012,13 +1048,22 @@ impl<'a> Folder<'a> {
             }
             K::Quote => self.fold_quote(env, n),
             K::TokenQuote => self.fold_token_quote(env, n),
-            K::Interp => self.fold_interp(env, n),
+            K::Interp => {
+                if self.should_defer_to_vm(env) {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
+                self.fold_interp(env, n)
+            }
             K::Array => self.fold_array(env, n),
-            K::Index => self.fold_index(env, n),
+            K::Index => {
+                if self.should_defer_to_vm(env) {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
+                self.fold_index(env, n)
+            }
             K::StructLit | K::ImplicitStruct => self.fold_struct_lit(env, n),
             K::Block => {
-                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
-                if !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape {
+                if self.should_defer_to_vm(env) {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
                 let mut local = env.clone();
@@ -1032,8 +1077,7 @@ impl<'a> Folder<'a> {
                     Some(BuiltinForm::If | BuiltinForm::CtIf)
                 ) =>
             {
-                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
-                if !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape {
+                if self.should_defer_to_vm(env) {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
                 let mut local = env.clone();
@@ -1047,8 +1091,7 @@ impl<'a> Folder<'a> {
                     Some(BuiltinForm::Match | BuiltinForm::CtMatch)
                 ) =>
             {
-                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
-                if !in_core && !self.generic && env.vars.is_empty() && !self.allow_ct_escape {
+                if self.should_defer_to_vm(env) {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
                 let mut local = env.clone();
@@ -3739,19 +3782,7 @@ impl<'a> Folder<'a> {
                 self.generic_stop(&fast_vals)?;
             }
             let key = (f, fast_vals);
-            if let Some(caches) = self.caches.as_deref()
-                && let Some(v) = caches.memo.get(&key)
-            {
-                if let Some(ret_ty) = h.result {
-                    self.last_expr_ty = Some(ret_ty);
-                }
-                return Ok(v.clone());
-            }
-            if let Some(v) = self.s.memo.results.get(&key) {
-                let v = v.clone();
-                if let Some(caches) = self.caches.as_deref_mut() {
-                    caches.memo.insert(key, v.clone());
-                }
+            if let Some(v) = self.lookup_memo(&key) {
                 if let Some(ret_ty) = h.result {
                     self.last_expr_ty = Some(ret_ty);
                 }
@@ -3918,25 +3949,11 @@ impl<'a> Folder<'a> {
         } else {
             (f, SmallVec::new())
         };
-        if memoize {
-            if let Some(caches) = self.caches.as_deref()
-                && let Some(v) = caches.memo.get(&key)
-            {
-                if let Some(ret_ty) = inner.expected_ret_ty {
-                    self.last_expr_ty = Some(ret_ty);
-                }
-                return Ok(v.clone());
+        if memoize && let Some(v) = self.lookup_memo(&key) {
+            if let Some(ret_ty) = inner.expected_ret_ty {
+                self.last_expr_ty = Some(ret_ty);
             }
-            if let Some(v) = self.s.memo.results.get(&key) {
-                let v = v.clone();
-                if let Some(caches) = self.caches.as_deref_mut() {
-                    caches.memo.insert(key, v.clone());
-                }
-                if let Some(ret_ty) = inner.expected_ret_ty {
-                    self.last_expr_ty = Some(ret_ty);
-                }
-                return Ok(v);
-            }
+            return Ok(v);
         }
         if self.depth >= MAX_DEPTH {
             return self.fail(env, n, Problem::TooDeep);
@@ -3950,10 +3967,7 @@ impl<'a> Folder<'a> {
         {
             self.last_expr_ty = Some(ret_ty);
             if memoize && pure {
-                self.s.memo.record_result(key.clone(), v.clone());
-                if let Some(caches) = self.caches.as_deref_mut() {
-                    caches.memo.insert(key, v.clone());
-                }
+                self.store_memo(key, &v);
             }
             return Ok(v);
         }
@@ -4000,10 +4014,7 @@ impl<'a> Folder<'a> {
             self.last_expr_ty = Some(ret_ty);
         }
         if memoize && self.emitted_diags.len() == prev_diags {
-            self.s.memo.record_result(key.clone(), v.clone());
-            if let Some(caches) = self.caches.as_deref_mut() {
-                caches.memo.insert(key, v.clone());
-            }
+            self.store_memo(key, &v);
         }
         Ok(v)
     }

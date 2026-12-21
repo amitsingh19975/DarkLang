@@ -1270,63 +1270,28 @@ impl<'a> Folder<'a> {
                     _ => Ok(None),
                 }
             }
-            (CtValue::Code(code), _, _) => self.eval_code_method(env, n, code, method_name, args),
-            (CtValue::TokenStream(stream), _, _) => {
-                let Some(ts_entity) = self.s.well_known.token_stream.stream else {
+            (CtValue::Code(_) | CtValue::TokenStream(_) | CtValue::Token(_), _, _) => {
+                let entity = match base {
+                    CtValue::Code(_) => self.s.well_known.code,
+                    CtValue::TokenStream(_) => self.s.well_known.token_stream.stream,
+                    CtValue::Token(_) => self.s.well_known.token_stream.token,
+                    _ => unreachable!(),
+                };
+                let Some(entity) = entity else {
                     return Ok(None);
                 };
-                let ts_ty = self.s.entities.nominal_type(ts_entity, &self.s.types);
-                let members = crate::types::traits::members_of(self, env.file, ts_ty, Some(method_name))?;
+                let ty = self.s.entities.nominal_type(entity, &self.s.types);
+                let members = crate::types::traits::members_of(self, env.file, ty, Some(method_name))?;
                 let [(m_id, _)] = &members[..] else {
                     return Ok(None);
                 };
                 let mut full_args = SmallVec::<[CtValue; 4]>::with_capacity(args.len() + 1);
-                full_args.push(CtValue::TokenStream(Box::new((**stream).clone())));
+                full_args.push(base.clone());
                 full_args.extend(args.iter().cloned());
-                let res = self.apply(env, n, *m_id, &full_args)?;
-                Ok(Some(res))
-            }
-            (CtValue::Token(tok), _, _) => {
-                let Some(tok_entity) = self.s.well_known.token_stream.token else {
-                    return Ok(None);
-                };
-                let tok_ty = self.s.entities.nominal_type(tok_entity, &self.s.types);
-                let members = crate::types::traits::members_of(self, env.file, tok_ty, Some(method_name))?;
-                let [(m_id, _)] = &members[..] else {
-                    return Ok(None);
-                };
-                let mut full_args = SmallVec::<[CtValue; 4]>::with_capacity(args.len() + 1);
-                full_args.push(CtValue::Token(Box::new((**tok).clone())));
-                full_args.extend(args.iter().cloned());
-                let res = self.apply(env, n, *m_id, &full_args)?;
-                Ok(Some(res))
+                Ok(Some(self.apply(env, n, *m_id, &full_args)?))
             }
             _ => Ok(None),
         }
-    }
-
-    /// Evaluates methods on `core.syntax.Code` by dispatching through `core.syntax` (`@compiler(Code.*)` / extensions).
-    fn eval_code_method(
-        &mut self,
-        env: &Env,
-        n: NodeId,
-        code: &CtCode,
-        method_name: IdentifierId,
-        args: &[CtValue],
-    ) -> Result<Option<CtValue>, Stop> {
-        let Some(code_entity) = self.s.well_known.code else {
-            return Ok(None);
-        };
-        let code_ty = self.s.entities.nominal_type(code_entity, &self.s.types);
-        let members = crate::types::traits::members_of(self, env.file, code_ty, Some(method_name))?;
-        let [(m, _)] = &members[..] else {
-            return Ok(None);
-        };
-        let mut full_args = SmallVec::<[CtValue; 4]>::with_capacity(args.len() + 1);
-        full_args.push(CtValue::Code(Box::new(code.clone())));
-        full_args.extend(args.iter().cloned());
-        let res = self.apply(env, n, *m, &full_args)?;
-        Ok(Some(res))
     }
 
     /// Evaluates a call to a `Code`-macro function `f` from a caller site `(caller_env.file, call_node)`.
