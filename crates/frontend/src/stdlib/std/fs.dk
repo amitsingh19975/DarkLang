@@ -808,20 +808,20 @@ using #if target().isUnix() && info().linkLibc {
                 ino := readU64At(ent, 0usize)
                 namlen: usize = 0usize
                 dtype: u8 = raw.DT_UNKNOWN
-                namePtr := unsafe { Ptr(u8).fromAddr(0u64) }
-                #if target().isApple() {
+                namePtr := #if target().isApple() {
                     namlen = readU16At(ent, 18usize).to(usize)
                     dtype = unsafe { ent.add(20usize).read() }
-                    namePtr = unsafe { ent.add(21usize) }
+                    unsafe { ent.add(21usize) }
                 } else {
                     // Linux `struct dirent`: d_ino(0:8), d_off(8:8), d_reclen(16:2), d_type(18:1), d_name(19..)
                     dtype = unsafe { ent.add(18usize).read() }
-                    namePtr = unsafe { ent.add(19usize) }
-                    maxScan := unsafe { Slice(u8).fromRaw(namePtr, 256usize) }
+                    p := unsafe { ent.add(19usize) }
+                    maxScan := unsafe { Slice(u8).fromRaw(p, 256usize) }
                     namlen = match findByte(maxScan, 0u8) {
                         .some(i) => i,
                         .none => 256usize,
                     }
+                    p
                 }
                 nameSlice := unsafe { Slice(u8).fromRaw(namePtr, namlen) }
                 // Skip "." and ".."

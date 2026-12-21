@@ -72,7 +72,7 @@ fillOsRandom :: fn(dst: out Slice(u8)) -> Result(Slice(u8), RandError) {
             chunk: u32 = if rem > 0x4000_0000usize { 0x4000_0000u32 } else { rem.to(u32, .wrap) }
             rc := unsafe {
                 raw.BCryptGenRandom(
-                    Ptr(u8).fromAddr(0u64),
+                    .none,
                     p.add(off),
                     chunk,
                     raw.BCRYPT_USE_SYSTEM_PREFERRED_RNG,

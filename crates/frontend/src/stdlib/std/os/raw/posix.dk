@@ -599,8 +599,8 @@ exitImmediate :: fn(status: i32)
 @extern(libc, name = "pthread_create", cc = .c)
 pthreadCreate :: fn(
     thread: Ptr(usize),
-    attr: Ptr(u8),
-    start: @contextless fn.thin(Ptr(u8)) -> Ptr(u8),
+    attr: ?*u8,
+    start: @contextless fn.thin(Ptr(u8)) -> ?*u8,
     arg: Ptr(u8),
 ) -> i32
 
@@ -611,7 +611,7 @@ pthreadCreate :: fn(
 @unsafe
 @noexit
 @extern(libc, name = "pthread_join", cc = .c)
-pthreadJoin :: fn(thread: usize, retval: Ptr(Ptr(u8))) -> i32
+pthreadJoin :: fn(thread: usize, retval: ?*Ptr(u8)) -> i32
 
 /// Detaches [`thread`] so its resources are reclaimed automatically upon exit.
 ///

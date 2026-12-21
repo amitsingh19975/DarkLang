@@ -920,7 +920,7 @@ ObjectEntry :: struct {
 /// Owned, growable JSON array of [`Value`] elements (3-word heap buffer, RAII `@drop`).
 JsonArray :: struct: ~Copy {
     @private(file)
-    ptr: Ptr(u8),
+    ptr: ?*u8,
     @private(file)
     lenVal: usize,
     @private(file)
@@ -930,7 +930,7 @@ JsonArray :: struct: ~Copy {
 /// Owned, growable JSON object preserving insertion order (3-word heap buffer, RAII `@drop`).
 JsonObject :: struct: ~Copy {
     @private(file)
-    ptr: Ptr(u8),
+    ptr: ?*u8,
     @private(file)
     lenVal: usize,
     @private(file)
@@ -961,22 +961,23 @@ Value :: enum: ~Copy {
 extend JsonArray {
     @drop
     drop :: fn(move self) {
-        if self.capVal == 0usize {
-            return
+        base := match self.ptr {
+            .some(b) => b,
+            .none => return,
         }
-        p := self.ptr.cast(Value)
+        p := base.cast(Value)
         i: usize = 0usize
         while i < self.lenVal {
             _ = unsafe { p.add(i).read() }
             i += 1usize
         }
         alloc := context.allocator
-        buf := unsafe { Slice(u8).fromRaw(self.ptr, self.capVal * sizeOf(Value)) }
+        buf := unsafe { Slice(u8).fromRaw(base, self.capVal * sizeOf(Value)) }
         alloc.free(move buf, Align.of(Value))
     }
 
     /// Creates an empty [`JsonArray`].
-    new :: fn() -> Self = JsonArray.{ ptr = unsafe { Ptr(u8).fromAddr(0u64) }, lenVal = 0usize, capVal = 0usize }
+    new :: fn() -> Self = JsonArray.{ ptr = .none, lenVal = 0usize, capVal = 0usize }
 
     /// Creates a [`JsonArray`] with pre-allocated capacity for [`cap`] elements.
     withCapacity :: fn(cap: usize) -> Self {
@@ -984,12 +985,12 @@ extend JsonArray {
             return JsonArray.new()
         }
         alloc := context.allocator
-        rawOpt: Option(Ptr(u8)) = alloc.alloc(cap * sizeOf(Value), Align.of(Value))
+        rawOpt: ?*u8 = alloc.alloc(cap * sizeOf(Value), Align.of(Value))
         p := match rawOpt {
             .some(b) => b,
             .none => return JsonArray.new(),
         }
-        return JsonArray.{ ptr = p, lenVal = 0usize, capVal = cap }
+        return JsonArray.{ ptr = .some(p), lenVal = 0usize, capVal = cap }
     }
 
     /// Returns the number of elements in this array.
@@ -1001,60 +1002,68 @@ extend JsonArray {
         if self.lenVal >= self.capVal {
             newCap := if self.capVal == 0usize { 4usize } else { self.capVal * 2usize }
             alloc := context.allocator
-            newOpt: Option(Ptr(u8)) = alloc.alloc(newCap * sizeOf(Value), Align.of(Value))
+            newOpt: ?*u8 = alloc.alloc(newCap * sizeOf(Value), Align.of(Value))
             newPtr := match newOpt {
                 .some(b) => b,
                 .none => return,
             }
-            if self.lenVal > 0usize {
-                oldP := self.ptr.cast(Value)
-                newP := newPtr.cast(Value)
-                i: usize = 0usize
-                while i < self.lenVal {
-                    unsafe { newP.add(i).write(oldP.add(i).read()) }
-                    i += 1usize
+            if self.ptr is .some(oldBase) {
+                if self.lenVal > 0usize {
+                    oldP := oldBase.cast(Value)
+                    newP := newPtr.cast(Value)
+                    i: usize = 0usize
+                    while i < self.lenVal {
+                        unsafe { newP.add(i).write(oldP.add(i).read()) }
+                        i += 1usize
+                    }
+                }
+                if self.capVal > 0usize {
+                    oldBuf := unsafe { Slice(u8).fromRaw(oldBase, self.capVal * sizeOf(Value)) }
+                    alloc.free(move oldBuf, Align.of(Value))
                 }
             }
-            if self.capVal > 0usize {
-                oldBuf := unsafe { Slice(u8).fromRaw(self.ptr, self.capVal * sizeOf(Value)) }
-                alloc.free(move oldBuf, Align.of(Value))
-            }
-            self.ptr = newPtr
+            self.ptr = .some(newPtr)
             self.capVal = newCap
         }
-        unsafe { self.ptr.cast(Value).add(self.lenVal).write(val) }
-        self.lenVal += 1usize
+        if self.ptr is .some(base) {
+            unsafe { base.cast(Value).add(self.lenVal).write(val) }
+            self.lenVal += 1usize
+        }
     }
 
     /// Returns a pointer to element [`index`], or `.none` if out of bounds.
     @inline
-    getPtr :: fn(in self, index: usize) -> Option(Ptr(Value)) {
+    getPtr :: fn(in self, index: usize) -> ?*Value {
         if index >= self.lenVal {
             return .none
         }
-        return .some(unsafe { self.ptr.cast(Value).add(index) })
+        return match self.ptr {
+            .some(base) => .some(unsafe { base.cast(Value).add(index) }),
+            .none => .none,
+        }
     }
 }
 
 extend JsonObject {
     @drop
     drop :: fn(move self) {
-        if self.capVal == 0usize {
-            return
+        base := match self.ptr {
+            .some(b) => b,
+            .none => return,
         }
-        p := self.ptr.cast(ObjectEntry)
+        p := base.cast(ObjectEntry)
         i: usize = 0usize
         while i < self.lenVal {
             _ = unsafe { p.add(i).read() }
             i += 1usize
         }
         alloc := context.allocator
-        buf := unsafe { Slice(u8).fromRaw(self.ptr, self.capVal * sizeOf(ObjectEntry)) }
+        buf := unsafe { Slice(u8).fromRaw(base, self.capVal * sizeOf(ObjectEntry)) }
         alloc.free(move buf, Align.of(ObjectEntry))
     }
 
     /// Creates an empty [`JsonObject`].
-    new :: fn() -> Self = JsonObject.{ ptr = unsafe { Ptr(u8).fromAddr(0u64) }, lenVal = 0usize, capVal = 0usize }
+    new :: fn() -> Self = JsonObject.{ ptr = .none, lenVal = 0usize, capVal = 0usize }
 
     /// Creates a [`JsonObject`] with pre-allocated capacity for [`cap`] entries.
     withCapacity :: fn(cap: usize) -> Self {
@@ -1062,12 +1071,12 @@ extend JsonObject {
             return JsonObject.new()
         }
         alloc := context.allocator
-        rawOpt: Option(Ptr(u8)) = alloc.alloc(cap * sizeOf(ObjectEntry), Align.of(ObjectEntry))
+        rawOpt: ?*u8 = alloc.alloc(cap * sizeOf(ObjectEntry), Align.of(ObjectEntry))
         p := match rawOpt {
             .some(b) => b,
             .none => return JsonObject.new(),
         }
-        return JsonObject.{ ptr = p, lenVal = 0usize, capVal = cap }
+        return JsonObject.{ ptr = .some(p), lenVal = 0usize, capVal = cap }
     }
 
     /// Returns the number of key-value pairs in this object.
@@ -1079,38 +1088,45 @@ extend JsonObject {
         if self.lenVal >= self.capVal {
             newCap := if self.capVal == 0usize { 4usize } else { self.capVal * 2usize }
             alloc := context.allocator
-            newOpt: Option(Ptr(u8)) = alloc.alloc(newCap * sizeOf(ObjectEntry), Align.of(ObjectEntry))
+            newOpt: ?*u8 = alloc.alloc(newCap * sizeOf(ObjectEntry), Align.of(ObjectEntry))
             newPtr := match newOpt {
                 .some(b) => b,
                 .none => return,
             }
-            if self.lenVal > 0usize {
-                oldP := self.ptr.cast(ObjectEntry)
-                newP := newPtr.cast(ObjectEntry)
-                i: usize = 0usize
-                while i < self.lenVal {
-                    unsafe { newP.add(i).write(oldP.add(i).read()) }
-                    i += 1usize
+            if self.ptr is .some(oldBase) {
+                if self.lenVal > 0usize {
+                    oldP := oldBase.cast(ObjectEntry)
+                    newP := newPtr.cast(ObjectEntry)
+                    i: usize = 0usize
+                    while i < self.lenVal {
+                        unsafe { newP.add(i).write(oldP.add(i).read()) }
+                        i += 1usize
+                    }
+                }
+                if self.capVal > 0usize {
+                    oldBuf := unsafe { Slice(u8).fromRaw(oldBase, self.capVal * sizeOf(ObjectEntry)) }
+                    alloc.free(move oldBuf, Align.of(ObjectEntry))
                 }
             }
-            if self.capVal > 0usize {
-                oldBuf := unsafe { Slice(u8).fromRaw(self.ptr, self.capVal * sizeOf(ObjectEntry)) }
-                alloc.free(move oldBuf, Align.of(ObjectEntry))
-            }
-            self.ptr = newPtr
+            self.ptr = .some(newPtr)
             self.capVal = newCap
         }
-        unsafe { self.ptr.cast(ObjectEntry).add(self.lenVal).write(entry) }
-        self.lenVal += 1usize
+        if self.ptr is .some(base) {
+            unsafe { base.cast(ObjectEntry).add(self.lenVal).write(entry) }
+            self.lenVal += 1usize
+        }
     }
 
     /// Returns a pointer to entry [`index`], or `.none` if out of bounds.
     @inline
-    entryPtr :: fn(in self, index: usize) -> Option(Ptr(ObjectEntry)) {
+    entryPtr :: fn(in self, index: usize) -> ?*ObjectEntry {
         if index >= self.lenVal {
             return .none
         }
-        return .some(unsafe { self.ptr.cast(ObjectEntry).add(index) })
+        return match self.ptr {
+            .some(base) => .some(unsafe { base.cast(ObjectEntry).add(index) }),
+            .none => .none,
+        }
     }
 }
 

@@ -3958,6 +3958,21 @@ impl<'a> Checker<'a> {
             K::Member
                 if t.token(t.child(n, 1))
                     .is_some_and(|tok| matches!(self.tokens.get_token_text(tok).as_ref(), "Type" | "Info")) => {}
+            K::Member => {
+                // Only scan the receiver (child 0); child 1 is a field/method name, never a variable capture.
+                self.scan_closure_body(
+                    t.child(n, 0),
+                    lo,
+                    hi,
+                    is_move,
+                    closed_list,
+                    explicit_items,
+                    recorded_outer,
+                    summary,
+                    outer_state,
+                    closures,
+                );
+            }
             K::Quote => {
                 let body = t.child(n, 0);
                 if t.kind(body) == K::Block {

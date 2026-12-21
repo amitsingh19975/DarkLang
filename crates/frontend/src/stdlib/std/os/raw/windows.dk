@@ -46,7 +46,7 @@ ReadFile :: fn(
     lpBuffer: Ptr(u8),
     nNumberOfBytesToRead: u32,
     lpNumberOfBytesRead: Ptr(u32),
-    lpOverlapped: Ptr(u8),
+    lpOverlapped: ?*u8,
 ) -> i32
 
 /// Writes up to [`nNumberOfBytesToWrite`] bytes from [`lpBuffer`] to [`hFile`].
@@ -64,7 +64,7 @@ WriteFile :: fn(
     lpBuffer: Ptr(u8),
     nNumberOfBytesToWrite: u32,
     lpNumberOfBytesWritten: Ptr(u32),
-    lpOverlapped: Ptr(u8),
+    lpOverlapped: ?*u8,
 ) -> i32
 
 /// Closes an open Win32 kernel object handle [`hObject`].
@@ -224,12 +224,12 @@ WakeByAddressAll :: fn(address: Ptr(u8))
 @noexit
 @extern(kernel32, name = "CreateThread", cc = .c)
 CreateThread :: fn(
-    lpThreadAttributes: Ptr(u8),
+    lpThreadAttributes: ?*u8,
     dwStackSize: usize,
     lpStartAddress: @contextless fn.thin(Ptr(u8)) -> u32,
     lpParameter: Ptr(u8),
     dwCreationFlags: u32,
-    lpThreadId: Ptr(u32),
+    lpThreadId: ?*u32,
 ) -> Ptr(u8)
 
 /// Waits up to [`dwMilliseconds`] for [`hHandle`] to become signaled.
@@ -276,7 +276,7 @@ ExitProcess :: fn(uExitCode: u32)
 @unsafe
 @noexit
 @extern(kernel32, name = "SetEnvironmentVariableA", cc = .c)
-SetEnvironmentVariableA :: fn(lpName: Ptr(u8), lpValue: Ptr(u8)) -> i32
+SetEnvironmentVariableA :: fn(lpName: Ptr(u8), lpValue: ?*u8) -> i32
 
 /// Writes the current directory path into [`lpBuffer`] (`GetCurrentDirectoryA`).
 ///
@@ -312,7 +312,7 @@ GetTempPathA :: fn(nBufferLength: u32, lpBuffer: Ptr(u8)) -> u32
 @unsafe
 @noexit
 @extern(kernel32, name = "GetModuleFileNameA", cc = .c)
-GetModuleFileNameA :: fn(hModule: Ptr(u8), lpFilename: Ptr(u8), nSize: u32) -> u32
+GetModuleFileNameA :: fn(hModule: ?*u8, lpFilename: Ptr(u8), nSize: u32) -> u32
 
 @private(file)
 bcryptLib :: @library("bcrypt")
@@ -329,7 +329,7 @@ BCRYPT_USE_SYSTEM_PREFERRED_RNG :: 2u32
 @unsafe
 @noexit
 @extern(bcryptLib, name = "BCryptGenRandom", cc = .c)
-BCryptGenRandom :: fn(hAlgorithm: Ptr(u8), pbBuffer: Ptr(u8), cbBuffer: u32, dwFlags: u32) -> i32
+BCryptGenRandom :: fn(hAlgorithm: ?*u8, pbBuffer: Ptr(u8), cbBuffer: u32, dwFlags: u32) -> i32
 
 @private(file)
 ws2Lib :: @library("ws2_32")

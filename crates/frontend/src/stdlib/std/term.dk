@@ -745,7 +745,7 @@ readStdinByte :: fn(timeoutMs: i32) -> Option(u8) {
         }
         buf: u8 = 0u8
         nread: u32 = 0u32
-        ok := unsafe { raw.ReadFile(hIn, Ptr.of(buf), 1u32, Ptr.of(nread), Ptr.null(u8)) }
+        ok := unsafe { raw.ReadFile(hIn, Ptr.of(buf), 1u32, Ptr.of(nread), .none) }
         if ok != 0i32 && nread == 1u32 {
             return .some(buf)
         }

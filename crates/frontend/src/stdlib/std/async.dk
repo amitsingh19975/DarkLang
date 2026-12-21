@@ -74,8 +74,8 @@ AsyncTask :: struct: ~Copy, ~Move {
     done: bool,
     cancelled: bool,
     queued: bool,
-    parent: Option(Ptr(u8)),
-    waiter: Option(Ptr(u8)),
+    parent: ?*u8,
+    waiter: ?*u8,
     /// Its scratch region while it is not running. It ends with the task.
     temp: TempRegion,
 }
@@ -90,7 +90,7 @@ emptyFrameEntry :: fn() -> FrameEntry = FrameEntry.{
 
 extend AsyncTask {
     @private(file)
-    new :: fn(parent: Option(Ptr(u8))) -> Self {
+    new :: fn(parent: ?*u8) -> Self {
         e := emptyFrameEntry()
         context.allocator = runtimeAllocator()
         return .{
@@ -201,30 +201,30 @@ AddrWaiter :: struct {
 /// barriers so LLVM cannot hoist a TLS slot address across `coro.suspend` when a task migrates
 /// between OS threads.
 @(private(file), threadLocal)
-currentRuntime: Option(Ptr(AsyncRuntime)) = .none
+currentRuntime: ?*AsyncRuntime = .none
 
 /// Per-thread hybrid worker slot ([`PoolWorkerSlot`]) for the OS thread currently executing inside
 /// a [`Pool`] worker loop (`.none` on non-worker threads).
 @(private(file), threadLocal)
-currentWorker: Option(Ptr(PoolWorkerSlot)) = .none
+currentWorker: ?*PoolWorkerSlot = .none
 
 @private(file)
 @inline(.never)
-getCurrentRuntime :: fn() -> Option(Ptr(AsyncRuntime)) = currentRuntime
+getCurrentRuntime :: fn() -> ?*AsyncRuntime = currentRuntime
 
 @private(file)
 @inline(.never)
-setCurrentRuntime :: fn(rt: Option(Ptr(AsyncRuntime))) {
+setCurrentRuntime :: fn(rt: ?*AsyncRuntime) {
     currentRuntime = rt
 }
 
 @private(file)
 @inline(.never)
-getCurrentWorker :: fn() -> Option(Ptr(PoolWorkerSlot)) = currentWorker
+getCurrentWorker :: fn() -> ?*PoolWorkerSlot = currentWorker
 
 @private(file)
 @inline(.never)
-setCurrentWorker :: fn(slot: Option(Ptr(PoolWorkerSlot))) {
+setCurrentWorker :: fn(slot: ?*PoolWorkerSlot) {
     currentWorker = slot
 }
 
@@ -234,12 +234,12 @@ AsyncRuntime :: struct: ~Copy, ~Move {
     suspended: bool,
     parked: bool,
     unwindStart: usize,
-    retSlot: Option(Ptr(u8)),
-    currentTask: Option(Ptr(u8)),
+    retSlot: ?*u8,
+    currentTask: ?*u8,
     ready: Vec(Ptr(u8)),
     readyHead: usize,
     /// Bounded 1-element LIFO handoff slot (Go `runnext` / Tokio LIFO slot) for hot task/sync handoffs.
-    lifoSlot: Option(Ptr(u8)),
+    lifoSlot: ?*u8,
     lifoStreak: u8,
     /// Periodic event-poll tick counter (polls remote queue / timers / reactor every 61 steps).
     tick: u32,
@@ -256,9 +256,9 @@ AsyncRuntime :: struct: ~Copy, ~Move {
     wakePipeRead: i32,
     wakePipeWrite: i32,
     /// Intrusive O(1) free-list slab pools for coroutine frames (32B, 64B, 128B).
-    pool32: u64,
-    pool64: u64,
-    pool128: u64,
+    pool32: ?*u8,
+    pool64: ?*u8,
+    pool128: ?*u8,
     /// What `run` was started with. Frames, tasks and results outlive the block that made them, and are freed from another:
     /// none of them may come from a `context.allocator` set in between.
     alloc: Dyn(Allocator),
@@ -277,12 +277,11 @@ runtimeAllocator :: fn() -> Dyn(Allocator) {
 }
 
 @private(file)
-freePoolList :: fn(head: u64, slabSize: usize, allocator: Dyn(Allocator)) {
+freePoolList :: fn(head: ?*u8, slabSize: usize, allocator: Dyn(Allocator)) {
     alloc := allocator
     cur := head
-    while cur != 0u64 {
-        p := unsafe { Ptr(u8).fromAddr(cur) }
-        next := unsafe { p.cast(u64).read() }
+    while cur is .some(p) {
+        next := unsafe { p.cast(?*u8).read() }
         buf := unsafe { Slice(u8).fromRaw(p, slabSize) }
         alloc.free(move buf, Align.of(u128))
         cur = next
@@ -330,9 +329,9 @@ extend AsyncRuntime {
         remotePending = 0usize,
         wakePipeRead = -1i32,
         wakePipeWrite = -1i32,
-        pool32 = 0u64,
-        pool64 = 0u64,
-        pool128 = 0u64,
+        pool32 = .none,
+        pool64 = .none,
+        pool128 = .none,
         alloc = context.allocator,
         detached = Vec(Ptr(AsyncTask)).new(),
     }
@@ -416,7 +415,7 @@ extend AsyncRuntime {
     hasReady :: fn(in self) -> bool = self.lifoSlot.isSome() || self.readyHead < self.ready.len()
 
     @private(file)
-    dequeue :: fn(inout self) -> Option(Ptr(u8)) {
+    dequeue :: fn(inout self) -> ?*u8 {
         // Take the LIFO handoff slot up to 8 consecutive times before yielding to FIFO fairness.
         if self.lifoStreak < 8u8 && self.lifoSlot is .some(task) {
             self.lifoSlot = .none
@@ -1311,33 +1310,27 @@ dark_async_frame_alloc :: fn(size: i64, align: i64) -> Ptr(u8) {
     if getCurrentRuntime() is .some(rtPtr) {
         rt := rtPtr
         if sz <= 32usize {
-            head := unsafe { rt.*.pool32 }
-            if head != 0u64 {
-                p := unsafe { Ptr(u8).fromAddr(head) }
-                unsafe { rt.*.pool32 = p.cast(u64).read() }
+            if unsafe { rt.*.pool32 } is .some(p) {
+                unsafe { rt.*.pool32 = p.cast(?*u8).read() }
                 return p
             }
             sz = 32usize
         } else if sz <= 64usize {
-            head := unsafe { rt.*.pool64 }
-            if head != 0u64 {
-                p := unsafe { Ptr(u8).fromAddr(head) }
-                unsafe { rt.*.pool64 = p.cast(u64).read() }
+            if unsafe { rt.*.pool64 } is .some(p) {
+                unsafe { rt.*.pool64 = p.cast(?*u8).read() }
                 return p
             }
             sz = 64usize
         } else if sz <= 128usize {
-            head := unsafe { rt.*.pool128 }
-            if head != 0u64 {
-                p := unsafe { Ptr(u8).fromAddr(head) }
-                unsafe { rt.*.pool128 = p.cast(u64).read() }
+            if unsafe { rt.*.pool128 } is .some(p) {
+                unsafe { rt.*.pool128 = p.cast(?*u8).read() }
                 return p
             }
             sz = 128usize
         }
     }
     alloc := runtimeAllocator()
-    got: Option(Ptr(u8)) = alloc.alloc(sz, Align.of(u128))
+    got: ?*u8 = alloc.alloc(sz, Align.of(u128))
     if got is .some(p) {
         return p
     }
@@ -1355,22 +1348,22 @@ dark_async_frame_free :: fn(frame: Ptr(u8), size: i64) {
     rt := rtPtr
     if sz <= 32usize {
         unsafe {
-            frame.cast(u64).write(rt.*.pool32)
-            rt.*.pool32 = frame.addr()
+            frame.cast(?*u8).write(rt.*.pool32)
+            rt.*.pool32 = .some(frame)
         }
         return
     }
     if sz <= 64usize {
         unsafe {
-            frame.cast(u64).write(rt.*.pool64)
-            rt.*.pool64 = frame.addr()
+            frame.cast(?*u8).write(rt.*.pool64)
+            rt.*.pool64 = .some(frame)
         }
         return
     }
     if sz <= 128usize {
         unsafe {
-            frame.cast(u64).write(rt.*.pool128)
-            rt.*.pool128 = frame.addr()
+            frame.cast(?*u8).write(rt.*.pool128)
+            rt.*.pool128 = .some(frame)
         }
         return
     }
@@ -2239,7 +2232,7 @@ WorkTrampoline :: struct {
 @private(file)
 PoolJob :: struct {
     trampoline: WorkTrampoline,
-    packetAddr: u64,
+    packet: Ptr(u8),
 }
 
 @private(file)
@@ -2264,8 +2257,8 @@ PoolPacket :: struct($F: type, $R: type): ~Copy, ~Move {
     entry: Uninit(F),
     result: Uninit(R),
     done: Atomic(u32),
-    callerRt: u64,
-    callerTask: u64,
+    callerRt: ?*AsyncRuntime,
+    callerTask: ?*u8,
 }
 
 /// Attempts to acquire the next job for worker [`workerIdx`] in locality order:
@@ -2330,7 +2323,7 @@ poolEnqueueJob :: fn(shared: Ptr(PoolShared), job: PoolJob) {
                     slot := unsafe { slotPtr.* }
                     if slot.shared.addr() == shared.addr() {
                         if poolPopJob(shared, slot.workerIdx) is .some(helpJob) {
-                            (helpJob.trampoline.f)(unsafe { Ptr(u8).fromAddr(helpJob.packetAddr) })
+                            (helpJob.trampoline.f)(helpJob.packet)
                             continue
                         }
                     }
@@ -2357,7 +2350,7 @@ poolWorkerLoop :: fn(sharedAddr: u64, workerIdx: usize) {
 
     for {
         if poolPopJob(shared, workerIdx) is .some(job) {
-            (job.trampoline.f)(unsafe { Ptr(u8).fromAddr(job.packetAddr) })
+            (job.trampoline.f)(job.packet)
             continue
         }
         if unsafe { shared.*.shutdown.load(.acquire) } != 0u32 {
@@ -2368,7 +2361,7 @@ poolWorkerLoop :: fn(sharedAddr: u64, workerIdx: usize) {
         // Double-check after publishing idle state to prevent lost wakeups.
         if poolPopJob(shared, workerIdx) is .some(job) {
             unsafe { _ = shared.*.idleWorkers.fetchSub(1u32, .relaxed) }
-            (job.trampoline.f)(unsafe { Ptr(u8).fromAddr(job.packetAddr) })
+            (job.trampoline.f)(job.packet)
             continue
         }
         if unsafe { shared.*.shutdown.load(.acquire) } != 0u32 {
@@ -2385,8 +2378,8 @@ poolSubmitRaw :: fn(shared: Ptr(PoolShared), body: move some fn() -> $R) -> R
 where Move(R) && Send(R) && Send(body.Type) {
     #if (target().isUnix() && info().linkLibc) || target().isWindows() {
         F :: body.Type
-        rtAddr: u64 = 0u64
-        taskAddr: u64 = 0u64
+        callerRt: ?*AsyncRuntime = .none
+        callerTask: ?*u8 = .none
         if getCurrentRuntime() is .some(rtPtr) {
             rt := rtPtr
             if unsafe { rt.*.currentTask } is .some(tPtr) {
@@ -2394,28 +2387,25 @@ where Move(R) && Send(R) && Send(body.Type) {
                     rt.*.ensureWakePipe()
                     rt.*.remotePending += 1usize
                 }
-                rtAddr = rtPtr.addr()
-                taskAddr = tPtr.addr()
+                callerRt = .some(rtPtr)
+                callerTask = .some(tPtr)
             }
         }
         pkt := PoolPacket(F, R).{
             entry = Uninit(F).new(body),
             result = Uninit(R).uninit(),
             done = Atomic(u32).new(0u32),
-            callerRt = rtAddr,
-            callerTask = taskAddr,
+            callerRt = callerRt,
+            callerTask = callerTask,
         }
         tramp: fn.thin(Ptr(u8)) -> () = fn(rawPkt: Ptr(u8)) -> () {
             p := rawPkt.cast(PoolPacket(body.Type, R))
             f := unsafe { Ptr.of(p.*.entry).cast(body.Type).read() }
             res := f()
             unsafe { Ptr.of(p.*.result).cast(R).write(res) }
-            rAddr := unsafe { p.*.callerRt }
-            tAddr := unsafe { p.*.callerTask }
-            if rAddr != 0u64 && tAddr != 0u64 {
+            if unsafe { p.*.callerRt } is .some(rtPtr) && unsafe { p.*.callerTask } is .some(tPtr) {
                 unsafe { p.*.done.store(1u32, .release) }
-                rtPtr := unsafe { Ptr(u8).fromAddr(rAddr) }.cast(AsyncRuntime)
-                AsyncRuntime.wakeFromOtherThread(rtPtr, tAddr)
+                AsyncRuntime.wakeFromOtherThread(rtPtr, tPtr.addr())
                 unsafe { p.*.done.store(2u32, .release) }
             } else {
                 unsafe { p.*.done.store(2u32, .release) }
@@ -2424,11 +2414,10 @@ where Move(R) && Send(R) && Send(body.Type) {
         }
         job := PoolJob.{
             trampoline = WorkTrampoline.{ f = tramp },
-            packetAddr = Ptr.of(pkt).addr(),
+            packet = Ptr.of(pkt).cast(u8),
         }
         poolEnqueueJob(shared, job)
-        if rtAddr != 0u64 {
-            rt := unsafe { Ptr(u8).fromAddr(rtAddr) }.cast(AsyncRuntime)
+        if callerRt is .some(rt) {
             while pkt.done.load(.acquire) == 0u32 {
                 unsafe { rt.*.parked = true }
                 #ir -> () {
@@ -2447,7 +2436,7 @@ where Move(R) && Send(R) && Send(body.Type) {
                 if slot.shared.addr() == shared.addr() {
                     while pkt.done.load(.acquire) < 2u32 {
                         if poolPopJob(shared, slot.workerIdx) is .some(helpJob) {
-                            (helpJob.trampoline.f)(unsafe { Ptr(u8).fromAddr(helpJob.packetAddr) })
+                            (helpJob.trampoline.f)(helpJob.packet)
                         } else {
                             spinLoopHint()
                         }

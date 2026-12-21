@@ -76,7 +76,7 @@ extend JoinHandle($T) {
     join :: fn(move self) -> T
     where Move(T) {
         #if target().isUnix() && info().linkLibc {
-            _ = unsafe { raw.pthreadJoin(self.osHandle, Ptr(Ptr(u8)).fromAddr(0u64)) }
+            _ = unsafe { raw.pthreadJoin(self.osHandle, .none) }
         } else #if target().isWindows() {
             h := unsafe { Ptr(u8).fromAddr(self.osHandle.to(u64)) }
             _ = unsafe { raw.WaitForSingleObject(h, raw.INFINITE) }
@@ -97,7 +97,7 @@ extend JoinHandle($T) {
     drop :: fn(move self) {
         if !self.joined {
             #if target().isUnix() && info().linkLibc {
-                _ = unsafe { raw.pthreadJoin(self.osHandle, Ptr(Ptr(u8)).fromAddr(0u64)) }
+                _ = unsafe { raw.pthreadJoin(self.osHandle, .none) }
             } else #if target().isWindows() {
                 h := unsafe { Ptr(u8).fromAddr(self.osHandle.to(u64)) }
                 _ = unsafe { raw.WaitForSingleObject(h, raw.INFINITE) }
@@ -140,7 +140,7 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type)
     }
 
     #if target().isUnix() && info().linkLibc {
-        trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
+        trampoline: @contextless fn.thin(Ptr(u8)) -> ?*u8 = fn(rawPtr: Ptr(u8)) -> ?*u8 {
             p := rawPtr.cast(ThreadPacket(A, f.Type, R))
             context = unsafe { p.*.ctx }
             a := unsafe { Ptr.of(p.*.payload).cast(A).read() }
@@ -148,10 +148,10 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type)
             res := fnVal(a)
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
             cleanupThreadLocals()
-            return unsafe { Ptr(u8).fromAddr(0u64) }
+            return .none
         }
         tid: usize = 0usize
-        rc := unsafe { raw.pthreadCreate(Ptr.of(tid), Ptr(u8).fromAddr(0u64), trampoline, pkt.cast(u8)) }
+        rc := unsafe { raw.pthreadCreate(Ptr.of(tid), .none, trampoline, pkt.cast(u8)) }
         if rc != 0i32 {
             panic("pthread_create failed", at = at)
         }
@@ -176,7 +176,7 @@ where Move(A) && Move(R) && Send(A) && Send(R) && Send(f.Type)
             return 0u32
         }
         h := unsafe {
-            raw.CreateThread(Ptr(u8).fromAddr(0u64), 0usize, trampoline, pkt.cast(u8), 0u32, Ptr(u32).fromAddr(0u64))
+            raw.CreateThread(.none, 0usize, trampoline, pkt.cast(u8), 0u32, .none)
         }
         if h.addr() == 0u64 {
             panic("CreateThread failed", at = at)
@@ -217,17 +217,17 @@ where Move(R) {
     }
 
     #if target().isUnix() && info().linkLibc {
-        trampoline: @contextless fn.thin(Ptr(u8)) -> Ptr(u8) = fn(rawPtr: Ptr(u8)) -> Ptr(u8) {
+        trampoline: @contextless fn.thin(Ptr(u8)) -> ?*u8 = fn(rawPtr: Ptr(u8)) -> ?*u8 {
             p := rawPtr.cast(ClosurePacket(f.Type, R))
             context = unsafe { p.*.ctx }
             fnVal := unsafe { Ptr.of(p.*.entry).cast(f.Type).read() }
             res := fnVal()
             unsafe { Ptr.of(p.*.result).cast(R).write(move res) }
             cleanupThreadLocals()
-            return unsafe { Ptr(u8).fromAddr(0u64) }
+            return .none
         }
         tid: usize = 0usize
-        rc := unsafe { raw.pthreadCreate(Ptr.of(tid), Ptr(u8).fromAddr(0u64), trampoline, pkt.cast(u8)) }
+        rc := unsafe { raw.pthreadCreate(Ptr.of(tid), .none, trampoline, pkt.cast(u8)) }
         if rc != 0i32 {
             panic("pthread_create failed", at = at)
         }
@@ -251,7 +251,7 @@ where Move(R) {
             return 0u32
         }
         h := unsafe {
-            raw.CreateThread(Ptr(u8).fromAddr(0u64), 0usize, trampoline, pkt.cast(u8), 0u32, Ptr(u32).fromAddr(0u64))
+            raw.CreateThread(.none, 0usize, trampoline, pkt.cast(u8), 0u32, .none)
         }
         if h.addr() == 0u64 {
             panic("CreateThread failed", at = at)

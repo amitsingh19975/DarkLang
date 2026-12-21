@@ -109,8 +109,8 @@ futexSyscall :: fn(
     uaddr: Ptr(u32),
     op: i32,
     val: u32,
-    timeout: Ptr(u8),
-    uaddr2: Ptr(u32),
+    timeout: ?*u8,
+    uaddr2: ?*u32,
     val3: u32,
 ) -> isize
 

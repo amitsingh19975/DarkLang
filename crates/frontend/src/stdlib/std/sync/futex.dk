@@ -33,8 +33,8 @@ waitOs :: fn(atom: in Atomic(u32), expected: u32) {
                 addr,
                 raw.FUTEX_WAIT_PRIVATE,
                 expected,
-                Ptr(u8).fromAddr(0u64),
-                Ptr(u32).fromAddr(0u64),
+                .none,
+                .none,
                 0u32,
             )
         }
@@ -109,8 +109,8 @@ waitTimeout :: fn(atom: in Atomic(u32), expected: u32, timeout: Duration) -> boo
                 addr,
                 raw.FUTEX_WAIT_PRIVATE,
                 expected,
-                Ptr.of(ts).cast(u8),
-                Ptr(u32).fromAddr(0u64),
+                .some(Ptr.of(ts).cast(u8)),
+                .none,
                 0u32,
             )
         }
@@ -153,8 +153,8 @@ wakeOneOs :: fn(atom: in Atomic(u32)) {
                 addr,
                 raw.FUTEX_WAKE_PRIVATE,
                 1u32,
-                Ptr(u8).fromAddr(0u64),
-                Ptr(u32).fromAddr(0u64),
+                .none,
+                .none,
                 0u32,
             )
         }
@@ -178,8 +178,8 @@ wakeAllOs :: fn(atom: in Atomic(u32)) {
                 addr,
                 raw.FUTEX_WAKE_PRIVATE,
                 0x7FFF_FFFFu32,
-                Ptr(u8).fromAddr(0u64),
-                Ptr(u32).fromAddr(0u64),
+                .none,
+                .none,
                 0u32,
             )
         }

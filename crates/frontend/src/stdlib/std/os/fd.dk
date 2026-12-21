@@ -500,10 +500,6 @@ using #if target().isUnix() && info().linkLibc {
         return .ok((r, w))
     }
 } else #if target().isWindows() {
-    @private(file)
-    @inline
-    nullPtr :: fn() -> Ptr(u8) = unsafe { Ptr(u8).fromAddr(0u64) }
-
     extend BorrowedFd {
         /// Returns a borrowed handle to standard input (`STD_INPUT_HANDLE`).
         @inline
@@ -533,7 +529,7 @@ using #if target().isUnix() && info().linkLibc {
                 0x7FFF_FFFFu32
             } else { dst.len().to(u32, .wrap) }
             got := [0u32]
-            ok := unsafe { raw.ReadFile(self.rawVal, dst.asPtr(), req, got.asPtr(), nullPtr()) }
+            ok := unsafe { raw.ReadFile(self.rawVal, dst.asPtr(), req, got.asPtr(), .none) }
             if ok == 0 {
                 return .err(OsError.last())
             }
@@ -550,7 +546,7 @@ using #if target().isUnix() && info().linkLibc {
             } else { bytes.len().to(u32, .wrap) }
             written := [0u32]
             ok := unsafe {
-                raw.WriteFile(self.rawVal, bytes.asPtr(), req, written.asPtr(), nullPtr())
+                raw.WriteFile(self.rawVal, bytes.asPtr(), req, written.asPtr(), .none)
             }
             if ok == 0 {
                 return .err(OsError.last())
