@@ -636,6 +636,7 @@ fn execute_single_doctest(
             CallOutcome::Abort => IsolatedOutcome::Abort,
             CallOutcome::Error(msg) => IsolatedOutcome::Error(msg),
         };
+        vm.reclaim_since(0);
         (iso, false)
     };
 

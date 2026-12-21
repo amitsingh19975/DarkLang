@@ -2081,9 +2081,13 @@ pub(crate) fn run_stdlib_tests_events(
         }
         let _ = event_tx.send(HostEvent::TestStarting(tidx));
         let sym = sym_for_idx[tidx].as_deref().expect("runnable test symbol");
+        let before_allocs = vm.allocation_count();
         let t0 = std::time::Instant::now();
         let res = vm.call(sym, &[]);
         let duration_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        if res.is_err() {
+            vm.reclaim_since(before_allocs);
+        }
         let (passed, detail) = match (&res, &panics) {
             (Ok(_), None) => (true, None),
             (Err(err), Some(want)) if err.to_string().contains(want.as_str()) => (true, None),

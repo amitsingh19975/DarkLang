@@ -1154,6 +1154,30 @@ impl Tracker {
         }
     }
 
+    /// Removes and returns the addresses of every live block allocated after `since` (used by test runners and
+    /// isolated VM calls to free heap memory left behind by a panicked/aborted call without stack unwinding).
+    pub fn take_since(&self, since: u64) -> Vec<usize> {
+        let mut state = self.state.lock();
+        let addrs: Vec<usize> = state
+            .live
+            .iter()
+            .filter_map(|(&addr, b)| (b.seq > since).then_some(addr))
+            .collect();
+        let mut freed_bytes = 0usize;
+        for &addr in &addrs {
+            if let Some(block) = state.live.remove(&addr) {
+                freed_bytes += block.size;
+                state.remember_freed(addr, block, Site::Unknown);
+            }
+        }
+        if !addrs.is_empty() {
+            self.frees.fetch_add(addrs.len() as u64, Ordering::Relaxed);
+            self.live_blocks.fetch_sub(addrs.len(), Ordering::Relaxed);
+            self.live_bytes.fetch_sub(freed_bytes, Ordering::Relaxed);
+        }
+        addrs
+    }
+
     pub fn count_alloc(&self, size: usize) {
         self.allocations.fetch_add(1, Ordering::Relaxed);
         self.live_blocks.fetch_add(1, Ordering::Relaxed);

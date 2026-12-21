@@ -1028,6 +1028,17 @@ impl Vm {
         self.inner.heap.report()
     }
 
+    /// Monotonic count of heap allocations made in this VM so far (pass to [`Vm::reclaim_since`] after a stopped call).
+    pub fn allocation_count(&self) -> u64 {
+        self.inner.heap.allocation_count()
+    }
+
+    /// Frees every live tracked heap allocation made after `since`, returning how many blocks were reclaimed.
+    /// Useful for test runners (`dark test`, doctests) to clean up after a panicked or aborted call without stack unwinding.
+    pub fn reclaim_since(&self, since: u64) -> usize {
+        self.inner.heap.reclaim_since(since)
+    }
+
     /// Whether the report of what was not freed is printed to stderr when the VM is dropped (it is by default, when there is something to say).
     pub fn set_leak_report(&self, on: bool) {
         self.inner

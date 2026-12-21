@@ -4958,3 +4958,48 @@ module {
         assert!(vm.runs_on_jit("sum_pair"), "sum_pair calling struct-returning callee should JIT");
     }
 }
+
+#[test]
+fn reclaim_since_frees_allocations_from_panicked_call_only() {
+    let src = r#"
+module {
+  func.func @keep() -> !llvm.ptr {
+    %n = arith.constant 32 : index
+    %p = func.call @malloc(%n) : (index) -> !llvm.ptr
+    func.return %p : !llvm.ptr
+  }
+
+  func.func @alloc_and_panic() -> i64 {
+    %n = arith.constant 64 : index
+    %p1 = func.call @malloc(%n) : (index) -> !llvm.ptr
+    %p2 = func.call @malloc(%n) : (index) -> !llvm.ptr
+    %z = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %bad = arith.divsi %one, %z : i64
+    func.call @free(%p1) : (!llvm.ptr) -> ()
+    func.call @free(%p2) : (!llvm.ptr) -> ()
+    func.return %bad : i64
+  }
+}
+"#;
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(src).unwrap();
+
+    // Pre-existing allocation before the panicked call must NOT be reclaimed.
+    let kept = vm.call("keep", &[]).unwrap();
+    let before = vm.allocation_count();
+    assert_eq!(vm.leak_report().stats.live_blocks, 1);
+
+    assert!(vm.call("alloc_and_panic", &[]).is_err());
+    assert_eq!(vm.leak_report().stats.live_blocks, 3);
+
+    let reclaimed = vm.reclaim_since(before);
+    assert_eq!(reclaimed, 2);
+    assert_eq!(vm.leak_report().stats.live_blocks, 1);
+    assert_eq!(vm.leak_report().stats.live_bytes, 32);
+
+    // Clean up `kept` cleanly.
+    let _ = vm.call("free", &[kept]);
+    assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
+}

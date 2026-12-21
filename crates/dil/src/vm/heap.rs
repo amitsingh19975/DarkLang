@@ -353,6 +353,19 @@ impl Heap {
         self.tracker.mark_stopped(since, reason);
     }
 
+    /// Frees every live tracked allocation made after `since` (returning how many blocks were reclaimed).
+    /// Used by test runners and isolated calls to reclaim heap memory after a panicked/aborted call.
+    pub fn reclaim_since(&self, since: u64) -> usize {
+        let addrs = self.tracker.take_since(since);
+        let n = addrs.len();
+        for addr in addrs {
+            // SAFETY: every address in `Tracker::state.live` was allocated by this heap's mimalloc allocator
+            // and has not been freed or handed over.
+            unsafe { mi::mi_free(addr as *mut c_void) };
+        }
+        n
+    }
+
     pub fn largest(&self, limit: usize) -> Vec<LiveBlock> {
         self.tracker.largest(limit)
     }
