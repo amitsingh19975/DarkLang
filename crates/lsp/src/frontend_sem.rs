@@ -2829,19 +2829,72 @@ fn scan_raw_ident_end(text: &str, start: usize) -> usize {
     (i + 1).min(b.len())
 }
 
+/// Extracts an optional max column width from LSP `FormattingOptions.properties`.
+fn max_width_from_formatting_options(options: &FormattingOptions) -> Option<usize> {
+    for key in [
+        "maxCols",
+        "maxWidth",
+        "max_cols",
+        "max_width",
+        "printWidth",
+        "maxLineLength",
+        "lineWidth",
+    ] {
+        if let Some(prop) = options.properties.get(key) {
+            match prop {
+                lsp_types::FormattingProperty::Number(n) if *n > 0 => {
+                    return Some((*n as usize).max(20));
+                }
+                lsp_types::FormattingProperty::String(s) => {
+                    if let Ok(n) = s.trim().parse::<usize>() {
+                        return Some(n.max(20));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 /// Formats a `.dk` file using the shared `dark-lang-frontend` token-aware formatter.
 pub fn format_dk(source: &str, options: &FormattingOptions) -> String {
-    let opts = dark_lang_frontend::fmt::FormatOptions {
-        indent: options.tab_size.max(1) as usize,
-        max_width: 100,
-        use_tabs: !options.insert_spaces,
-    };
+    format_dk_with_config(source, options, None, None)
+}
+
+/// Formats a `.dk` file, resolving `max_width` from per-request LSP `FormattingOptions.properties`,
+/// server configuration (`server_max_width`), or project `.darkfmt.toml` / `.editorconfig` near `file_path`.
+pub fn format_dk_with_config(
+    source: &str,
+    options: &FormattingOptions,
+    file_path: Option<&std::path::Path>,
+    server_max_width: Option<usize>,
+) -> String {
+    let mut opts = file_path
+        .map(dark_lang_frontend::fmt::FormatOptions::for_path)
+        .unwrap_or_default();
+    opts.indent = options.tab_size.max(1) as usize;
+    opts.use_tabs = !options.insert_spaces;
+    if let Some(w) = max_width_from_formatting_options(options).or(server_max_width) {
+        opts.max_width = w.max(20);
+    }
     dark_lang_frontend::fmt::format_source(source, &opts)
 }
 
 /// Computes LSP whole-document formatting edits for a `.dk` buffer.
 pub fn format_dk_edits(source: &str, options: &FormattingOptions) -> Vec<TextEdit> {
-    let formatted = format_dk(source, options);
+    format_dk_edits_with_config(source, options, None, None)
+}
+
+/// Computes LSP whole-document formatting edits for a `.dk` buffer with optional file path and
+/// server-configured `max_width`.
+pub fn format_dk_edits_with_config(
+    source: &str,
+    options: &FormattingOptions,
+    file_path: Option<&std::path::Path>,
+    server_max_width: Option<usize>,
+) -> Vec<TextEdit> {
+    let formatted = format_dk_with_config(source, options, file_path, server_max_width);
     if formatted == source {
         return Vec::new();
     }

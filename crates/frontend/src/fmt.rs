@@ -45,6 +45,116 @@ impl Default for FormatOptions {
     }
 }
 
+impl FormatOptions {
+    /// Loads formatting options for `path` (a file or directory) by walking up parent
+    /// directories for `.darkfmt.toml` / `darkfmt.toml` and `.editorconfig`.
+    ///
+    /// Recognized keys:
+    /// - `.darkfmt.toml` / `darkfmt.toml`: `max_width`, `max_cols`, `indent`, `use_tabs`
+    /// - `.editorconfig` (`[*]` or `[*.dk]`): `max_line_length`, `indent_size`, `indent_style`
+    pub fn for_path(path: &std::path::Path) -> Self {
+        let mut opts = Self::default();
+        let start_dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let mut dirs: Vec<&std::path::Path> = start_dir.ancestors().collect();
+        dirs.reverse();
+        for dir in dirs {
+            let ec = dir.join(".editorconfig");
+            if ec.is_file()
+                && let Ok(text) = std::fs::read_to_string(&ec)
+            {
+                opts.apply_editorconfig(&text);
+            }
+            for name in [".darkfmt.toml", "darkfmt.toml"] {
+                let cfg = dir.join(name);
+                if cfg.is_file()
+                    && let Ok(text) = std::fs::read_to_string(&cfg)
+                {
+                    opts.apply_toml(&text);
+                }
+            }
+        }
+        opts
+    }
+
+    fn apply_toml(&mut self, text: &str) {
+        for raw_line in text.lines() {
+            let line = raw_line.split('#').next().unwrap_or("").trim();
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim().trim_matches('"');
+            match key {
+                "max_width" | "max_cols" | "maxCols" | "maxWidth" | "print_width" | "printWidth" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        self.max_width = n.max(20);
+                    }
+                }
+                "indent" | "indent_size" | "tab_size" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        self.indent = n.max(1);
+                    }
+                }
+                "use_tabs" | "useTabs" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        self.use_tabs = b;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_editorconfig(&mut self, text: &str) {
+        let mut active = false;
+        for raw_line in text.lines() {
+            let line = raw_line.split(['#', ';']).next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                let sec = line[1..line.len() - 1].trim();
+                active = sec == "*"
+                    || sec == "*.dk"
+                    || sec.split(',').any(|p| matches!(p.trim(), "*" | "*.dk" | "{*.dk}"));
+                continue;
+            }
+            if !active {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_ascii_lowercase();
+            match key.as_str() {
+                "max_line_length" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        self.max_width = n.max(20);
+                    }
+                }
+                "indent_size" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        self.indent = n.max(1);
+                    }
+                }
+                "indent_style" => {
+                    if val == "tab" {
+                        self.use_tabs = true;
+                    } else if val == "space" {
+                        self.use_tabs = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 struct SilentConsumer;
 impl Consumer for SilentConsumer {
     fn consume(&self, _diagnostic: Diagnostic) -> Result<(), std::io::Error> {
@@ -1204,6 +1314,43 @@ opt :: fn(key: str, value: str) -> PackageOption from (key, value) = .{
         let once = format_source(src, &FormatOptions::default());
         assert_eq!(once, expected);
         assert_eq!(format_source(&once, &FormatOptions::default()), once);
+    }
+
+    #[test]
+    fn wraps_long_call_arguments_at_configured_max_cols() {
+        let src = "\
+foo :: fn() {
+    out.pushQuad(rect, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
+}
+";
+        let opts80 = FormatOptions {
+            indent: 4,
+            max_width: 80,
+            use_tabs: false,
+        };
+        let wrapped = format_source(src, &opts80);
+        let expected = "\
+foo :: fn() {
+    out.pushQuad(
+        rect,
+        f32x4.new(0.0, 0.0, 1.0, 1.0),
+        col,
+        curT,
+        curClip,
+        .solidWhite,
+    )
+}
+";
+        assert_eq!(wrapped, expected);
+        assert_eq!(format_source(&wrapped, &opts80), wrapped);
+
+        let mut cfg = FormatOptions::default();
+        cfg.apply_toml("max_cols = 80\nindent = 2\nuse_tabs = true\n");
+        assert_eq!(cfg, FormatOptions { indent: 2, max_width: 80, use_tabs: true });
+
+        let mut ec = FormatOptions::default();
+        ec.apply_editorconfig("[*.dk]\nmax_line_length = 88\nindent_size = 2\n");
+        assert_eq!(ec, FormatOptions { indent: 2, max_width: 88, use_tabs: false });
     }
 
     #[test]

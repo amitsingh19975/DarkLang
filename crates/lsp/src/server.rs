@@ -182,6 +182,8 @@ pub struct Server {
     progress_active: bool,
     /// Automatically format `.dk` / `.dil` documents on save via `textDocument/willSaveWaitUntil` (default `true`).
     format_on_save: bool,
+    /// Optional server-configured max column width for formatting (`maxCols` / `maxWidth`).
+    format_max_width: Option<usize>,
 }
 
 impl Server {
@@ -221,11 +223,15 @@ impl Server {
         let mut config = AnalysisConfig::default();
         let mut dk_lib_dir: Option<std::path::PathBuf> = None;
         let mut format_on_save = true;
+        let mut format_max_width: Option<usize> = None;
         if let Some(opts) = init.initialization_options {
             apply_config_json(&mut config, &opts);
             dk_lib_dir = lib_dir_from_json(&opts);
             if let Some(fos) = format_on_save_from_json(&opts) {
                 format_on_save = fos;
+            }
+            if let Some(mw) = format_max_width_from_json(&opts) {
+                format_max_width = Some(mw);
             }
         }
 
@@ -266,6 +272,7 @@ impl Server {
             progress_supported,
             progress_active: false,
             format_on_save,
+            format_max_width,
             inflight: FastMap::default(),
             done_tx,
             done_rx,
@@ -876,6 +883,9 @@ impl Server {
                 if let Some(fos) = format_on_save_from_json(&params.settings) {
                     self.format_on_save = fos;
                 }
+                if let Some(mw) = format_max_width_from_json(&params.settings) {
+                    self.format_max_width = Some(mw);
+                }
                 if self.config.full_checks != old_full {
                     // Re-analyze all open documents with the updated pipeline setting.
                     for uri in self.docs.uris() {
@@ -1284,10 +1294,15 @@ impl Server {
         options: &lsp_types::FormattingOptions,
     ) -> Option<Vec<TextEdit>> {
         if is_dk_uri(uri) {
-            return self
-                .dk_docs
-                .get(uri)
-                .map(|d| crate::frontend_sem::format_dk_edits(&d.text, options));
+            let file_path = uri_to_path(uri);
+            return self.dk_docs.get(uri).map(|d| {
+                crate::frontend_sem::format_dk_edits_with_config(
+                    &d.text,
+                    options,
+                    file_path.as_deref(),
+                    self.format_max_width,
+                )
+            });
         }
         self.docs
             .get_analysis(uri)
@@ -1424,6 +1439,21 @@ fn apply_config_json(cfg: &mut AnalysisConfig, val: &Value) {
 fn format_on_save_from_json(val: &Value) -> Option<bool> {
     let obj = val.get("dark").or(val.get("dil")).unwrap_or(val);
     obj.get("formatOnSave").and_then(Value::as_bool)
+}
+
+fn format_max_width_from_json(val: &Value) -> Option<usize> {
+    let obj = val.get("dark").or(val.get("dil")).unwrap_or(val);
+    let sources = [obj.get("format"), Some(obj)];
+    for src in sources.into_iter().flatten() {
+        for key in ["maxCols", "maxWidth", "max_cols", "max_width", "printWidth", "lineWidth"] {
+            if let Some(n) = src.get(key).and_then(Value::as_u64)
+                && n > 0
+            {
+                return Some((n as usize).max(20));
+            }
+        }
+    }
+    None
 }
 
 fn parse_params<T: serde::de::DeserializeOwned>(val: Value) -> Result<T, (ErrorCode, String)> {

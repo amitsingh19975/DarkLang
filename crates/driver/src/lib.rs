@@ -134,7 +134,7 @@ fn has_custom_build_script(root: &Path) -> bool {
 }
 
 fn run_default_fmt(base: &Path, args: &[String]) -> Result<i32, String> {
-    let mut opts = dark_lang_frontend::fmt::FormatOptions::default();
+    let mut opts = dark_lang_frontend::fmt::FormatOptions::for_path(base);
     let mut check = false;
     let mut show_diff = false;
     let mut to_stdout = false;
@@ -153,7 +153,8 @@ fn run_default_fmt(base: &Path, args: &[String]) -> Result<i32, String> {
                        --diff             Print unified diffs for files that would change\n\
                        --stdout           Print formatted source to stdout\n\
                        --indent <N>       Spaces per indentation level (default: 4)\n\
-                       --max-width <N>    Target maximum line width (default: 100)\n\
+                       --max-width <N>    Target maximum line width in columns (default: 100)\n\
+                       --max-cols <N>     Alias for --max-width\n\
                        --tabs             Indent with tabs instead of spaces\n\
                        -h, --help         Print help"
                 );
@@ -168,10 +169,10 @@ fn run_default_fmt(base: &Path, args: &[String]) -> Result<i32, String> {
                 let v = args.get(i).ok_or("`--indent` requires a number")?;
                 opts.indent = v.parse::<usize>().map_err(|_| format!("invalid `--indent`: {v}"))?.max(1);
             }
-            "--max-width" => {
+            "--max-width" | "--max-cols" => {
                 i += 1;
-                let v = args.get(i).ok_or("`--max-width` requires a number")?;
-                opts.max_width = v.parse::<usize>().map_err(|_| format!("invalid `--max-width`: {v}"))?.max(20);
+                let v = args.get(i).ok_or_else(|| format!("`{arg}` requires a number"))?;
+                opts.max_width = v.parse::<usize>().map_err(|_| format!("invalid `{arg}`: {v}"))?.max(20);
             }
             "--" => {
                 paths.extend(args[i + 1..].iter().cloned());
@@ -184,6 +185,10 @@ fn run_default_fmt(base: &Path, args: &[String]) -> Result<i32, String> {
             s if s.starts_with("--max-width=") => {
                 let v = &s["--max-width=".len()..];
                 opts.max_width = v.parse::<usize>().map_err(|_| format!("invalid `--max-width`: {v}"))?.max(20);
+            }
+            s if s.starts_with("--max-cols=") => {
+                let v = &s["--max-cols=".len()..];
+                opts.max_width = v.parse::<usize>().map_err(|_| format!("invalid `--max-cols`: {v}"))?.max(20);
             }
             s if s.starts_with('-') => {
                 return Err(format!("unknown option `{s}` for `dark fmt`"));
