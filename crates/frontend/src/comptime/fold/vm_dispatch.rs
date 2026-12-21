@@ -572,7 +572,10 @@ impl<'a> Folder<'a> {
 
     /// Whether `ty` is a concrete runtime-representable type that can be marshaled across the DIL VM boundary.
     pub(super) fn is_vm_runtime_type(&mut self, root: TypeId) -> Result<bool, Stop> {
-        // Zero-allocation fast path for primitive/leaf types (the common case for params and returns).
+        // Zero-allocation fast path for primitive/leaf and opaque comptime handle types.
+        if crate::types::layout::is_ct_handle_type(self.s, root) {
+            return Ok(true);
+        }
         match self.s.types.get(root) {
             Type::Int { .. }
             | Type::Index { .. }
@@ -653,16 +656,7 @@ impl<'a> Folder<'a> {
                             _ => return Ok(false),
                         }
                     }
-                    if Some(entity) == self.s.well_known.diag.diag
-                        || Some(entity) == self.s.well_known.span
-                        || Some(entity) == self.s.well_known.code
-                        || Some(entity) == self.s.well_known.loc
-                        || Some(entity) == self.s.well_known.token_stream.stream
-                        || Some(entity) == self.s.well_known.token_stream.token
-                        || Some(entity) == self.s.well_known.schema.schema
-                        || Some(entity) == self.s.well_known.schema.ct_val
-                        || Some(entity) == self.s.well_known.meta.decl
-                    {
+                    if crate::types::layout::is_ct_handle_type(self.s, ty) {
                         continue;
                     }
                     let kind = self.s.entities.get(entity).kind;

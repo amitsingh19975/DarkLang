@@ -631,6 +631,9 @@ impl DerefStep {
 #[derive(Default)]
 pub struct TraitCache {
     pub satisfies: dark_lang_adt::map::ConcurrentMap<(crate::ids::FileId, EntityId, TypeId), bool>,
+    /// File-independent trait satisfaction cache: `Send`/`Sync` auto-traits (both `true` and `false`)
+    /// and `core` traits on primitive types proved `true` inside `core`.
+    pub satisfies_global: dark_lang_adt::map::ConcurrentMap<(EntityId, TypeId), bool>,
     pub satisfies_args: dark_lang_adt::map::ConcurrentMap<
         (crate::ids::FileId, EntityId, TypeId, smallvec::SmallVec<[CtValue; 2]>),
         bool,
@@ -3019,6 +3022,13 @@ pub fn satisfies_trait_args(
         return Ok(false);
     }
     let is_auto_thread = Some(tr) == f.s.well_known.send_trait || Some(tr) == f.s.well_known.sync_trait;
+    let is_core_prim = !is_auto_thread
+        && trait_args.is_empty()
+        && f.s.workspace.core == Some(f.s.sources.get(f.s.entities.get(tr).file).package)
+        && matches!(
+            f.s.types.get(t),
+            Type::Int { .. } | Type::Index { .. } | Type::Mask { .. } | Type::Float { .. } | Type::Unit | Type::Never
+        );
     let args_closed = trait_args.iter().all(|a| !matches!(a, CtValue::Type(ty) if f.s.types.is_open(*ty)));
     let cacheable = !f.s.types.is_open(t) && args_closed && f.assoc_overrides.is_empty();
     let args_key: Option<smallvec::SmallVec<[CtValue; 2]>> =
@@ -3032,6 +3042,15 @@ pub fn satisfies_trait_args(
             if let Some(caches) = f.caches.as_deref()
                 && let Some(&known) = caches.satisfies.get(&(from, tr, t))
             {
+                return Ok(known);
+            }
+            if (is_auto_thread
+                || (is_core_prim && f.s.workspace.core != Some(f.s.sources.get(from).package)))
+                && let Some(known) = f.s.trait_cache.satisfies_global.get(&(tr, t)).map(|v| *v)
+            {
+                if let Some(caches) = f.caches.as_deref_mut() {
+                    caches.satisfies.insert((from, tr, t), known);
+                }
                 return Ok(known);
             }
             if let Some(known) = f.s.trait_cache.satisfies.get(&(from, tr, t)).map(|v| *v) {
@@ -3065,6 +3084,13 @@ pub fn satisfies_trait_args(
             f.s.trait_cache.satisfies_args.insert((from, tr, t, ak), val);
         } else {
             f.s.trait_cache.satisfies.insert((from, tr, t), val);
+            if is_auto_thread
+                || (is_core_prim
+                    && val
+                    && f.s.workspace.core == Some(f.s.sources.get(from).package))
+            {
+                f.s.trait_cache.satisfies_global.insert((tr, t), val);
+            }
             if let Some(caches) = f.caches.as_deref_mut() {
                 caches.satisfies.insert((from, tr, t), val);
             }
