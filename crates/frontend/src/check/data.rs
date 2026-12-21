@@ -270,6 +270,16 @@ impl<'a> Checker<'a> {
                     match first {
                         None => first = Some(t),
                         Some(f) if f == t || t == self.never() => {}
+                        Some(f)
+                            if f == self.s.types.deferred()
+                                || t == self.s.types.deferred()
+                                || matches!(self.s.types.get(f), Type::Dependent { .. })
+                                || matches!(self.s.types.get(t), Type::Dependent { .. }) =>
+                        {
+                            if f == self.s.types.deferred() {
+                                first = Some(t);
+                            }
+                        }
                         Some(f) => {
                             let (expected, found) = (self.ty_name(f), self.ty_name(t));
                             let help = "an array's elements are one type";
@@ -400,6 +410,12 @@ impl<'a> Checker<'a> {
             None => match self.vec_elem(expected).or_else(|| self.slice_elem(expected)) {
                 Some(elem) => (elem, None),
                 None if expected == self.s.types.error() => return Ok(()),
+                None if matches!(self.s.types.get(expected), Type::Param { .. }) => {
+                    for &e in &elems {
+                        self.value(e)?;
+                    }
+                    return Ok(());
+                }
                 None => {
                     if let Some((elem_ty, len_val)) = self.array_parts_generic(expected) {
                         let exp_name = self.ty_name(expected);

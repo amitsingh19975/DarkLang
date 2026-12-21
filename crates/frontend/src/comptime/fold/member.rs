@@ -464,7 +464,8 @@ impl<'a> Folder<'a> {
                         return Ok(v);
                     }
                 }
-                let members = crate::types::traits::members_of(self, env.file, t, Some(name))?;
+                let from = self.call_site_file.unwrap_or(env.file);
+                let members = crate::types::traits::members_of(self, from, t, Some(name))?;
                 if !members.is_empty() {
                     let mut agreed: Option<CtValue> = None;
                     let mut conflict = false;

@@ -1807,6 +1807,13 @@ pub(crate) fn first(tree: &Tree, mut n: NodeId) -> NodeId {
 }
 
 impl<'a> Checker<'a> {
+    /// Call-site file that instantiated the current generic instance, if different from `self.walk.file`.
+    #[inline]
+    pub(super) fn instance_call_site(&self) -> Option<FileId> {
+        let of = self.instance.as_deref()?;
+        let ie = self.s.entities.instance(of)?;
+        self.s.entities.instance_call_site(ie).filter(|&f| f != self.walk.file)
+    }
     #[inline]
     fn one(&mut self, n: NodeId, keys: &mut SmallVec<[Key; 4]>) {
         match self.visit(n) {
@@ -2850,9 +2857,11 @@ impl<'a> Checker<'a> {
         let mut env = self.env();
         let env_mark = env.vars.len();
         let (folded, cond_problems, emitted) = {
+            let call_site = self.instance_call_site();
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             folder.silent = true;
+            folder.call_site_file = call_site;
             let res = if self.walk.ct_conds.contains(&cond) {
                 folder.fold_ct_cond_with_bindings(&mut env, cond).map(CtValue::Bool)
             } else {

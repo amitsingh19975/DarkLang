@@ -232,6 +232,8 @@ impl LowerSession {
                 reuse: self.reuse,
                 module,
                 instances: Vec::new(),
+                instance_callers: Vec::new(),
+                current_caller_file: None,
                 names: FastMap::default(),
                 fn_sigs: FastMap::default(),
                 exported: FastMap::default(),
@@ -319,7 +321,7 @@ impl LowerSession {
             'queue: while let Some(id) = lw.queue.pop_front() {
                 let (inst, name) = lw.instances[id].clone();
                 // its body checked (an instance's with its arguments) and desugared: every node typed and resolved
-                let body = body_of(s, stages, &inst);
+                let body = body_of(s, stages, &inst, lw.instance_callers[id]);
                 match reached(s, stages, body, EntityStage::Desugared, "its body didn't check") {
                     Ok(()) => {}
                     Err(LowerStop::Need(k)) => {
@@ -414,7 +416,10 @@ impl LowerSession {
                     }
                 }
                 let tf = std::time::Instant::now();
+                let prev_cf = lw.current_caller_file;
+                lw.current_caller_file = Some(s.entities.instance_call_site(body).unwrap_or(s.entities.get(body).file));
                 let fn_res = lw.function(s, stages, b, &inst, body, &name);
+                lw.current_caller_file = prev_cf;
                 self.fn_time += tf.elapsed();
                 match fn_res {
                     Ok(()) => {
@@ -438,7 +443,7 @@ impl LowerSession {
             if !missing.is_empty() {
                 // what waits behind the one that stopped the queue: asked for now, so that one wave builds them all
                 while let Some(id) = lw.queue.pop_front() {
-                    let body = body_of(s, stages, &lw.instances[id].0);
+                    let body = body_of(s, stages, &lw.instances[id].0, lw.instance_callers[id]);
                     match stages.check_stage(UnitId::Entity(body), EntityStage::Desugared) {
                         Err(Some(k)) => push_unique(&mut missing, [k]),
                         Ok(()) => {
@@ -942,7 +947,7 @@ fn agree(s: &Session, symbol: &str, a: EntityId, b: EntityId) -> Result<(), Stri
 
 /// The entity whose core is lowered for `inst`: the instance of a generic function made for its arguments (its body
 /// checked with them, nothing left open), made the first time; or the function itself (a plain one, a computed one).
-fn body_of(s: &Session, stages: &Stages, inst: &Instance) -> EntityId {
+fn body_of(s: &Session, stages: &Stages, inst: &Instance, caller_file: Option<FileId>) -> EntityId {
     if inst.binders.is_empty() && generic::dil_gen_unsigned_mask(&inst.const_binders).is_some() && inst.ext.is_empty() {
         return inst.f;
     }
@@ -962,7 +967,13 @@ fn body_of(s: &Session, stages: &Stages, inst: &Instance) -> EntityId {
         ext: inst.ext.clone(),
         run: None,
     };
-    s.entities.get_or_create_instance(stages, of, entity)
+    let inst_e = s.entities.get_or_create_instance(stages, of, entity);
+    if let Some(cf) = caller_file
+        && cf != entity.file
+    {
+        s.entities.set_instance_call_site(inst_e, cf);
+    }
+    inst_e
 }
 
 /// `file:line:col` of a token.
@@ -1121,6 +1132,10 @@ pub(super) struct Lowerer {
     pub(super) module: u32,
     /// Dense arena of lowered instances and their symbols, indexed by `usize` (`InstanceId`).
     pub(super) instances: Vec<(Instance, String)>,
+    /// Call-site file that enqueued each instance (parallel to `instances`).
+    pub(super) instance_callers: Vec<Option<FileId>>,
+    /// Call-site file of the function currently being lowered.
+    pub(super) current_caller_file: Option<FileId>,
     /// Each instance and its symbol.
     pub(super) names: FastMap<Instance, String>,
     /// Concrete Dark + DIL signatures of lowered instances (for type-directed generic `@rewrite` lowering).
@@ -1382,7 +1397,7 @@ impl Lowerer {
             };
             Instance { f: owner, binders: b, const_binders: const_binders.into_boxed_slice(), ext: Box::new([]) }
         };
-        let body_e = body_of(s, stages, &owner_inst);
+        let body_e = body_of(s, stages, &owner_inst, self.current_caller_file);
         match stages.check_stage(UnitId::Entity(body_e), EntityStage::Desugared) {
             Ok(()) => {}
             Err(Some(key)) => {
@@ -1581,6 +1596,7 @@ impl Lowerer {
         let id = self.instances.len();
         self.names.insert(inst.clone(), name.clone());
         self.instances.push((inst, name));
+        self.instance_callers.push(self.current_caller_file);
         self.queue.push_back(id);
     }
 

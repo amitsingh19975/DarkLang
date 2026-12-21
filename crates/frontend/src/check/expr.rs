@@ -758,7 +758,11 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
             Val::Typed(t) if self.tree.kind(n) == K::Array => {
-                if self.tensor_parts(expected).is_some() || self.simd_fixed_parts(expected).is_some() {
+                if self.tensor_parts(expected).is_some()
+                    || self.simd_fixed_parts(expected).is_some()
+                    || self.array_parts(expected).is_some_and(|(e, _)| self.simd_fixed_parts(e).is_some())
+                    || matches!(self.s.types.get(expected), Type::Param { .. })
+                {
                     return self.fit_array(n, n, expected);
                 }
                 if let Some((elem, _)) = self.array_parts(t)

@@ -150,6 +150,9 @@ pub struct Entities {
     /// Each instance's generic function and arguments, and each made instance by them.
     instances: dark_lang_adt::map::ConcurrentMap<EntityId, std::sync::Arc<InstanceOf>>,
     instance_by: dark_lang_adt::map::ConcurrentMap<InstanceOf, EntityId>,
+    /// Instantiation call-site file for a generic instance (side-table, not part of `InstanceOf` identity),
+    /// allowing trait/method lookup in monomorphized bodies to see external conformances on built-in/foreign types.
+    instance_call_sites: dark_lang_adt::map::ConcurrentMap<EntityId, crate::ids::FileId>,
     /// Serializes `stages.add_entity()` + `self.push()` so parallel workers can create generic instances safely.
     create_lock: std::sync::Mutex<()>,
 }
@@ -230,6 +233,21 @@ impl Entities {
         self.instance_by.insert(of.clone(), e);
         self.instances.insert(e, std::sync::Arc::new(of));
         self.has_instances.store(true, Ordering::Release);
+    }
+
+    /// Records the call-site file that instantiated generic instance `e` (first caller wins).
+    #[inline]
+    pub fn set_instance_call_site(&self, e: EntityId, file: crate::ids::FileId) {
+        self.instance_call_sites.entry(e).or_insert(file);
+    }
+
+    /// Returns the recorded call-site file for generic instance `e`, if any.
+    #[inline]
+    pub fn instance_call_site(&self, e: EntityId) -> Option<crate::ids::FileId> {
+        if !self.has_instances.load(Ordering::Acquire) {
+            return None;
+        }
+        self.instance_call_sites.get(&e).map(|r| *r)
     }
 
     /// Looks up or atomically creates a concrete generic `EntityKind::Instance` entity for `of`.

@@ -166,9 +166,14 @@ impl<'a> Folder<'a> {
                 ext: ext_box,
                 run: None,
             };
-            self.s
+            let inst_e = self.s
                 .entities
-                .get_or_create_instance(self.stages, of, fn_entity)
+                .get_or_create_instance(self.stages, of, fn_entity);
+            let cf = self.call_site_file.unwrap_or(env.file);
+            if cf != fn_entity.file {
+                self.s.entities.set_instance_call_site(inst_e, cf);
+            }
+            inst_e
         };
         match self
             .stages

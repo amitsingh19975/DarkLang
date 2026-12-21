@@ -54,34 +54,34 @@ fn run_main(src: &str) -> Result<Value, String> {
 #[test]
 fn vectors_add_scale_measure_and_turn() {
     let src = r#"
-use std.core.geom.{ Vec2, Vec3, Vec4, Angle }
+use std.core.geom.{ Angle }
 main :: fn() -> i64 {
-    a := Vec2.new(3, 4)
+    a := f32x2.new(3, 4)
     assert(a.length() == 5 && a.lengthSquared() == 25)
-    assert(a + Vec2.one() == Vec2.new(4, 5) && a - a == Vec2.zero())
-    assert(a * 2 == Vec2.new(6, 8) && 2 * a == a * 2 && a / 2 == Vec2.new(1.5, 2) && -a == Vec2.new(-3, -4))
-    assert(a * Vec2.new(2, 3) == Vec2.new(6, 12))
-    assert(a.normalize() == Vec2.new(0.6, 0.8) && Vec2.zero().normalize() == Vec2.zero())
-    assert(a.dot(Vec2.unitX()) == 3 && Vec2.unitX().cross(Vec2.unitY()) == 1 && Vec2.unitX().perp() == Vec2.unitY())
-    assert(a.lerp(Vec2.zero(), 0.5) == Vec2.new(1.5, 2) && a.distance(Vec2.zero()) == 5)
-    assert(a.clamp(Vec2.zero(), Vec2.splat(3.5)) == Vec2.new(3, 3.5) && a.maxElement() == 4)
-    assert(Vec2.unitX().rotate(Angle.deg(90)).round() == Vec2.unitY())
-    assert((Vec2.fromAngle(Angle.deg(90)) - Vec2.unitY()).length() < 0.000001)
-    assert(Vec2.new(-1.5, 2.5).floor() == Vec2.new(-2, 2) && Vec2.new(-1.5, 2.5).abs() == Vec2.new(1.5, 2.5))
+    assert(a + f32x2.one() == f32x2.new(4, 5) && a - a == f32x2.zero())
+    assert(a * 2 == f32x2.new(6, 8) && 2 * a == a * 2 && a / 2 == f32x2.new(1.5, 2) && -a == f32x2.new(-3, -4))
+    assert(a * f32x2.new(2, 3) == f32x2.new(6, 12))
+    assert(a.normalize() == f32x2.new(0.6, 0.8) && f32x2.zero().normalize() == f32x2.zero())
+    assert(a.dot(f32x2.unitX()) == 3 && f32x2.unitX().cross(f32x2.unitY()) == 1 && f32x2.unitX().perp() == f32x2.unitY())
+    assert(a.lerp(f32x2.zero(), 0.5) == f32x2.new(1.5, 2) && a.distance(f32x2.zero()) == 5)
+    assert(a.clamp(f32x2.zero(), f32x2.splat(3.5)) == f32x2.new(3, 3.5) && a.maxElement() == 4)
+    assert(f32x2.unitX().rotate(Angle.deg(90)).round() == f32x2.unitY())
+    assert((f32x2.fromAngle(Angle.deg(90)) - f32x2.unitY()).length() < 0.000001)
+    assert(f32x2.new(-1.5, 2.5).floor() == f32x2.new(-2, 2) && f32x2.new(-1.5, 2.5).abs() == f32x2.new(1.5, 2.5))
 
-    i := Vec2(i32).new(1, 2)
-    assert(i + i == Vec2(i32).new(2, 4) && i.dot(i) == 5 && i * 3 == Vec2(i32).new(3, 6))
+    i := i32x2.new(1, 2)
+    assert(i + i == i32x2.new(2, 4) && i.dot(i) == 5 && i * 3 == i32x2.new(3, 6))
 
-    assert(Vec3.unitX().cross(Vec3.unitY()) == Vec3.unitZ() && Vec3.new(1, 2, 2).length() == 3)
-    assert(Vec3.fromVec2(a, 1).xy == a)
-    q := Vec4.new(1, 2, 3, 4)
-    assert(q.dot(q) == 30 && Vec4.fromVec3(Vec3.one(), 0).xyz == Vec3.one())
-    assert(q.bgr == Vec3.new(3, 2, 1) && q.xxxx == Vec4.splat(1))
+    assert(f32x3.unitX().cross(f32x3.unitY()) == f32x3.unitZ() && f32x3.new(1, 2, 2).length() == 3)
+    assert(f32x3.fromVec2(a, 1).xy == a)
+    q := f32x4.new(1, 2, 3, 4)
+    assert(q.dot(q) == 30 && f32x4.fromVec3(f32x3.one(), 0).xyz == f32x3.one())
+    assert(q.bgr == f32x3.new(3, 2, 1) && q.xxxx == f32x4.splat(1))
     assert(q.sum() == 10 && q.product() == 24 && q.minElement() == 1 && q.maxElement() == 4)
-    assert(Vec3.new(1, -2, 3).abs() == Vec3.new(1, 2, 3))
-    assert(Vec2.new(1, -1).reflect(Vec2.unitY()) == Vec2.new(1, 1))
-    assert(Vec2.new(3, 4).project(Vec2.unitX()) == Vec2.new(3, 0))
-    assert(Vec2.new(1.25, 2.75).fract().approxEq(Vec2.new(0.25, 0.75), 0.0001))
+    assert(f32x3.new(1, -2, 3).abs() == f32x3.new(1, 2, 3))
+    assert(f32x2.new(1, -1).reflect(f32x2.unitY()) == f32x2.new(1, 1))
+    assert(f32x2.new(3, 4).project(f32x2.unitX()) == f32x2.new(3, 0))
+    assert(f32x2.new(1.25, 2.75).fract().approxEq(f32x2.new(0.25, 0.75), 0.0001))
 
     // Direct SIMD PartialEq (int, float, mask)
     vf1: f32x4 = [1.0, 2.0, 3.0, 4.0]
@@ -105,17 +105,17 @@ main :: fn() -> i64 {
 #[test]
 fn rectangles_measure_hit_test_intersect_and_split() {
     let src = r#"
-use std.core.geom.{ Vec2, Size, Rect, Insets }
+use std.core.geom.{ Size, Rect, Insets }
 main :: fn() -> i64 {
     r: Rect = .{ x = 10, y = 20, w = 100, h = 50 }
-    assert(r.maxX() == 110 && r.maxY() == 70 && r.center() == Vec2.new(60, 45) && r.area() == 5000)
-    assert(r.origin() == Vec2.new(10, 20) && r.size() == Size.new(100, 50) && r.end() == Vec2.new(110, 70))
-    assert(r.contains(Vec2.new(10, 20)) && !r.contains(Vec2.new(110, 20)))
+    assert(r.maxX() == 110 && r.maxY() == 70 && r.center() == f32x2.new(60, 45) && r.area() == 5000)
+    assert(r.origin() == f32x2.new(10, 20) && r.size() == Size.new(100, 50) && r.end() == f32x2.new(110, 70))
+    assert(r.contains(f32x2.new(10, 20)) && !r.contains(f32x2.new(110, 20)))
     assert(r.intersect(Rect.new(100, 0, 50, 50)) == .some(Rect.new(100, 20, 10, 30)))
     assert(r.intersect(Rect.new(110, 20, 5, 5)) == .none && !r.intersects(Rect.new(110, 20, 5, 5)))
     assert(r.union(Rect.new(0, 0, 5, 5)) == Rect.new(0, 0, 110, 70))
     assert(r.containsRect(r.shrink(1)) && !r.shrink(1).containsRect(r))
-    assert(r.offset(Vec2.new(1, 2)) == Rect.new(11, 22, 100, 50) && r.grow(5) == Rect.new(5, 15, 110, 60))
+    assert(r.offset(f32x2.new(1, 2)) == Rect.new(11, 22, 100, 50) && r.grow(5) == Rect.new(5, 15, 110, 60))
 
     pad := Insets.symmetric(h = 8, v = 4)
     assert(pad.horizontal() == 16 && pad.vertical() == 8 && pad.size() == Size.new(16, 8))
@@ -126,12 +126,12 @@ main :: fn() -> i64 {
     t := r.splitTop(80)
     assert(t.head == r && t.rest.isEmpty())
 
-    assert(Rect.fromPoints(Vec2.new(5, 5), Vec2.new(1, 2)) == Rect.new(1, 2, 4, 3))
-    assert(Rect.centered(Vec2.zero(), Size.square(2)) == Rect.new(-1, -1, 2, 2))
+    assert(Rect.fromPoints(f32x2.new(5, 5), f32x2.new(1, 2)) == Rect.new(1, 2, 4, 3))
+    assert(Rect.centered(f32x2.zero(), Size.square(2)) == Rect.new(-1, -1, 2, 2))
     assert(Rect.new(0.5, 0.5, 1, 1).roundOut() == Rect.new(0, 0, 2, 2))
 
     p := Rect(i32).new(0, 0, 7, 9)
-    assert(p.center() == Vec2(i32).new(3, 4) && Size(i32).new(4, 3).area() == 12)
+    assert(p.center() == i32x2.new(3, 4) && Size(i32).new(4, 3).area() == 12)
     return 1
 }
 "#;
@@ -141,42 +141,42 @@ main :: fn() -> i64 {
 #[test]
 fn transforms_compose_invert_and_project() {
     let src = r#"
-use std.core.geom.{ Vec2, Vec3, Vec4, Rect, Affine2, Mat, Mat2, Mat3, Mat4, Angle }
-near :: fn(a: Vec3, b: Vec3) -> bool = (a - b).length() < 0.00001
+use std.core.geom.{ Rect, Affine2, Mat, Mat2, Mat3, Mat4, Angle }
+near :: fn(a: f32x3, b: f32x3) -> bool = (a - b).length() < 0.00001
 main :: fn() -> i64 {
     t := Affine2.scale(2, 2).then(Affine2.translate(10, 0))
-    assert(t.apply(Vec2.new(1, 1)) == Vec2.new(12, 2) && t.applyVector(Vec2.new(1, 1)) == Vec2.new(2, 2))
+    assert(t.apply([1, 1]) == [12, 2] && t.applyVector([1, 1]) == [2, 2])
     inv := t.invert() ?? Affine2.identity()
-    assert(inv.apply(Vec2.new(12, 2)) == Vec2.new(1, 1) && t.then(inv).isIdentity())
+    assert(inv.apply([12, 2]) == [1, 1] && t.then(inv).isIdentity())
     assert(Affine2.scale(0, 1).invert() == .none && t.determinant() == 4)
-    assert(Affine2.rotate(Angle.deg(90)).apply(Vec2.unitX()).round() == Vec2.unitY())
+    assert(Affine2.rotate(Angle.deg(90)).apply(f32x2.unitX()).round() == f32x2.unitY())
     assert(Affine2.scale(2, 3).applyRect(Rect.new(1, 1, 1, 1)) == Rect.new(2, 3, 2, 3))
 
-    m := Mat4.scale(Vec3.splat(2)).then(Mat4.translate(Vec3.new(1, 0, 0)))
-    assert(m.applyPoint(Vec3.new(1, 1, 1)) == Vec3.new(3, 2, 2) && m.applyVector(Vec3.one()) == Vec3.splat(2))
+    m := Mat4.scale(f32x3.splat(2)).then(Mat4.translate([1, 0, 0]))
+    assert(m.applyPoint([1, 1, 1]) == [3, 2, 2] && m.applyVector(f32x3.one()) == f32x3.splat(2))
     assert(m * Mat4.identity() == m && m.transpose().transpose() == m && m.at(0, 3) == 1)
-    assert(near(Mat4.rotate(Vec3.unitZ(), Angle.deg(90)).applyPoint(Vec3.unitX()), Vec3.unitY()))
-    assert(Mat4.ortho(0, 800, 600, 0, -1, 1).applyPoint(Vec3.new(400, 300, 0)) == Vec3.new(0, 0, 0.5))
-    assert(near(Mat4.perspective(Angle.deg(90), 1, 1, 100).applyPoint(Vec3.new(0, 0, -1)), Vec3.zero()))
-    assert(near(Mat4.lookAt(Vec3.new(0, 0, 5), Vec3.zero(), Vec3.unitY()).applyPoint(Vec3.zero()), Vec3.new(0, 0, -5)))
-    assert(Mat4.fromAffine2(t).applyPoint(Vec3.new(1, 1, 0)) == Vec3.new(12, 2, 0))
-    assert(m * Vec4.new(1, 1, 1, 1) == Vec4.new(3, 2, 2, 1))
+    assert(near(Mat4.rotate(f32x3.unitZ(), Angle.deg(90)).applyPoint(f32x3.unitX()), f32x3.unitY()))
+    assert(Mat4.ortho(0, 800, 600, 0, -1, 1).applyPoint([400, 300, 0]) == [0, 0, 0.5])
+    assert(near(Mat4.perspective(Angle.deg(90), 1, 1, 100).applyPoint([0, 0, -1]), f32x3.zero()))
+    assert(near(Mat4.lookAt([0, 0, 5], f32x3.zero(), f32x3.unitY()).applyPoint(f32x3.zero()), [0, 0, -5]))
+    assert(Mat4.fromAffine2(t).applyPoint([1, 1, 0]) == [12, 2, 0])
+    assert(m * f32x4.new(1, 1, 1, 1) == f32x4.new(3, 2, 2, 1))
 
     // Mat2, Mat3, Mat4 determinant, invert, trace, transpose, and rectangular Mat multiplication
-    m2 := Mat2.fromCols(Vec2.new(4, 2), Vec2.new(7, 6))
+    m2 := Mat2.fromCols([4, 2], [7, 6])
     assert(m2.determinant() == 10 && m2.trace() == 10)
     m2inv := m2.invert() ?? Mat2.identity()
-    assert((m2 * m2inv * Vec2.new(3, 5) - Vec2.new(3, 5)).length() < 0.0001)
+    assert((m2 * m2inv * f32x2.new(3, 5) - f32x2.new(3, 5)).length() < 0.0001)
 
-    m3 := Mat3.rotate(Vec3.unitZ(), Angle.deg(90))
-    assert(near(m3 * Vec3.unitX(), Vec3.unitY()))
+    m3 := Mat3.rotate(f32x3.unitZ(), Angle.deg(90))
+    assert(near(m3 * f32x3.unitX(), f32x3.unitY()))
     m3inv := m3.invert() ?? Mat3.identity()
-    assert(near(m3 * m3inv * Vec3.new(1, 2, 3), Vec3.new(1, 2, 3)))
+    assert(near(m3 * m3inv * f32x3.new(1, 2, 3), f32x3.new(1, 2, 3)))
 
     minv := m.invert() ?? Mat4.identity()
-    assert(near((m * minv).applyPoint(Vec3.new(3, 4, 5)), Vec3.new(3, 4, 5)))
+    assert(near((m * minv).applyPoint([3, 4, 5]), [3, 4, 5]))
 
-    rect_a := Mat(f32, 2, 3).fromCols(Vec2.new(1, 4), Vec2.new(2, 5), Vec2.new(3, 6))
+    rect_a := Mat(f32, 2, 3).fromCols([1, 4], [2, 5], [3, 6])
     rect_b := rect_a.transpose()
     prod := rect_a * rect_b
     assert(prod.at(0, 0) == 14 && prod.at(0, 1) == 32 && prod.at(1, 0) == 32 && prod.at(1, 1) == 77)
@@ -189,14 +189,14 @@ main :: fn() -> i64 {
 #[test]
 fn angles_convert_and_print_in_the_unit_the_format_names() {
     let src = r#"
-use std.core.geom.{ Angle, Vec2 }
+use std.core.geom.{ Angle }
 use std.core.fmt.{ Format }
 use std.string.{ String }
 main :: fn() -> i64 {
     a := Angle.deg(90)
     assert(a.degrees() == 90 && (a.radians() - f32.PI / 2).abs() < 0.000001 && Angle.turns(0.25) == Angle.rad(f32.PI / 2))
     assert((a + a).degrees() == 180 && (a * 2).degrees() == 180 && -a < a && Angle.deg(-90).normalized().degrees() == 270)
-    s: String = f"{a}|{a:deg}|{a:rad}|{a:.1rad}|{a:turns}|{a:>8.2deg}|{255:x}|{Vec2.new(1, 2)}"
+    s: String = f"{a}|{a:deg}|{a:rad}|{a:.1rad}|{a:turns}|{a:>8.2deg}|{255:x}|{f32x2.new(1, 2)}"
     assert(s.view() == "90°|90°|1.570796rad|1.6rad|0.25turns|   90.00°|ff|(1, 2)")
     return 1
 }
@@ -478,25 +478,25 @@ main :: fn() -> i64 {
 #[test]
 fn vec_and_mat_bounded_index_read_write_and_oob_rejection() {
     let src = r#"
-use std.core.geom.{ Vec2, Vec3, Vec4, Mat, Mat2, Mat3, Mat4 }
+use std.core.geom.{ Mat, Mat2, Mat3, Mat4 }
 
 main :: fn() -> i64 {
-    v2 := Vec2.new(10.0, 20.0)
+    v2 := f32x2.new(10.0, 20.0)
     assert(v2[0] == 10.0 && v2[1] == 20.0)
     v2[1] = 25.0
     assert(v2.y == 25.0)
 
-    v3 := Vec3.new(1.0, 2.0, 3.0)
+    v3 := f32x3.new(1.0, 2.0, 3.0)
     assert(v3[0] == 1.0 && v3[1] == 2.0 && v3[2] == 3.0)
     v3[2] = 9.0
     assert(v3.z == 9.0)
 
-    v4 := Vec4.new(4.0, 5.0, 6.0, 7.0)
+    v4 := f32x4.new(4.0, 5.0, 6.0, 7.0)
     assert(v4[0] == 4.0 && v4[3] == 7.0)
     v4[3] = 42.0
     assert(v4.w == 42.0)
 
-    m2 := Mat2.fromCols(Vec2.new(1.0, 2.0), Vec2.new(3.0, 4.0))
+    m2 := Mat2.fromCols([1.0, 2.0], [3.0, 4.0])
     assert(m2[0, 0] == 1.0 && m2[1, 0] == 2.0 && m2[0, 1] == 3.0 && m2[1, 1] == 4.0)
     m2[1, 0] = 99.0
     assert(m2.at(1, 0) == 99.0)
@@ -506,12 +506,12 @@ main :: fn() -> i64 {
     m3[1, 2] = 7.0
     assert(m3[1, 2] == 7.0)
 
-    m4 := Mat4.translate(Vec3.new(10.0, 20.0, 30.0))
+    m4 := Mat4.translate([10.0, 20.0, 30.0])
     assert(m4[0, 3] == 10.0 && m4[1, 3] == 20.0 && m4[2, 3] == 30.0 && m4[3, 3] == 1.0)
     m4[2, 3] = 55.0
     assert(m4[2, 3] == 55.0)
 
-    rm := Mat(f32, 2, 3).fromCols(Vec2.new(1.0, 4.0), Vec2.new(2.0, 5.0), Vec2.new(3.0, 6.0))
+    rm := Mat(f32, 2, 3).fromCols([1.0, 4.0], [2.0, 5.0], [3.0, 6.0])
     assert(rm[0, 0] == 1.0 && rm[1, 2] == 6.0)
     rm[1, 2] = 88.0
     assert(rm[1, 2] == 88.0)
@@ -522,34 +522,34 @@ main :: fn() -> i64 {
     assert_eq!(run_main(src).unwrap(), Value::Int(0));
 
     let oob_vec2 = r#"
-use std.core.geom.{ Vec2 }
+use std.core.geom
 main :: fn() -> i64 {
-    v := Vec2.new(1.0, 2.0)
+    v := f32x2.new(1.0, 2.0)
     _ = v[2]
     return 0
 }
 "#;
-    assert!(run_main(oob_vec2).is_err(), "Vec2[2] must be rejected at compile time (u1)");
+    assert!(run_main(oob_vec2).is_err(), "f32x2[2] must be rejected at compile time (u1)");
 
     let oob_vec3 = r#"
-use std.core.geom.{ Vec3, Mat }
+use std.core.geom.{ Mat }
 main :: fn() -> i64 {
-    v := Vec3.new(1.0, 2.0, 3.0)
+    v := f32x3.new(1.0, 2.0, 3.0)
     _ = v[3]
     return 0
 }
 "#;
-    assert!(run_main(oob_vec3).is_err(), "Vec3[3] must be rejected at compile time (u2 within 0..=2)");
+    assert!(run_main(oob_vec3).is_err(), "f32x3[3] must be rejected at compile time (u2 within 0..=2)");
 
     let oob_vec4 = r#"
-use std.core.geom.{ Vec4 }
+use std.core.geom
 main :: fn() -> i64 {
-    v := Vec4.new(1.0, 2.0, 3.0, 4.0)
+    v := f32x4.new(1.0, 2.0, 3.0, 4.0)
     _ = v[4]
     return 0
 }
 "#;
-    assert!(run_main(oob_vec4).is_err(), "Vec4[4] must be rejected at compile time (u2)");
+    assert!(run_main(oob_vec4).is_err(), "f32x4[4] must be rejected at compile time (u2)");
 
     let oob_mat2 = r#"
 use std.core.geom.{ Mat2 }
@@ -562,9 +562,9 @@ main :: fn() -> i64 {
     assert!(run_main(oob_mat2).is_err(), "Mat2[2, 0] must be rejected at compile time (u1)");
 
     let oob_rect_mat = r#"
-use std.core.geom.{ Mat, Vec2 }
+use std.core.geom.{ Mat }
 main :: fn() -> i64 {
-    rm := Mat(f32, 2, 3).fromCols(Vec2.new(1.0, 4.0), Vec2.new(2.0, 5.0), Vec2.new(3.0, 6.0))
+    rm := Mat(f32, 2, 3).fromCols([1.0, 4.0], [2.0, 5.0], [3.0, 6.0])
     _ = rm[0, 3]
     return 0
 }
@@ -575,7 +575,7 @@ main :: fn() -> i64 {
 #[test]
 fn has_op_and_operator_traits() {
     let src = r#"
-use std.core.geom.{ Vec3, Mat }
+use std.core.geom.{ Mat }
 
 Point :: struct {
     x: i64,
@@ -623,12 +623,13 @@ main :: fn() -> i64 {
     assert(!hasOp(i32, !))
     assert(hasOp(i32, ~))
     assert(!hasOp(f32, ~))
-    assert(hasOp(Vec3(f32), +))
-    assert(hasOp(Vec3(f32), *, f32))
-    assert(!hasOp(Vec3(f32), *, bool))
-    assert(!hasOp(Vec3(f32), %))
-    assert(hasOp(Vec3(f32), [], u2 within 0..=2))
-    assert(!hasOp(Vec3(f32), [], bool))
+    assert(hasOp(f32x3, +))
+    assert(hasOp(f32x3, *, f32))
+    assert(!hasOp(f32x3, *, bool))
+    assert(hasOp(f32x3, %))
+    assert(!hasOp(f32x3, &))
+    assert(hasOp(f32x3, [], u2 within 0..=2))
+    assert(!hasOp(f32x3, [], bool))
     assert(hasOp(Mat(f32, 2, 3), *, Mat(f32, 3, 2)))
     assert(!hasOp(Mat(f32, 2, 3), *, Mat(f32, 2, 2)))
 

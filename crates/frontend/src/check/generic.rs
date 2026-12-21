@@ -366,9 +366,21 @@ impl<'a> Checker<'a> {
         {
             return Ok(None);
         }
+        let call_site = self.instance_call_site();
         let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
         match crate::types::traits::satisfies_trait_args(&mut folder, self.walk.file, tr, trait_args, t) {
-            Ok(b) => Ok(Some(b)),
+            Ok(true) => Ok(Some(true)),
+            Ok(false) => {
+                if let Some(cs) = call_site {
+                    match crate::types::traits::satisfies_trait_args(&mut folder, cs, tr, trait_args, t) {
+                        Ok(b) => Ok(Some(b)),
+                        Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+                        Err(_) => Ok(Some(false)),
+                    }
+                } else {
+                    Ok(Some(false))
+                }
+            }
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
             Err(_) => Ok(Some(false)),
         }
@@ -382,11 +394,15 @@ impl<'a> Checker<'a> {
             return Ok(None);
         }
         if let Some(&known) = self.caches.satisfies.get(&(self.walk.file, tr, t)) {
-            return Ok(Some(known));
+            if known || self.instance_call_site().is_none() {
+                return Ok(Some(known));
+            }
         }
         if let Some(known) = self.s.trait_cache.satisfies.get(&(self.walk.file, tr, t)).map(|v| *v) {
             self.caches.satisfies.insert((self.walk.file, tr, t), known);
-            return Ok(Some(known));
+            if known || self.instance_call_site().is_none() {
+                return Ok(Some(known));
+            }
         }
         let ok = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
@@ -398,6 +414,16 @@ impl<'a> Checker<'a> {
         };
         self.s.trait_cache.satisfies.insert((self.walk.file, tr, t), ok);
         self.caches.satisfies.insert((self.walk.file, tr, t), ok);
+        if !ok
+            && let Some(cs) = self.instance_call_site()
+        {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            match crate::types::traits::satisfies_trait(&mut folder, cs, tr, t) {
+                Ok(b) => return Ok(Some(b)),
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(_) => return Ok(Some(false)),
+            }
+        }
         Ok(Some(ok))
     }
 
@@ -595,9 +621,11 @@ impl<'a> Checker<'a> {
         }
         let mut env = self.env();
         self.bind_local_vars_for_type_query(&mut env, n)?;
+        let call_site = self.instance_call_site();
         let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
         folder.generic = true;
         folder.allow_infer = allow_infer;
+        folder.call_site_file = call_site;
         match folder.ty(&env, n) {
             Ok(t) => Ok(Some(t)),
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
@@ -686,8 +714,10 @@ impl<'a> Checker<'a> {
     pub(super) fn fold_const_quiet(&mut self, n: NodeId) -> Result<Option<crate::comptime::value::CtValue>, Visit> {
         let mut env = self.env();
         self.bind_local_vars_for_type_query(&mut env, n)?;
+        let call_site = self.instance_call_site();
         let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
         folder.generic = true;
+        folder.call_site_file = call_site;
         match folder.fold(&env, n) {
             Ok(v) => Ok(Some(v)),
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),

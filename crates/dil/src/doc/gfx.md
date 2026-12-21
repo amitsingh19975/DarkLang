@@ -23,9 +23,9 @@ decided.
 ```text
 std/core/geom.dk          umbrella (`use.export`), NOT in the core prelude
 std/core/geom/
-  vec.dk                  Vec2, Vec3, Vec4
+  vec.dk                  geometry & swizzle extensions directly on fixed 2..=4-lane SIMD vectors (`f32x2`, `f32x3`, `f32x4`, `Simd(T, .fixed(D))`)
   rect.dk                 Size, Rect, Insets
-  mat.dk                  Affine2 (2D transform), Mat4
+  mat.dk                  Affine2 (2D transform), Mat / Mat2 / Mat3 / Mat4
   angle.dk                Angle (radians newtype)
 
 std/gfx.dk                umbrella: re-exports geom, color, text
@@ -46,36 +46,36 @@ std/gfx/
 
 - **Geometry is core, color is gfx.** `std.core.geom` is pure, generic and allocation-free, so it is available in
   core-only builds (`configureStd(core = true)`) and to users with no graphics (term cell rects, layout, physics, GPU
-  kernels). It stays out of the core prelude so `Vec2` / `Rect` are not in every file. Color spaces and gamma are
+  kernels). It stays out of the core prelude so geometry extensions / `Rect` are not in every file. Color spaces and gamma are
   graphics meaning, so `Color` lives in `std.gfx`.
 - `std.core.math` stays the lane-wise scalar functions; it gets no types.
-- `std.gfx` re-exports `geom`: `gfx :: use std.gfx` gives `gfx.Vec2`, `gfx.Rect`, `gfx.Color`, `gfx.text`.
+- `std.gfx` re-exports `geom`: `gfx :: use std.gfx` gives `gfx.Rect`, `gfx.Mat4`, `gfx.Color`, `gfx.text`, and the SIMD vector geometry extensions.
 - Only `gfx/text/coretext.dk` (and later the other native engines) use FFI, imported behind `#if` on the target, so a
   package using `std.gfx` needs the `.native` permission only when a native engine is linked.
 
 ## 3. `std.core.geom`
 
 ```dark
-@repr(c) Vec2   :: struct($T: type = f32) { x: T, y: T }
-@repr(c) Vec3   :: struct($T: type = f32) { x: T, y: T, z: T }
-@repr(c) Vec4   :: struct($T: type = f32) { x: T, y: T, z: T, w: T }
+// Vectors are native fixed-width SIMD types (`f32x2`, `f32x3`, `f32x4`, `i32x2`, `Simd(T, .fixed(D))`),
+// extended in `std.core.geom.vec` with swizzles (`.x`, `.zyx`, `.rgba`), bounded `[]`, scalar `*`/`/`, `Display`, and geom methods.
 @repr(c) Size   :: struct($T: type = f32) { w: T, h: T }
 @repr(c) Rect   :: struct($T: type = f32) { x: T, y: T, w: T, h: T }
 @repr(c) Insets :: struct($T: type = f32) { top: T, right: T, bottom: T, left: T }
 @repr(c) Affine2 :: struct { a: f32, b: f32, c: f32, d: f32, tx: f32, ty: f32 }
-@repr(c) Mat4   :: struct { cols: FixedArray(Vec4(f32), 4) }
-Angle :: struct { rad: f32 }
+Mat    :: struct($T: type = f32, $R: usize where R >= 2 && R <= 4, $C: usize where C >= 2 && C <= 4 = R) { cols: [C]Simd(T, .fixed(R)) }
+Angle  :: struct { rad: f32 }
 ```
 
-- **Generic, `f32` by default.** `Vec2` is `Vec2(f32)`; `Rect(i32)` is a pixel rect (atlas, term cells). *(To check:
-  that a bare `Vec2` resolves the default parameter without parentheses.)*
-- **Plain fields, `@repr(c)`.** C layout so values upload to the GPU and cross FFI as they are (`Rect` is `CGRect`'s
-  shape, `Affine2` is `CGAffineTransform`'s). The optimizer vectorizes; `Simd` is used inside hot loops only.
-- **`Vec2` and `Size` are distinct**: a size is not a point. `rect.origin()` / `rect.size()` convert explicitly.
+- **Native SIMD vectors, no wrapper struct.** `f32x2` / `f32x3` / `f32x4` (and `i32x2`, `f64x4`, `Simd(T, .fixed(D))`)
+  get geometry methods, GLSL/WGSL swizzles, bounded `[]` indexing, scalar `*`/`/`, and `Display` directly from `std.core.geom.vec`.
+  `Rect(i32)` is a pixel rect (atlas, term cells).
+- **Plain fields, `@repr(c)` on `Size`/`Rect`/`Insets`.** C layout so values upload to the GPU and cross FFI as they are (`Rect` is `CGRect`'s
+  shape, `Affine2` is `CGAffineTransform`'s).
+- **`f32x2` and `Size` are distinct**: a size is not a point. `rect.origin()` / `rect.size()` convert explicitly.
 - **`Rect` is origin + size** (Core Graphics, DirectWrite) with `minX`, `maxX`, `minY`, `maxY`, `center`, `contains`,
   `intersect`, `union`, `inset(Insets)`, `offset`. Geometry has no "up": the y-down convention is `std.gfx`'s rule.
 - **Matrices are column major** (GPU convention). `Affine2` covers 2D (`translate`, `scale`, `rotate(Angle)`, `then`,
-  `invert`, `apply(Vec2)`); `Mat4` covers 3D math now (`perspective`, `lookAt`, `ortho`), no 3D rendering yet.
+  `invert`, `apply(f32x2)`); `Mat4` covers 3D math now (`perspective`, `lookAt`, `ortho`), no 3D rendering yet.
 - **Operators** via `fn.op`: `+ - * /` between vectors, scalar `*` and `/`, unary `-`, `==`. Methods for `dot`,
   `cross`, `length`, `lengthSquared`, `normalize`, `lerp`, `min`, `max`, `clamp`, `abs`, `floor`, `round`.
 - **`Angle`** stops degree / radian mix-ups: `Angle.deg(90)`, `Angle.rad(x)`, `a.degrees()`.
@@ -132,7 +132,7 @@ GlyphRun :: struct {
     font: FontId,
     size: f32,
     glyphs: []u16,                   // the engine's glyph ids
-    positions: []Vec2,               // baseline origins, relative to the layout's top-left, y down
+    positions: []f32x2,              // baseline origins, relative to the layout's top-left, y down
     clusters: []u32,                 // glyph -> UTF-8 byte offset in the source text
     rtl: bool,
 }

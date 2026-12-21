@@ -1524,7 +1524,12 @@ impl<'a> Checker<'a> {
     /// imports', and the type's own module's (an extension's members are visible where its module is,
     /// frontend-syntax.md section 20). Cached per `(file, ty, name)` (frontend-arch.md section 9).
     pub(super) fn methods(&mut self, ty: TypeId, name: IdentifierId) -> Result<SmallVec<[Method; 4]>, Visit> {
-        self.methods_with_extra_files(ty, name, &[])
+        if let Some(cs) = self.instance_call_site() {
+            let cs_files = crate::names::scope::visible_modules(&self.s.sources, cs);
+            self.methods_with_extra_files(ty, name, &cs_files)
+        } else {
+            self.methods_with_extra_files(ty, name, &[])
+        }
     }
 
     pub(super) fn methods_with_extra_files(

@@ -6665,6 +6665,16 @@ pub(super) fn generic_params(f: &mut Folder<'_>, e: EntityId, env: &mut Env, dec
 /// in. A parameter whose type depends on others (`b: Base(a.Type)`) is folded with them, as is the result. Nothing in it
 /// is open, so its body is checked as a plain function's.
 fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
+    let prev_call_site = f.call_site_file;
+    if let Some(cs) = f.s.entities.instance_call_site(e) {
+        f.call_site_file = Some(cs);
+    }
+    let res = instance_inner(f, e);
+    f.call_site_file = prev_call_site;
+    res
+}
+
+fn instance_inner(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     let of = f.s.entities.instance_of(e).ok_or(Stop::Failed)?;
     let Header::Function(g) = f.header(of.f)? else { return Err(Stop::Failed) };
     let generic = *f.s.entities.get(of.f);

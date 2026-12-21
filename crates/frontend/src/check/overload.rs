@@ -681,6 +681,36 @@ impl<'a> Checker<'a> {
                 fits.retain(|(_, fit, arr)| coerced_count(fit, arr) == best);
             }
         }
+        // Prefer scalar numeric parameters over SIMD splat when an untyped scalar literal fits both
+        // (e.g. `mat * 2` picks `Mat * T -> Mat` over `Mat * Simd(T, .fixed(C)) -> Simd(T, .fixed(R))`).
+        if fits.len() > 1 {
+            let splat_count = |fit: &Fit, arranged: &Arranged<'_>| -> usize {
+                let slice: &[(NodeId, Val)] = match arranged {
+                    Arranged::Borrowed(s) => s,
+                    Arranged::Owned(s) => s.as_slice(),
+                    Arranged::Variadic { pre, .. } => pre.as_slice(),
+                };
+                fit.params
+                    .iter()
+                    .zip(slice.iter())
+                    .filter(|&(&pty, &(_, v))| {
+                        matches!(v, Val::Int(_) | Val::BigInt(_) | Val::Real(_))
+                            && matches!(
+                                self.s.types.get(pty),
+                                Type::Int { lanes, scalable, .. }
+                                | Type::Float { lanes, scalable, .. }
+                                | Type::Mask { lanes, scalable }
+                                    if *lanes > 1 || *scalable
+                            )
+                    })
+                    .count()
+            };
+            if let Some(best) = fits.iter().map(|(_, fit, arr)| splat_count(fit, arr)).min()
+                && fits.iter().any(|(_, fit, arr)| splat_count(fit, arr) != best)
+            {
+                fits.retain(|(_, fit, arr)| splat_count(fit, arr) == best);
+            }
+        }
         if fits.len() > 1 {
             self.disambiguate_fits_by_mode(n, &mut fits);
         }
@@ -2276,6 +2306,7 @@ impl<'a> Checker<'a> {
         }
         let mut folder = Folder::new(self.s, self.stages);
         folder.generic = true;
+        folder.call_site_file = Some(self.instance_call_site().unwrap_or(self.walk.file));
 
         let subst_inst = |c: &Self, t: TypeId| match inst_idx {
             Some(idx) => {
@@ -3226,6 +3257,7 @@ impl<'a> Checker<'a> {
 
         let mut folder = Folder::new(self.s, self.stages);
         folder.generic = true;
+        folder.call_site_file = Some(self.instance_call_site().unwrap_or(self.walk.file));
         let subst_all = |c: &Self, ty: TypeId| -> TypeId {
             let t = crate::types::subst::subst_const(c.s, ty, f, const_binders);
             match inst_idx {
@@ -3559,6 +3591,7 @@ impl<'a> Checker<'a> {
         }
         let mut folder = Folder::new(self.s, self.stages);
         folder.generic = true;
+        folder.call_site_file = Some(self.instance_call_site().unwrap_or(self.walk.file));
         match folder.ty(&env, node) {
             Ok(t) => Ok(t),
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),

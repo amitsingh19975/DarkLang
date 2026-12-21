@@ -15,6 +15,22 @@ use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
 impl<'a> FnCx<'a> {
+    /// Instantiation call-site file for this lowered generic instance, if recorded.
+    fn call_site_file(&self) -> Option<FileId> {
+        if self.inst.binders.is_empty() && self.inst.const_binders.is_empty() && self.inst.ext.is_empty() {
+            return None;
+        }
+        let of = crate::units::entity::InstanceOf {
+            f: self.inst.f,
+            binders: self.inst.binders.clone(),
+            const_binders: self.inst.const_binders.clone(),
+            ext: self.inst.ext.clone(),
+            run: None,
+        };
+        let ie = self.s.entities.instance(&of)?;
+        self.s.entities.instance_call_site(ie)
+    }
+
     /// `ty` in this instance: its binders and its extension's put in.
     #[inline]
     pub(super) fn concrete(&self, ty: TypeId) -> TypeId {
@@ -65,6 +81,7 @@ impl<'a> FnCx<'a> {
                 }
             }
             let mut folder = Folder::new(self.s, self.stages);
+            folder.call_site_file = self.call_site_file();
             if let Ok(resolved) = folder.ty(&env, node) {
                 return resolved;
             }
@@ -962,7 +979,22 @@ impl<'a> FnCx<'a> {
     /// A signature type in this instance: `Dependent` ones folded with the parameters (the first `upto` of them) bound.
     pub(super) fn solve(&self, ty: TypeId, upto: usize) -> Result<TypeId, String> {
         let Type::Dependent { owner, node } = *self.s.types.get(ty) else {
-            return Ok(self.concrete(ty));
+            let c = self.concrete(ty);
+            if let Type::Nominal { entity, args } = self.s.types.get(c).clone()
+                && args.iter().any(|a| matches!(a, CtValue::Type(at) if self.s.types.is_open(*at)))
+            {
+                let mut new_args = Vec::with_capacity(args.len());
+                for a in args.iter() {
+                    match a {
+                        CtValue::Type(at) if self.s.types.is_open(*at) => {
+                            new_args.push(CtValue::Type(self.solve(*at, upto)?));
+                        }
+                        other => new_args.push(other.clone()),
+                    }
+                }
+                return Ok(self.s.types.intern(Type::Nominal { entity, args: new_args.into_boxed_slice() }));
+            }
+            return Ok(c);
         };
         let mut env = Env::new(self.s.entities.get(owner).file);
         if let Some(ext) = self.ext
@@ -1024,6 +1056,7 @@ impl<'a> FnCx<'a> {
             }
         }
         let mut folder = Folder::new(self.s, self.stages);
+        folder.call_site_file = self.call_site_file();
         folder.ty(&env, node).map_err(|_| {
             let at = self.tree.child(self.s.entities.get(self.me).node, 3);
             self.not_yet(at, "a signature type its instance can't fold")
@@ -1280,6 +1313,7 @@ impl<'a> FnCx<'a> {
         for &(cname, cnode, cty) in &self.core.local_consts {
             let concrete_ty = self.concrete(cty);
             let mut folder = Folder::new(self.s, self.stages);
+            folder.call_site_file = self.call_site_file();
             let expected = (concrete_ty != self.s.types.type_type()).then_some(concrete_ty);
             if let Ok(v) = folder.fold_expected(&env, cnode, expected) {
                 if concrete_ty == self.s.types.type_type() {

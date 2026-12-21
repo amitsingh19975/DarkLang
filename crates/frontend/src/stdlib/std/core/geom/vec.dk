@@ -1,9 +1,10 @@
-//! Small fixed SIMD-backed vectors ([`Vec`], [`Vec2`], [`Vec3`], [`Vec4`]): points, directions and offsets.
+//! Geometry extensions and compile-time checked swizzles for fixed 2..=4-lane SIMD vectors
+//! (`f32x2`, `f32x3`, `f32x4`, `i32x2`, `f64x4`, and `Simd(T, .fixed(D))`).
 //!
-//! Generic over the element type (`f32` by default) and dimension `D` (`2 <= D <= 4`): `Vec2` is `Vec(f32, 2)`,
-//! `Vec2(i32)` is `Vec(i32, 2)`. Backed by `Simd(T, .fixed(D))` with compile-time checked GLSL/WGSL-style read/write
-//! swizzles (`v.x`, `v.zyx`, `v.xxxx`, `v.y = 9`, `v.zw = v.xy`). Operations that need a square root or rounding
-//! (`length`, `normalize`, `lerp`, `rotate`, `floor`, `ceil`, `round`, `reflect`, `project`) are for float elements.
+//! Importing `std.core.geom` (or `std.core.geom.vec`) adds GLSL/WGSL-style read/write swizzles
+//! (`v.x`, `v.zyx`, `v.xxxx`, `v.y = 9`, `v.zw = v.xy`), bounded indexing (`v[0]`), scalar broadcast
+//! `*`/`/`, `Display`, and geometric operations (`dot`, `cross`, `length`, `normalize`, `lerp`,
+//! `rotate`, `reflect`, `project`) directly onto fixed SIMD vectors with no wrapper struct.
 
 use std.core.assert.{ assert }
 use std.core.base
@@ -14,43 +15,16 @@ use std.core.index
 use std.core.marker.{ DynamicMember }
 use std.core.ptr.{ Ptr }
 use std.core.range
-use std.core.simd
+use std.core.simd.{ FixedSimd, Simd, SimdElem }
 use std.core.str.{ str }
 use std.core.test.{ test }
 use.syntax std.core.syntax
 use .angle.{ Angle }
 
-// MARK: Vec
+// MARK: Predicates & lane index
 
-/// A SIMD-backed fixed-size vector of `D` elements (`2 <= D <= 4`) with compile-time checked swizzles.
-///
-/// Supports GLSL/WGSL-style single- and multi-lane read/write swizzles across the `xyzw`, `rgba`, and `stpq`
-/// alphabets via [`DynamicMember`] (`v.x`, `v.zyx`, `v.xxxx`, `v.y = 9.0`, `v.zw = v.xy`).
-///
-/// ```dark
-/// use std.core.geom.{ Vec, Vec2, Vec3, Vec4 }
-///
-/// a := Vec2.new(3, 4)
-/// assert(a.length() == 5)
-/// assert(a + Vec2.one() == Vec2.new(4, 5))
-/// assert(a * 2 == Vec2.new(6, 8))
-///
-/// v := Vec4.new(1, 2, 3, 4)
-/// assert(v.bgr == Vec3.new(3, 2, 1))
-/// ```
-Vec :: struct($T: type = f32, $D: usize where D >= 2 && D <= 4) {
-    /// Packed SIMD lane storage.
-    data: Simd(T, .fixed(D)),
-}
-
-/// A 2D vector (`Vec(T, 2)`), defaulting to `f32`.
-Vec2 :: Vec(_, 2)
-
-/// A 3D vector (`Vec(T, 3)`), defaulting to `f32`.
-Vec3 :: Vec(_, 3)
-
-/// A 4D vector (`Vec(T, 4)`), defaulting to `f32`.
-Vec4 :: Vec(_, 4)
+/// Whether `V` is a fixed-width numeric SIMD vector with 2, 3, or 4 lanes (e.g. `f32x2`, `f32x3`, `f32x4`, `i32x2`).
+GeomVec :: fn(V: type) -> bool = FixedSimd(V) && V.Info.lanes >= 2 && V.Info.lanes <= 4
 
 /// Exact bounded lane index type for a fixed `D`-element vector or matrix axis (`2 <= D <= 4`):
 /// - `D == 2`: `u1` (`0..=1`)
@@ -121,145 +95,145 @@ isValidWriteSwizzle :: fn(dims: usize, name: str) -> bool {
     return true
 }
 
-/// Result type of swizzling `Vec(T, D)` by [`name`]: scalar `T` for length 1, or `Vec(T, name.len())` for length 2..=4.
+/// Result type of swizzling `V` by [`name`]: scalar `SimdElem(V)` for length 1, or `Simd(SimdElem(V), .fixed(name.len()))` for length 2..=4.
 @private(file)
-SwizzleRet :: fn($T: type, $D: usize, $name: str) -> type {
+SwizzleRet :: fn($V: type, $name: str) -> type {
     #if name.len() == 1 {
-        return T
+        return SimdElem(V)
     } else {
-        return Vec(T, name.len())
+        return Simd(SimdElem(V), .fixed(name.len()))
     }
 }
 
-// MARK: Core methods & operators
+// MARK: Geometry methods & operators
 
-extend Vec($T, $D) {
+extend $V where GeomVec(V) {
     /// Constructs a 2D vector `(x, y)`.
-    @inline new :: fn(x: T, y: T) -> Self where D == 2 = .{ data = [x, y] }
+    @inline new :: fn(x: SimdElem(Self), y: SimdElem(Self)) -> Self where Self.Info.lanes == 2 = [x, y]
     /// Constructs a 3D vector `(x, y, z)`.
-    @inline new :: fn(x: T, y: T, z: T) -> Self where D == 3 = .{ data = [x, y, z] }
+    @inline new :: fn(x: SimdElem(Self), y: SimdElem(Self), z: SimdElem(Self)) -> Self where Self.Info.lanes == 3 = [x, y, z]
     /// Constructs a 4D vector `(x, y, z, w)`.
-    @inline new :: fn(x: T, y: T, z: T, w: T) -> Self where D == 4 = .{ data = [x, y, z, w] }
+    @inline new :: fn(x: SimdElem(Self), y: SimdElem(Self), z: SimdElem(Self), w: SimdElem(Self)) -> Self where Self.Info.lanes == 4 = [x, y, z, w]
 
     /// Extends a 2D vector [`v`] with [`z`] to form a 3D vector.
-    @inline fromVec2 :: fn(v: Vec(T, 2), z: T) -> Self where D == 3 = .{ data = [v.x, v.y, z] }
+    @inline fromVec2 :: fn(v: Simd(SimdElem(Self), .fixed(2)), z: SimdElem(Self)) -> Self where Self.Info.lanes == 3 = [
+        unsafe { v.getUnchecked(0) },
+        unsafe { v.getUnchecked(1) },
+        z,
+    ]
     /// Extends a 2D vector [`v`] with [`z`] and [`w`] to form a 4D vector.
     @inline fromVec2 :: fn(
-        v: Vec(T, 2),
-        z: T,
-        w: T,
-    ) -> Self where D == 4 = .{ data = [v.x, v.y, z, w] }
+        v: Simd(SimdElem(Self), .fixed(2)),
+        z: SimdElem(Self),
+        w: SimdElem(Self),
+    ) -> Self where Self.Info.lanes == 4 = [
+        unsafe { v.getUnchecked(0) },
+        unsafe { v.getUnchecked(1) },
+        z,
+        w,
+    ]
     /// Extends a 3D vector [`v`] with [`w`] to form a 4D vector.
-    @inline fromVec3 :: fn(v: Vec(T, 3), w: T) -> Self where D == 4 = .{ data = [v.x, v.y, v.z, w] }
+    @inline fromVec3 :: fn(v: Simd(SimdElem(Self), .fixed(3)), w: SimdElem(Self)) -> Self where Self.Info.lanes == 4 = [
+        unsafe { v.getUnchecked(0) },
+        unsafe { v.getUnchecked(1) },
+        unsafe { v.getUnchecked(2) },
+        w,
+    ]
 
-    /// Constructs a vector with every lane set to [`v`].
-    @inline splat :: fn(v: T) -> Self = .{ data = .splat(v) }
-    /// Returns the zero vector with all lanes set to `0`.
-    @inline zero :: fn() -> Self = .{ data = .splat(0) }
     /// Returns the all-ones vector with all lanes set to `1`.
-    @inline one :: fn() -> Self = .{ data = .splat(1) }
+    @inline one :: fn() -> Self = Self.splat(1)
 
     /// Returns the unit vector along the X axis (`(1, 0, ...)`).
     @inline unitX :: fn() -> Self {
-        #if D == 2 {
-            return .{ data = [1, 0] }
-        } else #if D == 3 {
-            return .{ data = [1, 0, 0] }
+        #if Self.Info.lanes == 2 {
+            return [1, 0]
+        } else #if Self.Info.lanes == 3 {
+            return [1, 0, 0]
         } else {
-            return .{ data = [1, 0, 0, 0] }
+            return [1, 0, 0, 0]
         }
     }
 
     /// Returns the unit vector along the Y axis (`(0, 1, ...)`).
     @inline unitY :: fn() -> Self {
-        #if D == 2 {
-            return .{ data = [0, 1] }
-        } else #if D == 3 {
-            return .{ data = [0, 1, 0] }
+        #if Self.Info.lanes == 2 {
+            return [0, 1]
+        } else #if Self.Info.lanes == 3 {
+            return [0, 1, 0]
         } else {
-            return .{ data = [0, 1, 0, 0] }
+            return [0, 1, 0, 0]
         }
     }
 
     /// Returns the unit vector along the Z axis (`(0, 0, 1, ...)`).
-    @inline unitZ :: fn() -> Self where D >= 3 {
-        #if D == 3 {
-            return .{ data = [0, 0, 1] }
+    @inline unitZ :: fn() -> Self where Self.Info.lanes >= 3 {
+        #if Self.Info.lanes == 3 {
+            return [0, 0, 1]
         } else {
-            return .{ data = [0, 0, 1, 0] }
+            return [0, 0, 1, 0]
         }
     }
 
     /// Returns the unit vector along the W axis (`(0, 0, 0, 1)`).
-    @inline unitW :: fn() -> Self where D == 4 = .{ data = [0, 0, 0, 1] }
-
-    /// Unpacks the vector's lanes into a fixed-size array `[D]T`.
-    @inline toArray :: fn(self) -> [D]T = self.data.toArray()
+    @inline unitW :: fn() -> Self where Self.Info.lanes == 4 = [0, 0, 0, 1]
 
     /// The dot product `sum_i(self[i] * o[i])`.
-    @inline dot :: fn(self, o: Self) -> T = (self.data * o.data).reduceAdd()
+    @inline dot :: fn(self, o: Self) -> SimdElem(Self) = (self * o).reduceAdd()
     /// The sum of all lanes.
-    @inline sum :: fn(self) -> T = self.data.reduceAdd()
+    @inline sum :: fn(self) -> SimdElem(Self) = self.reduceAdd()
     /// The product of all lanes.
-    @inline product :: fn(self) -> T = self.data.reduceMul()
+    @inline product :: fn(self) -> SimdElem(Self) = self.reduceMul()
 
     /// The z part of the 3D cross product for 2D vectors: positive when [`o`] is clockwise of `self` on a y-down screen.
-    @inline cross :: fn(self, o: Self) -> T where D == 2 {
-        sx := unsafe { self.data.getUnchecked(0) }
-        sy := unsafe { self.data.getUnchecked(1) }
-        ox := unsafe { o.data.getUnchecked(0) }
-        oy := unsafe { o.data.getUnchecked(1) }
+    @inline cross :: fn(self, o: Self) -> SimdElem(Self) where Self.Info.lanes == 2 {
+        sx := unsafe { self.getUnchecked(0) }
+        sy := unsafe { self.getUnchecked(1) }
+        ox := unsafe { o.getUnchecked(0) }
+        oy := unsafe { o.getUnchecked(1) }
         return sx * oy - sy * ox
     }
     /// The right-handed 3D cross product.
-    @inline cross :: fn(self, o: Self) -> Self where D == 3 {
-        sx := unsafe { self.data.getUnchecked(0) }
-        sy := unsafe { self.data.getUnchecked(1) }
-        sz := unsafe { self.data.getUnchecked(2) }
-        ox := unsafe { o.data.getUnchecked(0) }
-        oy := unsafe { o.data.getUnchecked(1) }
-        oz := unsafe { o.data.getUnchecked(2) }
-        return .{
-            data = [
-                sy * oz - sz * oy,
-                sz * ox - sx * oz,
-                sx * oy - sy * ox,
-            ],
-        }
+    @inline cross :: fn(self, o: Self) -> Self where Self.Info.lanes == 3 {
+        sx := unsafe { self.getUnchecked(0) }
+        sy := unsafe { self.getUnchecked(1) }
+        sz := unsafe { self.getUnchecked(2) }
+        ox := unsafe { o.getUnchecked(0) }
+        oy := unsafe { o.getUnchecked(1) }
+        oz := unsafe { o.getUnchecked(2) }
+        return [
+            sy * oz - sz * oy,
+            sz * ox - sx * oz,
+            sx * oy - sy * ox,
+        ]
     }
 
     /// `self` turned a quarter turn (`(-y, x)`).
-    @inline perp :: fn(self) -> Self where D == 2 = .{
-        data = [-unsafe { self.data.getUnchecked(1) }, unsafe { self.data.getUnchecked(0) }],
-    }
+    @inline perp :: fn(self) -> Self where Self.Info.lanes == 2 = [
+        -unsafe { self.getUnchecked(1) },
+        unsafe { self.getUnchecked(0) },
+    ]
 
     /// The squared length (no square root).
-    @inline lengthSquared :: fn(self) -> T = self.dot(self)
+    @inline lengthSquared :: fn(self) -> SimdElem(Self) = self.dot(self)
     /// The squared distance to [`o`].
-    @inline distanceSquared :: fn(self, o: Self) -> T = (o - self).lengthSquared()
+    @inline distanceSquared :: fn(self, o: Self) -> SimdElem(Self) = (o - self).lengthSquared()
 
-    /// Lane-wise minimum of `self` and [`o`].
-    @inline min :: fn(self, o: Self) -> Self = .{ data = self.data.min(o.data) }
-    /// Lane-wise maximum of `self` and [`o`].
-    @inline max :: fn(self, o: Self) -> Self = .{ data = self.data.max(o.data) }
-    /// Each lane clamped between [`lo`] and [`hi`].
-    @inline clamp :: fn(self, lo: Self, hi: Self) -> Self = self.max(lo).min(hi)
     /// The smallest lane value.
-    @inline minElement :: fn(self) -> T = self.data.reduceMin()
+    @inline minElement :: fn(self) -> SimdElem(Self) = self.reduceMin()
     /// The largest lane value.
-    @inline maxElement :: fn(self) -> T = self.data.reduceMax()
+    @inline maxElement :: fn(self) -> SimdElem(Self) = self.reduceMax()
 
-    @inline * :: fn.op(k: T, a: Self) -> Self = .{ data = Self.data.Type.splat(k) * a.data }
+    @inline * :: fn.op(k: SimdElem(Self), a: Self) -> Self = Self.splat(k) * a
 
     // --- Floating-point methods ---
 
     /// The Euclidean length `sqrt(dot(self, self))`.
-    @inline length :: fn(self) -> T where Floating(T) = self.lengthSquared().sqrt()
+    @inline length :: fn(self) -> SimdElem(Self) where Floating(SimdElem(Self)) = self.lengthSquared().sqrt()
     /// The Euclidean distance to [`o`].
-    @inline distance :: fn(self, o: Self) -> T where Floating(T) = (o - self).length()
+    @inline distance :: fn(self, o: Self) -> SimdElem(Self) where Floating(SimdElem(Self)) = (o - self).length()
     /// `self` scaled to length 1; the zero vector stays zero.
     @inline
-    normalize :: fn(self) -> Self where Floating(T) {
+    normalize :: fn(self) -> Self where Floating(SimdElem(Self)) {
         len := self.length()
         if len == 0 {
             return self
@@ -267,16 +241,14 @@ extend Vec($T, $D) {
         return self * (1 / len)
     }
     /// Linearly interpolates between `self` and [`o`] at [`t`] (`0` is `self`, `1` is [`o`]).
-    @inline lerp :: fn(self, o: Self, t: T) -> Self where Floating(T) = .{
-        data = self.data + (o.data - self.data) * Self.data.Type.splat(t),
-    }
+    @inline lerp :: fn(self, o: Self, t: SimdElem(Self)) -> Self where Floating(SimdElem(Self)) = self + (o - self) * Self.splat(t)
     /// Reflects `self` across unit [`normal`]: `self - 2 * dot(self, normal) * normal`.
     @inline reflect :: fn(
         self,
         normal: Self,
-    ) -> Self where Floating(T) = self - normal * (2 * self.dot(normal))
+    ) -> Self where Floating(SimdElem(Self)) = self - normal * (2 * self.dot(normal))
     /// Projects `self` onto [`onto`]; returns zero if [`onto`] is zero.
-    project :: fn(self, onto: Self) -> Self where Floating(T) {
+    project :: fn(self, onto: Self) -> Self where Floating(SimdElem(Self)) {
         denom := onto.lengthSquared()
         if denom == 0 {
             return Self.zero()
@@ -284,91 +256,75 @@ extend Vec($T, $D) {
         return onto * (self.dot(onto) / denom)
     }
 
-    /// Lane-wise absolute value.
-    @inline abs :: fn(self) -> Self where Floating(T) = .{ data = self.data.abs() }
-    /// Lane-wise floor (round toward negative infinity).
-    @inline floor :: fn(self) -> Self where Floating(T) = .{ data = self.data.floor() }
-    /// Lane-wise ceiling (round toward positive infinity).
-    @inline ceil :: fn(self) -> Self where Floating(T) = .{ data = self.data.ceil() }
-    /// Lane-wise round to nearest integer.
-    @inline round :: fn(self) -> Self where Floating(T) = .{ data = self.data.round() }
     /// Lane-wise fractional part `self - self.floor()`.
-    @inline fract :: fn(self) -> Self where Floating(T) = self - self.floor()
+    @inline fract :: fn(self) -> Self where Floating(SimdElem(Self)) = self - self.floor()
 
     /// Returns `true` iff every lane differs from [`o`] by at most [`eps`].
     @inline approxEq :: fn(
         self,
         o: Self,
-        eps: T,
-    ) -> bool where Floating(T) = (self - o).abs().maxElement() <= eps
+        eps: SimdElem(Self),
+    ) -> bool where Floating(SimdElem(Self)) = (self - o).abs().maxElement() <= eps
 
     /// The direction of a 2D vector from the +X axis.
-    @inline angle :: fn(self) -> Angle where D == 2 && T == f32 = Angle.atan2(
-        unsafe { self.data.getUnchecked(1) },
-        unsafe { self.data.getUnchecked(0) },
+    @inline angle :: fn(self) -> Angle where Self == f32x2 = Angle.atan2(
+        unsafe { self.getUnchecked(1) },
+        unsafe { self.getUnchecked(0) },
     )
     /// The unit 2D vector at angle [`a`] from the +X axis.
-    @inline fromAngle :: fn(a: Angle) -> Self where D == 2 && T == f32 = .{
-        data = [a.cos(), a.sin()]
-    }
+    @inline fromAngle :: fn(a: Angle) -> Self where Self == f32x2 = [a.cos(), a.sin()]
     /// `self` rotated by [`a`] (clockwise on a y-down screen).
-    rotate :: fn(self, a: Angle) -> Self where D == 2 && T == f32 {
+    rotate :: fn(self, a: Angle) -> Self where Self == f32x2 {
         s := a.sin()
         c := a.cos()
-        x := unsafe { self.data.getUnchecked(0) }
-        y := unsafe { self.data.getUnchecked(1) }
-        return .{ data = [x * c - y * s, x * s + y * c] }
+        x := unsafe { self.getUnchecked(0) }
+        y := unsafe { self.getUnchecked(1) }
+        return [x * c - y * s, x * s + y * c]
     }
 }
 
 // MARK: Trait conformances
 
-extend Vec($T, $D): DynamicMember {
-    /// Reads one or more lanes by swizzle [`name`] (e.g. `v.x -> T`, `v.zyx -> Vec(T, 3)`, `v.xxxx -> Vec(T, 4)`).
+extend $V: DynamicMember where GeomVec(V) {
+    /// Reads one or more lanes by swizzle [`name`] (e.g. `v.x -> f32`, `v.zyx -> f32x3`, `v.xxxx -> f32x4`).
     ///
     /// Bounds and alphabet consistency are checked at compile time via [`isValidSwizzle`].
     @inline
-    getMember :: fn(in self, $name: str) -> SwizzleRet(T, D, name) where isValidSwizzle(D, name) {
+    getMember :: fn(in self, $name: str) -> SwizzleRet(Self, name) where isValidSwizzle(Self.Info.lanes, name) {
         #match name.len() {
             1 => {
                 i0 :: swizzleIndex(name.asBytes()[0])
-                return unsafe { self.data.getUnchecked(i0) }
+                return unsafe { self.getUnchecked(i0) }
             }
             2 => {
                 i0 :: swizzleIndex(name.asBytes()[0])
                 i1 :: swizzleIndex(name.asBytes()[1])
-                return Vec(T, 2).{
-                    data = [
-                        unsafe { self.data.getUnchecked(i0) },
-                        unsafe { self.data.getUnchecked(i1) },
-                    ],
-                }
+                return [
+                    unsafe { self.getUnchecked(i0) },
+                    unsafe { self.getUnchecked(i1) },
+                ]
             }
             3 => {
                 i0 :: swizzleIndex(name.asBytes()[0])
                 i1 :: swizzleIndex(name.asBytes()[1])
                 i2 :: swizzleIndex(name.asBytes()[2])
-                return Vec(T, 3).{
-                    data = [
-                        unsafe { self.data.getUnchecked(i0) },
-                        unsafe { self.data.getUnchecked(i1) },
-                        unsafe { self.data.getUnchecked(i2) },
-                    ],
-                }
+                return [
+                    unsafe { self.getUnchecked(i0) },
+                    unsafe { self.getUnchecked(i1) },
+                    unsafe { self.getUnchecked(i2) },
+                ]
             }
             _ => {
                 i0 :: swizzleIndex(name.asBytes()[0])
                 i1 :: swizzleIndex(name.asBytes()[1])
                 i2 :: swizzleIndex(name.asBytes()[2])
                 i3 :: swizzleIndex(name.asBytes()[3])
-                return Vec(T, 4).{
-                    data = [
-                        unsafe { self.data.getUnchecked(i0) },
-                        unsafe { self.data.getUnchecked(i1) },
-                        unsafe { self.data.getUnchecked(i2) },
-                        unsafe { self.data.getUnchecked(i3) },
-                    ],
-                }
+                return [
+                    unsafe { self.getUnchecked(i0) },
+                    unsafe { self.getUnchecked(i1) },
+                    unsafe { self.getUnchecked(i2) },
+                    unsafe { self.getUnchecked(i3) },
+                ]
             }
         }
     }
@@ -380,89 +336,56 @@ extend Vec($T, $D): DynamicMember {
     setMember :: fn(
         inout self,
         $name: str,
-        val: SwizzleRet(T, D, name),
-    ) where isValidWriteSwizzle(D, name) {
+        val: SwizzleRet(Self, name),
+    ) where isValidWriteSwizzle(Self.Info.lanes, name) {
         #if name.len() == 1 {
             i0 :: swizzleIndex(name.asBytes()[0])
-            self.data = unsafe { self.data.withUnchecked(i0, val) }
+            self = unsafe { self.withUnchecked(i0, val) }
         } else {
             #for k in 0usize..name.len() {
                 dst :: swizzleIndex(name.asBytes()[k])
-                self.data = unsafe { self.data.withUnchecked(dst, val.data.getUnchecked(k)) }
+                self = unsafe { self.withUnchecked(dst, val.getUnchecked(k)) }
             }
         }
     }
 }
 
-extend Vec($T, $D): Index {
-    Elem :: T
+extend $V: Index where GeomVec(V) {
+    Elem :: SimdElem(Self)
     Rank :: 1
-    Idx :: LaneIdx(D)
+    Idx :: LaneIdx(Self.Info.lanes)
 
     /// Returns a borrowed (`in`) or mutable (`inout`) reference to lane [`i`].
     /// Bounds are enforced at compile time by [`LaneIdx`] (`u1`, `u2 within 0..=2`, or `u2`).
     @inline(.always)
-    index :: fn($m self, i: LaneIdx(D)) -> m T where m != .move {
-        idx: usize = #ir(!I = Base(LaneIdx(D)), %v = i) {
+    index :: fn($m self, i: LaneIdx(Self.Info.lanes)) -> m SimdElem(Self) where m != .move {
+        idx: usize = #ir(!I = Base(LaneIdx(Self.Info.lanes)), %v = i) {
             %r = arith.extui %v : I to index
             scf.yield %r : index
         }
-        return unsafe { Ptr.of(self.data).cast(T).add(idx).* }
+        return unsafe { Ptr.of(self).cast(SimdElem(Self)).add(idx).* }
     }
 }
 
-extend Vec($T, $D): Add {
+extend $V: Mul(SimdElem(V)) where GeomVec(V) {
     Output :: Self
-    @inline add :: fn(in self, rhs: in Self) -> Self = .{ data = self.data + rhs.data }
+    @inline mul :: fn(in self, rhs: in SimdElem(Self)) -> Self = self * Self.splat(rhs)
 }
 
-extend Vec($T, $D): Sub {
+extend $V: Div(SimdElem(V)) where GeomVec(V) {
     Output :: Self
-    @inline sub :: fn(in self, rhs: in Self) -> Self = .{ data = self.data - rhs.data }
+    @inline div :: fn(in self, rhs: in SimdElem(Self)) -> Self = self / Self.splat(rhs)
 }
 
-extend Vec($T, $D): Mul {
-    Output :: Self
-    @inline mul :: fn(in self, rhs: in Self) -> Self = .{ data = self.data * rhs.data }
-}
-
-extend Vec($T, $D): Div {
-    Output :: Self
-    @inline div :: fn(in self, rhs: in Self) -> Self = .{ data = self.data / rhs.data }
-}
-
-extend Vec($T, $D): Mul(T) {
-    Output :: Self
-    @inline mul :: fn(in self, rhs: in T) -> Self = .{ data = self.data * Self.data.Type.splat(rhs) }
-}
-
-extend Vec($T, $D): Div(T) {
-    Output :: Self
-    @inline div :: fn(in self, rhs: in T) -> Self = .{ data = self.data / Self.data.Type.splat(rhs) }
-}
-
-extend Vec($T, $D): Neg where Neg(T) {
-    Output :: Self
-    @inline neg :: fn(in self) -> Self = .{ data = -self.data }
-}
-
-extend Vec($T, $D): PartialEq where PartialEq(T) {
-    @inline eq :: fn(in self, other: in Self) -> bool {
-        return self.data == other.data
-    }
-}
-
-extend Vec($T, $D): Eq where Eq(T) {}
-
-extend Vec($T, $D): Display where Display(T) {
+extend $V: Display where GeomVec(V) && Display(SimdElem(V)) {
     /// Writes `(x, y)`, `(x, y, z)`, or `(x, y, z, w)`.
     show :: fn(self, w: inout Dyn(Writer), f: Format) {
         w.writeStr("(")
-        #for i in 0usize..D {
+        #for i in 0usize..Self.Info.lanes {
             #if i > 0 {
                 w.writeStr(", ")
             }
-            unsafe { self.data.getUnchecked(i) }.show(inout w, f)
+            unsafe { self.getUnchecked(i) }.show(inout w, f)
         }
         w.writeStr(")")
     }
@@ -474,31 +397,31 @@ extend Vec($T, $D): Display where Display(T) {
 
 #[test]
 `testing vec arithmetic and traits` :: fn() {
-    a := Vec3.new(1.0, 2.0, 3.0)
-    b := Vec3.new(4.0, 5.0, 6.0)
-    assert(a + b == Vec3.new(5.0, 7.0, 9.0))
-    assert(b - a == Vec3.new(3.0, 3.0, 3.0))
-    assert(a * b == Vec3.new(4.0, 10.0, 18.0))
-    assert(a * 2 == Vec3.new(2.0, 4.0, 6.0))
-    assert(2 * a == Vec3.new(2.0, 4.0, 6.0))
-    assert(Vec3.new(6.0, 8.0, 10.0) / 2 == Vec3.new(3.0, 4.0, 5.0))
-    assert(-a == Vec3.new(-1.0, -2.0, -3.0))
-    assert(hasOp(Vec3(f32), +))
-    assert(hasOp(Vec3(f32), *, f32))
-    assert(Add(Vec3(f32)))
-    assert(Neg(Vec3(f32)))
-    assert(!Neg(Vec3(u32)))
+    a: f32x3 = [1.0, 2.0, 3.0]
+    b: f32x3 = [4.0, 5.0, 6.0]
+    assert(a + b == f32x3.new(5.0, 7.0, 9.0))
+    assert(b - a == f32x3.new(3.0, 3.0, 3.0))
+    assert(a * b == f32x3.new(4.0, 10.0, 18.0))
+    assert(a * 2 == f32x3.new(2.0, 4.0, 6.0))
+    assert(2 * a == f32x3.new(2.0, 4.0, 6.0))
+    assert(f32x3.new(6.0, 8.0, 10.0) / 2 == f32x3.new(3.0, 4.0, 5.0))
+    assert(-a == f32x3.new(-1.0, -2.0, -3.0))
+    assert(hasOp(f32x3, +))
+    assert(hasOp(f32x3, *, f32))
+    assert(Add(f32x3))
+    assert(Neg(f32x3))
+    assert(!Neg(u32x3))
 }
 
 #[test]
 `testing vec swizzle and bounded index` :: fn() {
-    v: Vec4(f32) = Vec4.new(1.0, 2.0, 3.0, 4.0)
+    v: f32x4 = [1.0, 2.0, 3.0, 4.0]
     assert(v.x == 1.0 && v.y == 2.0 && v.z == 3.0 && v.w == 4.0)
-    assert(v.zyx == Vec3.new(3.0, 2.0, 1.0))
-    assert(v.xxxx == Vec4.splat(1.0))
+    assert(v.zyx == f32x3.new(3.0, 2.0, 1.0))
+    assert(v.xxxx == f32x4.splat(1.0))
     v.y = 9.0
     v.zw = v.xy
-    assert(v == Vec4.new(1.0, 9.0, 1.0, 9.0))
+    assert(v == f32x4.new(1.0, 9.0, 1.0, 9.0))
     assert(v[0] == 1.0 && v[1] == 9.0 && v[2] == 1.0 && v[3] == 9.0)
     v[3] = 42.0
     assert(v[3] == 42.0)
@@ -506,11 +429,11 @@ extend Vec($T, $D): Display where Display(T) {
 
 #[test]
 `testing vec geometry methods` :: fn() {
-    u := Vec3.new(1.0, 0.0, 0.0)
-    v := Vec3.new(0.0, 1.0, 0.0)
+    u: f32x3 = [1.0, 0.0, 0.0]
+    v: f32x3 = [0.0, 1.0, 0.0]
     assert(u.dot(v) == 0.0)
-    assert(u.cross(v) == Vec3.new(0.0, 0.0, 1.0))
-    assert(Vec2.new(3.0, 4.0).length() == 5.0)
-    assert(Vec2.new(3.0, 4.0).normalize().x == 0.6)
-    assert(Vec2.new(0.0, 0.0).lerp(Vec2.new(10.0, 20.0), 0.5) == Vec2.new(5.0, 10.0))
+    assert(u.cross(v) == f32x3.new(0.0, 0.0, 1.0))
+    assert(f32x2.new(3.0, 4.0).length() == 5.0)
+    assert(f32x2.new(3.0, 4.0).normalize().x == 0.6)
+    assert(f32x2.new(0.0, 0.0).lerp([10.0, 20.0], 0.5) == f32x2.new(5.0, 10.0))
 }

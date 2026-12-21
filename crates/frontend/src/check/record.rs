@@ -395,7 +395,9 @@ impl<'a> Checker<'a> {
                     Ok(t) => t,
                     Err(v) => return v,
                 };
-                if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+                if ty == self.s.types.deferred()
+                || matches!(self.s.types.get(ty), Type::Param { .. } | Type::Dependent { .. })
+            {
                     return Visit::Done(self.s.types.deferred());
                 }
                 let elem = match self.s.types.get(ty) {
@@ -450,7 +452,9 @@ impl<'a> Checker<'a> {
             if ty == self.s.types.error() {
                 return Visit::Error;
             }
-            if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+            if ty == self.s.types.deferred()
+                || matches!(self.s.types.get(ty), Type::Param { .. } | Type::Dependent { .. })
+            {
                 return Visit::Done(self.s.types.deferred());
             }
             if ty == self.s.types.type_type() {
@@ -527,7 +531,9 @@ impl<'a> Checker<'a> {
                 Ok(t) => t,
                 Err(v) => return v,
             };
-            if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+            if ty == self.s.types.deferred()
+                || matches!(self.s.types.get(ty), Type::Param { .. } | Type::Dependent { .. })
+            {
                 if !plan.steps.is_empty() {
                     self.side.set_deref_plan(n, plan);
                 }
@@ -699,8 +705,14 @@ impl<'a> Checker<'a> {
                 return self.enum_member_ty(target_ty, field, name);
             }
             let members = {
+                let call_site = self.instance_call_site();
                 let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
-                crate::types::traits::members_of(&mut folder, self.walk.file, target_ty, Some(name))
+                match crate::types::traits::members_of(&mut folder, self.walk.file, target_ty, Some(name)) {
+                    Ok(m) if m.is_empty() && call_site.is_some() => {
+                        crate::types::traits::members_of(&mut folder, call_site.unwrap(), target_ty, Some(name))
+                    }
+                    other => other,
+                }
             };
             let members = match members {
                 Ok(m) => m,
@@ -759,6 +771,10 @@ impl<'a> Checker<'a> {
         // `a.Type`: the value's own type (never auto-derefs, never needs `unsafe`).
         if name == self.s.common.type_field {
             return Visit::Done(self.s.types.type_type());
+        }
+        // Dependent types (`Simd(T, .fixed(2))`) are unresolved in generic bodies; defer member lookup to instances.
+        if matches!(self.s.types.get(ty), Type::Dependent { .. }) {
+            return Visit::Done(self.s.types.deferred());
         }
         // Own fields come first (`p.x`, or `self.raw` in `Ptr`'s methods): return immediately on hit (no deref).
         // If an own field exists but is private (e.g. `Ptr.raw`, `Box.ptr`), transparently step through `Deref` /
@@ -1336,7 +1352,9 @@ impl<'a> Checker<'a> {
         // with no custom `Default` override whose visible fields all have explicit `= expr` defaults).
         if inits.is_empty() {
             let mut use_default_trait = false;
-            if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+            if ty == self.s.types.deferred()
+                || matches!(self.s.types.get(ty), Type::Param { .. } | Type::Dependent { .. })
+            {
                 use_default_trait = true;
             } else if let Some((owner, h, args)) = self.record_of(ty)? {
                 let rec_fields = self.record_fields_of(owner, h, args)?;

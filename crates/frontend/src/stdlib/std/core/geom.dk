@@ -1,18 +1,18 @@
-//! Geometry for graphics, layout and physics: vectors, sizes, rectangles, transforms and angles.
+//! Geometry for graphics, layout and physics: SIMD vector extensions, sizes, rectangles, transforms and angles.
 //!
 //! Pure and freestanding: no allocation, no OS, available in core-only builds. Not in the prelude, so import what you use
-//! (`use std.core.geom.{ Vec2, Rect }`); `std.gfx` re-exports all of it.
+//! (`use std.core.geom.{ Rect }` or `use std.core.geom.vec`); `std.gfx` re-exports all of it.
 //!
-//! - [`Vec2`], [`Vec3`], [`Vec4`]: points, directions, offsets (`std.core.geom.vec`).
+//! - `f32x2`, `f32x3`, `f32x4` / `Simd(T, .fixed(D))`: geometry & swizzle extensions (`std.core.geom.vec`).
 //! - [`Size`], [`Rect`], [`Insets`]: extents, axis-aligned rectangles, edge widths (`std.core.geom.rect`).
 //! - [`Affine2`], [`Mat4`]: 2D transforms and 4x4 matrices (`std.core.geom.mat`).
 //! - [`Angle`]: an angle that knows its unit (`std.core.geom.angle`).
 //!
-//! The generic types take `f32` when no element type is written: `Vec2` is `Vec2(f32)`, `Rect(i32)` a pixel rectangle.
+//! The generic types take `f32` when no element type is written: `Rect(i32)` is a pixel rectangle.
 //! Every type is laid out as C does (`@repr(c)`), so values upload to a GPU or cross FFI as they are. Geometry has no
 //! "up": `std.gfx` puts y down.
 
 use.export std.core.geom.angle.{ Angle }
-use.export std.core.geom.vec.{ Vec, Vec2, Vec3, Vec4, LaneIdx }
+use.export std.core.geom.vec
 use.export std.core.geom.rect.{ Size, Rect, Insets }
 use.export std.core.geom.mat.{ Affine2, Mat, Mat2, Mat3, Mat4 }

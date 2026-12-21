@@ -119,10 +119,24 @@ pub(super) fn supers(f: &mut Folder<'_>, env: &Env, list: NodeId) -> Result<Vec<
     let mut out = Vec::new();
     for item in tree.nodes(list) {
         let at = tree.span(item).start_index();
+        let saved_problems = f.problems.len();
         let named = match f.fold(env, item) {
             Ok(v) => trait_named(f, &v),
             Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
             _ => None,
+        };
+        let named = match named {
+            Some(t) => Some(t),
+            None if tree.kind(item) == K::Call => {
+                f.problems.truncate(saved_problems);
+                let callee = tree.child(item, 0);
+                match f.fold(env, callee) {
+                    Ok(v) => trait_named(f, &v),
+                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                    _ => None,
+                }
+            }
+            None => None,
         };
         match named {
             Some(t) if !out.contains(&t) => out.push(t),
@@ -907,7 +921,9 @@ fn matching_extensions<'a>(
             continue;
         }
         seen.push(file);
-        let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
+        let Some(scope) = s.sources.get(file).lookup_scope() else {
+            return Err(Stop::Wait(f.stages.key(crate::units::UnitId::File(file), crate::units::FileStage::Declared)));
+        };
         if !h.has_drop
             && !h.required.iter().any(|r| scope.may_have_ext_member(r.name))
             && !h.ops.iter().any(|&op| scope.may_have_ext_member(op))
@@ -1031,7 +1047,9 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
                 continue;
             }
             seen.push(file);
-            let Some(scope) = s.sources.get(file).lookup_scope() else { continue };
+            let Some(scope) = s.sources.get(file).lookup_scope() else {
+                return Err(Stop::Wait(f.stages.key(crate::units::UnitId::File(file), crate::units::FileStage::Declared)));
+            };
             let exts = scope.extensions();
             let mut indexed_storage: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
             let use_index = if let Some(n) = name {
@@ -5122,7 +5140,11 @@ pub fn has_operator(
     } else {
         None
     };
-    let res = has_operator_inner(f, from, op_name, fixity, operands)?;
+    let prev_cs = f.call_site_file;
+    f.call_site_file = Some(from);
+    let res = has_operator_inner(f, from, op_name, fixity, operands);
+    f.call_site_file = prev_cs;
+    let res = res?;
     if let Some(key) = cache_key {
         f.s.trait_cache.has_op.insert(key, res);
     }

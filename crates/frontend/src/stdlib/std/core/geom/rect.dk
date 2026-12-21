@@ -9,9 +9,10 @@ use std.core.cmp
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
 use std.core.option.{ Option }
+use std.core.simd.{ Simd }
 use std.core.test.{ test }
 use.syntax std.core.syntax
-use .vec.{ Vec2 }
+use .vec
 
 // MARK: Size
 
@@ -44,7 +45,7 @@ extend Size($T) {
     /// Whether either side is zero or less.
     @inline isEmpty :: fn(self) -> bool = self.w <= 0 || self.h <= 0
     /// The size as a vector (`(w, h)`).
-    @inline toVec2 :: fn(self) -> Vec2(T) = .{ data = [self.w, self.h] }
+    @inline toVec2 :: fn(self) -> Simd(T, .fixed(2)) = [self.w, self.h]
     /// The smaller of each side.
     @inline min :: fn(self, o: Self) -> Self = .{ w = self.w.min(o.w), h = self.h.min(o.h) }
     /// The larger of each side.
@@ -162,11 +163,11 @@ extend Insets($T): Display where Display(T) {
 /// An axis-aligned rectangle: an origin (`x`, `y`) and a size (`w`, `h`).
 ///
 /// ```dark
-/// use std.core.geom.{ Rect, Vec2 }
+/// use std.core.geom.{ Rect }
 ///
 /// r: Rect = .{ x = 10, y = 20, w = 100, h = 50 }
-/// assert(r.maxX() == 110 && r.center() == Vec2.new(60, 45))
-/// assert(r.contains(Vec2.new(50, 30)))
+/// assert(r.maxX() == 110 && r.center() == f32x2.new(60, 45))
+/// assert(r.contains(f32x2.new(50, 30)))
 /// assert(r.intersect(.{ x = 100, y = 0, w = 50, h = 50 }) == .some(.{ x = 100, y = 20, w = 10, h = 30 }))
 /// ```
 @repr(c)
@@ -187,17 +188,17 @@ extend Rect($T) {
     /// The empty rectangle at the origin.
     @inline zero :: fn() -> Self = .{ x = 0, y = 0, w = 0, h = 0 }
     /// The rectangle at [`origin`] of [`size`].
-    @inline at :: fn(origin: Vec2(T), size: Size(T)) -> Self = .{ x = origin.x, y = origin.y, w = size.w, h = size.h }
+    @inline at :: fn(origin: Simd(T, .fixed(2)), size: Size(T)) -> Self = .{ x = origin.x, y = origin.y, w = size.w, h = size.h }
     /// The rectangle at the origin of [`size`].
     @inline ofSize :: fn(size: Size(T)) -> Self = .{ x = 0, y = 0, w = size.w, h = size.h }
     /// The smallest rectangle holding both points.
-    fromPoints :: fn(a: Vec2(T), b: Vec2(T)) -> Self {
+    fromPoints :: fn(a: Simd(T, .fixed(2)), b: Simd(T, .fixed(2))) -> Self {
         lo := a.min(b)
         hi := a.max(b)
         return .{ x = lo.x, y = lo.y, w = hi.x - lo.x, h = hi.y - lo.y }
     }
     /// The rectangle of [`size`] centred on [`center`].
-    @inline centered :: fn(center: Vec2(T), size: Size(T)) -> Self = .{
+    @inline centered :: fn(center: Simd(T, .fixed(2)), size: Size(T)) -> Self = .{
         x = center.x - size.w / 2,
         y = center.y - size.h / 2,
         w = size.w,
@@ -205,7 +206,7 @@ extend Rect($T) {
     }
 
     /// The top-left corner (`(x, y)`).
-    @inline origin :: fn(self) -> Vec2(T) = .{ data = [self.x, self.y] }
+    @inline origin :: fn(self) -> Simd(T, .fixed(2)) = [self.x, self.y]
     /// The size (`w × h`).
     @inline size :: fn(self) -> Size(T) = .{ w = self.w, h = self.h }
     /// The left edge.
@@ -217,16 +218,16 @@ extend Rect($T) {
     /// The edge with the larger `y` (`y + h`).
     @inline maxY :: fn(self) -> T = self.y + self.h
     /// The corner opposite the origin (`(maxX, maxY)`).
-    @inline end :: fn(self) -> Vec2(T) = .{ data = [self.maxX(), self.maxY()] }
+    @inline end :: fn(self) -> Simd(T, .fixed(2)) = [self.maxX(), self.maxY()]
     /// The middle point (divided as `T` divides: whole numbers round toward zero).
-    @inline center :: fn(self) -> Vec2(T) = .{ data = [self.x + self.w / 2, self.y + self.h / 2] }
+    @inline center :: fn(self) -> Simd(T, .fixed(2)) = [self.x + self.w / 2, self.y + self.h / 2]
     /// `w * h`.
     @inline area :: fn(self) -> T = self.w * self.h
     /// Whether it covers nothing (a side is zero or less).
     @inline isEmpty :: fn(self) -> bool = self.w <= 0 || self.h <= 0
 
     /// Whether [`p`] is inside: the min edges are in, the max edges out, so rectangles that touch share no point.
-    @inline contains :: fn(self, p: Vec2(T)) -> bool = p.x >= self.x && p.y >= self.y && p.x < self.maxX() && p.y < self.maxY()
+    @inline contains :: fn(self, p: Simd(T, .fixed(2))) -> bool = p.x >= self.x && p.y >= self.y && p.x < self.maxX() && p.y < self.maxY()
     /// Whether [`o`] lies wholly inside.
     @inline containsRect :: fn(self, o: Self) -> bool {
         return o.x >= self.x && o.y >= self.y && o.maxX() <= self.maxX() && o.maxY() <= self.maxY()
@@ -252,7 +253,7 @@ extend Rect($T) {
     }
 
     /// Moved by [`d`].
-    @inline offset :: fn(self, d: Vec2(T)) -> Self = .{ x = self.x + d.x, y = self.y + d.y, w = self.w, h = self.h }
+    @inline offset :: fn(self, d: Simd(T, .fixed(2))) -> Self = .{ x = self.x + d.x, y = self.y + d.y, w = self.w, h = self.h }
     /// Shrunk by [`by`] on each edge (padding); may come out empty.
     @inline inset :: fn(self, by: Insets(T)) -> Self = .{
         x = self.x + by.left,
@@ -324,8 +325,8 @@ extend Rect($T): Display where Display(T) {
     assert((p1 + p2).horizontal() == 10.0 && (p1 + p2).vertical() == 6.0)
 
     r := Rect.new(10.0, 20.0, 100.0, 50.0)
-    assert(r.contains(Vec2.new(50.0, 40.0)))
-    assert(!r.contains(Vec2.new(5.0, 40.0)))
+    assert(r.contains([50.0, 40.0]))
+    assert(!r.contains([5.0, 40.0]))
     inter := r.intersect(Rect.new(50.0, 30.0, 100.0, 100.0)) ?? Rect.zero()
     assert(inter.x == 50.0 && inter.y == 30.0 && inter.w == 60.0 && inter.h == 40.0)
 }

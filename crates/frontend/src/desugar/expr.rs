@@ -3658,7 +3658,12 @@ impl<'a> Desugarer<'a> {
                 ext: cc.ext.clone(),
                 run: None,
             };
-            self.s.entities.get_or_create_instance(self.stages, of, *callee_base)
+            let inst_e = self.s.entities.get_or_create_instance(self.stages, of, *callee_base);
+            let cf = self.s.entities.instance_call_site(self.me).unwrap_or(self.file);
+            if cf != callee_base.file {
+                self.s.entities.set_instance_call_site(inst_e, cf);
+            }
+            inst_e
         } else {
             cc.f
         };

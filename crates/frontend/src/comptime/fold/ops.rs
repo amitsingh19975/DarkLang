@@ -411,7 +411,8 @@ impl<'a> Folder<'a> {
                     let p = &h.params[ti];
                     if let Some(pred) = p.bound {
                         let ok = if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
-                            match crate::types::traits::satisfies_trait(self, decl_file, pred, t_val) {
+                            let from = self.call_site_file.unwrap_or(env.file);
+                            match crate::types::traits::satisfies_trait(self, from, pred, t_val) {
                                 Ok(b) => b,
                                 Err(Stop::Wait(_)) if in_core_file => false,
                                 Err(e) => return Err(e),
